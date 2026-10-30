@@ -1,0 +1,57 @@
+# ReactiveKernelMethods.jl
+
+The iterative-method compiler for
+[ReactiveKernels](https://github.com/nsiccha/ReactiveKernels.jl), and the
+sampler methods built with it.
+
+ReactiveKernels compiles pure have→want graphs. This package compiles stateful
+`@kernel` objects and free update methods into state machines on top of it:
+
+- `compile_stateful`, `stateful_compiler_bindings`, `functionalize_stateful`,
+  `stateful_snapshot`, `compile_state_transition`, `initial_transition_state`,
+  `validated_compiled_transition` and `stateful_control_bounds`;
+- effect ports and host-drained observations: `pure_callable_port`,
+  `effect_callable_port`, `effect_lowering_port`, `structured_state_port`,
+  `total_functional_lowering`, `initial_transition_effects`,
+  `transition_with_effects` and `drain_observations!`;
+- functionalized randomness: `rng_provider` and `OrderedRNGReplay`;
+- the experimental captured-program interface: `prepare_transpiled`,
+  `initial_transpiled_state` and `transpiled_endpoint`;
+- the token-preserving binder `partial` (`PartialFunction`).
+
+The compiler was moved here from ReactiveKernels at
+[`a7aacf3fb`](https://github.com/nsiccha/ReactiveKernels.jl/commit/a7aacf3fb89c61eb28de1b0746eb858cee64165f);
+the git history of its files before the move is in that repository. It depends
+on ReactiveKernels and uses its internals; ReactiveKernels does not depend on
+it.
+
+## Layout
+
+```text
+ReactiveKernelMethods          src/: the compiler
+packages/
+├── ReactiveKernelsNUTSExamples     NUTS/HMC compiler-acceptance runtime
+├── ReactiveKernelsStreamingStats   mergeable and compiled online moments
+└── ReactiveKernelsHMCDiagnostics   HMC summary diagnostics
+    ├── ReactiveKernelsNUTSExamples
+    └── ReactiveKernelsStreamingStats
+test/          compiler, sampler and corpus tests
+benchmark/     ReactiveHMC, NUTS, WALNUTS, Pathfinder and nutpie corpora,
+               sampler benchmarks and their receipts
+examples/      NUTS, online-statistics and nutpie launchers
+```
+
+## Tests
+
+The repository is private, so its tests run on the fleet hosts, not on GitHub
+Actions. ReactiveKernels is unregistered and Julia 1.10 ignores `[sources]`, so
+build the environment first:
+
+```sh
+julia --startup-file=no deps/setup.jl <environment> [<ReactiveKernels checkout>]
+julia --startup-file=no --project=<environment> test/runtests.jl [<group or file>...]
+```
+
+`test/runtests.jl` takes group names (`core`, `acceptance-compiler`,
+`acceptance-runtime`, `acceptance-samplers`, or `acceptance` for all
+acceptance groups) or single file names; no argument runs everything.
