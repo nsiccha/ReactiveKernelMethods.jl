@@ -43,7 +43,7 @@ using Test
     end
 
     phasepoint_path = joinpath(
-        root, "packages", "ReactiveKernelsCompatibilityExamples", "src",
+        root, "packages", "ReactiveKernelsHMCExamples", "src",
         "preexisting_reactivehmc.jl",
     )
     phasepoints = read(phasepoint_path, String)

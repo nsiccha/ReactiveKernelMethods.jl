@@ -117,8 +117,8 @@ inputs = (;
     definition = definitions[name]
     constructor = string(definition.family, "_examples")
     string(
-        "using ReactiveKernelsCompatibilityExamples\n",
-        "examples = ReactiveKernelsCompatibilityExamples.ReactiveHMCExamples.",
+        "using ReactiveKernelsHMCExamples\n",
+        "examples = ReactiveKernelsHMCExamples.ReactiveHMCExamples.",
         constructor, "()\n",
         "variant = examples.", definition.kinetic, "\n",
         "pos = [0.25, -0.5]\n",
@@ -261,10 +261,10 @@ function integrator_interaction(name::Symbol)
     case_name = name === :generalized_leapfrog ? "generalized_leapfrog" :
         "implicit_midpoint"
     string(
-        "using ReactiveKernelsCompatibilityExamples\n",
+        "using ReactiveKernelsHMCExamples\n",
         "using TOML\n\n",
         "fixture = Main.ReactiveHMCIntegratorFixture\n",
-        "endpoint = ReactiveKernelsCompatibilityExamples.ReactiveHMCExamples.",
+        "endpoint = ReactiveKernelsHMCExamples.ReactiveHMCExamples.",
         "riemannian_examples().gaussian\n",
         "receipt = TOML.parsefile(joinpath(\n",
         "    pkgdir(ReactiveKernelMethods), \"benchmark\", \"receipts\",\n",

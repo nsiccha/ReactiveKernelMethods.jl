@@ -9,7 +9,7 @@ using TOML
 # ReactiveKernels is unregistered. Without a checkout argument it is cloned at
 # the exact revision this package's `[sources]` pins. Its own source pins
 # (OutputSignatures) come from its `deps/source_dependencies.jl`. The nested
-# sampler packages and ReactiveKernels' compatibility, distribution-kernel and
+# sampler and HMC-example packages and ReactiveKernels' distribution-kernel and
 # PPL examples (the Eight Schools graph) are developed from their paths,
 # together with the test dependencies.
 1 <= length(ARGS) <= 2 ||
@@ -44,13 +44,13 @@ rk = reactivekernels_checkout()
 include(joinpath(rk, "deps", "source_dependencies.jl"))
 Pkg.develop([PackageSpec[
     PackageSpec(path = rk),
-    PackageSpec(path = joinpath(rk, "packages", "ReactiveKernelsCompatibilityExamples")),
     PackageSpec(path = joinpath(rk, "packages", "ReactiveKernelsDistributionKernels")),
     PackageSpec(path = joinpath(rk, "packages", "ReactiveKernelsPPLExamples")),
     PackageSpec(path = ROOT),
     PackageSpec(path = joinpath(ROOT, "packages", "ReactiveKernelsNUTSExamples")),
     PackageSpec(path = joinpath(ROOT, "packages", "ReactiveKernelsStreamingStats")),
     PackageSpec(path = joinpath(ROOT, "packages", "ReactiveKernelsHMCDiagnostics")),
+    PackageSpec(path = joinpath(ROOT, "packages", "ReactiveKernelsHMCExamples")),
 ]; rk_source_dependencies(; project = joinpath(rk, "Project.toml"))])
 Pkg.add(TEST_DEPS)
 Pkg.precompile()

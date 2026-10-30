@@ -32,9 +32,11 @@ ReactiveKernelMethods          src/: the compiler
 packages/
 ├── ReactiveKernelsNUTSExamples     NUTS/HMC compiler-acceptance runtime
 ├── ReactiveKernelsStreamingStats   mergeable and compiled online moments
-└── ReactiveKernelsHMCDiagnostics   HMC summary diagnostics
-    ├── ReactiveKernelsNUTSExamples
-    └── ReactiveKernelsStreamingStats
+├── ReactiveKernelsHMCDiagnostics   HMC summary diagnostics
+│   ├── ReactiveKernelsNUTSExamples
+│   └── ReactiveKernelsStreamingStats
+└── ReactiveKernelsHMCExamples      ReactiveHMC.jl ports and the scalar HMC
+                                    transition, on ReactiveKernels alone
 test/          compiler, sampler and corpus tests
 benchmark/     ReactiveHMC, NUTS, WALNUTS, Pathfinder and nutpie corpora,
                sampler benchmarks and their receipts

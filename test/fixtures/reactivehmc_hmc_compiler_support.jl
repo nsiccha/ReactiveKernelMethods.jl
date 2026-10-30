@@ -2,7 +2,7 @@ module ReactiveHMCHMCCompilerSupport
 
 using ReactiveKernels
 using ReactiveKernelMethods
-using ReactiveKernelsCompatibilityExamples: ReactiveHMCExamples
+using ReactiveKernelsHMCExamples: ReactiveHMCExamples
 using LinearAlgebra
 
 include(joinpath(@__DIR__, "..", "..", "benchmark",

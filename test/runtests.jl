@@ -6,6 +6,7 @@ const _LOCAL_PACKAGE_PATHS = (
     joinpath(_REPOSITORY_ROOT, "packages", "ReactiveKernelsNUTSExamples"),
     joinpath(_REPOSITORY_ROOT, "packages", "ReactiveKernelsStreamingStats"),
     joinpath(_REPOSITORY_ROOT, "packages", "ReactiveKernelsHMCDiagnostics"),
+    joinpath(_REPOSITORY_ROOT, "packages", "ReactiveKernelsHMCExamples"),
 )
 
 # `Pkg.test` evaluates this file in a temporary test environment. Julia 1.10

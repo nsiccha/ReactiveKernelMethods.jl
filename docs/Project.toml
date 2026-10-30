@@ -10,7 +10,7 @@ OutputSignatures = "86cfaae4-1704-4c69-ba62-d919d81ae5f8"
 Printf = "de0858da-6303-5e67-8744-51eddeeeb8d7"
 ReactiveKernelMethods = "5337a054-8c84-4baa-b1c0-323172177eff"
 ReactiveKernels = "78e9f072-d36b-4c73-b7a3-751b0eb26cf9"
-ReactiveKernelsCompatibilityExamples = "b8c154ef-4cb8-413d-9282-0e653aa014e1"
+ReactiveKernelsHMCExamples = "055b4c99-6b6e-4b7b-8aad-32867acf257f"
 ReactiveKernelsHMCDiagnostics = "7283f29e-af9b-44bd-b98f-4e6318e8ac2b"
 ReactiveKernelsNUTSExamples = "1bd07bcb-ec6f-4af5-8d58-21805f68d06f"
 ReactiveKernelsStreamingStats = "fe060097-a659-4245-b1df-751eb37b739a"
@@ -24,6 +24,9 @@ path = ".."
 
 [sources.ReactiveKernelsHMCDiagnostics]
 path = "../packages/ReactiveKernelsHMCDiagnostics"
+
+[sources.ReactiveKernelsHMCExamples]
+path = "../packages/ReactiveKernelsHMCExamples"
 
 [sources.ReactiveKernelsNUTSExamples]
 path = "../packages/ReactiveKernelsNUTSExamples"

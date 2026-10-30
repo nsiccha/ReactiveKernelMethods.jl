@@ -603,7 +603,7 @@ end
 
 function _phasepoint_authored_sources()
     path = joinpath(
-        pkgdir(Main.ReactiveKernelsCompatibilityExamples), "src",
+        pkgdir(Main.ReactiveKernelsHMCExamples), "src",
         "preexisting_reactivehmc.jl",
     )
     source = _normalized_source(path)

@@ -1,6 +1,6 @@
 using ReactiveKernels
 using ReactiveKernelMethods
-using ReactiveKernelsCompatibilityExamples: ReactiveHMCExamples
+using ReactiveKernelsHMCExamples: ReactiveHMCExamples
 using Test
 
 if !isdefined(@__MODULE__, :ReactiveHMCIntegratorFixture)

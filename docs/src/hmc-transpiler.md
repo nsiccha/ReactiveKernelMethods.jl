@@ -3,7 +3,7 @@
 This experimental compiler lowers captured HMC source to native Julia. The
 measured workloads chain endpoint or multinomial HMC transitions over the
 [centered Eight Schools model](https://nsiccha.github.io/ReactiveKernels.jl/dev/eight-schools), with a further multinomial
-comparison on the [motorcycle HSGP model](https://nsiccha.github.io/ReactiveKernels.jl/dev/brm-hsgp). The compiler owns state,
+comparison on the [motorcycle HSGP model](#motorcycle-hsgp-throughput). The compiler owns state,
 cache reuse, control flow and lowering; the sampler remains mathematical
 `@kernel` source.
 
@@ -39,7 +39,7 @@ prepared RK density, prepared AD, initial position, and RNG factory.
 `prepare_hmc` builds the authored sampler; `benchmark_hmc` separates preparation,
 first execution, and synchronized warmed batches, retaining raw rounds and
 checking finite positions and continued movement. Both the Eight Schools timing
-driver and the [motorcycle HSGP benchmark](https://nsiccha.github.io/ReactiveKernels.jl/dev/brm-hsgp) use this helper. It is
+driver and the [motorcycle HSGP benchmark](#motorcycle-hsgp-throughput) use this helper. It is
 benchmark support outside the package API.
 
 This block is read directly from the executable benchmark source. `step_f` is
@@ -143,6 +143,63 @@ retain every execution replicate at 100, 1,000 and 10,000 transitions. The
 records source hashes, compilation order and emitted loops. The earlier chart
 placed ProbProg endpoint timings beside RK multinomial timings; that comparison
 did not isolate compiler overhead. The sampler families are now separate.
+
+## Motorcycle HSGP throughput
+
+The same multinomial loop also runs the exact BRM motorcycle HSGP density from
+ReactiveKernels' [motorcycle HSGP page](https://nsiccha.github.io/ReactiveKernels.jl/dev/brm-hsgp).
+Native uses prepared Enzyme gradients. The historical Reactant column was
+measured with the transpiler's since-removed Reactant backend, which compiled
+differentiation together with momentum refreshes, leapfrog integration, and
+multinomial proposal selection, removing the standalone gradient-call boundary
+from every leapfrog step. Both backends use 16 leapfrog steps per transition
+and step size 0.03.
+
+Times below are warmed median **microseconds per transition**, from nine
+batches on CPU6 of the shared host. The bracketed values are observed minimum
+and maximum, not confidence intervals. Compilation garbage is collected once;
+at least one second and three batches of additional warmup precede timing.
+Each prepared-program call preserves its input state and returns final output
+snapshots. Those wrapper costs are timed; Reactant synchronized once per batch.
+
+```@eval
+using Markdown, TOML
+receipts = Dict(backend => TOML.parsefile(joinpath(@__DIR__, "..", "..",
+    "benchmark", "receipts", "brm-hsgp-hmc-$backend-v1.toml"))
+    for backend in ("native", "reactant"))
+rows = ["| Frame | Transitions/batch | Native + Enzyme (μs) | Reactant + Enzyme, removed path (μs) | Native / Reactant |",
+        "|---|---:|---:|---:|---:|"]
+for (frame, label) in (("noncentered", "NCP"), ("partial", "Selected partial")), t in (4, 100, 1000)
+    measured = [receipts[b]["frames"][frame]["results"][string(t)] for b in ("native", "reactant")]
+    format(m) = string(round(m["median_us_per_transition"]; digits=2), " [",
+        round(minimum(m["raw_batch_seconds"]) * 1e6 / t; digits=2), "–",
+        round(maximum(m["raw_batch_seconds"]) * 1e6 / t; digits=2), "]")
+    ratio = round(measured[1]["median_us_per_transition"] / measured[2]["median_us_per_transition"]; digits=2)
+    push!(rows, "| $label | $t | $(format(measured[1])) | $(format(measured[2])) | $(ratio)× |")
+end
+Markdown.parse(join(rows, "\n"))
+```
+
+At 1,000 transitions, Reactant was about 2.3× faster in both frames. The shared
+host produced substantial variation, so these results support the throughput
+advantage more strongly than a precise scaling curve. First HMC preparation
+took 14.75 s native and 66.74 s Reactant, in addition to density/AD preparation
+and the first native gradient. Subsequent preparations benefited from compiler
+initialization. Raw timings and all preparation stages are in the
+[full HMC report](https://github.com/nsiccha/ReactiveKernelMethods.jl/blob/main/benchmark/brm_hsgp/HMC.md).
+
+The density retains `(q,c)` inputs and folds data-only transformations once;
+the sampler holds centeredness fixed in its callback context. Both backends
+start at posterior column 5,000 and use the same frame-specific diagonal mass,
+the inverse coordinate variance of the supplied 10,000 draws. This fixed mass
+is posterior-informed benchmark setup. All 108 timed batches and 48 continued
+batches ended at finite, moved positions with finite densities. Different RNG
+engines are used; trajectories are not required to match.
+
+This measures fixed-work HMC throughput. Adaptation, history storage, and ESS
+are outside the measurement, so the timing ratio is not an effective-samples
+ratio. The [benchmark README](https://github.com/nsiccha/ReactiveKernelMethods.jl/blob/main/benchmark/brm_hsgp/README.md)
+gives the runner and its environment.
 
 ## Generated execution and compilation cost
 

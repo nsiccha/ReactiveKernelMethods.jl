@@ -24,3 +24,12 @@ this file. An entry that breaks something a dependant relies on says
   `ReactiveKernelsStreamingStats` and `ReactiveKernelsHMCDiagnostics` (same
   names and UUIDs), with the ReactiveHMC, NUTS, WALNUTS, Pathfinder and nutpie
   corpora, benchmarks, receipts and documentation pages.
+- The nested package `ReactiveKernelsHMCExamples`: `ReactiveHMCExamples` (the
+  ReactiveHMC.jl phase-point and integrator ports, formerly in
+  `ReactiveKernelsCompatibilityExamples`), `HMCExample` (the scalar HMC
+  transition batched through `replica`, formerly in
+  `ReactiveKernelsKernelExamples`) and `ReactiveHMCArtifacts`, the ReactiveHMC
+  half of `CompatibilityArtifacts`.
+- The motorcycle HSGP HMC driver (`benchmark/brm_hsgp/hmc.jl`), its report and
+  receipts, and the historical matched-T HMC receipts, which leave
+  ReactiveKernels with its sampler code.

@@ -1,5 +1,5 @@
 using ReactiveKernels
-using ReactiveKernelsCompatibilityExamples: ReactiveHMCExamples
+using ReactiveKernelsHMCExamples: ReactiveHMCExamples
 using Test
 import TOML
 

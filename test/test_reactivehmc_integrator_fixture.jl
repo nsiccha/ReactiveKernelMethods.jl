@@ -1,7 +1,7 @@
 using LinearAlgebra
 using ReactiveKernels
 using ReactiveKernelMethods
-using ReactiveKernelsCompatibilityExamples: ReactiveHMCExamples
+using ReactiveKernelsHMCExamples: ReactiveHMCExamples
 using Test
 import TOML
 

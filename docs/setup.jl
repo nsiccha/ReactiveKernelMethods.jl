@@ -41,11 +41,11 @@ Pkg.activate(@__DIR__)
 include(joinpath(RK, "deps", "source_dependencies.jl"))
 Pkg.develop([PackageSpec[
     PackageSpec(path = RK),
-    PackageSpec(path = joinpath(RK, "packages", "ReactiveKernelsCompatibilityExamples")),
     PackageSpec(path = ROOT),
     PackageSpec(path = joinpath(ROOT, "packages", "ReactiveKernelsNUTSExamples")),
     PackageSpec(path = joinpath(ROOT, "packages", "ReactiveKernelsStreamingStats")),
     PackageSpec(path = joinpath(ROOT, "packages", "ReactiveKernelsHMCDiagnostics")),
+    PackageSpec(path = joinpath(ROOT, "packages", "ReactiveKernelsHMCExamples")),
     [pinned_checkout(pin...) for pin in PINS]...,
 ]; rk_source_dependencies(; project = joinpath(RK, "Project.toml"))])
 Pkg.instantiate()

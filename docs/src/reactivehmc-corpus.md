@@ -46,7 +46,7 @@ with Gaussian and relativistic kinetic energy. Every panel executes an actual
 renders that same kernel's selected `Plan` as the Compute DAG.
 
 Open **Raw input** for the exact source extracted from
-[`packages/ReactiveKernelsCompatibilityExamples/src/preexisting_reactivehmc.jl`](https://github.com/nsiccha/ReactiveKernels.jl/blob/main/packages/ReactiveKernelsCompatibilityExamples/src/preexisting_reactivehmc.jl).
+[`packages/ReactiveKernelsHMCExamples/src/preexisting_reactivehmc.jl`](https://github.com/nsiccha/ReactiveKernelMethods.jl/blob/main/packages/ReactiveKernelsHMCExamples/src/preexisting_reactivehmc.jl).
 The two kinetic variants deliberately share authored source but have distinct
 captured callable/scalar authorities and executable plans. Each Raw input pane
 also contains the exact constructor, `prepare`, and call expression that produced

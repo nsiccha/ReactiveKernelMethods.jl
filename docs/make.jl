@@ -1,5 +1,5 @@
 using Documenter, DocumenterVitepress, ReactiveKernels, ReactiveKernelMethods
-using ReactiveKernelsCompatibilityExamples
+using ReactiveKernelsHMCExamples
 using ReactiveKernelsHMCDiagnostics
 using ReactiveKernelsNUTSExamples
 using ReactiveKernelsStreamingStats
