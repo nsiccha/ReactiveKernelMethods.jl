@@ -1,0 +1,8 @@
+Manifest.toml
+Manifest-v*.toml
+.rk-deps/
+/docs/.docs-deps/
+/docs/build/
+/docs/node_modules/
+/docs/package-lock.json
+*.cov
