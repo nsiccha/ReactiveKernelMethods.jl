@@ -1,6 +1,7 @@
 module MutationProfileBGenericControl
 
 using ReactiveKernels
+using ReactiveKernelMethods: @kernel
 using ReactiveKernelMethods
 using Random
 

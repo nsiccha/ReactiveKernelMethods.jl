@@ -11,6 +11,7 @@ module ReactiveHMCHMCFixture
 using LinearAlgebra
 using Random
 using ReactiveKernels
+using ReactiveKernelMethods: @kernel, copy!!
 
 @kernel hmc_state(
     init;

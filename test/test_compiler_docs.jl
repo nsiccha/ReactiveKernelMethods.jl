@@ -36,6 +36,10 @@ _methods_docs_lf(text) = replace(text, "\r\n" => "\n", "\r" => "\n")
         @test occursin(marker, nuts_reactant)
     end
     @test !occursin("adaptive NUTS remains CPU-only", readme)
+    # Stateful kernels are authored with this package's `@kernel`, imported
+    # explicitly because ReactiveKernels exports its own.
+    @test occursin("using ReactiveKernelMethods: @kernel", page)
+    @test occursin("using ReactiveKernelMethods: @kernel", readme)
     @test !occursin("Adaptive NUTS is currently a CPU sampler", nuts)
 
     for heading in (

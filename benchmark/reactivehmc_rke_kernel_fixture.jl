@@ -13,6 +13,7 @@
 module ReactiveHMCRKEFixture
 
 using ReactiveKernels
+using ReactiveKernelMethods: @kernel
 
 @kernel rke(lambertw; m=1.0, c=1.0) = begin
     c1 = m*c^2

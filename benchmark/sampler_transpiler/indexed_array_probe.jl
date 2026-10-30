@@ -1,4 +1,5 @@
 using ReactiveKernels,Random
+using ReactiveKernelMethods: @kernel
 using ReactiveKernelMethods.NativeSlotCompiler: fast_native_factory,compile_native_slots,
     slot_chain,slotplan,slotfields
 const RK=ReactiveKernels

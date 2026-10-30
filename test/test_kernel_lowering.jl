@@ -174,8 +174,8 @@ end
 @testset "lowering — registered step_f -> leapfrog! STATIC INLINE (consume factory field_regs)" begin
     # the factory's resolved field_regs map (I CONSUME it — never re-resolve a global). step_f binds to
     # the registered leapfrog! kernel; stats_f is the optional no-effect (`nothing`) callable.
-    field_regs = Dict{Symbol,Union{RK._KernelRegistration,Nothing}}(
-        :step_f => RK.kernel_registration(_LwLF),
+    field_regs = Dict{Symbol,Union{RKM._KernelRegistration,Nothing}}(
+        :step_f => RKM.kernel_registration(_LwLF),
         :stats_f => nothing,
     )
     reg = RKM._l_resolve_field_reg(:step_f, field_regs)
@@ -194,7 +194,7 @@ end
     @test isempty(RKM.lower_registered_call(statsreg, _LwPP, fwd; entry_current = RKM._l_all_produced(fwd)))
     # a REQUIRED unregistered callable is a hard reject at the lowering boundary
     @test_throws RKM._LLowerReject RKM._l_resolve_field_reg(:stats_f, field_regs)   # required, but nothing
-    bad = Dict{Symbol,Union{RK._KernelRegistration,Nothing}}()
+    bad = Dict{Symbol,Union{RKM._KernelRegistration,Nothing}}()
     @test_throws RKM._LLowerReject RKM._l_resolve_field_reg(:step_f, bad)           # no entry at all
 end
 
@@ -254,7 +254,7 @@ end
 @testset "composition — inline sibling/registered leaf (no residual call, path-threaded)" begin
     # inlining step_f(ep) at the fwd endpoint: the composed body IS leapfrog!'s leaf schedule at (:fwd,);
     # NO residual step_f/leapfrog call node remains — the schedule is the effect.
-    reg = RK.kernel_registration(_LwLF)
+    reg = RKM.kernel_registration(_LwLF)
     fwd = _pg(_LwPP; path = (:fwd,))
     leaf = RKM.lower_registered_call(reg, _LwPP, fwd; entry_current = RKM._l_all_produced(fwd))
     inl = RKM._l_inline(:step_f, (:fwd,), leaf)

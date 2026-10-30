@@ -5,6 +5,7 @@ using HTMX: h
 using HTMXObjects: sortable_table, sortable_table_js
 using Markdown
 using ReactiveKernels
+using ReactiveKernelMethods: @kernel
 using TOML
 
 # Result renderers for the moved sampler pages, with the shared docs display

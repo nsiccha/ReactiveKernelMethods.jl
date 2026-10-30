@@ -12,7 +12,7 @@ _normalize_source_newlines(source) =
 
 @testset "ReactiveHMC fixed-capacity statistics kernel source contract" begin
     skeleton = RHMC_STATISTICS.statistics_state
-    registration = ReactiveKernels.kernel_registration(skeleton)
+    registration = ReactiveKernelMethods.kernel_registration(skeleton)
     @test registration.kind == :object_kernel
     @test ReactiveKernels.kernel_port_names(skeleton) == (
         :positions, :gradients, :dhams, :pots, :idxs,

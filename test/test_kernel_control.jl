@@ -3,6 +3,7 @@
 # onto syntax's approved seam. Each @kernel adversary lives in its own module (no global collision); each
 # proves correctness + warmed exact 0-B + @inferred, and the loop adversary also proves LLVM no-Box.
 using ReactiveKernels, Test, InteractiveUtils
+using ReactiveKernelMethods: @kernel
 import ReactiveKernelMethods
 const RKC = ReactiveKernels
 
@@ -13,6 +14,7 @@ mutable struct _CtlAcc;   acc::Int; end
 
 module _CtlMS  # mutual+self recursion + acyclic-inlined base
   using ReactiveKernels
+  using ReactiveKernelMethods: @kernel
   using ReactiveKernelMethods
   @kernel adv(s;) = begin
     ping!(k) = begin k <= 0 && return done!(__self__); pong!(__self__, k-1); pong!(__self__, k-1) end
@@ -22,6 +24,7 @@ module _CtlMS  # mutual+self recursion + acyclic-inlined base
 end
 module _CtlEarly  # inlined helper EARLY-returns; caller writes AFTER (callee-return continuation)
   using ReactiveKernels
+  using ReactiveKernelMethods: @kernel
   using ReactiveKernelMethods
   @kernel adv(s;) = begin
     ping!(k) = begin
@@ -35,6 +38,7 @@ module _CtlEarly  # inlined helper EARLY-returns; caller writes AFTER (callee-re
 end
 module _CtlSparse  # sparse decl ordinals: SCC = decls [2,4], acyclic before/between/after
   using ReactiveKernels
+  using ReactiveKernelMethods: @kernel
   using ReactiveKernelMethods
   @kernel adv(s;) = begin
     pre!(z) = begin s.count = s.count + 0 end
@@ -46,6 +50,7 @@ module _CtlSparse  # sparse decl ordinals: SCC = decls [2,4], acyclic before/bet
 end
 module _CtlLoop  # SUSPENDING for-loop: loop var i is a cross-suspension local (read after the SCC call)
   using ReactiveKernels
+  using ReactiveKernelMethods: @kernel
   using ReactiveKernelMethods
   @kernel adv(s;) = begin
     ping!(k) = begin k <= 0 && return done!(__self__); pong!(__self__, k-1) end
@@ -56,6 +61,7 @@ module _CtlLoop  # SUSPENDING for-loop: loop var i is a cross-suspension local (
 end
 module _CtlLoopB  # SUSPENDING for-loop with BREAK
   using ReactiveKernels
+  using ReactiveKernelMethods: @kernel
   using ReactiveKernelMethods
   @kernel adv(s;) = begin
     ping!(k) = begin k <= 0 && return done!(__self__); pong!(__self__, k-1) end
@@ -66,6 +72,7 @@ module _CtlLoopB  # SUSPENDING for-loop with BREAK
 end
 module _CtlWhile  # SUSPENDING while-loop + continue; local counter i is a cross-suspension local
   using ReactiveKernels
+  using ReactiveKernelMethods: @kernel
   using ReactiveKernelMethods
   @kernel adv(s;) = begin
     ping!(k) = begin k <= 0 && return done!(__self__); pong!(__self__, k-1) end
@@ -84,6 +91,7 @@ module _CtlWhile  # SUSPENDING while-loop + continue; local counter i is a cross
 end
 module _CtlNative  # ACYCLIC helper with a NON-suspending native for-loop (inlined natively)
   using ReactiveKernels
+  using ReactiveKernelMethods: @kernel
   using ReactiveKernelMethods
   @kernel adv(s;) = begin
     ping!(k) = begin k <= 0 && return reset!(__self__); pong!(__self__, k-1) end

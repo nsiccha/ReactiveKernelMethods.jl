@@ -11,17 +11,19 @@ using LogExpFunctions
 using Random
 using ReactiveKernels
 using ReactiveKernelMethods
+using ReactiveKernelMethods: @kernel
 
 # The sealed exemplar exercises compiler internals as an acceptance client. Bind
 # those seams (ReactiveKernels' and ReactiveKernelMethods') in this package's
 # namespace instead of including source into either module. Explicit imports also permit the deliberately narrow
 # method extensions used by the external runtime.
-import ReactiveKernels: KernelObject, _CapturedCalleeRef, _KernelRegistration,
-    _Mode2KernelSkeleton, _StatefulKernelSkeleton, _copy_slot_value, _copy_slot_value!,
-    _kernel_effect_callee_domain_ok, _kernel_primitive_effect,
-    _kernel_resolve_captured_ref, _prepare_reactive, _slot_index, code_expr,
+import ReactiveKernels: _copy_slot_value, _copy_slot_value!, _prepare_reactive,
+    _slot_index, code_expr, mutate!, plan, reactive_program, valtype
+import ReactiveKernelMethods: KernelObject, _CapturedCalleeRef, _KernelRegistration,
+    _Mode2KernelSkeleton, _StatefulKernelSkeleton, _kernel_effect_callee_domain_ok,
+    _kernel_primitive_effect, _kernel_resolve_captured_ref,
     kernel_builtin_primitive_domain_ok, kernel_pure_primitive_domain_ok, kernel_module,
-    kernel_rebound, kernel_token, mutate!, plan, reactive_program, valtype
+    kernel_rebound, kernel_token
 import ReactiveKernelMethods: MethodIR, MethodId, TBranch, TCall, TGoto, TRet,
     _BlockExpr, _Break, _Call, _CallExpr, _CanonOwned, _CanonShared, _Comparison,
     _Continue, _CtrlFrame, _ExprStmt, _ExtRef, _FieldCall, _For, _FormalRef,

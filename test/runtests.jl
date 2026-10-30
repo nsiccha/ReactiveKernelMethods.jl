@@ -20,6 +20,7 @@ end
 
 using ReactiveKernels
 using ReactiveKernelMethods
+using ReactiveKernelMethods: @kernel
 import ReactiveKernelsNUTSExamples
 using Test
 
@@ -28,6 +29,7 @@ const _GROUPS = (
         "test_changelog.jl",
         "test_runtests_selector.jl",
         "test_markers.jl",
+        "test_kernel_stateful.jl",
         "test_kernel_methodir.jl",
         "test_kernel_factory.jl",
         "test_kernel_lowering.jl",

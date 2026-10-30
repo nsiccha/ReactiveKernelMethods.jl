@@ -3,6 +3,7 @@ using LinearAlgebra
 using Random
 import TOML
 import ReactiveKernels as RK
+using ReactiveKernelMethods: @kernel, copy!!
 import ReactiveKernelMethods
 const RKM = ReactiveKernelMethods
 import ReactiveKernelsNUTSExamples as NEX
@@ -111,6 +112,7 @@ end
 
 module _MutationProfileBFormalProbe
 using ReactiveKernels
+using ReactiveKernelMethods: @kernel, copy!!
 using ReactiveKernelMethods
 
 @kernel formal_assignment_probe(seed) = begin
@@ -504,7 +506,7 @@ end
 
 function _mpb_nuts_pf()
     RKM._prepare_factory(_MPB_NUTS.euclidean_phasepoint,
-                        RK.kernel_registration(_MPB_NUTS.leapfrog!))
+                        RKM.kernel_registration(_MPB_NUTS.leapfrog!))
 end
 
 function _mpb_nuts_values(pf, ::Type{T}) where {T}

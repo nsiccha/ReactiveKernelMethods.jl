@@ -87,7 +87,7 @@ end
          (:pot_f, :grad_f, :premetric_f, :premetric_grad_f,
           :softabs_geometry_f)),
     )
-    registration = ReactiveKernels.kernel_registration(
+    registration = ReactiveKernelMethods.kernel_registration(
         ReactiveHMCIntegratorFixture.generalized_leapfrog!,
     )
     required = Set((:pos, :mom, :dham_dpos, :dham_dmom, :ham))

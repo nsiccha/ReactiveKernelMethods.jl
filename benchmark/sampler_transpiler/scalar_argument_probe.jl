@@ -1,6 +1,7 @@
 # A nonsampler consumer of the same finite MethodIR compiler. The native
 # lowering checks the source's closed-form result.
 using ReactiveKernels
+using ReactiveKernelMethods: @kernel
 using ReactiveKernelMethods.NativeSlotCompiler:
     fast_native_factory,compile_native_slots,slot_chain,slotplan,slotfields
 const RK=ReactiveKernels

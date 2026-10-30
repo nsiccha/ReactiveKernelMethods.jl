@@ -1,5 +1,6 @@
 using LinearAlgebra
 using ReactiveKernels
+using ReactiveKernelMethods: @kernel
 using ReactiveKernelMethods
 using ReactiveKernelsHMCExamples: ReactiveHMCExamples
 using Test
@@ -14,6 +15,7 @@ const RHMC_INTEGRATORS = ReactiveHMCIntegratorFixture
 
 module _IntegratorCompilerEndpoint
 using ReactiveKernels
+using ReactiveKernelMethods: @kernel
 using ReactiveKernelMethods
 
 @kernel endpoint(pos::Vector{Float64}, mom::Vector{Float64}) = begin
@@ -115,9 +117,9 @@ end
 end
 
 @testset "ReactiveHMC integrator source and independent receipt" begin
-    generalized = ReactiveKernels.kernel_registration(
+    generalized = ReactiveKernelMethods.kernel_registration(
         RHMC_INTEGRATORS.generalized_leapfrog!)
-    midpoint = ReactiveKernels.kernel_registration(
+    midpoint = ReactiveKernelMethods.kernel_registration(
         RHMC_INTEGRATORS.implicit_midpoint!)
     @test (generalized.kind, generalized.subject, generalized.write_roots) ==
           (:free_method, :phasepoint, (:mom, :pos))

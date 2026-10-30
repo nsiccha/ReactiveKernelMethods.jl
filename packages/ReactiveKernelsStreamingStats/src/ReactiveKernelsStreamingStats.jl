@@ -1,6 +1,7 @@
 module ReactiveKernelsStreamingStats
 
 using ReactiveKernels
+using ReactiveKernelMethods: @kernel
 using ReactiveKernelMethods
 using Statistics
 

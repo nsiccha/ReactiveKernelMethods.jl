@@ -2,6 +2,7 @@ module PathfinderKernelAuthoringFixture
 
 using LinearAlgebra
 using ReactiveKernels
+using ReactiveKernelMethods: @kernel
 
 export PATHFINDER_CANDIDATE, PATHFINDER_OUTPUTS, pathfinder_candidate
 export pathfinder_fixture_inputs, run_pathfinder_fixture, run_single_path

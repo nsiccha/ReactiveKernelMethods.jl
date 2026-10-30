@@ -1,5 +1,6 @@
 module PositionMultinomialHMCAuthoring
 using ReactiveKernels, Random, LinearAlgebra, LogExpFunctions
+using ReactiveKernelMethods: @kernel
 
 # Only the selected position is retained between transitions. Momentum is
 # refreshed on the next transition; this kernel does not return the selected

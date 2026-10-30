@@ -10,7 +10,7 @@ module _NativeNutsFix2
 end
 
 _native_pf() = RKM._prepare_factory(_NativeNutsFix.euclidean_phasepoint,
-                                    RK.kernel_registration(_NativeNutsFix.leapfrog!))
+                                    RKM.kernel_registration(_NativeNutsFix.leapfrog!))
 function _native_vals(pf,T;metric=T[2 0;0 2])
     P=RKM.kernel_prepared_plan(pf); m=metric; d=Dict{Int,Any}()
     for s in RKM.kernel_plan_slots(P)
@@ -257,7 +257,7 @@ end
             @test _native_alloc(Cn.root!,fn,Cn.scratch,rg,Val(64)) == 0
             @test _native_alloc(Cn.root!,fn,Cn.scratch,rg,Val(256)) == 0
         end
-        owner=RK.kernel_token(_NativeNutsFix.nuts_state)
+        owner=RKM.kernel_token(_NativeNutsFix.nuts_state)
         sampler=ReactiveKernelsNUTSExamples.nuts_sampler(Val(owner),Val(Cn.RootToken),fn,Cn.root!,Cn.scratch)
         @test _NativeNutsFix.nuts!!(sampler;rng=Random.Xoshiro(3)) === sampler
         @inferred _NativeNutsFix.nuts!!(sampler;rng=Random.Xoshiro(4))
@@ -290,7 +290,7 @@ end
 
 @testset "native NUTS — two owner tokens interleave without metadata collision" begin
     p1=_native_pf()
-    p2=RKM._prepare_factory(_NativeNutsFix2.euclidean_phasepoint,RK.kernel_registration(_NativeNutsFix2.leapfrog!))
+    p2=RKM._prepare_factory(_NativeNutsFix2.euclidean_phasepoint,RKM.kernel_registration(_NativeNutsFix2.leapfrog!))
     f1=_native_frame(p1,Float64,3)
     # The second fixture has the same source shape but a distinct definition token; construct with its own helpers.
     P2=RKM.kernel_prepared_plan(p2); m=[2.0 0;0 2.0]; d=Dict{Int,Any}()
@@ -311,8 +311,8 @@ end
 
 @testset "native NUTS — registry-free total type-tree encoder" begin
     irs = RKM.method_irs(_NativeNutsFix.nuts_state)
-    E = ReactiveKernelsNUTSExamples._native_encode_program(irs, Nothing, RK.kernel_token(_NativeNutsFix.nuts_state),
-                                  RK.kernel_module(_NativeNutsFix.nuts_state))
+    E = ReactiveKernelsNUTSExamples._native_encode_program(irs, Nothing, RKM.kernel_token(_NativeNutsFix.nuts_state),
+                                  RKM.kernel_module(_NativeNutsFix.nuts_state))
     @test E.program <: ReactiveKernelsNUTSExamples._NativeProgram
     @test ReactiveKernelsNUTSExamples._native_program_node_count(E.program) == 715
     @test Tuple(ir.id.decl for ir in irs) == (1,2,3,4,5,6,7,8,9,10)
@@ -321,12 +321,12 @@ end
            :step!, :flip!, :flip_neg!, :finish!, :start!)
     @test length(E.refs) == length(E.callees) == length(E.registrations)
     @test length(E.refs) == 17
-    @test all(r -> r isa RK._CapturedCalleeRef, E.refs)
+    @test all(r -> r isa RKM._CapturedCalleeRef, E.refs)
     @test !any(v -> v isa Dict || v isa Set || v isa Base.RefValue, E.callees)
     # Re-encoding one definition is deterministic and yields the identical program/callee tuple types.
     E2 = ReactiveKernelsNUTSExamples._native_encode_program(RKM.method_irs(_NativeNutsFix.nuts_state), Nothing,
-                                   RK.kernel_token(_NativeNutsFix.nuts_state),
-                                   RK.kernel_module(_NativeNutsFix.nuts_state))
+                                   RKM.kernel_token(_NativeNutsFix.nuts_state),
+                                   RKM.kernel_module(_NativeNutsFix.nuts_state))
     @test E2.program === E.program
     @test typeof(E2.callees) === typeof(E.callees)
     # Independent raw-vs-type semantic fingerprints pin every load-bearing path/target/callee/default.
@@ -334,8 +334,8 @@ end
           ReactiveKernelsNUTSExamples._native_raw_program_fingerprint(irs)
 
     stats = only(RKM.method_irs(_NativeNutsFix.nuts_stats!))
-    ES = ReactiveKernelsNUTSExamples._native_encode_program(irs,Nothing,RK.kernel_token(_NativeNutsFix.nuts_state),
-        RK.kernel_module(_NativeNutsFix.nuts_state);stats_ir=stats,stats_produced=(1,3))
+    ES = ReactiveKernelsNUTSExamples._native_encode_program(irs,Nothing,RKM.kernel_token(_NativeNutsFix.nuts_state),
+        RKM.kernel_module(_NativeNutsFix.nuts_state);stats_ir=stats,stats_produced=(1,3))
     @test !(ReactiveKernelsNUTSExamples._native_program_parts(ES.program).stats <: ReactiveKernelsNUTSExamples._NNNoStats)
     @test ReactiveKernelsNUTSExamples._native_program_fingerprint(ES.program,ES.refs,ES.registrations) ==
           ReactiveKernelsNUTSExamples._native_raw_program_fingerprint(irs;stats_ir=stats)
@@ -362,7 +362,7 @@ end
         elseif x isa RKM._MExpr || x isa RKM._MStmt; foreach(f->findreg(getfield(x,f)),fieldnames(typeof(x))) end
     end
     foreach(ir->findreg(ir.body),irs); x=found[]
-    badref=RK._CapturedCalleeRef(GlobalRef(@__MODULE__,:identity),nothing)
+    badref=RKM._CapturedCalleeRef(GlobalRef(@__MODULE__,:identity),nothing)
     bad=RKM._RegisteredCall(badref,x.registration,false,x.args,x.kw,x.broadcast)
     @test_throws ReactiveKernelsNUTSExamples._NativeEncodeReject ReactiveKernelsNUTSExamples._native_encode(bad,b)
 end
@@ -380,14 +380,14 @@ end
     irs[stepidx] = RKM.MethodIR(step.id,step.self,step.formals,badbody,step.control,step.effects,
         step.resolution_deps,step.kind,step.ok,step.reason,step.signature)
     @test_throws ReactiveKernelsNUTSExamples._NativeEncodeReject ReactiveKernelsNUTSExamples._native_encode_program(irs,Nothing,
-        RK.kernel_token(_NativeNutsFix.nuts_state),RK.kernel_module(_NativeNutsFix.nuts_state))
+        RKM.kernel_token(_NativeNutsFix.nuts_state),RKM.kernel_module(_NativeNutsFix.nuts_state))
 
     irs2 = collect(RKM.method_irs(_NativeNutsFix.nuts_state)); firstir=irs2[1]; id=firstir.id
     rootid=RKM.MethodId(:step!,id.decl,id.npos_req,id.npos_opt,id.kw_req,id.kw_opt,id.argtypes,id.wheres)
     irs2[1]=RKM.MethodIR(rootid,firstir.self,firstir.formals,firstir.body,firstir.control,firstir.effects,
         firstir.resolution_deps,firstir.kind,firstir.ok,firstir.reason,firstir.signature)
     @test_throws ReactiveKernelsNUTSExamples._NativeEncodeReject ReactiveKernelsNUTSExamples._native_encode_program(irs2,Nothing,
-        RK.kernel_token(_NativeNutsFix.nuts_state),RK.kernel_module(_NativeNutsFix.nuts_state))
+        RKM.kernel_token(_NativeNutsFix.nuts_state),RKM.kernel_module(_NativeNutsFix.nuts_state))
 end
 
 
@@ -468,7 +468,7 @@ end
                                   _NativeNutsFix.nuts!!,fg)
         oracle=_generic_diag_native_root(Cg)
         @test oracle.replacements == 3
-        generic=ReactiveKernelsNUTSExamples.nuts_sampler(Val(RK.kernel_token(_NativeNutsFix.nuts_state)),Val(Cg.RootToken),
+        generic=ReactiveKernelsNUTSExamples.nuts_sampler(Val(RKM.kernel_token(_NativeNutsFix.nuts_state)),Val(Cg.RootToken),
                                 fg,oracle.root,())
         rf=Random.Xoshiro(71); rg=Random.Xoshiro(71); ff=ReactiveKernelsNUTSExamples.nuts_sealed_frame(fast)
         for _ in 1:80
@@ -506,8 +506,8 @@ end
     h=getfield(k,:handles); frame=getfield(k,:state)
     @test fieldcount(typeof(cert)) == 0
     @test cp.mode === :production
-    @test cp.owner === RK.kernel_token(_NativeNutsFix.nuts_state) === RK.kernel_token(k)
-    @test cp.root_token === RK.kernel_token(_NativeNutsFix.nuts!!)
+    @test cp.owner === RKM.kernel_token(_NativeNutsFix.nuts_state) === RKM.kernel_token(k)
+    @test cp.root_token === RKM.kernel_token(_NativeNutsFix.nuts!!)
     @test cp.plan === typeof(RKM.kernel_prepared_plan(pf))
     @test cp.plan_key === RKM.kernel_plan_key(RKM.kernel_prepared_plan(pf))
     @test cp.program <: ReactiveKernelsNUTSExamples._NativeProgram
@@ -536,7 +536,7 @@ end
     legacy_frame=_native_frame(pf,Float64,5)
     control=ReactiveKernelsNUTSExamples.compile_nuts(pf,_NativeNutsFix.nuts_state,_NativeNutsFix.refresh_momentum!!,
                             _NativeNutsFix.nuts!!,legacy_frame)
-    legacy=ReactiveKernelsNUTSExamples.nuts_sampler(Val(RK.kernel_token(_NativeNutsFix.nuts_state)),Val(control.RootToken),
+    legacy=ReactiveKernelsNUTSExamples.nuts_sampler(Val(RKM.kernel_token(_NativeNutsFix.nuts_state)),Val(control.RootToken),
                            legacy_frame,control.root!,control.scratch)
     @test _NativeNutsFix.nuts!!(legacy;rng=Random.Xoshiro(2)) === legacy
     @test_throws ArgumentError ReactiveKernelsNUTSExamples.nuts_sealed_certificate(legacy)
@@ -547,18 +547,18 @@ end
     @test_throws MethodError ReactiveKernelsNUTSExamples.nuts_sealed_certificate(coordinated)
 
     # Detached root, root token, owner token, and frame/shared-metric authority each fail the one traversal.
-    RT=ReactiveKernelsNUTSExamples.nuts_handles_root_token(h); OT=RK.kernel_token(k)
+    RT=ReactiveKernelsNUTSExamples.nuts_handles_root_token(h); OT=RKM.kernel_token(k)
     badroot=Returns(nothing)
     hr=ReactiveKernelsNUTSExamples._NutsHandles(Val(RT),badroot,getfield(h,:scratch),frame,cert)
-    kr=RK.KernelObject{OT,typeof(frame),typeof(hr)}(frame,hr)
+    kr=RKM.KernelObject{OT,typeof(frame),typeof(hr)}(frame,hr)
     @test_throws ArgumentError ReactiveKernelsNUTSExamples.nuts_sealed_root(kr)
     ht=ReactiveKernelsNUTSExamples._NutsHandles(Val(:detached_root_token),getfield(h,:root),getfield(h,:scratch),frame,cert)
-    kt=RK.KernelObject{OT,typeof(frame),typeof(ht)}(frame,ht)
+    kt=RKM.KernelObject{OT,typeof(frame),typeof(ht)}(frame,ht)
     @test_throws ArgumentError ReactiveKernelsNUTSExamples.nuts_sealed_certificate(kt)
-    ko=RK.KernelObject{:detached_owner_token,typeof(frame),typeof(h)}(frame,h)
+    ko=RKM.KernelObject{:detached_owner_token,typeof(frame),typeof(h)}(frame,h)
     @test_throws ArgumentError ReactiveKernelsNUTSExamples.nuts_sealed_certificate(ko)
     frame2=_native_frame(pf,Float64,5)
-    kf=RK.KernelObject{OT,typeof(frame2),typeof(h)}(frame2,h)
+    kf=RKM.KernelObject{OT,typeof(frame2),typeof(h)}(frame2,h)
     @test_throws ArgumentError ReactiveKernelsNUTSExamples.nuts_sealed_metric(kf)
     good_step=getfield(frame,:step_f)
     wrong_step=RKM._prepare_callable(:step_f,
@@ -570,13 +570,13 @@ end
 
     # Same owner/root strings cannot hide a different Plan type inside the zero-field certificate.
     pf2=RKM._prepare_factory(_NativeNutsFix2.euclidean_phasepoint,
-                            RK.kernel_registration(_NativeNutsFix2.leapfrog!))
+                            RKM.kernel_registration(_NativeNutsFix2.leapfrog!))
     plan2=RKM.kernel_prepared_plan(pf2); q=typeof(cert).parameters
     BadCert=Core.apply_type(ReactiveKernelsNUTSExamples._NutsCertificate,q[1],q[2],q[3],typeof(plan2),
         RKM.kernel_plan_key(plan2),q[6],q[7],q[8],q[9],q[10],q[11],q[12],q[13],q[14],
         q[15],q[16],q[17])
     hc=ReactiveKernelsNUTSExamples._NutsHandles(Val(RT),getfield(h,:root),getfield(h,:scratch),frame,BadCert())
-    kc=RK.KernelObject{OT,typeof(frame),typeof(hc)}(frame,hc)
+    kc=RKM.KernelObject{OT,typeof(frame),typeof(hc)}(frame,hc)
     @test_throws ArgumentError ReactiveKernelsNUTSExamples.nuts_sealed_certificate(kc)
 
     @test_throws ArgumentError ReactiveKernelsNUTSExamples._native_nuts_certificate(Val(:instrumented),pf,
@@ -643,10 +643,10 @@ end
     coordinated=(root=ReactiveKernelsNUTSExamples.nuts_sealed_root(ki),scratch=ReactiveKernelsNUTSExamples.nuts_sealed_scratch(ki),
                  certificate=ReactiveKernelsNUTSExamples.nuts_sealed_certificate(ki))
     @test_throws MethodError ReactiveKernelsNUTSExamples.nuts_instrumented_counts(coordinated)
-    h=getfield(ki,:handles); sc2=deepcopy(getfield(h,:scratch)); OT=RK.kernel_token(ki)
+    h=getfield(ki,:handles); sc2=deepcopy(getfield(h,:scratch)); OT=RKM.kernel_token(ki)
     h2=ReactiveKernelsNUTSExamples._NutsHandles(Val(ReactiveKernelsNUTSExamples.nuts_handles_root_token(h)),getfield(h,:root),sc2,
                        getfield(h,:frame),getfield(h,:certificate))
-    k2=RK.KernelObject{OT,typeof(getfield(ki,:state)),typeof(h2)}(getfield(ki,:state),h2)
+    k2=RKM.KernelObject{OT,typeof(getfield(ki,:state)),typeof(h2)}(getfield(ki,:state),h2)
     @test_throws ArgumentError ReactiveKernelsNUTSExamples.nuts_instrumented_counts(k2)
     @test_throws ArgumentError getfield(h,:root)(getfield(h,:frame),sc2,Random.Xoshiro(1))
     @test !ReactiveKernelsNUTSExamples.nuts_instrumentation_equivalent(kp,kp)
@@ -655,7 +655,7 @@ end
     frame2=_native_frame(pf,Float64,5;stats=_NativeNutsFix.nuts_stats!)
     hf=ReactiveKernelsNUTSExamples._NutsHandles(Val(ReactiveKernelsNUTSExamples.nuts_handles_root_token(h)),getfield(h,:root),getfield(h,:scratch),
                        frame2,getfield(h,:certificate))
-    kf=RK.KernelObject{OT,typeof(frame2),typeof(hf)}(frame2,hf)
+    kf=RKM.KernelObject{OT,typeof(frame2),typeof(hf)}(frame2,hf)
     @test_throws ArgumentError ReactiveKernelsNUTSExamples.nuts_sealed_metric(kf)
 end
 

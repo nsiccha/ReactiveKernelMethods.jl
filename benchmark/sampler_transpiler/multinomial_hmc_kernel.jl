@@ -1,6 +1,7 @@
 module MultinomialHMCAuthoring
 
 using ReactiveKernels, Random, LinearAlgebra, LogExpFunctions
+using ReactiveKernelMethods: @kernel
 
 # A mathematical source consumer of the generic compiler. The initial point
 # lies uniformly among the L+1 trajectory positions. Streaming weighted

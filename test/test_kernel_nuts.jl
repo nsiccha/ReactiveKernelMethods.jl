@@ -13,7 +13,7 @@ module _NutsFix
 end
 
 # --- construction boilerplate (a prepared frame from the fixture's euclidean_phasepoint + leapfrog!) --------
-_nuts_pf() = RKM._prepare_factory(_NutsFix.euclidean_phasepoint, RK.kernel_registration(_NutsFix.leapfrog!))
+_nuts_pf() = RKM._prepare_factory(_NutsFix.euclidean_phasepoint, RKM.kernel_registration(_NutsFix.leapfrog!))
 function _nuts_mkvals(pf, T)
     PL = RKM.kernel_prepared_plan(pf); m = T[2 0; 0 2]; d = Dict{Int,Any}()
     for sl in RKM.kernel_plan_slots(PL)
@@ -38,7 +38,7 @@ _slot(pf, ep, f) = RKM._canon_slot(ep, RKM.kernel_plan_named_slot_val(RKM.kernel
 @testset "kernel_nuts — executable public root: real transition, result===state, epoch commit" begin
     pf = _nuts_pf(); frame = _nuts_frame(pf, Float64, 3)
     C = ReactiveKernelsNUTSExamples.compile_nuts(pf, _NutsFix.nuts_state, _NutsFix.refresh_momentum!!, _NutsFix.nuts!!, frame)
-    @test C.RootToken === RK.kernel_token(_NutsFix.nuts!!)
+    @test C.RootToken === RKM.kernel_token(_NutsFix.nuts!!)
     p0 = copy(_slot(pf, frame.init, :pos)); m0 = copy(_slot(pf, frame.init, :mom))
     r = C.root!(frame, C.scratch, Random.Xoshiro(1))
     @test r === frame                                          # authored return contract (result===state)
@@ -151,7 +151,7 @@ end
 # --- altered-root adversaries: a DRIFTED nuts!! MethodIR must be REJECTED (source authority, not hardcoded) --
 @testset "kernel_nuts — altered-root adversaries: drifted nuts!! is rejected (IR-derived, not hardcoded)" begin
     good = RKM.method_irs(_NutsFix.nuts!!)[1]
-    tok = RK.kernel_token(_NutsFix.refresh_momentum!!)
+    tok = RKM.kernel_token(_NutsFix.refresh_momentum!!)
     b = collect(good.body)
     # reconstruct the root IR from the real template, varying ONLY the body (immutable — rebuild all fields)
     mkroot(body) = RKM.MethodIR(good.id, good.self, good.formals, Tuple(body), good.control, good.effects,
@@ -173,7 +173,7 @@ end
 end
 
 @testset "kernel_nuts — END-TO-END callable nuts!!(sampler; rng): Mode-2 dispatch, loop 0-B, token/rng rejects" begin
-    OwnerToken = RK.kernel_token(_NutsFix.nuts_state)
+    OwnerToken = RKM.kernel_token(_NutsFix.nuts_state)
     for T in (Float64, Float32)
         pf = _nuts_pf()
         frame = ReactiveKernelsNUTSExamples._prepare_nuts_frame(pf, _nuts_mkvals(pf, T), 5;
@@ -183,7 +183,7 @@ end
         # both preserved into the concrete sampler type — the dispatch gate keys on RootToken, OwnerToken is free.
         @test OwnerToken !== C.RootToken
         sampler = ReactiveKernelsNUTSExamples.nuts_sampler(Val(OwnerToken), Val(C.RootToken), frame, C.root!, C.scratch)
-        @test RK.kernel_token(sampler) === OwnerToken                 # owner token preserved on the KernelObject
+        @test RKM.kernel_token(sampler) === OwnerToken                 # owner token preserved on the KernelObject
         # THE authored public call — the Mode-2 nuts!! skeleton IS the callable
         r = _NutsFix.nuts!!(sampler; rng = Random.Xoshiro(1))
         @test ReactiveKernelsNUTSExamples.nuts_sampler_frame(r) === frame                      # result === state
@@ -240,7 +240,7 @@ end
 end
 
 @testset "kernel_nuts — STABLE type identity: two same-input compiles give identical root/fn/scratch/sampler types" begin
-    OwnerToken = RK.kernel_token(_NutsFix.nuts_state)
+    OwnerToken = RKM.kernel_token(_NutsFix.nuts_state)
     pf = _nuts_pf()
     C1 = ReactiveKernelsNUTSExamples.compile_nuts(pf, _NutsFix.nuts_state, _NutsFix.refresh_momentum!!, _NutsFix.nuts!!, _nuts_frame(pf, Float64, 5))
     C2 = ReactiveKernelsNUTSExamples.compile_nuts(pf, _NutsFix.nuts_state, _NutsFix.refresh_momentum!!, _NutsFix.nuts!!, _nuts_frame(pf, Float64, 5))
@@ -461,7 +461,7 @@ end
     end
     module _CF; include(ENV["RK_DIAG_FIXTURE"]); end
     function _mk(T, metric)
-        pf = RKM._prepare_factory(_CF.euclidean_phasepoint, RK.kernel_registration(_CF.leapfrog!))
+        pf = RKM._prepare_factory(_CF.euclidean_phasepoint, RKM.kernel_registration(_CF.leapfrog!))
         PL = RKM.kernel_prepared_plan(pf); d = Dict{Int,Any}()
         for sl in RKM.kernel_plan_slots(PL)
             nm = String(sl.path[1])

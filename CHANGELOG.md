@@ -20,6 +20,16 @@ this file. An entry that breaks something a dependant relies on says
   `initial_transpiled_state`, `transpiled_endpoint`, `partial` and
   `PartialFunction`. Code that called them from `ReactiveKernels` loads
   `ReactiveKernelMethods` and calls them from there.
+- The stateful `@kernel` front end, moved out of ReactiveKernels with the
+  compiler. Its `@kernel` (imported explicitly:
+  `using ReactiveKernelMethods: @kernel`) builds method-bearing objects with the
+  frozen method and recipe source and the definition-time callee and type
+  snapshots, and builds free update methods (Mode 2), which ReactiveKernels'
+  `@kernel` now rejects; every other body expands as with ReactiveKernels'.
+  Its objects wrap a pure ReactiveKernels object skeleton, so their pure
+  endpoints work as before. With it come `copy!!`, `KernelObject`,
+  `KernelView`, the primitive effect registry and its domain contracts, and
+  the registered-kernel resolver (`kernel_registration`, `kernel_rebound`).
 - The nested packages `ReactiveKernelsNUTSExamples`,
   `ReactiveKernelsStreamingStats` and `ReactiveKernelsHMCDiagnostics` (same
   names and UUIDs), with the ReactiveHMC, NUTS, WALNUTS, Pathfinder and nutpie

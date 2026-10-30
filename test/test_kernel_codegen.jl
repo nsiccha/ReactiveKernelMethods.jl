@@ -3,6 +3,7 @@
 # retired with that scaffold on the 4c6ed92 seam; the generic schedule-MODEL tests live in
 # test_kernel_lowering.jl (no fake storage). This suite executes the REAL captured six-handle phasepoint.
 using ReactiveKernels, ReactiveKernelsNUTSExamples, Test, LinearAlgebra, Random
+using ReactiveKernelMethods: @kernel
 const RK = ReactiveKernels
 import ReactiveKernelMethods
 const RKM = ReactiveKernelMethods
@@ -13,6 +14,7 @@ const RKM = ReactiveKernelMethods
 # ============================================================================================
 module _PPFix
     using ReactiveKernels, LinearAlgebra
+    using ReactiveKernelMethods: @kernel
     using ReactiveKernelMethods
     @kernel euclidean_ep(grad_f, metric, pos, mom) = begin
         pot, dpot_dpos = grad_f(pos)
@@ -38,7 +40,7 @@ end
 
 using LinearAlgebra: cholesky, ldiv!, dot, logdet, Cholesky, I, PosDefException
 
-_pp_pf() = RKM._prepare_factory(_PPFix.euclidean_ep, RK.kernel_registration(_PPFix.leapfrog!))
+_pp_pf() = RKM._prepare_factory(_PPFix.euclidean_ep, RKM.kernel_registration(_PPFix.leapfrog!))
 # canonical id of a plan field by NAME; @node resolved by its gensym prefix.
 _pp_c(plan, name::Symbol) = only(s.canon for s in RKM.kernel_plan_slots(plan) if s.path[end] === name)
 _pp_node(plan) = only(unique(s.canon for s in RKM.kernel_plan_slots(plan) if startswith(String(s.path[end]), "##node")))
@@ -416,7 +418,7 @@ end
 const _FIXLF = _FixLF.leapfrog!
 
 @testset "executable leapfrog — REAL ccb35d3 fixture leapfrog! composed with prepared recompute (RK 08:42/08:45/08:51/08:59)" begin
-    pf = RKM._prepare_factory(_PPFix.euclidean_ep, RK.kernel_registration(_FIXLF)); plan = RKM.kernel_prepared_plan(pf)
+    pf = RKM._prepare_factory(_PPFix.euclidean_ep, RKM.kernel_registration(_FIXLF)); plan = RKM.kernel_prepared_plan(pf)
     hs = RKM.kernel_prepared_handles(pf)
     leaf = RKM.method_irs(_FIXLF)[1]
     @test length(RKM._exec_place_writes(leaf)) == 3               # half-kick / drift / half-kick
@@ -501,6 +503,7 @@ end
     # reject the emission once the authored qualifier resolves away from the captured registration.
     modx = Module(:LFQ)
     Core.eval(modx, :(using ReactiveKernels, LinearAlgebra))
+    Core.eval(modx, :(using ReactiveKernelMethods: @kernel))
     Core.eval(modx, :(Ops = Base))
     Core.eval(modx, :(@kernel leapfrog!(phasepoint; stepsize) = begin
         @. phasepoint.mom -= Ops.oftype(stepsize, 0.5) * stepsize * phasepoint.dham_dpos

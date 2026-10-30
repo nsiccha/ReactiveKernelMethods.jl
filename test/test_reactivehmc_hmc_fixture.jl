@@ -1,4 +1,5 @@
 using ReactiveKernels
+using ReactiveKernelMethods: @kernel, copy!!
 using ReactiveKernelMethods
 using Test
 using Random
@@ -27,7 +28,7 @@ function _rhmc_hmc_ir_nodes(value)
 end
 
 @testset "ReactiveHMC fixed-step HMC source and independent receipt" begin
-    registration = ReactiveKernels.kernel_registration(RHMC_HMC.hmc_state)
+    registration = ReactiveKernelMethods.kernel_registration(RHMC_HMC.hmc_state)
     @test registration.kind == :object_kernel
     @test isempty(registration.write_roots)
     @test ReactiveKernels.kernel_port_names(RHMC_HMC.hmc_state) ==
@@ -66,7 +67,7 @@ end
     @test length(randn_calls) == 1
     for call in (only(randexp_calls), only(randn_calls))
         effect = getfield(getfield(call, :registration), :primitive_effect)
-        @test effect isa ReactiveKernels._PrimitiveEffect
+        @test effect isa ReactiveKernelMethods._PrimitiveEffect
         @test getfield(effect, :kind) == :rng
         @test getfield(effect, :order) == :ordered
     end
@@ -94,7 +95,7 @@ end
     @test accepted_copy.expr isa ReactiveKernelMethods._RegisteredCall
     @test getfield(accepted_copy.expr.registration, :kind) == :intrinsic
     @test getfield(accepted_copy.expr.registration, :source) ==
-          ReactiveKernels.copy!!
+          ReactiveKernelMethods.copy!!
 
     source_path = joinpath(@__DIR__, "..", "benchmark",
                            "reactivehmc_hmc_kernel_fixture.jl")

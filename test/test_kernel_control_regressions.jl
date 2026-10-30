@@ -3,6 +3,7 @@
 # a discarded non-call return expression (commit e0393fc). Each asserts behavior that FAILS on the old code.
 using Test
 using ReactiveKernels
+using ReactiveKernelMethods: @kernel, copy!!
 import ReactiveKernelMethods
 const RKC = ReactiveKernels
 
@@ -149,6 +150,7 @@ end
 
 module _CtlGuardValue  # guard condition = acyclic helper whose trailing statement is a ternary
   using ReactiveKernels
+  using ReactiveKernelMethods: @kernel, copy!!
   using ReactiveKernelMethods
   @kernel adv(s;) = begin
     flip(v) = v > 0 ? true : v < -1

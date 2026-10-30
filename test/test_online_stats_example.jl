@@ -1,4 +1,5 @@
 using ReactiveKernels
+using ReactiveKernelMethods: @kernel
 using ReactiveKernelMethods
 import ReactiveKernelsHMCDiagnostics
 import ReactiveKernelsStreamingStats

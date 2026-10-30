@@ -1,8 +1,9 @@
 """
     ReactiveKernelMethods
 
-The iterative-method compiler for ReactiveKernels: it compiles stateful
-`@kernel` objects and free update methods into state machines (`compile_stateful`,
+The iterative-method compiler for ReactiveKernels: its `@kernel` (imported
+explicitly) builds stateful objects and free update methods, which it compiles
+into state machines (`compile_stateful`,
 `compile_state_transition`, `functionalize_stateful`), with effect ports,
 host-drained observations, functionalized randomness (`rng_provider`,
 `OrderedRNGReplay`) and the experimental captured-program interface
@@ -12,23 +13,20 @@ internals; ReactiveKernels does not depend on it.
 module ReactiveKernelMethods
 
 using ReactiveKernels
-# ReactiveKernels internals the compiler reads.
-import ReactiveKernels: _canon_int, _CapturedCalleeRef, _check_canon_ints,
-    kernel_callee_registrations, _kernel_dom_builtin, _kernel_dom_container,
-    _kernel_dom_diag, _kernel_dom_int_scalar, _kernel_dom_lmul_lhs,
-    _kernel_dom_num_array, _kernel_dom_num_matrix, _kernel_dom_num_scalar,
-    _kernel_dom_rng, _kernel_effect_callee_domain_ok, _kernel_formal_base_name,
-    _kernel_is_node_macro, kernel_methods, kernel_module, _kernel_peel_signature,
-    kernel_port_names, _kernel_pure_callee_domain_ok, _kernel_pure_primitive_value,
-    kernel_rebound, kernel_recipe_ast, kernel_registration, _kernel_resolve_binding,
-    _kernel_resolve_captured_ref, _kernel_signature_invoke, kernel_sourceop_form,
-    kernel_spec, kernel_subject, _kernel_thaw_ast, kernel_token,
-    kernel_type_authorities, kernel_write_roots, _KernelCallSignature, KernelObject,
-    _KernelRegistration, _KernelSignatureCallable, _KernelSourceOp,
-    _Mode2KernelSkeleton, _PrecompileWarmFunction, _PrimitiveEffect, rename,
-    _StatefulKernelSkeleton
+# ReactiveKernels internals the front end and the compiler read.
+import ReactiveKernels: _canon_int, _check_canon_ints, _kernel_body_has_methods,
+    _kernel_body_mutates_subject, _kernel_body_statements, _kernel_capture_child,
+    _kernel_definition_parts, _kernel_dot_root, _kernel_expand,
+    _kernel_is_assign_head, _kernel_is_bangbang_name, _kernel_is_node_macro,
+    _kernel_is_subject_place, _kernel_object_definition, _kernel_peel_signature,
+    _kernel_reconstruct, _kernel_resolve_binding, _kernel_signature_annotations,
+    _kernel_signature_invoke, _kernel_snapshot_port_names, _kernel_top_field,
+    _KernelCallSignature, _KernelSignatureCallable, _KernelSourceOp,
+    _PrecompileWarmFunction, kernel_endpoint_names, kernel_port_names,
+    kernel_sourceop_form, kernel_spec, rename
 using RuntimeGeneratedFunctions
 using LinearAlgebra
+import LogExpFunctions
 using Random
 RuntimeGeneratedFunctions.init(@__MODULE__)
 
@@ -40,6 +38,7 @@ end
 compile(ast::Expr) = ReactiveKernels._compile(ast, @__MODULE__,
     GlobalRef(@__MODULE__, Symbol("@_native_context")))
 
+include("frontend.jl")
 include("kernel_methodir.jl")
 include("kernel_factory.jl")
 include("binders.jl")
@@ -53,6 +52,9 @@ include("kernel_structural_container.jl")
 include("native_slot_compiler.jl")
 using .NativeSlotCompiler: prepare_transpiled, initial_transpiled_state, transpiled_endpoint
 
+# The stateful `@kernel` is imported explicitly (`using ReactiveKernelMethods: @kernel`),
+# since ReactiveKernels exports its own.
+export copy!!
 export PartialFunction, partial
 # Experimental captured-control consumer interface.
 export prepare_transpiled, initial_transpiled_state, transpiled_endpoint

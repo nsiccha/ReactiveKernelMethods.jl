@@ -1,4 +1,5 @@
 using ReactiveKernels
+using ReactiveKernelMethods: @kernel
 using ReactiveKernelMethods
 using Test
 import TOML
@@ -9,7 +10,7 @@ include(joinpath(@__DIR__, "..", "benchmark", "receipts", "validate_reactivehmc_
 const RHMC_RKE = ReactiveHMCRKEFixture
 
 @testset "ReactiveHMC RKE source and independent receipt" begin
-    registration = ReactiveKernels.kernel_registration(RHMC_RKE.rke)
+    registration = ReactiveKernelMethods.kernel_registration(RHMC_RKE.rke)
     @test registration.kind == :object_kernel
     @test isempty(registration.write_roots)
     @test ReactiveKernels.kernel_port_names(RHMC_RKE.rke) ==

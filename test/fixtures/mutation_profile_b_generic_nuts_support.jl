@@ -170,7 +170,7 @@ end
 
 function _source_setup(max_depth; stepsize=0.1)
     pf = RKM._prepare_factory(
-        F.euclidean_phasepoint, RK.kernel_registration(F.leapfrog!))
+        F.euclidean_phasepoint, RKM.kernel_registration(F.leapfrog!))
     frame = NEX._construct_nuts_frame(
         pf, _source_values(pf), max_depth;
         step_f=RKM.partial(F.leapfrog!; stepsize),

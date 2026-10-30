@@ -1,5 +1,6 @@
 module EndpointHMCAuthoring
 using ReactiveKernels, Random, LinearAlgebra
+using ReactiveKernelMethods: @kernel
 
 # Minimal fixed-length endpoint HMC: one final Metropolis decision, with no
 # per-step divergence observation or early return. Captured leapfrog and

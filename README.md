@@ -5,8 +5,29 @@ The iterative-method compiler for
 sampler methods built with it.
 
 ReactiveKernels compiles pure have→want graphs. This package compiles stateful
-`@kernel` objects and free update methods into state machines on top of it:
+`@kernel` objects and free update methods into state machines on top of it.
+Author them with this package's `@kernel`, which ReactiveKernels' own export
+would otherwise shadow:
 
+```julia
+using ReactiveKernels
+using ReactiveKernelMethods
+using ReactiveKernelMethods: @kernel
+
+@kernel leapfrog!(phasepoint; stepsize) = begin
+    @. phasepoint.mom -= 0.5 * stepsize * phasepoint.dham_dpos
+    @. phasepoint.pos += stepsize * phasepoint.dham_dmom
+    @. phasepoint.mom -= 0.5 * stepsize * phasepoint.dham_dpos
+end
+```
+
+Every other `@kernel` body expands exactly as with ReactiveKernels'. The
+package provides:
+
+- the stateful `@kernel` front end: method-bearing objects with the metadata
+  the compiler reads, free update methods (a body that mutates its first
+  argument, or a `!!` name), the `copy!!` intrinsic and the
+  `KernelObject`/`KernelView` skeletons;
 - `compile_stateful`, `stateful_compiler_bindings`, `functionalize_stateful`,
   `stateful_snapshot`, `compile_state_transition`, `initial_transition_state`,
   `validated_compiled_transition` and `stateful_control_bounds`;
@@ -19,7 +40,7 @@ ReactiveKernels compiles pure have→want graphs. This package compiles stateful
   `initial_transpiled_state` and `transpiled_endpoint`;
 - the token-preserving binder `partial` (`PartialFunction`).
 
-The compiler was moved here from ReactiveKernels at
+The compiler and its front end were moved here from ReactiveKernels at
 [`a7aacf3fb`](https://github.com/nsiccha/ReactiveKernels.jl/commit/a7aacf3fb89c61eb28de1b0746eb858cee64165f);
 the git history of its files before the move is in that repository. It depends
 on ReactiveKernels and uses its internals; ReactiveKernels does not depend on

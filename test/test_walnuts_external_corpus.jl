@@ -1,5 +1,6 @@
 using Test
 using ReactiveKernels
+using ReactiveKernelMethods: @kernel
 using ReactiveKernelMethods
 
 module _WalnutsCorpusTest

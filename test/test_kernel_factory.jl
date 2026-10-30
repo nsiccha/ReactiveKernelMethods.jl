@@ -2,6 +2,7 @@
 # shadow package exports in the shared Pkg.test Main.
 module TestKernelFactory
 using ReactiveKernels, ReactiveKernelsNUTSExamples, Test
+using ReactiveKernelMethods: @kernel, copy!!
 using LinearAlgebra, Random
 using ReactiveKernelMethods
 const RKS = ReactiveKernels
@@ -320,9 +321,9 @@ end
         # `partial(leapfrog!; stepsize)` resolves to leapfrog!'s registered Token (binder
         # is token-preserving).
         reg = ReactiveKernelMethods._kernel_resolve_callable(partial(leapfrog!; stepsize = 0.1))
-        @test reg !== nothing && reg.token === RKS.kernel_token(leapfrog!)
+        @test reg !== nothing && reg.token === ReactiveKernelMethods.kernel_token(leapfrog!)
         # a bare registered kernel resolves directly
-        @test ReactiveKernelMethods._kernel_resolve_callable(leapfrog!).token === RKS.kernel_token(leapfrog!)
+        @test ReactiveKernelMethods._kernel_resolve_callable(leapfrog!).token === ReactiveKernelMethods.kernel_token(leapfrog!)
         # an opaque Julia callable does NOT resolve → REJECT
         @test ReactiveKernelMethods._kernel_resolve_callable(sin) === nothing
         @test_throws ArgumentError ReactiveKernelMethods._kernel_resolve_callable_or_reject(:step_f, sin)
@@ -357,68 +358,68 @@ end
     @testset "identity-bound primitive effect registry" begin
         # exact Base.fill! → complete positional descriptor: dest(1)=write, x(2)=read,
         # result aliases positional 1 (so `x = fill!(buf,0)` preserves x===buf downstream).
-        pf = RKS._kernel_primitive_effect(Base.fill!)
+        pf = ReactiveKernelMethods._kernel_primitive_effect(Base.fill!)
         @test pf.writes == (1,) && pf.reads == (2,) && pf.result_alias == 1
         @test pf.token === Symbol("__rk_primitive_Base_fill!__")
         # two-primitive collision discriminator: DISTINCT primitives carry DISTINCT tokens
         # (a shared constant token would collide in _RegisteredCall edges / plan caches).
-        pc = RKS._kernel_primitive_effect(Base.copyto!)
+        pc = ReactiveKernelMethods._kernel_primitive_effect(Base.copyto!)
         @test pc.token === Symbol("__rk_primitive_Base_copyto!__")
         @test pf.token !== pc.token
         # copy!! is NOT a positional primitive — it is the structural :intrinsic
         # (owned-closure copy, result===dest), carried by its own registration.
-        @test RKS._kernel_primitive_effect(copy!!) === nothing
-        @test RKS.kernel_registration(copy!!).kind === :intrinsic
+        @test ReactiveKernelMethods._kernel_primitive_effect(copy!!) === nothing
+        @test ReactiveKernelMethods.kernel_registration(copy!!).kind === :intrinsic
         # a LOCAL function named `fill!` is NOT the registered identity → reject
         local myfill! = (a, b) -> a
-        @test RKS._kernel_primitive_effect(myfill!) === nothing
+        @test ReactiveKernelMethods._kernel_primitive_effect(myfill!) === nothing
         # foreign callables (qualified or not) are not registered → reject
-        @test RKS._kernel_primitive_effect(sin) === nothing
-        @test RKS._kernel_primitive_effect(println) === nothing
+        @test ReactiveKernelMethods._kernel_primitive_effect(sin) === nothing
+        @test ReactiveKernelMethods._kernel_primitive_effect(println) === nothing
     end
 
     @testset "detached Base.fill! capture + rebind (fix 1)" begin
-        caps = RKS.kernel_callee_registrations(filler)
+        caps = ReactiveKernelMethods.kernel_callee_registrations(filler)
         prims = [c for c in caps if c.registration.kind === :primitive]
         @test length(prims) == 1
         prim = only(prims)
         # captured by EXACT identity, with the detached positional descriptor
         @test prim.target === Base.fill!
-        @test prim.registration.primitive_effect isa RKS._PrimitiveEffect
+        @test prim.registration.primitive_effect isa ReactiveKernelMethods._PrimitiveEffect
         @test prim.registration.primitive_effect.writes == (1,)
         # the registration token is the primitive's DISTINCT identity (no shared constant)
         @test prim.registration.token === Symbol("__rk_primitive_Base_fill!__")
         # two captured primitives in one owner carry DISTINCT tokens (edge-key collision)
-        dcaps = [c for c in RKS.kernel_callee_registrations(dualprim)
+        dcaps = [c for c in ReactiveKernelMethods.kernel_callee_registrations(dualprim)
                  if c.registration.kind === :primitive]
         @test length(dcaps) == 2
         @test length(unique(c.registration.token for c in dcaps)) == 2
         # keyed by the AUTHORED SLOT — an independently reconstructed ref matches (value key)
-        ref2 = RKS._CapturedCalleeRef(GlobalRef(@__MODULE__, :Base), :fill!)
-        @test RKS.kernel_callee_registration(filler, ref2).primitive_effect.writes == (1,)
+        ref2 = ReactiveKernelMethods._CapturedCalleeRef(GlobalRef(@__MODULE__, :Base), :fill!)
+        @test ReactiveKernelMethods.kernel_callee_registration(filler, ref2).primitive_effect.writes == (1,)
         # the slot re-resolves to Base.fill! → NOT rebound
-        @test !RKS.kernel_callee_rebound(filler, prim.ref)
+        @test !ReactiveKernelMethods.kernel_callee_rebound(filler, prim.ref)
 
         # local-spoof: a method-local `fill!` is excluded → NO primitive capture at all
-        @test isempty([c for c in RKS.kernel_callee_registrations(spooffill)
+        @test isempty([c for c in ReactiveKernelMethods.kernel_callee_registrations(spooffill)
                        if c.registration.kind === :primitive])
 
         # alias-module rebind: captured through non-const `AliasMod`; rebinding it to a
         # module without `fill!` reads as rebound (detached slot re-resolution).
-        aprim = only(c for c in RKS.kernel_callee_registrations(aliasfill)
+        aprim = only(c for c in ReactiveKernelMethods.kernel_callee_registrations(aliasfill)
                      if c.registration.kind === :primitive)
         @test aprim.target === Base.fill!
-        @test !RKS.kernel_callee_rebound(aliasfill, aprim.ref)   # AliasMod === Base still
+        @test !ReactiveKernelMethods.kernel_callee_rebound(aliasfill, aprim.ref)   # AliasMod === Base still
         @eval AliasMod = NoFill                                  # rebind the module slot
-        @test RKS.kernel_callee_rebound(aliasfill, aprim.ref)    # NoFill has no `fill!`
+        @test ReactiveKernelMethods.kernel_callee_rebound(aliasfill, aprim.ref)    # NoFill has no `fill!`
         @eval AliasMod = Base                                    # restore
     end
 
     @testset "authoritative interprocedural ownership fixed point (step 2/3)" begin
         # step_f resolves to the subject-writer leapfrog!; pot_f to a read-only callback.
-        stepreg = RKS.kernel_registration(leapfrog!)
+        stepreg = ReactiveKernelMethods.kernel_registration(leapfrog!)
         @test ReactiveKernelMethods._kernel_reg_writes_subject(stepreg)            # leapfrog! writes (:mom,)
-        potreg = RKS._KernelRegistration(:pot_tok, :free_method, :phasepoint,
+        potreg = ReactiveKernelMethods._KernelRegistration(:pot_tok, :free_method, :phasepoint,
                                          (), (:pot,), false, nothing)
         @test !ReactiveKernelMethods._kernel_reg_writes_subject(potreg)            # empty write-roots → reader
         fr = Dict(:step_f => stepreg, :pot_f => potreg)
@@ -457,8 +458,8 @@ end
     end
 
     @testset "FULL real-nuts ownership discriminator (step 2/3, pt 7)" begin
-        stepreg = RKS.kernel_registration(leapfrog!)
-        potreg = RKS._KernelRegistration(:pot_tok, :free_method, :phasepoint,
+        stepreg = ReactiveKernelMethods.kernel_registration(leapfrog!)
+        potreg = ReactiveKernelMethods._KernelRegistration(:pot_tok, :free_method, :phasepoint,
                                          (), (:pot,), false, nothing)
         fr = Dict(:step_f => stepreg, :pot_f => potreg)
         owned = ReactiveKernelMethods._kernel_factory_owned_authoritative(nutsowner; field_regs = fr)
@@ -486,7 +487,7 @@ end
     end
 
     @testset "phase-point ENDPOINT ownership + path→slot plan (RK copy!! policy, step 4)" begin
-        integ = RKS.kernel_registration(leapfrog_ep!)
+        integ = ReactiveKernelMethods.kernel_registration(leapfrog_ep!)
         @test integ.write_roots == (:mom, :pos) || integ.write_roots == (:pos, :mom)
         owned = ReactiveKernelMethods._kernel_factory_endpoint_owned(phasepoint_ep, integ)
         shared = ReactiveKernelMethods._kernel_factory_endpoint_shared(phasepoint_ep, integ)
@@ -667,15 +668,15 @@ end
         end
 
         # RK-core built-in RNG/effect primitives for refresh_momentum!!
-        rn = RKS._kernel_primitive_effect(Random.randn!)
+        rn = ReactiveKernelMethods._kernel_primitive_effect(Random.randn!)
         @test rn.kind === :rng && rn.order === :ordered && rn.rng_arg == 1
         @test rn.writes == (2,) && rn.reads == (1,) && rn.result_alias == 2
-        lm = RKS._kernel_primitive_effect(LinearAlgebra.lmul!)
+        lm = ReactiveKernelMethods._kernel_primitive_effect(LinearAlgebra.lmul!)
         @test lm.kind === :effect && lm.writes == (2,) && lm.reads == (1, 2) && lm.result_alias == 2
 
         # An ordinary helper is omitted from captured registrations and remains opaque: neither its
         # small body nor its spelling grants effect authority, so ownership fails closed.
-        @test !any(c -> c.target === uncrit, RKS.kernel_callee_registrations(undeclowner))
+        @test !any(c -> c.target === uncrit, ReactiveKernelMethods.kernel_callee_registrations(undeclowner))
         @test_throws ReactiveKernelMethods._KernelFactoryReject ReactiveKernelMethods._kernel_factory_owned_authoritative(undeclowner)
 
         # Visible helper logic belongs in a captured sibling MethodIR; exact built-in arithmetic and
@@ -683,15 +684,15 @@ end
         @test Set(ir.id.name for ir in ReactiveKernelMethods.method_irs(siblingowner)) == Set((:add, :go!))
         @test ReactiveKernelMethods._kernel_factory_owned_authoritative(siblingowner) == Set((:x,))
         @test ReactiveKernelMethods._kernel_factory_owned_authoritative(builtinowner) == Set((:x,))
-        bcaps = RKS.kernel_callee_registrations(builtinowner)
+        bcaps = ReactiveKernelMethods.kernel_callee_registrations(builtinowner)
         @test any(c -> c.registration.kind === :pure_primitive && c.target === Base.:+, bcaps)
         @test any(c -> c.registration.kind === :primitive && c.target === Base.fill!, bcaps)
 
         # Random.rand 2-positional ordered-RNG built-in (rand(rng, Bool) in step!)
-        rd = RKS._kernel_primitive_effect(Random.rand)
+        rd = ReactiveKernelMethods._kernel_primitive_effect(Random.rand)
         @test rd.kind === :rng && rd.rng_arg == 1 && rd.writes == () && rd.reads == (1, 2)
         # Random.randexp is an exact arity-1 built-in authority.
-        re = RKS._kernel_primitive_effect(Random.randexp)
+        re = ReactiveKernelMethods._kernel_primitive_effect(Random.randexp)
         @test re.kind === :rng && re.order === :ordered && re.rng_arg == 1
         @test re.arity == 1 && re.writes == () && re.reads == (1,) && re.result_alias === nothing
     end
@@ -701,7 +702,8 @@ end
         # @rk_* declaration: every hot helper is visible captured MethodIR over exact built-in primitives.
         # Selective import dodges the exported-name collision.
         RN = Module(:RealNuts)
-        Core.eval(RN, :(using ReactiveKernels: @kernel, @node, copy!!))
+        Core.eval(RN, :(using ReactiveKernels: @node))
+        Core.eval(RN, :(using ReactiveKernelMethods: @kernel, copy!!))
         Core.eval(RN, :(using ReactiveKernelMethods: partial))
         Core.eval(RN, :(using LinearAlgebra, LogExpFunctions, Random))
         fixpath = normpath(joinpath(@__DIR__, "..", "benchmark", "nuts_kernel_authoring_fixture.jl"))
@@ -719,10 +721,10 @@ end
         end
         @test any(c -> c.registration.source === Random.randexp &&
                        c.registration.kind === :primitive,
-                  RKS.kernel_callee_registrations(ns))
+                  ReactiveKernelMethods.kernel_callee_registrations(ns))
         # step_f → leapfrog!, stats_f → the registered nuts_stats! diagnostics callback
-        fr = Dict(:step_f => RKS.kernel_registration(RN.leapfrog!),
-                  :stats_f => RKS.kernel_registration(RN.nuts_stats!))
+        fr = Dict(:step_f => ReactiveKernelMethods.kernel_registration(RN.leapfrog!),
+                  :stats_f => ReactiveKernelMethods.kernel_registration(RN.nuts_stats!))
         owned = ReactiveKernelMethods._kernel_factory_owned_authoritative(ns; field_regs = fr)
         shared = ReactiveKernelMethods._kernel_factory_shared(ns; field_regs = fr)
         # EXACT owned: init/fwd/bwd + trees/proposals + control flags + DIAGNOSTICS. nuts_stats! writes
@@ -745,12 +747,12 @@ end
         end
         # LOAD-BEARING (RK 05:39): nuts_stats! writes EXACTLY {n_steps, acceptance_rate}
         # (order-insensitive), and stats_f(__self__) maps those subject roots onto OWNER fields.
-        @test Set(RKS.kernel_registration(RN.nuts_stats!).write_roots) == Set((:n_steps, :acceptance_rate))
+        @test Set(ReactiveKernelMethods.kernel_registration(RN.nuts_stats!).write_roots) == Set((:n_steps, :acceptance_rate))
         @test :n_steps in owned && :acceptance_rate in owned
         # reached_depth is a DIRECT step! write (NOT the stats callback) — still owned with stats_f
         # a resolved no-effect, whereas the callback-only roots are owned via reset/step diagnostics.
         owned_ns = ReactiveKernelMethods._kernel_factory_owned_authoritative(ns;
-            field_regs = Dict(:step_f => RKS.kernel_registration(RN.leapfrog!), :stats_f => nothing))
+            field_regs = Dict(:step_f => ReactiveKernelMethods.kernel_registration(RN.leapfrog!), :stats_f => nothing))
         @test :reached_depth in owned_ns
         # euclidean_phasepoint retains pot_f as an alternative producer authority.
         @test :pot_f in ReactiveKernelMethods._kernel_all_ports(RN.euclidean_phasepoint)
@@ -760,7 +762,7 @@ end
     @testset "_SelfRef subject-write: callback root → owner field (RK 05:40 discriminator)" begin
         # NON-VACUOUS (the real fixture's reset! confounds the callback path): `x`/`y` are otherwise
         # unwritten ports; a registered callback `cb(__self__)` writes ONLY the subject root `x`.
-        cbreg = RKS.kernel_registration(cbwrites!)
+        cbreg = ReactiveKernelMethods.kernel_registration(cbwrites!)
         @test Set(cbreg.write_roots) == Set((:x,))                     # callback writes subject.x only
         # with the callback RESOLVED: `cb(__self__)` maps the subject write-root onto owner field x →
         # x OWNED, y stays SHARED.
@@ -956,7 +958,7 @@ end
     end
 
     @testset "ABSOLUTE superset slot indexing + endpoint construction (RK 05:48/05:49)" begin
-        integ = RKS.kernel_registration(leapfrog_ep!)
+        integ = ReactiveKernelMethods.kernel_registration(leapfrog_ep!)
         plan = ReactiveKernelMethods._kernel_factory_endpoint_plan(phasepoint_ep, integ)
         gp = RKS.kernel_graph(phasepoint_ep)
         canonf(n) = RKS._canon_int(gp, phasepoint_ep.ports[n])
@@ -1000,7 +1002,7 @@ end
     end
 
     @testset "construction seam — ORDERED all-outputs (authored order) + producer-owned subset seam (RK 07:09)" begin
-        integ = RKS.kernel_registration(gradonly_step!)
+        integ = ReactiveKernelMethods.kernel_registration(gradonly_step!)
         plan = ReactiveKernelMethods._kernel_factory_endpoint_plan(gradonly_ep, integ)
         g = RKS.kernel_graph(gradonly_ep)
         canonof(n) = RKS._canon_int(g, gradonly_ep.ports[n])
@@ -1045,7 +1047,7 @@ end
     end
 
     @testset "construction seam — SHARED prepared-factory core (de-drift: _prepare_factory ≡ helper; allow_destination gate) (POC 14:55)" begin
-        integ = RKS.kernel_registration(leapfrog_ep!)
+        integ = ReactiveKernelMethods.kernel_registration(leapfrog_ep!)
         plan, ops = ReactiveKernelMethods._kernel_factory_endpoint_plan(euclidean_ep, integ; with_ops = true)
         pf1 = ReactiveKernelMethods._prepare_factory(euclidean_ep, integ)                          # public entry (calls the helper)
         pf2 = ReactiveKernelMethods._prepared_factory_from_plan(integ.token, plan, ops; allow_destination = true)  # helper directly
@@ -1062,7 +1064,7 @@ end
     end
 
     @testset "construction seam — PREPARED plan (zero planner/graph per instance), HAVE-only, type-stable grad, mask==entry_current (RK 05:47/06:49/06:55)" begin
-        integ = RKS.kernel_registration(gradonly_poison_step!)   # ISOLATED endpoint — poison never leaks
+        integ = ReactiveKernelMethods.kernel_registration(gradonly_poison_step!)   # ISOLATED endpoint — poison never leaks
         g = RKS.kernel_graph(gradonly_poison_ep)
         canonof(n) = RKS._canon_int(g, gradonly_poison_ep.ports[n])
         cpos, cpot, cdpot, cgf = canonof(:pos), canonof(:pot), canonof(:dpot_dpos), canonof(:grad_f)
@@ -1108,7 +1110,7 @@ end
     end
 
     @testset "construction seam — copy owned children (ONE shared, ZERO extra pgrad, exception-safe, 0-B) (RK 06:53/06:56/06:59)" begin
-        integ = RKS.kernel_registration(gradonly_step!)
+        integ = ReactiveKernelMethods.kernel_registration(gradonly_step!)
         g = RKS.kernel_graph(gradonly_ep)
         canonof(n) = RKS._canon_int(g, gradonly_ep.ports[n])
         cpos, cpot, cdpot, cgf = canonof(:pos), canonof(:pot), canonof(:dpot_dpos), canonof(:grad_f)
@@ -1169,7 +1171,7 @@ end
     end
 
     @testset "construction seam — captured executable recipe HANDLES (concrete tuple, modes, provenance) (RK 07:12–07:35)" begin
-        pf = ReactiveKernelMethods._prepare_factory(euclidean_ep, RKS.kernel_registration(leapfrog_ep!))  # isolated pot_f-free
+        pf = ReactiveKernelMethods._prepare_factory(euclidean_ep, ReactiveKernelMethods.kernel_registration(leapfrog_ep!))  # isolated pot_f-free
         hs = @inferred ReactiveKernelMethods.kernel_prepared_handles(pf)                          # field access is inferable
         # a CONCRETE tuple in plan.recipes order — isconcretetype guarantees NO field type is Any anywhere
         @test hs isa Tuple && isconcretetype(typeof(hs)) && length(hs) == 6
@@ -1235,7 +1237,7 @@ end
         for T in (Float64, Float32)
             D = typeof(Diagonal(T[2, 3]))                                    # Diagonal{T,Vector{T}}
             CD = typeof(cholesky(Diagonal(T[2, 3])))                         # Cholesky{T,Diagonal{T,Vector{T}}}
-            @test RKS._kernel_dom_diag(D)                                    # the shared concrete-Diagonal predicate
+            @test ReactiveKernelMethods._kernel_dom_diag(D)                                    # the shared concrete-Diagonal predicate
             @test dok(cholesky, (D,))                                        # cholesky(Diagonal) admitted
             @test dok(logdet, (CD,))                                         # logdet(Diagonal-backed Cholesky)
             @test dok(\, (CD, Vector{T}))                                   # (Diagonal-backed Cholesky) \ mom
@@ -1244,9 +1246,9 @@ end
         # NEGATIVES — UniformScaling, custom AbstractVector backing, generic structured all REJECT (no widening)
         @test !dok(cholesky, (typeof(1.0 * I),))                            # UniformScaling{Float64} — not a concrete matrix
         @test !dok(cholesky, (typeof(I),))                                  # UniformScaling{Bool}
-        @test !RKS._kernel_dom_diag(typeof(1.0 * I))
+        @test !ReactiveKernelMethods._kernel_dom_diag(typeof(1.0 * I))
         @test !dok(cholesky, (Diagonal{Float64,ThrowingBuf},))             # custom AbstractVector backing (not <: Vector)
-        @test !RKS._kernel_dom_diag(Diagonal{Float64,ThrowingBuf})
+        @test !ReactiveKernelMethods._kernel_dom_diag(Diagonal{Float64,ThrowingBuf})
         @test !dok(cholesky, (Tridiagonal{Float64,Vector{Float64}},))      # generic structured — not Diagonal/Matrix
         @test !dok(cholesky, (Diagonal{String,Vector{String}},))           # non-numeric Diagonal
         # a Cholesky over a Diagonal backed by a CUSTOM AbstractVector (not <: Vector) still REJECTS
@@ -1320,7 +1322,7 @@ end
         # TWO-PHASE full FRAME over the REAL pot_f-free SIX-recipe euclidean_ep (RK 09:00/09:02): phase 1
         # builds init (UNEXECUTED) + one shared + UNSEEDED children; POC runs the full six-handle init on
         # init exactly once (pgrad×1); phase 2 seeds the complete state to fwd/bwd/proposals (no recompute).
-        integ = RKS.kernel_registration(leapfrog_ep!)
+        integ = ReactiveKernelMethods.kernel_registration(leapfrog_ep!)
         pf = ReactiveKernelMethods._prepare_factory(euclidean_ep, integ)
         plan = ReactiveKernelMethods.kernel_prepared_plan(pf)
         gE = RKS.kernel_graph(euclidean_ep); cf(n) = RKS._canon_int(gE, euclidean_ep.ports[n])
@@ -1356,8 +1358,8 @@ end
             # frozen config = a VALIDATED prepared callable record (leapfrog! registration + bound stepsize)
             # + the no-effect stats binding; the derived `diverged` recipe starts DIRTY (RK 09:11/09:25)
             sc = ReactiveKernelsNUTSExamples.nuts_frame_step(frame)
-            @test ReactiveKernelMethods.prepared_callable_registration(sc) === RKS.kernel_registration(leapfrog_ep!)
-            @test ReactiveKernelMethods.prepared_callable_token(sc) === RKS.kernel_registration(leapfrog_ep!).token
+            @test ReactiveKernelMethods.prepared_callable_registration(sc) === ReactiveKernelMethods.kernel_registration(leapfrog_ep!)
+            @test ReactiveKernelMethods.prepared_callable_token(sc) === ReactiveKernelMethods.kernel_registration(leapfrog_ep!).token
             @test ReactiveKernelMethods.prepared_callable_kwargs(sc) == (; stepsize = 0.1)
             @test ReactiveKernelsNUTSExamples.stats_binding_registration(ReactiveKernelsNUTSExamples.nuts_frame_stats(frame)) === nothing  # no-effect variant
             @test ReactiveKernelsNUTSExamples.nuts_frame_max_depth(frame) == 10 && ReactiveKernelsNUTSExamples.nuts_frame_min_dham(frame) === oftype(zero(T), -1000)
@@ -1428,7 +1430,7 @@ end
     @testset "nuts_state — FINAL callable sampler: concrete typed Handles + token-gated Mode-2 dispatch (RK 12:32/12:37/12:39)" begin
         # A fully-prepared frame (phase-1 build + POC init + phase-2 seed, no manual step) via the ONE-shot
         # author-facing entry `_prepare_nuts_frame` — the runnable substrate POC compiles its root against.
-        integ = RKS.kernel_registration(leapfrog_ep!)
+        integ = ReactiveKernelMethods.kernel_registration(leapfrog_ep!)
         pf = ReactiveKernelMethods._prepare_factory(euclidean_ep, integ)
         plan = ReactiveKernelMethods.kernel_prepared_plan(pf)
         stepb = ReactiveKernelMethods.partial(leapfrog_ep!; stepsize = 0.1)
@@ -1451,13 +1453,13 @@ end
         # = the compiled public `nuts_root!!` Mode-2 skeleton. They are DISTINCT — the positive control that
         # the KernelObject keeps the OWNER token while Handles carry the ROOT token (RK 12:39).
         owner_tok = ReactiveKernelMethods.kernel_prepared_token(pf)
-        root_tok = RKS.kernel_token(nuts_root!!)
+        root_tok = ReactiveKernelMethods.kernel_token(nuts_root!!)
         @test owner_tok !== root_tok                                            # owner-token != root-token
         for T in (Float32, Float64)
             frame = prep(T, CountingPgrad(0), 4)
             scratch = (zero(T), 0)                                              # concretely-typed Tuple scratch
             k = ReactiveKernelsNUTSExamples.nuts_sampler(Val(owner_tok), Val(root_tok), frame, synroot!, scratch)
-            @test RKS.kernel_token(k) === owner_tok                             # KernelObject keeps OWNER token
+            @test ReactiveKernelMethods.kernel_token(k) === owner_tok                             # KernelObject keeps OWNER token
             @test ReactiveKernelsNUTSExamples.nuts_handles_root_token(getfield(k, :handles)) === root_tok  # Handles carry ROOT token
             @test isconcretetype(typeof(k)) && isconcretetype(typeof(getfield(k, :handles)))  # nothing untyped
             @test ReactiveKernelsNUTSExamples.nuts_sampler_frame(k) === frame                          # wraps the SAME frame
@@ -1492,7 +1494,7 @@ end
 
     @testset "nuts_state — registered stats_f scalar-effect binding (write-roots→diag slots; nothing/opaque) (RK 08:42/09:11)" begin
         # the registration is DERIVED INTERNALLY (not a caller-supplied pair) and CARRIED in the binding
-        reg = RKS.kernel_registration(synstats!)
+        reg = ReactiveKernelMethods.kernel_registration(synstats!)
         @test Set(reg.write_roots) == Set((:n_steps, :acceptance_rate))
         b = ReactiveKernelsNUTSExamples._stats_binding(synstats!)
         @test ReactiveKernelsNUTSExamples.stats_binding_registration(b) === reg                       # the captured registration
@@ -1519,7 +1521,7 @@ end
         pc(v) = ReactiveKernelMethods._prepare_callable(:step_f, v)
         # a valid partial: registration captured + bound kwargs recorded
         ok = pc(ReactiveKernelMethods.partial(leapfrog_ep!; stepsize = 0.1))
-        @test ReactiveKernelMethods.prepared_callable_registration(ok) === RKS.kernel_registration(leapfrog_ep!)
+        @test ReactiveKernelMethods.prepared_callable_registration(ok) === ReactiveKernelMethods.kernel_registration(leapfrog_ep!)
         @test ReactiveKernelMethods.prepared_callable_kwargs(ok) == (; stepsize = 0.1)
         # one-call splice helper (poc seam): (leaf MethodIR, bound kwargs) from the CAPTURED source, no reread
         lf, kw = ReactiveKernelMethods.prepared_callable_leaf(ok)
@@ -1564,7 +1566,7 @@ end
     end
 
     @testset "poc binder/plan seam accessors (RK 04:41)" begin
-        integ = RKS.kernel_registration(leapfrog_ep!)
+        integ = ReactiveKernelMethods.kernel_registration(leapfrog_ep!)
         plan = ReactiveKernelMethods._kernel_factory_endpoint_plan(phasepoint_ep, integ)
         # the integrator/owner Token via a dedicated accessor (no key-tuple destructuring by codegen)
         @test ReactiveKernelMethods.kernel_plan_token(plan) === integ.token
@@ -1582,7 +1584,7 @@ end
         # the WHOLE internal chain in ONE call: pf → _prepare_nuts_frame → registry-free compile_nuts_native
         # → sealed sampler →
         # FINAL callable KernelObject, on which the authored `nuts!!(sampler; rng)` runs end-to-end.
-        pf = ReactiveKernelMethods._prepare_factory(_ErgFix.euclidean_phasepoint, RKS.kernel_registration(_ErgFix.leapfrog!))
+        pf = ReactiveKernelMethods._prepare_factory(_ErgFix.euclidean_phasepoint, ReactiveKernelMethods.kernel_registration(_ErgFix.leapfrog!))
         plan = ReactiveKernelMethods.kernel_prepared_plan(pf)
         function ergvals(T)
             m = T[2 0; 0 2]; d = Dict{Int,Any}()
@@ -1602,10 +1604,10 @@ end
                                         step_f = ReactiveKernelMethods.partial(_ErgFix.leapfrog!; stepsize = T(0.1)),
                                         max_depth = 4, min_dham = -1000, stats_f = _ErgFix.nuts_stats!)
             # FINAL concrete callable KernelObject: OwnerToken = nuts_state, RootToken = nuts!! — distinct, both kept
-            @test k isa RKS.KernelObject && isconcretetype(typeof(k)) && isconcretetype(typeof(getfield(k, :handles)))
-            @test RKS.kernel_token(k) === RKS.kernel_token(_ErgFix.nuts_state)            # OwnerToken = nuts_state
-            @test ReactiveKernelsNUTSExamples.nuts_handles_root_token(getfield(k, :handles)) === RKS.kernel_token(_ErgFix.nuts!!)  # RootToken = nuts!!
-            @test RKS.kernel_token(_ErgFix.nuts_state) !== RKS.kernel_token(_ErgFix.nuts!!)  # distinct
+            @test k isa ReactiveKernelMethods.KernelObject && isconcretetype(typeof(k)) && isconcretetype(typeof(getfield(k, :handles)))
+            @test ReactiveKernelMethods.kernel_token(k) === ReactiveKernelMethods.kernel_token(_ErgFix.nuts_state)            # OwnerToken = nuts_state
+            @test ReactiveKernelsNUTSExamples.nuts_handles_root_token(getfield(k, :handles)) === ReactiveKernelMethods.kernel_token(_ErgFix.nuts!!)  # RootToken = nuts!!
+            @test ReactiveKernelMethods.kernel_token(_ErgFix.nuts_state) !== ReactiveKernelMethods.kernel_token(_ErgFix.nuts!!)  # distinct
             frame = ReactiveKernelsNUTSExamples.nuts_sampler_frame(k)
             @test ReactiveKernelsNUTSExamples.diagnostics_ham_type(frame.diag) === T                              # F32/F64 preserved
             # the authored public transition RUNS end-to-end and mutates in place; result === state
@@ -1638,7 +1640,7 @@ end
     @testset "nuts_state — COLD BOOTSTRAP: source inputs → executed-once endpoint, no canon-id Dict (RK 13:44/user)" begin
         mutable struct _CG; n::Int; end
         (c::_CG)(dst, p) = (c.n += 1; dst .= 2 .* p; sum(abs2, p))
-        pf = ReactiveKernelMethods._prepare_factory(_ErgFix.euclidean_phasepoint, RKS.kernel_registration(_ErgFix.leapfrog!))
+        pf = ReactiveKernelMethods._prepare_factory(_ErgFix.euclidean_phasepoint, ReactiveKernelMethods.kernel_registration(_ErgFix.leapfrog!))
         plan = ReactiveKernelMethods.kernel_prepared_plan(pf)
         posv = ReactiveKernelMethods.kernel_plan_named_slot_val(plan, Val(:pos))
         momv = ReactiveKernelMethods.kernel_plan_named_slot_val(plan, Val(:mom))
@@ -1675,7 +1677,7 @@ end
             @test ReactiveKernelsNUTSExamples.diagnostics_ham_type(frame.diag) === T
             # end-to-end: compile + attach + run the authored transition
             Cc = ReactiveKernelsNUTSExamples.compile_nuts(pf, _ErgFix.nuts_state, _ErgFix.refresh_momentum!!, _ErgFix.nuts!!, frame)
-            k = ReactiveKernelsNUTSExamples.nuts_sampler(Val(RKS.kernel_token(_ErgFix.nuts_state)), Val(Cc.RootToken), frame, Cc.root!, Cc.scratch)
+            k = ReactiveKernelsNUTSExamples.nuts_sampler(Val(ReactiveKernelMethods.kernel_token(_ErgFix.nuts_state)), Val(Cc.RootToken), frame, Cc.root!, Cc.scratch)
             p0 = copy(ReactiveKernelMethods._canon_slot(frame.init, posv)); cpos0 = copy(cpos); cmom0 = copy(cmom); cmet0 = copy(cmetric)
             for _ in 1:3; _ErgFix.nuts!!(k; rng = Random.Xoshiro(1)); end
             r = _ErgFix.nuts!!(k; rng = Random.Xoshiro(1))

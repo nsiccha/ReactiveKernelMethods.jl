@@ -8,6 +8,7 @@
 module ReactiveHMCIntegratorFixture
 
 using ReactiveKernels
+using ReactiveKernelMethods: @kernel
 
 @kernel generalized_leapfrog!(phasepoint; stepsize, n_fi_steps) = begin
     pos0, mom0 = map(copy, (phasepoint.pos, phasepoint.mom))

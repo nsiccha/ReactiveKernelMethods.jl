@@ -13,6 +13,7 @@
 module ReactiveHMCStatisticsFixture
 
 using ReactiveKernels
+using ReactiveKernelMethods: @kernel
 using ReactiveKernelMethods
 
 @kernel statistics_state(

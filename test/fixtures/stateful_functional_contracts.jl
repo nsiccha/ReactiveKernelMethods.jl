@@ -3,6 +3,7 @@ module StatefulFunctionalContractsFixture
 using Random
 using LinearAlgebra
 using ReactiveKernels
+using ReactiveKernelMethods: @kernel, copy!!
 using ReactiveKernelMethods
 
 @kernel dormant(value=-1.0, count=0) = begin

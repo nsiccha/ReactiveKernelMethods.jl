@@ -1,5 +1,6 @@
 module PreparedTranspilerExamples
 using ReactiveKernels
+using ReactiveKernelMethods: @kernel
 using ReactiveKernelMethods
 
 @kernel accumulating_value(value; rounds=4) = begin

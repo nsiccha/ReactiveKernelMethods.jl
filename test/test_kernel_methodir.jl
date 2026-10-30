@@ -9,6 +9,7 @@
 # euclidean_phasepoint is methodless (stateless) -> `method_irs == ()`.
 
 using ReactiveKernels
+using ReactiveKernelMethods: @kernel, copy!!
 using ReactiveKernelMethods
 using Test
 const RK = ReactiveKernels
@@ -147,7 +148,7 @@ end
     end
     @test rc !== nothing
     @test rc.intrinsic && rc.registration.kind === :intrinsic && rc.registration.is_bang_bang
-    @test rc.registration.token === RK.kernel_token(RK.copy!!)   # captured intrinsic Token identity
+    @test rc.registration.token === RKM.kernel_token(RKM.copy!!)   # captured intrinsic Token identity
     @test rc.ref.field === nothing                               # authored bare (not qualified)
     @test any(d -> d isa Tuple && d[1] === :intrinsic_call, sr.resolution_deps)
     # NO opaque dep is falsely minted for the registered intrinsic / callable fields
@@ -240,6 +241,7 @@ end
 # ---- adversarial soundness probes (representation-only; negative / hygiene / boundary) -------------
 module _Probes
     using ReactiveKernels
+    using ReactiveKernelMethods: @kernel, copy!!
     using ReactiveKernelMethods
     module PA; f(z) = z; end
     module PB; f(z) = z; end
@@ -288,6 +290,7 @@ module _Probes
     # qualified call, and a REBIND-drift rejection.
     module _RegMod
         using ReactiveKernels
+        using ReactiveKernelMethods: @kernel, copy!!
         using ReactiveKernelMethods
         @kernel base_lf!(p; s) = begin; @. p.x -= s; end     # a registered Mode-2 kernel
     end
@@ -317,7 +320,7 @@ end
 # Finding 12 — marker HYGIENE: a LOCAL/foreign `@node` macro that merely SPELLS `@node` is NOT RK node
 # provenance. RK's exact bare-local-spoof repro (a module defining its own `macro node`).
 module EvilNodeProbe
-    using ReactiveKernels: @kernel
+    using ReactiveKernelMethods: @kernel, copy!!
     macro node(ex); esc(ex); end
     @kernel spoof(v, w) = begin
         f!() = begin
@@ -440,12 +443,12 @@ end
     b = rc(_mir(_Probes.pregbare, :drive!))
     @test b !== nothing && !b.intrinsic
     @test b.registration.kind === :free_method
-    @test b.registration.token === RK.kernel_token(_Probes._RegMod.base_lf!)   # captured Token identity
+    @test b.registration.token === RKM.kernel_token(_Probes._RegMod.base_lf!)   # captured Token identity
     @test b.ref.field === nothing                                             # authored BARE
     # qualified `_RegMod.base_lf!(pp; s)` -> the authored SLOT is the module + field
     q = rc(_mir(_Probes.pregqual, :drive!))
     @test q !== nothing && q.ref.field === :base_lf!
-    @test q.registration.token === RK.kernel_token(_Probes._RegMod.base_lf!)
+    @test q.registration.token === RKM.kernel_token(_Probes._RegMod.base_lf!)
     # REBIND drift: `driftf` was a registered kernel at definition, rebound to a plain λ afterwards ->
     # the captured snapshot drifts from the current binding -> REJECT actionably (finding 2 rebind check).
     d = _mir(_Probes.pregdrift, :drive!)
@@ -473,6 +476,7 @@ end
 
 module _ProvAdv
     using ReactiveKernels
+    using ReactiveKernelMethods: @kernel, copy!!
     using ReactiveKernelMethods
     # ordinary `*`/`+`, dotted `.+`, compound `+=` over reactive fields — all captured :pure_primitive.
     @kernel pops(a, b) = begin
@@ -518,15 +522,15 @@ module _DomEvil
 end
 
 @testset "provenance — no mutable registry; deeply-immutable pure identity tuple (RK 06:08)" begin
-    @test RK._KERNEL_PURE_PRIMS isa Tuple
-    @test !(RK._KERNEL_PURE_PRIMS isa Union{Base.IdSet,AbstractDict,AbstractSet})
-    @test all(f -> RK._kernel_pure_primitive_value(f), RK._KERNEL_PURE_PRIMS)   # === scan, no membership struct
-    @test RK._kernel_pure_primitive_value(Base.oftype) && RK._kernel_pure_primitive_value(map)
-    @test RK._kernel_pure_primitive_value(Base.abs) && RK._kernel_pure_primitive_value(Base.div)
-    @test RK._kernel_pure_callee_domain_ok(
+    @test RKM._KERNEL_PURE_PRIMS isa Tuple
+    @test !(RKM._KERNEL_PURE_PRIMS isa Union{Base.IdSet,AbstractDict,AbstractSet})
+    @test all(f -> RKM._kernel_pure_primitive_value(f), RKM._KERNEL_PURE_PRIMS)   # === scan, no membership struct
+    @test RKM._kernel_pure_primitive_value(Base.oftype) && RKM._kernel_pure_primitive_value(map)
+    @test RKM._kernel_pure_primitive_value(Base.abs) && RKM._kernel_pure_primitive_value(Base.div)
+    @test RKM._kernel_pure_callee_domain_ok(
         map, (typeof(copy), Tuple{Vector{Float64},Vector{Float64}}))
-    @test !RK._kernel_pure_callee_domain_ok(map, (typeof(identity), Tuple{Vector{Float64}}))
-    @test !RK._kernel_pure_callee_domain_ok(map, (typeof(copy), Vector{Float64}))
+    @test !RKM._kernel_pure_callee_domain_ok(map, (typeof(identity), Tuple{Vector{Float64}}))
+    @test !RKM._kernel_pure_callee_domain_ok(map, (typeof(copy), Vector{Float64}))
 end
 
 @testset "provenance — Julia AST reality for operator forms (RK 06:07)" begin
@@ -537,9 +541,9 @@ end
     @test Meta.parse("a .+= b").head    === Symbol(".+=")
     @test Meta.parse("a < b < c").head  === :comparison
     # the de-dot / compound-base normalizers recover the base identity
-    @test RK._kernel_dedot_op(Symbol(".+")) === :+ && RK._kernel_dedot_op(:+) === :+
-    @test RK._kernel_compound_base_op(:+=) === :+ && RK._kernel_compound_base_op(Symbol(".+=")) === :+
-    @test RK._kernel_compound_base_op(:(=)) === nothing && RK._kernel_compound_base_op(:(==)) === nothing
+    @test RKM._kernel_dedot_op(Symbol(".+")) === :+ && RKM._kernel_dedot_op(:+) === :+
+    @test RKM._kernel_compound_base_op(:+=) === :+ && RKM._kernel_compound_base_op(Symbol(".+=")) === :+
+    @test RKM._kernel_compound_base_op(:(=)) === nothing && RKM._kernel_compound_base_op(:(==)) === nothing
 end
 
 @testset "provenance — ZERO opaque across ALL 8 final-fixture kernels (bodies+defaults+edges) (RK 06:07/06:21b)" begin
@@ -619,8 +623,8 @@ end
 end
 
 @testset "specialization-domain — PER-callee pure contract: final-safe accepts + custom overload rejects (RK 06:33)" begin
-    mkpure(f) = RK._KernelRegistration(typeof(f), :pure_primitive, nothing, (), (), false, f, nothing)
-    dok = RK.kernel_pure_primitive_domain_ok
+    mkpure(f) = RKM._KernelRegistration(typeof(f), :pure_primitive, nothing, (), (), false, f, nothing)
+    dok = RKM.kernel_pure_primitive_domain_ok
     # length: any-eltype Base container (proposals::Vector{<endpoint>}); NOT numeric-gated
     @test dok(mkpure(Base.length), (Vector{Any},)) && dok(mkpure(Base.length), (Tuple{Int,String},))
     # isnothing: Nothing OR a registered kernel object (stats_f = nuts_stats! / nothing)
@@ -669,14 +673,14 @@ end
 
 @testset "specialization-domain — PER-primitive effect contract: final accepts + custom rejects (RK 06:37)" begin
     using LinearAlgebra, Random
-    mkeff(f) = (pe = RK._kernel_primitive_effect(f); RK._KernelRegistration(pe.token, :primitive, nothing, (), (), false, f, pe))
-    eok = RK.kernel_builtin_primitive_domain_ok
+    mkeff(f) = (pe = RKM._kernel_primitive_effect(f); RKM._KernelRegistration(pe.token, :primitive, nothing, (), (), false, f, pe))
+    eok = RKM.kernel_builtin_primitive_domain_ok
     rng = typeof(Random.default_rng())
     L = typeof(cholesky([2.0 0.0; 0.0 2.0]).L)
     @test eok(mkeff(Random.randn!), (rng, Vector{Float64}))         # refresh: randn!(rng, mom)
     @test eok(mkeff(LinearAlgebra.lmul!), (L, Vector{Float64}))     # refresh: lmul!(chol, mom); L=LowerTriangular{T,Matrix{T}}
     @test L <: LinearAlgebra.LowerTriangular
-    @test RK._kernel_dom_lmul_lhs(L) # accepts the closed Base Matrix/Adjoint-backed representations
+    @test RKM._kernel_dom_lmul_lhs(L) # accepts the closed Base Matrix/Adjoint-backed representations
     # the ALLOCATION-FREE uplo='U' Cholesky-L view POC emits (RK 13:52, kernel_nuts.jl:54):
     # `adjoint(UpperTriangular(factors))`, which Julia CANONICALIZES to LowerTriangular{T,Adjoint{T,Matrix{T}}}
     # — the lower factor as a lazy re-index of the stored upper triangle's concrete Matrix, never materialized.

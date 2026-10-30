@@ -4,6 +4,7 @@
 # inferred, and allocation-free.
 using Test, LinearAlgebra, InteractiveUtils
 using ReactiveKernels
+using ReactiveKernelMethods: @kernel
 const RK = ReactiveKernels
 import ReactiveKernelMethods
 const RKM = ReactiveKernelMethods
@@ -13,6 +14,7 @@ end
 
 module _ReturnFix
 using ReactiveKernels
+using ReactiveKernelMethods: @kernel
 using ReactiveKernelMethods
 
 # Deliberately not named after an HMC algorithm: this is the generic
@@ -29,6 +31,7 @@ end
 
 module _NamedTupleFix
 using ReactiveKernels
+using ReactiveKernelMethods: @kernel
 using ReactiveKernelMethods
 
 @kernel currentness(source=4.0) = begin
@@ -272,6 +275,7 @@ end
 
 module _AdaptBad
 using ReactiveKernels
+using ReactiveKernelMethods: @kernel
 using ReactiveKernelMethods
 
 @kernel required_kw_state(init) = begin
@@ -484,7 +488,7 @@ end
         baseir.effects, baseir.resolution_deps, baseir.kind, baseir.ok, baseir.reason, baseir.signature)
     mu = RKM.kernel_plan_slot(pfd.plan, :mu).canon
     @test_throws RKM._LLowerReject RKM.compile_stateful_method(pfd, typeof(getfield(d,:owned)),
-        typeof(getfield(d,:shared)), badir, Set((mu,)), RK.kernel_type_authorities(_AdaptFix.dual_averaging_state))
+        typeof(getfield(d,:shared)), badir, Set((mu,)), RKM.kernel_type_authorities(_AdaptFix.dual_averaging_state))
 end
 
 function _hot_type_clean(T, seen = Set{Any}())

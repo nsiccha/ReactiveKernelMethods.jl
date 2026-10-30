@@ -8,10 +8,24 @@ the pure half (planning, lowering, plates and scans, AD, partial evaluation and
 the reactive layers) is documented in the
 [ReactiveKernels compiler guide](https://nsiccha.github.io/ReactiveKernels.jl/dev/compiler).
 
+Author these kernels with this package's `@kernel`. ReactiveKernels exports its
+own, which rejects free update methods and records nothing the compiler reads,
+so import this one explicitly:
+
+```julia
+using ReactiveKernels
+using ReactiveKernelMethods
+using ReactiveKernelMethods: @kernel
+```
+
+Every body that is neither a method-bearing object nor a free update method
+expands exactly as with ReactiveKernels' `@kernel`.
+
 ## API map
 
 | Stage | Public surface | Result | Runtime work that remains |
 | --- | --- | --- | --- |
+| Author stateful kernels | `@kernel` (imported explicitly), `copy!!` | Method-bearing objects and free update methods carrying captured source | None: definition-time capture only |
 | Compile a free state transition | `compile_state_transition`, `initial_transition_state`, `partial` | `CompiledStateTransition` | Authored writes, statically unrolled control, and demand-driven derived-field repairs |
 | Compile a bounded stateful method | `compile_stateful`, `stateful_compiler_bindings`, `functionalize_stateful`, `stateful_snapshot` | Typed native state plus a backend-neutral functional transition | Source-ordered structured control, canonical nested-state repairs, typed effects, and explicit overflow |
 | Bind effects and observations | `pure_callable_port`, `effect_callable_port`, `effect_lowering_port`, `structured_state_port`, `total_functional_lowering`, `initial_transition_effects`, `transition_with_effects`, `drain_observations!` | Typed effect carriers and a fixed observation outbox | Host replay of observational records after the compiled call |

@@ -1,6 +1,7 @@
 module NutpieDiagonalAdaptationExample
 
 using ReactiveKernels
+using ReactiveKernelMethods: @kernel
 
 export NUTS_RS_REVISION, NUTS_RS_SOURCE_DIGESTS
 export INITIALIZE_INPUTS, INITIALIZE_OUTPUTS, ADAPTATION_INPUTS, ADAPTATION_OUTPUTS

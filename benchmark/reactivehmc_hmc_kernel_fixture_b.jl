@@ -18,6 +18,7 @@ module ReactiveHMCHMCBMutationAuthoringFixture
 using LinearAlgebra
 using Random
 using ReactiveKernels
+using ReactiveKernelMethods: @kernel
 
 @kernel hmc_state(
     init;

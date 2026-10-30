@@ -350,7 +350,7 @@ const FIXED_HMC_INSPECTION = raw"""
 using TOML
 
 fixture = Main.ReactiveHMCHMCFixture
-registration = ReactiveKernels.kernel_registration(fixture.hmc_state)
+registration = ReactiveKernelMethods.kernel_registration(fixture.hmc_state)
 methods = ReactiveKernelMethods.method_irs(fixture.hmc_state)
 receipt = TOML.parsefile(joinpath(
     pkgdir(ReactiveKernelMethods), "benchmark", "receipts",

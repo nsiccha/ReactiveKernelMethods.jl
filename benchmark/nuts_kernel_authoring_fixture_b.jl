@@ -52,6 +52,7 @@ module NUTSBMutationAuthoringFixture
 # execution/parity/0-B/perf claim here; docs not sourced. Structural verification + lexical-shadowing inventory
 # via nuts_authoring_shadowing_gate.jl; executable certification via nuts_acceptance_harness.jl (c83, held).
 using ReactiveKernels
+using ReactiveKernelMethods: @kernel
 using ReactiveKernelMethods
 using LinearAlgebra, LogExpFunctions, Random
 

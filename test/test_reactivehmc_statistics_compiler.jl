@@ -1,4 +1,5 @@
 using ReactiveKernels
+using ReactiveKernelMethods: @kernel
 using ReactiveKernelMethods
 using Test
 
@@ -11,6 +12,7 @@ const _RHMC_STATS = ReactiveHMCStatisticsFixture
 
 module _StructuredCompilerNegatives
 using ReactiveKernels
+using ReactiveKernelMethods: @kernel
 using ReactiveKernelMethods
 
 @kernel changing_local_type(value=0.0) = begin

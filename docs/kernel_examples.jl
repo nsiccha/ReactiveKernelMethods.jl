@@ -5,6 +5,7 @@ using Documenter
 using LinearAlgebra
 using Markdown
 using ReactiveKernels
+using ReactiveKernelMethods: @kernel
 using ReactiveKernelMethods
 using ReactiveKernelsStreamingStats
 using TOML
@@ -355,6 +356,7 @@ function execute_example(mod::Module, code::AbstractString;
                          gate::Bool = false)
     displayed = strip(code, '\n')
     Core.eval(mod, :(using ReactiveKernels))
+    Core.eval(mod, :(using ReactiveKernelMethods: @kernel))
     setup === nothing || setup(mod)
     _evaluate_source(mod, displayed)
     executed = Core.eval(mod, result)
@@ -444,6 +446,7 @@ function _source_locked_prepared_artifact(
     displayed_interaction = strip(interaction, '\n')
     sandbox = Module(gensym(:SourceLockedDocsInteraction), true, true)
     Core.eval(sandbox, :(using ReactiveKernels, ReactiveKernelMethods))
+    Core.eval(sandbox, :(using ReactiveKernelMethods: @kernel))
     setup === nothing || setup(sandbox)
     _evaluate_source(sandbox, displayed_interaction)
     executed = Core.eval(sandbox, :docs_example)
@@ -539,6 +542,7 @@ function _run_source_locked_interaction(source::AbstractString, expected::Symbol
     displayed = strip(source, '\n')
     sandbox = Module(gensym(:SourceLockedKernelInteraction), true, true)
     Core.eval(sandbox, :(using ReactiveKernels, ReactiveKernelMethods))
+    Core.eval(sandbox, :(using ReactiveKernelMethods: @kernel))
     _evaluate_source(sandbox, displayed)
     interaction = Core.eval(sandbox, :docs_interaction)
     interaction.name === expected || error(
@@ -667,7 +671,7 @@ function render_reactivehmc_phasepoints()
 end
 
 function _methodir_capture(skeleton)
-    registration = ReactiveKernels.kernel_registration(skeleton)
+    registration = ReactiveKernelMethods.kernel_registration(skeleton)
     irs = ReactiveKernelMethods.method_irs(skeleton)
     !isempty(irs) || error("captured docs kernel has no MethodIR")
     all(ir -> ir.ok, irs) || error(
