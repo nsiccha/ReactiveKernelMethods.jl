@@ -10,6 +10,9 @@ Random = "9a3f8284-a2c9-5f02-9a11-845980a1fd5c"
 ReactiveKernels = "78e9f072-d36b-4c73-b7a3-751b0eb26cf9"
 RuntimeGeneratedFunctions = "7e49a35a-f44a-4d26-94aa-eba1b4ca6b47"
 
+[sources]
+ReactiveKernels = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "a7722aca2e0df1c174802bb73fb7004648110ece"}
+
 [compat]
 LinearAlgebra = "1"
 LogExpFunctions = "0.3, 1.0.2"
