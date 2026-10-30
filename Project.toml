@@ -11,12 +11,12 @@ ReactiveKernels = "78e9f072-d36b-4c73-b7a3-751b0eb26cf9"
 RuntimeGeneratedFunctions = "7e49a35a-f44a-4d26-94aa-eba1b4ca6b47"
 
 [sources]
-ReactiveKernels = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "1b1cebdab4d1ffb85e083c74416d9306e397e395"}
+ReactiveKernels = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "780ce51475a0c98da5a1931ab585c9a99b2893d1"}
 
 [compat]
 LinearAlgebra = "1"
 LogExpFunctions = "0.3, 1.0.2"
 Random = "1"
-ReactiveKernels = "0.1.19"
+ReactiveKernels = "0.1.20"
 RuntimeGeneratedFunctions = "0.5"
 julia = "1.10"

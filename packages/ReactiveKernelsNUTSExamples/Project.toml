@@ -14,7 +14,7 @@ ReactiveKernels = "78e9f072-d36b-4c73-b7a3-751b0eb26cf9"
 [compat]
 ReactiveKernelMethods = "0.1"
 LogExpFunctions = "0.3, 1.0.2"
-ReactiveKernels = "0.1.19"
+ReactiveKernels = "0.1.20"
 julia = "1.10"
 
 [extras]
