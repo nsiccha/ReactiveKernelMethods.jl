@@ -248,13 +248,10 @@ function _hmc_quality_hashes(chain, seed)
 end
 
 @testset "eight-schools graph and DI+Enzyme inside NUTS" begin
-    if !isdefined(Main, :ReactiveKernelsPPLExamples)
-        if samefile(Base.active_project(), joinpath(@__DIR__, "..", "Project.toml"))
-            package_directory = normpath(joinpath(@__DIR__, "..", "packages"))
-            package_directory in LOAD_PATH || pushfirst!(LOAD_PATH, package_directory)
-        end
+    # ReactiveKernels' nested ReactiveKernelsPPLExamples supplies the Eight
+    # Schools graph; deps/setup.jl develops it into the test environment.
+    isdefined(Main, :ReactiveKernelsPPLExamples) ||
         Base.eval(Main, :(using ReactiveKernelsPPLExamples))
-    end
     centered_example = Main.ReactiveKernelsPPLExamples.EightSchoolsExample
     noncentered_example = Main.ReactiveKernelsPPLExamples.EightSchoolsNoncenteredExample
     observations = centered_example.EIGHT_SCHOOLS_Y

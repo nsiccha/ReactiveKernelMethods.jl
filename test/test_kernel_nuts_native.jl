@@ -428,11 +428,11 @@ end
 
 function _generic_diag_native_root(C)
     leafbody, nl = _force_generic_diag_ldiv(getfield(C.cfg.leaf, :body))
-    leaf = RK.compile(:((owned,shared,handles,__lf_stepkw) -> $leafbody))
+    leaf = RKM.compile(:((owned,shared,handles,__lf_stepkw) -> $leafbody))
     names = keys(C.cfg.ensures); ens = Any[]; ne = 0
     for name in names
         body, n = _force_generic_diag_ldiv(getfield(getfield(C.cfg.ensures, name), :body))
-        push!(ens, RK.compile(:((owned,shared,handles) -> $body))); ne += n
+        push!(ens, RKM.compile(:((owned,shared,handles) -> $body))); ne += n
     end
     nl == 1 || error("generic oracle expected exactly one leaf ldiv replacement, got $nl")
     ne == 2 || error("generic oracle expected exactly two ensure ldiv replacements, got $ne")

@@ -548,8 +548,10 @@ end
 
 if _mpb_enabled("nuts")
 @testset "mutation profile B — specialized NUTS native lowering" begin
-    control = NEX._nr_plan(_MPB_NUTS.nuts_state)
-    @test count(block -> block.mid == control.root_mid, control.blocks) == 26
+    # The captured step! CFG keeps its 26 blocks in the native control program.
+    control = RKM._control_program(_MPB_NUTS.nuts_state; root_name = :step!)
+    step_mid = only(mid for (mid, name) in control.names if name === :step!)
+    @test count(block -> block.mid == step_mid, control.blocks) == 26
 
     pf = _mpb_nuts_pf()
     frames = [_mpb_nuts_frame(pf, Float64, 3) for _ in 1:2]

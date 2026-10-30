@@ -9,8 +9,9 @@ using TOML
 # ReactiveKernels is unregistered. Without a checkout argument it is cloned at
 # the exact revision this package's `[sources]` pins. Its own source pins
 # (OutputSignatures) come from its `deps/source_dependencies.jl`. The nested
-# sampler packages and ReactiveKernels' compatibility examples are developed
-# from their paths, together with the test dependencies.
+# sampler packages and ReactiveKernels' compatibility, distribution-kernel and
+# PPL examples (the Eight Schools graph) are developed from their paths,
+# together with the test dependencies.
 1 <= length(ARGS) <= 2 ||
     error("usage: julia deps/setup.jl <environment> [<ReactiveKernels checkout>]")
 const ROOT = normpath(joinpath(@__DIR__, ".."))
@@ -44,6 +45,8 @@ include(joinpath(rk, "deps", "source_dependencies.jl"))
 Pkg.develop([PackageSpec[
     PackageSpec(path = rk),
     PackageSpec(path = joinpath(rk, "packages", "ReactiveKernelsCompatibilityExamples")),
+    PackageSpec(path = joinpath(rk, "packages", "ReactiveKernelsDistributionKernels")),
+    PackageSpec(path = joinpath(rk, "packages", "ReactiveKernelsPPLExamples")),
     PackageSpec(path = ROOT),
     PackageSpec(path = joinpath(ROOT, "packages", "ReactiveKernelsNUTSExamples")),
     PackageSpec(path = joinpath(ROOT, "packages", "ReactiveKernelsStreamingStats")),
