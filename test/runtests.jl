@@ -25,6 +25,8 @@ using Test
 const _GROUPS = (
     "core" => (
         "test_changelog.jl",
+        "test_runtests_selector.jl",
+        "test_markers.jl",
         "test_kernel_methodir.jl",
         "test_kernel_factory.jl",
         "test_kernel_lowering.jl",

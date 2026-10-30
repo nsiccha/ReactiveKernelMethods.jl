@@ -4,7 +4,7 @@
 # barriers to localize the comparator's per-gradient overhead. Reproducible temp
 # env with the SAME pinned DI+Enzyme the comparator uses.
 #
-#   julia --startup-file=no benchmark/gradient_probe.jl
+#   julia --startup-file=no --project=<environment from deps/setup.jl> benchmark/gradient_probe.jl
 #
 # Measures @allocated (named-barrier per call) + min ns + @inferred for identical
 # prepared DI work reached five ways:
@@ -19,7 +19,7 @@ import Pkg
 const _PROBE_INNER = "RK_GRADIENT_PROBE_INNER"
 const _MF_REV = "4fc41b1c7b774133ceaacc4ff3c34c67b15b87b2"
 
-include(joinpath(@__DIR__, "_enzyme_variants.jl"))
+include(joinpath(@__DIR__, "_rk_benchmark_helpers.jl"))
 
 # One run per Enzyme variant (registered, then local dogfood); see
 # `_enzyme_variants.jl` for the per-variant logs and matrix file.
@@ -29,6 +29,7 @@ function _run()
             precompile = false) do env, variant
         Pkg.add(Pkg.PackageSpec(url = "https://github.com/nsiccha/MutatingFunctions.jl", rev = _MF_REV))
         Pkg.develop([Pkg.PackageSpec[
+            Pkg.PackageSpec(path = _RK_ROOT),
             Pkg.PackageSpec(path = root),
             Pkg.PackageSpec(path = joinpath(root, "packages", "ReactiveKernelsNUTSExamples"))];
             EnzymeVariants.rk_source_dependencies()])

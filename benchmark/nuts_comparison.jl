@@ -4,9 +4,9 @@
 # established AdvancedHMC and DynamicHMC samplers. Comparator packages live in
 # a fresh temporary environment and never enter ReactiveKernels' root deps.
 #
-# Run from any directory with:
+# Run with the environment deps/setup.jl builds:
 #
-#   julia --startup-file=no benchmark/nuts_comparison.jl
+#   julia --startup-file=no --project=<environment from deps/setup.jl> benchmark/nuts_comparison.jl
 #
 # The default workload is deliberately the publication receipt: four chains,
 # 900 warmup transitions, 1,000 retained draws, and maximum tree depth 8.
@@ -17,8 +17,7 @@ const _COMPARISON_INNER = "RK_NUTS_COMPARISON_INNER"
 const _MUTATING_FUNCTIONS_REVISION =
     "4fc41b1c7b774133ceaacc4ff3c34c67b15b87b2"
 
-include(joinpath(@__DIR__, "_repro_guard.jl"))
-include(joinpath(@__DIR__, "_enzyme_variants.jl"))
+include(joinpath(@__DIR__, "_rk_benchmark_helpers.jl"))
 
 # One run per Enzyme variant (registered, then local dogfood); see
 # `_enzyme_variants.jl` for the per-variant logs and matrix file.
@@ -35,6 +34,7 @@ function _run_pinned_comparison()
             rev = _MUTATING_FUNCTIONS_REVISION,
         ))
         Pkg.develop([Pkg.PackageSpec[
+            Pkg.PackageSpec(path = _RK_ROOT),
             Pkg.PackageSpec(path = root),
             Pkg.PackageSpec(path = joinpath(root, "packages", "ReactiveKernelsNUTSExamples"))];
             EnzymeVariants.rk_source_dependencies()])

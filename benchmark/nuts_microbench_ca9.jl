@@ -4,7 +4,7 @@
 # ReactiveHMC ca9 sampler as a distinct arm alongside ReactiveKernels' compiled
 # CompiledNUTSState and its internal handwritten _OracleNUTSState.
 #
-#   julia --startup-file=no benchmark/nuts_microbench_ca9.jl
+#   julia --startup-file=no --project=<environment from deps/setup.jl> benchmark/nuts_microbench_ca9.jl
 #
 # The upstream packages live in a fresh temporary environment at EXACT pinned
 # revisions (no moving branch); ReactiveKernels is developed from this tree. The
@@ -22,7 +22,7 @@ const _CA9_INNER = "RK_CA9_MICROBENCH_INNER"
 const _REACTIVE_OBJECTS_REV = "419881dcfe93fbf0c679837c5421322fbd2c6888"
 const _REACTIVE_HMC_REV = "ca9ea4ca41924bb0e1fadc01c717e1333916aba6"
 
-include(joinpath(@__DIR__, "_repro_guard.jl"))
+include(joinpath(@__DIR__, "_rk_benchmark_helpers.jl"))
 
 function _run_pinned()
     root = normpath(joinpath(@__DIR__, ".."))
@@ -36,6 +36,7 @@ function _run_pinned()
             url = "https://github.com/nsiccha/ReactiveHMC.jl",
             rev = _REACTIVE_HMC_REV))
         Pkg.develop([
+            Pkg.PackageSpec(path = _RK_ROOT),
             Pkg.PackageSpec(path = root),
             Pkg.PackageSpec(path = joinpath(root, "packages", "ReactiveKernelsNUTSExamples")),
         ])

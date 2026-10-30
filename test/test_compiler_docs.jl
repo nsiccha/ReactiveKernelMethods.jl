@@ -110,7 +110,7 @@ end
     for page in ("pathfinder.md", "reactivehmc-corpus.md", "nuts.md",
                  "nutpie-diagonal.md", "walnuts.md", "online-stats.md",
                  "nuts-reactant.md")
-        @test occursin(""$page"", make)
+        @test occursin("\"$page\"", make)
         body = read(joinpath(root, "docs", "src", page), String)
         @test length(split(body, "render_review_status(:frozen_sampling)")) - 1 == 1
     end

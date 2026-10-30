@@ -3,7 +3,7 @@
 module TestKernelFactory
 using ReactiveKernels, ReactiveKernelsNUTSExamples, Test
 using LinearAlgebra, Random
-import ReactiveKernelMethods
+using ReactiveKernelMethods
 const RKS = ReactiveKernels
 
 # An ordinary helper on a reactive place is opaque and fail-closed: body inference and callable
