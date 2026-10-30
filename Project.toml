@@ -1,0 +1,17 @@
+name = "ReactiveKernelMethods"
+uuid = "5337a054-8c84-4baa-b1c0-323172177eff"
+authors = ["Nikolas Siccha <nikolassiccha@gmail.com>"]
+version = "0.1.0"
+
+[deps]
+LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
+Random = "9a3f8284-a2c9-5f02-9a11-845980a1fd5c"
+ReactiveKernels = "78e9f072-d36b-4c73-b7a3-751b0eb26cf9"
+RuntimeGeneratedFunctions = "7e49a35a-f44a-4d26-94aa-eba1b4ca6b47"
+
+[compat]
+LinearAlgebra = "1"
+Random = "1"
+ReactiveKernels = "0.1.16"
+RuntimeGeneratedFunctions = "0.5"
+julia = "1.10"
