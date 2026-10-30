@@ -356,7 +356,7 @@ function _check_rendered_docs!(advisories, build_dir, page_tree;
             "probprog_mcmc_comparison_body.jl",
         ),
         "nuts-reactant.md" => (
-            "Adaptive NUTS through Reactant: static receipt",
+            "Adaptive NUTS through Reactant: historical receipt",
             "Frozen matched-control result",
             "Compilation and first-call costs",
             "Runtime ÷ baseline",

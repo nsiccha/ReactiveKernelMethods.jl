@@ -443,7 +443,7 @@ function _source_locked_prepared_artifact(
         label::AbstractString = "docs interaction")
     displayed_interaction = strip(interaction, '\n')
     sandbox = Module(gensym(:SourceLockedDocsInteraction), true, true)
-    Core.eval(sandbox, :(using ReactiveKernels))
+    Core.eval(sandbox, :(using ReactiveKernels, ReactiveKernelMethods))
     setup === nothing || setup(sandbox)
     _evaluate_source(sandbox, displayed_interaction)
     executed = Core.eval(sandbox, :docs_example)
@@ -538,7 +538,7 @@ render_nuts_complete_source() =
 function _run_source_locked_interaction(source::AbstractString, expected::Symbol)
     displayed = strip(source, '\n')
     sandbox = Module(gensym(:SourceLockedKernelInteraction), true, true)
-    Core.eval(sandbox, :(using ReactiveKernels))
+    Core.eval(sandbox, :(using ReactiveKernels, ReactiveKernelMethods))
     _evaluate_source(sandbox, displayed)
     interaction = Core.eval(sandbox, :docs_interaction)
     interaction.name === expected || error(

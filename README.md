@@ -55,3 +55,18 @@ julia --startup-file=no --project=<environment> test/runtests.jl [<group or file
 `test/runtests.jl` takes group names (`core`, `acceptance-compiler`,
 `acceptance-runtime`, `acceptance-samplers`, or `acceptance` for all
 acceptance groups) or single file names; no argument runs everything.
+
+## Docs
+
+The docs build on a fleet host too. `docs/setup.jl` develops the given
+ReactiveKernels checkout and clones the unregistered renderers at the pins the
+ReactiveKernels docs build uses:
+
+```sh
+julia --startup-file=no docs/setup.jl <ReactiveKernels checkout>
+julia --startup-file=no --project=docs docs/test_benchmark_views.jl
+julia --startup-file=no --project=docs docs/make.jl
+```
+
+`make.jl` checks the rendered pages against their contracts and writes the site
+to `docs/build`; it does not deploy.

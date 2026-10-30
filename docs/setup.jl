@@ -7,8 +7,8 @@ using Pkg
 #   julia --startup-file=no --project=docs docs/make.jl
 #
 # The docs helpers render with AlgebraOfVega, HTMX and HTMXObjects, which are
-# unregistered; they are cloned at the same pins the ReactiveKernels docs build
-# uses. ReactiveKernels and its source pins come from the given checkout.
+# unregistered, as are their dependencies DynamicObjects and Treebars; they are
+# cloned at the same pins the ReactiveKernels docs build uses. ReactiveKernels and its source pins come from the given checkout.
 length(ARGS) == 1 || error("usage: julia docs/setup.jl <ReactiveKernels checkout>")
 const ROOT = normpath(joinpath(@__DIR__, ".."))
 const RK = abspath(only(ARGS))
@@ -22,6 +22,8 @@ const PINS = (
      "d52ce5be0f42e3c375370c85499ba5c395f781a8"),
     ("HTMXObjects", "https://github.com/nsiccha/HTMXObjects.jl.git",
      "aaffb38fa1e430becd8ba1e9199b55c659d2418c"),
+    ("Treebars", "https://github.com/nsiccha/Treebars.jl.git",
+     "e502929e702b5bf6bf92512bde678c152eac320f"),
 )
 
 function pinned_checkout(name, url, revision)
