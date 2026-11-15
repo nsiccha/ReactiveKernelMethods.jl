@@ -138,8 +138,8 @@ The Julia exporters accept `--native-only` to check the original density,
 map, inverse, Jacobian and four directional gradients without JAX emission.
 They record Treebars phases in `export.progress` (or `KB_PROGRESS_FILE` when
 set) and save `native-check.json` before emission starts.
-Captured-metadata emission is currently awaiting the upstream RK fix; native
-checks alone do not establish that the BRM module runs on JAX.
+The ReactiveKernels dependency includes captured-metadata emission and indexed
+tuple-write support. Native checks alone do not establish BRM parity on JAX.
 
 The original Cs137 centring-control comparison is unavailable: the retained
 native posterior contains draws and a report, but no controls or checkpoint.
