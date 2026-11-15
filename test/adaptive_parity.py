@@ -19,7 +19,7 @@ def initialize(key, q, control, length):
 def step(key, state, control, adapting, at_end):
     q = state[0] + jnp.array([0.1*jnp.sin(key), 0.03*jnp.cos(key), 0.05*jnp.sin(key/2)])
     gradient = jnp.array([-q[0] + 0.1*q[1]**2, -q[1], -q[2]])
-    return key + 1, (q, state[1] + 1), q, gradient, jnp.asarray(False)
+    return key + 1, (q, state[1] + 1), q, gradient, key % 3 == 0
 
 
 method = adaptive_centering.bind(sampler_init=initialize, sampler_step=step)
@@ -33,6 +33,8 @@ for name, output in (("draws", "draws"), ("controls", "control_history")):
     expected = np.loadtxt(ROOT / "test" / "generated" / (name + ".csv"), delimiter=",", ndmin=2)
     np.testing.assert_allclose(value(method, result, output), expected, rtol=1e-12, atol=1e-12)
 assert not value(method, result, "adapting")
+assert value(method, result, "warmup_divergences") == 5
+assert value(method, result, "sampling_divergences") == 1
 np.testing.assert_array_equal(value(method, initial, "draws"), np.zeros((3, 4)))
 changed = method.WRITERS[method.QUANTITIES.index("control")](result, jnp.array([0.3]))
 assert not changed[1][method.QUANTITIES.index("sampler_state")]

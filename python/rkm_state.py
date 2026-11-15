@@ -29,6 +29,7 @@ def centering_state(method, *, key, model_position, control, indices,
         control_history=jnp.zeros((len(control), n_windows), dtype=model_position.dtype),
         draw_index=0, window_index=0, step_index=0, adapting=True,
         position=model_position, gradient=jnp.zeros_like(model_position), divergent=False,
+        warmup_divergences=0, sampling_divergences=0,
     )
 
 

@@ -8,7 +8,7 @@ function fixture_bindings()
         native=NativeBinding(function (key, state, control, adapting, at_end)
             q = state[1] + [0.1sin(key), 0.03cos(key), 0.05sin(key/2)]
             g = [-q[1] + 0.1q[2]^2, -q[2], -q[3]]
-            (key + 1, (q, state[2] + 1), q, g, false)
+            (key + 1, (q, state[2] + 1), q, g, key % 3 == 0)
         end), jax=JAXBinding("rkm_blackjax", "sampler_step"))
     (; init, step)
 end
@@ -23,6 +23,8 @@ end
     @test read!(state, :key) == 20
     @test read!(state, :sampler_state)[2] == 9 # Reset at both frame changes.
     @test !read!(state, :adapting)
+    @test read!(state, :warmup_divergences) == 5 # All three windows, keys 1:15.
+    @test read!(state, :sampling_divergences) == 1 # Keys 16:19.
     @test all(isfinite, read!(state, :draws))
     @test all(c -> c in 0:0.1:1, read!(state, :control_history))
     draws = copy(read!(state, :draws))
