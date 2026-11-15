@@ -38,4 +38,14 @@ changed = method.WRITERS[method.QUANTITIES.index("control")](result, jnp.array([
 assert not changed[1][method.QUANTITIES.index("sampler_state")]
 assert not changed[1][method.QUANTITIES.index("accumulator")]
 np.testing.assert_array_equal(value(method, changed, "draws"), value(method, result, "draws"))
+# Batched output reads must inspect each chain's validity flag. Changing one
+# chain's controls invalidates its sampler cache while preserving its draws.
+batch = jax.tree.map(lambda a, b: jnp.stack((a, b)), result, changed)
+np.testing.assert_array_equal(value(method, batch, "draws"),
+                              np.stack([value(method, result, "draws")] * 2))
+try:
+    value(method, batch, "sampler_state")
+    raise AssertionError("an invalid chain cache was accepted")
+except ValueError:
+    pass
 print("Full adaptive method native/JAX parity passed on", jax.default_backend())

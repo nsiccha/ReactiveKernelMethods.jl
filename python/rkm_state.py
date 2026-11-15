@@ -33,8 +33,8 @@ def centering_state(method, *, key, model_position, control, indices,
 
 
 def value(method, state, name):
-    """Read a known-valid output without materializing a derived cache."""
+    """Read a valid output, including a leading batch produced by vmap."""
     index = method.QUANTITIES.index(name)
-    if not bool(state[1][index]):
+    if not np.all(np.asarray(state[1][..., index])):
         raise ValueError(f"{name} is not materialized; use its generated reader")
     return state[0][index]
