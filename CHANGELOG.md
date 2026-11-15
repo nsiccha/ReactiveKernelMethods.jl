@@ -1,7 +1,13 @@
 # Changelog
 
-All notable changes to ReactiveKernelMethods.jl are documented here, newest
-first. The nested packages under `packages/` keep their own versions.
+## 0.1.1
+
+- **Breaking:** archive the original iterative compiler and nested sampler packages under `backup/2026-11-15/`. The old stateful compiler APIs are no longer exported; build fresh methods with `MethodGraph` and `MethodSpec`.
+- Start the native/JAX method layer with lazy dependency invalidation, explicit method control flow, and target-specific black-box bindings.
+- Author adaptive-centring maps and scoring primitives once as RK kernels, with a shared window method and checked-in Python emission.
+- Bind native WarmupHMC and JAX BlackJAX NUTS without translating their samplers. BRM integration and its requested GPU/Cs137 acceptance remain pending.
+
+Earlier versions below describe the archived package.
 
 Every landing that adds or changes public API (an export, a macro, a keyword,
 a method, or documented behaviour a dependant can rely on) bumps the patch

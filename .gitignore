@@ -6,3 +6,5 @@ Manifest-v*.toml
 /docs/node_modules/
 /docs/package-lock.json
 *.cov
+__pycache__/
+*.pyc

@@ -1,0 +1,14 @@
+[deps]
+LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
+LogDensityProblems = "6fdf6af0-433a-55f7-b3ed-c6c6e0b8df7c"
+OutputSignatures = "86cfaae4-1704-4c69-ba62-d919d81ae5f8"
+Random = "9a3f8284-a2c9-5f02-9a11-845980a1fd5c"
+ReactiveKernelMethods = "5337a054-8c84-4baa-b1c0-323172177eff"
+ReactiveKernels = "78e9f072-d36b-4c73-b7a3-751b0eb26cf9"
+ReparametrizableDistributions = "7d03e222-df96-4b80-bcdc-d089be88b5f2"
+Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+Treebars = "e1e568c4-3a56-40a4-95fa-9b9c6c16fccb"
+WarmupHMC = "60658175-6863-4866-a322-ab51a11c0cfe"
+
+[compat]
+WarmupHMC = "0.3.2"

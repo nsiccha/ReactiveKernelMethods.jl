@@ -1,95 +1,113 @@
 # ReactiveKernelMethods.jl
 
-The iterative-method compiler for
-[ReactiveKernels](https://github.com/nsiccha/ReactiveKernels.jl), and the
-sampler methods built with it.
+Reactive methods built from ReactiveKernels computations and explicit sampler
+interfaces. The package is being rebuilt for native Julia and JAX, starting
+with online adaptive partial centring.
 
-ReactiveKernels compiles pure have→want graphs. This package compiles stateful
-`@kernel` objects and free update methods into state machines on top of it.
-Author them with this package's `@kernel`, which ReactiveKernels' own export
-would otherwise shadow:
+The previous iterative compiler and sampler packages are preserved unchanged
+in `backup/2026-11-15/`. They are not loaded by the fresh package.
+
+## Reactive state
+
+A `MethodGraph` contains named source and derived `Quantity` values. A derived
+quantity has ordered dependencies and either a `PureKernel` (a prepared RK
+specification) or a `BlackBoxKernel` (one implementation per target).
+`read!` computes only an invalid requested quantity and its dependencies.
+`assign!` publishes a replacement and invalidates its transitive dependents.
+Values passed in or read out are read-only; later updates do not overwrite them.
 
 ```julia
-using ReactiveKernels
-using ReactiveKernelMethods
-using ReactiveKernelMethods: @kernel
+using ReactiveKernels, ReactiveKernelMethods
 
-@kernel leapfrog!(phasepoint; stepsize) = begin
-    @. phasepoint.mom -= 0.5 * stepsize * phasepoint.dham_dpos
-    @. phasepoint.pos += stepsize * phasepoint.dham_dmom
-    @. phasepoint.mom -= 0.5 * stepsize * phasepoint.dham_dpos
+@kernel shift(x::Float64, control::Float64) = begin
+    shifted = x + control
 end
+kernel = PureKernel(shift; have=(:x, :control), want=:shifted)
+graph = MethodGraph([
+    Quantity(:x), Quantity(:control), Quantity(:iterations),
+    Quantity(:next, (:x, :control), kernel),
+])
+method = MethodSpec(graph, Repeat(:iterations, Assign(:x, :next)))
+state = MethodState(graph; x=1.0, control=0.5, iterations=4)
+run!(state, method)
+read!(state, :x) # 3.0
+write("method.py", jax_source(method))
 ```
 
-Every other `@kernel` body expands exactly as with ReactiveKernels'. The
-package provides:
+`Sequence`, `Transition`, `Repeat`, `Choose` and `Publish` describe state updates and
+control flow once. Native execution reads that definition; JAX emission lowers
+it to explicit value/validity carries and `lax.fori_loop` / `lax.cond`.
+Pure numerical code is emitted by ReactiveKernels. A black-box implementation
+is imported from its declared Python module.
 
-- the stateful `@kernel` front end: method-bearing objects with the metadata
-  the compiler reads, free update methods (a body that mutates its first
-  argument, or a `!!` name), the `copy!!` intrinsic and the
-  `KernelObject`/`KernelView` skeletons;
-- `compile_stateful`, `stateful_compiler_bindings`, `functionalize_stateful`,
-  `stateful_snapshot`, `compile_state_transition`, `initial_transition_state`,
-  `validated_compiled_transition` and `stateful_control_bounds`;
-- effect ports and host-drained observations: `pure_callable_port`,
-  `effect_callable_port`, `effect_lowering_port`, `structured_state_port`,
-  `total_functional_lowering`, `initial_transition_effects`,
-  `transition_with_effects` and `drain_observations!`;
-- functionalized randomness: `rng_provider` and `OrderedRNGReplay`;
-- the experimental captured-program interface: `prepare_transpiled`,
-  `initial_transpiled_state` and `transpiled_endpoint`;
-- the token-preserving binder `partial` (`PartialFunction`).
+The generated module's `initialize(**values)` needs every source value. It
+computes missing derived shape/dtype prototypes once during setup, then marks
+derived caches invalid. Supplying explicit prototypes avoids those setup calls.
+For example, pass `next=0.0` with the three sources in the method above.
+`jax.jit(module.run)` returns a new state without changing the input state.
+`module.bind(name=callable)` replaces a declared black-box implementation before
+compilation. Cache structures, shapes and dtypes must remain fixed during a run.
 
-The compiler and its front end were moved here from ReactiveKernels at
-[`a7aacf3fb`](https://github.com/nsiccha/ReactiveKernels.jl/commit/a7aacf3fb89c61eb28de1b0746eb858cee64165f);
-the git history of its files before the move is in that repository. It depends
-on ReactiveKernels and uses its internals; ReactiveKernels does not depend on
-it.
+## Centring primitives
 
-## Layout
+`centering_primitives()` provides prepared kernels for the map, inverse,
+candidate observations, weighted centred moments, moment merging, losses and
+selection. `jax_kernels(centering_primitives())` emits the same kernels as a
+standalone Python module; `generated/centering_kernels.py` is checked in.
 
-```text
-ReactiveKernelMethods          src/: the compiler
-packages/
-├── ReactiveKernelsNUTSExamples     NUTS/HMC compiler-acceptance runtime
-├── ReactiveKernelsStreamingStats   mergeable and compiled online moments
-├── ReactiveKernelsHMCDiagnostics   HMC summary diagnostics
-│   ├── ReactiveKernelsNUTSExamples
-│   └── ReactiveKernelsStreamingStats
-└── ReactiveKernelsHMCExamples      ReactiveHMC.jl ports and the scalar HMC
-                                    transition, on ReactiveKernels alone
-test/          compiler, sampler and corpus tests
-benchmark/     ReactiveHMC, NUTS, WALNUTS, Pathfinder and nutpie corpora,
-               sampler benchmarks and their receipts
-examples/      NUTS, online-statistics and nutpie launchers
-```
+Controls use `0` for non-centred and `1` for centred. Locations and log scales
+must be evaluated in the model frame, in dependency order for a hierarchy.
+Selection minimizes finite position–gradient correlations and retains the
+current control if every candidate loss is nonfinite. The accumulator counts
+trajectory groups separately from observation weights; fewer than three groups
+produce an unavailable (`NaN`) loss. No observations are silently filtered.
 
-## Tests
+## Adaptive window method
 
-The repository is private, so its tests run on the fleet hosts, not on GitHub
-Actions. ReactiveKernels is unregistered and Julia 1.10 ignores `[sources]`, so
-build the environment first:
+`adaptive_centering_method` composes the pure model-frame map, inverse and
+geometry with opaque sampler initialization and transition bindings. Native
+`native_adaptive_nuts(problem_factory)` uses WarmupHMC; Python's
+`rkm_blackjax.make_adaptive_nuts(logdensity_factory)` uses BlackJAX. Both
+factories take controls and return the sampler-frame target, including the
+map's log Jacobian. The bindings own NUTS and linear metric/step-size tuning.
+
+Each centring window scores retained draws, then publishes the new controls
+with the current model point. Reactive invalidation resets the sampler frame
+and score accumulator. A terminal window tunes the final frame before sampling
+freezes adaptation and records model-frame draws. `centering_state` builds
+the native inputs; `python/rkm_state.py` supplies the corresponding Python helper.
+Cell indices use the 1-based RK convention in both languages.
+
+`examples/centering_definition.jl` defines a three-coordinate triangular example.
+`generated/adaptive_centering.py` is its emitted-once module. The Python sampler
+driver is `test/blackjax_sampling.py`; it runs without Julia. Put `python/` and
+`generated/` on the Python module search path, as that driver does.
+
+The scorer matches WarmupHMC's `candidate_scoring_losses` on identical weighted
+observations. WarmupHMC normally scores good interior trajectory leaves;
+BlackJAX exposes only the draw and endpoints. This shared method uses one
+retained draw per transition, so it does not reproduce that online leaf stream.
+The native and BlackJAX linear tuning algorithms also differ.
+
+BRM public metadata integration and the requested synthetic-panel GPU/Cs137
+acceptance remain pending. The triangular example is not that acceptance.
+
+## Verification
+
+After resolving the environment, run:
 
 ```sh
-julia --startup-file=no deps/setup.jl <environment> [<ReactiveKernels checkout>]
-julia --startup-file=no --project=<environment> test/runtests.jl [<group or file>...]
+julia --startup-file=no --project=test test/runtests.jl
+julia --startup-file=no --project=test test/native_sampling.jl
+kb-jax-python test/jax_parity.py
+kb-jax-python test/adaptive_parity.py
+kb-jax-python test/blackjax_sampling.py
 ```
 
-`test/runtests.jl` takes group names (`core`, `acceptance-compiler`,
-`acceptance-runtime`, `acceptance-samplers`, or `acceptance` for all
-acceptance groups) or single file names; no argument runs everything.
+The native tests write the method fixture used by the Python agreement test.
+The fleet's canonical resolver supplies unregistered dependencies. Heavy runs
+use the fleet compute token; GPU runs also require its GPU slot.
 
-## Docs
-
-The docs build on a fleet host too. `docs/setup.jl` develops the given
-ReactiveKernels checkout and clones the unregistered renderers at the pins the
-ReactiveKernels docs build uses:
-
-```sh
-julia --startup-file=no docs/setup.jl <ReactiveKernels checkout>
-julia --startup-file=no --project=docs docs/test_benchmark_views.jl
-julia --startup-file=no --project=docs docs/make.jl
-```
-
-`make.jl` checks the rendered pages against their contracts and writes the site
-to `docs/build`; it does not deploy.
+Bindings were checked with BlackJAX 1.7.1 and JAX 0.12.0.1. The incremental
+BlackJAX adapter uses the public `window_adaptation.base` interface, which
+BlackJAX has deprecated; migrating it requires a replacement incremental API.
