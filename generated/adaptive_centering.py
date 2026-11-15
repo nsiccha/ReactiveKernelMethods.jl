@@ -52,13 +52,17 @@ def bind(**bindings):
         def _record_column(buffer: ArrayLike, column: ArrayLike, index: ArrayLike) -> jax.Array:
             """Compute `_record_column` from its authored source."""
             result = buffer
-            def loop_body(i, carry):
-                (result_2,) = carry
-                result_3 = result_2.at[i - 1, index - 1].set(column[i - 1])
-                return (result_3,)
-            carry_init = (result,)
-            loop_carry = jax.lax.fori_loop(1, column.shape[0] + 1, loop_body, carry_init) if 1 <= column.shape[0] else carry_init
-            return loop_carry[0]
+            if buffer.shape[1] > 0:
+                def loop_body(i, carry):
+                    (result_2,) = carry
+                    result_3 = result_2.at[i - 1, index - 1].set(column[i - 1])
+                    return (result_3,)
+                carry_init = (result,)
+                loop_carry = jax.lax.fori_loop(1, column.shape[0] + 1, loop_body, carry_init) if 1 <= column.shape[0] else carry_init
+                value = (None, loop_carry[0])
+            else:
+                value = (None, result)
+            return value[1]
 
 
         def kernel(buffer: ArrayLike, column: ArrayLike, index: ArrayLike) -> jax.Array:

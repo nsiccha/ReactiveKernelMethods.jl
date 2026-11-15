@@ -24,8 +24,12 @@ end
 
 @traceable function _record_column(buffer, column, index)
     result = copy(buffer)
-    for i in eachindex(column)
-        result[i, index] = column[i]
+    # JAX traces the body of a zero-trip method loop. Its zero-column history
+    # or draw buffer must therefore also admit tracing the recording kernel.
+    if size(buffer, 2) > 0
+        for i in eachindex(column)
+            result[i, index] = column[i]
+        end
     end
     result
 end

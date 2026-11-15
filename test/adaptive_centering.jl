@@ -35,6 +35,17 @@ end
     @test isvalid(state, :draws)
     @test read!(state, :draws) == draws
 
+    for (windows, retained) in ((0, 4), (2, 0), (0, 0))
+        empty_state = centering_state(method; key=1, model_position=initial,
+            control=[0.4], indices=[1], n_windows=windows, window_length=5,
+            n_draws=retained)
+        run!(empty_state, method)
+        @test read!(empty_state, :key) == 1 + 5(windows + 1) + retained
+        @test size(read!(empty_state, :draws)) == (3, retained)
+        @test size(read!(empty_state, :control_history)) == (1, windows)
+        windows == 0 && @test read!(empty_state, :control) == [0.4]
+    end
+
     write(joinpath(@__DIR__, "..", "generated", "adaptive_centering.py"), jax_source(method))
     for (name, value) in (("draws", draws), ("controls", read!(state, :control_history)))
         open(joinpath(@__DIR__, "generated", name * ".csv"), "w") do io

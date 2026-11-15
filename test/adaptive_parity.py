@@ -50,4 +50,19 @@ try:
     raise AssertionError("an invalid chain cache was accepted")
 except ValueError:
     pass
+
+# Both empty histories and empty retained-draw buffers must trace under JIT,
+# including the vmap used by the real uncentered panel driver.
+for windows, retained in ((0, 4), (2, 0), (0, 0)):
+    edge = centering_state(method, key=1, model_position=[0.3, 1.2, -0.5],
+                           control=[0.4], indices=[1], n_windows=windows,
+                           window_length=5, n_draws=retained)
+    batch = jax.tree.map(lambda x: jnp.stack([x, x]), edge)
+    checked = jax.jit(jax.vmap(method.run))(batch)
+    np.testing.assert_array_equal(value(method, checked, "key"),
+                                  [1 + 5*(windows + 1) + retained]*2)
+    assert value(method, checked, "draws").shape == (2, 3, retained)
+    assert value(method, checked, "control_history").shape == (2, 1, windows)
+    if windows == 0:
+        np.testing.assert_array_equal(value(method, checked, "control"), [[0.4], [0.4]])
 print("Full adaptive method native/JAX parity passed on", jax.default_backend())
