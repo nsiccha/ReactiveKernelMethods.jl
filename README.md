@@ -77,6 +77,8 @@ and score accumulator. A terminal window tunes the final frame before sampling
 freezes adaptation and records model-frame draws. `centering_state` builds
 the native inputs; `python/rkm_state.py` supplies the corresponding Python helper.
 Cell indices use the 1-based RK convention in both languages.
+The method records separate per-chain divergence totals for warm-up (including
+terminal tuning) and retained sampling.
 
 `examples/centering_definition.jl` defines a three-coordinate triangular example.
 `generated/adaptive_centering.py` is its emitted-once module. The Python sampler
@@ -89,8 +91,53 @@ BlackJAX exposes only the draw and endpoints. This shared method uses one
 retained draw per transition, so it does not reproduce that online leaf stream.
 The native and BlackJAX linear tuning algorithms also differ.
 
-BRM public metadata integration and the requested synthetic-panel GPU/Cs137
-acceptance remain pending. The triangular example is not that acceptance.
+## BRM integration
+
+Load BayesianRegressionModels and call `brm_centering_kernels(rk)` on an RKBRMI
+model. This extension consumes BRM's public `adaptive_centering_cells` rows.
+`centering_kernels(rows)` prepares the same kernels directly from those rows.
+Both return `indices`, `map`, `to_model`, `from_model`, and `geometry`.
+`invoke_kernel(kernels.map, position, control)` returns the model-frame point
+and the log absolute Jacobian; the remaining three kernels plug into
+`adaptive_centering_method`.
+
+Metadata is captured once; the numerical map, inverse and hierarchical geometry
+are RK kernels. They include correlated, nested, Student-t, known-scale,
+bounded-scale, stratified and factor-level cells described by BRM. Coordinates
+that BRM does not adapt pass through unchanged. This does not extend the BRM
+wrapper's coverage to new model families.
+
+`examples/brm_export.jl` exports a model density, its centring kernels and its
+method definition. `examples/brm_sample.py` runs the emitted modules with
+BlackJAX on CUDA and records model-frame draws and per-window controls.
+The requested synthetic-panel GPU/Cs137 acceptance remains pending.
+The triangular example is not that acceptance.
+
+`examples/panel_export.jl` preserves the recovered four-term panel's exact data
+and priors, asserts its fingerprints, and records both native reference
+environments. Prior parameters are runtime inputs with the benchmark's defaults.
+Its Python driver uses seeds 51 and 52, four chains and 400 draws
+by default. It records all chains; it does not implement the native completion
+quorum. Initialization, linear tuning and the centring evidence stream also
+differ from the native reference and are recorded with the results.
+
+Before sampling, run `examples/brm_sample.py <export> <new-output> --check-only`
+on CUDA to compare the actual density and gradient with the native checkpoint.
+Use `examples/brm_diagnostics.jl <sampling-output>` to report all-coordinate rank
+R-hat, bulk and tail ESS, and divergence totals. The uncentered comparison uses
+`--windows 0 --initial-control 0`; its terminal linear tuning still runs.
+
+The Julia exporters accept `--native-only` to check the original density,
+map, inverse, Jacobian and four directional gradients without JAX emission.
+They record Treebars phases in `export.progress` (or `KB_PROGRESS_FILE` when
+set) and save `native-check.json` before emission starts.
+Captured-metadata emission is currently awaiting the upstream RK fix; native
+checks alone do not establish that the BRM module runs on JAX.
+
+The original Cs137 centring-control comparison is unavailable: the retained
+native posterior contains draws and a report, but no controls or checkpoint.
+The user accepted recording this historical comparison as unavailable; it has
+not passed. Independent map, density, gradient and GPU checks remain required.
 
 ## Verification
 
@@ -102,6 +149,11 @@ julia --startup-file=no --project=test test/native_sampling.jl
 kb-jax-python test/jax_parity.py
 kb-jax-python test/adaptive_parity.py
 kb-jax-python test/blackjax_sampling.py
+julia --startup-file=no --project=test test/brm_centering.jl
+kb-jax-python test/brm_centering.py
+julia --startup-file=no --project=test test/brm_export.jl
+julia --startup-file=no --project=test test/brm_diagnostics.jl
+julia --startup-file=no --project=test test/panel_export.jl
 ```
 
 The native tests write the method fixture used by the Python agreement test.

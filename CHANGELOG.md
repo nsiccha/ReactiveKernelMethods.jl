@@ -5,7 +5,9 @@
 - **Breaking:** archive the original iterative compiler and nested sampler packages under `backup/2026-11-15/`. The old stateful compiler APIs are no longer exported; build fresh methods with `MethodGraph` and `MethodSpec`.
 - Start the native/JAX method layer with lazy dependency invalidation, explicit method control flow, and target-specific black-box bindings.
 - Author adaptive-centring maps and scoring primitives once as RK kernels, with a shared window method and checked-in Python emission.
-- Bind native WarmupHMC and JAX BlackJAX NUTS without translating their samplers. BRM integration and its requested GPU/Cs137 acceptance remain pending.
+- Bind native WarmupHMC and JAX BlackJAX NUTS without translating their samplers.
+- Retain separate warm-up and sampling divergence totals through centring-frame changes.
+- Add `centering_kernels` over public BRM cell metadata and `brm_centering_kernels` through an optional BRM extension. The requested GPU/Cs137 acceptance remains pending.
 
 Earlier versions below describe the archived package.
 

@@ -1,0 +1,119 @@
+# Shared export for the synthetic panel and the private Cs137 acceptance.
+# The model density and centering math are emitted by RK; only the black-box
+# target binding and method driver are authored in Python.
+using BayesianRegressionModels, ReactiveKernelsPPL, ReactiveKernels
+using ReactiveKernelMethods, WarmupHMC, LogDensityProblems, Random, Enzyme
+using DifferentiationInterface: AutoEnzyme
+using JSON
+using Treebars: with_progress, snapshot_progress
+
+json_rows(x::AbstractMatrix) = [json_rows(collect(row)) for row in eachrow(x)]
+json_rows(x::AbstractArray) = [json_rows(v) for v in x]
+json_rows(x::Union{NamedTuple,AbstractDict}) = Dict(string(k) => json_rows(v) for (k, v) in pairs(x))
+json_rows(x::Symbol) = String(x)
+json_rows(x::AbstractFloat) = isfinite(x) ? x : isnan(x) ? "nan" : x > 0 ? "inf" : "-inf"
+json_rows(x) = x
+
+function prepare_brm_method(rk)
+    backend = AutoEnzyme(; mode=Enzyme.Reverse)
+    problem = rk_logdensity_problem(rk; ad_backend=backend)
+    kernels = brm_centering_kernels(rk)
+    bindings = native_adaptive_nuts(c -> adaptive_centering_problem(rk, problem, backend; centeredness=c))
+    method = adaptive_centering_method(; kernels.to_model, kernels.from_model,
+        kernels.geometry, sampler_init=bindings.init, sampler_step=bindings.step)
+    (; backend, problem, kernels, method)
+end
+
+function brm_native_checkpoint(rk, prepared, start; direction_checks=4, progress=nothing)
+    (; backend, problem, kernels) = prepared
+    control = rand(Xoshiro(71), length(kernels.indices))
+    model_point = start .+ 0.1randn(Xoshiro(72), length(start))
+    point = invoke_kernel(kernels.from_model, model_point, control)
+    adaptive = adaptive_centering_problem(rk, problem, backend; centeredness=control)
+    value, gradient = with_progress(progress; description="Native density and gradient") do _
+        LogDensityProblems.logdensity_and_gradient(adaptive, point)
+    end
+    mapped, jacobian, native_jacobian, native_mapped =
+        with_progress(progress; description="Map and Jacobian agreement") do _
+            mapped, jacobian = invoke_kernel(kernels.map, point, control)
+            native_jacobian, native_mapped = WarmupHMC.reparametrizer(adaptive)(copy(point))
+            (mapped, jacobian, native_jacobian, native_mapped)
+        end
+    isapprox(mapped, native_mapped; rtol=1e-11, atol=1e-11) || error("native wrapper map differs")
+    isapprox(jacobian, native_jacobian; rtol=1e-11, atol=1e-11) || error("native wrapper Jacobian differs")
+    isapprox(mapped, model_point; rtol=1e-11, atol=1e-11) || error("centering round trip failed")
+    all(isfinite, gradient) && isfinite(value) || error("nonfinite native reference checkpoint")
+    isapprox(value, LogDensityProblems.logdensity(problem, mapped) + jacobian;
+             rtol=1e-10, atol=1e-10) || error("native wrapper density differs from the RK target")
+    # Differentiate the actual RK-composed density independently of the
+    # native wrapper's AD, without one finite difference per model coordinate.
+    target(v) = begin
+        u, lj = invoke_kernel(kernels.map, v, control)
+        LogDensityProblems.logdensity(problem, u) + lj
+    end
+    directions = with_progress(progress; description="Independent directional gradients") do parent
+        map(1:direction_checks) do i
+            with_progress(parent; description="Direction $i") do _
+                direction = randn(Xoshiro(100 + i), length(point))
+                direction ./= sqrt(sum(abs2, direction))
+                h = 1e-5
+                numeric = (target(point .+ h .* direction) - target(point .- h .* direction)) / (2h)
+                analytic = sum(gradient .* direction)
+                isapprox(numeric, analytic; rtol=1e-4, atol=1e-4) ||
+                    error("native gradient differs from RK-composed density along direction $i")
+                (; numeric, analytic)
+            end
+        end
+    end
+    (; point, control, model_point, value, gradient, directions,
+       map_max_error=maximum(abs, mapped .- native_mapped),
+       jacobian_error=abs(jacobian - native_jacobian))
+end
+
+function export_brm_method_body(dir, rk, start, emit, progress)
+    prepared = with_progress(progress; description="Prepare native target and centering kernels") do _
+        prepare_brm_method(rk)
+    end
+    (; method, kernels, problem) = prepared
+    check = brm_native_checkpoint(rk, prepared, start; progress)
+    payload = (; start, indices=kernels.indices,
+        names=String.(coordinate_names(rk.model.layout)),
+        cells=adaptive_centering_cells(rk).cells, check)
+    # Preserve the native checkpoint even if subsequent emission fails.
+    open(joinpath(dir, "native-check.json"), "w") do io
+        JSON.print(io, json_rows(payload))
+    end
+    if emit
+        method_source = with_progress(progress; description="Emit method") do _
+            jax_source(method)
+        end
+        maps_source = with_progress(progress; description="Emit centering kernels") do _
+            jax_kernels((; map=kernels.map, inverse=kernels.from_model, geometry=kernels.geometry))
+        end
+        density = with_progress(progress; description="Emit model density") do _
+            jax_source(rk.model, rk_bound_plan(rk))
+        end
+        write(joinpath(dir, "method.py"), method_source)
+        write(joinpath(dir, "centering.py"), maps_source)
+        write(joinpath(dir, "model.py"), string(density))
+        payload = merge(payload, (; inputs=rk_bound_data(rk, density)))
+        open(joinpath(dir, "export.json"), "w") do io
+            JSON.print(io, json_rows(payload))
+        end
+    end
+    (; prepared..., payload)
+end
+
+function export_brm_method(dir, rk; start=brm_start(rk, (;); base=:prior_median),
+        emit=true, progress=:state)
+    mkpath(dir)
+    snapshot = nothing
+    try
+        with_progress(progress; description="BRM centering export") do root
+            snapshot = snapshot_progress(root, get(ENV, "KB_PROGRESS_FILE", joinpath(dir, "export.progress")))
+            export_brm_method_body(dir, rk, start, emit, root)
+        end
+    finally
+        snapshot === nothing || close(snapshot)
+    end
+end
