@@ -110,6 +110,13 @@ wrapper's coverage to new model families.
 `examples/brm_export.jl` exports a model density, its centring kernels and its
 method definition. `examples/brm_sample.py` runs the emitted modules with
 BlackJAX on CUDA and records model-frame draws and per-window controls.
+Install Treebars' Python module from `Treebars.jl/python` (Treebars 0.1.7 or
+newer), or put that directory on `PYTHONPATH`. The driver reports density
+checking, compilation, per-seed sampling and saving through Treebars, writing
+`KB_PROGRESS_FILE` when set. A host callback counts every chain transition
+inside the jitted method. Compilation and sampling times are recorded
+separately, and the executable is reused across seeds. This adds no Julia
+dependency to the Python runtime.
 The requested synthetic-panel GPU/Cs137 acceptance remains pending.
 The triangular example is not that acceptance.
 
@@ -154,6 +161,7 @@ kb-jax-python test/brm_centering.py
 julia --startup-file=no --project=test test/brm_export.jl
 julia --startup-file=no --project=test test/brm_diagnostics.jl
 julia --startup-file=no --project=test test/panel_export.jl
+kb-jax-python test/progress_sampling.py
 ```
 
 The native tests write the method fixture used by the Python agreement test.

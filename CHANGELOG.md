@@ -7,6 +7,7 @@
 - Author adaptive-centring maps and scoring primitives once as RK kernels, with a shared window method and checked-in Python emission.
 - Bind native WarmupHMC and JAX BlackJAX NUTS without translating their samplers.
 - Retain separate warm-up and sampling divergence totals through centring-frame changes.
+- Report standalone Python sampling through Treebars, including transition counts inside JIT and separate compilation/sampling phases.
 - Add `centering_kernels` over public BRM cell metadata and `brm_centering_kernels` through an optional BRM extension. The requested GPU/Cs137 acceptance remains pending.
 
 Earlier versions below describe the archived package.
