@@ -13,10 +13,12 @@ export Quantity, MethodGraph, MethodState, read!, assign!, isvalid,
 export Materialize, Assign, Transition, Sequence, Repeat, Choose, MethodSpec,
        Publish, SetValue, run!, jax_source, jax_kernels, centering_primitives,
        native_nuts, native_adaptive_nuts, adaptive_centering_method, centering_state
+export centering_kernels, brm_centering_kernels
 
 include("bindings.jl")
 include("state.jl")
 include("centering.jl")
+include("centering_cells.jl")
 include("program.jl")
 include("jax.jl")
 include("adaptive_centering.jl")
@@ -24,5 +26,6 @@ include("adaptive_centering.jl")
 """Construct the WarmupHMC native NUTS binding; load WarmupHMC first."""
 function native_nuts end
 function native_adaptive_nuts end
+function brm_centering_kernels end
 
 end
