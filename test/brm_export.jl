@@ -15,6 +15,9 @@ include(joinpath(@__DIR__, "..", "examples", "brm_export.jl"))
         saved = JSON.parsefile(joinpath(dir, "native-check.json"))
         @test saved["check"]["value"] == exported.payload.check.value
         @test Float64.(saved["check"]["gradient"]) == exported.payload.check.gradient
+        @test saved["check"]["value"] ≈
+            LogDensityProblems.logdensity(exported.problem, Float64.(saved["check"]["model_point"])) +
+            saved["check"]["log_jacobian"]
         @test !isfile(joinpath(dir, "export.json"))
         snapshot = read(get(ENV, "KB_PROGRESS_FILE", joinpath(dir, "export.progress")), String)
         @test startswith(snapshot, "treebars snapshot · final")

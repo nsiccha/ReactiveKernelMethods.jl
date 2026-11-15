@@ -129,7 +129,8 @@ quorum. Initialization, linear tuning and the centring evidence stream also
 differ from the native reference and are recorded with the results.
 
 Before sampling, run `examples/brm_sample.py <export> <new-output> --check-only`
-on CUDA to compare the actual density and gradient with the native checkpoint.
+on CUDA to compare the map, inverse, Jacobian, actual density and gradient with
+the native checkpoint.
 Use `examples/brm_diagnostics.jl <sampling-output>` to report all-coordinate rank
 R-hat, bulk and tail ESS, and divergence totals. The uncentered comparison uses
 `--windows 0 --initial-control 0`; its terminal linear tuning still runs.

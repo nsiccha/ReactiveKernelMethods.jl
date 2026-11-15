@@ -46,11 +46,16 @@ def run_export(args, phases):
 
     check = exported["check"]
     with tb.with_prepared_progress(phases["check"]):
-        actual_value, actual_gradient = jax.jit(jax.value_and_grad(factory(jnp.array(check["control"]))))(
-            jnp.array(check["point"]))
+        point, control = jnp.array(check["point"]), jnp.array(check["control"])
+        model_point, log_jacobian = jax.jit(maps.map)(point, control)
+        round_trip = jax.jit(maps.inverse)(model_point, control)
+        np.testing.assert_allclose(model_point, check["model_point"], rtol=1e-10, atol=1e-10)
+        np.testing.assert_allclose(round_trip, point, rtol=1e-10, atol=1e-10)
+        np.testing.assert_allclose(log_jacobian, check["log_jacobian"], rtol=1e-10, atol=1e-10)
+        actual_value, actual_gradient = jax.jit(jax.value_and_grad(factory(control)))(point)
         np.testing.assert_allclose(actual_value, check["value"], rtol=1e-10, atol=1e-9)
         np.testing.assert_allclose(actual_gradient, check["gradient"], rtol=1e-8, atol=1e-8)
-    print("Native density and gradient agreement passed", flush=True)
+    print("Native map, inverse, Jacobian, density and gradient agreement passed", flush=True)
     provenance = {name: hashlib.sha256((args.model / name).read_bytes()).hexdigest()
                   for name in ("model.py", "centering.py", "method.py", "export.json")}
     if (args.model / "reference.json").is_file():
@@ -64,7 +69,11 @@ def run_export(args, phases):
     environment = {name: importlib.metadata.version(name) for name in ("jax", "jaxlib", "blackjax")}
     environment["treebars"] = tb.__version__
     (args.output / "agreement.json").write_text(json.dumps(
-        dict(value=float(actual_value), gradient_max_error=float(np.max(np.abs(
+        dict(value=float(actual_value),
+             map_max_error=float(np.max(np.abs(np.asarray(model_point) - np.asarray(check["model_point"])))),
+             inverse_max_error=float(np.max(np.abs(np.asarray(round_trip) - np.asarray(point)))),
+             jacobian_error=float(abs(log_jacobian - check["log_jacobian"])),
+             gradient_max_error=float(np.max(np.abs(
             np.asarray(actual_gradient) - np.asarray(check["gradient"])))),
              devices=[str(x) for x in jax.devices()], provenance=provenance,
              environment=environment), indent=2))
@@ -152,7 +161,7 @@ def run(args):
     with tb.with_progress("state", description="BRM centering on CUDA",
                           snapshot=os.environ.get("KB_PROGRESS_FILE")) as root:
         with tb.with_prepared_phases(root, {
-                "load": "Load emitted model", "check": "Check native density and gradient",
+                "load": "Load emitted model", "check": "Check native map, Jacobian, density and gradient",
                 "sample": "Run seeds"}) as phases:
             run_export(args, phases)
 
@@ -169,5 +178,5 @@ if __name__ == "__main__":
     parser.add_argument("--target-acceptance", type=float, default=0.8)
     parser.add_argument("--initial-control", type=float, default=0.0)
     parser.add_argument("--check-only", action="store_true",
-                        help="verify the native density/gradient checkpoint and exit")
+                        help="verify the native map/inverse/Jacobian/density/gradient checkpoint and exit")
     run(parser.parse_args())

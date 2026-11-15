@@ -66,6 +66,7 @@ function brm_native_checkpoint(rk, prepared, start; direction_checks=4, progress
         end
     end
     (; point, control, model_point, value, gradient, directions,
+       log_jacobian=native_jacobian,
        map_max_error=maximum(abs, mapped .- native_mapped),
        jacobian_error=abs(jacobian - native_jacobian))
 end
