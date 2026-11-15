@@ -17,4 +17,7 @@ before sampling. The defaults retain all four chains, 400 draws and both fixed
 seeds 51 and 52. The driver records centering controls and divergence counts.
 See the root README for the differences from the native benchmark and for
 diagnostics. Generate future exports into a new directory; these files preserve
-the modules used for this acceptance run.
+the emitted modules without requiring another Julia session. The recording
+kernel was regenerated after the first run to support empty histories under
+JAX tracing. The original module and results are retained with the
+[verification record](verification.md).
