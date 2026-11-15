@@ -128,6 +128,10 @@ by default. It records all chains; it does not implement the native completion
 quorum. Initialization, linear tuning and the centring evidence stream also
 differ from the native reference and are recorded with the results.
 
+`generated/panel/` contains a frozen export of this exact panel, including its
+native checkpoint and reference metadata. Pass it directly to
+`examples/brm_sample.py` to run without Julia or a new emission.
+
 Before sampling, run `examples/brm_sample.py <export> <new-output> --check-only`
 on CUDA to compare the map, inverse, Jacobian, actual density and gradient with
 the native checkpoint.

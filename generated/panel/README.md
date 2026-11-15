@@ -1,0 +1,20 @@
+# Emitted synthetic panel
+
+This is the exact four-term BRM panel emitted by `examples/panel_export.jl`.
+The data, priors, native checkpoint, source fingerprint and native benchmark
+environments are recorded in `export.json` and `reference.json`.
+
+The modules run without Julia. From the repository root, in a Python environment
+with CUDA JAX, BlackJAX and Treebars installed:
+
+```sh
+python examples/brm_sample.py generated/panel runs/panel-adapted
+python examples/brm_sample.py generated/panel runs/panel-plain --windows 0 --initial-control 0
+```
+
+Each command checks the native map, inverse, Jacobian, density and gradient
+before sampling. The defaults retain all four chains, 400 draws and both fixed
+seeds 51 and 52. The driver records centering controls and divergence counts.
+See the root README for the differences from the native benchmark and for
+diagnostics. Generate future exports into a new directory; these files preserve
+the modules used for this acceptance run.
