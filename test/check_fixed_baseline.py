@@ -2,7 +2,8 @@
 
 The reference uses the public opaque binding in one uninterrupted scan, then
 the consumer's arithmetic mean metric / minimum step rule within each fit.
-It shares only the PRNG convention, not the emitted method's phase graph.
+It shares the PRNG and recorded compilation/batch context, not the emitted
+method's phase graph. Different batch shapes need not follow the same path.
 """
 import argparse
 from pathlib import Path
@@ -40,9 +41,14 @@ def quantity(name):
     return arrays[entries[f".states[0][{index}]"]]
 
 
-for row, fit_id in enumerate(manifest["ids"]):
+prepared_inputs, fit_keys = [], []
+for fit_id in manifest["ids"]:
     i = int(fit_id.split("-")[-1])
-    prepared = bundle.prepare(dict(shift=np.full(3, 0.7*i), scale=np.array([1.0,2.0,0.5])))
+    prepared_inputs.append(bundle.prepare(dict(shift=np.full(3, 0.7*i), scale=np.array([1.0,2.0,0.5]))))
+    fit_keys.append(jnp.stack([fit_key(8201+i, fit_id, c, "warmup") for c in range(bundle.chains)]))
+
+
+def warm_fit(prepared, keys):
     binding = make_adaptive_nuts(lambda _: lambda q: bundle.model.log_density(q, **prepared),
         window_length=40, max_tree_depth=4, is_mass_matrix_diagonal=False)
     start = jnp.asarray(bundle.metadata["start"], dtype=bundle.dtype)
@@ -55,12 +61,17 @@ for row, fit_id in enumerate(manifest["ids"]):
             return (result[0], result[1]), None
         (_, state), _ = jax.lax.scan(step, (key, state), jnp.arange(40))
         return state.chain.position, binding["sampler_tuning"](state)
-    positions, (steps, metrics) = jax.jit(jax.vmap(warm))(
-        jnp.stack([fit_key(8201+i, fit_id, c, "warmup") for c in range(bundle.chains)]))
+    return jax.vmap(warm)(keys)
+
+
+prepared = jax.tree.map(lambda *leaves: jnp.stack(leaves), *prepared_inputs)
+positions, (steps, metrics) = jax.jit(jax.vmap(warm_fit),
+    compiler_options=ledger["identity"]["environment"]["compiler_options"])(prepared, jnp.stack(fit_keys))
+for row, fit_id in enumerate(manifest["ids"]):
     rtol = 2e-4 if args.dtype == "Float32" else 1e-10
-    np.testing.assert_allclose(quantity("model_position")[row], positions, rtol=rtol, atol=rtol)
-    np.testing.assert_allclose(quantity("step_size")[row], np.min(steps), rtol=rtol, atol=rtol)
-    np.testing.assert_allclose(quantity("inverse_mass")[row], np.broadcast_to(np.mean(metrics, axis=0), (bundle.chains,3,3)),
+    np.testing.assert_allclose(quantity("model_position")[row], positions[row], rtol=rtol, atol=rtol)
+    np.testing.assert_allclose(quantity("step_size")[row], np.min(steps[row]), rtol=rtol, atol=rtol)
+    np.testing.assert_allclose(quantity("inverse_mass")[row], np.broadcast_to(np.mean(metrics[row], axis=0), (bundle.chains,3,3)),
                                rtol=rtol, atol=rtol)
     assert np.all(quantity("phase")[row] == 3)
 print("Dense/shared warmup agrees with uninterrupted BlackJAX tuning", args.dtype)
