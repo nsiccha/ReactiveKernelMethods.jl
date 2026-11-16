@@ -16,6 +16,14 @@ from rkm_state import centering_state, quorum_thresholds, chain_batch, chain_rep
 method = adaptive_centering.bind(**BINDINGS)
 START = [0.3, 1.2, -0.5]
 run_quorum = jax.jit(method.run_quorum)
+begin_quorum = jax.jit(method.begin_quorum)
+advance_quorum = jax.jit(method.advance_quorum)
+
+
+def equal_trees(left, right):
+    assert jax.tree.structure(left) == jax.tree.structure(right)
+    for a, b in zip(jax.tree.leaves(left), jax.tree.leaves(right)):
+        np.testing.assert_array_equal(a, b)
 
 
 def nan(values):
@@ -30,6 +38,23 @@ for name, case in expected.items():
     batch = chain_batch(method, template, jnp.asarray(case["keys"]))
     result = run_quorum(batch, case["min_completed"], quorum_thresholds())
     jax.block_until_ready(result)
+    for budget in (1, 2, 3):
+        carry = begin_quorum(batch, case["min_completed"], quorum_thresholds())
+        while not bool(carry.finished):
+            equal_trees(carry, advance_quorum(carry, 0))
+            before = int(carry.rounds)
+            carry = advance_quorum(carry, budget)
+            assert 0 < int(carry.rounds) - before <= budget
+        equal_trees(carry.states, result)
+        equal_trees(advance_quorum(carry, 1), carry)
+    # Split execution is idempotent on either side of the admission boundary.
+    carry = begin_quorum(batch, case["min_completed"], quorum_thresholds())
+    while not bool(carry.finished):
+        pending = jax.jit(method.round_quorum)(carry)
+        equal_trees(jax.jit(method.round_quorum)(pending), pending)
+        carry = jax.jit(method.judge_quorum)(pending)
+        equal_trees(jax.jit(method.judge_quorum)(carry), carry)
+    equal_trees(carry.states, result)
     assert [r["status"] for r in chain_report(method, result)] == case["statuses"], name
     verdicts = np.asarray(value(method, result, "verdict"))
     for i, verdict in enumerate(case["verdicts"]):

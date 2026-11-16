@@ -50,7 +50,8 @@ class AdaptiveState(NamedTuple):
 
 
 def make_adaptive_nuts(logdensity_factory, *, window_length=100,
-                       target_acceptance_rate=0.8, max_tree_depth=10):
+                       target_acceptance_rate=0.8, max_tree_depth=10,
+                       is_mass_matrix_diagonal=True):
     """Bind BlackJAX NUTS and its public incremental window adaptation.
 
     Each centring window runs a complete BlackJAX tuning schedule that starts
@@ -64,7 +65,7 @@ def make_adaptive_nuts(logdensity_factory, *, window_length=100,
 
     if window_length < 3:
         raise ValueError("window_length must be at least three")
-    adapt_init, adapt_update, adapt_final = base(True, target_acceptance_rate)
+    adapt_init, adapt_update, adapt_final = base(is_mass_matrix_diagonal, target_acceptance_rate)
     schedule = build_schedule(window_length)
     kernel = blackjax.nuts.build_kernel()
 

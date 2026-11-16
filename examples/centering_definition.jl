@@ -20,8 +20,8 @@ end
     return location, log_scale
 end
 
-function example_method(bindings)
-    vector = Vector{Float64}
+function example_method(bindings; float_type::Type{T}=Float64, streaming=false) where {T}
+    vector = Vector{T}
     to_model = PureKernel(example_to_model; have=(:position, :control), want=:model_position,
         types=(position=vector, control=vector))
     from_model = PureKernel(example_from_model; have=(:model_position, :control), want=:position,
@@ -31,5 +31,6 @@ function example_method(bindings)
     geometry = PureKernel(example_geometry; have=(:model_position,), want=(:location, :log_scale),
         types=(model_position=vector,))
     adaptive_centering_method(; to_model, from_model, log_jacobian, geometry,
-        sampler_init=bindings.init, sampler_step=bindings.step, sampler_tuning=bindings.tuning)
+        sampler_init=bindings.init, sampler_step=bindings.step, sampler_tuning=bindings.tuning,
+        float_type, streaming)
 end

@@ -76,6 +76,25 @@ end
         states = [fixture_state(method, k) for k in case.keys]
         run!(states, method; min_completed=case.min_completed)
         @test status.(states) == expectations[case.name]
+        for budget in (1, 2, 3)
+            paused = quorum_state([fixture_state(method, k) for k in case.keys], method;
+                min_completed=case.min_completed)
+            while !paused.finished
+                old_rounds = paused.rounds
+                old_verdicts = [copy(read!(s, :verdict)) for s in paused.states]
+                advance!(paused, 0)
+                @test paused.rounds == old_rounds
+                @test isequal([read!(s, :verdict) for s in paused.states], old_verdicts)
+                advance!(paused, budget)
+                @test 0 < paused.rounds - old_rounds <= budget
+            end
+            rounds = paused.rounds
+            advance!(paused, 1)
+            @test paused.rounds == rounds
+            @test isequal([s.values for s in paused.states], [s.values for s in states])
+            @test [s.valid for s in paused.states] == [s.valid for s in states]
+            @test_throws ArgumentError advance!(paused, -1)
+        end
         for s in states
             if status(s) in ("admitted", "stuck_stepsize", "stuck_low_mass", "stuck_divergence") &&
                     read!(s, :restarts) == 0

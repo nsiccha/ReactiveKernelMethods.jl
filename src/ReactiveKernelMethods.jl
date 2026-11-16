@@ -13,8 +13,9 @@ export Quantity, MethodGraph, MethodState, read!, assign!, isvalid,
 export Materialize, Assign, Transition, Sequence, Repeat, Choose, MethodSpec,
        Publish, SetValue, run!, jax_source, jax_kernels, centering_primitives,
        native_nuts, native_adaptive_nuts, adaptive_centering_method, centering_state,
-       QuorumMethod, CENTERING_PHASES, CENTERING_STATUSES
+       QuorumMethod, QuorumState, quorum_state, advance!, CENTERING_PHASES, CENTERING_STATUSES
 export centering_kernels, brm_centering_kernels
+export fixed_shared_method, fixed_state
 
 include("bindings.jl")
 include("state.jl")
@@ -24,6 +25,8 @@ include("program.jl")
 include("quorum.jl")
 include("jax.jl")
 include("adaptive_centering.jl")
+include("streaming.jl")
+include("fixed.jl")
 
 """Construct the WarmupHMC native NUTS binding; load WarmupHMC first."""
 function native_nuts end

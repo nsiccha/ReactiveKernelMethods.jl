@@ -343,7 +343,7 @@ controls. See [`run!`](@ref) for the quorum.
 function adaptive_centering_method(; to_model::PureKernel, from_model::PureKernel,
         log_jacobian::PureKernel, geometry::PureKernel, sampler_init::BlackBoxKernel,
         sampler_step::BlackBoxKernel, sampler_tuning::BlackBoxKernel,
-        float_type::Type{T}=Float64) where {T<:AbstractFloat}
+        float_type::Type{T}=Float64, streaming::Bool=false) where {T<:AbstractFloat}
     vector, matrix = Vector{T}, Matrix{T}
     kernel(spec, want, types) = PureKernel(spec; have=Tuple(keys(types)), want, types)
     empty = kernel(_empty_accumulator, :accumulator, (control=vector, candidates=vector))
@@ -371,6 +371,7 @@ function adaptive_centering_method(; to_model::PureKernel, from_model::PureKerne
         (draws=matrix, densities=vector, index=Int, divergences=Int, model_position=vector,
          logdensity=T, log_jacobian=T, divergent=Bool))
     mass = kernel(_mass_estimate, :estimate, (draws=matrix, densities=vector, count=Int))
+    stream = streaming ? _stream_kernels(T) : nothing
     summarize = kernel(_chain_summary, :summary, (phase=Int, tuned=Tuple{T, vector},
         divergences=Int, count=Int, estimate=vector))
     sources = (:key, :model_position, :control, :indices, :candidates, :window_length,
@@ -381,6 +382,7 @@ function adaptive_centering_method(; to_model::PureKernel, from_model::PureKerne
         :restarts, :verdict)
     graph = MethodGraph([
         Quantity.(sources)...,
+        (streaming ? Quantity.(STREAM_SOURCES) : Quantity[])...,
         Quantity(:warming, (:phase,), flag(_is_warming)),
         Quantity(:terminal, (:phase,), flag(_is_terminal)),
         Quantity(:sampling, (:phase,), flag(_is_sampling)),
@@ -403,20 +405,29 @@ function adaptive_centering_method(; to_model::PureKernel, from_model::PureKerne
         Quantity(:window_moments, (:model_position,), empty_window),
         Quantity(:fresh_moments, (:model_position,), empty_window),
         Quantity(:updated_window_moments, (:window_moments, :position, :gradient), update_window),
-        Quantity(:mass, (:draws, :log_densities, :draw_index), mass),
+        streaming ? Quantity(:mass, (:sample_moments, :density_sum, :draw_index,
+            :mass_prefix, :mass_prefix_count), stream.mass) :
+            Quantity(:mass, (:draws, :log_densities, :draw_index), mass),
         Quantity(:summary, (:phase, :tuned, :sampling_divergences, :draw_index, :mass), summarize),
     ])
     nothing_ = Sequence()
     step = Transition((:key, :sampler_state, :position, :gradient, :logdensity, :divergent),
         sampler_step, (:key, :sampler_state, :control, :adapting, :window_end))
+    recording = streaming ? Transition((:draws, :log_densities, :trace_prefix,
+        :trace_divergent, :trace_count, :draw_index, :sampling_divergences, :sample_moments,
+        :density_sum), stream.record, (:draws, :log_densities, :trace_prefix, :trace_divergent,
+        :trace_count, :draw_index, :n_draws, :sampling_divergences, :sample_moments,
+        :density_sum, :current_model, :logdensity, :jacobian, :divergent)) :
+        Transition((:draws, :log_densities, :draw_index, :sampling_divergences),
+            record_draw, (:draws, :log_densities, :draw_index, :sampling_divergences,
+                :current_model, :logdensity, :jacobian, :divergent))
     transition = Sequence(step,
+        streaming ? Transition(:transitions, stream.increment, (:transitions,)) : nothing_,
         Choose(:adapting, Transition(:warmup_divergences, count_divergent,
             (:warmup_divergences, :divergent)), nothing_),
         Choose(:scoring, Sequence(Assign(:accumulator, :updated_accumulator),
             Assign(:window_moments, :updated_window_moments)), nothing_),
-        Choose(:sampling, Transition((:draws, :log_densities, :draw_index, :sampling_divergences),
-            record_draw, (:draws, :log_densities, :draw_index, :sampling_divergences,
-                :current_model, :logdensity, :jacobian, :divergent)), nothing_))
+        Choose(:sampling, recording, nothing_))
     warm_boundary = Sequence(
         # The test reads the metric the window started with, before the window's
         # own tuning becomes the next window's starting point.
@@ -436,6 +447,8 @@ function adaptive_centering_method(; to_model::PureKernel, from_model::PureKerne
             (:window_index, :window_condition, :max_windows, :condition_history, :restarts)),
         Transition(:control_history, record, (:control_history, :selected_control, :window_index)),
         Publish((:model_position, :control), (:current_model, :selected_control)),
+        streaming ? Transition((:sample_moments, :density_sum), stream.reset,
+            (:sample_moments, :density_sum)) : nothing_,
     )
     sampling_boundary = Sequence(
         Transition(:window_condition, sampling_condition, (:window_moments, :tuned)),
@@ -447,9 +460,12 @@ function adaptive_centering_method(; to_model::PureKernel, from_model::PureKerne
         Choose(:terminal, Transition(:phase, terminal_decision, (:n_draws,)),
             Choose(:sampling, sampling_boundary, nothing_)))
     # Each round's evidence is its own: the accumulator and window moments restart.
-    round = Choose(:active, Sequence(
+    reset_trace = streaming ? Sequence(SetValue(:trace_count, 0),
+        Assign(:trace_epoch, :restarts), Assign(:trace_start, :draw_index),
+        Assign(:trace_transition_start, :transitions)) : nothing_
+    round = Sequence(reset_trace, Choose(:active, Sequence(
         Assign(:accumulator, :fresh_accumulator), Assign(:window_moments, :fresh_moments),
-        Repeat(:window_length, transition; index=:step_index), boundary), nothing_)
+        Repeat(:window_length, transition; index=:step_index), boundary), nothing_))
     QuorumMethod(MethodSpec(graph, round), _centering_admission(T);
         summary=:summary, verdict=:verdict, phases=CENTERING_PHASES, statuses=CENTERING_STATUSES)
 end
@@ -483,14 +499,17 @@ function centering_state(method::QuorumMethod; key, model_position, control, ind
     isfinite(step_size) && step_size > 0 || throw(ArgumentError("step_size must be positive and finite"))
     T = eltype(model_position)
     adaptive = schedule === :quorum
+    streaming = haskey(method.method.graph.index, :trace_count)
+    capacity = streaming ? window_length : n_draws
+    stream = streaming ? _stream_initial(T, length(model_position), capacity) : (;)
     MethodState(method.method.graph; key, model_position=copy(model_position), control=copy(control),
         indices=collect(indices), candidates=T.(candidates), window_length, n_draws, max_windows,
         adaptive, variance_cond_target=T(variance_cond_target),
-        draws=zeros(T, length(model_position), n_draws), log_densities=zeros(T, n_draws),
+        draws=zeros(T, length(model_position), capacity), log_densities=zeros(T, capacity),
         control_history=zeros(T, length(control), max_windows), condition_history=zeros(T, max_windows),
         draw_index=0, window_index=0, step_index=0, phase=(!adaptive && max_windows == 0) ? 2 : 1,
         position=copy(model_position), gradient=zeros(T, length(model_position)),
         logdensity=zero(T), divergent=false, warmup_divergences=0, sampling_divergences=0,
         step_size=T(step_size), inverse_mass=T.(inverse_mass), window_condition=T(Inf),
-        restart=false, restarts=0, verdict=T[0, NaN, NaN, NaN])
+        restart=false, restarts=0, verdict=T[0, NaN, NaN, NaN], stream...)
 end
