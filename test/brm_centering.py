@@ -1,0 +1,50 @@
+"""Native BRM oracle against RK-emitted maps, on CPU or CUDA.
+
+First run test/brm_centering.jl with RKM_BRM_OUTPUT pointing to the same directory.
+"""
+import importlib.util
+import os
+from pathlib import Path
+
+import jax
+jax.config.update("jax_enable_x64", True)
+import jax.numpy as jnp
+import numpy as np
+
+root = Path(os.environ.get("RKM_BRM_OUTPUT", Path(__file__).parent / "generated_brm"))
+cases = sorted(root.glob("*/centering.py"))
+assert len(cases) >= 5, f"missing Julia-generated BRM fixtures in {root}"
+if os.environ.get("RKM_REQUIRE_GPU") == "1":
+    assert jax.default_backend() == "gpu", jax.devices()
+
+for file in cases:
+    spec = importlib.util.spec_from_file_location(file.parent.name, file)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    forward = jax.jit(module.map)
+    inverse = jax.jit(module.inverse)
+    geometry = jax.jit(module.geometry)
+
+    def quadratic(x, control):
+        y, lj = module.map(x, control)
+        return lj - jnp.sum(y*y)/2
+
+    gradient = jax.jit(jax.grad(quadratic))
+    for trial in (1, 2):
+        def fixture(name):
+            return np.loadtxt(file.parent / f"{name}{trial}.csv", delimiter=",")
+        x, control = jnp.asarray(fixture("x")), jnp.asarray(fixture("control"))
+        y, lj = forward(x, control)
+        np.testing.assert_allclose(y, fixture("model"), rtol=1e-12, atol=1e-12)
+        np.testing.assert_allclose(lj, fixture("jac"), rtol=1e-12, atol=1e-12)
+        np.testing.assert_allclose(inverse(y, control), x, rtol=1e-12, atol=1e-12)
+        loc, ls = geometry(y)
+        np.testing.assert_allclose(jnp.stack((loc, ls), axis=1), fixture("geometry"), rtol=1e-12, atol=1e-12)
+        np.testing.assert_allclose(gradient(x, control), fixture("map_gradient"), rtol=1e-5, atol=1e-5)
+        # The declared Jacobian also agrees with direct differentiation.
+        jac = jax.jit(jax.jacfwd(lambda v: module.map(v, control)[0]))(x)
+        sign, logdet = jnp.linalg.slogdet(jac)
+        np.testing.assert_allclose(sign, 1)
+        np.testing.assert_allclose(logdet, lj, rtol=1e-11, atol=1e-11)
+    print(file.parent.name, "map/inverse/geometry/Jacobian/gradient passed", flush=True)
+print("BRM public-row parity passed on", jax.default_backend(), jax.devices())

@@ -1,0 +1,111 @@
+abstract type MethodInstruction end
+
+struct Materialize <: MethodInstruction
+    quantity::Symbol
+end
+
+struct Assign <: MethodInstruction
+    destination::Symbol
+    source::Symbol
+end
+
+struct Transition <: MethodInstruction
+    outputs::Tuple{Vararg{Symbol}}
+    kernel::Union{PureKernel, BlackBoxKernel}
+    inputs::Tuple{Vararg{Symbol}}
+end
+Transition(output::Symbol, kernel, inputs::Tuple) = Transition((output,), kernel, inputs)
+
+struct Sequence <: MethodInstruction
+    instructions::Vector{MethodInstruction}
+end
+Sequence(instructions::MethodInstruction...) = Sequence(MethodInstruction[instructions...])
+
+"""Repeat a body a runtime number of times, read from a named quantity."""
+struct Repeat <: MethodInstruction
+    count::Symbol
+    body::MethodInstruction
+    index::Union{Nothing, Symbol}
+end
+Repeat(count::Symbol, body::MethodInstruction; index=nothing) = Repeat(count, body, index)
+
+struct Publish <: MethodInstruction
+    destinations::Tuple{Vararg{Symbol}}
+    sources::Tuple{Vararg{Symbol}}
+end
+
+struct SetValue <: MethodInstruction
+    destination::Symbol
+    value::Union{Bool, Int, Float64}
+end
+
+struct Choose <: MethodInstruction
+    condition::Symbol
+    yes::MethodInstruction
+    no::MethodInstruction
+end
+
+struct MethodSpec
+    graph::MethodGraph
+    body::MethodInstruction
+    function MethodSpec(graph, body)
+        _validate(graph, body)
+        new(graph, body)
+    end
+end
+
+function _require_quantity(graph, name)
+    haskey(graph.index, name) || throw(ArgumentError("method names unknown quantity $name"))
+end
+_validate(g, x::Materialize) = _require_quantity(g, x.quantity)
+_validate(g, x::Assign) = (_require_quantity(g, x.destination); _require_quantity(g, x.source))
+function _validate(g, x::Transition)
+    isempty(x.outputs) && throw(ArgumentError("transition requires an output"))
+    foreach(n -> _require_quantity(g, n), (x.outputs..., x.inputs...))
+    length(unique(x.outputs)) == length(x.outputs) || throw(ArgumentError("duplicate transition output"))
+end
+_validate(g, x::Sequence) = foreach(i -> _validate(g, i), x.instructions)
+function _validate(g, x::Repeat)
+    _require_quantity(g, x.count)
+    x.index === nothing || _require_quantity(g, x.index)
+    _validate(g, x.body)
+end
+function _validate(g, x::Publish)
+    isempty(x.destinations) && throw(ArgumentError("publish requires an output"))
+    length(x.destinations) == length(x.sources) || throw(DimensionMismatch("publish outputs"))
+    length(unique(x.destinations)) == length(x.destinations) || throw(ArgumentError("duplicate publish output"))
+    foreach(n -> _require_quantity(g, n), (x.destinations..., x.sources...))
+end
+_validate(g, x::SetValue) = _require_quantity(g, x.destination)
+_validate(g, x::Choose) = (_require_quantity(g, x.condition); _validate(g, x.yes); _validate(g, x.no))
+
+_run!(s, x::Materialize) = (read!(s, x.quantity); s)
+_run!(s, x::Assign) = (assign!(s, x.destination, read!(s, x.source)); s)
+function _run!(s, x::Transition)
+    args = map(n -> read!(s, n), x.inputs)
+    result = invoke_kernel(x.kernel, args...)
+    values = length(x.outputs) == 1 ? (result,) : result
+    assign!(s, x.outputs, values)
+    s
+end
+function _run!(s, x::Sequence)
+    foreach(i -> _run!(s, i), x.instructions)
+    s
+end
+function _run!(s, x::Repeat)
+    count = read!(s, x.count)
+    count isa Integer && count >= 0 || throw(ArgumentError("repeat count must be a nonnegative integer"))
+    for i in 1:count
+        x.index === nothing || assign!(s, x.index, i)
+        _run!(s, x.body)
+    end
+    s
+end
+_run!(s, x::Publish) = (assign!(s, x.destinations, map(n -> read!(s, n), x.sources)); s)
+_run!(s, x::SetValue) = (assign!(s, x.destination, x.value); s)
+_run!(s, x::Choose) = _run!(s, read!(s, x.condition) ? x.yes : x.no)
+
+function run!(state::MethodState, method::MethodSpec)
+    state.graph === method.graph || throw(ArgumentError("state belongs to a different method graph"))
+    _run!(state, method.body)
+end

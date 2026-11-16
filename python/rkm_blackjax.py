@@ -1,0 +1,100 @@
+"""BlackJAX target binding. The method and its mathematics are emitted from Julia.
+
+Pass ``make_nuts(logdensity_factory)`` as the method's ``nuts`` binding.
+The density factory takes current centring controls and returns a log density.
+Both targets expose one retained draw per transition as scoring evidence.
+"""
+import blackjax
+import jax
+import jax.numpy as jnp
+from typing import NamedTuple
+
+
+def nuts_step(*args):
+    raise ValueError("bind nuts with rkm_blackjax.make_nuts(logdensity_factory)")
+
+
+def make_nuts(logdensity_factory, max_tree_depth=10):
+    kernel = blackjax.nuts.build_kernel()
+
+    def step(key, position, stepsize, inverse_mass, control):
+        logdensity = logdensity_factory(control)
+        next_key, step_key = jax.random.split(key)
+        state = blackjax.nuts.init(position, logdensity)
+        state, info = kernel(
+            step_key, state, logdensity, stepsize, inverse_mass,
+            max_num_doublings=max_tree_depth,
+        )
+        return (next_key, state.position, state.logdensity_grad,
+                info.acceptance_rate, info.is_divergent)
+
+    return step
+
+
+def sampler_init(*args):
+    raise ValueError("bind sampler_init with make_adaptive_nuts(logdensity_factory)")
+
+
+def sampler_step(*args):
+    raise ValueError("bind sampler_step with make_adaptive_nuts(logdensity_factory)")
+
+
+class AdaptiveState(NamedTuple):
+    chain: object
+    adaptation: object
+    step: object
+
+
+def make_adaptive_nuts(logdensity_factory, *, window_length=100,
+                       initial_step_size=1.0, target_acceptance_rate=0.8,
+                       max_tree_depth=10):
+    """Bind BlackJAX NUTS and its public incremental window adaptation.
+
+    Each new centring frame gets a complete BlackJAX tuning schedule. The
+    method consumes one retained draw per transition for nonlinear scoring;
+    it does not claim access to BlackJAX's internal trajectory leaves.
+    ``window_length`` is static for this binding and must match the method.
+    """
+    from blackjax.adaptation.window_adaptation import base, build_schedule
+
+    if window_length < 3:
+        raise ValueError("window_length must be at least three")
+    adapt_init, adapt_update, adapt_final = base(True, target_acceptance_rate)
+    schedule = build_schedule(window_length)
+    kernel = blackjax.nuts.build_kernel()
+
+    def check_window(length):
+        if length != window_length:
+            raise ValueError("method and sampler window lengths differ")
+
+    def initialize(key, position, control, length):
+        jax.debug.callback(check_window, length)
+        chain = blackjax.nuts.init(position, logdensity_factory(control))
+        adaptation = adapt_init(position, jnp.asarray(initial_step_size, position.dtype))
+        return AdaptiveState(chain, adaptation, jnp.asarray(0, dtype=jnp.int64))
+
+    def step(key, state, control, adapting, window_end):
+        next_key, step_key = jax.random.split(key)
+        chain, info = kernel(
+            step_key, state.chain, logdensity_factory(control),
+            state.adaptation.step_size, state.adaptation.inverse_mass_matrix,
+            max_num_doublings=max_tree_depth,
+        )
+
+        def tune(adaptation):
+            updated = adapt_update(adaptation, schedule[state.step],
+                                   chain.position, info.acceptance_rate)
+
+            def finish(value):
+                step_size, inverse_mass_matrix = adapt_final(value)
+                return value._replace(step_size=step_size,
+                                      inverse_mass_matrix=inverse_mass_matrix)
+
+            return jax.lax.cond(window_end, finish, lambda x: x, updated)
+
+        adaptation = jax.lax.cond(adapting, tune, lambda x: x, state.adaptation)
+        next_state = AdaptiveState(chain, adaptation, state.step + adapting)
+        return (next_key, next_state, chain.position, chain.logdensity_grad,
+                info.is_divergent)
+
+    return dict(sampler_init=initialize, sampler_step=step)

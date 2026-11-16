@@ -1,0 +1,197 @@
+# Only method control and cache invalidation are emitted here. RK owns all
+# emission of PureKernel bodies; foreign implementations are imported as-is.
+
+_python_source(io) = rstrip(join(rstrip.(split(String(take!(io)), '\n')), '\n')) * "\n"
+
+mutable struct JAXEmitter
+    graph::MethodGraph
+    kernels::Vector{Any}
+    definitions::IOBuffer
+    next_instruction::Int
+end
+
+function _kernel_id!(e, kernel)
+    i = findfirst(k -> k === kernel, e.kernels)
+    i !== nothing && return i
+    push!(e.kernels, kernel)
+    length(e.kernels)
+end
+
+function _emit_instruction!(e, instruction::MethodInstruction)
+    e.next_instruction += 1
+    id = e.next_instruction
+    name = "_instruction_$id"
+    out = IOBuffer()
+    println(out, "def $name(state):")
+    _emit_body!(e, out, instruction)
+    println(out, "    return state\n")
+    write(e.definitions, take!(out))
+    name
+end
+
+function _emit_read(e, out, quantity, variable)
+    i = e.graph.index[quantity] - 1
+    println(out, "    state, $variable = _read_$i(state)")
+end
+function _emit_body!(e, out, x::Materialize)
+    _emit_read(e, out, x.quantity, "value")
+end
+function _emit_body!(e, out, x::Assign)
+    _emit_read(e, out, x.source, "value")
+    println(out, "    state = _write_$(e.graph.index[x.destination]-1)(state, value)")
+end
+function _emit_body!(e, out, x::Transition)
+    args = ["arg_$i" for i in eachindex(x.inputs)]
+    for (input, arg) in zip(x.inputs, args)
+        _emit_read(e, out, input, arg)
+    end
+    kernel = _kernel_id!(e, x.kernel)
+    println(out, "    result = _kernel_$kernel(", join(args, ", "), ")")
+    for (i, output) in enumerate(x.outputs)
+        value = length(x.outputs) == 1 ? "result" : "result[$(i-1)]"
+        println(out, "    state = _write_$(e.graph.index[output]-1)(state, $value)")
+    end
+    indices = [e.graph.index[n]-1 for n in x.outputs]
+    println(out, "    state = (state[0], state[1].at[jnp.array(", repr(indices), ")].set(True))")
+end
+function _emit_body!(e, out, x::Sequence)
+    for instruction in x.instructions
+        child = _emit_instruction!(e, instruction)
+        println(out, "    state = $child(state)")
+    end
+end
+function _emit_body!(e, out, x::Repeat)
+    child = _emit_instruction!(e, x.body)
+    _emit_read(e, out, x.count, "count")
+    println(out, "    if not jnp.issubdtype(jnp.asarray(count).dtype, jnp.integer):\n        raise ValueError('repeat count must be a nonnegative integer')")
+    println(out, "    jax.debug.callback(_check_count, count)")
+    state = x.index === nothing ? "s" : "_write_$(e.graph.index[x.index]-1)(s, i + 1)"
+    println(out, "    state = jax.lax.fori_loop(0, count, lambda i, s: $child($state), state)")
+end
+function _emit_body!(e, out, x::Publish)
+    for (i, source) in enumerate(x.sources)
+        _emit_read(e, out, source, "value_$i")
+    end
+    for (i, destination) in enumerate(x.destinations)
+        println(out, "    state = _write_$(e.graph.index[destination]-1)(state, value_$i)")
+    end
+    indices = [e.graph.index[n]-1 for n in x.destinations]
+    println(out, "    state = (state[0], state[1].at[jnp.array(", repr(indices), ")].set(True))")
+end
+function _emit_body!(e, out, x::SetValue)
+    value = x.value isa Bool ? (x.value ? "True" : "False") :
+        x.value isa AbstractFloat && !isfinite(x.value) ?
+        "float(" * repr(isnan(x.value) ? "nan" : x.value > 0 ? "inf" : "-inf") * ")" : repr(x.value)
+    println(out, "    state = _write_$(e.graph.index[x.destination]-1)(state, jnp.asarray($value))")
+end
+function _emit_body!(e, out, x::Choose)
+    yes = _emit_instruction!(e, x.yes)
+    no = _emit_instruction!(e, x.no)
+    _emit_read(e, out, x.condition, "condition")
+    println(out, "    state = jax.lax.cond(condition, $yes, $no, state)")
+end
+
+function _emit_kernel(out, kernel::BlackBoxKernel, id)
+    b = target_binding(kernel, Val(:jax))
+    println(out, "from $(b.module_name) import $(b.function_name) as _default_kernel_$id")
+    println(out, "_kernel_$id = bindings.get(", repr(String(kernel.name)), ", _default_kernel_$id)\n")
+end
+function _emit_kernel(out, kernel::PureKernel, id)
+    source = ReactiveKernels.jax_source(kernel.spec; have=kernel.have, want=kernel.want, types=kernel.types)
+    text = sprint(io -> write(io, source))
+    println(out, "def _build_kernel_$id():")
+    for line in split(text, '\n')
+        # The module-level future import below covers every generated RK scope.
+        startswith(line, "from __future__ import ") && continue
+        println(out, "    ", line)
+    end
+    println(out, "    return kernel\n")
+    println(out, "_kernel_$id = _build_kernel_$id()\n")
+end
+
+"""Emit a named collection of RK kernels as one standalone Python module."""
+function jax_kernels(kernels::NamedTuple)
+    all(k -> k isa PureKernel, kernels) || throw(ArgumentError("jax_kernels expects pure RK kernels"))
+    out = IOBuffer()
+    println(out, "# Generated by ReactiveKernelMethods via ReactiveKernels. Do not edit.\nfrom __future__ import annotations\n")
+    for (i, (name, kernel)) in enumerate(pairs(kernels))
+        occursin(r"^[A-Za-z_][A-Za-z_0-9]*$", String(name)) || throw(ArgumentError("invalid Python name $name"))
+        _emit_kernel(out, kernel, i)
+        println(out, "$name = _kernel_$i\n")
+    end
+    _python_source(out)
+end
+
+"""
+    jax_source(method)
+
+Emit a standalone Python module. Pure kernels are emitted by ReactiveKernels;
+black-box kernels keep their target imports. `initialize(**values)` takes every
+source value and optional shape/dtype prototypes for invalid caches. Missing
+prototypes are evaluated once in dependency order. Derived prototypes are not
+considered computed. `run(state)` is JIT-compatible
+and preserves lazy invalidation through explicit value/validity carries.
+"""
+function jax_source(method::MethodSpec)
+    e = JAXEmitter(method.graph, Any[], IOBuffer(), 0)
+    entry = _emit_instruction!(e, method.body)
+    for q in method.graph.quantities
+        q.kernel === nothing || _kernel_id!(e, q.kernel)
+    end
+    out = IOBuffer()
+    println(out, "# Generated by ReactiveKernelMethods. Do not edit.\nfrom __future__ import annotations\nimport jax\nimport jax.numpy as jnp\n")
+    println(out, "def _check_count(count):\n    if count < 0:\n        raise ValueError('repeat count must be a nonnegative integer')\n")
+    for (i, kernel) in enumerate(e.kernels)
+        _emit_kernel(out, kernel, i)
+    end
+    names = [String(q.name) for q in e.graph.quantities]
+    println(out, "QUANTITIES = ", repr(names))
+    println(out, "\ndef initialize(**values):")
+    sources = [String(q.name) for q in e.graph.quantities if q.kernel === nothing]
+    println(out, "    if not set(", repr(sources), ").issubset(values) or not set(values).issubset(QUANTITIES):\n        raise ValueError('initialize requires every source and accepts only known quantities')")
+    println(out, "    values = {n: jax.tree.map(jnp.asarray, v) for n, v in values.items()}")
+    for idx in e.graph.order
+        q = e.graph.quantities[idx]
+        q.kernel === nothing && continue
+        args = join(["values[" * repr(String(dep)) * "]" for dep in q.dependencies], ", ")
+        println(out, "    if ", repr(String(q.name)), " not in values:\n        values[", repr(String(q.name)), "] = _kernel_$(_kernel_id!(e, q.kernel))($args)")
+    end
+    flags = [q.kernel === nothing ? "True" : "False" for q in e.graph.quantities]
+    println(out, "    return tuple(jax.tree.map(jnp.asarray, values[n]) for n in QUANTITIES), jnp.array([", join(flags, ", "), "], dtype=bool)\n")
+    for (idx, q) in enumerate(e.graph.quantities)
+        i = idx - 1
+        invalidated = [e.graph.index[n]-1 for n in invalidated_by(e.graph, q.name)]
+        println(out, "def _write_$i(state, value):\n    values, valid = state")
+        if !isempty(invalidated)
+            println(out, "    valid = valid.at[jnp.array(", repr(invalidated), ")].set(False)")
+        end
+        println(out, "    return values[:$i] + (value,) + values[$(i+1):], valid.at[$i].set(True)\n")
+        println(out, "def _read_$i(state):")
+        if q.kernel !== nothing
+            println(out, "    def compute(state):")
+            args = ["arg_$j" for j in eachindex(q.dependencies)]
+            for (dep, arg) in zip(q.dependencies, args)
+                println(out, "        state, $arg = _read_$(e.graph.index[dep]-1)(state)")
+            end
+            k = _kernel_id!(e, q.kernel)
+            println(out, "        value = _kernel_$k(", join(args, ", "), ")")
+            # Reading a cache materializes it, without invalidating other caches.
+            println(out, "        values, valid = state\n        return values[:$i] + (value,) + values[$(i+1):], valid.at[$i].set(True)")
+            println(out, "    state = jax.lax.cond(state[1][$i], lambda s: s, compute, state)")
+        end
+        println(out, "    return state, state[0][$i]\n")
+    end
+    write(out, take!(e.definitions))
+    println(out, "def run(state):\n    return $entry(state)\n")
+    println(out, "READERS = tuple([", join(["_read_$(i-1)" for i in eachindex(names)], ", "), "])\nWRITERS = tuple([", join(["_write_$(i-1)" for i in eachindex(names)], ", "), "])")
+    body = String(take!(out))
+    module_out = IOBuffer()
+    println(module_out, "# Generated by ReactiveKernelMethods. Do not edit.\nfrom __future__ import annotations\nfrom types import SimpleNamespace\n\ndef bind(**bindings):")
+    for line in split(body, '\n')
+        startswith(line, "from __future__ import ") && continue
+        println(module_out, "    ", line)
+    end
+    println(module_out, "    return SimpleNamespace(initialize=initialize, run=run, READERS=READERS, WRITERS=WRITERS, QUANTITIES=QUANTITIES)\n")
+    println(module_out, "_default = bind()\ninitialize = _default.initialize\nrun = _default.run\nREADERS = _default.READERS\nWRITERS = _default.WRITERS\nQUANTITIES = _default.QUANTITIES")
+    _python_source(module_out)
+end
