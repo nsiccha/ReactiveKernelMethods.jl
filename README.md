@@ -169,7 +169,9 @@ On the synthetic panel the fixed schedule met its CUDA criterion (maximum rank
 R-hat at most 1.02 for seeds 51 and 52, all coordinates and all four chains)
 with eight centering windows and did not with four; `generated/panel/verification.md`
 records those runs, the uncentered comparison and the quorum schedule's
-acceptance. The full Cs137 model's map, inverse,
+acceptance: with the driver's defaults, the quorum met the same bound over the
+admitted chains on seeds 51–56 (max rank R-hat 1.005–1.0199, three or four of
+four chains admitted, none left out as stuck). The full Cs137 model's map, inverse,
 Jacobian, density and gradient agree with the native checkpoint on CUDA; no
 Cs137 fit was run. The triangular example is neither of these checks.
 
