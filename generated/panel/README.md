@@ -13,8 +13,10 @@ python examples/brm_sample.py generated/panel runs/panel-plain --windows 0 --ini
 ```
 
 Each command checks the native map, inverse, Jacobian, density and gradient
-before sampling. The defaults retain all four chains, 400 draws and both fixed
-seeds 51 and 52. The driver records centering controls and divergence counts.
+before sampling. The defaults are eight 100-step centering windows, all four
+chains, 400 draws and both fixed seeds 51 and 52; that schedule met the mixing
+criterion, and four windows (`--windows 4`) did not. The driver records
+centering controls and divergence counts.
 See the root README for the differences from the native benchmark and for
 diagnostics. Generate future exports into a new directory; these files preserve
 the emitted modules without requiring another Julia session. The recording

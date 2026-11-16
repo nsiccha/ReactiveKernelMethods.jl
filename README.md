@@ -117,15 +117,21 @@ checking, compilation, per-seed sampling and saving through Treebars, writing
 inside the jitted method. Compilation and sampling times are recorded
 separately, and the executable is reused across seeds. This adds no Julia
 dependency to the Python runtime.
-The requested synthetic-panel GPU/Cs137 acceptance remains pending.
-The triangular example is not that acceptance.
+The synthetic-panel CUDA criterion (maximum rank R-hat at most 1.02 for seeds
+51 and 52, all coordinates and all four chains) is met with eight centering
+windows and was not met with four; `generated/panel/verification.md` records
+both runs and the uncentered comparison. The full Cs137 model's map, inverse,
+Jacobian, density and gradient agree with the native checkpoint on CUDA; no
+Cs137 fit was run. The triangular example is neither of these checks.
 
 `examples/panel_export.jl` preserves the recovered four-term panel's exact data
 and priors, asserts its fingerprints, and records both native reference
 environments. Prior parameters are runtime inputs with the benchmark's defaults.
-Its Python driver uses seeds 51 and 52, four chains and 400 draws
-by default. It records all chains; it does not implement the native completion
-quorum. Initialization, linear tuning and the centring evidence stream also
+Its Python driver uses seeds 51 and 52, four chains, eight 100-step centering
+windows and 400 draws by default. The schedule has a fixed length and records
+all chains: it has no convergence check and does not implement the native
+completion quorum, so a chain that needs a longer warm-up spoils the result.
+Initialization, linear tuning and the centring evidence stream also
 differ from the native reference and are recorded with the results.
 
 `generated/panel/` contains a frozen export of this exact panel, including its

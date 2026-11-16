@@ -172,7 +172,9 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument("--seeds", nargs="+", type=int, default=[51, 52])
     parser.add_argument("--chains", type=int, default=4)
-    parser.add_argument("--windows", type=int, default=4)
+    parser.add_argument("--windows", type=int, default=8,
+                        help="online centering windows before terminal tuning; the exact panel "
+                             "met its mixing criterion with 8 and failed one seed with 4")
     parser.add_argument("--window-length", type=int, default=100)
     parser.add_argument("--draws", type=int, default=400)
     parser.add_argument("--target-acceptance", type=float, default=0.8)

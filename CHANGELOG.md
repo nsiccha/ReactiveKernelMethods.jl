@@ -8,7 +8,7 @@
 - Bind native WarmupHMC and JAX BlackJAX NUTS without translating their samplers.
 - Retain separate warm-up and sampling divergence totals through centring-frame changes.
 - Report standalone Python sampling through Treebars, including transition counts inside JIT and separate compilation/sampling phases.
-- Add `centering_kernels` over public BRM cell metadata and `brm_centering_kernels` through an optional BRM extension. The requested GPU/Cs137 acceptance remains pending.
+- Add `centering_kernels` over public BRM cell metadata and `brm_centering_kernels` through an optional BRM extension. The exact synthetic panel meets its CUDA mixing criterion with eight centering windows, the driver's default, and not with four; the full Cs137 model's emitted map and density agree with the native checkpoint on CUDA (`generated/panel/verification.md`).
 
 Earlier versions below describe the archived package.
 
