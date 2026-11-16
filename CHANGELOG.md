@@ -1,5 +1,14 @@
 # Changelog
 
+All notable changes to ReactiveKernelMethods.jl are documented here, newest
+first. The nested packages under `packages/` keep their own versions.
+
+Every landing that adds or changes public API (an export, a macro, a keyword,
+a method, or documented behaviour a dependant can rely on) bumps the patch
+digit in `Project.toml` and adds its entry under a new heading at the top of
+this file. An entry that breaks something a dependant relies on says
+**Breaking:** and what to change.
+
 ## 0.1.1
 
 - **Breaking:** archive the original iterative compiler and nested sampler packages under `backup/2026-11-15/`. The old stateful compiler APIs are no longer exported; build fresh methods with `MethodGraph` and `MethodSpec`.
@@ -9,14 +18,7 @@
 - Retain separate warm-up and sampling divergence totals through centring-frame changes.
 - Report standalone Python sampling through Treebars, including transition counts inside JIT and separate compilation/sampling phases.
 - Add `centering_kernels` over public BRM cell metadata and `brm_centering_kernels` through an optional BRM extension. The exact synthetic panel meets its CUDA mixing criterion with eight centering windows, the driver's default, and not with four; the full Cs137 model's emitted map and density agree with the native checkpoint on CUDA (`generated/panel/verification.md`).
-
-Earlier versions below describe the archived package.
-
-Every landing that adds or changes public API (an export, a macro, a keyword,
-a method, or documented behaviour a dependant can rely on) bumps the patch
-digit in `Project.toml` and adds its entry under a new heading at the top of
-this file. An entry that breaks something a dependant relies on says
-**Breaking:** and what to change.
+- Earlier versions below describe the archived package; its nested packages now live under `backup/2026-11-15/packages/`.
 
 ## 0.1.0
 
