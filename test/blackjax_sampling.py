@@ -11,7 +11,7 @@ import numpy as np
 import blackjax
 import adaptive_centering
 from rkm_blackjax import make_nuts, make_adaptive_nuts
-from rkm_state import centering_state, value
+from rkm_state import centering_state, quorum_thresholds, chain_batch, chain_report, value
 
 
 def logdensity_factory(control):
@@ -33,25 +33,32 @@ np.testing.assert_array_equal(q, [1.2, -0.3, 0.5])
 
 bindings = make_adaptive_nuts(logdensity_factory, window_length=100)
 method = adaptive_centering.bind(**bindings)
-run = jax.jit(method.run)
+run_quorum = jax.jit(method.run_quorum)
 draws = []
 for seed in (31, 97):
-    state = centering_state(method, key=jax.random.key(seed),
-                            model_position=[0.3, 1.2, -0.5], control=[0.4], indices=[1],
-                            n_windows=2, window_length=100, n_draws=400)
-    result = run(state)
+    template = centering_state(method, key=jax.random.key(seed),
+                               model_position=[0.3, 1.2, -0.5], control=[0.4], indices=[1],
+                               window_length=100, n_draws=400)
+    keys = jnp.stack([jax.random.key(1000 * seed + i) for i in range(1, 5)])
+    result = run_quorum(chain_batch(method, template, keys), 3, quorum_thresholds())
     jax.block_until_ready(result)
-    samples = np.asarray(value(method, result, "draws"))
+    reports = chain_report(method, result)
+    admitted = [i for i, r in enumerate(reports) if r["status"] == "admitted"]
+    assert len(admitted) >= 3, reports
+    samples = np.asarray(value(method, result, "draws"))[admitted]
     assert np.isfinite(samples).all()
-    assert not value(method, result, "adapting")
-    opaque = value(method, result, "sampler_state")
-    _, frozen, _, _, _ = jax.jit(bindings["sampler_step"])(
-        value(method, result, "key"), opaque, value(method, result, "control"), False, False)
+    assert (np.asarray(value(method, result, "phase"))[admitted] == method.PHASES.index("completed") + 1).all()
+    opaque = jax.tree.map(lambda x: x[admitted[0]], value(method, result, "sampler_state"))
+    _, frozen, _, _, _, _ = jax.jit(bindings["sampler_step"])(
+        value(method, result, "key")[admitted[0]], opaque,
+        value(method, result, "control")[admitted[0]], False, False)
     np.testing.assert_array_equal(frozen.adaptation.step_size, opaque.adaptation.step_size)
     np.testing.assert_array_equal(frozen.adaptation.inverse_mass_matrix, opaque.adaptation.inverse_mass_matrix)
-    draws.append(samples)
-    print("seed", seed, "controls", value(method, result, "control_history").tolist(),
-          "mean", samples.mean(axis=1).tolist(), "variance", samples.var(axis=1).tolist())
+    draws.extend(samples)
+    print("seed", seed, "statuses", [r["status"] for r in reports],
+          "windows", [r["windows"] for r in reports],
+          "conditions", np.asarray(value(method, result, "condition_history")).round(2).tolist(),
+          "mean", samples.mean(axis=(0, 2)).tolist(), "variance", samples.var(axis=2).mean(axis=0).tolist())
 samples = np.concatenate(draws, axis=1)
 assert np.max(np.abs(samples.mean(axis=1))) < 0.3
 assert np.all((samples.var(axis=1) > 0.6) & (samples.var(axis=1) < 1.5))

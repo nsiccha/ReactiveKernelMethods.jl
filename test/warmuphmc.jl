@@ -12,18 +12,24 @@ LogDensityProblems.logdensity_and_gradient(p::StandardGaussian, x) = (-sum(abs2,
     bindings = native_adaptive_nuts(c -> StandardGaussian(2))
     rng = Xoshiro(19)
     q = [0.3, 0.5]
-    initial = invoke_kernel(bindings.init, rng, q, [0.0], 20)
+    initial = invoke_kernel(bindings.init, rng, q, [0.0], 20, 1.0, [4.0, 0.25])
+    # Warm start: the window begins with the metric it is handed.
+    @test invoke_kernel(bindings.tuning, initial)[2] ≈ [4.0, 0.25]
     previous = initial
     for i in 1:20
-        rng, previous, position, gradient, divergent = invoke_kernel(
+        rng, previous, position, gradient, density, divergent = invoke_kernel(
             bindings.step, rng, previous, [0.0], true, i == 20)
         @test gradient == -position
+        @test density == -sum(abs2, position) / 2
     end
     @test initial.n_transitions == 0
     @test previous.n_transitions == 20
     @test q == [0.3, 0.5]
+    step_size, inverse_mass = invoke_kernel(bindings.tuning, previous)
+    @test step_size == previous.stepsize
+    @test inverse_mass ≈ abs2.(previous.scale.diag)
     frozen_scale, frozen_stepsize = copy(previous.scale), previous.stepsize
-    _, frozen, _, _, _ = invoke_kernel(bindings.step, rng, previous, [0.0], false, false)
+    _, frozen, _, _, _, _ = invoke_kernel(bindings.step, rng, previous, [0.0], false, false)
     @test frozen.scale == frozen_scale
     @test frozen.stepsize == frozen_stepsize
     @test previous.n_transitions == 20

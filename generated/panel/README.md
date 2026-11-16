@@ -8,15 +8,19 @@ The modules run without Julia. From the repository root, in a Python environment
 with CUDA JAX, BlackJAX and Treebars installed:
 
 ```sh
-python examples/brm_sample.py generated/panel runs/panel-adapted
-python examples/brm_sample.py generated/panel runs/panel-plain --windows 0 --initial-control 0
+python examples/brm_sample.py generated/panel runs/panel-quorum
+python examples/brm_sample.py generated/panel runs/panel-plain --schedule fixed --max-windows 0 --initial-control 0
 ```
 
 Each command checks the native map, inverse, Jacobian, density and gradient
-before sampling. The defaults are eight 100-step centering windows, all four
-chains, 400 draws and both fixed seeds 51 and 52; that schedule met the mixing
-criterion, and four windows (`--windows 4`) did not. The driver records
-centering controls and divergence counts.
+before sampling. The default is the quorum schedule: every chain warms up in
+100-step centring windows until WarmupHMC's convergence test passes (at most
+16), and the run stops once three of the four chains have 400 draws and pass
+WarmupHMC's admission checks, for both fixed seeds 51 and 52 (pass `--seeds`
+for others). `--schedule fixed --max-windows 8` reproduces the earlier fixed
+schedule's length, which met the mixing criterion with eight windows and not
+with four, now with warm-started tuning. The driver records every chain's
+status, centering controls, window conditions and divergence counts.
 See the root README for the differences from the native benchmark and for
 diagnostics. Generate future exports into a new directory; these files preserve
 the emitted modules without requiring another Julia session. The recording

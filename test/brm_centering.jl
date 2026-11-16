@@ -40,6 +40,7 @@ function check_brm_centering(name, brmi; gradient=false,
         @test jac ≈ expected_jac rtol=1e-12 atol=1e-12
         @test invoke_kernel(kernels.from_model, y, control) ≈ x rtol=1e-12 atol=1e-12
         @test invoke_kernel(kernels.to_model, x, control) == y
+        @test invoke_kernel(kernels.log_jacobian, x, control) == jac
         loc, ls = invoke_kernel(kernels.geometry, y)
         target = [rows.blocks[c.block].target for c in rows.cells]
         @test y[kernels.indices] ≈ target .* loc .+
