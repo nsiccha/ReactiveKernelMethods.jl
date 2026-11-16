@@ -14,14 +14,25 @@ json_rows(x::Symbol) = String(x)
 json_rows(x::AbstractFloat) = isfinite(x) ? x : isnan(x) ? "nan" : x > 0 ? "inf" : "-inf"
 json_rows(x) = x
 
-function prepare_brm_method(rk)
+function prepare_brm_method(rk; streaming=false, kind=:centering)
+    kind in (:centering, :fixed_dense) || throw(ArgumentError("unknown method kind"))
     backend = AutoEnzyme(; mode=Enzyme.Reverse)
     problem = rk_logdensity_problem(rk; ad_backend=backend)
     kernels = brm_centering_kernels(rk)
-    bindings = native_adaptive_nuts(c -> adaptive_centering_problem(rk, problem, backend; centeredness=c))
-    method = adaptive_centering_method(; kernels.to_model, kernels.from_model,
-        kernels.log_jacobian, kernels.geometry, sampler_init=bindings.init,
-        sampler_step=bindings.step, sampler_tuning=bindings.tuning)
+    method = if kind === :centering
+        bindings = native_adaptive_nuts(c -> adaptive_centering_problem(rk, problem, backend; centeredness=c))
+        adaptive_centering_method(; kernels.to_model, kernels.from_model,
+            kernels.log_jacobian, kernels.geometry, sampler_init=bindings.init,
+            sampler_step=bindings.step, sampler_tuning=bindings.tuning, streaming)
+    else
+        # The exported dense method binds BlackJAX at runtime. WHMC's native
+        # diagonal adapter does not implement this dense policy.
+        binding(name) = BlackBoxKernel(name;
+            native=NativeBinding((args...) -> throw(ArgumentError("bind a dense-capable native sampler"))),
+            jax=JAXBinding("rkm_blackjax", string(name)))
+        fixed_shared_method(sampler_init=binding(:sampler_init),
+            sampler_step=binding(:sampler_step), sampler_tuning=binding(:sampler_tuning))
+    end
     (; backend, problem, kernels, method)
 end
 
@@ -72,13 +83,14 @@ function brm_native_checkpoint(rk, prepared, start; direction_checks=4, progress
        jacobian_error=abs(jacobian - native_jacobian))
 end
 
-function export_brm_method_body(dir, rk, start, emit, progress)
+function export_brm_method_body(dir, rk, start, emit, progress; streaming=false, kind=:centering)
     prepared = with_progress(progress; description="Prepare native target and centering kernels") do _
-        prepare_brm_method(rk)
+        prepare_brm_method(rk; streaming, kind)
     end
     (; method, kernels, problem) = prepared
     check = brm_native_checkpoint(rk, prepared, start; progress)
-    payload = (; start, indices=kernels.indices,
+    payload = (; start, indices=kernels.indices, dtype="float64", kind=string(kind),
+        streaming=streaming || kind === :fixed_dense,
         names=String.(coordinate_names(rk.model.layout)),
         cells=adaptive_centering_cells(rk).cells, check)
     # Preserve the native checkpoint even if subsequent emission fails.
@@ -107,13 +119,13 @@ function export_brm_method_body(dir, rk, start, emit, progress)
 end
 
 function export_brm_method(dir, rk; start=brm_start(rk, (;); base=:prior_median),
-        emit=true, progress=:state)
+        emit=true, progress=:state, streaming=false, kind=:centering)
     mkpath(dir)
     snapshot = nothing
     try
         with_progress(progress; description="BRM centering export") do root
             snapshot = snapshot_progress(root, get(ENV, "KB_PROGRESS_FILE", joinpath(dir, "export.progress")))
-            export_brm_method_body(dir, rk, start, emit, root)
+            export_brm_method_body(dir, rk, start, emit, root; streaming, kind)
         end
     finally
         snapshot === nothing || close(snapshot)

@@ -17,15 +17,17 @@ def centering_state(method, *, key, model_position, control, indices,
     """
     model_position = jnp.asarray(model_position)
     dtype = model_position.dtype
-    control = jnp.asarray(control, dtype=dtype)
+    # Validate static constructor inputs on the host before staging any of
+    # their array operations. The runner compiles template initialization.
+    control = np.asarray(control, dtype=dtype)
     indices = np.asarray(indices)
-    candidates = jnp.asarray(np.linspace(0, 1, 11) if candidates is None else candidates, dtype=dtype)
+    candidates = np.asarray(np.linspace(0, 1, 11) if candidates is None else candidates, dtype=dtype)
     if schedule not in ("quorum", "fixed"):
         raise ValueError("schedule must be 'quorum' or 'fixed'")
     if max_windows is None:
         max_windows = 16 if schedule == "quorum" else 8
-    inverse_mass = (jnp.ones_like(model_position) if inverse_mass is None
-                    else jnp.asarray(inverse_mass, dtype=dtype))
+    inverse_mass = (np.ones(model_position.shape, dtype=dtype) if inverse_mass is None
+                    else np.asarray(inverse_mass, dtype=dtype))
     if len(indices) != len(control) or len(np.unique(indices)) != len(indices):
         raise ValueError("one distinct index per control is required")
     if (not np.issubdtype(indices.dtype, np.integer)
@@ -55,8 +57,8 @@ def centering_state(method, *, key, model_position, control, indices,
         density_sum=jnp.asarray(0, dtype=dtype), mass_prefix=jnp.zeros(21, dtype=dtype),
         mass_prefix_count=0) if streaming else {}
     return method.initialize(
-        key=key, model_position=model_position, control=control,
-        indices=jnp.asarray(indices), candidates=candidates, window_length=window_length,
+        key=key, model_position=model_position, control=jnp.asarray(control),
+        indices=jnp.asarray(indices), candidates=jnp.asarray(candidates), window_length=window_length,
         n_draws=n_draws, max_windows=max_windows, adaptive=adaptive,
         variance_cond_target=jnp.asarray(variance_cond_target, dtype=dtype),
         draws=jnp.zeros((len(model_position), capacity), dtype=dtype),
@@ -68,7 +70,7 @@ def centering_state(method, *, key, model_position, control, indices,
         position=model_position, gradient=jnp.zeros_like(model_position),
         logdensity=jnp.asarray(0.0, dtype=dtype), divergent=False,
         warmup_divergences=0, sampling_divergences=0,
-        step_size=jnp.asarray(step_size, dtype=dtype), inverse_mass=inverse_mass,
+        step_size=jnp.asarray(step_size, dtype=dtype), inverse_mass=jnp.asarray(inverse_mass),
         window_condition=jnp.asarray(np.inf, dtype=dtype), restart=False, restarts=0,
         verdict=jnp.asarray([0.0, np.nan, np.nan, np.nan], dtype=dtype),
         **stream,

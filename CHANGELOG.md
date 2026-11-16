@@ -9,6 +9,15 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.3
+
+- Add resumable `quorum_state` / `advance!` and emitted `begin_quorum`, `advance_quorum`, `round_quorum`, and `judge_quorum`. A storage pause never settles the quorum or repeats admission.
+- Add opt-in streamed centring output and `fixed_shared_method` / `fixed_state`: dense per-chain BlackJAX warm-up, within-fit mean inverse mass and minimum step size, then frozen sampling with every chain retained.
+- Add the Python `ExportBundle`, `FitJob`, and `run_fits` interface, with stable fit/chain keys, shape-compatible fit batching, complete carry checkpoints, checksummed trace blocks and atomic restart manifests. Preserve all sampling epochs and excluded or nonfinite chain outcomes. Changed-target starts require explicit values and parent coordinate/frame provenance and adapt again.
+- Compile runner GPU work with deterministic XLA operations and autotuning disabled; record compiler options and graph fingerprints. A model without deterministic lowering fails compilation. Synchronization publishes related transition outputs together, preserving their valid caches.
+- Scope BlackJAX defaults to the position precision and materialize opaque adaptation state there, preserving Float32 transitions under an x64-enabled caller without changing its configuration.
+- Add `streaming` and `kind` to the BRM export helper. The original full-buffer export remains the default; the shared runner requires streaming output. Exact resume requires the recorded source, input, precision, environment and batch configuration.
+
 ## 0.1.2
 
 - **Breaking:** `adaptive_centering_method` returns a `QuorumMethod` and needs a `log_jacobian` kernel and a `sampler_tuning` binding. The sampler interface becomes `init(key, position, control, window_length, step_size, inverse_mass)`, `step(...) -> (key, state, position, gradient, logdensity, divergent)` and `tuning(state) -> (step_size, inverse_mass)`; `native_adaptive_nuts` and `make_adaptive_nuts` return all three. `centering_state` takes `schedule` and `max_windows` instead of `n_windows`, and a batch of states runs through `run!(states, method; min_completed)` (emitted: `run_quorum`). The driver's `--windows N` becomes `--schedule fixed --max-windows N`.

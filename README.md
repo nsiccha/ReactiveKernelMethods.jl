@@ -209,6 +209,143 @@ native posterior contains draws and a report, but no controls or checkpoint.
 The user accepted recording this historical comparison as unavailable; it has
 not passed. Independent map, density, gradient and GPU checks remain required.
 
+## Shared fit orchestration
+
+The shared Python runner owns fit batching, trace transfer and durable restart.
+The emitted Julia method owns all numerical transitions and admission decisions.
+Add this repository's `python/` directory and Treebars' `python/` directory to
+`PYTHONPATH`; the runtime uses JAX, BlackJAX and NumPy, with no Julia dependency.
+
+Export a BRM model with bounded output using the existing helper:
+
+```julia
+include("examples/brm_export.jl")
+export_brm_method("my-export", rk; streaming=true)
+# Explicit dense/shared fixed policy, without centring or quorum exclusions:
+export_brm_method("my-fixed-export", rk; kind=:fixed_dense)
+```
+
+Each export contains `model.py`, `method.py`, `export.json` and, for centring,
+`centering.py`. Metadata names each unconstrained model-frame coordinate,
+the initial point, centring indices and precision. Custom models can emit the
+same contract through RK; `test/orchestration_export.jl` is a small example.
+The BRM helper exports Float64. Shape-setting prepared integers remain static
+pytrees supplied by the model; the runner preserves their public representation.
+A changed coordinate layout needs a new bundle, with its own coordinate names.
+
+```python
+import jax
+jax.config.update("jax_enable_x64", True)  # before constructing a Float64 bundle
+from rkm_fits import ExportBundle, FitJob, run_fits
+
+bundle = ExportBundle("my-export", kind="centering", chains=4, draws=1000,
+                      window_length=100, max_windows=16, min_completed=3)
+jobs = [FitJob("trial-001", inputs1, seed=51),
+        FitJob("trial-002", inputs2, seed=52)]
+ledger = run_fits(bundle, jobs, "fit-output", batch_size=2, segment_draws=100)
+# After an interruption, repeat the same inputs/settings and add resume=True.
+```
+
+`inputs1` and `inputs2` are the generated `model.prepare_data` inputs, such as
+the BRM export's `export.json["inputs"]`; study preprocessing and predictive
+policy remain with the consumer. Preparation runs once per fit. Compatible
+prepared shapes, dtypes and static values are grouped, sorted by fit ID and
+batched as fits × chains. Each fit owns its quorum and tuning. No padding is
+used; a final smaller batch compiles at its actual size. Duplicate IDs fail.
+
+For `kind="fixed_dense"`, set `warmup=1000` (or another explicit length).
+Each chain completes the same BlackJAX window schedule. A pure RK kernel then
+averages inverse mass matrices and takes the minimum step size **within that
+fit**, and all chains sample with that frozen tuning. Dense metrics cost
+quadratic space in coordinate count; select this policy explicitly. Its opaque
+native binding must support dense metrics; RKM's WHMC adapter is diagonal.
+`segment_draws` may be any positive size for the fixed method. For centring it
+must equal `window_length`, because one method round owns a complete window.
+
+Device buffers hold one segment plus sampler/adaptation state. Every sampling
+draw is written without thinning, including partial excluded chains and epochs
+later invalidated by a centring restart. Host prefix indexes and disk storage
+grow with the trace. Blocks record chain rows, model-frame draws and densities,
+divergence flags, epoch, draw offsets, transition offsets, the phase after the
+round and the verdict before that round's admission pass. The group manifest
+maps rows to fit IDs and coordinates and records final outcomes for every chain.
+Transition offsets are zero-based: a block's first draw is at
+`transition_start`; successive draws increment it by one.
+
+Streaming preserves the log-mass definition and its variable batch-mean
+boundaries. Online coordinate moments and subtraction of sequential density
+prefixes change floating-point rounding relative to full-buffer reductions.
+Values exactly at an admission boundary can therefore differ from the old
+full-buffer mode; exact restart is checked within the streaming executable.
+The streamed method needs stored prefix endpoints between its round and
+judgement operations. Use `run_fits` for it, rather than a monolithic
+`run_quorum` call. The default full-buffer method still supports that call.
+
+SHA256-derived keys belong to stable fit IDs, chain indices and purpose domains,
+independently of order or batching. Centring has one continuous method stream
+across warm-up, sampling and restarts; the fixed policy has separate warm-up and
+sampling streams. The PRNG implementation is recorded. Changing a compiled
+batch shape can change floating-point results despite identical owned keys.
+
+The runner compiles GPU work with XLA's deterministic-operation mode and
+autotuning disabled, including template initialization. These per-compilation
+options are part of restart identity; no global JAX configuration is changed.
+Deterministic lowering can be slower, and unsupported operations fail compilation.
+The group manifest retains compiled-graph fingerprints for each invocation as
+audit evidence. JAX does not guarantee stable inspection text, so these hashes
+are not a separate identity gate or a portable compiled binary.
+
+BlackJAX transitions and adaptation initialization use a scoped JAX precision
+context matching the position dtype. This keeps Float32 opaque state and
+transitions consistent even when the caller enables x64; the caller's setting
+is restored after each binding call.
+
+An exact resume checks source hashes, model/input bytes, coordinate layout,
+initial values, settings, dtype, PRNG scheme, runtime/dependency/device context
+and batch configuration. It restores all reactive validity bits, opaque state,
+keys, counters and trace offsets into a freshly initialized schema. Checkpoints
+are numeric array archives read without pickle. Checksummed blocks are fsynced
+before the manifest is atomically replaced; blocks outside that manifest are
+uncommitted and ignored. One writer holds the output directory lock. Corruption
+or identity changes raise and leave an error record. Old checkpoint blocks are
+retained; this first format does not compact them or migrate across environments.
+
+Changed-target starts use `FitJob(initial=..., parent=...)` in a new output.
+Allowed initial fields are per-chain `model_position`, `control`, `step_size`
+and `inverse_mass`, with the shapes of `bundle.initial_values(cold_job)`.
+The parent records `identity` (the source run's SHA256 identity),
+`source_coordinates`, `coordinate_mapping` (target name → source name),
+`source_frame="model"` and `target_frame="model"`. The consumer explicitly maps
+the values and supplies cold values for new coordinates. The runner validates
+the mapping and values, initializes new target-dependent caches, and adapts
+again. It never carries gradients, log densities or adaptation state from the
+old target. This feature is opt-in; it is separate from `resume=True`.
+
+The root ledger records every attempted fit as invalid, pending, running,
+interrupted or complete. Completion means the method stopped, not that inference
+is adequate. Diagnostics record finite/nonfinite traces over **all** epochs and
+chains; outcome records include divergence totals, admission status and restart
+counts. A diagnostic exception remains an error result. Infrastructure failures
+stop the batch and preserve pending attempts. No diagnostic triggers a retry.
+Rank R-hat, ESS and predictive decisions remain consumer analyses of retained
+draws. `rkm_trace.posterior_blocks(store, fit_manifest)` offers an unthinned
+current-epoch admitted-chain view; `include_excluded=True` includes partial
+chains. Completion-based selection can bias inference, and diagnostics of the
+selected draws cannot rule out that bias.
+
+Group manifests separate compilation, initialization, device execution, transfer,
+checkpoint and diagnostic times and record compiled allocation estimates.
+Checkpoint time includes block serialization/checksum/fsync and earlier manifest
+commits; the last manifest cannot include its own completed write time. These
+are measured costs in the recorded host context, not throughput benchmarks.
+Treebars reports groups and completed rounds through `KB_PROGRESS_FILE`.
+
+For an unstreamed native method, `carry = quorum_state(states, method; ...)`
+followed by `advance!(carry, max_rounds)` pauses without settling the quorum.
+The emitted equivalents are `begin_quorum` and `advance_quorum`. Zero rounds
+is a no-op; finished carries are unchanged. The split `round_quorum` /
+`judge_quorum` operations are each idempotent until their counterpart runs.
+
 ## Verification
 
 After resolving the environment, run:
@@ -225,7 +362,19 @@ julia --startup-file=no --project=test test/brm_export.jl
 julia --startup-file=no --project=test test/brm_diagnostics.jl
 julia --startup-file=no --project=test test/panel_export.jl
 kb-jax-python test/progress_sampling.py
+julia --startup-file=no --project=test test/orchestration_export.jl
+kb-jax-cuda-python test/streaming_parity.py
+kb-jax-cuda-python test/fit_acceptance.py /new/artifacts --kind fixed_dense --dtype Float64 --extended
+kb-jax-cuda-python test/fit_edges.py /new/edge-artifacts
 ```
+
+Run the fresh-process acceptance for both `fixed_dense` and `centering`, and
+both `Float32` and `Float64`. It compares every checkpoint leaf and trace block
+after warm-up/sampling interruptions, including an uncommitted tail. The fixed
+fixture also checks four-chain shared dense tuning against independent BlackJAX.
+`RKM_BRM_FIT_EXPORT=/new/bundles` enables streamed BRM exports in
+`test/brm_export.jl`; `test/brm_fits.py /new/bundles /new/results` exercises their
+public prepared-data interface through the same runner.
 
 The native tests write the method fixture used by the Python agreement test.
 The fleet's canonical resolver supplies unregistered dependencies. Heavy runs

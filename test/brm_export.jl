@@ -26,4 +26,14 @@ include(joinpath(@__DIR__, "..", "examples", "brm_export.jl"))
         println("native map/Jacobian/density and four directional gradients passed; value ",
                 exported.payload.check.value)
     end
+    if haskey(ENV, "RKM_BRM_FIT_EXPORT")
+        for kind in (:centering, :fixed_dense)
+            dir = joinpath(ENV["RKM_BRM_FIT_EXPORT"], string(kind))
+            exported = export_brm_method(dir, rk; streaming=true, kind)
+            saved = JSON.parsefile(joinpath(dir, "export.json"))
+            @test saved["streaming"] && saved["kind"] == string(kind)
+            @test occursin("trace_count", read(joinpath(dir, "method.py"), String))
+            @test saved["dtype"] == "float64"
+        end
+    end
 end
