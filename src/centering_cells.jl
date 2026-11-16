@@ -186,7 +186,7 @@ end
 Prepare native/JAX RK kernels from the plain `(; blocks, cells)` description
 returned by BRM's `adaptive_centering_cells`. Metadata is captured once.
 Returns `map(position, control) -> (model_position, log_jacobian)`,
-`to_model`, `from_model`, `geometry(model_position) -> (location, log_scale)`,
+`to_model`, `log_jacobian`, `from_model`, `geometry(model_position) -> (location, log_scale)`,
 and the effect `indices` in control order. Kernels are invoked with
 `invoke_kernel`; their specs remain available for RK composition/emission.
 """
@@ -213,6 +213,7 @@ function centering_kernels(plan; float_type::Type{T}=Float64) where {T<:Abstract
     (; indices=copy(metadata.effect),
        map=PureKernel(map_spec; have=(:position, :control), want=(:model_position, :log_jacobian), types),
        to_model=PureKernel(map_spec; have=(:position, :control), want=:model_position, types),
+       log_jacobian=PureKernel(map_spec; have=(:position, :control), want=:log_jacobian, types),
        from_model=PureKernel(inverse_spec; have=(:model_position, :control), want=:position, types),
        geometry=PureKernel(geometry_spec; have=(:model_position,), want=(:location, :log_scale), types))
 end

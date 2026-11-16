@@ -20,7 +20,8 @@ function prepare_brm_method(rk)
     kernels = brm_centering_kernels(rk)
     bindings = native_adaptive_nuts(c -> adaptive_centering_problem(rk, problem, backend; centeredness=c))
     method = adaptive_centering_method(; kernels.to_model, kernels.from_model,
-        kernels.geometry, sampler_init=bindings.init, sampler_step=bindings.step)
+        kernels.log_jacobian, kernels.geometry, sampler_init=bindings.init,
+        sampler_step=bindings.step, sampler_tuning=bindings.tuning)
     (; backend, problem, kernels, method)
 end
 

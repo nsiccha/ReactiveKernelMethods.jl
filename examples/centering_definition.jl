@@ -11,6 +11,9 @@ end
     v = control[1] * model_position[2] + model_position[1] * exp(control[1] * model_position[3])
     position = [v, model_position[2], model_position[3]]
 end
+@kernel example_log_jacobian(position, control) = begin
+    log_jacobian = -control[1] * position[3]
+end
 @kernel example_geometry(model_position) = begin
     location = [model_position[2]]
     log_scale = [model_position[3]]
@@ -23,8 +26,10 @@ function example_method(bindings)
         types=(position=vector, control=vector))
     from_model = PureKernel(example_from_model; have=(:model_position, :control), want=:position,
         types=(model_position=vector, control=vector))
+    log_jacobian = PureKernel(example_log_jacobian; have=(:position, :control), want=:log_jacobian,
+        types=(position=vector, control=vector))
     geometry = PureKernel(example_geometry; have=(:model_position,), want=(:location, :log_scale),
         types=(model_position=vector,))
-    adaptive_centering_method(; to_model, from_model, geometry,
-        sampler_init=bindings.init, sampler_step=bindings.step)
+    adaptive_centering_method(; to_model, from_model, log_jacobian, geometry,
+        sampler_init=bindings.init, sampler_step=bindings.step, sampler_tuning=bindings.tuning)
 end

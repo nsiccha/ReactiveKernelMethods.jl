@@ -39,6 +39,10 @@ def sampler_step(*args):
     raise ValueError("bind sampler_step with make_adaptive_nuts(logdensity_factory)")
 
 
+def sampler_tuning(*args):
+    raise ValueError("bind sampler_tuning with make_adaptive_nuts(logdensity_factory)")
+
+
 class AdaptiveState(NamedTuple):
     chain: object
     adaptation: object
@@ -46,14 +50,15 @@ class AdaptiveState(NamedTuple):
 
 
 def make_adaptive_nuts(logdensity_factory, *, window_length=100,
-                       initial_step_size=1.0, target_acceptance_rate=0.8,
-                       max_tree_depth=10):
+                       target_acceptance_rate=0.8, max_tree_depth=10):
     """Bind BlackJAX NUTS and its public incremental window adaptation.
 
-    Each new centring frame gets a complete BlackJAX tuning schedule. The
-    method consumes one retained draw per transition for nonlinear scoring;
-    it does not claim access to BlackJAX's internal trajectory leaves.
-    ``window_length`` is static for this binding and must match the method.
+    Each centring window runs a complete BlackJAX tuning schedule that starts
+    from the step size and diagonal inverse mass matrix the method passes in:
+    the values the previous window ended with. The method consumes one retained
+    draw per transition for nonlinear scoring; it does not claim access to
+    BlackJAX's internal trajectory leaves. ``window_length`` is static for this
+    binding and must match the method.
     """
     from blackjax.adaptation.window_adaptation import base, build_schedule
 
@@ -67,10 +72,15 @@ def make_adaptive_nuts(logdensity_factory, *, window_length=100,
         if length != window_length:
             raise ValueError("method and sampler window lengths differ")
 
-    def initialize(key, position, control, length):
+    def initialize(key, position, control, length, step_size, inverse_mass):
         jax.debug.callback(check_window, length)
         chain = blackjax.nuts.init(position, logdensity_factory(control))
-        adaptation = adapt_init(position, jnp.asarray(initial_step_size, position.dtype))
+        adaptation = adapt_init(position, jnp.asarray(step_size, position.dtype))
+        inverse_mass = jnp.asarray(inverse_mass, position.dtype)
+        # Warm start: the public state fields carry the previous window's metric.
+        adaptation = adaptation._replace(
+            inverse_mass_matrix=inverse_mass,
+            imm_state=adaptation.imm_state._replace(inverse_mass_matrix=inverse_mass))
         return AdaptiveState(chain, adaptation, jnp.asarray(0, dtype=jnp.int64))
 
     def step(key, state, control, adapting, window_end):
@@ -95,6 +105,9 @@ def make_adaptive_nuts(logdensity_factory, *, window_length=100,
         adaptation = jax.lax.cond(adapting, tune, lambda x: x, state.adaptation)
         next_state = AdaptiveState(chain, adaptation, state.step + adapting)
         return (next_key, next_state, chain.position, chain.logdensity_grad,
-                info.is_divergent)
+                chain.logdensity, info.is_divergent)
 
-    return dict(sampler_init=initialize, sampler_step=step)
+    def tuning(state):
+        return state.adaptation.step_size, state.adaptation.inverse_mass_matrix
+
+    return dict(sampler_init=initialize, sampler_step=step, sampler_tuning=tuning)

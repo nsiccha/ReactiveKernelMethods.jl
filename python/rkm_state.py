@@ -1,16 +1,31 @@
-"""Input construction for the emitted adaptive centring method."""
+"""Input construction and reading for the emitted adaptive centring method."""
 import numpy as np
+import jax
 import jax.numpy as jnp
 
 
 def centering_state(method, *, key, model_position, control, indices,
-                    candidates=None, n_windows=4, window_length=100, n_draws=400):
-    """Indices use Julia's 1-based RK coordinate convention on both targets."""
+                    candidates=None, schedule="quorum", max_windows=None,
+                    window_length=100, n_draws=400, variance_cond_target=2.0,
+                    step_size=1.0, inverse_mass=None):
+    """One chain's initial state, as Julia's ``centering_state``.
+
+    ``schedule="quorum"`` runs centring windows until the chain converges, at
+    most ``max_windows`` (default 16); ``"fixed"`` runs exactly ``max_windows``
+    (default 8; zero goes straight to terminal tuning). Indices use Julia's
+    1-based RK coordinate convention on both targets.
+    """
     model_position = jnp.asarray(model_position)
-    control = jnp.asarray(control, dtype=model_position.dtype)
+    dtype = model_position.dtype
+    control = jnp.asarray(control, dtype=dtype)
     indices = np.asarray(indices)
-    candidates = jnp.asarray(np.linspace(0, 1, 11) if candidates is None else candidates,
-                             dtype=model_position.dtype)
+    candidates = jnp.asarray(np.linspace(0, 1, 11) if candidates is None else candidates, dtype=dtype)
+    if schedule not in ("quorum", "fixed"):
+        raise ValueError("schedule must be 'quorum' or 'fixed'")
+    if max_windows is None:
+        max_windows = 16 if schedule == "quorum" else 8
+    inverse_mass = (jnp.ones_like(model_position) if inverse_mass is None
+                    else jnp.asarray(inverse_mass, dtype=dtype))
     if len(indices) != len(control) or len(np.unique(indices)) != len(indices):
         raise ValueError("one distinct index per control is required")
     if (not np.issubdtype(indices.dtype, np.integer)
@@ -19,18 +34,55 @@ def centering_state(method, *, key, model_position, control, indices,
     if not (np.all((np.asarray(control) >= 0) & (np.asarray(control) <= 1))
             and np.all((np.asarray(candidates) >= 0) & (np.asarray(candidates) <= 1))):
         raise ValueError("controls and candidates must lie in [0, 1]")
-    if n_windows < 0 or window_length < 3 or n_draws < 0:
+    if max_windows < 0 or window_length < 3 or n_draws < 0:
         raise ValueError("invalid warm-up or draw counts")
+    if schedule == "quorum" and max_windows < 1:
+        raise ValueError("a quorum schedule needs at least one window")
+    if not variance_cond_target > 1:
+        raise ValueError("variance_cond_target must exceed 1")
+    if inverse_mass.shape != model_position.shape or not np.all(
+            np.isfinite(np.asarray(inverse_mass)) & (np.asarray(inverse_mass) > 0)):
+        raise ValueError("inverse_mass needs one positive finite entry per coordinate")
+    if not (np.isfinite(step_size) and step_size > 0):
+        raise ValueError("step_size must be positive and finite")
+    adaptive = schedule == "quorum"
     return method.initialize(
         key=key, model_position=model_position, control=control,
-        indices=jnp.asarray(indices), candidates=candidates, n_windows=n_windows,
-        window_length=window_length, n_draws=n_draws,
-        draws=jnp.zeros((len(model_position), n_draws), dtype=model_position.dtype),
-        control_history=jnp.zeros((len(control), n_windows), dtype=model_position.dtype),
-        draw_index=0, window_index=0, step_index=0, adapting=True,
-        position=model_position, gradient=jnp.zeros_like(model_position), divergent=False,
+        indices=jnp.asarray(indices), candidates=candidates, window_length=window_length,
+        n_draws=n_draws, max_windows=max_windows, adaptive=adaptive,
+        variance_cond_target=jnp.asarray(variance_cond_target, dtype=dtype),
+        draws=jnp.zeros((len(model_position), n_draws), dtype=dtype),
+        log_densities=jnp.zeros(n_draws, dtype=dtype),
+        control_history=jnp.zeros((len(control), max_windows), dtype=dtype),
+        condition_history=jnp.zeros(max_windows, dtype=dtype),
+        draw_index=0, window_index=0, step_index=0,
+        phase=2 if (not adaptive and max_windows == 0) else 1,
+        position=model_position, gradient=jnp.zeros_like(model_position),
+        logdensity=jnp.asarray(0.0, dtype=dtype), divergent=False,
         warmup_divergences=0, sampling_divergences=0,
+        step_size=jnp.asarray(step_size, dtype=dtype), inverse_mass=inverse_mass,
+        window_condition=jnp.asarray(np.inf, dtype=dtype), restart=False, restarts=0,
+        verdict=jnp.asarray([0.0, np.nan, np.nan, np.nan], dtype=dtype),
     )
+
+
+def quorum_thresholds(stuck_stepsize_ratio=10.0, max_admitted_divergent_fraction=0.1,
+                      max_admitted_log_mass_gap=25.0):
+    """WarmupHMC's completion-quorum defaults; Inf, 1 and Inf switch them off."""
+    if not stuck_stepsize_ratio >= 1:
+        raise ValueError("stuck_stepsize_ratio must be at least 1 (inf switches it off)")
+    if not 0 <= max_admitted_divergent_fraction <= 1:
+        raise ValueError("max_admitted_divergent_fraction must lie in [0, 1]")
+    if not max_admitted_log_mass_gap >= 0:
+        raise ValueError("max_admitted_log_mass_gap must be nonnegative (inf switches it off)")
+    return jnp.asarray([stuck_stepsize_ratio, max_admitted_divergent_fraction,
+                        max_admitted_log_mass_gap], dtype=jnp.float64)
+
+
+def chain_batch(method, template, keys):
+    """A batch of chains that share ``template`` and differ in their keys."""
+    writer = method.WRITERS[method.QUANTITIES.index("key")]
+    return jax.vmap(lambda key: writer(template, key))(keys)
 
 
 def value(method, state, name):
@@ -39,3 +91,23 @@ def value(method, state, name):
     if not np.all(np.asarray(state[1][..., index])):
         raise ValueError(f"{name} is not materialized; use its generated reader")
     return state[0][index]
+
+
+def chain_report(method, state):
+    """Per-chain outcome of a quorum run, as plain Python values."""
+    verdict = np.asarray(value(method, state, "verdict"))
+    phase = np.asarray(value(method, state, "phase"))
+    windows = np.asarray(value(method, state, "window_index"))
+    draws = np.asarray(value(method, state, "draw_index"))
+    reports = []
+    for i in range(verdict.shape[0]):
+        reports.append(dict(
+            chain=i + 1, status=method.STATUSES[int(verdict[i, 0])],
+            phase=method.PHASES[int(phase[i]) - 1], windows=int(windows[i]),
+            retained_draws=int(draws[i]),
+            restarts=int(np.asarray(value(method, state, "restarts"))[i]),
+            reference_step_size=None if np.isnan(verdict[i, 1]) else float(verdict[i, 1]),
+            reference_log_mass=None if np.isnan(verdict[i, 2]) else float(verdict[i, 2]),
+            reference_log_mass_se=None if np.isnan(verdict[i, 3]) else float(verdict[i, 3]),
+        ))
+    return reports
