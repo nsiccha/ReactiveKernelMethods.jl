@@ -181,11 +181,15 @@ def sample(args, exported, factory, module, provenance, environment, progress):
         # The main file holds the admitted chains only; left-out chains are kept
         # apart with whatever draws they retained, never pooled with them.
         kept = samples[admitted].transpose(2, 0, 1).copy()
+        # Left-out buffers are whole: each chain's `retained_draws` says how
+        # many leading draws it retained.
+        apart = samples[left_out].transpose(2, 0, 1).copy()
         with tb.with_progress(progress, description=f"Save seed {seed}"):
             kept.tofile(args.output / f"draws-{seed}.f64")
+            apart.tofile(args.output / f"left-out-draws-{seed}.f64")
             np.save(args.output / f"controls-{seed}.npy", history)
-            np.save(args.output / f"left-out-draws-{seed}.npy", samples[left_out])
         report = dict(seed=seed, chain_seeds=chain_seeds, seconds=elapsed, shape=list(kept.shape),
+                      left_out_shape=list(apart.shape),
                       controls=history.tolist(), devices=[str(x) for x in jax.devices()],
                       provenance=provenance, environment=environment,
                       compilation_seconds=compilation_seconds, sampling_seconds=sampling_seconds,
@@ -208,7 +212,11 @@ def sample(args, exported, factory, module, provenance, environment, progress):
         if report["selection_warning"]:
             print("warning:", SELECTION_WARNING, flush=True)
         if not report["quorum_met"]:
-            raise RuntimeError(f"seed {seed}: quorum not met, {len(admitted)} of {min_completed} chains admitted")
+            print(f"seed {seed}: quorum not met, {len(admitted)} of {min_completed} chains admitted", flush=True)
+    unmet = [report["seed"] for report in reports if not report["quorum_met"]]
+    if unmet:
+        # Every seed has run and been recorded; the run as a whole fails.
+        raise RuntimeError(f"quorum not met for seeds {unmet}")
 
 
 def run(args):

@@ -64,21 +64,60 @@ produce an unavailable (`NaN`) loss. No observations are silently filtered.
 
 ## Adaptive window method
 
-`adaptive_centering_method` composes the pure model-frame map, inverse and
-geometry with opaque sampler initialization and transition bindings. Native
-`native_adaptive_nuts(problem_factory)` uses WarmupHMC; Python's
-`rkm_blackjax.make_adaptive_nuts(logdensity_factory)` uses BlackJAX. Both
-factories take controls and return the sampler-frame target, including the
-map's log Jacobian. The bindings own NUTS and linear metric/step-size tuning.
+`adaptive_centering_method` composes the pure model-frame map, inverse,
+log-Jacobian and geometry with opaque sampler initialization, transition and
+tuning bindings. Native `native_adaptive_nuts(problem_factory)` uses WarmupHMC;
+Python's `rkm_blackjax.make_adaptive_nuts(logdensity_factory)` uses BlackJAX.
+Both factories take controls and return the sampler-frame target, including the
+map's log Jacobian. The bindings own NUTS and linear metric/step-size tuning;
+each window starts from the step size and diagonal metric the previous window
+ended with (natively, WarmupHMC's own initial search finds the step size under
+that metric).
 
-Each centring window scores retained draws, then publishes the new controls
-with the current model point. Reactive invalidation resets the sampler frame
-and score accumulator. A terminal window tunes the final frame before sampling
-freezes adaptation and records model-frame draws. `centering_state` builds
-the native inputs; `python/rkm_state.py` supplies the corresponding Python helper.
-Cell indices use the 1-based RK convention in both languages.
-The method records separate per-chain divergence totals for warm-up (including
-terminal tuning) and retained sampling.
+The result is a `QuorumMethod`: one per-chain round of `window_length`
+transitions, run in lockstep over a batch of chains. Each chain moves through
+its own phases: centring windows, one terminal tuning window, sampling with
+adaptation frozen, then completed (or exhausted). Each centring window scores
+its retained draws and ends with WarmupHMC's marginal-scale test: in the frame
+of the metric the window started with, every coordinate's scale
+`sqrt(sd(q) / sd(g))` is computed from the window's positions and gradients,
+and the window converges when the largest over the smallest is below
+`variance_cond_target` (2, as WarmupHMC). A window that fails selects new
+controls and publishes them with the current model point; reactive invalidation
+resets the sampler frame. A converged chain keeps its controls, as WarmupHMC
+re-selects centring only at windows that restart. As in WarmupHMC, every
+sampling round except the one that reaches `n_draws` is tested against the
+frozen metric too; a failing round restarts warm-up where the chain is, drops
+its retained draws, selects controls from that round's evidence and counts as a
+window. A chain that spends `max_windows` (16) windows without completing is
+exhausted.
+
+`run!(states, method; min_completed)` runs rounds until `min_completed` chains
+are admitted or none is active, then settles the rest. Admission is WarmupHMC's
+completion quorum (`completion_warmup_mcmc`), with its defaults: at most 10 %
+of the retained draws divergent; a step size at least a tenth of the median of
+the siblings that keep draws; and an estimated log mass (mean model-frame log
+density plus the sum of log coordinate standard deviations) not more than
+25 nats and 4 combined standard errors below the best sibling's. Statuses are
+`CENTERING_STATUSES`: `admitted`, `stuck_divergence`, `stuck_stepsize`,
+`stuck_low_mass`, `unconverged` (budget spent), `unfinished` (still running at
+quorum), plus the transient `running` and `awaiting_reference`. Two details
+differ from WarmupHMC: the batch is judged after each lockstep round, each
+waiting chain against the statuses at the start of that pass; and the log
+mass's standard error comes from batch means (at most 20 batches) instead of
+the log density's ESS. The admission kernel is linear in the number of chains.
+`jax_source(method)` emits the same loop as `run_quorum(states, min_completed,
+thresholds)`, one `jax.lax.while_loop` over `jax.vmap` rounds. Under `vmap` a
+finished or left-out chain's lane still computes (and discards) transitions
+until the loop stops, so each transition costs as much as the slowest lane's.
+
+`centering_state` builds one chain's native inputs (`schedule=:quorum`, or
+`schedule=:fixed` for exactly `max_windows` windows, every chain kept when run
+with the thresholds off); `python/rkm_state.py` supplies the corresponding
+Python helpers, `quorum_thresholds`, `chain_batch` and `chain_report`.
+Cell indices use the 1-based RK convention in both languages. The method
+records each chain's window conditions, controls, restarts and separate
+divergence totals for warm-up (including terminal tuning) and retained sampling.
 
 `examples/centering_definition.jl` defines a three-coordinate triangular example.
 `generated/adaptive_centering.py` is its emitted-once module. The Python sampler
@@ -96,10 +135,10 @@ The native and BlackJAX linear tuning algorithms also differ.
 Load BayesianRegressionModels and call `brm_centering_kernels(rk)` on an RKBRMI
 model. This extension consumes BRM's public `adaptive_centering_cells` rows.
 `centering_kernels(rows)` prepares the same kernels directly from those rows.
-Both return `indices`, `map`, `to_model`, `from_model`, and `geometry`.
-`invoke_kernel(kernels.map, position, control)` returns the model-frame point
-and the log absolute Jacobian; the remaining three kernels plug into
-`adaptive_centering_method`.
+Both return `indices`, `map`, `to_model`, `log_jacobian`, `from_model`, and
+`geometry`. `invoke_kernel(kernels.map, position, control)` returns the
+model-frame point and the log absolute Jacobian; the remaining four kernels plug
+into `adaptive_centering_method`.
 
 Metadata is captured once; the numerical map, inverse and hierarchical geometry
 are RK kernels. They include correlated, nested, Student-t, known-scale,
@@ -109,30 +148,39 @@ wrapper's coverage to new model families.
 
 `examples/brm_export.jl` exports a model density, its centring kernels and its
 method definition. `examples/brm_sample.py` runs the emitted modules with
-BlackJAX on CUDA and records model-frame draws and per-window controls.
+BlackJAX on CUDA. By default it runs the quorum schedule (`--schedule quorum`,
+`--max-windows 16`, `--min-completed` one less than `--chains`) and writes the
+admitted chains' model-frame draws to `draws-<seed>.f64`, the left-out chains'
+whole buffers to `left-out-draws-<seed>.f64`, and every chain's status, windows,
+restarts, conditions, controls, step size, divergences and log mass to
+`runs.json`, with WarmupHMC's runtime-selection caveat when the quorum cut a
+chain short. It exits non-zero when a seed's quorum is not met.
+`--schedule fixed --max-windows N` runs exactly `N` windows on every chain and
+keeps them all.
 Install Treebars' Python module from `Treebars.jl/python` (Treebars 0.1.7 or
 newer), or put that directory on `PYTHONPATH`. The driver reports density
 checking, compilation, per-seed sampling and saving through Treebars, writing
-`KB_PROGRESS_FILE` when set. A host callback counts every chain transition
-inside the jitted method. Compilation and sampling times are recorded
+`KB_PROGRESS_FILE` when set. A host callback counts every lane transition
+inside the jitted method, against an upper bound, since the quorum may stop
+earlier. Compilation and sampling times are recorded
 separately, and the executable is reused across seeds. This adds no Julia
 dependency to the Python runtime.
-The synthetic-panel CUDA criterion (maximum rank R-hat at most 1.02 for seeds
-51 and 52, all coordinates and all four chains) is met with eight centering
-windows and was not met with four; `generated/panel/verification.md` records
-both runs and the uncentered comparison. The full Cs137 model's map, inverse,
+On the synthetic panel the fixed schedule met its CUDA criterion (maximum rank
+R-hat at most 1.02 for seeds 51 and 52, all coordinates and all four chains)
+with eight centering windows and did not with four; `generated/panel/verification.md`
+records those runs, the uncentered comparison and the quorum schedule's
+acceptance. The full Cs137 model's map, inverse,
 Jacobian, density and gradient agree with the native checkpoint on CUDA; no
 Cs137 fit was run. The triangular example is neither of these checks.
 
 `examples/panel_export.jl` preserves the recovered four-term panel's exact data
 and priors, asserts its fingerprints, and records both native reference
 environments. Prior parameters are runtime inputs with the benchmark's defaults.
-Its Python driver uses seeds 51 and 52, four chains, eight 100-step centering
-windows and 400 draws by default. The schedule has a fixed length and records
-all chains: it has no convergence check and does not implement the native
-completion quorum, so a chain that needs a longer warm-up spoils the result.
-Initialization, linear tuning and the centring evidence stream also
-differ from the native reference and are recorded with the results.
+Its Python driver uses seeds 51 and 52, four chains, 100-step windows,
+400 draws and the quorum schedule (three of four) by default. Initialization
+(a shared prior-median start, not Pathfinder), linear tuning and the centring
+evidence stream differ from the native reference and are recorded with the
+results.
 
 `generated/panel/` contains a frozen export of this exact panel, including its
 native checkpoint and reference metadata. Pass it directly to
@@ -142,8 +190,10 @@ Before sampling, run `examples/brm_sample.py <export> <new-output> --check-only`
 on CUDA to compare the map, inverse, Jacobian, actual density and gradient with
 the native checkpoint.
 Use `examples/brm_diagnostics.jl <sampling-output>` to report all-coordinate rank
-R-hat, bulk and tail ESS, and divergence totals. The uncentered comparison uses
-`--windows 0 --initial-control 0`; its terminal linear tuning still runs.
+R-hat, bulk and tail ESS and divergence totals over the admitted chains, and
+(reported, not judged) the max R-hat over every chain that retained all its
+draws. The uncentered comparison uses `--schedule fixed --max-windows 0
+--initial-control 0`; its terminal linear tuning still runs.
 
 The Julia exporters accept `--native-only` to check the original density,
 map, inverse, Jacobian and four directional gradients without JAX emission.

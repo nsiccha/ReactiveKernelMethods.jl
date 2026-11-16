@@ -85,7 +85,8 @@ with tempfile.TemporaryDirectory() as directory:
         assert np.load(output / f"controls-{report['seed']}.npy").shape == (2, 1, 1)
         assert [c["status"] for c in report["chains"]] == ["admitted", "admitted"], report["chains"]
         assert report["quorum_met"] and report["selection_warning"] == ""
-        assert np.load(output / f"left-out-draws-{report['seed']}.npy").shape == (0, 3, 12)
+        assert report["left_out_shape"] == [12, 0, 3]
+        assert (output / f"left-out-draws-{report['seed']}.f64").stat().st_size == 0
     text = snapshot.read_text()
     assert "✓ Driver seed loop" in text, text
     assert text.count("120/120") == 2, text

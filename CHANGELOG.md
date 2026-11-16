@@ -9,6 +9,13 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.2
+
+- **Breaking:** `adaptive_centering_method` returns a `QuorumMethod` and needs a `log_jacobian` kernel and a `sampler_tuning` binding. The sampler interface becomes `init(key, position, control, window_length, step_size, inverse_mass)`, `step(...) -> (key, state, position, gradient, logdensity, divergent)` and `tuning(state) -> (step_size, inverse_mass)`; `native_adaptive_nuts` and `make_adaptive_nuts` return all three. `centering_state` takes `schedule` and `max_windows` instead of `n_windows`, and a batch of states runs through `run!(states, method; min_completed)` (emitted: `run_quorum`). The driver's `--windows N` becomes `--schedule fixed --max-windows N`.
+- Each chain warms up until WarmupHMC's marginal-scale test passes (at most `max_windows` windows), tests its sampling rounds as WarmupHMC does and restarts on failure, and the batch stops at a quorum with WarmupHMC's three admission checks (`CENTERING_STATUSES`). The default driver runs this schedule, three of four chains; left-out chains are reported and saved apart.
+- Each centring window starts from the previous window's step size and metric, on both targets, instead of restarting BlackJAX's tuning from scratch.
+- `centering_kernels` also returns `log_jacobian`. `brm_diagnostics.jl` reads the admitted chains and reports the all-full-chain R-hat.
+
 ## 0.1.1
 
 - **Breaking:** archive the original iterative compiler and nested sampler packages under `backup/2026-11-15/`. The old stateful compiler APIs are no longer exported; build fresh methods with `MethodGraph` and `MethodSpec`.
