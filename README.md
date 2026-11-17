@@ -142,9 +142,32 @@ into `adaptive_centering_method`.
 
 Metadata is captured once; the numerical map, inverse and hierarchical geometry
 are RK kernels. They include correlated, nested, Student-t, known-scale,
-bounded-scale, stratified and factor-level cells described by BRM. Coordinates
-that BRM does not adapt pass through unchanged. This does not extend the BRM
-wrapper's coverage to new model families.
+bounded-scale, stratified and factor-level cells described by BRM, including
+the simplex transform each R2D2 row names. From 0.1.4 (BRM 0.2.332 or newer)
+they also include every other cell family an RKBRMI's rows describe:
+
+- HSGP (Hilbert-space Gaussian process) basis weights, each centred on zero at
+  its squared-exponential or periodic spectral scale, with sampled, known or
+  bounded hyperparameters. BRM adapts these by default, so
+  `brm_centering_kernels(rk)` covers them without a switch.
+- Grouped HSGP level cells (`hsgp_levels = true`): one correlated block per
+  basis function across the levels, each level centred on its conditional mean
+  given the earlier levels, with bounded or predicted hyperparameters.
+- Areal `car` fields (conditional autoregressive, `:icar` and `:bym2`) and
+  `cdar` walks (per-group stationary AR(1) deviations), under `fields = true`.
+
+Coordinates that BRM does not adapt pass through unchanged. This does not
+extend the BRM wrapper's coverage to new model families.
+
+`brm_centering_kernels(rk; hsgp=true, hsgp_levels=false, fields=false)` forwards
+these switches to BRM's `adaptive_centering_cells`; the values shown are BRM's
+defaults. Pass the same switches to `adaptive_centering_problem`, so the
+kernels and the native wrapper describe the same cells in the same order.
+`export_brm_method` in `examples/brm_export.jl` takes the same switches and
+applies them to the kernels, native sampler, checkpoint and saved cell
+inventory together. A row family these kernels do not build raises an
+`ArgumentError` naming it. That is the case for an SBBRMI's exact-total and
+sum-to-zero rows (`family = :scalar`), which an RKBRMI never returns.
 
 `examples/brm_export.jl` exports a model density, its centring kernels and its
 method definition. `examples/brm_sample.py` runs the emitted modules with
@@ -409,6 +432,13 @@ public prepared-data interface through the same runner.
 The native tests write the method fixture used by the Python agreement test.
 The fleet's canonical resolver supplies unregistered dependencies. Heavy runs
 use the fleet compute token; GPU runs also require its GPU slot.
+
+The `cdar` case of `test/brm_centering.jl` needs Enzyme's `dogfood` line in the
+resolved environment (an exact `Enzyme=<checkout>=<commit>` overlay). On
+registered Enzyme 0.13.220, BRM's native gradient preparation for a `cdar`
+model raises `ConcurrencyViolationError("setfield!: atomic field cannot be
+written non-atomically")` before any centring kernel runs. The same holds for
+`export_brm_method` on such a model.
 
 Bindings were checked with BlackJAX 1.7.1 and JAX 0.12.0.1. The incremental
 BlackJAX adapter uses the public `window_adaptation.base` interface, which

@@ -4,6 +4,7 @@ import ReactiveKernels
 import Base: isvalid, read!
 import ReactiveKernels: jax_source
 using ReactiveKernels: @kernel, @traceable, prepare
+using SpecialFunctions: besselix
 
 export Quantity, MethodGraph, MethodState, read!, assign!, isvalid,
        PureKernel, BlackBoxKernel, NativeBinding, JAXBinding,
@@ -20,6 +21,8 @@ export fixed_shared_method, fixed_state
 include("bindings.jl")
 include("state.jl")
 include("centering.jl")
+include("centering_metadata.jl")
+include("centering_spectra.jl")
 include("centering_cells.jl")
 include("program.jl")
 include("quorum.jl")

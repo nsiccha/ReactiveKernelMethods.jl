@@ -17,12 +17,155 @@ function fixture_csv(path, values)
     end
 end
 
+function hsgp_fixture_data()
+    x = collect(range(-1.0, 1.0; length=24))
+    (; x, x2=cos.(3 .* x), t=12 .* (x .+ 1), y=sin.(2 .* x),
+       g=repeat(1:3; inner=8), step=repeat(1:8, 3),
+       C=[1.0 0.4 0.2; 0.4 1.0 0.3; 0.2 0.3 1.0])
+end
+
+# Single-precision kernels keep their element type and agree with the
+# double-precision map of the same rows.
+function check_float32(case; kwargs...)
+    d = length(coordinate_names(case.rk.model.layout))
+    x = 0.2 .* randn(Xoshiro(5), d)
+    control = rand(Xoshiro(6), length(case.rows.cells))
+    k32 = brm_centering_kernels(case.rk; float_type=Float32, kwargs...)
+    y32, j32 = invoke_kernel(k32.map, Float32.(x), Float32.(control))
+    y64, j64 = invoke_kernel(case.kernels.map, x, control)
+    @test eltype(y32) === Float32 && j32 isa Float32
+    @test y32 ≈ y64 rtol=1e-4 atol=1e-5
+    @test j32 ≈ j64 rtol=1e-4 atol=1e-4
+    loc32, ls32 = invoke_kernel(k32.geometry, y32)
+    @test eltype(loc32) === Float32 && eltype(ls32) === Float32
+end
+
+# This suite shares the same native-wrapper and emitted-gradient oracle as
+# the random-effect fixtures below; family switches reach both targets.
+function check_hsgp_and_field_cells()
+    data = hsgp_fixture_data()
+    basis = check_brm_centering("hsgp_basis", @brm data begin
+        mu ~ 1 + hsgp(x; k=4)
+        y ~ Normal(mu, 0.2)
+    end)
+    @test length(basis.rows.cells) == 4
+    @test all(c -> c.family === :hsgp, basis.rows.cells)
+    check_float32(basis)
+    # The reported second form: a value statement combines the formulas.
+    value_plan = check_brm_centering("hsgp_value_plan", @brm data begin
+        f ~ 0 + hsgp(x; k=4)
+        mu = 0.5 + f
+        y ~ Normal(mu, 0.2)
+    end)
+    @test [c.family for c in value_plan.rows.cells] == fill(:hsgp, 4)
+    d = length(coordinate_names(basis.rk.model.layout))
+    x = fill(0.2, d)
+    control = [0.0, 0.3, 0.7, 1.0]
+    tail = copy(x)
+    tail[only(first(basis.rows.cells).scale.length_scales).coordinate] = 5.0
+    problem = rk_logdensity_problem(basis.rk; ad_backend=BRM_AD)
+    native = adaptive_centering_problem(basis.rk, problem, BRM_AD; centeredness=control)
+    expected_jac, expected_y = WarmupHMC.reparametrizer(native)(copy(tail))
+    tail_y, tail_jac = invoke_kernel(basis.kernels.map, tail, control)
+    @test tail_y ≈ expected_y rtol=1e-12
+    @test tail_jac ≈ expected_jac rtol=1e-12
+    @test all(isfinite, tail_y)
+    @test last(invoke_kernel(basis.kernels.geometry, tail_y)) ≈ fill(-150.0, 4)
+    # Plain rows can describe nonzero compiled targets, independently per basis.
+    targets = [0.2, 1.0, 0.0, 0.6]
+    custom_rows = merge(basis.rows, (; cells=[merge(c, (; target=t))
+        for (c, t) in zip(basis.rows.cells, targets)]))
+    custom = centering_kernels(custom_rows)
+    loc, ls = invoke_kernel(custom.geometry, x)
+    mapped, lj = invoke_kernel(custom.map, x, control)
+    @test iszero(loc)
+    @test mapped[custom.indices] ≈ x[custom.indices] .* exp.((targets .- control) .* ls)
+    @test lj ≈ sum((targets .- control) .* ls)
+    @test invoke_kernel(custom.from_model, mapped, control) ≈ x
+    unknown = merge(basis.rows, (; cells=[merge(c, (; family=:future)) for c in basis.rows.cells]))
+    @test_throws r"unsupported centering cell family future" centering_kernels(unknown)
+    check_brm_centering("hsgp_anisotropic", @brm data begin
+        mu ~ 1 + hsgp(x, x2; k=(3, 2), iso=false)
+        y ~ Normal(mu, 0.2)
+    end)
+    check_brm_centering("hsgp_grouped", @brm data begin
+        mu ~ 1 + hsgp(x; k=3, by=g)
+        y ~ Normal(mu, 0.2)
+    end)
+    periodic = check_brm_centering("hsgp_periodic", @brm data begin
+        mu ~ 1 + hsgp(t; k=2, cov=:periodic, period=24.0)
+        y ~ Normal(mu, 0.2)
+    end)
+    @test all(c -> c.scale.spectrum === :periodic, periodic.rows.cells)
+    check_float32(periodic)
+    check_brm_centering("hsgp_known_bounded", @brm data begin
+        mu ~ 1 + hsgp(x; k=4)
+        length_scale(mu, hsgp(x)) = 0.8
+        sd(mu, hsgp(x)) ~ Uniform(0.1, 2.0)
+        y ~ Normal(mu, 0.2)
+    end)
+    mixed = @brm data begin
+        mu ~ 1 + hsgp(x; k=4) + (1 | g)
+        y ~ Normal(mu, 0.2)
+    end
+    enabled = check_brm_centering("hsgp_mixed", mixed)
+    disabled = check_brm_centering("hsgp_disabled", mixed; hsgp=false)
+    @test [c.family for c in enabled.rows.cells] == [fill(:ranef, 3); fill(:hsgp, 4)]
+    @test all(c -> c.family === :ranef, disabled.rows.cells)
+    check_brm_centering("r2d2", @brm data begin
+        sigma ~ Exponential(1.0)
+        mu ~ 1 + x + (1 + x | g)
+        sd(:, g) ~ r2d2(mean_R2=0.5, prec_R2=2, concentration=1, reference_scale=sigma)
+        y ~ Normal(mu, sigma)
+    end)
+    levels = check_brm_centering("hsgp_levels_predicted", @brm(data, begin
+        Omega ~ LKJCholesky(3, 2.0)
+        mu ~ 1 + hsgp(x; k=2, by=g, cor=Omega)
+        log(sd(hsgp(x))) ~ 1 + (1 | g)
+        log(length_scale(hsgp(x))) ~ 1 + (1 | g)
+        y ~ Normal(mu, 0.3)
+    end); hsgp=false, hsgp_levels=true)
+    @test all(c -> c.family === :hsgp && levels.rows.blocks[c.block].kind === :levels,
+              levels.rows.cells)
+    check_float32(levels; hsgp=false, hsgp_levels=true)
+    check_brm_centering("hsgp_levels_known", @brm(data, begin
+        mu ~ 1 + hsgp(x, x2; k=(2, 2), by=g, cor=C, iso=false)
+        y ~ Normal(mu, 0.3)
+    end); hsgp_levels=true)
+    check_brm_centering("hsgp_levels_independent", @brm(data, begin
+        mu ~ 1 + hsgp(x; k=2, by=g)
+        log(sd(hsgp(x))) ~ 1 + (1 | g)
+        length_scale(mu, hsgp(x)) = 0.8
+        y ~ Normal(mu, 0.3)
+    end); hsgp_levels=true)
+    walk = check_brm_centering("cdar", @brm(data, begin
+        mu ~ 1 + (1 | g) + cdar(step; by=g, cor=C)
+        y ~ Normal(mu, 0.3)
+    end); fields=true)
+    @test any(c -> c.family === :cdar, walk.rows.cells)
+    check_float32(walk; fields=true)
+    field_data = (; area=["a", "b", "c", "d", "e", "f", "g", "a", "e"],
+        y=[0.3, -0.2, 0.5, 1.1, -0.7, 0.0, 0.4, -0.1, 0.9],
+        from=["a", "b", "c", "a", "d", "e"], to=["b", "c", "d", "c", "h", "f"])
+    bym2 = check_brm_centering("car_bym2", @brm(field_data, begin
+        mu ~ 1 + car(area; edges=(from, to), type=:bym2)
+        y ~ Normal(mu, 1.0)
+    end); fields=true)
+    @test all(c -> c.family === :car, bym2.rows.cells)
+    check_float32(bym2; fields=true)
+    icar = check_brm_centering("car_icar", @brm(field_data, begin
+        mu ~ 1 + car(area; edges=(from, to), type=:icar)
+        y ~ Normal(mu, 1.0)
+    end); fields=true)
+    @test all(c -> c.family === :car, icar.rows.cells)
+end
+
 function check_brm_centering(name, brmi; gradient=false,
-                             emit=get(ENV, "RKM_BRM_EMIT", "1") == "1")
+                             emit=get(ENV, "RKM_BRM_EMIT", "1") == "1", kwargs...)
     println("BRM centering: ", name); flush(stdout)
     rk = RKBRMI(brmi)
-    rows = adaptive_centering_cells(rk)
-    kernels = brm_centering_kernels(rk)
+    rows = adaptive_centering_cells(rk; kwargs...)
+    kernels = brm_centering_kernels(rk; kwargs...)
     d = length(coordinate_names(rk.model.layout))
     problem = rk_logdensity_problem(rk; ad_backend=BRM_AD)
     rng = Xoshiro(41)
@@ -33,7 +176,7 @@ function check_brm_centering(name, brmi; gradient=false,
     for trial in 1:2
         control = rand(rng, n)
         x = 0.3randn(rng, d)
-        adaptive = adaptive_centering_problem(rk, problem, BRM_AD; centeredness=control)
+        adaptive = adaptive_centering_problem(rk, problem, BRM_AD; centeredness=control, kwargs...)
         expected_jac, expected_y = WarmupHMC.reparametrizer(adaptive)(copy(x))
         y, jac = invoke_kernel(kernels.map, x, control)
         @test y ≈ expected_y rtol=1e-12 atol=1e-12
@@ -42,7 +185,7 @@ function check_brm_centering(name, brmi; gradient=false,
         @test invoke_kernel(kernels.to_model, x, control) == y
         @test invoke_kernel(kernels.log_jacobian, x, control) == jac
         loc, ls = invoke_kernel(kernels.geometry, y)
-        target = [rows.blocks[c.block].target for c in rows.cells]
+        target = [hasproperty(c, :target) ? c.target : rows.blocks[c.block].target for c in rows.cells]
         @test y[kernels.indices] ≈ target .* loc .+
             (x[kernels.indices] .- control .* loc) .* exp.((target .- control) .* ls) rtol=1e-12
         fixture_csv(joinpath(dir, "x$trial.csv"), x)
@@ -52,10 +195,13 @@ function check_brm_centering(name, brmi; gradient=false,
         fixture_csv(joinpath(dir, "jac$trial.csv"), [jac])
         # Independently differentiate a quadratic model composed with BRM's
         # wrapper. This exercises the emitted map's gradient without sharing
-        # the RK implementation or a model's own AD implementation.
+        # the RK implementation or a model's own AD implementation. The
+        # weights keep the quadratic of order one where a cell's map is
+        # large, so the central difference stays well conditioned.
+        weight = 1 ./ max.(1, abs.(y))
         reference(v) = begin
             lj, u = WarmupHMC.reparametrizer(adaptive)(copy(v))
-            lj - sum(abs2, u) / 2
+            lj - sum(abs2, weight .* u) / 2
         end
         h = 1e-5
         numeric = map(1:d) do j
@@ -125,4 +271,8 @@ end
         sd(:, g) ~ Exponential(5)
         y ~ Normal(mu, se)
     end)
+end
+
+@testset "BRM HSGP and field centering cells" begin
+    check_hsgp_and_field_cells()
 end
