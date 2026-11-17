@@ -14,19 +14,35 @@ json_rows(x::Symbol) = String(x)
 json_rows(x::AbstractFloat) = isfinite(x) ? x : isnan(x) ? "nan" : x > 0 ? "inf" : "-inf"
 json_rows(x) = x
 
-function prepare_brm_method(rk)
+function prepare_brm_method(rk; streaming=false, kind=:centering,
+        float_type::Type{T}=Float64) where {T<:AbstractFloat}
+    kind in (:centering, :fixed_dense) || throw(ArgumentError("unknown method kind"))
     backend = AutoEnzyme(; mode=Enzyme.Reverse)
     problem = rk_logdensity_problem(rk; ad_backend=backend)
-    kernels = brm_centering_kernels(rk)
-    bindings = native_adaptive_nuts(c -> adaptive_centering_problem(rk, problem, backend; centeredness=c))
-    method = adaptive_centering_method(; kernels.to_model, kernels.from_model,
-        kernels.log_jacobian, kernels.geometry, sampler_init=bindings.init,
-        sampler_step=bindings.step, sampler_tuning=bindings.tuning)
-    (; backend, problem, kernels, method)
+    # The native reference checkpoint always runs in Float64. `kernels` and the
+    # method carry the exported precision.
+    native_kernels = brm_centering_kernels(rk)
+    kernels = T === Float64 ? native_kernels : brm_centering_kernels(rk; float_type=T)
+    method = if kind === :centering
+        bindings = native_adaptive_nuts(c -> adaptive_centering_problem(rk, problem, backend; centeredness=c))
+        adaptive_centering_method(; kernels.to_model, kernels.from_model,
+            kernels.log_jacobian, kernels.geometry, sampler_init=bindings.init,
+            sampler_step=bindings.step, sampler_tuning=bindings.tuning, streaming, float_type=T)
+    else
+        # The exported dense method binds BlackJAX at runtime. WHMC's native
+        # diagonal adapter does not implement this dense policy.
+        binding(name) = BlackBoxKernel(name;
+            native=NativeBinding((args...) -> throw(ArgumentError("bind a dense-capable native sampler"))),
+            jax=JAXBinding("rkm_blackjax", string(name)))
+        fixed_shared_method(sampler_init=binding(:sampler_init),
+            sampler_step=binding(:sampler_step), sampler_tuning=binding(:sampler_tuning), float_type=T)
+    end
+    (; backend, problem, kernels, native_kernels, method)
 end
 
 function brm_native_checkpoint(rk, prepared, start; direction_checks=4, progress=nothing)
-    (; backend, problem, kernels) = prepared
+    (; backend, problem) = prepared
+    kernels = prepared.native_kernels
     control = rand(Xoshiro(71), length(kernels.indices))
     model_point = start .+ 0.1randn(Xoshiro(72), length(start))
     point = invoke_kernel(kernels.from_model, model_point, control)
@@ -72,13 +88,17 @@ function brm_native_checkpoint(rk, prepared, start; direction_checks=4, progress
        jacobian_error=abs(jacobian - native_jacobian))
 end
 
-function export_brm_method_body(dir, rk, start, emit, progress)
+function export_brm_method_body(dir, rk, start, emit, progress; streaming=false, kind=:centering,
+        float_type::Type{T}=Float64, values=()) where {T<:AbstractFloat}
+    T in (Float32, Float64) || throw(ArgumentError("float_type must be Float32 or Float64"))
     prepared = with_progress(progress; description="Prepare native target and centering kernels") do _
-        prepare_brm_method(rk)
+        prepare_brm_method(rk; streaming, kind, float_type=T)
     end
     (; method, kernels, problem) = prepared
     check = brm_native_checkpoint(rk, prepared, start; progress)
-    payload = (; start, indices=kernels.indices,
+    payload = (; start, indices=kernels.indices, dtype=T === Float32 ? "float32" : "float64",
+        kind=string(kind), values=String.(collect(values)),
+        streaming=streaming || kind === :fixed_dense,
         names=String.(coordinate_names(rk.model.layout)),
         cells=adaptive_centering_cells(rk).cells, check)
     # Preserve the native checkpoint even if subsequent emission fails.
@@ -93,7 +113,7 @@ function export_brm_method_body(dir, rk, start, emit, progress)
             jax_kernels((; map=kernels.map, inverse=kernels.from_model, geometry=kernels.geometry))
         end
         density = with_progress(progress; description="Emit model density") do _
-            jax_source(rk.model, rk_bound_plan(rk))
+            jax_source(rk.model, rk_bound_plan(rk); values=Tuple(Symbol.(collect(values))), float_type=T)
         end
         write(joinpath(dir, "method.py"), method_source)
         write(joinpath(dir, "centering.py"), maps_source)
@@ -106,14 +126,24 @@ function export_brm_method_body(dir, rk, start, emit, progress)
     (; prepared..., payload)
 end
 
+"""
+    export_brm_method(dir, rk; streaming=false, kind=:centering, float_type=Float64, values=())
+
+Write `model.py`, `method.py`, `export.json` and, for centring, `centering.py`
+to `dir`. `float_type` sets the precision of the emitted model, kernels and
+method (`export.json["dtype"]`); the native reference checkpoint stays Float64.
+`values` names model quantities the module's `constrain` also returns, for a
+consumer's predictions; they are listed in `export.json["values"]`.
+"""
 function export_brm_method(dir, rk; start=brm_start(rk, (;); base=:prior_median),
-        emit=true, progress=:state)
+        emit=true, progress=:state, streaming=false, kind=:centering,
+        float_type=Float64, values=())
     mkpath(dir)
     snapshot = nothing
     try
         with_progress(progress; description="BRM centering export") do root
             snapshot = snapshot_progress(root, get(ENV, "KB_PROGRESS_FILE", joinpath(dir, "export.progress")))
-            export_brm_method_body(dir, rk, start, emit, root)
+            export_brm_method_body(dir, rk, start, emit, root; streaming, kind, float_type, values)
         end
     finally
         snapshot === nothing || close(snapshot)

@@ -17,13 +17,24 @@ struct QuorumMethod
     verdict::Symbol
     phases::Vector{String}
     statuses::Vector{String}
+    synchronize::Union{Nothing,Transition}
+    synchronize_when::Union{Nothing,Symbol}
     function QuorumMethod(method::MethodSpec, admission::PureKernel; summary::Symbol,
-            verdict::Symbol, phases, statuses)
+            verdict::Symbol, phases, statuses, synchronize=nothing, synchronize_when=nothing)
         _require_quantity(method.graph, summary)
         _require_quantity(method.graph, verdict)
         method.graph.quantities[method.graph.index[verdict]].kernel === nothing ||
             throw(ArgumentError("the verdict must be a source quantity"))
-        new(method, admission, summary, verdict, collect(String, phases), collect(String, statuses))
+        if synchronize !== nothing
+            synchronize isa Transition && synchronize.kernel isa PureKernel ||
+                throw(ArgumentError("synchronization must be a pure transition"))
+            _require_quantity(method.graph, synchronize_when)
+            foreach(n -> _require_quantity(method.graph, n), (synchronize.inputs..., synchronize.outputs...))
+        elseif synchronize_when !== nothing
+            throw(ArgumentError("synchronize_when requires a synchronization transition"))
+        end
+        new(method, admission, summary, verdict, collect(String, phases), collect(String, statuses),
+            synchronize, synchronize_when)
     end
 end
 
@@ -37,31 +48,97 @@ Run rounds of every active chain in lockstep, then judge the batch, until
 WarmupHMC's completion-quorum defaults (`completion_warmup_mcmc`); `Inf`, `1`
 and `Inf` switch the three checks off. Returns `states`.
 """
-function run!(states::AbstractVector{MethodState}, q::QuorumMethod;
+function run!(states::AbstractVector{MethodState}, q::QuorumMethod; kwargs...)
+    carry = quorum_state(states, q; kwargs...)
+    advance!(carry)
+    states
+end
+run!(state::MethodState, q::QuorumMethod; kwargs...) = (run!([state], q; min_completed=1, kwargs...); state)
+
+"""A resumable quorum, including the last admission result and its settings.
+
+Construct with [`quorum_state`](@ref), then call [`advance!`](@ref). A budget
+boundary does not judge or settle the chains. Treat `states` as owned by this
+carry until it finishes; modifying them externally invalidates its decision.
+"""
+mutable struct QuorumState
+    states::Vector{MethodState}
+    method::QuorumMethod
+    min_completed::Int
+    thresholds::Vector{Float64}
+    admitted::Int
+    active::Bool
+    finished::Bool
+    rounds::Int
+end
+
+function _judge!(carry::QuorumState, settle)
+    states, q = carry.states, carry.method
+    summaries = reduce(vcat, (permutedims(read!(s, q.summary)) for s in states))
+    verdicts = reduce(vcat, (permutedims(read!(s, q.verdict)) for s in states))
+    next, admitted, active = invoke_kernel(q.admission, summaries, verdicts, settle, carry.thresholds)
+    for (i, s) in enumerate(states)
+        assign!(s, q.verdict, next[i, :])
+    end
+    carry.admitted, carry.active = admitted, active
+    carry
+end
+
+function _settle!(carry::QuorumState)
+    if !carry.finished && (carry.admitted >= carry.min_completed || !carry.active)
+        _judge!(carry, true)
+        carry.finished = true
+    end
+    carry
+end
+
+"""Start a quorum with the same keywords as `run!`, judging its initial state once."""
+function quorum_state(states::AbstractVector{MethodState}, q::QuorumMethod;
         min_completed::Integer=length(states), stuck_stepsize_ratio::Real=10,
         max_admitted_divergent_fraction::Real=0.1, max_admitted_log_mass_gap::Real=25)
     isempty(states) && throw(ArgumentError("a quorum needs at least one chain"))
     1 <= min_completed <= length(states) || throw(ArgumentError("min_completed must lie in 1:$(length(states))"))
     all(s -> s.graph === q.method.graph, states) || throw(ArgumentError("states belong to a different method graph"))
     thresholds = _quorum_thresholds(stuck_stepsize_ratio, max_admitted_divergent_fraction, max_admitted_log_mass_gap)
-    judge!(settle) = begin
-        summaries = reduce(vcat, (permutedims(read!(s, q.summary)) for s in states))
-        verdicts = reduce(vcat, (permutedims(read!(s, q.verdict)) for s in states))
-        next, admitted, active = invoke_kernel(q.admission, summaries, verdicts, settle, thresholds)
-        for (i, s) in enumerate(states)
-            assign!(s, q.verdict, next[i, :])
-        end
-        admitted, active
+    carry = QuorumState(collect(states), q, min_completed, thresholds, 0, true, false, 0)
+    _settle!(_judge!(carry, false))
+end
+
+"""Advance by at most `max_rounds` complete rounds (default: run to completion).
+
+Zero is a no-op. Only reaching the quorum or exhausting all chains settles
+verdicts; reaching the budget leaves the carry resumable without re-judging.
+"""
+function advance!(carry::QuorumState, max_rounds::Integer=typemax(Int))
+    max_rounds >= 0 || throw(ArgumentError("max_rounds must be nonnegative"))
+    for _ in 1:max_rounds
+        carry.finished && break
+        foreach(s -> _run!(s, carry.method.method.body), carry.states)
+        _synchronize!(carry.states, carry.method)
+        carry.rounds += 1
+        _settle!(_judge!(carry, false))
     end
-    admitted, active = judge!(false)
-    while admitted < min_completed && active
-        foreach(s -> _run!(s, q.method.body), states)
-        admitted, active = judge!(false)
+    carry
+end
+
+function _synchronize!(states, q)
+    sync = q.synchronize
+    sync === nothing && return states
+    all(s -> read!(s, q.synchronize_when), states) || return states
+    batch(values::AbstractVector{<:Number}) = values
+    batch(values) = begin
+        n = ndims(first(values))
+        permutedims(cat(values...; dims=n + 1), (n + 1, (1:n)...))
     end
-    judge!(true)
+    args = map(n -> batch([read!(s, n) for s in states]), sync.inputs)
+    result = invoke_kernel(sync.kernel, args...)
+    results = length(sync.outputs) == 1 ? (result,) : result
+    for (i, state) in enumerate(states)
+        values = map(v -> ndims(v) == 1 ? v[i] : copy(selectdim(v, 1, i)), results)
+        assign!(state, sync.outputs, values)
+    end
     states
 end
-run!(state::MethodState, q::QuorumMethod; kwargs...) = (run!([state], q; min_completed=1, kwargs...); state)
 
 function _quorum_thresholds(ratio, divergent_fraction, mass_gap)
     ratio >= 1 || throw(ArgumentError("stuck_stepsize_ratio must be at least 1 (Inf switches it off)"))

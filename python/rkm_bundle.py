@@ -1,0 +1,186 @@
+"""Public exported-model adapter for the shared fit runner."""
+from dataclasses import dataclass
+import importlib.util
+import json
+from pathlib import Path
+import re
+import sys
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+from rkm_blackjax import make_adaptive_nuts
+from rkm_state import centering_state, fixed_state, quorum_thresholds
+from rkm_storage import file_digest, digest, canonical
+
+
+def load_module(path):
+    path = Path(path)
+    name = "rkm_export_" + file_digest(path)
+    if name not in sys.modules:
+        spec = importlib.util.spec_from_file_location(name, path)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        try:
+            spec.loader.exec_module(module)
+        except BaseException:
+            del sys.modules[name]
+            raise
+    return sys.modules[name]
+
+
+@dataclass(frozen=True)
+class FitJob:
+    fit_id: str
+    inputs: dict
+    seed: int
+    initial: dict | None = None
+    parent: dict | None = None
+
+
+class ExportBundle:
+    """An RKM export plus explicit sampler settings; no inferred data leaves.
+
+    ``kind`` is ``"centering"`` or ``"fixed_dense"``. The method must be
+    emitted with streaming enabled (fixed_shared_method always streams).
+    Export metadata supplies ``names``, ``start``, ``indices`` and ``dtype``.
+    The public model ``prepare_data`` runs once for each fit on the host.
+    """
+    def __init__(self, directory, *, kind="centering", chains=4, draws=1000,
+                 window_length=100, warmup=1000, max_windows=16, min_completed=None,
+                 initial_control=0.0, variance_cond_target=2.0, target_acceptance=0.8,
+                 max_tree_depth=10, thresholds=(10.0, 0.1, 25.0)):
+        if kind not in ("centering", "fixed_dense"):
+            raise ValueError("unknown exported method kind")
+        if chains < 1 or draws < 0 or window_length < 3 or warmup < 3 or max_windows < 1:
+            raise ValueError("invalid fit settings")
+        if not 0 < target_acceptance < 1 or max_tree_depth < 1:
+            raise ValueError("invalid BlackJAX settings")
+        self.directory = Path(directory)
+        self.metadata = json.loads((self.directory / "export.json").read_text())
+        if self.metadata.get("kind", kind) != kind:
+            raise ValueError("exported method kind differs from requested kind")
+        self.coordinates = tuple(self.metadata["names"])
+        if not self.coordinates or len(set(self.coordinates)) != len(self.coordinates):
+            raise ValueError("coordinate names must be nonempty and unique")
+        self.dtype = np.dtype(self.metadata.get("dtype", "float64"))
+        if self.dtype not in (np.dtype("float32"), np.dtype("float64")):
+            raise ValueError("export dtype must be float32 or float64")
+        if self.dtype == np.dtype("float64") and not jax.config.jax_enable_x64:
+            raise ValueError("enable jax_enable_x64 before loading a float64 export")
+        self.kind, self.chains = kind, chains
+        self.settings = dict(kind=kind, chains=chains, draws=draws, window_length=window_length,
+            warmup=warmup, max_windows=max_windows, initial_control=initial_control,
+            variance_cond_target=variance_cond_target, target_acceptance=target_acceptance,
+            max_tree_depth=max_tree_depth)
+        self.min_completed = chains if kind == "fixed_dense" else (
+            max(1, chains - 1) if min_completed is None else min_completed)
+        if not 1 <= self.min_completed <= chains:
+            raise ValueError("invalid completion quorum")
+        self.thresholds = np.asarray(quorum_thresholds(*thresholds), dtype=self.dtype)
+        self.settings.update(min_completed=self.min_completed,
+                             thresholds=[float(x) if np.isfinite(x) else str(float(x)) for x in self.thresholds])
+        names = ["model.py", "method.py", "export.json"]
+        if kind == "centering":
+            names.append("centering.py")
+        self.sources = {name: file_digest(self.directory / name) for name in names}
+        self.model = load_module(self.directory / "model.py")
+        self.module = load_module(self.directory / "method.py")
+        self.maps = load_module(self.directory / "centering.py") if kind == "centering" else None
+        if "trace_count" not in self.module.QUANTITIES:
+            raise ValueError("re-export the method with bounded streaming enabled")
+        # The runner's compiled executables for this bundle, by identity, prepared
+        # shapes, batch length and segment length; reused within this process.
+        self.executables = {}
+
+    @property
+    def identity(self):
+        return dict(sources=self.sources, coordinates=self.coordinates, frame="model",
+                    dtype=self.dtype.str, settings=self.settings)
+
+    def prepare(self, inputs):
+        # Preserve integer/boolean metadata. The export owns preparation and
+        # data names; no perturbation or private prepared-leaf discovery.
+        prepared = self.model.prepare_data(**inputs)
+        if hasattr(self.model, "dimension") and self.model.dimension(prepared) != len(self.coordinates):
+            raise ValueError("prepared data changes the exported coordinate layout; export a new bundle")
+        return jax.tree.map(lambda x: np.asarray(x, dtype=self.dtype) if np.asarray(x).dtype.kind == "f"
+                            else np.asarray(x), prepared)
+
+    def bind(self, prepared):
+        def factory(control):
+            def logdensity(position):
+                if self.maps is None:
+                    return self.model.log_density(position, **prepared)
+                model_position, jacobian = self.maps.map(position, control)
+                return self.model.log_density(model_position, **prepared) + jacobian
+            return logdensity
+        length = self.settings["warmup" if self.kind == "fixed_dense" else "window_length"]
+        return self.module.bind(**make_adaptive_nuts(factory, window_length=length,
+            target_acceptance_rate=self.settings["target_acceptance"],
+            max_tree_depth=self.settings["max_tree_depth"],
+            is_mass_matrix_diagonal=self.kind != "fixed_dense"))
+
+    def initial_values(self, job):
+        c, d = self.chains, len(self.coordinates)
+        start = np.asarray(self.metadata["start"], dtype=self.dtype)
+        if start.shape != (d,):
+            raise ValueError("exported start must match the coordinate layout")
+        indices = self.metadata.get("indices", []) if self.kind == "centering" else []
+        initial = dict(model_position=np.broadcast_to(start, (c, d)).copy(),
+            control=np.full((c, len(indices)), self.settings["initial_control"], dtype=self.dtype),
+            step_size=np.ones(c, dtype=self.dtype),
+            inverse_mass=np.broadcast_to(np.eye(d, dtype=self.dtype) if self.kind == "fixed_dense"
+                                         else np.ones(d, dtype=self.dtype),
+                                         (c, d, d) if self.kind == "fixed_dense" else (c, d)).copy())
+        if job.parent is not None and job.initial is None:
+            raise ValueError("a warm-start parent requires explicit mapped initial values")
+        if job.parent is not None:
+            parent = job.parent
+            required = {"identity", "coordinate_mapping", "source_coordinates", "source_frame", "target_frame"}
+            if not required.issubset(parent) or not re.fullmatch(r"[0-9a-f]{64}", parent["identity"]):
+                raise ValueError("warm starts require a parent identity and explicit coordinate/frame mapping")
+            if parent["source_frame"] != "model" or parent["target_frame"] != "model":
+                raise ValueError("initial positions must be mapped into the exported model frame")
+            mapping = parent["coordinate_mapping"]
+            if (not set(mapping).issubset(self.coordinates)
+                    or not set(mapping.values()).issubset(parent["source_coordinates"])
+                    or len(set(mapping.values())) != len(mapping)):
+                raise ValueError("warm-start coordinate mapping is invalid or duplicates a source coordinate")
+        if job.initial is not None:
+            if set(job.initial) - set(initial):
+                raise ValueError("initial values contain unsupported state; exact resume uses checkpoints")
+            for name, value in job.initial.items():
+                array = np.asarray(value, dtype=self.dtype)
+                if array.shape != initial[name].shape:
+                    raise ValueError(f"initial {name} has shape {array.shape}; expected {initial[name].shape}")
+                initial[name] = array.copy()
+        if any(not np.all(np.isfinite(a)) for a in initial.values()):
+            raise ValueError("initial values must be finite")
+        if np.any(initial["step_size"] <= 0) or np.any((initial["control"] < 0) | (initial["control"] > 1)):
+            raise ValueError("invalid initial step size or centring control")
+        metric = initial["inverse_mass"]
+        if self.kind == "fixed_dense":
+            if not np.allclose(metric, np.swapaxes(metric, -1, -2)):
+                raise ValueError("initial dense metrics must be symmetric")
+            np.linalg.cholesky(metric)
+        elif np.any(metric <= 0):
+            raise ValueError("initial diagonal metrics must be positive")
+        return initial
+
+    def template(self, prepared, segment_draws):
+        method = self.bind(prepared)
+        start = np.asarray(self.metadata["start"], dtype=self.dtype)
+        if self.kind == "fixed_dense":
+            return fixed_state(method, key=jax.random.key(0), sampling_key=jax.random.key(1),
+                model_position=start, warmup=self.settings["warmup"], segment_draws=segment_draws,
+                n_draws=self.settings["draws"])
+        if segment_draws != self.settings["window_length"]:
+            raise ValueError("centring segments must equal the method's window_length")
+        indices = self.metadata["indices"]
+        return centering_state(method, key=jax.random.key(0), model_position=start,
+            control=np.full(len(indices), self.settings["initial_control"], dtype=self.dtype),
+            indices=np.asarray(indices, dtype=np.int64), window_length=self.settings["window_length"],
+            n_draws=self.settings["draws"], max_windows=self.settings["max_windows"],
+            variance_cond_target=self.settings["variance_cond_target"])

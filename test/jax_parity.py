@@ -22,6 +22,16 @@ assert float(final[0][0]) == 9.0
 np.testing.assert_array_equal(final[0][3], [10.0])
 assert not bool(final[1][4])
 
+s = load("synchronized", root / "test/generated/synchronized.py")
+states = jax.vmap(lambda x: s.initialize(x=x, y=x*2, ready=True,
+    summary=jnp.array([1., 1., 0., 0., 0., 1.]),
+    verdict=jnp.array([0., jnp.nan, jnp.nan, jnp.nan])))(jnp.array([1., 2.]))
+carry = jax.jit(s.begin_quorum)(states, 2, jnp.array([10., 0.1, 25.]))
+pending = jax.jit(s.round_quorum)(carry)
+assert np.all(np.asarray(pending.states[1][:, s.QUANTITIES.index("y")]))
+np.testing.assert_array_equal(pending.states[0][s.QUANTITIES.index("x")], [2., 3.])
+np.testing.assert_array_equal(pending.states[0][s.QUANTITIES.index("y")], [2., 4.])
+
 k = load("centering_kernels", root / "generated/centering_kernels.py")
 v = jnp.array([2.0, -4.0, 1.2])
 c = jnp.array([0.0, 0.4, 1.0])
