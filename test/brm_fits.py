@@ -7,6 +7,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "python")]
 import jax
 jax.config.update("jax_enable_x64", True)
+import jax.numpy as jnp
 import numpy as np
 from rkm_bundle import ExportBundle, FitJob
 from rkm_fits import run_fits
@@ -16,15 +17,19 @@ parser = argparse.ArgumentParser()
 parser.add_argument("bundles", type=Path)
 parser.add_argument("output", type=Path)
 args = parser.parse_args()
-for kind in ("fixed_dense", "centering"):
-    b = ExportBundle(args.bundles / kind, kind=kind, chains=2, draws=12, warmup=20,
+names = sorted(p.name for p in args.bundles.iterdir() if (p / "export.json").exists())
+assert {"fixed_dense", "centering"} <= set(names), names
+for name in names:  # "<kind>" in Float64 and, where exported, "<kind>-Float32"
+    kind = name.split("-")[0]
+    b = ExportBundle(args.bundles / name, kind=kind, chains=2, draws=12, warmup=20,
         window_length=20, max_windows=2, min_completed=2, variance_cond_target=1000,
         thresholds=(float("inf"), 1, float("inf")), max_tree_depth=3)
     inputs = b.metadata["inputs"]
     changed = dict(inputs, y=(np.asarray(inputs["y"]) + 0.1).tolist())
     prepared = b.prepare(inputs)
     assert jax.tree.structure(prepared) == jax.tree.structure(b.prepare(changed))
-    path = args.output / kind
+    assert b.dtype == np.dtype("float32" if name.endswith("-Float32") else "float64")
+    path = args.output / name
     ledger = run_fits(b, [FitJob("original", inputs, 30), FitJob("changed", changed, 31)],
                       path, batch_size=2, segment_draws=20)
     assert all(a["status"] == "complete" and a["diagnostics"]["status"] == "ok"
@@ -33,4 +38,12 @@ for kind in ("fixed_dense", "centering"):
     store = Store(path / ledger["attempts"]["original"]["group"])
     for fit in store.manifest()["fits"].values():
         assert all(o["retained_draws"] == 12 for o in fit["outcomes"])
-    print("BRM exported", kind, "batched public inputs and retained all draws", flush=True)
+    block = store.read_arrays(store.manifest()["fits"]["original"]["traces"][0])
+    assert block["draws"].dtype == b.dtype and block["log_density"].dtype == b.dtype
+    # Named model values of the export are read from a stored draw for predictions.
+    constrained = b.model.constrain(jnp.asarray(block["draws"][0, :, 0]), **prepared)
+    for value in b.metadata.get("values", []):
+        result = np.asarray(constrained[value])
+        assert result.dtype == b.dtype and result.size and np.all(np.isfinite(result)), value
+    print("BRM exported", name, "batched public inputs, retained all draws and read",
+          b.metadata.get("values", []), flush=True)

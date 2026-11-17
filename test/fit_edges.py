@@ -13,7 +13,7 @@ import jax.numpy as jnp
 import numpy as np
 import treebars as tb
 from rkm_bundle import ExportBundle, FitJob
-from rkm_fits import run_fits, fit_key, fit_ledger, _compiled, _stack
+from rkm_fits import run_fits, fit_key, fit_ledger, fingerprint, _compiled, _stack
 from rkm_storage import Store
 from rkm_blackjax import make_adaptive_nuts
 
@@ -207,7 +207,23 @@ with tb.with_progress("state", description="RKM storage and allocation edges") a
     store = groups(args.output / "changed-target")[0]
     assert all(o["transitions"] == 25 and o["retained_draws"] == 5
                for o in store.manifest()["fits"]["warm"]["outcomes"])
-    tb.update_progress(progress, "Diagnostic/infrastructure errors and changed-target re-adaptation retained")
+    # A cold fit may override per-chain positions and step sizes without a
+    # parent; dispersed starts and a smaller first step are consumer policy.
+    defaults = b.initial_values(jobs[0])
+    override = dict(model_position=defaults["model_position"] + 0.1 * np.array([[1.0], [-1.0]]),
+                    step_size=np.full(2, 0.25))
+    dispersed = FitJob("dispersed", deepcopy(inputs), 97, override)
+    values = b.initial_values(dispersed)
+    assert all(np.array_equal(values[name], override[name]) for name in override)
+    assert all(np.array_equal(values[name], defaults[name]) for name in ("control", "inverse_mass"))
+    unsupported = FitJob("bad-initial", deepcopy(inputs), 98, dict(gradient=np.zeros((2, 3))))
+    result = run_fits(b, [dispersed, unsupported], args.output / "cold-initial", batch_size=2, segment_draws=20)
+    assert result["attempts"]["bad-initial"]["status"] == "invalid"
+    assert result["attempts"]["dispersed"]["diagnostics"]["status"] == "ok"
+    recorded = {j["fit_id"]: j for j in result["identity"]["jobs"]}
+    assert recorded["dispersed"]["parent"] is None and recorded["dispersed"]["initial"] != fingerprint(None)
+    tb.update_progress(progress, "Diagnostic/infrastructure errors, changed-target and cold starts retained")
     (args.output / "passed.json").write_text(json.dumps(dict(memory=memory,
-        checks="key domains; bounded allocation; invalid/nonfinite fits; diagnostic/infrastructure errors; warm starts"), indent=2))
+        checks="key domains; bounded allocation; shared compilation; ledger reconciliation; invalid/nonfinite fits; "
+               "diagnostic/infrastructure errors; changed-target and cold starts"), indent=2))
 print("Runner edge acceptance passed on", jax.default_backend(), flush=True)

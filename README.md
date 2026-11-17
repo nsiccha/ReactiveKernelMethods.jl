@@ -223,13 +223,19 @@ include("examples/brm_export.jl")
 export_brm_method("my-export", rk; streaming=true)
 # Explicit dense/shared fixed policy, without centring or quorum exclusions:
 export_brm_method("my-fixed-export", rk; kind=:fixed_dense)
+# Float32 for the device, with model quantities a consumer predicts from:
+export_brm_method("my-device-export", rk; kind=:fixed_dense, float_type=Float32, values=(:mu,))
 ```
 
 Each export contains `model.py`, `method.py`, `export.json` and, for centring,
 `centering.py`. Metadata names each unconstrained model-frame coordinate,
 the initial point, centring indices and precision. Custom models can emit the
 same contract through RK; `test/orchestration_export.jl` is a small example.
-The BRM helper exports Float64. Shape-setting prepared integers remain static
+The BRM helper exports Float64 unless `float_type=Float32` is passed, which sets
+the precision of the emitted model, centring kernels and method; its native
+reference checkpoint always runs in Float64. `values` names model quantities
+that `model.constrain(position, **prepared)` returns beside the parameters, and
+`export.json["values"]` lists them. Shape-setting prepared integers remain static
 pytrees supplied by the model; the runner preserves their public representation.
 A changed coordinate layout needs a new bundle, with its own coordinate names.
 
@@ -316,9 +322,18 @@ retained; this first format does not compact them or migrate across environments
 A resume continues interrupted and pending batches. Batches already committed
 as complete are not rerun or initialized again.
 
-Changed-target starts use `FitJob(initial=..., parent=...)` in a new output.
-Allowed initial fields are per-chain `model_position`, `control`, `step_size`
-and `inverse_mass`, with the shapes of `bundle.initial_values(cold_job)`.
+By default every chain of a fit starts at the exported start with step size 1,
+the unit metric and `initial_control`. A cold fit may override any of the
+per-chain fields `model_position`, `control`, `step_size` and `inverse_mass`
+with `FitJob(initial=...)` and no parent, with the shapes of
+`bundle.initial_values(cold_job)`; fields left out keep their defaults.
+Dispersed starts and a smaller first step size are consumer policy:
+`fit_key(seed, fit_id, chain, "initialization")` is a stable key reserved for
+drawing them, which the runner itself never uses. Initial values are part of
+restart identity.
+
+Changed-target starts use `FitJob(initial=..., parent=...)` in a new output,
+with the same allowed fields.
 The parent records `identity` (the source run's SHA256 identity),
 `source_coordinates`, `coordinate_mapping` (target name → source name),
 `source_frame="model"` and `target_frame="model"`. The consumer explicitly maps

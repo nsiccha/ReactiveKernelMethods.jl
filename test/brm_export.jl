@@ -33,7 +33,15 @@ include(joinpath(@__DIR__, "..", "examples", "brm_export.jl"))
             saved = JSON.parsefile(joinpath(dir, "export.json"))
             @test saved["streaming"] && saved["kind"] == string(kind)
             @test occursin("trace_count", read(joinpath(dir, "method.py"), String))
-            @test saved["dtype"] == "float64"
+            @test saved["dtype"] == "float64" && isempty(saved["values"])
+            # The same model in the consumer's precision, with a named value
+            # for predictions; the native checkpoint above stays Float64.
+            dir = joinpath(ENV["RKM_BRM_FIT_EXPORT"], "$(kind)-Float32")
+            exported = export_brm_method(dir, rk; streaming=true, kind, float_type=Float32, values=(:mu,))
+            saved = JSON.parsefile(joinpath(dir, "export.json"))
+            @test saved["dtype"] == "float32" && saved["values"] == ["mu"]
+            @test saved["check"]["value"] == exported.payload.check.value
+            @test occursin("trace_count", read(joinpath(dir, "method.py"), String))
         end
     end
 end
