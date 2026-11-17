@@ -909,7 +909,7 @@ def bind(**bindings):
                     loss_2 = variance_weight * (-acc[i - 1, 6] + 0.5 * jnp.log(variance_q)) + (1 - variance_weight) * correlation
                     return (None, jnp.asarray(loss_2, dtype=jnp.float64))
                 branch = jax.lax.cond(acc[i - 1, 7] > 2, then_arm, lambda: (None, jnp.asarray(loss, dtype=jnp.float64)))
-                losses_3 = losses_2.at[i - 1].set(branch[1])
+                losses_3 = losses_2.at[i - 1].set(jnp.asarray(branch[1], dtype=jnp.float32))
                 return (losses_3,)
             carry_init = (losses,)
             loop_carry = jax.lax.fori_loop(1, losses.shape[0] + 1, loop_body, carry_init) if 1 <= losses.shape[0] else carry_init

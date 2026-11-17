@@ -9,6 +9,10 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.4
+
+- Require ReactiveKernels 0.1.297 or later, whose JAX emitter converts a stored value to the array's element type as Julia's `setindex!` does. The Float32 centring module is regenerated with it and no longer triggers JAX's mixed-precision scatter `FutureWarning`; its values are unchanged.
+
 ## 0.1.3
 
 - Add resumable `quorum_state` / `advance!` and emitted `begin_quorum`, `advance_quorum`, `round_quorum`, and `judge_quorum`. A storage pause never settles the quorum or repeats admission.
