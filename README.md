@@ -252,6 +252,9 @@ policy remain with the consumer. Preparation runs once per fit. Compatible
 prepared shapes, dtypes and static values are grouped, sorted by fit ID and
 batched as fits × chains. Each fit owns its quorum and tuning. No padding is
 used; a final smaller batch compiles at its actual size. Duplicate IDs fail.
+Batches with the same prepared shapes and length share one compilation. The
+bundle keeps it for later `run_fits` calls in the same process, so a study that
+calls the runner repeatedly should reuse one bundle object.
 
 For `kind="fixed_dense"`, set `warmup=1000` (or another explicit length).
 Each chain completes the same BlackJAX window schedule. A pure RK kernel then
@@ -288,12 +291,13 @@ sampling streams. The PRNG implementation is recorded. Changing a compiled
 batch shape can change floating-point results despite identical owned keys.
 
 The runner compiles GPU work with XLA's deterministic-operation mode and
-autotuning disabled, including template initialization. These per-compilation
+autotuning disabled, including state initialization. These per-compilation
 options are part of restart identity; no global JAX configuration is changed.
 Deterministic lowering can be slower, and unsupported operations fail compilation.
 The group manifest retains compiled-graph fingerprints for each invocation as
-audit evidence. JAX does not guarantee stable inspection text, so these hashes
-are not a separate identity gate or a portable compiled binary.
+audit evidence, and whether the batch reused an earlier compilation. JAX does
+not guarantee stable inspection text, so these hashes are not a separate
+identity gate or a portable compiled binary.
 
 BlackJAX transitions and adaptation initialization use a scoped JAX precision
 context matching the position dtype. This keeps Float32 opaque state and
@@ -309,6 +313,8 @@ before the manifest is atomically replaced; blocks outside that manifest are
 uncommitted and ignored. One writer holds the output directory lock. Corruption
 or identity changes raise and leave an error record. Old checkpoint blocks are
 retained; this first format does not compact them or migrate across environments.
+A resume continues interrupted and pending batches. Batches already committed
+as complete are not rerun or initialized again.
 
 Changed-target starts use `FitJob(initial=..., parent=...)` in a new output.
 Allowed initial fields are per-chain `model_position`, `control`, `step_size`
@@ -321,9 +327,17 @@ the mapping and values, initializes new target-dependent caches, and adapts
 again. It never carries gradients, log densities or adaptation state from the
 old target. This feature is opt-in; it is separate from `resume=True`.
 
-The root ledger records every attempted fit as invalid, pending, running,
-interrupted or complete. Completion means the method stopped, not that inference
-is adequate. Diagnostics record finite/nonfinite traces over **all** epochs and
+The root ledger records every attempted fit as invalid, pending, interrupted
+or complete. It is written when a `run_fits` call starts and when it returns or
+raises; between those points each batch's own manifest is its commit point, so
+the cost of a run stays linear in the number of fits. After a hard stop the
+ledger file still lists that call's fits as pending: read it with
+`rkm_fits.fit_ledger(output)`, which reports fits whose batch manifest is
+complete as complete and fits with a partial batch manifest as interrupted.
+Treebars shows the batch in progress. Completion means the method stopped, not
+that inference is adequate. Each fit's initial state is built from its own
+prepared data; no stored state holds values computed from another fit's data.
+Diagnostics record finite/nonfinite traces over **all** epochs and
 chains; outcome records include divergence totals, admission status and restart
 counts. A diagnostic exception remains an error result. Infrastructure failures
 stop the batch and preserve pending attempts. No diagnostic triggers a retry.
@@ -335,6 +349,7 @@ selected draws cannot rule out that bias.
 
 Group manifests separate compilation, initialization, device execution, transfer,
 checkpoint and diagnostic times and record compiled allocation estimates.
+A batch that reuses a compilation records zero compilation time.
 Checkpoint time includes block serialization/checksum/fsync and earlier manifest
 commits; the last manifest cannot include its own completed write time. These
 are measured costs in the recorded host context, not throughput benchmarks.

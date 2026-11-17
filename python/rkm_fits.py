@@ -108,9 +108,17 @@ def _environment():
         prng="threefry2x32", key_scheme="rkm-fit-key-v1", compiler_options=_compiler_options())
 
 
-def _compiled(bundle, template, data, starts, warm_keys, sample_keys, timing):
+def _compiled(bundle, segment_draws, data, starts, warm_keys, sample_keys, timing):
+    """Compile initialize/round/judge for these shapes and return the first carry.
+
+    Data, starts and keys are arguments of every executable, and each fit's
+    state template is built from its own prepared data inside the compiled
+    initializer. One compilation therefore serves every batch with the same
+    shapes, and no fit's stored state holds values derived from another fit.
+    """
     def initialize_one(prepared, initial, warm, sample):
         method = bundle.bind(prepared)
+        template = bundle.template(prepared, segment_draws)
         def chain(values, warm_key, sample_key):
             state = template
             for name, v in values.items():
@@ -152,7 +160,7 @@ def _compiled(bundle, template, data, starts, warm_keys, sample_keys, timing):
         alias_bytes=memory.alias_size_in_bytes)
     graphs = {name: _graph_fingerprint(executable)
               for name, executable in (("initialize", init), ("round", run), ("judge", judge))}
-    return carry, run, judge, allocation, graphs
+    return carry, init, run, judge, allocation, graphs
 
 
 def _outcomes(bundle, states, index):
@@ -172,6 +180,11 @@ def run_fits(bundle, jobs, output, *, batch_size, segment_draws, resume=False):
     Fit order is canonicalized by ID. Key ownership is independent of batching;
     bitwise equality across different compiled batch shapes is not promised.
     All trace blocks include every chain, even excluded or nonfinite outcomes.
+    Batches with the same prepared shapes and length share one compilation,
+    kept on the bundle for later calls in this process. A resume continues
+    interrupted and pending batches; committed complete batches are not rerun.
+    The root ledger is written when a call starts and when it ends; read it
+    with ``fit_ledger`` after a hard stop.
     """
     if batch_size < 1 or segment_draws < 1:
         raise ValueError("batch_size and segment_draws must be positive")
@@ -188,6 +201,35 @@ def run_fits(bundle, jobs, output, *, batch_size, segment_draws, resume=False):
             atomic_json(root.directory / f"error-{time.time_ns()}.json",
                 dict(type=type(error).__name__, message=str(error), resume=resume))
             raise
+
+
+def fit_ledger(output):
+    """The root ledger of ``output``, reconciled with its batch manifests.
+
+    Each batch's manifest is its own commit point; the root ledger is written
+    when a ``run_fits`` call starts and when it returns or raises. After a hard
+    stop it therefore still lists that call's fits as pending. This reader
+    reports those whose batch manifest is complete as complete and those with
+    a partial batch manifest as interrupted.
+    """
+    output = Path(output)
+    if not (output / "manifest.json").exists():
+        raise FileNotFoundError(f"no committed run in {output}")
+    ledger, saved = Store(output).manifest(), {}
+    for fit_id, attempt in ledger["attempts"].items():
+        group = attempt.get("group")
+        if attempt["status"] != "pending" or not (output / group / "manifest.json").exists():
+            continue
+        if group not in saved:
+            saved[group] = Store(output / group).manifest()
+        if saved[group]["identity_hash"] != ledger["identity_hash"] or fit_id not in saved[group]["ids"]:
+            raise ValueError(f"batch {group} does not belong to this run")
+        ledger["attempts"][fit_id] = (
+            dict(status="complete", group=group, diagnostics=saved[group]["fits"][fit_id]["diagnostics"])
+            if saved[group]["complete"] else
+            dict(status="interrupted", group=group, error_type=None,
+                 error="stopped before its batch completed"))
+    return ledger
 
 
 def _run_locked(bundle, jobs, root, batch_size, segment_draws, resume):
@@ -208,13 +250,21 @@ def _run_locked(bundle, jobs, root, batch_size, segment_draws, resume):
         except Exception as error:
             attempts[job.fit_id] = dict(status="invalid", error_type=type(error).__name__, error=str(error))
         identities.append(identity)
+    batches = []
+    for signature in sorted(groups):
+        for offset in range(0, len(groups[signature]), batch_size):
+            batch = groups[signature][offset:offset + batch_size]
+            group_id = digest(canonical([signature, [job.fit_id for job in batch]]))
+            batches.append((signature, group_id, batch))
+            for job in batch:
+                attempts[job.fit_id] = dict(status="pending", group=group_id)
     identity = dict(bundle=bundle.identity, environment=_environment(), jobs=identities,
                     batch_size=batch_size, segment_draws=segment_draws, padding=0)
     identity_hash = digest(canonical(identity))
     if (root.directory / "manifest.json").exists():
         if not resume:
             raise FileExistsError("output already has a committed run; choose resume=True or a new output")
-        ledger = root.manifest()
+        ledger = fit_ledger(root.directory)
         if ledger["identity_hash"] != identity_hash:
             raise ValueError("restart identity mismatch (sources, data, starts, settings, environment or batching)")
         attempts = ledger["attempts"]
@@ -223,35 +273,35 @@ def _run_locked(bundle, jobs, root, batch_size, segment_draws, resume):
                       selection_warning=SELECTION_WARNING if bundle.kind == "centering" else None)
         root.commit(ledger)
 
-    with tb.with_progress("state", description="RKM fits", snapshot=os.environ.get("KB_PROGRESS_FILE")) as progress:
-        for signature in sorted(groups):
-            compatible = groups[signature]
-            for offset in range(0, len(compatible), batch_size):
-                batch = compatible[offset:offset + batch_size]
+    # Between that commit and the one below, each batch's own manifest is its
+    # commit point: rewriting this ledger per batch would cost time and disk
+    # quadratic in the number of fits.
+    try:
+        with tb.with_progress("state", description="RKM fits", snapshot=os.environ.get("KB_PROGRESS_FILE")) as progress:
+            for signature, group_id, batch in batches:
                 ids = [job.fit_id for job in batch]
-                group_id = digest(canonical([signature, ids]))
+                if all(attempts[i]["status"] == "complete" for i in ids):
+                    continue  # Committed by an earlier call; not rerun.
                 store = Store(root.directory / group_id)
                 with tb.with_progress(progress, description=f"Fits {', '.join(ids)}") as group_progress:
-                    for fit_id in ids:
-                        attempts[fit_id] = dict(status="running", group=group_id)
-                    root.commit(ledger)
                     try:
                         manifest = _run_group(bundle, batch, prepared, initials, store, identity_hash,
-                                              segment_draws, resume, group_progress)
+                                              signature, segment_draws, resume, group_progress)
                     except BaseException as error:
                         for fit_id in ids:
                             attempts[fit_id] = dict(status="interrupted", group=group_id,
                                 error_type=type(error).__name__, error=str(error))
-                        root.commit(ledger)
                         raise
                     for fit_id in ids:
                         attempts[fit_id] = dict(status="complete", group=group_id,
                             diagnostics=manifest["fits"][fit_id]["diagnostics"])
-                    root.commit(ledger)
+    finally:
+        root.commit(ledger)
     return root.manifest()
 
 
-def _run_group(bundle, jobs, prepared, initials, store, identity_hash, segment_draws, resume, progress):
+def _run_group(bundle, jobs, prepared, initials, store, identity_hash, signature, segment_draws,
+               resume, progress):
     ids = [j.fit_id for j in jobs]
     saved = store.manifest() if (store.directory / "manifest.json").exists() else None
     if saved and (not resume or saved["identity_hash"] != identity_hash or saved["ids"] != ids):
@@ -266,15 +316,18 @@ def _run_group(bundle, jobs, prepared, initials, store, identity_hash, segment_d
     warm = _stack([jnp.stack([fit_key(j.seed, j.fit_id, c, purpose) for c in range(bundle.chains)]) for j in jobs])
     sample = _stack([jnp.stack([fit_key(j.seed, j.fit_id, c, "sampling") for c in range(bundle.chains)]) for j in jobs])
     timing["initialize"] += time.perf_counter() - started
-    with tb.with_progress(progress, description="Compile and initialize"):
-        started = time.perf_counter()
-        make_template = _jit(lambda p: bundle.template(p, segment_draws)).lower(prepared[ids[0]]).compile()
-        timing["compile"] += time.perf_counter() - started
-        started = time.perf_counter()
-        template = jax.block_until_ready(make_template(prepared[ids[0]]))
-        timing["initialize"] += time.perf_counter() - started
-        carry, run, judge, allocation, graphs = _compiled(bundle, template, data, starts, warm, sample, timing)
-        graphs["template"] = _graph_fingerprint(make_template)
+    key = (digest(canonical(bundle.identity)), signature, len(ids), segment_draws)
+    reused = key in bundle.executables
+    with tb.with_progress(progress, description="Initialize" if reused else "Compile and initialize"):
+        if reused:
+            init, run, judge, allocation, graphs = bundle.executables[key]
+            started = time.perf_counter()
+            carry = jax.block_until_ready(init(data, starts, warm, sample))
+            timing["initialize"] += time.perf_counter() - started
+        else:
+            carry, init, run, judge, allocation, graphs = _compiled(
+                bundle, segment_draws, data, starts, warm, sample, timing)
+            bundle.executables[key] = (init, run, judge, allocation, graphs)
     indices = [PrefixIndex(bundle.chains) for _ in ids]
     fits = {i: dict(traces=[], outcomes=None, diagnostics=None) for i in ids}
     if saved:
@@ -287,7 +340,7 @@ def _run_group(bundle, jobs, prepared, initials, store, identity_hash, segment_d
             timing[k] += saved["timing"][k]
     manifest = dict(identity_hash=identity_hash, ids=ids, coordinates=bundle.coordinates,
         coordinate_frame="model", fits=fits, timing=timing, allocation=allocation,
-        compilations=(saved["compilations"] if saved else []) + [dict(graph_sha256=graphs)],
+        compilations=(saved["compilations"] if saved else []) + [dict(graph_sha256=graphs, reused=reused)],
         complete=False, host=platform.node())
 
     def commit():

@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "python")]
 import numpy as np
 import treebars as tb
+from rkm_fits import fit_ledger
 
 parser = argparse.ArgumentParser()
 parser.add_argument("output", type=Path)
@@ -56,7 +57,7 @@ def compare(name):
     right_dir, right = manifest(name)
     assert left["complete"] and right["complete"]
     assert len(left["compilations"]) == 1 and len(right["compilations"]) == 2
-    assert all(set(c["graph_sha256"]) == {"template", "initialize", "round", "judge"}
+    assert all(set(c["graph_sha256"]) == {"initialize", "round", "judge"} and not c["reused"]
                for c in right["compilations"])
     assert left["ids"] == right["ids"] and left["fits"] == right["fits"], name
     assert left["checkpoint"]["schema"] == right["checkpoint"]["schema"], name
@@ -88,6 +89,8 @@ def compare(name):
 def check_pause(name, *, sampling):
     directory, saved = manifest(name)
     assert not saved["complete"], f"{name}: interruption must precede completion"
+    # A hard stop leaves the root ledger pending; its reader reports the partial batch.
+    assert all(a["status"] == "interrupted" for a in fit_ledger(args.output / name)["attempts"].values())
     for fit in saved["fits"].values():
         counts = np.zeros(4, dtype=np.int64)
         for reference in fit["traces"]:

@@ -13,7 +13,7 @@ import jax.numpy as jnp
 import numpy as np
 import treebars as tb
 from rkm_bundle import ExportBundle, FitJob
-from rkm_fits import run_fits, fit_key, _compiled, _stack
+from rkm_fits import run_fits, fit_key, fit_ledger, _compiled, _stack
 from rkm_storage import Store
 from rkm_blackjax import make_adaptive_nuts
 
@@ -62,7 +62,7 @@ with tb.with_progress("state", description="RKM storage and allocation edges") a
             initial = b.initial_values(job)
             timing = dict(compile=0., initialize=0.)
             keys_array = jnp.stack([fit_key(job.seed, job.fit_id, c, "warmup") for c in range(b.chains)])
-            carry, _, _, allocation, _ = _compiled(b, b.template(prepared, 20),
+            carry, _, _, _, allocation, _ = _compiled(b, 20,
                 _stack([prepared]), _stack([initial]), _stack([keys_array]),
                 _stack([keys_array]), timing)
             shapes = [(list(x.shape), str(x.dtype)) for x in jax.tree.leaves(carry)]
@@ -75,6 +75,48 @@ with tb.with_progress("state", description="RKM storage and allocation edges") a
         (args.output / "passed.json").write_text(json.dumps(dict(memory=memory), indent=2))
         print("Bounded compiled allocation passed on", jax.default_backend(), flush=True)
         sys.exit(0)
+
+    # Later batches of the same shapes reuse the first batch's executables and
+    # match an independent compilation in every stored leaf, valid or not.
+    shared = bundle()
+    four = [FitJob(name, dict(shift=np.full(3, 0.3 * i), scale=inputs["scale"]), 60 + i)
+            for i, name in enumerate("abcd")]
+
+    def committed(path, ids):
+        store = next(s for s in groups(path) if s.manifest()["ids"] == ids)
+        saved = store.manifest()
+        blocks = [saved["checkpoint"]["block"]] + [t for i in ids for t in saved["fits"][i]["traces"]]
+        return saved, [store.read_arrays(reference) for reference in blocks]
+
+    path = args.output / "shared-compilation"
+    result = run_fits(shared, four, path, batch_size=2, segment_draws=20)
+    assert len(shared.executables) == 1
+    (first, _), (second, reused_arrays) = committed(path, ["a", "b"]), committed(path, ["c", "d"])
+    assert [m["compilations"] for m in (first, second)] == [
+        [dict(graph_sha256=first["compilations"][0]["graph_sha256"], reused=r)] for r in (False, True)]
+    assert second["timing"]["compile"] == 0 < first["timing"]["compile"]
+    run_fits(bundle(), four[2:], args.output / "independent-compilation", batch_size=2, segment_draws=20)
+    independent, fresh_arrays = committed(args.output / "independent-compilation", ["c", "d"])
+    assert not independent["compilations"][0]["reused"]
+    assert independent["fits"].keys() == second["fits"].keys() and len(fresh_arrays) == len(reused_arrays)
+    for fit_id in second["fits"]:
+        assert independent["fits"][fit_id]["outcomes"] == second["fits"][fit_id]["outcomes"]
+    for fresh, reused in zip(fresh_arrays, reused_arrays):
+        assert fresh.keys() == reused.keys()
+        for leaf in fresh:
+            np.testing.assert_array_equal(fresh[leaf], reused[leaf], err_msg=leaf)
+    # Resuming a complete run reruns nothing: no batch manifest changes. The
+    # same holds after a hard stop, which leaves the root ledger pending while
+    # the batch manifests are complete; the ledger reader reconciles them.
+    before = {s.directory.name: s.manifest() for s in groups(path)}
+    assert run_fits(shared, four, path, batch_size=2, segment_draws=20, resume=True) == result
+    Store(path).commit(dict(result, attempts={
+        i: dict(status="pending", group=a["group"]) for i, a in result["attempts"].items()}))
+    assert fit_ledger(path) == result
+    assert run_fits(shared, four, path, batch_size=2, segment_draws=20, resume=True) == result
+    assert {s.directory.name: s.manifest() for s in groups(path)} == before
+    assert Store(path).manifest() == result
+    tb.update_progress(progress, "Batches share one compilation and match an independent one exactly")
 
     b = bundle()
     jobs = [FitJob("good", deepcopy(inputs), 91),
@@ -146,6 +188,11 @@ with tb.with_progress("state", description="RKM storage and allocation edges") a
             assert list(path.glob("error-*.json"))
     finally:
         Store.checkpoint = original_checkpoint
+    # The same call with resume=True then finishes the interrupted and pending fits.
+    resumed = run_fits(b, [jobs[0], FitJob("pending", deepcopy(inputs), 94)], path,
+                       batch_size=1, segment_draws=20, resume=True)
+    assert all(a["status"] == "complete" and a["diagnostics"]["status"] == "ok"
+               for a in resumed["attempts"].values()), resumed["attempts"]
 
     # Changed-target starts contain only explicitly mapped model-frame values.
     initial = b.initial_values(jobs[0])

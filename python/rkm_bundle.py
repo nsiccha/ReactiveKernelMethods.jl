@@ -90,6 +90,9 @@ class ExportBundle:
         self.maps = load_module(self.directory / "centering.py") if kind == "centering" else None
         if "trace_count" not in self.module.QUANTITIES:
             raise ValueError("re-export the method with bounded streaming enabled")
+        # The runner's compiled executables for this bundle, by identity, prepared
+        # shapes, batch length and segment length; reused within this process.
+        self.executables = {}
 
     @property
     def identity(self):
