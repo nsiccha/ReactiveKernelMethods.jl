@@ -9,7 +9,8 @@ function _centering_arrays(plan, ::Type{T}) where T
         throw(ArgumentError("centering cells must be in contiguous control order"))
     length(unique(c.effect for c in cells)) == n ||
         throw(ArgumentError("centering effect coordinates must be unique"))
-    scales = [blocks[c.block].log_scales[c.term] for c in cells]
+    rows = [_centering_row(c, blocks[c.block]) for c in cells]
+    scales = [r.log_scale for r in rows]
     width(field) = max(1, maximum(length(getproperty(s, field)) for s in scales))
     atom_indices(field) = zeros(Int, n, width(field))
     atom_values(field) = zeros(T, n, width(field))
@@ -20,17 +21,16 @@ function _centering_arrays(plan, ::Type{T}) where T
     sw, se, sn = atom_values(:simplex), atom_indices(:simplex), atom_indices(:simplex)
     max_simplex = max(1, maximum((length(a.coordinates) for s in scales for a in s.simplex); init=0))
     si = zeros(Int, n, width(:simplex), max_simplex)
-    terms = maximum(c.term for c in cells)
+    # A basis number or walk step is not a correlation row.
+    terms = max(1, maximum(length(r.conditioning) for r in rows))
     ci = zeros(Int, n, terms)
     cv = zeros(T, n, terms)
     conditioning = zeros(Int, n, terms)
-    factors = zeros(Int, n, max(1, maximum(length(c.location.factors) for c in cells)))
-    containers = zeros(Int, n, max(1, maximum(length(c.location.containers) for c in cells)))
+    factors = zeros(Int, n, max(1, maximum(length(r.location.factors) for r in rows)))
+    containers = zeros(Int, n, max(1, maximum(length(r.location.containers) for r in rows)))
     mixing = zeros(Int, n)
-    for (p, c) in enumerate(cells)
-        b = blocks[c.block]
-        c.term >= 1 && length(c.conditioning) == c.term - 1 ||
-            throw(ArgumentError("invalid conditioning row for cell $p"))
+    stick = zeros(Int, n, width(:simplex))
+    for (p, c) in enumerate(rows)
         all(q -> 1 <= q < p, c.conditioning) &&
             all(q -> 1 <= q < p, c.location.containers) ||
             throw(ArgumentError("conditioning and containing cells must precede cell $p"))
@@ -46,25 +46,29 @@ function _centering_arrays(plan, ::Type{T}) where T
         for (j, a) in enumerate(scales[p].simplex)
             sw[p, j], se[p, j], sn[p, j] = a.weight, a.entry, length(a.coordinates)
             si[p, j, 1:length(a.coordinates)] .= a.coordinates
+            a.transform in (:stan, :stick_breaking) ||
+                throw(ArgumentError("unsupported simplex transform $(a.transform)"))
+            stick[p, j] = a.transform === :stick_breaking
         end
-        for j in 1:c.term-1
-            offset = (c.term - 1) * (c.term - 2) ÷ 2 + j
-            if isempty(b.correlation.cpc)
-                ci[p, j] = b.correlation.free[offset]
-            else
-                cv[p, j] = b.correlation.cpc[offset]
+        rank = length(c.conditioning)
+        for j in 1:rank
+            offset = rank * (rank - 1) ÷ 2 + j
+            if !isempty(c.correlation.free)
+                ci[p, j] = c.correlation.free[offset]
+            elseif !isempty(c.correlation.cpc)
+                cv[p, j] = c.correlation.cpc[offset]
             end
             conditioning[p, j] = c.conditioning[j]
         end
         factors[p, 1:length(c.location.factors)] .= c.location.factors
         containers[p, 1:length(c.location.containers)] .= c.location.containers
-        isempty(b.mixing) || (mixing[p] = b.mixing[c.level_index])
+        mixing[p] = c.mixing
     end
-    (; effect=Int[c.effect for c in cells], term=Int[c.term for c in cells],
-       target=T[blocks[c.block].target for c in cells],
-       coefficient=Int[c.location.coefficient for c in cells], factors, containers,
+    merge((; effect=Int[r.effect for r in rows],
+       target=T[r.target for r in rows],
+       coefficient=Int[r.location.coefficient for r in rows], factors, containers,
        constant=T[s.constant for s in scales], li, lw, ui, uw, uv, bi, bw, blo, bhi,
-       si, sw, se, sn, ci, cv, conditioning, mixing)
+       si, sw, se, sn, stick, ci, cv, conditioning, mixing), _centering_spectral_arrays(rows, T))
 end
 
 @traceable function _centering_softplus(x)
@@ -119,11 +123,19 @@ end
     end
     for j in axes(m.si, 2)
         if m.se[p, j] > 0
-            value += m.sw[p, j] * _centering_log_simplex(x, m.si, p, j, m.sn[p, j], m.se[p, j])
+            atom = m.stick[p, j] == 1 ?
+                _centering_log_stick(x, m.si, p, j, m.sn[p, j], m.se[p, j]) :
+                _centering_log_simplex(x, m.si, p, j, m.sn[p, j], m.se[p, j])
+            value += m.sw[p, j] * atom
         end
     end
     if m.mixing[p] > 0
         value += x[m.mixing[p]] / 2
+    end
+    if m.spectrum[p] != 0
+        value += _centering_spectral_logscale(x, m, p)
+    elseif m.field[p] != 0
+        value += _centering_field_logscale(x, m, p)
     end
     value
 end
@@ -138,7 +150,7 @@ end
     for p in eachindex(m.effect)
         base = _centering_cell_logscale(x, m, p)
         rest = one(eltype(x))
-        location = zero(eltype(x))
+        location = _centering_field_location(x, m, p)
         # Conditioning and containing effects are read in the model frame.
         for j in axes(m.conditioning, 2)
             q = m.conditioning[p, j]
@@ -185,6 +197,8 @@ end
 
 Prepare native/JAX RK kernels from the plain `(; blocks, cells)` description
 returned by BRM's `adaptive_centering_cells`. Metadata is captured once.
+Cells of family `:ranef`, `:hsgp` (basis and level blocks), `:car` and `:cdar`
+are built; any other family raises an `ArgumentError` naming it.
 Returns `map(position, control) -> (model_position, log_jacobian)`,
 `to_model`, `log_jacobian`, `from_model`, `geometry(model_position) -> (location, log_scale)`,
 and the effect `indices` in control order. Kernels are invoked with

@@ -9,6 +9,14 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.4
+
+- `centering_kernels` and `brm_centering_kernels` build native and JAX kernels for every cell family an RKBRMI's `adaptive_centering_cells` rows describe: HSGP basis weights (squared-exponential and periodic spectra; sampled, known and bounded hyperparameters), grouped HSGP level cells (`hsgp_levels = true`; bounded or predicted hyperparameters) and `car` / `cdar` field cells (`fields = true`). Before, an `:hsgp` row, which BRM returns by default since 0.2.330, raised `type NamedTuple has no field log_scales`.
+- `brm_centering_kernels` forwards `hsgp`, `hsgp_levels` and `fields` to BRM's `adaptive_centering_cells`. `export_brm_method` in `examples/brm_export.jl` takes the same keywords and uses one selection for its kernels, native sampler, checkpoint and saved cells, and saves it as `centering_options`.
+- A simplex scale atom is mapped by the transform its row names: `:stick_breaking` for an RKBRMI's R2D2 shares, `:stan` for an SBBRMI's. Before, every simplex atom used Stan's transform, so an RKBRMI's R2D2-scaled block was mapped differently from BRM's wrapper.
+- A row family or HSGP block kind these kernels do not build raises an `ArgumentError` naming it.
+- Requires BayesianRegressionModels 0.2.332, whose HSGP block rows name their `kind`, and adds SpecialFunctions as a dependency for the periodic spectrum.
+
 ## 0.1.3
 
 - Add resumable `quorum_state` / `advance!` and emitted `begin_quorum`, `advance_quorum`, `round_quorum`, and `judge_quorum`. A storage pause never settles the quorum or repeats admission.

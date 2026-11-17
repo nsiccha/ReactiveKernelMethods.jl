@@ -45,3 +45,21 @@ include(joinpath(@__DIR__, "..", "examples", "brm_export.jl"))
         end
     end
 end
+
+@testset "BRM export shares centering family options" begin
+    x = collect(range(-1.0, 1.0; length=12))
+    data = (; x, y=sin.(x), g=repeat(1:3; inner=4))
+    rk = RKBRMI(@brm data begin
+        mu ~ 1 + hsgp(x; k=3) + (1 | g)
+        y ~ Normal(mu, 0.2)
+    end)
+    for hsgp in (true, false)
+        mktempdir() do dir
+            exported = export_brm_method(dir, rk; emit=false, hsgp)
+            saved = JSON.parsefile(joinpath(dir, "native-check.json"))
+            @test saved["centering_options"]["hsgp"] == hsgp
+            @test length(saved["cells"]) == length(exported.kernels.indices) == (hsgp ? 6 : 3)
+            @test count(c -> c["family"] == "hsgp", saved["cells"]) == (hsgp ? 3 : 0)
+        end
+    end
+end

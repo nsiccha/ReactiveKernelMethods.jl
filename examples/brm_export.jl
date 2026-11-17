@@ -15,16 +15,19 @@ json_rows(x::AbstractFloat) = isfinite(x) ? x : isnan(x) ? "nan" : x > 0 ? "inf"
 json_rows(x) = x
 
 function prepare_brm_method(rk; streaming=false, kind=:centering,
-        float_type::Type{T}=Float64) where {T<:AbstractFloat}
+        float_type::Type{T}=Float64, hsgp=true, hsgp_levels=false, fields=false) where {T<:AbstractFloat}
     kind in (:centering, :fixed_dense) || throw(ArgumentError("unknown method kind"))
+    centering_options = (; hsgp, hsgp_levels, fields)
     backend = AutoEnzyme(; mode=Enzyme.Reverse)
     problem = rk_logdensity_problem(rk; ad_backend=backend)
+    rows = adaptive_centering_cells(rk; centering_options...)
     # The native reference checkpoint always runs in Float64. `kernels` and the
     # method carry the exported precision.
-    native_kernels = brm_centering_kernels(rk)
-    kernels = T === Float64 ? native_kernels : brm_centering_kernels(rk; float_type=T)
+    native_kernels = centering_kernels(rows)
+    kernels = T === Float64 ? native_kernels : centering_kernels(rows; float_type=T)
     method = if kind === :centering
-        bindings = native_adaptive_nuts(c -> adaptive_centering_problem(rk, problem, backend; centeredness=c))
+        bindings = native_adaptive_nuts(c -> adaptive_centering_problem(rk, problem, backend;
+            centeredness=c, centering_options...))
         adaptive_centering_method(; kernels.to_model, kernels.from_model,
             kernels.log_jacobian, kernels.geometry, sampler_init=bindings.init,
             sampler_step=bindings.step, sampler_tuning=bindings.tuning, streaming, float_type=T)
@@ -37,16 +40,17 @@ function prepare_brm_method(rk; streaming=false, kind=:centering,
         fixed_shared_method(sampler_init=binding(:sampler_init),
             sampler_step=binding(:sampler_step), sampler_tuning=binding(:sampler_tuning), float_type=T)
     end
-    (; backend, problem, kernels, native_kernels, method)
+    (; backend, problem, kernels, native_kernels, method, rows, centering_options)
 end
 
 function brm_native_checkpoint(rk, prepared, start; direction_checks=4, progress=nothing)
-    (; backend, problem) = prepared
+    (; backend, problem, centering_options) = prepared
     kernels = prepared.native_kernels
     control = rand(Xoshiro(71), length(kernels.indices))
     model_point = start .+ 0.1randn(Xoshiro(72), length(start))
     point = invoke_kernel(kernels.from_model, model_point, control)
-    adaptive = adaptive_centering_problem(rk, problem, backend; centeredness=control)
+    adaptive = adaptive_centering_problem(rk, problem, backend;
+        centeredness=control, centering_options...)
     value, gradient = with_progress(progress; description="Native density and gradient") do _
         LogDensityProblems.logdensity_and_gradient(adaptive, point)
     end
@@ -89,10 +93,11 @@ function brm_native_checkpoint(rk, prepared, start; direction_checks=4, progress
 end
 
 function export_brm_method_body(dir, rk, start, emit, progress; streaming=false, kind=:centering,
-        float_type::Type{T}=Float64, values=()) where {T<:AbstractFloat}
+        float_type::Type{T}=Float64, values=(), hsgp=true, hsgp_levels=false,
+        fields=false) where {T<:AbstractFloat}
     T in (Float32, Float64) || throw(ArgumentError("float_type must be Float32 or Float64"))
     prepared = with_progress(progress; description="Prepare native target and centering kernels") do _
-        prepare_brm_method(rk; streaming, kind, float_type=T)
+        prepare_brm_method(rk; streaming, kind, float_type=T, hsgp, hsgp_levels, fields)
     end
     (; method, kernels, problem) = prepared
     check = brm_native_checkpoint(rk, prepared, start; progress)
@@ -100,7 +105,7 @@ function export_brm_method_body(dir, rk, start, emit, progress; streaming=false,
         kind=string(kind), values=String.(collect(values)),
         streaming=streaming || kind === :fixed_dense,
         names=String.(coordinate_names(rk.model.layout)),
-        cells=adaptive_centering_cells(rk).cells, check)
+        cells=prepared.rows.cells, centering_options=prepared.centering_options, check)
     # Preserve the native checkpoint even if subsequent emission fails.
     open(joinpath(dir, "native-check.json"), "w") do io
         JSON.print(io, json_rows(payload))
@@ -137,13 +142,14 @@ consumer's predictions; they are listed in `export.json["values"]`.
 """
 function export_brm_method(dir, rk; start=brm_start(rk, (;); base=:prior_median),
         emit=true, progress=:state, streaming=false, kind=:centering,
-        float_type=Float64, values=())
+        float_type=Float64, values=(), hsgp=true, hsgp_levels=false, fields=false)
     mkpath(dir)
     snapshot = nothing
     try
         with_progress(progress; description="BRM centering export") do root
             snapshot = snapshot_progress(root, get(ENV, "KB_PROGRESS_FILE", joinpath(dir, "export.progress")))
-            export_brm_method_body(dir, rk, start, emit, root; streaming, kind, float_type, values)
+            export_brm_method_body(dir, rk, start, emit, root; streaming, kind, float_type, values,
+                hsgp, hsgp_levels, fields)
         end
     finally
         snapshot === nothing || close(snapshot)

@@ -25,9 +25,9 @@ for file in cases:
     inverse = jax.jit(module.inverse)
     geometry = jax.jit(module.geometry)
 
-    def quadratic(x, control):
+    def quadratic(x, control, weight):
         y, lj = module.map(x, control)
-        return lj - jnp.sum(y*y)/2
+        return lj - jnp.sum((weight*y)**2)/2
 
     gradient = jax.jit(jax.grad(quadratic))
     for trial in (1, 2):
@@ -40,7 +40,9 @@ for file in cases:
         np.testing.assert_allclose(inverse(y, control), x, rtol=1e-12, atol=1e-12)
         loc, ls = geometry(y)
         np.testing.assert_allclose(jnp.stack((loc, ls), axis=1), fixture("geometry"), rtol=1e-12, atol=1e-12)
-        np.testing.assert_allclose(gradient(x, control), fixture("map_gradient"), rtol=1e-5, atol=1e-5)
+        # The Julia reference weights each coordinate by the same fixture values.
+        weight = 1/np.maximum(1, np.abs(fixture("model")))
+        np.testing.assert_allclose(gradient(x, control, weight), fixture("map_gradient"), rtol=1e-5, atol=1e-5)
         # The declared Jacobian also agrees with direct differentiation.
         jac = jax.jit(jax.jacfwd(lambda v: module.map(v, control)[0]))(x)
         sign, logdet = jnp.linalg.slogdet(jac)
