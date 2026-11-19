@@ -44,6 +44,24 @@ struct ResolvedRepeat <: ResolvedInstruction
     carried::Tuple{Vararg{Symbol}}
 end
 
+"""Counted loop with a distinct first iteration and separate zero and positive exits.
+
+Capture `count` before either arm. A positive count executes `first` at
+index 1, `body` at indices 2 through count, then `finish`. A zero count
+executes only `empty`. The steady-state loop threads `carried`. Both
+exits produce the quantities listed in `merged`.
+"""
+struct ResolvedPeelRepeat <: ResolvedInstruction
+    count::Symbol
+    index::Union{Nothing,Symbol}
+    first::ResolvedSequence
+    body::ResolvedSequence
+    carried::Tuple{Vararg{Symbol}}
+    empty::ResolvedSequence
+    finish::ResolvedSequence
+    merged::Tuple{Vararg{Symbol}}
+end
+
 """Execute test first and after every body. Its writes are visible on both exits."""
 struct ResolvedWhile <: ResolvedInstruction
     test::ResolvedSequence
@@ -118,11 +136,28 @@ function _execute_resolved!(values, graph, node::ResolvedIf)
     _execute_resolved!(values, graph, arm)
 end
 
+function _repeat_region!(values, graph, body, index, range)
+    for i in range
+        index === nothing || (values[graph.index[index]] = i)
+        _execute_resolved!(values, graph, body)
+    end
+end
+
 function _execute_resolved!(values, graph, node::ResolvedRepeat)
     count = _repeat_count(values[graph.index[node.count]])
-    for i in 1:count
-        node.index === nothing || (values[graph.index[node.index]] = i)
-        _execute_resolved!(values, graph, node.body)
+    _repeat_region!(values, graph, node.body, node.index, 1:count)
+end
+
+function _execute_resolved!(values, graph, node::ResolvedPeelRepeat)
+    count = _repeat_count(values[graph.index[node.count]])
+    if iszero(count)
+        _execute_resolved!(values, graph, node.empty)
+    else
+        first_index = first(1:count)
+        node.index === nothing || (values[graph.index[node.index]] = first_index)
+        _execute_resolved!(values, graph, node.first)
+        _repeat_region!(values, graph, node.body, node.index, 2:count)
+        _execute_resolved!(values, graph, node.finish)
     end
 end
 

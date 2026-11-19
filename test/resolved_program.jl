@@ -37,4 +37,19 @@
     end
     @test_throws ArgumentError run_resolved(program, -1, x, y, true, 0)
     @test_throws ArgumentError run_resolved(program, 1.5, x, y, true, 0)
+
+    phases = Tuple{Symbol,Int}[]
+    visit(phase) = R.ResolvedCall((:x,), kernel(phase, i -> (push!(phases, (phase, i)); i)), (:i,))
+    peeled = R.ResolvedPeelRepeat(:count, :i,
+        R.ResolvedSequence(visit(:first), R.ResolvedConst(:count, 0)),
+        R.ResolvedSequence(visit(:steady)), (:i, :x),
+        R.ResolvedSequence(visit(:empty)), R.ResolvedSequence(visit(:finish)), (:i, :x, :count))
+    program = R.ResolvedMethod(graph, (:count, :i), (:x, :count), R.ResolvedSequence(peeled))
+    for (count, expected) in ((0, [(:empty, -1)]), (1, [(:first, 1), (:finish, 1)]),
+                              (3, [(:first, 1), (:steady, 2), (:steady, 3), (:finish, 3)]))
+        empty!(phases)
+        @test run_resolved(program, count, -1) == (last(expected)[2], 0)
+        @test phases == expected
+    end
+    @test_throws ArgumentError run_resolved(program, -1, 0)
 end
