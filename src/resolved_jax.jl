@@ -39,10 +39,12 @@ end
 function _resolved_jax!(e, out, indent, env, x::ResolvedCall)
     f = _kernel_id!(e, x.kernel)
     result = _jax_local!(e, "result")
-    println(out, indent, "$result = _kernel_$f(", _jax_args(env, x.inputs), ")")
+    call = "_kernel_$f(" * _jax_args(env, x.inputs) * ")"
     if length(x.outputs) == 1
+        println(out, indent, "$result = $call")
         env[only(x.outputs)] = result  # a single quantity can itself be a pytree
     else
+        println(out, indent, "$result = _outputs($call, $(length(x.outputs)))")
         _jax_bind_tuple!(env, x.outputs, result)
     end
 end
@@ -61,39 +63,75 @@ function _resolved_jax!(e, out, indent, env, x::ResolvedConst)
     env[x.destination] = value
 end
 
-function _resolved_jax!(e, out, indent, env, x::ResolvedIf)
-    condition = env[x.condition]
-    arms = map((x.yes, x.no)) do arm
-        f = _jax_local!(e, "branch")
-        local_env = copy(env)
-        println(out, indent, "def $f():")
-        _resolved_jax!(e, out, indent * "    ", local_env, arm)
-        println(out, indent, "    return ", _jax_tuple(local_env, x.merged))
-        f
-    end
-    result = _jax_local!(e, "merged")
-    println(out, indent, "$result = jax.lax.cond(_boolean($condition), ", join(arms, ", "), ")")
-    _jax_bind_tuple!(env, x.merged, result)
+function _jax_arm!(emit_body, e, out, indent, env, merged)
+    f = _jax_local!(e, "branch")
+    local_env = copy(env)
+    println(out, indent, "def $f():")
+    emit_body(indent * "    ", local_env)
+    println(out, indent, "    return ", _jax_tuple(local_env, merged))
+    f
 end
 
-function _resolved_jax!(e, out, indent, env, x::ResolvedRepeat)
+function _jax_cond!(e, out, indent, env, condition, yes, no, merged)
+    result = _jax_local!(e, "merged")
+    println(out, indent, "$result = jax.lax.cond($condition, $yes, $no)")
+    _jax_bind_tuple!(env, merged, result)
+end
+
+function _resolved_jax!(e, out, indent, env, x::ResolvedIf)
+    yes, no = map((x.yes, x.no)) do arm
+        _jax_arm!(e, out, indent, env, x.merged) do inner, local_env
+            _resolved_jax!(e, out, inner, local_env, arm)
+        end
+    end
+    _jax_cond!(e, out, indent, env, "_boolean($(env[x.condition]))", yes, no, x.merged)
+end
+
+function _jax_count!(e, out, indent, value)
     count = _jax_local!(e, "count")
-    println(out, indent, "$count = _repeat_count(", env[x.count], ")")
+    println(out, indent, "$count = _repeat_count($value)")
+    count
+end
+
+function _jax_set_index!(env, name, value)
+    name === nothing && return
+    previous = get(env, name, "None")
+    env[name] = "_scalar_like($value, $previous)"
+end
+
+function _jax_repeat!(e, out, indent, env, x, lower, count)
     f = _jax_local!(e, "repeat")
     index = _jax_local!(e, "index")
     carry = _jax_local!(e, "carry")
     local_env = _jax_bind_tuple!(copy(env), x.carried, carry)
     println(out, indent, "def $f($index, $carry):")
-    if x.index !== nothing
-        previous = get(local_env, x.index, "None")
-        local_env[x.index] = "_scalar_like($index + 1, $previous)"
-    end
+    _jax_set_index!(local_env, x.index, "$index + 1")
     _resolved_jax!(e, out, indent * "    ", local_env, x.body)
     println(out, indent, "    return ", _jax_tuple(local_env, x.carried))
     result = _jax_local!(e, "after_repeat")
-    println(out, indent, "$result = jax.lax.fori_loop(jnp.zeros_like($count), $count, $f, ",
+    println(out, indent, "$result = jax.lax.fori_loop($lower, $count, $f, ",
         _jax_tuple(env, x.carried), ")")
     _jax_bind_tuple!(env, x.carried, result)
+end
+
+function _resolved_jax!(e, out, indent, env, x::ResolvedRepeat)
+    count = _jax_count!(e, out, indent, env[x.count])
+    _jax_repeat!(e, out, indent, env, x, "jnp.zeros_like($count)", count)
+end
+
+function _resolved_jax!(e, out, indent, env, x::ResolvedPeelRepeat)
+    count = _jax_count!(e, out, indent, env[x.count])
+    first_index = "jnp.ones_like($count)"
+    positive = _jax_arm!(e, out, indent, env, x.merged) do inner, local_env
+        _jax_set_index!(local_env, x.index, first_index)
+        _resolved_jax!(e, out, inner, local_env, x.first)
+        _jax_repeat!(e, out, inner, local_env, x, first_index, count)
+        _resolved_jax!(e, out, inner, local_env, x.finish)
+    end
+    empty = _jax_arm!(e, out, indent, env, x.merged) do inner, local_env
+        _resolved_jax!(e, out, inner, local_env, x.empty)
+    end
+    _jax_cond!(e, out, indent, env, "$count > 0", positive, empty, x.merged)
 end
 
 function _resolved_jax!(e, out, indent, env, x::ResolvedWhile)
@@ -145,13 +183,18 @@ function jax_source(program::ResolvedMethod)
 import jax.numpy as jnp
 from jax.experimental import checkify
 
+def _outputs(value, n):
+    if not isinstance(value, tuple) or len(value) != n:
+        raise ValueError(f'kernel must return a tuple of {n} outputs')
+    return value
+
 def _scalar_like(value, previous):
-    value = jnp.asarray(value)
     if jnp.isscalar(previous):
         dtype = jnp.result_type(previous)
-        if dtype.kind == value.dtype.kind or dtype.kind in 'iu' and value.dtype.kind in 'iu':
-            return value.astype(dtype)
-    return value
+        kind = jnp.result_type(value).kind
+        if dtype.kind == kind or dtype.kind in 'iu' and kind in 'iu':
+            return jnp.asarray(value, dtype=dtype)
+    return jnp.asarray(value)
 
 def _boolean(value):
     value = jnp.asarray(value)

@@ -23,7 +23,8 @@ import ReactiveKernelMethods as RKM
         Quantity(:running, (:k, :limit), less), Quantity(:seen),
         Quantity(:marker, (:k,), negative), Quantity(:pair), Quantity(:saved),
         Quantity(:choose), Quantity(:flag), Quantity(:count), Quantity(:i),
-        Quantity(:total), Quantity(:scale), Quantity(:initial),
+        Quantity(:total), Quantity(:scale), Quantity(:rounds), Quantity(:schedule),
+        Quantity(:active, (:i, :rounds), less),
     ])
     # The entry override is deliberately different from gradient(position).
     # The test computes marker before the first body and again on false exit.
@@ -36,6 +37,15 @@ import ReactiveKernelMethods as RKM
     while_program = RKM.ResolvedMethod(graph,
         (:limit, :position, :cached, :one, :k, :previous, :seen),
         (:position, :cached, :k, :previous, :marker, :running, :seen), seq(loop))
+
+    lookup = BlackBoxKernel(:lookup; native=NativeBinding((a,i) -> a[i+1]),
+        jax=JAXBinding("operator", "getitem"))
+    outer = RKM.ResolvedWhile(seq(RKM.ResolvedCompute(:active)), :active,
+        seq(call((:limit,), lookup, (:schedule, :i)), RKM.ResolvedConst(:k, 0), loop,
+            call((:i,), add, (:i, :one))), (:position, :cached, :i))
+    nested = RKM.ResolvedMethod(graph,
+        (:schedule, :rounds, :position, :cached, :one, :k, :i, :previous, :seen),
+        (:position,), seq(outer))
 
     # Keep a single-output pytree intact; swap it through an aliased branch
     # and exercise simultaneous multi-output publication in the other branch.
@@ -56,6 +66,17 @@ import ReactiveKernelMethods as RKM
     repeat_program = RKM.ResolvedMethod(graph, (:i, :count, :total, :flag, :scale),
         (:total, :i, :count, :flag, :scale), seq(repeat))
 
+    accumulate = foreign(:accumulate, +, "add")
+    peel = RKM.ResolvedPeelRepeat(:count, :i,
+        seq(RKM.ResolvedCompute(:cached), publish((:total,), (:cached,)),
+            RKM.ResolvedConst(:count, 0)),  # keep the captured trip count
+        seq(call((:total,), accumulate, (:total, :i))), (:total, :i),
+        seq(publish((:total,), (:position,))),
+        seq(call((:total,), accumulate, (:total, :i))), (:total, :i, :count))
+    peeled = RKM.ResolvedMethod(graph, (:i, :count, :position), (:total, :i, :count), seq(peel))
+    @test [run_resolved(peeled, -1, n, 10) for n in (0, 1, 3)] ==
+        [(10, -1, 0), (-9, 1, 0), (-2, 3, 0)]
+
     # A joint recipe named as one output retains its pytree structure.
     joint = BlackBoxKernel(:joint; native=NativeBinding(x -> (x,-x)),
         jax=JAXBinding("resolved_jax", "joint"))
@@ -63,7 +84,7 @@ import ReactiveKernelMethods as RKM
         seq(call((:pair,), joint, (:position,))))
     empty_program = RKM.ResolvedMethod(graph, (), (), seq())
     mktempdir() do dir
-        programs = (; while_program, branch_program, repeat_program, single, empty_program)
+        programs = (; while_program, nested, branch_program, repeat_program, peeled, single, empty_program)
         for (name, program) in pairs(programs)
             source = jax_source(program)
             @test !occursin("_read_", source)
