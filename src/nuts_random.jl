@@ -9,12 +9,33 @@ function _nuts_mix(x::UInt64)
     z ⊻ (z >> 31)
 end
 
-function _nuts_momentum(key::UInt64, position, inverse_mass)
-    rng = Random.Xoshiro(_nuts_mix(key))
-    z = Random.randn(rng, eltype(position), length(position))
-    momentum = inverse_mass isa AbstractVector ? z ./ sqrt.(inverse_mass) :
-        LinearAlgebra.cholesky(LinearAlgebra.Symmetric(inverse_mass)).U \ z
+struct _NUTSMomentum{M}
+    rng::Random.Xoshiro
+    factor::M
+end
+function _nuts_prepare_momentum(key, position, inverse_mass)
+    factor = inverse_mass isa AbstractVector ? nothing : similar(inverse_mass)
+    _NUTSMomentum(Random.Xoshiro(1, 2, 3, 4), factor)
+end
+function (draw::_NUTSMomentum)(out, key::UInt64, position, inverse_mass)
+    momentum = first(out)
+    # Seed from four mixed words. Xoshiro's integer-seed convenience API
+    # materializes a SHA digest and allocates even with an existing RNG.
+    seed = _nuts_mix(key)
+    copy!(draw.rng, Random.Xoshiro(ntuple(i -> _nuts_mix(seed + UInt64(i)), 4)...))
+    Random.randn!(draw.rng, momentum)
+    if inverse_mass isa AbstractVector
+        momentum ./= sqrt.(inverse_mass)
+    else
+        copyto!(draw.factor, inverse_mass)
+        factor = LinearAlgebra.cholesky!(LinearAlgebra.Symmetric(draw.factor))
+        LinearAlgebra.ldiv!(factor.U, momentum)
+    end
     momentum, _nuts_mix(key + 1)
+end
+function _nuts_momentum(key::UInt64, position, inverse_mass)
+    draw = _nuts_prepare_momentum(key, position, inverse_mass)
+    draw((similar(position), nothing), key, position, inverse_mass)
 end
 
 function _nuts_doubling(tree_key::UInt64, depth)
@@ -54,6 +75,7 @@ function nuts_randomness(mode=:native)
     end
     names = (:momentum_and_tree, :doubling, :choose_leaf, :choose_doubling)
     NamedTuple{names}(map(names, functions) do name, f
-        BlackBoxKernel(name; native=NativeBinding(f), jax=JAXBinding(mod, String(name)))
+        native = f === _nuts_momentum ? NativeBinding(f; prepare_into=_nuts_prepare_momentum) : NativeBinding(f)
+        BlackBoxKernel(name; native, jax=JAXBinding(mod, String(name)))
     end)
 end

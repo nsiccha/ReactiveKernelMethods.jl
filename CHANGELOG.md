@@ -9,6 +9,11 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.6
+
+- Compile a resolved method with `prepare_julia` and execute it with `transition!`. The generated Julia driver supports counted and pre-test loops, conditional and simultaneous publication, caller-owned array results, and a separately supplied destination-passing gradient. Inspect its expression with `julia_expr`.
+- Native bindings can fill array and mixed tuple outputs directly with `into!`, use `prepare_into` for workspace-owned state, and opt into exclusive first-operand buffer reuse with `reuse_first=true`. Native keyed NUTS momentum reuses its RNG and dense Cholesky storage.
+
 ## 0.1.5
 
 - Require ReactiveKernels 0.1.297 or later, whose JAX emitter converts a stored value to the array's element type as Julia's `setindex!` does. The Float32 centring module is regenerated with it and no longer triggers JAX's mixed-precision scatter `FutureWarning`; its values are unchanged.

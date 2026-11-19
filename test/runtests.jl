@@ -4,6 +4,7 @@ using ReactiveKernels: @kernel
 
 include("state.jl")
 include("program.jl")
+include("julia.jl")
 include("resolved_program.jl")
 include("resolved_entry.jl")
 include("resolve_method.jl")

@@ -1,6 +1,9 @@
 module ReactiveKernelMethods
 
 import ReactiveKernels
+import MutatingFunctions
+import RuntimeGeneratedFunctions
+RuntimeGeneratedFunctions.init(@__MODULE__)
 import Base: isvalid, read!
 import ReactiveKernels: jax_source
 using ReactiveKernels: @kernel, @traceable, prepare
@@ -17,6 +20,7 @@ export Materialize, Assign, Transition, Sequence, Repeat, While, Choose, MethodS
        QuorumMethod, QuorumState, quorum_state, advance!, CENTERING_PHASES, CENTERING_STATUSES
 export centering_kernels, brm_centering_kernels
 export fixed_shared_method, fixed_state
+export prepare_julia, transition!, julia_expr
 export resolve_method, run_resolved, resolved_inputs
 export reactive_nuts_method, reactive_nuts_state, reactive_nuts_prototypes,
        nuts_inputs, nuts_outputs, nuts_randomness, jax_nuts_source
@@ -29,6 +33,7 @@ include("centering_spectra.jl")
 include("centering_cells.jl")
 include("program.jl")
 include("resolved_program.jl")
+include("julia.jl")
 include("resolve_method.jl")
 include("resolve_liveness.jl")
 include("resolved_entry.jl")
