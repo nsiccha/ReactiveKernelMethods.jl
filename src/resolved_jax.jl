@@ -170,7 +170,7 @@ and `jax.vmap`; each loop carry and branch result must have a stable pytree,
 shape and dtype. Repeat counts are nonnegative scalar integers. Under JIT,
 `jax.experimental.checkify.checkify(transition)` can check that precondition.
 """
-function jax_source(program::ResolvedMethod)
+function jax_source(program::ResolvedMethod; float_type=Float64)
     e = JAXEmitter(program.graph, Any[], IOBuffer(), 0)
     inputs = ["arg_$(i)" for i in eachindex(program.inputs)]
     env = Dict{Symbol,String}(zip(program.inputs, inputs))
@@ -217,7 +217,7 @@ def _repeat_count(value):
     return value
 """)
     for (i, kernel) in enumerate(e.kernels)
-        _emit_kernel(out, kernel, i)
+        _emit_kernel(out, kernel, i; float_type)
     end
     names = Dict(name => _jax_name(name) for name in (program.inputs..., program.outputs...))
     println(out, "INPUTS = ", _jax_tuple(names, program.inputs))

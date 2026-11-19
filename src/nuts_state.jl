@@ -47,7 +47,7 @@ function _nuts_workspace_defaults(graph; scalar, count, flag, vector, checkpoint
             values[name] = prototype
         end
     end
-    put((_NUTS_VECTOR_SLOTS..., :sub_sum, :saved_last, :v_c, :v_b, :velocity), vector)
+    put((_NUTS_VECTOR_SLOTS..., :sub_sum, :saved_last, :v_c, :v_b, :velocity, :drift_velocity), vector)
     put((_NUTS_SCALAR_SLOTS..., :kinetic, :energy, :energy_error, :leaf_log_accept,
         :signed_step, :unit_weight), scalar)
     put(_NUTS_COUNT_SLOTS, count)

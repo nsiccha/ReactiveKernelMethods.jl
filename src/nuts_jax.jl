@@ -22,7 +22,7 @@ function jax_nuts_source(method::MethodSpec)
     merge!(defaults, Dict(:tree_key => "key", :subtree_key => "subtree_key", :choice_key => "choice_key"))
 
     out = IOBuffer()
-    write(out, jax_source(program))
+    write(out, jax_source(program; float_type=T))
     println(out, "\nimport jax.numpy as jnp")
     println(out, "TARGET_BINDING = ", target isa BlackBoxKernel ? repr(String(target.name)) : "None")
     println(out, "POSITION_DTYPE = jnp.", lowercase(string(T)))
@@ -43,12 +43,21 @@ def pack_inputs(key, position, logdensity, gradient, step_size, inverse_mass, co
     counter = jnp.asarray(0)
     flag = jnp.asarray(False)
     vector = jnp.zeros_like(position)
-    checkpoint = jnp.zeros((max_depth, d), dtype=position.dtype)
+    # JAX traces the read in the leaf loop even when no doubling is allowed.
+    checkpoint = jnp.zeros((max(1, max_depth), d), dtype=position.dtype)
     step_size = jnp.asarray(step_size, dtype=position.dtype)
     inverse_mass = jnp.asarray(inverse_mass, dtype=position.dtype)
     logdensity = jnp.asarray(logdensity, dtype=position.dtype)
     divergence_threshold = jnp.asarray(divergence_threshold, dtype=position.dtype)
     if isinstance(key, tuple):
+        momentum, directions, leaf_draws, doubling_draws = key
+        if (momentum.shape != (d,) or directions.ndim != 1 or leaf_draws.ndim != 1
+                or doubling_draws.ndim != 1 or directions.size < max_depth
+                or leaf_draws.size < (1 << max_depth) - 1 or doubling_draws.size < max_depth):
+            raise ValueError("injected momentum or draw tape has the wrong shape")
+        if max_depth == 0:
+            # Empty tapes are valid here. Supply exemplars to the traced loop body.
+            key = (momentum, jnp.zeros((1,), dtype=bool), zero[None], zero[None])
         subtree_key = (key[2], jnp.ones_like(counter))
         choice_key = zero
     else:

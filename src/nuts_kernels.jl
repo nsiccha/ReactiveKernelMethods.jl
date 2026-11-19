@@ -14,6 +14,11 @@ end
 @kernel _nuts_dense_velocity(metric, p) = begin
     velocity = metric * p
 end
+# Both occurrences of p contribute to the derivative of dot(metric*p, p)/2.
+# BlackJAX's dense integrator uses this evaluation order even for symmetric A.
+@kernel _nuts_dense_kinetic_gradient(metric, p) = begin
+    velocity = ((metric * p) ./ 2) .+ transpose(metric) * (p ./ 2)
+end
 @kernel _nuts_kinetic(p, v) = begin
     kinetic = dot(v, p) / 2
 end
@@ -152,10 +157,12 @@ function _nuts_kernels(::Type{T}, metric, rule) where {T}
     K = metric === :diagonal ? V : M
     rk(spec, want; types...) = PureKernel(spec; have=Tuple(keys(types)), want, types=(; types...))
     velocity = metric === :diagonal ? _nuts_diagonal_velocity : _nuts_dense_velocity
+    drift_velocity = metric === :dense && rule === :blackjax ? _nuts_dense_kinetic_gradient : velocity
     turn = rule === :blackjax ? _nuts_blackjax_turn : _nuts_dhmc_turn
     (; value=rk(_nuts_value, :value; pair=Tuple{T,V}),
         gradient=rk(_nuts_gradient, :gradient; pair=Tuple{T,V}),
         velocity=rk(velocity, :velocity; metric=K, p=V),
+        drift_velocity=rk(drift_velocity, :velocity; metric=K, p=V),
         kinetic=rk(_nuts_kinetic, :kinetic; p=V, v=V),
         energy=rk(_nuts_energy, :energy; kinetic=T, value=T),
         dt=rk(_nuts_signed_step, :dt; forward=Bool, step=T),

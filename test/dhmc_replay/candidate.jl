@@ -3,7 +3,7 @@ using ReactiveKernelMethods
 using LinearAlgebra: Diagonal, diag
 include("replay.jl")
 
-function replay_arguments(input, value_gradient!)
+function replay_arguments(input, value_gradient!; rule=:dynamichmc)
     position = input.position
     gradient = similar(position)
     logdensity = value_gradient!(gradient, position)
@@ -24,7 +24,7 @@ function replay_arguments(input, value_gradient!)
         value_gradient!(g, q), g
     end
     target = BlackBoxKernel(:eval; native=NativeBinding(joint), jax=JAXBinding("rkm_nuts", "value_gradient"))
-    method = reactive_nuts_method(; value_and_gradient=target, rule=:dynamichmc,
+    method = reactive_nuts_method(; value_and_gradient=target, rule,
         metric=diagonal ? :diagonal : :dense, randomness=nuts_randomness(:injected), record_leaves=true)
     method, entry
 end
@@ -50,7 +50,7 @@ function candidate_replay(backend, input, value_gradient!)
             workspace = prepare_julia(program, prototypes; gradient=:eval)
             destinations = map(name -> replay_destination(prototypes[name]), outputs)
             oracle!(g, q, control) = value_gradient!(g, q)
-            values = transition!(workspace, destinations, oracle!, args...)
+            values = transition!(workspace, destinations, oracle!; inputs=args)
         else
             throw(ArgumentError("unknown replay backend $backend"))
         end

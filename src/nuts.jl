@@ -7,7 +7,7 @@ _nuts_inc(kernel, name) = _nuts_call(name, kernel.inc, name)
 
 function _nuts_leapfrog(k)
     Sequence(_nuts_call(:momentum, k.kick, :momentum, :signed_step, :gradient),
-        _nuts_call(:position, k.drift, :position, :signed_step, :velocity),
+        _nuts_call(:position, k.drift, :position, :signed_step, :drift_velocity),
         _nuts_call(:momentum, k.kick, :momentum, :signed_step, :gradient))
 end
 
@@ -136,6 +136,7 @@ function reactive_nuts_method(; value_and_gradient, rule=:dynamichmc, metric=:di
         Quantity(:eval, (:position, :control), value_and_gradient),
         Quantity(:logdensity, (:eval,), k.value), Quantity(:gradient, (:eval,), k.gradient),
         Quantity(:velocity, (:inverse_mass, :momentum), k.velocity),
+        Quantity(:drift_velocity, (:inverse_mass, :momentum), k.drift_velocity),
         Quantity(:kinetic, (:momentum, :velocity), k.kinetic),
         Quantity(:energy, (:kinetic, :logdensity), k.energy),
         Quantity(:energy_error, (:energy0, :energy), k.error),

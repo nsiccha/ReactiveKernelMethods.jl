@@ -102,13 +102,14 @@ function _emit_body!(e, out, x::Choose)
     println(out, "    state = jax.lax.cond(condition, $yes, $no, state)")
 end
 
-function _emit_kernel(out, kernel::BlackBoxKernel, id)
+function _emit_kernel(out, kernel::BlackBoxKernel, id; rk_options...)
     b = target_binding(kernel, Val(:jax))
     println(out, "from $(b.module_name) import $(b.function_name) as _default_kernel_$id")
     println(out, "_kernel_$id = bindings.get(", repr(String(kernel.name)), ", _default_kernel_$id)\n")
 end
-function _emit_kernel(out, kernel::PureKernel, id)
-    source = ReactiveKernels.jax_source(kernel.spec; have=kernel.have, want=kernel.want, types=kernel.types)
+function _emit_kernel(out, kernel::PureKernel, id; rk_options...)
+    source = ReactiveKernels.jax_source(kernel.spec; have=kernel.have, want=kernel.want,
+        types=kernel.types, rk_options...)
     text = sprint(io -> write(io, source))
     println(out, "def _build_kernel_$id():")
     for line in split(text, '\n')
