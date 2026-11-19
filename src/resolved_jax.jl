@@ -191,8 +191,9 @@ def _outputs(value, n):
 def _scalar_like(value, previous):
     if jnp.isscalar(previous):
         dtype = jnp.result_type(previous)
+        previous_kind = getattr(dtype, 'kind', None)  # extended dtypes include PRNG keys
         kind = jnp.result_type(value).kind
-        if dtype.kind == kind or dtype.kind in 'iu' and kind in 'iu':
+        if previous_kind == kind or previous_kind in ('i', 'u') and kind in ('i', 'u'):
             return jnp.asarray(value, dtype=dtype)
     return jnp.asarray(value)
 
@@ -205,6 +206,8 @@ def _boolean(value):
 def _repeat_count(value):
     value = jnp.asarray(value)
     message = 'repeat count must be a nonnegative scalar integer'
+    if value.shape == () and value.dtype == jnp.bool_:
+        return value.astype(jnp.int32)  # Julia Bool is an Integer
     if value.shape != () or not jnp.issubdtype(value.dtype, jnp.integer):
         raise ValueError(message)
     if isinstance(value, jax.core.Tracer):

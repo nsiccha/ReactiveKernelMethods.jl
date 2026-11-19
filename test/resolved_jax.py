@@ -132,6 +132,15 @@ if __name__ == "__main__":
     test_peeled(importlib.import_module("peeled"))
     q = jnp.array([1., 2.])
     assert_tree(jax.jit(importlib.import_module("single").transition)(q), ((q, -q),))
+    key = jax.random.key(47)
+    saved, replacement = jax.jit(importlib.import_module("replace_slot").transition)(key)
+    np.testing.assert_array_equal(jax.random.key_data(saved), jax.random.key_data(key))
+    assert replacement == 1
+    counts = jnp.bool_([False, True])
+    boolean_repeats = jax.vmap(importlib.import_module("bool_count").transition,
+                               in_axes=(0, None, None))
+    assert_tree(jax.jit(boolean_repeats)(counts, jnp.int32(5), jnp.int32(1)),
+                (counts, jnp.int32([5, 6])))
     empty = importlib.import_module("empty_program")
     assert empty.INPUTS == empty.OUTPUTS == jax.jit(empty.transition)() == ()
     print(f"Resolved JAX transitions passed on {jax.devices()}")
