@@ -1,7 +1,9 @@
-"""A native implementation of a black-box interface."""
-struct NativeBinding{F}
+"""A native callable, optionally with `into!(dest, args...)` for a single array result."""
+struct NativeBinding{F,D}
     callable::F
+    into!::D
 end
+NativeBinding(f; into! = nothing) = NativeBinding(f, into!)
 
 """An importable JAX implementation with the same positional interface."""
 struct JAXBinding
@@ -24,9 +26,9 @@ Declare one positional interface with one implementation for each target.
 Bindings own their algorithms; the method layer only calls the interface.
 Inputs and published outputs must not be mutated by a binding.
 """
-struct BlackBoxKernel{N}
+struct BlackBoxKernel{N,D}
     name::Symbol
-    native::NativeBinding{N}
+    native::NativeBinding{N,D}
     jax::JAXBinding
 end
 BlackBoxKernel(name; native::NativeBinding, jax::JAXBinding) =

@@ -6,19 +6,24 @@ version = "0.1.5"
 [deps]
 LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
 LogDensityProblems = "6fdf6af0-433a-55f7-b3ed-c6c6e0b8df7c"
+MutatingFunctions = "8a4c2d94-4b3b-4f9e-be63-a3c0cd816e3a"
 Random = "9a3f8284-a2c9-5f02-9a11-845980a1fd5c"
 ReactiveKernels = "78e9f072-d36b-4c73-b7a3-751b0eb26cf9"
+RuntimeGeneratedFunctions = "7e49a35a-f44a-4d26-94aa-eba1b4ca6b47"
 SpecialFunctions = "276daf66-3868-5448-9aa4-cd146d93841b"
 
 [sources]
+MutatingFunctions = {url = "https://github.com/nsiccha/MutatingFunctions.jl.git", rev = "02eb981b9770e767f47a7fda287fcbfb9531d587"}
 ReactiveKernels = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "19c8b139418a47149bae930a0cb5911f2a193388"}
 
 [compat]
 BayesianRegressionModels = "0.2.332"
 LinearAlgebra = "1"
 LogDensityProblems = "2"
+MutatingFunctions = "0.1"
 Random = "1"
 ReactiveKernels = "0.1.297"
+RuntimeGeneratedFunctions = "0.5"
 SpecialFunctions = "2"
 WarmupHMC = "0.3.2"
 julia = "1.10"
