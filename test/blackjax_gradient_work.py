@@ -208,3 +208,37 @@ def check_gradient_work(candidate, dtype):
             regions, _ = report.sites[0]
             print(f"{dtype.__name__} {metric} {layout}: gradients = steps {counts}, "
                   f"one site in {'/'.join(regions)}, {report.selects} selects", flush=True)
+
+
+def check_unequal_trajectories(reference, candidate):
+    """Count actual derivative calls when nested vmapped loops stop at different leaves."""
+    dtype = jnp.float32
+    position = jnp.array([0.4, -0.2], dtype)
+    density = lambda q: -0.5 * jnp.vdot(q, q)
+    state = blackjax.nuts.init(position, density)
+    states = jax.tree.map(lambda x: jnp.stack((x, x)), state)
+    keys = jax.random.split(jax.random.key(63, impl='threefry2x32'), 2)
+    sizes = jnp.array([0.8, 0.6], dtype)
+    mass = jnp.ones_like(position)
+
+    def measure(factory):
+        calls = []
+        counted = jax.custom_vjp(density)
+
+        def pullback(q, cotangent):
+            jax.debug.callback(calls.append, q[0])
+            return (-q * cotangent,)
+
+        counted.defvjp(lambda q: (density(q), q), pullback)
+        step = factory(counted, max_num_doublings=5)
+        batch = jax.jit(jax.vmap(step, in_axes=(0, 0, 0, None)))
+        _, info = jax.block_until_ready(batch(keys, states, sizes, mass))
+        jax.effects_barrier()
+        return tuple(np.asarray(info.num_integration_steps)), len(calls)
+
+    expected = measure(reference)
+    assert expected[1] > sum(expected[0]), expected
+    actual = measure(candidate)
+    assert actual == expected, (actual, expected)
+    print(f"unequal trajectories: logical steps {actual[0]}, evaluated gradient lanes "
+          f"{actual[1]} (BlackJAX {expected[1]})", flush=True)
