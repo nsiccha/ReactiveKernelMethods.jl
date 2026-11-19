@@ -137,6 +137,10 @@ struct _JoinCheckpoint
     valid::Vector{_ValidityFact}
 end
 
+_control_name(x) = string(nameof(typeof(x)))
+_control_name(::_SplitRepeat) = "Repeat"
+_control_name(::_ResidualWhile) = "While (remaining iterations)"
+
 # Start with one shared continuation. If an instruction actually demands a
 # differing fact, pull just the prefix through that instruction into both
 # arms, or peel a While. Replay is purely symbolic: no binding has been called.
@@ -148,7 +152,7 @@ function _schedule_block(graph, valid, instruction, site)
     while pc <= length(xs)
         x = xs[pc]
         join = if x isa Union{Choose,While,Repeat,_SplitRepeat,_ResidualWhile}
-            _ValidityJoin("$site/$pc $(nameof(typeof(x)))")
+            _ValidityJoin("$site/$pc $(_control_name(x))")
         end
         if x isa Union{Choose,While,Repeat,_SplitRepeat}
             checkpoints[join] = _JoinCheckpoint(pc, length(s.code), copy(s.valid))
