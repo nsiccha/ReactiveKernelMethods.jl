@@ -11,7 +11,7 @@ export Quantity, MethodGraph, MethodState, read!, assign!, isvalid,
        invoke_kernel, target_binding, dependencies, invalidated_by,
        centering_map, centering_inverse, candidate_observations,
        moment_update, moment_merge, candidate_losses, select_controls
-export Materialize, Assign, Transition, Sequence, Repeat, Choose, MethodSpec,
+export Materialize, Assign, Transition, Sequence, Repeat, While, Choose, MethodSpec,
        Publish, SetValue, run!, jax_source, jax_kernels, centering_primitives,
        native_nuts, native_adaptive_nuts, adaptive_centering_method, centering_state,
        QuorumMethod, QuorumState, quorum_state, advance!, CENTERING_PHASES, CENTERING_STATUSES

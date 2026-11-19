@@ -68,6 +68,14 @@ function _emit_body!(e, out, x::Repeat)
     state = x.index === nothing ? "s" : "_write_$(e.graph.index[x.index]-1)(s, i + 1)"
     println(out, "    state = jax.lax.fori_loop(0, count, lambda i, s: $child($state), state)")
 end
+function _emit_body!(e, out, x::While)
+    child = _emit_instruction!(e, x.body)
+    reader = "_read_$(e.graph.index[x.condition]-1)"
+    # A read can materialize several quantities. Thread the post-read state
+    # into the body and retain it on exit, including a zero-trip exit.
+    println(out, "    def step(carry):\n        return $reader($child(carry[0]))")
+    println(out, "    state, _ = jax.lax.while_loop(lambda carry: carry[1], step, $reader(state))")
+end
 function _emit_body!(e, out, x::Publish)
     for (i, source) in enumerate(x.sources)
         _emit_read(e, out, source, "value_$i")
