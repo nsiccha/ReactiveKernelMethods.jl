@@ -112,9 +112,9 @@ function _live_node(g, x::ResolvedWhile, live, flows)
     head = _live_in(flows[x], live)
     tested = union(live, (x.condition,), _live_in(flows[x.body], head))
     # A tuple-carry emitter runs the test once before the loop, then after
-    # each body. Its carry crosses the edge just after the test.
+    # each body. Carry both the inputs to the next test and its live results.
     ResolvedWhile(_live_node(g, x.test, tested, flows), x.condition, _live_node(g, x.body, head, flows),
-        _ordered_values(g, intersect(flows[x].writes, tested)))
+        _ordered_values(g, intersect(flows[x].writes, union(tested, head))))
 end
 
 function _resolve_liveness(g, body, outputs)
