@@ -1,11 +1,11 @@
 # The planner and its dictionaries exist only during preparation. The generated
 # driver has ordinary Julia locals, control flow and statically indexed fields.
-struct JuliaWorkspace{F,B,K,I,O}
-    driver::F
-    banks::B
-    kernels::K
-    inputs::I
-    outputs::O
+mutable struct JuliaWorkspace{F,B,K,I,O}
+    const driver::F
+    const banks::B
+    const kernels::K
+    const inputs::I
+    const outputs::O
 end
 
 struct _JuliaArray{T,A}
@@ -41,12 +41,11 @@ function _julia_check(::_JuliaScalar{T}, value, dest) where T
         dest ? "use nothing as the destination of a scalar" : "expected a scalar of type $T"))
     nothing
 end
-function _julia_check(layout::_JuliaProduct, value, dest)
-    typeof(layout).name === typeof(value).name && keys(layout) == keys(value) ||
-        throw(ArgumentError("Julia transition tuple structure does not match its prototype"))
-    foreach((l, v) -> _julia_check(l, v, dest), layout, value)
-    nothing
+@generated function _julia_check(layout::NTuple{N,Any}, value::NTuple{N,Any}, dest) where N
+    Expr(:block, (:(_julia_check(layout[$i], value[$i], dest)) for i in 1:N)..., nothing)
 end
+_julia_check(l::NamedTuple{K}, v::NamedTuple{K}, d) where K = _julia_check(values(l), values(v), d)
+_julia_check(::_JuliaProduct, v, d) = throw(ArgumentError("Julia transition tuple does not match its prototype"))
 
 # Return the retained value. Scalars stay in locals, including the scalar
 # components of a joint (value, gradient) recipe.
@@ -59,11 +58,18 @@ function _julia_store!(buffer::AbstractArray{T}, value::AbstractArray{T}) where 
     buffer === value || copyto!(buffer, value)
     buffer
 end
-function _julia_store!(buffer::_JuliaProduct, value::_JuliaProduct)
-    typeof(buffer).name === typeof(value).name && keys(buffer) == keys(value) ||
-        throw(ArgumentError("Julia transition result tuple does not match its prototype"))
-    map(_julia_store!, buffer, value)
+_julia_store!(b::NTuple{N,Any}, v::NTuple{N,Any}) where N = map(_julia_store!, b, v)
+_julia_store!(b::NamedTuple{K}, v::NamedTuple{K}) where K = NamedTuple{K}(_julia_store!(values(b), values(v)))
+_julia_store!(::_JuliaProduct, v) = throw(ArgumentError("Julia transition result tuple does not match its prototype"))
+
+# RK prepares for exact argument types. A retained view uses the concrete
+# array type of its private bank. Normalize a borrowed entry to that same
+# representation once, and keep ordinary dense inputs borrowed without a copy.
+_julia_argument!(::Nothing, x) = x
+function _julia_argument!(bank::AbstractArray, x::AbstractArray)
+    typeof(x) === typeof(bank) ? x : _julia_store!(bank, x)
 end
+_julia_argument!(bank::_JuliaProduct, x::_JuliaProduct) = map(_julia_argument!, bank, x)
 
 mutable struct _JuliaPlan
     graph::MethodGraph
@@ -73,6 +79,7 @@ mutable struct _JuliaPlan
     kernels::Vector{Any}
     preparations::Dict{Any,Int}
     locals::Dict{Symbol,Int}
+    kernel_inputs::Set{Symbol}
 end
 
 _julia_value(p, name) = Symbol(:quantity_, p.graph.index[name])
@@ -87,11 +94,19 @@ function _julia_bank!(p, name, spare)
     localname
 end
 
+function _julia_example!(p, name)
+    example = p.prototypes[name]
+    _julia_has_array(example) || return example
+    push!(p.kernel_inputs, name)
+    slot = _julia_bank!(p, name, false)
+    _julia_argument!(p.banks[p.locals[slot]], example)
+end
+
 # A name's private bank never escapes as another name's value. This lets a
 # write reuse the bank unless the instruction also reads that name. In that
 # case stage in its spare and rotate after all old RHS values have been read.
 function _julia_writes!(p, outputs, inputs)
-    slots = []
+    slots = Union{Symbol,Nothing}[]
     rotations = Expr[]
     for name in outputs
         if !_julia_has_array(p.prototypes[name])
@@ -134,8 +149,14 @@ end
 
 function _julia_call!(p, kernel, outputs, inputs)
     args = [_julia_value(p, n) for n in inputs]
-    slots, rotations = _julia_writes!(p, outputs, inputs)
-    if kernel isa BlackBoxKernel && kernel.name === p.gradient
+    gradient = kernel isa BlackBoxKernel && kernel.name === p.gradient
+    # An explicitly alias-safe into! can update its own bank. Other quantities
+    # (even a view returned by a binding) have already retained separate values.
+    reuse = !gradient && kernel isa BlackBoxKernel && kernel.native.reuse_first && !isempty(inputs)
+    reuse && !(length(outputs) == 1 && p.prototypes[only(outputs)] isa AbstractArray) &&
+        throw(ArgumentError("reuse_first requires a single array result"))
+    slots, rotations = _julia_writes!(p, outputs, reuse ? Base.tail(inputs) : inputs)
+    if gradient
         # One tuple-valued recipe or a transition publishing its two components.
         pair = length(outputs) == 1
         proto = pair ? p.prototypes[only(outputs)] : map(n -> p.prototypes[n], outputs)
@@ -149,8 +170,10 @@ function _julia_call!(p, kernel, outputs, inputs)
         into = kernel isa BlackBoxKernel && kernel.native.into! !== nothing
         index = get!(p.preparations, (kernel, inputs)) do
             f = if kernel isa PureKernel
-                examples = map(n -> p.prototypes[n], inputs)
+                examples = map(n -> _julia_example!(p, n), inputs)
                 ReactiveKernels.prepare_nonallocating(kernel.prepared, examples...)
+            elseif into && kernel.native.into! isa _PrepareInto
+                kernel.native.into!.factory((p.prototypes[n] for n in inputs)...)
             else
                 into ? kernel.native.into! : kernel.native.callable
             end
@@ -158,16 +181,15 @@ function _julia_call!(p, kernel, outputs, inputs)
             length(p.kernels)
         end
         f = :(ws.kernels[$index])
-        if into
-            length(outputs) == 1 && p.prototypes[only(outputs)] isa AbstractArray ||
-                throw(ArgumentError("into! requires one array output"))
+        if into && length(outputs) == 1 && p.prototypes[only(outputs)] isa AbstractArray
             dest = only(slots)
             result = :(begin
                 $f($dest, $(args...))
                 ($dest,)
             end)
         else
-            call = :($f($(args...)))
+            dest = length(outputs) == 1 ? only(slots) : Expr(:tuple, slots...)
+            call = into ? :($f($dest, $(args...))) : :($f($(args...)))
             result = length(outputs) == 1 ? :(($call,)) : call
         end
     end
@@ -184,14 +206,31 @@ _julia_code!(p, x::ResolvedConst) = :($(_julia_value(p, x.destination)) = $(x.va
 function _julia_code!(p, x::ResolvedIf)
     Expr(:if, _julia_value(p, x.condition), _julia_code!(p, x.yes), _julia_code!(p, x.no))
 end
+function _julia_index(p, name, value)
+    isnothing(name) ? nothing : :($(_julia_value(p, name)) = $value)
+end
 function _julia_code!(p, x::ResolvedRepeat)
-    count = _julia_value(p, x.count)
-    setindex = isnothing(x.index) ? nothing : :($(_julia_value(p, x.index)) = iteration)
     quote
-        $count isa Integer && $count >= 0 || throw(ArgumentError("repeat count must be a nonnegative integer"))
-        for iteration in 1:$count
-            $setindex
+        for iteration in 1:_repeat_count($(_julia_value(p, x.count)))
+            $(_julia_index(p, x.index, :iteration))
             $(_julia_code!(p, x.body))
+        end
+    end
+end
+function _julia_code!(p, x::ResolvedPeelRepeat)
+    quote
+        let count = _repeat_count($(_julia_value(p, x.count)))
+            if iszero(count)
+                $(_julia_code!(p, x.empty))
+            else
+                $(_julia_index(p, x.index, :(first(1:count))))
+                $(_julia_code!(p, x.first))
+                for iteration in 2:count
+                    $(_julia_index(p, x.index, :iteration))
+                    $(_julia_code!(p, x.body))
+                end
+                $(_julia_code!(p, x.finish))
+            end
         end
     end
 end
@@ -229,20 +268,26 @@ Set `gradient` to the joint black-box binding's name to supply its callable at
 execution time. Each concurrent caller needs its own preparation.
 """
 function prepare_julia(program::ResolvedMethod, prototypes::NamedTuple; gradient::Union{Symbol,Nothing}=nothing)
-    p = _JuliaPlan(program.graph, prototypes, gradient, [], [], Dict(), Dict())
+    p = _JuliaPlan(program.graph, prototypes, gradient, Any[], Any[], Dict(), Dict(), Set{Symbol}())
     body = _julia_code!(p, program.body)
     setup = Expr[]
-    sources = Union{Symbol,Expr}[]
+    sources = Expr[]
     destinations = Expr[]
     checkresults = Expr[]
     results = Expr[]
-    loadbank = [:(local $k = ws.banks[$v]) for (k, v) in sort!(collect(p.locals); by=last)]
     # Explicit locals make a definition in a loop available on its exit.
     variables = Expr(:local, (_julia_value(p, q.name) for q in p.graph.quantities)...)
     for (i, name) in enumerate(program.inputs)
         value = _julia_value(p, name)
-        push!(setup, :($value = args[$i]), :(_julia_check(ws.inputs[$i], $value, false)))
-        _julia_array_refs!(sources, prototypes[name], value)
+        arg = :(args[$i])
+        push!(setup, :(_julia_check(ws.inputs[$i], $arg, false)))
+        if name in p.kernel_inputs
+            bank = _julia_bank!(p, name, false)
+            push!(setup, :($value = _julia_argument!($bank, $arg)))
+        else
+            push!(setup, :($value = $arg))
+        end
+        _julia_array_refs!(sources, prototypes[name], arg)
     end
     for (i, name) in enumerate(program.outputs)
         dest = :(out[$i])
@@ -257,12 +302,13 @@ function prepare_julia(program::ResolvedMethod, prototypes::NamedTuple; gradient
                 throw(ArgumentError("Julia transition destinations must be disjoint from inputs and one another"))))
         end
     end
+    loadbank = [:(local $k = ws.banks[$v]) for (k, v) in sort!(collect(p.locals); by=last)]
     driver = :(function (ws, out, oracle, args)
         length(args) == $(length(program.inputs)) || throw(ArgumentError("Julia transition input arity"))
         length(out) == $(length(results)) || throw(ArgumentError("Julia transition output arity"))
         $variables
-        $(setup...)
         $(loadbank...)
+        $(setup...)
         $body
         $(checkresults...)
         return ($(results...),)
@@ -274,6 +320,7 @@ end
 
 """
     transition!(workspace, destinations::Tuple, oracle!, inputs...)
+    transition!(workspace, destinations::Tuple, oracle!; inputs=ordered_tuple)
 
 Run the resolved method once. Inputs follow the resolved entry order. For each
 requested output supply an array of matching axes and element type, `nothing`
@@ -285,6 +332,9 @@ and returns the scalar log density. Otherwise pass `nothing`. The caller owns
 the validity of any cached value/gradient supplied as an entry input.
 """
 @inline function transition!(ws::JuliaWorkspace, out::Tuple, oracle::F, inputs::Vararg{Any,N}) where {F,N}
+    ws.driver(ws, out, oracle, inputs)
+end
+@inline function transition!(ws::JuliaWorkspace, out::Tuple, oracle::F; inputs::Tuple=()) where F
     ws.driver(ws, out, oracle, inputs)
 end
 

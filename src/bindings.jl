@@ -1,9 +1,29 @@
-"""A native callable, optionally with `into!(dest, args...)` for a single array result."""
+"""
+    NativeBinding(f; into! = nothing, prepare_into = nothing, reuse_first = false)
+
+The interpreter calls `f(args...)`. For a single array result the Julia emitter
+can call `into!(dest, args...)` to fill a destination of the same axes and
+element type. Its return value is ignored. For a tuple of results the first
+argument is a tuple of destinations (with `nothing` for scalars); return the
+complete result tuple. Use `prepare_into(exemplars...) -> into!` when each
+workspace needs a distinct stateful binding. Set `reuse_first=true` if a single-array
+operation also supports `dest === first(args)`. For example, a checkpoint row
+replacement can skip copying the bank in this case. Other inputs are read-only.
+"""
 struct NativeBinding{F,D}
     callable::F
     into!::D
+    reuse_first::Bool
 end
-NativeBinding(f; into! = nothing) = NativeBinding(f, into!)
+struct _PrepareInto{F}
+    factory::F
+end
+function NativeBinding(f; into! = nothing, prepare_into=nothing, reuse_first::Bool=false)
+    !isnothing(into!) && !isnothing(prepare_into) && throw(ArgumentError("choose into! or prepare_into"))
+    binding = isnothing(prepare_into) ? into! : _PrepareInto(prepare_into)
+    reuse_first && isnothing(binding) && throw(ArgumentError("reuse_first needs an into! implementation"))
+    NativeBinding(f, binding, reuse_first)
+end
 
 """An importable JAX implementation with the same positional interface."""
 struct JAXBinding
