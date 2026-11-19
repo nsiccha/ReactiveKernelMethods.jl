@@ -1,0 +1,62 @@
+# DynamicHMC trajectory replay
+
+The eight Float64 fixtures in `trajectories.toml` record one standard-normal
+transition each. They contain every position and gradient in evaluation order,
+including the initial state, the energy error and marginal proposal probability
+of every leaf, and the step count, depth, termination span and acceptance rate.
+The reference uses DynamicHMC 3.6.0's `sample_tree` and WarmupHMC 0.3.12's
+leaf observer and `leaf_weights!`.
+
+## Check a candidate
+
+Include the standard-library harness from a candidate's test environment.
+Pass a function that adapts one sampler transition to the contract documented
+on `check_replay`.
+
+```julia
+include("test/dhmc_replay/replay.jl")
+DHMCReplay.check_replay(my_transition)
+```
+
+The adapter receives `(input, value_gradient!)`. Call
+`value_gradient!(gradient_buffer, position)` to obtain the log density and
+fill the gradient. A sampler taking an already evaluated state should make the
+initial call in its adapter. Direction bits are consumed lowest first, with
+one meaning forward. `input.uniforms` supplies deterministic proposal choices.
+DynamicHMC consumes `-log(u)` for a merge whose log probability is negative.
+Replay compares the trajectory and marginal probabilities across samplers
+with different proposal selection orders.
+
+Depth counts successful doublings. The last attempted subtree can contribute
+to the gradient count and acceptance rate while receiving zero proposal mass.
+A turn at a successful doubling includes the joined subtree in the proposal.
+The stored `span` uses DynamicHMC's native indices, which can decrease for
+a backward invalid subtree. For turning cases, `turn_tests` records the
+left cross-span, right cross-span and full-span outcomes in that order.
+
+## Run the reference
+
+Resolve the `Project.toml` in this directory as an isolated Julia environment.
+With Pkg source-table support, run these commands from the repository root.
+
+```sh
+julia --project=test/dhmc_replay -e 'using Pkg; Pkg.instantiate()'
+julia --project=test/dhmc_replay test/dhmc_replay/reference.jl
+```
+
+On Julia 1.10, resolve the Git sources declared in the active project together.
+On a managed host, the standard repository resolver can use local checkouts
+at the revisions in `Project.toml`. With ordinary Pkg the setup command is
+
+```sh
+julia --project=test/dhmc_replay -e '
+    using Pkg, TOML
+    sources = TOML.parsefile(Base.active_project())["sources"]
+    Pkg.add([PackageSpec(name=name, url=s["url"], rev=s["rev"]) for (name, s) in sources])
+'
+```
+
+Run `reference.jl --record` in the resolved environment to refresh the
+stored outputs from the inputs. It validates the named turn witnesses against
+the momenta observed at the terminating merge before replacing the fixture.
+The default invocation checks the reference against the stored data.
