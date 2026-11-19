@@ -19,7 +19,7 @@ export centering_kernels, brm_centering_kernels
 export fixed_shared_method, fixed_state
 export resolve_method, run_resolved, resolved_inputs
 export reactive_nuts_method, reactive_nuts_state, reactive_nuts_prototypes,
-       nuts_inputs, nuts_outputs, nuts_randomness
+       nuts_inputs, nuts_outputs, nuts_randomness, jax_nuts_source
 
 include("bindings.jl")
 include("state.jl")
@@ -42,6 +42,7 @@ include("nuts_random.jl")
 include("nuts_kernels.jl")
 include("nuts.jl")
 include("nuts_state.jl")
+include("nuts_jax.jl")
 
 """Construct the WarmupHMC native NUTS binding; load WarmupHMC first."""
 function native_nuts end

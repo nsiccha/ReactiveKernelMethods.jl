@@ -232,13 +232,16 @@ def check_unequal_trajectories(reference, candidate):
         counted.defvjp(lambda q: (density(q), q), pullback)
         step = factory(counted, max_num_doublings=5)
         batch = jax.jit(jax.vmap(step, in_axes=(0, 0, 0, None)))
-        _, info = jax.block_until_ready(batch(keys, states, sizes, mass))
+        results = jax.block_until_ready(batch(keys, states, sizes, mass))
         jax.effects_barrier()
-        return tuple(np.asarray(info.num_integration_steps)), len(calls)
+        return jax.device_get(results), len(calls)
 
-    expected = measure(reference)
-    assert expected[1] > sum(expected[0]), expected
-    actual = measure(candidate)
-    assert actual == expected, (actual, expected)
-    print(f"unequal trajectories: logical steps {actual[0]}, evaluated gradient lanes "
-          f"{actual[1]} (BlackJAX {expected[1]})", flush=True)
+    expected, reference_calls = measure(reference)
+    actual, candidate_calls = measure(candidate)
+    for want, got in zip(jax.tree.leaves(expected), jax.tree.leaves(actual), strict=True):
+        np.testing.assert_array_equal(want, got)
+    steps = tuple(map(int, expected[1].num_integration_steps))
+    assert reference_calls > sum(steps), (reference_calls, steps)
+    assert sum(steps) <= candidate_calls <= reference_calls, (candidate_calls, reference_calls, steps)
+    print(f"unequal trajectories: logical steps {steps}, evaluated gradient lanes "
+          f"{candidate_calls} (BlackJAX {reference_calls})", flush=True)
