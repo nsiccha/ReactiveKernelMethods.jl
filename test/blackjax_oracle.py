@@ -19,7 +19,7 @@ import numpy as np
 from blackjax.mcmc import metrics
 from jax import random
 
-from blackjax_gradient_work import check_gradient_work
+from blackjax_gradient_work import check_gradient_work, check_unequal_trajectories
 
 
 SEEDS = (17, 93, 216)
@@ -222,6 +222,8 @@ def main():
             check_keys()
             check_parity(candidate, dtype)
             check_gradient_work(candidate, dtype)
+            if dtype == jnp.float32:
+                check_unequal_trajectories(reference, candidate)
 
 
 if __name__ == '__main__':

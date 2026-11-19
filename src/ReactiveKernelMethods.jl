@@ -17,7 +17,7 @@ export Materialize, Assign, Transition, Sequence, Repeat, While, Choose, MethodS
        QuorumMethod, QuorumState, quorum_state, advance!, CENTERING_PHASES, CENTERING_STATUSES
 export centering_kernels, brm_centering_kernels
 export fixed_shared_method, fixed_state
-export run_resolved
+export run_resolved, resolved_inputs
 
 include("bindings.jl")
 include("state.jl")
@@ -27,6 +27,7 @@ include("centering_spectra.jl")
 include("centering_cells.jl")
 include("program.jl")
 include("resolved_program.jl")
+include("resolved_entry.jl")
 include("quorum.jl")
 include("jax.jl")
 include("resolved_jax.jl")
