@@ -82,9 +82,16 @@ import ReactiveKernelMethods as RKM
         jax=JAXBinding("resolved_jax", "joint"))
     single = RKM.ResolvedMethod(graph, (:position,), (:pair,),
         seq(call((:pair,), joint, (:position,))))
+    # The method can rebind a name outside a loop, including a typed PRNG key.
+    replace_slot = RKM.ResolvedMethod(graph, (:saved,), (:previous, :saved),
+        seq(publish((:previous,), (:saved,)), RKM.ResolvedConst(:saved, 1)))
+    bool_count = RKM.ResolvedMethod(graph, (:count, :total, :one), (:count, :total),
+        seq(RKM.ResolvedRepeat(:count, nothing,
+            seq(call((:total,), accumulate, (:total, :one))), (:total,))))
     empty_program = RKM.ResolvedMethod(graph, (), (), seq())
     mktempdir() do dir
-        programs = (; while_program, nested, branch_program, repeat_program, peeled, single, empty_program)
+        programs = (; while_program, nested, branch_program, repeat_program, peeled, single,
+            replace_slot, bool_count, empty_program)
         for (name, program) in pairs(programs)
             source = jax_source(program)
             @test !occursin("_read_", source)
