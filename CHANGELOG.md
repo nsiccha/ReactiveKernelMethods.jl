@@ -9,6 +9,10 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.5
+
+- Require ReactiveKernels 0.1.297 or later, whose JAX emitter converts a stored value to the array's element type as Julia's `setindex!` does. The Float32 centring module is regenerated with it and no longer triggers JAX's mixed-precision scatter `FutureWarning`; its values are unchanged.
+
 ## 0.1.4
 
 - `centering_kernels` and `brm_centering_kernels` build native and JAX kernels for every cell family an RKBRMI's `adaptive_centering_cells` rows describe: HSGP basis weights (squared-exponential and periodic spectra; sampled, known and bounded hyperparameters), grouped HSGP level cells (`hsgp_levels = true`; bounded or predicted hyperparameters) and `car` / `cdar` field cells (`fields = true`). Before, an `:hsgp` row, which BRM returns by default since 0.2.330, raised `type NamedTuple has no field log_scales`.

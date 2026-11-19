@@ -1,7 +1,7 @@
 name = "ReactiveKernelMethods"
 uuid = "5337a054-8c84-4baa-b1c0-323172177eff"
 authors = ["Nikolas Siccha <nikolassiccha@gmail.com>"]
-version = "0.1.4"
+version = "0.1.5"
 
 [deps]
 LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
@@ -11,14 +11,14 @@ ReactiveKernels = "78e9f072-d36b-4c73-b7a3-751b0eb26cf9"
 SpecialFunctions = "276daf66-3868-5448-9aa4-cd146d93841b"
 
 [sources]
-ReactiveKernels = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "fdbdb692c42c8addd87d682f34755bedf8de5797"}
+ReactiveKernels = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "19c8b139418a47149bae930a0cb5911f2a193388"}
 
 [compat]
 BayesianRegressionModels = "0.2.332"
 LinearAlgebra = "1"
 LogDensityProblems = "2"
 Random = "1"
-ReactiveKernels = "0.1.260"
+ReactiveKernels = "0.1.297"
 SpecialFunctions = "2"
 WarmupHMC = "0.3.2"
 julia = "1.10"
