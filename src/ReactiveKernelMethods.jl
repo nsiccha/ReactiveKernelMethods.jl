@@ -17,6 +17,8 @@ export Materialize, Assign, Transition, Sequence, Repeat, While, Choose, MethodS
        QuorumMethod, QuorumState, quorum_state, advance!, CENTERING_PHASES, CENTERING_STATUSES
 export centering_kernels, brm_centering_kernels
 export fixed_shared_method, fixed_state
+export reactive_nuts_method, reactive_nuts_state, reactive_nuts_prototypes,
+       nuts_inputs, nuts_outputs, nuts_randomness
 
 include("bindings.jl")
 include("state.jl")
@@ -31,6 +33,10 @@ include("jax.jl")
 include("adaptive_centering.jl")
 include("streaming.jl")
 include("fixed.jl")
+include("nuts_random.jl")
+include("nuts_kernels.jl")
+include("nuts.jl")
+include("nuts_state.jl")
 
 """Construct the WarmupHMC native NUTS binding; load WarmupHMC first."""
 function native_nuts end

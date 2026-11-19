@@ -1,0 +1,59 @@
+import Random
+
+# A native key names a single transition. SplitMix64 splits it into stable
+# counters so a skipped leaf choice cannot perturb another doubling.
+function _nuts_mix(x::UInt64)
+    z = x + 0x9e3779b97f4a7c15
+    z = (z ⊻ (z >> 30)) * 0xbf58476d1ce4e5b9
+    z = (z ⊻ (z >> 27)) * 0x94d049bb133111eb
+    z ⊻ (z >> 31)
+end
+
+function _nuts_momentum(key::UInt64, position, inverse_mass)
+    rng = Random.Xoshiro(_nuts_mix(key))
+    z = Random.randn(rng, eltype(position), length(position))
+    momentum = inverse_mass isa AbstractVector ? z ./ sqrt.(inverse_mass) :
+        LinearAlgebra.cholesky(LinearAlgebra.Symmetric(inverse_mass)).U \ z
+    momentum, _nuts_mix(key + 1)
+end
+
+function _nuts_doubling(tree_key::UInt64, depth)
+    k = tree_key + 3 * UInt64(depth)
+    isodd(_nuts_mix(k)), _nuts_mix(k + 1), _nuts_mix(k + 2)
+end
+_nuts_uniform(k) = Float64(_nuts_mix(k) >> 11) * 0x1.0p-53
+_nuts_leaf(key::UInt64, leaf, probability) = _nuts_uniform(key + UInt64(leaf)) < probability
+_nuts_choice(key::UInt64, probability) = _nuts_uniform(key) < probability
+
+_nuts_injected_momentum(key, position, inverse_mass) = (key[1], key)
+function _nuts_injected_doubling(key, depth)
+    key[2][depth + 1], (key[3], 1 << depth), key[4][depth + 1]
+end
+_nuts_injected_leaf(key, leaf, probability) = key[1][key[2] + leaf] < probability
+_nuts_injected_choice(uniform, probability) = uniform < probability
+
+"""
+    nuts_randomness(mode=:native)
+
+Four one-transition random bindings. In native mode Julia accepts a UInt64
+transition seed and JAX accepts a raw PRNG key. For `:injected`, pass a tuple
+of momentum, Boolean directions, leaf uniforms, and doubling uniforms.
+For zero-based doubling s and leaf i, the Julia uniform indices are
+`2^s + i` and `s + 1`. The first leaf of each doubling needs no uniform.
+"""
+function nuts_randomness(mode=:native)
+    if mode === :native
+        mod = "rkm_nuts_random"
+        functions = (_nuts_momentum, _nuts_doubling, _nuts_leaf, _nuts_choice)
+    elseif mode === :injected
+        mod = "rkm_nuts_replay"
+        functions = (_nuts_injected_momentum, _nuts_injected_doubling,
+            _nuts_injected_leaf, _nuts_injected_choice)
+    else
+        throw(ArgumentError("unknown NUTS randomness mode $mode"))
+    end
+    names = (:momentum_and_tree, :doubling, :choose_leaf, :choose_doubling)
+    NamedTuple{names}(map(names, functions) do name, f
+        BlackBoxKernel(name; native=NativeBinding(f), jax=JAXBinding(mod, String(name)))
+    end)
+end
