@@ -173,6 +173,14 @@ denote the current binding of the name. The IR owns no runtime validity state.
   private destinations and scratch temporaries. A dead *name* alone never
   authorizes mutation of its old storage. For instance, `q` may be shared
   by the caller, both trajectory endpoints and the current proposal.
+- A counted loop can need a recipe on the first iteration only. For
+  example, the warm-up methods initialize sampler state lazily and then
+  publish its replacement alongside the new key on every step.
+  `ResolvedPeelRepeat` captures the count and executes its `empty`
+  region on zero trips. A positive count runs `first` at index 1, threads
+  `carried` through `body` at indices 2 through the saved count, then
+  runs `finish`. Both paths yield `merged`. This preserves the order of
+  calls on entry and the exact validity of each exit.
 
 ### 3.3 Checks that come with it
 

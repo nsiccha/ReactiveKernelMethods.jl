@@ -99,9 +99,12 @@ function _run!(s, x::Sequence)
     foreach(i -> _run!(s, i), x.instructions)
     s
 end
-function _run!(s, x::Repeat)
-    count = read!(s, x.count)
+function _repeat_count(count)
     count isa Integer && count >= 0 || throw(ArgumentError("repeat count must be a nonnegative integer"))
+    count
+end
+function _run!(s, x::Repeat)
+    count = _repeat_count(read!(s, x.count))
     for i in 1:count
         x.index === nothing || assign!(s, x.index, i)
         _run!(s, x.body)

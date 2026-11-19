@@ -21,6 +21,7 @@ export Materialize, Assign, Transition, Sequence, Repeat, While, Choose, MethodS
 export centering_kernels, brm_centering_kernels
 export fixed_shared_method, fixed_state
 export prepare_julia, transition!, julia_expr
+export run_resolved
 
 include("bindings.jl")
 include("state.jl")
