@@ -1,7 +1,7 @@
 # Reactive NUTS: one formulation, two emissions
 
-Design draft 1, 2026-11-20. Status: **draft for review, nothing built.**
-It exists so that several agents can work in parallel from one text.
+Revision 2, 2026-11-20. The method interface below incorporates independent
+resolver, Julia and JAX review. The pre-test loop is implemented and tested.
 
 ## 0. Authority, goal and scope
 
@@ -58,6 +58,22 @@ this repository is private); more samplers; Reactant.
 
 ## 1. What exists today
 
+ReactiveKernels (RK) owns the pure calculation at a given set of inputs.
+An RK graph can react to a replacement input by invalidating its cached
+dependents. Each kernel still describes a value as a function of its inputs.
+ReactiveKernelMethods (RKM) uses RK's planning, preparation and target
+emission for these kernels. RKM describes **when** a method publishes new
+values, which cached results survive that publication, and which branch or
+iteration sees them. Its resolver and buffer lifetime analysis belong here.
+
+For a leapfrog step, the model supplies a pure value-and-gradient at a
+position. RKM publishes the next position, which invalidates that result.
+If a trajectory endpoint is restored with its saved gradient, RKM can
+publish both atomically and reuse it. A model package such as RKPPL can
+continue to supply the same RK graph independently of the sampler. A
+missing operation on a pure graph is an RK upstream issue. An operation
+whose meaning depends on earlier method writes belongs to RKM.
+
 | File | What it has | Limit for this work |
 |---|---|---|
 | `src/state.jl` | `Quantity`, `MethodGraph`, `MethodState` with `read!` / `assign!` and run-time validity bits | Values are a `Vector{Any}`; every read checks a flag |
@@ -99,55 +115,64 @@ so that cheap branches emit as `jnp.where` instead of `lax.cond`.
 
 ## 3. The resolver: validity decided at emission time
 
-Input: a `MethodSpec` (graph plus instruction tree) and the set of quantities
-that are valid on entry. Output: a **resolved program** with no validity state
-at all. The interpreter `run!` stays the reference semantics; the resolved
-program must return the same values.
+The opt-in entry is `resolve_method(method; valid, outputs)`. Both arguments
+are ordered tuples of quantity names. The entry value for each name in
+`valid` is the exact stored value, including any explicitly assigned derived
+quantity. Every source must be present. Unlisted derived quantities are
+invalid. Shape/dtype prototypes needed for tracing or workspace construction
+are separate from these values. Resolution never calls the target to discover
+a shape. One invocation runs the method and then reads each requested output
+in order. The result is that ordered tuple. The general `MethodState` API
+continues to expose runtime validity and snapshots.
 
 ### 3.1 Rules
 
-Abstract state: each quantity is valid (V) or invalid (I) at a program point.
+- Resolve dependencies in interpreter order on the executing path, and call a
+  recipe only on its first invalid read. Explicit `Materialize` is observable,
+  even if the value is subsequently dead. A transition executes exactly once.
+  Snapshot all inputs of a parallel assignment before overwriting any output.
+  Invalidate the union of transitive dependents and establish all outputs
+  together, including published overrides of derived quantities.
+- Joins and loop heads may have different validity on their incoming edges.
+  Keep the paths distinct to the first demand, overwrite, or point where they
+  agree. A resolver can specialize paths or peel a loop entry. It can reject
+  an unresolved case with a quantity and program point. Speculatively
+  materializing an invalid recipe, dropping a valid override and recomputing
+  it, and moving a throwing or effectful call across a condition all change
+  semantics. A runtime cache flag would defeat the resolved interface.
+- `Repeat` reads its count once, has a zero-trip path, and publishes the index
+  before each iteration, even when an index-dependent cache exists.
+  `While` runs its test region on entry and after each body. Both the first
+  body and the false exit see the values materialized by the test.
+- Liveness includes explicit and implicit reads, recipe dependencies, and
+  observable outputs. Code generation may discard dead *storage*, while
+  preserving required calls and their order. Handle old-value aliases
+  separately from quantity-name liveness.
 
-- **Assignment** (`Assign`, `Publish`, `SetValue`, the outputs of a
-  `Transition`): the destination becomes V; all its transitive dependents
-  become I. Outputs assigned together become V together (that is how a
-  position and its stored gradient are restored without recomputing).
-- **Read** of a derived quantity: if V, nothing is emitted. If I, the reads of
-  its dependencies are resolved first, then `Compute(q)` is emitted and `q`
-  becomes V.
-- **Sequence**: thread the state.
-- **`Choose`** (join): for each quantity, V on both arms stays V and I on both
-  stays I. If it differs and the quantity is live after the join, emit
-  `Compute(q)` at the end of the arm where it is I. If it is dead, it is I.
-- **Loops** (`Repeat`, `While`): iterate the body's transfer function to a
-  fixed point, starting from the optimistic assumption (everything that the
-  body leaves valid is valid at the head). A quantity that is valid at the
-  body's end but invalid on entry is computed once before the loop if the body
-  reads it before overwriting it, or if it is live after the loop; otherwise it
-  is treated as invalid at the head. The loop condition is read at the head.
-- **Liveness** (backward): a quantity that no later instruction reads is
-  dropped from loop-carried state and from join computations.
+### 3.2 Shared interface for the resolver and emitters
 
-If a validity cannot be made static by these rules, the resolver raises an
-error naming the quantity and the program point. It never falls back to
-run-time flags silently.
+The field names, order and node types live in `src/resolved_program.jl`.
+`ResolvedMethod(graph, inputs, outputs, body)` names all entry values in
+positional order. The interpreter for the resolved program is
+`run_resolved(program, args...) -> tuple`. Named quantities in the body
+denote the current binding of the name. The IR owns no runtime validity state.
 
-### 3.2 The resolved program (the interface between resolver and emitters)
-
-A small tree, all names being quantity names:
-
-- `Compute(q)`: call `q`'s kernel on its dependencies, store as `q`.
-- `Call(outputs, kernel, inputs)`: a transition.
-- `Copy(dst, src)`, `Const(dst, value)`.
-- `If(condition, then, else, merged)`: `merged` lists the quantities whose
-  value after the join depends on the arm.
-- `Loop(kind, condition_or_count, body, carried, index)`: `carried` lists the
-  quantities live across iterations.
-- `Seq(...)`.
-
-Each node carries the live-in and live-out sets, and for each quantity written
-whether its previous value is dead (emitters use this for in-place updates and
-buffer swaps).
+- `ResolvedCompute` evaluates the graph quantity's recipe using current
+  dependencies. `ResolvedCall` executes a transition. Both can return arrays
+  that alias inputs or temporary storage. The emitter owns retention.
+- `ResolvedPublish` copies several values simultaneously (including cycles).
+  One destination represents `Assign`. `ResolvedConst` handles `SetValue`.
+- `ResolvedIf.merged` lists live values yielded by the arms, in the same
+  order on either edge. Each arm can read live enclosing values.
+- `ResolvedWhile.test` is a sequence returning its condition via the named
+  slot. `carried` in both loop types lists the values modified in the loop
+  and needed across iterations or on exit. Read-only enclosing values may
+  be captured. The count or condition keeps its original scalar type.
+- Include all necessary loop and branch live-outs for a straightforward
+  tuple-carry JAX emitter. Native buffer planning may conservatively use
+  private destinations and scratch temporaries. A dead *name* alone never
+  authorizes mutation of its old storage. For instance, `q` may be shared
+  by the caller, both trajectory endpoints and the current proposal.
 
 ### 3.3 Checks that come with it
 
@@ -208,7 +233,8 @@ transition:
     active ← (direction > 0 ? right : left)            # restores q, p, ℓ, g together
     subtree(2^depth leaves)                            # 4.3
     proposal ← subtree failed ? keep : biased choice   # 4.5
-    merge trajectory and subtree; turning ← rule(…)    # 4.4
+    merge trajectory and subtree
+    turning ← subtree_turning OR full_span_turning     # 4.4
     depth ← depth + 1
 subtree(n):
   While leaf_index < n and not leaf_diverged and not subtree_turning:
@@ -327,8 +353,8 @@ A per-target binding with three modes:
   Doubling `s`: `direction_key, subtree_key, choice_key =
   split(fold_in(k_tree, s), 3)`; direction is `bernoulli(direction_key)`;
   leaf `i` of the subtree uses `fold_in(subtree_key, i)` for its choice;
-  momentum is BlackJAX's `generate_gaussian_noise(k_momentum, position,
-  sigma = sqrt of the mass matrix)`. Following this exactly is what makes
+  momentum uses the same transform as BlackJAX: inverse mass A = L·Lᵀ
+  gives p = L⁻ᵀ z for standard normal z; a diagonal A uses z / √A. Following this exactly is what makes
   draw-for-draw equality possible. A kernel assembled by hand from BlackJAX's
   own parts already reproduced `blackjax.nuts.build_kernel()` on one key
   (the sweep script in the evidence bundle of brief `8mv7po`).
@@ -348,6 +374,11 @@ A per-target binding with three modes:
   quantities; `If` → `lax.cond` over the merged quantities; pure kernels are
   emitted by ReactiveKernels (`jax_source`), black boxes are imported.
 - Precision follows the position's dtype, as the existing binding does.
+- A vmapped while runs until the last active chain stops. Carry selects
+  preserve finished lanes after a batched body. Measure these padded lanes
+  separately from scalar gradient sites and logical leaves. Nested loops
+  may pad on different lanes at different doublings. Compare evaluated work
+  against BlackJAX at the same batch width and with the same keys and inputs.
 - Evidence accumulators stay on the device. No host callbacks in the loop.
 
 ### 5.2 Julia
@@ -355,9 +386,13 @@ A per-target binding with three modes:
 - Emitted Julia source: a workspace struct with one concretely typed slot per
   carried array quantity, and a `transition!(workspace, …)` function of plain
   loops. Scalars are locals.
-- `Compute` writes into the quantity's slot through ReactiveKernels'
-  non-allocating kernels. `Copy(dst, src)` with `src` dead afterwards is a
-  slot swap. Row updates of checkpoint matrices are in place.
+- Treat all inputs and previously published values as borrowed. RK prepared
+  nonallocating kernels can return an input or a buffer reused by the next
+  call. Consume a temporary immediately or copy it into the private
+  destination before that preparation is used again. Multi-output calls,
+  parallel copies and overlapping row writes preserve all old RHS values.
+  A slot swap or in-place row update needs exclusive ownership. Write final
+  arrays into caller-provided destinations with explicit lifetime semantics.
 - The gradient binding is `logdensity_and_gradient!(g, q, control) → ℓ`.
   Structure the emitted code as a thin driver that calls the gradient, plus
   concretely typed helpers for everything else. Then whichever boundary the
@@ -375,7 +410,7 @@ A per-target binding with three modes:
 | 1 | Resolved program equals `run!` exactly; emitted JAX has no validity flags for resolved quantities | the interpreter |
 | 2 | The method runs through the interpreter; distribution checks on a Gaussian and a funnel | exact moments |
 | 3 | BlackJAX rule: same position, step count, doublings, flags and acceptance rate as `blackjax.nuts.build_kernel()` for the same key; Float32 and Float64; CPU and CUDA; vmapped | BlackJAX 1.7.1 |
-| 3 | One gradient evaluation per leaf in the compiled program, none under a `select`; time per gradient and compile time on the exact panel | BlackJAX on the same panel |
+| 3 | One joint value/gradient evaluation per scalar leaf; no gradient speculatively evaluated by a cache or branch select. Report logical leaves, padded vmapped work, time per gradient and compile time on the exact panel | BlackJAX on the same panel |
 | 4 | DynamicHMC rule, injected momentum and directions: same leaf sequence (positions and gradients in evaluation order), step count, depth, termination kind and acceptance rate | `DynamicHMC.sample_tree(…; p, directions)` with a target wrapper that records every evaluation |
 | 4 | Leaf probabilities equal `leaf_weights!` | WarmupHMC |
 | 4 | Interpreter, JAX and Julia agree on injected randomness | each other |
