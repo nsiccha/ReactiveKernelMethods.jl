@@ -122,8 +122,11 @@ end
     for i in 1:first
         result[i] = weights[i] * stay
     end
-    for i in (first + 1):(2 * first)
-        result[i] = switch * exp(errors[i] - log_new)
+    # New rows still have the zero weight installed at transition entry.
+    if switch > 0
+        for i in (first + 1):(2 * first)
+            result[i] = switch * exp(errors[i] - log_new)
+        end
     end
     result
 end
