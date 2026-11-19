@@ -1,0 +1,452 @@
+# Reactive NUTS: one formulation, two emissions
+
+Design draft 1, 2026-11-20. Status: **draft for review, nothing built.**
+It exists so that several agents can work in parallel from one text.
+
+## 0. Authority, goal and scope
+
+The user picked, on decision `0d83rcl` (2026-11-19 23:58): *"Build the
+formulation and both emissions, proven against BlackJAX and DynamicHMC and
+benchmarked; switch no method yet"*. Their comment, verbatim:
+
+> GO. Parallelize as much agentic and compute work as possible. I think another
+> follow up will be the ability to "somehow generally precompile" this, such
+> that eg whmc could at some point include our new reactive NUTS, and it would
+> only have to "pay" for the switched out gradient, not for "everthing else".
+> You may need to recruit several frontier agents to come up with a good,
+> general solution. The eventual goal would be to add more samplers through
+> this method, eg MH, Riemannian HMC (as prototyped initially in RHMC and RK
+> IIRC), and more. With the eventual pay off being that we'll be able to emit
+> Jax and base Julia code/algorithms (that hopefully eventually will maybe be
+> compatible with Reactant).
+
+Earlier wording that shaped this design (feedback #2 on `0d83rcl`, and the
+user's message of 2026-11-19 23:38): NUTS formulated "in the reactive RKM way"
+and transpiled "down to a jax kernel that's equivalent to the BlackJax Kernel";
+"One Reactive NUTS formulation, two emissions: JAX NUTS (like Blackjax meets
+DHMC meets WHMC) and 'most efficient Julia NUTS'", the latter something "that
+doesn't allocate, doesn't do more work than needed, that's fully compatible
+with WHMC, and handily beats DHMC and AHMC".
+
+**In scope (four increments).**
+
+1. A while-loop instruction and an emission-time validity resolver in RKM.
+2. NUTS as a reactive method.
+3. Its JAX emission, proven against BlackJAX.
+4. Its Julia emission, proven against DynamicHMC and benchmarked.
+
+**Not in scope now** (each is a later decision of the user's): switching any
+RKM method to the new kernels; WarmupHMC's tuners as reactive methods; the
+general precompile mechanism; wiring the kernel into WarmupHMC (public, while
+this repository is private); more samplers; Reactant.
+
+**Constraints.**
+
+- Keep reactive automatic invalidation (guiding point `rkm-fresh-start`). Do
+  not route the hot loop around the reactive layer; compile the layer away.
+- Nothing from `backup/2026-11-15/` is revived. Its receipts are reference
+  numbers only.
+- No Reactant target and no Reactant-specific lowering
+  (`reactant-pause`, `reactant-default-lowering`). The default Julia lowering
+  should be code Reactant could later handle: fixed shapes, explicit state, no
+  recursion.
+- AdvancedHMC may be loaded in a scratch benchmark environment as a comparator
+  only (decision `00qayzt`). Every other TuringLang package stays out.
+- The design must generalise: Metropolis–Hastings and Riemannian HMC are the
+  named next samplers. Nothing here may be NUTS-specific in the method
+  language, the resolver or the emitters.
+
+## 1. What exists today
+
+| File | What it has | Limit for this work |
+|---|---|---|
+| `src/state.jl` | `Quantity`, `MethodGraph`, `MethodState` with `read!` / `assign!` and run-time validity bits | Values are a `Vector{Any}`; every read checks a flag |
+| `src/program.jl` | Instructions `Materialize`, `Assign`, `Transition`, `Sequence`, `Repeat`, `Publish`, `SetValue`, `Choose`; interpreter `run!` | No while loop |
+| `src/jax.jl` | JAX emission of the instruction tree | State is `(values, valid)`; every read is `lax.cond(valid[i], keep, compute)` (`src/jax.jl:206`) |
+| `src/bindings.jl` | `PureKernel` (an RK kernel), `BlackBoxKernel` (one implementation per target) | — |
+| `python/rkm_blackjax.py` | The only BlackJAX binding | — |
+
+Measured on JAX 0.12.0.1: `jax.vmap` of such a read contains no `cond`; the
+recipe's operations run unconditionally and `select_n` picks the result. With
+chains batched, a gradient read through today's emitter would therefore be
+computed on every read, valid or not.
+
+Earlier measurement of the same lever natively (brief `v3reac` of
+ReactiveKernels:hmc, 2026-08-26, 8-dimensional Gaussian, trivial gradient):
+run-time reactive NUTS about 0.49 million gradient evaluations per second;
+the same sampler with its leaf compiled to a straight-line schedule about
+2.70 million; AdvancedHMC about 1.13 million; DynamicHMC about 0.96 million.
+
+## 2. The method language: additions
+
+Only what the new work needs, and nothing sampler-specific.
+
+- **`While(condition::Symbol, body)`.** Runs `body` while the Boolean quantity
+  `condition` reads true. The condition is read before every iteration,
+  including the first. Interpreter: a plain loop. JAX: `lax.while_loop`.
+  Julia emission: `while`.
+- **Sub-methods.** A method fragment with its own quantities that a larger
+  method splices in under a name prefix (a leapfrog step, a NUTS transition).
+  This is how one integrator serves several samplers. It is a construction-time
+  facility; the resolver sees one flat tree.
+- **Array quantities with indexed assignment.** Checkpoint storage is a
+  `depth × d` matrix quantity updated one row at a time. The update is a pure
+  kernel taking the matrix and returning the matrix; emitters may implement it
+  in place when the old value is dead (section 5.2).
+
+Open for review: whether `Choose` needs a value-level counterpart (`select`)
+so that cheap branches emit as `jnp.where` instead of `lax.cond`.
+
+## 3. The resolver: validity decided at emission time
+
+Input: a `MethodSpec` (graph plus instruction tree) and the set of quantities
+that are valid on entry. Output: a **resolved program** with no validity state
+at all. The interpreter `run!` stays the reference semantics; the resolved
+program must return the same values.
+
+### 3.1 Rules
+
+Abstract state: each quantity is valid (V) or invalid (I) at a program point.
+
+- **Assignment** (`Assign`, `Publish`, `SetValue`, the outputs of a
+  `Transition`): the destination becomes V; all its transitive dependents
+  become I. Outputs assigned together become V together (that is how a
+  position and its stored gradient are restored without recomputing).
+- **Read** of a derived quantity: if V, nothing is emitted. If I, the reads of
+  its dependencies are resolved first, then `Compute(q)` is emitted and `q`
+  becomes V.
+- **Sequence**: thread the state.
+- **`Choose`** (join): for each quantity, V on both arms stays V and I on both
+  stays I. If it differs and the quantity is live after the join, emit
+  `Compute(q)` at the end of the arm where it is I. If it is dead, it is I.
+- **Loops** (`Repeat`, `While`): iterate the body's transfer function to a
+  fixed point, starting from the optimistic assumption (everything that the
+  body leaves valid is valid at the head). A quantity that is valid at the
+  body's end but invalid on entry is computed once before the loop if the body
+  reads it before overwriting it, or if it is live after the loop; otherwise it
+  is treated as invalid at the head. The loop condition is read at the head.
+- **Liveness** (backward): a quantity that no later instruction reads is
+  dropped from loop-carried state and from join computations.
+
+If a validity cannot be made static by these rules, the resolver raises an
+error naming the quantity and the program point. It never falls back to
+run-time flags silently.
+
+### 3.2 The resolved program (the interface between resolver and emitters)
+
+A small tree, all names being quantity names:
+
+- `Compute(q)`: call `q`'s kernel on its dependencies, store as `q`.
+- `Call(outputs, kernel, inputs)`: a transition.
+- `Copy(dst, src)`, `Const(dst, value)`.
+- `If(condition, then, else, merged)`: `merged` lists the quantities whose
+  value after the join depends on the arm.
+- `Loop(kind, condition_or_count, body, carried, index)`: `carried` lists the
+  quantities live across iterations.
+- `Seq(...)`.
+
+Each node carries the live-in and live-out sets, and for each quantity written
+whether its previous value is dead (emitters use this for in-place updates and
+buffer swaps).
+
+### 3.3 Checks that come with it
+
+- Equivalence with `run!` on the package's real methods and on randomly
+  generated small methods (values equal, exactly).
+- A report per method: how many `Compute` nodes of each black-box kernel sit
+  inside each loop and inside a data-dependent `If`. For the JAX target a
+  black-box recipe inside a data-dependent `If` is a warning, because batched
+  execution computes both arms.
+- Opt-in per method. Existing methods and their checked-in Python stay
+  byte-identical until they are migrated on purpose.
+
+## 4. NUTS as a reactive method
+
+One algorithm in BlackJAX's iterative structure, with a stopping-rule switch.
+
+### 4.1 Quantities
+
+Sources (assigned by the method or supplied by the caller):
+
+- target: `control` (whatever the density depends on besides the position);
+- kernel settings: `step_size`, `inverse_mass` (diagonal or dense),
+  `max_depth`, `divergence_threshold` (1000);
+- chain state: `position` with its `logdensity` and `gradient` (valid if the
+  caller supplies them, recomputed on first read if not);
+- per transition: `momentum0`, `energy0`;
+- trajectory: left and right end bundles `(q, p, ℓ, g)`, `momentum_sum`,
+  `n_states`;
+- the active leaf bundle `(q, p)` during integration;
+- proposals: the transition's `(q, ℓ, g, energy, weight, sum_log_accept)` and
+  the current subtree's;
+- checkpoints: matrices `depth × d` (section 4.4);
+- counters and flags: `depth`, `leaf_index`, `direction`, `diverged`,
+  `turning`;
+- randomness: a `key` (or stream position).
+
+Derived (recipes; invalidated automatically):
+
+- `(logdensity, gradient)` from `(q, control)`: the gradient binding;
+- `velocity = M⁻¹ p` from `(p, inverse_mass)`;
+- `kinetic = ½ p·velocity`; `energy = kinetic − logdensity`;
+- `energy_error = energy0 − energy` (NaN counts as −∞);
+- `leaf_weight = energy_error`; `leaf_log_accept = min(energy_error, 0)`;
+- `leaf_diverged = energy_error < −divergence_threshold`.
+
+The leaf's `q`, `gradient` and `energy_error` are ordinary named quantities.
+A method that wants per-leaf evidence (WarmupHMC's centring and metric
+adaptation) reads them inside the leaf loop.
+
+### 4.2 Structure
+
+```
+transition:
+  momentum0 ← draw; energy0 ← energy at (position, momentum0)
+  left = right = (position, momentum0, ℓ, g); proposal = position; weight = 0
+  While depth < max_depth and not diverged and not turning:
+    direction ← draw
+    active ← (direction > 0 ? right : left)            # restores q, p, ℓ, g together
+    subtree(2^depth leaves)                            # 4.3
+    proposal ← subtree failed ? keep : biased choice   # 4.5
+    merge trajectory and subtree; turning ← rule(…)    # 4.4
+    depth ← depth + 1
+subtree(n):
+  While leaf_index < n and not leaf_diverged and not subtree_turning:
+    leapfrog                                           # 4.3
+    read energy_error, leaf_diverged
+    subtree proposal ← progressive choice              # 4.5
+    update momentum_sum, checkpoints; subtree_turning ← rule(…)
+    leaf_index ← leaf_index + 1
+```
+
+### 4.3 Leapfrog, and what the resolver makes of it
+
+Method text: three assignments.
+
+```
+p ← p + (ε·dir/2)·gradient
+q ← q + (ε·dir)·velocity
+p ← p + (ε·dir/2)·gradient
+```
+
+Resolved: the first read of `gradient` is valid (loop invariant); assigning
+`p` invalidates `velocity`, which is computed for the second line; assigning
+`q` invalidates `(logdensity, gradient)`, which are computed once for the
+third line. One gradient per leaf, by construction.
+
+For structured metrics the method may keep `M⁻¹p` and `M⁻¹g` as assigned
+quantities updated by linearity, so that a leaf costs one metric product (the
+trick of WarmupHMC's `TrajectoryEnergy`). For diagonal metrics this does not
+matter. First version: diagonal and dense, direct products.
+
+**Arithmetic order matters for the oracles.** Exact reference forms:
+
+- BlackJAX (`mcmc/integrators.py`, velocity Verlet, coefficients 0.5, 1, 0.5):
+  `p + (dir·ε) * 0.5 * g`; velocity is `jax.grad` of
+  `0.5 * dot(M⁻¹ p, p)`; `q + (dir·ε) * 1.0 * velocity`; then
+  `value_and_grad(logdensity)(q)`; then the second momentum update. Energy is
+  `−logdensity + 0.5 * dot(M⁻¹ p, p)`.
+- DynamicHMC 3.6 (`src/hamiltonian.jl`): `pₘ = p + ϵ/2 * ∇ℓ`;
+  `q′ = q + ϵ * (M⁻¹ pₘ)`; `p′ = pₘ + ϵ/2 * ∇ℓ′`; kinetic energy
+  `dot(p, M⁻¹ p) / 2`; backward steps use a negative `ϵ`. WarmupHMC's
+  `TrajectoryEnergy` differs from this by rounding, so the replay oracle uses
+  plain `GaussianKineticEnergy`.
+
+### 4.4 Stopping rules
+
+Both rules call `turning(v_left, v_right, ρ)` on a span with end velocities
+`v = M⁻¹p` and momentum sum `ρ`.
+
+| | BlackJAX / NumPyro | DynamicHMC / Stan (default) |
+|---|---|---|
+| `ρ` used | `ρ − (p_left + p_right)/2` | `ρ` |
+| Test | `v_left·ρ ≤ 0 or v_right·ρ ≤ 0` | `v_left·ρ < 0 or v_right·ρ < 0` |
+| Spans checked inside a subtree | every completed sub-subtree ending at the current leaf | the same, plus two spans across the middle of each such sub-subtree |
+| Spans checked at a doubling | the whole merged trajectory | the same, plus two spans across the join |
+
+**Checkpoints (BlackJAX's scheme, `mcmc/termination.py`).** Leaves of the
+current subtree are numbered `n = 0, 1, …`. Two matrices hold, per level, the
+momentum and the running momentum sum at the first leaf of a pending
+sub-subtree.
+
+- `idx_max = popcount(n >> 1)`; `trailing = number of trailing one bits of n`;
+  `idx_min = idx_max − trailing + 1`.
+- At even `n`: store `(p_n, sum_n)` at row `idx_max`.
+- At odd `n`: for `i = idx_max` down to `idx_min`, the sub-subtree from the
+  checkpoint leaf to `n` has `ρ = sum_n − sum_ckpt[i] + p_ckpt[i]`; check it
+  against `p_ckpt[i]` and `p_n`. Row `idx_max` is the pair, each lower row
+  doubles the span.
+
+**The two extra spans (new here; to be proven by the replay oracle).** A
+sub-subtree of `2^j` leaves ending at leaf `n` splits after leaf `m − 1`, with
+`m = n + 1 − 2^(j−1)`. Every leaf `m ≥ 1` is the first leaf of the right half
+of exactly one such merge, at level `tz(m)` (trailing zero bits of `m`), and
+that level's slot is free again before its next use. So at each leaf `m ≥ 1`
+store `(p_{m−1}, p_m, sum_{m−1})` in row `tz(m)` of three more `depth × d`
+matrices. When the merge of size `2^j` completes at leaf `n` (row
+`i = idx_max − (j − 1)` of the checkpoint loop), with `a` the checkpoint leaf:
+
+- left half plus first leaf of the right half:
+  `turning(v(p_a), v(p_m), (sum_{m−1} − sum_ckpt[i] + p_ckpt[i]) + p_m)`;
+- last leaf of the left half plus the right half:
+  `turning(v(p_{m−1}), v(p_n), p_{m−1} + (sum_n − sum_{m−1}))`.
+
+These are DynamicHMC's `combine_turn_statistics` checks
+(`x.ρ + y.p₋` and `x.p₊ + y.ρ`). The pair is symmetric under reversing the
+span, so backward subtrees need no special case; the replay oracle must
+confirm that. At a doubling the same two checks apply to the old trajectory and
+the new subtree, which needs the subtree's first-leaf momentum.
+
+A subtree stops at the first leaf where a leaf diverges or any check fires;
+both libraries then discard the subtree's proposal but count its leaves in the
+acceptance statistic.
+
+### 4.5 Choosing the draw
+
+As BlackJAX (`mcmc/proposal.py`, `mcmc/trajectory.py`):
+
+- Inside a subtree, leaf by leaf: the first leaf is taken; a later leaf
+  replaces the subtree's proposal with probability
+  `expit(w_leaf − W_subtree_so_far)`; weights and accept sums combine with
+  `logaddexp`.
+- At a doubling: if the subtree diverged or turned, keep the old proposal and
+  add only the accept sum. Otherwise switch with probability
+  `min(1, exp(W_subtree − W_old))`.
+- Statistics: `acceptance_rate = exp(sum_log_accept) / n_states` over every
+  visited leaf; `n_states` counts leapfrog steps.
+
+The leaf marginals are the ones WarmupHMC's `leaf_weights!` computes for
+DynamicHMC (multinomial inside a subtree, biased progressive at a doubling).
+The draw is not bit-identical to DynamicHMC's for the same random numbers.
+
+### 4.6 Randomness
+
+A per-target binding with three modes:
+
+- **BlackJAX key discipline (JAX).** `k_momentum, k_tree = split(key, 2)`.
+  Doubling `s`: `direction_key, subtree_key, choice_key =
+  split(fold_in(k_tree, s), 3)`; direction is `bernoulli(direction_key)`;
+  leaf `i` of the subtree uses `fold_in(subtree_key, i)` for its choice;
+  momentum is BlackJAX's `generate_gaussian_noise(k_momentum, position,
+  sigma = sqrt of the mass matrix)`. Following this exactly is what makes
+  draw-for-draw equality possible. A kernel assembled by hand from BlackJAX's
+  own parts already reproduced `blackjax.nuts.build_kernel()` on one key
+  (the sweep script in the evidence bundle of brief `8mv7po`).
+- **Injected.** The caller passes the momentum, the direction bits and one
+  uniform per choice. Used to compare interpreter, JAX and Julia on identical
+  numbers, and for the DynamicHMC replay.
+- **Native RNG** for production use in Julia.
+
+## 5. The two emissions
+
+### 5.1 JAX
+
+- One pure function per method entry:
+  `transition(key, state, control, step_size, inverse_mass) → (state, info)`,
+  written for one chain and batched by the caller with `jax.vmap`.
+- `Loop` → `lax.while_loop` or `lax.fori_loop` with a tuple of the carried
+  quantities; `If` → `lax.cond` over the merged quantities; pure kernels are
+  emitted by ReactiveKernels (`jax_source`), black boxes are imported.
+- Precision follows the position's dtype, as the existing binding does.
+- Evidence accumulators stay on the device. No host callbacks in the loop.
+
+### 5.2 Julia
+
+- Emitted Julia source: a workspace struct with one concretely typed slot per
+  carried array quantity, and a `transition!(workspace, …)` function of plain
+  loops. Scalars are locals.
+- `Compute` writes into the quantity's slot through ReactiveKernels'
+  non-allocating kernels. `Copy(dst, src)` with `src` dead afterwards is a
+  slot swap. Row updates of checkpoint matrices are in place.
+- The gradient binding is `logdensity_and_gradient!(g, q, control) → ℓ`.
+  Structure the emitted code as a thin driver that calls the gradient, plus
+  concretely typed helpers for everything else. Then whichever boundary the
+  later precompile work chooses (specialising only the driver on the gradient's
+  type, or a typed function pointer such as FunctionWrappers), "everything
+  else" is already independent of the gradient's type. Do not decide that
+  boundary now; do not make the helpers depend on the gradient's type.
+- Zero allocations per transition after the first call, checked with
+  `@allocated`.
+
+## 6. Oracles and acceptance
+
+| Increment | Check | Reference |
+|---|---|---|
+| 1 | Resolved program equals `run!` exactly; emitted JAX has no validity flags for resolved quantities | the interpreter |
+| 2 | The method runs through the interpreter; distribution checks on a Gaussian and a funnel | exact moments |
+| 3 | BlackJAX rule: same position, step count, doublings, flags and acceptance rate as `blackjax.nuts.build_kernel()` for the same key; Float32 and Float64; CPU and CUDA; vmapped | BlackJAX 1.7.1 |
+| 3 | One gradient evaluation per leaf in the compiled program, none under a `select`; time per gradient and compile time on the exact panel | BlackJAX on the same panel |
+| 4 | DynamicHMC rule, injected momentum and directions: same leaf sequence (positions and gradients in evaluation order), step count, depth, termination kind and acceptance rate | `DynamicHMC.sample_tree(…; p, directions)` with a target wrapper that records every evaluation |
+| 4 | Leaf probabilities equal `leaf_weights!` | WarmupHMC |
+| 4 | Interpreter, JAX and Julia agree on injected randomness | each other |
+| 4 | `@allocated == 0` | — |
+| 4 | Gradient evaluations per second with the same gradient function | DynamicHMC and AdvancedHMC, on an 8-dimensional Gaussian (ε = 0.25) and a 5-dimensional AR(1) with ρ = 0.5 (ε = 0.3), unit metric, depth 10, and on the exact panel |
+
+Notes:
+
+- `DynamicHMC.Directions` is a `UInt32`; bit `k` (lowest first) is the
+  direction of doubling `k`, set meaning forward.
+- Equality with the references is exact for discrete outcomes. For positions
+  report whether it is bitwise; if a rounding difference appears, find the
+  arithmetic-order cause before accepting a tolerance.
+- The speed claim told to the user: about a factor of two over DynamicHMC and
+  AdvancedHMC when the gradient is trivial (earlier receipts: 1.42 and 1.33
+  million gradient evaluations per second against 2.27 for the earlier RK
+  sampler and 2.65 for NUTS.jl on the AR(1) test); parity in gradient count
+  when the gradient dominates.
+- Stopping-rule behaviour on the Stan looping test is in brief `8mv7po`.
+
+## 7. Work packages
+
+Ready now, independent of each other and of the design review:
+
+- **A. BlackJAX parity harness** (`test/`, Python): reference outputs of
+  `blackjax.nuts.build_kernel()` for a fixed set of keys, targets, step sizes
+  and metrics (all `NUTSInfo` fields), the key-discipline helper of 4.6, and a
+  tool that counts gradient evaluations and `select`s in a compiled function.
+- **B. DynamicHMC replay harness** (`test/`, Julia): the recording target
+  wrapper, runs of `sample_tree` with given `p` and `directions`, stored leaf
+  sequences and statistics, and `leaf_weights!` reference values.
+- **C. Benchmark harness** (scratch environment with DynamicHMC and
+  AdvancedHMC, never a dependency): the two trivial-gradient targets and the
+  panel, same gradient function for every sampler, gradient evaluations per
+  second and allocations, baseline numbers for the two comparators.
+
+After the design review:
+
+- **D. Resolver and `While`** (sections 2 and 3). Critical path.
+- **E. NUTS formulation** (section 4) on the interpreter. Needs only `While`
+  from D.
+- **F. JAX emitter** and **G. Julia emitter** over the resolved program
+  (section 3.2). Parallel to each other once 3.2 is frozen.
+
+Design review in parallel with A to C, by independent reviewers:
+
+1. the resolver's rules and the resolved program: soundness, and whether they
+   carry Metropolis–Hastings and Riemannian HMC (an implicit integrator is a
+   fixed-point `While`; a position-dependent metric is a quantity derived from
+   `q`);
+2. the Julia emission: buffer discipline, the gradient boundary, what the
+   later precompile work will need from it;
+3. the JAX emission: batched control flow, what stays cheap under `vmap`.
+
+## 8. Open questions
+
+- Is the loop rule of 3.1 the right normal form, or should the method author
+  state loop invariants explicitly and have the resolver check them?
+- Should sub-methods be first-class in the resolved program, so that emitted
+  Julia has one compiled helper per sub-method (smaller code, better for the
+  precompile follow-up), or always inlined?
+- Dense and structured metrics in the first version, or diagonal only?
+- Float32 on the Julia side: needed now, or JAX only?
+- Does the user want the stopping rule switchable at run time in emitted
+  kernels, or fixed at emission (smaller code)? Default here: fixed at
+  emission.
+
+## 9. Sources read for this draft
+
+- BlackJAX 1.7.1 and NumPyro 0.22.0 as installed in `kb-jax-cuda-python` on
+  gordito; DynamicHMC 3.6.0 in gordito's Julia depot; WarmupHMC `912e1ec`.
+- Briefs `pxc2m8`, `cfmb5o`, `8mv7po` of this lane; brief `v3reac` of
+  ReactiveKernels:hmc; receipt
+  `backup/2026-11-15/benchmark/receipts/nuts-g7-v1.toml`.
