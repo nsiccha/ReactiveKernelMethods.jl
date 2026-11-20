@@ -115,6 +115,10 @@ function _emit_kernel(out, op::_IndexedStorage{D}, id; rk_options...) where D
     println(out, "    index = jnp.asarray(index)")
     println(out, "    if index.shape or not jnp.issubdtype(index.dtype, jnp.integer):")
     println(out, "        raise TypeError('slice index must be a scalar integer')")
+    # A weak Python shape constant is otherwise coerced to the index dtype.
+    # For example, a 256-column array can be indexed by a UInt8 value.
+    println(out, "    if jnp.iinfo(index.dtype).bits < 32:")
+    println(out, "        index = index.astype(jnp.int32)")
     println(out, "    axis = ", D - 1)
     println(out, "    if axis < 0 or axis >= array.ndim:")
     println(out, "        raise ValueError('indexed dimension exceeds the array rank')")

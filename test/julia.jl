@@ -14,6 +14,9 @@ function warmbytes(ws, out, oracle::F, args::T) where {F,T}
     transition!(ws, out, oracle, args...)
     @allocated transition!(ws, out, oracle, args...)
 end
+function ordered_bytes(ws, out, oracle::F, args::T) where {F,T}
+    @allocated transition!(ws, out, oracle; inputs=args)
+end
 
 @testset "peeled repeat captures count and publishes the correct exit" begin
     graph = sources(:n,:i,:x,:mark)
@@ -271,6 +274,7 @@ end
     actual = transition!(ws,out,oracle!;inputs=args)
     @test actual == run_resolved(program,args...)
     @test calls[] == actual[findfirst(==(:n_states),outputs)] > 0
+    @test ordered_bytes(ws,out,oracle!,args) == 0
 end
 
 end

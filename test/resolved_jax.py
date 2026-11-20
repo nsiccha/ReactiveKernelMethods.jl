@@ -137,6 +137,12 @@ def test_indexed(module):
     assert "slice index out of bounds" in error.get()
     with np.testing.assert_raises(ValueError):
         module.transition(a, 2, rhs[:1])
+    wide = jnp.arange(3 * 256).reshape((3, 256))
+    for index in (jnp.int8(2), jnp.uint8(255)):
+        i = int(index)
+        want = (wide.at[:, i].set(rhs), wide[:, i])
+        assert_tree(module.transition(wide, index, rhs), want)
+        assert_tree(jax.jit(module.transition)(wide, index, rhs), want)
 
 
 if __name__ == "__main__":
