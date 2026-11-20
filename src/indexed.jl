@@ -14,21 +14,28 @@ end
     k.origin <= i && 0 <= i - k.origin < size(a, D) || throw(BoundsError(a, i))
     firstindex(a, D) + Int(i - k.origin)
 end
+@inline function _indexed_slice(a, ::Val{D}, j) where D
+    all(axis -> axis isa Base.OneTo, axes(a)) && return selectdim(a, D, j)
+    # Explicit axes preserve parent indices when a view has an identity range.
+    indices = ntuple(d -> d == D ? j : axes(a, d), Val(ndims(a)))
+    view(a, indices...)
+end
+
 @inline function (k::_ReadSlice{D})(a, i) where D
     j = _slice_index(k, a, i)
-    ndims(a) == 1 ? (@inbounds a[j]) : selectdim(a, D, j)
+    ndims(a) == 1 ? (@inbounds a[j]) : _indexed_slice(a, Val(D), j)
 end
-@inline function _replace_slice!(k::_ReplaceSlice{D}, dst, a, i, rhs) where D
+@inline function _replace_slice!(k::_ReplaceSlice{D}, dst, a, i, rhs, copy_slice! = copyto!) where D
     j = _slice_index(k, a, i)
     if ndims(a) == 1
         rhs isa AbstractArray && throw(DimensionMismatch("a vector entry takes a scalar value"))
         dst === a || copyto!(dst, a)
         @inbounds dst[j] = rhs
     else
-        row = selectdim(dst, D, j)
+        row = _indexed_slice(dst, Val(D), j)
         axes(row) == axes(rhs) || throw(DimensionMismatch("replacement slice axes"))
         dst === a || copyto!(dst, a)
-        copyto!(row, rhs)
+        copy_slice!(row, rhs)
     end
     dst
 end

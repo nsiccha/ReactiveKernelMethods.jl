@@ -135,6 +135,37 @@ function _julia_store!(buffer::AbstractArray{T}, value::AbstractArray{T}) where 
     buffer === value || copyto!(buffer, value)
     buffer
 end
+# Give the compiler a small constant copy size while keeping array lengths out
+# of the generated method and the prepared callable types.
+@inline _julia_copy_lanes!(dst::Vector{T}, src::Vector{T}, ::Val{N}) where {T,N} =
+    unsafe_copyto!(dst, 1, src, 1, N)
+
+@inline function _julia_copy_lanes!(dst, src, ::Val{N}) where N
+    start = firstindex(src)
+    @inbounds @simd for lane in 1:N
+        i = start + (lane - 1)
+        dst[i] = src[i]
+    end
+    dst
+end
+
+function _julia_copy_vector!(dst::StridedVector{T}, src::StridedVector{T}) where T
+    axes(dst) == axes(src) || throw(DimensionMismatch("Julia transition result axes"))
+    dst === src && return dst
+    n = length(src)
+    if n > 16 || !isbitstype(T) || sizeof(T) > 16 ||
+            (!(dst isa Vector && src isa Vector) && Base.mightalias(dst, src))
+        return copyto!(dst, src)
+    end
+    # The dense case uses one overlap-safe memmove at each width. Other
+    # strided inputs reach the unrolled loop only when the arrays are disjoint.
+    Base.Cartesian.@nif 17 i -> (n == i) i -> _julia_copy_lanes!(dst, src, Val(i)) i -> dst
+end
+_julia_store!(dst::Vector{T}, src::StridedVector{T}) where T = _julia_copy_vector!(dst, src)
+_julia_copy_row!(dst, src) = copyto!(dst, src)
+_julia_copy_row!(dst::StridedVector{T}, src::StridedVector{T}) where T =
+    _julia_copy_vector!(dst, src)
+
 _julia_store!(b::NTuple{N,Any}, v::NTuple{N,Any}) where N = map(_julia_store!, b, v)
 _julia_store!(b::NamedTuple{K}, v::NamedTuple{K}) where K = NamedTuple{K}(_julia_store!(values(b), values(v)))
 _julia_store!(::_JuliaProduct, v) = throw(ArgumentError("Julia transition result tuple does not match its prototype"))
@@ -228,7 +259,7 @@ end
 _julia_binding(k::PureKernel) = nothing
 _julia_binding(k::BlackBoxKernel) = k.native
 _julia_binding(k::_ReadSlice) = NativeBinding(k)
-_julia_binding(k::_ReplaceSlice) = NativeBinding(k; into! = (dst, a, i, rhs) -> _replace_slice!(k, dst, a, i, rhs), reuse_first=true)
+_julia_binding(k::_ReplaceSlice) = NativeBinding(k; into! = (dst, a, i, rhs) -> _replace_slice!(k, dst, a, i, rhs, _julia_copy_row!), reuse_first=true)
 
 function _julia_call!(p, kernel, outputs, inputs)
     binding = _julia_binding(kernel)

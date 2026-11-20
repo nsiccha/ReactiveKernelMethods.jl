@@ -337,6 +337,56 @@ end
     @test_throws BoundsError invoke_kernel(R._ReadSlice{1}(0),zeros(0,4),0)
 end
 
+@testset "short and ordinary vector publications retain parallel RHS values" begin
+    method = R.ResolvedMethod(sources(:x, :y), (:x, :y), (:x, :y),
+        sequence(R.ResolvedPublish((:x, :y), (:y, :x))))
+    wide = [ntuple(i -> offset + i, 33) for offset in 1:5]
+    ws = prepare_julia(method, (x=wide, y=wide))
+    @test transition!(ws, (similar(wide), similar(wide)), nothing, wide, reverse(wide)) ==
+        (reverse(wide), wide)
+    driver_type = typeof(prepare_julia(method, (x=zeros(1), y=zeros(1))).driver)
+    for T in (Float32, Float64), n in (0:17..., 32, 33)
+        x = T.(1:n)
+        y = T.(n+1:2n)
+        reversed = @view x[end:-1:1]
+        ws = prepare_julia(method, (; x, y))
+        out = (similar(y), similar(x))
+        @test typeof(ws.driver) === driver_type
+        @test transition!(ws, out, nothing, reversed, y) == (y, reverse(x))
+        @test warmbytes(ws, out, nothing, (reversed, y)) == 0
+        @test x == T.(1:n) && y == T.(n+1:2n)
+    end
+end
+
+@testset "short indexed writes snapshot overlapping strided lanes" begin
+    k = R._ReplaceSlice{1}(1)
+    matrix = zeros(Float64, 2, 5)
+    integers = collect(1:5)
+    update! = R._julia_binding(k).into!
+    @test update!(matrix, matrix, 1, integers)[1, :] == integers
+    axis = Base.IdentityUnitRange(2:5)
+    target = fill(-1, 3, 7)
+    selected = view(target, :, axis)
+    values = collect(11:17)
+    update!(selected, selected, 2, view(values, axis))
+    @test target[2, :] == [-1, 12, 13, 14, 15, -1, -1]
+    @test all(==(-1), target[[1, 3], :])
+    row = R._ReadSlice{1}(1)(selected, 2)
+    @test axes(row, 1) == axis && all(j -> row[j] == values[j], axis)
+    for T in (Float32, Float64), n in (1:17..., 31, 32, 33)
+        matrix = reshape(T.(1:2n), 2, n)
+        original = copy(matrix)
+        # The runtime RHS may be a reversed row of the same destination.
+        update!(matrix, matrix, 2, view(matrix, 2, n:-1:1))
+        @test matrix[1, :] == original[1, :]
+        @test matrix[2, :] == reverse(original[2, :])
+        retained = copy(matrix)
+        @test_throws DimensionMismatch update!(matrix, matrix, 2, ones(T, n+1))
+        @test_throws BoundsError update!(matrix, matrix, 3, ones(T, n))
+        @test isequal(matrix, retained)
+    end
+end
+
 @testset "compiled NUTS agrees with resolved execution for a complete transition" begin
     q = [0.1,0.2]
     target = box(:eval, (x,c) -> (-dot(x,x)/2, -x))
@@ -346,6 +396,13 @@ end
     p = reactive_nuts_prototypes(method; key=UInt64(97),position=q,control=1.,step_size=0.25,
         inverse_mass=ones(2),max_depth=3,logdensity=-dot(q,q)/2,gradient=-q)
     ws = prepare_julia(program,p;gradient=:eval)
+    for d in (5, 8, 33)
+        x = zeros(d)
+        other = reactive_nuts_prototypes(method; key=UInt64(97), position=x,
+            control=1., step_size=0.25, inverse_mass=ones(d), max_depth=3,
+            logdensity=0., gradient=-x)
+        @test typeof(prepare_julia(program, other; gradient=:eval)) === typeof(ws)
+    end
     calls = Ref(0)
     function oracle!(g, x, control)
         calls[] += 1

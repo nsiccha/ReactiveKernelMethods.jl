@@ -54,6 +54,21 @@ with the same target, settings and seeds. A candidate with an in-place gradient 
 benchmark its sampler core separately. The shared out-of-place target includes the cost
 of returning a fresh gradient for each cheap-target call.
 
+To compare a change to a previous native driver, use a checkout of the
+baseline with the same dependency pins. This runs both native drivers and
+both external samplers in one process on the analytic targets. The driver
+checks gradient counts, integration steps and divergences against the
+baseline seed by seed. The optional final argument sets the timed transitions
+per seed for a longer run.
+
+```bash
+baseline=$(mktemp -d)
+git archive 556f4ca8f46bad6338cdabcc92461924941178f4 src | tar -x -C "$baseline"
+julia --startup-file=no -t1 --project="$bench_project" benchmark/nuts/compare_native.jl \
+    "$baseline" "$bench_project/analytic.json"
+python3 benchmark/nuts/summary.py "$bench_project/analytic.json"
+```
+
 ## Reproduce the JAX panel comparison
 
 ```bash
