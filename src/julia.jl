@@ -21,7 +21,14 @@ mutable struct _OracleFrame{R,A}
     value::R
 end
 _oracle_scratch(x) = x
-_oracle_scratch(x::AbstractArray) = similar(x, map(zero, size(x)))
+_oracle_empty_axis(axis::Base.OneTo) = Base.OneTo(0)
+_oracle_empty_axis(axis) = first(axis):(first(axis) - 1)
+function _oracle_scratch(x::AbstractArray{T}) where T
+    # Shape alone drops nonstandard indices. Request empty axes so arrays
+    # that support them keep their representation in the prepared signature.
+    inds = map(_oracle_empty_axis, axes(x))
+    applicable(similar, x, T, inds) ? similar(x, T, inds) : similar(x, map(zero, size(x)))
+end
 _oracle_scratch(x::Union{NamedTuple,Tuple}) = map(_oracle_scratch, x)
 function _oracle_frame(value, gradient_bank, inputs)
     # The destination is already workspace-owned. Array inputs need storage

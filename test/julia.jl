@@ -2,6 +2,7 @@ module TestJuliaEmission
 
 using Test, Random
 using LinearAlgebra: Diagonal, dot
+using OffsetArrays: OffsetArray
 using ReactiveKernelMethods
 using ReactiveKernels: @kernel
 import ReactiveKernelMethods as R
@@ -242,6 +243,21 @@ end
     @test_throws TypeError transition!(ws, dest, bind_julia_oracle(ws, oracle!), values(proto)...)
     @test calls[] == 1 && dest[2] == [-1.]
     @test only(ws.oracle_frames).args === only(ws.oracle_frames).scratch
+end
+
+@testset "bound control retains its declared axes" begin
+    target = box(:eval, identity)
+    c = OffsetArray([2., 3., 4.], -1:1)
+    q = [2.]
+    program = R.ResolvedMethod(sources(:q, :c, :v, :g), (:q, :c), (:v, :g),
+        sequence(R.ResolvedCall((:v, :g), target, (:q, :c))))
+    ws = prepare_julia(program, (; q, c, v=0., g=q); gradient=:eval)
+    oracle!(g, x, c) = (g .= x .* c[-1]; sum(g))
+    out = (nothing, similar(q))
+    @test transition!(ws, out, oracle!, q, c) == (4., [4.])
+    bound = bind_julia_oracle(ws, oracle!)
+    @test transition!(ws, out, bound, q, c) == (4., [4.])
+    @test warmbytes(ws, out, bound, (q, c)) == 0
 end
 
 @testset "bound array controls allocate copy storage on first incompatible layout" begin
