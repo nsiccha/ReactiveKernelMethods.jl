@@ -1,3 +1,34 @@
+@kernel _metropolis_state(position, noise, scale, uniform, control; density, proposal, support) = begin
+    logdensity = density(position, control)
+    if random_walk
+        candidate = position .+ scale .* noise
+        log_hastings = zero(scale)
+    else
+        proposal_result = proposal(position, noise, scale, control)
+        candidate = proposal_result[1]
+        log_hastings = proposal_result[2]
+    end
+    if guarded
+        supported = support(candidate, control)
+    else
+        supported = true
+    end
+    proposed_logdensity = density(candidate, control)
+
+    step!() = begin
+        accepted = false
+        log_acceptance = oftype(scale, -Inf)
+        if supported
+            log_ratio = proposed_logdensity - logdensity + log_hastings
+            log_acceptance = ifelse(isnan(log_ratio), oftype(log_ratio, -Inf), min(zero(log_ratio), log_ratio))
+            accepted = log(uniform) < log_acceptance
+            if accepted
+                position, logdensity = candidate, proposed_logdensity
+            end
+        end
+    end
+end
+
 """
     metropolis_hastings(logdensity; position, noise, uniform, scale=1, control=(),
                         proposal=nothing, in_support=nothing, cached_logdensity=nothing)
@@ -32,39 +63,15 @@ function metropolis_hastings(logdensity; position::AbstractVector{T}, noise=noth
     isnothing(cached_logdensity) || (entry = (; entry..., logdensity=T(cached_logdensity)))
     # Only foreign call results need shape contracts.
     hints = (; logdensity=z, proposed_logdensity=z)
-    isnothing(proposal) || (hints = (; hints..., candidate=q, log_hastings=z))
+    isnothing(proposal) || (hints = (; hints..., proposal_result=(q,z)))
     isnothing(in_support) || (hints = (; hints..., supported=false))
     ctx = MethodSource(; inputs=entry, hints)
-    k = (; density=_sampler_binding(:logdensity,logdensity),
-        proposal=isnothing(proposal) ? nothing : _sampler_binding(:proposal,proposal),
-        support=isnothing(in_support) ? nothing : _sampler_binding(:in_support,in_support))
-    random_walk, guarded = isnothing(proposal), !isnothing(in_support)
-    body = @steps ctx begin
-        @derived logdensity = k.density(position, control)
-        if $random_walk
-            candidate = position .+ scale .* noise
-            log_hastings = zero(scale)
-        else
-            candidate, log_hastings = k.proposal(position, noise, scale, control)
-        end
-        if $guarded
-            supported = k.support(candidate, control)
-        else
-            supported = true
-        end
-        accepted = false
-        log_acceptance = oftype(scale, -Inf)
-        if supported
-            proposed_logdensity = k.density(candidate, control)
-            log_ratio = proposed_logdensity - logdensity + log_hastings
-            log_acceptance = ifelse(isnan(log_ratio), oftype(log_ratio, -Inf), min(zero(log_ratio), log_ratio))
-            accepted = log(uniform) < log_acceptance
-            if accepted
-                position, logdensity = candidate, proposed_logdensity
-            end
-        end
-    end
+    bindings = (; density=_sampler_binding(:logdensity, logdensity),
+        proposal=isnothing(proposal) ? nothing : _sampler_binding(:proposal, proposal),
+        support=isnothing(in_support) ? nothing : _sampler_binding(:in_support, in_support))
+    constants = (; random_walk=isnothing(proposal), guarded=!isnothing(in_support))
+    method = kernel_method(ctx, _metropolis_state, :step!; bindings, constants)
     draw(rng, entry) = (; noise=randn(rng, T, length(entry.position)), uniform=rand(rng,T))
-    _sampler_transition(MethodSpec(method_graph(ctx), body), method_prototypes(ctx), keys(entry),
+    _sampler_transition(method, method_prototypes(ctx), keys(entry),
         (:position, :logdensity, :accepted, :log_acceptance); draw, validate=_standard_sampler_inputs, random_inputs=auto ? (:noise,:uniform) : ())
 end

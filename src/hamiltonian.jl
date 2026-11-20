@@ -5,6 +5,24 @@ function _check_inverse_mass(mass)
     nothing
 end
 
+@kernel _hmc_state(point, step_size, n_steps, uniform) = begin
+    energy = dot(point.momentum, point.drift_velocity) / 2 - point.logdensity
+
+    step!() = begin
+        copy!!(initial, point)
+        initial_energy = energy
+        for _ in 1:n_steps
+            _leapfrog!(point; step_size)
+        end
+        energy_error = energy - initial_energy
+        log_acceptance = ifelse(isfinite(energy_error), min(zero(energy_error), -energy_error), oftype(energy_error, -Inf))
+        accepted = log(uniform) < log_acceptance
+        if !accepted
+            copy!!(point, initial)
+        end
+    end
+end
+
 """
     hamiltonian_monte_carlo(value_and_gradient; position, momentum, uniform,
                             step_size, n_steps, inverse_mass=ones(...), control=(),
@@ -48,33 +66,14 @@ function hamiltonian_monte_carlo(value_and_gradient; position::AbstractVector{T}
     length(g) == length(q) || throw(DimensionMismatch("cached gradient must match position"))
     entry = (; position=q, momentum=p, uniform=u, step_size=dt, n_steps=Int(n_steps), inverse_mass=mass, control)
     isnothing(cached) || (entry = (; entry..., logdensity=value, gradient=g))
-    ctx = MethodSource(; inputs=entry, hints=(evaluation=(value,g),))
-    k = (; target=_sampler_binding(:value_and_gradient,value_and_gradient))
-    body = @steps ctx begin
-        @derived evaluation = k.target(position, control)
-        @derived logdensity = evaluation[1]
-        @derived gradient = evaluation[2]
-        if $diagonal
-            @derived velocity = inverse_mass .* momentum
-        else
-            @derived velocity = inverse_mass * momentum
-        end
-        @derived energy = dot(momentum, velocity) / 2 - logdensity
-        initial_position, initial_logdensity, initial_gradient = position, logdensity, gradient
-        energy0 = energy
-        for _ in 1:n_steps
-            momentum = momentum .+ (step_size / 2) .* gradient
-            position = position .+ step_size .* velocity
-            momentum = momentum .+ (step_size / 2) .* gradient
-        end
-        energy_error = energy - energy0
-        log_acceptance = ifelse(isfinite(energy_error), min(zero(energy_error), -energy_error), oftype(energy_error, -Inf))
-        accepted = log(uniform) < log_acceptance
-        if !accepted
-            position, logdensity, gradient = initial_position, initial_logdensity, initial_gradient
-        end
-    end
-    target = k.target isa BlackBoxKernel ? k.target.name : nothing
+    ctx = MethodSource(; inputs=entry, hints=(eval=(value,g), velocity=q, drift_velocity=q))
+    target = _sampler_binding(:value_and_gradient, value_and_gradient)
+    velocity = diagonal ? _nuts_diagonal_velocity : _nuts_dense_velocity
+    kinetic_velocity = _sampler_binding(:velocity, velocity)
+    bindings = (; target, kinetic_velocity, drift=kinetic_velocity)
+    point = (; _phasepoint_fields()..., drift_velocity=:drift_velocity)
+    groups = (; point, initial=_phasepoint_fields(:initial))
+    method = kernel_method(ctx, (_euclidean_phasepoint, _hmc_state), :step!; bindings, groups)
     function draw(rng, entry)
         standard_normal = randn(rng, T, length(entry.position))
         A = entry.inverse_mass
@@ -82,7 +81,7 @@ function hamiltonian_monte_carlo(value_and_gradient; position::AbstractVector{T}
             LinearAlgebra.cholesky(LinearAlgebra.Symmetric(A)).U \ standard_normal
         (; momentum, uniform=rand(rng,T))
     end
-    _sampler_transition(MethodSpec(method_graph(ctx), body), method_prototypes(ctx), keys(entry),
+    _sampler_transition(method, method_prototypes(ctx), keys(entry),
         (:position, :logdensity, :gradient, :accepted, :log_acceptance, :energy_error);
-        gradient=target, draw, validate=_standard_sampler_inputs, random_inputs=auto ? (:momentum,:uniform) : ())
+        gradient=target isa BlackBoxKernel ? target.name : nothing, draw, validate=_standard_sampler_inputs, random_inputs=auto ? (:momentum,:uniform) : ())
 end
