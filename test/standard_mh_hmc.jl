@@ -97,7 +97,11 @@ end
             @test out.log_acceptance ≈ expected.log_acceptance atol=(10 * Base.eps(T))
             @test calls[] == n + !cached
         end
+        @test_throws ArgumentError transition!(prepared; inverse_mass=-A)
+        @test_throws DimensionMismatch run!(m; inverse_mass=T[1])
         if cached
+            @test_throws ArgumentError transition!(prepared; gradient=-q)
+            @test_throws ArgumentError run!(m; logdensity=initial[1])
             a = transition!(prepared)
             nextq = copy(a.position)
             b = transition!(prepared; position=a.position,logdensity=a.logdensity,gradient=a.gradient)

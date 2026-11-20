@@ -1,3 +1,10 @@
+function _check_inverse_mass(mass)
+    positive = mass isa AbstractVector ? all(>(0), mass) :
+        LinearAlgebra.issymmetric(mass) && LinearAlgebra.isposdef(mass)
+    all(isfinite, mass) && positive || throw(ArgumentError("inverse mass must be positive definite"))
+    nothing
+end
+
 """
     hamiltonian_monte_carlo(value_and_gradient; position, momentum, uniform,
                             step_size, n_steps, inverse_mass=ones(...), control=(),
@@ -33,8 +40,7 @@ function hamiltonian_monte_carlo(value_and_gradient; position::AbstractVector{T}
     expected = diagonal ? (length(q),) : (length(q), length(q))
     size(inverse_mass) == expected || throw(DimensionMismatch("inverse mass has wrong shape"))
     mass = diagonal ? Vector{T}(inverse_mass) : Matrix{T}(inverse_mass)
-    good = diagonal ? all(>(0),mass) : LinearAlgebra.issymmetric(mass) && LinearAlgebra.isposdef(mass)
-    all(isfinite,mass) && good || throw(ArgumentError("inverse mass must be positive definite"))
+    _check_inverse_mass(mass)
     z = zero(T)
     isnothing(cached) || (cached isa Tuple && length(cached) == 2) ||
         throw(ArgumentError("cached must be a (logdensity, gradient) pair"))
@@ -83,5 +89,5 @@ function hamiltonian_monte_carlo(value_and_gradient; position::AbstractVector{T}
     end
     _sampler_transition(MethodSpec(method_graph(ctx), body), proto, inputs,
         (:position, :logdensity, :gradient, :accepted, :log_acceptance, :energy_error);
-        gradient=target, draw, random_inputs=auto ? (:momentum,:uniform) : ())
+        gradient=target, draw, validate=_standard_sampler_inputs, random_inputs=auto ? (:momentum,:uniform) : ())
 end

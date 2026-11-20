@@ -66,5 +66,5 @@ function metropolis_hastings(logdensity; position::AbstractVector{T}, noise=noth
     isnothing(cached_logdensity) || (inputs = (inputs..., :logdensity))
     draw(rng, entry) = (; noise=randn(rng, T, length(entry.position)), uniform=rand(rng,T))
     _sampler_transition(MethodSpec(method_graph(ctx), body), proto, inputs,
-        (:position, :logdensity, :accepted, :log_acceptance); draw, random_inputs=auto ? (:noise,:uniform) : ())
+        (:position, :logdensity, :accepted, :log_acceptance); draw, validate=_standard_sampler_inputs, random_inputs=auto ? (:noise,:uniform) : ())
 end
