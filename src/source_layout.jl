@@ -1,0 +1,206 @@
+# These rules propagate exemplars. They inspect array axes, tuple fields and
+# Julia's inferred scalar result types, without evaluating an authored recipe.
+struct _LayoutRule
+    inputs::Tuple
+    outputs::Tuple
+    infer::Function
+end
+
+struct _SourceLayouts
+    values::Dict{Symbol,Any}
+    rules::Vector{_LayoutRule}
+end
+
+struct _SourcePorts
+    types::Dict{Symbol,Any}
+    ports::Tuple
+    names::Tuple
+end
+_port_types(types) = types
+_port_types(p::_SourcePorts) = NamedTuple{p.ports}(map(n -> p.types[n], p.names))
+
+struct _UnknownLayout end
+const _unknown_layout = _UnknownLayout()
+_layout_known(x) = x !== _unknown_layout
+_layout_known(x::Union{Tuple,NamedTuple}) = all(_layout_known, x)
+
+_same_layout(a, b) = typeof(a) === typeof(b)
+_same_layout(a::AbstractArray, b::AbstractArray) = eltype(a) === eltype(b) && axes(a) == axes(b)
+_same_layout(a::Tuple, b::Tuple) = length(a) == length(b) && all(_same_layout(x,y) for (x,y) in zip(a,b))
+_same_layout(a::NamedTuple, b::NamedTuple) = keys(a) == keys(b) && _same_layout(values(a), values(b))
+
+function _record_layout!(s, name, value)
+    layouts = s.layouts.values
+    if haskey(layouts, name)
+        _same_layout(layouts[name], value) || throw(ArgumentError(
+            "inconsistent sampler layout for $name: $(typeof(layouts[name])) and $(typeof(value)) must agree in type and array axes"))
+        return false
+    end
+    layouts[name] = value
+    s.types[name] = typeof(value)
+    true
+end
+
+function _layout_rule!(infer, s, outputs, inputs)
+    isnothing(s.layouts) || push!(s.layouts.rules, _LayoutRule(inputs, outputs, infer))
+    nothing
+end
+
+# A composed fragment can mention a quantity before the caller supplies its
+# equation. Wake a rule once all its operand layouts are known, in either order.
+function _resolve_layouts!(s)
+    layouts = s.layouts
+    isnothing(layouts) && return
+    waiting = Dict{Symbol,Vector{Int}}()
+    missing = zeros(Int, length(layouts.rules))
+    ready = Int[]
+    for (i, rule) in enumerate(layouts.rules)
+        for n in rule.inputs
+            haskey(layouts.values,n) && continue
+            push!(get!(Vector{Int}, waiting, n), i)
+            missing[i] += 1
+        end
+        iszero(missing[i]) && push!(ready, i)
+    end
+    while !isempty(ready)
+        rule = layouts.rules[pop!(ready)]
+        result = rule.infer(map(n -> layouts.values[n], rule.inputs))
+        result === _unknown_layout && continue
+        values = length(rule.outputs) == 1 ? (result,) : result
+        values isa Tuple && length(values) == length(rule.outputs) ||
+            throw(DimensionMismatch("sampler layout result for $(rule.outputs)"))
+        for (n,value) in zip(rule.outputs,values)
+            _layout_known(value) || continue
+            _record_layout!(s,n,value) || continue
+            for i in get(waiting,n,())
+                missing[i] -= 1
+                iszero(missing[i]) && push!(ready,i)
+            end
+        end
+    end
+    absent = [q.name for q in s.quantities if !haskey(layouts.values,q.name)]
+    isempty(absent) || throw(ArgumentError("cannot infer sampler layout for $(join(absent, ", ")); supply exemplars in hints=(name=value, ...) for opaque results or unresolved shapes"))
+    empty!(layouts.rules)
+    nothing
+end
+
+"""Return the fixed-shape exemplars of an input-based method source in graph order."""
+function method_prototypes(s)
+    isnothing(s.layouts) && throw(ArgumentError("method_prototypes requires MethodSource(; inputs, hints)"))
+    _resolve_layouts!(s)
+    (; (q.name => s.layouts.values[q.name] for q in s.quantities)...)
+end
+
+function _array_example(T, ax, args)
+    for a in args
+        a isa AbstractArray && eltype(a) === T && axes(a) == ax && return a
+    end
+    similar(Array{T}, ax)
+end
+
+const _layout_scalar_ops = (:+, :-, :*, :/, :^, :÷, :%, :&, :|, :!, :<, :<=, :>, :>=,
+    :(==), :(!=), :abs, :abs2, :sqrt, :exp, :expm1, :log, :log1p, :min, :max, :clamp,
+    :zero, :one, :oftype, :sign, :iszero, :isone, :isodd, :iseven, :isfinite, :isnan,
+    :sin, :cos, :tanh, :div, :mod, :ifelse)
+_layout_eltype(x::AbstractArray) = eltype(x)
+_layout_eltype(x) = typeof(x)
+function _numeric_example(f, args, ax=nothing)
+    ts = map(_layout_eltype,args)
+    all(t -> t <: Number, ts) || return _unknown_layout
+    T = Base.promote_op(f, ts...)
+    isconcretetype(T) && isbitstype(T) && T <: Number || return _unknown_layout
+    isnothing(ax) ? zero(T) : _array_example(T,ax,args)
+end
+
+function _product_example(a, b)
+    a isa AbstractMatrix && b isa Union{AbstractMatrix,AbstractVector} || return _unknown_layout
+    axes(a,2) == axes(b,1) || throw(DimensionMismatch("sampler matrix product contracted axes"))
+    ax = b isa AbstractVector ? (axes(a,1),) : (axes(a,1), axes(b,2))
+    T = Base.promote_op(*, typeof(a), typeof(b))
+    T <: AbstractArray && isconcretetype(eltype(T)) || return _unknown_layout
+    _array_example(eltype(T),ax,(a,b))
+end
+
+function _layout_call(author, op, args, broadcasted)
+    scope = op === :dot ? LinearAlgebra : Base
+    isdefined(scope,op) && isdefined(author,op) &&
+        getglobal(scope,op) === getglobal(author,op) || return _unknown_layout
+    if !broadcasted && op === :dot && length(args) == 2 && all(x -> x isa AbstractArray, args)
+        length(args[1]) == length(args[2]) || throw(DimensionMismatch("sampler dot product lengths"))
+        T = Base.promote_op(LinearAlgebra.dot, typeof.(args)...)
+        return isconcretetype(T) && T <: Number ? zero(T) : _unknown_layout
+    elseif !broadcasted && op in (:sum,:maximum,:minimum,:all,:any,:length) && length(args) == 1
+        a = only(args)
+        a isa AbstractArray || return _unknown_layout
+        T = Base.promote_op(getfield(Base,op), typeof(a))
+        return isconcretetype(T) && T <: Number ? zero(T) : _unknown_layout
+    end
+    op in _layout_scalar_ops || return _unknown_layout
+    if !broadcasted && op === :ifelse && length(args) == 3
+        _same_layout(args[2],args[3]) || throw(ArgumentError("sampler ifelse branches must have matching layouts"))
+        return args[2]
+    end
+    f = getfield(Base,op)
+    arrays = filter(a -> a isa AbstractArray, args)
+    isempty(arrays) && return _numeric_example(f,args)
+    if broadcasted
+        return _numeric_example(f,args,Base.Broadcast.combine_axes(args...))
+    elseif op === :* && length(arrays) == 2 && length(args) == 2
+        return _product_example(args...)
+    elseif op in (:+,:-) && length(arrays) == length(args)
+        ax = axes(first(arrays))
+        all(a -> axes(a) == ax, arrays) || throw(DimensionMismatch("sampler array addition or subtraction axes"))
+        return _numeric_example(f,args,ax)
+    elseif length(args) == 2 && length(arrays) == 1 && (op === :* || (op === :/ && first(args) isa AbstractArray))
+        return _numeric_example(f,args,axes(only(arrays)))
+
+    end
+    _unknown_layout
+end
+
+function _layout_expr(x, env, author)
+    x isa Number && return x
+    if x isa Symbol
+        haskey(env,x) && return env[x]
+        x in (:Inf,:NaN,:π,:nothing,:missing) && return getfield(Base,x)
+    end
+    x isa Expr || return _unknown_layout
+    if x.head === :ref
+        a = _layout_expr(first(x.args),env,author)
+        idx = x.args[2:end]
+        if a isa Union{Tuple,NamedTuple} && length(idx) == 1 && only(idx) isa Int
+            return a[only(idx)]
+        elseif a isa AbstractArray && (length(idx) == 1 || length(idx) == ndims(a)) &&
+                all(i -> _layout_expr(i,env,author) isa Integer, idx)
+            T = eltype(a)
+            return isbitstype(T) && T <: Number ? zero(T) : _unknown_layout
+        end
+        return _unknown_layout
+    elseif x.head === :. && last(x.args) isa QuoteNode
+        a = _layout_expr(first(x.args),env,author)
+        key = last(x.args).value
+        return a isa NamedTuple && haskey(a,key) ? a[key] : _unknown_layout
+    elseif x.head === :tuple
+        return Tuple(_layout_expr(y,env,author) for y in x.args)
+    end
+    dotted = x.head === :. && Meta.isexpr(last(x.args),:tuple)
+    (x.head === :call || dotted) || return _unknown_layout
+    f = first(x.args)
+    f isa Symbol || return _unknown_layout
+    args = Tuple(_layout_expr(a,env,author) for a in (dotted ? last(x.args).args : x.args[2:end]))
+    all(_layout_known,args) || return _unknown_layout
+    if startswith(String(f),".")
+        f = Symbol(chop(String(f);head=1,tail=0))
+        dotted = true
+    end
+    _layout_call(author,f,args,dotted)
+end
+
+
+_slice_example(k::_ReplaceSlice, a, i, rhs) = a
+function _slice_example(k::_ReadSlice{D}, a::AbstractArray{T,N}, i) where {D,T,N}
+    D <= N || throw(DimensionMismatch("indexed dimension exceeds the array rank"))
+    N == 1 && return T <: Number && isbitstype(T) ? zero(T) : _unknown_layout
+    ax = Tuple(axes(a,d) for d in 1:N if d != D)
+    _array_example(T,ax,())
+end
