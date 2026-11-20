@@ -82,69 +82,69 @@
     "value_error": 0.0,
     "gradient_error": 5.820766091346741e-11
   },
-  "trace_and_lower_seconds": 0.6292715780436993,
-  "compile_seconds": 3.1847396879456937,
-  "first_call_seconds": 0.0016398129519075155,
+  "trace_and_lower_seconds": 0.9235159830423072,
+  "compile_seconds": 3.233640054007992,
+  "first_call_seconds": 0.001477204030379653,
   "samples": [
     {
       "seed": 731,
-      "seconds": 0.06013484194409102,
+      "seconds": 0.060153062106110156,
       "steps": 2152,
       "transitions": 128,
       "divergences": 0
     },
     {
       "seed": 732,
-      "seconds": 0.07653035596013069,
+      "seconds": 0.049004095955751836,
       "steps": 2096,
       "transitions": 128,
       "divergences": 0
     },
     {
       "seed": 733,
-      "seconds": 0.07688966603018343,
+      "seconds": 0.05325566895771772,
       "steps": 2280,
       "transitions": 128,
       "divergences": 0
     },
     {
       "seed": 734,
-      "seconds": 0.06455553392879665,
+      "seconds": 0.055040581966750324,
       "steps": 2248,
       "transitions": 128,
       "divergences": 0
     },
     {
       "seed": 735,
-      "seconds": 0.11401377897709608,
+      "seconds": 0.05041560099925846,
       "steps": 2136,
       "transitions": 128,
       "divergences": 0
     },
     {
       "seed": 736,
-      "seconds": 0.07693254598416388,
+      "seconds": 0.050479489960707724,
       "steps": 2072,
       "transitions": 128,
       "divergences": 0
     },
     {
       "seed": 737,
-      "seconds": 0.07526793202850968,
+      "seconds": 0.05646181607153267,
       "steps": 2312,
       "transitions": 128,
       "divergences": 0
     },
     {
       "seed": 738,
-      "seconds": 0.07004812196828425,
+      "seconds": 0.05128830694593489,
       "steps": 2240,
       "transitions": 128,
       "divergences": 0
     },
     {
       "seed": 739,
-      "seconds": 0.08696620597038418,
+      "seconds": 0.057709580985829234,
       "steps": 2376,
       "transitions": 128,
       "divergences": 0
@@ -159,14 +159,14 @@
       15
     ],
     "load_at_start": [
-      54.1298828125,
-      52.75048828125,
-      44.6494140625
+      33.24462890625,
+      46.5595703125,
+      46.4345703125
     ],
     "load_at_end": [
-      54.1298828125,
-      52.75048828125,
-      44.6494140625
+      33.24462890625,
+      46.5595703125,
+      46.4345703125
     ],
     "gpu_slot_shared": null,
     "versions": {

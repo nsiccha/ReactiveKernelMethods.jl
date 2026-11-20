@@ -1,6 +1,6 @@
 # Fixed-tuning NUTS benchmarks
 
-The two Julia comparators call the same value-and-gradient function in the same process.
+All Julia samplers call the same value-and-gradient function in the same process.
 Each call is counted, including work outside the leapfrog steps. Each sampler carries its
 evaluated state from one transition to the next. The receipts report elapsed wall time,
 Julia heap allocations, actual gradient calls, reported integration steps and divergences
@@ -22,8 +22,10 @@ group scales. The export’s inverse centering map at all 48 controls equal to o
 56 frozen sampler coordinates. Both drivers check the density there. The shared settings file
 specifies step sizes, depth, seeds, untimed transitions and batch lengths. Each repeat
 restarts from the target's fixed point. The Julia arms run each seed in rotating order. Initialization, the first compilation batch and the first eight
-transitions of each repeat are outside the timer. Allocation totals include the target and
-the sampler. Each Julia batch also records the time spent in garbage collection.
+transitions of each repeat are outside the timer. The indexed Julia comparison runs a full
+garbage collection after those eight transitions so an arm starts with the previous arm's
+garbage cleared. Allocation totals include the target and the sampler. Each Julia batch also
+records the time spent in garbage collection inside the timer.
 
 ## Reproduce the Julia comparison
 
@@ -86,3 +88,6 @@ The timing executable uses the ordinary target.
 
 Run `python3 benchmark/nuts/summary.py <receipt.json>` for the median batch throughput,
 its 95% Bayesian bootstrap interval across repeats and pooled work and allocation counts.
+For a three-arm Julia receipt it also reports both candidate/reference throughput ratios,
+paired by seed. For JAX, pass the candidate receipt first and the matching BlackJAX receipt
+second to report the same paired comparison. A ratio above one favors the candidate.

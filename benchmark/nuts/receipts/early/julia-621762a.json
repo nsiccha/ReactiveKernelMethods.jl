@@ -1,0 +1,1018 @@
+{
+  "environment": {
+    "julia": "1.10.12",
+    "cpu": "AMD Ryzen 9 9950X 16-Core Processor",
+    "arch": "x86_64",
+    "julia_threads": 1,
+    "blas_threads": 1,
+    "DynamicHMC": "3.6.2",
+    "AdvancedHMC": "0.8.8",
+    "LogDensityProblems": "2.2.1",
+    "precision": "Float64"
+  },
+  "panel": {
+    "dimension": 56,
+    "value_error": 0.0,
+    "gradient_error": 0.0,
+    "export_sha256": "dbf3514105937ebd7d35b918dfbdac5194fedbaa5a9988153241af4bea647b08",
+    "brm": "0.2.340",
+    "warmuphmc": "0.3.12",
+    "enzyme": "0.13.221",
+    "reactivekernels": "0.1.332"
+  },
+  "samples": {
+    "ar1": {
+      "AdvancedHMC": [
+        {
+          "seed": 731,
+          "seconds": 0.016990633,
+          "gc_seconds": 0.0,
+          "bytes": 26439312,
+          "allocations": 275410,
+          "gradients": 26128,
+          "steps": 24128,
+          "divergences": 0,
+          "transitions": 2000
+        },
+        {
+          "seed": 732,
+          "seconds": 0.012243231,
+          "gc_seconds": 0.0,
+          "bytes": 26878608,
+          "allocations": 279986,
+          "gradients": 26544,
+          "steps": 24544,
+          "divergences": 0,
+          "transitions": 2000
+        },
+        {
+          "seed": 733,
+          "seconds": 0.013925465,
+          "gc_seconds": 0.0,
+          "bytes": 26635728,
+          "allocations": 277456,
+          "gradients": 26314,
+          "steps": 24314,
+          "divergences": 0,
+          "transitions": 2000
+        },
+        {
+          "seed": 734,
+          "seconds": 0.012556571,
+          "gc_seconds": 0.0,
+          "bytes": 26629392,
+          "allocations": 277390,
+          "gradients": 26308,
+          "steps": 24308,
+          "divergences": 0,
+          "transitions": 2000
+        },
+        {
+          "seed": 735,
+          "seconds": 0.011441744,
+          "gc_seconds": 0.0,
+          "bytes": 26390736,
+          "allocations": 274904,
+          "gradients": 26082,
+          "steps": 24082,
+          "divergences": 0,
+          "transitions": 2000
+        },
+        {
+          "seed": 736,
+          "seconds": 0.015793878,
+          "gc_seconds": 0.0,
+          "bytes": 26661072,
+          "allocations": 277720,
+          "gradients": 26338,
+          "steps": 24338,
+          "divergences": 0,
+          "transitions": 2000
+        },
+        {
+          "seed": 737,
+          "seconds": 0.093642699,
+          "gc_seconds": 0.073254549,
+          "bytes": 27106704,
+          "allocations": 282362,
+          "gradients": 26760,
+          "steps": 24760,
+          "divergences": 0,
+          "transitions": 2000
+        },
+        {
+          "seed": 738,
+          "seconds": 0.014125164,
+          "gc_seconds": 0.0,
+          "bytes": 26251344,
+          "allocations": 273452,
+          "gradients": 25950,
+          "steps": 23950,
+          "divergences": 0,
+          "transitions": 2000
+        },
+        {
+          "seed": 739,
+          "seconds": 0.013248517,
+          "gc_seconds": 0.0,
+          "bytes": 26701200,
+          "allocations": 278138,
+          "gradients": 26376,
+          "steps": 24376,
+          "divergences": 0,
+          "transitions": 2000
+        }
+      ],
+      "Candidate": [
+        {
+          "seed": 731,
+          "seconds": 0.024334654,
+          "gc_seconds": 0.0,
+          "bytes": 39811312,
+          "allocations": 157312,
+          "gradients": 23062,
+          "steps": 23062,
+          "divergences": 0,
+          "transitions": 2000
+        },
+        {
+          "seed": 732,
+          "seconds": 0.02799954,
+          "gc_seconds": 0.0,
+          "bytes": 40198512,
+          "allocations": 158522,
+          "gradients": 23304,
+          "steps": 23304,
+          "divergences": 0,
+          "transitions": 2000
+        },
+        {
+          "seed": 733,
+          "seconds": 0.023283847,
+          "gc_seconds": 0.0,
+          "bytes": 40214512,
+          "allocations": 158572,
+          "gradients": 23314,
+          "steps": 23314,
+          "divergences": 0,
+          "transitions": 2000
+        },
+        {
+          "seed": 734,
+          "seconds": 0.022284202,
+          "gc_seconds": 0.0,
+          "bytes": 40000112,
+          "allocations": 157902,
+          "gradients": 23180,
+          "steps": 23180,
+          "divergences": 0,
+          "transitions": 2000
+        },
+        {
+          "seed": 735,
+          "seconds": 0.028631867,
+          "gc_seconds": 0.0,
+          "bytes": 40524912,
+          "allocations": 159542,
+          "gradients": 23508,
+          "steps": 23508,
+          "divergences": 0,
+          "transitions": 2000
+        },
+        {
+          "seed": 736,
+          "seconds": 0.033462677,
+          "gc_seconds": 0.0,
+          "bytes": 40947312,
+          "allocations": 160862,
+          "gradients": 23772,
+          "steps": 23772,
+          "divergences": 0,
+          "transitions": 2000
+        },
+        {
+          "seed": 737,
+          "seconds": 0.019690402,
+          "gc_seconds": 0.0,
+          "bytes": 40153712,
+          "allocations": 158382,
+          "gradients": 23276,
+          "steps": 23276,
+          "divergences": 0,
+          "transitions": 2000
+        },
+        {
+          "seed": 738,
+          "seconds": 0.021129126,
+          "gc_seconds": 0.0,
+          "bytes": 40300912,
+          "allocations": 158842,
+          "gradients": 23368,
+          "steps": 23368,
+          "divergences": 0,
+          "transitions": 2000
+        },
+        {
+          "seed": 739,
+          "seconds": 0.027184092,
+          "gc_seconds": 0.0,
+          "bytes": 40550512,
+          "allocations": 159622,
+          "gradients": 23524,
+          "steps": 23524,
+          "divergences": 0,
+          "transitions": 2000
+        }
+      ],
+      "DynamicHMC": [
+        {
+          "seed": 731,
+          "seconds": 0.023469527,
+          "gc_seconds": 0.0,
+          "bytes": 39416832,
+          "allocations": 394098,
+          "gradients": 23228,
+          "steps": 23228,
+          "divergences": 0,
+          "transitions": 2000
+        },
+        {
+          "seed": 732,
+          "seconds": 0.025733848,
+          "gc_seconds": 0.0,
+          "bytes": 38902960,
+          "allocations": 389023,
+          "gradients": 22938,
+          "steps": 22938,
+          "divergences": 0,
+          "transitions": 2000
+        },
+        {
+          "seed": 733,
+          "seconds": 0.146497389,
+          "gc_seconds": 0.114369967,
+          "bytes": 39243184,
+          "allocations": 392360,
+          "gradients": 23136,
+          "steps": 23136,
+          "divergences": 0,
+          "transitions": 2000
+        },
+        {
+          "seed": 734,
+          "seconds": 0.018448277,
+          "gc_seconds": 0.0,
+          "bytes": 38933936,
+          "allocations": 389347,
+          "gradients": 22954,
+          "steps": 22954,
+          "divergences": 0,
+          "transitions": 2000
+        },
+        {
+          "seed": 735,
+          "seconds": 0.018805916,
+          "gc_seconds": 0.0,
+          "bytes": 39347008,
+          "allocations": 393406,
+          "gradients": 23188,
+          "steps": 23188,
+          "divergences": 0,
+          "transitions": 2000
+        },
+        {
+          "seed": 736,
+          "seconds": 0.023016529,
+          "gc_seconds": 0.0,
+          "bytes": 39178464,
+          "allocations": 391744,
+          "gradients": 23088,
+          "steps": 23088,
+          "divergences": 0,
+          "transitions": 2000
+        },
+        {
+          "seed": 737,
+          "seconds": 0.019974081,
+          "gc_seconds": 0.0,
+          "bytes": 38759440,
+          "allocations": 387625,
+          "gradients": 22860,
+          "steps": 22860,
+          "divergences": 0,
+          "transitions": 2000
+        },
+        {
+          "seed": 738,
+          "seconds": 0.017195652,
+          "gc_seconds": 0.0,
+          "bytes": 39360624,
+          "allocations": 393522,
+          "gradients": 23196,
+          "steps": 23196,
+          "divergences": 0,
+          "transitions": 2000
+        },
+        {
+          "seed": 739,
+          "seconds": 0.021031257,
+          "gc_seconds": 0.0,
+          "bytes": 38970208,
+          "allocations": 389701,
+          "gradients": 22968,
+          "steps": 22968,
+          "divergences": 0,
+          "transitions": 2000
+        }
+      ]
+    },
+    "gaussian": {
+      "AdvancedHMC": [
+        {
+          "seed": 731,
+          "seconds": 0.013856445,
+          "gc_seconds": 0.0,
+          "bytes": 42483856,
+          "allocations": 331906,
+          "gradients": 31264,
+          "steps": 29264,
+          "divergences": 0,
+          "transitions": 2000
+        },
+        {
+          "seed": 732,
+          "seconds": 0.024310883,
+          "gc_seconds": 0.0,
+          "bytes": 42619024,
+          "allocations": 332962,
+          "gradients": 31360,
+          "steps": 29360,
+          "divergences": 0,
+          "transitions": 2000
+        },
+        {
+          "seed": 733,
+          "seconds": 0.012066883,
+          "gc_seconds": 0.0,
+          "bytes": 42438800,
+          "allocations": 331554,
+          "gradients": 31232,
+          "steps": 29232,
+          "divergences": 0,
+          "transitions": 2000
+        },
+        {
+          "seed": 734,
+          "seconds": 0.018191728,
+          "gc_seconds": 0.0,
+          "bytes": 42590864,
+          "allocations": 332742,
+          "gradients": 31340,
+          "steps": 29340,
+          "divergences": 0,
+          "transitions": 2000
+        },
+        {
+          "seed": 735,
+          "seconds": 0.016381145,
+          "gc_seconds": 0.0,
+          "bytes": 42343056,
+          "allocations": 330806,
+          "gradients": 31164,
+          "steps": 29164,
+          "divergences": 0,
+          "transitions": 2000
+        },
+        {
+          "seed": 736,
+          "seconds": 0.015846947,
+          "gc_seconds": 0.0,
+          "bytes": 42399376,
+          "allocations": 331246,
+          "gradients": 31204,
+          "steps": 29204,
+          "divergences": 0,
+          "transitions": 2000
+        },
+        {
+          "seed": 737,
+          "seconds": 0.018749896,
+          "gc_seconds": 0.0,
+          "bytes": 42405008,
+          "allocations": 331290,
+          "gradients": 31208,
+          "steps": 29208,
+          "divergences": 0,
+          "transitions": 2000
+        },
+        {
+          "seed": 738,
+          "seconds": 0.016674674,
+          "gc_seconds": 0.0,
+          "bytes": 42343056,
+          "allocations": 330806,
+          "gradients": 31164,
+          "steps": 29164,
+          "divergences": 0,
+          "transitions": 2000
+        },
+        {
+          "seed": 739,
+          "seconds": 0.020570778,
+          "gc_seconds": 0.0,
+          "bytes": 42438800,
+          "allocations": 331554,
+          "gradients": 31232,
+          "steps": 29232,
+          "divergences": 0,
+          "transitions": 2000
+        }
+      ],
+      "Candidate": [
+        {
+          "seed": 731,
+          "seconds": 0.03016306,
+          "gc_seconds": 0.0,
+          "bytes": 71741040,
+          "allocations": 188322,
+          "gradients": 29264,
+          "steps": 29264,
+          "divergences": 0,
+          "transitions": 2000
+        },
+        {
+          "seed": 732,
+          "seconds": 0.036003587,
+          "gc_seconds": 0.0,
+          "bytes": 71835120,
+          "allocations": 188522,
+          "gradients": 29304,
+          "steps": 29304,
+          "divergences": 0,
+          "transitions": 2000
+        },
+        {
+          "seed": 733,
+          "seconds": 0.038443938,
+          "gc_seconds": 0.0,
+          "bytes": 71646960,
+          "allocations": 188122,
+          "gradients": 29224,
+          "steps": 29224,
+          "divergences": 0,
+          "transitions": 2000
+        },
+        {
+          "seed": 734,
+          "seconds": 0.033068179,
+          "gc_seconds": 0.0,
+          "bytes": 71665776,
+          "allocations": 188162,
+          "gradients": 29232,
+          "steps": 29232,
+          "divergences": 0,
+          "transitions": 2000
+        },
+        {
+          "seed": 735,
+          "seconds": 0.03279849,
+          "gc_seconds": 0.0,
+          "bytes": 71741040,
+          "allocations": 188322,
+          "gradients": 29264,
+          "steps": 29264,
+          "divergences": 0,
+          "transitions": 2000
+        },
+        {
+          "seed": 736,
+          "seconds": 0.078714768,
+          "gc_seconds": 0.053247079,
+          "bytes": 71731632,
+          "allocations": 188302,
+          "gradients": 29260,
+          "steps": 29260,
+          "divergences": 0,
+          "transitions": 2000
+        },
+        {
+          "seed": 737,
+          "seconds": 0.031506925,
+          "gc_seconds": 0.0,
+          "bytes": 71383536,
+          "allocations": 187562,
+          "gradients": 29112,
+          "steps": 29112,
+          "divergences": 0,
+          "transitions": 2000
+        },
+        {
+          "seed": 738,
+          "seconds": 0.033989975,
+          "gc_seconds": 0.0,
+          "bytes": 71853936,
+          "allocations": 188562,
+          "gradients": 29312,
+          "steps": 29312,
+          "divergences": 0,
+          "transitions": 2000
+        },
+        {
+          "seed": 739,
+          "seconds": 0.03266222,
+          "gc_seconds": 0.0,
+          "bytes": 71759856,
+          "allocations": 188362,
+          "gradients": 29272,
+          "steps": 29272,
+          "divergences": 0,
+          "transitions": 2000
+        }
+      ],
+      "DynamicHMC": [
+        {
+          "seed": 731,
+          "seconds": 0.149360299,
+          "gc_seconds": 0.1212782,
+          "bytes": 62830544,
+          "allocations": 502513,
+          "gradients": 29272,
+          "steps": 29272,
+          "divergences": 0,
+          "transitions": 2000
+        },
+        {
+          "seed": 732,
+          "seconds": 0.02775813,
+          "gc_seconds": 0.0,
+          "bytes": 62771184,
+          "allocations": 502045,
+          "gradients": 29240,
+          "steps": 29240,
+          "divergences": 0,
+          "transitions": 2000
+        },
+        {
+          "seed": 733,
+          "seconds": 0.09360414,
+          "gc_seconds": 0.065206032,
+          "bytes": 62751872,
+          "allocations": 501889,
+          "gradients": 29232,
+          "steps": 29232,
+          "divergences": 0,
+          "transitions": 2000
+        },
+        {
+          "seed": 734,
+          "seconds": 0.036742024,
+          "gc_seconds": 0.0,
+          "bytes": 62930080,
+          "allocations": 503324,
+          "gradients": 29312,
+          "steps": 29312,
+          "divergences": 0,
+          "transitions": 2000
+        },
+        {
+          "seed": 735,
+          "seconds": 0.024757202,
+          "gc_seconds": 0.0,
+          "bytes": 62700112,
+          "allocations": 501488,
+          "gradients": 29208,
+          "steps": 29208,
+          "divergences": 0,
+          "transitions": 2000
+        },
+        {
+          "seed": 736,
+          "seconds": 0.023598746,
+          "gc_seconds": 0.0,
+          "bytes": 62702464,
+          "allocations": 501497,
+          "gradients": 29208,
+          "steps": 29208,
+          "divergences": 0,
+          "transitions": 2000
+        },
+        {
+          "seed": 737,
+          "seconds": 0.02277139,
+          "gc_seconds": 0.0,
+          "bytes": 63126400,
+          "allocations": 504892,
+          "gradients": 29400,
+          "steps": 29400,
+          "divergences": 0,
+          "transitions": 2000
+        },
+        {
+          "seed": 738,
+          "seconds": 0.074436245,
+          "gc_seconds": 0.056158477,
+          "bytes": 62742576,
+          "allocations": 501812,
+          "gradients": 29232,
+          "steps": 29232,
+          "divergences": 0,
+          "transitions": 2000
+        },
+        {
+          "seed": 739,
+          "seconds": 0.02791297,
+          "gc_seconds": 0.0,
+          "bytes": 62757008,
+          "allocations": 501941,
+          "gradients": 29232,
+          "steps": 29232,
+          "divergences": 0,
+          "transitions": 2000
+        }
+      ]
+    },
+    "panel": {
+      "AdvancedHMC": [
+        {
+          "seed": 731,
+          "seconds": 0.057678122,
+          "gc_seconds": 0.0,
+          "bytes": 116384400,
+          "allocations": 737810,
+          "gradients": 3568,
+          "steps": 3440,
+          "divergences": 0,
+          "transitions": 128
+        },
+        {
+          "seed": 732,
+          "seconds": 0.05302265,
+          "gc_seconds": 0.0,
+          "bytes": 117693840,
+          "allocations": 746090,
+          "gradients": 3608,
+          "steps": 3480,
+          "divergences": 0,
+          "transitions": 128
+        },
+        {
+          "seed": 733,
+          "seconds": 0.054399025,
+          "gc_seconds": 0.0,
+          "bytes": 111932304,
+          "allocations": 709658,
+          "gradients": 3432,
+          "steps": 3304,
+          "divergences": 0,
+          "transitions": 128
+        },
+        {
+          "seed": 734,
+          "seconds": 0.052851811,
+          "gc_seconds": 0.0,
+          "bytes": 112717968,
+          "allocations": 714626,
+          "gradients": 3456,
+          "steps": 3328,
+          "divergences": 0,
+          "transitions": 128
+        },
+        {
+          "seed": 735,
+          "seconds": 0.059134276,
+          "gc_seconds": 0.0,
+          "bytes": 118217616,
+          "allocations": 749402,
+          "gradients": 3624,
+          "steps": 3496,
+          "divergences": 0,
+          "transitions": 128
+        },
+        {
+          "seed": 736,
+          "seconds": 0.105458482,
+          "gc_seconds": 0.046381096,
+          "bytes": 117431952,
+          "allocations": 744434,
+          "gradients": 3600,
+          "steps": 3472,
+          "divergences": 0,
+          "transitions": 128
+        },
+        {
+          "seed": 737,
+          "seconds": 0.059468115,
+          "gc_seconds": 0.0,
+          "bytes": 117431952,
+          "allocations": 744434,
+          "gradients": 3600,
+          "steps": 3472,
+          "divergences": 0,
+          "transitions": 128
+        },
+        {
+          "seed": 738,
+          "seconds": 0.107887792,
+          "gc_seconds": 0.051290357,
+          "bytes": 116908176,
+          "allocations": 741122,
+          "gradients": 3584,
+          "steps": 3456,
+          "divergences": 0,
+          "transitions": 128
+        },
+        {
+          "seed": 739,
+          "seconds": 0.05314047,
+          "gc_seconds": 0.0,
+          "bytes": 116384400,
+          "allocations": 737810,
+          "gradients": 3568,
+          "steps": 3440,
+          "divergences": 0,
+          "transitions": 128
+        }
+      ],
+      "Candidate": [
+        {
+          "seed": 731,
+          "seconds": 0.043734737,
+          "gc_seconds": 0.0,
+          "bytes": 110430960,
+          "allocations": 541370,
+          "gradients": 2680,
+          "steps": 2680,
+          "divergences": 0,
+          "transitions": 128
+        },
+        {
+          "seed": 732,
+          "seconds": 0.096159779,
+          "gc_seconds": 0.05547331,
+          "bytes": 107798256,
+          "allocations": 528506,
+          "gradients": 2616,
+          "steps": 2616,
+          "divergences": 0,
+          "transitions": 128
+        },
+        {
+          "seed": 733,
+          "seconds": 0.039672494,
+          "gc_seconds": 0.0,
+          "bytes": 103191024,
+          "allocations": 505994,
+          "gradients": 2504,
+          "steps": 2504,
+          "divergences": 0,
+          "transitions": 128
+        },
+        {
+          "seed": 734,
+          "seconds": 0.048704197,
+          "gc_seconds": 0.0,
+          "bytes": 113721840,
+          "allocations": 557450,
+          "gradients": 2760,
+          "steps": 2760,
+          "divergences": 0,
+          "transitions": 128
+        },
+        {
+          "seed": 735,
+          "seconds": 0.099609535,
+          "gc_seconds": 0.049944892,
+          "bytes": 116354544,
+          "allocations": 570314,
+          "gradients": 2824,
+          "steps": 2824,
+          "divergences": 0,
+          "transitions": 128
+        },
+        {
+          "seed": 736,
+          "seconds": 0.043861716,
+          "gc_seconds": 0.0,
+          "bytes": 100229232,
+          "allocations": 491522,
+          "gradients": 2432,
+          "steps": 2432,
+          "divergences": 0,
+          "transitions": 128
+        },
+        {
+          "seed": 737,
+          "seconds": 0.048995346,
+          "gc_seconds": 0.0,
+          "bytes": 117999984,
+          "allocations": 578354,
+          "gradients": 2864,
+          "steps": 2864,
+          "divergences": 0,
+          "transitions": 128
+        },
+        {
+          "seed": 738,
+          "seconds": 0.04813312,
+          "gc_seconds": 0.0,
+          "bytes": 126227184,
+          "allocations": 618554,
+          "gradients": 3064,
+          "steps": 3064,
+          "divergences": 0,
+          "transitions": 128
+        },
+        {
+          "seed": 739,
+          "seconds": 0.046973284,
+          "gc_seconds": 0.0,
+          "bytes": 110430960,
+          "allocations": 541370,
+          "gradients": 2680,
+          "steps": 2680,
+          "divergences": 0,
+          "transitions": 128
+        }
+      ],
+      "DynamicHMC": [
+        {
+          "seed": 731,
+          "seconds": 0.04052653,
+          "gc_seconds": 0.0,
+          "bytes": 91872208,
+          "allocations": 569828,
+          "gradients": 2672,
+          "steps": 2672,
+          "divergences": 0,
+          "transitions": 128
+        },
+        {
+          "seed": 732,
+          "seconds": 0.034772442,
+          "gc_seconds": 0.0,
+          "bytes": 85544432,
+          "allocations": 530492,
+          "gradients": 2488,
+          "steps": 2488,
+          "divergences": 0,
+          "transitions": 128
+        },
+        {
+          "seed": 733,
+          "seconds": 0.044536814,
+          "gc_seconds": 0.0,
+          "bytes": 89949504,
+          "allocations": 557863,
+          "gradients": 2616,
+          "steps": 2616,
+          "divergences": 0,
+          "transitions": 128
+        },
+        {
+          "seed": 734,
+          "seconds": 0.077860801,
+          "gc_seconds": 0.039587433,
+          "bytes": 93534848,
+          "allocations": 580117,
+          "gradients": 2720,
+          "steps": 2720,
+          "divergences": 0,
+          "transitions": 128
+        },
+        {
+          "seed": 735,
+          "seconds": 0.04301424,
+          "gc_seconds": 0.0,
+          "bytes": 91864048,
+          "allocations": 569807,
+          "gradients": 2672,
+          "steps": 2672,
+          "divergences": 0,
+          "transitions": 128
+        },
+        {
+          "seed": 736,
+          "seconds": 0.049870393,
+          "gc_seconds": 0.0,
+          "bytes": 99551408,
+          "allocations": 617656,
+          "gradients": 2896,
+          "steps": 2896,
+          "divergences": 0,
+          "transitions": 128
+        },
+        {
+          "seed": 737,
+          "seconds": 0.048816117,
+          "gc_seconds": 0.0,
+          "bytes": 98172896,
+          "allocations": 609088,
+          "gradients": 2856,
+          "steps": 2856,
+          "divergences": 0,
+          "transitions": 128
+        },
+        {
+          "seed": 738,
+          "seconds": 0.045798019,
+          "gc_seconds": 0.0,
+          "bytes": 101758336,
+          "allocations": 631344,
+          "gradients": 2960,
+          "steps": 2960,
+          "divergences": 0,
+          "transitions": 128
+        },
+        {
+          "seed": 739,
+          "seconds": 0.080276832,
+          "gc_seconds": 0.035550019,
+          "bytes": 99559216,
+          "allocations": 617677,
+          "gradients": 2896,
+          "steps": 2896,
+          "divergences": 0,
+          "transitions": 128
+        }
+      ]
+    }
+  },
+  "settings": {
+    "ar1": {
+      "step_size": 0.3,
+      "transitions": 2000
+    },
+    "burn_in": 8,
+    "first_seed": 731,
+    "gaussian": {
+      "step_size": 0.25,
+      "transitions": 2000
+    },
+    "max_depth": 10,
+    "panel": {
+      "centering": 1.0,
+      "start": [
+        4.605170185988092,
+        63.459510546510614,
+        68.35294835714816,
+        87.7365421913215,
+        61.629345884427714,
+        108.28240773658906,
+        113.8992745956157,
+        66.18891531223406,
+        119.97106872687804,
+        116.28558109239027,
+        106.24985915603271,
+        84.26262632435386,
+        114.44172265734298,
+        -0.6931471805599453,
+        1.4985691740986005,
+        1.4578117438540459,
+        0.8360115983392988,
+        1.021421959507432,
+        1.372378844954573,
+        -0.030378702571917326,
+        0.9379198798106047,
+        0.9073285093843272,
+        0.6130003387182104,
+        1.0864229212561323,
+        2.0040597362429873,
+        1.2972666787720566,
+        -0.6931471805599453,
+        0.5523799944649674,
+        0.2712006620858891,
+        -0.0977256139185041,
+        0.512250259482459,
+        0.4518731756428421,
+        1.1822213020980379,
+        1.2216917126319018,
+        0.2484091915866503,
+        0.4425223355049984,
+        1.3465766136905384,
+        0.5565823621041461,
+        -0.2092618894779823,
+        -0.6931471805599453,
+        0.6566577899358073,
+        -0.03488823378720468,
+        -0.47061290566290154,
+        -0.20721522643824367,
+        0.2022301601781326,
+        0.671161712484388,
+        0.005959943930541445,
+        -0.918715759850044,
+        0.057294970363086783,
+        -1.2452370252347038,
+        0.3794690265939474,
+        0.04374411236111869,
+        0.0,
+        1.0,
+        0.5,
+        -0.3
+      ],
+      "start_value": -298.11353414368784,
+      "step_size": 0.04,
+      "transitions": 128
+    },
+    "repeats": 9
+  }
+}
