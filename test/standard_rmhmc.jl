@@ -30,6 +30,7 @@ function root(f,x)
         jac = hcat(((f(x+e*δ)-f(x-e*δ))/(2δ) for e in directions)...)
         x -= jac \ r
     end
+    @assert maximum(abs,f(x)) < 1e-10
     x
 end
 function reference(q,p,h,n)
@@ -136,6 +137,107 @@ end
     @test small_run.position ≈ q1 atol=1e-4
     @test small_run.momentum ≈ p1 atol=1e-4
 
+    # Geometry is evaluated on every trial position. The joint density is
+    # evaluated only on physical endpoints, once per completed step in each
+    # direction, plus one call at an uncached start.
+    for warm_start in (false, true)
+        targets = Ref(0)
+        metrics = Ref(0)
+        function counted_target(x,c)
+            targets[] += 1
+            density(x,c)
+        end
+        function counted_metric(x,c)
+            metrics[] += 1
+            metric(x,c)
+        end
+        function target!(g,x,c)
+            targets[] += 1
+            g .= .-x
+            -dot(x,x)/2
+        end
+        sampler = riemannian_hmc(counted_target,counted_metric; position=q,noise,uniform=0.,
+            step_size=h,n_steps=3,cached=warm_start ? density(q,()) : nothing)
+        native = prepare_julia(sampler; oracle! = target!)
+        @test targets[] == metrics[] == 0
+        for f in ((;kw...)->run!(sampler;kw...), (;kw...)->transition!(native;kw...))
+            for n in (0,1,3)
+                targets[] = metrics[] = 0
+                @test f(;n_steps=n).accepted
+                @test targets[] == 2n + !warm_start
+                @test n == 0 ? metrics[] == 1 : metrics[] > 2n + 1
+            end
+            targets[] = metrics[] = 0
+            @test !f(;step_size=0.5,max_iterations=1,tolerance=eps()).forward_converged
+            @test targets[] == !warm_start && metrics[] == 1
+        end
+    end
+
+    # With a separate G callback, the Jacobian is also confined to physical
+    # endpoints. Trial points perform only the cheaper metric evaluation.
+    geometry_calls, trial_calls = Ref(0), Ref(0)
+    function joint_geometry(x,c)
+        geometry_calls[] += 1
+        metric(x,c)
+    end
+    function metric_only(x,c)
+        trial_calls[] += 1
+        Matrix{eltype(x)}(I,length(x),length(x)) + x*x'
+    end
+    split = riemannian_hmc(density,joint_geometry; position=q,noise,uniform=0.,
+        step_size=h,n_steps=3,metric_only)
+    for f in (()->run!(split), ()->transition!(prepare_julia(split)))
+        geometry_calls[] = trial_calls[] = 0
+        out = f()
+        @test out.accepted && out.position ≈ q1 && out.momentum ≈ p1
+        @test geometry_calls[] == 7 && trial_calls[] > 6
+    end
+
+    # Stop at the first position outside the target's support. Its derivative
+    # may still be finite, so checking the solved momentum alone is insufficient.
+    calls = Ref(0)
+    function restricted(x,c)
+        calls[] += 1
+        (x == q ? -dot(x,x)/2 : -Inf, -x)
+    end
+    bounded = riemannian_hmc(restricted,metric; position=q,noise,uniform=0.,step_size=h,n_steps=3)
+    for f in (()->run!(bounded), ()->transition!(prepare_julia(bounded)))
+        calls[] = 0
+        rejected = f()
+        @test !rejected.accepted && !rejected.forward_converged && !rejected.reverse_converged
+        @test rejected.position == q && rejected.log_acceptance == -Inf
+        @test calls[] == 2
+    end
+
+    # A positive eigenvalue smaller than a common diagonal jitter stays
+    # visible in a zero-step draw from the specified momentum distribution.
+    tiny_metric(x,c) = (diagm([1e-16,1.]), zeros(2,2,2))
+    tiny = riemannian_hmc(density,tiny_metric; position=q,noise=ones(2),uniform=0.,
+        step_size=h,n_steps=0)
+    for result in (run!(tiny),transition!(prepare_julia(tiny)))
+        @test result.accepted
+        @test result.momentum ≈ [1e-8,1.] rtol=0 atol=1e-20
+    end
+
+    # For this nonconstant metric the marginal position is still N(0,I).
+    chain = prepare_julia(riemannian_hmc(density,metric; position=q,step_size=.25,n_steps=4))
+    rng = Xoshiro(9121)
+    x = copy(q)
+    sums, squares = zero(q), zero(q)
+    accepted = 0
+    for i in 1:4000
+        result = transition!(chain,rng; position=x)
+        x = result.position
+        accepted += result.accepted
+        if i > 500
+            sums .+= x
+            squares .+= x.^2
+        end
+    end
+    @test 0 < accepted < 4000
+    @test maximum(abs, sums ./ 3500) < .17
+    @test maximum(abs, squares ./ 3500 .- 1) < .22
+
     if !isempty(get(ENV,"RK_JAX_PYTHON",""))
         mktempdir() do dir
             for T in (Float32, Float64)
@@ -143,9 +245,10 @@ end
                     uniform=T(0),step_size=T(h),n_steps=3)
                 write(joinpath(dir,"rmhmc_$(T).py"),jax_source(st))
             end
+            write(joinpath(dir,"rmhmc_metric_only.py"),jax_source(split))
             cmd = `$(ENV["RK_JAX_PYTHON"]) $(joinpath(@__DIR__,"standard_rmhmc.py")) $dir`
             pythonpath = joinpath(dirname(@__DIR__),"python") * ":" * get(ENV,"PYTHONPATH","")
-            @test success(addenv(cmd,"PYTHONPATH"=>pythonpath))
+            @test success(pipeline(addenv(cmd,"PYTHONPATH"=>pythonpath); stdout, stderr))
         end
     end
 end
