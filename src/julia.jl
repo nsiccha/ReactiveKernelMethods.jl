@@ -16,15 +16,17 @@ struct _BoundJuliaOracle
     model::Any
 end
 mutable struct _OracleFrame{R,A}
-    const scratch::A
+    scratch::A
     args::A
     value::R
 end
 _oracle_scratch(x) = x
-_oracle_scratch(x::AbstractArray) = similar(x)
+_oracle_scratch(x::AbstractArray) = similar(x, map(zero, size(x)))
 _oracle_scratch(x::Union{NamedTuple,Tuple}) = map(_oracle_scratch, x)
-function _oracle_frame(value, examples)
-    scratch = map(_oracle_scratch, examples)
+function _oracle_frame(value, gradient_bank, inputs)
+    # The destination is already workspace-owned. Array inputs need storage
+    # only when an actual argument requires a layout conversion.
+    scratch = (gradient_bank, map(_oracle_scratch, inputs)...)
     _OracleFrame(scratch, scratch, value)
 end
 @noinline function _oracle_leaf!(model::F, frame::_OracleFrame{R}) where {F,R}
@@ -34,10 +36,26 @@ end
 _oracle_arg(scratch, arg) = arg
 _oracle_arg(scratch::AbstractArray, arg::AbstractArray) = _julia_argument!(scratch, arg)
 _oracle_arg(scratch::Union{NamedTuple,Tuple}, arg::Union{NamedTuple,Tuple}) = map(_oracle_arg, scratch, arg)
+
+_oracle_reserve(scratch, arg) = scratch
+function _oracle_reserve(scratch::AbstractArray, arg::AbstractArray)
+    typeof(scratch) === typeof(arg) && return scratch
+    axes(scratch) == axes(arg) ? scratch : similar(scratch, axes(arg))
+end
+_oracle_reserve(scratch::Union{NamedTuple,Tuple}, arg::Union{NamedTuple,Tuple}) = map(_oracle_reserve, scratch, arg)
+
+_oracle_args!(frame::_OracleFrame{R,A}, args::A) where {R,A} = args
+function _oracle_args!(frame::_OracleFrame{R,A}, args) where {R,A}
+    scratch = map(_oracle_reserve, frame.scratch, args)::A
+    frame.scratch = scratch
+    # Field assignment converts by default. Check the full ABI before the
+    # model sees the arguments, including scalar leaves inside tuple controls.
+    (first(args), map(_oracle_arg, Base.tail(scratch), Base.tail(args))...)::A
+end
 @inline _oracle_value!(oracle::F, frame, args...) where F = oracle(args...)
 @inline function _oracle_value!(oracle::_BoundJuliaOracle, frame, args...)
-    frame.args = map(_oracle_arg, frame.scratch, args)
     try
+        frame.args = _oracle_args!(frame, args)
         _oracle_leaf!(oracle.model, frame)
         return frame.value
     finally
@@ -223,8 +241,9 @@ function _julia_call!(p, kernel, outputs, inputs)
             throw(ArgumentError("gradient binding must produce (value, gradient array)"))
         g = pair ? :($(only(slots))[2]) : slots[2]
         frame = get!(p.preparations, (:oracle_frame, outputs, inputs)) do
-            examples = (proto[2], (p.prototypes[n] for n in inputs)...)
-            push!(p.oracle_frames, _oracle_frame(proto[1], examples))
+            bank = p.banks[p.locals[pair ? only(slots) : slots[2]]]
+            gradient_bank = pair ? bank[2] : bank
+            push!(p.oracle_frames, _oracle_frame(proto[1], gradient_bank, map(n -> p.prototypes[n], inputs)))
             length(p.oracle_frames)
         end
         call = :(_oracle_value!(oracle, ws.oracle_frames[$frame], $g, $(args...)))
