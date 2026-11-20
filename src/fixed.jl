@@ -105,6 +105,54 @@ end
     summary = _summarize(phase, step_size, divergences, count, estimate)
 end
 
+@kernel _fixed_warmup(key, sampling_key, model_position, control, window_length, segment_length,
+        n_draws, draws, log_densities, draw_index, warmup_index, window_index, phase, position,
+        gradient, logdensity, divergent, warmup_divergences, sampling_divergences, step_size,
+        inverse_mass, restarts, verdict, zero_jacobian) = begin
+    adapting = is_warming(phase)
+    sampling = is_sampling(phase)
+    active = is_active(phase)
+    ready = is_ready(phase)
+    round_length = segment_count(phase, warmup_index, window_length, draw_index, n_draws, segment_length)
+    window_end = last_warmup_step(warmup_index, window_length)
+    sampler_state = sampler_init(key, model_position, control, window_length, step_size, inverse_mass)
+    summary = summarize(phase, step_size, sampling_divergences, draw_index, model_position)
+
+    advance!() = begin
+        trace_count = 0
+        trace_start = draw_index
+        trace_transition_start = transitions
+        if active
+            for _ in 1:round_length
+                key, sampler_state, position, gradient, logdensity, divergent =
+                    sampler_step(key, sampler_state, control, adapting, window_end)
+                transitions = increment(transitions)
+                if adapting
+                    warmup_index = increment(warmup_index)
+                    warmup_divergences = count_divergent(warmup_divergences, divergent)
+                else
+                    (draws, log_densities, trace_prefix, trace_divergent, trace_count, draw_index,
+                        sampling_divergences, sample_moments, density_sum) =
+                        record_sample(draws, log_densities, trace_prefix, trace_divergent, trace_count,
+                            draw_index, n_draws, sampling_divergences, sample_moments, density_sum,
+                            position, logdensity, zero_jacobian, divergent)
+                end
+            end
+            phase = next_phase(phase, warmup_index, window_length, draw_index, n_draws)
+            if ready
+                step_size, inverse_mass = sampler_tuning(sampler_state)
+                model_position = position
+                key = sampling_key
+                window_index = 1
+            end
+        end
+    end
+
+    synchronize!() = begin
+        step_size, inverse_mass, phase = share_tuning(step_size, inverse_mass, n_draws)
+    end
+end
+
 """
     fixed_shared_method(; sampler_init, sampler_step, sampler_tuning, float_type=Float64)
 
@@ -133,55 +181,14 @@ function fixed_shared_method(; sampler_init::BlackBoxKernel, sampler_step::Black
         (steps=vector, metrics=Array{T,3}, draws=Vector{Int}))
     admission = kernel(_fixed_admission, (:result, :admitted, :active),
         (summaries=matrix, verdicts=matrix, settle=Bool, thresholds=vector))
-    sources = (:key, :sampling_key, :model_position, :control, :window_length, :segment_length,
-        :n_draws, :draws, :log_densities, :draw_index, :warmup_index, :window_index,
-        :phase, :position, :gradient, :logdensity, :divergent, :warmup_divergences,
-        :sampling_divergences, :step_size, :inverse_mass, :restarts, :verdict, :zero_jacobian)
-    ctx = MethodSource((;); quantities=Quantity.((sources..., STREAM_SOURCES...)))
-    flags = (; adapting=flag(_is_warming), sampling=flag(_is_sampling), active=flag(_fixed_active))
-    sampler = (; init=sampler_init, step=sampler_step, tuning=sampler_tuning)
-    @steps ctx begin
-        @derived begin
-            adapting = flags.adapting(phase)
-            sampling = flags.sampling(phase)
-            active = flags.active(phase)
-            ready = $ready(phase)
-            round_length = $length_kernel(phase, warmup_index, window_length, draw_index, n_draws, segment_length)
-            window_end = $at_end(warmup_index, window_length)
-            sampler_state = sampler.init(key, model_position, control, window_length, step_size, inverse_mass)
-            summary = $summary(phase, step_size, sampling_divergences, draw_index, model_position)
-        end
-    end
-    round = @steps ctx begin
-        trace_count = 0
-        trace_start = draw_index
-        trace_transition_start = transitions
-        if active
-            for _ in 1:round_length
-                key, sampler_state, position, gradient, logdensity, divergent =
-                    sampler.step(key, sampler_state, control, adapting, window_end)
-                transitions = stream.increment(transitions)
-                if adapting
-                    warmup_index = stream.increment(warmup_index)
-                    warmup_divergences = $count_divergent(warmup_divergences, divergent)
-                else
-                    (draws, log_densities, trace_prefix, trace_divergent, trace_count, draw_index,
-                        sampling_divergences, sample_moments, density_sum) =
-                        stream.record(draws, log_densities, trace_prefix, trace_divergent, trace_count,
-                            draw_index, n_draws, sampling_divergences, sample_moments, density_sum,
-                            position, logdensity, zero_jacobian, divergent)
-                end
-            end
-            phase = $boundary(phase, warmup_index, window_length, draw_index, n_draws)
-            if ready
-                step_size, inverse_mass = sampler.tuning(sampler_state)
-                model_position = position
-                key = sampling_key
-                window_index = 1
-            end
-        end
-    end
-    synchronize = @steps ctx ((step_size, inverse_mass, phase) = $share(step_size, inverse_mass, n_draws))
-    QuorumMethod(MethodSpec(method_graph(ctx), round), admission; summary=:summary, verdict=:verdict,
-        phases=CENTERING_PHASES, statuses=CENTERING_STATUSES, synchronize, synchronize_when=:ready)
+    bindings = (; sampler_init, sampler_step, sampler_tuning, count_divergent,
+        is_warming=flag(_is_warming), is_sampling=flag(_is_sampling), is_active=flag(_fixed_active),
+        is_ready=ready, segment_count=length_kernel, last_warmup_step=at_end,
+        next_phase=boundary, summarize=summary, share_tuning=share,
+        increment=stream.increment, record_sample=stream.record)
+    fields = (_fixed_warmup.inputs..., STREAM_SOURCES...)
+    ctx = MethodSource((;); quantities=Quantity.(fields))
+    round, sync = kernel_method(ctx, _fixed_warmup, (:advance!, :synchronize!); bindings)
+    QuorumMethod(round, admission; summary=:summary, verdict=:verdict,
+        phases=CENTERING_PHASES, statuses=CENTERING_STATUSES, synchronize=sync.body, synchronize_when=:ready)
 end
