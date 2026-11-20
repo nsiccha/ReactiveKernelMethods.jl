@@ -66,7 +66,18 @@ kb-jax-python benchmark/nuts/panel_jax.py candidate-panel.json --factory reactiv
 kb-jax-python benchmark/nuts/panel_work.py panel-work.json
 ```
 
-Both commands measure a single-chain Float64 executable on the selected JAX device.
+The following command checks bitwise CUDA agreement with GPU autotuning
+disabled for both BlackJAX and the generated sampler in the same process.
+
+```bash
+XLA_FLAGS=--xla_gpu_autotune_level=0 kb-jax-cuda-python test/blackjax_oracle.py --backend cuda --candidate reactive_nuts_candidate:kernel
+```
+
+With default autotuning, fresh compilations of BlackJAX itself selected
+different floating-point reductions and produced different low bits in an
+energy or acceptance diagnostic. The timing commands use the device defaults.
+
+The two `panel_jax.py` commands measure a single-chain Float64 executable on the selected JAX device.
 The factory accepts the same density, step size, inverse mass and maximum number of
 doublings as `blackjax.nuts`. It supplies `init(position)` and `step(key, state)`.
 The state exposes `position`; the info exposes `num_integration_steps` and `is_divergent`.
