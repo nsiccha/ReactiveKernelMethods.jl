@@ -2,6 +2,7 @@ module TestJuliaEmission
 
 using Test, Random
 using LinearAlgebra: Diagonal, dot
+using OffsetArrays: OffsetArray
 using ReactiveKernelMethods
 using ReactiveKernels: @kernel
 import ReactiveKernelMethods as R
@@ -206,6 +207,88 @@ end
     w2 = setup((q,c) -> error("fallback B"))
     @test typeof(w1) === typeof(w2)
     @test w1.driver === w2.driver && isempty(w1.kernels) && isempty(w2.kernels)
+    x = [2.,3.]
+    out = (nothing, similar(x))
+    good!(g,q,c) = (g .= c .* q; sum(g))
+    bad!(g,q,c) = (fill!(g, NaN); error("target failed"))
+    bound = bind_julia_oracle(w1, good!)
+    @test typeof(bound) === typeof(bind_julia_oracle(w2,bad!))
+    @test transition!(w1,out,bound,x,2.) == (10., [4.,6.])
+    @test warmbytes(w1,out,bound,(x,2.)) == 0
+    @test_throws ErrorException transition!(w1,out,bind_julia_oracle(w1,bad!),x,2.)
+    @test out[2] == [4.,6.]
+    @test_throws TypeError transition!(w1,out,bind_julia_oracle(w1,(args...)->1f0),x,2.)
+    @test transition!(w1,out,bound,view(x,2:-1:1),3.) == (15.,[9.,6.])
+    @test w1.oracle_frames[1].args === w1.oracle_frames[1].scratch
+    @test w1.oracle_frames[1] !== w2.oracle_frames[1]
+end
+
+@testset "bound oracle rejects changed intermediate types before calling the model" begin
+    kernel = box(:eval, identity)
+    q = [3.]
+    proto = (; q, c=0., v=0., g=zeros(1))
+    method = MethodSpec(sources(keys(proto)...), Sequence(SetValue(:c, 2),
+        Transition((:v, :g), kernel, (:q, :c))))
+    program = resolve_method(method; valid=keys(proto), outputs=(:v, :g))
+    ws = prepare_julia(program, proto; gradient=:eval)
+    calls = Ref(0)
+    function oracle!(g, x, c)
+        calls[] += 1
+        copyto!(g, x)
+        c isa Int ? 9.0 : 7.0
+    end
+    dest = (nothing, [-1.])
+    @test transition!(ws, dest, oracle!, values(proto)...) == (9., q)
+    dest[2] .= -1
+    @test_throws TypeError transition!(ws, dest, bind_julia_oracle(ws, oracle!), values(proto)...)
+    @test calls[] == 1 && dest[2] == [-1.]
+    @test only(ws.oracle_frames).args === only(ws.oracle_frames).scratch
+end
+
+@testset "bound control retains its declared axes" begin
+    target = box(:eval, identity)
+    c = OffsetArray([2., 3., 4.], -1:1)
+    q = [2.]
+    program = R.ResolvedMethod(sources(:q, :c, :v, :g), (:q, :c), (:v, :g),
+        sequence(R.ResolvedCall((:v, :g), target, (:q, :c))))
+    ws = prepare_julia(program, (; q, c, v=0., g=q); gradient=:eval)
+    oracle!(g, x, c) = (g .= x .* c[-1]; sum(g))
+    out = (nothing, similar(q))
+    @test transition!(ws, out, oracle!, q, c) == (4., [4.])
+    bound = bind_julia_oracle(ws, oracle!)
+    @test transition!(ws, out, bound, q, c) == (4., [4.])
+    @test warmbytes(ws, out, bound, (q, c)) == 0
+end
+
+@testset "bound array controls allocate copy storage on first incompatible layout" begin
+    target = box(:eval, identity)
+    graph = MethodGraph([Quantity(:q), Quantity(:c), Quantity(:v), Quantity(:g),
+        Quantity(:pair, (:q, :c), target)])
+    method = MethodSpec(graph, Sequence(Materialize(:pair), Transition((:v, :g), target, (:q, :c))))
+    program = resolve_method(method; valid=(:q, :c, :v, :g), outputs=(:pair, :v, :g))
+    q = [2., 3.]
+    control = reshape(collect(1.:256^2), 256, 256)
+    proto = (; q, c=(; mass=control), v=0., g=q, pair=(0., q))
+    ws = prepare_julia(program, proto; gradient=:eval)
+    inputs(c) = map(n -> n === :c ? (; mass=c) : proto[n], program.inputs)
+    dest = ((nothing, similar(q)), nothing, similar(q))
+    oracle!(g, x, c) = (g .= x .* c.mass[1,1]; sum(g))
+    @test length(ws.oracle_frames) == 2
+    @test Base.summarysize(ws) < sizeof(control)
+    args = inputs(control)
+    @test transition!(ws, dest, oracle!, args...)[2] == 5.
+    bound = bind_julia_oracle(ws, oracle!)
+    @test transition!(ws, dest, bound, args...)[2] == 5.
+    @test warmbytes(ws, dest, bound, args) == 0
+    @test Base.summarysize(ws) < sizeof(control)
+
+    rev = view(control, size(control, 1):-1:1, :)
+    args = inputs(rev)
+    @test transition!(ws, dest, bound, args...)[2] == 5 * rev[1,1]
+    buffers = map(f -> f.scratch[end].mass, ws.oracle_frames)
+    @test all(b -> b == rev && !Base.mightalias(b, control), buffers)
+    @test warmbytes(ws, dest, bound, args) == 0
+    @test map(f -> f.scratch[end].mass, ws.oracle_frames) === buffers
 end
 
 @testset "keyed momentum fills caller storage for diagonal and dense metrics" begin
