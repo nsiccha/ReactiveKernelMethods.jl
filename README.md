@@ -90,6 +90,17 @@ once. `resolved_inputs(template, (; key, position, logdensity, gradient))`
 replaces those four fields and borrows the other values in signature order.
 Pass the result as `transition!(workspace, destinations, oracle!; inputs=args)`.
 
+From 0.1.7, a downstream package can train this Julia sampler once and use it
+with new callable types. Bind each model with
+`bound = bind_julia_oracle(workspace, oracle!)` and pass `bound` to
+`transition!`. Keep the model out of the control and workspace types. Supply
+fresh or recomputed density and gradient inputs when changing the target.
+The [downstream package fixture](test/precompile_consumer/RKMSamplerConsumer/src/RKMSamplerConsumer.jl)
+shows the two top-level precompile workloads. The first prepares the kernel
+methods. The second prepares a workspace and runs the transition with a
+stand-in target. Load the dependencies used in deployment before training,
+and check the first call in a fresh process with the actual model stack.
+
 Generate the BlackJAX-rule JAX modules in a directory of your choice with
 `julia --project=. examples/emit_nuts.jl /tmp/rkm-nuts`. Add that directory
 and this checkout's `python` directory to `PYTHONPATH`.
