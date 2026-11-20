@@ -32,6 +32,10 @@ _source_names(s, ns::Tuple) = Tuple(v for n in ns for v in _source_names(s,n))
 function _source_recipe(s, derived, dest, kernel, inputs)
     outputs = _source_names(s,dest)
     deps = _source_names(s,inputs)
+    if kernel isa PureKernel && isnothing(kernel.types) && all(n -> haskey(s.types,n),deps)
+        types = NamedTuple{kernel.have}(map(n -> s.types[n],deps))
+        kernel = PureKernel(kernel.spec, kernel.prepared, kernel.have, kernel.want, types)
+    end
     if derived
         name = only(outputs)
         i = s.index[name]
@@ -160,7 +164,7 @@ function _src_steps(ctx,x,line; derived=false)
                 push!(stmts,_src_steps(ctx,child,line;derived))
             end
         end
-        return _src_call(:Sequence,stmts...)
+        return length(stmts) == 1 ? only(stmts) : _src_call(:Sequence,stmts...)
     elseif x.head === :$
         return only(x.args)
     elseif x.head === :(=)
@@ -172,6 +176,10 @@ function _src_steps(ctx,x,line; derived=false)
         return _src_steps(ctx,last(x.args),line;derived=true)
     elseif x.head in (:if,:elseif,:while)
         cond=x.args[1]
+        if Meta.isexpr(cond,:block)
+            items = filter(y -> !(y isa LineNumberNode),cond.args)
+            length(items) == 1 && (cond = only(items))
+        end
         yes=_src_steps(ctx,x.args[2],line;derived)
         no=length(x.args)==3 ? _src_steps(ctx,x.args[3],line;derived) : _src_call(:Sequence)
         if x.head !== :while
