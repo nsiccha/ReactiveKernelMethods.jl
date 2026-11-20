@@ -144,9 +144,34 @@ function _emit_kernel(out, op::_IndexedStorage{D}, id; rk_options...) where D
         println(out, "    return array[selection] if n else jnp.zeros(shape, dtype=array.dtype)")
     end
 end
+# A Julia Cholesky owns a packed LAPACK array and an orientation flag. At
+# the JAX boundary its value is the lower triangle L of A = L*L'. Choose
+# these operations by the function and operand types in the selected RK cut.
+@kernel _jax_dense_cholesky(matrix) = begin
+    lower = oftype.(matrix, ReactiveKernels.rk_cholesky_lower(matrix))
+end
+@kernel _jax_factor_logdet(lower) = begin
+    result = 2 * sum(log.(LinearAlgebra.diag(lower)))
+end
+
 function _emit_kernel(out, kernel::PureKernel, id; rk_options...)
-    source = ReactiveKernels.jax_source(kernel.spec; have=kernel.have, want=kernel.want,
-        types=_port_types(kernel.types), rk_options...)
+    types = _port_types(kernel.types)
+    op = _factor_operation(kernel, types)
+    if op === :solve
+        # RK has a lower-triangular solve. JAX's Cholesky solve applies both
+        # triangular substitutions directly to a vector or a matrix RHS.
+        println(out, "def _kernel_$id(lower, rhs):\n    import jax.scipy.linalg as linalg\n    return linalg.cho_solve((lower, True), rhs)\n")
+        return
+    end
+    source = if op === :factor
+        ReactiveKernels.jax_source(_jax_dense_cholesky; have=(:matrix,), want=:lower,
+            types=(matrix=only(types),), rk_options...)
+    elseif op === :logdet
+        ReactiveKernels.jax_source(_jax_factor_logdet; have=(:lower,), want=:result,
+            types=(lower=Matrix{eltype(only(types))},), rk_options...)
+    else
+        ReactiveKernels.jax_source(kernel.spec; have=kernel.have, want=kernel.want, types, rk_options...)
+    end
     text = sprint(io -> write(io, source))
     println(out, "def _build_kernel_$id():")
     for line in split(text, '\n')

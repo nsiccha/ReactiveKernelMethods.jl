@@ -71,3 +71,43 @@ end
 PureKernel(spec; have, want, types=nothing) = PureKernel(spec,
     prepare(spec; have=have, want=want), Tuple(have), want, types)
 invoke_kernel(k::PureKernel, args...) = k.prepared(args...)
+
+const _DenseCholesky = LinearAlgebra.Cholesky{T,Matrix{T}} where {T<:Union{Float32,Float64}}
+
+# RK retains a module-qualified call in a source closure. Resolve only a
+# direct qualified callee with exactly the declared positional operands.
+function _direct_operator(recipe)
+    source = recipe.source
+    Meta.isexpr(source, :call) || return recipe.op
+    callee = first(source.args)
+    Meta.isexpr(callee, :., 2) || return recipe.op
+    owner, name = callee.args
+    owner isa Symbol && name isa QuoteNode && name.value isa Symbol || return recipe.op
+    Tuple(source.args[2:end]) == map(v -> v.name, recipe.inputs) || return recipe.op
+    hasproperty(recipe.op, :mod) || return recipe.op
+    scope = recipe.op.mod
+    isdefined(scope, owner) || return recipe.op
+    mod = getglobal(scope, owner)
+    mod isa Module && isdefined(mod, name.value) ? getglobal(mod, name.value) : recipe.op
+end
+
+# Require the actual numerical function and the same ordered ports as the
+# whole selected cut. An unrelated call or a compound RK recipe uses RK.
+function _factor_operation(kernel, types)
+    types isa Union{NamedTuple,Tuple} || return nothing
+    recipes = kernel.spec.graph.recipes
+    length(recipes) == 1 || return nothing
+    recipe = only(recipes)
+    kernel.have == map(v -> v.name, recipe.inputs) || return nothing
+    length(recipe.outputs) == 1 && kernel.want === only(recipe.outputs).name || return nothing
+    op = _direct_operator(recipe)
+    if op === LinearAlgebra.cholesky && length(types) == 1 && only(types) <: Matrix{<:Union{Float32,Float64}}
+        return :factor
+    elseif op === LinearAlgebra.logdet && length(types) == 1 && only(types) <: _DenseCholesky
+        return :logdet
+    elseif op === (\) && length(types) == 2 && first(types) <: _DenseCholesky
+        T = eltype(first(types))
+        last(types) <: Union{Vector{T},Matrix{T}} && return :solve
+    end
+    nothing
+end
