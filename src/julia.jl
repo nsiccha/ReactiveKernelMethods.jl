@@ -1,12 +1,13 @@
 # The planner and its dictionaries exist only during preparation. The generated
 # driver has ordinary Julia locals, control flow and statically indexed fields.
-mutable struct JuliaWorkspace{F,B,K,I,O,A}
+mutable struct JuliaWorkspace{F,B,K,I,O,A,V}
     const driver::F
     const banks::B
     const kernels::K
     const inputs::I
     const outputs::O
     const oracle_frames::A
+    const validate::V
 end
 
 # The sampler and frame type depend on the numerical ABI. Only the dispatched
@@ -199,6 +200,25 @@ function _julia_argument!(bank::AbstractArray, x::AbstractArray)
 end
 _julia_argument!(bank::_JuliaProduct, x::_JuliaProduct) = map(_julia_argument!, bank, x)
 
+# Keep authored names in the executable driver. Internal fields, Julia keywords
+# and collisions with the driver's own bindings receive stable local names.
+function _julia_identifier(name)
+    text = replace(String(name), r"[^\p{L}\p{N}_]+" => "_")
+    text = strip(text, '_')
+    isempty(text) && return :value
+    Base.isidentifier(text) && !Base.isoperator(Symbol(text)) ? Symbol(text) : Symbol(:value_,text)
+end
+function _julia_fresh!(used,name)
+    candidate = name
+    index = 1
+    while candidate in used
+        index += 1
+        candidate = Symbol(name,"_",index)
+    end
+    push!(used,candidate)
+    candidate
+end
+
 mutable struct _JuliaPlan
     graph::MethodGraph
     prototypes::NamedTuple
@@ -209,19 +229,40 @@ mutable struct _JuliaPlan
     locals::Dict{Symbol,Int}
     kernel_inputs::Set{Symbol}
     oracle_frames::Vector{Any}
+    fields::Dict{Symbol,Symbol}
+    used::Set{Symbol}
+    buffers::Dict{Tuple{Symbol,Bool},Symbol}
+    kernel_names::Vector{Symbol}
+    prepared::Dict{Any,Any}
+    iteration::Symbol
+    repeat_bound::Symbol
 end
 
-_julia_value(p, name) = Symbol(:quantity_, p.graph.index[name])
+function _JuliaPlan(graph, prototypes, gradient)
+    used = Set((:ws,:out,:oracle,:args,:results,:nothing,:missing,Symbol("true"),Symbol("false"),
+                :length,:throw,:Val,:iszero,:first,:typeof,:Base,:LinearAlgebra,:_julia_argument!,
+                :_julia_store!,:_oracle_value!,:_repeat_count,:_julia_results!,:_julia_outputs!))
+    names = Dict{Symbol,Symbol}()
+    # Original Julia identifiers win over compiler-generated names.
+    for q in sort(graph.quantities;by=q -> _julia_identifier(q.name) != q.name)
+        names[q.name] = _julia_fresh!(used,_julia_identifier(q.name))
+    end
+    _JuliaPlan(graph,prototypes,gradient,Any[],Any[],Dict(),Dict(),Set{Symbol}(),Any[],
+               names,used,Dict(),Symbol[],Dict(),_julia_fresh!(used,:iteration),_julia_fresh!(used,:count))
+end
+
+_julia_value(p,name) = p.fields[name]
 
 function _julia_bank!(p, name, spare)
-    id = p.graph.index[name]
-    localname = Symbol(spare ? :spare_ : :bank_, id)
-    get!(p.locals, localname) do
-        push!(p.banks, _julia_buffer(p.prototypes[name]))
-        length(p.banks)
+    get!(p.buffers,(name,spare)) do
+        localname = _julia_fresh!(p.used,Symbol(p.fields[name],spare ? "_spare" : "_buffer"))
+        push!(p.banks,_julia_buffer(p.prototypes[name]))
+        p.locals[localname] = length(p.banks)
+        localname
     end
-    localname
 end
+
+include("julia_math.jl")
 
 function _julia_example!(p, name)
     example = p.prototypes[name]
@@ -254,26 +295,44 @@ function _julia_writes!(p, outputs, inputs)
     slots, rotations
 end
 
+@inline function _julia_results!(buffers::NTuple{N,Any}, values) where N
+    values isa Tuple && length(values) == N || throw(DimensionMismatch("Julia transition result arity"))
+    map(_julia_store!,buffers,values)
+end
+
 function _julia_publish(p, outputs, result, slots, rotations)
     length(unique(outputs)) == length(outputs) || throw(ArgumentError("duplicate Julia publication"))
-    writes = Expr[]
-    for (i, (name, slot)) in enumerate(zip(outputs, slots))
-        push!(writes, :($(_julia_value(p, name)) = _julia_store!($slot, results[$i])))
+    fields = map(name -> _julia_value(p,name),outputs)
+    write = if length(outputs) == 1
+        :($(only(fields)) = _julia_store!($(only(slots)),$result))
+    else
+        :($(Expr(:tuple,fields...)) = _julia_results!(($(slots...),),$result))
     end
-    quote
-        results = $result
-        results isa Tuple && length(results) == $(length(outputs)) ||
-            throw(DimensionMismatch("Julia transition result arity"))
-        $(writes...)
-        $(rotations...)
-    end
+    Expr(:block,write,rotations...)
 end
 
 function _julia_code!(p, x::ResolvedPublish)
     length(x.destinations) == length(x.sources) || throw(DimensionMismatch("parallel publication"))
-    result = Expr(:tuple, (_julia_value(p, n) for n in x.sources)...)
-    slots, rotations = _julia_writes!(p, x.destinations, x.sources)
-    _julia_publish(p, x.destinations, result, slots, rotations)
+    if length(x.sources) == 1
+        source = only(x.sources)
+        dest = only(x.destinations)
+        value = _julia_value(p,source)
+        target = _julia_value(p,dest)
+        dest === source && return :(nothing)
+        # Scalar/immutable copies need no storage.
+        if !_julia_has_array(p.prototypes[dest])
+            !_julia_has_array(p.prototypes[source]) && return :($target = $value)
+            return :($target = _julia_store!(nothing,$value))
+        end
+        return :($target = _julia_store!($(_julia_bank!(p,dest,false)),$value))
+    end
+    slots, rotations = _julia_writes!(p,x.destinations,x.sources)
+    values = map(x.sources,slots) do source,slot
+        value = _julia_value(p,source)
+        isnothing(slot) && !_julia_has_array(p.prototypes[source]) ? value : :(_julia_store!($slot,$value))
+    end
+    lhs = Expr(:tuple,(_julia_value(p,n) for n in x.destinations)...)
+    Expr(:block,:($lhs = $(Expr(:tuple,values...))),rotations...)
 end
 
 # MutatingFunctions' generic cached \ factors its left operand with LU.
@@ -301,6 +360,16 @@ function _julia_call!(p, kernel, outputs, inputs)
     reuse = !gradient && binding !== nothing && binding.reuse_first && !isempty(inputs)
     reuse && !(length(outputs) == 1 && p.prototypes[only(outputs)] isa AbstractArray) &&
         throw(ArgumentError("reuse_first requires a single array result"))
+    prepared = if kernel isa PureKernel && isnothing(binding)
+        get!(p.prepared,(kernel,inputs)) do
+            examples = map(n -> _julia_example!(p,n),inputs)
+            ReactiveKernels.prepare_nonallocating(kernel.prepared,examples...)
+        end
+    end
+    if !isnothing(prepared) && length(outputs) == 1
+        math = _julia_math(p,prepared,inputs,only(outputs))
+        isnothing(math) || return math
+    end
     slots, rotations = _julia_writes!(p, outputs, reuse ? Base.tail(inputs) : inputs)
     if gradient
         # One tuple-valued recipe or a transition publishing its two components.
@@ -317,32 +386,33 @@ function _julia_call!(p, kernel, outputs, inputs)
         end
         call = :(_oracle_value!(oracle, ws.oracle_frames[$frame], $g, $(args...)))
         scalar = :($call::$(typeof(proto[1])))
-        result = pair ? :((($scalar, $g),)) : :(($scalar, $g))
+        result = :(($scalar, $g))
     else
         into = binding !== nothing && binding.into! !== nothing
         index = get!(p.preparations, (kernel, inputs)) do
-            f = if kernel isa PureKernel && !into
-                examples = map(n -> _julia_example!(p, n), inputs)
-                ReactiveKernels.prepare_nonallocating(kernel.prepared, examples...)
+            f = if !isnothing(prepared)
+                prepared
             elseif into && binding.into! isa _PrepareInto
                 binding.into!.factory((p.prototypes[n] for n in inputs)...)
             else
                 into ? binding.into! : binding.callable
             end
+            stem = kernel isa BlackBoxKernel ? kernel.name : Symbol("compute_",join((_julia_value(p,n) for n in outputs),"_"))
+            push!(p.kernel_names,_julia_fresh!(Set(p.kernel_names),_julia_identifier(stem)))
             push!(p.kernels, f)
             length(p.kernels)
         end
-        f = :(ws.kernels[$index])
+        f = :(ws.kernels.$(p.kernel_names[index]))
         if into && length(outputs) == 1 && p.prototypes[only(outputs)] isa AbstractArray
             dest = only(slots)
             result = :(begin
                 $f($dest, $(args...))
-                ($dest,)
+                $dest
             end)
         else
             dest = length(outputs) == 1 ? only(slots) : Expr(:tuple, slots...)
             call = into ? :($f($dest, $(args...))) : :($f($(args...)))
-            result = length(outputs) == 1 ? :(($call,)) : call
+            result = call
         end
     end
     _julia_publish(p, outputs, result, slots, rotations)
@@ -362,23 +432,25 @@ function _julia_index(p, name, value)
     isnothing(name) ? nothing : :($(_julia_value(p, name)) = $value)
 end
 function _julia_code!(p, x::ResolvedRepeat)
+    iteration = p.iteration
     quote
-        for iteration in 1:_repeat_count($(_julia_value(p, x.count)))
-            $(_julia_index(p, x.index, :iteration))
+        for $iteration in 1:_repeat_count($(_julia_value(p, x.count)))
+            $(_julia_index(p, x.index, iteration))
             $(_julia_code!(p, x.body))
         end
     end
 end
 function _julia_code!(p, x::ResolvedPeelRepeat)
+    count,iteration = p.repeat_bound,p.iteration
     quote
-        let count = _repeat_count($(_julia_value(p, x.count)))
-            if iszero(count)
+        let $count = _repeat_count($(_julia_value(p, x.count)))
+            if iszero($count)
                 $(_julia_code!(p, x.empty))
             else
-                $(_julia_index(p, x.index, :(first(1:count))))
+                $(_julia_index(p, x.index, :(first(1:$count))))
                 $(_julia_code!(p, x.first))
-                for iteration in 2:count
-                    $(_julia_index(p, x.index, :iteration))
+                for $iteration in 2:$count
+                    $(_julia_index(p, x.index, iteration))
                     $(_julia_code!(p, x.body))
                 end
                 $(_julia_code!(p, x.finish))
@@ -412,6 +484,43 @@ function _julia_array_refs!(refs, value, expr)
     refs
 end
 
+@generated function _julia_outputs!(layouts::NTuple{N,Any}, destinations, values) where N
+    checks = [:(_julia_check(layouts[$i],values[$i],false)) for i in 1:N]
+    results = [:(_julia_store!(destinations[$i],values[$i])) for i in 1:N]
+    Expr(:block,checks...,Expr(:tuple,results...))
+end
+
+# Flatten straight-line regions, preserving the scopes of loops and branches.
+function _julia_compact(x)
+    x isa Expr || return x
+    x.head === :quote && return x
+    args = Any[]
+    for arg in x.args
+        arg isa LineNumberNode && continue
+        child = _julia_compact(arg)
+        if x.head === :block && Meta.isexpr(child,:block)
+            append!(args,child.args)
+        elseif x.head !== :block || !(child in (nothing,:nothing))
+            push!(args,child)
+        end
+    end
+    if x.head === :if && length(args)==3 && Meta.isexpr(args[3],:block,0)
+        pop!(args)
+    end
+    Expr(x.head,args...)
+end
+
+function _julia_assigned!(seen, nested, x, inner=false)
+    x isa Expr || return
+    if x.head === :(=)
+        lhs = first(x.args)
+        names = Meta.isexpr(lhs,:tuple) ? lhs.args : (lhs,)
+        union!(inner ? nested : seen,(n for n in names if n isa Symbol))
+    end
+    scope = inner || x.head in (:while,:for,:let)
+    foreach(a -> _julia_assigned!(seen,nested,a,scope),x.args)
+end
+
 """
     prepare_julia(program::ResolvedMethod, prototypes; gradient=nothing)
 
@@ -423,33 +532,37 @@ execution time. Each concurrent caller needs its own preparation.
 """
 function prepare_julia(program::ResolvedMethod, prototypes::NamedTuple; gradient::Union{Symbol,Nothing}=nothing)
     isempty(program.graph.implicit) || (prototypes = merge((; program.graph.implicit...), prototypes))
-    p = _JuliaPlan(program.graph, prototypes, gradient, Any[], Any[], Dict(), Dict(), Set{Symbol}(), Any[])
+    p = _JuliaPlan(program.graph,prototypes,gradient)
     body = _julia_code!(p, program.body)
     setup = Expr[]
+    input_loads = Expr[]
     sources = Expr[]
     destinations = Expr[]
-    checkresults = Expr[]
-    results = Expr[]
+    results = Symbol[]
     # Explicit locals make a definition in a loop available on its exit.
-    variables = Expr(:local, (_julia_value(p, q.name) for q in p.graph.quantities)...)
+    visible = Set(_julia_value(p,n) for n in program.inputs)
+    nested = Set{Symbol}()
+    _julia_assigned!(visible,nested,body)
+    declarations = [_julia_value(p,q.name) for q in p.graph.quantities if
+        _julia_value(p,q.name) in nested && _julia_value(p,q.name) ∉ visible]
+    variables = isempty(declarations) ? nothing : Expr(:local,declarations...)
     for (i, name) in enumerate(program.inputs)
         value = _julia_value(p, name)
         arg = :(args[$i])
         push!(setup, :(_julia_check(ws.inputs[$i], $arg, false)))
         if name in p.kernel_inputs
             bank = _julia_bank!(p, name, false)
-            push!(setup, :($value = _julia_argument!($bank, $arg)))
+            push!(input_loads, :($value = _julia_argument!($bank, $arg)))
         else
-            push!(setup, :($value = $arg))
+            push!(input_loads, :($value = $arg))
         end
         _julia_array_refs!(sources, prototypes[name], arg)
     end
     for (i, name) in enumerate(program.outputs)
         dest = :(out[$i])
         push!(setup, :(_julia_check(ws.outputs[$i], $dest, true)))
-        push!(checkresults, :(_julia_check(ws.outputs[$i], $(_julia_value(p, name)), false)))
         _julia_array_refs!(destinations, prototypes[name], dest)
-        push!(results, :(_julia_store!($dest, $(_julia_value(p, name)))))
+        push!(results, _julia_value(p,name))
     end
     for (i, dest) in enumerate(destinations)
         for other in (sources..., destinations[1:i-1]...)
@@ -457,21 +570,27 @@ function prepare_julia(program::ResolvedMethod, prototypes::NamedTuple; gradient
                 throw(ArgumentError("Julia transition destinations must be disjoint from inputs and one another"))))
         end
     end
-    loadbank = [:(local $k = ws.banks[$v]) for (k, v) in sort!(collect(p.locals); by=last)]
-    driver = :(function (ws, out, oracle, args)
+    keys_by_pos = Tuple(sort!(collect(keys(p.locals));by=k->p.locals[k]))
+    loadbank = [:(local $k = ws.banks.$k) for k in keys_by_pos]
+    validator = :(function (ws,out,args)
         length(args) == $(length(program.inputs)) || throw(ArgumentError("Julia transition input arity"))
         length(out) == $(length(results)) || throw(ArgumentError("Julia transition output arity"))
+        $(setup...)
+        nothing
+    end)
+    driver = :(function (ws, out, oracle, args)
+        ws.validate(ws,out,args)
         $variables
         $(loadbank...)
-        $(setup...)
+        $(input_loads...)
         $body
-        $(checkresults...)
-        return ($(results...),)
+        return _julia_outputs!(ws.outputs,out,($(results...),))
     end)
-    f = RuntimeGeneratedFunctions.@RuntimeGeneratedFunction(driver)
+    f = RuntimeGeneratedFunctions.@RuntimeGeneratedFunction(_julia_compact(driver))
+    validate = RuntimeGeneratedFunctions.@RuntimeGeneratedFunction(validator)
     layouts(names) = map(n -> _julia_layout(prototypes[n]), names)
-    JuliaWorkspace(f, Tuple(p.banks), Tuple(p.kernels), layouts(program.inputs), layouts(program.outputs),
-        Tuple(p.oracle_frames))
+    JuliaWorkspace(f,NamedTuple{keys_by_pos}(Tuple(p.banks)),NamedTuple{Tuple(p.kernel_names)}(Tuple(p.kernels)),
+        layouts(program.inputs),layouts(program.outputs),Tuple(p.oracle_frames),validate)
 end
 
 """

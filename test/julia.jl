@@ -19,6 +19,40 @@ function ordered_bytes(ws, out, oracle::F, args::T) where {F,T}
     @allocated transition!(ws, out, oracle; inputs=args)
 end
 
+@kernel momentum_step(p, dt, g) = begin
+    updated = p .+ dt .* g
+end
+@kernel scalar_sum(a,b) = begin
+    total = a + b
+end
+
+@testset "The native driver executes named state arithmetic" begin
+    kick = PureKernel(momentum_step;have=(:p,:dt,:g),want=:updated)
+    names = (:momentum,:dt,:gradient,:momentum_buffer)
+    graph = sources(names...)
+    method = R.ResolvedMethod(graph,names,(:momentum,:momentum_buffer),
+        sequence(R.ResolvedCall((:momentum,),kick,(:momentum,:dt,:gradient))))
+    p,g = [1.0,2.0],[4.0,8.0]
+    ws = prepare_julia(method,(momentum=p,dt=0.25,gradient=g,momentum_buffer=11))
+    source = string(julia_expr(ws))
+    @test occursin("momentum .+ dt .* gradient",source)
+    @test isempty(ws.kernels)
+    @test !occursin("quantity_",source)
+    out,args = (similar(p),nothing),(p,0.25,g,11)
+    @test transition!(ws,out,nothing;inputs=args) == ([2.0,4.0],11)
+    @test p == [1.0,2.0]
+    @test ordered_bytes(ws,out,nothing,args) == 0
+
+    # A user quantity can shadow a compiler argument and two distinct field
+    # names can have the same spelling after conversion to Julia identifiers.
+    keys = (:ws,Symbol("a-b"),:a_b)
+    scalar = PureKernel(scalar_sum;have=(:a,:b),want=:total)
+    method = R.ResolvedMethod(sources(keys...),keys,keys,
+        sequence(R.ResolvedCall((:ws,),scalar,(Symbol("a-b"),:a_b))))
+    ws = prepare_julia(method,NamedTuple{keys}((0,2,5)))
+    @test transition!(ws,(nothing,nothing,nothing),nothing,0,2,5) == (7,2,5)
+end
+
 @testset "peeled repeat captures count and publishes the correct exit" begin
     graph = sources(:n,:i,:x,:mark)
     record = R.ResolvedCall((:x,), box(:visit, (x,i) -> 10x+i), (:x,:i))
@@ -75,7 +109,7 @@ end
     q = [1.,2.,5.]
     examples = (;q,a=q,b=q,c=q)
     ws1, ws2 = prepare_julia(method, examples), prepare_julia(method, examples)
-    @test ws1.kernels[1] !== ws2.kernels[1]
+    @test !isempty(ws1.banks) && all(a !== b for (a,b) in zip(ws1.banks,ws2.banks))
     outs() = ntuple(_ -> similar(q), 4)
     out1, out2 = outs(), outs()
     @test transition!(ws1, out1, nothing, q) == (q .+ 1,q,q .+ 2,q)
