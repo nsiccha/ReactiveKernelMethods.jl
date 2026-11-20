@@ -22,6 +22,7 @@ function _demand!(s, name)
     fact = s.valid[i]
     fact === true && return
     fact isa _ValidityJoin && throw(_PathDependentRead(name, fact))
+    isnothing(s.graph.quantities[i].kernel) && throw(ArgumentError("local $name is read before assignment"))
     for dep in s.graph.quantities[i].dependencies
         _demand!(s, dep)
     end
@@ -202,14 +203,14 @@ kernel runs during resolution. Pass the corresponding values to
 [`run_resolved`](@ref). A loop that cannot be scheduled statically raises an
 `ArgumentError` naming the demand and the loop.
 """
-function resolve_method(method::MethodSpec; valid::Tuple{Vararg{Symbol}}, outputs::Tuple{Vararg{Symbol}})
+function resolve_method(method::MethodSpec; valid::Tuple{Vararg{Symbol}}, outputs::Tuple{Vararg{Symbol}}, locals=())
     graph = method.graph
     foreach(n -> _require_quantity(graph, n), valid)
     foreach(n -> _require_quantity(graph, n), outputs)
     allunique(valid) || throw(ArgumentError("duplicate quantity in valid inputs"))
     supplied = Set(valid)
     for q in graph.quantities
-        q.kernel === nothing && q.name ∉ supplied && throw(ArgumentError("missing source quantity $(q.name)"))
+        q.kernel === nothing && q.name ∉ supplied && q.name ∉ locals && throw(ArgumentError("missing source quantity $(q.name)"))
     end
     facts = _ValidityFact[q.name in supplied for q in graph.quantities]
     invocation = Sequence(method.body, Materialize.(outputs)...)

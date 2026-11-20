@@ -1,0 +1,168 @@
+module TestStandardMHandHMC
+using Test, Random, LinearAlgebra, ReactiveKernelMethods
+using ReactiveKernels: @kernel
+
+@kernel gaussian_target(x::Vector{Float64}, control) = begin
+    value = -dot(x,x)/2
+    score = .-x
+    return value,score
+end
+
+# Direct separable-Hamiltonian reference, independent of both RKM emitters.
+function hmc_reference(q0, p0, metric, eps, n, u)
+    q, p = copy(q0), copy(p0)
+    velocity(p) = metric isa AbstractVector ? metric .* p : metric * p
+    energy(q,p) = (dot(q,q) + dot(p,velocity(p))) / 2
+    H0 = energy(q,p)
+    for _ in 1:n
+        p .-= (eps/2) .* q
+        q .+= eps .* velocity(p)
+        p .-= (eps/2) .* q
+    end
+    error = energy(q,p) - H0
+    loga = min(zero(error), -error)
+    accept = log(u) < loga
+    kept = accept ? q : q0
+    (; position=kept, logdensity=-dot(kept,kept)/2, gradient=-kept,
+        accepted=accept, log_acceptance=loga, energy_error=error)
+end
+
+@testset "Metropolis proposal density, support and retained caches" begin
+    for T in (Float32, Float64)
+        calls = Ref(0)
+        function density(x,c)
+            first(x) < 0 && error("density evaluated outside support")
+            calls[] += 1
+            -dot(x,x)/2
+        end
+        support(x,c) = first(x) >= 0
+        # Independent N(1,1) proposals. q(old|new)/q(new|old) is generally asymmetric.
+        function independent(old,z,scale,c)
+            candidate = one(T) .+ z
+            candidate, (sum(abs2,candidate .- 1) - sum(abs2,old .- 1))/2
+        end
+        q = T[1]
+        cached = density(q,())
+        m = metropolis_hastings(density; position=q, noise=T[0], uniform=T(.5),
+            proposal=independent, in_support=support, cached_logdensity=cached)
+        p = prepare_julia(m)
+        for z in (T[-3],T[2],T[-.5]), u in T[0,.99], evaluate in (run!,transition!)
+            old = copy(q)
+            candidate = 1 .+ z
+            loga = first(candidate)<0 ? T(-Inf) : min(zero(T),T(1)-first(candidate))
+            keep = log(u) < loga
+            calls[] = 0
+            result = evaluate(evaluate === run! ? m : p; noise=z, uniform=u)
+            @test result.position == (keep ? candidate : old)
+            @test result.accepted == keep
+            @test result.logdensity == -dot(result.position,result.position)/2
+            @test result.log_acceptance ≈ loga
+            @test calls[] == (first(candidate) < 0 ? 0 : 1)
+            @test q == old
+        end
+        @test_throws ArgumentError transition!(p;position=T[2])
+        @test_throws ArgumentError run!(m;uniform=one(T))
+        rwm = metropolis_hastings(density; position=q, scale=.25, cached_logdensity=cached)
+        r = prepare_julia(rwm)
+        a = transition!(r,Xoshiro(831))
+        b = run!(rwm,Xoshiro(831))
+        @test a == b
+        @test_throws ArgumentError transition!(r;noise=T[-1])
+    end
+end
+
+@testset "Hamiltonian trajectory, target call schedule and zero-trip exit" begin
+    for T in (Float32,Float64), A in (T[1.0,.75], T[1.0 .2; .2 .75]), cached in (false,true)
+        calls = Ref(0)
+        target(q,c) = (calls[] += 1; (-dot(q,q)/2, -q))
+        function oracle!(g,q,c)
+            calls[] += 1
+            g .= .-q
+            -dot(q,q)/2
+        end
+        q,p = T[.3,-.75],T[.5,1.0]
+        initial = cached ? target(q,()) : nothing
+        m = hamiltonian_monte_carlo(target; position=q,momentum=p,uniform=T(.5),
+            step_size=T(.2),n_steps=3,inverse_mass=A,cached=initial)
+        prepared = prepare_julia(m; oracle!)
+        for n in (0,1,4), eps in T[.25,2], u in T[0,.999], evaluate in (run!,transition!)
+            expected = hmc_reference(q,p,A,eps,n,u)
+            calls[] = 0
+            out = evaluate(evaluate === run! ? m : prepared; n_steps=n,step_size=eps,uniform=u)
+            @test out.accepted == expected.accepted
+            @test out.position ≈ expected.position
+            @test out.gradient ≈ expected.gradient
+            @test out.logdensity ≈ expected.logdensity
+            @test out.energy_error ≈ expected.energy_error atol=(10 * Base.eps(T))
+            @test out.log_acceptance ≈ expected.log_acceptance atol=(10 * Base.eps(T))
+            @test calls[] == n + !cached
+        end
+        if cached
+            a = transition!(prepared)
+            nextq = copy(a.position)
+            b = transition!(prepared; position=a.position,logdensity=a.logdensity,gradient=a.gradient)
+            @test b.position ≈ hmc_reference(nextq,p,A,T(.2),3,T(.5)).position
+        end
+    end
+    plain_target(q,c) = (-dot(q,q)/2, -q)
+    m = hamiltonian_monte_carlo(plain_target; position=[.1], step_size=.2, n_steps=3)
+    @test run!(m,Xoshiro(831)) == transition!(prepare_julia(m),Xoshiro(831))
+    @test_throws ArgumentError hamiltonian_monte_carlo(plain_target;position=[1.],step_size=1.,n_steps=1,inverse_mass=[-1.])
+end
+
+@testset "emitted MH and HMC programs" begin
+    mktempdir() do dir
+        for T in (Float32,Float64)
+            q = T[.5,-.3]
+            scalar(x,c) = -dot(x,x)/2
+            joint(x,c) = (scalar(x,c),-x)
+            mh = metropolis_hastings(scalar; position=q, proposal=(args...) -> error("Julia proposal executed"),
+                in_support=(args...) -> error("Julia guard executed"), cached_logdensity=scalar(q,()))
+            hmc = hamiltonian_monte_carlo(joint; position=q,step_size=T(.3),n_steps=3,
+                inverse_mass=T[1 .1;.1 .8], cached=joint(q,()))
+            for (name,sampler) in (("mh",mh),("hmc",hmc))
+                @test Set(sampler.program.inputs) == Set(keys(sampler.inputs))
+                write(joinpath(dir, "$(name)_$(T).py"), jax_source(sampler))
+            end
+        end
+        pure = hamiltonian_monte_carlo(gaussian_target; position=[.2],momentum=[.4],
+            step_size=.2,n_steps=2,uniform=.5)
+        @test run!(pure) == transition!(prepare_julia(pure))
+        write(joinpath(dir,"pure_hmc.py"),jax_source(pure))
+        py = get(ENV,"RK_JAX_PYTHON","")
+        if isempty(py)
+            @test_skip "set RK_JAX_PYTHON to run compiled sampler checks"
+        else
+            @test success(pipeline(`$py $(joinpath(@__DIR__,"standard_mh_hmc.py")) $dir`; stdout,stderr))
+        end
+    end
+end
+
+@testset "seeded standard-normal chains" begin
+    q = [0.]
+    scalar(x,c) = -dot(x,x)/2
+    joint(x,c) = (scalar(x,c),-x)
+    mh = metropolis_hastings(scalar; position=q,scale=1.6,cached_logdensity=0.)
+    hmc = hamiltonian_monte_carlo(joint; position=q,step_size=.3,n_steps=5,cached=joint(q,()))
+    for sampler in (mh,hmc)
+        rng = Xoshiro(539)
+        prepared = prepare_julia(sampler)
+        state = transition!(prepared,rng)
+        first_moment, second_moment = 0., 0.
+        for i in 1:6000
+            state = if haskey(state,:gradient)
+                transition!(prepared,rng;position=state.position,logdensity=state.logdensity,gradient=state.gradient)
+            else
+                transition!(prepared,rng;position=state.position,logdensity=state.logdensity)
+            end
+            if i > 500
+                x = only(state.position)
+                first_moment += x
+                second_moment += x^2
+            end
+        end
+        @test abs(first_moment/5500) < .12
+        @test abs(second_moment/5500 - 1) < .15
+    end
+end
+end

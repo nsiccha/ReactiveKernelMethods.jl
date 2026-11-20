@@ -1,0 +1,213 @@
+"""
+    MethodSource(types; quantities=Quantity[], groups=(;))
+
+Construction context for an authored method. A group names quantities that
+move together, such as the fields of a phase point. Types specialize the
+numerical RK recipes. Construction never calls a target or draws a sample.
+"""
+mutable struct MethodSource
+    types::Dict{Symbol,Any}
+    quantities::Vector{Quantity}
+    index::Dict{Symbol,Int}
+    groups::NamedTuple
+    predicates::Dict{Symbol,Any}
+end
+function MethodSource(types; quantities=Quantity[], groups=(;))
+    qs = collect(Quantity, quantities)
+    MethodSource(Dict{Symbol,Any}(pairs(types)), qs, Dict(q.name=>i for (i,q) in enumerate(qs)),
+        groups, Dict{Symbol,Any}())
+end
+method_graph(s::MethodSource) = MethodGraph(s.quantities; implicit=s.predicates)
+
+function _source_slot(s, n::Symbol)
+    get!(s.index,n) do
+        push!(s.quantities,Quantity(n))
+        length(s.quantities)
+    end
+    n
+end
+_source_names(s, n::Symbol) = haskey(s.groups,n) ? map(k->_source_slot(s,k), s.groups[n]) : (_source_slot(s,n),)
+_source_names(s, ns::Tuple) = Tuple(v for n in ns for v in _source_names(s,n))
+
+function _source_recipe(s, derived, dest, kernel, inputs)
+    outputs = _source_names(s,dest)
+    deps = _source_names(s,inputs)
+    if derived
+        name = only(outputs)
+        i = s.index[name]
+        isnothing(s.quantities[i].kernel) || throw(ArgumentError("duplicate recipe for $name"))
+        s.quantities[i] = Quantity(name,deps,kernel)
+        return Sequence()
+    end
+    Transition(outputs,kernel,deps)
+end
+
+function _source_math(s, derived, dest, spec, ports, names, want)
+    types = NamedTuple{ports}(map(n->get(s.types,n,Any),names))
+    _source_recipe(s,derived,dest,PureKernel(spec; have=ports,want,types),names)
+end
+
+function _source_copy(s,dest,src)
+    lhs,rhs = _source_names(s,dest),_source_names(s,src)
+    length(lhs)==length(rhs) || throw(DimensionMismatch("method tuple assignment"))
+    length(lhs)==1 ? Assign(only(lhs),only(rhs)) : Publish(lhs,rhs)
+end
+
+_src_ref(name) = GlobalRef(@__MODULE__,name)
+_src_call(name,args...) = Expr(:call,_src_ref(name),args...)
+_src_splice(x) = Meta.isexpr(x,:$)
+_src_name(x::Symbol) = QuoteNode(x)
+function _src_name(x)
+    _src_splice(x) && return only(x.args)
+    Meta.isexpr(x,:tuple) && return Expr(:tuple,_src_name.(x.args)...)
+    throw(ArgumentError("expected a quantity name or tuple, got $x"))
+end
+_src_isname(x) = x isa Symbol || _src_splice(x) || (Meta.isexpr(x,:tuple) && all(_src_isname,x.args))
+
+# Translate one numerical expression through RK's own capture macro. Replacing
+# inputs with positional ports handles updates such as x = x + dt and keeps
+# method names (including a fragment's formal parameters) separate from Julia
+# function names. Only operand positions introduce graph dependencies.
+function _src_operands(x, names, ports)
+    if _src_splice(x) || (x isa Symbol && x ∉ (:Inf,:NaN,:π,:nothing,:missing,Symbol(":")))
+        arg = _src_name(x)
+        i = findfirst(==(arg), names)
+        if isnothing(i)
+            push!(names,arg)
+            push!(ports,Symbol(:arg,length(names)))
+            i = length(names)
+        end
+        return ports[i]
+    end
+    x isa Expr || return x
+    if x.head === :call || (x.head === :. && Meta.isexpr(last(x.args),:tuple))
+        return Expr(x.head,first(x.args),(_src_operands(y,names,ports) for y in x.args[2:end])...)
+    end
+    Expr(x.head,(_src_operands(y,names,ports) for y in x.args)...)
+end
+
+function _src_math(ctx,dest,rhs,derived,line)
+    names,ports = Any[], Symbol[]
+    values = Meta.isexpr(rhs,:tuple) ? rhs.args : Any[rhs]
+    wants = [Symbol(:value,i) for i in eachindex(values)]
+    eqs = [Expr(:(=),v,_src_operands(x,names,ports)) for (v,x) in zip(wants,values)]
+    spec = Expr(:macrocall, GlobalRef(ReactiveKernels,Symbol("@kernel")),line,
+        Expr(:(=), Expr(:call,gensym(:equation),ports...),Expr(:block,line,eqs...)))
+    want = length(wants)==1 ? only(wants) : Tuple(wants)
+    _src_call(:_source_math,ctx,derived,dest,spec,QuoteNode(Tuple(ports)),Expr(:tuple,names...),QuoteNode(want))
+end
+
+# An index selecting a whole row/column has a storage lowering on both
+# targets. In an explicitly zero-based algorithm, i + 1 is its Julia index.
+function _src_selection(x)
+    Meta.isexpr(x,:ref) || return nothing
+    indices=x.args[2:end]
+    axes=findall(i->i !== :(:), indices)
+    length(axes)==1 || return nothing
+    d=only(axes)
+    i=indices[d]
+    origin=1
+    if Meta.isexpr(i,:call,3) && i.args[1]===:+ && i.args[3]===1
+        i,origin=i.args[2],0
+    end
+    i isa Symbol || _src_splice(i) || return nothing
+    (d,origin,x.args[1],i)
+end
+
+function _src_assignment(ctx,lhs,rhs,derived,line)
+    selection = _src_selection(lhs)
+    if !isnothing(selection)
+        derived && throw(ArgumentError("indexed writes cannot declare a recipe"))
+        d,o,array,i=selection
+        kernel = Expr(:call,Expr(:curly,_src_ref(:_ReplaceSlice),d),o)
+        return _src_call(:_source_recipe,ctx,false,_src_name(array),kernel,
+            Expr(:tuple,_src_name(array),_src_name(i),_src_name(rhs)))
+    end
+    dest = _src_name(lhs)
+    selection = _src_selection(rhs)
+    if !isnothing(selection)
+        d,o,array,i=selection
+        kernel = Expr(:call,Expr(:curly,_src_ref(:_ReadSlice),d),o)
+        return _src_call(:_source_recipe,ctx,derived,dest,kernel,Expr(:tuple,_src_name(array),_src_name(i)))
+    end
+    if Meta.isexpr(rhs,:call) && (Meta.isexpr(rhs.args[1],:.) || _src_splice(rhs.args[1]))
+        callee=rhs.args[1]
+        kernel=_src_splice(callee) ? only(callee.args) : callee
+        return _src_call(:_source_recipe,ctx,derived,dest,kernel,Expr(:tuple,_src_name.(rhs.args[2:end])...))
+    end
+    if !derived
+        _src_isname(rhs) && return _src_call(:_source_copy,ctx,dest,_src_name(rhs))
+        rhs isa Union{Bool,Int,Float64} && return _src_call(:SetValue,_src_call(:_source_slot,ctx,dest),rhs)
+    end
+    _src_math(ctx,dest,rhs,derived,line)
+end
+
+function _source_predicate(s)
+    n=Symbol("#condition",length(s.predicates)+1)
+    s.predicates[n]=false
+    s.types[n]=Bool
+    n
+end
+function _src_steps(ctx,x,line; derived=false)
+    x isa Symbol && return _src_call(:Materialize,_src_call(:_source_slot,ctx,_src_name(x)))
+    x isa Expr || throw(ArgumentError("unsupported method statement: $x"))
+    if x.head === :block
+        stmts=Any[]
+        for child in x.args
+            if child isa LineNumberNode
+                line=child
+            else
+                push!(stmts,_src_steps(ctx,child,line;derived))
+            end
+        end
+        return _src_call(:Sequence,stmts...)
+    elseif x.head === :$
+        return only(x.args)
+    elseif x.head === :(=)
+        return _src_assignment(ctx,x.args[1],x.args[2],derived,line)
+    elseif x.head in (:(+=),:(-=),:(*=),:(/=))
+        lhs,rhs=x.args
+        return _src_assignment(ctx,lhs,Expr(:call,Symbol(chop(String(x.head))),lhs,rhs),false,line)
+    elseif x.head === :macrocall && x.args[1] === Symbol("@derived")
+        return _src_steps(ctx,last(x.args),line;derived=true)
+    elseif x.head in (:if,:elseif,:while)
+        cond=x.args[1]
+        yes=_src_steps(ctx,x.args[2],line;derived)
+        no=length(x.args)==3 ? _src_steps(ctx,x.args[3],line;derived) : _src_call(:Sequence)
+        if x.head !== :while
+            _src_splice(cond) && return Expr(:if,only(cond.args),yes,no)
+            if Meta.isexpr(cond,:call,2) && cond.args[1] === :!
+                cond=cond.args[2]
+                yes,no=no,yes
+            end
+        end
+        branch(name) = x.head===:while ? _src_call(:While,name,yes) : _src_call(:Choose,name,yes,no)
+        cond isa Symbol && return branch(_src_call(:_source_slot,ctx,QuoteNode(cond)))
+        name=gensym(:condition)
+        recipe=_src_math(ctx,name,cond,true,line)
+        return :(let $name=$(_src_call(:_source_predicate,ctx)); $recipe; $(branch(name)); end)
+    elseif x.head === :for
+        it,body=x.args
+        Meta.isexpr(it,:(=),2) || throw(ArgumentError("use for i in 1:count"))
+        index,range=it.args
+        Meta.isexpr(range,:call,3) && range.args[1] === :(:) && range.args[2]===1 ||
+            throw(ArgumentError("method loops count over 1:count"))
+        idx=index===:_ ? nothing : _src_call(:_source_slot,ctx,_src_name(index))
+        return _src_call(:Repeat,_src_call(:_source_slot,ctx,_src_name(range.args[3])),_src_steps(ctx,body,line),idx)
+    end
+    throw(ArgumentError("unsupported method statement: $x"))
+end
+
+"""
+    @steps source begin ... end
+
+Capture mathematical Julia assignments, parallel tuples, conditionals and
+loops. Numerical expressions become ReactiveKernels specs. Use `@derived`
+inside the block to declare a quantity whose value follows its inputs. A
+qualified call such as `model.density(x)` invokes a supplied binding.
+Interpolation selects a definition-time policy or composes a captured block.
+"""
+macro steps(source, body)
+    ctx=gensym(:source)
+    esc(:(let $ctx=$source; $(_src_steps(ctx,body,__source__)); end))
+end
