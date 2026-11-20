@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+"""Build this checkout's documentation when needed, then serve it.
+
+The KB runs this launcher as a one-off service and proxies it at
+/p/<host>/18537/. The repository is private, so this is where the site is
+read. The site is rebuilt whenever the checkout is at another commit than the
+one it was last built from, so a service that follows `master` shows the pages
+of the code it serves.
+"""
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlsplit
+import os
+import shutil
+import subprocess
+import sys
+
+PORT = 18537
+ROOT = Path(__file__).resolve().parents[1]
+BUILD = ROOT / "docs" / "build"
+SITE = BUILD / "1"
+STAMP = BUILD / "served-revision"
+PREFIX = f"/p/{os.environ.get('KB_HOST', 'gordito')}/{PORT}"
+
+# A service starts from a bare SSH login. These hold the KB build helpers and
+# the Julia and Node launchers on a fleet host.
+TOOL_DIRECTORIES = [
+    Path.home() / "github" / "nsiccha" / "Claude" / "hooks" / "curl-bin",
+    Path.home() / ".local" / "bin",
+]
+
+
+def revision():
+    head = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"],
+                          check=True, capture_output=True, text=True).stdout.strip()
+    return f"{head} {PREFIX}"
+
+
+def build(wanted):
+    environment = dict(os.environ, DOCS_BASE=PREFIX + "/")
+    environment["PATH"] = os.pathsep.join(
+        [str(directory) for directory in TOOL_DIRECTORIES] + [environment.get("PATH", "")])
+    tools = {name: shutil.which(name, path=environment["PATH"])
+             for name in ("kb-acquire-compute-token", "kb-docs-build")}
+    missing = [name for name, found in tools.items() if found is None]
+    if missing:
+        sys.exit(f"docs/serve: cannot build the site, missing {', '.join(missing)}")
+    STAMP.unlink(missing_ok=True)
+    subprocess.run(
+        [tools["kb-acquire-compute-token"], "--here",
+         "--why", f"Build the ReactiveKernelMethods documentation at {wanted[:7]}",
+         "--", tools["kb-docs-build"]],
+        cwd=ROOT, env=environment, check=True)
+    if not (SITE / "index.html").is_file():
+        sys.exit(f"docs/serve: the build left no {SITE / 'index.html'}")
+    STAMP.write_text(wanted + "\n")
+
+
+class DocsHandler(SimpleHTTPRequestHandler):
+    extensions_map = dict(SimpleHTTPRequestHandler.extensions_map,
+                          **{".jl": "text/plain; charset=utf-8",
+                             ".py": "text/plain; charset=utf-8"})
+
+    def translate_path(self, path):
+        url = urlsplit(path).path
+        if url == PREFIX or url.startswith(PREFIX + "/"):
+            url = url[len(PREFIX):] or "/"
+        target = Path(super().translate_path(url))
+        if not target.suffix and not target.is_dir():
+            page = target.with_suffix(".html")
+            if page.is_file():
+                return str(page)
+        return str(target)
+
+    def list_directory(self, path):
+        self.send_error(404)
+        return None
+
+
+if __name__ == "__main__":
+    wanted = revision()
+    built = STAMP.read_text().strip() if STAMP.is_file() else ""
+    if built != wanted or not (SITE / "index.html").is_file():
+        build(wanted)
+    handler = partial(DocsHandler, directory=str(SITE))
+    with ThreadingHTTPServer(("127.0.0.1", PORT), handler) as server:
+        server.serve_forever()

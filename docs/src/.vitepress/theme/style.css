@@ -1,0 +1,15 @@
+:root {
+  --vp-c-brand-1: #2a78d6;
+  --vp-c-brand-2: #286abb;
+  --vp-c-brand-3: #235da3;
+  --vp-c-text-1: #0b0b0b;
+  --vp-code-color: var(--vp-c-text-1);
+  --aov-category: #2a78d6, #eb6834;
+}
+.dark {
+  --vp-c-brand-1: #71adf1;
+  --vp-c-brand-2: #93c1f5;
+  --vp-c-brand-3: #2a78d6;
+  --vp-c-text-1: #ededf0;
+}
+pre, code { font-variant-ligatures: none; }

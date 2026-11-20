@@ -1,0 +1,30 @@
+.kernel-full-source, .vp-doc .kernel-full-source {
+  margin: 1rem 0;
+  min-width: 0;
+}
+.kernel-full-source summary {
+  color: var(--vp-c-brand-1);
+  cursor: pointer;
+  font-weight: 500;
+}
+.kernel-full-source > a {
+  display: inline-block;
+  margin: .5rem 0;
+}
+.kernel-full-source pre {
+  max-height: 50vh;
+  max-width: 100%;
+  margin: 0;
+  padding: .75rem 1rem;
+  background: var(--vp-code-block-bg);
+  border-radius: 6px;
+  overflow: auto;
+  white-space: pre;
+  font: .85rem/1.6 var(--vp-font-family-mono);
+}
+.kernel-full-source pre code {
+  background: transparent;
+  padding: 0;
+  font: inherit;
+  color: var(--vp-c-text-1);
+}
