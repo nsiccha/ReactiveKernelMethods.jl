@@ -8,7 +8,7 @@ positional argument order of its pure kernel or black-box interface.
 struct Quantity
     name::Symbol
     dependencies::Tuple{Vararg{Symbol}}
-    kernel::Union{Nothing, PureKernel, BlackBoxKernel}
+    kernel::Union{Nothing,_MethodKernel}
 end
 Quantity(name::Symbol) = Quantity(name, (), nothing)
 Quantity(name::Symbol, deps, kernel) = Quantity(name, Tuple(deps), kernel)

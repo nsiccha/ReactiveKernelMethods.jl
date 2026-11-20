@@ -77,11 +77,25 @@ function _nuts_subtree(k, rule, randomness, record)
     checkpoints = _nuts_checkpoints(k, rule)
     body = Sequence(_nuts_leapfrog(k), _nuts_inc(k, :n_states),
         Assign(:diverged, :leaf_diverged),
-        record ? _nuts_observe(k) : Sequence(),
+        record ? Sequence(call(:leaf_weights, k.put_entry, :leaf_weights, :n_states, :zero_weight),
+            _nuts_observe(k)) : Sequence(),
         Choose(:first_leaf, first_leaf, later_leaf),
         bj ? checkpoints : Choose(:diverged, Sequence(), checkpoints),
         _nuts_inc(k, :leaf_index))
     Sequence(SetValue(:leaf_index, 0), Materialize(:signed_step), While(:integrating, body))
+end
+
+function _nuts_reweight(k)
+    call = _nuts_call
+    body = Sequence(call(:row_weight, k.get_one, :leaf_weights, :old_row),
+        call(:row_weight, k.old_weight, :row_weight, :stay_probability),
+        call(:leaf_weights, k.put_one, :leaf_weights, :old_row, :row_weight),
+        call(:new_row, k.offset, :old_row, :subtree_size),
+        call(:row_weight, k.get_one, :energy_errors, :new_row),
+        call(:row_weight, k.new_weight, :row_weight, :sub_weight, :probability),
+        call(:leaf_weights, k.put_one, :leaf_weights, :new_row, :row_weight))
+    Sequence(call(:stay_probability, k.stay, :log_switch),
+        Repeat(:subtree_size, body; index=:old_row))
 end
 
 function _nuts_doubling_body(k, rule, r, record)
@@ -96,8 +110,7 @@ function _nuts_doubling_body(k, rule, r, record)
         call(:take, r.choose_doubling, :choice_key, :probability),
         Choose(:take, Publish(_nuts_bundle(:proposal, _NUTS_DRAW),
             _nuts_bundle(:sub, _NUTS_DRAW)), Sequence()),
-        record ? call(:leaf_weights, k.reweight, :leaf_weights, :energy_errors,
-            :subtree_size, :sub_weight, :log_switch) : Sequence(),
+        record ? _nuts_reweight(k) : Sequence(),
         call(:weight, k.logadd, :weight, :sub_weight), _nuts_inc(k, :valid_depth))
     merge = Sequence(_nuts_join(k, rule, :old_far, :old_near, :momentum_sum,
             :first_momentum, :momentum, bj ? :sub_sum : :span_sum),
@@ -148,8 +161,13 @@ function reactive_nuts_method(; value_and_gradient, rule=:dynamichmc, metric=:di
         Quantity(:first_leaf, (:leaf_index,), k.first),
         Quantity(:merge_pending, (:bits, :turning), k.merge)])
     call = _nuts_call
-    observe_initial = Sequence(call(:leaf_weights, k.reset_weights, :leaf_weights),
-        call(:leaf_weights, k.put_entry, :leaf_weights, :n_states, :unit_weight),
+    # The tape can be reused by the interpreter or supplied as the next entry.
+    # Its initialized tail is zero. Clear the previous live prefix before the
+    # counter is reset, including when this transition will make no steps.
+    clear_weights = Sequence(call(:zero_weight, k.zero, :step_size),
+        Repeat(:n_states, call(:leaf_weights, k.put_entry, :leaf_weights, :old_row, :zero_weight);
+            index=:old_row))
+    observe_initial = Sequence(call(:leaf_weights, k.put_entry, :leaf_weights, :n_states, :unit_weight),
         Assign(:energy_error, :weight), _nuts_observe(k))
     init = Sequence(call((:momentum0, :tree_key), randomness.momentum_and_tree,
             :key, :position, :inverse_mass), Assign(:momentum, :momentum0),
@@ -157,6 +175,7 @@ function reactive_nuts_method(; value_and_gradient, rule=:dynamichmc, metric=:di
         Publish(_nuts_bundle(:proposal, _NUTS_DRAW), _NUTS_DRAW),
         Assign(:momentum_sum, :momentum0),
         call(:weight, k.zero, :step_size), call(:sum_log_accept, k.neginf, :step_size),
+        record_leaves ? clear_weights : Sequence(),
         SetValue(:n_states, 0), SetValue(:num_doublings, 0), SetValue(:valid_depth, 0),
         SetValue(:subtree_size, 1), SetValue(:diverged, false), SetValue(:turning, false),
         record_leaves ? Sequence(call(:unit_weight, k.one, :step_size), observe_initial) : Sequence())

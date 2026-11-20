@@ -16,6 +16,7 @@ this file. An entry that breaks something a dependant relies on says
 
 - Compile a resolved method with `prepare_julia` and execute it with `transition!`. The generated Julia driver supports counted and pre-test loops, conditional and simultaneous publication, caller-owned array results, and a separately supplied destination-passing gradient. Inspect its expression with `julia_expr`.
 - Native bindings can fill array and mixed tuple outputs directly with `into!`, use `prepare_into` for workspace-owned state, and opt into exclusive first-operand buffer reuse with `reuse_first=true`. Native keyed NUTS momentum reuses its RNG and dense Cholesky storage.
+- NUTS updates individual checkpoint and tape rows in its native workspace. Recorded transitions reweight only the live leaves.
 
 ## 0.1.5
 

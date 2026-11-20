@@ -121,6 +121,24 @@ def test_peeled(module):
                     tuple(x[i] for x in expected))
 
 
+def test_indexed(module):
+    a = jnp.arange(12).reshape((3, 4))
+    rhs = a[::-1, 2]
+    expected = (a.at[:, 2].set(rhs), a[:, 2])
+    assert_tree(module.transition(a, 2, rhs), expected)
+    assert_tree(jax.jit(module.transition)(a, 2, rhs), expected)
+    checked = jax.jit(checkify.checkify(module.transition))
+    for i in (-1, 4):
+        with np.testing.assert_raises(IndexError):
+            module.transition(a, i, rhs)
+        error, _ = checked(a, i, rhs)
+        assert "slice index out of bounds" in error.get()
+    error, _ = checked(a[:, :0], 0, rhs)
+    assert "slice index out of bounds" in error.get()
+    with np.testing.assert_raises(ValueError):
+        module.transition(a, 2, rhs[:1])
+
+
 if __name__ == "__main__":
     sys.path.insert(0, sys.argv[1])
     jax.config.update("jax_enable_x64", True)
@@ -130,6 +148,7 @@ if __name__ == "__main__":
     test_nested(importlib.import_module("nested"))
     test_repeat(importlib.import_module("repeat_program"))
     test_peeled(importlib.import_module("peeled"))
+    test_indexed(importlib.import_module("indexed"))
     q = jnp.array([1., 2.])
     assert_tree(jax.jit(importlib.import_module("single").transition)(q), ((q, -q),))
     key = jax.random.key(47)

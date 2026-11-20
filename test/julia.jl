@@ -227,6 +227,30 @@ end
     end
 end
 
+@testset "indexed method storage preserves overlapping reads and checks bounds" begin
+    graph = sources(:bank,:row,:i,:old)
+    program = R.ResolvedMethod(graph, (:bank,:i,:row), (:bank,:old), sequence(
+        R.ResolvedCall((:old,),R._ReadSlice{1}(0),(:bank,:i)),
+        R.ResolvedCall((:bank,),R._ReplaceSlice{1}(0),(:bank,:i,:row))))
+    bank = [1 3 5 7; 2 5 8 11]
+    row = view(bank,2,4:-1:1)
+    ws = prepare_julia(program,(;bank,i=1,row,old=row))
+    out = (similar(bank),similar(row))
+    args = (bank,1,row)
+    expected = ([1 3 5 7; 11 8 5 2],[2,5,8,11])
+    @test transition!(ws,out,nothing;inputs=args) == run_resolved(program,args...) == expected
+    @test warmbytes(ws,out,nothing,args) == 0
+    @test bank == [1 3 5 7; 2 5 8 11]
+    for i in (-1,2)
+        @test_throws BoundsError transition!(ws,out,nothing,bank,i,row)
+        @test_throws BoundsError run_resolved(program,bank,i,row)
+        @test_throws BoundsError invoke_kernel(R._ReplaceSlice{1}(0),bank,i,row)
+    end
+    @test_throws DimensionMismatch invoke_kernel(R._ReplaceSlice{1}(1),bank,1,[9])
+    @test invoke_kernel(R._ReplaceSlice{1}(1),[1,2],1,9) == [9,2]
+    @test_throws BoundsError invoke_kernel(R._ReadSlice{1}(0),zeros(0,4),0)
+end
+
 @testset "compiled NUTS agrees with resolved execution for a complete transition" begin
     q = [0.1,0.2]
     target = box(:eval, (x,c) -> (-dot(x,x)/2, -x))

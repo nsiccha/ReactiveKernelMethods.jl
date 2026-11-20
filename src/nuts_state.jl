@@ -22,7 +22,7 @@ function _nuts_sources(rule, record)
     else
         append!(names, (:checkpoint_last, :saved_last, :v_c, :v_b, :cross_turn))
     end
-    record && append!(names, (_NUTS_TAPES..., :unit_weight))
+    record && append!(names, (_NUTS_TAPES..., :unit_weight, :zero_weight, :stay_probability, :row_weight, :old_row, :new_row))
     Quantity.(names)
 end
 
@@ -59,6 +59,8 @@ function _nuts_workspace_defaults(graph; scalar, count, flag, vector, checkpoint
         put(_nuts_bundle(prefix, (:logdensity, :energy)), scalar)
     end
     if haskey(graph.index, :leaf_weights)
+        put((:old_row,:new_row), count)
+        put((:zero_weight,:stay_probability,:row_weight), scalar)
         put((:leaf_positions, :leaf_gradients), tape_matrix)
         put((:energy_errors, :leaf_weights), tape_vector)
     end

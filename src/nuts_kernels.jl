@@ -97,49 +97,18 @@ end
 @kernel _nuts_rate(log_accept, count) = begin
     rate = exp(log_accept) / count
 end
-@kernel _nuts_row(matrix, i) = begin
-    row = matrix[i + 1, :]
-end
-@traceable function _nuts_with_row(matrix, i, row)
-    result = copy(matrix)
-    for j in eachindex(row)
-        result[i + 1, j] = row[j]
-    end
-    result
-end
-@kernel _nuts_put_row(matrix, i, row) = begin
-    result = _nuts_with_row(matrix, i, row)
-end
-@traceable function _nuts_with_entry(buffer, i, x)
-    result = copy(buffer)
-    result[i + 1] = x
-    result
-end
-@kernel _nuts_put_entry(buffer, i, x) = begin
-    result = _nuts_with_entry(buffer, i, x)
-end
-# At a successful doubling, scale all old marginal probabilities by the
-# probability of staying. The new subtree is multinomial conditional on entry.
-@traceable function _nuts_marginals(weights, errors, first, log_new, log_switch)
-    result = copy(weights)
+# Marginal probabilities are published only for the live rows of the tape.
+@kernel _nuts_stay(log_switch) = begin
     stay = -expm1(log_switch)
-    switch = exp(log_switch)
-    for i in 1:first
-        result[i] = weights[i] * stay
-    end
-    # New rows still have the zero weight installed at transition entry.
-    if switch > 0
-        for i in (first + 1):(2 * first)
-            result[i] = switch * exp(errors[i] - log_new)
-        end
-    end
-    result
 end
-@kernel _nuts_reweight(weights, errors, first, log_new, log_switch) = begin
-    result = _nuts_marginals(weights, errors, first, log_new, log_switch)
+@kernel _nuts_old_weight(weight, stay) = begin
+    scaled = weight * stay
 end
-@kernel _nuts_reset_weights(weights) = begin
-    empty_weights = zero.(weights)
+@kernel _nuts_new_weight(error, log_new, switch) = begin
+    weight = ifelse(switch > 0, switch * exp(error - log_new), zero(switch))
+end
+@kernel _nuts_offset(i, offset) = begin
+    index = i + offset
 end
 @kernel _nuts_zero(x) = begin
     result = zero(x)
@@ -187,11 +156,12 @@ function _nuts_kernels(::Type{T}, metric, rule) where {T}
         leaf_prob=rk(_nuts_leaf_prob, :probability; weight=T, old=T),
         switch_prob=rk(_nuts_switch_prob, (:log_switch, :probability); weight=T, old=T),
         rate=rk(_nuts_rate, :rate; log_accept=T, count=Int),
-        row=rk(_nuts_row, :row; matrix=M, i=Int),
-        put_row=rk(_nuts_put_row, :result; matrix=M, i=Int, row=V),
-        put_entry=rk(_nuts_put_entry, :result; buffer=V, i=Int, x=T),
-        reweight=rk(_nuts_reweight, :result; weights=V, errors=V, first=Int, log_new=T, log_switch=T),
-        reset_weights=rk(_nuts_reset_weights, :empty_weights; weights=V),
+        row=_ReadSlice{1}(0), put_row=_ReplaceSlice{1}(0), put_entry=_ReplaceSlice{1}(0),
+        get_one=_ReadSlice{1}(1), put_one=_ReplaceSlice{1}(1),
+        stay=rk(_nuts_stay, :stay; log_switch=T),
+        old_weight=rk(_nuts_old_weight, :scaled; weight=T, stay=T),
+        new_weight=rk(_nuts_new_weight, :weight; error=T, log_new=T, switch=T),
+        offset=rk(_nuts_offset, :index; i=Int, offset=Int),
         zero=rk(_nuts_zero, :result; x=T), one=rk(_nuts_one, :result; x=T),
         neginf=rk(_nuts_neginf, :result; x=T))
 end

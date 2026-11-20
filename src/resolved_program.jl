@@ -14,7 +14,7 @@ end
 """Capture all inputs, call the binding once, then publish all outputs simultaneously."""
 struct ResolvedCall <: ResolvedInstruction
     outputs::Tuple{Vararg{Symbol}}
-    kernel::Union{PureKernel,BlackBoxKernel}
+    kernel::_MethodKernel
     inputs::Tuple{Vararg{Symbol}}
 end
 

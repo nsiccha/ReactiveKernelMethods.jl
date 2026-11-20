@@ -147,12 +147,18 @@ function _julia_code!(p, x::ResolvedPublish)
     _julia_publish(p, x.destinations, result, slots, rotations)
 end
 
+_julia_binding(k::PureKernel) = nothing
+_julia_binding(k::BlackBoxKernel) = k.native
+_julia_binding(k::_ReadSlice) = NativeBinding(k)
+_julia_binding(k::_ReplaceSlice) = NativeBinding(k; into! = (dst, a, i, rhs) -> _replace_slice!(k, dst, a, i, rhs), reuse_first=true)
+
 function _julia_call!(p, kernel, outputs, inputs)
+    binding = _julia_binding(kernel)
     args = [_julia_value(p, n) for n in inputs]
     gradient = kernel isa BlackBoxKernel && kernel.name === p.gradient
     # An explicitly alias-safe into! can update its own bank. Other quantities
     # (even a view returned by a binding) have already retained separate values.
-    reuse = !gradient && kernel isa BlackBoxKernel && kernel.native.reuse_first && !isempty(inputs)
+    reuse = !gradient && binding !== nothing && binding.reuse_first && !isempty(inputs)
     reuse && !(length(outputs) == 1 && p.prototypes[only(outputs)] isa AbstractArray) &&
         throw(ArgumentError("reuse_first requires a single array result"))
     slots, rotations = _julia_writes!(p, outputs, reuse ? Base.tail(inputs) : inputs)
@@ -167,15 +173,15 @@ function _julia_call!(p, kernel, outputs, inputs)
         scalar = :($call::$(typeof(proto[1])))
         result = pair ? :((($scalar, $g),)) : :(($scalar, $g))
     else
-        into = kernel isa BlackBoxKernel && kernel.native.into! !== nothing
+        into = binding !== nothing && binding.into! !== nothing
         index = get!(p.preparations, (kernel, inputs)) do
             f = if kernel isa PureKernel
                 examples = map(n -> _julia_example!(p, n), inputs)
                 ReactiveKernels.prepare_nonallocating(kernel.prepared, examples...)
-            elseif into && kernel.native.into! isa _PrepareInto
-                kernel.native.into!.factory((p.prototypes[n] for n in inputs)...)
+            elseif into && binding.into! isa _PrepareInto
+                binding.into!.factory((p.prototypes[n] for n in inputs)...)
             else
-                into ? kernel.native.into! : kernel.native.callable
+                into ? binding.into! : binding.callable
             end
             push!(p.kernels, f)
             length(p.kernels)

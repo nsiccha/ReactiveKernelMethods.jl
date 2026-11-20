@@ -89,9 +89,12 @@ import ReactiveKernelMethods as RKM
         seq(RKM.ResolvedRepeat(:count, nothing,
             seq(call((:total,), accumulate, (:total, :one))), (:total,))))
     empty_program = RKM.ResolvedMethod(graph, (), (), seq())
+    indexed = RKM.ResolvedMethod(graph, (:position,:i,:cached), (:position,:previous),
+        seq(call((:previous,), RKM._ReadSlice{2}(0), (:position,:i)),
+            call((:position,), RKM._ReplaceSlice{2}(0), (:position,:i,:cached))))
     mktempdir() do dir
         programs = (; while_program, nested, branch_program, repeat_program, peeled, single,
-            replace_slot, bool_count, empty_program)
+            replace_slot, bool_count, empty_program, indexed)
         for (name, program) in pairs(programs)
             source = jax_source(program)
             @test !occursin("_read_", source)

@@ -26,6 +26,7 @@ export reactive_nuts_method, reactive_nuts_state, reactive_nuts_prototypes,
        nuts_inputs, nuts_outputs, nuts_randomness, jax_nuts_source
 
 include("bindings.jl")
+include("indexed.jl")
 include("state.jl")
 include("centering.jl")
 include("centering_metadata.jl")
