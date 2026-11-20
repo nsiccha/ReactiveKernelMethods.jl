@@ -15,6 +15,30 @@ The dense fixture has nonzero off-diagonal entries. Preparation and first
 call are measured separately in the [raw output](rk334/workspace.txt).
 Run `julia --project=. benchmark/nuts/workspace.jl` to repeat the check.
 
+## Short-vector publication on the 0.1.8 sampler
+
+The four arms used the same out-of-place gradient on logical CPU 15 with
+one Julia thread and one BLAS thread. The native baseline was `556f4ca`,
+the candidate was `55b6502`, and both used ReactiveKernels 0.1.334.
+The rates are actual gradient calls per second. Each ratio is the median
+of nine within-seed ratios with its 95% Bayesian bootstrap interval.
+
+| Target | Transitions per seed | Candidate, million calls/s | Candidate / native baseline | Candidate / DynamicHMC | Candidate / AdvancedHMC |
+|---|---:|---:|---:|---:|---:|
+| 8D Gaussian | 2,000 | 2.44 | 1.12 [0.75, 1.15] | 2.06 [1.51, 2.57] | 1.43 [0.95, 1.69] |
+| 5D AR(1) | 2,000 | 2.80 | 1.14 [1.05, 1.29] | 1.75 [1.59, 1.92] | 1.42 [0.99, 1.84] |
+| 8D Gaussian | 20,000 | 2.50 | 1.10 [1.00, 1.13] | 1.84 [1.60, 1.99] | 1.24 [1.16, 1.38] |
+| 5D AR(1) | 20,000 | 3.12 | 1.07 [0.96, 1.15] | 1.77 [1.59, 1.94] | 1.26 [1.19, 1.38] |
+
+All four arms had zero divergences. The two native drivers recorded identical
+gradient-call and integration-step counts for every seed. Over the longer batches
+the candidate made 2,634,140 calls on the Gaussian and 2,094,720 on AR(1),
+one call per leaf. Both longer candidate-to-baseline intervals include 1
+(the unrounded Gaussian lower limit is 0.997). The twofold target against
+AdvancedHMC remains open on both problems. The timing receipts include all
+seeds, reference counts and sampler allocations with the allocating gradient.
+[2,000-transition batches](short-vectors/standard.json) · [Long batches](short-vectors/long.json) · [Reproduction instructions](../README.md#reproduce-the-julia-comparison)
+
 ## Matched native timing on the final dependency pin
 
 RKM `3bdfef0` with RK `da66d2e`, DynamicHMC 3.6.2 and AdvancedHMC 0.8.8

@@ -63,7 +63,7 @@ per seed for a longer run.
 
 ```bash
 baseline=$(mktemp -d)
-git archive 6049453319f4dd9c61bea1c782ee88fb73c0dfdd src | tar -x -C "$baseline"
+git archive 556f4ca8f46bad6338cdabcc92461924941178f4 src | tar -x -C "$baseline"
 julia --startup-file=no -t1 --project="$bench_project" benchmark/nuts/compare_native.jl \
     "$baseline" "$bench_project/analytic.json"
 python3 benchmark/nuts/summary.py "$bench_project/analytic.json"
