@@ -13,6 +13,10 @@ end
     force = -x
 end
 
+@kernel translate!(point; dx) = begin
+    point.position = point.position .+ dx
+end
+
 @kernel advance!(point; dt) = begin
     point.p = point.p .+ dt .* point.force
     point.position = point.position .+ dt .* point.p
@@ -50,9 +54,20 @@ using .HarmonicExample: harmonic_trajectory
         inputs; bindings=(potential=error, joint=HarmonicExample.quadratic_target), outputs=(:q,:p,:energy))
     @test run!(captured) == transition!(prepare_julia(captured)) == expected
     @test !occursin("\"joint\"", jax_source(captured))
+    # Only the potential is required when no update or output reads force.
+    potential_calls = Ref(0)
+    potential(x) = (potential_calls[] += 1; dot(x,x)/2)
+    density_only = compile_state_transition(HarmonicExample.phase_with_target, HarmonicExample.translate!,
+        (; q=position, p=[1.0], dx=0.5); bindings=(; potential, joint=error),
+        hints=(energy=0.0,), outputs=(:position,:energy))
+    @test run!(density_only) == transition!(prepare_julia(density_only)) == (; position=[1.0], energy=0.5)
+    @test potential_calls[] == 2
+    @test !occursin("\"joint\"", jax_source(density_only))
     owned = compile_state_transition(HarmonicExample.walk, :advance!,
         (; position=2, increment=3); outputs=:twice)
     @test run!(owned) == transition!(prepare_julia(owned)) == (; twice=10)
+    @test_throws ArgumentError compile_state_transition(HarmonicExample.walk, :advance!,
+        (; position=2); outputs=:twice)
 end
 
 @sampler (force=x,) function forced_step(target_force, x, v; dt)
