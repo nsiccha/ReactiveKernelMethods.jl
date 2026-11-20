@@ -1,3 +1,24 @@
+const _NUTS_PHASE = keys(_phasepoint_fields())
+const _NUTS_DRAW = (_NUTS_PHASE..., :energy)
+_nuts_bundle(prefix, names) = map(n -> Symbol(prefix, :_, n), names)
+
+# The public replay ABI stores phase points in parallel arrays and checkpoint
+# vectors as matrix rows. The algorithm addresses their mathematical fields.
+function _nuts_fields(rule)
+    sample(prefix) = NamedTuple{_NUTS_DRAW}(_nuts_bundle(prefix, _NUTS_DRAW))
+    point = (; _phasepoint_fields()..., energy=:energy, drift_velocity=:drift_velocity)
+    subtotal = rule === :blackjax ? :sub_sum : :span_sum
+    (; point, left=_phasepoint_fields(:left), right=_phasepoint_fields(:right), proposal=sample(:proposal),
+       subtree=(; first=:first_momentum, last=:momentum, total=subtotal,
+           proposal=sample(:sub), log_weight=:sub_weight, log_accept=:sub_accept),
+       trajectory=(; first=:old_far, last=:old_near, total=:momentum_sum),
+       span=(; first=:span_first, last=:momentum, total=subtotal),
+       saved=(; first=:saved_first, last=:saved_last, total=:saved_sum),
+       trees=(; first=:checkpoint_first, last=:checkpoint_last, total=:checkpoint_sum),
+       leaves=(; position=:leaf_positions, gradient=:leaf_gradients, weight=:leaf_weights,
+                energy_error=:energy_errors))
+end
+
 const _NUTS_VECTOR_SLOTS = (:position, :momentum0, :momentum, :momentum_sum,
     :first_momentum, :span_first, :span_sum, :saved_first, :saved_sum,
     :merged_sum, :rho, :v_a, :v_d, :old_far, :old_near)
@@ -33,10 +54,7 @@ function _nuts_source(::Type{T}, rule, metric, record) where {T}
     merge!(types, pairs((; control=Any, key=Any, tree_key=Any, subtree_key=Any, choice_key=Any,
         inverse_mass=metric === :diagonal ? V : M,
         logdensity=T, gradient=V, eval=Tuple{T,V})))
-    groups = (; phase=_NUTS_PHASE, draw=_NUTS_DRAW,
-        left=_nuts_bundle(:left, _NUTS_PHASE), right=_nuts_bundle(:right, _NUTS_PHASE),
-        proposal=_nuts_bundle(:proposal, _NUTS_DRAW), subtree_proposal=_nuts_bundle(:sub, _NUTS_DRAW))
-    MethodSource(types; quantities=_nuts_sources(rule, record), groups)
+    MethodSource(types; quantities=_nuts_sources(rule, record))
 end
 
 """Ordered arguments to resolve_method for a cold or cached NUTS transition."""
