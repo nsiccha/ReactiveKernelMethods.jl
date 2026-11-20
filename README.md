@@ -103,6 +103,27 @@ when collecting a chain. To replay an HMC step on both targets, pass the same
 momentum and acceptance uniform. Each constructor's docstring describes its
 variates and cache inputs.
 
+`examples/samplers/` has one runnable Julia and JAX script for each of these
+constructors, and `generated/samplers/` holds the Julia driver and JAX module
+each one emits. After a change to an emitter, refresh them with
+
+```sh
+RK_JAX_PYTHON=kb-jax-python julia --startup-file=no --project=. examples/emit_samplers.jl
+```
+
+`test/sampler_programs.jl` fails when a tracked program differs from what the
+compiler emits.
+
+## Documentation
+
+`docs/` shows each authored method beside its generated Julia and JAX programs.
+Every excerpt, complete file and result on its pages comes from this repository
+when the site is built, and the build stops on a stale program. The repository
+is private, so the site is not deployed. On a fleet host, `kb-docs-build`
+builds it into `docs/build/1`, and the KB service `rkm-kernel-docs-019` runs
+`docs/serve`, which rebuilds the site when its checkout has moved and serves
+it at `/p/<host>/18537/`.
+
 ## Reactive state
 
 A `MethodGraph` contains named source and derived `Quantity` values. A derived

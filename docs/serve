@@ -21,7 +21,12 @@ ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / "docs" / "build"
 SITE = BUILD / "1"
 STAMP = BUILD / "served-revision"
-PREFIX = f"/p/{os.environ.get('KB_HOST', 'gordito')}/{PORT}"
+# The KB starts a service with KB_HOST set to the fleet host's KB name. The
+# site's links carry the proxy path, so there is no usable default.
+HOST = os.environ.get("KB_HOST")
+if not HOST:
+    sys.exit("docs/serve: KB_HOST is not set; the site is built for /p/<KB_HOST>/18537/")
+PREFIX = f"/p/{HOST}/{PORT}"
 
 # A service starts from a bare SSH login. These hold the KB build helpers and
 # the Julia and Node launchers on a fleet host.
