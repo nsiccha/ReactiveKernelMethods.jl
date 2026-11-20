@@ -50,4 +50,48 @@ end
         calls[] = 0
     end
 end
+
+@kernel remember!(point, original) = begin
+    point.x += 1
+    point.answer = original
+end
+
+@kernel keep_value(x) = begin
+    square = x * x
+    call!(point) = begin
+        remember!(point, point.square)
+    end
+    step!() = begin
+        call!(__self__)
+    end
+end
+
+@testset "A reactive field passed by value survives a callee write" begin
+    entry = (; x=3)
+    ctx = RKM.MethodSource(; inputs=entry)
+    method = RKM.kernel_method(ctx, keep_value, :step!)
+    sampler = RKM._sampler_transition(method,RKM.method_prototypes(ctx),keys(entry),(:x,:answer,:square))
+    @test RKM.run!(sampler) == RKM.transition!(RKM.prepare_julia(sampler)) == (x=4,answer=9,square=16)
+    @test !isempty(RKM.jax_source(sampler))
+end
+
+@kernel joint_fields(x; target) = begin
+    value, slope = target(x)
+    step!() = begin
+        y = value + slope
+    end
+end
+
+@testset "Destructured equations share a single joint model evaluation" begin
+    calls = Ref(0)
+    target = RKM.BlackBoxKernel(:target; native=RKM.NativeBinding(x -> (calls[] += 1; (x*x, 2x))))
+    inputs = (;x=3.0)
+    ctx = RKM.MethodSource(; inputs, hints=(value=0.0, slope=0.0))
+    method = RKM.kernel_method(ctx, joint_fields, :step!; bindings=(;target))
+    sampler = RKM._sampler_transition(method,RKM.method_prototypes(ctx),keys(inputs),(:y,))
+    @test !isempty(RKM.jax_source(sampler))
+    @test calls[] == 0
+    @test RKM.run!(sampler) == RKM.transition!(RKM.prepare_julia(sampler)) == (y=15.0,)
+    @test calls[] == 2
+end
 end

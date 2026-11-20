@@ -1,14 +1,16 @@
 # Stateful @kernel definitions belong to RKM. Numerical recipes, including
 # those inside a state definition, go through ReactiveKernels' own @kernel.
-struct _KernelRoutine{F}
+struct _KernelRoutine{F,W}
     name::Symbol
     positional::Tuple
     keywords::Tuple
     locals::Tuple
     build::F
+    writes!::W
 end
 
 struct _KernelState{F,M}
+    inputs::Tuple
     equations::F
     methods::M
 end
@@ -44,36 +46,82 @@ function _kernel_copy(s, dest, src)
     _source_copy(s.source, _kernel_slots(dest), _kernel_slots(src))
 end
 
-function _kernel_invoke(s, f::_KernelRoutine, args, kws)
+function _kernel_formals(f, args, kws)
     length(args) == length(f.positional) ||
         throw(ArgumentError("$(f.name) expects arguments $(f.positional)"))
     Set(keys(kws)) == Set(f.keywords) ||
         throw(ArgumentError("$(f.name) expects keywords $(f.keywords)"))
-    formals = merge(NamedTuple{f.positional}(args), kws)
-    isempty(f.locals) && return f.build(_kernel_subscope(s, formals))
+    merge(NamedTuple{f.positional}(args), kws)
+end
+
+_kernel_write!(writes, slot::Symbol) = push!(writes, slot)
+_kernel_write!(writes, record) = foreach(slot -> _kernel_write!(writes, slot), record)
+function _kernel_writes!(writes, s, f, args, kws)
+    formals = _kernel_formals(f, args, kws)
+    # These locals cannot designate any caller-visible field, even if the
+    # caller owns a field with the same name.
+    locals = NamedTuple{f.locals}(map(n -> (), f.locals))
+    f.writes!(_kernel_subscope(s, merge(formals,locals)), writes)
+end
+
+function _kernel_affected(ctx, name, writes)
+    pending, seen = [name], Set{Symbol}()
+    while !isempty(pending)
+        slot = pop!(pending)
+        slot in writes && return true
+        slot in seen && continue
+        push!(seen,slot)
+        haskey(ctx.index,slot) || continue
+        append!(pending,ctx.quantities[ctx.index[slot]].dependencies)
+    end
+    false
+end
+
+function _kernel_invoke(s, f::_KernelRoutine, args, kws)
+    formals = _kernel_formals(f, args, kws)
+    prefix = Symbol("#", f.name, "_", length(s.source.index) + 1, "_")
+    prelude = MethodInstruction[]
+    # Passing a structured receiver preserves its reactive fields. For every
+    # ordinary value argument, evaluate it now and hold it across the call
+    # if the method can overwrite the field or invalidate any of its inputs.
+    byvalue = filter(n -> formals[n] isa Symbol && formals[n] !== :self, keys(formals))
+    if !isempty(byvalue)
+        writes = Set{Symbol}()
+        _kernel_writes!(writes,s,f,args,kws)
+        for name in byvalue
+            name in f.locals && continue # its private binding is initialized below
+            slot = formals[name]
+            if _kernel_affected(s.source,slot,writes)
+                saved = Symbol(prefix, :arg_, name)
+                haskey(s.source.types,slot) && (s.source.types[saved] = s.source.types[slot])
+                push!(prelude, _source_copy(s.source,saved,slot))
+                formals = merge(formals, NamedTuple{(name,)}((saved,)))
+            else
+                push!(prelude, Materialize(slot))
+            end
+        end
+    end
 
     # Free Julia methods own their temporaries. Inlining two independent
     # invocations must never let a saved local clobber an enclosing method.
-    prefix = Symbol("#", f.name, "_", length(s.source.index) + 1, "_")
     local_slots = NamedTuple{f.locals}(map(n -> Symbol(prefix, n), f.locals))
-    copies = MethodInstruction[]
     for (name,slot) in pairs(local_slots)
         if !isnothing(s.source.layouts) && haskey(s.source.layouts.values, name)
             _record_layout!(s.source,slot,s.source.layouts.values[name])
         end
         if haskey(formals,name)
-            push!(copies,_source_copy(s.source,slot,formals[name]))
+            push!(prelude,_source_copy(s.source,slot,formals[name]))
         end
     end
     body = f.build(_kernel_subscope(s, merge(formals, local_slots)))
-    isempty(copies) ? body : Sequence(copies...,body)
+    isempty(prelude) ? body : Sequence(prelude...,body)
 end
 
 """Build a method from reactive equations and the named update in a stateful
 `@kernel`. Functions shared among backends are supplied in `bindings`.
 Boolean `constants` choose construction-time branches. Optional `groups`
 map fields of structured inputs onto existing quantities."""
-function kernel_method(ctx, states::Tuple, name::Symbol;
+function kernel_method(ctx, states::Tuple, entries::Tuple;
         bindings=(;), constants=(;), groups=(;))
     members = (;)
     for spec in states
@@ -90,13 +138,18 @@ function kernel_method(ctx, states::Tuple, name::Symbol;
             _attach_kernel!(ctx, spec, bindings)
         end
     end
-    haskey(members,name) || throw(ArgumentError("unknown reactive method $name"))
-    method = members[name]
-    body = _kernel_invoke(env, method, map(n -> _kernel_ref(env,n), method.positional),
-        NamedTuple{method.keywords}(map(n -> _kernel_ref(env,n), method.keywords)))
-    MethodSpec(method_graph(ctx), body)
+    bodies = map(entries) do name
+        haskey(members,name) || throw(ArgumentError("unknown reactive method $name"))
+        method = members[name]
+        _kernel_invoke(env, method, map(n -> _kernel_ref(env,n), method.positional),
+            NamedTuple{method.keywords}(map(n -> _kernel_ref(env,n), method.keywords)))
+    end
+    graph = method_graph(ctx)
+    NamedTuple{entries}(map(body -> MethodSpec(graph,body), bodies))
 end
-kernel_method(ctx, s::_KernelState, name; kwargs...) = kernel_method(ctx, (s,), name; kwargs...)
+kernel_method(ctx, states::Tuple, name::Symbol; kwargs...) =
+    only(kernel_method(ctx, states, (name,); kwargs...))
+kernel_method(ctx, s::_KernelState, entries; kwargs...) = kernel_method(ctx, (s,), entries; kwargs...)
 
 function kernel_method(ctx, f::_KernelRoutine; bindings=(;), constants=(;), groups=(;))
     env = _KernelScope(ctx, bindings, constants, groups, (;), (;))
@@ -152,7 +205,16 @@ function _kr_expr(x, env, caller)
     Expr(x.head,(_kr_expr(a,env,caller) for a in x.args)...)
 end
 
+# Julia wraps the condition of an elseif in a single-expression source block.
+function _kr_condition(x)
+    Meta.isexpr(x,:block) || return x
+    parts = filter(y -> !(y isa LineNumberNode), x.args)
+    length(parts) == 1 || throw(ArgumentError("expected one kernel condition"))
+    only(parts)
+end
+
 function _kr_static(x, env)
+    x = _kr_condition(x)
     if x isa Symbol
         return Expr(:call, GlobalRef(Base,:get), _kr_scope_field(env,:constants), QuoteNode(x), nothing)
     elseif Meta.isexpr(x,:call,2) && x.args[1] === :!
@@ -165,6 +227,7 @@ function _kr_static(x, env)
 end
 
 function _kr_test(x, env, line, caller)
+    x = _kr_condition(x)
     ctx = _kr_scope_field(env,:source)
     _kr_isfield(x) && return _kr_call(:_source_slot,ctx,_kr_member(x,env))
     name = gensym(:predicate)
@@ -184,9 +247,14 @@ function _kr_assign(lhs, rhs, env, line, caller, derived)
         # Project callback results by literal index to give RK a static tuple cut.
         f = first(rhs.args)
         if f isa Symbol
-            t = Symbol("#joint_",join(string.(lhs.args),'_'))
-            return _kr_block(Expr(:block,Expr(:(=),t,rhs),
+            t = gensym(:joint)
+            equations = _kr_block(Expr(:block,Expr(:(=),t,rhs),
                 (Expr(:(=),a,Expr(:ref,t,i)) for (i,a) in enumerate(lhs.args))...),env,line,caller,true)
+            return quote
+                $(_kr_call(:_layout_rule!,GlobalRef(Base,:identity),ctx,
+                    QuoteNode((t,)),_src_name(l)))
+                $equations
+            end
         end
     end
     fallback = _src_assignment(ctx,l,r,derived,line,caller)
@@ -204,9 +272,10 @@ function _kr_assign(lhs, rhs, env, line, caller, derived)
     fallback
 end
 
-function _kr_invoke(x,env,caller)
+function _kr_invoke(x,env,caller; writes=nothing)
     name = first(x.args)
     if name === :copy!! && length(x.args) == 3
+        isnothing(writes) || return _kr_call(:_kernel_write!,writes,_kr_member(x.args[2],env))
         return _kr_call(:_kernel_copy,env,_kr_member(x.args[2],env),_kr_member(x.args[3],env))
     end
     name isa Symbol || throw(ArgumentError("expected a named stateful method, got $name"))
@@ -223,7 +292,9 @@ function _kr_invoke(x,env,caller)
     end
     members = _kr_scope_field(env,:methods)
     callee = :(haskey($members,$(QuoteNode(name))) ? $members[$(QuoteNode(name))] : $(GlobalRef(caller,name)))
-    _kr_call(:_kernel_invoke,env,callee,Expr(:tuple,args...),Expr(:tuple,Expr(:parameters,kws...)))
+    actuals = (env, callee, Expr(:tuple,args...), Expr(:tuple,Expr(:parameters,kws...)))
+    isnothing(writes) ? _kr_call(:_kernel_invoke,actuals...) : _kr_call(:_kernel_writes!,writes,actuals...)
+
 end
 
 const _kr_updates = Dict(:(+=)=>:+, :(-=)=>:-, :(*=)=>:*, :(/=)=>:/,
@@ -283,6 +354,43 @@ function _kr_block(x, env, line, caller, derived)
     throw(ArgumentError("unsupported reactive method statement $x"))
 end
 
+# Capture the fields an update may write. Looking through helper calls and
+# construction-time policy branches keeps an invariant argument a direct
+# read. A run-time branch conservatively includes both arms.
+function _kr_effects(x, env, writes, caller)
+    x isa Expr || return nothing
+    if x.head === :block
+        return Expr(:block, (_kr_effects(a,env,writes,caller) for a in x.args if a isa Expr)...)
+    elseif x.head === :macrocall && first(x.args) === Symbol("@__dot__")
+        return _kr_effects(macroexpand(caller,x),env,writes,caller)
+    elseif x.head === :(=) || x.head === :(.=) || haskey(_kr_updates,x.head)
+        fields = first(x.args)
+        names = Meta.isexpr(fields,:tuple) ? fields.args : (fields,)
+        calls = map(names) do field
+            field = _kr_bank(field)
+            root = Meta.isexpr(field,:ref) ? first(field.args) : field
+            _kr_call(:_kernel_write!,writes,_kr_member(root,env))
+        end
+        return Expr(:block,calls...)
+    elseif x.head in (:if,:elseif)
+        flag = gensym(:constant)
+        a = _kr_effects(x.args[2],env,writes,caller)
+        b = length(x.args)==3 ? _kr_effects(x.args[3],env,writes,caller) : nothing
+        return :(let $flag = $(_kr_static(first(x.args),env))
+            $flag === false || $a
+            $flag === true || $b
+        end)
+    elseif x.head === :while
+        return _kr_effects(last(x.args),env,writes,caller)
+    elseif x.head === :for
+        return Expr(:block,_kr_effects(first(x.args),env,writes,caller),
+            _kr_effects(last(x.args),env,writes,caller))
+    elseif x.head === :call
+        return _kr_invoke(x,env,caller; writes)
+    end
+    nothing
+end
+
 _kr_method(x) = x isa Expr && x.head in (:(=),:function) && Meta.isexpr(first(x.args),:call)
 function _kernel_locals!(names, x)
     x isa Expr || return
@@ -308,11 +416,12 @@ function _kr_routine(def, line, caller; free=false)
             push!(pos,a)
         end
     end
-    env = gensym(:scope)
+    env, writes = gensym.((:scope,:writes))
     locals = Symbol[]
     free && _kernel_locals!(locals, body)
     _kr_call(:_KernelRoutine,QuoteNode(first(sig.args)),QuoteNode(Tuple(pos)),QuoteNode(Tuple(kw)),QuoteNode(Tuple(unique(locals))),
-        Expr(:->,env,_kr_block(body,env,line,caller,false)))
+        Expr(:->,env,_kr_block(body,env,line,caller,false)),
+        Expr(:->,Expr(:tuple,env,writes),_kr_effects(body,env,writes,caller)))
 end
 
 """Capture a reactive state and its update methods, or a free update method.
@@ -334,5 +443,6 @@ macro kernel(def)
     setup = Expr(:->,env,_kr_block(equations,env,__source__,__module__,true))
     table = Expr(:tuple,Expr(:parameters,(Expr(:kw,first(first(x.args).args),
         _kr_routine(x,__source__,__module__)) for x in defs)...))
-    esc(Expr(:(=),name,_kr_call(:_KernelState,setup,table)))
+    inputs = Tuple(a for a in sig.args[2:end] if a isa Symbol)
+    esc(Expr(:(=),name,_kr_call(:_KernelState,QuoteNode(inputs),setup,table)))
 end
