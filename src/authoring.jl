@@ -119,17 +119,58 @@ function _src_name(x)
 end
 _src_isname(x) = x isa Symbol || _src_splice(x) || (Meta.isexpr(x,:tuple) && all(_src_isname,x.args))
 
-# Translate one numerical expression through RK's own capture macro. Replacing
-# inputs with positional ports handles updates such as x = x + dt and keeps
-# method names (including a fragment's formal parameters) separate from Julia
-# function names. Only operand positions introduce graph dependencies.
-function _src_operands(x, names, ports, caller)
+# A call to a captured free method resolves its field dynamically. Keep the
+# lexical spelling as the RK port while binding it to the resolved quantity.
+function _src_port_hint(x)
+    x isa QuoteNode && return x.value isa Symbol ? x.value : nothing
+    x isa Symbol && return x
+    _src_splice(x) && return _src_port_hint(only(x.args))
+    Meta.isexpr(x, :call) || return nothing
+    op = first(x.args)
+    op === _src_ref(:_kernel_slots) && return _src_port_hint(last(x.args))
+    op in (_src_ref(:_kernel_field), _src_ref(:_kernel_ref)) || return nothing
+    _src_port_hint(last(x.args))
+end
+
+# The RK definition shares a lexical namespace with the Julia calls in its
+# equations. Keep the names of those functions and modules available there.
+function _src_globals!(used, x)
+    x isa Expr && !_src_splice(x) || return
+    if x.head === :call || (x.head === :. && Meta.isexpr(last(x.args), :tuple))
+        f = first(x.args)
+        while Meta.isexpr(f, :.)
+            f = first(f.args)
+        end
+        f isa Symbol && push!(used, f)
+        if f in (:sum, :prod, :maximum, :minimum, :all, :any) && length(x.args) >= 3
+            op = x.args[2]
+            op isa Symbol && push!(used, op)
+        end
+    end
+    foreach(a -> _src_globals!(used, a), x.args)
+end
+
+function _src_port!(used, expression, fallback, prefix)
+    hint = _src_port_hint(expression)
+    name = isnothing(hint) || !Base.isidentifier(String(hint)) ? fallback : hint
+    name in used && (name = Symbol(prefix, name))
+    stem = name
+    index = 2
+    while name in used
+        name = Symbol(stem, "_", index)
+        index += 1
+    end
+    push!(used, name)
+    name
+end
+
+function _src_operands(x, names, ports, used, caller)
     if _src_splice(x) || (x isa Symbol && x ∉ (:Inf,:NaN,:π,:nothing,:missing,Symbol(":")))
         arg = _src_name(x)
         i = findfirst(==(arg), names)
         if isnothing(i)
             push!(names,arg)
-            push!(ports,Symbol(:arg,length(names)))
+            push!(ports,_src_port!(used, x, Symbol(:input_,length(names)), "input_"))
             i = length(names)
         end
         return ports[i]
@@ -142,20 +183,24 @@ function _src_operands(x, names, ports, caller)
         if callee in (:sum, :prod, :maximum, :minimum, :all, :any) &&
                 length(args) >= 2 && first(args) isa Symbol && isdefined(caller, first(args)) &&
                 getfield(caller, first(args)) isa Function
-            return Expr(:call, callee, first(args), (_src_operands(y,names,ports,caller) for y in args[2:end])...)
+            return Expr(:call, callee, first(args), (_src_operands(y,names,ports,used,caller) for y in args[2:end])...)
         end
-        return Expr(x.head,callee,(_src_operands(y,names,ports,caller) for y in args)...)
+        return Expr(x.head,callee,(_src_operands(y,names,ports,used,caller) for y in args)...)
     elseif x.head === :kw
-        return Expr(:kw, first(x.args), _src_operands(last(x.args),names,ports,caller))
+        return Expr(:kw, first(x.args), _src_operands(last(x.args),names,ports,used,caller))
     end
-    Expr(x.head,(_src_operands(y,names,ports,caller) for y in x.args)...)
+    Expr(x.head,(_src_operands(y,names,ports,used,caller) for y in x.args)...)
 end
 
 function _src_math(ctx,dest,rhs,derived,line,caller)
     names,ports = Any[], Symbol[]
     values = Meta.isexpr(rhs,:tuple) ? rhs.args : Any[rhs]
-    wants = [Symbol(:value,i) for i in eachindex(values)]
-    eqs = [Expr(:(=),v,_src_operands(x,names,ports,caller)) for (v,x) in zip(wants,values)]
+    used = Set{Symbol}()
+    _src_globals!(used,rhs)
+    operands = [_src_operands(x,names,ports,used,caller) for x in values]
+    dests = Meta.isexpr(dest,:tuple) && length(dest.args)==length(values) ? dest.args : (dest,)
+    wants = [_src_port!(used, get(dests,i,nothing), Symbol(:result_,i), "updated_") for i in eachindex(values)]
+    eqs = [Expr(:(=),v,x) for (v,x) in zip(wants,operands)]
     spec = Expr(:macrocall, GlobalRef(ReactiveKernels,Symbol("@kernel")),line,
         Expr(:(=), Expr(:call,gensym(:equation),ports...),Expr(:block,line,eqs...)))
     want = length(wants)==1 ? only(wants) : Tuple(wants)
