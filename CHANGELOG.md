@@ -9,6 +9,12 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.8
+
+- Define a sampler with `@sampler`, write reactive equations with `@derived`, and use Julia assignments, branches and loops. The compiler infers local storage from physical inputs and shape examples for opaque results.
+- Add Metropolis–Hastings, fixed-length Euclidean HMC and dense Riemannian HMC. The same transition supports the interpreter, prepared Julia execution and JAX emission. Julia callers can draw fresh variates from an RNG or replay supplied variates.
+- Express NUTS tree construction, leapfrog and the existing warm-up control flows with the shared `@steps` frontend. The NUTS entry points and outputs retain their previous order.
+
 ## 0.1.6
 
 - Add an opt-in fixed-metric NUTS method with BlackJAX and DynamicHMC stopping rules, diagonal or dense inverse mass, supplied randomness and optional leaf histories and probabilities. `jax_nuts_source` emits a cached step with a replaceable joint target or scalar log density.
