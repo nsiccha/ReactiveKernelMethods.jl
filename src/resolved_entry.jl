@@ -25,3 +25,20 @@ function resolved_inputs(program::ResolvedMethod, state::MethodState)
     end
     _resolved_values(state.values, state.graph, program.inputs)
 end
+
+"""
+    resolved_inputs(template::NamedTuple, updates::NamedTuple)
+
+Build a positional input tuple from a typed entry template, replacing the
+listed values. Use `NamedTuple{program.inputs}(prototypes)` as the template.
+The name order and field selection are fixed at compilation. Arrays are
+borrowed, so a prepared native step can reuse the entry template across draws.
+"""
+@generated function resolved_inputs(template::NamedTuple{names}, updates::NamedTuple{changed}) where {names,changed}
+    all(name -> name in names, changed) || return :(throw(ArgumentError("unknown resolved input override")))
+    fields = map(names) do name
+        source = name in changed ? :updates : :template
+        :(getfield($source, $(QuoteNode(name))))
+    end
+    Expr(:tuple, fields...)
+end

@@ -27,12 +27,13 @@ function initialize(::Val{:Candidate}, rng, target, q, step_size)
     program = RKM.resolve_method(method; valid=inputs,
         outputs=(:position, :logdensity, :gradient, :n_states, :diverged))
     workspace = RKM.prepare_julia(program, prototypes; gradient=:eval)
-    template = NamedTuple{inputs}(map(name -> prototypes[name], inputs))
+    template = NamedTuple{inputs}(prototypes)
     banks = ntuple(_ -> (similar(q), nothing, similar(q), nothing, nothing), 2)
     function transition(state)
-        arguments = merge(template, (; key=rand(rng, UInt64), state.position, state.logdensity, state.gradient))
+        arguments = RKM.resolved_inputs(template,
+            (; key=rand(rng, UInt64), state.position, state.logdensity, state.gradient))
         dest = banks[1 + state.bank]
-        pos, logp, grad, n, divergent = RKM.transition!(workspace, dest, oracle!; inputs=values(arguments))
+        pos, logp, grad, n, divergent = RKM.transition!(workspace, dest, oracle!; inputs=arguments)
         CandidateState(pos, logp, grad, !state.bank), n, divergent
     end
     transition, CandidateState(q, value, gradient, false)

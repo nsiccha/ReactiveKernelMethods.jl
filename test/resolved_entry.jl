@@ -22,3 +22,13 @@
     @test_throws ArgumentError resolved_inputs(program, other)
     @test_throws ArgumentError ReactiveKernelMethods.resolve_method(method, other; outputs=(:x,))
 end
+
+@testset "typed entry templates" begin
+    v = [2.0, 1.0]
+    template = (; z=3, position=v, logdensity=-2.5)
+    q = reverse(v)
+    args = resolved_inputs(template, (; logdensity=4.0, position=q))
+    @test args === (3, q, 4.0)
+    @test resolved_inputs(template, (;)) === (3, v, -2.5)
+    @test_throws ArgumentError resolved_inputs(template, (; missing=1))
+end

@@ -85,6 +85,11 @@ the target separately as `oracle!(gradient_destination, position, control)`.
 It writes the gradient and returns the scalar density. `julia_expr(workspace)`
 returns the emitted driver.
 
+For repeated transitions, prepare `template = NamedTuple{program.inputs}(prototypes)`
+once. `resolved_inputs(template, (; key, position, logdensity, gradient))`
+replaces those four fields and borrows the other values in signature order.
+Pass the result as `transition!(workspace, destinations, oracle!; inputs=args)`.
+
 Generate the BlackJAX-rule JAX modules in a directory of your choice with
 `julia --project=. examples/emit_nuts.jl /tmp/rkm-nuts`. Add that directory
 and this checkout's `python` directory to `PYTHONPATH`.
