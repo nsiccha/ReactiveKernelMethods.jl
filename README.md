@@ -100,6 +100,9 @@ shows the two top-level precompile workloads. The first prepares the kernel
 methods. The second prepares a workspace and runs the transition with a
 stand-in target. Load the dependencies used in deployment before training,
 and check the first call in a fresh process with the actual model stack.
+From the repository root, run `julia --project=/path/to/resolved/env test/precompile_consumer/runtests.jl`
+with an environment that includes this RKM checkout. The [held-out model benchmark](benchmark/precompile/heldout/README.md)
+measures model setup and the first transition separately for a Gaussian and a BRM panel.
 
 Generate the BlackJAX-rule JAX modules in a directory of your choice with
 `julia --project=. examples/emit_nuts.jl /tmp/rkm-nuts`. Add that directory
