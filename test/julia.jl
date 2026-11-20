@@ -25,6 +25,21 @@ end
 @kernel scalar_sum(a,b) = begin
     total = a + b
 end
+@kernel eager_root(x, choose) = begin
+    root = sqrt(x)
+    result = if choose
+        root
+    else
+        x
+    end
+end
+@kernel pointwise_root(x) = begin
+    result = sqrt.(x)
+end
+select_control(selected,control,keep) = keep ? control : selected
+@kernel selected_control(selected,control,keep) = begin
+    result = select_control(selected,control,keep)
+end
 
 @testset "The native driver executes named state arithmetic" begin
     kick = PureKernel(momentum_step;have=(:p,:dt,:g),want=:updated)
@@ -51,6 +66,42 @@ end
         sequence(R.ResolvedCall((:ws,),scalar,(Symbol("a-b"),:a_b))))
     ws = prepare_julia(method,NamedTuple{keys}((0,2,5)))
     @test transition!(ws,(nothing,nothing,nothing),nothing,0,2,5) == (7,2,5)
+
+    choose = PureKernel(selected_control;have=(:selected,:control,:keep),want=:result)
+    inputs = (:selected,:control,:keep)
+    method = R.ResolvedMethod(sources(inputs...,:result),inputs,(:result,),
+        sequence(R.ResolvedCall((:result,),choose,inputs)))
+    ws = prepare_julia(method,(selected=g,control=p,keep=true,result=p))
+    @test occursin("select_control",string(julia_expr(ws)))
+    @test isempty(ws.kernels)
+    @test only(transition!(ws,(similar(p),),nothing,g,p,true)) == p
+end
+
+@testset "native arithmetic preserves exceptions and publishes only completed updates" begin
+    cut = PureKernel(eager_root;have=(:x,:choose),want=:result)
+    inputs = (:x,:choose)
+    method = R.ResolvedMethod(sources(:x,:choose,:result),inputs,(:result,),
+        sequence(R.ResolvedCall((:result,),cut,inputs)))
+    ws = prepare_julia(method,(x=4.0,choose=true,result=0.0))
+    @test_throws DomainError transition!(ws,(nothing,),nothing,-1.0,false)
+    @test transition!(ws,(nothing,),nothing,4.0,false) == (4.0,)
+
+    # The observer retains the current value of a workspace-owned array so
+    # a partial assignment would be visible even though the transition threw.
+    observed = Ref(Float64[])
+    observe = box(:observe,x -> (observed[] = x; true))
+    root = PureKernel(pointwise_root;have=(:x,),want=:result)
+    method = R.ResolvedMethod(sources(:input,:x,:seen),(:input,),(:x,),
+        sequence(R.ResolvedPublish((:x,),(:input,)),R.ResolvedCall((:seen,),observe,(:x,)),
+                 R.ResolvedCall((:x,),root,(:x,))))
+    bad,good = [4.0,-1.0],[4.0,9.0]
+    ws = prepare_julia(method,(input=good,x=good,seen=true))
+    out = (fill(-10.0,2),)
+    @test_throws DomainError transition!(ws,out,nothing,bad)
+    @test observed[] == bad == [4.0,-1.0]
+    @test out == ([-10.0,-10.0],)
+    @test transition!(ws,out,nothing,good) == ([2.0,3.0],)
+    @test warmbytes(ws, out, nothing, (good,)) == 0
 end
 
 @testset "peeled repeat captures count and publishes the correct exit" begin

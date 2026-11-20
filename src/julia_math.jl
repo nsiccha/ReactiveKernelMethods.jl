@@ -6,7 +6,9 @@ struct _JuliaMathTerm
     element::Type
     axes::Union{Nothing,Tuple}
     kind::Symbol
+    fallible_broadcast::Bool
 end
+_JuliaMathTerm(expr,element,axes,kind) = _JuliaMathTerm(expr,element,axes,kind,false)
 
 const _JuliaReal = Union{Bool,Int8,Int16,Int32,Int64,UInt8,UInt16,UInt32,UInt64,Float16,Float32,Float64}
 const _julia_scalar_functions = ( +, -, *, /, ^, ÷, %, &, |, !, <, <=, >, >=, ==, !=,
@@ -61,7 +63,11 @@ function _julia_math_operation(p,@nospecialize(f),args,broadcasted)
     end
     dotted = callee isa Symbol && Base.isoperator(callee) ?
         Expr(:call,Symbol(".",callee),operands...) : Expr(:.,callee,Expr(:tuple,operands...))
-    _JuliaMathTerm(dotted,T,ax,:broadcast)
+    # These primitive operations can fill the destination without failing
+    # part way through. Other pointwise operations need a staging buffer.
+    total = f in ((+),(-),(*)) && (T <: AbstractFloat || all(a -> a.element === T,args)) ||
+            f === (/) && T <: AbstractFloat
+    _JuliaMathTerm(dotted,T,ax,:broadcast,!total || any(a -> a.fallible_broadcast,args))
 end
 
 function _julia_math_term(p,@nospecialize(k),x,env,temporaries,used)
@@ -100,8 +106,14 @@ function _julia_math_term(p,@nospecialize(k),x,env,temporaries,used)
         end
         return _julia_math_term(p,k,body,local_env,temporaries,used)
     elseif Meta.isexpr(x,:if,3)
-        cond,yes,no = map(a -> _julia_math_term(p,k,a,env,temporaries,used),x.args)
+        cond = _julia_math_term(p,k,x.args[1],env,temporaries,used)
+        before_arms = copy(used)
+        yes = _julia_math_term(p,k,x.args[2],env,temporaries,used)
+        no = _julia_math_term(p,k,x.args[3],env,temporaries,used)
         any(isnothing,(cond,yes,no)) && return nothing
+        # An earlier assignment still runs when its only use is in the
+        # unchosen arm. Inlining it there would suppress its exceptions.
+        any(n -> env[n].expression isa Expr,setdiff(used,before_arms)) && return nothing
         cond.kind === :scalar && cond.element === Bool || return nothing
         yes.kind === no.kind === :scalar && yes.element === no.element || return nothing
         return _JuliaMathTerm(Expr(:if,cond.expression,yes.expression,no.expression),yes.element,nothing,:scalar)
@@ -116,7 +128,7 @@ function _julia_math_term(p,@nospecialize(k),x,env,temporaries,used)
         marker isa ReactiveKernels._MaterializeStep || return nothing
         term = _julia_math_term(p,k,value,env,temporaries,used)
         !isnothing(term) && term.kind === :broadcast || return nothing
-        return _JuliaMathTerm(term.expression,term.element,term.axes,:materialize)
+        return _JuliaMathTerm(term.expression,term.element,term.axes,:materialize,term.fallible_broadcast)
     end
     f = _julia_math_function(op,k)
     broadcasted = f === Base.Broadcast.broadcasted
@@ -148,13 +160,15 @@ function _julia_math(p,@nospecialize(f),inputs,dest)
     if length(statements) == 2 && Meta.isexpr(statements[1],:(=),2) && Meta.isexpr(statements[2],:return,1)
         result, call = statements[1].args
         if result === only(statements[2].args) && Meta.isexpr(call,:call) && call.args[2:end] == formals
-            callee = first(call.args)
-            op = _julia_math_function(callee,k)
-            if callee isa GlobalRef && op isa Function && parentmodule(op) !== Base && op !== LinearAlgebra.dot
-                fun = callee.mod === (@__MODULE__) && callee.name ∉ p.used ? callee.name : callee
-                rhs = Expr(:call,fun,(_julia_value(p,n) for n in inputs)...)
-                slots,rotations = _julia_writes!(p,(dest,),inputs)
-                return _julia_publish(p,(dest,),rhs,slots,rotations)
+            op = _julia_math_function(first(call.args),k)
+            if op isa Function && parentmodule(op) !== Base && op !== LinearAlgebra.dot
+                mod,name = parentmodule(op),nameof(op)
+                if Base.isidentifier(String(name)) && isdefined(mod,name) && isconst(mod,name) && getglobal(mod,name) === op
+                    fun = mod === (@__MODULE__) && name ∉ p.used ? name : GlobalRef(mod,name)
+                    rhs = Expr(:call,fun,(_julia_value(p,n) for n in inputs)...)
+                    slots,rotations = _julia_writes!(p,(dest,),inputs)
+                    return _julia_publish(p,(dest,),rhs,slots,rotations)
+                end
             end
         end
     end
@@ -185,6 +199,13 @@ function _julia_math(p,@nospecialize(f),inputs,dest)
                 return :($field = $(term.expression))
             elseif term.kind === :materialize && output isa Array{term.element} && axes(output) == term.axes
                 buffer = _julia_bank!(p,dest,false)
+                if term.fallible_broadcast
+                    spare = _julia_bank!(p,dest,true)
+                    return quote
+                        $field = ($spare .= $(term.expression))
+                        ($buffer,$spare) = ($spare,$buffer)
+                    end
+                end
                 return :($field = ($buffer .= $(term.expression)))
             end
             return nothing
