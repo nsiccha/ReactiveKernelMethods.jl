@@ -26,6 +26,19 @@ function _nuts_sources(rule, record)
     Quantity.(names)
 end
 
+function _nuts_source(::Type{T}, rule, metric, record) where {T}
+    V, M = Vector{T}, Matrix{T}
+    types = _nuts_workspace_defaults(record; scalar=T, count=Int, flag=Bool,
+        vector=V, checkpoint=M, tape_matrix=M, tape_vector=V)
+    merge!(types, pairs((; control=Any, key=Any, tree_key=Any, subtree_key=Any, choice_key=Any,
+        inverse_mass=metric === :diagonal ? V : M,
+        logdensity=T, gradient=V, eval=Tuple{T,V})))
+    groups = (; phase=_NUTS_PHASE, draw=_NUTS_DRAW,
+        left=_nuts_bundle(:left, _NUTS_PHASE), right=_nuts_bundle(:right, _NUTS_PHASE),
+        proposal=_nuts_bundle(:proposal, _NUTS_DRAW), subtree_proposal=_nuts_bundle(:sub, _NUTS_DRAW))
+    MethodSource(types; quantities=_nuts_sources(rule, record), groups)
+end
+
 """Ordered arguments to resolve_method for a cold or cached NUTS transition."""
 function nuts_inputs(method::MethodSpec; cached=true)
     sources = Tuple(q.name for q in method.graph.quantities if q.kernel === nothing)
@@ -40,7 +53,10 @@ function nuts_outputs(method::MethodSpec)
     haskey(method.graph.index, :leaf_weights) ? (common..., _NUTS_TAPES...) : common
 end
 
-function _nuts_workspace_defaults(graph; scalar, count, flag, vector, checkpoint, tape_matrix, tape_vector)
+_nuts_workspace_defaults(graph::MethodGraph; kwargs...) =
+    _nuts_workspace_defaults(haskey(graph.index, :leaf_weights); kwargs...)
+
+function _nuts_workspace_defaults(record::Bool; scalar, count, flag, vector, checkpoint, tape_matrix, tape_vector)
     values = Dict{Symbol,Any}()
     function put(names, prototype)
         for name in names
@@ -58,7 +74,7 @@ function _nuts_workspace_defaults(graph; scalar, count, flag, vector, checkpoint
         put(_nuts_bundle(prefix, (:position, :momentum, :gradient)), vector)
         put(_nuts_bundle(prefix, (:logdensity, :energy)), scalar)
     end
-    if haskey(graph.index, :leaf_weights)
+    if record
         put((:old_row,:new_row), count)
         put((:zero_weight,:stay_probability,:row_weight), scalar)
         put((:leaf_positions, :leaf_gradients), tape_matrix)

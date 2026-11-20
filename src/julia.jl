@@ -358,6 +358,7 @@ Set `gradient` to the joint black-box binding's name to supply its callable at
 execution time. Each concurrent caller needs its own preparation.
 """
 function prepare_julia(program::ResolvedMethod, prototypes::NamedTuple; gradient::Union{Symbol,Nothing}=nothing)
+    isempty(program.graph.implicit) || (prototypes = merge((; program.graph.implicit...), prototypes))
     p = _JuliaPlan(program.graph, prototypes, gradient, Any[], Any[], Dict(), Dict(), Set{Symbol}(), Any[])
     body = _julia_code!(p, program.body)
     setup = Expr[]

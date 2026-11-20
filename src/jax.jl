@@ -104,7 +104,13 @@ end
 
 function _emit_kernel(out, kernel::BlackBoxKernel, id; rk_options...)
     b = target_binding(kernel, Val(:jax))
-    println(out, "from $(b.module_name) import $(b.function_name) as _default_kernel_$id")
+    if isnothing(b)
+        println(out, "def _default_kernel_$id(*args):")
+        message = "supply the JAX callback " * repr(String(kernel.name)) * " to module.bind(...)"
+        println(out, "    raise ValueError(", _jax_name(Symbol(message)), ")")
+    else
+        println(out, "from $(b.module_name) import $(b.function_name) as _default_kernel_$id")
+    end
     println(out, "_kernel_$id = bindings.get(", repr(String(kernel.name)), ", _default_kernel_$id)\n")
 end
 function _emit_kernel(out, op::_IndexedStorage{D}, id; rk_options...) where D
@@ -140,7 +146,7 @@ function _emit_kernel(out, op::_IndexedStorage{D}, id; rk_options...) where D
 end
 function _emit_kernel(out, kernel::PureKernel, id; rk_options...)
     source = ReactiveKernels.jax_source(kernel.spec; have=kernel.have, want=kernel.want,
-        types=kernel.types, rk_options...)
+        types=_port_types(kernel.types), rk_options...)
     text = sprint(io -> write(io, source))
     println(out, "def _build_kernel_$id():")
     for line in split(text, '\n')

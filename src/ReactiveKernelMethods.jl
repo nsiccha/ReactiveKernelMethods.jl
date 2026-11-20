@@ -20,6 +20,7 @@ export Materialize, Assign, Transition, Sequence, Repeat, While, Choose, MethodS
        QuorumMethod, QuorumState, quorum_state, advance!, CENTERING_PHASES, CENTERING_STATUSES
 export centering_kernels, brm_centering_kernels
 export fixed_shared_method, fixed_state
+export MethodSource, method_graph, method_prototypes, @steps, @sampler, SamplerTransition, metropolis_hastings, hamiltonian_monte_carlo, riemannian_hmc
 export prepare_julia, transition!, julia_expr, bind_julia_oracle
 export resolve_method, run_resolved, resolved_inputs, resolved_kernel_sites
 export reactive_nuts_method, reactive_nuts_state, reactive_nuts_prototypes,
@@ -33,6 +34,8 @@ include("centering_metadata.jl")
 include("centering_spectra.jl")
 include("centering_cells.jl")
 include("program.jl")
+include("source_layout.jl")
+include("authoring.jl")
 include("resolved_program.jl")
 include("julia.jl")
 include("resolve_method.jl")
@@ -49,6 +52,11 @@ include("nuts_kernels.jl")
 include("nuts.jl")
 include("nuts_state.jl")
 include("nuts_jax.jl")
+include("sampler_transition.jl")
+include("sampler_authoring.jl")
+include("metropolis.jl")
+include("hamiltonian.jl")
+include("riemannian.jl")
 
 """Construct the WarmupHMC native NUTS binding; load WarmupHMC first."""
 function native_nuts end
