@@ -60,3 +60,19 @@ Run `reference.jl --record` in the resolved environment to refresh the
 stored outputs from the inputs. It validates the named turn witnesses against
 the momenta observed at the terminating merge before replacing the fixture.
 The default invocation checks the reference against the stored data.
+
+## Cross-backend replay
+
+Run `julia --project=. test/dhmc_replay/candidate.jl` from the repository root
+to check the interpreter, resolved interpreter and compiled Julia transition
+against the stored DynamicHMC trajectories and WarmupHMC probabilities.
+The oracle records calls to the actual target and checks their order.
+
+For both stopping policies, including the complete endpoint and proposal states,
+run the following from the repository root with JAX installed in Python.
+
+```sh
+directory=$(mktemp -d)
+julia --project=. test/dhmc_replay/cross_target.jl "$directory"
+PYTHONPATH=python python test/dhmc_replay/cross_target.py "$directory"
+```

@@ -11,6 +11,9 @@ this file. An entry that breaks something a dependant relies on says
 
 ## 0.1.6
 
+- Add an opt-in fixed-metric NUTS method with BlackJAX and DynamicHMC stopping rules, diagonal or dense inverse mass, supplied randomness and optional leaf histories and probabilities. `jax_nuts_source` emits a cached step with a replaceable joint target or scalar log density.
+- Add pre-test `While`, parallel publication in the resolved program, entry-cache specialization with `resolve_method`, and a static black-box call report. `run_resolved` and `jax_source(program)` consume ordered entry values, including cached overrides.
+
 - Compile a resolved method with `prepare_julia` and execute it with `transition!`. The generated Julia driver supports counted and pre-test loops, conditional and simultaneous publication, caller-owned array results, and a separately supplied destination-passing gradient. Inspect its expression with `julia_expr`.
 - Native bindings can fill array and mixed tuple outputs directly with `into!`, use `prepare_into` for workspace-owned state, and opt into exclusive first-operand buffer reuse with `reuse_first=true`. Native keyed NUTS momentum reuses its RNG and dense Cholesky storage.
 
