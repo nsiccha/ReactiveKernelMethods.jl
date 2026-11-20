@@ -1,0 +1,90 @@
+# NUTS timing receipts
+
+The CPU runs used a shared AMD Ryzen 9 9950X host. Each timing comparison
+used nine batches with matched seeds. The intervals below describe variation
+across those batches on this machine.
+
+## Complete native transition
+
+With ReactiveKernels `da66d2e` (0.1.334), all 16 combinations of Julia
+Float32/Float64, diagonal/dense metric, stopping rule and recording mode
+allocated zero bytes after warming. Each transition evaluated its
+destination-filling Gaussian oracle 15 times for 15 leaves. All 19 summary
+outputs, or all 23 outputs with recording, matched the interpreter exactly.
+The dense fixture has nonzero off-diagonal entries. Preparation and first
+call are measured separately in the [raw output](rk334/workspace.txt).
+Run `julia --project=. benchmark/nuts/workspace.jl` to repeat the check.
+
+## Matched native timing on the final dependency pin
+
+RKM `3bdfef0` with RK `da66d2e`, DynamicHMC 3.6.2 and AdvancedHMC 0.8.8
+ran on logical CPU 15 with the same out-of-place gradient. Ratios are paired
+by seed and measure actual gradient evaluations per second. Times are median
+microseconds per transition. Brackets give 95% Bayesian bootstrap intervals.
+
+| Target | RKM µs | DynamicHMC µs | AdvancedHMC µs | RKM / DynamicHMC throughput | RKM / AdvancedHMC throughput |
+|---|---:|---:|---:|---:|---:|
+| 8D Gaussian | 5.07 | 10.84 | 8.49 | 2.36 [1.78, 2.51] | 1.63 [1.43, 1.88] |
+| 5D AR(1) | 5.47 | 7.41 | 5.99 | 1.35 [1.21, 1.49] | 1.01 [0.95, 1.08] |
+| 56D BRM panel | 318.25 | 338.89 | 443.54 | 0.99 [0.97, 1.13] | 1.03 [0.93, 1.16] |
+
+Each arm completed 18,000 transitions on each cheap target and 1,152 on the
+panel with zero divergences. On the panel RKM, DynamicHMC and AdvancedHMC
+made 24,424, 24,776 and 32,040 target calls respectively. RKM made one
+call per integration step. The panel's density and all 56 gradient coordinates
+matched the stored checkpoint exactly. [Final native timing samples](rk334/julia.json)
+
+## Earlier indexed native comparison on RK 0.1.333
+
+RKM `f3bd46a04d09226625b69745f1e82e285feb4ccd` used ReactiveKernels 0.1.333 at `453b61cbb5de98ff4e71f0bfe89957a20e5a287f`, Julia 1.10.12, DynamicHMC 3.6.2 and AdvancedHMC 0.8.8. All three arms ran on logical CPU 15 with one Julia thread, one BLAS thread and Float64 values. The panel used BayesianRegressionModels 0.2.340 and Enzyme 0.13.221. Its density and all 56 gradient coordinates matched the native checkpoint exactly.
+
+Throughput is the median of nine batches in thousands of **actual gradient calls per second**. Ratios are medians of the nine within-seed ratios. Brackets give 95% Bayesian bootstrap intervals for those medians. Each arm ran 18,000 transitions per toy and 1,152 on the panel, with zero divergences.
+
+| Target | Candidate | DynamicHMC | AdvancedHMC | Candidate / DynamicHMC | Candidate / AdvancedHMC |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Gaussian | 2,924 | 1,188 | 1,774 | 2.25 [1.76, 2.51] | 1.61 [1.38, 1.87] |
+| AR(1) | 3,421 | 2,138 | 2,972 | 1.52 [1.32, 1.71] | 1.13 [0.80, 1.38] |
+| BRM panel | 67.6 | 61.6 | 62.4 | 1.07 [0.97, 1.24] | 1.08 [0.97, 1.19] |
+
+Mean Julia heap allocations per transition include the shared gradient function. The candidate recorded two allocations per analytic gradient plus two allocations per timed batch. Its Gaussian, AR(1) and panel bytes per transition were 2,106, 1,309 and 579,053, respectively. The raw gradients and integration steps are stored separately. On the panel the candidate counted 24,424 calls, DynamicHMC 24,776 and AdvancedHMC 32,040. AdvancedHMC made one extra target call per transition beyond its 30,888 integration steps. [Native samples](indexed/julia.json)
+
+| Target | Candidate | DynamicHMC | AdvancedHMC |
+| --- | ---: | ---: | ---: |
+| Gaussian | 29.3 | 251.2 | 165.8 |
+| AR(1) | 23.4 | 195.6 | 138.7 |
+| BRM panel | 4,197.9 | 4,586.7 | 5,751.2 |
+
+## Indexed JAX panel comparison
+
+The emitted program and BlackJAX 1.7.1 took exactly the same number of steps for each seed on each device. Each arm completed 1,152 scalar transitions, 19,912 integration steps and zero divergences. A separate target-call probe on four warmed chains with 7, 31, 15 and 15 steps measured 68 calls for scalar execution in each implementation. Batching all four with `vmap` measured 124 calls in each. The table reports steady single-chain time per step, including dispatch and synchronization, with the paired candidate/BlackJAX throughput ratio. The CPU token allowed a single CPU of execution on a shared host.
+
+| Device and run order | Candidate | BlackJAX | Paired throughput ratio [95% interval] |
+| --- | ---: | ---: | ---: |
+| CPU 31, separate processes | 23.55 µs | 21.20 µs | 0.890 [0.812, 0.934] |
+| CPU 15, alternating by seed in one process | 31.71 µs | 26.15 µs | 0.870 [0.684, 0.954] |
+| RTX 5060 Ti, exclusive, separate processes | 5.582 ms | 5.626 ms | 1.01 [0.999, 1.03] |
+
+Both arms in the alternating CPU run used 97.4% as much process CPU time as timed wall time. The exclusive GPU reservation ran from 00:41:21 to 00:45:46 UTC on 2026-11-20. Both receipts record GPU sharing disabled. The independent GPU smoke lane had no active lock at the start and its grants log stayed byte-identical until the end. These timings used JAX `0.12.0.1.dev20261116+a67d713e1`, jaxlib 0.12.0.1 and Float64. The maximum absolute checkpoint gradient discrepancy was 5.82e-11 on CPU and 8.73e-11 on CUDA.
+
+Fresh-process startup times below measure the first transition after sampler initialization and with persistent compilation caching disabled.
+
+| Device | Arm | Trace and lower | Backend compile | First synchronized execution |
+| --- | --- | ---: | ---: | ---: |
+| CPU | Candidate | 0.587 s | 1.733 s | 1.02 ms |
+| CPU | BlackJAX | 1.257 s | 1.812 s | 1.25 ms |
+| CUDA | Candidate | 0.643 s | 4.207 s | 49.76 ms |
+| CUDA | BlackJAX | 1.206 s | 3.876 s | 48.61 ms |
+
+The indexed diagonal Float64 module was emitted at `3d2d8e5`. The benchmark factory and both Python binding files were byte-identical at the native tip `f3bd46a`. The subsequent narrow-index change at `696442f` produced byte-identical panel StableHLO on CPU (`a810b74b107ad0a490babafa10b4a6247b0aa84495fd1413537bda954bf2411a`) and CUDA (`310daba83a1a609bf22eb4a044b6ddd8e6f46d28a3fa0226e2db7432ad7bb1b1`).
+
+## Source revisions
+
+| Files | RKM source revision | Emitted diagonal Float64 module SHA-256 |
+| --- | --- | --- |
+| `early/{blackjax,candidate-jax}-cpu.json` | `a033cc8c58b39c8c28b60083baf780fca70fc5e3` | `7ebbf91d4028ad26b739e8dddf3828acf21f399d75beeab7d27e34ca790a7b85` |
+| `{blackjax,candidate-jax}-cpu.json` | `89081302457a794cdf252af906f0ff2c3ce5b25d` | `cc13d08889bc0e10838df39dab82c67a1e2b0e1e755b26b90bce28ba6e59b282` |
+| `indexed/{blackjax,candidate-jax}-{cpu,cpu-alternating,cuda}.json` | `3d2d8e56151ffc5e9bf6069305b43c4fe389802d` | `ea06a62c026218e59883a5a53319cd71a9f97d4ed3cb8767e77a445226ad882c` |
+
+`julia-references.json` compares the two native reference samplers on the three targets. The panel receipt includes its package versions and export digest.
+
+`early/julia-621762a.json` is the three-arm native comparison before indexed storage and caller-side allocation changes. It used RKM `621762a6739670ca68fd71469245eaa37067800e` with ReactiveKernels 0.1.332 at `660b37e2918e9b522dd38f2b5c02379e76e2d97e`. These first Julia runs carried the shared heap between arms, including outstanding garbage from setup.

@@ -1,6 +1,9 @@
 module ReactiveKernelMethods
 
 import ReactiveKernels
+import MutatingFunctions
+import RuntimeGeneratedFunctions
+RuntimeGeneratedFunctions.init(@__MODULE__)
 import Base: isvalid, read!
 import ReactiveKernels: jax_source
 using ReactiveKernels: @kernel, @traceable, prepare
@@ -11,25 +14,41 @@ export Quantity, MethodGraph, MethodState, read!, assign!, isvalid,
        invoke_kernel, target_binding, dependencies, invalidated_by,
        centering_map, centering_inverse, candidate_observations,
        moment_update, moment_merge, candidate_losses, select_controls
-export Materialize, Assign, Transition, Sequence, Repeat, Choose, MethodSpec,
+export Materialize, Assign, Transition, Sequence, Repeat, While, Choose, MethodSpec,
        Publish, SetValue, run!, jax_source, jax_kernels, centering_primitives,
        native_nuts, native_adaptive_nuts, adaptive_centering_method, centering_state,
        QuorumMethod, QuorumState, quorum_state, advance!, CENTERING_PHASES, CENTERING_STATUSES
 export centering_kernels, brm_centering_kernels
 export fixed_shared_method, fixed_state
+export prepare_julia, transition!, julia_expr
+export resolve_method, run_resolved, resolved_inputs, resolved_kernel_sites
+export reactive_nuts_method, reactive_nuts_state, reactive_nuts_prototypes,
+       nuts_inputs, nuts_outputs, nuts_randomness, jax_nuts_source
 
 include("bindings.jl")
+include("indexed.jl")
 include("state.jl")
 include("centering.jl")
 include("centering_metadata.jl")
 include("centering_spectra.jl")
 include("centering_cells.jl")
 include("program.jl")
+include("resolved_program.jl")
+include("julia.jl")
+include("resolve_method.jl")
+include("resolve_liveness.jl")
+include("resolved_entry.jl")
 include("quorum.jl")
 include("jax.jl")
+include("resolved_jax.jl")
 include("adaptive_centering.jl")
 include("streaming.jl")
 include("fixed.jl")
+include("nuts_random.jl")
+include("nuts_kernels.jl")
+include("nuts.jl")
+include("nuts_state.jl")
+include("nuts_jax.jl")
 
 """Construct the WarmupHMC native NUTS binding; load WarmupHMC first."""
 function native_nuts end

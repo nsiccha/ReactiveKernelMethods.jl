@@ -8,7 +8,7 @@ positional argument order of its pure kernel or black-box interface.
 struct Quantity
     name::Symbol
     dependencies::Tuple{Vararg{Symbol}}
-    kernel::Union{Nothing, PureKernel, BlackBoxKernel}
+    kernel::Union{Nothing,_MethodKernel}
 end
 Quantity(name::Symbol) = Quantity(name, (), nothing)
 Quantity(name::Symbol, deps, kernel) = Quantity(name, Tuple(deps), kernel)
@@ -50,16 +50,34 @@ end
 
 dependencies(graph::MethodGraph, name::Symbol) = graph.quantities[graph.index[name]].dependencies
 
-function invalidated_by(graph::MethodGraph, name::Symbol)
-    seen = falses(length(graph.quantities))
-    pending = copy(graph.dependents[graph.index[name]])
-    while !isempty(pending)
-        i = pop!(pending)
-        seen[i] && continue
-        seen[i] = true
+function _dependent_indices(graph, roots)
+    seen = BitSet()
+    pending = Int[]
+    for i in roots
         append!(pending, graph.dependents[i])
     end
-    [graph.quantities[i].name for i in graph.order if seen[i]]
+    while !isempty(pending)
+        i = pop!(pending)
+        i in seen && continue
+        push!(seen, i)
+        append!(pending, graph.dependents[i])
+    end
+    seen
+end
+
+function invalidated_by(graph::MethodGraph, name::Symbol)
+    seen = _dependent_indices(graph, (graph.index[name],))
+    [graph.quantities[i].name for i in graph.order if i in seen]
+end
+
+# Used by runtime assignments and by the resolver's compile-time validity facts.
+function _publish_validity!(valid, graph, indices)
+    for child in _dependent_indices(graph, indices)
+        valid[child] = false
+    end
+    for i in indices
+        valid[i] = true
+    end
 end
 
 mutable struct MethodState
@@ -107,17 +125,8 @@ that assignment and restores lazy computation from its declared recipe.
 """
 function assign!(state::MethodState, name::Symbol, value)
     i = state.graph.index[name]
-    pending = copy(state.graph.dependents[i])
-    visited = falses(length(state.valid))
-    while !isempty(pending)
-        child = pop!(pending)
-        visited[child] && continue
-        visited[child] = true
-        state.valid[child] = false
-        append!(pending, state.graph.dependents[child])
-    end
+    _publish_validity!(state.valid, state.graph, (i,))
     state.values[i] = value
-    state.valid[i] = true
     value
 end
 
@@ -125,10 +134,9 @@ function assign!(state::MethodState, names::Tuple, values::Tuple)
     length(names) == length(values) || throw(DimensionMismatch("transition outputs"))
     length(unique(names)) == length(names) || throw(ArgumentError("duplicate transition output"))
     indices = [state.graph.index[name] for name in names]
-    for (name, value) in zip(names, values)
-        assign!(state, name, value)
+    _publish_validity!(state.valid, state.graph, indices)
+    for (i, value) in zip(indices, values)
+        state.values[i] = value
     end
-    # All outputs are published atomically, including when one depends on another.
-    state.valid[indices] .= true
     values
 end

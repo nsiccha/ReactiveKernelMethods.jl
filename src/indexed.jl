@@ -1,0 +1,37 @@
+# A method storage operation selects one index along D and all indices along
+# other dimensions. The supplied index is relative to the declared origin.
+abstract type _IndexedStorage{D} end
+struct _ReadSlice{D} <: _IndexedStorage{D}
+    origin::Int
+end
+struct _ReplaceSlice{D} <: _IndexedStorage{D}
+    origin::Int
+end
+
+@inline function _slice_index(k::_IndexedStorage{D}, a, i::Integer) where D
+    i isa Bool && throw(ArgumentError("slice index must be a scalar integer"))
+    1 <= D <= ndims(a) || throw(ArgumentError("indexed dimension exceeds the array rank"))
+    k.origin <= i && 0 <= i - k.origin < size(a, D) || throw(BoundsError(a, i))
+    firstindex(a, D) + Int(i - k.origin)
+end
+@inline function (k::_ReadSlice{D})(a, i) where D
+    j = _slice_index(k, a, i)
+    ndims(a) == 1 ? (@inbounds a[j]) : selectdim(a, D, j)
+end
+@inline function _replace_slice!(k::_ReplaceSlice{D}, dst, a, i, rhs) where D
+    j = _slice_index(k, a, i)
+    if ndims(a) == 1
+        rhs isa AbstractArray && throw(DimensionMismatch("a vector entry takes a scalar value"))
+        dst === a || copyto!(dst, a)
+        @inbounds dst[j] = rhs
+    else
+        row = selectdim(dst, D, j)
+        axes(row) == axes(rhs) || throw(DimensionMismatch("replacement slice axes"))
+        dst === a || copyto!(dst, a)
+        copyto!(row, rhs)
+    end
+    dst
+end
+invoke_kernel(k::_ReadSlice, a, i) = k(a, i)
+invoke_kernel(k::_ReplaceSlice, a, i, rhs) = _replace_slice!(k, similar(a), a, i, rhs)
+const _MethodKernel = Union{PureKernel, BlackBoxKernel, _IndexedStorage}

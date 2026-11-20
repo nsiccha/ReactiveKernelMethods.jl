@@ -1,0 +1,280 @@
+module TestJuliaEmission
+
+using Test, Random
+using LinearAlgebra: Diagonal, dot
+using ReactiveKernelMethods
+using ReactiveKernels: @kernel
+import ReactiveKernelMethods as R
+
+box(name, f; kwargs...) = BlackBoxKernel(name; native=NativeBinding(f; kwargs...),
+    jax=JAXBinding("fixture", String(name)))
+sequence(xs...) = R.ResolvedSequence(xs...)
+sources(names...) = MethodGraph(Quantity[Quantity(s) for s in names])
+function warmbytes(ws, out, oracle::F, args::T) where {F,T}
+    transition!(ws, out, oracle, args...)
+    @allocated transition!(ws, out, oracle, args...)
+end
+function ordered_bytes(ws, out, oracle::F, args::T) where {F,T}
+    @allocated transition!(ws, out, oracle; inputs=args)
+end
+
+@testset "peeled repeat captures count and publishes the correct exit" begin
+    graph = sources(:n,:i,:x,:mark)
+    record = R.ResolvedCall((:x,), box(:visit, (x,i) -> 10x+i), (:x,:i))
+    loop = R.ResolvedPeelRepeat(:n, :i, sequence(record,R.ResolvedConst(:n,0)), sequence(record),
+        (:x,:i), sequence(R.ResolvedConst(:mark,-1)), sequence(R.ResolvedConst(:mark,1)), (:x,:i,:mark))
+    method = R.ResolvedMethod(graph, (:n,:i,:x), (:x,:i,:mark), sequence(loop))
+    ws = prepare_julia(method, (n=0,i=0,x=0,mark=0))
+    out = (nothing,nothing,nothing)
+    for (n,want) in ((0,(0,-1,-1)), (1,(1,1,1)), (4,(1234,4,1)))
+        args = (n,-1,0)
+        @test transition!(ws, out, nothing, args...) == run_resolved(method, args...) == want
+        @test warmbytes(ws, out, nothing, args) == 0
+    end
+    @test_throws ArgumentError transition!(ws, out, nothing, -1,-1,0)
+end
+
+@testset "parallel branch and loop carries" begin
+    graph = sources(:p, :q, :flag, :n, :i)
+    swap = R.ResolvedPublish((:p,:q), (:q,:p))
+    body = sequence(R.ResolvedIf(:flag, sequence(swap), sequence(), (:p,:q)),
+        R.ResolvedRepeat(:n, :i, sequence(swap, R.ResolvedConst(:n, 0)), (:p,:q,:i,:n)))
+    method = R.ResolvedMethod(graph, (:p,:q,:flag,:n,:i), (:p,:q,:i), body)
+    p, q = [1.,2.], [3.,4.]
+    ws = prepare_julia(method, (;p,q,flag=true,n=1,i=0))
+    out = (similar(p), similar(q), nothing)
+    for n in 0:3, flag in (false,true)
+        args = (p,q,flag,n,0)
+        result = transition!(ws, out, nothing, args...)
+        @test result == (isodd(n + flag) ? (q,p,n) : (p,q,n))
+        @test result[1] === out[1] && result[2] === out[2]
+        @test warmbytes(ws, out, nothing, args) == 0
+    end
+    @test p == [1,2] && q == [3,4]
+    @test_throws ArgumentError transition!(ws, (p,out[2],nothing), nothing, p,q,true,1,0)
+    @test_throws ArgumentError transition!(ws, (out[1],out[1],nothing), nothing, p,q,true,1,0)
+    shared = zeros(3)
+    @test_throws ArgumentError transition!(ws, (view(shared,1:2),view(shared,2:3),nothing),
+        nothing, p,q,true,1,0)
+    @test_throws DimensionMismatch transition!(ws, (ones(3),out[2],nothing), nothing, p,q,true,1,0)
+    @test_throws ArgumentError transition!(ws, out, nothing, p,q,false,-1,0)
+end
+
+# RK's prepared result may be overwritten by its very next invocation.
+@kernel shifted(x::Vector{Float64}) = begin
+    y::Vector{Float64} = x .+ 1
+    return y
+end
+@testset "prepared scratch, fan-out and independent workspaces" begin
+    step = PureKernel(shifted; have=(:x,), want=:y)
+    graph = sources(:q,:a,:b,:c)
+    body = sequence(R.ResolvedPublish((:a,:b,:c), (:q,:q,:q)),
+        R.ResolvedCall((:q,), step, (:q,)), R.ResolvedCall((:b,), step, (:q,)))
+    method = R.ResolvedMethod(graph, (:q,), (:q,:a,:b,:c), body)
+    q = [1.,2.,5.]
+    examples = (;q,a=q,b=q,c=q)
+    ws1, ws2 = prepare_julia(method, examples), prepare_julia(method, examples)
+    @test ws1.kernels[1] !== ws2.kernels[1]
+    outs() = ntuple(_ -> similar(q), 4)
+    out1, out2 = outs(), outs()
+    @test transition!(ws1, out1, nothing, q) == (q .+ 1,q,q .+ 2,q)
+    @test transition!(ws2, out2, nothing, -q) == (-q .+ 1,-q,-q .+ 2,-q)
+    @test warmbytes(ws1, out2, nothing, (-q,)) == 0
+    @test out1 == (q .+ 1,q,q .+ 2,q)
+    @test q == [1.,2.,5.]
+    reversed = view(q, lastindex(q):-1:firstindex(q))
+    @test transition!(ws1, out2, nothing, reversed) ==
+        (reversed .+ 1,reversed,reversed .+ 2,reversed)
+    @test warmbytes(ws1, out2, nothing, (reversed,)) == 0
+    @test_throws ArgumentError transition!(ws1, (q,out2[2:end]...), nothing, reversed)
+end
+
+@testset "borrowed multi-output calls and nested caller destinations" begin
+    g = sources(:a,:b,:state)
+    swap = box(:swap, (a,b) -> (b,a))
+    pack = box(:pack, (a,b) -> (position=a, info=(sum(a),b)))
+    m = R.ResolvedMethod(g, (:a,:b), (:state,), sequence(
+        R.ResolvedCall((:a,:b), swap, (:a,:b)), R.ResolvedCall((:a,:b), swap, (:a,:b)),
+        R.ResolvedCall((:state,), pack, (:a,:b))))
+    a, b = Float32[1,3], Float32[5,8]
+    ws = prepare_julia(m, (;a,b,state=(position=a,info=(0f0,b))))
+    out = ((position=similar(a),info=(nothing,similar(b))),)
+    @test transition!(ws, out, nothing, a,b) == run_resolved(m,a,b)
+    @test warmbytes(ws, out, nothing, (a,b)) == 0
+    @test_throws ArgumentError transition!(ws, ((position=similar(a),info=(nothing,a)),), nothing, a,b)
+    @test_throws ArgumentError transition!(ws, ((info=(nothing,b),position=a),), nothing, a,b)
+end
+
+function replace_row!(dest, source, row, rhs)
+    dest === source || copyto!(dest, source)
+    copyto!(view(dest, row, :), rhs)
+    dest
+end
+@testset "overlapping checkpoint row and snapshot" begin
+    graph = sources(:bank,:old,:row,:rhs,:n)
+    full_copies = Ref(0)
+    function update!(dest, source, i, rhs)
+        full_copies[] += dest !== source
+        replace_row!(dest, source, i, rhs)
+    end
+    replace_row = box(:replace_row, (a,i,v) -> replace_row!(similar(a), a, i, v);
+        into! = update!, reuse_first=true)
+    update = R.ResolvedCall((:bank,), replace_row, (:bank,:row,:rhs))
+    program = R.ResolvedMethod(graph, (:bank,:row,:rhs,:n), (:bank,:old),
+        sequence(R.ResolvedPublish((:old,), (:bank,)),
+                 R.ResolvedRepeat(:n, nothing, sequence(update), (:bank,))))
+    bank = [1 3 5 7; 2 5 8 11]
+    rhs = view(bank, 2, 4:-1:1)
+    ws = prepare_julia(program, (;bank,old=bank,row=2,rhs,n=4))
+    out = (similar(bank), similar(bank))
+    @test transition!(ws, out, nothing, bank,2,rhs,4) == run_resolved(program,bank,2,rhs,4) ==
+        ([1 3 5 7; 11 8 5 2],bank)
+    @test full_copies[] == 1
+    @test rhs == [11,8,5,2] && bank == [1 3 5 7; 2 5 8 11]
+    @test warmbytes(ws, out, nothing, (bank,2,rhs,4)) == 0
+end
+
+struct GaussianOracle
+    calls::Base.RefValue{Int}
+    scale::Float64
+end
+function (f::GaussianOracle)(g, q, control)
+    f.calls[] += 1
+    value = 0.0
+    for i in eachindex(q,g)
+        g[i] = -q[i] * (control * f.scale)
+        value += q[i] * g[i] / 2
+    end
+    value
+end
+
+@testset "joint oracle, test region, early exit and changed target" begin
+    # A workspace contains neither this fallback model nor its type.
+    fallback = (q,c) -> error("the emitted path invoked the interpreter oracle")
+    grad = box(:evaluate, fallback)
+    graph = MethodGraph([Quantity(:q), Quantity(:control), Quantity(:i), Quantity(:limit),
+        Quantity(:ok), Quantity(:threshold), Quantity(:value), Quantity(:g), Quantity(:key),
+        Quantity(:pair, (:q,:control), grad)])
+    body = sequence(
+        R.ResolvedCompute(:pair),
+        R.ResolvedCall((:value,:g), box(:unpack, identity), (:pair,)),
+        R.ResolvedWhile(sequence(R.ResolvedCall((:ok,), box(:keep, (i,n,v,t) -> i < n && v >= t),
+            (:i,:limit,:value,:threshold))), :ok,
+            sequence(R.ResolvedCall((:q,), PureKernel(shifted;have=(:x,),want=:y), (:q,)),
+                R.ResolvedCall((:value,:g), grad, (:q,:control)),
+                R.ResolvedCall((:key,), box(:uniform, rand), ()),
+                R.ResolvedCall((:i,), box(:inc, i -> i+1), (:i,))),
+            (:q,:value,:g,:i,:ok,:key)))
+    method = R.ResolvedMethod(graph, (:q,:control,:i,:limit,:threshold,:key), (:q,:value,:g,:i,:ok,:key), body)
+    q = [1.,2.]
+    ws = prepare_julia(method, (;q,control=1.,i=0,limit=2,ok=false,threshold=0.,
+        value=0.,g=q,pair=(0.,q),key=0.), gradient=:evaluate)
+    out = (similar(q),nothing,similar(q),nothing,nothing,nothing)
+    # Both preparations can use the same compiled driver, irrespective of fallback model type.
+    alternate_calls = Ref(0)
+    alternate = let f = GaussianOracle(alternate_calls, 2.)
+        (g,x,c) -> f(g,x,c)
+    end
+    default_calls = Ref(0)
+    for (oracle,scale,calls) in ((GaussianOracle(default_calls,1.),1.,default_calls),
+                                 (alternate,2.,alternate_calls))
+        for (limit,threshold,steps) in ((0,-Inf,0),(1,-Inf,1),(4,-9.0,scale == 1 ? 2 : 1))
+            args = (q,1.,0,limit,threshold,0.)
+            calls[] = 0
+            x, ell, g, i, ok, key = transition!(ws, out, oracle, args...)
+            @test x == q .+ steps && g == -scale .* x && ell == sum(x .* g) / 2
+            @test i == steps && !ok && 0 <= key < 1
+            @test calls[] == 1 + steps
+            @test warmbytes(ws, out, oracle, args) == 0
+        end
+    end
+    original = copy(out[1])
+    throwing = (dest, q, control) -> (fill!(dest, NaN); error("oracle failed"))
+    @test_throws ErrorException transition!(ws, out, throwing, q,1.,0,1,-Inf,0.)
+    @test original == out[1] && q == [1.,2.]
+end
+
+@testset "sampler identity is independent of the fallback model" begin
+    function setup(f)
+        kernel = box(:value_gradient, f)
+        g = sources(:q,:c,:v,:g)
+        m = R.ResolvedMethod(g, (:q,:c), (:v,:g),
+            sequence(R.ResolvedCall((:v,:g),kernel,(:q,:c))))
+        prepare_julia(m, (q=zeros(2),c=1.,v=0.,g=zeros(2)); gradient=:value_gradient)
+    end
+    w1 = setup((q,c) -> error("fallback A"))
+    w2 = setup((q,c) -> error("fallback B"))
+    @test typeof(w1) === typeof(w2)
+    @test w1.driver === w2.driver && isempty(w1.kernels) && isempty(w2.kernels)
+end
+
+@testset "keyed momentum fills caller storage for diagonal and dense metrics" begin
+    draw = nuts_randomness().momentum_and_tree
+    g = sources(:key,:x,:mass,:p,:tree)
+    m = R.ResolvedMethod(g, (:key,:x,:mass), (:p,:tree),
+        sequence(R.ResolvedCall((:p,:tree),draw,(:key,:x,:mass))))
+    x = ones(8)
+    diagonal = collect(range(1.,2.,length=8))
+    dense = Matrix(Diagonal(diagonal))
+    dense[1,2] = dense[2,1] = 0.25
+    for mass in (diagonal,dense)
+        snapshot = copy(mass)
+        ws = prepare_julia(m,(key=UInt64(1),x=x,mass=mass,p=x,tree=UInt64(1)))
+        out = (similar(x),nothing)
+        for key in UInt64[1,99,1]
+            args = (key,x,mass)
+            @test transition!(ws,out,nothing;inputs=args) == run_resolved(m,args...)
+            @test warmbytes(ws,out,nothing,args) == 0
+        end
+        @test mass == snapshot && x == ones(8)
+    end
+end
+
+@testset "indexed method storage preserves overlapping reads and checks bounds" begin
+    graph = sources(:bank,:row,:i,:old)
+    program = R.ResolvedMethod(graph, (:bank,:i,:row), (:bank,:old), sequence(
+        R.ResolvedCall((:old,),R._ReadSlice{1}(0),(:bank,:i)),
+        R.ResolvedCall((:bank,),R._ReplaceSlice{1}(0),(:bank,:i,:row))))
+    bank = [1 3 5 7; 2 5 8 11]
+    row = view(bank,2,4:-1:1)
+    ws = prepare_julia(program,(;bank,i=1,row,old=row))
+    out = (similar(bank),similar(row))
+    args = (bank,1,row)
+    expected = ([1 3 5 7; 11 8 5 2],[2,5,8,11])
+    @test transition!(ws,out,nothing;inputs=args) == run_resolved(program,args...) == expected
+    @test warmbytes(ws,out,nothing,args) == 0
+    @test bank == [1 3 5 7; 2 5 8 11]
+    for i in (-1,2)
+        @test_throws BoundsError transition!(ws,out,nothing,bank,i,row)
+        @test_throws BoundsError run_resolved(program,bank,i,row)
+        @test_throws BoundsError invoke_kernel(R._ReplaceSlice{1}(0),bank,i,row)
+    end
+    @test_throws DimensionMismatch invoke_kernel(R._ReplaceSlice{1}(1),bank,1,[9])
+    @test invoke_kernel(R._ReplaceSlice{1}(1),[1,2],1,9) == [9,2]
+    @test_throws BoundsError invoke_kernel(R._ReadSlice{1}(0),zeros(0,4),0)
+end
+
+@testset "compiled NUTS agrees with resolved execution for a complete transition" begin
+    q = [0.1,0.2]
+    target = box(:eval, (x,c) -> (-dot(x,x)/2, -x))
+    method = reactive_nuts_method(;value_and_gradient=target, rule=:dynamichmc)
+    valid, outputs = nuts_inputs(method), nuts_outputs(method)
+    program = resolve_method(method;valid,outputs)
+    p = reactive_nuts_prototypes(method; key=UInt64(97),position=q,control=1.,step_size=0.25,
+        inverse_mass=ones(2),max_depth=3,logdensity=-dot(q,q)/2,gradient=-q)
+    ws = prepare_julia(program,p;gradient=:eval)
+    calls = Ref(0)
+    function oracle!(g, x, control)
+        calls[] += 1
+        g .= .-x
+        -dot(x,x)/2
+    end
+    args = map(n -> p[n], valid)
+    out = map(n -> p[n] isa AbstractArray ? similar(p[n]) : nothing, outputs)
+    actual = transition!(ws,out,oracle!;inputs=args)
+    @test actual == run_resolved(program,args...)
+    @test calls[] == actual[findfirst(==(:n_states),outputs)] > 0
+    @test ordered_bytes(ws,out,oracle!,args) == 0
+end
+
+end

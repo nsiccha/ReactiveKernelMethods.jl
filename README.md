@@ -48,6 +48,72 @@ For example, pass `next=0.0` with the three sources in the method above.
 `module.bind(name=callable)` replaces a declared black-box implementation before
 compilation. Cache structures, shapes and dtypes must remain fixed during a run.
 
+## Fixed-metric NUTS
+
+`reactive_nuts_method` describes one transition with a pre-test expansion
+loop, leapfrog updates and progressive proposal sampling. RK supplies the pure
+numerical recipes. RKM schedules reads, publishes state and carries endpoint
+values through loops. Use `:blackjax` for the BlackJAX stopping rule or
+`:dynamichmc` for the full and cross-subtree checks used by DynamicHMC.
+
+```julia
+using ReactiveKernelMethods
+
+target = BlackBoxKernel(:eval; native=NativeBinding((q, c) -> (-sum(abs2, q) / 2, -q)),
+    jax=JAXBinding("rkm_nuts", "value_gradient"))
+m = reactive_nuts_method(; value_and_gradient=target, rule=:dynamichmc)
+entry = (; key=UInt64(17), position=[0.3, -0.2], control=(), step_size=0.25,
+    inverse_mass=[1.0, 1.0], max_depth=5)
+s = reactive_nuts_state(m; entry...)
+run!(s, m)
+read!(s, :position), read!(s, :n_states)
+```
+
+Pass a known `logdensity` and `gradient` together to reuse the initial target
+evaluation. The method evaluates its joint target once per visited leaf.
+With `record_leaves=true`, the first `n_states + 1` rows contain the starting
+point and the visited leaves in evaluation order, including the proposal
+probabilities after the last doubling. Checkpoints occupy one row per depth.
+The optional recording arrays have capacity `2^max_depth`.
+
+`resolve_method(m, s; outputs=nuts_outputs(m))` specializes to a state's
+current valid values. `resolved_inputs(program, s)` packs them in signature
+order. `resolved_kernel_sites(program)` shows each black-box call and its
+enclosing branches and loops. For compiled Julia execution, build shape
+exemplars with `reactive_nuts_prototypes`, call `prepare_julia`, and pass
+the target separately as `oracle!(gradient_destination, position, control)`.
+It writes the gradient and returns the scalar density. `julia_expr(workspace)`
+returns the emitted driver.
+
+For repeated transitions, prepare `template = NamedTuple{program.inputs}(prototypes)`
+once. `resolved_inputs(template, (; key, position, logdensity, gradient))`
+replaces those four fields and borrows the other values in signature order.
+Pass the result as `transition!(workspace, destinations, oracle!; inputs=args)`.
+
+Generate the BlackJAX-rule JAX modules in a directory of your choice with
+`julia --project=. examples/emit_nuts.jl /tmp/rkm-nuts`. Add that directory
+and this checkout's `python` directory to `PYTHONPATH`.
+
+```python
+import jax
+import jax.numpy as jnp
+import nuts_blackjax_diagonal_float32_native_summary as module
+from rkm_nuts import bind_nuts
+
+def logdensity(q, control):
+    return -jnp.vdot(q, q) / 2
+
+q = jnp.array([0.3, -0.2], dtype=jnp.float32)
+step = jax.jit(bind_nuts(module, logdensity=logdensity, max_depth=5))
+draw = step(jax.random.key(17), q, logdensity(q, ()), -q, 0.25, jnp.ones_like(q))
+```
+
+Each call takes a fresh transition key and returns the retained state,
+endpoint states and trajectory diagnostics. `jax.vmap` can batch independent
+keys and states. For an uneven batch the returned leapfrog counts describe
+each chain's logical trajectory. The longest-running lanes also determine
+how much work the compiled nested loops execute.
+
 ## Centring primitives
 
 `centering_primitives()` provides prepared kernels for the map, inverse,

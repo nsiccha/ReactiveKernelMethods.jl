@@ -68,6 +68,14 @@ function _emit_body!(e, out, x::Repeat)
     state = x.index === nothing ? "s" : "_write_$(e.graph.index[x.index]-1)(s, i + 1)"
     println(out, "    state = jax.lax.fori_loop(0, count, lambda i, s: $child($state), state)")
 end
+function _emit_body!(e, out, x::While)
+    child = _emit_instruction!(e, x.body)
+    reader = "_read_$(e.graph.index[x.condition]-1)"
+    # A read can materialize several quantities. Thread the post-read state
+    # into the body and retain it on exit, including a zero-trip exit.
+    println(out, "    def step(carry):\n        return $reader($child(carry[0]))")
+    println(out, "    state, _ = jax.lax.while_loop(lambda carry: carry[1], step, $reader(state))")
+end
 function _emit_body!(e, out, x::Publish)
     for (i, source) in enumerate(x.sources)
         _emit_read(e, out, source, "value_$i")
@@ -78,10 +86,13 @@ function _emit_body!(e, out, x::Publish)
     indices = [e.graph.index[n]-1 for n in x.destinations]
     println(out, "    state = (state[0], state[1].at[jnp.array(", repr(indices), ")].set(True))")
 end
+_python_literal(value::Bool) = value ? "True" : "False"
+_python_literal(value::Int) = repr(value)
+_python_literal(value::Float64) = isfinite(value) ? repr(value) :
+    "float(" * repr(isnan(value) ? "nan" : value > 0 ? "inf" : "-inf") * ")"
+
 function _emit_body!(e, out, x::SetValue)
-    value = x.value isa Bool ? (x.value ? "True" : "False") :
-        x.value isa AbstractFloat && !isfinite(x.value) ?
-        "float(" * repr(isnan(x.value) ? "nan" : x.value > 0 ? "inf" : "-inf") * ")" : repr(x.value)
+    value = _python_literal(x.value)
     println(out, "    state = _write_$(e.graph.index[x.destination]-1)(state, jnp.asarray($value))")
 end
 function _emit_body!(e, out, x::Choose)
@@ -91,13 +102,45 @@ function _emit_body!(e, out, x::Choose)
     println(out, "    state = jax.lax.cond(condition, $yes, $no, state)")
 end
 
-function _emit_kernel(out, kernel::BlackBoxKernel, id)
+function _emit_kernel(out, kernel::BlackBoxKernel, id; rk_options...)
     b = target_binding(kernel, Val(:jax))
     println(out, "from $(b.module_name) import $(b.function_name) as _default_kernel_$id")
     println(out, "_kernel_$id = bindings.get(", repr(String(kernel.name)), ", _default_kernel_$id)\n")
 end
-function _emit_kernel(out, kernel::PureKernel, id)
-    source = ReactiveKernels.jax_source(kernel.spec; have=kernel.have, want=kernel.want, types=kernel.types)
+function _emit_kernel(out, op::_IndexedStorage{D}, id; rk_options...) where D
+    writing = op isa _ReplaceSlice
+    args = writing ? "array, index, rhs" : "array, index"
+    println(out, "def _kernel_$id($args):")
+    println(out, "    from jax.experimental import checkify")
+    println(out, "    index = jnp.asarray(index)")
+    println(out, "    if index.shape or not jnp.issubdtype(index.dtype, jnp.integer):")
+    println(out, "        raise TypeError('slice index must be a scalar integer')")
+    # A weak Python shape constant is otherwise coerced to the index dtype.
+    # For example, a 256-column array can be indexed by a UInt8 value.
+    println(out, "    if jnp.iinfo(index.dtype).bits < 32:")
+    println(out, "        index = index.astype(jnp.int32)")
+    println(out, "    axis = ", D - 1)
+    println(out, "    if axis < 0 or axis >= array.ndim:")
+    println(out, "        raise ValueError('indexed dimension exceeds the array rank')")
+    println(out, "    n = array.shape[axis]")
+    println(out, "    valid = (index >= $(op.origin)) & (index < n + $(op.origin))")
+    println(out, "    if isinstance(valid, jax.core.Tracer):")
+    println(out, "        checkify.debug_check(valid, 'slice index out of bounds')")
+    println(out, "    elif not bool(valid):")
+    println(out, "        raise IndexError('slice index out of bounds')")
+    println(out, "    shape = array.shape[:axis] + array.shape[axis + 1:]")
+    println(out, "    selection = (slice(None),) * axis + (index - $(op.origin),)")
+    if writing
+        println(out, "    if jnp.shape(rhs) != shape:")
+        println(out, "        raise ValueError('replacement slice shape')")
+        println(out, "    return array.at[selection].set(rhs) if n else array")
+    else
+        println(out, "    return array[selection] if n else jnp.zeros(shape, dtype=array.dtype)")
+    end
+end
+function _emit_kernel(out, kernel::PureKernel, id; rk_options...)
+    source = ReactiveKernels.jax_source(kernel.spec; have=kernel.have, want=kernel.want,
+        types=kernel.types, rk_options...)
     text = sprint(io -> write(io, source))
     println(out, "def _build_kernel_$id():")
     for line in split(text, '\n')
@@ -209,7 +252,6 @@ function _jax_module(method::MethodSpec, quorum)
     end
     write(out, take!(e.definitions))
     println(out, "def run(state):\n    return $entry(state)\n")
-    exports = "initialize=initialize, run=run, READERS=READERS, WRITERS=WRITERS, QUANTITIES=QUANTITIES"
     if quorum !== nothing
         summary = e.graph.index[quorum.summary] - 1
         verdict = e.graph.index[quorum.verdict] - 1
@@ -285,21 +327,26 @@ def run_quorum(states, min_completed, thresholds):
         lambda c: judge_quorum(round_quorum(c)), carry)
     return carry.states
 """)
-        exports *= ", run_quorum=run_quorum, begin_quorum=begin_quorum, advance_quorum=advance_quorum, round_quorum=round_quorum, judge_quorum=judge_quorum, PHASES=PHASES, STATUSES=STATUSES"
     end
     println(out, "READERS = tuple([", join(["_read_$(i-1)" for i in eachindex(names)], ", "), "])\nWRITERS = tuple([", join(["_write_$(i-1)" for i in eachindex(names)], ", "), "])")
     body = String(take!(out))
+    names = ["initialize", "run", "READERS", "WRITERS", "QUANTITIES"]
+    quorum === nothing || append!(names, ["run_quorum", "begin_quorum", "advance_quorum", "round_quorum", "judge_quorum", "PHASES", "STATUSES"])
+    preamble = quorum === nothing ? "" : "QuorumCarry = namedtuple('QuorumCarry', 'states admitted active finished rounds min_completed thresholds pending')\n"
+    _bound_jax_module(body, names; preamble)
+end
+
+function _bound_jax_module(body, names; preamble="")
     module_out = IOBuffer()
     println(module_out, "# Generated by ReactiveKernelMethods. Do not edit.\nfrom __future__ import annotations\nfrom types import SimpleNamespace\nfrom collections import namedtuple\n")
-    quorum === nothing || println(module_out, "QuorumCarry = namedtuple('QuorumCarry', 'states admitted active finished rounds min_completed thresholds pending')\n")
+    isempty(preamble) || println(module_out, preamble)
     println(module_out, "def bind(**bindings):")
     for line in split(body, '\n')
         startswith(line, "from __future__ import ") && continue
         println(module_out, "    ", line)
     end
+    exports = join(["$n=$n" for n in names], ", ")
     println(module_out, "    return SimpleNamespace($exports)\n")
-    names = ["initialize", "run", "READERS", "WRITERS", "QUANTITIES"]
-    quorum === nothing || append!(names, ["run_quorum", "begin_quorum", "advance_quorum", "round_quorum", "judge_quorum", "PHASES", "STATUSES"])
     println(module_out, "_default = bind()\n", join(["$n = _default.$n" for n in names], "\n"))
     _python_source(module_out)
 end

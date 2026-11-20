@@ -1,0 +1,113 @@
+using Test
+using ReactiveKernelMethods
+using ReactiveKernels: @kernel
+import ReactiveKernelMethods as RKM
+
+@testset "resolved JAX transitions" begin
+    @kernel resolved_add(a, b) = begin
+        sum = a + b
+    end
+    add = PureKernel(resolved_add; have=(:a, :b), want=:sum,
+        types=(a=Int32, b=Int32))
+    @test invoke_kernel(add, Int32(1), Int32(2)) === Int32(3)
+    foreign(name, f, target) = BlackBoxKernel(name; native=NativeBinding(f),
+        jax=JAXBinding("jax.numpy", target))
+    less = foreign(:less, <, "less")
+    negative = foreign(:negative, -, "negative")
+    gradient = foreign(:gradient, -, "negative")
+    seq = RKM.ResolvedSequence
+    call = RKM.ResolvedCall
+    publish = RKM.ResolvedPublish
+    graph = MethodGraph([
+        Quantity(:position), Quantity(:cached, (:position,), gradient),
+        Quantity(:k), Quantity(:limit), Quantity(:one), Quantity(:previous),
+        Quantity(:running, (:k, :limit), less), Quantity(:seen),
+        Quantity(:marker, (:k,), negative), Quantity(:pair), Quantity(:saved),
+        Quantity(:choose), Quantity(:flag), Quantity(:count), Quantity(:i),
+        Quantity(:total), Quantity(:scale), Quantity(:rounds), Quantity(:schedule),
+        Quantity(:active, (:i, :rounds), less),
+    ])
+    # The entry override is deliberately different from gradient(position).
+    # The test computes marker before the first body and again on false exit.
+    loop = RKM.ResolvedWhile(
+        seq(RKM.ResolvedCompute(:marker), RKM.ResolvedCompute(:running)), :running,
+        seq(publish((:seen, :previous), (:marker, :position)),
+            call((:position,), foreign(:add_position, +, "add"), (:position, :cached)),
+            RKM.ResolvedCompute(:cached), call((:k,), add, (:k, :one))),
+        (:position, :cached, :previous, :k, :seen, :marker))
+    while_program = RKM.ResolvedMethod(graph,
+        (:limit, :position, :cached, :one, :k, :previous, :seen),
+        (:position, :cached, :k, :previous, :marker, :running, :seen), seq(loop))
+
+    lookup = BlackBoxKernel(:lookup; native=NativeBinding((a,i) -> a[i+1]),
+        jax=JAXBinding("operator", "getitem"))
+    outer = RKM.ResolvedWhile(seq(RKM.ResolvedCompute(:active)), :active,
+        seq(call((:limit,), lookup, (:schedule, :i)), RKM.ResolvedConst(:k, 0), loop,
+            call((:i,), add, (:i, :one))), (:position, :cached, :i))
+    nested = RKM.ResolvedMethod(graph,
+        (:schedule, :rounds, :position, :cached, :one, :k, :i, :previous, :seen),
+        (:position,), seq(outer))
+
+    # Keep a single-output pytree intact; swap it through an aliased branch
+    # and exercise simultaneous multi-output publication in the other branch.
+    parts = BlackBoxKernel(:parts; native=NativeBinding((x,y) -> (x,y)),
+        jax=JAXBinding("resolved_jax", "parts"))
+    choice = RKM.ResolvedIf(:choose,
+        seq(publish((:pair, :saved), (:saved, :pair))),
+        seq(call((:pair, :saved), parts, (:pair, :saved))), (:pair, :saved))
+    branch_program = RKM.ResolvedMethod(graph, (:pair, :choose, :saved),
+        (:saved, :pair), seq(choice))
+
+    # Change the count inside the loop to check that the bound is captured.
+    # A zero-trip run preserves the entry index and all unrelated scalar types.
+    repeat = RKM.ResolvedRepeat(:count, :i, seq(
+        call((:total,), foreign(:total, +, "add"), (:total, :i)),
+        RKM.ResolvedConst(:count, 0), RKM.ResolvedConst(:flag, true),
+        RKM.ResolvedConst(:scale, 0.25)), (:total, :count, :i, :flag, :scale))
+    repeat_program = RKM.ResolvedMethod(graph, (:i, :count, :total, :flag, :scale),
+        (:total, :i, :count, :flag, :scale), seq(repeat))
+
+    accumulate = foreign(:accumulate, +, "add")
+    peel = RKM.ResolvedPeelRepeat(:count, :i,
+        seq(RKM.ResolvedCompute(:cached), publish((:total,), (:cached,)),
+            RKM.ResolvedConst(:count, 0)),  # keep the captured trip count
+        seq(call((:total,), accumulate, (:total, :i))), (:total, :i),
+        seq(publish((:total,), (:position,))),
+        seq(call((:total,), accumulate, (:total, :i))), (:total, :i, :count))
+    peeled = RKM.ResolvedMethod(graph, (:i, :count, :position), (:total, :i, :count), seq(peel))
+    @test [run_resolved(peeled, -1, n, 10) for n in (0, 1, 3)] ==
+        [(10, -1, 0), (-9, 1, 0), (-2, 3, 0)]
+
+    # A joint recipe named as one output retains its pytree structure.
+    joint = BlackBoxKernel(:joint; native=NativeBinding(x -> (x,-x)),
+        jax=JAXBinding("resolved_jax", "joint"))
+    single = RKM.ResolvedMethod(graph, (:position,), (:pair,),
+        seq(call((:pair,), joint, (:position,))))
+    # The method can rebind a name outside a loop, including a typed PRNG key.
+    replace_slot = RKM.ResolvedMethod(graph, (:saved,), (:previous, :saved),
+        seq(publish((:previous,), (:saved,)), RKM.ResolvedConst(:saved, 1)))
+    bool_count = RKM.ResolvedMethod(graph, (:count, :total, :one), (:count, :total),
+        seq(RKM.ResolvedRepeat(:count, nothing,
+            seq(call((:total,), accumulate, (:total, :one))), (:total,))))
+    empty_program = RKM.ResolvedMethod(graph, (), (), seq())
+    indexed = RKM.ResolvedMethod(graph, (:position,:i,:cached), (:position,:previous),
+        seq(call((:previous,), RKM._ReadSlice{2}(0), (:position,:i)),
+            call((:position,), RKM._ReplaceSlice{2}(0), (:position,:i,:cached))))
+    mktempdir() do dir
+        programs = (; while_program, nested, branch_program, repeat_program, peeled, single,
+            replace_slot, bool_count, empty_program, indexed)
+        for (name, program) in pairs(programs)
+            source = jax_source(program)
+            @test !occursin("_read_", source)
+            @test !occursin("debug.callback", source)
+            write(joinpath(dir, "$name.py"), source)
+        end
+        python = get(ENV, "RK_JAX_PYTHON", "")
+        if isempty(python)
+            @test_skip "set RK_JAX_PYTHON to run the emitted modules"
+        else
+            command = `$python $(joinpath(@__DIR__, "resolved_jax.py")) $dir`
+            @test success(pipeline(command; stdout, stderr))
+        end
+    end
+end

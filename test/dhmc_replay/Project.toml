@@ -1,0 +1,18 @@
+[deps]
+DynamicHMC = "bbc10e6e-7c05-544b-b16e-64fede858acb"
+LogDensityProblems = "6fdf6af0-433a-55f7-b3ed-c6c6e0b8df7c"
+Pathfinder = "b1d3bc72-d0e7-4279-b92f-7fa5d6d2d454"
+ReparametrizableDistributions = "7d03e222-df96-4b80-bcdc-d089be88b5f2"
+Treebars = "e1e568c4-3a56-40a4-95fa-9b9c6c16fccb"
+WarmupHMC = "60658175-6863-4866-a322-ab51a11c0cfe"
+
+[compat]
+DynamicHMC = "=3.6.0"
+LogDensityProblems = "2"
+WarmupHMC = "=0.3.12"
+
+[sources]
+Pathfinder = {url = "https://github.com/nsiccha/Pathfinder.jl", rev = "c24c1317b2c7cd13f3c194944061549e2145b315"}
+ReparametrizableDistributions = {url = "https://github.com/nsiccha/ReparametrizableDistributions.jl", rev = "8f7d382df700d3780ed31d093bc4983d3734a6c6"}
+Treebars = {url = "https://github.com/nsiccha/Treebars.jl", rev = "7806d253049bcbbf7ecabe23e7ecbb7d27be6c94"}
+WarmupHMC = {url = "https://github.com/nsiccha/WarmupHMC.jl", rev = "912e1ec6dbb6d99d05d51ca4d1a3713fbbc19878"}

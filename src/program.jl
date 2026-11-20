@@ -11,7 +11,7 @@ end
 
 struct Transition <: MethodInstruction
     outputs::Tuple{Vararg{Symbol}}
-    kernel::Union{PureKernel, BlackBoxKernel}
+    kernel::_MethodKernel
     inputs::Tuple{Vararg{Symbol}}
 end
 Transition(output::Symbol, kernel, inputs::Tuple) = Transition((output,), kernel, inputs)
@@ -28,6 +28,12 @@ struct Repeat <: MethodInstruction
     index::Union{Nothing, Symbol}
 end
 Repeat(count::Symbol, body::MethodInstruction; index=nothing) = Repeat(count, body, index)
+
+"""Run a body while its named Boolean condition is true, reading it before each iteration."""
+struct While <: MethodInstruction
+    condition::Symbol
+    body::MethodInstruction
+end
 
 struct Publish <: MethodInstruction
     destinations::Tuple{Vararg{Symbol}}
@@ -70,6 +76,7 @@ function _validate(g, x::Repeat)
     x.index === nothing || _require_quantity(g, x.index)
     _validate(g, x.body)
 end
+_validate(g, x::While) = (_require_quantity(g, x.condition); _validate(g, x.body))
 function _validate(g, x::Publish)
     isempty(x.destinations) && throw(ArgumentError("publish requires an output"))
     length(x.destinations) == length(x.sources) || throw(DimensionMismatch("publish outputs"))
@@ -92,11 +99,20 @@ function _run!(s, x::Sequence)
     foreach(i -> _run!(s, i), x.instructions)
     s
 end
-function _run!(s, x::Repeat)
-    count = read!(s, x.count)
+function _repeat_count(count)
     count isa Integer && count >= 0 || throw(ArgumentError("repeat count must be a nonnegative integer"))
+    count
+end
+function _run!(s, x::Repeat)
+    count = _repeat_count(read!(s, x.count))
     for i in 1:count
         x.index === nothing || assign!(s, x.index, i)
+        _run!(s, x.body)
+    end
+    s
+end
+function _run!(s, x::While)
+    while read!(s, x.condition)
         _run!(s, x.body)
     end
     s
