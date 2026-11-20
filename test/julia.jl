@@ -288,6 +288,8 @@ end
     update!(selected, selected, 2, view(values, axis))
     @test target[2, :] == [-1, 12, 13, 14, 15, -1, -1]
     @test all(==(-1), target[[1, 3], :])
+    row = R._ReadSlice{1}(1)(selected, 2)
+    @test axes(row, 1) == axis && [row[j] for j in axis] == collect(12:15)
     for T in (Float32, Float64), n in (1:17..., 31, 32, 33)
         matrix = reshape(T.(1:2n), 2, n)
         original = copy(matrix)
