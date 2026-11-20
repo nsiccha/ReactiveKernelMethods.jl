@@ -221,7 +221,7 @@ function reactive_nuts_method(; value_and_gradient, rule=:dynamichmc, metric=:di
             velocity = k.velocity(inverse_mass, momentum)
             drift_velocity = k.drift_velocity(inverse_mass, momentum)
             kinetic = dot(velocity, momentum) / 2
-            energy = -logdensity + kinetic
+            energy = kinetic - logdensity
             energy_error = k.energy_error(energy0, energy)
             leaf_log_accept = min(energy_error, zero(energy_error))
             leaf_diverged = energy_error < -divergence_threshold
