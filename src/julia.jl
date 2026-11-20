@@ -64,7 +64,9 @@ end
     unsafe_copyto!(dst, 1, src, 1, N)
 
 @inline function _julia_copy_lanes!(dst, src, ::Val{N}) where N
-    @inbounds @simd for i in 1:N
+    start = firstindex(src)
+    @inbounds @simd for lane in 1:N
+        i = start + (lane - 1)
         dst[i] = src[i]
     end
     dst

@@ -279,13 +279,19 @@ end
     k = R._ReplaceSlice{1}(1)
     matrix = zeros(Float64, 2, 5)
     integers = collect(1:5)
-    convert_row! = R._julia_binding(k).into!
-    @test convert_row!(matrix, matrix, 1, integers)[1, :] == integers
+    update! = R._julia_binding(k).into!
+    @test update!(matrix, matrix, 1, integers)[1, :] == integers
+    axis = Base.IdentityUnitRange(2:5)
+    target = fill(-1, 3, 7)
+    selected = view(target, :, axis)
+    values = collect(11:17)
+    update!(selected, selected, 2, view(values, axis))
+    @test target[2, :] == [-1, 12, 13, 14, 15, -1, -1]
+    @test all(==(-1), target[[1, 3], :])
     for T in (Float32, Float64), n in (1:17..., 31, 32, 33)
         matrix = reshape(T.(1:2n), 2, n)
         original = copy(matrix)
         # The runtime RHS may be a reversed row of the same destination.
-        update! = R._julia_binding(k).into!
         update!(matrix, matrix, 2, view(matrix, 2, n:-1:1))
         @test matrix[1, :] == original[1, :]
         @test matrix[2, :] == reverse(original[2, :])
