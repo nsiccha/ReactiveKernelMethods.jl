@@ -11,10 +11,11 @@ using ReactiveKernels: rk_cholesky_lower
     log_volume = oftype(metric[1,1], sum(log.(diag(lower))))
 end
 
-@kernel _riemannian_energy(logdensity, terms, momentum) = begin
-    precision = terms[2]
-    log_volume = terms[3]
-    energy = -logdensity + log_volume + dot(momentum, precision * momentum) / 2
+# Compute H only at the two endpoints. metric_terms contains L, G⁻¹, and log det L.
+function _riemannian_energy(ctx, destination)
+    @steps ctx begin
+        $destination = -logdensity + metric_terms[3] + dot(momentum, metric_terms[2] * momentum) / 2
+    end
 end
 
 # For v = G⁻¹p, the kth kinetic derivative is
@@ -133,28 +134,21 @@ function riemannian_hmc(value_and_gradient, metric_and_jacobian;
         throw(ArgumentError("cached must be a (logdensity, gradient) pair"))
     value, grad = isnothing(cached) ? (z,v) : (T(cached[1]), Vector{T}(cached[2]))
     length(grad) == d || throw(DimensionMismatch("cached gradient must match the position"))
-    matrix, tensor = zeros(T,d,d), zeros(T,d,d,d)
-    proto = (; position=q, control, noise=auto ? v : Vector{T}(noise), uniform=auto ? z : _sampler_uniform(T(uniform)),
-        step_size=h, n_steps=Int(n_steps), max_iterations=Int(max_iterations), tolerance=tol,
-        reverse_tolerance=revtol, step=0, iteration=0, target=(z,v), metric_data=(matrix,tensor),
-        metric=matrix, metric_jacobian=tensor, metric_terms=(matrix,matrix,z), factor=matrix,
-        precision=matrix, logdensity=value, gradient=grad, proposal_energy=z,
-        position_derivative=v, half_step=z, momentum=v, half_momentum=v, half_velocity=v,
-        trial_position=v, trial_data=(matrix,tensor), trial_metric=matrix, trial_terms=(matrix,matrix,z),
-        trial_precision=matrix, trial_velocity=v,
-        next_momentum=v, next_position=v, momentum_residual=z, position_residual=z,
-        refining_momentum=false, refining_position=false, advancing=false, converged=false,
-        start_position=v, start_momentum=v, start_logdensity=z, start_gradient=v,
-        start_energy=z, proposal_position=v, proposal_momentum=v, proposal_logdensity=z,
-        proposal_gradient=v, forward_converged=false, reverse_converged=false,
-        reverse_error=z, reversible=false, accepted=false, log_acceptance=z, energy_change=z)
-    ctx = MethodSource(map(typeof, proto))
+    entry = (; position=q, control, noise=auto ? v : Vector{T}(noise),
+        uniform=auto ? z : _sampler_uniform(T(uniform)), step_size=h, n_steps=Int(n_steps),
+        max_iterations=Int(max_iterations), tolerance=tol, reverse_tolerance=revtol)
+    if !isnothing(cached)
+        entry = (; entry..., logdensity=value, gradient=grad)
+    end
+    matrix = zeros(T,d,d)
+    hints = (; target=(z,v), metric_data=(matrix,zeros(T,d,d,d)),
+        metric_terms=(matrix,matrix,z), position_derivative=v)
+    isnothing(metric_only) || (hints = (; hints..., trial_metric=matrix))
+    ctx = MethodSource(; inputs=entry, hints)
     V, M = Vector{T}, Matrix{T}
     k = (; target=_sampler_binding(:value_and_gradient, value_and_gradient),
         metric=_sampler_binding(:metric_and_jacobian, metric_and_jacobian),
         metric_only=isnothing(metric_only) ? nothing : _sampler_binding(:metric_only, metric_only),
-        hamiltonian=PureKernel(_riemannian_energy; have=(:logdensity,:terms,:momentum), want=:energy,
-            types=(logdensity=T,terms=Tuple{M,M,T},momentum=V)),
         factorize=PureKernel(_riemannian_metric_terms; have=(:metric,),
             want=(:factor,:precision,:log_volume), types=(metric=M,)),
         derivative=PureKernel(_riemannian_position_derivative;
@@ -174,7 +168,7 @@ function riemannian_hmc(value_and_gradient, metric_and_jacobian;
 
         momentum = factor * noise
         start_position, start_momentum, start_logdensity, start_gradient = position, momentum, logdensity, gradient
-        start_energy = k.hamiltonian(logdensity, metric_terms, momentum)
+        $(_riemannian_energy(ctx, :start_energy))
         converged = isfinite(start_energy)
         $path
         forward_converged = converged
@@ -186,7 +180,7 @@ function riemannian_hmc(value_and_gradient, metric_and_jacobian;
         if forward_converged
             proposal_position, proposal_momentum, proposal_logdensity, proposal_gradient =
                 position, momentum, logdensity, gradient
-            proposal_energy = k.hamiltonian(logdensity, metric_terms, momentum)
+            $(_riemannian_energy(ctx, :proposal_energy))
             energy_change = start_energy - proposal_energy
             momentum = .-momentum
             $path
@@ -208,12 +202,10 @@ function riemannian_hmc(value_and_gradient, metric_and_jacobian;
             position, momentum, logdensity, gradient = start_position, start_momentum, start_logdensity, start_gradient
         end
     end
-    inputs = (:position,:control,:noise,:uniform,:step_size,:n_steps,:max_iterations,:tolerance,:reverse_tolerance)
-    isnothing(cached) || (inputs = (inputs..., :logdensity, :gradient))
     outputs = (:position,:logdensity,:gradient,:momentum,:accepted,:log_acceptance,
         :forward_converged,:reverse_converged,:reverse_error,:reversible)
     draw(rng, entry) = (noise=randn(rng,T,length(entry.position)), uniform=rand(rng,T))
-    _sampler_transition(MethodSpec(method_graph(ctx),body), proto, inputs, outputs;
+    _sampler_transition(MethodSpec(method_graph(ctx),body), method_prototypes(ctx), keys(entry), outputs;
         gradient=k.target isa BlackBoxKernel ? k.target.name : nothing, draw,
         random_inputs=auto ? (:noise,:uniform) : (), validate=_standard_sampler_inputs)
 end
