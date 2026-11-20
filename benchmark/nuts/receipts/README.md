@@ -1,5 +1,9 @@
 # NUTS timing receipts
 
+The CPU runs used a shared AMD Ryzen 9 9950X host. Each timing comparison
+used nine batches with matched seeds. The intervals below describe variation
+across those batches on this machine.
+
 ## Complete native transition
 
 With ReactiveKernels `da66d2e` (0.1.334), all 16 combinations of Julia
@@ -11,9 +15,26 @@ The dense fixture has nonzero off-diagonal entries. Preparation and first
 call are measured separately in the [raw output](rk334/workspace.txt).
 Run `julia --project=. benchmark/nuts/workspace.jl` to repeat the check.
 
-Each JSON file contains all nine measured batches. The CPU runs used a shared AMD Ryzen 9 9950X host. Each JAX pair used a single pinned logical CPU. The intervals in the summary describe variation across seeds on this machine.
+## Matched native timing on the final dependency pin
 
-## Indexed native comparison
+RKM `3bdfef0` with RK `da66d2e`, DynamicHMC 3.6.2 and AdvancedHMC 0.8.8
+ran on logical CPU 15 with the same out-of-place gradient. Ratios are paired
+by seed and measure actual gradient evaluations per second. Times are median
+microseconds per transition. Brackets give 95% Bayesian bootstrap intervals.
+
+| Target | RKM µs | DynamicHMC µs | AdvancedHMC µs | RKM / DynamicHMC throughput | RKM / AdvancedHMC throughput |
+|---|---:|---:|---:|---:|---:|
+| 8D Gaussian | 5.07 | 10.84 | 8.49 | 2.36 [1.78, 2.51] | 1.63 [1.43, 1.88] |
+| 5D AR(1) | 5.47 | 7.41 | 5.99 | 1.35 [1.21, 1.49] | 1.01 [0.95, 1.08] |
+| 56D BRM panel | 318.25 | 338.89 | 443.54 | 0.99 [0.97, 1.13] | 1.03 [0.93, 1.16] |
+
+Each arm completed 18,000 transitions on each cheap target and 1,152 on the
+panel with zero divergences. On the panel RKM, DynamicHMC and AdvancedHMC
+made 24,424, 24,776 and 32,040 target calls respectively. RKM made one
+call per integration step. The panel's density and all 56 gradient coordinates
+matched the stored checkpoint exactly. [Final native timing samples](rk334/julia.json)
+
+## Earlier indexed native comparison on RK 0.1.333
 
 RKM `f3bd46a04d09226625b69745f1e82e285feb4ccd` used ReactiveKernels 0.1.333 at `453b61cbb5de98ff4e71f0bfe89957a20e5a287f`, Julia 1.10.12, DynamicHMC 3.6.2 and AdvancedHMC 0.8.8. All three arms ran on logical CPU 15 with one Julia thread, one BLAS thread and Float64 values. The panel used BayesianRegressionModels 0.2.340 and Enzyme 0.13.221. Its density and all 56 gradient coordinates matched the native checkpoint exactly.
 
