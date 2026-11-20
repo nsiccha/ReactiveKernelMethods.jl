@@ -55,9 +55,13 @@ of returning a fresh gradient for each cheap-target call.
 ## Reproduce the JAX panel comparison
 
 ```bash
+modules=$(mktemp -d)
+julia --project=. examples/emit_nuts.jl "$modules"
+export PYTHONPATH="$PWD/python:$PWD/test:$modules"
+kb-jax-python test/blackjax_oracle.py --backend cpu --candidate reactive_nuts_candidate:kernel
 kb-jax-python benchmark/nuts/panel_jax.py blackjax-panel.json
-PYTHONPATH=/path/to/candidate kb-jax-python benchmark/nuts/panel_jax.py candidate-panel.json \
-    --factory candidate_module:nuts
+kb-jax-python benchmark/nuts/panel_jax.py candidate-panel.json --factory reactive_nuts_candidate:nuts
+kb-jax-python benchmark/nuts/panel_work.py panel-work.json
 ```
 
 Both commands measure a single-chain Float64 executable on the selected JAX device.
@@ -74,6 +78,11 @@ stopping the timer. Divide elapsed seconds by total integration steps for second
 step. BlackJAX's default velocity Verlet evaluates one gradient per integration step
 after initialization. For a candidate, verify its gradient count before interpreting
 this ratio as time per gradient.
+
+`panel_work.py` instruments the reverse pass on the same panel in a separate
+run. It counts scalar and batched gradient evaluations from four states after
+warm-up, including work done for lanes whose logical trajectories have ended.
+The timing executable uses the ordinary target.
 
 Run `python3 benchmark/nuts/summary.py <receipt.json>` for the median batch throughput,
 its 95% Bayesian bootstrap interval across repeats and pooled work and allocation counts.
