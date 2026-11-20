@@ -1,0 +1,16 @@
+Float32 dynamichmc diagonal record=false leaves=15 prepare_bytes=1092760200 first_bytes=127120928 warm_bytes=0
+Float64 dynamichmc diagonal record=false leaves=15 prepare_bytes=74172232 first_bytes=110481828 warm_bytes=0
+Float32 blackjax diagonal record=false leaves=15 prepare_bytes=72334464 first_bytes=71058012 warm_bytes=0
+Float64 blackjax diagonal record=false leaves=15 prepare_bytes=54939232 first_bytes=70811044 warm_bytes=0
+Float32 dynamichmc dense record=false leaves=15 prepare_bytes=44023976 first_bytes=59632656 warm_bytes=0
+Float64 dynamichmc dense record=false leaves=15 prepare_bytes=32409936 first_bytes=59089788 warm_bytes=0
+Float32 blackjax dense record=false leaves=15 prepare_bytes=54196448 first_bytes=69900372 warm_bytes=0
+Float64 blackjax dense record=false leaves=15 prepare_bytes=45181880 first_bytes=69788164 warm_bytes=0
+Float32 dynamichmc diagonal record=true leaves=15 prepare_bytes=62204488 first_bytes=85135208 warm_bytes=0
+Float64 dynamichmc diagonal record=true leaves=15 prepare_bytes=26646752 first_bytes=84288472 warm_bytes=0
+Float32 blackjax diagonal record=true leaves=15 prepare_bytes=19746440 first_bytes=75443896 warm_bytes=0
+Float64 blackjax diagonal record=true leaves=15 prepare_bytes=19843912 first_bytes=75415888 warm_bytes=0
+Float32 dynamichmc dense record=true leaves=15 prepare_bytes=21379600 first_bytes=81751424 warm_bytes=0
+Float64 dynamichmc dense record=true leaves=15 prepare_bytes=21545000 first_bytes=81725064 warm_bytes=0
+Float32 blackjax dense record=true leaves=15 prepare_bytes=19762208 first_bytes=75463016 warm_bytes=0
+Float64 blackjax dense record=true leaves=15 prepare_bytes=19781968 first_bytes=75436432 warm_bytes=0

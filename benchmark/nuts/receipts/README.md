@@ -1,5 +1,16 @@
 # NUTS timing receipts
 
+## Complete native transition
+
+With ReactiveKernels `da66d2e` (0.1.334), all 16 combinations of Julia
+Float32/Float64, diagonal/dense metric, stopping rule and recording mode
+allocated zero bytes after warming. Each transition evaluated its
+destination-filling Gaussian oracle 15 times for 15 leaves. All 19 summary
+outputs, or all 23 outputs with recording, matched the interpreter exactly.
+The dense fixture has nonzero off-diagonal entries. Preparation and first
+call are measured separately in the [raw output](rk334/workspace.txt).
+Run `julia --project=. benchmark/nuts/workspace.jl` to repeat the check.
+
 Each JSON file contains all nine measured batches. The CPU runs used a shared AMD Ryzen 9 9950X host. Each JAX pair used a single pinned logical CPU. The intervals in the summary describe variation across seeds on this machine.
 
 ## Indexed native comparison
