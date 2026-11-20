@@ -80,10 +80,10 @@
         leaves[n_states + 1].energy_error = energy_error
     end
 
-    grow_subtree!() = begin
+    grow_subtree!(step) = begin
         leaf_index = 0
         while integrating
-            _leapfrog!(point; step_size=signed_step)
+            _leapfrog!(point; step_size=step)
             n_states += 1
             diverged = leaf_diverged
             if record
@@ -156,7 +156,7 @@
             copy!!(point, left)
             trajectory.last, trajectory.first = left.momentum, right.momentum
         end
-        grow_subtree!()
+        grow_subtree!(signed_step)
         sum_log_accept = logaddexp(sum_log_accept, subtree.log_accept)
         valid_subtree = !diverged & !turning
         if valid_subtree
