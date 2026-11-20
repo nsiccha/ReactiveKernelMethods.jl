@@ -18,7 +18,7 @@ end
     j = _slice_index(k, a, i)
     ndims(a) == 1 ? (@inbounds a[j]) : selectdim(a, D, j)
 end
-@inline function _replace_slice!(k::_ReplaceSlice{D}, dst, a, i, rhs) where D
+@inline function _replace_slice!(k::_ReplaceSlice{D}, dst, a, i, rhs, copy_slice! = copyto!) where D
     j = _slice_index(k, a, i)
     if ndims(a) == 1
         rhs isa AbstractArray && throw(DimensionMismatch("a vector entry takes a scalar value"))
@@ -28,7 +28,7 @@ end
         row = selectdim(dst, D, j)
         axes(row) == axes(rhs) || throw(DimensionMismatch("replacement slice axes"))
         dst === a || copyto!(dst, a)
-        copyto!(row, rhs)
+        copy_slice!(row, rhs)
     end
     dst
 end

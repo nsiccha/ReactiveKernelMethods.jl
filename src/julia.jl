@@ -71,6 +71,25 @@ function _julia_argument!(bank::AbstractArray, x::AbstractArray)
 end
 _julia_argument!(bank::_JuliaProduct, x::_JuliaProduct) = map(_julia_argument!, bank, x)
 
+# Short strided copies are frequent in fixed-shape schedules. Snapshot the RHS
+# before writing any lanes, including when the source is a reversed view.
+# Bound both generated lanes and the amount held in the snapshot.
+_julia_short_vector(x) = x isa Vector && isbitstype(eltype(x)) && length(x) <= 32 && sizeof(x) <= 256
+@inline function _julia_copy_short!(dst::StridedVector{T}, src::StridedVector{T},
+                                    width::Val{N}) where {T,N}
+    axes(dst) == axes(src) && length(src) == N ||
+        throw(DimensionMismatch("Julia transition result axes"))
+    if dst !== src
+        start = firstindex(src)
+        values = ntuple(i -> @inbounds(src[start + (i - 1)]), width)
+        @inbounds for i in 1:N
+            dst[start + (i - 1)] = values[i]
+        end
+    end
+    dst
+end
+_julia_copy_short!(dst, src, width) = _julia_store!(dst, src)
+
 mutable struct _JuliaPlan
     graph::MethodGraph
     prototypes::NamedTuple
@@ -129,7 +148,13 @@ function _julia_publish(p, outputs, result, slots, rotations)
     length(unique(outputs)) == length(outputs) || throw(ArgumentError("duplicate Julia publication"))
     writes = Expr[]
     for (i, (name, slot)) in enumerate(zip(outputs, slots))
-        push!(writes, :($(_julia_value(p, name)) = _julia_store!($slot, results[$i])))
+        prototype = p.prototypes[name]
+        store = if _julia_short_vector(prototype)
+            :(_julia_copy_short!($slot, results[$i], Val($(length(prototype)))))
+        else
+            :(_julia_store!($slot, results[$i]))
+        end
+        push!(writes, :($(_julia_value(p, name)) = $store))
     end
     quote
         results = $result
@@ -150,7 +175,17 @@ end
 _julia_binding(k::PureKernel) = nothing
 _julia_binding(k::BlackBoxKernel) = k.native
 _julia_binding(k::_ReadSlice) = NativeBinding(k)
-_julia_binding(k::_ReplaceSlice) = NativeBinding(k; into! = (dst, a, i, rhs) -> _replace_slice!(k, dst, a, i, rhs), reuse_first=true)
+function _julia_binding(k::_ReplaceSlice)
+    function prepare(a, i, rhs)
+        if a isa Matrix && _julia_short_vector(rhs) && eltype(rhs) === eltype(a)
+            width = Val(length(rhs))
+            return (dst, a, i, rhs) -> _replace_slice!(k, dst, a, i, rhs,
+                (row, value) -> _julia_copy_short!(row, value, width))
+        end
+        (dst, a, i, rhs) -> _replace_slice!(k, dst, a, i, rhs)
+    end
+    NativeBinding(k; prepare_into=prepare, reuse_first=true)
+end
 
 function _julia_call!(p, kernel, outputs, inputs)
     binding = _julia_binding(kernel)

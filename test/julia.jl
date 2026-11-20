@@ -254,6 +254,47 @@ end
     @test_throws BoundsError invoke_kernel(R._ReadSlice{1}(0),zeros(0,4),0)
 end
 
+@testset "short and ordinary vector publications retain parallel RHS values" begin
+    method = R.ResolvedMethod(sources(:x, :y), (:x, :y), (:x, :y),
+        sequence(R.ResolvedPublish((:x, :y), (:y, :x))))
+    wide = fill(ntuple(identity, 33), 5)
+    ws = prepare_julia(method, (x=wide, y=wide))
+    @test transition!(ws, (similar(wide), similar(wide)), nothing, wide, reverse(wide)) ==
+        (reverse(wide), wide)
+    for T in (Float32, Float64), n in (0, 1, 5, 8, 16, 32, 33)
+        x = T.(1:n)
+        y = T.(n+1:2n)
+        reversed = @view x[end:-1:1]
+        ws = prepare_julia(method, (; x, y))
+        out = (similar(y), similar(x))
+        @test transition!(ws, out, nothing, reversed, y) == (y, reverse(x))
+        @test warmbytes(ws, out, nothing, (reversed, y)) == 0
+        @test x == T.(1:n) && y == T.(n+1:2n)
+    end
+end
+
+@testset "short indexed writes snapshot overlapping strided lanes" begin
+    k = R._ReplaceSlice{1}(1)
+    matrix = zeros(Float64, 2, 5)
+    integers = collect(1:5)
+    convert_row! = R._julia_binding(k).into!.factory(matrix, 1, integers)
+    @test convert_row!(matrix, matrix, 1, integers)[1, :] == integers
+    for T in (Float32, Float64), n in (1, 5, 8, 31, 32, 33)
+        matrix = reshape(T.(1:2n), 2, n)
+        original = copy(matrix)
+        # Preparation uses an ordinary dense prototype. The runtime RHS may
+        # be a reversed row of the very same destination.
+        update! = R._julia_binding(k).into!.factory(matrix, 2, zeros(T, n))
+        update!(matrix, matrix, 2, view(matrix, 2, n:-1:1))
+        @test matrix[1, :] == original[1, :]
+        @test matrix[2, :] == reverse(original[2, :])
+        retained = copy(matrix)
+        @test_throws DimensionMismatch update!(matrix, matrix, 2, ones(T, n+1))
+        @test_throws BoundsError update!(matrix, matrix, 3, ones(T, n))
+        @test isequal(matrix, retained)
+    end
+end
+
 @testset "compiled NUTS agrees with resolved execution for a complete transition" begin
     q = [0.1,0.2]
     target = box(:eval, (x,c) -> (-dot(x,x)/2, -x))
