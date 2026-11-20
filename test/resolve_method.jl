@@ -1,6 +1,7 @@
 module ResolverTests
 
 using Test, Random, ReactiveKernelMethods
+using ReactiveKernels: @kernel
 const R = ReactiveKernelMethods
 
 binding(name, f) = BlackBoxKernel(name; native=NativeBinding(f), jax=JAXBinding("fixture", String(name)))
@@ -127,6 +128,40 @@ end
         differential(m, input, (:value, :q, :gradient, :other), log)
         @test count(t -> t[1] == :target, log) == max(1, n)
         @test input.q == [1, 2] && input.other == [2, 4]
+    end
+end
+
+@kernel double_value(x) = begin
+    result = x + x
+end
+
+@testset "a pure recipe after conditional updates in a loop" begin
+    log = []
+    pure = PureKernel(double_value; have=(:x,), want=:result)
+    graph = MethodGraph([Quantity(:n), Quantity(:x), Quantity(:change), Quantity(:saved),
+        Quantity(:twice, (:x,), pure), Quantity(:go, (:n,), traced(log, :positive, n -> n > 0))])
+    updates = While(:go, Sequence(Choose(:change, SetValue(:x, 3), Sequence()),
+        Transition(:n, traced(log, :decrement, n -> n - 1), (:n,))))
+    method = MethodSpec(graph, Sequence(Materialize(:twice), updates))
+    for count in (0, 1, 3), change in (false, true)
+        differential(method, (; n=count, x=2, change, saved=91), (:twice,), log)
+    end
+
+    # Recomputing an authoritative override would silently turn 91 into 4
+    # on a path that never invalidates it. A resolver that specializes this
+    # loop further may accept it, but must preserve the authoritative value.
+    for (body, given) in ((updates, (; twice=91)),
+            (Sequence(Assign(:twice, :saved), updates), (;)))
+        overriding = MethodSpec(graph, body)
+        inputs = (; n=3, x=2, change=false, saved=91, given...)
+        result = try
+            program = resolve_method(overriding; valid=keys(inputs), outputs=(:twice,))
+            only(run_resolved(program, values(inputs)...))
+        catch err
+            @test err isa ArgumentError && occursin("validity of twice", sprint(showerror, err))
+            continue
+        end
+        @test result == 91
     end
 end
 

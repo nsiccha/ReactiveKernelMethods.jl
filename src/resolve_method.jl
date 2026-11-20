@@ -10,20 +10,30 @@ struct _PathDependentRead <: Exception
     join::_ValidityJoin
 end
 
-struct _Schedule
+# A pure field can be recomputed across an otherwise unresolved loop join
+# only if every valid copy must have come from its recipe.
+struct _Resolution
     graph::MethodGraph
+    recomputable::Set{Symbol}
+end
+
+struct _Schedule
+    resolution::_Resolution
     valid::Vector{_ValidityFact}
     code::Vector{ResolvedInstruction}
 end
-_Schedule(graph, valid) = _Schedule(graph, copy(valid), ResolvedInstruction[])
+_Schedule(resolution, valid) = _Schedule(resolution, copy(valid), ResolvedInstruction[])
 
 function _demand!(s, name)
-    i = s.graph.index[name]
+    graph = s.resolution.graph
+    i = graph.index[name]
     fact = s.valid[i]
     fact === true && return
-    fact isa _ValidityJoin && throw(_PathDependentRead(name, fact))
-    isnothing(s.graph.quantities[i].kernel) && throw(ArgumentError("local $name is read before assignment"))
-    for dep in s.graph.quantities[i].dependencies
+    if fact isa _ValidityJoin && name ∉ s.resolution.recomputable
+        throw(_PathDependentRead(name, fact))
+    end
+    isnothing(graph.quantities[i].kernel) && throw(ArgumentError("local $name is read before assignment"))
+    for dep in graph.quantities[i].dependencies
         _demand!(s, dep)
     end
     push!(s.code, ResolvedCompute(name))
@@ -33,7 +43,7 @@ end
 function _emit_write!(s, node, destinations, sources)
     foreach(n -> _demand!(s, n), sources)
     push!(s.code, node)
-    _publish_validity!(s.valid, s.graph, map(n -> s.graph.index[n], destinations))
+    _publish_validity!(s.valid, s.resolution.graph, map(n -> s.resolution.graph.index[n], destinations))
 end
 _schedule!(s, x::Materialize, _) = _demand!(s, x.quantity)
 _schedule!(s, x::Publish, _) =
@@ -49,8 +59,8 @@ _join_facts(left, right, join) =
 
 function _schedule!(s, x::Choose, join)
     _demand!(s, x.condition)
-    yes = _schedule_block(s.graph, s.valid, x.yes, join.site * "/yes")
-    no = _schedule_block(s.graph, s.valid, x.no, join.site * "/no")
+    yes = _schedule_block(s.resolution, s.valid, x.yes, join.site * "/yes")
+    no = _schedule_block(s.resolution, s.valid, x.no, join.site * "/no")
     push!(s.code, ResolvedIf(x.condition, ResolvedSequence(yes.code), ResolvedSequence(no.code), ()))
     s.valid .= _join_facts(yes.valid, no.valid, join)
 end
@@ -61,7 +71,7 @@ end
 function _repeat_iteration(g, head, x, site)
     entry = copy(head)
     if x.index !== nothing
-        _publish_validity!(entry, g, (g.index[x.index],))
+        _publish_validity!(entry, g.graph, (g.graph.index[x.index],))
     end
     _schedule_block(g, entry, x.body, site * "/body")
 end
@@ -78,7 +88,7 @@ end
 
 function _schedule!(s, x::Repeat, join)
     _demand!(s, x.count)
-    body, head = _repeat_steady(s.graph, s.valid, x, join)
+    body, head = _repeat_steady(s.resolution, s.valid, x, join)
     push!(s.code, ResolvedRepeat(x.count, x.index, body, ()))
     s.valid .= head  # includes the zero-trip predecessor
 end
@@ -92,11 +102,11 @@ end
 function _schedule!(s, x::_SplitRepeat, join)
     loop = x.loop
     _demand!(s, loop.count)
-    empty = _schedule_block(s.graph, s.valid, x.empty, join.site * "/empty")
-    first = _repeat_iteration(s.graph, s.valid, loop, join.site * "/first")
+    empty = _schedule_block(s.resolution, s.valid, x.empty, join.site * "/empty")
+    first = _repeat_iteration(s.resolution, s.valid, loop, join.site * "/first")
     rest = _ValidityJoin(join.site * "/rest")
-    body, exit = _repeat_steady(s.graph, first.valid, loop, rest)
-    finish = _schedule_block(s.graph, exit, x.finish, join.site * "/finish")
+    body, exit = _repeat_steady(s.resolution, first.valid, loop, rest)
+    finish = _schedule_block(s.resolution, exit, x.finish, join.site * "/finish")
     push!(s.code, ResolvedPeelRepeat(loop.count, loop.index, ResolvedSequence(first.code),
         body, (), ResolvedSequence(empty.code), ResolvedSequence(finish.code), ()))
     s.valid .= _join_facts(empty.valid, finish.valid, join)
@@ -112,9 +122,9 @@ _schedule!(s, x::_ResidualWhile, join) = _schedule!(s, x.loop, join)
 function _schedule!(s, x::While, join)
     head = copy(s.valid)
     while true
-        test = _Schedule(s.graph, head)
+        test = _Schedule(s.resolution, head)
         _demand!(test, x.condition)
-        body = _schedule_block(s.graph, test.valid, x.body, join.site * "/body")
+        body = _schedule_block(s.resolution, test.valid, x.body, join.site * "/body")
         wider = _join_facts(head, body.valid, join)
         if wider == head
             push!(s.code, ResolvedWhile(ResolvedSequence(test.code), x.condition,
@@ -145,9 +155,9 @@ _control_name(::_ResidualWhile) = "While (remaining iterations)"
 # Start with one shared continuation. If an instruction actually demands a
 # differing fact, pull just the prefix through that instruction into both
 # arms, or peel a While. Replay is purely symbolic: no binding has been called.
-function _schedule_block(graph, valid, instruction, site)
+function _schedule_block(resolution, valid, instruction, site)
     xs = _flatten_sequence!(MethodInstruction[], instruction)
-    s = _Schedule(graph, valid)
+    s = _Schedule(resolution, valid)
     checkpoints = IdDict{_ValidityJoin,_JoinCheckpoint}()
     pc = 1
     while pc <= length(xs)
@@ -193,6 +203,36 @@ function _schedule_block(graph, valid, instruction, site)
     s
 end
 
+_writes_field(::Materialize, name) = false
+_writes_field(x::Union{Assign,SetValue}, name) = x.destination === name
+_writes_field(x::Transition, name) = name in x.outputs
+_writes_field(x::Publish, name) = name in x.destinations
+_writes_field(x::Sequence, name) = any(step -> _writes_field(step, name), x.instructions)
+_writes_field(x::Choose, name) = _writes_field(x.yes, name) || _writes_field(x.no, name)
+_writes_field(x::While, name) = _writes_field(x.body, name)
+_writes_field(x::Repeat, name) = x.index === name || _writes_field(x.body, name)
+
+function _resolve_invocation(graph, invocation, facts, supplied)
+    resolution = _Resolution(graph, Set{Symbol}())
+    while true
+        try
+            return _schedule_block(resolution, facts, invocation, "method")
+        catch err
+            err isa _PathDependentRead || rethrow()
+            n = err.quantity
+            # Try the ordinary exact schedule first. A remaining loop join can
+            # still materialize pure arithmetic on demand. Each dependency goes
+            # through the same validity check, preserving opaque call counts.
+            if n ∉ resolution.recomputable && graph.quantities[graph.index[n]].kernel isa PureKernel &&
+                    n ∉ supplied && !_writes_field(invocation, n)
+                push!(resolution.recomputable, n)
+            else
+                throw(ArgumentError("validity of $n depends on the incoming path at $(err.join.site)"))
+            end
+        end
+    end
+end
+
 """
     resolve_method(method::MethodSpec; valid, outputs) -> ResolvedMethod
 
@@ -221,12 +261,7 @@ function resolve_method(method::MethodSpec; valid::Tuple{Vararg{Symbol}}, output
     end
     facts = _ValidityFact[q.name in supplied for q in graph.quantities]
     invocation = Sequence(method.body, Materialize.(outputs)...)
-    schedule = try
-        _schedule_block(graph, facts, invocation, "method")
-    catch err
-        err isa _PathDependentRead || rethrow()
-        throw(ArgumentError("validity of $(err.quantity) depends on the incoming path at $(err.join.site)"))
-    end
+    schedule = _resolve_invocation(graph, invocation, facts, supplied)
     body = _resolve_liveness(graph, ResolvedSequence(schedule.code), outputs)
     ResolvedMethod(graph, valid, outputs, body)
 end
