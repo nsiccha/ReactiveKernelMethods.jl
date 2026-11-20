@@ -11,7 +11,7 @@ end
 
 struct Transition <: MethodInstruction
     outputs::Tuple{Vararg{Symbol}}
-    kernel::Union{PureKernel, BlackBoxKernel}
+    kernel::_MethodKernel
     inputs::Tuple{Vararg{Symbol}}
 end
 Transition(output::Symbol, kernel, inputs::Tuple) = Transition((output,), kernel, inputs)

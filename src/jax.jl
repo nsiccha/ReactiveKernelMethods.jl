@@ -107,6 +107,33 @@ function _emit_kernel(out, kernel::BlackBoxKernel, id; rk_options...)
     println(out, "from $(b.module_name) import $(b.function_name) as _default_kernel_$id")
     println(out, "_kernel_$id = bindings.get(", repr(String(kernel.name)), ", _default_kernel_$id)\n")
 end
+function _emit_kernel(out, op::_IndexedStorage{D}, id; rk_options...) where D
+    writing = op isa _ReplaceSlice
+    args = writing ? "array, index, rhs" : "array, index"
+    println(out, "def _kernel_$id($args):")
+    println(out, "    from jax.experimental import checkify")
+    println(out, "    index = jnp.asarray(index)")
+    println(out, "    if index.shape or not jnp.issubdtype(index.dtype, jnp.integer):")
+    println(out, "        raise TypeError('slice index must be a scalar integer')")
+    println(out, "    axis = ", D - 1)
+    println(out, "    if axis < 0 or axis >= array.ndim:")
+    println(out, "        raise ValueError('indexed dimension exceeds the array rank')")
+    println(out, "    n = array.shape[axis]")
+    println(out, "    valid = (index >= $(op.origin)) & (index < n + $(op.origin))")
+    println(out, "    if isinstance(valid, jax.core.Tracer):")
+    println(out, "        checkify.debug_check(valid, 'slice index out of bounds')")
+    println(out, "    elif not bool(valid):")
+    println(out, "        raise IndexError('slice index out of bounds')")
+    println(out, "    shape = array.shape[:axis] + array.shape[axis + 1:]")
+    println(out, "    selection = (slice(None),) * axis + (index - $(op.origin),)")
+    if writing
+        println(out, "    if jnp.shape(rhs) != shape:")
+        println(out, "        raise ValueError('replacement slice shape')")
+        println(out, "    return array.at[selection].set(rhs) if n else array")
+    else
+        println(out, "    return array[selection] if n else jnp.zeros(shape, dtype=array.dtype)")
+    end
+end
 function _emit_kernel(out, kernel::PureKernel, id; rk_options...)
     source = ReactiveKernels.jax_source(kernel.spec; have=kernel.have, want=kernel.want,
         types=kernel.types, rk_options...)
