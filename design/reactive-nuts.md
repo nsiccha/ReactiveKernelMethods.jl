@@ -233,14 +233,15 @@ adaptation) reads them inside the leaf loop.
 transition:
   momentum0 ← draw; energy0 ← energy at (position, momentum0)
   left = right = (position, momentum0, ℓ, g); proposal = position; weight = 0
-  While depth < max_depth and not diverged and not turning:
+  While num_doublings < max_depth and not diverged and not turning:
     direction ← draw
     active ← (direction > 0 ? right : left)            # restores q, p, ℓ, g together
-    subtree(2^depth leaves)                            # 4.3
+    subtree(2^num_doublings leaves)                            # 4.3
     proposal ← subtree failed ? keep : biased choice   # 4.5
-    merge trajectory and subtree
-    turning ← subtree_turning OR full_span_turning     # 4.4
-    depth ← depth + 1
+    if rule is BlackJAX or subtree is valid:
+      merge trajectory and subtree
+      turning ← subtree_turning OR merged_span_turning # 4.4
+    num_doublings ← num_doublings + 1
 subtree(n):
   While leaf_index < n and not leaf_diverged and not subtree_turning:
     leapfrog                                           # 4.3
@@ -295,38 +296,33 @@ Both rules call `turning(v_left, v_right, ρ)` on a span with end velocities
 | Spans checked inside a subtree | every completed sub-subtree ending at the current leaf | the same, plus two spans across the middle of each such sub-subtree |
 | Spans checked at a doubling | the whole merged trajectory | the same, plus two spans across the join |
 
-**Checkpoints (BlackJAX's scheme, `mcmc/termination.py`).** Leaves of the
-current subtree are numbered `n = 0, 1, …`. Two matrices hold, per level, the
-momentum and the running momentum sum at the first leaf of a pending
-sub-subtree.
+The implementation keeps one pending subtree per level. The set bits of
+the number of visited leaves identify the occupied levels. A new leaf
+starts a span of size one. For each trailing one bit, combine it with the
+saved left sibling, check for a turn, and advance one level. Save the
+result at the first available level. Checkpoint storage is proportional
+to dimension times maximum depth.
 
-- `idx_max = popcount(n >> 1)`; `trailing = number of trailing one bits of n`;
-  `idx_min = idx_max − trailing + 1`.
-- At even `n`: store `(p_n, sum_n)` at row `idx_max`.
-- At odd `n`: for `i = idx_max` down to `idx_min`, the sub-subtree from the
-  checkpoint leaf to `n` has `ρ = sum_n − sum_ckpt[i] + p_ckpt[i]`; check it
-  against `p_ckpt[i]` and `p_n`. Row `idx_max` is the pair, each lower row
-  doubles the span.
+For BlackJAX, each saved level holds the momentum and the running momentum
+sum at the first leaf of its span. Recover the span sum as
+`(current_sum − saved_sum) + saved_first`. Keeping this evaluation order
+reproduces BlackJAX's endpoint tests in floating point.
 
-**The two extra spans (new here; to be proven by the replay oracle).** A
-sub-subtree of `2^j` leaves ending at leaf `n` splits after leaf `m − 1`, with
-`m = n + 1 − 2^(j−1)`. Every leaf `m ≥ 1` is the first leaf of the right half
-of exactly one such merge, at level `tz(m)` (trailing zero bits of `m`), and
-that level's slot is free again before its next use. So at each leaf `m ≥ 1`
-store `(p_{m−1}, p_m, sum_{m−1})` in row `tz(m)` of three more `depth × d`
-matrices. When the merge of size `2^j` completes at leaf `n` (row
-`i = idx_max − (j − 1)` of the checkpoint loop), with `a` the checkpoint leaf:
+For DynamicHMC, each saved level holds the first and last momenta and the
+sum of the span. Joining adjacent spans `X` and `Y` tests three pairs of
+endpoints and momentum sums:
 
-- left half plus first leaf of the right half:
-  `turning(v(p_a), v(p_m), (sum_{m−1} − sum_ckpt[i] + p_ckpt[i]) + p_m)`;
-- last leaf of the left half plus the right half:
-  `turning(v(p_{m−1}), v(p_n), p_{m−1} + (sum_n − sum_{m−1}))`.
+| Endpoints | Sum used in the turn test |
+|---|---|
+| First of X, last of Y | `sum_X + sum_Y` |
+| First of X, first of Y | `sum_X + first_Y` |
+| Last of X, last of Y | `last_X + sum_Y` |
 
-These are DynamicHMC's `combine_turn_statistics` checks
-(`x.ρ + y.p₋` and `x.p₊ + y.ρ`). The pair is symmetric under reversing the
-span, so backward subtrees need no special case; the replay oracle must
-confirm that. At a doubling the same two checks apply to the old trajectory and
-the new subtree, which needs the subtree's first-leaf momentum.
+Reversing the visit order exchanges the two cross-span tests. The outer
+doubling uses the same join, with the old trajectory ordered from its far
+endpoint to the endpoint where the new subtree starts. On the DynamicHMC
+rule, a failed subtree contributes to the step count and acceptance sum,
+while the endpoints retain the last successfully merged trajectory.
 
 A subtree stops at the first leaf where a leaf diverges or any check fires;
 both libraries then discard the subtree's proposal but count its leaves in the
