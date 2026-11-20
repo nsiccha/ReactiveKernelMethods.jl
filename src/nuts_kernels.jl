@@ -17,7 +17,7 @@ end
 # Both occurrences of p contribute to the derivative of dot(metric*p, p)/2.
 # BlackJAX's dense integrator uses this evaluation order even for symmetric A.
 @kernel _nuts_dense_kinetic_gradient(metric, p) = begin
-    velocity = ((metric * p) ./ 2) .+ transpose(metric) * (p ./ 2)
+    velocity = ((metric * p) ./ 2) .+ vec(transpose(p ./ 2) * metric)
 end
 @kernel _nuts_kinetic(p, v) = begin
     kinetic = dot(v, p) / 2

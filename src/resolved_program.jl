@@ -79,6 +79,43 @@ struct ResolvedMethod
 end
 
 """
+    resolved_kernel_sites(program)
+
+List each scheduled black-box call and its enclosing control-flow regions, in
+program order. Each region is a pair of the region kind and its guard or count.
+Under JAX batching, calls in a mapped conditional can execute on both arms.
+These are static sites. A loop can execute one site many times.
+"""
+function resolved_kernel_sites(program::ResolvedMethod)
+    sites = NamedTuple{(:kernel, :regions),Tuple{Symbol,Tuple}}[]
+    function visit(sequence, path)
+        for node in sequence.instructions
+            if node isa Union{ResolvedCompute,ResolvedCall}
+                k = node isa ResolvedCall ? node.kernel :
+                    program.graph.quantities[program.graph.index[node.quantity]].kernel
+                k isa BlackBoxKernel && push!(sites, (; kernel=k.name, regions=path))
+            elseif node isa ResolvedIf
+                visit(node.yes, (path..., :if_true => node.condition))
+                visit(node.no, (path..., :if_false => node.condition))
+            elseif node isa ResolvedWhile
+                visit(node.test, (path..., :while_test => node.condition))
+                visit(node.body, (path..., :while_body => node.condition))
+            elseif node isa ResolvedRepeat
+                visit(node.body, (path..., :repeat => node.count))
+            elseif node isa ResolvedPeelRepeat
+                for field in (:first, :body, :finish, :empty)
+                    visit(getproperty(node, field), (path..., field => node.count))
+                end
+            elseif node isa ResolvedSequence
+                visit(node, path)
+            end
+        end
+    end
+    visit(program.body, ())
+    sites
+end
+
+"""
     run_resolved(program, args...) -> Tuple
 
 Execute a resolved method with the exact entry values in `program.inputs`

@@ -17,6 +17,9 @@ include("../examples/centering_definition.jl")
             method = reactive_nuts_method(; rule, metric, float_type=T, value_and_gradient=target,
                 record_leaves=record, randomness=nuts_randomness(:injected))
             program = resolve_method(method; valid=nuts_inputs(method; cached), outputs=nuts_outputs(method))
+            sites = [s.regions for s in resolved_kernel_sites(program) if s.kernel === :eval]
+            leaf = (:while_body => :expanding, :while_body => :integrating)
+            @test sites == (cached ? [leaf] : [(), leaf])
             for depth in (0, 1, 3)
                 q = zeros(T, 2)
                 key = (T[1, 0.5], Bool[true, false, true], zeros(T, 7), zeros(T, 3))

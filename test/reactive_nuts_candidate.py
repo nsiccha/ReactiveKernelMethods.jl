@@ -12,12 +12,10 @@ from rkm_nuts import bind_nuts
 
 
 def kernel(logdensity_fn, *, max_num_doublings):
-    value_and_grad = jax.value_and_grad(logdensity_fn)
-
     @lru_cache(None)
     def bind(precision, metric):
         module = import_module(f"nuts_blackjax_{metric}_{precision}_native_summary")
-        return bind_nuts(module, value_and_gradient=lambda q, c: value_and_grad(q),
+        return bind_nuts(module, logdensity=lambda q, c: logdensity_fn(q),
                          max_depth=max_num_doublings)
 
     def step(key, state, step_size, inverse_mass):

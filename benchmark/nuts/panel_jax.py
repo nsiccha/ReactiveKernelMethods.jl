@@ -3,6 +3,7 @@ import argparse
 import importlib
 import importlib.metadata
 import json
+import os
 from pathlib import Path
 import platform
 import sys
@@ -62,6 +63,8 @@ def benchmark(factory, settings):
     step = lowered.compile()
     compiled_at = perf_counter()
     jax.block_until_ready(step(key, initial))
+    first_call_seconds = perf_counter() - compiled_at
+    starting_load = os.getloadavg()
 
     samples = []
     for i in range(settings["repeats"]):
@@ -91,9 +94,12 @@ def benchmark(factory, settings):
         samples.append(dict(seed=seed, seconds=elapsed, steps=steps,
                             transitions=len(infos), divergences=sum(bool(info.is_divergent) for info in infos)))
     return dict(settings=settings, checkpoint=checkpoint, trace_and_lower_seconds=lowered_at-started,
-                compile_seconds=compiled_at-lowered_at, samples=samples,
+                compile_seconds=compiled_at-lowered_at, first_call_seconds=first_call_seconds, samples=samples,
                 environment=dict(python=platform.python_version(), device=str(point.device),
                                  device_kind=point.device.device_kind, precision=str(point.dtype),
+                                 cpu_affinity=sorted(os.sched_getaffinity(0)),
+                                 load_at_start=starting_load, load_at_end=os.getloadavg(),
+                                 gpu_slot_shared=os.environ.get("KB_COMPUTE_GPU_SHARED"),
                                  versions={p: importlib.metadata.version(p) for p in ("jax", "jaxlib", "blackjax")}))
 
 

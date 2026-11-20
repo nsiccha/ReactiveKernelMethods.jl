@@ -1,0 +1,88 @@
+# Fixed-tuning NUTS benchmarks
+
+The two Julia comparators call the same value-and-gradient function in the same process.
+Each call is counted, including work outside the leapfrog steps. Each sampler carries its
+evaluated state from one transition to the next. The receipts report elapsed wall time,
+Julia heap allocations, actual gradient calls, reported integration steps and divergences
+for every batch. These are transition-cost measurements with fixed tuning.
+
+| Target | Gradient | Start | Metric |
+| --- | --- | --- | --- |
+| 8D standard Gaussian | Analytic | Zero | Unit diagonal |
+| 5D stationary AR(1) | Analytic, with unit marginal variance and correlation 0.5 | Zero | Unit diagonal |
+| 56D synthetic BRM panel | Native BRM and Enzyme, or JAX AD of the emitted density plus centering Jacobian | Frozen data-informed point, in fully centered coordinates | Unit diagonal |
+
+The panel has 12 groups and 360 observations. Both drivers check its value and every
+gradient coordinate against the stored native checkpoint. The timed panel start comes from
+four-coefficient regressions fitted separately to each group, weighted by the inverse
+observation variances. In model coordinates the population coefficients are
+`[0, 1, 0.5, -0.3]`, the group scales are `[100, 0.5, 0.5, 0.5]` and the standardized
+effects are the fitted coefficients minus the population coefficients, divided by the
+group scales. The export’s inverse centering map at all 48 controls equal to one gives the
+56 frozen sampler coordinates. Both drivers check the density there. The shared settings file
+specifies step sizes, depth, seeds, untimed transitions and batch lengths. Each repeat
+restarts from the target's fixed point. The Julia arms run each seed in rotating order. Initialization, the first compilation batch and the first eight
+transitions of each repeat are outside the timer. Allocation totals include the target and
+the sampler. Each Julia batch also records the time spent in garbage collection.
+
+## Reproduce the Julia comparison
+
+Use a scratch copy of the RKM test project with the two comparator packages added there.
+For a fleet checkout using the repository resolver, run the following from the RKM root
+under a compute token, with the shared Julia depot. Supply a fresh scratch directory.
+
+```bash
+bench_project=$(mktemp -d)
+sed '/^\[deps\]$/a AdvancedHMC = "0bf59076-c3b1-5ca4-86bd-e02cd72cde3d"\nDynamicHMC = "bbc10e6e-7c05-544b-b16e-64fede858acb"' \
+    test/Project.toml > "$bench_project/Project.toml"
+source ~/github/nsiccha/Claude/lib-repos.sh
+source ~/github/nsiccha/Claude/lib-resolve.sh
+resolve_script "$bench_project" ReactiveKernelMethods "$PWD" > "$bench_project/resolve.jl"
+JULIA_PKG_PRECOMPILE_AUTO=0 julia --startup-file=no -t1 --project="$bench_project" "$bench_project/resolve.jl"
+julia --startup-file=no --compiled-modules=no -t1 --project="$bench_project" \
+    benchmark/nuts/references.jl "$bench_project/native.json"
+```
+
+To time a Julia candidate alongside the two references, pass its adapter path as the
+second argument after the output filename. In the adapter, extend
+`initialize(::Val{:Candidate}, rng, target, q, step_size)` to return a transition function
+and its initial evaluated state. The function returns the next state, integration step
+count and divergence flag. Define `chain_position(state)` for its state type. The driver includes the adapter and measures all three arms
+with the same target, settings and seeds. A candidate with an in-place gradient can
+benchmark its sampler core separately. The shared out-of-place target includes the cost
+of returning a fresh gradient for each cheap-target call.
+
+## Reproduce the JAX panel comparison
+
+```bash
+modules=$(mktemp -d)
+julia --project=. examples/emit_nuts.jl "$modules"
+export PYTHONPATH="$PWD/python:$PWD/test:$modules"
+kb-jax-python test/blackjax_oracle.py --backend cpu --candidate reactive_nuts_candidate:kernel
+kb-jax-python benchmark/nuts/panel_jax.py blackjax-panel.json
+kb-jax-python benchmark/nuts/panel_jax.py candidate-panel.json --factory reactive_nuts_candidate:nuts
+kb-jax-python benchmark/nuts/panel_work.py panel-work.json
+```
+
+Both commands measure a single-chain Float64 executable on the selected JAX device.
+The factory accepts the same density, step size, inverse mass and maximum number of
+doublings as `blackjax.nuts`. It supplies `init(position)` and `step(key, state)`.
+The state exposes `position`; the info exposes `num_integration_steps` and `is_divergent`.
+Use the same JAX interpreter and device for both calls. For a GPU timing on the fleet,
+use its CUDA interpreter under an exclusive GPU compute token.
+
+The JAX receipt separates tracing and lowering from backend compilation of the single
+step, then times its first synchronized execution. Persistent compilation caching is disabled. Each timed batch calls that executable
+with prepared keys, carries its state forward and synchronizes all outputs before
+stopping the timer. Divide elapsed seconds by total integration steps for seconds per
+step. BlackJAX's default velocity Verlet evaluates one gradient per integration step
+after initialization. For a candidate, verify its gradient count before interpreting
+this ratio as time per gradient.
+
+`panel_work.py` instruments the reverse pass on the same panel in a separate
+run. It counts scalar and batched gradient evaluations from four states after
+warm-up, including work done for lanes whose logical trajectories have ended.
+The timing executable uses the ordinary target.
+
+Run `python3 benchmark/nuts/summary.py <receipt.json>` for the median batch throughput,
+its 95% Bayesian bootstrap interval across repeats and pooled work and allocation counts.

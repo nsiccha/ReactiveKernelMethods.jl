@@ -1,0 +1,35 @@
+{
+  "seeds": [
+    731,
+    732,
+    733,
+    734
+  ],
+  "burn_in": 8,
+  "device": "cpu",
+  "checkpoint": {
+    "export_sha256": "dbf3514105937ebd7d35b918dfbdac5194fedbaa5a9988153241af4bea647b08",
+    "value_error": 0.0,
+    "gradient_error": 5.820766091346741e-11
+  },
+  "blackjax": {
+    "logical_leaves": [
+      7,
+      31,
+      15,
+      15
+    ],
+    "scalar_gradient_calls": 68,
+    "vmapped_gradient_calls": 124
+  },
+  "candidate": {
+    "logical_leaves": [
+      7,
+      31,
+      15,
+      15
+    ],
+    "scalar_gradient_calls": 68,
+    "vmapped_gradient_calls": 124
+  }
+}

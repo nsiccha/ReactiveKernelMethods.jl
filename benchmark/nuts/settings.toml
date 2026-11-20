@@ -15,7 +15,7 @@ transitions = 2000
 [panel]
 centering = 1.0
 step_size = 0.04
-transitions = 8
+transitions = 128
 # Frozen common sampler-frame start from weighted group regressions (see README).
 start_value = -298.11353414368784
 start = [
