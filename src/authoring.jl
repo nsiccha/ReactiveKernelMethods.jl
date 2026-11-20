@@ -213,7 +213,7 @@ function _src_assignment(ctx,lhs,rhs,derived,line,caller)
             if Meta.isexpr(lhs,:tuple) != Meta.isexpr(rhs,:tuple)
                 # A group expands into separate slots. An ordinary tuple-valued
                 # quantity is packed or unpacked by one pure RK expression.
-                push!(copy.args, Expr(:->,Expr(:tuple),_src_math(ctx,dest,rhs,false,line)))
+                push!(copy.args, Expr(:->,Expr(:tuple),_src_math(ctx,dest,rhs,false,line,caller)))
             end
             return copy
         end

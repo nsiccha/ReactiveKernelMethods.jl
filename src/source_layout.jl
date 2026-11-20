@@ -186,14 +186,34 @@ function _layout_expr(x, env, author)
     dotted = x.head === :. && Meta.isexpr(last(x.args),:tuple)
     (x.head === :call || dotted) || return _unknown_layout
     f = first(x.args)
+    scope = author
+    if Meta.isexpr(f, :., 2) && first(f.args) isa Symbol && last(f.args) isa QuoteNode
+        isdefined(author, first(f.args)) || return _unknown_layout
+        scope = getglobal(author, first(f.args))
+        scope isa Module || return _unknown_layout
+        f = last(f.args).value
+    end
     f isa Symbol || return _unknown_layout
-    args = Tuple(_layout_expr(a,env,author) for a in (dotted ? last(x.args).args : x.args[2:end]))
+    operands = dotted ? last(x.args).args : x.args[2:end]
+    if !dotted && f in (:sum,:prod,:maximum,:minimum,:all,:any) && length(operands) == 2
+        mapper, collection = operands
+        if mapper isa Symbol && !haskey(env, mapper) && isdefined(author, mapper) &&
+                isdefined(scope, f) && getglobal(scope, f) === getglobal(Base, f)
+            fn = getglobal(author, mapper)
+            array = _layout_expr(collection,env,author)
+            if fn isa Function && array isa AbstractArray
+                T = Base.promote_op(getglobal(Base,f),typeof(fn),typeof(array))
+                return isconcretetype(T) && isbitstype(T) && T <: Number ? zero(T) : _unknown_layout
+            end
+        end
+    end
+    args = Tuple(_layout_expr(a,env,author) for a in operands)
     all(_layout_known,args) || return _unknown_layout
     if startswith(String(f),".")
         f = Symbol(chop(String(f);head=1,tail=0))
         dotted = true
     end
-    _layout_call(author,f,args,dotted)
+    _layout_call(scope,f,args,dotted)
 end
 
 

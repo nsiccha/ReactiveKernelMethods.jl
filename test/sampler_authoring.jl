@@ -59,3 +59,34 @@ end
         end
     end
 end
+
+@sampler function pair_and_norm(q, p)
+    pair = q, p
+    x, v = pair
+    squared = sum(abs2, x)
+    inner = LinearAlgebra.dot(x, v)
+    return x, v, squared, inner
+end
+
+@sampler function missing_callback_shape(x, model)
+    y = model(x)
+    return y
+end
+
+@testset "Layout inference inspects shapes without evaluating user code" begin
+    q, p = Float32[1,2], Float32[2,3]
+    s = pair_and_norm(q, p)
+    expected = (;x=q, v=p, squared=5f0, inner=8f0)
+    @test run!(s) == transition!(prepare_julia(s)) == expected
+    @test s.prototypes.pair == (q,p)
+    @test !isempty(jax_source(s))
+    @test_throws ArgumentError missing_callback_shape(q, x -> error("callback was evaluated"))
+
+    ctx = MethodSource(;inputs=(;q,p=zeros(Float32,3),guard=true))
+    @steps ctx if guard
+        retained = q
+    else
+        retained = p
+    end
+    @test_throws ArgumentError method_prototypes(ctx)
+end
