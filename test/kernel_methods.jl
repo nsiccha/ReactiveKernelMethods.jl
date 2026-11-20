@@ -94,4 +94,78 @@ end
     @test RKM.run!(sampler) == RKM.transition!(RKM.prepare_julia(sampler)) == (y=15.0,)
     @test calls[] == 2
 end
+
+@kernel copier(x,y,a,b) = begin
+    step!() = copy!!(dest,src)
+end
+
+@testset "Nested group copies match names at every depth" begin
+    entry = (;x=2,y=7,a=0,b=0)
+    ctx = RKM.MethodSource(;inputs=entry)
+    groups = (dest=(p=(x=:a,y=:b),),src=(p=(y=:y,x=:x),))
+    method = RKM.kernel_method(ctx,copier,:step!;groups)
+    s = RKM._sampler_transition(method,RKM.method_prototypes(ctx),keys(entry),(:a,:b))
+    @test RKM.run!(s) == RKM.transition!(RKM.prepare_julia(s)) == (;a=2,b=7)
+    mismatch = merge(groups,(src=(p=(z=:x,y=:y),),))
+    @test_throws ArgumentError RKM.kernel_method(ctx,copier,:step!;groups=mismatch)
+end
+
+@kernel callback_math(x;abs) = begin
+    y = 1 + abs(x + x)
+    step!() = begin
+        if abs(x) == 91
+            x += 1
+        end
+    end
+end
+
+@kernel callback_map(x;abs) = begin
+    y = sum(abs,x)
+    step!() = x
+end
+
+@kernel apply!(point,operation) = begin
+    point.y = 1 + operation(point.x)
+end
+
+@kernel forward_callback(x;abs) = begin
+    step!() = apply!(__self__,abs)
+end
+
+@testset "Bound callables keep their lexical meaning in arithmetic and predicates" begin
+    calls = Int[]
+    bindings = (;abs=x -> (push!(calls,x); 91))
+    s = RKM.compile_state_transition(callback_math,:step!,(x=-2,);outputs=(:x,:y),bindings)
+    prepared = RKM.prepare_julia(s)
+    @test occursin("\"abs\"",RKM.jax_source(s))
+    @test isempty(calls)
+    @test RKM.run!(s) == RKM.transition!(prepared) == (x=-1,y=92)
+    @test calls == [-2,-2,-2,-2]
+    @test callback_math.inputs == (:x,:abs)
+    forwarded = RKM.compile_state_transition(forward_callback,:step!,(x=-2,);outputs=:y,bindings)
+    @test RKM.run!(forwarded) == RKM.transition!(RKM.prepare_julia(forwarded)) == (y=92,)
+    @test_throws ArgumentError RKM.compile_state_transition(callback_map,:step!,(x=[-2],);
+        outputs=:y, bindings, hints=(y=0,))
+end
+
+@kernel update_if!(point,use) = begin
+    if use
+        point.q += 1
+    else
+        point.q -= 1
+    end
+end
+
+@kernel enabled(q,other) = begin
+    step!() = update_if!(__self__,other)
+end
+
+@testset "A free method's actual argument shadows an outer policy" begin
+    s = RKM.compile_state_transition(enabled,:step!,(q=1,other=true,);
+        outputs=:q,constants=(use=false,))
+    @test RKM.run!(s) == RKM.transition!(RKM.prepare_julia(s)) == (q=2,)
+    constant = RKM.compile_state_transition(enabled,:step!,(q=1,);
+        outputs=:q,constants=(other=false,))
+    @test RKM.run!(constant) == (q=0,)
+end
 end
