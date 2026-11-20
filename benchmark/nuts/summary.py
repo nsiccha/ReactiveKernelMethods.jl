@@ -72,7 +72,9 @@ def main(path, other=None):
             for sampler, rows in samplers.items():
                 summarize(f"{name} {sampler}", rows, "gradients/s")
             if "Candidate" in samplers:
-                for ref in ("DynamicHMC", "AdvancedHMC"):
+                for ref in ("DynamicHMC", "AdvancedHMC", "Published"):
+                    if ref not in samplers:
+                        continue
                     compare_rates(f"{name} Candidate / {ref}", samplers["Candidate"], samplers[ref], "gradients")
 
 
