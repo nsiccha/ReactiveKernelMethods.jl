@@ -4,6 +4,53 @@ The CPU runs used a shared AMD Ryzen 9 9950X host. Each timing comparison
 used nine batches with matched seeds. The intervals below describe variation
 across those batches on this machine.
 
+## Inference on the panel with its adapted tuning
+
+RKM 0.1.10 at `0445abb` ran with ReactiveKernels 0.1.347 (`193c998`),
+BayesianRegressionModels 0.2.344, WarmupHMC 0.3.14, DynamicHMC 3.6.2, AdvancedHMC 0.8.8
+and Enzyme's dogfood line at `b80617b` with libEnzyme `5639cd2f`, on one Julia and BLAS
+thread while the host carried a load of about 40. For each of the seeds 51 to 59,
+WarmupHMC's completion sampler warmed four chains up with a quorum of three and kept
+three. It left out one chain as stuck, in seed 51. Each admitted chain's centering, metric
+and step size were then fixed, and every arm sampled 2,000 draws per chain with the same
+value-and-gradient function. 24 chains ended with a diagonal metric and 3 with WarmupHMC's
+reflected metric, passed as a dense inverse mass matrix. Step sizes were 0.26 to 0.50 and
+the mean centering 0.64 to 0.99. On 54 replayed transitions RKM's native driver and
+DynamicHMC visited the same positions to a relative 3.8e-13, and AdvancedHMC's first
+leapfrog step matched to 8.9e-16.
+
+The values are medians over the nine seeds with 95% Bayesian bootstrap intervals. A seed
+pools its three chains, 6,000 draws per arm. Effective sample sizes cover the 56 model
+coordinates and the log density.
+
+| | RKM | DynamicHMC | AdvancedHMC |
+|---|---:|---:|---:|
+| Gradients per draw | 10.6 [8.6, 12.5] | 10.6 [8.6, 12.6] | 14.7 [10.8, 20.2] |
+| CPU µs per gradient | 21.7 [21.4, 22.3] | 23.6 [23.2, 25.1] | 22.6 [21.9, 23.7] |
+| Minimum bulk ESS | 2,620 [1,190, 3,660] | 2,710 [1,310, 3,850] | 3,240 [1,740, 3,910] |
+| Minimum bulk ESS per CPU second | 1,840 [890, 3,560] | 1,490 [910, 3,060] | 1,310 [600, 2,600] |
+| Median bulk ESS per CPU second | 4,240 [2,850, 5,730] | 3,960 [2,680, 5,090] | 2,630 [2,050, 4,300] |
+| Profile samples inside the gradient | 96% | 83% | 88% |
+| Largest rank R-hat | 1.004 | 1.004 | 1.004 |
+| Divergences in 54,000 draws | 0 | 0 | 0 |
+
+| Paired by seed | RKM / DynamicHMC | RKM / AdvancedHMC |
+|---|---:|---:|
+| Gradients per CPU second | 1.08 [1.04, 1.16] | 1.04 [0.98, 1.13] |
+| Draws per gradient | 1.00 [1.00, 1.01] | 1.41 [1.22, 1.60] |
+| Minimum bulk ESS per CPU second | 1.04 [0.95, 1.19] | 1.37 [1.01, 1.51] |
+| Median bulk ESS per CPU second | 1.07 [1.02, 1.16] | 1.42 [1.31, 1.74] |
+
+The gradient alone took 17 to 19 µs of CPU time and allocated 27,296 bytes. The warm-up
+of a seed's three admitted chains, with their 400 retained draws each, took 3.1 CPU
+seconds [2.1, 4.2] and 46,700 gradients [31,100, 67,400]. Reaching a minimum bulk ESS of
+1,000 then took 3.87, 3.88 and 4.12 CPU seconds with RKM, DynamicHMC and AdvancedHMC,
+warm-up included. In a new process, model construction and the first gradient took 214
+seconds, and the first warm-up with the compilation of the three samplers 159 seconds.
+Pooled posterior means of the arms and of WarmupHMC's own draws differed by at most 3.7
+standard errors over 513 comparisons per pair. [Receipt](inference/panel.json) ·
+[Reproduction instructions](../README.md#inference-with-the-panels-adapted-tuning)
+
 ## Complete native transition
 
 With ReactiveKernels `da66d2e` (0.1.334), all 16 combinations of Julia
