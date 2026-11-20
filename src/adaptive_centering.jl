@@ -307,6 +307,114 @@ end
     summary = _summarize(phase, tuned[1], divergences, count, estimate)
 end
 
+@kernel _adaptive_warmup(key, model_position, control, indices, candidates, window_length, n_draws,
+        max_windows, adaptive, variance_cond_target, draws, log_densities, control_history,
+        condition_history, draw_index, window_index, step_index, phase, position, gradient,
+        logdensity, divergent, warmup_divergences, sampling_divergences, step_size, inverse_mass,
+        window_condition, restart, restarts, verdict) = begin
+    warming = is_warming(phase)
+    terminal = is_terminal(phase)
+    sampling = is_sampling(phase)
+    active = is_active(phase)
+    adapting = is_adapting(phase)
+    scoring = is_scoring(phase)
+    initial_position = from_model(model_position, control)
+    sampler_state = sampler_init(key, initial_position, control, window_length, step_size, inverse_mass)
+    tuned = sampler_tuning(sampler_state)
+    current_model = to_model(position, control)
+    jacobian = log_jacobian(position, control)
+    geometry = model_geometry(current_model)
+    accumulator = empty_accumulator(control, candidates)
+    fresh_accumulator = empty_accumulator(control, candidates)
+    updated_accumulator = score(accumulator, position, gradient, control, geometry, indices, candidates)
+    selected_control = select(accumulator, control, candidates)
+    next_control = choose_control(selected_control, control, phase, adaptive)
+    window_end = at_end(step_index, window_length)
+    window_moments = empty_window(model_position)
+    fresh_moments = empty_window(model_position)
+    updated_window_moments = update_window(window_moments, position, gradient)
+    if streaming
+        mass = stream_mass(sample_moments, density_sum, draw_index, mass_prefix, mass_prefix_count)
+    else
+        mass = estimate_mass(draws, log_densities, draw_index)
+    end
+    summary = summarize(phase, tuned, sampling_divergences, draw_index, mass)
+
+    sampler_step!() = begin
+        key, sampler_state, position, gradient, logdensity, divergent =
+            sampler_step(key, sampler_state, control, adapting, window_end)
+        if streaming
+            transitions = increment(transitions)
+        end
+        if adapting
+            warmup_divergences = count_divergent(warmup_divergences, divergent)
+        end
+        if scoring
+            accumulator = updated_accumulator
+            window_moments = updated_window_moments
+        end
+        if sampling
+            if streaming
+                (draws, log_densities, trace_prefix, trace_divergent, trace_count, draw_index,
+                    sampling_divergences, sample_moments, density_sum) =
+                    record_stream(draws, log_densities, trace_prefix, trace_divergent,
+                        trace_count, draw_index, n_draws, sampling_divergences, sample_moments,
+                        density_sum, current_model, logdensity, jacobian, divergent)
+            else
+                draws, log_densities, draw_index, sampling_divergences =
+                    record_draw(draws, log_densities, draw_index, sampling_divergences,
+                        current_model, logdensity, jacobian, divergent)
+            end
+        end
+    end
+
+    finish_window!() = begin
+        if warming
+            # Compare with the starting metric before adopting the window's tuning.
+            window_condition = scale_condition(window_moments, inverse_mass)
+            step_size, inverse_mass = sampler_tuning(sampler_state)
+            phase, window_index, condition_history = warm_decision(window_index,
+                window_condition, adaptive, max_windows, variance_cond_target, condition_history)
+            control_history = record_control(control_history, next_control, window_index)
+            model_position, control = current_model, next_control
+        elseif terminal
+            phase = terminal_decision(n_draws)
+        elseif sampling
+            window_condition = sampling_condition(window_moments, tuned)
+            phase, restart = sampling_decision(draw_index, n_draws, window_condition,
+                adaptive, variance_cond_target)
+            if restart
+                # Restart from the frozen kernel used for this sampling round.
+                step_size, inverse_mass = sampler_tuning(sampler_state)
+                phase, window_index, condition_history, restarts, draw_index, sampling_divergences =
+                    restart_record(window_index, window_condition, max_windows, condition_history, restarts)
+                control_history = record_control(control_history, selected_control, window_index)
+                model_position, control = current_model, selected_control
+                if streaming
+                    sample_moments, density_sum = reset_stream(sample_moments, density_sum)
+                end
+            end
+        end
+    end
+
+    advance!() = begin
+        if streaming
+            trace_count = 0
+            trace_epoch = restarts
+            trace_start = draw_index
+            trace_transition_start = transitions
+        end
+        if active
+            accumulator = fresh_accumulator
+            window_moments = fresh_moments
+            for step_index in 1:window_length
+                sampler_step!()
+            end
+            finish_window!()
+        end
+    end
+end
+
 """
     adaptive_centering_method(; to_model, from_model, log_jacobian, geometry,
         sampler_init, sampler_step, sampler_tuning)
@@ -374,115 +482,22 @@ function adaptive_centering_method(; to_model::PureKernel, from_model::PureKerne
     stream = streaming ? _stream_kernels(T) : nothing
     summarize = kernel(_chain_summary, :summary, (phase=Int, tuned=Tuple{T, vector},
         divergences=Int, count=Int, estimate=vector))
-    sources = (:key, :model_position, :control, :indices, :candidates, :window_length,
-        :n_draws, :max_windows, :adaptive, :variance_cond_target, :draws, :log_densities,
-        :control_history, :condition_history, :draw_index, :window_index, :step_index,
-        :phase, :position, :gradient, :logdensity, :divergent, :warmup_divergences,
-        :sampling_divergences, :step_size, :inverse_mass, :window_condition, :restart,
-        :restarts, :verdict)
-    entries = streaming ? (sources..., STREAM_SOURCES...) : sources
-    ctx = MethodSource((;); quantities=Quantity.(entries))
-    flags = (; warming=flag(_is_warming), terminal=flag(_is_terminal), sampling=flag(_is_sampling),
-        active=flag(_is_active), adapting=flag(_is_adapting), scoring=flag(_is_scoring))
-    sampler = (; init=sampler_init, step=sampler_step, tuning=sampler_tuning)
-    @steps ctx begin
-        @derived begin
-            warming = flags.warming(phase)
-            terminal = flags.terminal(phase)
-            sampling = flags.sampling(phase)
-            active = flags.active(phase)
-            adapting = flags.adapting(phase)
-            scoring = flags.scoring(phase)
-            initial_position = $from_model(model_position, control)
-            sampler_state = sampler.init(key, initial_position, control, window_length, step_size, inverse_mass)
-            tuned = sampler.tuning(sampler_state)
-            current_model = $to_model(position, control)
-            jacobian = $log_jacobian(position, control)
-            geometry = $geometry(current_model)
-            accumulator = $empty(control, candidates)
-            fresh_accumulator = $empty(control, candidates)
-            updated_accumulator = $score(accumulator, position, gradient, control, geometry, indices, candidates)
-            selected_control = $select(accumulator, control, candidates)
-            next_control = $next_control(selected_control, control, phase, adaptive)
-            window_end = $at_end(step_index, window_length)
-            window_moments = $empty_window(model_position)
-            fresh_moments = $empty_window(model_position)
-            updated_window_moments = $update_window(window_moments, position, gradient)
-        end
-        if $streaming
-            @derived mass = stream.mass(sample_moments, density_sum, draw_index, mass_prefix, mass_prefix_count)
-        else
-            @derived mass = $mass(draws, log_densities, draw_index)
-        end
-        @derived summary = $summarize(phase, tuned, sampling_divergences, draw_index, mass)
+    bindings = (; sampler_init, sampler_step, sampler_tuning, to_model, from_model, log_jacobian,
+        model_geometry=geometry, empty_accumulator=empty, score, select, choose_control=next_control,
+        at_end, empty_window, update_window, summarize, count_divergent, scale_condition=condition,
+        warm_decision, sampling_decision, terminal_decision, sampling_condition, restart_record,
+        record_control=record, record_draw, estimate_mass=mass,
+        is_warming=flag(_is_warming), is_terminal=flag(_is_terminal), is_sampling=flag(_is_sampling),
+        is_active=flag(_is_active), is_adapting=flag(_is_adapting), is_scoring=flag(_is_scoring))
+    fields = _adaptive_warmup.inputs
+    if streaming
+        bindings = (; bindings..., stream_mass=stream.mass, increment=stream.increment,
+            record_stream=stream.record, reset_stream=stream.reset)
+        fields = (fields..., STREAM_SOURCES...)
     end
-
-    round = @steps ctx begin
-        if $streaming
-            trace_count = 0
-            trace_epoch = restarts
-            trace_start = draw_index
-            trace_transition_start = transitions
-        end
-        if active
-            accumulator = fresh_accumulator
-            window_moments = fresh_moments
-            for step_index in 1:window_length
-                key, sampler_state, position, gradient, logdensity, divergent =
-                    sampler.step(key, sampler_state, control, adapting, window_end)
-                if $streaming
-                    transitions = stream.increment(transitions)
-                end
-                if adapting
-                    warmup_divergences = $count_divergent(warmup_divergences, divergent)
-                end
-                if scoring
-                    accumulator = updated_accumulator
-                    window_moments = updated_window_moments
-                end
-                if sampling
-                    if $streaming
-                        (draws, log_densities, trace_prefix, trace_divergent, trace_count, draw_index,
-                            sampling_divergences, sample_moments, density_sum) =
-                            stream.record(draws, log_densities, trace_prefix, trace_divergent,
-                                trace_count, draw_index, n_draws, sampling_divergences, sample_moments,
-                                density_sum, current_model, logdensity, jacobian, divergent)
-                    else
-                        draws, log_densities, draw_index, sampling_divergences =
-                            $record_draw(draws, log_densities, draw_index, sampling_divergences,
-                                current_model, logdensity, jacobian, divergent)
-                    end
-                end
-            end
-            if warming
-                # Compare with the starting metric before adopting the window's tuning.
-                window_condition = $condition(window_moments, inverse_mass)
-                step_size, inverse_mass = sampler.tuning(sampler_state)
-                phase, window_index, condition_history = $warm_decision(window_index,
-                    window_condition, adaptive, max_windows, variance_cond_target, condition_history)
-                control_history = $record(control_history, next_control, window_index)
-                model_position, control = current_model, next_control
-            elseif terminal
-                phase = $terminal_decision(n_draws)
-            elseif sampling
-                window_condition = $sampling_condition(window_moments, tuned)
-                phase, restart = $sampling_decision(draw_index, n_draws, window_condition,
-                    adaptive, variance_cond_target)
-                if restart
-                    # Restart from the frozen kernel used for this sampling round.
-                    step_size, inverse_mass = sampler.tuning(sampler_state)
-                    phase, window_index, condition_history, restarts, draw_index, sampling_divergences =
-                        $restart_record(window_index, window_condition, max_windows, condition_history, restarts)
-                    control_history = $record(control_history, selected_control, window_index)
-                    model_position, control = current_model, selected_control
-                    if $streaming
-                        sample_moments, density_sum = stream.reset(sample_moments, density_sum)
-                    end
-                end
-            end
-        end
-    end
-    QuorumMethod(MethodSpec(method_graph(ctx), round), _centering_admission(T);
+    ctx = MethodSource((;); quantities=Quantity.(fields))
+    round = kernel_method(ctx, _adaptive_warmup, :advance!; bindings, constants=(; streaming))
+    QuorumMethod(round, _centering_admission(T);
         summary=:summary, verdict=:verdict, phases=CENTERING_PHASES, statuses=CENTERING_STATUSES)
 end
 

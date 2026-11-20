@@ -1,12 +1,13 @@
 module ReactiveKernelMethods
 
+import LinearAlgebra
 import ReactiveKernels
 import MutatingFunctions
 import RuntimeGeneratedFunctions
 RuntimeGeneratedFunctions.init(@__MODULE__)
 import Base: isvalid, read!
 import ReactiveKernels: jax_source
-using ReactiveKernels: @kernel, @traceable, prepare
+using ReactiveKernels: @traceable, prepare
 using SpecialFunctions: besselix
 
 export Quantity, MethodGraph, MethodState, read!, assign!, isvalid,
@@ -22,6 +23,7 @@ export centering_kernels, brm_centering_kernels
 export fixed_shared_method, fixed_state
 export MethodSource, method_graph, method_prototypes, @steps, @sampler, SamplerTransition, metropolis_hastings, hamiltonian_monte_carlo, riemannian_hmc
 export prepare_julia, transition!, julia_expr, bind_julia_oracle
+export compile_state_transition
 export resolve_method, run_resolved, resolved_inputs, resolved_kernel_sites
 export reactive_nuts_method, reactive_nuts_state, reactive_nuts_prototypes,
        nuts_inputs, nuts_outputs, nuts_randomness, jax_nuts_source
@@ -29,6 +31,7 @@ export reactive_nuts_method, reactive_nuts_state, reactive_nuts_prototypes,
 include("bindings.jl")
 include("indexed.jl")
 include("state.jl")
+include("kernel_methods.jl")
 include("centering.jl")
 include("centering_metadata.jl")
 include("centering_spectra.jl")
@@ -49,10 +52,12 @@ include("streaming.jl")
 include("fixed.jl")
 include("nuts_random.jl")
 include("nuts_kernels.jl")
+include("leapfrog.jl")
 include("nuts.jl")
 include("nuts_state.jl")
 include("nuts_jax.jl")
 include("sampler_transition.jl")
+include("kernel_transition.jl")
 include("sampler_authoring.jl")
 include("metropolis.jl")
 include("hamiltonian.jl")

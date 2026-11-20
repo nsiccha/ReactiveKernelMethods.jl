@@ -26,6 +26,8 @@ _layout_known(x::Union{Tuple,NamedTuple}) = all(_layout_known, x)
 
 _same_layout(a, b) = typeof(a) === typeof(b)
 _same_layout(a::AbstractArray, b::AbstractArray) = eltype(a) === eltype(b) && axes(a) == axes(b)
+_same_layout(a::LinearAlgebra.Cholesky, b::LinearAlgebra.Cholesky) =
+    typeof(a) === typeof(b) && axes(a.factors) == axes(b.factors) && a.uplo == b.uplo
 _same_layout(a::Tuple, b::Tuple) = length(a) == length(b) && all(_same_layout(x,y) for (x,y) in zip(a,b))
 _same_layout(a::NamedTuple, b::NamedTuple) = keys(a) == keys(b) && _same_layout(values(a), values(b))
 
@@ -122,10 +124,24 @@ function _product_example(a, b)
 end
 
 function _layout_call(author, op, args, broadcasted)
-    scope = op === :dot ? LinearAlgebra : Base
+    scope = op in (:dot, :cholesky, :logdet) ? LinearAlgebra : Base
     isdefined(scope,op) && isdefined(author,op) &&
         getglobal(scope,op) === getglobal(author,op) || return _unknown_layout
-    if !broadcasted && op === :dot && length(args) == 2 && all(x -> x isa AbstractArray, args)
+    if !broadcasted && op === :cholesky && length(args) == 1
+        a = only(args)
+        a isa Matrix{<:Union{Float32,Float64}} || return _unknown_layout
+        size(a,1) == size(a,2) || throw(DimensionMismatch("Cholesky requires a square matrix"))
+        # Only the representation and axes are needed. In particular, never
+        # factor an input or inspect its numerical values to build a sampler.
+        return LinearAlgebra.Cholesky(similar(a), 'U', 0)
+    elseif !broadcasted && op === :logdet && length(args) == 1 && only(args) isa LinearAlgebra.Cholesky
+        return zero(eltype(only(args)))
+    elseif !broadcasted && op === :(\) && length(args) == 2 && first(args) isa LinearAlgebra.Cholesky
+        factor, rhs = args
+        rhs isa Union{Vector,Matrix} && eltype(rhs) === eltype(factor) || return _unknown_layout
+        size(factor,1) == size(rhs,1) || throw(DimensionMismatch("Cholesky solve right-hand side"))
+        return rhs
+    elseif !broadcasted && op === :dot && length(args) == 2 && all(x -> x isa AbstractArray, args)
         length(args[1]) == length(args[2]) || throw(DimensionMismatch("sampler dot product lengths"))
         T = Base.promote_op(LinearAlgebra.dot, typeof.(args)...)
         return isconcretetype(T) && T <: Number ? zero(T) : _unknown_layout

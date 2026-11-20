@@ -6,23 +6,38 @@ transition and a JAX module. ReactiveKernels compiles each numerical recipe.
 
 ## Author a sampler
 
-This fixed-length trajectory integrates a unit-mass particle in the potential
-`dot(q,q)/2`. Changing `q` invalidates its force. The two kicks on either
-side of a loop boundary share the force at that position.
+The phase point defines its Hamiltonian and its two derivatives. The integrator
+reads those fields as it updates momentum, position and momentum. A separate
+method repeats the same step for a runtime number of iterations. This example
+uses a unit mass and a harmonic potential.
 
 ```julia
 using ReactiveKernelMethods
+using ReactiveKernelMethods: @kernel
 using LinearAlgebra: dot
 
-@sampler function harmonic_trajectory(q, p, dt, steps)
-    @derived force = -q
-    for _ in 1:steps
-        p = @. p + (dt / 2) * force
-        q = @. q + dt * p
-        p = @. p + (dt / 2) * force
-    end
+# Unit mass and a standard normal target.
+@kernel harmonic_phasepoint(q, p) = begin
+    dham_dpos = q
+    dham_dmom = p
     energy = (dot(q, q) + dot(p, p)) / 2
-    return q, p, energy
+end
+
+@kernel leapfrog!(point; dt) = begin
+    @. point.p -= (dt / 2) * point.dham_dpos
+    @. point.q += dt * point.dham_dmom
+    @. point.p -= (dt / 2) * point.dham_dpos
+end
+
+@kernel integrate!(point; dt, steps) = begin
+    for _ in 1:steps
+        leapfrog!(point; dt)
+    end
+end
+
+function harmonic_trajectory(q, p, dt, steps)
+    compile_state_transition(harmonic_phasepoint, integrate!, (; q, p, dt, steps);
+        outputs=(:q, :p, :energy))
 end
 
 sampler = harmonic_trajectory([0.25, -0.5], [1.0, 0.0], 0.1, 4)
@@ -53,6 +68,13 @@ and `OUTPUTS` give the positional order. A numeric function captured by
 ReactiveKernels can be emitted with the method. For an external model, supply
 a callable and a result shape example, then bind its JAX implementation by
 name before JIT compilation. Sampler construction never calls the model.
+
+For a state that owns its update methods, define those methods inside its
+`@kernel` and select the entry by name, for example
+`compile_state_transition(state, :step!, inputs; outputs)`. Update methods
+support field and tuple assignments, named helper calls, `if`, `while`, and
+counted `for` loops. The examples below use this form for their acceptance
+and stopping rules.
 
 ## Standard transitions
 

@@ -90,6 +90,12 @@ struct _JuliaArray{T,A}
 end
 struct _JuliaScalar{T} end
 
+struct _JuliaCholesky{A}
+    factors::A
+    uplo::Char
+    info::LinearAlgebra.BlasInt
+end
+_julia_layout(x::_DenseCholesky) = _JuliaCholesky(_julia_layout(x.factors), x.uplo, x.info)
 const _JuliaProduct = Union{Tuple,NamedTuple}
 _julia_layout(x::_JuliaProduct) = map(_julia_layout, x)
 function _julia_layout(x::AbstractArray{T}) where T
@@ -102,9 +108,11 @@ function _julia_layout(x::T) where T
 end
 
 _julia_has_array(x::AbstractArray) = true
+_julia_has_array(x::_DenseCholesky) = true
 _julia_has_array(x::_JuliaProduct) = any(_julia_has_array, x)
 _julia_has_array(x) = false
 _julia_buffer(x::AbstractArray) = similar(x)
+_julia_buffer(x::_DenseCholesky) = LinearAlgebra.Cholesky(similar(x.factors), x.uplo, x.info)
 _julia_buffer(x::_JuliaProduct) = map(_julia_buffer, x)
 _julia_buffer(x) = nothing
 
@@ -117,6 +125,11 @@ function _julia_check(::_JuliaScalar{T}, value, dest) where T
     (dest ? value === nothing : value isa T) || throw(ArgumentError(
         dest ? "use nothing as the destination of a scalar" : "expected a scalar of type $T"))
     nothing
+end
+function _julia_check(layout::_JuliaCholesky, value, dest)
+    value isa _DenseCholesky && value.uplo == layout.uplo && value.info == layout.info ||
+        throw(ArgumentError("expected a Cholesky factorization matching the prototype"))
+    _julia_check(layout.factors, value.factors, dest)
 end
 @generated function _julia_check(layout::NTuple{N,Any}, value::NTuple{N,Any}, dest) where N
     Expr(:block, (:(_julia_check(layout[$i], value[$i], dest)) for i in 1:N)..., nothing)
@@ -133,6 +146,12 @@ end
 function _julia_store!(buffer::AbstractArray{T}, value::AbstractArray{T}) where T
     axes(buffer) == axes(value) || throw(DimensionMismatch("Julia transition result axes"))
     buffer === value || copyto!(buffer, value)
+    buffer
+end
+function _julia_store!(buffer::_DenseCholesky, value::_DenseCholesky)
+    buffer.uplo == value.uplo && buffer.info == value.info ||
+        throw(ArgumentError("Julia Cholesky result does not match its prototype"))
+    _julia_store!(buffer.factors, value.factors)
     buffer
 end
 # Give the compiler a small constant copy size while keeping array lengths out
@@ -174,6 +193,7 @@ _julia_store!(::_JuliaProduct, v) = throw(ArgumentError("Julia transition result
 # array type of its private bank. Normalize a borrowed entry to that same
 # representation once, and keep ordinary dense inputs borrowed without a copy.
 _julia_argument!(::Nothing, x) = x
+_julia_argument!(bank::_DenseCholesky, x::_DenseCholesky) = x
 function _julia_argument!(bank::AbstractArray, x::AbstractArray)
     typeof(x) === typeof(bank) ? x : _julia_store!(bank, x)
 end
@@ -256,13 +276,24 @@ function _julia_code!(p, x::ResolvedPublish)
     _julia_publish(p, x.destinations, result, slots, rotations)
 end
 
-_julia_binding(k::PureKernel) = nothing
+# MutatingFunctions' generic cached \ factors its left operand with LU.
+# A Cholesky operand is already factored. Preserve both caller inputs.
+function _cholesky_solve!(dest, factor, rhs)
+    copyto!(dest, rhs)
+    LinearAlgebra.ldiv!(factor, dest)
+end
+function _julia_binding(p, k::PureKernel, inputs)
+    length(inputs) == 2 && p.prototypes[first(inputs)] isa _DenseCholesky || return nothing
+    types = map(name -> typeof(p.prototypes[name]), inputs)
+    _factor_operation(k, types) === :solve ? NativeBinding((\); into! = _cholesky_solve!) : nothing
+end
+_julia_binding(p, k, inputs) = _julia_binding(k)
 _julia_binding(k::BlackBoxKernel) = k.native
 _julia_binding(k::_ReadSlice) = NativeBinding(k)
 _julia_binding(k::_ReplaceSlice) = NativeBinding(k; into! = (dst, a, i, rhs) -> _replace_slice!(k, dst, a, i, rhs, _julia_copy_row!), reuse_first=true)
 
 function _julia_call!(p, kernel, outputs, inputs)
-    binding = _julia_binding(kernel)
+    binding = _julia_binding(p, kernel, inputs)
     args = [_julia_value(p, n) for n in inputs]
     gradient = kernel isa BlackBoxKernel && kernel.name === p.gradient
     # An explicitly alias-safe into! can update its own bank. Other quantities
@@ -290,7 +321,7 @@ function _julia_call!(p, kernel, outputs, inputs)
     else
         into = binding !== nothing && binding.into! !== nothing
         index = get!(p.preparations, (kernel, inputs)) do
-            f = if kernel isa PureKernel
+            f = if kernel isa PureKernel && !into
                 examples = map(n -> _julia_example!(p, n), inputs)
                 ReactiveKernels.prepare_nonallocating(kernel.prepared, examples...)
             elseif into && binding.into! isa _PrepareInto
@@ -371,6 +402,8 @@ end
 function _julia_array_refs!(refs, value, expr)
     if value isa AbstractArray
         push!(refs, expr)
+    elseif value isa _DenseCholesky
+        push!(refs, :($expr.factors))
     elseif value isa _JuliaProduct
         for (i, v) in enumerate(value)
             _julia_array_refs!(refs, v, :($expr[$i]))
@@ -383,8 +416,8 @@ end
     prepare_julia(program::ResolvedMethod, prototypes; gradient=nothing)
 
 Compile a resolved schedule and allocate workspace-owned storage. `prototypes`
-is a named tuple of fixed-shape array, isbits scalar, and (possibly nested)
-tuple exemplars for the quantities used. Preparation never invokes the gradient.
+is a named tuple of fixed-shape arrays, dense real Cholesky factorizations,
+isbits scalars and (possibly nested) tuples. Preparation never invokes the gradient.
 Set `gradient` to the joint black-box binding's name to supply its callable at
 execution time. Each concurrent caller needs its own preparation.
 """

@@ -45,3 +45,15 @@ for dtype in (np.float32, np.float64):
     assert len(seen) == 2
     for a, e in zip(result, leapfrog(q[0], p[0], dt, 1), strict=True):
         np.testing.assert_array_equal(a, e)
+
+    joint = importlib.import_module(f"joint_{suffix}")
+    seen.clear()
+    def value_force(x):
+        return jnp.vdot(x, x) / 2, force(x)
+    step = jax.jit(joint.bind(joint=value_force).transition)
+    actual = step(jnp.array([0.5], dtype), jnp.array([1], dtype), dtype(0.5))
+    jax.block_until_ready(actual)
+    jax.effects_barrier()
+    assert len(seen) == 2
+    for field, expected in zip(actual, ([0.875], [0.3125], 0.875**2 / 2), strict=True):
+        np.testing.assert_array_equal(field, expected)

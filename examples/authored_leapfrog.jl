@@ -1,16 +1,29 @@
 using ReactiveKernelMethods
+using ReactiveKernelMethods: @kernel
 using LinearAlgebra: dot
 
-# Unit mass and a standard normal target: ∇logπ(q) = -q.
-@sampler function harmonic_trajectory(q, p, dt, steps)
-    @derived force = -q
-    for _ in 1:steps
-        p = @. p + (dt / 2) * force
-        q = @. q + dt * p
-        p = @. p + (dt / 2) * force
-    end
+# Unit mass and a standard normal target.
+@kernel harmonic_phasepoint(q, p) = begin
+    dham_dpos = q
+    dham_dmom = p
     energy = (dot(q, q) + dot(p, p)) / 2
-    return q, p, energy
+end
+
+@kernel leapfrog!(point; dt) = begin
+    @. point.p -= (dt / 2) * point.dham_dpos
+    @. point.q += dt * point.dham_dmom
+    @. point.p -= (dt / 2) * point.dham_dpos
+end
+
+@kernel integrate!(point; dt, steps) = begin
+    for _ in 1:steps
+        leapfrog!(point; dt)
+    end
+end
+
+function harmonic_trajectory(q, p, dt, steps)
+    compile_state_transition(harmonic_phasepoint, integrate!, (; q, p, dt, steps);
+        outputs=(:q, :p, :energy))
 end
 
 if abspath(PROGRAM_FILE) == @__FILE__
