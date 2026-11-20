@@ -1,4 +1,5 @@
-include("replay.jl")
+# The inference benchmark loads this file together with candidate.jl.
+isdefined(@__MODULE__, :DHMCReplay) || include("replay.jl")
 
 using .DHMCReplay: FIXTURES, inputs, recording_target, check_result
 using LinearAlgebra: dot

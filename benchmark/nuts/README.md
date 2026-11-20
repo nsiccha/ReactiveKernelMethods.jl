@@ -69,6 +69,56 @@ julia --startup-file=no -t1 --project="$bench_project" benchmark/nuts/compare_na
 python3 benchmark/nuts/summary.py "$bench_project/analytic.json"
 ```
 
+## Inference with the panel's adapted tuning
+
+`inference.jl` measures sampling on the panel with the tuning its normal warm-up produces,
+and reports effective sample sizes beside time. For each seed it runs four independent
+`adaptive_warmup_mcmc` chains on `adaptive_centering_problem(rk, problem, backend)` with
+RNGs `Xoshiro(1000seed + i)` and 400 retained draws. These are the chains WarmupHMC's
+`completion_warmup_mcmc` starts for BRM's `research/adaptive_centering/rk_panel.jl`. The
+driver calls them one by one because the completion sampler adapts copies of the density:
+each chain's adapted centering is read from the wrapper it was given, and its metric,
+step size and last position from its result. WarmupHMC's diagonal metric reaches every
+arm as the diagonal of the inverse mass matrix. Its low-rank and reflected metrics reach
+every arm as the dense inverse mass matrix.
+
+RKM's native NUTS with the DynamicHMC rule, DynamicHMC and AdvancedHMC then each sample
+2,000 draws per chain from that position. They share the chain's fixed-centering density,
+its value-and-gradient function, its inverse mass and its step size. Before the timed
+batches, two transitions per chain are replayed through DynamicHMC and the native driver
+with the same momentum, directions and uniforms, and AdvancedHMC takes one leapfrog step
+from the same phase point. The run stops unless all three visit the same positions.
+Twenty untimed transitions precede each timed batch. The arm order rotates by chain and
+seed, and a timing of the gradient alone follows each batch. The timer includes storing
+the draws. The receipt records wall time and the CPU time of the Julia thread, which
+excludes time descheduled on a shared host. Rank R-hat and bulk and tail effective sample
+sizes use every model coordinate and the model's log density, after mapping each chain's
+draws back to the frame all chains share. A final profile of each arm counts the samples
+taken inside the value-and-gradient call.
+
+The warm-up visits points far from the posterior, so resolve the comparator environment
+with the ecosystem's Enzyme line. With registered Enzyme 0.13.221 a warm-up left the
+shared density returning nonfinite gradient entries for the four population coefficients
+at every later point, while a newly built density was finite at the same points. Enzyme's
+dogfood line repairs a reverse BLAS rule that keeps a NaN in an overwritten output's
+shadow (`blas_overwritten_output`). Add the exact overlay to the resolve above, with a
+clean checkout of the commit BRM's `test/setup_env.jl` pins:
+
+```bash
+enzyme=$(mktemp -d)
+git clone --no-checkout ~/.local/state/kb-agents/git-mirrors/Enzyme.jl.git "$enzyme"
+git -C "$enzyme" checkout --detach b80617bad0ceec1325b5d1bedbc9aabf74bf0093
+export RESOLVE_ACCEPTANCE=1
+resolve_script "$bench_project" ReactiveKernelMethods "$PWD" \
+    "Enzyme=$enzyme=b80617bad0ceec1325b5d1bedbc9aabf74bf0093" > "$bench_project/resolve.jl"
+julia --startup-file=no -t1 --project="$bench_project" "$bench_project/resolve.jl"
+julia --startup-file=no -t1 --project="$bench_project" benchmark/nuts/inference.jl "$bench_project/inference.json"
+(cd benchmark/nuts && python3 inference_summary.py "$bench_project/inference.json")
+```
+
+The summary pools the chains of a seed and gives medians with 95% Bayesian bootstrap
+intervals across seeds. Ratios are paired by seed.
+
 ## Reproduce the JAX panel comparison
 
 ```bash

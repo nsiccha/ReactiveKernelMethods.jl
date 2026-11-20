@@ -1,7 +1,7 @@
 # Run from the RKM project with the native emitter's RK extensions loaded.
 using ReactiveKernelMethods
 using LinearAlgebra: Diagonal, diag
-include("replay.jl")
+isdefined(@__MODULE__, :DHMCReplay) || include("replay.jl")
 
 function replay_arguments(input, value_gradient!; rule=:dynamichmc)
     position = input.position
