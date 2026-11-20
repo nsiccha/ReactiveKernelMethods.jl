@@ -1,11 +1,88 @@
 # The planner and its dictionaries exist only during preparation. The generated
 # driver has ordinary Julia locals, control flow and statically indexed fields.
-mutable struct JuliaWorkspace{F,B,K,I,O}
+mutable struct JuliaWorkspace{F,B,K,I,O,A}
     const driver::F
     const banks::B
     const kernels::K
     const inputs::I
     const outputs::O
+    const oracle_frames::A
+end
+
+# The sampler and frame type depend on the numerical ABI. Only the dispatched
+# leaf specializes on the user's callable. Returning nothing through that call
+# avoids boxing a scalar result on Julia 1.10.
+struct _BoundJuliaOracle
+    model::Any
+end
+mutable struct _OracleFrame{R,A}
+    scratch::A
+    args::A
+    value::R
+end
+_oracle_scratch(x) = x
+_oracle_empty_axis(axis::Base.OneTo) = Base.OneTo(0)
+_oracle_empty_axis(axis) = first(axis):(first(axis) - 1)
+function _oracle_scratch(x::AbstractArray{T}) where T
+    # Shape alone drops nonstandard indices. Request empty axes so arrays
+    # that support them keep their representation in the prepared signature.
+    inds = map(_oracle_empty_axis, axes(x))
+    applicable(similar, x, T, inds) ? similar(x, T, inds) : similar(x, map(zero, size(x)))
+end
+_oracle_scratch(x::Union{NamedTuple,Tuple}) = map(_oracle_scratch, x)
+function _oracle_frame(value, gradient_bank, inputs)
+    # The destination is already workspace-owned. Array inputs need storage
+    # only when an actual argument requires a layout conversion.
+    scratch = (gradient_bank, map(_oracle_scratch, inputs)...)
+    _OracleFrame(scratch, scratch, value)
+end
+@noinline function _oracle_leaf!(model::F, frame::_OracleFrame{R}) where {F,R}
+    frame.value = model(frame.args...)::R
+    nothing
+end
+_oracle_arg(scratch, arg) = arg
+_oracle_arg(scratch::AbstractArray, arg::AbstractArray) = _julia_argument!(scratch, arg)
+_oracle_arg(scratch::Union{NamedTuple,Tuple}, arg::Union{NamedTuple,Tuple}) = map(_oracle_arg, scratch, arg)
+
+_oracle_reserve(scratch, arg) = scratch
+function _oracle_reserve(scratch::AbstractArray, arg::AbstractArray)
+    typeof(scratch) === typeof(arg) && return scratch
+    axes(scratch) == axes(arg) ? scratch : similar(scratch, axes(arg))
+end
+_oracle_reserve(scratch::Union{NamedTuple,Tuple}, arg::Union{NamedTuple,Tuple}) = map(_oracle_reserve, scratch, arg)
+
+_oracle_args!(frame::_OracleFrame{R,A}, args::A) where {R,A} = args
+function _oracle_args!(frame::_OracleFrame{R,A}, args) where {R,A}
+    scratch = map(_oracle_reserve, frame.scratch, args)::A
+    frame.scratch = scratch
+    # Field assignment converts by default. Check the full ABI before the
+    # model sees the arguments, including scalar leaves inside tuple controls.
+    (first(args), map(_oracle_arg, Base.tail(scratch), Base.tail(args))...)::A
+end
+@inline _oracle_value!(oracle::F, frame, args...) where F = oracle(args...)
+@inline function _oracle_value!(oracle::_BoundJuliaOracle, frame, args...)
+    try
+        frame.args = _oracle_args!(frame, args)
+        _oracle_leaf!(oracle.model, frame)
+        return frame.value
+    finally
+        frame.args = frame.scratch
+    end
+end
+
+"""
+    bind_julia_oracle(workspace, oracle!)
+
+Use a model-independent Julia call signature for a prepared gradient site.
+Pass the returned handle to `transition!`. The callable still fills the
+gradient destination and must return a scalar of the prepared type. An input
+view may be copied into the workspace's dense scratch. A failed model call
+propagates to the caller. Supply a fresh or recomputed cache on model changes.
+Concurrent transitions require separate workspaces.
+"""
+function bind_julia_oracle(ws::JuliaWorkspace, oracle!)
+    isempty(ws.oracle_frames) && throw(ArgumentError("no reachable gradient call in this workspace"))
+    _BoundJuliaOracle(oracle!)
 end
 
 struct _JuliaArray{T,A}
@@ -80,6 +157,7 @@ mutable struct _JuliaPlan
     preparations::Dict{Any,Int}
     locals::Dict{Symbol,Int}
     kernel_inputs::Set{Symbol}
+    oracle_frames::Vector{Any}
 end
 
 _julia_value(p, name) = Symbol(:quantity_, p.graph.index[name])
@@ -169,7 +247,13 @@ function _julia_call!(p, kernel, outputs, inputs)
         proto isa Tuple && length(proto) == 2 && proto[1] isa Real && proto[2] isa AbstractArray ||
             throw(ArgumentError("gradient binding must produce (value, gradient array)"))
         g = pair ? :($(only(slots))[2]) : slots[2]
-        call = :(oracle($g, $(args...)))
+        frame = get!(p.preparations, (:oracle_frame, outputs, inputs)) do
+            bank = p.banks[p.locals[pair ? only(slots) : slots[2]]]
+            gradient_bank = pair ? bank[2] : bank
+            push!(p.oracle_frames, _oracle_frame(proto[1], gradient_bank, map(n -> p.prototypes[n], inputs)))
+            length(p.oracle_frames)
+        end
+        call = :(_oracle_value!(oracle, ws.oracle_frames[$frame], $g, $(args...)))
         scalar = :($call::$(typeof(proto[1])))
         result = pair ? :((($scalar, $g),)) : :(($scalar, $g))
     else
@@ -274,7 +358,7 @@ Set `gradient` to the joint black-box binding's name to supply its callable at
 execution time. Each concurrent caller needs its own preparation.
 """
 function prepare_julia(program::ResolvedMethod, prototypes::NamedTuple; gradient::Union{Symbol,Nothing}=nothing)
-    p = _JuliaPlan(program.graph, prototypes, gradient, Any[], Any[], Dict(), Dict(), Set{Symbol}())
+    p = _JuliaPlan(program.graph, prototypes, gradient, Any[], Any[], Dict(), Dict(), Set{Symbol}(), Any[])
     body = _julia_code!(p, program.body)
     setup = Expr[]
     sources = Expr[]
@@ -321,7 +405,8 @@ function prepare_julia(program::ResolvedMethod, prototypes::NamedTuple; gradient
     end)
     f = RuntimeGeneratedFunctions.@RuntimeGeneratedFunction(driver)
     layouts(names) = map(n -> _julia_layout(prototypes[n]), names)
-    JuliaWorkspace(f, Tuple(p.banks), Tuple(p.kernels), layouts(program.inputs), layouts(program.outputs))
+    JuliaWorkspace(f, Tuple(p.banks), Tuple(p.kernels), layouts(program.inputs), layouts(program.outputs),
+        Tuple(p.oracle_frames))
 end
 
 """

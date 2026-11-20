@@ -20,7 +20,7 @@ export Materialize, Assign, Transition, Sequence, Repeat, While, Choose, MethodS
        QuorumMethod, QuorumState, quorum_state, advance!, CENTERING_PHASES, CENTERING_STATUSES
 export centering_kernels, brm_centering_kernels
 export fixed_shared_method, fixed_state
-export prepare_julia, transition!, julia_expr
+export prepare_julia, transition!, julia_expr, bind_julia_oracle
 export resolve_method, run_resolved, resolved_inputs, resolved_kernel_sites
 export reactive_nuts_method, reactive_nuts_state, reactive_nuts_prototypes,
        nuts_inputs, nuts_outputs, nuts_randomness, jax_nuts_source

@@ -1,0 +1,1380 @@
+{
+  "julia": "1.10.12",
+  "host": "gordito",
+  "cpu_model": "AMD Ryzen 9 9950X",
+  "logical_cpu": 13,
+  "julia_threads": 1,
+  "blas_threads": 1,
+  "packages": {
+    "BayesianRegressionModels": {
+      "version": "0.2.340",
+      "revision": "0bb3343d184cddf61af4a86ebbb70df6ddd5c62b",
+      "tree": "804ec902649b5451401397c0cc6230fa0fb4c0d8",
+      "source_sha256": "f981fc3bde33b7be9f6af81bdf6d0af6fc8805dbd8097cab947d08a33762af50"
+    },
+    "Enzyme": {
+      "version": "0.13.221",
+      "revision": null,
+      "tree": "1bcf1132ee15e79a3202304ea67b6c87c04fae3a",
+      "source_sha256": "ce544c932a953c3a9bd7651f8beaff5769b1fbefb79e6287fa0b2058f9901891"
+    },
+    "Enzyme_jll": {
+      "version": "0.0.310+0",
+      "revision": null,
+      "tree": "f7dbab82c52106660a4e5eed7b9bd9c8b050ec79",
+      "source_sha256": "b57abd56384fa059888f3d1762982c5ff42dccccc34248cdda80d6af86c2588a"
+    },
+    "LogDensityProblems": {
+      "version": "2.2.1",
+      "revision": null,
+      "tree": "8b2ee9846aefcbede7736fcf30af25d0b2b69f47",
+      "source_sha256": "738cb8395f16209b1878572d2ba4f0f5afdf788228f8c158313444af0008e7b2"
+    },
+    "MutatingFunctions": {
+      "version": "0.1.0",
+      "revision": "02eb981b9770e767f47a7fda287fcbfb9531d587",
+      "tree": "0d644240a7b8041350249f9102e1bf6c37719255",
+      "source_sha256": "32a1d00c9ed6f858a1d2bf3ba1765f615f92a0249746a60049a57aa77b0fe793"
+    },
+    "PrecompileTools": {
+      "version": "1.2.1",
+      "revision": null,
+      "tree": "5aa36f7049a63a1528fe8f7c3f2113413ffd4e1f",
+      "source_sha256": "19392c59ef0e60f40e9beea96afb44614d9b61a4f0eca689f3478c3f069005dc"
+    },
+    "RKMSamplerConsumer": {
+      "version": "0.1.0",
+      "revision": "372accd12f6666127586f15783b8c3bf58b48461",
+      "tree": null,
+      "source_sha256": "c1bbe0455f6b798e3ae18c41b7af948a5b50aca63055f3c291d43b6254c15598"
+    },
+    "ReactiveKernelMethods": {
+      "version": "0.1.7",
+      "revision": "372accd12f6666127586f15783b8c3bf58b48461",
+      "tree": null,
+      "source_sha256": "f0f3dfe98bee743a375a9a1f6529efa1c48ad966cf121acffff16443af59c1e1"
+    },
+    "ReactiveKernels": {
+      "version": "0.1.334",
+      "revision": "da66d2e9893203b5e2ec17c417eba3ad953a5fed",
+      "tree": null,
+      "source_sha256": "e2683e28e10eca5af59dcead9426771f26fddd8f2c56fbd3719318ab3e0a07bd"
+    },
+    "ReactiveKernelsPPL": {
+      "version": "0.1.238",
+      "revision": "da66d2e9893203b5e2ec17c417eba3ad953a5fed",
+      "tree": null,
+      "source_sha256": "ea1bcb33376d82fcba33c41fdc5a424f524a2c04dea4a2e9bb3f8e2818a6fd79"
+    },
+    "WarmupHMC": {
+      "version": "0.3.12",
+      "revision": "912e1ec6dbb6d99d05d51ca4d1a3713fbbc19878",
+      "tree": "848782121ffcef7a9cb09a46c7e464600b9e4945",
+      "source_sha256": "b5a041e3dfdd2a728407f416f689bfd03208e67d5c7bae253d0a271976d1157c"
+    },
+    "PanelSamplerWorkload": {
+      "version": "0.1.0",
+      "revision": "30e3f289e4af7404b6310ce1f8a1ed4a65433506",
+      "tree": null,
+      "source_sha256": "c12c213f3fae4a76dfbd2a32e6ddd2dda9936aefd805285813b3441d046425ca"
+    }
+  },
+  "image_files": {
+    "PanelSamplerWorkload": {
+      "native_bytes": 17055280,
+      "cache_bytes": 19833
+    },
+    "RKMSamplerConsumer": {
+      "native_bytes": 39651640,
+      "cache_bytes": 6763
+    }
+  },
+  "callback_signature": "(Vector{Float64}, Vector{Float64}, Float64) -> Float64",
+  "outputs": [
+    "position",
+    "logdensity",
+    "gradient",
+    "energy",
+    "momentum0",
+    "n_states",
+    "depth",
+    "num_doublings",
+    "diverged",
+    "turning",
+    "acceptance_rate",
+    "left_position",
+    "left_momentum",
+    "left_logdensity",
+    "left_gradient",
+    "right_position",
+    "right_momentum",
+    "right_logdensity",
+    "right_gradient"
+  ],
+  "correctness_keys": [
+    97,
+    98,
+    99,
+    100,
+    101,
+    102,
+    103,
+    104,
+    105,
+    106,
+    107,
+    108,
+    109,
+    110,
+    111,
+    112,
+    113,
+    114,
+    115,
+    116,
+    117,
+    118,
+    119,
+    120,
+    121,
+    122,
+    123,
+    124,
+    125,
+    126,
+    127,
+    128
+  ],
+  "matrix": [
+    {
+      "precision": "Float32",
+      "rule": "dynamichmc",
+      "metric": "diagonal",
+      "record": false,
+      "calls": 15,
+      "leaves": 15,
+      "bytes": 0,
+      "outputs": 19
+    },
+    {
+      "precision": "Float32",
+      "rule": "dynamichmc",
+      "metric": "diagonal",
+      "record": true,
+      "calls": 15,
+      "leaves": 15,
+      "bytes": 0,
+      "outputs": 23
+    },
+    {
+      "precision": "Float32",
+      "rule": "dynamichmc",
+      "metric": "dense",
+      "record": false,
+      "calls": 15,
+      "leaves": 15,
+      "bytes": 0,
+      "outputs": 19
+    },
+    {
+      "precision": "Float32",
+      "rule": "dynamichmc",
+      "metric": "dense",
+      "record": true,
+      "calls": 15,
+      "leaves": 15,
+      "bytes": 0,
+      "outputs": 23
+    },
+    {
+      "precision": "Float32",
+      "rule": "blackjax",
+      "metric": "diagonal",
+      "record": false,
+      "calls": 15,
+      "leaves": 15,
+      "bytes": 0,
+      "outputs": 19
+    },
+    {
+      "precision": "Float32",
+      "rule": "blackjax",
+      "metric": "diagonal",
+      "record": true,
+      "calls": 15,
+      "leaves": 15,
+      "bytes": 0,
+      "outputs": 23
+    },
+    {
+      "precision": "Float32",
+      "rule": "blackjax",
+      "metric": "dense",
+      "record": false,
+      "calls": 15,
+      "leaves": 15,
+      "bytes": 0,
+      "outputs": 19
+    },
+    {
+      "precision": "Float32",
+      "rule": "blackjax",
+      "metric": "dense",
+      "record": true,
+      "calls": 15,
+      "leaves": 15,
+      "bytes": 0,
+      "outputs": 23
+    },
+    {
+      "precision": "Float64",
+      "rule": "dynamichmc",
+      "metric": "diagonal",
+      "record": false,
+      "calls": 15,
+      "leaves": 15,
+      "bytes": 0,
+      "outputs": 19
+    },
+    {
+      "precision": "Float64",
+      "rule": "dynamichmc",
+      "metric": "diagonal",
+      "record": true,
+      "calls": 15,
+      "leaves": 15,
+      "bytes": 0,
+      "outputs": 23
+    },
+    {
+      "precision": "Float64",
+      "rule": "dynamichmc",
+      "metric": "dense",
+      "record": false,
+      "calls": 15,
+      "leaves": 15,
+      "bytes": 0,
+      "outputs": 19
+    },
+    {
+      "precision": "Float64",
+      "rule": "dynamichmc",
+      "metric": "dense",
+      "record": true,
+      "calls": 15,
+      "leaves": 15,
+      "bytes": 0,
+      "outputs": 23
+    },
+    {
+      "precision": "Float64",
+      "rule": "blackjax",
+      "metric": "diagonal",
+      "record": false,
+      "calls": 15,
+      "leaves": 15,
+      "bytes": 0,
+      "outputs": 19
+    },
+    {
+      "precision": "Float64",
+      "rule": "blackjax",
+      "metric": "diagonal",
+      "record": true,
+      "calls": 15,
+      "leaves": 15,
+      "bytes": 0,
+      "outputs": 23
+    },
+    {
+      "precision": "Float64",
+      "rule": "blackjax",
+      "metric": "dense",
+      "record": false,
+      "calls": 15,
+      "leaves": 15,
+      "bytes": 0,
+      "outputs": 19
+    },
+    {
+      "precision": "Float64",
+      "rule": "blackjax",
+      "metric": "dense",
+      "record": true,
+      "calls": 15,
+      "leaves": 15,
+      "bytes": 0,
+      "outputs": 23
+    }
+  ],
+  "traces": [
+    {
+      "image": "sampler",
+      "model": "gaussian",
+      "arm": "bound",
+      "statements": 3,
+      "consumer_step": 0,
+      "bound_leaf": 1
+    },
+    {
+      "image": "sampler",
+      "model": "gaussian",
+      "arm": "direct",
+      "statements": 9,
+      "consumer_step": 1,
+      "bound_leaf": 0
+    },
+    {
+      "image": "sampler",
+      "model": "gaussian-panel-deps",
+      "arm": "bound",
+      "statements": 10,
+      "consumer_step": 1,
+      "bound_leaf": 1
+    },
+    {
+      "image": "sampler",
+      "model": "panel",
+      "arm": "bound",
+      "statements": 8,
+      "consumer_step": 1,
+      "bound_leaf": 1
+    },
+    {
+      "image": "sampler",
+      "model": "panel",
+      "arm": "direct",
+      "statements": 8,
+      "consumer_step": 1,
+      "bound_leaf": 0
+    },
+    {
+      "image": "panel",
+      "model": "gaussian-panel-deps",
+      "arm": "bound",
+      "statements": 4,
+      "consumer_step": 0,
+      "bound_leaf": 1
+    },
+    {
+      "image": "panel",
+      "model": "panel",
+      "arm": "bound",
+      "statements": 4,
+      "consumer_step": 0,
+      "bound_leaf": 1
+    },
+    {
+      "image": "panel",
+      "model": "panel",
+      "arm": "direct",
+      "statements": 7,
+      "consumer_step": 1,
+      "bound_leaf": 0
+    }
+  ],
+  "runs": [
+    {
+      "image": "sampler",
+      "model": "gaussian",
+      "first_arm": "bound",
+      "pid": 772115,
+      "workload_load_seconds": 2.00145885,
+      "model_load_seconds": 0.020371841,
+      "model_construction": {
+        "seconds": 0.258375287,
+        "compile_seconds": 0.258306637,
+        "bytes": 15202432,
+        "gc_seconds": 0.0
+      },
+      "initial_value_gradient": {
+        "seconds": 0.055044617,
+        "compile_seconds": 0.054989937,
+        "bytes": 4181280,
+        "gc_seconds": 0.0
+      },
+      "workspace": {
+        "seconds": 0.328793654,
+        "compile_seconds": 0.260711709,
+        "bytes": 36214920,
+        "gc_seconds": 0.058480143
+      },
+      "bind": {
+        "seconds": 0.003681886,
+        "compile_seconds": 0.003641476,
+        "bytes": 96520,
+        "gc_seconds": 0.0
+      },
+      "first_transition": {
+        "seconds": 0.003910865,
+        "compile_seconds": 0.003774135,
+        "bytes": 130288,
+        "gc_seconds": 0.0
+      },
+      "first_use_seconds": 2.823463659,
+      "first_leaves": 15,
+      "reference": {
+        "start_value": -0.27499999999999997,
+        "value_error": 0.0,
+        "gradient_error": 0.0
+      },
+      "samples": [
+        {
+          "rep": 1,
+          "arm": "bound",
+          "transitions": 4000,
+          "leaves": 45572,
+          "calls": 45572,
+          "seconds": 0.022143984,
+          "gc_seconds": 0.0,
+          "bytes": 0
+        },
+        {
+          "rep": 1,
+          "arm": "direct",
+          "transitions": 4000,
+          "leaves": 45572,
+          "calls": 45572,
+          "seconds": 0.015737479,
+          "gc_seconds": 0.0,
+          "bytes": 0
+        },
+        {
+          "rep": 2,
+          "arm": "direct",
+          "transitions": 4000,
+          "leaves": 45572,
+          "calls": 45572,
+          "seconds": 0.020393331,
+          "gc_seconds": 0.0,
+          "bytes": 0
+        },
+        {
+          "rep": 2,
+          "arm": "bound",
+          "transitions": 4000,
+          "leaves": 45572,
+          "calls": 45572,
+          "seconds": 0.024333196,
+          "gc_seconds": 0.0,
+          "bytes": 0
+        },
+        {
+          "rep": 3,
+          "arm": "bound",
+          "transitions": 4000,
+          "leaves": 45572,
+          "calls": 45572,
+          "seconds": 0.020282271,
+          "gc_seconds": 0.0,
+          "bytes": 0
+        },
+        {
+          "rep": 3,
+          "arm": "direct",
+          "transitions": 4000,
+          "leaves": 45572,
+          "calls": 45572,
+          "seconds": 0.018984526,
+          "gc_seconds": 0.0,
+          "bytes": 0
+        },
+        {
+          "rep": 4,
+          "arm": "direct",
+          "transitions": 4000,
+          "leaves": 45572,
+          "calls": 45572,
+          "seconds": 0.018770497,
+          "gc_seconds": 0.0,
+          "bytes": 0
+        },
+        {
+          "rep": 4,
+          "arm": "bound",
+          "transitions": 4000,
+          "leaves": 45572,
+          "calls": 45572,
+          "seconds": 0.040656173,
+          "gc_seconds": 0.0,
+          "bytes": 0
+        },
+        {
+          "rep": 5,
+          "arm": "bound",
+          "transitions": 4000,
+          "leaves": 45572,
+          "calls": 45572,
+          "seconds": 0.022386883,
+          "gc_seconds": 0.0,
+          "bytes": 0
+        },
+        {
+          "rep": 5,
+          "arm": "direct",
+          "transitions": 4000,
+          "leaves": 45572,
+          "calls": 45572,
+          "seconds": 0.019630883,
+          "gc_seconds": 0.0,
+          "bytes": 0
+        },
+        {
+          "rep": 6,
+          "arm": "direct",
+          "transitions": 4000,
+          "leaves": 45572,
+          "calls": 45572,
+          "seconds": 0.018966806,
+          "gc_seconds": 0.0,
+          "bytes": 0
+        },
+        {
+          "rep": 6,
+          "arm": "bound",
+          "transitions": 4000,
+          "leaves": 45572,
+          "calls": 45572,
+          "seconds": 0.022307503,
+          "gc_seconds": 0.0,
+          "bytes": 0
+        }
+      ]
+    },
+    {
+      "image": "sampler",
+      "model": "gaussian",
+      "first_arm": "direct",
+      "pid": 780180,
+      "workload_load_seconds": 1.558696188,
+      "model_load_seconds": 0.016166737,
+      "model_construction": {
+        "seconds": 0.237852227,
+        "compile_seconds": 0.237773237,
+        "bytes": 15202432,
+        "gc_seconds": 0.0
+      },
+      "initial_value_gradient": {
+        "seconds": 0.044502428,
+        "compile_seconds": 0.044457728,
+        "bytes": 4181280,
+        "gc_seconds": 0.0
+      },
+      "workspace": {
+        "seconds": 0.277845971,
+        "compile_seconds": 0.227763275,
+        "bytes": 36075008,
+        "gc_seconds": 0.040170944
+      },
+      "bind": {
+        "seconds": 0.0,
+        "compile_seconds": 0.0,
+        "bytes": 0,
+        "gc_seconds": 0.0
+      },
+      "first_transition": {
+        "seconds": 0.702771591,
+        "compile_seconds": 0.702685492,
+        "bytes": 55766448,
+        "gc_seconds": 0.030150953
+      },
+      "first_use_seconds": 3.002744182,
+      "first_leaves": 15,
+      "reference": {
+        "start_value": -0.27499999999999997,
+        "value_error": 0.0,
+        "gradient_error": 0.0
+      },
+      "samples": [
+        {
+          "rep": 1,
+          "arm": "direct",
+          "transitions": 4000,
+          "leaves": 45572,
+          "calls": 45572,
+          "seconds": 0.015651359,
+          "gc_seconds": 0.0,
+          "bytes": 0
+        },
+        {
+          "rep": 1,
+          "arm": "bound",
+          "transitions": 4000,
+          "leaves": 45572,
+          "calls": 45572,
+          "seconds": 0.017183413,
+          "gc_seconds": 0.0,
+          "bytes": 0
+        },
+        {
+          "rep": 2,
+          "arm": "bound",
+          "transitions": 4000,
+          "leaves": 45572,
+          "calls": 45572,
+          "seconds": 0.01801897,
+          "gc_seconds": 0.0,
+          "bytes": 0
+        },
+        {
+          "rep": 2,
+          "arm": "direct",
+          "transitions": 4000,
+          "leaves": 45572,
+          "calls": 45572,
+          "seconds": 0.019742524,
+          "gc_seconds": 0.0,
+          "bytes": 0
+        },
+        {
+          "rep": 3,
+          "arm": "direct",
+          "transitions": 4000,
+          "leaves": 45572,
+          "calls": 45572,
+          "seconds": 0.019960342,
+          "gc_seconds": 0.0,
+          "bytes": 0
+        },
+        {
+          "rep": 3,
+          "arm": "bound",
+          "transitions": 4000,
+          "leaves": 45572,
+          "calls": 45572,
+          "seconds": 0.018711597,
+          "gc_seconds": 0.0,
+          "bytes": 0
+        },
+        {
+          "rep": 4,
+          "arm": "bound",
+          "transitions": 4000,
+          "leaves": 45572,
+          "calls": 45572,
+          "seconds": 0.023860048,
+          "gc_seconds": 0.0,
+          "bytes": 0
+        },
+        {
+          "rep": 4,
+          "arm": "direct",
+          "transitions": 4000,
+          "leaves": 45572,
+          "calls": 45572,
+          "seconds": 0.017138214,
+          "gc_seconds": 0.0,
+          "bytes": 0
+        },
+        {
+          "rep": 5,
+          "arm": "direct",
+          "transitions": 4000,
+          "leaves": 45572,
+          "calls": 45572,
+          "seconds": 0.02063398,
+          "gc_seconds": 0.0,
+          "bytes": 0
+        },
+        {
+          "rep": 5,
+          "arm": "bound",
+          "transitions": 4000,
+          "leaves": 45572,
+          "calls": 45572,
+          "seconds": 0.025509671,
+          "gc_seconds": 0.0,
+          "bytes": 0
+        },
+        {
+          "rep": 6,
+          "arm": "bound",
+          "transitions": 4000,
+          "leaves": 45572,
+          "calls": 45572,
+          "seconds": 0.022230204,
+          "gc_seconds": 0.0,
+          "bytes": 0
+        },
+        {
+          "rep": 6,
+          "arm": "direct",
+          "transitions": 4000,
+          "leaves": 45572,
+          "calls": 45572,
+          "seconds": 0.019600294,
+          "gc_seconds": 0.0,
+          "bytes": 0
+        }
+      ]
+    },
+    {
+      "image": "sampler",
+      "model": "panel",
+      "first_arm": "bound",
+      "pid": 788311,
+      "workload_load_seconds": 1.961332376,
+      "model_load_seconds": 13.822620585,
+      "model_construction": {
+        "seconds": 136.70112432,
+        "compile_seconds": 135.678183832,
+        "bytes": 9221555756,
+        "gc_seconds": 6.72225507
+      },
+      "initial_value_gradient": {
+        "seconds": 46.313622642,
+        "compile_seconds": 46.313256543,
+        "bytes": 2265397488,
+        "gc_seconds": 2.219075214
+      },
+      "workspace": {
+        "seconds": 13.338655234,
+        "compile_seconds": 13.220442913,
+        "bytes": 495184320,
+        "gc_seconds": 0.197533593
+      },
+      "bind": {
+        "seconds": 0.0053538,
+        "compile_seconds": 0.00531668,
+        "bytes": 96520,
+        "gc_seconds": 0.0
+      },
+      "first_transition": {
+        "seconds": 0.853130637,
+        "compile_seconds": 0.85270953,
+        "bytes": 57692220,
+        "gc_seconds": 0.030484212
+      },
+      "first_use_seconds": 213.266242533,
+      "first_leaves": 15,
+      "reference": {
+        "value_error": 0.0,
+        "gradient_error": 0.0,
+        "start_value": -298.1135341436878
+      },
+      "samples": [
+        {
+          "rep": 1,
+          "arm": "bound",
+          "transitions": 128,
+          "leaves": 1496,
+          "calls": 1496,
+          "seconds": 0.027977361,
+          "gc_seconds": 0.0,
+          "bytes": 40834816
+        },
+        {
+          "rep": 1,
+          "arm": "direct",
+          "transitions": 128,
+          "leaves": 1496,
+          "calls": 1496,
+          "seconds": 0.027259974,
+          "gc_seconds": 0.0,
+          "bytes": 40834816
+        },
+        {
+          "rep": 2,
+          "arm": "direct",
+          "transitions": 128,
+          "leaves": 1496,
+          "calls": 1496,
+          "seconds": 0.029515705,
+          "gc_seconds": 0.0,
+          "bytes": 40834816
+        },
+        {
+          "rep": 2,
+          "arm": "bound",
+          "transitions": 128,
+          "leaves": 1496,
+          "calls": 1496,
+          "seconds": 0.027234154,
+          "gc_seconds": 0.0,
+          "bytes": 40834816
+        },
+        {
+          "rep": 3,
+          "arm": "bound",
+          "transitions": 128,
+          "leaves": 1496,
+          "calls": 1496,
+          "seconds": 0.028095301,
+          "gc_seconds": 0.0,
+          "bytes": 40834816
+        },
+        {
+          "rep": 3,
+          "arm": "direct",
+          "transitions": 128,
+          "leaves": 1496,
+          "calls": 1496,
+          "seconds": 0.026972515,
+          "gc_seconds": 0.0,
+          "bytes": 40834816
+        },
+        {
+          "rep": 4,
+          "arm": "direct",
+          "transitions": 128,
+          "leaves": 1496,
+          "calls": 1496,
+          "seconds": 0.049392508,
+          "gc_seconds": 0.0,
+          "bytes": 40834816
+        },
+        {
+          "rep": 4,
+          "arm": "bound",
+          "transitions": 128,
+          "leaves": 1496,
+          "calls": 1496,
+          "seconds": 0.024709394,
+          "gc_seconds": 0.0,
+          "bytes": 40834816
+        },
+        {
+          "rep": 5,
+          "arm": "bound",
+          "transitions": 128,
+          "leaves": 1496,
+          "calls": 1496,
+          "seconds": 0.032671093,
+          "gc_seconds": 0.0,
+          "bytes": 40834816
+        },
+        {
+          "rep": 5,
+          "arm": "direct",
+          "transitions": 128,
+          "leaves": 1496,
+          "calls": 1496,
+          "seconds": 0.032930872,
+          "gc_seconds": 0.0,
+          "bytes": 40834816
+        },
+        {
+          "rep": 6,
+          "arm": "direct",
+          "transitions": 128,
+          "leaves": 1496,
+          "calls": 1496,
+          "seconds": 0.0308479,
+          "gc_seconds": 0.0,
+          "bytes": 40834816
+        },
+        {
+          "rep": 6,
+          "arm": "bound",
+          "transitions": 128,
+          "leaves": 1496,
+          "calls": 1496,
+          "seconds": 0.032024226,
+          "gc_seconds": 0.0,
+          "bytes": 40834816
+        }
+      ]
+    },
+    {
+      "image": "sampler",
+      "model": "panel",
+      "first_arm": "direct",
+      "pid": 1002121,
+      "workload_load_seconds": 2.302781,
+      "model_load_seconds": 17.983036712,
+      "model_construction": {
+        "seconds": 136.034880497,
+        "compile_seconds": 135.024041528,
+        "bytes": 9221572812,
+        "gc_seconds": 8.38646099
+      },
+      "initial_value_gradient": {
+        "seconds": 38.107270312,
+        "compile_seconds": 38.106978443,
+        "bytes": 2265375800,
+        "gc_seconds": 2.090000059
+      },
+      "workspace": {
+        "seconds": 10.186590072,
+        "compile_seconds": 10.088222308,
+        "bytes": 495323880,
+        "gc_seconds": 0.118807049
+      },
+      "bind": {
+        "seconds": 0.0,
+        "compile_seconds": 0.0,
+        "bytes": 0,
+        "gc_seconds": 0.0
+      },
+      "first_transition": {
+        "seconds": 0.82165845,
+        "compile_seconds": 0.821306652,
+        "bytes": 57622500,
+        "gc_seconds": 0.043056083
+      },
+      "first_use_seconds": 205.659200857,
+      "first_leaves": 15,
+      "reference": {
+        "value_error": 0.0,
+        "gradient_error": 0.0,
+        "start_value": -298.1135341436878
+      },
+      "samples": [
+        {
+          "rep": 1,
+          "arm": "direct",
+          "transitions": 128,
+          "leaves": 1496,
+          "calls": 1496,
+          "seconds": 0.024283916,
+          "gc_seconds": 0.0,
+          "bytes": 40834816
+        },
+        {
+          "rep": 1,
+          "arm": "bound",
+          "transitions": 128,
+          "leaves": 1496,
+          "calls": 1496,
+          "seconds": 0.022088015,
+          "gc_seconds": 0.0,
+          "bytes": 40834816
+        },
+        {
+          "rep": 2,
+          "arm": "bound",
+          "transitions": 128,
+          "leaves": 1496,
+          "calls": 1496,
+          "seconds": 0.027821583,
+          "gc_seconds": 0.0,
+          "bytes": 40834816
+        },
+        {
+          "rep": 2,
+          "arm": "direct",
+          "transitions": 128,
+          "leaves": 1496,
+          "calls": 1496,
+          "seconds": 0.02076361,
+          "gc_seconds": 0.0,
+          "bytes": 40834816
+        },
+        {
+          "rep": 3,
+          "arm": "direct",
+          "transitions": 128,
+          "leaves": 1496,
+          "calls": 1496,
+          "seconds": 0.02317328,
+          "gc_seconds": 0.0,
+          "bytes": 40834816
+        },
+        {
+          "rep": 3,
+          "arm": "bound",
+          "transitions": 128,
+          "leaves": 1496,
+          "calls": 1496,
+          "seconds": 0.024427116,
+          "gc_seconds": 0.0,
+          "bytes": 40834816
+        },
+        {
+          "rep": 4,
+          "arm": "bound",
+          "transitions": 128,
+          "leaves": 1496,
+          "calls": 1496,
+          "seconds": 0.025015474,
+          "gc_seconds": 0.0,
+          "bytes": 40834816
+        },
+        {
+          "rep": 4,
+          "arm": "direct",
+          "transitions": 128,
+          "leaves": 1496,
+          "calls": 1496,
+          "seconds": 0.020248332,
+          "gc_seconds": 0.0,
+          "bytes": 40834816
+        },
+        {
+          "rep": 5,
+          "arm": "direct",
+          "transitions": 128,
+          "leaves": 1496,
+          "calls": 1496,
+          "seconds": 0.041641319,
+          "gc_seconds": 0.0,
+          "bytes": 40834816
+        },
+        {
+          "rep": 5,
+          "arm": "bound",
+          "transitions": 128,
+          "leaves": 1496,
+          "calls": 1496,
+          "seconds": 0.030492692,
+          "gc_seconds": 0.0,
+          "bytes": 40834816
+        },
+        {
+          "rep": 6,
+          "arm": "bound",
+          "transitions": 128,
+          "leaves": 1496,
+          "calls": 1496,
+          "seconds": 0.029564525,
+          "gc_seconds": 0.0,
+          "bytes": 40834816
+        },
+        {
+          "rep": 6,
+          "arm": "direct",
+          "transitions": 128,
+          "leaves": 1496,
+          "calls": 1496,
+          "seconds": 0.033209062,
+          "gc_seconds": 0.0,
+          "bytes": 40834816
+        }
+      ]
+    },
+    {
+      "image": "panel",
+      "model": "panel",
+      "first_arm": "bound",
+      "pid": 2258421,
+      "workload_load_seconds": 11.208146299,
+      "model_load_seconds": 2.228436521,
+      "model_construction": {
+        "seconds": 93.091446355,
+        "compile_seconds": 92.38102535,
+        "bytes": 8614112276,
+        "gc_seconds": 6.451497032
+      },
+      "initial_value_gradient": {
+        "seconds": 35.958568009,
+        "compile_seconds": 35.958273589,
+        "bytes": 2265402240,
+        "gc_seconds": 0.891162958
+      },
+      "workspace": {
+        "seconds": 0.301472162,
+        "compile_seconds": 0.170719724,
+        "bytes": 38375200,
+        "gc_seconds": 0.067826647
+      },
+      "bind": {
+        "seconds": 0.004815725,
+        "compile_seconds": 0.004787885,
+        "bytes": 96520,
+        "gc_seconds": 0.0
+      },
+      "first_transition": {
+        "seconds": 0.007771446,
+        "compile_seconds": 0.007253457,
+        "bytes": 556528,
+        "gc_seconds": 0.0
+      },
+      "first_use_seconds": 143.044994297,
+      "first_leaves": 15,
+      "reference": {
+        "value_error": 0.0,
+        "gradient_error": 0.0,
+        "start_value": -298.1135341436878
+      },
+      "samples": [
+        {
+          "rep": 1,
+          "arm": "bound",
+          "transitions": 128,
+          "leaves": 1496,
+          "calls": 1496,
+          "seconds": 0.02881467,
+          "gc_seconds": 0.0,
+          "bytes": 40834816
+        },
+        {
+          "rep": 1,
+          "arm": "direct",
+          "transitions": 128,
+          "leaves": 1496,
+          "calls": 1496,
+          "seconds": 0.032793857,
+          "gc_seconds": 0.0,
+          "bytes": 40834816
+        },
+        {
+          "rep": 2,
+          "arm": "direct",
+          "transitions": 128,
+          "leaves": 1496,
+          "calls": 1496,
+          "seconds": 0.031166402,
+          "gc_seconds": 0.0,
+          "bytes": 40834816
+        },
+        {
+          "rep": 2,
+          "arm": "bound",
+          "transitions": 128,
+          "leaves": 1496,
+          "calls": 1496,
+          "seconds": 0.034545241,
+          "gc_seconds": 0.0,
+          "bytes": 40834816
+        },
+        {
+          "rep": 3,
+          "arm": "bound",
+          "transitions": 128,
+          "leaves": 1496,
+          "calls": 1496,
+          "seconds": 0.036182306,
+          "gc_seconds": 0.0,
+          "bytes": 40834816
+        },
+        {
+          "rep": 3,
+          "arm": "direct",
+          "transitions": 128,
+          "leaves": 1496,
+          "calls": 1496,
+          "seconds": 0.031194221,
+          "gc_seconds": 0.0,
+          "bytes": 40834816
+        },
+        {
+          "rep": 4,
+          "arm": "direct",
+          "transitions": 128,
+          "leaves": 1496,
+          "calls": 1496,
+          "seconds": 0.026402357,
+          "gc_seconds": 0.0,
+          "bytes": 40834816
+        },
+        {
+          "rep": 4,
+          "arm": "bound",
+          "transitions": 128,
+          "leaves": 1496,
+          "calls": 1496,
+          "seconds": 0.030283424,
+          "gc_seconds": 0.0,
+          "bytes": 40834816
+        },
+        {
+          "rep": 5,
+          "arm": "bound",
+          "transitions": 128,
+          "leaves": 1496,
+          "calls": 1496,
+          "seconds": 0.032704937,
+          "gc_seconds": 0.0,
+          "bytes": 40834816
+        },
+        {
+          "rep": 5,
+          "arm": "direct",
+          "transitions": 128,
+          "leaves": 1496,
+          "calls": 1496,
+          "seconds": 0.029766717,
+          "gc_seconds": 0.0,
+          "bytes": 40834816
+        },
+        {
+          "rep": 6,
+          "arm": "direct",
+          "transitions": 128,
+          "leaves": 1496,
+          "calls": 1496,
+          "seconds": 0.031183132,
+          "gc_seconds": 0.0,
+          "bytes": 40834816
+        },
+        {
+          "rep": 6,
+          "arm": "bound",
+          "transitions": 128,
+          "leaves": 1496,
+          "calls": 1496,
+          "seconds": 0.038879148,
+          "gc_seconds": 0.0,
+          "bytes": 40834816
+        }
+      ]
+    },
+    {
+      "image": "panel",
+      "model": "panel",
+      "first_arm": "direct",
+      "pid": 2415943,
+      "workload_load_seconds": 11.601427563,
+      "model_load_seconds": 2.473537103,
+      "model_construction": {
+        "seconds": 97.628809925,
+        "compile_seconds": 96.695130164,
+        "bytes": 8614744660,
+        "gc_seconds": 6.862572824
+      },
+      "initial_value_gradient": {
+        "seconds": 33.467464462,
+        "compile_seconds": 33.467059163,
+        "bytes": 2265415344,
+        "gc_seconds": 1.140030914
+      },
+      "workspace": {
+        "seconds": 0.171431512,
+        "compile_seconds": 0.112989985,
+        "bytes": 38378752,
+        "gc_seconds": 0.0
+      },
+      "bind": {
+        "seconds": 0.0,
+        "compile_seconds": 0.0,
+        "bytes": 0,
+        "gc_seconds": 0.0
+      },
+      "first_transition": {
+        "seconds": 0.613146683,
+        "compile_seconds": 0.612766464,
+        "bytes": 54927252,
+        "gc_seconds": 0.0
+      },
+      "first_use_seconds": 146.148134351,
+      "first_leaves": 15,
+      "reference": {
+        "value_error": 0.0,
+        "gradient_error": 0.0,
+        "start_value": -298.1135341436878
+      },
+      "samples": [
+        {
+          "rep": 1,
+          "arm": "direct",
+          "transitions": 128,
+          "leaves": 1496,
+          "calls": 1496,
+          "seconds": 0.023538676,
+          "gc_seconds": 0.0,
+          "bytes": 40834816
+        },
+        {
+          "rep": 1,
+          "arm": "bound",
+          "transitions": 128,
+          "leaves": 1496,
+          "calls": 1496,
+          "seconds": 0.029637576,
+          "gc_seconds": 0.0,
+          "bytes": 40834816
+        },
+        {
+          "rep": 2,
+          "arm": "bound",
+          "transitions": 128,
+          "leaves": 1496,
+          "calls": 1496,
+          "seconds": 0.025051881,
+          "gc_seconds": 0.0,
+          "bytes": 40834816
+        },
+        {
+          "rep": 2,
+          "arm": "direct",
+          "transitions": 128,
+          "leaves": 1496,
+          "calls": 1496,
+          "seconds": 0.030646793,
+          "gc_seconds": 0.0,
+          "bytes": 40834816
+        },
+        {
+          "rep": 3,
+          "arm": "direct",
+          "transitions": 128,
+          "leaves": 1496,
+          "calls": 1496,
+          "seconds": 0.026684296,
+          "gc_seconds": 0.0,
+          "bytes": 40834816
+        },
+        {
+          "rep": 3,
+          "arm": "bound",
+          "transitions": 128,
+          "leaves": 1496,
+          "calls": 1496,
+          "seconds": 0.02538051,
+          "gc_seconds": 0.0,
+          "bytes": 40834816
+        },
+        {
+          "rep": 4,
+          "arm": "bound",
+          "transitions": 128,
+          "leaves": 1496,
+          "calls": 1496,
+          "seconds": 0.023243967,
+          "gc_seconds": 0.0,
+          "bytes": 40834816
+        },
+        {
+          "rep": 4,
+          "arm": "direct",
+          "transitions": 128,
+          "leaves": 1496,
+          "calls": 1496,
+          "seconds": 0.024815642,
+          "gc_seconds": 0.0,
+          "bytes": 40834816
+        },
+        {
+          "rep": 5,
+          "arm": "direct",
+          "transitions": 128,
+          "leaves": 1496,
+          "calls": 1496,
+          "seconds": 0.028274521,
+          "gc_seconds": 0.0,
+          "bytes": 40834816
+        },
+        {
+          "rep": 5,
+          "arm": "bound",
+          "transitions": 128,
+          "leaves": 1496,
+          "calls": 1496,
+          "seconds": 0.023452026,
+          "gc_seconds": 0.0,
+          "bytes": 40834816
+        },
+        {
+          "rep": 6,
+          "arm": "bound",
+          "transitions": 128,
+          "leaves": 1496,
+          "calls": 1496,
+          "seconds": 0.024197244,
+          "gc_seconds": 0.0,
+          "bytes": 40834816
+        },
+        {
+          "rep": 6,
+          "arm": "direct",
+          "transitions": 128,
+          "leaves": 1496,
+          "calls": 1496,
+          "seconds": 0.031289861,
+          "gc_seconds": 0.0,
+          "bytes": 40834816
+        }
+      ]
+    }
+  ]
+}

@@ -9,6 +9,10 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.7
+
+- Add `bind_julia_oracle(workspace, oracle!)` for running an emitted Julia transition with different model types through the same compiled sampler. Each workspace owns its argument and scalar result storage.
+
 ## 0.1.6
 
 - Add an opt-in fixed-metric NUTS method with BlackJAX and DynamicHMC stopping rules, diagonal or dense inverse mass, supplied randomness and optional leaf histories and probabilities. `jax_nuts_source` emits a cached step with a replaceable joint target or scalar log density.
