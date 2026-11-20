@@ -141,6 +141,16 @@ end
     @test small_run.position ≈ q1 atol=1e-4
     @test small_run.momentum ≈ p1 atol=1e-4
 
+    # A fresh dimension and cached entry must infer every temporary without
+    # evaluating either external binding, including when trial G is separate.
+    opaque(args...) = error("layout inference evaluated a model")
+    layout = riemannian_hmc(opaque,opaque; position=zeros(Float32,3),step_size=.1f0,n_steps=2,
+        metric_only=opaque,cached=(0f0,zeros(Float32,3)))
+    @test size(layout.prototypes.metric_jacobian) == (3,3,3)
+    @test size(layout.prototypes.trial_precision) == (3,3)
+    @test typeof(layout.prototypes.proposal_position) === Vector{Float32}
+    @test layout.program.inputs == keys(layout.inputs)
+
     # Geometry is evaluated on every trial position. The joint density is
     # evaluated only on physical endpoints, once per completed step in each
     # direction, plus one call at an uncached start.
