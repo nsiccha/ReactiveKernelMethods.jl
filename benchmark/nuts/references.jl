@@ -1,5 +1,6 @@
 # Run in the scratch comparator environment. See README.md for the setup and outputs.
 using LinearAlgebra, Random, Statistics, TOML, SHA
+import Pkg
 import AdvancedHMC as AH
 import DynamicHMC as DH
 import LogDensityProblems as LDP
@@ -89,6 +90,8 @@ function measure(sampler, problem, q, config, seed)
     warm = batch(transition, state, SETTINGS["burn_in"])
     start_position = copy(chain_position(warm.state))
     n = config["transitions"]::Int
+    # Discard garbage from setup and from the previous arm before sharing the heap.
+    GC.gc()
     target.gradients = 0
     timed = @timed batch(transition, warm.state, n)
     (; steps, divergences, state) = timed.value
@@ -115,7 +118,22 @@ function compare(names, problem, point, config)
     rows
 end
 
-function run_references(output, names)
+function package_sources()
+    sources = Dict{String,Any}()
+    for pkg in values(Pkg.dependencies())
+        pkg.name in ("ReactiveKernelMethods", "ReactiveKernels") || continue
+        revision = pkg.git_revision
+        if pkg.is_tracking_path
+            cmd = `git -C $(pkg.source) rev-parse --verify HEAD`
+            revision = strip(read(pipeline(ignorestatus(cmd); stderr=devnull), String))
+            isempty(revision) && (revision = nothing)
+        end
+        sources[pkg.name] = (; version=string(pkg.version), revision, tree_hash=pkg.tree_hash)
+    end
+    sources
+end
+
+function measure_analytic_targets(output, names)
     BLAS.set_num_threads(1)
     targets = (gaussian=(StandardGaussian(), zeros(8)), ar1=(AR1(0.5), zeros(5)))
     # Compare the inexpensive gradients with an independent analytic precision matrix.
@@ -129,14 +147,20 @@ function run_references(output, names)
     receipt = Dict{String,Any}(
         "environment" => (; julia=string(VERSION), cpu=Sys.cpu_info()[1].model, arch=Sys.ARCH,
             julia_threads=Threads.nthreads(), blas_threads=BLAS.get_num_threads(),
+            pre_batch_gc=true,
             DynamicHMC=string(pkgversion(DH)), AdvancedHMC=string(pkgversion(AH)),
             LogDensityProblems=string(pkgversion(LDP)), precision="Float64"),
-        "settings" => SETTINGS, "samples" => Dict{String,Any}())
+        "sources" => package_sources(), "settings" => SETTINGS, "samples" => Dict{String,Any}())
     for (name, (target, q)) in pairs(targets)
         println("Measuring ", name)
         receipt["samples"][string(name)] = compare(names, target, q, SETTINGS[string(name)])
         open(io -> JSON.print(io, receipt, 2), partial, "w")
     end
+    receipt
+end
+
+function finish_panel(output, names, receipt)
+    partial = output * ".partial"
     println("Verifying panel checkpoint")
     p = panel_target(SETTINGS["panel"])
     receipt["panel"] = (; dimension=length(p.point), p.value_error, p.gradient_error,
@@ -151,11 +175,16 @@ end
 
 if abspath(PROGRAM_FILE) == @__FILE__
     1 <= length(ARGS) <= 2 || error("usage: references.jl <receipt.json> [candidate-adapter.jl]")
-    include("panel.jl")
     benchmark_samplers = (:DynamicHMC, :AdvancedHMC)
     if length(ARGS) == 2
         include(abspath(ARGS[2]))
         benchmark_samplers = (benchmark_samplers..., :Candidate)
     end
-    run_references(ARGS[1], benchmark_samplers)
+    # Save the analytic batches before loading BRM and compiling the panel gradient.
+    analytic_receipt = measure_analytic_targets(ARGS[1], benchmark_samplers)
+    if length(ARGS) == 2
+        analytic_receipt["candidate_adapter_sha256"] = bytes2hex(open(sha256, ARGS[2]))
+    end
+    include("panel.jl")
+    finish_panel(ARGS[1], benchmark_samplers, analytic_receipt)
 end
