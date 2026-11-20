@@ -22,7 +22,7 @@ end
 # tr[(G⁻¹ - vv') ∂G/∂qₖ]/2. Each column of derivatives is vec(∂G/∂qₖ).
 @kernel _riemannian_position_derivative(gradient, precision, velocity, metric_jacobian) = begin
     derivatives = reshape(metric_jacobian, length(velocity)^2, length(velocity))
-    vvT = reshape(velocity, :, 1) .* reshape(velocity, 1, :)
+    vvT = velocity * transpose(velocity)
     derivative = (transpose(derivatives) * vec(precision .- vvT)) ./ 2 .- gradient
 end
 
