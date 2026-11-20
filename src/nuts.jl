@@ -12,7 +12,7 @@ end
 
 # Join adjacent spans [a,b] and [c,d]. DynamicHMC also checks [a,c] and
 # [b,d]. BlackJAX removes half of each endpoint momentum before testing.
-function _nuts_join(ctx, k, blackjax, (a, b, left_sum), (c, d, right_sum); prefix=false)
+function _nuts_join(ctx, k, blackjax, (a, b, left_sum), (c, d, right_sum), height; prefix=false)
     @steps ctx begin
         if $prefix
             merged_sum = ($right_sum .- $left_sum) .+ $a
@@ -26,14 +26,20 @@ function _nuts_join(ctx, k, blackjax, (a, b, left_sum), (c, d, right_sum); prefi
             span_turn = k.turn(v_a, v_d, rho)
         else
             span_turn = k.turn(v_a, v_d, merged_sum)
-            rho = $left_sum .+ $c
-            v_c = k.velocity(inverse_mass, $c)
-            cross_turn = k.turn(v_a, v_c, rho)
-            span_turn = span_turn | cross_turn
-            rho = $b .+ $right_sum
-            v_b = k.velocity(inverse_mass, $b)
-            cross_turn = k.turn(v_b, v_d, rho)
-            span_turn = span_turn | cross_turn
+            # For two singleton spans, a == b and c == d. Each cross-span
+            # criterion is then exactly the full-span criterion above.
+            if $height > 0
+                rho = $left_sum .+ $c
+                v_c = k.velocity(inverse_mass, $c)
+                cross_turn = k.turn(v_a, v_c, rho)
+                span_turn = span_turn | cross_turn
+                rho = $b .+ $right_sum
+                v_b = k.velocity(inverse_mass, $b)
+                cross_turn = k.turn(v_b, v_d, rho)
+                span_turn = span_turn | cross_turn
+            else
+                rho, v_c, v_b, cross_turn = merged_sum, v_d, v_a, span_turn
+            end
         end
     end
 end
@@ -58,7 +64,7 @@ function _nuts_checkpoints(ctx, k, blackjax)
                 saved_last = checkpoint_last[level + 1, :]
             end
             $(_nuts_join(ctx, k, blackjax, (:saved_first, :saved_last, :saved_sum),
-                (:span_first, :momentum, child_sum); prefix=blackjax))
+                (:span_first, :momentum, child_sum), :level; prefix=blackjax))
             span_first, turning = saved_first, span_turn
             if $blackjax
                 span_sum = saved_sum
@@ -148,7 +154,7 @@ function _nuts_extend(ctx, k, blackjax)
     child_sum = blackjax ? :sub_sum : :span_sum
     @steps ctx begin
         $(_nuts_join(ctx, k, blackjax, (:old_far, :old_near, :momentum_sum),
-            (:first_momentum, :momentum, child_sum)))
+            (:first_momentum, :momentum, child_sum), :num_doublings))
         momentum_sum = merged_sum
         turning = turning | span_turn
         if forward

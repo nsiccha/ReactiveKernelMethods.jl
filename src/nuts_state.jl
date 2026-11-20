@@ -136,7 +136,7 @@ function reactive_nuts_prototypes(method::MethodSpec; key, position, control, st
     end
     sub = subtree_key === nothing ? (injected ? (key[3], 1) : key) : subtree_key
     choice = choice_key === nothing ? (injected ? zero(eltype(key[4])) : key) : choice_key
-    merge!(values, pairs((; key, tree_key, subtree_key=sub, choice_key=choice,
+    merge!(values, graph.implicit, pairs((; key, tree_key, subtree_key=sub, choice_key=choice,
         position=convert(Vector{T}, position), control, step_size=dt, inverse_mass=mass,
         max_depth=depth, divergence_threshold=threshold, logdensity=value, gradient=grad,
         eval=(value, grad))))
