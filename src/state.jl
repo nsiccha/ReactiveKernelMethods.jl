@@ -18,9 +18,10 @@ struct MethodGraph
     index::Dict{Symbol, Int}
     dependents::Vector{Vector{Int}}
     order::Vector{Int}
+    implicit::Dict{Symbol,Any}
 end
 
-function MethodGraph(quantities::AbstractVector{Quantity})
+function MethodGraph(quantities::AbstractVector{Quantity}; implicit=Dict{Symbol,Any}())
     qs = copy(quantities)
     index = Dict(q.name => i for (i, q) in enumerate(qs))
     length(index) == length(qs) || throw(ArgumentError("quantity names must be unique"))
@@ -45,7 +46,7 @@ function MethodGraph(quantities::AbstractVector{Quantity})
         cursor += 1
     end
     length(order) == length(qs) || throw(ArgumentError("method dependencies contain a cycle"))
-    MethodGraph(qs, index, dependents, order)
+    MethodGraph(qs, index, dependents, order, implicit)
 end
 
 dependencies(graph::MethodGraph, name::Symbol) = graph.quantities[graph.index[name]].dependencies

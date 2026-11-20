@@ -1,11 +1,85 @@
 # ReactiveKernelMethods.jl
 
-Reactive methods built from ReactiveKernels computations and explicit sampler
-interfaces. The package is being rebuilt for native Julia and JAX, starting
-with online adaptive partial centring.
+Write a sampler as Julia equations and control flow. RKM tracks which derived
+quantities are current, schedules their evaluation, and emits a native Julia
+transition and a JAX module. ReactiveKernels compiles each numerical recipe.
 
-The previous iterative compiler and sampler packages are preserved unchanged
-in `backup/2026-11-15/`. They are not loaded by the fresh package.
+## Author a sampler
+
+This fixed-length trajectory integrates a unit-mass particle in the potential
+`dot(q,q)/2`. Changing `q` invalidates its force. The two kicks on either
+side of a loop boundary share the force at that position.
+
+```julia
+using ReactiveKernelMethods
+using LinearAlgebra: dot
+
+@sampler function harmonic_trajectory(q, p, dt, steps)
+    @derived force = -q
+    for _ in 1:steps
+        p = @. p + (dt / 2) * force
+        q = @. q + dt * p
+        p = @. p + (dt / 2) * force
+    end
+    energy = (dot(q, q) + dot(p, p)) / 2
+    return q, p, energy
+end
+
+sampler = harmonic_trajectory([0.25, -0.5], [1.0, 0.0], 0.1, 4)
+prepared = prepare_julia(sampler)
+draw = transition!(prepared)
+write("harmonic_trajectory.py", jax_source(sampler))
+```
+
+`run!(sampler)` interprets the same definition. Inspect the emitted Julia
+loop with `julia_expr(prepared)`. The runnable example writes both generated
+sources to the specified directory.
+
+```sh
+julia --project=. examples/authored_leapfrog.jl /tmp/rkm-trajectory
+```
+
+```python
+import jax, jax.numpy as jnp
+from harmonic_trajectory import transition
+
+jax.config.update("jax_enable_x64", True)
+q, p, energy = jax.jit(transition)(
+    jnp.array([0.25, -0.5]), jnp.array([1.0, 0.0]), 0.1, 4)
+```
+
+Put the output directory on `PYTHONPATH` to import the module. Its `INPUTS`
+and `OUTPUTS` give the positional order. A numeric function captured by
+ReactiveKernels can be emitted with the method. For an external model, supply
+a callable and a result shape example, then bind its JAX implementation by
+name before JIT compilation. Sampler construction never calls the model.
+
+## Standard transitions
+
+| Constructor | Target and update |
+| --- | --- |
+| `metropolis_hastings` | Log density and a Gaussian random walk, or a proposal returning the new position and the reverse-minus-forward log proposal density. An optional support test guards the target. |
+| `hamiltonian_monte_carlo` | Joint log density and gradient, a diagonal or dense inverse mass, and a fixed number of leapfrog steps. |
+| `riemannian_hmc` | Joint target and position-dependent mass with its derivatives. Generalized leapfrog solves the implicit momentum and position updates, then checks the reverse trajectory before accepting. |
+| `reactive_nuts_method` | Fixed-metric NUTS with the DynamicHMC or BlackJAX stopping rule and optional leaf recording. |
+
+```julia
+using Random
+
+joint(q, control) = (-dot(q,q) / 2, -q)
+step = hamiltonian_monte_carlo(joint; position=zeros(3), step_size=0.2, n_steps=5,
+                               cached=(0.0, zeros(3)))
+p = prepare_julia(step)
+rng = Xoshiro(17)
+a = transition!(p, rng)
+b = transition!(p, rng; position=a.position, logdensity=a.logdensity, gradient=a.gradient)
+```
+
+A cached HMC step evaluates the target once per leapfrog step. Prepared Julia
+steps borrow result arrays from two alternating buffers. Copy retained draws
+when collecting a chain. To replay an HMC step on both targets, pass the same
+momentum and acceptance uniform. Each constructor's docstring describes its
+variates and cache inputs.
 
 ## Reactive state
 
@@ -89,6 +163,20 @@ For repeated transitions, prepare `template = NamedTuple{program.inputs}(prototy
 once. `resolved_inputs(template, (; key, position, logdensity, gradient))`
 replaces those four fields and borrows the other values in signature order.
 Pass the result as `transition!(workspace, destinations, oracle!; inputs=args)`.
+
+From 0.1.7, a downstream package can train this Julia sampler once and use it
+with new callable types. Bind each model with
+`bound = bind_julia_oracle(workspace, oracle!)` and pass `bound` to
+`transition!`. Keep the model out of the control and workspace types. Supply
+fresh or recomputed density and gradient inputs when changing the target.
+The [downstream package fixture](test/precompile_consumer/RKMSamplerConsumer/src/RKMSamplerConsumer.jl)
+shows the two top-level precompile workloads. The first prepares the kernel
+methods. The second prepares a workspace and runs the transition with a
+stand-in target. Load the dependencies used in deployment before training,
+and check the first call in a fresh process with the actual model stack.
+From the repository root, run `julia --project=/path/to/resolved/env test/precompile_consumer/runtests.jl`
+with an environment that includes this RKM checkout. The [held-out model benchmark](benchmark/precompile/heldout/README.md)
+measures model setup and the first transition separately for a Gaussian and a BRM panel.
 
 Generate the BlackJAX-rule JAX modules in a directory of your choice with
 `julia --project=. examples/emit_nuts.jl /tmp/rkm-nuts`. Add that directory

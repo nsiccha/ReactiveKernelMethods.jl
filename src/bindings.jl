@@ -40,18 +40,20 @@ struct JAXBinding
 end
 
 """
-    BlackBoxKernel(name; native, jax)
+    BlackBoxKernel(name; native, jax=nothing)
 
 Declare one positional interface with one implementation for each target.
 Bindings own their algorithms; the method layer only calls the interface.
 Inputs and published outputs must not be mutated by a binding.
+Omit `jax` when the Python consumer supplies that callback with
+`module.bind(name=callable)`. Its implementation is required when reached.
 """
 struct BlackBoxKernel{N,D}
     name::Symbol
     native::NativeBinding{N,D}
-    jax::JAXBinding
+    jax::Union{JAXBinding,Nothing}
 end
-BlackBoxKernel(name; native::NativeBinding, jax::JAXBinding) =
+BlackBoxKernel(name; native::NativeBinding, jax::Union{JAXBinding,Nothing}=nothing) =
     BlackBoxKernel(Symbol(name), native, jax)
 
 target_binding(k::BlackBoxKernel, ::Val{:native}) = k.native
