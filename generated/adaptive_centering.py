@@ -1076,16 +1076,8 @@ def bind(**bindings):
 
         def _choose_control(selected: ArrayLike, control: ArrayLike, phase: ArrayLike, adaptive: ArrayLike) -> jax.Array:
             """Compute `_choose_control` from its authored source."""
-            result = control
-            def then_arm():
-                result_2 = selected
-                return (None, result_2)
-            branch = jax.lax.cond(phase == 1, then_arm, lambda: (None, result))
-            def then_arm_2():
-                result_3 = selected
-                return (None, result_3)
-            branch_2 = jax.lax.cond(jnp.logical_not(adaptive), then_arm_2, lambda: (None, branch[1]))
-            return branch_2[1]
+            use_selected = (phase == 1) | jnp.logical_not(adaptive)
+            return jax.lax.cond(use_selected, lambda: selected, lambda: control)
 
 
         def kernel(selected: ArrayLike, control: ArrayLike, phase: ArrayLike, adaptive: ArrayLike) -> jax.Array:
