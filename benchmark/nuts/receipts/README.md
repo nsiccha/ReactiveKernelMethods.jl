@@ -15,6 +15,27 @@ The dense fixture has nonzero off-diagonal entries. Preparation and first
 call are measured separately in the [raw output](rk334/workspace.txt).
 Run `julia --project=. benchmark/nuts/workspace.jl` to repeat the check.
 
+## DynamicHMC turning checks for two singleton spans
+
+When both children contain one state, the full-span and both cross-span tests
+have identical endpoints and momentum sums. Candidate `7e4f9bc` evaluated
+the common criterion once. Baseline `9090d7b` evaluated it three times.
+The four-arm comparison used the same out-of-place gradient, nine matched
+seeds, 20,000 transitions per seed and arm, and one Julia and BLAS thread on
+logical CPU 15. Rates count actual gradient calls. Intervals are paired 95%
+Bayesian-bootstrap intervals for the median throughput ratio.
+
+| Target | Candidate, million calls/s | Candidate / native baseline | Candidate / DynamicHMC | Candidate / AdvancedHMC |
+|---|---:|---:|---:|---:|
+| 8D Gaussian | 2.99 | 1.11 [1.01, 1.17] | 1.98 [1.66, 2.06] | 1.45 [1.30, 1.55] |
+| 5D AR(1) | 2.89 | 1.10 [1.04, 1.19] | 2.13 [1.85, 2.29] | 1.41 [1.30, 1.51] |
+
+Both native drivers made exactly one gradient call per leaf and agreed on
+the work for every seed. All four arms had zero divergences. To reproduce,
+use `9090d7b` as the baseline in the four-arm comparison and pass `20000`
+as the final argument. [Raw measurements](singleton-joins/long.json) ·
+[Comparison instructions](../README.md#reproduce-the-julia-comparison)
+
 ## Short-vector publication on the 0.1.8 sampler
 
 The four arms used the same out-of-place gradient on logical CPU 15 with
