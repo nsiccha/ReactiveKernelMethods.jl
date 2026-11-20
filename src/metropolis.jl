@@ -28,11 +28,13 @@ function metropolis_hastings(logdensity; position::AbstractVector{T}, noise=noth
     isfinite(step) && step >= 0 || throw(ArgumentError("proposal scale must be finite and nonnegative"))
     q = Vector{T}(position)
     z = zero(T)
-    proto = (; position=q, noise, uniform, scale=step,
-        control, logdensity=isnothing(cached_logdensity) ? z : T(cached_logdensity),
-        candidate=similar(q), log_hastings=z, supported=false, proposed_logdensity=z,
-        log_ratio=z, log_acceptance=z, accepted=false)
-    ctx = MethodSource(map(typeof,proto))
+    entry = (; position=q, noise, uniform, scale=step, control)
+    isnothing(cached_logdensity) || (entry = (; entry..., logdensity=T(cached_logdensity)))
+    # Only foreign call results need shape contracts.
+    hints = (; logdensity=z, proposed_logdensity=z)
+    isnothing(proposal) || (hints = (; hints..., candidate=q, log_hastings=z))
+    isnothing(in_support) || (hints = (; hints..., supported=false))
+    ctx = MethodSource(; inputs=entry, hints)
     k = (; density=_sampler_binding(:logdensity,logdensity),
         proposal=isnothing(proposal) ? nothing : _sampler_binding(:proposal,proposal),
         support=isnothing(in_support) ? nothing : _sampler_binding(:in_support,in_support))
@@ -62,9 +64,7 @@ function metropolis_hastings(logdensity; position::AbstractVector{T}, noise=noth
             end
         end
     end
-    inputs = (:position, :noise, :uniform, :scale, :control)
-    isnothing(cached_logdensity) || (inputs = (inputs..., :logdensity))
     draw(rng, entry) = (; noise=randn(rng, T, length(entry.position)), uniform=rand(rng,T))
-    _sampler_transition(MethodSpec(method_graph(ctx), body), proto, inputs,
+    _sampler_transition(MethodSpec(method_graph(ctx), body), method_prototypes(ctx), keys(entry),
         (:position, :logdensity, :accepted, :log_acceptance); draw, validate=_standard_sampler_inputs, random_inputs=auto ? (:noise,:uniform) : ())
 end

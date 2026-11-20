@@ -45,9 +45,9 @@ macro sampler(args...)
         call = first(call.args)
     end
     Meta.isexpr(call,:call) || throw(ArgumentError("invalid @sampler signature"))
-    args = call.args[2:end]
-    arguments = Symbol[_author_argument(arg) for arg in args if !Meta.isexpr(arg,:parameters)]
-    for arg in args
+    parameters = call.args[2:end]
+    arguments = Symbol[_author_argument(arg) for arg in parameters if !Meta.isexpr(arg,:parameters)]
+    for arg in parameters
         Meta.isexpr(arg,:parameters) && append!(arguments,_author_argument.(arg.args))
     end
     statements = copy(body.args)

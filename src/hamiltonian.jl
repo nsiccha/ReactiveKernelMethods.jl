@@ -46,12 +46,9 @@ function hamiltonian_monte_carlo(value_and_gradient; position::AbstractVector{T}
         throw(ArgumentError("cached must be a (logdensity, gradient) pair"))
     value, g = isnothing(cached) ? (z, similar(q)) : (T(cached[1]), Vector{T}(cached[2]))
     length(g) == length(q) || throw(DimensionMismatch("cached gradient must match position"))
-    proto = (; position=q, momentum=p, uniform=u, inverse_mass=mass,
-        step_size=dt, n_steps=Int(n_steps), control, evaluation=(value,g),
-        logdensity=value, gradient=g, velocity=similar(q), energy=z, energy0=z,
-        initial_position=similar(q), initial_logdensity=z, initial_gradient=similar(q),
-        energy_error=z, log_acceptance=z, accepted=false)
-    ctx = MethodSource(map(typeof,proto))
+    entry = (; position=q, momentum=p, uniform=u, step_size=dt, n_steps=Int(n_steps), inverse_mass=mass, control)
+    isnothing(cached) || (entry = (; entry..., logdensity=value, gradient=g))
+    ctx = MethodSource(; inputs=entry, hints=(evaluation=(value,g),))
     k = (; target=_sampler_binding(:value_and_gradient,value_and_gradient))
     body = @steps ctx begin
         @derived evaluation = k.target(position, control)
@@ -77,8 +74,6 @@ function hamiltonian_monte_carlo(value_and_gradient; position::AbstractVector{T}
             position, logdensity, gradient = initial_position, initial_logdensity, initial_gradient
         end
     end
-    inputs = (:position, :momentum, :uniform, :step_size, :n_steps, :inverse_mass, :control)
-    isnothing(cached) || (inputs = (inputs..., :logdensity, :gradient))
     target = k.target isa BlackBoxKernel ? k.target.name : nothing
     function draw(rng, entry)
         standard_normal = randn(rng, T, length(entry.position))
@@ -87,7 +82,7 @@ function hamiltonian_monte_carlo(value_and_gradient; position::AbstractVector{T}
             LinearAlgebra.cholesky(LinearAlgebra.Symmetric(A)).U \ standard_normal
         (; momentum, uniform=rand(rng,T))
     end
-    _sampler_transition(MethodSpec(method_graph(ctx), body), proto, inputs,
+    _sampler_transition(MethodSpec(method_graph(ctx), body), method_prototypes(ctx), keys(entry),
         (:position, :logdensity, :gradient, :accepted, :log_acceptance, :energy_error);
         gradient=target, draw, validate=_standard_sampler_inputs, random_inputs=auto ? (:momentum,:uniform) : ())
 end
