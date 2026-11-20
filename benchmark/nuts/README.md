@@ -69,6 +69,10 @@ The state exposes `position`; the info exposes `num_integration_steps` and `is_d
 Use the same JAX interpreter and device for both calls. For a GPU timing on the fleet,
 use its CUDA interpreter under an exclusive GPU compute token.
 
+For a same-process comparison, append `--pair candidate_module:nuts candidate-panel.json`
+to the BlackJAX command with the candidate on `PYTHONPATH`. This alternates which arm runs
+first for each seed. Use separate fresh processes for the cold compilation numbers.
+
 The JAX receipt separates tracing and lowering from backend compilation of the single
 step, then times its first synchronized execution. Persistent compilation caching is disabled. Each timed batch calls that executable
 with prepared keys, carries its state forward and synchronizes all outputs before
