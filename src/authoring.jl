@@ -72,7 +72,7 @@ _src_isname(x) = x isa Symbol || _src_splice(x) || (Meta.isexpr(x,:tuple) && all
 # inputs with positional ports handles updates such as x = x + dt and keeps
 # method names (including a fragment's formal parameters) separate from Julia
 # function names. Only operand positions introduce graph dependencies.
-function _src_operands(x, names, ports)
+function _src_operands(x, names, ports, caller)
     if _src_splice(x) || (x isa Symbol && x ∉ (:Inf,:NaN,:π,:nothing,:missing,Symbol(":")))
         arg = _src_name(x)
         i = findfirst(==(arg), names)
@@ -85,16 +85,26 @@ function _src_operands(x, names, ports)
     end
     x isa Expr || return x
     if x.head === :call || (x.head === :. && Meta.isexpr(last(x.args),:tuple))
-        return Expr(x.head,first(x.args),(_src_operands(y,names,ports) for y in x.args[2:end])...)
+        callee = first(x.args)
+        args = x.args[2:end]
+        # In sum(abs2, q), abs2 is Julia code and q is a method quantity.
+        if callee in (:sum, :prod, :maximum, :minimum, :all, :any) &&
+                length(args) >= 2 && first(args) isa Symbol && isdefined(caller, first(args)) &&
+                getfield(caller, first(args)) isa Function
+            return Expr(:call, callee, first(args), (_src_operands(y,names,ports,caller) for y in args[2:end])...)
+        end
+        return Expr(x.head,callee,(_src_operands(y,names,ports,caller) for y in args)...)
+    elseif x.head === :kw
+        return Expr(:kw, first(x.args), _src_operands(last(x.args),names,ports,caller))
     end
-    Expr(x.head,(_src_operands(y,names,ports) for y in x.args)...)
+    Expr(x.head,(_src_operands(y,names,ports,caller) for y in x.args)...)
 end
 
-function _src_math(ctx,dest,rhs,derived,line)
+function _src_math(ctx,dest,rhs,derived,line,caller)
     names,ports = Any[], Symbol[]
     values = Meta.isexpr(rhs,:tuple) ? rhs.args : Any[rhs]
     wants = [Symbol(:value,i) for i in eachindex(values)]
-    eqs = [Expr(:(=),v,_src_operands(x,names,ports)) for (v,x) in zip(wants,values)]
+    eqs = [Expr(:(=),v,_src_operands(x,names,ports,caller)) for (v,x) in zip(wants,values)]
     spec = Expr(:macrocall, GlobalRef(ReactiveKernels,Symbol("@kernel")),line,
         Expr(:(=), Expr(:call,gensym(:equation),ports...),Expr(:block,line,eqs...)))
     want = length(wants)==1 ? only(wants) : Tuple(wants)
@@ -118,7 +128,10 @@ function _src_selection(x)
     (d,origin,x.args[1],i)
 end
 
-function _src_assignment(ctx,lhs,rhs,derived,line)
+function _src_assignment(ctx,lhs,rhs,derived,line,caller)
+    if Meta.isexpr(rhs,:macrocall) && first(rhs.args) === Symbol("@__dot__")
+        rhs = macroexpand(caller, rhs)
+    end
     selection = _src_selection(lhs)
     if !isnothing(selection)
         derived && throw(ArgumentError("indexed writes cannot declare a recipe"))
@@ -134,8 +147,11 @@ function _src_assignment(ctx,lhs,rhs,derived,line)
         kernel = Expr(:call,Expr(:curly,_src_ref(:_ReadSlice),d),o)
         return _src_call(:_source_recipe,ctx,derived,dest,kernel,Expr(:tuple,_src_name(array),_src_name(i)))
     end
-    if Meta.isexpr(rhs,:call) && (Meta.isexpr(rhs.args[1],:.) || _src_splice(rhs.args[1]))
-        callee=rhs.args[1]
+    callee = Meta.isexpr(rhs,:call) ? first(rhs.args) : nothing
+    qualified = Meta.isexpr(callee,:.,2)
+    module_call = qualified && first(callee.args) isa Symbol && isdefined(caller,first(callee.args)) &&
+        getfield(caller,first(callee.args)) isa Module
+    if (qualified && !module_call) || _src_splice(callee)
         kernel=_src_splice(callee) ? only(callee.args) : callee
         return _src_call(:_source_recipe,ctx,derived,dest,kernel,Expr(:tuple,_src_name.(rhs.args[2:end])...))
     end
@@ -143,7 +159,7 @@ function _src_assignment(ctx,lhs,rhs,derived,line)
         _src_isname(rhs) && return _src_call(:_source_copy,ctx,dest,_src_name(rhs))
         rhs isa Union{Bool,Int,Float64} && return _src_call(:SetValue,_src_call(:_source_slot,ctx,dest),rhs)
     end
-    _src_math(ctx,dest,rhs,derived,line)
+    _src_math(ctx,dest,rhs,derived,line,caller)
 end
 
 function _source_predicate(s)
@@ -152,7 +168,7 @@ function _source_predicate(s)
     s.types[n]=Bool
     n
 end
-function _src_steps(ctx,x,line; derived=false)
+function _src_steps(ctx,x,line,caller; derived=false)
     x isa Symbol && return _src_call(:Materialize,_src_call(:_source_slot,ctx,_src_name(x)))
     x isa Expr || throw(ArgumentError("unsupported method statement: $x"))
     if x.head === :block
@@ -161,27 +177,27 @@ function _src_steps(ctx,x,line; derived=false)
             if child isa LineNumberNode
                 line=child
             else
-                push!(stmts,_src_steps(ctx,child,line;derived))
+                push!(stmts,_src_steps(ctx,child,line,caller;derived))
             end
         end
         return length(stmts) == 1 ? only(stmts) : _src_call(:Sequence,stmts...)
     elseif x.head === :$
         return only(x.args)
     elseif x.head === :(=)
-        return _src_assignment(ctx,x.args[1],x.args[2],derived,line)
+        return _src_assignment(ctx,x.args[1],x.args[2],derived,line,caller)
     elseif x.head in (:(+=),:(-=),:(*=),:(/=))
         lhs,rhs=x.args
-        return _src_assignment(ctx,lhs,Expr(:call,Symbol(chop(String(x.head))),lhs,rhs),false,line)
+        return _src_assignment(ctx,lhs,Expr(:call,Symbol(chop(String(x.head))),lhs,rhs),false,line,caller)
     elseif x.head === :macrocall && x.args[1] === Symbol("@derived")
-        return _src_steps(ctx,last(x.args),line;derived=true)
+        return _src_steps(ctx,last(x.args),line,caller;derived=true)
     elseif x.head in (:if,:elseif,:while)
         cond=x.args[1]
         if Meta.isexpr(cond,:block)
             items = filter(y -> !(y isa LineNumberNode),cond.args)
             length(items) == 1 && (cond = only(items))
         end
-        yes=_src_steps(ctx,x.args[2],line;derived)
-        no=length(x.args)==3 ? _src_steps(ctx,x.args[3],line;derived) : _src_call(:Sequence)
+        yes=_src_steps(ctx,x.args[2],line,caller;derived)
+        no=length(x.args)==3 ? _src_steps(ctx,x.args[3],line,caller;derived) : _src_call(:Sequence)
         if x.head !== :while
             _src_splice(cond) && return Expr(:if,only(cond.args),yes,no)
             if Meta.isexpr(cond,:call,2) && cond.args[1] === :!
@@ -192,7 +208,7 @@ function _src_steps(ctx,x,line; derived=false)
         branch(name) = x.head===:while ? _src_call(:While,name,yes) : _src_call(:Choose,name,yes,no)
         cond isa Symbol && return branch(_src_call(:_source_slot,ctx,QuoteNode(cond)))
         name=gensym(:condition)
-        recipe=_src_math(ctx,name,cond,true,line)
+        recipe=_src_math(ctx,name,cond,true,line,caller)
         return :(let $name=$(_src_call(:_source_predicate,ctx)); $recipe; $(branch(name)); end)
     elseif x.head === :for
         it,body=x.args
@@ -201,7 +217,7 @@ function _src_steps(ctx,x,line; derived=false)
         Meta.isexpr(range,:call,3) && range.args[1] === :(:) && range.args[2]===1 ||
             throw(ArgumentError("method loops count over 1:count"))
         idx=index===:_ ? nothing : _src_call(:_source_slot,ctx,_src_name(index))
-        return _src_call(:Repeat,_src_call(:_source_slot,ctx,_src_name(range.args[3])),_src_steps(ctx,body,line),idx)
+        return _src_call(:Repeat,_src_call(:_source_slot,ctx,_src_name(range.args[3])),_src_steps(ctx,body,line,caller),idx)
     end
     throw(ArgumentError("unsupported method statement: $x"))
 end
@@ -217,5 +233,5 @@ Interpolation selects a definition-time policy or composes a captured block.
 """
 macro steps(source, body)
     ctx=gensym(:source)
-    esc(:(let $ctx=$source; $(_src_steps(ctx,body,__source__)); end))
+    esc(:(let $ctx=$source; $(_src_steps(ctx,body,__source__,__module__)); end))
 end

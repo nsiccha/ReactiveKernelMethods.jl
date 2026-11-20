@@ -45,13 +45,10 @@ macro sampler(args...)
         call = first(call.args)
     end
     Meta.isexpr(call,:call) || throw(ArgumentError("invalid @sampler signature"))
-    arguments = Symbol[]
-    for arg in call.args[2:end]
-        if Meta.isexpr(arg,:parameters)
-            append!(arguments,_author_argument.(arg.args))
-        else
-            push!(arguments,_author_argument(arg))
-        end
+    args = call.args[2:end]
+    arguments = Symbol[_author_argument(arg) for arg in args if !Meta.isexpr(arg,:parameters)]
+    for arg in args
+        Meta.isexpr(arg,:parameters) && append!(arguments,_author_argument.(arg.args))
     end
     statements = copy(body.args)
     ret = pop!(statements)
@@ -68,7 +65,7 @@ macro sampler(args...)
     ctor = quote
         $entries = NamedTuple{$(QuoteNode(inputs))}($(Expr(:tuple,inputs...)))
         $ctx = $(_src_ref(:MethodSource))(; inputs=$entries, hints=$hints)
-        $instructions = $(_src_steps(ctx,captured,__source__))
+        $instructions = $(_src_steps(ctx,captured,__source__,__module__))
         $(_src_ref(:_sampler_transition))(
             $(_src_ref(:MethodSpec))($(_src_ref(:method_graph))($ctx), $instructions),
             $(_src_ref(:method_prototypes))($ctx), $(QuoteNode(inputs)), $(QuoteNode(names)))
