@@ -1,0 +1,10 @@
+position [0.4105391054554889, -0.3204559028876832]
+logdensity -0.13561717140187665
+gradient [-0.4105391054554889, 0.3204559028876832]
+momentum [0.28296226498108723, 0.6237067137904094]
+accepted True
+log_acceptance 0.0
+forward_converged True
+reverse_converged True
+reverse_error 9.658940314238862e-15
+reversible True
