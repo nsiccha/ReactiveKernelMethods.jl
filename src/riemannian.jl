@@ -126,8 +126,8 @@ function riemannian_hmc(value_and_gradient, metric_and_jacobian;
     h, tol, revtol = T(step_size), T(tolerance), T(reverse_tolerance)
     isfinite(h) && h > 0 || throw(ArgumentError("step_size must be positive and finite"))
     n_steps >= 0 && max_iterations >= 1 || throw(ArgumentError("invalid step or solver iteration count"))
-    isfinite(tol) && tol > 0 && isfinite(revtol) && revtol > 0 ||
-        throw(ArgumentError("solver and reversal tolerances must be positive and finite"))
+    _check_solver_tolerance(tol)
+    _check_solver_tolerance(revtol)
     z, v = zero(T), zero(q)
     isnothing(cached) || (cached isa Tuple && length(cached) == 2) ||
         throw(ArgumentError("cached must be a (logdensity, gradient) pair"))
@@ -215,5 +215,5 @@ function riemannian_hmc(value_and_gradient, metric_and_jacobian;
     draw(rng, entry) = (noise=randn(rng,T,length(entry.position)), uniform=rand(rng,T))
     _sampler_transition(MethodSpec(method_graph(ctx),body), proto, inputs, outputs;
         gradient=k.target isa BlackBoxKernel ? k.target.name : nothing, draw,
-        random_inputs=auto ? (:noise,:uniform) : ())
+        random_inputs=auto ? (:noise,:uniform) : (), validate=_standard_sampler_inputs)
 end

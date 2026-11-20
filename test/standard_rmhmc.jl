@@ -105,6 +105,10 @@ end
     @test run!(cached).accepted
     @test transition!(prepare_julia(cached)).accepted
     @test_throws ArgumentError run!(cached;position=-q)
+    @test_throws ArgumentError transition!(prepare_julia(cached);gradient=q)
+    @test_throws ArgumentError run!(s;max_iterations=0)
+    @test_throws ArgumentError transition!(p;tolerance=-eps())
+    @test_throws ArgumentError run!(s;reverse_tolerance=Inf)
     s_rng = riemannian_hmc(density,metric;bad_inputs...)
     a = run!(s_rng,MersenneTwister(109))
     b = transition!(prepare_julia(s_rng),MersenneTwister(109))
