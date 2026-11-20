@@ -39,6 +39,8 @@ def main(path):
     if "factory" in receipt:
         print(f"Trace + lower {receipt['trace_and_lower_seconds']:.2g} s, "
               f"compile {receipt['compile_seconds']:.2g} s")
+        if "first_call_seconds" in receipt:
+            print(f"First synchronized step {receipt['first_call_seconds']:.2g} s")
         summarize(receipt["factory"], receipt["samples"], "steps/s")
     else:
         for name, samplers in receipt["samples"].items():
