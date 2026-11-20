@@ -1,5 +1,6 @@
 module ReactiveKernelMethods
 
+import LinearAlgebra
 import ReactiveKernels
 import MutatingFunctions
 import RuntimeGeneratedFunctions

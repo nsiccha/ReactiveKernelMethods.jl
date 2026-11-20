@@ -69,6 +69,13 @@ ReactiveKernels can be emitted with the method. For an external model, supply
 a callable and a result shape example, then bind its JAX implementation by
 name before JIT compilation. Sampler construction never calls the model.
 
+For a state that owns its update methods, define those methods inside its
+`@kernel` and select the entry by name, for example
+`compile_state_transition(state, :step!, inputs; outputs)`. Update methods
+support field and tuple assignments, named helper calls, `if`, `while`, and
+counted `for` loops. The examples below use this form for their acceptance
+and stopping rules.
+
 ## Standard transitions
 
 | Constructor | Target and update |

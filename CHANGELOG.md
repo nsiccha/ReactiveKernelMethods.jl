@@ -13,6 +13,7 @@ this file. An entry that breaks something a dependant relies on says
 
 - Compile a reactive phase point and its separate update methods with `compile_state_transition`. Use `using ReactiveKernelMethods: @kernel` for the stateful forms. Pure phase points use the ReactiveKernels graph, including its choice of producer for each quantity.
 - Share a leapfrog update between Euclidean HMC and NUTS, and express Metropolis–Hastings, generalized leapfrog and NUTS tree operations as methods on their state. The compiler schedules field reads, target evaluation, and the ordered updates for the Julia and JAX backends.
+- Express the fixed and adaptive warm-up schedules as named update methods on their `@kernel` states.
 
 ## 0.1.8
 

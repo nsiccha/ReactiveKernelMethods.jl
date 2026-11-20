@@ -24,6 +24,40 @@ end
     value = x
 end
 
+function _field_layout(recipe, args)
+    env = NamedTuple{map(v -> v.name, recipe.inputs)}(args)
+    author = hasproperty(recipe.op, :mod) ? recipe.op.mod : parentmodule(typeof(recipe.op))
+    _layout_expr(recipe.source, env, author)
+end
+
+# A callable bound to an RK graph exposes equations just like the enclosing
+# phase point. Propagate layout exemplars through its selected producers
+# without evaluating the callable. An opaque equation can still take a hint.
+function _bound_field_layout!(ctx, dest, deps, kernel::PureKernel)
+    isnothing(ctx.layouts) && return
+    haskey(ctx.layouts.values, dest) && return
+    wants = kernel.want isa Symbol ? (kernel.want,) : kernel.want
+    wants isa Tuple && all(n -> n isa Symbol, wants) || return
+    plan = ReactiveKernels.plan(kernel.spec; have=kernel.have, want=wants)
+    id(v) = _field_id(kernel.spec, v)
+    _layout_rule!(ctx, (dest,), deps) do args
+        values = Dict{ReactiveKernels.ValueId,Any}(id(v) => a for (v,a) in zip(plan.have, args))
+        for r in plan.recipes
+            operands = map(v -> get(values, id(v), _unknown_layout), r.inputs)
+            all(_layout_known, operands) || continue
+            result = _field_layout(r, operands)
+            _layout_known(result) || continue
+            fields = length(r.outputs) == 1 ? (result,) : result
+            fields isa Tuple && length(fields) == length(r.outputs) || continue
+            for (v, value) in zip(r.outputs, fields)
+                get(plan.producer, id(v), nothing) === r && (values[id(v)] = value)
+            end
+        end
+        result = map(n -> get(values, id(kernel.spec.ports[n]), _unknown_layout), wants)
+        kernel.want isa Symbol ? only(result) : result
+    end
+end
+
 function _attach_kernel!(ctx, spec::ReactiveKernels.KernelSpec, bindings)
     have = [spec.ports[n] for n in spec.have_names]
     want = [spec.ports[n] for n in spec.port_order]
@@ -46,13 +80,12 @@ function _attach_kernel!(ctx, spec::ReactiveKernels.KernelSpec, bindings)
             haskey(bindings, port) || throw(ArgumentError("supply a binding for callable field $port"))
             kernel = _sampler_binding(port, bindings[port])
             deps = Base.tail(inputs)
+            kernel isa PureKernel && _bound_field_layout!(ctx, dest, deps, kernel)
         else
             kernel = _field_recipe(recipe)
             deps = inputs
             _layout_rule!(ctx, (dest,), deps) do args
-                env = NamedTuple{map(v -> v.name, recipe.inputs)}(args)
-                author = hasproperty(recipe.op,:mod) ? recipe.op.mod : parentmodule(typeof(recipe.op))
-                _layout_expr(recipe.source, env, author)
+                _field_layout(recipe, args)
             end
         end
         _source_recipe(ctx, true, dest, kernel, deps)

@@ -8,6 +8,11 @@ include(joinpath(@__DIR__, "..", "examples", "authored_leapfrog.jl"))
     position = q
 end
 
+@kernel quadratic_target(x) = begin
+    energy = dot(x,x) / 2
+    force = -x
+end
+
 @kernel advance!(point; dt) = begin
     point.p = point.p .+ dt .* point.force
     point.position = point.position .+ dt .* point.p
@@ -41,6 +46,10 @@ using .HarmonicExample: harmonic_trajectory
     @test transition!(native) == expected
     @test calls[] == 4
     @test inputs.q == [0.5]
+    captured = compile_state_transition(HarmonicExample.phase_with_target, HarmonicExample.advance!,
+        inputs; bindings=(potential=error, joint=HarmonicExample.quadratic_target), outputs=(:q,:p,:energy))
+    @test run!(captured) == transition!(prepare_julia(captured)) == expected
+    @test !occursin("\"joint\"", jax_source(captured))
     owned = compile_state_transition(HarmonicExample.walk, :advance!,
         (; position=2, increment=3); outputs=:twice)
     @test run!(owned) == transition!(prepare_julia(owned)) == (; twice=10)
