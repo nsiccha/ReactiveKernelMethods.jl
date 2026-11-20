@@ -9,6 +9,9 @@ from jax.experimental import checkify
 import numpy as np
 
 
+globals()["class"] = jnp.negative
+
+
 def parts(a, b):
     return a, b
 
@@ -147,7 +150,15 @@ def test_indexed(module):
 
 if __name__ == "__main__":
     sys.path.insert(0, sys.argv[1])
-    jax.config.update("jax_enable_x64", True)
+    jax.config.update("jax_enable_x64", False)
+    precision = importlib.import_module("precision")
+    assert jax.config.jax_enable_x64
+    value = 1.0 + 2.0 ** -40
+    for run in (precision.transition, jax.jit(precision.transition)):
+        result, = run(value, 0.0)
+        assert result.dtype == jnp.float64 and float(result) == value
+    foreign = importlib.import_module("foreign_keyword")
+    assert_tree(jax.jit(foreign.transition)(jnp.int32(3)), (jnp.int32(-3),))
     for dtype in (jnp.float32, jnp.float64):
         test_while(importlib.import_module("while_program"), dtype)
     test_branch(importlib.import_module("branch_program"))
@@ -166,6 +177,10 @@ if __name__ == "__main__":
                                in_axes=(0, None, None))
     assert_tree(jax.jit(boolean_repeats)(counts, jnp.int32(5), jnp.int32(1)),
                 (counts, jnp.int32([5, 6])))
+    collision = importlib.import_module("collision")
+    assert collision.INPUTS == ("class", "x-y", "x_y", "x_y_2", "jnp", "line\nbreak", "__debug__", "float")
+    actual = jax.jit(collision.transition)(*(jnp.int32(i) for i in range(7)), jnp.float64(1))
+    assert_tree(actual, (*map(jnp.int32, (0, 1, 3, 3, 5, 4, 6)), jnp.float64(-jnp.inf)))
     empty = importlib.import_module("empty_program")
     assert empty.INPUTS == empty.OUTPUTS == jax.jit(empty.transition)() == ()
     print(f"Resolved JAX transitions passed on {jax.devices()}")

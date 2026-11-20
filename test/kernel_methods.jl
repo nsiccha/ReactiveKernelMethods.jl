@@ -28,6 +28,21 @@ end
     end
 end
 
+@testset "RK expression ports preserve the authored operands without shadowing Julia calls" begin
+    ctx = RKM.MethodSource((position=Vector{Float64}, dt=Float64, momentum=Vector{Float64}, sum=Float64))
+    step = RKM.@steps ctx begin
+        position = position .+ dt .* momentum
+        total = sum(position) + sum
+    end
+    drift, reduction = step.instructions
+    @test drift.kernel.have == (:position, :dt, :momentum)
+    @test drift.kernel.want == :updated_position
+    @test reduction.kernel.have == (:position, :input_sum)
+    @test reduction.kernel.want == :total
+    @test RKM.invoke_kernel(drift.kernel,[2.0],0.25,[4.0]) == [3.0]
+    @test RKM.invoke_kernel(reduction.kernel,[2.0,3.0],1.0) == 6.0
+end
+
 @testset "Original field updates compose through captured nested and free methods" begin
     calls = Ref(0)
     model = RKM.BlackBoxKernel(:two_momenta; native=RKM.NativeBinding(p -> (calls[] += 1; 2p)))

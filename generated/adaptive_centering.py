@@ -14,10 +14,182 @@ def bind(**bindings):
         if count < 0:
             raise ValueError('repeat count must be a nonnegative integer')
 
-    from rkm_blackjax import sampler_step as _default_kernel_1
-    _kernel_1 = bindings.get("sampler_step", _default_kernel_1)
+    def run(state):
+        state, active = _read_active(state)
+        def when_active(state):
+            state, fresh_accumulator = _read_fresh_accumulator(state)
+            state = _write_accumulator(state, fresh_accumulator)
+            state, fresh_moments = _read_fresh_moments(state)
+            state = _write_window_moments(state, fresh_moments)
+            state, window_length = _read_window_length(state)
+            if not jnp.issubdtype(jnp.asarray(window_length).dtype, jnp.integer):
+                raise ValueError('repeat count must be a nonnegative integer')
+            jax.debug.callback(_check_count, window_length)
+            def advance_window_length(iteration, state):
+                state = _write_step_index(state, iteration + 1)
+                state, key = _read_key(state)
+                state, sampler_state = _read_sampler_state(state)
+                state, control = _read_control(state)
+                state, adapting = _read_adapting(state)
+                state, window_end = _read_window_end(state)
+                computed_outputs = _kernel_sampler_step(key, sampler_state, control, adapting, window_end)
+                state = _write_key(state, computed_outputs[0])
+                state = _write_sampler_state(state, computed_outputs[1])
+                state = _write_position(state, computed_outputs[2])
+                state = _write_gradient(state, computed_outputs[3])
+                state = _write_logdensity(state, computed_outputs[4])
+                state = _write_divergent(state, computed_outputs[5])
+                state = (state[0], state[1].at[jnp.array([0, 37, 18, 19, 20, 21])].set(True))
+                state, adapting = _read_adapting(state)
+                def when_adapting(state):
+                    state, warmup_divergences = _read_warmup_divergences(state)
+                    state, divergent = _read_divergent(state)
+                    warmup_divergences = _kernel_warmup_divergences(warmup_divergences, divergent)
+                    state = _write_warmup_divergences(state, warmup_divergences)
+                    return state
+                def unless_adapting(state):
+                    return state
+                state = jax.lax.cond(adapting, when_adapting, unless_adapting, state)
+                state, scoring = _read_scoring(state)
+                def when_scoring(state):
+                    state, updated_accumulator = _read_updated_accumulator(state)
+                    state = _write_accumulator(state, updated_accumulator)
+                    state, updated_window_moments = _read_updated_window_moments(state)
+                    state = _write_window_moments(state, updated_window_moments)
+                    return state
+                def unless_scoring(state):
+                    return state
+                state = jax.lax.cond(scoring, when_scoring, unless_scoring, state)
+                state, sampling = _read_sampling(state)
+                def when_sampling(state):
+                    state, draws = _read_draws(state)
+                    state, log_densities = _read_log_densities(state)
+                    state, draw_index = _read_draw_index(state)
+                    state, sampling_divergences = _read_sampling_divergences(state)
+                    state, current_model = _read_current_model(state)
+                    state, logdensity = _read_logdensity(state)
+                    state, jacobian = _read_jacobian(state)
+                    state, divergent = _read_divergent(state)
+                    computed_outputs = _kernel_draws(draws, log_densities, draw_index, sampling_divergences, current_model, logdensity, jacobian, divergent)
+                    state = _write_draws(state, computed_outputs[0])
+                    state = _write_log_densities(state, computed_outputs[1])
+                    state = _write_draw_index(state, computed_outputs[2])
+                    state = _write_sampling_divergences(state, computed_outputs[3])
+                    state = (state[0], state[1].at[jnp.array([10, 11, 14, 23])].set(True))
+                    return state
+                def unless_sampling(state):
+                    return state
+                state = jax.lax.cond(sampling, when_sampling, unless_sampling, state)
+                return state
+            state = jax.lax.fori_loop(0, window_length, advance_window_length, state)
+            state, warming = _read_warming(state)
+            def when_warming(state):
+                state, window_moments = _read_window_moments(state)
+                state, inverse_mass = _read_inverse_mass(state)
+                window_condition = _kernel_window_condition(window_moments, inverse_mass)
+                state = _write_window_condition(state, window_condition)
+                state, sampler_state = _read_sampler_state(state)
+                computed_outputs = _kernel_sampler_tuning(sampler_state)
+                state = _write_step_size(state, computed_outputs[0])
+                state = _write_inverse_mass(state, computed_outputs[1])
+                state = (state[0], state[1].at[jnp.array([24, 25])].set(True))
+                state, window_index = _read_window_index(state)
+                state, window_condition = _read_window_condition(state)
+                state, adaptive = _read_adaptive(state)
+                state, max_windows = _read_max_windows(state)
+                state, variance_cond_target = _read_variance_cond_target(state)
+                state, condition_history = _read_condition_history(state)
+                computed_outputs = _kernel_phase(window_index, window_condition, adaptive, max_windows, variance_cond_target, condition_history)
+                state = _write_phase(state, computed_outputs[0])
+                state = _write_window_index(state, computed_outputs[1])
+                state = _write_condition_history(state, computed_outputs[2])
+                state = (state[0], state[1].at[jnp.array([17, 15, 13])].set(True))
+                state, control_history = _read_control_history(state)
+                state, next_control = _read_next_control(state)
+                state, window_index = _read_window_index(state)
+                control_history = _kernel_control_history(control_history, next_control, window_index)
+                state = _write_control_history(state, control_history)
+                state, current_model = _read_current_model(state)
+                state, next_control = _read_next_control(state)
+                state = _write_model_position(state, current_model)
+                state = _write_control(state, next_control)
+                state = (state[0], state[1].at[jnp.array([1, 2])].set(True))
+                return state
+            def unless_warming(state):
+                state, terminal = _read_terminal(state)
+                def when_terminal(state):
+                    state, n_draws = _read_n_draws(state)
+                    phase = _kernel_phase_2(n_draws)
+                    state = _write_phase(state, phase)
+                    return state
+                def unless_terminal(state):
+                    state, sampling = _read_sampling(state)
+                    def when_sampling_2(state):
+                        state, window_moments = _read_window_moments(state)
+                        state, tuned = _read_tuned(state)
+                        window_condition = _kernel_window_condition_2(window_moments, tuned)
+                        state = _write_window_condition(state, window_condition)
+                        state, draw_index = _read_draw_index(state)
+                        state, n_draws = _read_n_draws(state)
+                        state, window_condition = _read_window_condition(state)
+                        state, adaptive = _read_adaptive(state)
+                        state, variance_cond_target = _read_variance_cond_target(state)
+                        computed_outputs = _kernel_phase_3(draw_index, n_draws, window_condition, adaptive, variance_cond_target)
+                        state = _write_phase(state, computed_outputs[0])
+                        state = _write_restart(state, computed_outputs[1])
+                        state = (state[0], state[1].at[jnp.array([17, 27])].set(True))
+                        state, restart = _read_restart(state)
+                        def when_restart(state):
+                            state, sampler_state = _read_sampler_state(state)
+                            computed_outputs = _kernel_sampler_tuning(sampler_state)
+                            state = _write_step_size(state, computed_outputs[0])
+                            state = _write_inverse_mass(state, computed_outputs[1])
+                            state = (state[0], state[1].at[jnp.array([24, 25])].set(True))
+                            state, window_index = _read_window_index(state)
+                            state, window_condition = _read_window_condition(state)
+                            state, max_windows = _read_max_windows(state)
+                            state, condition_history = _read_condition_history(state)
+                            state, restarts = _read_restarts(state)
+                            computed_outputs = _kernel_phase_4(window_index, window_condition, max_windows, condition_history, restarts)
+                            state = _write_phase(state, computed_outputs[0])
+                            state = _write_window_index(state, computed_outputs[1])
+                            state = _write_condition_history(state, computed_outputs[2])
+                            state = _write_restarts(state, computed_outputs[3])
+                            state = _write_draw_index(state, computed_outputs[4])
+                            state = _write_sampling_divergences(state, computed_outputs[5])
+                            state = (state[0], state[1].at[jnp.array([17, 15, 13, 28, 14, 23])].set(True))
+                            state, control_history = _read_control_history(state)
+                            state, selected_control = _read_selected_control(state)
+                            state, window_index = _read_window_index(state)
+                            control_history = _kernel_control_history(control_history, selected_control, window_index)
+                            state = _write_control_history(state, control_history)
+                            state, current_model = _read_current_model(state)
+                            state, selected_control = _read_selected_control(state)
+                            state = _write_model_position(state, current_model)
+                            state = _write_control(state, selected_control)
+                            state = (state[0], state[1].at[jnp.array([1, 2])].set(True))
+                            return state
+                        def unless_restart(state):
+                            return state
+                        state = jax.lax.cond(restart, when_restart, unless_restart, state)
+                        return state
+                    def unless_sampling_2(state):
+                        return state
+                    state = jax.lax.cond(sampling, when_sampling_2, unless_sampling_2, state)
+                    return state
+                state = jax.lax.cond(terminal, when_terminal, unless_terminal, state)
+                return state
+            state = jax.lax.cond(warming, when_warming, unless_warming, state)
+            return state
+        def unless_active(state):
+            return state
+        state = jax.lax.cond(active, when_active, unless_active, state)
+        return state
 
-    def _build_kernel_2():
+    from rkm_blackjax import sampler_step as _default_kernel_sampler_step
+    _kernel_sampler_step = bindings.get("sampler_step", _default_kernel_sampler_step)
+
+    def _build_kernel_warmup_divergences():
         """Generated by ReactiveKernels.jax_source; do not edit."""
         from typing import Any
 
@@ -37,9 +209,9 @@ def bind(**bindings):
 
         return kernel
 
-    _kernel_2 = _build_kernel_2()
+    _kernel_warmup_divergences = _build_kernel_warmup_divergences()
 
-    def _build_kernel_3():
+    def _build_kernel_draws():
         """Generated by ReactiveKernels.jax_source; do not edit."""
         from typing import Any
 
@@ -92,9 +264,9 @@ def bind(**bindings):
 
         return kernel
 
-    _kernel_3 = _build_kernel_3()
+    _kernel_draws = _build_kernel_draws()
 
-    def _build_kernel_4():
+    def _build_kernel_window_condition():
         """Generated by ReactiveKernels.jax_source; do not edit."""
         from typing import Any
 
@@ -154,12 +326,12 @@ def bind(**bindings):
 
         return kernel
 
-    _kernel_4 = _build_kernel_4()
+    _kernel_window_condition = _build_kernel_window_condition()
 
-    from rkm_blackjax import sampler_tuning as _default_kernel_5
-    _kernel_5 = bindings.get("sampler_tuning", _default_kernel_5)
+    from rkm_blackjax import sampler_tuning as _default_kernel_sampler_tuning
+    _kernel_sampler_tuning = bindings.get("sampler_tuning", _default_kernel_sampler_tuning)
 
-    def _build_kernel_6():
+    def _build_kernel_phase():
         """Generated by ReactiveKernels.jax_source; do not edit."""
         from typing import Any
 
@@ -218,9 +390,9 @@ def bind(**bindings):
 
         return kernel
 
-    _kernel_6 = _build_kernel_6()
+    _kernel_phase = _build_kernel_phase()
 
-    def _build_kernel_7():
+    def _build_kernel_control_history():
         """Generated by ReactiveKernels.jax_source; do not edit."""
         from typing import Any
 
@@ -259,9 +431,9 @@ def bind(**bindings):
 
         return kernel
 
-    _kernel_7 = _build_kernel_7()
+    _kernel_control_history = _build_kernel_control_history()
 
-    def _build_kernel_8():
+    def _build_kernel_phase_2():
         """Generated by ReactiveKernels.jax_source; do not edit."""
         from typing import Any
 
@@ -292,9 +464,9 @@ def bind(**bindings):
 
         return kernel
 
-    _kernel_8 = _build_kernel_8()
+    _kernel_phase_2 = _build_kernel_phase_2()
 
-    def _build_kernel_9():
+    def _build_kernel_window_condition_2():
         """Generated by ReactiveKernels.jax_source; do not edit."""
         from typing import Any
 
@@ -353,9 +525,9 @@ def bind(**bindings):
 
         return kernel
 
-    _kernel_9 = _build_kernel_9()
+    _kernel_window_condition_2 = _build_kernel_window_condition_2()
 
-    def _build_kernel_10():
+    def _build_kernel_phase_3():
         """Generated by ReactiveKernels.jax_source; do not edit."""
         from typing import Any
 
@@ -398,9 +570,9 @@ def bind(**bindings):
 
         return kernel
 
-    _kernel_10 = _build_kernel_10()
+    _kernel_phase_3 = _build_kernel_phase_3()
 
-    def _build_kernel_11():
+    def _build_kernel_phase_4():
         """Generated by ReactiveKernels.jax_source; do not edit."""
         from typing import Any
 
@@ -449,9 +621,9 @@ def bind(**bindings):
 
         return kernel
 
-    _kernel_11 = _build_kernel_11()
+    _kernel_phase_4 = _build_kernel_phase_4()
 
-    def _build_kernel_12():
+    def _build_kernel_warming():
         """Generated by ReactiveKernels.jax_source; do not edit."""
         from typing import Any
 
@@ -471,9 +643,9 @@ def bind(**bindings):
 
         return kernel
 
-    _kernel_12 = _build_kernel_12()
+    _kernel_warming = _build_kernel_warming()
 
-    def _build_kernel_13():
+    def _build_kernel_terminal():
         """Generated by ReactiveKernels.jax_source; do not edit."""
         from typing import Any
 
@@ -493,9 +665,9 @@ def bind(**bindings):
 
         return kernel
 
-    _kernel_13 = _build_kernel_13()
+    _kernel_terminal = _build_kernel_terminal()
 
-    def _build_kernel_14():
+    def _build_kernel_sampling():
         """Generated by ReactiveKernels.jax_source; do not edit."""
         from typing import Any
 
@@ -515,9 +687,9 @@ def bind(**bindings):
 
         return kernel
 
-    _kernel_14 = _build_kernel_14()
+    _kernel_sampling = _build_kernel_sampling()
 
-    def _build_kernel_15():
+    def _build_kernel_active():
         """Generated by ReactiveKernels.jax_source; do not edit."""
         from typing import Any
 
@@ -537,9 +709,9 @@ def bind(**bindings):
 
         return kernel
 
-    _kernel_15 = _build_kernel_15()
+    _kernel_active = _build_kernel_active()
 
-    def _build_kernel_16():
+    def _build_kernel_adapting():
         """Generated by ReactiveKernels.jax_source; do not edit."""
         from typing import Any
 
@@ -559,9 +731,9 @@ def bind(**bindings):
 
         return kernel
 
-    _kernel_16 = _build_kernel_16()
+    _kernel_adapting = _build_kernel_adapting()
 
-    def _build_kernel_17():
+    def _build_kernel_scoring():
         """Generated by ReactiveKernels.jax_source; do not edit."""
         from typing import Any
 
@@ -581,9 +753,9 @@ def bind(**bindings):
 
         return kernel
 
-    _kernel_17 = _build_kernel_17()
+    _kernel_scoring = _build_kernel_scoring()
 
-    def _build_kernel_18():
+    def _build_kernel_initial_position():
         """Generated by ReactiveKernels.jax_source; do not edit."""
         from typing import Any
 
@@ -606,12 +778,12 @@ def bind(**bindings):
 
         return kernel
 
-    _kernel_18 = _build_kernel_18()
+    _kernel_initial_position = _build_kernel_initial_position()
 
-    from rkm_blackjax import sampler_init as _default_kernel_19
-    _kernel_19 = bindings.get("sampler_init", _default_kernel_19)
+    from rkm_blackjax import sampler_init as _default_kernel_sampler_init
+    _kernel_sampler_init = bindings.get("sampler_init", _default_kernel_sampler_init)
 
-    def _build_kernel_20():
+    def _build_kernel_current_model():
         """Generated by ReactiveKernels.jax_source; do not edit."""
         from typing import Any
 
@@ -634,9 +806,9 @@ def bind(**bindings):
 
         return kernel
 
-    _kernel_20 = _build_kernel_20()
+    _kernel_current_model = _build_kernel_current_model()
 
-    def _build_kernel_21():
+    def _build_kernel_jacobian():
         """Generated by ReactiveKernels.jax_source; do not edit."""
         from typing import Any
 
@@ -658,9 +830,9 @@ def bind(**bindings):
 
         return kernel
 
-    _kernel_21 = _build_kernel_21()
+    _kernel_jacobian = _build_kernel_jacobian()
 
-    def _build_kernel_22():
+    def _build_kernel_geometry():
         """Generated by ReactiveKernels.jax_source; do not edit."""
         from typing import Any
 
@@ -682,9 +854,9 @@ def bind(**bindings):
 
         return kernel
 
-    _kernel_22 = _build_kernel_22()
+    _kernel_geometry = _build_kernel_geometry()
 
-    def _build_kernel_23():
+    def _build_kernel_accumulator():
         """Generated by ReactiveKernels.jax_source; do not edit."""
         from typing import Any
 
@@ -706,9 +878,9 @@ def bind(**bindings):
 
         return kernel
 
-    _kernel_23 = _build_kernel_23()
+    _kernel_accumulator = _build_kernel_accumulator()
 
-    def _build_kernel_24():
+    def _build_kernel_updated_accumulator():
         """Generated by ReactiveKernels.jax_source; do not edit."""
         import numpy as np
         import scipy.special as ssp
@@ -816,9 +988,9 @@ def bind(**bindings):
 
         return kernel
 
-    _kernel_24 = _build_kernel_24()
+    _kernel_updated_accumulator = _build_kernel_updated_accumulator()
 
-    def _build_kernel_25():
+    def _build_kernel_selected_control():
         """Generated by ReactiveKernels.jax_source; do not edit."""
         from typing import Any
 
@@ -887,9 +1059,9 @@ def bind(**bindings):
 
         return kernel
 
-    _kernel_25 = _build_kernel_25()
+    _kernel_selected_control = _build_kernel_selected_control()
 
-    def _build_kernel_26():
+    def _build_kernel_next_control():
         """Generated by ReactiveKernels.jax_source; do not edit."""
         from typing import Any
 
@@ -904,16 +1076,8 @@ def bind(**bindings):
 
         def _choose_control(selected: ArrayLike, control: ArrayLike, phase: ArrayLike, adaptive: ArrayLike) -> jax.Array:
             """Compute `_choose_control` from its authored source."""
-            result = control
-            def then_arm():
-                result_2 = selected
-                return (None, result_2)
-            branch = jax.lax.cond(phase == 1, then_arm, lambda: (None, result))
-            def then_arm_2():
-                result_3 = selected
-                return (None, result_3)
-            branch_2 = jax.lax.cond(jnp.logical_not(adaptive), then_arm_2, lambda: (None, branch[1]))
-            return branch_2[1]
+            use_selected = (phase == 1) | jnp.logical_not(adaptive)
+            return jax.lax.cond(use_selected, lambda: selected, lambda: control)
 
 
         def kernel(selected: ArrayLike, control: ArrayLike, phase: ArrayLike, adaptive: ArrayLike) -> jax.Array:
@@ -926,9 +1090,9 @@ def bind(**bindings):
 
         return kernel
 
-    _kernel_26 = _build_kernel_26()
+    _kernel_next_control = _build_kernel_next_control()
 
-    def _build_kernel_27():
+    def _build_kernel_window_end():
         """Generated by ReactiveKernels.jax_source; do not edit."""
         from typing import Any
 
@@ -948,9 +1112,9 @@ def bind(**bindings):
 
         return kernel
 
-    _kernel_27 = _build_kernel_27()
+    _kernel_window_end = _build_kernel_window_end()
 
-    def _build_kernel_28():
+    def _build_kernel_window_moments():
         """Generated by ReactiveKernels.jax_source; do not edit."""
         from typing import Any
 
@@ -971,9 +1135,9 @@ def bind(**bindings):
 
         return kernel
 
-    _kernel_28 = _build_kernel_28()
+    _kernel_window_moments = _build_kernel_window_moments()
 
-    def _build_kernel_29():
+    def _build_kernel_updated_window_moments():
         """Generated by ReactiveKernels.jax_source; do not edit."""
         from typing import Any
 
@@ -1018,9 +1182,9 @@ def bind(**bindings):
 
         return kernel
 
-    _kernel_29 = _build_kernel_29()
+    _kernel_updated_window_moments = _build_kernel_updated_window_moments()
 
-    def _build_kernel_30():
+    def _build_kernel_mass():
         """Generated by ReactiveKernels.jax_source; do not edit."""
         from typing import Any
 
@@ -1079,9 +1243,9 @@ def bind(**bindings):
 
         return kernel
 
-    _kernel_30 = _build_kernel_30()
+    _kernel_mass = _build_kernel_mass()
 
-    def _build_kernel_31():
+    def _build_kernel_summary():
         """Generated by ReactiveKernels.jax_source; do not edit."""
         from typing import Any
 
@@ -1125,9 +1289,9 @@ def bind(**bindings):
 
         return kernel
 
-    _kernel_31 = _build_kernel_31()
+    _kernel_summary = _build_kernel_summary()
 
-    def _build_kernel_32():
+    def _build_kernel_admission():
         """Generated by ReactiveKernels.jax_source; do not edit."""
         from typing import Any
 
@@ -1461,7 +1625,7 @@ def bind(**bindings):
 
         return kernel
 
-    _kernel_32 = _build_kernel_32()
+    _kernel_admission = _build_kernel_admission()
 
     QUANTITIES = ["key", "model_position", "control", "indices", "candidates", "window_length", "n_draws", "max_windows", "adaptive", "variance_cond_target", "draws", "log_densities", "control_history", "condition_history", "draw_index", "window_index", "step_index", "phase", "position", "gradient", "logdensity", "divergent", "warmup_divergences", "sampling_divergences", "step_size", "inverse_mass", "window_condition", "restart", "restarts", "verdict", "warming", "terminal", "sampling", "active", "adapting", "scoring", "initial_position", "sampler_state", "tuned", "current_model", "jacobian", "geometry", "accumulator", "fresh_accumulator", "updated_accumulator", "selected_control", "next_control", "window_end", "window_moments", "fresh_moments", "updated_window_moments", "mass", "summary"]
 
@@ -1470,918 +1634,617 @@ def bind(**bindings):
             raise ValueError('initialize requires every source and accepts only known quantities')
         values = {n: jax.tree.map(jnp.asarray, v) for n, v in values.items()}
         if "window_moments" not in values:
-            values["window_moments"] = _kernel_28(values["model_position"])
+            values["window_moments"] = _kernel_window_moments(values["model_position"])
         if "fresh_moments" not in values:
-            values["fresh_moments"] = _kernel_28(values["model_position"])
+            values["fresh_moments"] = _kernel_window_moments(values["model_position"])
         if "initial_position" not in values:
-            values["initial_position"] = _kernel_18(values["model_position"], values["control"])
+            values["initial_position"] = _kernel_initial_position(values["model_position"], values["control"])
         if "accumulator" not in values:
-            values["accumulator"] = _kernel_23(values["control"], values["candidates"])
+            values["accumulator"] = _kernel_accumulator(values["control"], values["candidates"])
         if "fresh_accumulator" not in values:
-            values["fresh_accumulator"] = _kernel_23(values["control"], values["candidates"])
+            values["fresh_accumulator"] = _kernel_accumulator(values["control"], values["candidates"])
         if "mass" not in values:
-            values["mass"] = _kernel_30(values["draws"], values["log_densities"], values["draw_index"])
+            values["mass"] = _kernel_mass(values["draws"], values["log_densities"], values["draw_index"])
         if "window_end" not in values:
-            values["window_end"] = _kernel_27(values["step_index"], values["window_length"])
+            values["window_end"] = _kernel_window_end(values["step_index"], values["window_length"])
         if "warming" not in values:
-            values["warming"] = _kernel_12(values["phase"])
+            values["warming"] = _kernel_warming(values["phase"])
         if "terminal" not in values:
-            values["terminal"] = _kernel_13(values["phase"])
+            values["terminal"] = _kernel_terminal(values["phase"])
         if "sampling" not in values:
-            values["sampling"] = _kernel_14(values["phase"])
+            values["sampling"] = _kernel_sampling(values["phase"])
         if "active" not in values:
-            values["active"] = _kernel_15(values["phase"])
+            values["active"] = _kernel_active(values["phase"])
         if "adapting" not in values:
-            values["adapting"] = _kernel_16(values["phase"])
+            values["adapting"] = _kernel_adapting(values["phase"])
         if "scoring" not in values:
-            values["scoring"] = _kernel_17(values["phase"])
+            values["scoring"] = _kernel_scoring(values["phase"])
         if "current_model" not in values:
-            values["current_model"] = _kernel_20(values["position"], values["control"])
+            values["current_model"] = _kernel_current_model(values["position"], values["control"])
         if "jacobian" not in values:
-            values["jacobian"] = _kernel_21(values["position"], values["control"])
+            values["jacobian"] = _kernel_jacobian(values["position"], values["control"])
         if "updated_window_moments" not in values:
-            values["updated_window_moments"] = _kernel_29(values["window_moments"], values["position"], values["gradient"])
+            values["updated_window_moments"] = _kernel_updated_window_moments(values["window_moments"], values["position"], values["gradient"])
         if "sampler_state" not in values:
-            values["sampler_state"] = _kernel_19(values["key"], values["initial_position"], values["control"], values["window_length"], values["step_size"], values["inverse_mass"])
+            values["sampler_state"] = _kernel_sampler_init(values["key"], values["initial_position"], values["control"], values["window_length"], values["step_size"], values["inverse_mass"])
         if "selected_control" not in values:
-            values["selected_control"] = _kernel_25(values["accumulator"], values["control"], values["candidates"])
+            values["selected_control"] = _kernel_selected_control(values["accumulator"], values["control"], values["candidates"])
         if "geometry" not in values:
-            values["geometry"] = _kernel_22(values["current_model"])
+            values["geometry"] = _kernel_geometry(values["current_model"])
         if "tuned" not in values:
-            values["tuned"] = _kernel_5(values["sampler_state"])
+            values["tuned"] = _kernel_sampler_tuning(values["sampler_state"])
         if "next_control" not in values:
-            values["next_control"] = _kernel_26(values["selected_control"], values["control"], values["phase"], values["adaptive"])
+            values["next_control"] = _kernel_next_control(values["selected_control"], values["control"], values["phase"], values["adaptive"])
         if "updated_accumulator" not in values:
-            values["updated_accumulator"] = _kernel_24(values["accumulator"], values["position"], values["gradient"], values["control"], values["geometry"], values["indices"], values["candidates"])
+            values["updated_accumulator"] = _kernel_updated_accumulator(values["accumulator"], values["position"], values["gradient"], values["control"], values["geometry"], values["indices"], values["candidates"])
         if "summary" not in values:
-            values["summary"] = _kernel_31(values["phase"], values["tuned"], values["sampling_divergences"], values["draw_index"], values["mass"])
+            values["summary"] = _kernel_summary(values["phase"], values["tuned"], values["sampling_divergences"], values["draw_index"], values["mass"])
         return tuple(jax.tree.map(jnp.asarray, values[n]) for n in QUANTITIES), jnp.array([True, True, True, True, True, True, True, True, True, True, True, True, True, True, True, True, True, True, True, True, True, True, True, True, True, True, True, True, True, True, False, False, False, False, False, False, False, False, False, False, False, False, False, False, False, False, False, False, False, False, False, False, False], dtype=bool)
 
-    def _write_0(state, value):
+    def _write_key(state, value):
         values, valid = state
         valid = valid.at[jnp.array([37, 38, 52])].set(False)
         return values[:0] + (value,) + values[1:], valid.at[0].set(True)
 
-    def _read_0(state):
+    def _read_key(state):
         return state, state[0][0]
 
-    def _write_1(state, value):
+    def _write_model_position(state, value):
         values, valid = state
         valid = valid.at[jnp.array([48, 49, 36, 50, 37, 38, 52])].set(False)
         return values[:1] + (value,) + values[2:], valid.at[1].set(True)
 
-    def _read_1(state):
+    def _read_model_position(state):
         return state, state[0][1]
 
-    def _write_2(state, value):
+    def _write_control(state, value):
         values, valid = state
         valid = valid.at[jnp.array([36, 42, 43, 39, 40, 37, 45, 41, 38, 46, 44, 52])].set(False)
         return values[:2] + (value,) + values[3:], valid.at[2].set(True)
 
-    def _read_2(state):
+    def _read_control(state):
         return state, state[0][2]
 
-    def _write_3(state, value):
+    def _write_indices(state, value):
         values, valid = state
         valid = valid.at[jnp.array([44])].set(False)
         return values[:3] + (value,) + values[4:], valid.at[3].set(True)
 
-    def _read_3(state):
+    def _read_indices(state):
         return state, state[0][3]
 
-    def _write_4(state, value):
+    def _write_candidates(state, value):
         values, valid = state
         valid = valid.at[jnp.array([42, 43, 45, 46, 44])].set(False)
         return values[:4] + (value,) + values[5:], valid.at[4].set(True)
 
-    def _read_4(state):
+    def _read_candidates(state):
         return state, state[0][4]
 
-    def _write_5(state, value):
+    def _write_window_length(state, value):
         values, valid = state
         valid = valid.at[jnp.array([47, 37, 38, 52])].set(False)
         return values[:5] + (value,) + values[6:], valid.at[5].set(True)
 
-    def _read_5(state):
+    def _read_window_length(state):
         return state, state[0][5]
 
-    def _write_6(state, value):
+    def _write_n_draws(state, value):
         values, valid = state
         return values[:6] + (value,) + values[7:], valid.at[6].set(True)
 
-    def _read_6(state):
+    def _read_n_draws(state):
         return state, state[0][6]
 
-    def _write_7(state, value):
+    def _write_max_windows(state, value):
         values, valid = state
         return values[:7] + (value,) + values[8:], valid.at[7].set(True)
 
-    def _read_7(state):
+    def _read_max_windows(state):
         return state, state[0][7]
 
-    def _write_8(state, value):
+    def _write_adaptive(state, value):
         values, valid = state
         valid = valid.at[jnp.array([46])].set(False)
         return values[:8] + (value,) + values[9:], valid.at[8].set(True)
 
-    def _read_8(state):
+    def _read_adaptive(state):
         return state, state[0][8]
 
-    def _write_9(state, value):
+    def _write_variance_cond_target(state, value):
         values, valid = state
         return values[:9] + (value,) + values[10:], valid.at[9].set(True)
 
-    def _read_9(state):
+    def _read_variance_cond_target(state):
         return state, state[0][9]
 
-    def _write_10(state, value):
+    def _write_draws(state, value):
         values, valid = state
         valid = valid.at[jnp.array([51, 52])].set(False)
         return values[:10] + (value,) + values[11:], valid.at[10].set(True)
 
-    def _read_10(state):
+    def _read_draws(state):
         return state, state[0][10]
 
-    def _write_11(state, value):
+    def _write_log_densities(state, value):
         values, valid = state
         valid = valid.at[jnp.array([51, 52])].set(False)
         return values[:11] + (value,) + values[12:], valid.at[11].set(True)
 
-    def _read_11(state):
+    def _read_log_densities(state):
         return state, state[0][11]
 
-    def _write_12(state, value):
+    def _write_control_history(state, value):
         values, valid = state
         return values[:12] + (value,) + values[13:], valid.at[12].set(True)
 
-    def _read_12(state):
+    def _read_control_history(state):
         return state, state[0][12]
 
-    def _write_13(state, value):
+    def _write_condition_history(state, value):
         values, valid = state
         return values[:13] + (value,) + values[14:], valid.at[13].set(True)
 
-    def _read_13(state):
+    def _read_condition_history(state):
         return state, state[0][13]
 
-    def _write_14(state, value):
+    def _write_draw_index(state, value):
         values, valid = state
         valid = valid.at[jnp.array([51, 52])].set(False)
         return values[:14] + (value,) + values[15:], valid.at[14].set(True)
 
-    def _read_14(state):
+    def _read_draw_index(state):
         return state, state[0][14]
 
-    def _write_15(state, value):
+    def _write_window_index(state, value):
         values, valid = state
         return values[:15] + (value,) + values[16:], valid.at[15].set(True)
 
-    def _read_15(state):
+    def _read_window_index(state):
         return state, state[0][15]
 
-    def _write_16(state, value):
+    def _write_step_index(state, value):
         values, valid = state
         valid = valid.at[jnp.array([47])].set(False)
         return values[:16] + (value,) + values[17:], valid.at[16].set(True)
 
-    def _read_16(state):
+    def _read_step_index(state):
         return state, state[0][16]
 
-    def _write_17(state, value):
+    def _write_phase(state, value):
         values, valid = state
         valid = valid.at[jnp.array([30, 31, 32, 33, 34, 35, 46, 52])].set(False)
         return values[:17] + (value,) + values[18:], valid.at[17].set(True)
 
-    def _read_17(state):
+    def _read_phase(state):
         return state, state[0][17]
 
-    def _write_18(state, value):
+    def _write_position(state, value):
         values, valid = state
         valid = valid.at[jnp.array([39, 40, 50, 41, 44])].set(False)
         return values[:18] + (value,) + values[19:], valid.at[18].set(True)
 
-    def _read_18(state):
+    def _read_position(state):
         return state, state[0][18]
 
-    def _write_19(state, value):
+    def _write_gradient(state, value):
         values, valid = state
         valid = valid.at[jnp.array([50, 44])].set(False)
         return values[:19] + (value,) + values[20:], valid.at[19].set(True)
 
-    def _read_19(state):
+    def _read_gradient(state):
         return state, state[0][19]
 
-    def _write_20(state, value):
+    def _write_logdensity(state, value):
         values, valid = state
         return values[:20] + (value,) + values[21:], valid.at[20].set(True)
 
-    def _read_20(state):
+    def _read_logdensity(state):
         return state, state[0][20]
 
-    def _write_21(state, value):
+    def _write_divergent(state, value):
         values, valid = state
         return values[:21] + (value,) + values[22:], valid.at[21].set(True)
 
-    def _read_21(state):
+    def _read_divergent(state):
         return state, state[0][21]
 
-    def _write_22(state, value):
+    def _write_warmup_divergences(state, value):
         values, valid = state
         return values[:22] + (value,) + values[23:], valid.at[22].set(True)
 
-    def _read_22(state):
+    def _read_warmup_divergences(state):
         return state, state[0][22]
 
-    def _write_23(state, value):
+    def _write_sampling_divergences(state, value):
         values, valid = state
         valid = valid.at[jnp.array([52])].set(False)
         return values[:23] + (value,) + values[24:], valid.at[23].set(True)
 
-    def _read_23(state):
+    def _read_sampling_divergences(state):
         return state, state[0][23]
 
-    def _write_24(state, value):
+    def _write_step_size(state, value):
         values, valid = state
         valid = valid.at[jnp.array([37, 38, 52])].set(False)
         return values[:24] + (value,) + values[25:], valid.at[24].set(True)
 
-    def _read_24(state):
+    def _read_step_size(state):
         return state, state[0][24]
 
-    def _write_25(state, value):
+    def _write_inverse_mass(state, value):
         values, valid = state
         valid = valid.at[jnp.array([37, 38, 52])].set(False)
         return values[:25] + (value,) + values[26:], valid.at[25].set(True)
 
-    def _read_25(state):
+    def _read_inverse_mass(state):
         return state, state[0][25]
 
-    def _write_26(state, value):
+    def _write_window_condition(state, value):
         values, valid = state
         return values[:26] + (value,) + values[27:], valid.at[26].set(True)
 
-    def _read_26(state):
+    def _read_window_condition(state):
         return state, state[0][26]
 
-    def _write_27(state, value):
+    def _write_restart(state, value):
         values, valid = state
         return values[:27] + (value,) + values[28:], valid.at[27].set(True)
 
-    def _read_27(state):
+    def _read_restart(state):
         return state, state[0][27]
 
-    def _write_28(state, value):
+    def _write_restarts(state, value):
         values, valid = state
         return values[:28] + (value,) + values[29:], valid.at[28].set(True)
 
-    def _read_28(state):
+    def _read_restarts(state):
         return state, state[0][28]
 
-    def _write_29(state, value):
+    def _write_verdict(state, value):
         values, valid = state
         return values[:29] + (value,) + values[30:], valid.at[29].set(True)
 
-    def _read_29(state):
+    def _read_verdict(state):
         return state, state[0][29]
 
-    def _write_30(state, value):
+    def _write_warming(state, value):
         values, valid = state
         return values[:30] + (value,) + values[31:], valid.at[30].set(True)
 
-    def _read_30(state):
+    def _read_warming(state):
         def compute(state):
-            state, arg_1 = _read_17(state)
-            value = _kernel_12(arg_1)
+            state, phase = _read_phase(state)
+            value = _kernel_warming(phase)
             values, valid = state
             return values[:30] + (value,) + values[31:], valid.at[30].set(True)
         state = jax.lax.cond(state[1][30], lambda s: s, compute, state)
         return state, state[0][30]
 
-    def _write_31(state, value):
+    def _write_terminal(state, value):
         values, valid = state
         return values[:31] + (value,) + values[32:], valid.at[31].set(True)
 
-    def _read_31(state):
+    def _read_terminal(state):
         def compute(state):
-            state, arg_1 = _read_17(state)
-            value = _kernel_13(arg_1)
+            state, phase = _read_phase(state)
+            value = _kernel_terminal(phase)
             values, valid = state
             return values[:31] + (value,) + values[32:], valid.at[31].set(True)
         state = jax.lax.cond(state[1][31], lambda s: s, compute, state)
         return state, state[0][31]
 
-    def _write_32(state, value):
+    def _write_sampling(state, value):
         values, valid = state
         return values[:32] + (value,) + values[33:], valid.at[32].set(True)
 
-    def _read_32(state):
+    def _read_sampling(state):
         def compute(state):
-            state, arg_1 = _read_17(state)
-            value = _kernel_14(arg_1)
+            state, phase = _read_phase(state)
+            value = _kernel_sampling(phase)
             values, valid = state
             return values[:32] + (value,) + values[33:], valid.at[32].set(True)
         state = jax.lax.cond(state[1][32], lambda s: s, compute, state)
         return state, state[0][32]
 
-    def _write_33(state, value):
+    def _write_active(state, value):
         values, valid = state
         return values[:33] + (value,) + values[34:], valid.at[33].set(True)
 
-    def _read_33(state):
+    def _read_active(state):
         def compute(state):
-            state, arg_1 = _read_17(state)
-            value = _kernel_15(arg_1)
+            state, phase = _read_phase(state)
+            value = _kernel_active(phase)
             values, valid = state
             return values[:33] + (value,) + values[34:], valid.at[33].set(True)
         state = jax.lax.cond(state[1][33], lambda s: s, compute, state)
         return state, state[0][33]
 
-    def _write_34(state, value):
+    def _write_adapting(state, value):
         values, valid = state
         return values[:34] + (value,) + values[35:], valid.at[34].set(True)
 
-    def _read_34(state):
+    def _read_adapting(state):
         def compute(state):
-            state, arg_1 = _read_17(state)
-            value = _kernel_16(arg_1)
+            state, phase = _read_phase(state)
+            value = _kernel_adapting(phase)
             values, valid = state
             return values[:34] + (value,) + values[35:], valid.at[34].set(True)
         state = jax.lax.cond(state[1][34], lambda s: s, compute, state)
         return state, state[0][34]
 
-    def _write_35(state, value):
+    def _write_scoring(state, value):
         values, valid = state
         return values[:35] + (value,) + values[36:], valid.at[35].set(True)
 
-    def _read_35(state):
+    def _read_scoring(state):
         def compute(state):
-            state, arg_1 = _read_17(state)
-            value = _kernel_17(arg_1)
+            state, phase = _read_phase(state)
+            value = _kernel_scoring(phase)
             values, valid = state
             return values[:35] + (value,) + values[36:], valid.at[35].set(True)
         state = jax.lax.cond(state[1][35], lambda s: s, compute, state)
         return state, state[0][35]
 
-    def _write_36(state, value):
+    def _write_initial_position(state, value):
         values, valid = state
         valid = valid.at[jnp.array([37, 38, 52])].set(False)
         return values[:36] + (value,) + values[37:], valid.at[36].set(True)
 
-    def _read_36(state):
+    def _read_initial_position(state):
         def compute(state):
-            state, arg_1 = _read_1(state)
-            state, arg_2 = _read_2(state)
-            value = _kernel_18(arg_1, arg_2)
+            state, model_position = _read_model_position(state)
+            state, control = _read_control(state)
+            value = _kernel_initial_position(model_position, control)
             values, valid = state
             return values[:36] + (value,) + values[37:], valid.at[36].set(True)
         state = jax.lax.cond(state[1][36], lambda s: s, compute, state)
         return state, state[0][36]
 
-    def _write_37(state, value):
+    def _write_sampler_state(state, value):
         values, valid = state
         valid = valid.at[jnp.array([38, 52])].set(False)
         return values[:37] + (value,) + values[38:], valid.at[37].set(True)
 
-    def _read_37(state):
+    def _read_sampler_state(state):
         def compute(state):
-            state, arg_1 = _read_0(state)
-            state, arg_2 = _read_36(state)
-            state, arg_3 = _read_2(state)
-            state, arg_4 = _read_5(state)
-            state, arg_5 = _read_24(state)
-            state, arg_6 = _read_25(state)
-            value = _kernel_19(arg_1, arg_2, arg_3, arg_4, arg_5, arg_6)
+            state, key = _read_key(state)
+            state, initial_position = _read_initial_position(state)
+            state, control = _read_control(state)
+            state, window_length = _read_window_length(state)
+            state, step_size = _read_step_size(state)
+            state, inverse_mass = _read_inverse_mass(state)
+            value = _kernel_sampler_init(key, initial_position, control, window_length, step_size, inverse_mass)
             values, valid = state
             return values[:37] + (value,) + values[38:], valid.at[37].set(True)
         state = jax.lax.cond(state[1][37], lambda s: s, compute, state)
         return state, state[0][37]
 
-    def _write_38(state, value):
+    def _write_tuned(state, value):
         values, valid = state
         valid = valid.at[jnp.array([52])].set(False)
         return values[:38] + (value,) + values[39:], valid.at[38].set(True)
 
-    def _read_38(state):
+    def _read_tuned(state):
         def compute(state):
-            state, arg_1 = _read_37(state)
-            value = _kernel_5(arg_1)
+            state, sampler_state = _read_sampler_state(state)
+            value = _kernel_sampler_tuning(sampler_state)
             values, valid = state
             return values[:38] + (value,) + values[39:], valid.at[38].set(True)
         state = jax.lax.cond(state[1][38], lambda s: s, compute, state)
         return state, state[0][38]
 
-    def _write_39(state, value):
+    def _write_current_model(state, value):
         values, valid = state
         valid = valid.at[jnp.array([41, 44])].set(False)
         return values[:39] + (value,) + values[40:], valid.at[39].set(True)
 
-    def _read_39(state):
+    def _read_current_model(state):
         def compute(state):
-            state, arg_1 = _read_18(state)
-            state, arg_2 = _read_2(state)
-            value = _kernel_20(arg_1, arg_2)
+            state, position = _read_position(state)
+            state, control = _read_control(state)
+            value = _kernel_current_model(position, control)
             values, valid = state
             return values[:39] + (value,) + values[40:], valid.at[39].set(True)
         state = jax.lax.cond(state[1][39], lambda s: s, compute, state)
         return state, state[0][39]
 
-    def _write_40(state, value):
+    def _write_jacobian(state, value):
         values, valid = state
         return values[:40] + (value,) + values[41:], valid.at[40].set(True)
 
-    def _read_40(state):
+    def _read_jacobian(state):
         def compute(state):
-            state, arg_1 = _read_18(state)
-            state, arg_2 = _read_2(state)
-            value = _kernel_21(arg_1, arg_2)
+            state, position = _read_position(state)
+            state, control = _read_control(state)
+            value = _kernel_jacobian(position, control)
             values, valid = state
             return values[:40] + (value,) + values[41:], valid.at[40].set(True)
         state = jax.lax.cond(state[1][40], lambda s: s, compute, state)
         return state, state[0][40]
 
-    def _write_41(state, value):
+    def _write_geometry(state, value):
         values, valid = state
         valid = valid.at[jnp.array([44])].set(False)
         return values[:41] + (value,) + values[42:], valid.at[41].set(True)
 
-    def _read_41(state):
+    def _read_geometry(state):
         def compute(state):
-            state, arg_1 = _read_39(state)
-            value = _kernel_22(arg_1)
+            state, current_model = _read_current_model(state)
+            value = _kernel_geometry(current_model)
             values, valid = state
             return values[:41] + (value,) + values[42:], valid.at[41].set(True)
         state = jax.lax.cond(state[1][41], lambda s: s, compute, state)
         return state, state[0][41]
 
-    def _write_42(state, value):
+    def _write_accumulator(state, value):
         values, valid = state
         valid = valid.at[jnp.array([45, 46, 44])].set(False)
         return values[:42] + (value,) + values[43:], valid.at[42].set(True)
 
-    def _read_42(state):
+    def _read_accumulator(state):
         def compute(state):
-            state, arg_1 = _read_2(state)
-            state, arg_2 = _read_4(state)
-            value = _kernel_23(arg_1, arg_2)
+            state, control = _read_control(state)
+            state, candidates = _read_candidates(state)
+            value = _kernel_accumulator(control, candidates)
             values, valid = state
             return values[:42] + (value,) + values[43:], valid.at[42].set(True)
         state = jax.lax.cond(state[1][42], lambda s: s, compute, state)
         return state, state[0][42]
 
-    def _write_43(state, value):
+    def _write_fresh_accumulator(state, value):
         values, valid = state
         return values[:43] + (value,) + values[44:], valid.at[43].set(True)
 
-    def _read_43(state):
+    def _read_fresh_accumulator(state):
         def compute(state):
-            state, arg_1 = _read_2(state)
-            state, arg_2 = _read_4(state)
-            value = _kernel_23(arg_1, arg_2)
+            state, control = _read_control(state)
+            state, candidates = _read_candidates(state)
+            value = _kernel_accumulator(control, candidates)
             values, valid = state
             return values[:43] + (value,) + values[44:], valid.at[43].set(True)
         state = jax.lax.cond(state[1][43], lambda s: s, compute, state)
         return state, state[0][43]
 
-    def _write_44(state, value):
+    def _write_updated_accumulator(state, value):
         values, valid = state
         return values[:44] + (value,) + values[45:], valid.at[44].set(True)
 
-    def _read_44(state):
+    def _read_updated_accumulator(state):
         def compute(state):
-            state, arg_1 = _read_42(state)
-            state, arg_2 = _read_18(state)
-            state, arg_3 = _read_19(state)
-            state, arg_4 = _read_2(state)
-            state, arg_5 = _read_41(state)
-            state, arg_6 = _read_3(state)
-            state, arg_7 = _read_4(state)
-            value = _kernel_24(arg_1, arg_2, arg_3, arg_4, arg_5, arg_6, arg_7)
+            state, accumulator = _read_accumulator(state)
+            state, position = _read_position(state)
+            state, gradient = _read_gradient(state)
+            state, control = _read_control(state)
+            state, geometry = _read_geometry(state)
+            state, indices = _read_indices(state)
+            state, candidates = _read_candidates(state)
+            value = _kernel_updated_accumulator(accumulator, position, gradient, control, geometry, indices, candidates)
             values, valid = state
             return values[:44] + (value,) + values[45:], valid.at[44].set(True)
         state = jax.lax.cond(state[1][44], lambda s: s, compute, state)
         return state, state[0][44]
 
-    def _write_45(state, value):
+    def _write_selected_control(state, value):
         values, valid = state
         valid = valid.at[jnp.array([46])].set(False)
         return values[:45] + (value,) + values[46:], valid.at[45].set(True)
 
-    def _read_45(state):
+    def _read_selected_control(state):
         def compute(state):
-            state, arg_1 = _read_42(state)
-            state, arg_2 = _read_2(state)
-            state, arg_3 = _read_4(state)
-            value = _kernel_25(arg_1, arg_2, arg_3)
+            state, accumulator = _read_accumulator(state)
+            state, control = _read_control(state)
+            state, candidates = _read_candidates(state)
+            value = _kernel_selected_control(accumulator, control, candidates)
             values, valid = state
             return values[:45] + (value,) + values[46:], valid.at[45].set(True)
         state = jax.lax.cond(state[1][45], lambda s: s, compute, state)
         return state, state[0][45]
 
-    def _write_46(state, value):
+    def _write_next_control(state, value):
         values, valid = state
         return values[:46] + (value,) + values[47:], valid.at[46].set(True)
 
-    def _read_46(state):
+    def _read_next_control(state):
         def compute(state):
-            state, arg_1 = _read_45(state)
-            state, arg_2 = _read_2(state)
-            state, arg_3 = _read_17(state)
-            state, arg_4 = _read_8(state)
-            value = _kernel_26(arg_1, arg_2, arg_3, arg_4)
+            state, selected_control = _read_selected_control(state)
+            state, control = _read_control(state)
+            state, phase = _read_phase(state)
+            state, adaptive = _read_adaptive(state)
+            value = _kernel_next_control(selected_control, control, phase, adaptive)
             values, valid = state
             return values[:46] + (value,) + values[47:], valid.at[46].set(True)
         state = jax.lax.cond(state[1][46], lambda s: s, compute, state)
         return state, state[0][46]
 
-    def _write_47(state, value):
+    def _write_window_end(state, value):
         values, valid = state
         return values[:47] + (value,) + values[48:], valid.at[47].set(True)
 
-    def _read_47(state):
+    def _read_window_end(state):
         def compute(state):
-            state, arg_1 = _read_16(state)
-            state, arg_2 = _read_5(state)
-            value = _kernel_27(arg_1, arg_2)
+            state, step_index = _read_step_index(state)
+            state, window_length = _read_window_length(state)
+            value = _kernel_window_end(step_index, window_length)
             values, valid = state
             return values[:47] + (value,) + values[48:], valid.at[47].set(True)
         state = jax.lax.cond(state[1][47], lambda s: s, compute, state)
         return state, state[0][47]
 
-    def _write_48(state, value):
+    def _write_window_moments(state, value):
         values, valid = state
         valid = valid.at[jnp.array([50])].set(False)
         return values[:48] + (value,) + values[49:], valid.at[48].set(True)
 
-    def _read_48(state):
+    def _read_window_moments(state):
         def compute(state):
-            state, arg_1 = _read_1(state)
-            value = _kernel_28(arg_1)
+            state, model_position = _read_model_position(state)
+            value = _kernel_window_moments(model_position)
             values, valid = state
             return values[:48] + (value,) + values[49:], valid.at[48].set(True)
         state = jax.lax.cond(state[1][48], lambda s: s, compute, state)
         return state, state[0][48]
 
-    def _write_49(state, value):
+    def _write_fresh_moments(state, value):
         values, valid = state
         return values[:49] + (value,) + values[50:], valid.at[49].set(True)
 
-    def _read_49(state):
+    def _read_fresh_moments(state):
         def compute(state):
-            state, arg_1 = _read_1(state)
-            value = _kernel_28(arg_1)
+            state, model_position = _read_model_position(state)
+            value = _kernel_window_moments(model_position)
             values, valid = state
             return values[:49] + (value,) + values[50:], valid.at[49].set(True)
         state = jax.lax.cond(state[1][49], lambda s: s, compute, state)
         return state, state[0][49]
 
-    def _write_50(state, value):
+    def _write_updated_window_moments(state, value):
         values, valid = state
         return values[:50] + (value,) + values[51:], valid.at[50].set(True)
 
-    def _read_50(state):
+    def _read_updated_window_moments(state):
         def compute(state):
-            state, arg_1 = _read_48(state)
-            state, arg_2 = _read_18(state)
-            state, arg_3 = _read_19(state)
-            value = _kernel_29(arg_1, arg_2, arg_3)
+            state, window_moments = _read_window_moments(state)
+            state, position = _read_position(state)
+            state, gradient = _read_gradient(state)
+            value = _kernel_updated_window_moments(window_moments, position, gradient)
             values, valid = state
             return values[:50] + (value,) + values[51:], valid.at[50].set(True)
         state = jax.lax.cond(state[1][50], lambda s: s, compute, state)
         return state, state[0][50]
 
-    def _write_51(state, value):
+    def _write_mass(state, value):
         values, valid = state
         valid = valid.at[jnp.array([52])].set(False)
         return values[:51] + (value,) + values[52:], valid.at[51].set(True)
 
-    def _read_51(state):
+    def _read_mass(state):
         def compute(state):
-            state, arg_1 = _read_10(state)
-            state, arg_2 = _read_11(state)
-            state, arg_3 = _read_14(state)
-            value = _kernel_30(arg_1, arg_2, arg_3)
+            state, draws = _read_draws(state)
+            state, log_densities = _read_log_densities(state)
+            state, draw_index = _read_draw_index(state)
+            value = _kernel_mass(draws, log_densities, draw_index)
             values, valid = state
             return values[:51] + (value,) + values[52:], valid.at[51].set(True)
         state = jax.lax.cond(state[1][51], lambda s: s, compute, state)
         return state, state[0][51]
 
-    def _write_52(state, value):
+    def _write_summary(state, value):
         values, valid = state
         return values[:52] + (value,) + values[53:], valid.at[52].set(True)
 
-    def _read_52(state):
+    def _read_summary(state):
         def compute(state):
-            state, arg_1 = _read_17(state)
-            state, arg_2 = _read_38(state)
-            state, arg_3 = _read_23(state)
-            state, arg_4 = _read_14(state)
-            state, arg_5 = _read_51(state)
-            value = _kernel_31(arg_1, arg_2, arg_3, arg_4, arg_5)
+            state, phase = _read_phase(state)
+            state, tuned = _read_tuned(state)
+            state, sampling_divergences = _read_sampling_divergences(state)
+            state, draw_index = _read_draw_index(state)
+            state, mass = _read_mass(state)
+            value = _kernel_summary(phase, tuned, sampling_divergences, draw_index, mass)
             values, valid = state
             return values[:52] + (value,) + values[53:], valid.at[52].set(True)
         state = jax.lax.cond(state[1][52], lambda s: s, compute, state)
         return state, state[0][52]
-
-    def _instruction_2(state):
-        return state
-
-    def _instruction_5(state):
-        state, value = _read_43(state)
-        state = _write_42(state, value)
-        return state
-
-    def _instruction_6(state):
-        state, value = _read_49(state)
-        state = _write_48(state, value)
-        return state
-
-    def _instruction_9(state):
-        state, arg_1 = _read_0(state)
-        state, arg_2 = _read_37(state)
-        state, arg_3 = _read_2(state)
-        state, arg_4 = _read_34(state)
-        state, arg_5 = _read_47(state)
-        result = _kernel_1(arg_1, arg_2, arg_3, arg_4, arg_5)
-        state = _write_0(state, result[0])
-        state = _write_37(state, result[1])
-        state = _write_18(state, result[2])
-        state = _write_19(state, result[3])
-        state = _write_20(state, result[4])
-        state = _write_21(state, result[5])
-        state = (state[0], state[1].at[jnp.array([0, 37, 18, 19, 20, 21])].set(True))
-        return state
-
-    def _instruction_10(state):
-        return state
-
-    def _instruction_12(state):
-        state, arg_1 = _read_22(state)
-        state, arg_2 = _read_21(state)
-        result = _kernel_2(arg_1, arg_2)
-        state = _write_22(state, result)
-        state = (state[0], state[1].at[jnp.array([22])].set(True))
-        return state
-
-    def _instruction_13(state):
-        return state
-
-    def _instruction_11(state):
-        state, condition = _read_34(state)
-        state = jax.lax.cond(condition, _instruction_12, _instruction_13, state)
-        return state
-
-    def _instruction_16(state):
-        state, value = _read_44(state)
-        state = _write_42(state, value)
-        return state
-
-    def _instruction_17(state):
-        state, value = _read_50(state)
-        state = _write_48(state, value)
-        return state
-
-    def _instruction_15(state):
-        state = _instruction_16(state)
-        state = _instruction_17(state)
-        return state
-
-    def _instruction_18(state):
-        return state
-
-    def _instruction_14(state):
-        state, condition = _read_35(state)
-        state = jax.lax.cond(condition, _instruction_15, _instruction_18, state)
-        return state
-
-    def _instruction_20(state):
-        state, arg_1 = _read_10(state)
-        state, arg_2 = _read_11(state)
-        state, arg_3 = _read_14(state)
-        state, arg_4 = _read_23(state)
-        state, arg_5 = _read_39(state)
-        state, arg_6 = _read_20(state)
-        state, arg_7 = _read_40(state)
-        state, arg_8 = _read_21(state)
-        result = _kernel_3(arg_1, arg_2, arg_3, arg_4, arg_5, arg_6, arg_7, arg_8)
-        state = _write_10(state, result[0])
-        state = _write_11(state, result[1])
-        state = _write_14(state, result[2])
-        state = _write_23(state, result[3])
-        state = (state[0], state[1].at[jnp.array([10, 11, 14, 23])].set(True))
-        return state
-
-    def _instruction_21(state):
-        return state
-
-    def _instruction_19(state):
-        state, condition = _read_32(state)
-        state = jax.lax.cond(condition, _instruction_20, _instruction_21, state)
-        return state
-
-    def _instruction_8(state):
-        state = _instruction_9(state)
-        state = _instruction_10(state)
-        state = _instruction_11(state)
-        state = _instruction_14(state)
-        state = _instruction_19(state)
-        return state
-
-    def _instruction_7(state):
-        state, count = _read_5(state)
-        if not jnp.issubdtype(jnp.asarray(count).dtype, jnp.integer):
-            raise ValueError('repeat count must be a nonnegative integer')
-        jax.debug.callback(_check_count, count)
-        state = jax.lax.fori_loop(0, count, lambda i, s: _instruction_8(_write_16(s, i + 1)), state)
-        return state
-
-    def _instruction_24(state):
-        state, arg_1 = _read_48(state)
-        state, arg_2 = _read_25(state)
-        result = _kernel_4(arg_1, arg_2)
-        state = _write_26(state, result)
-        state = (state[0], state[1].at[jnp.array([26])].set(True))
-        return state
-
-    def _instruction_25(state):
-        state, arg_1 = _read_37(state)
-        result = _kernel_5(arg_1)
-        state = _write_24(state, result[0])
-        state = _write_25(state, result[1])
-        state = (state[0], state[1].at[jnp.array([24, 25])].set(True))
-        return state
-
-    def _instruction_26(state):
-        state, arg_1 = _read_15(state)
-        state, arg_2 = _read_26(state)
-        state, arg_3 = _read_8(state)
-        state, arg_4 = _read_7(state)
-        state, arg_5 = _read_9(state)
-        state, arg_6 = _read_13(state)
-        result = _kernel_6(arg_1, arg_2, arg_3, arg_4, arg_5, arg_6)
-        state = _write_17(state, result[0])
-        state = _write_15(state, result[1])
-        state = _write_13(state, result[2])
-        state = (state[0], state[1].at[jnp.array([17, 15, 13])].set(True))
-        return state
-
-    def _instruction_27(state):
-        state, arg_1 = _read_12(state)
-        state, arg_2 = _read_46(state)
-        state, arg_3 = _read_15(state)
-        result = _kernel_7(arg_1, arg_2, arg_3)
-        state = _write_12(state, result)
-        state = (state[0], state[1].at[jnp.array([12])].set(True))
-        return state
-
-    def _instruction_28(state):
-        state, value_1 = _read_39(state)
-        state, value_2 = _read_46(state)
-        state = _write_1(state, value_1)
-        state = _write_2(state, value_2)
-        state = (state[0], state[1].at[jnp.array([1, 2])].set(True))
-        return state
-
-    def _instruction_23(state):
-        state = _instruction_24(state)
-        state = _instruction_25(state)
-        state = _instruction_26(state)
-        state = _instruction_27(state)
-        state = _instruction_28(state)
-        return state
-
-    def _instruction_30(state):
-        state, arg_1 = _read_6(state)
-        result = _kernel_8(arg_1)
-        state = _write_17(state, result)
-        state = (state[0], state[1].at[jnp.array([17])].set(True))
-        return state
-
-    def _instruction_33(state):
-        state, arg_1 = _read_48(state)
-        state, arg_2 = _read_38(state)
-        result = _kernel_9(arg_1, arg_2)
-        state = _write_26(state, result)
-        state = (state[0], state[1].at[jnp.array([26])].set(True))
-        return state
-
-    def _instruction_34(state):
-        state, arg_1 = _read_14(state)
-        state, arg_2 = _read_6(state)
-        state, arg_3 = _read_26(state)
-        state, arg_4 = _read_8(state)
-        state, arg_5 = _read_9(state)
-        result = _kernel_10(arg_1, arg_2, arg_3, arg_4, arg_5)
-        state = _write_17(state, result[0])
-        state = _write_27(state, result[1])
-        state = (state[0], state[1].at[jnp.array([17, 27])].set(True))
-        return state
-
-    def _instruction_37(state):
-        state, arg_1 = _read_37(state)
-        result = _kernel_5(arg_1)
-        state = _write_24(state, result[0])
-        state = _write_25(state, result[1])
-        state = (state[0], state[1].at[jnp.array([24, 25])].set(True))
-        return state
-
-    def _instruction_38(state):
-        state, arg_1 = _read_15(state)
-        state, arg_2 = _read_26(state)
-        state, arg_3 = _read_7(state)
-        state, arg_4 = _read_13(state)
-        state, arg_5 = _read_28(state)
-        result = _kernel_11(arg_1, arg_2, arg_3, arg_4, arg_5)
-        state = _write_17(state, result[0])
-        state = _write_15(state, result[1])
-        state = _write_13(state, result[2])
-        state = _write_28(state, result[3])
-        state = _write_14(state, result[4])
-        state = _write_23(state, result[5])
-        state = (state[0], state[1].at[jnp.array([17, 15, 13, 28, 14, 23])].set(True))
-        return state
-
-    def _instruction_39(state):
-        state, arg_1 = _read_12(state)
-        state, arg_2 = _read_45(state)
-        state, arg_3 = _read_15(state)
-        result = _kernel_7(arg_1, arg_2, arg_3)
-        state = _write_12(state, result)
-        state = (state[0], state[1].at[jnp.array([12])].set(True))
-        return state
-
-    def _instruction_40(state):
-        state, value_1 = _read_39(state)
-        state, value_2 = _read_45(state)
-        state = _write_1(state, value_1)
-        state = _write_2(state, value_2)
-        state = (state[0], state[1].at[jnp.array([1, 2])].set(True))
-        return state
-
-    def _instruction_41(state):
-        return state
-
-    def _instruction_36(state):
-        state = _instruction_37(state)
-        state = _instruction_38(state)
-        state = _instruction_39(state)
-        state = _instruction_40(state)
-        state = _instruction_41(state)
-        return state
-
-    def _instruction_42(state):
-        return state
-
-    def _instruction_35(state):
-        state, condition = _read_27(state)
-        state = jax.lax.cond(condition, _instruction_36, _instruction_42, state)
-        return state
-
-    def _instruction_32(state):
-        state = _instruction_33(state)
-        state = _instruction_34(state)
-        state = _instruction_35(state)
-        return state
-
-    def _instruction_43(state):
-        return state
-
-    def _instruction_31(state):
-        state, condition = _read_32(state)
-        state = jax.lax.cond(condition, _instruction_32, _instruction_43, state)
-        return state
-
-    def _instruction_29(state):
-        state, condition = _read_31(state)
-        state = jax.lax.cond(condition, _instruction_30, _instruction_31, state)
-        return state
-
-    def _instruction_22(state):
-        state, condition = _read_30(state)
-        state = jax.lax.cond(condition, _instruction_23, _instruction_29, state)
-        return state
-
-    def _instruction_4(state):
-        state = _instruction_5(state)
-        state = _instruction_6(state)
-        state = _instruction_7(state)
-        state = _instruction_22(state)
-        return state
-
-    def _instruction_44(state):
-        return state
-
-    def _instruction_3(state):
-        state, condition = _read_33(state)
-        state = jax.lax.cond(condition, _instruction_4, _instruction_44, state)
-        return state
-
-    def _instruction_1(state):
-        state = _instruction_2(state)
-        state = _instruction_3(state)
-        return state
-
-    def run(state):
-        return _instruction_1(state)
 
     PHASES = ["warming", "terminal", "sampling", "completed", "exhausted"]
     STATUSES = ["running", "awaiting_reference", "admitted", "stuck_divergence", "stuck_stepsize", "stuck_low_mass", "unconverged", "unfinished"]
@@ -2395,10 +2258,10 @@ def bind(**bindings):
             raise ValueError(f'min_completed must lie in 1:{chains}')
 
     def _judge_quorum(carry, settle):
-        states, summaries = jax.vmap(_read_52)(carry.states)
-        verdicts, admitted, active = _kernel_32(
+        states, summaries = jax.vmap(_read_summary)(carry.states)
+        verdicts, admitted, active = _kernel_admission(
             summaries, states[0][29], jnp.asarray(settle), carry.thresholds)
-        states = jax.vmap(_write_29)(states, verdicts)
+        states = jax.vmap(_write_verdict)(states, verdicts)
         return carry._replace(states=states, admitted=admitted, active=active, pending=jnp.asarray(False))
 
     def _settle_quorum(carry):
@@ -2442,8 +2305,8 @@ def bind(**bindings):
             lambda c: judge_quorum(round_quorum(c)), carry)
         return carry.states
 
-    READERS = tuple([_read_0, _read_1, _read_2, _read_3, _read_4, _read_5, _read_6, _read_7, _read_8, _read_9, _read_10, _read_11, _read_12, _read_13, _read_14, _read_15, _read_16, _read_17, _read_18, _read_19, _read_20, _read_21, _read_22, _read_23, _read_24, _read_25, _read_26, _read_27, _read_28, _read_29, _read_30, _read_31, _read_32, _read_33, _read_34, _read_35, _read_36, _read_37, _read_38, _read_39, _read_40, _read_41, _read_42, _read_43, _read_44, _read_45, _read_46, _read_47, _read_48, _read_49, _read_50, _read_51, _read_52])
-    WRITERS = tuple([_write_0, _write_1, _write_2, _write_3, _write_4, _write_5, _write_6, _write_7, _write_8, _write_9, _write_10, _write_11, _write_12, _write_13, _write_14, _write_15, _write_16, _write_17, _write_18, _write_19, _write_20, _write_21, _write_22, _write_23, _write_24, _write_25, _write_26, _write_27, _write_28, _write_29, _write_30, _write_31, _write_32, _write_33, _write_34, _write_35, _write_36, _write_37, _write_38, _write_39, _write_40, _write_41, _write_42, _write_43, _write_44, _write_45, _write_46, _write_47, _write_48, _write_49, _write_50, _write_51, _write_52])
+    READERS = tuple([_read_key, _read_model_position, _read_control, _read_indices, _read_candidates, _read_window_length, _read_n_draws, _read_max_windows, _read_adaptive, _read_variance_cond_target, _read_draws, _read_log_densities, _read_control_history, _read_condition_history, _read_draw_index, _read_window_index, _read_step_index, _read_phase, _read_position, _read_gradient, _read_logdensity, _read_divergent, _read_warmup_divergences, _read_sampling_divergences, _read_step_size, _read_inverse_mass, _read_window_condition, _read_restart, _read_restarts, _read_verdict, _read_warming, _read_terminal, _read_sampling, _read_active, _read_adapting, _read_scoring, _read_initial_position, _read_sampler_state, _read_tuned, _read_current_model, _read_jacobian, _read_geometry, _read_accumulator, _read_fresh_accumulator, _read_updated_accumulator, _read_selected_control, _read_next_control, _read_window_end, _read_window_moments, _read_fresh_moments, _read_updated_window_moments, _read_mass, _read_summary])
+    WRITERS = tuple([_write_key, _write_model_position, _write_control, _write_indices, _write_candidates, _write_window_length, _write_n_draws, _write_max_windows, _write_adaptive, _write_variance_cond_target, _write_draws, _write_log_densities, _write_control_history, _write_condition_history, _write_draw_index, _write_window_index, _write_step_index, _write_phase, _write_position, _write_gradient, _write_logdensity, _write_divergent, _write_warmup_divergences, _write_sampling_divergences, _write_step_size, _write_inverse_mass, _write_window_condition, _write_restart, _write_restarts, _write_verdict, _write_warming, _write_terminal, _write_sampling, _write_active, _write_adapting, _write_scoring, _write_initial_position, _write_sampler_state, _write_tuned, _write_current_model, _write_jacobian, _write_geometry, _write_accumulator, _write_fresh_accumulator, _write_updated_accumulator, _write_selected_control, _write_next_control, _write_window_end, _write_window_moments, _write_fresh_moments, _write_updated_window_moments, _write_mass, _write_summary])
 
     return SimpleNamespace(initialize=initialize, run=run, READERS=READERS, WRITERS=WRITERS, QUANTITIES=QUANTITIES, run_quorum=run_quorum, begin_quorum=begin_quorum, advance_quorum=advance_quorum, round_quorum=round_quorum, judge_quorum=judge_quorum, PHASES=PHASES, STATUSES=STATUSES)
 

@@ -19,6 +19,91 @@ function ordered_bytes(ws, out, oracle::F, args::T) where {F,T}
     @allocated transition!(ws, out, oracle; inputs=args)
 end
 
+@kernel momentum_step(p, dt, g) = begin
+    updated = p .+ dt .* g
+end
+@kernel scalar_sum(a,b) = begin
+    total = a + b
+end
+@kernel eager_root(x, choose) = begin
+    root = sqrt(x)
+    result = if choose
+        root
+    else
+        x
+    end
+end
+@kernel pointwise_root(x) = begin
+    result = sqrt.(x)
+end
+select_control(selected,control,keep) = keep ? control : selected
+@kernel selected_control(selected,control,keep) = begin
+    result = select_control(selected,control,keep)
+end
+
+@testset "The native driver executes named state arithmetic" begin
+    kick = PureKernel(momentum_step;have=(:p,:dt,:g),want=:updated)
+    names = (:momentum,:dt,:gradient,:momentum_buffer)
+    graph = sources(names...)
+    method = R.ResolvedMethod(graph,names,(:momentum,:momentum_buffer),
+        sequence(R.ResolvedCall((:momentum,),kick,(:momentum,:dt,:gradient))))
+    p,g = [1.0,2.0],[4.0,8.0]
+    ws = prepare_julia(method,(momentum=p,dt=0.25,gradient=g,momentum_buffer=11))
+    source = string(julia_expr(ws))
+    @test occursin("momentum .+ dt .* gradient",source)
+    @test isempty(ws.kernels)
+    @test !occursin("quantity_",source)
+    out,args = (similar(p),nothing),(p,0.25,g,11)
+    @test transition!(ws,out,nothing;inputs=args) == ([2.0,4.0],11)
+    @test p == [1.0,2.0]
+    @test ordered_bytes(ws,out,nothing,args) == 0
+
+    # A user quantity can shadow a compiler argument and two distinct field
+    # names can have the same spelling after conversion to Julia identifiers.
+    keys = (:ws,Symbol("a-b"),:a_b)
+    scalar = PureKernel(scalar_sum;have=(:a,:b),want=:total)
+    method = R.ResolvedMethod(sources(keys...),keys,keys,
+        sequence(R.ResolvedCall((:ws,),scalar,(Symbol("a-b"),:a_b))))
+    ws = prepare_julia(method,NamedTuple{keys}((0,2,5)))
+    @test transition!(ws,(nothing,nothing,nothing),nothing,0,2,5) == (7,2,5)
+
+    choose = PureKernel(selected_control;have=(:selected,:control,:keep),want=:result)
+    inputs = (:selected,:control,:keep)
+    method = R.ResolvedMethod(sources(inputs...,:result),inputs,(:result,),
+        sequence(R.ResolvedCall((:result,),choose,inputs)))
+    ws = prepare_julia(method,(selected=g,control=p,keep=true,result=p))
+    @test occursin("select_control",string(julia_expr(ws)))
+    @test isempty(ws.kernels)
+    @test only(transition!(ws,(similar(p),),nothing,g,p,true)) == p
+end
+
+@testset "native arithmetic preserves exceptions and publishes only completed updates" begin
+    cut = PureKernel(eager_root;have=(:x,:choose),want=:result)
+    inputs = (:x,:choose)
+    method = R.ResolvedMethod(sources(:x,:choose,:result),inputs,(:result,),
+        sequence(R.ResolvedCall((:result,),cut,inputs)))
+    ws = prepare_julia(method,(x=4.0,choose=true,result=0.0))
+    @test_throws DomainError transition!(ws,(nothing,),nothing,-1.0,false)
+    @test transition!(ws,(nothing,),nothing,4.0,false) == (4.0,)
+
+    # The observer retains the current value of a workspace-owned array so
+    # a partial assignment would be visible even though the transition threw.
+    observed = Ref(Float64[])
+    observe = box(:observe,x -> (observed[] = x; true))
+    root = PureKernel(pointwise_root;have=(:x,),want=:result)
+    method = R.ResolvedMethod(sources(:input,:x,:seen),(:input,),(:x,),
+        sequence(R.ResolvedPublish((:x,),(:input,)),R.ResolvedCall((:seen,),observe,(:x,)),
+                 R.ResolvedCall((:x,),root,(:x,))))
+    bad,good = [4.0,-1.0],[4.0,9.0]
+    ws = prepare_julia(method,(input=good,x=good,seen=true))
+    out = (fill(-10.0,2),)
+    @test_throws DomainError transition!(ws,out,nothing,bad)
+    @test observed[] == bad == [4.0,-1.0]
+    @test out == ([-10.0,-10.0],)
+    @test transition!(ws,out,nothing,good) == ([2.0,3.0],)
+    @test warmbytes(ws, out, nothing, (good,)) == 0
+end
+
 @testset "peeled repeat captures count and publishes the correct exit" begin
     graph = sources(:n,:i,:x,:mark)
     record = R.ResolvedCall((:x,), box(:visit, (x,i) -> 10x+i), (:x,:i))
@@ -75,7 +160,7 @@ end
     q = [1.,2.,5.]
     examples = (;q,a=q,b=q,c=q)
     ws1, ws2 = prepare_julia(method, examples), prepare_julia(method, examples)
-    @test ws1.kernels[1] !== ws2.kernels[1]
+    @test !isempty(ws1.banks) && all(a !== b for (a,b) in zip(ws1.banks,ws2.banks))
     outs() = ntuple(_ -> similar(q), 4)
     out1, out2 = outs(), outs()
     @test transition!(ws1, out1, nothing, q) == (q .+ 1,q,q .+ 2,q)

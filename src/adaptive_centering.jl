@@ -162,14 +162,8 @@ end
 # A converged adaptive chain keeps its controls, as WarmupHMC re-selects only at
 # windows that restart. A fixed schedule selects at every window.
 @traceable function _choose_control(selected, control, phase, adaptive)
-    result = copy(control)
-    if phase == 1
-        result = copy(selected)
-    end
-    if !adaptive
-        result = copy(selected)
-    end
-    result
+    use_selected = (phase == 1) | !adaptive
+    copy(use_selected ? selected : control)
 end
 @kernel _next_control(selected, control, phase, adaptive) = begin
     next = _choose_control(selected, control, phase, adaptive)

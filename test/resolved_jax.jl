@@ -93,9 +93,28 @@ import ReactiveKernelMethods as RKM
     indexed = RKM.ResolvedMethod(graph, (:position,:i,:cached), (:position,:previous),
         seq(call((:previous,), RKM._ReadSlice{2}(0), (:position,:i)),
             call((:position,), RKM._ReplaceSlice{2}(0), (:position,:i,:cached))))
+    # Arbitrary graph names survive the public ABI. Python locals must
+    # also leave imported modules and the float literal constructor in scope.
+    odd_names = (:class, Symbol("x-y"), :x_y, :x_y_2, :jnp, Symbol("line\nbreak"), :__debug__, :float)
+    odd_graph = MethodGraph(Quantity.(collect(odd_names)))
+    collision = RKM.ResolvedMethod(odd_graph, odd_names, odd_names,
+        seq(call((:x_y,), add, (Symbol("x-y"), :x_y)),
+            publish((:jnp, Symbol("line\nbreak")), (Symbol("line\nbreak"), :jnp)),
+            RKM.ResolvedConst(:float, -Inf)))
+    simple = RKM.ResolvedMethod(graph, (:position, :one), (:total,),
+        seq(call((:total,), add, (:position, :one))))
+    simple_source = jax_source(simple)
+    @test occursin("def transition(position, one):", simple_source)
+    @test occursin("total = jnp.asarray(position + one, dtype=jnp.int32)", simple_source)
+    add64 = PureKernel(resolved_add; have=(:a, :b), want=:sum, types=(a=Float64, b=Float64))
+    precision = RKM.ResolvedMethod(graph, (:position, :one), (:total,),
+        seq(call((:total,), add64, (:position, :one))))
+    keyword_callback = BlackBoxKernel(:class; native=NativeBinding(-), jax=JAXBinding("resolved_jax", "class"))
+    foreign_keyword = RKM.ResolvedMethod(graph, (:position,), (:total,),
+        seq(call((:total,), keyword_callback, (:position,))))
     mktempdir() do dir
-        programs = (; while_program, nested, branch_program, repeat_program, peeled, single,
-            replace_slot, bool_count, empty_program, indexed)
+        programs = (; precision, foreign_keyword, while_program, nested, branch_program, repeat_program, peeled, single,
+            replace_slot, bool_count, empty_program, indexed, collision)
         for (name, program) in pairs(programs)
             source = jax_source(program)
             @test !occursin("_read_", source)

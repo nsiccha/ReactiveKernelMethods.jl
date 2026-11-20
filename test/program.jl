@@ -19,6 +19,9 @@
     assign!(state, :count, -1)
     @test_throws ArgumentError run!(state, method)
     source = jax_source(method)
+    @test occursin("def run(state):", source)
+    @test occursin("state, count = _read_count(state)", source)
+    @test !occursin("_instruction_", source)
     mkpath(joinpath(@__DIR__, "generated"))
     write(joinpath(@__DIR__, "generated", "method_fixture.py"), source)
 end

@@ -9,6 +9,11 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.10
+
+- Preserve sampler field names in generated Julia and JAX transitions. The prepared Julia driver emits supported scalar equations and in-place broadcasts directly. JAX emits supported array equations inside its conditionals and loops. Model callbacks retain their bindings.
+- Emit stateful warm-up updates in execution order with named field reads, writes and loop bodies.
+
 ## 0.1.9
 
 - Compile a reactive phase point and its separate update methods with `compile_state_transition`. Use `using ReactiveKernelMethods: @kernel` for the stateful forms. Pure phase points use the ReactiveKernels graph, including its choice of producer for each quantity.
