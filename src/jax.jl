@@ -146,7 +146,7 @@ function _emit_kernel(out, op::_IndexedStorage{D}, id; rk_options...) where D
 end
 function _emit_kernel(out, kernel::PureKernel, id; rk_options...)
     source = ReactiveKernels.jax_source(kernel.spec; have=kernel.have, want=kernel.want,
-        types=kernel.types, rk_options...)
+        types=_port_types(kernel.types), rk_options...)
     text = sprint(io -> write(io, source))
     println(out, "def _build_kernel_$id():")
     for line in split(text, '\n')

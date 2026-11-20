@@ -11,13 +11,35 @@ mutable struct MethodSource
     index::Dict{Symbol,Int}
     groups::NamedTuple
     predicates::Dict{Symbol,Any}
+    layouts::Union{Nothing,_SourceLayouts}
 end
 function MethodSource(types; quantities=Quantity[], groups=(;))
     qs = collect(Quantity, quantities)
     MethodSource(Dict{Symbol,Any}(pairs(types)), qs, Dict(q.name=>i for (i,q) in enumerate(qs)),
-        groups, Dict{Symbol,Any}())
+        groups, Dict{Symbol,Any}(), nothing)
 end
-method_graph(s::MethodSource) = MethodGraph(s.quantities; implicit=s.predicates)
+"""
+    MethodSource(; inputs, hints=(;), quantities=Quantity[], groups=(;))
+
+Use physical input values as shape and type exemplars. Supply an exemplar in
+`hints` for an opaque result whose layout the method cannot derive.
+"""
+function MethodSource(; inputs::NamedTuple, hints::NamedTuple=(;), quantities=Quantity[], groups=(;))
+    s = MethodSource((;); quantities,groups)
+    s.layouts = _SourceLayouts(Dict{Symbol,Any}(), _LayoutRule[])
+    for (n,value) in pairs(inputs)
+        _source_slot(s,n)
+        _record_layout!(s,n,value)
+    end
+    for (n,value) in pairs(hints)
+        _record_layout!(s,n,value)
+    end
+    s
+end
+function method_graph(s::MethodSource)
+    _resolve_layouts!(s)
+    MethodGraph(s.quantities; implicit=s.predicates)
+end
 
 function _source_slot(s, n::Symbol)
     get!(s.index,n) do
@@ -32,9 +54,14 @@ _source_names(s, ns::Tuple) = Tuple(v for n in ns for v in _source_names(s,n))
 function _source_recipe(s, derived, dest, kernel, inputs)
     outputs = _source_names(s,dest)
     deps = _source_names(s,inputs)
-    if kernel isa PureKernel && isnothing(kernel.types) && all(n -> haskey(s.types,n),deps)
-        types = NamedTuple{kernel.have}(map(n -> s.types[n],deps))
+    if kernel isa PureKernel && isnothing(kernel.types) && (!isnothing(s.layouts) || all(n -> haskey(s.types,n),deps))
+        types = _source_ports(s, kernel.have, deps)
         kernel = PureKernel(kernel.spec, kernel.prepared, kernel.have, kernel.want, types)
+    end
+    if kernel isa _IndexedStorage && !isnothing(s.layouts)
+        _layout_rule!(s,outputs,deps) do args
+            _slice_example(kernel,args...)
+        end
     end
     if derived
         name = only(outputs)
@@ -46,14 +73,38 @@ function _source_recipe(s, derived, dest, kernel, inputs)
     Transition(outputs,kernel,deps)
 end
 
-function _source_math(s, derived, dest, spec, ports, names, want)
-    types = NamedTuple{ports}(map(n->get(s.types,n,Any),names))
+function _source_ports(s, ports, names)
+    if !isnothing(s.layouts) && any(n -> !haskey(s.types,n),names)
+        return _SourcePorts(s.types,ports,names)
+    end
+    NamedTuple{ports}(map(n -> get(s.types,n,Any),names))
+end
+
+function _source_math(s, derived, dest, spec, ports, names, want, expressions, author)
+    types = _source_ports(s,ports,names)
+    if !isnothing(s.layouts)
+        _layout_rule!(s,_source_names(s,dest),names) do args
+            env = NamedTuple{ports}(args)
+            results = map(x -> _layout_expr(x,env,author), expressions)
+            length(results) == 1 ? only(results) : results
+        end
+    end
     _source_recipe(s,derived,dest,PureKernel(spec; have=ports,want,types),names)
 end
 
-function _source_copy(s,dest,src)
+function _source_copy(s,dest,src, tuple_expression=nothing)
     lhs,rhs = _source_names(s,dest),_source_names(s,src)
-    length(lhs)==length(rhs) || throw(DimensionMismatch("method tuple assignment"))
+    if length(lhs) != length(rhs)
+        if !isnothing(s.layouts) && !isnothing(tuple_expression)
+            return tuple_expression()
+        end
+        throw(DimensionMismatch("method tuple assignment"))
+    end
+    if !isnothing(s.layouts)
+        for (out,input) in zip(lhs,rhs)
+            _layout_rule!(only,s,(out,),(input,))
+        end
+    end
     length(lhs)==1 ? Assign(only(lhs),only(rhs)) : Publish(lhs,rhs)
 end
 
@@ -98,7 +149,8 @@ function _src_math(ctx,dest,rhs,derived,line)
     spec = Expr(:macrocall, GlobalRef(ReactiveKernels,Symbol("@kernel")),line,
         Expr(:(=), Expr(:call,gensym(:equation),ports...),Expr(:block,line,eqs...)))
     want = length(wants)==1 ? only(wants) : Tuple(wants)
-    _src_call(:_source_math,ctx,derived,dest,spec,QuoteNode(Tuple(ports)),Expr(:tuple,names...),QuoteNode(want))
+    _src_call(:_source_math,ctx,derived,dest,spec,QuoteNode(Tuple(ports)),Expr(:tuple,names...),QuoteNode(want),
+        QuoteNode(Tuple(last(eq.args) for eq in eqs)), Expr(:macrocall,GlobalRef(Base,Symbol("@__MODULE__")),line))
 end
 
 # An index selecting a whole row/column has a storage lowering on both
@@ -140,16 +192,38 @@ function _src_assignment(ctx,lhs,rhs,derived,line)
         return _src_call(:_source_recipe,ctx,derived,dest,kernel,Expr(:tuple,_src_name.(rhs.args[2:end])...))
     end
     if !derived
-        _src_isname(rhs) && return _src_call(:_source_copy,ctx,dest,_src_name(rhs))
-        rhs isa Union{Bool,Int,Float64} && return _src_call(:SetValue,_src_call(:_source_slot,ctx,dest),rhs)
+        if _src_isname(rhs)
+            copy = _src_call(:_source_copy,ctx,dest,_src_name(rhs))
+            if Meta.isexpr(lhs,:tuple) != Meta.isexpr(rhs,:tuple)
+                # A group expands into separate slots. An ordinary tuple-valued
+                # quantity is packed or unpacked by one pure RK expression.
+                push!(copy.args, Expr(:->,Expr(:tuple),_src_math(ctx,dest,rhs,false,line)))
+            end
+            return copy
+        end
+        rhs isa Union{Bool,Int,Float64} && return _src_call(:_source_literal,ctx,dest,rhs)
     end
     _src_math(ctx,dest,rhs,derived,line)
+end
+
+function _source_literal(s,n,value)
+    isnothing(s.layouts) || _record_layout!(s,n,value)
+    SetValue(_source_slot(s,n),value)
+end
+function _source_index(s,n,count)
+    if !isnothing(s.layouts)
+        _layout_rule!(s,(n,),(count,)) do args
+            one(eltype(1:only(args)))
+        end
+    end
+    _source_slot(s,n)
 end
 
 function _source_predicate(s)
     n=Symbol("#condition",length(s.predicates)+1)
     s.predicates[n]=false
     s.types[n]=Bool
+    isnothing(s.layouts) || _record_layout!(s,n,false)
     n
 end
 function _src_steps(ctx,x,line; derived=false)
@@ -200,7 +274,7 @@ function _src_steps(ctx,x,line; derived=false)
         index,range=it.args
         Meta.isexpr(range,:call,3) && range.args[1] === :(:) && range.args[2]===1 ||
             throw(ArgumentError("method loops count over 1:count"))
-        idx=index===:_ ? nothing : _src_call(:_source_slot,ctx,_src_name(index))
+        idx=index===:_ ? nothing : _src_call(:_source_index,ctx,_src_name(index),_src_name(range.args[3]))
         return _src_call(:Repeat,_src_call(:_source_slot,ctx,_src_name(range.args[3])),_src_steps(ctx,body,line),idx)
     end
     throw(ArgumentError("unsupported method statement: $x"))
