@@ -31,7 +31,7 @@ def test_while(module, dtype):
         "limit", "position", "cached", "one", "k", "previous", "seen")
     assert bound.OUTPUTS == module.OUTPUTS == (
         "position", "cached", "k", "previous", "marker", "running", "seen")
-    integer = jnp.int64
+    integer = jnp.int32  # The RK addition must retain the counter width with x64 enabled.
     q = jnp.array([0.25, -0.5], dtype=dtype)
     cache = jnp.array([2., 3.], dtype=dtype)
     previous = jnp.zeros_like(q)
@@ -76,8 +76,8 @@ def test_nested(module):
     rounds = jnp.int32([2, 3])
     positions = jnp.float32([[0, 0], [1, 0]])  # first component identifies a lane
     delta = jnp.float32([0, 1])
-    args = (schedule, rounds, positions, delta, jnp.int64(1), jnp.int64(0),
-            jnp.int64(0), delta, jnp.int64(-1))
+    args = (schedule, rounds, positions, delta, jnp.int32(1), jnp.int32(0),
+            jnp.int32(0), delta, jnp.int32(-1))
     axes = (0, 0, 0, None, None, None, None, None, None)
     visits = []
 

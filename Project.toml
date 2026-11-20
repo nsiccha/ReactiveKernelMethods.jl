@@ -14,7 +14,7 @@ SpecialFunctions = "276daf66-3868-5448-9aa4-cd146d93841b"
 
 [sources]
 MutatingFunctions = {url = "https://github.com/nsiccha/MutatingFunctions.jl.git", rev = "02eb981b9770e767f47a7fda287fcbfb9531d587"}
-ReactiveKernels = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "19c8b139418a47149bae930a0cb5911f2a193388"}
+ReactiveKernels = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "453b61cbb5de98ff4e71f0bfe89957a20e5a287f"}
 
 [compat]
 BayesianRegressionModels = "0.2.332"
@@ -22,7 +22,7 @@ LinearAlgebra = "1"
 LogDensityProblems = "2"
 MutatingFunctions = "0.1"
 Random = "1"
-ReactiveKernels = "0.1.297"
+ReactiveKernels = "0.1.333"
 RuntimeGeneratedFunctions = "0.5"
 SpecialFunctions = "2"
 WarmupHMC = "0.3.2"

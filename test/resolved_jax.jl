@@ -8,7 +8,8 @@ import ReactiveKernelMethods as RKM
         sum = a + b
     end
     add = PureKernel(resolved_add; have=(:a, :b), want=:sum,
-        types=(a=Int64, b=Int64))
+        types=(a=Int32, b=Int32))
+    @test invoke_kernel(add, Int32(1), Int32(2)) === Int32(3)
     foreign(name, f, target) = BlackBoxKernel(name; native=NativeBinding(f),
         jax=JAXBinding("jax.numpy", target))
     less = foreign(:less, <, "less")
