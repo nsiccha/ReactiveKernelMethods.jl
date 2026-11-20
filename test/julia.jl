@@ -206,6 +206,20 @@ end
     w2 = setup((q,c) -> error("fallback B"))
     @test typeof(w1) === typeof(w2)
     @test w1.driver === w2.driver && isempty(w1.kernels) && isempty(w2.kernels)
+    x = [2.,3.]
+    out = (nothing, similar(x))
+    good!(g,q,c) = (g .= c .* q; sum(g))
+    bad!(g,q,c) = (fill!(g, NaN); error("target failed"))
+    bound = bind_julia_oracle(w1, good!)
+    @test typeof(bound) === typeof(bind_julia_oracle(w2,bad!))
+    @test transition!(w1,out,bound,x,2.) == (10., [4.,6.])
+    @test warmbytes(w1,out,bound,(x,2.)) == 0
+    @test_throws ErrorException transition!(w1,out,bind_julia_oracle(w1,bad!),x,2.)
+    @test out[2] == [4.,6.]
+    @test_throws TypeError transition!(w1,out,bind_julia_oracle(w1,(args...)->1f0),x,2.)
+    @test transition!(w1,out,bound,view(x,2:-1:1),3.) == (15.,[9.,6.])
+    @test w1.oracle_frames[1].args === w1.oracle_frames[1].scratch
+    @test w1.oracle_frames[1] !== w2.oracle_frames[1]
 end
 
 @testset "keyed momentum fills caller storage for diagonal and dense metrics" begin
