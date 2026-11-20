@@ -216,8 +216,8 @@ function reactive_nuts_method(; value_and_gradient, rule=:dynamichmc, metric=:di
     body = @steps ctx begin
         @derived begin
             eval = $value_and_gradient(position, control)
-            logdensity = k.value(eval)
-            gradient = k.gradient(eval)
+            logdensity = eval[1]
+            gradient = eval[2]
             velocity = k.velocity(inverse_mass, momentum)
             drift_velocity = k.drift_velocity(inverse_mass, momentum)
             kinetic = dot(velocity, momentum) / 2
