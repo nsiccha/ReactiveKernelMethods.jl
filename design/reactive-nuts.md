@@ -1,7 +1,7 @@
 # Reactive NUTS: one formulation, two emissions
 
-Revision 2, 2026-11-20. The method interface below incorporates independent
-resolver, Julia and JAX review. The pre-test loop is implemented and tested.
+Revision 3, 2026-11-20. The construction and execution interfaces below
+describe the integrated candidate. Section 6 gives its acceptance criteria.
 
 ## 0. Authority, goal and scope
 
@@ -56,7 +56,7 @@ this repository is private); more samplers; Reactant.
   named next samplers. Nothing here may be NUTS-specific in the method
   language, the resolver or the emitters.
 
-## 1. What exists today
+## 1. Package responsibilities and starting point
 
 ReactiveKernels (RK) owns the pure calculation at a given set of inputs.
 An RK graph can react to a replacement input by invalidating its cached
@@ -74,7 +74,9 @@ continue to supply the same RK graph independently of the sampler. A
 missing operation on a pure graph is an RK upstream issue. An operation
 whose meaning depends on earlier method writes belongs to RKM.
 
-| File | What it has | Limit for this work |
+The initial design used RKM 0.1.5 as its baseline.
+
+| File at baseline | Existing behavior | Limit for this work |
 |---|---|---|
 | `src/state.jl` | `Quantity`, `MethodGraph`, `MethodState` with `read!` / `assign!` and run-time validity bits | Values are a `Vector{Any}`; every read checks a flag |
 | `src/program.jl` | Instructions `Materialize`, `Assign`, `Transition`, `Sequence`, `Repeat`, `Publish`, `SetValue`, `Choose`; interpreter `run!` | No while loop |
@@ -84,7 +86,7 @@ whose meaning depends on earlier method writes belongs to RKM.
 
 Measured on JAX 0.12.0.1: `jax.vmap` of such a read contains no `cond`; the
 recipe's operations run unconditionally and `select_n` picks the result. With
-chains batched, a gradient read through today's emitter would therefore be
+chains batched, a gradient read through the baseline emitter would therefore be
 computed on every read, valid or not.
 
 Earlier measurement of the same lever natively (brief `v3reac` of
@@ -95,23 +97,18 @@ the same sampler with its leaf compiled to a straight-line schedule about
 
 ## 2. The method language: additions
 
-Only what the new work needs, and nothing sampler-specific.
-
 - **`While(condition::Symbol, body)`.** Runs `body` while the Boolean quantity
   `condition` reads true. The condition is read before every iteration,
   including the first. Interpreter: a plain loop. JAX: `lax.while_loop`.
   Julia emission: `while`.
-- **Sub-methods.** A method fragment with its own quantities that a larger
-  method splices in under a name prefix (a leapfrog step, a NUTS transition).
-  This is how one integrator serves several samplers. It is a construction-time
-  facility; the resolver sees one flat tree.
-- **Array quantities with indexed assignment.** Checkpoint storage is a
-  `depth × d` matrix quantity updated one row at a time. The update is a pure
-  kernel taking the matrix and returning the matrix; emitters may implement it
-  in place when the old value is dead (section 5.2).
-
-Open for review: whether `Choose` needs a value-level counterpart (`select`)
-so that cheap branches emit as `jnp.where` instead of `lax.cond`.
+- **Method fragments.** Julia functions build ordinary instruction sequences.
+  For example, `_nuts_subtree` includes the sequence returned by
+  `_nuts_leapfrog`. The resolver sees the assembled instruction tree.
+- **Indexed storage.** A read or replacement names the array axis and index
+  origin. A checkpoint update publishes a matrix with one row replaced.
+  Julia can write just that row in an exclusively owned buffer. JAX lowers
+  the same operation to an indexed update. RK computes the numerical values
+  written to checkpoint and leaf arrays.
 
 ## 3. The resolver: validity decided at emission time
 
@@ -375,9 +372,12 @@ A per-target binding with three modes:
 
 ### 5.1 JAX
 
-- One pure function per method entry:
-  `transition(key, state, control, step_size, inverse_mass) → (state, info)`,
-  written for one chain and batched by the caller with `jax.vmap`.
+- A generated module exposes `transition(*ordered_inputs)` and the tuples
+  `INPUTS` and `OUTPUTS`. For NUTS, `bind_nuts` supplies the entry
+  `step(key, position, logdensity, gradient, step_size, inverse_mass, control)`.
+  It returns the retained state and trajectory diagnostics as a dictionary.
+  The reference adapter packs those values into the BlackJAX state and info
+  types. A caller can batch the step with `jax.vmap`.
 - `Loop` → `lax.while_loop` or `lax.fori_loop` with a tuple of the carried
   quantities; `If` → `lax.cond` over the merged quantities; pure kernels are
   emitted by ReactiveKernels (`jax_source`), black boxes are imported.
@@ -391,9 +391,11 @@ A per-target binding with three modes:
 
 ### 5.2 Julia
 
-- Emitted Julia source: a workspace struct with one concretely typed slot per
-  carried array quantity, and a `transition!(workspace, …)` function of plain
-  loops. Scalars are locals.
+- `prepare_julia(program, prototypes; gradient=:eval)` creates the driver and
+  workspace-owned storage. Inspect the generated loops with
+  `julia_expr(workspace)`. For repeated calls, prepare a named input template
+  once and pack new entry values with `resolved_inputs(template, updates)`.
+  Run `transition!(workspace, destinations, oracle!; inputs=args)`.
 - Treat all inputs and previously published values as borrowed. RK prepared
   nonallocating kernels can return an input or a buffer reused by the next
   call. Consume a temporary immediately or copy it into the private
@@ -401,15 +403,12 @@ A per-target binding with three modes:
   parallel copies and overlapping row writes preserve all old RHS values.
   A slot swap or in-place row update needs exclusive ownership. Write final
   arrays into caller-provided destinations with explicit lifetime semantics.
-- The gradient binding is `logdensity_and_gradient!(g, q, control) → ℓ`.
-  Structure the emitted code as a thin driver that calls the gradient, plus
-  concretely typed helpers for everything else. Then whichever boundary the
-  later precompile work chooses (specialising only the driver on the gradient's
-  type, or a typed function pointer such as FunctionWrappers), "everything
-  else" is already independent of the gradient's type. Do not decide that
-  boundary now; do not make the helpers depend on the gradient's type.
-- Zero allocations per transition after the first call, checked with
-  `@allocated`.
+- The driver calls `ℓ = oracle!(g, q, control)`. It can use different concrete
+  oracles with the same prepared workspace. A separate precompilation study
+  will measure the cost of changing the oracle in a fresh Julia process.
+- The native allocation check measures the complete warm transition with a
+  destination-filling oracle, both stopping policies, both metric shapes and
+  leaf recording on and off. See `benchmark/nuts/workspace.jl`.
 
 ## 6. Oracles and acceptance
 
@@ -473,18 +472,17 @@ Design review in parallel with A to C, by independent reviewers:
    later precompile work will need from it;
 3. the JAX emission: batched control flow, what stays cheap under `vmap`.
 
-## 8. Open questions
+## 8. Choices in the integrated implementation
 
-- Is the loop rule of 3.1 the right normal form, or should the method author
-  state loop invariants explicitly and have the resolver check them?
-- Should sub-methods be first-class in the resolved program, so that emitted
-  Julia has one compiled helper per sub-method (smaller code, better for the
-  precompile follow-up), or always inlined?
-- Dense and structured metrics in the first version, or diagonal only?
-- Float32 on the Julia side: needed now, or JAX only?
-- Does the user want the stopping rule switchable at run time in emitted
-  kernels, or fixed at emission (smaller code)? Default here: fixed at
-  emission.
+The resolver infers the loop carries. For a cold legacy warm-up entry where
+the validity of a demanded quantity still depends on the incoming path, it
+reports the quantity and program point during resolution. The runtime
+interpreter continues to support these entries.
+
+The method constructor fixes the stopping rule, diagonal or dense metric,
+Float32 or Float64 scalar kernels, and optional leaf recording. Position,
+cached target values, controls, step size and inverse mass are entry values.
+The compilation mechanism for future samplers remains a separate decision.
 
 ## 9. Sources read for this draft
 
