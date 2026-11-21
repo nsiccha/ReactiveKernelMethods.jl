@@ -42,10 +42,26 @@ def main(directory):
     spec = importlib.util.spec_from_file_location("warmuphmc_case", directory / "method.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    scales = jnp.asarray(case["scales"])
+    if case.get("model", "gaussian") == "one_cell":
+        y, sigma = case["y"], case["sigma"]
 
-    def value_and_gradient(q, control):
-        return -jnp.sum((q / scales) ** 2) / 2, -q / scales ** 2
+        # The native target's own formulas (test/warmuphmc_targets.jl), so both
+        # sides round alike; automatic differentiation would round differently.
+        def value_and_gradient(q, control):
+            c = control[0]
+            s = jnp.exp(-c * q[2])
+            z = (q[0] - c * q[1]) * s
+            mu, log_tau = q[1], q[2]
+            r = y - mu - jnp.exp(log_tau) * z
+            value = -(z * z + mu * mu + log_tau * log_tau) / 2 - r * r / (2 * sigma * sigma)
+            g = jnp.stack([-z + r * jnp.exp(log_tau) / sigma ** 2, -mu + r / sigma ** 2,
+                           -log_tau + r * jnp.exp(log_tau) * z / sigma ** 2])
+            return value - c * log_tau, jnp.stack([g[0] * s, g[1] - c * s * g[0], g[2] - c * z * g[0] - c])
+    else:
+        scales = jnp.asarray(case["scales"])
+
+        def value_and_gradient(q, control):
+            return -jnp.sum((q / scales) ** 2) / 2, -q / scales ** 2
 
     method = module.bind(value_and_gradient=value_and_gradient)
     states = [method.initialize(**{n: value(v) for n, v in chain.items()}) for chain in case["initial"]]
@@ -62,7 +78,7 @@ def main(directory):
     run, judge = jax.jit(method.round_quorum), jax.jit(judge)
     carry = jax.jit(method.begin_quorum, static_argnums=1)(batch, case["min_completed"], thresholds)
     rounds = 0
-    while not bool(carry.finished):
+    while not bool(carry.finished) and rounds < case["rounds"]:
         carry = run(carry)
         host = jax.device_get(carry.states)
         block = trace_block(module, host)
@@ -97,7 +113,9 @@ def main(directory):
     largest = sorted(worst.items(), key=lambda kv: -kv[1])[:8]
     print("largest scaled deviations:", ", ".join(f"{n} {e:.1e}" for n, e in largest))
     if failures:
-        raise AssertionError(f"{len(failures)} of {checked} carried values differ: {failures[:20]}")
+        by_chain = {c: sum(1 for f in failures if f[0] == c) for c in sorted({f[0] for f in failures})}
+        raise AssertionError(f"{len(failures)} of {checked} carried values differ (by chain {by_chain}): "
+                             f"{failures[:20]}")
     print(f"{checked} carried values of {len(case['final'])} chains agree with the native run")
 
 

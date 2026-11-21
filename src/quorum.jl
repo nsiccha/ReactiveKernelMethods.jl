@@ -21,9 +21,13 @@ struct QuorumMethod
     synchronize_when::Union{Nothing,Symbol}
     # Exemplars of every quantity, for a method authored from input exemplars.
     prototypes::Union{Nothing,NamedTuple}
+    # A per-chain step between rounds, run on each chain whose Boolean
+    # `between_when` holds after its round (the warm-up's centring transport).
+    between::Union{Nothing,MethodInstruction}
+    between_when::Union{Nothing,Symbol}
     function QuorumMethod(method::MethodSpec, admission::PureKernel; summary::Symbol,
             verdict::Symbol, phases, statuses, synchronize=nothing, synchronize_when=nothing,
-            prototypes=nothing)
+            prototypes=nothing, between=nothing, between_when=nothing)
         _require_quantity(method.graph, summary)
         _require_quantity(method.graph, verdict)
         method.graph.quantities[method.graph.index[verdict]].kernel === nothing ||
@@ -36,8 +40,12 @@ struct QuorumMethod
         elseif synchronize_when !== nothing
             throw(ArgumentError("synchronize_when requires a synchronization transition"))
         end
+        isnothing(between) == isnothing(between_when) ||
+            throw(ArgumentError("a between-rounds step needs its condition, and the condition its step"))
+        isnothing(between_when) || _require_quantity(method.graph, between_when)
+        between isa MethodSpec && (between = between.body)
         new(method, admission, summary, verdict, collect(String, phases), collect(String, statuses),
-            synchronize, synchronize_when, prototypes)
+            synchronize, synchronize_when, prototypes, between, between_when)
     end
 end
 
@@ -117,12 +125,16 @@ function advance!(carry::QuorumState, max_rounds::Integer=typemax(Int))
     for _ in 1:max_rounds
         carry.finished && break
         foreach(s -> _run!(s, carry.method.method.body), carry.states)
+        foreach(s -> _between!(s, carry.method), carry.states)
         _synchronize!(carry.states, carry.method)
         carry.rounds += 1
         _settle!(_judge!(carry, false))
     end
     carry
 end
+
+_between!(state, q::QuorumMethod) =
+    isnothing(q.between) || !read!(state, q.between_when) ? state : (_run!(state, q.between); state)
 
 function _synchronize!(states, q)
     sync = q.synchronize

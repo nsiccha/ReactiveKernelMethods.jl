@@ -94,6 +94,25 @@ class LaneExecutables:
         def read(states, names):
             return {n: jax.vmap(lambda s: module.READERS[index(n)](s)[1])(states) for n in names}
 
+        # The method's between-rounds step (the warm-up's centring transport),
+        # for the lanes whose flag is set: `take` names BETWEEN lanes (repeats
+        # pad it) and only the first `count` are written back.
+        self.between_flag = None
+        if getattr(module, "BETWEEN_WHEN", None) is not None:
+            self.between_flag = quantities[module.BETWEEN_WHEN]
+
+            def between(stacked, fit, states, take, count):
+                chosen = jax.tree.map(lambda x: x[take], states)
+                moved = jax.vmap(lambda f, s: bundle.bind(gather(stacked, f)).between(s))(fit[take], chosen)
+                keep = jnp.arange(take.shape[0]) < count
+                def put(x, y):
+                    rows = jnp.where(keep, take, x.shape[0])     # out of range: dropped
+                    if jax.dtypes.issubdtype(x.dtype, jax.dtypes.prng_key):
+                        data = jax.random.key_data(x).at[rows].set(jax.random.key_data(y), mode="drop")
+                        return jax.random.wrap_key_data(data, impl=jax.random.key_impl(x))
+                    return x.at[rows].set(y, mode="drop")
+                return jax.tree.map(put, states, moved)
+
         # Lane states are large (the halo): every operation that returns them
         # updates them in place, so the card never holds two copies.
         self.start = jax.jit(start, donate_argnums=1)
@@ -103,6 +122,13 @@ class LaneExecutables:
         self.admit = jax.jit(admit, static_argnums=2)
         self.read = jax.jit(read, static_argnums=1)
         self.verdicts = jax.jit(jax.vmap(module.WRITERS[index("verdict")]), donate_argnums=0)
+        if self.between_flag is not None:
+            self.between = jax.jit(between, donate_argnums=2, compiler_options=options)
+
+
+# Lanes whose between-rounds step runs together: one compilation, and a group
+# costs about what one lane does on a GPU.
+BETWEEN = 8
 
 
 def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, store, on_round=None):
@@ -170,6 +196,15 @@ def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, s
     while not np.all(settled):
         t0 = time.perf_counter()
         states = jax.block_until_ready(run_round(stacked, jnp.asarray(lane_fit), states, evaluations))
+        if executables.between_flag is not None:
+            flag = executables.between_flag
+            pending = np.flatnonzero(np.asarray(jax.device_get(executables.read(states, (flag,))[flag])) & busy)
+            for start in range(0, len(pending), BETWEEN):
+                chunk = pending[start:start + BETWEEN]
+                take = np.concatenate([chunk, np.full(BETWEEN - len(chunk), chunk[0])])
+                states = executables.between(stacked, jnp.asarray(lane_fit), states, jnp.asarray(take),
+                                             jnp.asarray(len(chunk)))
+            jax.block_until_ready(states)
         timing["device"] += time.perf_counter() - t0
         rounds += 1
         t0 = time.perf_counter()
@@ -235,7 +270,8 @@ def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, s
         # Release lanes whose chain ended or whose fit settled, with each chain's report.
         release = busy & ((fields["phase"] >= 4) | settled[lane_fit])
         if np.any(release):
-            report = {k: np.asarray(v) for k, v in jax.device_get(executables.read(states, _REPORT)).items()}
+            names = _REPORT + tuple(n for n in _CENTRING_REPORT if n in bundle.module.QUANTITIES)
+            report = {k: np.asarray(v) for k, v in jax.device_get(executables.read(states, names)).items()}
             for l in np.flatnonzero(release):
                 f, c = lane_fit[l], lane_chain[l]
                 done[f, c] = True
@@ -263,9 +299,15 @@ def _verdict_report(module, verdict):
                 reference_log_mass=_reference(verdict[2]), reference_log_mass_se=_reference(verdict[3]))
 
 
+# Reported when the method carries them: the warm-up's centring controls and
+# how many centring updates it accepted and rejected.
+_CENTRING_REPORT = ("control", "centering_updates", "centering_rejections")
+
+
 def _chain_report(module, report, lane, verdict):
-    return dict(
-        _verdict_report(module, verdict), phase=module.PHASES[int(report["phase"][lane]) - 1],
+    centring = {n: (report[n][lane].tolist() if n == "control" else int(report[n][lane]))
+                for n in _CENTRING_REPORT if n in report}
+    return dict(_verdict_report(module, verdict), **centring, phase=module.PHASES[int(report["phase"][lane]) - 1],
         windows=int(report["window_index"][lane]), retained_draws=int(report["draw_index"][lane]),
         restarts=int(report["restarts"][lane]), gate_restarts=int(report["gate_restarts"][lane]),
         warmup_divergences=int(report["warmup_divergences"][lane]),

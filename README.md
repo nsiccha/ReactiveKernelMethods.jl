@@ -346,6 +346,13 @@ running sums of the leaves picked in the current window, restarted at every
 window end, which picks the same leaves and differs from WarmupHMC only when
 a window picks more or fewer than `recording_target` of them.
 
+With centring cells, `warmuphmc_prototype(...; centering=:adapt, indices)`
+adapts their controls as WarmupHMC does (`nonlinear_adapt = true`), from every
+good NUTS leaf. A restarting window selects the controls, and a changed control
+moves the halo and the current point into the new frame. The move runs
+between rounds: `run_fits` lanes call the method's `between` step for the
+chains that need it, since the move costs one target evaluation per halo row.
+
 ## BRM integration
 
 Load BayesianRegressionModels and call `brm_centering_kernels(rk)` on an RKBRMI
@@ -639,6 +646,10 @@ julia --startup-file=no --project=test test/warmuphmc_emit.jl /new/replay-case
 kb-jax-python test/warmuphmc_jax.py /new/replay-case
 julia --startup-file=no --project=test test/warmuphmc_emit.jl /new/online-case online
 kb-jax-python test/warmuphmc_jax.py /new/online-case
+julia --startup-file=no --project=test test/warmuphmc_emit.jl /new/centring-case centring
+kb-jax-python test/warmuphmc_jax.py /new/centring-case
+julia --startup-file=no --project=test test/warmuphmc_bundle.jl /new/one-cell-bundle centring
+kb-jax-python test/warmuphmc_lanes.py /new/one-cell-bundle /new/centring-lanes
 julia --startup-file=no --project=test test/warmuphmc_bundle.jl /new/gaussian-bundle
 kb-jax-python test/warmuphmc_lanes.py /new/gaussian-bundle /new/lane-output
 kb-jax-python test/warmuphmc_pathfinder.py /new/targets.json
