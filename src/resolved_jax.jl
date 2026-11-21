@@ -387,7 +387,12 @@ retain the original quantity names, with distinct locals for overlapping scopes.
 external targets with `bind(**bindings)`. Transitions support `jax.jit` and
 `jax.vmap`; each branch and loop carry must preserve its pytree and dtypes.
 """
-function jax_source(program::ResolvedMethod; float_type=Float64)
+jax_source(program::ResolvedMethod; float_type=Float64) =
+    _bound_jax_module(_resolved_jax_body(program; float_type), ["transition","INPUTS","OUTPUTS"])
+
+# The module body of a resolved program, before `bind` wraps it; a resolved
+# quorum module composes two of them.
+function _resolved_jax_body(program::ResolvedMethod; float_type=Float64)
     e = _ResolvedJAX(program.graph, float_type)
     inputs = map(n -> e.names[n], program.inputs)
     body=IOBuffer()
@@ -439,5 +444,5 @@ def _repeat_count(value):
     e.enable_x64 && println(out,"jax.config.update(\"jax_enable_x64\", True)\n")
     any(k -> k isa BlackBoxKernel, keys(e.callees)) && println(out,"callbacks = SimpleNamespace()")
     write(out, take!(e.helpers))
-    _bound_jax_module(String(take!(out)), ["transition","INPUTS","OUTPUTS"])
+    String(take!(out))
 end

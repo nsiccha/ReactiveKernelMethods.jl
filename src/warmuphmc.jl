@@ -1,0 +1,532 @@
+# WarmupHMC's adaptive warm-up (WarmupHMC 0.3.14, `adaptive_warmup_mcmc`) as one
+# reactive state composed with the reactive NUTS tree. The metric is WarmupHMC's
+# `:diagonal` candidate, and centring controls stay as given (WarmupHMC with
+# `nonlinear_adapt = false`). design/warmuphmc-jax.md maps every step to its
+# WarmupHMC and DynamicHMC source.
+
+# Phase codes of one chain; the quorum's admission reads codes 4 and 5.
+const WARMUPHMC_PHASES = ("warming", "initializing", "sampling", "completed", "exhausted")
+
+# Per-coordinate spread of the halo from its shifted running sums: corrected
+# standard deviations of positions and gradients, and the gradient mean.
+@traceable function _halo_spreads(n, sum_q, sum_qq, sum_g, sum_gg, i)
+    T = eltype(sum_q)
+    k = convert(T, n)
+    s1 = convert(T, NaN)
+    s2 = convert(T, NaN)
+    if n > 1
+        vq = (sum_qq[i] - sum_q[i] * sum_q[i] / k) / (k - 1)
+        vg = (sum_gg[i] - sum_g[i] * sum_g[i] / k) / (k - 1)
+        s1 = sqrt(max(vq, zero(T)))
+        s2 = sqrt(max(vg, zero(T)))
+    end
+    return s1, s2
+end
+
+# WarmupHMC's restart test (`_halo_restart_scales!`, `_linear_restart_condition`):
+# in the frame of the active diagonal metric each coordinate's scale is
+# sqrt(sd(q) / sd(g)); the condition is the largest over the smallest scale,
+# and Inf when any scale is not finite and positive.
+@traceable function _halo_condition_value(n, sum_q, sum_qq, sum_g, sum_gg, inverse_mass)
+    T = eltype(sum_q)
+    lo = convert(T, Inf)
+    hi = zero(T)
+    bad = false
+    for i in eachindex(inverse_mass)
+        spreads = _halo_spreads(n, sum_q, sum_qq, sum_g, sum_gg, i)
+        scale = sqrt(spreads[1] / spreads[2]) / sqrt(inverse_mass[i])
+        if isfinite(scale) & (scale > 0)
+            lo = min(lo, scale)
+            hi = max(hi, scale)
+        else
+            bad = true
+        end
+    end
+    ifelse(bad, convert(T, Inf), hi / lo)
+end
+@kernel _halo_condition(n, sum_q, sum_qq, sum_g, sum_gg, inverse_mass) = begin
+    condition = _halo_condition_value(n, sum_q, sum_qq, sum_g, sum_gg, inverse_mass)
+end
+
+# WarmupHMC's diagonal refit (`update_loss!(::Diagonal, …)` on the halo): the
+# scale sqrt(sd(q) / sd(g)) per coordinate; a constant gradient assumes a
+# Laplace scale, positions that never moved size the coordinate from the
+# gradient spread, and an unusable estimate keeps the previous scale.
+@traceable function _halo_refit_value(n, sum_q, sum_qq, sum_g, sum_gg, shift_g, inverse_mass)
+    T = eltype(sum_q)
+    result = copy(inverse_mass)
+    for i in eachindex(inverse_mass)
+        spreads = _halo_spreads(n, sum_q, sum_qq, sum_g, sum_gg, i)
+        s1 = spreads[1]
+        s2 = spreads[2]
+        old = sqrt(inverse_mass[i])
+        mean_g = shift_g[i] + sum_g[i] / convert(T, n)
+        scale = sqrt(s1 / s2)
+        if s1 == 0
+            scale = max(old, 1 / s2)
+        end
+        if s2 == 0
+            scale = sqrt(convert(T, 2)) / abs(mean_g)
+        end
+        usable = isfinite(scale) & (scale >= floatmin(T))
+        result[i] = ifelse(usable, scale * scale, inverse_mass[i])
+    end
+    result
+end
+@kernel _halo_refit(n, sum_q, sum_qq, sum_g, sum_gg, shift_g, inverse_mass) = begin
+    refit = _halo_refit_value(n, sum_q, sum_qq, sum_g, sum_gg, shift_g, inverse_mass)
+end
+
+# Summary row for the quorum: phase, step size, divergent fraction of the
+# retained draws, log mass, its standard error, whether the chain keeps draws.
+@traceable function _whmc_summary_value(phase, step_size, divergences, count, estimate)
+    T = eltype(estimate)
+    keeps = ifelse((phase == 4) | ((phase == 3) & (count > 0)), one(T), zero(T))
+    fraction = ifelse(count > 0, convert(T, divergences) / convert(T, max(count, 1)), zero(T))
+    [convert(T, phase), convert(T, step_size), fraction, estimate[1], estimate[2], keeps]
+end
+@kernel _whmc_summary(phase, step_size, divergences, count, estimate) = begin
+    summary = _whmc_summary_value(phase, step_size, divergences, count, estimate)
+end
+
+@kernel _whmc_chain(point, halo, left, key, chain_key, control, inverse_mass, step_size) = begin
+    active = phase <= 3
+    searching = (phase == 2) & !crossed & (search_iterations < max_search_iterations)
+    mass = stream_mass(sample_moments, density_sum, draw_index, mass_prefix, mass_prefix_count)
+    summary = summarize(phase, step_size, sampling_divergences, draw_index, mass)
+
+    # WarmupHMC's halo recorder (`record!` with `LimitedRecorder2`): one good
+    # leaf drawn uniformly per block of `thin` leaf visits, into a ring of
+    # `recording_target` rows. Running sums, shifted by the first column the
+    # ring took after it was emptied, follow every write.
+    halo_visit!(good) = begin
+        write = good & !halo_triggered
+        slot = halo_slot
+        occupied = slot <= halo_size
+        old_position = halo[slot].position
+        old_gradient = halo[slot].gradient
+        if write & (halo_size == 0)
+            halo_shift_q = point.position
+            halo_shift_g = point.gradient
+        end
+        add_q = ifelse.(write, point.position .- halo_shift_q, zero(halo_shift_q))
+        add_g = ifelse.(write, point.gradient .- halo_shift_g, zero(halo_shift_g))
+        drop_q = ifelse.(write & occupied, old_position .- halo_shift_q, zero(halo_shift_q))
+        drop_g = ifelse.(write & occupied, old_gradient .- halo_shift_g, zero(halo_shift_g))
+        halo_sum_q = halo_sum_q .+ add_q .- drop_q
+        halo_sum_qq = halo_sum_qq .+ add_q .* add_q .- drop_q .* drop_q
+        halo_sum_g = halo_sum_g .+ add_g .- drop_g
+        halo_sum_gg = halo_sum_gg .+ add_g .* add_g .- drop_g .* drop_g
+        kept_position = ifelse.(write, point.position, old_position)
+        kept_gradient = ifelse.(write, point.gradient, old_gradient)
+        halo[slot].position = kept_position
+        halo[slot].gradient = kept_gradient
+        if write
+            halo_written = true
+            halo_size = max(halo_size, slot)
+            halo_triggered = halo_uniform(key, n_states) <= 1 / (thin - halo_inner)
+        end
+        halo_inner += 1
+        if halo_inner == thin
+            if halo_written
+                halo_slot = 1 + mod(halo_slot, recording_target)
+            end
+            halo_inner = 0
+            halo_triggered = false
+            halo_written = false
+        end
+    end
+
+    observe_initial!() = begin
+        leaf_good = false
+        halo_visit!(leaf_good)
+    end
+    observe_leaf!() = begin
+        leaf_good = energy_error > good_leaf_threshold
+        halo_visit!(leaf_good)
+    end
+
+    # DynamicHMC's `find_initial_stepsize(InitialStepsizeSearch(), A)` with
+    # `local_log_acceptance_ratio`: one momentum draw, one leapfrog step per
+    # trial step size, doubling or halving from `initial_step_size` until the
+    # log acceptance ratio crosses `log_acceptance_threshold`.
+    trial_step!(trial) = begin
+        copy!!(point, left)
+        _leapfrog!(point; step_size=trial)
+        acceptance_ratio = hamiltonian_difference(search_energy, energy)
+    end
+    search_stepsize!() = begin
+        search_transition = 0
+        key = transition_key(chain_key, search_transition)
+        momentum0, tree_key = momentum_and_tree(key, point.position, inverse_mass)
+        point.momentum = momentum0
+        search_energy = energy
+        copy!!(left, point)
+        search_step = initial_step_size
+        trial_step!(search_step)
+        doubling_search = acceptance_ratio > log_acceptance_threshold
+        search_iterations = 0
+        crossed = false
+        while searching
+            search_step = ifelse(doubling_search, 2 * search_step, search_step / 2)
+            trial_step!(search_step)
+            crossed = ifelse(doubling_search, acceptance_ratio < log_acceptance_threshold,
+                acceptance_ratio > log_acceptance_threshold)
+            search_iterations += 1
+        end
+        copy!!(point, left)
+        step_size = search_step
+        initial_step = search_step
+        da_mu = log(oftype(search_step, 10)) + log(search_step)
+        da_m = 1
+        da_hbar = zero(search_step)
+        da_log_step = log(search_step)
+        da_log_step_bar = zero(search_step)
+        phase = ifelse(crossed, 1, 5)
+    end
+
+    record_draw!() = begin
+        if mapped
+            model_position, model_jacobian = to_model(point.position, control)
+        else
+            model_position = point.position
+            model_jacobian = zero(point.logdensity)
+        end
+        (draws, log_densities, trace_prefix, trace_divergent, trace_count, draw_index,
+            sampling_divergences, sample_moments, density_sum) =
+            record_stream(draws, log_densities, trace_prefix, trace_divergent, trace_count,
+                draw_index, n_draws, sampling_divergences, sample_moments, density_sum,
+                model_position, point.logdensity, model_jacobian, diverged)
+        phase = 3
+    end
+
+    # A restart (`_finish_outer_iteration!`): drop the epoch's draws, restart
+    # dual averaging from its averaged step size, refit the diagonal metric
+    # from the halo and empty the halo.
+    restart_epoch!() = begin
+        restarts += 1
+        draw_index = 0
+        sampling_divergences = 0
+        sample_moments = zero(sample_moments)
+        density_sum = zero(density_sum)
+        phase = 1
+        final_step = exp(da_log_step_bar)
+        da_mu = log(oftype(final_step, 10)) + log(final_step)
+        da_m = 1
+        da_hbar = zero(final_step)
+        da_log_step = log(final_step)
+        da_log_step_bar = zero(final_step)
+        step_size = exp(da_log_step)
+        epoch_transitions = 0
+        inverse_mass = halo_refit(halo_size, halo_sum_q, halo_sum_qq, halo_sum_g, halo_sum_gg,
+            halo_shift_g, inverse_mass)
+        halo_size = 0
+        halo_slot = 1
+        halo_inner = 0
+        halo_triggered = false
+        halo_written = false
+        halo_sum_q = zero(halo_sum_q)
+        halo_sum_qq = zero(halo_sum_qq)
+        halo_sum_g = zero(halo_sum_g)
+        halo_sum_gg = zero(halo_sum_gg)
+    end
+
+    finish_window!() = begin
+        finished = false
+        if draw_index >= n_draws
+            # WarmupHMC's divergence gate (`_divergence_gate!`).
+            gate = (sampling_divergences > max_divergent_fraction * draw_index) &
+                (gate_restarts < max_gate_restarts)
+            if gate
+                gate_restarts += 1
+                restart = true
+            else
+                finished = true
+                phase = 4
+            end
+        end
+        if !finished
+            window_budget = 2 * window_budget
+            thin = max(1, div(window_budget, recording_target))
+            if restart
+                restart_epoch!()
+            end
+            window_index += 1
+            window_evaluations = 0
+            if window_index >= max_windows
+                phase = 5
+            end
+        end
+    end
+
+    # One `run_outer_iteration!` transition with its step-size adaptation.
+    transition!() = begin
+        transitions += 1
+        epoch_transitions += 1
+        key = transition_key(chain_key, transitions)
+        step!()
+        evaluations += n_states
+        window_evaluations += n_states
+        if diverged
+            warmup_divergences += 1
+        end
+        if epoch_transitions < stepsize_adaptation_limit
+            da_m += 1
+            da_hbar += (target_acceptance - acceptance_rate - da_hbar) / (da_m + da_t0)
+            da_log_step = da_mu - sqrt(oftype(da_hbar, da_m)) / da_gamma * da_hbar
+            da_log_step_bar += oftype(da_hbar, da_m)^(-da_kappa) * (da_log_step - da_log_step_bar)
+            step_size = exp(da_log_step)
+        elseif epoch_transitions == stepsize_adaptation_limit
+            step_size = exp(da_log_step_bar)
+        else
+            record_draw!()
+        end
+        if window_evaluations >= window_budget
+            variance_cond = halo_condition(halo_size, halo_sum_q, halo_sum_qq, halo_sum_g,
+                halo_sum_gg, inverse_mass)
+            restart = variance_cond >= variance_cond_target
+        end
+        if (draw_index >= n_draws) | (window_evaluations >= window_budget)
+            finish_window!()
+        end
+    end
+
+    round!() = begin
+        trace_count = 0
+        trace_epoch = restarts
+        trace_start = draw_index
+        trace_transition_start = transitions
+        if phase == 2
+            search_stepsize!()
+        end
+        # The round's entry carries no target evaluation; evaluate it once here
+        # so that it is current at every transition of the loop.
+        round_logdensity = point.logdensity
+        round_gradient = point.gradient
+        for _ in 1:segment_length
+            if active
+                transition!()
+            end
+        end
+    end
+end
+
+# Per-transition keys and the halo's reservoir uniforms. Native keys are UInt64
+# seeds mixed by SplitMix64; JAX keys are raw PRNG keys folded with the counter.
+_whmc_transition_key(chain_key::UInt64, t) = _nuts_mix(chain_key + 0xd1b54a32d192ed03 * UInt64(t))
+_whmc_halo_uniform(key::UInt64, leaf) = _nuts_uniform(_nuts_mix(key + 0x5851f42d4c957f2d) + UInt64(leaf))
+
+# Replay: the chain key is a tape of every transition's variates (row t + 1 for
+# transition t, row 1 for the step-size search), and a transition key is its row
+# in NUTS's injected format plus the halo uniforms of its leaves.
+_whmc_replay_key(tapes, t) = (tapes[1][t + 1, :], tapes[2][t + 1, :], tapes[3][t + 1, :],
+    tapes[4][t + 1, :], tapes[5][t + 1, :])
+_whmc_replay_uniform(key, leaf) = key[5][leaf + 1]
+_whmc_replay_momentum(key, position, inverse_mass) = (key[1] ./ sqrt.(inverse_mass), key)
+
+"""
+    warmuphmc_randomness(mode=:native)
+
+The warm-up's random bindings: NUTS's four, the per-transition keys and the
+halo's reservoir uniforms. `:native` derives everything from a chain key (a
+UInt64 seed natively, a JAX PRNG key in JAX). `:replay` reads pre-drawn variates
+from a chain key that is a tape tuple (see [`warmuphmc_replay_tapes`](@ref)),
+the same on both targets.
+"""
+function warmuphmc_randomness(mode=:native)
+    if mode === :native
+        nuts = nuts_randomness(:native)
+        key, uniform = (_whmc_transition_key, "transition_key"), (_whmc_halo_uniform, "halo_uniform")
+    elseif mode === :replay
+        injected = nuts_randomness(:injected)
+        nuts = (; momentum_and_tree=BlackBoxKernel(:momentum_and_tree; native=NativeBinding(_whmc_replay_momentum),
+                jax=JAXBinding("rkm_warmuphmc", "replay_momentum")),
+            doubling=BlackBoxKernel(:doubling; native=injected.doubling.native,
+                jax=JAXBinding("rkm_warmuphmc", "replay_doubling")),
+            injected.choose_leaf, injected.choose_doubling)
+        key, uniform = (_whmc_replay_key, "replay_transition_key"), (_whmc_replay_uniform, "replay_halo_uniform")
+    else
+        throw(ArgumentError("unknown warm-up randomness mode $mode"))
+    end
+    (; nuts..., transition_key=BlackBoxKernel(:transition_key; native=NativeBinding(key[1]),
+            jax=JAXBinding("rkm_warmuphmc", key[2])),
+       halo_uniform=BlackBoxKernel(:halo_uniform; native=NativeBinding(uniform[1]),
+            jax=JAXBinding("rkm_warmuphmc", uniform[2])))
+end
+
+"""
+    warmuphmc_replay_tapes(rng, T, dimension, transitions; max_tree_depth=10)
+
+Variates for `transitions` transitions and the step-size search: standard
+normal momenta (divided by the current metric's `sqrt.(inverse_mass)` when
+drawn), direction bits, NUTS's leaf and doubling uniforms and the
+halo's uniforms. Use with `warmuphmc_randomness(:replay)`.
+"""
+function warmuphmc_replay_tapes(rng, ::Type{T}, dimension, transitions; max_tree_depth=10) where {T}
+    n, D = transitions + 1, max_tree_depth
+    (randn(rng, T, n, dimension), rand(rng, Bool, n, D), rand(rng, T, n, (1 << D) - 1),
+     rand(rng, T, n, D), rand(rng, T, n, 1 << D))
+end
+
+# Settings with WarmupHMC's defaults (`adaptive_warmup_mcmc` and DynamicHMC's
+# `InitialStepsizeSearch` and `DualAveraging`).
+const WARMUPHMC_DEFAULTS = (; n_draws=1000, n_evaluations=1000, recording_target=1000,
+    stepsize_adaptation_limit=50, target_acceptance_rate=0.8, max_tree_depth=10,
+    variance_cond_target=2.0, max_divergent_fraction=0.5, max_windows=16,
+    segment_length=50)
+
+"""
+    warmuphmc_prototype(T, dimension; n_cells=0, kwargs...)
+
+Fixed-shape exemplars of one chain's state, with WarmupHMC's defaults for every
+setting not given. `segment_length` transitions form one quorum round and bound
+the streamed trace buffer; it may not exceed `stepsize_adaptation_limit`.
+"""
+function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, key=UInt64(0),
+        chain_key=key,
+        position=zeros(T, dimension), inverse_mass=ones(T, dimension), control=zeros(T, n_cells),
+        n_draws=WARMUPHMC_DEFAULTS.n_draws, n_evaluations=WARMUPHMC_DEFAULTS.n_evaluations,
+        recording_target=WARMUPHMC_DEFAULTS.recording_target,
+        stepsize_adaptation_limit=WARMUPHMC_DEFAULTS.stepsize_adaptation_limit,
+        target_acceptance_rate=WARMUPHMC_DEFAULTS.target_acceptance_rate,
+        max_tree_depth=WARMUPHMC_DEFAULTS.max_tree_depth,
+        variance_cond_target=WARMUPHMC_DEFAULTS.variance_cond_target,
+        max_divergent_fraction=WARMUPHMC_DEFAULTS.max_divergent_fraction,
+        max_windows=WARMUPHMC_DEFAULTS.max_windows,
+        segment_length=WARMUPHMC_DEFAULTS.segment_length, record_leaves::Bool=false) where {T<:AbstractFloat}
+    d = Int(dimension)
+    d > 0 || throw(ArgumentError("the warm-up needs a nonempty position"))
+    length(position) == d && length(inverse_mass) == d || throw(DimensionMismatch("position and inverse_mass"))
+    all(x -> isfinite(x) && x > 0, inverse_mass) || throw(ArgumentError("inverse_mass must be positive and finite"))
+    length(control) == n_cells || throw(DimensionMismatch("one control per centring cell"))
+    1 <= segment_length <= stepsize_adaptation_limit || throw(ArgumentError(
+        "segment_length must lie in 1:stepsize_adaptation_limit, so that one round's trace holds one epoch"))
+    n_draws >= 0 && n_evaluations >= 1 && recording_target >= 1 && max_windows >= 1 ||
+        throw(ArgumentError("invalid warm-up counts"))
+    0 < target_acceptance_rate < 1 || throw(ArgumentError("target_acceptance_rate must lie in (0, 1)"))
+    0 <= max_divergent_fraction <= 1 || throw(ArgumentError("max_divergent_fraction must lie in [0, 1]"))
+    variance_cond_target >= 1 || throw(ArgumentError("variance_cond_target must be at least 1"))
+    0 <= max_tree_depth < 8sizeof(Int) - 1 || throw(ArgumentError("max_tree_depth exceeds the tree capacity"))
+    S, R, D = Int(segment_length), Int(recording_target), Int(max_tree_depth)
+    vec() = zeros(T, d)
+    (; control=T.(control), inverse_mass=T.(inverse_mass), key, chain_key, step_size=one(T),
+       max_depth=D, divergence_threshold=T(1000), position=T.(position), checkpoint_first=zeros(T, D, d), checkpoint_sum=zeros(T, D, d),
+       checkpoint_last=zeros(T, D, d),
+       phase=2, segment_length=S, n_draws=Int(n_draws), stepsize_adaptation_limit=Int(stepsize_adaptation_limit),
+       recording_target=R, variance_cond_target=T(variance_cond_target),
+       max_divergent_fraction=T(max_divergent_fraction), max_gate_restarts=2, max_windows=Int(max_windows),
+       target_acceptance=T(target_acceptance_rate), da_gamma=T(0.05), da_kappa=T(0.75), da_t0=10,
+       initial_step_size=T(0.1), log_acceptance_threshold=T(log(0.8)), max_search_iterations=400,
+       good_leaf_threshold=T(log(1e-2)),
+       da_mu=zero(T), da_m=1, da_hbar=zero(T), da_log_step=zero(T), da_log_step_bar=zero(T),
+       epoch_transitions=0, window_evaluations=0, window_budget=Int(n_evaluations),
+       thin=max(1, div(Int(n_evaluations), R)), window_index=0, transitions=0, evaluations=0,
+       restart=false, restarts=0, gate_restarts=0, warmup_divergences=0, sampling_divergences=0,
+       draw_index=0, variance_cond=T(Inf),
+       halo_positions=zeros(T, R, d), halo_gradients=zeros(T, R, d), halo_size=0, halo_slot=1,
+       halo_inner=0, halo_triggered=false, halo_written=false, halo_shift_q=vec(), halo_shift_g=vec(),
+       halo_sum_q=vec(), halo_sum_qq=vec(), halo_sum_g=vec(), halo_sum_gg=vec(),
+       draws=zeros(T, d, S), log_densities=zeros(T, S), _stream_initial(T, d, S)...,
+       initial_step=zero(T), verdict=T[0, NaN, NaN, NaN],
+       (record_leaves ? (; leaf_positions=zeros(T, 1 << D, d), leaf_gradients=zeros(T, 1 << D, d),
+           energy_errors=zeros(T, 1 << D), leaf_weights=zeros(T, 1 << D)) : (;))...)
+end
+
+# Layouts of the keys NUTS derives from a transition key.
+_whmc_key_hints(key::UInt64) = (; tree_key=key, subtree_key=key, choice_key=key)
+_whmc_key_hints(key::Tuple) = (; tree_key=key, subtree_key=(key[3], 0), choice_key=zero(eltype(key[4])))
+
+"""
+    warmuphmc_method(; value_and_gradient, prototype, to_model=nothing, randomness=nuts_randomness())
+
+WarmupHMC's adaptive warm-up as a [`QuorumMethod`](@ref) whose rounds run
+`segment_length` transitions of every chain in lockstep, each chain with its
+own windows. `value_and_gradient(position, control) -> (logdensity, gradient)`
+is the sampler-frame target. `prototype` is [`warmuphmc_prototype`](@ref)'s
+exemplar state. With centring cells, `to_model(position, control) ->
+(model_position, log_jacobian)` maps retained draws to the model frame;
+controls are not adapted. The NUTS is the reactive NUTS with DynamicHMC's
+stopping rule, observing every leaf for the halo.
+"""
+function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::NamedTuple,
+        to_model::Union{Nothing,PureKernel}=nothing, randomness=warmuphmc_randomness())
+    T = eltype(prototype.position)
+    d = length(prototype.position)
+    record = haskey(prototype, :leaf_positions)
+    mapped = !isnothing(to_model)
+    mapped == !isempty(prototype.control) || throw(ArgumentError("supply to_model exactly when there are centring cells"))
+    k = _nuts_kernels(T, :diagonal, :dynamichmc)
+    stream = _stream_kernels(T)
+    V = Vector{T}
+    rk(spec, want; types...) = PureKernel(spec; have=Tuple(keys(types)), want, types=(; types...))
+    condition = rk(_halo_condition, :condition; n=Int, sum_q=V, sum_qq=V, sum_g=V, sum_gg=V, inverse_mass=V)
+    refit = rk(_halo_refit, :refit; n=Int, sum_q=V, sum_qq=V, sum_g=V, sum_gg=V, shift_g=V, inverse_mass=V)
+    summarize = rk(_whmc_summary, :summary; phase=Int, step_size=T, divergences=Int, count=Int, estimate=V)
+    bindings = (; target=value_and_gradient, kinetic_velocity=k.velocity, drift=k.drift_velocity,
+        hamiltonian_difference=k.energy_error, uturn=k.turn, k.logaddexp, randomness...,
+        record_stream=stream.record, stream_mass=stream.mass,
+        summarize, halo_condition=condition, halo_refit=refit)
+    mapped && (bindings = (; bindings..., to_model))
+    z = zero(T)
+    hints = (; eval=(z, zeros(T, d)), velocity=zeros(T, d), drift_velocity=zeros(T, d),
+        momentum0=zeros(T, d), _whmc_key_hints(prototype.key)..., mass=zeros(T, 2), summary=zeros(T, 6),
+        model_position=zeros(T, d), model_jacobian=z, forward=false, signed_step=z,
+        add_q=zeros(T, d), add_g=zeros(T, d), drop_q=zeros(T, d), drop_g=zeros(T, d),
+        kept_position=zeros(T, d), kept_gradient=zeros(T, d),
+        (record ? (; unit_weight=z, zero_weight=z, stay_probability=z, row_weight=z, old_row=0, new_row=0) : (;))...)
+    ctx = MethodSource(; inputs=prototype, hints)
+    groups = (; _nuts_fields(:dynamichmc)..., halo=(; position=:halo_positions, gradient=:halo_gradients))
+    round = kernel_method(ctx, (_euclidean_phasepoint, _nuts_tree, _whmc_chain), :round!; bindings,
+        groups, constants=(; blackjax=false, record, observe=true, mapped))
+    QuorumMethod(round, _centering_admission(T); summary=:summary, verdict=:verdict,
+        phases=WARMUPHMC_PHASES, statuses=CENTERING_STATUSES, prototypes=method_prototypes(ctx))
+end
+
+"""
+    warmuphmc_state(method, prototype; key, position, inverse_mass, control=prototype.control)
+
+One chain's initial state from WarmupHMC's `init = (; position, squared_scale)`,
+with `key` as the chain's root key:
+the start position and the diagonal of the initial covariance as inverse mass.
+The first round evaluates the target there and runs the initial step-size search.
+"""
+function warmuphmc_state(method::QuorumMethod, prototype::NamedTuple; key, position,
+        inverse_mass, control=prototype.control)
+    T = eltype(prototype.position)
+    length(position) == length(prototype.position) || throw(DimensionMismatch("position"))
+    all(x -> isfinite(x) && x > 0, inverse_mass) || throw(ArgumentError("inverse_mass must be positive and finite"))
+    graph = method.method.graph
+    # Local workspace starts at its exemplar; every local is written before it is read.
+    values = merge(method.prototypes, prototype, (; chain_key=key, position=T.(position),
+        inverse_mass=T.(inverse_mass), control=T.(control)))
+    sources = (q.name for q in graph.quantities if q.kernel === nothing)
+    MethodState(graph; (n => deepcopy(values[n]) for n in sources)...)
+end
+
+_whmc_spec_value(x::UInt64) = (; kind="key")
+_whmc_spec_value(x::Bool) = (; kind="bool", value=x)
+_whmc_spec_value(x::Integer) = (; kind="int", value=Int(x))
+_whmc_spec_value(x::AbstractFloat) = (; kind="float", value=_whmc_json_float(x))
+function _whmc_spec_value(x::AbstractArray)
+    kind = eltype(x) === Bool ? "bool" : eltype(x) <: Integer ? "int" : "float"
+    value = kind == "float" ? _whmc_json_float.(x) : x
+    allequal(x) && !isempty(x) ? (; kind, shape=collect(size(x)), fill=first(value)) :
+        isempty(x) ? (; kind, shape=collect(size(x)), fill=kind == "float" ? 0.0 : 0) :
+        (; kind, shape=collect(size(x)), values=vec(permutedims(value, ndims(x):-1:1)))
+end
+_whmc_json_float(x) = isfinite(x) ? Float64(x) : isnan(x) ? "nan" : x > 0 ? "inf" : "-inf"
+
+"""
+    warmuphmc_state_spec(prototype)
+
+A JSON-ready description of every carried quantity of `prototype`, in order:
+its kind (`key`, `bool`, `int`, `float`), shape and value (`fill` for a constant
+array, `values` in row-major order otherwise). Python's
+`rkm_warmuphmc.warmuphmc_state` builds a chain's state from it, so the Julia
+prototype stays the one source of the warm-up's settings.
+"""
+warmuphmc_state_spec(prototype::NamedTuple) =
+    [merge((; name=String(n)), _whmc_spec_value(v)) for (n, v) in pairs(prototype)]
+
+"""The carried quantities of a prototype: the resolved quorum module's entry."""
+warmuphmc_carried(prototype::NamedTuple) = keys(prototype)

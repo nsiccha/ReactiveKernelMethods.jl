@@ -102,3 +102,47 @@ function _stream_initial(::Type{T}, dimension, capacity) where {T}
         sample_moments=zeros(T, dimension, 2), density_sum=zero(T),
         mass_prefix=zeros(T, 21), mass_prefix_count=0)
 end
+
+"""
+    advance_streaming!(carry::QuorumState)
+
+Run a streaming quorum to completion natively, as `run_fits` does on JAX: after
+every round, each chain's streamed density prefixes join its epoch's host
+record and the batch-means endpoints of the current epoch are published before
+the round is judged. Returns, per chain, every streamed draw by epoch
+(`Dict(epoch => coordinates × draws)`).
+"""
+function advance_streaming!(carry::QuorumState)
+    states = carry.states
+    T = eltype(read!(first(states), :trace_prefix))
+    prefixes = [Dict{Int,Vector{T}}() for _ in states]
+    traces = [Dict{Int,Matrix{T}}() for _ in states]
+    while !carry.finished
+        for (i, state) in enumerate(states)
+            run!(state, carry.method.method)
+            n, epoch = read!(state, :trace_count), read!(state, :trace_epoch)
+            if n > 0
+                prefix = get!(prefixes[i], epoch, [zero(T)])
+                length(prefix) - 1 == read!(state, :trace_start) ||
+                    throw(ArgumentError("chain $i streamed a non-contiguous trace"))
+                append!(prefix, read!(state, :trace_prefix)[1:n])
+                draws = read!(state, :draws)
+                traces[i][epoch] = hcat(get(traces[i], epoch, zeros(T, size(draws, 1), 0)), draws[:, 1:n])
+            end
+            count = read!(state, :draw_index)
+            endpoints = zeros(T, 21)
+            if count > 0
+                prefix = prefixes[i][read!(state, :restarts)]
+                size_of_batch = max(1, count ÷ 20)
+                for b in 0:min(20, count ÷ size_of_batch)
+                    endpoints[b + 1] = prefix[b * size_of_batch + 1]
+                end
+            end
+            assign!(state, :mass_prefix, endpoints)
+            assign!(state, :mass_prefix_count, count)
+        end
+        carry.rounds += 1
+        _settle!(_judge!(carry, false))
+    end
+    traces
+end

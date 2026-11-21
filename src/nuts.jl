@@ -90,6 +90,9 @@
                 leaves[n_states + 1].weight = zero_weight
                 observe!()
             end
+            if observe
+                observe_leaf!()
+            end
             if first_leaf
                 copy!!(subtree.proposal, point)
                 subtree.first = point.momentum
@@ -210,6 +213,9 @@
             energy_error = weight
             observe!()
         end
+        if observe
+            observe_initial!()
+        end
         while expanding
             double!()
         end
@@ -244,6 +250,6 @@ function reactive_nuts_method(; value_and_gradient, rule=:dynamichmc, metric=:di
         drift=k.drift_velocity, hamiltonian_difference=k.energy_error,
         uturn=k.turn, k.logaddexp, randomness...)
     kernel_method(source, (_euclidean_phasepoint, _nuts_tree), :step!; bindings,
-        constants=(; blackjax=rule === :blackjax, record=record_leaves),
+        constants=(; blackjax=rule === :blackjax, record=record_leaves, observe=false),
         groups=_nuts_fields(rule))
 end

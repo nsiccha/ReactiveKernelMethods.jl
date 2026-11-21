@@ -19,8 +19,11 @@ struct QuorumMethod
     statuses::Vector{String}
     synchronize::Union{Nothing,Transition}
     synchronize_when::Union{Nothing,Symbol}
+    # Exemplars of every quantity, for a method authored from input exemplars.
+    prototypes::Union{Nothing,NamedTuple}
     function QuorumMethod(method::MethodSpec, admission::PureKernel; summary::Symbol,
-            verdict::Symbol, phases, statuses, synchronize=nothing, synchronize_when=nothing)
+            verdict::Symbol, phases, statuses, synchronize=nothing, synchronize_when=nothing,
+            prototypes=nothing)
         _require_quantity(method.graph, summary)
         _require_quantity(method.graph, verdict)
         method.graph.quantities[method.graph.index[verdict]].kernel === nothing ||
@@ -34,7 +37,7 @@ struct QuorumMethod
             throw(ArgumentError("synchronize_when requires a synchronization transition"))
         end
         new(method, admission, summary, verdict, collect(String, phases), collect(String, statuses),
-            synchronize, synchronize_when)
+            synchronize, synchronize_when, prototypes)
     end
 end
 

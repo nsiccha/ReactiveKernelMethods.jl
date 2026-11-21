@@ -1,0 +1,148 @@
+# WarmupHMC's warm-up as an RKM method, emitted to JAX
+
+Revision 1, 2026-11-21. Work row: todo `11e0n2n`.
+
+## 0. Authority and scope
+
+The user approved the feature on brief `218cm6` (feedback #6, 2026-11-21):
+"go. make sure it lands." The feature, in that brief's words: "WarmupHMC's
+warm-up authored as RKM methods and emitted to JAX: evaluation-budget windows,
+the reflected metric, its step-size search, online leaf scoring and WarmupHMC's
+NUTS, with parity tests against native WarmupHMC". The user's notes on the
+same brief bound the first build:
+
+- fixed 100-transition windows are "very different and very bad" (#1);
+- the diagonal metric is "okay for now" (#2);
+- the retained-draw centring evidence is to be fixed "long term (don't wait
+  for it)" (#3);
+- "would be good to use a nuts that exposes intermediate positions" (#4);
+- "we need Pathfinder" (#5).
+
+Later direction (brief `5emmol`, feedback #1): the lockstep "excess" is
+prototyped in JAX by Portfolio:vortest first; it is not part of this build.
+Per-lane windows inside a lockstep batch are. Portfolio:vortest also requires
+models with no centring cells (inbox 2026-11-21 08:31): the method must run
+like WarmupHMC with `nonlinear_adapt=false`.
+
+Guiding points in force: `rkm-fresh-start` (translate WarmupHMC's methods,
+reactive invalidation, native Julia and JAX emission) and
+`mathematical-sampler-source` (samplers as readable Julia equations and
+control flow, compiled by RK and RKM).
+
+## 1. The algorithm being translated
+
+Reference: WarmupHMC 0.3.14 (`04137e8`), `src/adaptive_warmup_mcmc.jl`
+(`init_state`, `run_outer_iteration!`, `_finish_outer_iteration!`),
+`src/WrappedLogDensityProblems.jl` (`record!` with `LimitedRecorder2`),
+`src/MatrixExpressions.jl` (`update_loss!(::Diagonal, …)`), and DynamicHMC
+3.6 `src/stepsize.jl`. Defaults are WarmupHMC's.
+
+Per chain, after initialization:
+
+1. **Step size.** `find_initial_stepsize(InitialStepsizeSearch(), A)` from
+   ε = 0.1 with one momentum draw, doubling or halving until the one-step log
+   acceptance ratio crosses log 0.8 (at most 400 steps). Dual averaging
+   (`DualAveraging(δ=0.8, γ=0.05, κ=0.75, t₀=10)`) starts from it.
+2. **Epochs and windows.** An epoch starts at initialization and at every
+   restart. Its first `stepsize_adaptation_limit - 1` (49) transitions adapt
+   the step size; transition 50 sets it to the averaged value; every later
+   transition is retained as a draw. A window ends when its gradient
+   evaluations reach `n_evaluations` (1000, doubling at every window end) or
+   when the epoch holds `n_draws` draws. Windows do not reset the epoch.
+3. **Halo.** Every leaf of every trajectory passes through a recorder: one
+   good leaf (not the initial point, energy error above log 0.01) is chosen
+   uniformly per block of `thin` leaf visits into a ring of `recording_target`
+   (1000) columns, `thin = max(1, n_evaluations ÷ recording_target)`.
+4. **Window end.** With the window's budget spent, the restart condition is the
+   ratio of the largest to the smallest per-coordinate scale
+   `sqrt(sd(q)/sd(g))` of the halo in the active metric's frame;
+   `restart = condition ≥ variance_cond_target` (2).
+5. **Finishing a window.** A window that reached `n_draws` ends the run unless
+   the divergence gate (more than `max_divergent_fraction`, 0.5, of the
+   retained draws divergent; at most twice per run) restarts it. Otherwise the
+   budget doubles; a restart drops the retained draws, restarts dual averaging
+   from the averaged step size, refits the diagonal metric from the halo
+   (`sqrt(sd(q)/sd(g))` per coordinate, keeping a coordinate's scale when its
+   evidence is unusable) and empties the halo.
+
+Not translated in this build, and stated as such in `reactivekernelmethods-use`:
+the `:pathfinder` and `:adaptive` (Householder) metric candidates (diagonal
+only, #2), opt-in step-size halving (`divergence_tolerance`, off by default),
+`_check_current_point` (a debugging check that raises; JAX cannot raise),
+and progress labels.
+
+## 2. Lockstep batches with per-lane windows
+
+The emitted method is a `QuorumMethod`. One round is `segment_length`
+transitions of every chain, vmapped; admission runs between rounds, as in
+`run_fits`. Each lane carries its own epoch, window budget, counters, halo and
+step-size state, so its windows end at its own transitions.
+
+- **Window-end work is O(d).** Under `vmap` every branch is evaluated for every
+  lane at every transition, so nothing at a window end may cost O(halo × d).
+  The halo therefore carries running sums of its columns' positions and
+  gradients, shifted by the epoch's first recorded column; overwriting a ring
+  slot subtracts the old column and adds the new one. The condition and the
+  refit read those sums. Ring writes store an unconditionally selected column
+  (O(d) per leaf), never a branch-selected matrix.
+- **Streaming.** A round's draws go to the trace buffer of capacity
+  `segment_length`, tagged with the epoch at round start. A restart begins a
+  new epoch with `stepsize_adaptation_limit` draw-free transitions, so with
+  `segment_length ≤ stepsize_adaptation_limit` no round's buffer mixes epochs.
+  The state constructor enforces it.
+- **Finished lanes** keep computing until the loop stops; their state is
+  frozen by the phase test.
+
+## 3. NUTS with a leaf hook
+
+`reactive_nuts_method` keeps one formulation. A construction-time constant
+`observe` makes its tree call two methods supplied by a composed state:
+`observe_initial!()` at the start point and `observe_leaf!()` after every
+leapfrog step (with `energy_error`, `point.position`, `point.gradient`). The DynamicHMC stopping rule
+is used; its leaves and turning decisions already match `DynamicHMC.sample_tree`
+given the same momentum and directions (`test/dhmc_replay/`). The proposal
+choice uses progressive sampling, so draws match DynamicHMC in distribution,
+not draw for draw.
+
+## 4. Emission
+
+The warm-up round composes `_euclidean_phasepoint`, `_nuts_tree` and the
+warm-up state in one `kernel_method`. Its JAX module is emitted through the
+resolver (`resolve_method`, `src/resolved_jax.jl`), whose control flow carries
+no run-time validity flags. The module keeps the quorum interface `run_fits`
+uses (`initialize`, `READERS`, `WRITERS`, `begin_quorum`, `round_quorum`,
+`judge_quorum`).
+
+## 5. Initialization
+
+WarmupHMC's default `init` is Pathfinder from a `Uniform(-2, 2)` start
+(`maxiters=100`). In JAX this is BlackJAX's `blackjax.vi.pathfinder`, run per
+chain before the method (Portfolio:cs runs it on the GPU). The chain starts at
+the selected draw, and the diagonal of Pathfinder's covariance gives the first
+metric (`_initial_diagonal_scale`). The method itself also accepts an explicit
+`(position, inverse_mass)` start, like WarmupHMC's `NamedTuple` `init`.
+
+## 6. Increments
+
+A. The method above for targets without adapted centring (fixed controls),
+   native and JAX, with component parity against DynamicHMC and WarmupHMC and
+   distribution parity over seeds; `export_brm_method(...; kind=:warmuphmc)`
+   for BRM models with or without cells; `run_fits` support; Pathfinder start.
+B. Centring with WarmupHMC's online leaf scoring (`record_nonlinear!`,
+   `:all_good_leaves` for BRM's candidate-scoring plan), selection at restarts
+   and transport of the halo and the current point, with rollback on a
+   nonfinite transport.
+C. WarmupHMC's completion-quorum details beyond the current lockstep pass
+   (the warm-up step-size collapse check of WarmupHMC 0.3.12).
+
+## 7. Acceptance
+
+- Exact component parity: initial step-size search, dual averaging sequence,
+  window budgets and boundaries for a fixed transition record, halo selection
+  and ring, restart condition, diagonal refit, divergence gate.
+- Native Julia against emitted JAX on CPU and CUDA, both precisions.
+- Distribution parity against `adaptive_warmup_mcmc(...; init=(; position,
+  squared_scale), max_reflections=0, nonlinear_adapt=false)` over seeds:
+  windows, restarts, final step size and metric, evaluations, posterior moments.
+- A measured batched GPU run on a BRM fixture (Portfolio:vortest's pretest
+  model, d = 1,205, no cells).
