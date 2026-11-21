@@ -37,10 +37,22 @@ def _where(mask, new, old):
     return jax.tree.map(pick, new, old)
 
 
-class LaneExecutables:
-    """Compiled lane operations for one bundle, batch of fits and lane count."""
+# A round's loops (its evaluations and NUTS's subtree merges) run as CUDA graphs
+# with conditional nodes instead of host-driven loops: without them the host
+# waits on the device at every loop test, and the GPU idled about 60% of a round
+# of the pretest model (80 lanes, 1,205 coordinates).
+COMMAND_BUFFERS = {"xla_gpu_enable_command_buffer": "FUSION,CUBLAS,CUBLASLT,CUSTOM_CALL,CUDNN,WHILE,CONDITIONAL",
+                   "xla_gpu_graph_min_graph_size": 1}
 
-    def __init__(self, bundle, segment_draws):
+
+class LaneExecutables:
+    """Compiled lane operations for one bundle, batch of fits and lane count.
+
+    On a GPU the round is compiled with `COMMAND_BUFFERS` unless
+    `command_buffers=False`.
+    """
+
+    def __init__(self, bundle, segment_draws, *, command_buffers=True):
         module, quantities = bundle.module, bundle.module.QUANTITIES
         index = quantities.index
         gather = lambda stacked, fit: jax.tree.map(lambda x: x[fit], stacked)
@@ -85,7 +97,8 @@ class LaneExecutables:
         # Lane states are large (the halo): every operation that returns them
         # updates them in place, so the card never holds two copies.
         self.start = jax.jit(start, donate_argnums=1)
-        self.run = jax.jit(run, donate_argnums=2)
+        options = COMMAND_BUFFERS if command_buffers and jax.default_backend() == "gpu" else None
+        self.run = jax.jit(run, donate_argnums=2, compiler_options=options)
         self.judge = jax.jit(judge, donate_argnums=0)
         self.admit = jax.jit(admit, static_argnums=2)
         self.read = jax.jit(read, static_argnums=1)
