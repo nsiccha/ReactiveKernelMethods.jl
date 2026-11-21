@@ -13,6 +13,8 @@ import ReactiveKernelMethods as RKM
 import WarmupHMC as WH
 const DH = WH.DynamicHMC
 import LogDensityProblems as LDP
+import DifferentiationInterface as DI
+import Enzyme
 
 include(joinpath(@__DIR__, "warmuphmc_targets.jl"))
 
@@ -40,7 +42,9 @@ end
 record_value(state, name) = copy(read!(state, name))
 
 # Rounds of one evaluation: a transition spans several rounds, and its leaves
-# are complete in the round where it ends.
+# are complete in the round where it ends. The transition's end point is the
+# one its NUTS returned, before a centring transport moves it between rounds
+# (WarmupHMC moves it itself).
 function recorded_run(method, state; max_rounds, stop=state -> false)
     rounds = Recorded[]
     initial = nothing
@@ -51,14 +55,16 @@ function recorded_run(method, state; max_rounds, stop=state -> false)
         RKM._run!(state, method.method.body)
         initial === nothing && (initial = read!(state, :initial_step))
         ended = !read!(state, :in_transition) && (was || read!(state, :transitions) != before)
-        ended || continue
-        n = read!(state, :n_states)
-        rows = 1:(n + 1)
-        push!(rounds, Recorded(read!(state, :key), Matrix(read!(state, :leaf_positions)[rows, :]'),
-            Matrix(read!(state, :leaf_gradients)[rows, :]'), read!(state, :energy_errors)[rows],
-            record_value(state, :position), read!(state, :logdensity), record_value(state, :gradient),
-            n, read!(state, :valid_depth), read!(state, :acceptance_rate), read!(state, :diverged),
-            read!(state, :step_size)))
+        if ended
+            n = read!(state, :n_states)
+            rows = 1:(n + 1)
+            push!(rounds, Recorded(read!(state, :key), Matrix(read!(state, :leaf_positions)[rows, :]'),
+                Matrix(read!(state, :leaf_gradients)[rows, :]'), read!(state, :energy_errors)[rows],
+                record_value(state, :position), read!(state, :logdensity), record_value(state, :gradient),
+                n, read!(state, :valid_depth), read!(state, :acceptance_rate), read!(state, :diverged),
+                read!(state, :step_size)))
+        end
+        RKM._between!(state, method)
     end
     (; initial, rounds)
 end
@@ -96,11 +102,12 @@ end
 
 # WarmupHMC's adaptive state at `init = (; position, squared_scale)`, with the
 # replay algorithm and the leaf-uniform generator in place of its NUTS and RNG.
-function oracle_state(target, position, squared_scale, initial_step, replay; kwargs...)
+function oracle_state(target, position, squared_scale, initial_step, replay; nonlinear_adapt=false,
+        nonlinear_evidence=:linear_pool, kwargs...)
     s = WH.init_state(Xoshiro(0), target, nothing; init=(; position, squared_scale),
         n_draws=kwargs[:n_draws], n_evaluations=1000, recording_target=1000,
         stepsize_adaptation_limit=50, target_acceptance_rate=0.8, max_tree_depth=10,
-        monitor_ess=false, nonlinear_adapt=false, nonlinear_evidence=:linear_pool,
+        monitor_ess=false, nonlinear_adapt, nonlinear_evidence,
         nonlinear_trajectory_weighting=:unit, nonlinear_good_leaf_threshold=log(1e-2),
         variance_cond_target=2.0, max_reflections=0)
     rng = LeafUniform(0.0)
@@ -185,7 +192,7 @@ end
     proto = warmuphmc_prototype(Float64, 3; n_cells=1, control=[c], centering=:adapt, indices=[1],
         n_draws=200, record_leaves=true)
     method = warmuphmc_method(; value_and_gradient=one_cell_target(m), prototype=proto,
-        to_model=k.map, geometry=k.geometry)
+        to_model=k.map, from_model=k.from_model, geometry=k.geometry)
     state = warmuphmc_state(method, proto; key=UInt64(5), position=[0.1, 0.2, -0.3], inverse_mass=ones(3))
     assign!(state, :segment_evaluations, 1)
     run = recorded_run(method, state; max_rounds=20_000, stop=s -> read!(s, :window_index) > 0)
@@ -210,6 +217,51 @@ end
     @test all(r -> r.groups == acc[1, 8], rows)
     @test acc[1, 8] > 2
     @test [r.loss for r in rows] ≈ ours rtol=1e-12
+end
+
+# WarmupHMC's own window code with centring adaptation (`nonlinear_adapt`,
+# all-good-leaf evidence), replaying the method's transitions: the controls
+# selected at each restart, the moved halo's metric refit, the moved current
+# point and everything the fixed-control oracle checks agree.
+@testset "centring selection and transport match WarmupHMC's own code" begin
+    k = one_cell_kernels()
+    # A sharper datum gives a stronger funnel: two cases move the control at
+    # their restart (non-centred to centred, centred to 0.9), one keeps it.
+    for (sigma, seed, c, moves) in ((0.05, 1, 0.0, true), (0.2, 2, 1.0, true), (0.1, 2, 1.0, false))
+        m = OneCellFunnel(1.5, sigma)
+        proto = warmuphmc_prototype(Float64, 3; n_cells=1, control=[c], centering=:adapt, indices=[1],
+            n_draws=300, segment_evaluations=1, record_leaves=true)
+        method = warmuphmc_method(; value_and_gradient=one_cell_target(m), prototype=proto,
+            to_model=k.map, from_model=k.from_model, geometry=k.geometry)
+        q0 = 0.5 .* randn(Xoshiro(seed), 3)
+        state = warmuphmc_state(method, proto; key=UInt64(seed), position=q0, inverse_mass=ones(3))
+        run = recorded_run(method, state; max_rounds=400_000)
+        @test read!(state, :phase) == 4
+        rp = WH.ReparametrizedProblem(WH.IndexedReparametrization([
+            1 => WH.Reparametrization(WH.PartiallyCentered(0.0), WH.PartiallyCentered(c), x -> x[2], x -> x[3])]),
+            m, DI.AutoEnzyme())
+        replay = ReplayNUTS(run.rounds, 1, Float64[], Vector{Float64}[])
+        oracle = oracle_state(rp, q0, ones(3), run.initial, replay; n_draws=300, nonlinear_adapt=true,
+            nonlinear_evidence=:all_good_leaves)
+        windows = 0
+        while size(oracle.recording_lpdf.posterior_position, 2) < 300
+            WH.run_outer_iteration!(oracle)
+            windows += 1
+        end
+        @test replay.next - 1 == length(run.rounds)
+        @test [getfield(last(only(WH.reparam_sources(rp))), 1)] ≈ read!(state, :control) atol=1e-12
+        @test windows == read!(state, :window_index) + 1
+        @test oracle.total_evaluation_counter == read!(state, :evaluations)
+        @test oracle.stepsize ≈ read!(state, :step_size) rtol=1e-8
+        @test diag(oracle.scale_options.diagonal) .^ 2 ≈ read!(state, :inverse_mass) rtol=1e-8
+        @test size(oracle.recording_lpdf.posterior_position, 2) == read!(state, :draw_index)
+        # Each transition started where WarmupHMC's chain was, moved points included.
+        @test all(i -> isapprox(replay.seen_positions[i], run.rounds[i].leaves_q[:, 1]; rtol=1e-10, atol=1e-12),
+            eachindex(run.rounds))
+        @test read!(state, :restarts) >= 1
+        @test (read!(state, :centering_updates) > 0) == moves
+        @test read!(state, :centering_rejections) == 0
+    end
 end
 
 # Native WarmupHMC and the method over seeds, each with its own randomness: the

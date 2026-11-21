@@ -155,6 +155,7 @@ function advance_streaming!(carry::QuorumState)
     while !carry.finished
         for (i, state) in enumerate(states)
             run!(state, carry.method.method)
+            _between!(state, carry.method)
             n, epoch = read!(state, :trace_count), read!(state, :trace_epoch)
             if n > 0
                 prefix = get!(prefixes[i], epoch, [zero(T)])

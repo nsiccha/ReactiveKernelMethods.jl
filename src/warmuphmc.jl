@@ -59,6 +59,15 @@ end
     refit = _halo_refit_value(n, sum_q, sum_qq, sum_g, sum_gg, shift_g, inverse_mass)
 end
 
+# Whether a centring selection changed any control, and whether a moved state
+# is usable (finite position and gradient).
+@kernel _controls_changed(selected, control) = begin
+    changed = any(selected .!= control)
+end
+@kernel _all_finite(position, gradient) = begin
+    finite = all(isfinite.(position)) & all(isfinite.(gradient))
+end
+
 # How many transitions ended at each tree depth (index depth + 1).
 @traceable function _count_at_value(counts, depth)
     result = copy(counts)
@@ -280,6 +289,15 @@ end
         da_log_step_bar = zero(final_step)
         step_size = exp(da_log_step)
         epoch_transitions = 0
+        if adapt_centering
+            select_centering!()
+        else
+            finish_restart!()
+        end
+    end
+    # Refit the diagonal metric from the halo and empty it (`_select_transformation!`
+    # and `reset!(recording_lpdf)`), after any centring update moved the halo.
+    finish_restart!() = begin
         inverse_mass = halo_refit(halo_size, halo_sum_q, halo_sum_qq, halo_sum_g, halo_sum_gg,
             halo_shift_g, inverse_mass)
         halo_slot = 1
@@ -287,6 +305,70 @@ end
         halo_triggered = false
         halo_written = false
         empty_halo!()
+    end
+    # WarmupHMC's centring selection at a restart (`find_reparametrization!`
+    # with the online recorder): each cell's first minimal finite loss once
+    # its candidates hold more than two groups, else its control, and the
+    # recorder restarts. A changed control moves the halo and the current point
+    # into the new frame, which `transport!` does between rounds; until then
+    # the chain does not evaluate.
+    select_centering!() = begin
+        pending_control = select_window(centering_acc, control, centering_candidates)
+        centering_acc = empty_accumulator(control, centering_candidates)
+        transport_pending = controls_changed(pending_control, control)
+        if !transport_pending
+            finish_restart!()
+        end
+    end
+    # `_validated_transport!`: the halo's rows and the current point go through
+    # the model frame into the selected one. A moved row's gradient is the new
+    # frame's own gradient there (WarmupHMC differentiates the frame maps, which
+    # gives it to rounding), and the moved rows only feed the metric refit, as
+    # WarmupHMC empties the halo after it, so their running sums are formed
+    # here and nothing is overwritten until the update is accepted. A nonfinite
+    # moved row, point, density or gradient keeps the previous controls.
+    transport!() = begin
+        moved_finite = true
+        moved_sum_q = zero(halo_sum_q)
+        moved_sum_qq = zero(halo_sum_qq)
+        moved_sum_g = zero(halo_sum_g)
+        moved_sum_gg = zero(halo_sum_gg)
+        for row in 1:halo_size
+            row_position = halo[row].position
+            row_model, row_jacobian = to_model(row_position, control)
+            moved_position = from_model(row_model, pending_control)
+            moved_value, moved_gradient = target(moved_position, pending_control)
+            moved_finite = moved_finite & all_finite(moved_position, moved_gradient)
+            if row == 1
+                moved_shift_q = moved_position
+                moved_shift_g = moved_gradient
+            end
+            moved_q = moved_position .- moved_shift_q
+            moved_g = moved_gradient .- moved_shift_g
+            moved_sum_q = moved_sum_q .+ moved_q
+            moved_sum_qq = moved_sum_qq .+ moved_q .* moved_q
+            moved_sum_g = moved_sum_g .+ moved_g
+            moved_sum_gg = moved_sum_gg .+ moved_g .* moved_g
+        end
+        current_model, current_jacobian = to_model(point.position, control)
+        moved_point = from_model(current_model, pending_control)
+        point_value, point_gradient = target(moved_point, pending_control)
+        point_finite = all_finite(moved_point, point_gradient) & isfinite(point_value)
+        if moved_finite & point_finite
+            control = pending_control
+            point.position = moved_point
+            halo_shift_q = moved_shift_q
+            halo_shift_g = moved_shift_g
+            halo_sum_q = moved_sum_q
+            halo_sum_qq = moved_sum_qq
+            halo_sum_g = moved_sum_g
+            halo_sum_gg = moved_sum_gg
+            centering_updates += 1
+        else
+            centering_rejections += 1
+        end
+        finish_restart!()
+        transport_pending = false
     end
     empty_halo!() = begin
         halo_size = 0
@@ -413,8 +495,14 @@ end
             search_stepsize!()
         end
         for _ in 1:segment_evaluations
-            if active
-                evaluation!()
+            if adapt_centering
+                if active & !transport_pending
+                    evaluation!()
+                end
+            else
+                if active
+                    evaluation!()
+                end
             end
             store_halo!()
             store_draw!()
@@ -542,7 +630,8 @@ function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, 
     # WarmupHMC's candidate grid, 0.0:0.1:1.0, per cell; moments as `_score_draw`'s.
     adapt = centering === :adapt ? (; centering_acc=zeros(T, n_cells * 11, 8),
         centering_candidates=T.(collect(0.0:0.1:1.0)), centering_indices=Int.(collect(indices)),
-        centering_recorded=false) : (;)
+        centering_recorded=false, transport_pending=false, pending_control=T.(control),
+        centering_updates=0, centering_rejections=0) : (;)
     (; control=T.(control), inverse_mass=T.(inverse_mass), key, chain_key, step_size=one(T),
        max_depth=D, divergence_threshold=T(1000), position=T.(position), checkpoint_first=zeros(T, D, d), checkpoint_sum=zeros(T, D, d),
        checkpoint_last=zeros(T, D, d),
@@ -603,8 +692,8 @@ controls are not adapted. The NUTS is the reactive NUTS with DynamicHMC's
 stopping rule, observing every leaf for the halo.
 """
 function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::NamedTuple,
-        to_model::Union{Nothing,PureKernel}=nothing, geometry::Union{Nothing,PureKernel}=nothing,
-        randomness=warmuphmc_randomness())
+        to_model::Union{Nothing,PureKernel}=nothing, from_model::Union{Nothing,PureKernel}=nothing,
+        geometry::Union{Nothing,PureKernel}=nothing, randomness=warmuphmc_randomness())
     T = eltype(prototype.position)
     d = length(prototype.position)
     record = haskey(prototype, :leaf_positions)
@@ -612,8 +701,8 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
     mapped = !isnothing(to_model)
     mapped == !isempty(prototype.control) || throw(ArgumentError("supply to_model exactly when there are centring cells"))
     adapt_centering = warmuphmc_centering(prototype) === :adapt
-    adapt_centering == !isnothing(geometry) || throw(ArgumentError(
-        "supply geometry exactly when the prototype adapts its centring"))
+    adapt_centering == !isnothing(geometry) == !isnothing(from_model) || throw(ArgumentError(
+        "supply geometry and from_model exactly when the prototype adapts its centring"))
     k = _nuts_kernels(T, :diagonal, :dynamichmc)
     stream = _stream_kernels(T)
     V = Vector{T}
@@ -630,7 +719,12 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
     if adapt_centering
         score_observation = rk(_score_leaf, :updated; acc=Matrix{T}, position=V, gradient=V, control=V,
             location=V, log_scale=V, indices=Vector{Int}, candidates=V, new_group=T)
-        bindings = (; bindings..., model_geometry=geometry, score_observation)
+        n = length(prototype.control)
+        bindings = (; bindings..., model_geometry=geometry, score_observation, from_model,
+            select_window=rk(_select_window, :selected; acc=Matrix{T}, control=V, candidates=V),
+            empty_accumulator=rk(_empty_accumulator, :accumulator; control=V, candidates=V),
+            controls_changed=rk(_controls_changed, :changed; selected=V, control=V),
+            all_finite=rk(_all_finite, :finite; position=V, gradient=V))
     end
     z = zero(T)
     hints = (; eval=(z, zeros(T, d)), velocity=zeros(T, d), drift_velocity=zeros(T, d),
@@ -642,13 +736,26 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
         (record ? (; unit_weight=z, zero_weight=z, stay_probability=z, row_weight=z, old_row=0, new_row=0) : (;))...,
         (adapt_centering ? (; leaf_model=zeros(T, d), leaf_jacobian=z,
             leaf_location=zeros(T, length(prototype.control)),
-            leaf_log_scale=zeros(T, length(prototype.control)), leaf_group=z) : (;))...)
+            leaf_log_scale=zeros(T, length(prototype.control)), leaf_group=z,
+            row_position=zeros(T, d), row_model=zeros(T, d), row_jacobian=z,
+            moved_position=zeros(T, d), moved_value=z, moved_gradient=zeros(T, d),
+            moved_shift_q=zeros(T, d), moved_shift_g=zeros(T, d), moved_q=zeros(T, d),
+            moved_g=zeros(T, d), moved_sum_q=zeros(T, d), moved_sum_qq=zeros(T, d),
+            moved_sum_g=zeros(T, d), moved_sum_gg=zeros(T, d), moved_finite=false,
+            current_model=zeros(T, d), current_jacobian=z, moved_point=zeros(T, d),
+            point_value=z, point_gradient=zeros(T, d), point_finite=false) : (;))...)
     ctx = MethodSource(; inputs=prototype, hints)
     groups = (; _nuts_fields(:dynamichmc)..., halo=(; position=:halo_positions, gradient=:halo_gradients))
-    round = kernel_method(ctx, (_euclidean_phasepoint, _nuts_tree, _whmc_chain), :round!; bindings,
-        groups, constants=(; blackjax=false, record, observe=true, mapped, online_halo, adapt_centering))
+    specs = (_euclidean_phasepoint, _nuts_tree, _whmc_chain)
+    constants = (; blackjax=false, record, observe=true, mapped, online_halo, adapt_centering)
+    # A centring update moves the halo between rounds (`transport!`), for the
+    # chains whose `transport_pending` is set.
+    round, between = adapt_centering ?
+        kernel_method(ctx, specs, (:round!, :transport!); bindings, groups, constants) :
+        (kernel_method(ctx, specs, :round!; bindings, groups, constants), nothing)
     QuorumMethod(round, _centering_admission(T); summary=:summary, verdict=:verdict,
-        phases=WARMUPHMC_PHASES, statuses=CENTERING_STATUSES, prototypes=method_prototypes(ctx))
+        phases=WARMUPHMC_PHASES, statuses=CENTERING_STATUSES, prototypes=method_prototypes(ctx),
+        between=isnothing(between) ? nothing : between, between_when=isnothing(between) ? nothing : :transport_pending)
 end
 
 """

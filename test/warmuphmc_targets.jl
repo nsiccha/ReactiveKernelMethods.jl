@@ -64,6 +64,10 @@ using ReactiveKernelMethods: PureKernel
     log_jacobian = -control[1] * position[3]
     return model_position, log_jacobian
 end
+@kernel one_cell_inverse(model_position, control) = begin
+    v = control[1] * model_position[2] + model_position[1] * exp(control[1] * model_position[3])
+    position = [v, model_position[2], model_position[3]]
+end
 @kernel one_cell_geometry(model_position) = begin
     location = [model_position[2]]
     log_scale = [model_position[3]]
@@ -72,5 +76,7 @@ end
 one_cell_kernels(::Type{T}=Float64) where {T} = (
     map=PureKernel(one_cell_map; have=(:position, :control), want=(:model_position, :log_jacobian),
         types=(position=Vector{T}, control=Vector{T})),
+    from_model=PureKernel(one_cell_inverse; have=(:model_position, :control), want=:position,
+        types=(model_position=Vector{T}, control=Vector{T})),
     geometry=PureKernel(one_cell_geometry; have=(:model_position,), want=(:location, :log_scale),
         types=(model_position=Vector{T},)))
