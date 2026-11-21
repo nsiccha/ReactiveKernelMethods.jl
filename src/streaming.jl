@@ -1,9 +1,11 @@
 # Bounded sampling output. The host persists each round before reusing the
 # buffers, and supplies density prefix endpoints for the current batch means.
 # Prefix accumulation, moments and the log-mass calculation remain RK kernels.
-@traceable function _stream_retained(draws, densities, prefixes, divergent_flags, used,
-        count, limit, divergences, moments, density_sum, column, density, divergent)
-    next_draws, next_densities = copy(draws), copy(densities)
+# One retained draw's bookkeeping, without its column: densities, prefixes,
+# divergence flags, counts and moments.
+@traceable function _stream_counted(densities, prefixes, divergent_flags, used, count, limit,
+        divergences, moments, density_sum, column, density, divergent)
+    next_densities = copy(densities)
     next_prefixes, next_flags = copy(prefixes), copy(divergent_flags)
     next_moments = copy(moments)
     next_used, next_count, next_divergences = used, count, divergences
@@ -19,13 +21,24 @@
         mean = moments[:, 1] .+ delta ./ next_count
         next_moments[:, 1] = mean
         next_moments[:, 2] = moments[:, 2] .+ delta .* (column .- mean)
-        next_draws[:, next_used] = column
         next_densities[next_used] = density
         next_prefixes[next_used] = next_sum
         next_flags[next_used] = divergent
     end
-    return next_draws, next_densities, next_prefixes, next_flags, next_used,
-        next_count, next_divergences, next_moments, next_sum
+    return next_densities, next_prefixes, next_flags, next_used, next_count, next_divergences,
+        next_moments, next_sum
+end
+
+@traceable function _stream_retained(draws, densities, prefixes, divergent_flags, used,
+        count, limit, divergences, moments, density_sum, column, density, divergent)
+    counted = _stream_counted(densities, prefixes, divergent_flags, used, count, limit,
+        divergences, moments, density_sum, column, density, divergent)
+    next_draws = copy(draws)
+    if count < limit
+        next_draws[:, counted[4]] = column
+    end
+    return next_draws, counted[1], counted[2], counted[3], counted[4], counted[5], counted[6],
+        counted[7], counted[8]
 end
 
 @kernel _stream_draw(draws, densities, prefixes, flags, used, count, limit, divergences,
@@ -43,6 +56,23 @@ end
     new_sum = recorded[9]
     return new_draws, new_densities, new_prefixes, new_flags, new_used, new_count,
         new_divergences, new_moments, new_sum
+end
+
+# The retained draw's bookkeeping alone; the caller stores its column.
+@kernel _stream_count(densities, prefixes, flags, used, count, limit, divergences,
+        moments, density_sum, model_position, logdensity, log_jacobian, divergent) = begin
+    counted = _stream_counted(densities, prefixes, flags, used, count, limit,
+        divergences, moments, density_sum, model_position, logdensity - log_jacobian, divergent)
+    new_densities = counted[1]
+    new_prefixes = counted[2]
+    new_flags = counted[3]
+    new_used = counted[4]
+    new_count = counted[5]
+    new_divergences = counted[6]
+    new_moments = counted[7]
+    new_sum = counted[8]
+    return new_densities, new_prefixes, new_flags, new_used, new_count, new_divergences,
+        new_moments, new_sum
 end
 
 @traceable function _stream_log_mass(moments, density_sum, count, prefix, prefix_count)
@@ -85,11 +115,16 @@ function _stream_kernels(::Type{T}) where {T}
         (draws=matrix, densities=vector, prefixes=vector, flags=Vector{Bool}, used=Int,
          count=Int, limit=Int, divergences=Int, moments=matrix, density_sum=T,
          model_position=vector, logdensity=T, log_jacobian=T, divergent=Bool))
+    record_counts = kernel(_stream_count, (:new_densities, :new_prefixes, :new_flags,
+        :new_used, :new_count, :new_divergences, :new_moments, :new_sum),
+        (densities=vector, prefixes=vector, flags=Vector{Bool}, used=Int,
+         count=Int, limit=Int, divergences=Int, moments=matrix, density_sum=T,
+         model_position=vector, logdensity=T, log_jacobian=T, divergent=Bool))
     mass = kernel(_stream_mass, :estimate,
         (moments=matrix, density_sum=T, count=Int, prefix=vector, prefix_count=Int))
     reset = kernel(_reset_stream, (:new_moments, :new_sum), (moments=matrix, density_sum=T))
     increment = kernel(_increment, :next, (count=Int,))
-    (; record, mass, reset, increment)
+    (; record, record_counts, mass, reset, increment)
 end
 
 const STREAM_SOURCES = (:trace_prefix, :trace_divergent, :trace_count, :trace_epoch,

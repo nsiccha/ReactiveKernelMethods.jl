@@ -226,12 +226,23 @@ end
             model_position = point.position
             model_jacobian = zero(point.logdensity)
         end
-        (draws, log_densities, trace_prefix, trace_divergent, trace_count, draw_index,
+        # The column itself is stored by `store_draw!`, outside every branch, as
+        # the halo's rows are: under `vmap` a branch's outputs are selected whole.
+        draw_pending_slot = min(trace_count + 1, segment_length)
+        (log_densities, trace_prefix, trace_divergent, trace_count, draw_index,
             sampling_divergences, sample_moments, density_sum) =
-            record_stream(draws, log_densities, trace_prefix, trace_divergent, trace_count,
+            record_counts(log_densities, trace_prefix, trace_divergent, trace_count,
                 draw_index, n_draws, sampling_divergences, sample_moments, density_sum,
                 model_position, point.logdensity, model_jacobian, diverged)
+        draw_pending = trace_count == draw_pending_slot
+        draw_pending_column = model_position
         phase = 3
+    end
+    store_draw!() = begin
+        stored_column = draws[:, draw_pending_slot]
+        kept_column = ifelse.(draw_pending, draw_pending_column, stored_column)
+        draws[:, draw_pending_slot] = kept_column
+        draw_pending = false
     end
 
     # A restart (`_finish_outer_iteration!`): drop the epoch's draws, restart
@@ -386,6 +397,7 @@ end
                 evaluation!()
             end
             store_halo!()
+            store_draw!()
         end
     end
 end
@@ -519,7 +531,8 @@ function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, 
        halo_inner=0, halo_triggered=false, halo_written=false, halo_pending=false, halo_pending_slot=1,
        halo_pending_q=vec(), halo_pending_g=vec(), halo_shift_q=vec(), halo_shift_g=vec(),
        halo_sum_q=vec(), halo_sum_qq=vec(), halo_sum_g=vec(), halo_sum_gg=vec(),
-       draws=zeros(T, d, S), log_densities=zeros(T, S), _stream_initial(T, d, S)...,
+       draws=zeros(T, d, S), draw_pending=false, draw_pending_slot=1, draw_pending_column=vec(),
+       log_densities=zeros(T, S), _stream_initial(T, d, S)...,
        initial_step=zero(T), verdict=T[0, NaN, NaN, NaN],
        (record_leaves ? (; leaf_positions=zeros(T, 1 << D, d), leaf_gradients=zeros(T, 1 << D, d),
            energy_errors=zeros(T, 1 << D), leaf_weights=zeros(T, 1 << D)) : (;))...)
@@ -567,7 +580,7 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
     count_depth = rk(_count_at, :counted; counts=Vector{Int}, depth=Int)
     bindings = (; target=value_and_gradient, kinetic_velocity=k.velocity, drift=k.drift_velocity,
         hamiltonian_difference=k.energy_error, uturn=k.turn, k.logaddexp, randomness...,
-        record_stream=stream.record, stream_mass=stream.mass,
+        record_counts=stream.record_counts, stream_mass=stream.mass,
         summarize, halo_condition=condition, halo_refit=refit, count_depth)
     mapped && (bindings = (; bindings..., to_model))
     z = zero(T)
@@ -576,7 +589,7 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
         model_position=zeros(T, d), model_jacobian=z, forward=false, signed_step=z,
         add_q=zeros(T, d), add_g=zeros(T, d), drop_q=zeros(T, d), drop_g=zeros(T, d),
         kept_position=zeros(T, d), kept_gradient=zeros(T, d), stored_position=zeros(T, d),
-        stored_gradient=zeros(T, d),
+        stored_gradient=zeros(T, d), stored_column=zeros(T, d), kept_column=zeros(T, d),
         (record ? (; unit_weight=z, zero_weight=z, stay_probability=z, row_weight=z, old_row=0, new_row=0) : (;))...)
     ctx = MethodSource(; inputs=prototype, hints)
     groups = (; _nuts_fields(:dynamichmc)..., halo=(; position=:halo_positions, gradient=:halo_gradients))

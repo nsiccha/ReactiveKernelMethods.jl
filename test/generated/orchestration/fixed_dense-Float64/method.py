@@ -172,19 +172,17 @@ def bind(**bindings):
         jax.config.update("jax_enable_x64", True)
 
 
-        def _stream_retained(draws: ArrayLike, densities: ArrayLike, prefixes: ArrayLike, divergent_flags: ArrayLike, used: ArrayLike, count: ArrayLike, limit: ArrayLike, divergences: ArrayLike, moments: ArrayLike, density_sum: ArrayLike, column: ArrayLike, density: ArrayLike, divergent: ArrayLike) -> tuple:
-            """Compute `_stream_retained` from its authored source."""
-            tuple_ = (draws, densities)
-            next_draws = tuple_[0]
-            next_densities = tuple_[1]
-            tuple__2 = (prefixes, divergent_flags)
-            next_prefixes = tuple__2[0]
-            next_flags = tuple__2[1]
+        def _stream_counted(densities: ArrayLike, prefixes: ArrayLike, divergent_flags: ArrayLike, used: ArrayLike, count: ArrayLike, limit: ArrayLike, divergences: ArrayLike, moments: ArrayLike, density_sum: ArrayLike, column: ArrayLike, density: ArrayLike, divergent: ArrayLike) -> tuple:
+            """Compute `_stream_counted` from its authored source."""
+            next_densities = densities
+            tuple_ = (prefixes, divergent_flags)
+            next_prefixes = tuple_[0]
+            next_flags = tuple_[1]
             next_moments = moments
-            tuple__3 = (used, count, divergences)
-            next_used = tuple__3[0]
-            next_count = tuple__3[1]
-            next_divergences = tuple__3[2]
+            tuple__2 = (used, count, divergences)
+            next_used = tuple__2[0]
+            next_count = tuple__2[1]
+            next_divergences = tuple__2[2]
             next_sum = density_sum
             def then_arm():
                 next_used_2 = used + 1
@@ -195,13 +193,24 @@ def bind(**bindings):
                 mean = moments[:, 0] + delta / next_count_2
                 next_moments_2 = next_moments.at[:, 0].set(mean)
                 next_moments_3 = next_moments_2.at[:, 1].set(moments[:, 1] + delta * (column - mean))
-                next_draws_2 = next_draws.at[:, next_used_2 - 1].set(column)
                 next_densities_2 = next_densities.at[next_used_2 - 1].set(density)
                 next_prefixes_2 = next_prefixes.at[next_used_2 - 1].set(next_sum_2)
                 next_flags_2 = next_flags.at[next_used_2 - 1].set(divergent)
-                return (None, jnp.asarray(next_count_2, dtype=jnp.int64), next_densities_2, jnp.asarray(next_divergences_2, dtype=jnp.int64), next_draws_2, next_flags_2, next_moments_3, next_prefixes_2, jnp.asarray(next_sum_2, dtype=jnp.float64), jnp.asarray(next_used_2, dtype=jnp.int64))
-            branch = jax.lax.cond(count < limit, then_arm, lambda: (None, jnp.asarray(next_count, dtype=jnp.int64), next_densities, jnp.asarray(next_divergences, dtype=jnp.int64), next_draws, next_flags, next_moments, next_prefixes, jnp.asarray(next_sum, dtype=jnp.float64), jnp.asarray(next_used, dtype=jnp.int64)))
-            return ((branch[4], branch[2], branch[7], branch[5], branch[9], branch[1], branch[3], branch[6], branch[8]),)
+                return (None, jnp.asarray(next_count_2, dtype=jnp.int64), next_densities_2, jnp.asarray(next_divergences_2, dtype=jnp.int64), next_flags_2, next_moments_3, next_prefixes_2, jnp.asarray(next_sum_2, dtype=jnp.float64), jnp.asarray(next_used_2, dtype=jnp.int64))
+            branch = jax.lax.cond(count < limit, then_arm, lambda: (None, jnp.asarray(next_count, dtype=jnp.int64), next_densities, jnp.asarray(next_divergences, dtype=jnp.int64), next_flags, next_moments, next_prefixes, jnp.asarray(next_sum, dtype=jnp.float64), jnp.asarray(next_used, dtype=jnp.int64)))
+            return ((branch[2], branch[6], branch[4], branch[8], branch[1], branch[3], branch[5], branch[7]),)
+
+
+        def _stream_retained(draws: ArrayLike, densities: ArrayLike, prefixes: ArrayLike, divergent_flags: ArrayLike, used: ArrayLike, count: ArrayLike, limit: ArrayLike, divergences: ArrayLike, moments: ArrayLike, density_sum: ArrayLike, column: ArrayLike, density: ArrayLike, divergent: ArrayLike) -> tuple:
+            """Compute `_stream_retained` from its authored source."""
+            stream_counted = _stream_counted(densities, prefixes, divergent_flags, used, count, limit, divergences, moments, density_sum, column, density, divergent)
+            counted = stream_counted[0]
+            next_draws = draws
+            def then_arm():
+                next_draws_2 = next_draws.at[:, counted[3] - 1].set(column)
+                return (None, next_draws_2)
+            branch = jax.lax.cond(count < limit, then_arm, lambda: (None, next_draws))
+            return ((branch[1], counted[0], counted[1], counted[2], counted[3], counted[4], counted[5], counted[6], counted[7]),)
 
 
         def kernel(draws: ArrayLike, densities: ArrayLike, prefixes: ArrayLike, flags: ArrayLike, used: ArrayLike, count: ArrayLike, limit: ArrayLike, divergences: ArrayLike, moments: ArrayLike, density_sum: ArrayLike, model_position: ArrayLike, logdensity: ArrayLike, log_jacobian: ArrayLike, divergent: ArrayLike) -> tuple:
