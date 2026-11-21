@@ -632,6 +632,8 @@ julia --startup-file=no --project=test test/warmuphmc_emit.jl /new/replay-case
 kb-jax-python test/warmuphmc_jax.py /new/replay-case
 julia --startup-file=no --project=test test/warmuphmc_bundle.jl /new/gaussian-bundle
 kb-jax-python test/warmuphmc_lanes.py /new/gaussian-bundle /new/lane-output
+kb-jax-python test/warmuphmc_pathfinder.py /new/targets.json
+julia --startup-file=no --project=test test/warmuphmc_pathfinder.jl /new/targets.json
 ```
 
 `test/warmuphmc_faithful.jl` (in `runtests.jl`) checks the warm-up against
@@ -640,7 +642,10 @@ transitions and compares every step size, window, budget, halo, restart,
 metric and draw, and it compares outcomes over seeds with native WarmupHMC.
 `test/warmuphmc_jax.py` replays the same variates in the emitted module and
 compares every carried value of every chain with the native run; set
-`XLA_FLAGS=--xla_gpu_autotune_level=0` for CUDA. Put `python/` (and
+`XLA_FLAGS=--xla_gpu_autotune_level=0` for CUDA. The Pathfinder pair compares
+the JAX start (BlackJAX's Pathfinder with WarmupHMC's settings) with
+WarmupHMC's own on the same Gaussians: where each starts and how far its first
+diagonal metric is from the true variances. Put `python/` (and
 Treebars' `python/` for the lane test) on `PYTHONPATH`.
 
 Run the fresh-process acceptance for both `fixed_dense` and `centering`, and
