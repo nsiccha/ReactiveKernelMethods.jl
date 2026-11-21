@@ -122,7 +122,7 @@ class ExportBundle:
             max_tree_depth=self.settings["max_tree_depth"],
             is_mass_matrix_diagonal=self.kind != "fixed_dense"))
 
-    def initial_values(self, job):
+    def initial_values(self, job, prepared=None):
         c, d = self.chains, len(self.coordinates)
         start = np.asarray(self.metadata["start"], dtype=self.dtype)
         if start.shape != (d,):
@@ -184,3 +184,122 @@ class ExportBundle:
             indices=np.asarray(indices, dtype=np.int64), window_length=self.settings["window_length"],
             n_draws=self.settings["draws"], max_windows=self.settings["max_windows"],
             variance_cond_target=self.settings["variance_cond_target"])
+
+
+class WarmupHMCBundle:
+    """An export of ``warmuphmc_method`` (``export_brm_method(...; kind=:warmuphmc)``).
+
+    WarmupHMC's adaptive warm-up per chain, run in lockstep rounds of the
+    exported ``segment_length`` transitions with WarmupHMC's completion quorum.
+    ``init="pathfinder"`` (WarmupHMC's default) starts each chain at a draw of
+    Pathfinder from a ``Uniform(-2, 2)`` start, with the diagonal of its
+    covariance as the first metric; ``init="start"`` starts every chain at the
+    exported start with a unit metric. Explicit ``FitJob.initial`` values
+    (``position``, ``inverse_mass``) override either. Centring controls, when
+    the model has cells, stay at ``initial_control``.
+    """
+    kind = "warmuphmc"
+
+    def __init__(self, directory, *, chains=4, min_completed=None, init="pathfinder",
+                 initial_control=0.0, thresholds=(10.0, 0.1, 25.0)):
+        if chains < 1 or init not in ("pathfinder", "start"):
+            raise ValueError("invalid fit settings")
+        self.directory = Path(directory)
+        self.metadata = json.loads((self.directory / "export.json").read_text())
+        if self.metadata.get("kind") != self.kind:
+            raise ValueError("the export is not a warmuphmc method")
+        self.coordinates = tuple(self.metadata["names"])
+        if not self.coordinates or len(set(self.coordinates)) != len(self.coordinates):
+            raise ValueError("coordinate names must be nonempty and unique")
+        self.dtype = np.dtype(self.metadata.get("dtype", "float64"))
+        if self.dtype == np.dtype("float64") and not jax.config.jax_enable_x64:
+            raise ValueError("enable jax_enable_x64 before loading a float64 export")
+        self.chains = chains
+        self.min_completed = max(1, chains - 1) if min_completed is None else min_completed
+        if not 1 <= self.min_completed <= chains:
+            raise ValueError("invalid completion quorum")
+        self.thresholds = np.asarray(quorum_thresholds(*thresholds), dtype=self.dtype)
+        self.spec = self.metadata["state_spec"]
+        self.segment_length = int(self.metadata["segment_length"])
+        self.n_cells = len(self.metadata.get("indices", []))
+        self.settings = dict(kind=self.kind, chains=chains, init=init, initial_control=initial_control,
+            min_completed=self.min_completed, method=self.metadata["settings"],
+            thresholds=[float(x) if np.isfinite(x) else str(float(x)) for x in self.thresholds])
+        names = ["model.py", "method.py", "export.json"] + (["centering.py"] if self.n_cells else [])
+        self.sources = {name: file_digest(self.directory / name) for name in names}
+        self.model = load_module(self.directory / "model.py")
+        self.module = load_module(self.directory / "method.py")
+        self.maps = load_module(self.directory / "centering.py") if self.n_cells else None
+        self.executables = {}
+        self._starts = {}
+
+    @property
+    def identity(self):
+        return dict(sources=self.sources, coordinates=self.coordinates, frame="model",
+                    dtype=self.dtype.str, settings=self.settings)
+
+    def prepare(self, inputs):
+        prepared = self.model.prepare_data(**inputs)
+        if hasattr(self.model, "dimension") and self.model.dimension(prepared) != len(self.coordinates):
+            raise ValueError("prepared data changes the exported coordinate layout; export a new bundle")
+        return jax.tree.map(lambda x: np.asarray(x, dtype=self.dtype) if np.asarray(x).dtype.kind == "f"
+                            else np.asarray(x), prepared)
+
+    def logdensity(self, prepared):
+        """The sampler-frame log density at fixed controls."""
+        def logdensity(position, control):
+            if self.maps is None:
+                return self.model.log_density(position, **prepared)
+            model_position, jacobian = self.maps.map(position, control)
+            return self.model.log_density(model_position, **prepared) + jacobian
+        return logdensity
+
+    def bind(self, prepared):
+        logdensity = self.logdensity(prepared)
+        def value_and_gradient(position, control):
+            return jax.value_and_grad(logdensity)(position, control)
+        return self.module.bind(value_and_gradient=value_and_gradient)
+
+    def initial_values(self, job, prepared):
+        from rkm_fits import fit_key
+        from rkm_warmuphmc import pathfinder_start
+        c, d = self.chains, len(self.coordinates)
+        control = np.full((c, self.n_cells), self.settings["initial_control"], dtype=self.dtype)
+        if self.settings["init"] == "pathfinder" and not (job.initial and "position" in job.initial):
+            if d not in self._starts:
+                logdensity = self.logdensity
+                def starts(prepared, keys, control):
+                    def one(key, control):
+                        density = lambda q: logdensity(prepared)(q, control)
+                        return pathfinder_start(key, density, d, self.dtype)
+                    return jax.vmap(one)(keys, control)
+                self._starts[d] = jax.jit(starts)
+            keys = jnp.stack([fit_key(job.seed, job.fit_id, i, "initialization") for i in range(c)])
+            position, inverse_mass, usable = jax.device_get(self._starts[d](prepared, keys, control))
+            if not np.all(usable):
+                raise ValueError(f"Pathfinder found no finite start for chains {np.flatnonzero(~usable) + 1}")
+        else:
+            start = np.asarray(self.metadata["start"], dtype=self.dtype)
+            position = np.broadcast_to(start, (c, d)).copy()
+            inverse_mass = np.ones((c, d), dtype=self.dtype)
+        initial = dict(position=np.asarray(position, dtype=self.dtype),
+                       inverse_mass=np.asarray(inverse_mass, dtype=self.dtype), control=control)
+        for name, value in (job.initial or {}).items():
+            if name not in ("position", "inverse_mass"):
+                raise ValueError("initial values contain unsupported state; exact resume uses checkpoints")
+            array = np.asarray(value, dtype=self.dtype)
+            if array.shape != initial[name].shape:
+                raise ValueError(f"initial {name} has shape {array.shape}; expected {initial[name].shape}")
+            initial[name] = array.copy()
+        if not all(np.all(np.isfinite(a)) for a in initial.values()) or np.any(initial["inverse_mass"] <= 0):
+            raise ValueError("initial positions must be finite and inverse masses positive")
+        return initial
+
+    def template(self, prepared, segment_draws):
+        from rkm_warmuphmc import warmuphmc_state
+        if segment_draws != self.segment_length:
+            raise ValueError(f"segment_draws must equal the exported segment_length {self.segment_length}")
+        d = len(self.coordinates)
+        return warmuphmc_state(self.module, self.spec, key=jax.random.key(0),
+            position=np.zeros(d, dtype=self.dtype), inverse_mass=np.ones(d, dtype=self.dtype),
+            dtype=self.dtype)

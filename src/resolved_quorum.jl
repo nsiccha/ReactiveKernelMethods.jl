@@ -12,7 +12,9 @@ entry, and returned by the round in the same order. Every other source must
 be assigned before it is read. The module offers the interface of
 `jax_source(method)` (`initialize`, `run`, `READERS`, `WRITERS`, `QUANTITIES`,
 `begin_quorum`, `round_quorum`, `judge_quorum`, `advance_quorum`,
-`run_quorum`, `PHASES`, `STATUSES`), where `QUANTITIES` lists `carried` and
+`run_quorum`, `PHASES`, `STATUSES`) plus `admit(summaries, verdicts, settle,
+thresholds)` and `summary(state)` for a caller that schedules chains of several
+fits on its own lanes, where `QUANTITIES` lists `carried` and
 the summary, and a chain state is `(values, valid)` with every carried value
 valid.
 """
@@ -125,6 +127,14 @@ def advance_quorum(carry, max_rounds):
         return jnp.logical_and(~c.finished, c.rounds < target)
     return jax.lax.while_loop(unfinished, lambda c: judge_quorum(round_quorum(c)), carry)
 
+def admit(summaries, verdicts, settle, thresholds):
+    \"\"\"The admission kernel over one fit's chains: (verdicts, admitted, active).\"\"\"
+    return _kernel_admission(summaries, verdicts, jnp.asarray(settle), thresholds)
+
+def summary(state):
+    \"\"\"One chain's summary row, from its carried state.\"\"\"
+    return _read_summary_value(state)
+
 def run_quorum(states, min_completed, thresholds):
     \"\"\"Run lockstep rounds until completion, with the same carry as bounded execution.\"\"\"
     carry = begin_quorum(states, min_completed, thresholds)
@@ -133,7 +143,7 @@ def run_quorum(states, min_completed, thresholds):
     return carry.states
 """)
     names = ["initialize", "run", "READERS", "WRITERS", "QUANTITIES", "run_quorum", "begin_quorum",
-        "advance_quorum", "round_quorum", "judge_quorum", "PHASES", "STATUSES"]
+        "advance_quorum", "round_quorum", "judge_quorum", "admit", "summary", "PHASES", "STATUSES"]
     _bound_jax_module(String(take!(out)), names; preamble=
         "QuorumCarry = namedtuple('QuorumCarry', 'states admitted active finished rounds min_completed thresholds pending')\n")
 end
