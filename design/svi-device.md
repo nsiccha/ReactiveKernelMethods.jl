@@ -3,24 +3,27 @@
 Design of RKM's side of `brm_svi_fit(rk; device=:gpu)` and the GPU fixed-hyper
 sampler. BRM's design row is
 `BayesianRegressionModels:snag.brm-svi-fit-has-7217e954/decisions/2026-11-21T21-41-49-518-1pg70pk`
-(the user's pick: a GPU run only on an explicit request). The process model
-that lets a Julia call drive the JAX program is RKM's decision
-`ReactiveKernelMethods/decisions/2026-11-21T22-15-45-124-1d7tphb`, still open;
-nothing below depends on it.
+(the user's pick: a GPU run only on an explicit request). A Julia call drives
+the JAX program in-process through PythonCall, in an RKM package extension
+triggered by BayesianRegressionModels and PythonCall
+(`ReactiveKernelMethods/decisions/2026-11-21T22-36-08-841-011cv1y`, under the
+user's no-preference answer on `1d7tphb`).
 
-## 1. Interface (BRM candidate `371b9c6`)
+## 1. Interface (BRM candidate `10bba24`)
 
 BRM's `src/nlme_svi_device.jl` calls `runner(advance, problem, run, controls)`,
 which RKM's BRM extension returns from `BRM.brm_svi_device_runner(::Val{:gpu})`.
-The runner puts its state on the device, calls `advance(step!)` once, and
-returns `(; device=:gpu, backend, device_name)`.
+The runner puts its state on the device, calls `advance(step!, synchronize!)`
+once, and returns `(; device=:gpu, backend, device_name)`.
 - **`step!(n, phase)`** advances exactly `n` iterations in `:exploring`,
   `:settling` or `:polishing`.
-- **At its return, `run` is synchronized:** raw factors, Adam moments, sampling
-  counts, the random stream, entropy, iterate histories, the polishing average,
-  the iteration and one ELBO per iteration. BRM owns windows, phase transitions,
-  stopping, checkpoints and the final draws, and may change host state between
-  calls.
+- **At its return, `run.trace` and `run.iteration` are current**, one ELBO per
+  iteration. `synchronize!(:histories)` also reads back the iterate histories
+  for the stationarity check, and `synchronize!(:state)` everything a
+  checkpoint holds (raw factors, Adam moments, sampling counts, the random
+  stream, entropy, the polishing average) before a transition, save, snapshot
+  or return. BRM owns windows, phase transitions, stopping, checkpoints and the
+  final draws, and may change host state between calls.
 - **`problem`** carries the RKPPL partition (`partition`, `bound_data(source)`),
   the factor buckets, `kernels` (BRM's shared RK kernels), the packed `point`,
   `globals`, `units`, `touched[i]`, `owner`, `levels`, `observation_units`, and
@@ -43,12 +46,23 @@ method (state, loops, branches) emitted to native Julia and JAX.
 
 | | |
 | --- | --- |
-| Available at `371b9c6` | `global_draw`, `antithetic_pair`, `work_weight`, `adam` (with t's bias corrections passed in) |
-| Requested | the global gradient, the clip (stateful: it reads Adam's previous `v`), the exploration and polish scalings, `bound_sd`, and the dense unit natural-gradient step with the unit's active d |
+| Emit to JAX at `10bba24` | `global_draw`, `antithetic_pair`, `work_weight`, `global_gradient`, `global_step_scale`, `batch_clip`, `clip_gradient` (reads Adam's previous `v`), `sd_shrink`, `precision_root`, `adam` (t's bias corrections passed in) |
+| Native only at `10bba24` | `mean_trust`, `curvature_axis`, `pair_stack`, `orthogonal_stack`, `dense_update`; their JAX emission needs RK's QR, norm and triangular-solve spellings (`ReactiveKernels` decision `1w92jg8`, snag `emit-the-reduced-6d1088d9`) |
 | Later | centring, coupling, structured (root) units, sites and the collapsed sparse globals |
 
 The global and unit term values and gradients come from the RKPPL partition
-export (`ReactiveKernels:snag.export-an-rkppl-79ce2cc3/decisions/2026-11-21T22-06-22-090-11q9z93`).
+export (`ReactiveKernels:snag.export-an-rkppl-79ce2cc3/decisions/2026-11-21T22-06-22-090-11q9z93`,
+resolved by the user to the owner's judgment at 22:32, not yet implemented).
+Its module gives `global_log_density(u, **q)` and `unit_log_density(point,
+label, **q)` at a full packed point. A batch slot sets the globals and the
+unit's coordinates into `problem.point`, takes `value_and_grad`, and reads `gz`
+at `units[i]` and `gg` at `touched[i]`. Until it lands, the method binds both
+terms as black boxes, and analytic Gaussian terms stand in for them in tests.
+
+Every batch holds at least one unit (BRM validates `batch_size >= 1`, and the
+clip reads `maximum(weights)`). A unit may have no local coordinates or no
+touched globals and still contribute its term; an empty bucket slot is a
+separate no-op case.
 
 ## 3. Device state and randomness
 
