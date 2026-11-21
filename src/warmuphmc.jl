@@ -77,6 +77,16 @@ end
     refit = _halo_refit_value(n, sum_q, sum_qq, sum_g, sum_gg, shift_g, inverse_mass)
 end
 
+# How many transitions ended at each tree depth (index depth + 1).
+@traceable function _count_at_value(counts, depth)
+    result = copy(counts)
+    result[depth + 1] = counts[depth + 1] + 1
+    result
+end
+@kernel _count_at(counts, depth) = begin
+    counted = _count_at_value(counts, depth)
+end
+
 # Summary row for the quorum: phase, step size, divergent fraction of the
 # retained draws, log mass, its standard error, whether the chain keeps draws.
 @traceable function _whmc_summary_value(phase, step_size, divergences, count, estimate)
@@ -91,6 +101,8 @@ end
 
 @kernel _whmc_chain(point, halo, left, key, chain_key, control, inverse_mass, step_size) = begin
     active = phase <= 3
+    retains = (epoch_transitions + 1) > stepsize_adaptation_limit
+    starting = !in_transition & !(retains & ((restarts != trace_epoch) | (trace_count >= segment_length)))
     searching = (phase == 2) & !crossed & (search_iterations < max_search_iterations)
     mass = stream_mass(sample_moments, density_sum, draw_index, mass_prefix, mass_prefix_count)
     summary = summarize(phase, step_size, sampling_divergences, draw_index, mass)
@@ -156,6 +168,7 @@ end
         acceptance_ratio = hamiltonian_difference(search_energy, energy)
     end
     search_stepsize!() = begin
+        point.position = point.position
         search_transition = 0
         key = transition_key(chain_key, search_transition)
         momentum0, tree_key = momentum_and_tree(key, point.position, inverse_mass)
@@ -259,16 +272,19 @@ end
         end
     end
 
-    # One `run_outer_iteration!` transition with its step-size adaptation.
-    transition!() = begin
-        transitions += 1
-        epoch_transitions += 1
-        key = transition_key(chain_key, transitions)
-        step!()
+    # The warm-up's work at the end of one NUTS transition (`run_outer_iteration!`):
+    # its evaluation count, step-size adaptation or retained draw, and the
+    # window's restart test and end.
+    transition_end!() = begin
         evaluations += n_states
         window_evaluations += n_states
         if diverged
             warmup_divergences += 1
+        end
+        if epoch_transitions > stepsize_adaptation_limit
+            sampling_depths = count_depth(sampling_depths, depth)
+        else
+            warmup_depths = count_depth(warmup_depths, depth)
         end
         if epoch_transitions < stepsize_adaptation_limit
             da_m += 1
@@ -291,6 +307,30 @@ end
         end
     end
 
+    transition_start!() = begin
+        transitions += 1
+        epoch_transitions += 1
+        key = transition_key(chain_key, transitions)
+        begin_transition!()
+        begin_doubling!()
+        in_transition = true
+    end
+
+    # One gradient evaluation of this chain. A chain whose tree ended starts its
+    # next transition, unless that transition would retain a draw the round's
+    # trace cannot hold: one of another epoch, or one past its capacity.
+    evaluation!() = begin
+        if starting
+            transition_start!()
+        end
+        if in_transition
+            nuts_advance!()
+            if !in_transition
+                transition_end!()
+            end
+        end
+    end
+
     round!() = begin
         trace_count = 0
         trace_epoch = restarts
@@ -299,13 +339,9 @@ end
         if phase == 2
             search_stepsize!()
         end
-        # The round's entry carries no target evaluation; evaluate it once here
-        # so that it is current at every transition of the loop.
-        round_logdensity = point.logdensity
-        round_gradient = point.gradient
-        for _ in 1:segment_length
+        for _ in 1:segment_evaluations
             if active
-                transition!()
+                evaluation!()
             end
         end
     end
@@ -373,14 +409,15 @@ end
 const WARMUPHMC_DEFAULTS = (; n_draws=1000, n_evaluations=1000, recording_target=1000,
     stepsize_adaptation_limit=50, target_acceptance_rate=0.8, max_tree_depth=10,
     variance_cond_target=2.0, max_divergent_fraction=0.5, max_windows=16,
-    segment_length=50)
+    segment_evaluations=256, segment_length=128)
 
 """
     warmuphmc_prototype(T, dimension; n_cells=0, kwargs...)
 
 Fixed-shape exemplars of one chain's state, with WarmupHMC's defaults for every
-setting not given. `segment_length` transitions form one quorum round and bound
-the streamed trace buffer; it may not exceed `stepsize_adaptation_limit`.
+setting not given. One quorum round is `segment_evaluations` gradient
+evaluations of every chain; `segment_length` draws bound a round's streamed
+trace (a chain waits for the next round rather than overfill it).
 """
 function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, key=UInt64(0),
         chain_key=key,
@@ -393,14 +430,14 @@ function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, 
         variance_cond_target=WARMUPHMC_DEFAULTS.variance_cond_target,
         max_divergent_fraction=WARMUPHMC_DEFAULTS.max_divergent_fraction,
         max_windows=WARMUPHMC_DEFAULTS.max_windows,
+        segment_evaluations=WARMUPHMC_DEFAULTS.segment_evaluations,
         segment_length=WARMUPHMC_DEFAULTS.segment_length, record_leaves::Bool=false) where {T<:AbstractFloat}
     d = Int(dimension)
     d > 0 || throw(ArgumentError("the warm-up needs a nonempty position"))
     length(position) == d && length(inverse_mass) == d || throw(DimensionMismatch("position and inverse_mass"))
     all(x -> isfinite(x) && x > 0, inverse_mass) || throw(ArgumentError("inverse_mass must be positive and finite"))
     length(control) == n_cells || throw(DimensionMismatch("one control per centring cell"))
-    1 <= segment_length <= stepsize_adaptation_limit || throw(ArgumentError(
-        "segment_length must lie in 1:stepsize_adaptation_limit, so that one round's trace holds one epoch"))
+    segment_length >= 1 && segment_evaluations >= 1 || throw(ArgumentError("rounds need evaluations and trace room"))
     n_draws >= 0 && n_evaluations >= 1 && recording_target >= 1 && max_windows >= 1 ||
         throw(ArgumentError("invalid warm-up counts"))
     0 < target_acceptance_rate < 1 || throw(ArgumentError("target_acceptance_rate must lie in (0, 1)"))
@@ -412,7 +449,8 @@ function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, 
     (; control=T.(control), inverse_mass=T.(inverse_mass), key, chain_key, step_size=one(T),
        max_depth=D, divergence_threshold=T(1000), position=T.(position), checkpoint_first=zeros(T, D, d), checkpoint_sum=zeros(T, D, d),
        checkpoint_last=zeros(T, D, d),
-       phase=2, segment_length=S, n_draws=Int(n_draws), stepsize_adaptation_limit=Int(stepsize_adaptation_limit),
+       phase=2, segment_evaluations=Int(segment_evaluations), segment_length=S, in_transition=false,
+       warmup_depths=zeros(Int, D + 1), sampling_depths=zeros(Int, D + 1), n_draws=Int(n_draws), stepsize_adaptation_limit=Int(stepsize_adaptation_limit),
        recording_target=R, variance_cond_target=T(variance_cond_target),
        max_divergent_fraction=T(max_divergent_fraction), max_gate_restarts=2, max_windows=Int(max_windows),
        target_acceptance=T(target_acceptance_rate), da_gamma=T(0.05), da_kappa=T(0.75), da_t0=10,
@@ -440,8 +478,9 @@ _whmc_key_hints(key::Tuple) = (; tree_key=key, subtree_key=(key[3], 0), choice_k
     warmuphmc_method(; value_and_gradient, prototype, to_model=nothing, randomness=nuts_randomness())
 
 WarmupHMC's adaptive warm-up as a [`QuorumMethod`](@ref) whose rounds run
-`segment_length` transitions of every chain in lockstep, each chain with its
-own windows. `value_and_gradient(position, control) -> (logdensity, gradient)`
+`segment_evaluations` gradient evaluations of every chain in lockstep: each
+chain follows its own NUTS tree, one leapfrog step per evaluation, and starts
+its next transition as soon as its tree ends, with its own windows. `value_and_gradient(position, control) -> (logdensity, gradient)`
 is the sampler-frame target. `prototype` is [`warmuphmc_prototype`](@ref)'s
 exemplar state. With centring cells, `to_model(position, control) ->
 (model_position, log_jacobian)` maps retained draws to the model frame;
@@ -462,10 +501,11 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
     condition = rk(_halo_condition, :condition; n=Int, sum_q=V, sum_qq=V, sum_g=V, sum_gg=V, inverse_mass=V)
     refit = rk(_halo_refit, :refit; n=Int, sum_q=V, sum_qq=V, sum_g=V, sum_gg=V, shift_g=V, inverse_mass=V)
     summarize = rk(_whmc_summary, :summary; phase=Int, step_size=T, divergences=Int, count=Int, estimate=V)
+    count_depth = rk(_count_at, :counted; counts=Vector{Int}, depth=Int)
     bindings = (; target=value_and_gradient, kinetic_velocity=k.velocity, drift=k.drift_velocity,
         hamiltonian_difference=k.energy_error, uturn=k.turn, k.logaddexp, randomness...,
         record_stream=stream.record, stream_mass=stream.mass,
-        summarize, halo_condition=condition, halo_refit=refit)
+        summarize, halo_condition=condition, halo_refit=refit, count_depth)
     mapped && (bindings = (; bindings..., to_model))
     z = zero(T)
     hints = (; eval=(z, zeros(T, d)), velocity=zeros(T, d), drift_velocity=zeros(T, d),
@@ -517,16 +557,25 @@ end
 _whmc_json_float(x) = isfinite(x) ? Float64(x) : isnan(x) ? "nan" : x > 0 ? "inf" : "-inf"
 
 """
-    warmuphmc_state_spec(prototype)
+    warmuphmc_state_spec(method)
 
-A JSON-ready description of every carried quantity of `prototype`, in order:
+A JSON-ready description of every carried quantity of `method`, in order, with
+`prototype`'s values where it has them:
 its kind (`key`, `bool`, `int`, `float`), shape and value (`fill` for a constant
 array, `values` in row-major order otherwise). Python's
 `rkm_warmuphmc.warmuphmc_state` builds a chain's state from it, so the Julia
 prototype stays the one source of the warm-up's settings.
 """
-warmuphmc_state_spec(prototype::NamedTuple) =
-    [merge((; name=String(n)), _whmc_spec_value(v)) for (n, v) in pairs(prototype)]
+warmuphmc_state_spec(method::QuorumMethod, prototype::NamedTuple) =
+    [merge((; name=String(n)), _whmc_spec_value(n in keys(prototype) ? prototype[n] : method.prototypes[n]))
+     for n in warmuphmc_carried(method)]
 
-"""The carried quantities of a prototype: the resolved quorum module's entry."""
-warmuphmc_carried(prototype::NamedTuple) = keys(prototype)
+"""
+    warmuphmc_carried(method)
+
+The quantities a chain keeps between rounds: every source, since a round can
+end inside a NUTS tree, and the target evaluation at the current point. They
+are the resolved quorum module's entry (`jax_source(method, carried)`).
+"""
+warmuphmc_carried(method::QuorumMethod) =
+    (Tuple(q.name for q in method.method.graph.quantities if q.kernel === nothing)..., :logdensity, :gradient)

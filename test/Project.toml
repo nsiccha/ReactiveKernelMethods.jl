@@ -24,3 +24,6 @@ WarmupHMC = "60658175-6863-4866-a322-ab51a11c0cfe"
 [compat]
 BayesianRegressionModels = "0.2.335"
 WarmupHMC = "0.3.2"
+
+[extras]
+Enzyme_jll = "7cc45869-7501-5eee-bdea-0790c847d4ef"

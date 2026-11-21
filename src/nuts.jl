@@ -80,47 +80,51 @@
         leaves[n_states + 1].energy_error = energy_error
     end
 
-    grow_subtree!(step) = begin
-        leaf_index = 0
-        while integrating
-            _leapfrog!(point; step_size=step)
-            n_states += 1
-            diverged = leaf_diverged
-            if record
-                leaves[n_states + 1].weight = zero_weight
-                observe!()
-            end
-            if observe
-                observe_leaf!()
-            end
-            if first_leaf
-                copy!!(subtree.proposal, point)
-                subtree.first = point.momentum
-                subtree.log_weight = energy_error
-                subtree.log_accept = leaf_log_accept
-                if blackjax
-                    subtree.total = point.momentum
-                end
-            else
-                probability = inv(one(subtree.log_weight) + exp(subtree.log_weight - energy_error))
-                take = choose_leaf(subtree_key, leaf_index, probability)
-                if take
-                    copy!!(subtree.proposal, point)
-                end
-                subtree.log_weight = logaddexp(subtree.log_weight, energy_error)
-                subtree.log_accept = logaddexp(subtree.log_accept, leaf_log_accept)
-                if blackjax
-                    subtree.total = subtree.total .+ point.momentum
-                end
-            end
+    # One leapfrog step of the current subtree and its proposal and turn bookkeeping.
+    leaf!() = begin
+        _leapfrog!(point; step_size=signed_step)
+        n_states += 1
+        diverged = leaf_diverged
+        if record
+            leaves[n_states + 1].weight = zero_weight
+            observe!()
+        end
+        if observe
+            observe_leaf!()
+        end
+        if first_leaf
+            copy!!(subtree.proposal, point)
+            subtree.first = point.momentum
+            subtree.log_weight = energy_error
+            subtree.log_accept = leaf_log_accept
             if blackjax
-                finish_leaf!()
-            else
-                if !diverged
-                    finish_leaf!()
-                end
+                subtree.total = point.momentum
             end
-            leaf_index += 1
+        else
+            probability = inv(one(subtree.log_weight) + exp(subtree.log_weight - energy_error))
+            take = choose_leaf(subtree_key, leaf_index, probability)
+            if take
+                copy!!(subtree.proposal, point)
+            end
+            subtree.log_weight = logaddexp(subtree.log_weight, energy_error)
+            subtree.log_accept = logaddexp(subtree.log_accept, leaf_log_accept)
+            if blackjax
+                subtree.total = subtree.total .+ point.momentum
+            end
+        end
+        if blackjax
+            finish_leaf!()
+        else
+            if !diverged
+                finish_leaf!()
+            end
+        end
+        leaf_index += 1
+    end
+
+    grow_subtree!() = begin
+        while integrating
+            leaf!()
         end
     end
 
@@ -150,7 +154,7 @@
         end
     end
 
-    double!() = begin
+    begin_doubling!() = begin
         forward, subtree_key, choice_key = doubling(tree_key, num_doublings)
         if forward
             copy!!(point, right)
@@ -159,7 +163,12 @@
             copy!!(point, left)
             trajectory.last, trajectory.first = left.momentum, right.momentum
         end
-        grow_subtree!(signed_step)
+        # Every leaf of this subtree steps by the same signed step size.
+        signed_step
+        leaf_index = 0
+    end
+
+    finish_doubling!() = begin
         sum_log_accept = logaddexp(sum_log_accept, subtree.log_accept)
         valid_subtree = !diverged & !turning
         if valid_subtree
@@ -185,7 +194,13 @@
         subtree_size *= 2
     end
 
-    step!() = begin
+    double!() = begin
+        begin_doubling!()
+        grow_subtree!()
+        finish_doubling!()
+    end
+
+    begin_transition!() = begin
         momentum0, tree_key = momentum_and_tree(key, point.position, inverse_mass)
         point.momentum = momentum0
         energy0 = point.energy
@@ -216,9 +231,9 @@
         if observe
             observe_initial!()
         end
-        while expanding
-            double!()
-        end
+    end
+
+    end_transition!() = begin
         copy!!(point, proposal)
         if blackjax
             depth = num_doublings
@@ -226,6 +241,30 @@
             depth = valid_depth
         end
         acceptance_rate = exp(sum_log_accept) / n_states
+    end
+
+    step!() = begin
+        begin_transition!()
+        while expanding
+            double!()
+        end
+        end_transition!()
+    end
+
+    # The same transition one leapfrog step at a time, for lanes that each
+    # follow their own tree: after `begin_transition!()` and `begin_doubling!()`,
+    # each call takes one step; `in_transition` turns false when the tree ends.
+    nuts_advance!() = begin
+        leaf!()
+        if !integrating
+            finish_doubling!()
+            if expanding
+                begin_doubling!()
+            else
+                end_transition!()
+                in_transition = false
+            end
+        end
     end
 end
 

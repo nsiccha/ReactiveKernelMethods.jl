@@ -38,13 +38,19 @@ end
 
 record_value(state, name) = copy(read!(state, name))
 
+# Rounds of one evaluation: a transition spans several rounds, and its leaves
+# are complete in the round where it ends.
 function recorded_run(method, state; max_rounds)
     rounds = Recorded[]
     initial = nothing
     for _ in 1:max_rounds
         read!(state, :phase) <= 3 || break
+        before = read!(state, :transitions)
+        was = read!(state, :in_transition)
         RKM._run!(state, method.method.body)
         initial === nothing && (initial = read!(state, :initial_step))
+        ended = !read!(state, :in_transition) && (was || read!(state, :transitions) != before)
+        ended || continue
         n = read!(state, :n_states)
         rows = 1:(n + 1)
         push!(rounds, Recorded(read!(state, :key), Matrix(read!(state, :leaf_positions)[rows, :]'),
@@ -119,7 +125,7 @@ end
         method = warmuphmc_method(; value_and_gradient=gaussian_target(g), prototype=proto)
         q0 = randn(Xoshiro(seed), 5)
         state = warmuphmc_state(method, proto; key=UInt64(seed), position=q0, inverse_mass=ones(5))
-        assign!(state, :segment_length, 1)
+        assign!(state, :segment_evaluations, 1)
         RKM._run!(state, method.method.body)
         momentum = first(RKM._nuts_momentum(RKM._whmc_transition_key(UInt64(seed), 0), q0, ones(5)))
         κ = DH.GaussianKineticEnergy(Diagonal(ones(5)))
@@ -134,11 +140,11 @@ end
     for (seed, scales) in ((11, exp.(range(-2, 2; length=5))), (12, exp.(range(-3, 1; length=8))))
         g = ScaledGaussian(scales)
         d = length(scales)
-        proto = warmuphmc_prototype(Float64, d; n_draws=300, segment_length=1, record_leaves=true)
+        proto = warmuphmc_prototype(Float64, d; n_draws=300, segment_evaluations=1, record_leaves=true)
         method = warmuphmc_method(; value_and_gradient=gaussian_target(g), prototype=proto)
         q0 = randn(Xoshiro(seed), d)
         state = warmuphmc_state(method, proto; key=UInt64(seed), position=q0, inverse_mass=ones(d))
-        run = recorded_run(method, state; max_rounds=20_000)
+        run = recorded_run(method, state; max_rounds=200_000)
         @test read!(state, :phase) == 4
         replay = ReplayNUTS(run.rounds, 1, Float64[], Vector{Float64}[])
         oracle = oracle_state(g, q0, ones(d), run.initial, replay; n_draws=300)
@@ -176,7 +182,7 @@ end
     scales = exp.(range(-2, 2; length=6))
     g = ScaledGaussian(scales)
     d = length(scales)
-    proto = warmuphmc_prototype(Float64, d; n_draws=400, segment_length=50)
+    proto = warmuphmc_prototype(Float64, d; n_draws=400)
     method = warmuphmc_method(; value_and_gradient=gaussian_target(g), prototype=proto)
     seeds = 1:24
     ours, theirs = NamedTuple[], NamedTuple[]
