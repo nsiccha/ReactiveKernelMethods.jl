@@ -533,12 +533,18 @@ function warmuphmc_state(method::QuorumMethod, prototype::NamedTuple; key, posit
     length(position) == length(prototype.position) || throw(DimensionMismatch("position"))
     all(x -> isfinite(x) && x > 0, inverse_mass) || throw(ArgumentError("inverse_mass must be positive and finite"))
     graph = method.method.graph
-    # Local workspace starts at its exemplar; every local is written before it is read.
-    values = merge(method.prototypes, prototype, (; chain_key=key, position=T.(position),
+    # Local workspace starts at zero; every local is written before it is read.
+    values = merge(_whmc_workspace(method), prototype, (; chain_key=key, position=T.(position),
         inverse_mass=T.(inverse_mass), control=T.(control)))
     sources = (q.name for q in graph.quantities if q.kernel === nothing)
     MethodState(graph; (n => deepcopy(values[n]) for n in sources)...)
 end
+
+# The method's layout exemplars, zeroed: they may hold uninitialized memory, and
+# an export must not depend on it.
+_whmc_workspace(method::QuorumMethod) = map(_whmc_zero, method.prototypes)
+_whmc_zero(x::Union{Number,AbstractArray{<:Number}}) = zero(x)
+_whmc_zero(x) = x
 
 _whmc_spec_value(x::UInt64) = (; kind="key")
 _whmc_spec_value(x::Bool) = (; kind="bool", value=x)
@@ -564,8 +570,10 @@ array, `values` in row-major order otherwise). Python's
 prototype stays the one source of the warm-up's settings.
 """
 warmuphmc_state_spec(method::QuorumMethod, prototype::NamedTuple) =
-    [merge((; name=String(n)), _whmc_spec_value(n in keys(prototype) ? prototype[n] : method.prototypes[n]))
-     for n in warmuphmc_carried(method)]
+    let workspace = _whmc_workspace(method)
+        [merge((; name=String(n)), _whmc_spec_value(n in keys(prototype) ? prototype[n] : workspace[n]))
+         for n in warmuphmc_carried(method)]
+    end
 
 """
     warmuphmc_carried(method)
