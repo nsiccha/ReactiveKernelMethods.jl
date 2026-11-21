@@ -57,8 +57,17 @@ class LaneExecutables:
             new = jax.vmap(fresh, in_axes=(None, 0, 0, 0))(stacked, fit, initial, key)
             return _where(mask, new, states)
 
-        def run(stacked, fit, states):
-            return jax.vmap(lambda f, s: bundle.bind(gather(stacked, f)).run(s))(fit, states)
+        # Every lane runs the same number of evaluations per round. The count is
+        # passed unbatched: a per-lane loop bound would make `vmap` select every
+        # carried array, the halo included, at every evaluation.
+        evaluations_at = index("segment_evaluations")
+
+        def run(stacked, fit, states, evaluations):
+            def one(f, s):
+                old = module.READERS[evaluations_at](s)[1]
+                s = module.WRITERS[evaluations_at](s, evaluations.astype(old.dtype))
+                return bundle.bind(gather(stacked, f)).run(s)
+            return jax.vmap(one)(fit, states)
 
         def judge(states, endpoints, counts):
             def one(s, e, c):
@@ -73,13 +82,14 @@ class LaneExecutables:
         def read(states, names):
             return {n: jax.vmap(lambda s: module.READERS[index(n)](s)[1])(states) for n in names}
 
-        self.start = jax.jit(start)
-        # Lane states are large (the halo): update them in place.
+        # Lane states are large (the halo): every operation that returns them
+        # updates them in place, so the card never holds two copies.
+        self.start = jax.jit(start, donate_argnums=1)
         self.run = jax.jit(run, donate_argnums=2)
-        self.judge = jax.jit(judge)
+        self.judge = jax.jit(judge, donate_argnums=0)
         self.admit = jax.jit(admit, static_argnums=2)
         self.read = jax.jit(read, static_argnums=1)
-        self.verdicts = jax.jit(jax.vmap(module.WRITERS[index("verdict")]))
+        self.verdicts = jax.jit(jax.vmap(module.WRITERS[index("verdict")]), donate_argnums=0)
 
 
 def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, store, on_round=None):
@@ -97,6 +107,7 @@ def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, s
     starts = jax.tree.map(lambda *xs: jnp.stack(xs), *[initials[i] for i in ids])   # (F, C, ...)
     chain_keys = jnp.stack([keys[i] for i in ids])                                  # (F, C)
     executables = LaneExecutables(bundle, segment_draws)
+    evaluations = jnp.asarray(bundle.segment_evaluations)
     queue = [(f, c) for f in range(F) for c in range(C)]
     lane_fit, lane_chain = np.zeros(L, np.int32), np.zeros(L, np.int32)
     busy = np.zeros(L, bool)
@@ -140,7 +151,7 @@ def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, s
              "draw_index", "restarts", "verdict")
     while not np.all(settled):
         t0 = time.perf_counter()
-        states = jax.block_until_ready(executables.run(stacked, jnp.asarray(lane_fit), states))
+        states = jax.block_until_ready(executables.run(stacked, jnp.asarray(lane_fit), states, evaluations))
         timing["device"] += time.perf_counter() - t0
         rounds += 1
         t0 = time.perf_counter()

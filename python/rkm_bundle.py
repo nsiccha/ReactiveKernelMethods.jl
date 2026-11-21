@@ -221,6 +221,9 @@ class WarmupHMCBundle:
         self.thresholds = np.asarray(quorum_thresholds(*thresholds), dtype=self.dtype)
         self.spec = self.metadata["state_spec"]
         self.segment_length = int(self.metadata["segment_length"])
+        if "segment_evaluations" not in self.metadata["settings"]:
+            raise ValueError("the export does not record segment_evaluations; re-export it")
+        self.segment_evaluations = int(self.metadata["settings"]["segment_evaluations"])
         self.n_cells = len(self.metadata.get("indices", []))
         self.settings = dict(kind=self.kind, chains=chains, init=init, initial_control=initial_control,
             min_completed=self.min_completed, method=self.metadata["settings"],

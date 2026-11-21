@@ -8,18 +8,16 @@
 const WARMUPHMC_PHASES = ("warming", "initializing", "sampling", "completed", "exhausted")
 
 # Per-coordinate spread of the halo from its shifted running sums: corrected
-# standard deviations of positions and gradients, and the gradient mean.
-@traceable function _halo_spreads(n, sum_q, sum_qq, sum_g, sum_gg, i)
+# standard deviations of positions and gradients (NaN below two rows). Written
+# over whole vectors: a loop over coordinates would emit a JAX loop of `d`
+# iterations, and under `vmap` the window-end branch runs at every evaluation.
+@traceable function _halo_spreads(n, sum_q, sum_qq, sum_g, sum_gg)
     T = eltype(sum_q)
     k = convert(T, n)
-    s1 = convert(T, NaN)
-    s2 = convert(T, NaN)
-    if n > 1
-        vq = (sum_qq[i] - sum_q[i] * sum_q[i] / k) / (k - 1)
-        vg = (sum_gg[i] - sum_g[i] * sum_g[i] / k) / (k - 1)
-        s1 = sqrt(max(vq, zero(T)))
-        s2 = sqrt(max(vg, zero(T)))
-    end
+    vq = (sum_qq .- sum_q .* sum_q ./ k) ./ (k - 1)
+    vg = (sum_gg .- sum_g .* sum_g ./ k) ./ (k - 1)
+    s1 = ifelse.(n > 1, sqrt.(max.(vq, zero(T))), convert(T, NaN))
+    s2 = ifelse.(n > 1, sqrt.(max.(vg, zero(T))), convert(T, NaN))
     return s1, s2
 end
 
@@ -29,20 +27,12 @@ end
 # and Inf when any scale is not finite and positive.
 @traceable function _halo_condition_value(n, sum_q, sum_qq, sum_g, sum_gg, inverse_mass)
     T = eltype(sum_q)
-    lo = convert(T, Inf)
-    hi = zero(T)
-    bad = false
-    for i in eachindex(inverse_mass)
-        spreads = _halo_spreads(n, sum_q, sum_qq, sum_g, sum_gg, i)
-        scale = sqrt(spreads[1] / spreads[2]) / sqrt(inverse_mass[i])
-        if isfinite(scale) & (scale > 0)
-            lo = min(lo, scale)
-            hi = max(hi, scale)
-        else
-            bad = true
-        end
-    end
-    ifelse(bad, convert(T, Inf), hi / lo)
+    spreads = _halo_spreads(n, sum_q, sum_qq, sum_g, sum_gg)
+    scale = sqrt.(spreads[1] ./ spreads[2]) ./ sqrt.(inverse_mass)
+    ok = isfinite.(scale) .& (scale .> 0)
+    hi = maximum(ifelse.(ok, scale, zero(T)))
+    lo = minimum(ifelse.(ok, scale, convert(T, Inf)))
+    ifelse(all(ok), hi / lo, convert(T, Inf))
 end
 @kernel _halo_condition(n, sum_q, sum_qq, sum_g, sum_gg, inverse_mass) = begin
     condition = _halo_condition_value(n, sum_q, sum_qq, sum_g, sum_gg, inverse_mass)
@@ -54,24 +44,16 @@ end
 # gradient spread, and an unusable estimate keeps the previous scale.
 @traceable function _halo_refit_value(n, sum_q, sum_qq, sum_g, sum_gg, shift_g, inverse_mass)
     T = eltype(sum_q)
-    result = copy(inverse_mass)
-    for i in eachindex(inverse_mass)
-        spreads = _halo_spreads(n, sum_q, sum_qq, sum_g, sum_gg, i)
-        s1 = spreads[1]
-        s2 = spreads[2]
-        old = sqrt(inverse_mass[i])
-        mean_g = shift_g[i] + sum_g[i] / convert(T, n)
-        scale = sqrt(s1 / s2)
-        if s1 == 0
-            scale = max(old, 1 / s2)
-        end
-        if s2 == 0
-            scale = sqrt(convert(T, 2)) / abs(mean_g)
-        end
-        usable = isfinite(scale) & (scale >= floatmin(T))
-        result[i] = ifelse(usable, scale * scale, inverse_mass[i])
-    end
-    result
+    spreads = _halo_spreads(n, sum_q, sum_qq, sum_g, sum_gg)
+    s1 = spreads[1]
+    s2 = spreads[2]
+    old = sqrt.(inverse_mass)
+    mean_g = shift_g .+ sum_g ./ convert(T, n)
+    ratio = sqrt.(s1 ./ s2)
+    moved = ifelse.(s1 .== 0, max.(old, 1 ./ s2), ratio)
+    scale = ifelse.(s2 .== 0, sqrt(convert(T, 2)) ./ abs.(mean_g), moved)
+    usable = isfinite.(scale) .& (scale .>= floatmin(T))
+    ifelse.(usable, scale .* scale, inverse_mass)
 end
 @kernel _halo_refit(n, sum_q, sum_qq, sum_g, sum_gg, shift_g, inverse_mass) = begin
     refit = _halo_refit_value(n, sum_q, sum_qq, sum_g, sum_gg, shift_g, inverse_mass)

@@ -13,13 +13,13 @@
         next_count = count + 1
         next_divergences = divergences + divergent
         next_sum = density_sum + density
-        for i in eachindex(column)
-            delta = column[i] - moments[i, 1]
-            mean = moments[i, 1] + delta / next_count
-            next_moments[i, 1] = mean
-            next_moments[i, 2] = moments[i, 2] + delta * (column[i] - mean)
-            next_draws[i, next_used] = column[i]
-        end
+        # Whole columns: a loop over coordinates would emit a JAX loop of
+        # `d` iterations at every recorded draw.
+        delta = column .- moments[:, 1]
+        mean = moments[:, 1] .+ delta ./ next_count
+        next_moments[:, 1] = mean
+        next_moments[:, 2] = moments[:, 2] .+ delta .* (column .- mean)
+        next_draws[:, next_used] = column
         next_densities[next_used] = density
         next_prefixes[next_used] = next_sum
         next_flags[next_used] = divergent

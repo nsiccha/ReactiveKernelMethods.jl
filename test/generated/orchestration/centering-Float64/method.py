@@ -292,20 +292,15 @@ def bind(**bindings):
                 next_count_2 = count + 1
                 next_divergences_2 = divergences + divergent
                 next_sum_2 = density_sum + density
-                def loop_body(i, carry):
-                    (next_draws_2, next_moments_2) = carry
-                    delta = column[i - 1] - moments[i - 1, 0]
-                    mean = moments[i - 1, 0] + delta / next_count_2
-                    next_moments_3 = next_moments_2.at[i - 1, 0].set(mean)
-                    next_moments_4 = next_moments_3.at[i - 1, 1].set(moments[i - 1, 1] + delta * (column[i - 1] - mean))
-                    next_draws_3 = next_draws_2.at[i - 1, next_used_2 - 1].set(column[i - 1])
-                    return (next_draws_3, next_moments_4)
-                carry_init = (next_draws, next_moments)
-                loop_carry = jax.lax.fori_loop(1, column.shape[0] + 1, loop_body, carry_init) if 1 <= column.shape[0] else carry_init
+                delta = column - moments[:, 0]
+                mean = moments[:, 0] + delta / next_count_2
+                next_moments_2 = next_moments.at[:, 0].set(mean)
+                next_moments_3 = next_moments_2.at[:, 1].set(moments[:, 1] + delta * (column - mean))
+                next_draws_2 = next_draws.at[:, next_used_2 - 1].set(column)
                 next_densities_2 = next_densities.at[next_used_2 - 1].set(density)
                 next_prefixes_2 = next_prefixes.at[next_used_2 - 1].set(next_sum_2)
                 next_flags_2 = next_flags.at[next_used_2 - 1].set(divergent)
-                return (None, jnp.asarray(next_count_2, dtype=jnp.int64), next_densities_2, jnp.asarray(next_divergences_2, dtype=jnp.int64), loop_carry[0], next_flags_2, loop_carry[1], next_prefixes_2, jnp.asarray(next_sum_2, dtype=jnp.float64), jnp.asarray(next_used_2, dtype=jnp.int64))
+                return (None, jnp.asarray(next_count_2, dtype=jnp.int64), next_densities_2, jnp.asarray(next_divergences_2, dtype=jnp.int64), next_draws_2, next_flags_2, next_moments_3, next_prefixes_2, jnp.asarray(next_sum_2, dtype=jnp.float64), jnp.asarray(next_used_2, dtype=jnp.int64))
             branch = jax.lax.cond(count < limit, then_arm, lambda: (None, jnp.asarray(next_count, dtype=jnp.int64), next_densities, jnp.asarray(next_divergences, dtype=jnp.int64), next_draws, next_flags, next_moments, next_prefixes, jnp.asarray(next_sum, dtype=jnp.float64), jnp.asarray(next_used, dtype=jnp.int64)))
             return ((branch[4], branch[2], branch[7], branch[5], branch[9], branch[1], branch[3], branch[6], branch[8]),)
 
