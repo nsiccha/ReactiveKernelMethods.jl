@@ -92,6 +92,26 @@ step-size state, so its windows end at its own transitions.
   The state constructor enforces it.
 - **Finished lanes** keep computing until the loop stops; their state is
   frozen by the phase test.
+- **Large arrays are written outside every branch.** Under `vmap` a branch's
+  outputs are selected whole, so a halo row or a retained draw's column is
+  recorded as pending inside its branch and stored once per evaluation at the
+  round's top level (`store_halo!`, `store_draw!`). Kernels compute whole
+  vectors: a loop over coordinates emits a JAX loop of `d` iterations, and
+  every branch runs at every evaluation.
+- **The round's loops stay on the device.** The lane runner passes the
+  round's evaluation count unbatched (a per-lane loop bound turns the loop
+  into a per-lane while loop that selects every carried array per
+  iteration) and compiles the round with XLA command buffers for loops and
+  conditionals, so the host does not test each loop condition. On the
+  pretest model (d = 1,205, 80–160 lanes) an evaluation then costs about as
+  much as the vmapped gradient alone.
+- **Online halo (`halo=:online`).** WarmupHMC's ring holds the last
+  `recording_target` picks: two `recording_target × d` matrices per chain.
+  The online halo picks the same leaves and adds each block's pick to running
+  sums when the block closes; the sums cover the current window and restart
+  at every window end. Since `thin` makes a window pick about
+  `recording_target` leaves, the two differ only when a window picks more or
+  fewer.
 
 ## 3. NUTS with a leaf hook
 
