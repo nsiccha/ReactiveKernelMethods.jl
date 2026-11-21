@@ -1,0 +1,85 @@
+# BRM's minibatch SVI on a GPU (todo 04c5low)
+
+Design of RKM's side of `brm_svi_fit(rk; device=:gpu)` and the GPU fixed-hyper
+sampler. BRM's design row is
+`BayesianRegressionModels:snag.brm-svi-fit-has-7217e954/decisions/2026-11-21T21-41-49-518-1pg70pk`
+(the user's pick: a GPU run only on an explicit request). The process model
+that lets a Julia call drive the JAX program is RKM's decision
+`ReactiveKernelMethods/decisions/2026-11-21T22-15-45-124-1d7tphb`, still open;
+nothing below depends on it.
+
+## 1. Interface (BRM candidate `371b9c6`)
+
+BRM's `src/nlme_svi_device.jl` calls `runner(advance, problem, run, controls)`,
+which RKM's BRM extension returns from `BRM.brm_svi_device_runner(::Val{:gpu})`.
+The runner puts its state on the device, calls `advance(step!)` once, and
+returns `(; device=:gpu, backend, device_name)`.
+- **`step!(n, phase)`** advances exactly `n` iterations in `:exploring`,
+  `:settling` or `:polishing`.
+- **At its return, `run` is synchronized:** raw factors, Adam moments, sampling
+  counts, the random stream, entropy, iterate histories, the polishing average,
+  the iteration and one ELBO per iteration. BRM owns windows, phase transitions,
+  stopping, checkpoints and the final draws, and may change host state between
+  calls.
+- **`problem`** carries the RKPPL partition (`partition`, `bound_data(source)`),
+  the factor buckets, `kernels` (BRM's shared RK kernels), the packed `point`,
+  `globals`, `units`, `touched[i]`, `owner`, `levels`, `observation_units`, and
+  the centring, field and prior plans.
+
+The fixed-hyper sampler is `BRM.brm_fixed_hyper_sample(::Val{:gpu}, sampler,
+problem, rng) -> (; draws, device=:gpu, backend, device_name)`. `problem.free`
+and `problem.fixed` are one-based packed indices, and `problem.point` is the
+complete anchor (`point[free] == position`). The device fills the free
+coordinates, differentiates in them, and returns host columns of free draws.
+RKM's `warmuphmc_method` on the projected target is the sampler.
+
+## 2. One source for the numerics
+
+BRM is public and RKM private, so BRM cannot depend on RKM. The shared unit is
+ReactiveKernels' `@kernel`: BRM writes the per-iteration numerics once
+(`_BRM_SVI_KERNEL_DEFINITIONS`, `src/nlme_svi_kernels.jl`), runs them natively,
+and exposes them as `problem.kernels`. RKM binds them as `PureKernel`s in a
+method (state, loops, branches) emitted to native Julia and JAX.
+
+| | |
+| --- | --- |
+| Available at `371b9c6` | `global_draw`, `antithetic_pair`, `work_weight`, `adam` (with t's bias corrections passed in) |
+| Requested | the global gradient, the clip (stateful: it reads Adam's previous `v`), the exploration and polish scalings, `bound_sd`, and the dense unit natural-gradient step with the unit's active d |
+| Later | centring, coupling, structured (root) units, sites and the collapsed sparse globals |
+
+The global and unit term values and gradients come from the RKPPL partition
+export (`ReactiveKernels:snag.export-an-rkppl-79ce2cc3/decisions/2026-11-21T22-06-22-090-11q9z93`).
+
+## 3. Device state and randomness
+
+Shapes are fixed per fit.
+- **Globals:** `μ, ρ (D)`, `Β (D, r)`, Adam `m, v (2D + D r)`, `t`. The pilot
+  has r = 0, D globals and N = 149 units, with B = 32 per batch.
+- **Dense units:** grouped into buckets by true factor size, so padding never
+  enters a unit's trust radius, eigenvalue cap or orthogonal design. Per
+  bucket, `M (n_b, d_b)` and `U (n_b, d_b, d_b)`, the lower Cholesky of the
+  precision; `Λ = U Uᵀ` is derived. A batch slot holding no unit is masked.
+- **Touched globals:** `touched (N, t_max)` with a mask. The batch's `w` is a
+  scatter-add of the units' global gradients.
+- **Randomness:** `key_t = fold_in(key(jax_seed), t)`, with `t` the absolute
+  iteration and `jax_seed` stored once in `run.sampling` at the first
+  numerical step, so a resume or a different `step!` partition reproduces the
+  stream. From `key_t` come:
+  - the batch: `:uniform` takes B distinct units at weight N/B; `:work` takes B
+    draws with replacement from `run.sampler.probabilities`, merged duplicates,
+    weight count/(B p_i);
+  - `ε (D)` and `η (r)`;
+  - the units' `ε_i` (antithetic pairs);
+  - the orthogonal designs `E = √d Q` (sign-fixed QR) for `curvature=:orthogonal`.
+
+## 4. Verification
+
+1. **Parity with BRM's native iteration** (`_brm_svi_iteration!`), with
+   injected inputs: the same batch, ε, η and unit draws feed both, and the
+   factors, moments and ELBO must agree on analytic Gaussian fixtures. It
+   starts with the global half and adds the unit step when its kernel lands.
+2. **Native against JAX**, through the emitted method, as for the warm-up.
+3. **On the GPU:** both pilot declarations, including an unequal-length
+   station batch. Report compilation, steady-state iteration time and total
+   fit time against a native run at the same revision, with convergence
+   reported separately.
