@@ -27,31 +27,30 @@ end
 # Columns: weight, mean(position), mean(gradient), centered position sum of
 # squares, centered gradient sum of squares, co-moment, mean log-Jacobian,
 # trajectory groups. Welford/Chan updates avoid cancellation in narrow frames.
+# Every kernel here is written over whole columns: a loop over rows would emit
+# a JAX loop of cells × candidates iterations, and under `vmap` the warm-up
+# scores every NUTS leaf. Each row's arithmetic is the row-at-a-time update.
 @traceable function _moment_update(acc, positions, gradients, log_jacobians, weights, new_group)
-    result = copy(acc)
-    for i in eachindex(positions)
-        w = weights[i]
-        if w < 0
-            throw(ArgumentError("observation weights must be nonnegative"))
-        end
-        if w > 0
-            old_weight = acc[i, 1]
-            weight = old_weight + w
-            dq = positions[i] - acc[i, 2]
-            dg = gradients[i] - acc[i, 3]
-            fraction = w / weight
-            mean_q = acc[i, 2] + fraction * dq
-            mean_g = acc[i, 3] + fraction * dg
-            result[i, 1] = weight
-            result[i, 2] = mean_q
-            result[i, 3] = mean_g
-            result[i, 4] = acc[i, 4] + w * dq * (positions[i] - mean_q)
-            result[i, 5] = acc[i, 5] + w * dg * (gradients[i] - mean_g)
-            result[i, 6] = acc[i, 6] + w * dq * (gradients[i] - mean_g)
-            result[i, 7] = acc[i, 7] + fraction * (log_jacobians[i] - acc[i, 7])
-            result[i, 8] = acc[i, 8] + new_group
-        end
+    if minimum(weights) < 0
+        throw(ArgumentError("observation weights must be nonnegative"))
     end
+    T = eltype(acc)
+    observed = weights .> 0
+    weight = acc[:, 1] .+ weights
+    dq = positions .- acc[:, 2]
+    dg = gradients .- acc[:, 3]
+    fraction = ifelse.(observed, weights ./ weight, zero(T))
+    mean_q = acc[:, 2] .+ fraction .* dq
+    mean_g = acc[:, 3] .+ fraction .* dg
+    result = copy(acc)
+    result[:, 1] = ifelse.(observed, weight, acc[:, 1])
+    result[:, 2] = ifelse.(observed, mean_q, acc[:, 2])
+    result[:, 3] = ifelse.(observed, mean_g, acc[:, 3])
+    result[:, 4] = ifelse.(observed, acc[:, 4] .+ weights .* dq .* (positions .- mean_q), acc[:, 4])
+    result[:, 5] = ifelse.(observed, acc[:, 5] .+ weights .* dg .* (gradients .- mean_g), acc[:, 5])
+    result[:, 6] = ifelse.(observed, acc[:, 6] .+ weights .* dq .* (gradients .- mean_g), acc[:, 6])
+    result[:, 7] = ifelse.(observed, acc[:, 7] .+ fraction .* (log_jacobians .- acc[:, 7]), acc[:, 7])
+    result[:, 8] = ifelse.(observed, acc[:, 8] .+ new_group, acc[:, 8])
     result
 end
 
@@ -61,32 +60,29 @@ end
 end
 
 @traceable function _moment_merge(left, right)
+    T = eltype(left)
+    a = left[:, 1]
+    b = right[:, 1]
+    take_right = (b .> 0) .& (a .== 0)
+    combine = (b .> 0) .& (a .!= 0)
+    w = a .+ b
+    fraction = ifelse.(combine, b ./ w, zero(T))
+    dq = right[:, 2] .- left[:, 2]
+    dg = right[:, 3] .- left[:, 3]
+    correction = a .* fraction
     result = copy(left)
-    for i in axes(left, 1)
-        a = left[i, 1]
-        b = right[i, 1]
-        if b > 0
-            if a == 0
-                for j in axes(left, 2)
-                    result[i, j] = right[i, j]
-                end
-            else
-                w = a + b
-                fraction = b / w
-                dq = right[i, 2] - left[i, 2]
-                dg = right[i, 3] - left[i, 3]
-                correction = a * fraction
-                result[i, 1] = w
-                result[i, 2] = left[i, 2] + fraction * dq
-                result[i, 3] = left[i, 3] + fraction * dg
-                result[i, 4] = left[i, 4] + right[i, 4] + correction * dq * dq
-                result[i, 5] = left[i, 5] + right[i, 5] + correction * dg * dg
-                result[i, 6] = left[i, 6] + right[i, 6] + correction * dq * dg
-                result[i, 7] = left[i, 7] + fraction * (right[i, 7] - left[i, 7])
-                result[i, 8] = left[i, 8] + right[i, 8]
-            end
-        end
-    end
+    result[:, 1] = ifelse.(combine, w, ifelse.(take_right, right[:, 1], left[:, 1]))
+    result[:, 2] = ifelse.(combine, left[:, 2] .+ fraction .* dq, ifelse.(take_right, right[:, 2], left[:, 2]))
+    result[:, 3] = ifelse.(combine, left[:, 3] .+ fraction .* dg, ifelse.(take_right, right[:, 3], left[:, 3]))
+    result[:, 4] = ifelse.(combine, left[:, 4] .+ right[:, 4] .+ correction .* dq .* dq,
+        ifelse.(take_right, right[:, 4], left[:, 4]))
+    result[:, 5] = ifelse.(combine, left[:, 5] .+ right[:, 5] .+ correction .* dg .* dg,
+        ifelse.(take_right, right[:, 5], left[:, 5]))
+    result[:, 6] = ifelse.(combine, left[:, 6] .+ right[:, 6] .+ correction .* dq .* dg,
+        ifelse.(take_right, right[:, 6], left[:, 6]))
+    result[:, 7] = ifelse.(combine, left[:, 7] .+ fraction .* (right[:, 7] .- left[:, 7]),
+        ifelse.(take_right, right[:, 7], left[:, 7]))
+    result[:, 8] = ifelse.(combine, left[:, 8] .+ right[:, 8], ifelse.(take_right, right[:, 8], left[:, 8]))
     result
 end
 
@@ -96,17 +92,16 @@ end
 end
 
 @traceable function _candidate_losses(acc, variance_weight)
-    losses = zeros(eltype(acc), size(acc, 1))
-    for i in eachindex(losses)
-        loss = NaN
-        if acc[i, 8] > 2
-            variance_q = acc[i, 4] / acc[i, 1]
-            correlation = acc[i, 6] / sqrt(acc[i, 4] * acc[i, 5])
-            loss = variance_weight * (-acc[i, 7] + 0.5 * log(variance_q)) + (1 - variance_weight) * correlation
-        end
-        losses[i] = loss
-    end
-    losses
+    T = eltype(acc)
+    scored = acc[:, 8] .> 2
+    variance_q = acc[:, 4] ./ acc[:, 1]
+    correlation = acc[:, 6] ./ sqrt.(acc[:, 4] .* acc[:, 5])
+    # Unscored rows may hold no observations (0/0); their log is never chosen.
+    log_variance = log.(ifelse.(scored, variance_q, one(T)))
+    # Halving by division is exact in either precision; with the default
+    # variance_weight of zero the loss is the correlation itself.
+    loss = variance_weight .* (.-acc[:, 7] .+ log_variance ./ 2) .+ (1 - variance_weight) .* correlation
+    ifelse.(scored, loss, convert(T, NaN))
 end
 
 @kernel candidate_losses(acc, variance_weight) = begin
@@ -114,17 +109,17 @@ end
     return losses
 end
 
+# The first candidate with the smallest finite loss, per cell; a cell with no
+# finite loss keeps its control. One pass per candidate (eleven), not per cell.
 @traceable function _select_controls(losses, candidates, current)
+    T = eltype(losses)
     selected = copy(current)
-    for cell in eachindex(current)
-        best = Inf
-        for candidate in eachindex(candidates)
-            loss = losses[cell, candidate]
-            if isfinite(loss) && loss < best
-                best = loss
-                selected[cell] = candidates[candidate]
-            end
-        end
+    best = fill(convert(T, Inf), length(current))
+    for k in eachindex(candidates)
+        loss = losses[:, k]
+        better = isfinite.(loss) .& (loss .< best)
+        best = ifelse.(better, loss, best)
+        selected = ifelse.(better, candidates[k], selected)
     end
     selected
 end

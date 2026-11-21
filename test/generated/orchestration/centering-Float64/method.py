@@ -1015,36 +1015,27 @@ def bind(**bindings):
 
         def _moment_update(acc: ArrayLike, positions: ArrayLike, gradients: ArrayLike, log_jacobians: ArrayLike, weights: ArrayLike, new_group: ArrayLike) -> jax.Array:
             """Compute `_moment_update` from its authored source."""
+            def then_arm():
+                _rk_check(jnp.logical_not(jnp.min(weights) < 0), "observation weights must be nonnegative")
+                return None
+            branch = jax.lax.cond(jnp.min(weights) < 0, then_arm, lambda: None)
+            observed = weights > 0
+            weight = acc[:, 0] + weights
+            dq = positions - acc[:, 1]
+            dg = gradients - acc[:, 2]
+            fraction = jnp.where(observed, weights / weight, 0.0)
+            mean_q = acc[:, 1] + fraction * dq
+            mean_g = acc[:, 2] + fraction * dg
             result = acc
-            def loop_body(i, carry):
-                (result_2,) = carry
-                w = weights[i - 1]
-                def then_arm():
-                    _rk_check(jnp.logical_not(w < 0), "observation weights must be nonnegative")
-                    return None
-                branch = jax.lax.cond(w < 0, then_arm, lambda: None)
-                def then_arm_2():
-                    old_weight = acc[i - 1, 0]
-                    weight = old_weight + w
-                    dq = positions[i - 1] - acc[i - 1, 1]
-                    dg = gradients[i - 1] - acc[i - 1, 2]
-                    fraction = w / weight
-                    mean_q = acc[i - 1, 1] + fraction * dq
-                    mean_g = acc[i - 1, 2] + fraction * dg
-                    result_3 = result_2.at[i - 1, 0].set(weight)
-                    result_4 = result_3.at[i - 1, 1].set(mean_q)
-                    result_5 = result_4.at[i - 1, 2].set(mean_g)
-                    result_6 = result_5.at[i - 1, 3].set(acc[i - 1, 3] + w * dq * (positions[i - 1] - mean_q))
-                    result_7 = result_6.at[i - 1, 4].set(acc[i - 1, 4] + w * dg * (gradients[i - 1] - mean_g))
-                    result_8 = result_7.at[i - 1, 5].set(acc[i - 1, 5] + w * dq * (gradients[i - 1] - mean_g))
-                    result_9 = result_8.at[i - 1, 6].set(acc[i - 1, 6] + fraction * (log_jacobians[i - 1] - acc[i - 1, 6]))
-                    result_10 = result_9.at[i - 1, 7].set(acc[i - 1, 7] + new_group)
-                    return (None, result_10)
-                branch_2 = jax.lax.cond(w > 0, then_arm_2, lambda: (None, result_2))
-                return (branch_2[1],)
-            carry_init = (result,)
-            loop_carry = jax.lax.fori_loop(1, positions.shape[0] + 1, loop_body, carry_init) if 1 <= positions.shape[0] else carry_init
-            return loop_carry[0]
+            result_2 = result.at[:, 0].set(jnp.where(observed, weight, acc[:, 0]))
+            result_3 = result_2.at[:, 1].set(jnp.where(observed, mean_q, acc[:, 1]))
+            result_4 = result_3.at[:, 2].set(jnp.where(observed, mean_g, acc[:, 2]))
+            result_5 = result_4.at[:, 3].set(jnp.where(observed, acc[:, 3] + weights * dq * (positions - mean_q), acc[:, 3]))
+            result_6 = result_5.at[:, 4].set(jnp.where(observed, acc[:, 4] + weights * dg * (gradients - mean_g), acc[:, 4]))
+            result_7 = result_6.at[:, 5].set(jnp.where(observed, acc[:, 5] + weights * dq * (gradients - mean_g), acc[:, 5]))
+            result_8 = result_7.at[:, 6].set(jnp.where(observed, acc[:, 6] + fraction * (log_jacobians - acc[:, 6]), acc[:, 6]))
+            result_9 = result_8.at[:, 7].set(jnp.where(observed, acc[:, 7] + new_group, acc[:, 7]))
+            return result_9
 
 
         def kernel(acc: ArrayLike, position: ArrayLike, gradient: ArrayLike, control: ArrayLike, geometry: Any, indices: ArrayLike, candidates: ArrayLike) -> jax.Array:
@@ -1102,44 +1093,28 @@ def bind(**bindings):
 
         def _candidate_losses(acc: ArrayLike, variance_weight: ArrayLike) -> jax.Array:
             """Compute `_candidate_losses` from its authored source."""
-            losses = jnp.zeros((acc.shape[0],), dtype=jnp.float64)
-            def loop_body(i, carry):
-                (losses_2,) = carry
-                loss = jnp.nan
-                def then_arm():
-                    variance_q = acc[i - 1, 3] / acc[i - 1, 0]
-                    correlation = acc[i - 1, 5] / jnp.sqrt(acc[i - 1, 3] * acc[i - 1, 4])
-                    loss_2 = variance_weight * (-acc[i - 1, 6] + 0.5 * jnp.log(variance_q)) + (1 - variance_weight) * correlation
-                    return (None, jnp.asarray(loss_2, dtype=jnp.float64))
-                branch = jax.lax.cond(acc[i - 1, 7] > 2, then_arm, lambda: (None, jnp.asarray(loss, dtype=jnp.float64)))
-                losses_3 = losses_2.at[i - 1].set(branch[1])
-                return (losses_3,)
-            carry_init = (losses,)
-            loop_carry = jax.lax.fori_loop(1, losses.shape[0] + 1, loop_body, carry_init) if 1 <= losses.shape[0] else carry_init
-            return loop_carry[0]
+            scored = acc[:, 7] > 2
+            variance_q = acc[:, 3] / acc[:, 0]
+            correlation = acc[:, 5] / jnp.sqrt(acc[:, 3] * acc[:, 4])
+            log_variance = jnp.log(jnp.where(scored, variance_q, 1.0))
+            loss = variance_weight * (-acc[:, 6] + log_variance / 2) + (1 - variance_weight) * correlation
+            return jnp.where(scored, loss, jnp.nan)
 
 
         def _select_controls(losses: ArrayLike, candidates: ArrayLike, current: ArrayLike) -> jax.Array:
             """Compute `_select_controls` from its authored source."""
             selected = current
-            def loop_body(cell, carry):
-                (selected_2,) = carry
-                best = jnp.inf
-                def loop_body_2(candidate, carry_2):
-                    (best_2, selected_3) = carry_2
-                    loss = losses[cell - 1, candidate - 1]
-                    def then_arm():
-                        best_3 = loss
-                        selected_4 = selected_3.at[cell - 1].set(candidates[candidate - 1])
-                        return (None, jnp.asarray(best_3, dtype=jnp.float64), selected_4)
-                    branch = jax.lax.cond(jnp.logical_and(jnp.isfinite(loss), loss < best_2), then_arm, lambda: (None, jnp.asarray(best_2, dtype=jnp.float64), selected_3))
-                    return (branch[1], branch[2])
-                carry_init = (jnp.asarray(best, dtype=jnp.float64), selected_2)
-                loop_carry = jax.lax.fori_loop(1, candidates.shape[0] + 1, loop_body_2, carry_init) if 1 <= candidates.shape[0] else carry_init
-                return (loop_carry[1],)
-            carry_init = (selected,)
-            loop_carry = jax.lax.fori_loop(1, current.shape[0] + 1, loop_body, carry_init) if 1 <= current.shape[0] else carry_init
-            return loop_carry[0]
+            best = jnp.full((current.size,), jnp.inf, dtype=jnp.float64)
+            def loop_body(k, carry):
+                (best_2, selected_2) = carry
+                loss = losses[:, k - 1]
+                better = jnp.isfinite(loss) & (loss < best_2)
+                best_3 = jnp.where(better, loss, best_2)
+                selected_3 = jnp.where(better, candidates[k - 1], selected_2)
+                return (best_3, selected_3)
+            carry_init = (best, selected)
+            loop_carry = jax.lax.fori_loop(1, candidates.shape[0] + 1, loop_body, carry_init) if 1 <= candidates.shape[0] else carry_init
+            return loop_carry[1]
 
 
         def kernel(acc: ArrayLike, control: ArrayLike, candidates: ArrayLike) -> jax.Array:
