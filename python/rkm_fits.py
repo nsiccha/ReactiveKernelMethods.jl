@@ -239,6 +239,47 @@ def fit_ledger(output):
     return ledger
 
 
+def admitted_draws(output, fit_id):
+    """The retained draws of a completed fit's admitted chains, read back from ``output``.
+
+    A chain's retained draws are the trace blocks of its final epoch (its
+    ``restarts`` count), in order of their ``start`` offsets, which must be
+    contiguous from 0. Returns a dict with ``draws`` (draws × coordinates, the
+    admitted chains one after another in chain order), ``log_density`` (one per
+    draw), ``chains`` (the admitted chain indices), ``lengths`` (draws per
+    admitted chain) and ``outcomes`` (every chain's outcome, admitted or not:
+    see ``SELECTION_WARNING``). Raises unless the fit completed.
+    """
+    output = Path(output)
+    attempt = fit_ledger(output)["attempts"][fit_id]
+    if attempt["status"] != "complete":
+        raise ValueError(f"fit {fit_id!r} is {attempt['status']}, not complete")
+    store = Store(output / attempt["group"])
+    fit = store.manifest()["fits"][fit_id]
+    outcomes = fit["outcomes"]
+    chains = [c for c, o in enumerate(outcomes) if o.get("status") == "admitted"]
+    blocks = [store.read_arrays(reference) for reference in fit["traces"]]
+    draws, densities, lengths = [], [], []
+    for c in chains:
+        epoch = int(outcomes[c]["restarts"])
+        pieces = sorted((int(b["start"][c]), b) for b in blocks
+                        if int(b["count"][c]) > 0 and int(b["epoch"][c]) == epoch)
+        offset = 0
+        for start, b in pieces:
+            if start != offset:
+                raise ValueError(f"chain {c} of fit {fit_id!r}: trace block at {start}, expected {offset}")
+            n = int(b["count"][c])
+            draws.append(np.asarray(b["draws"][c, :, :n]).T)
+            densities.append(np.asarray(b["log_density"][c, :n]))
+            offset += n
+        lengths.append(offset)
+    d = blocks[0]["draws"].shape[1] if blocks else 0
+    return dict(
+        draws=np.concatenate(draws) if draws else np.zeros((0, d)),
+        log_density=np.concatenate(densities) if densities else np.zeros(0),
+        chains=chains, lengths=lengths, outcomes=outcomes)
+
+
 def _run_locked(bundle, jobs, root, batch_size, segment_draws, resume, lanes=None):
     prepared, initials, attempts, groups = {}, {}, {}, defaultdict(list)
     identities = []

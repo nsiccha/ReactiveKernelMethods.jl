@@ -41,4 +41,4 @@ end
 end
 invoke_kernel(k::_ReadSlice, a, i) = k(a, i)
 invoke_kernel(k::_ReplaceSlice, a, i, rhs) = _replace_slice!(k, similar(a), a, i, rhs)
-const _MethodKernel = Union{PureKernel, BlackBoxKernel, _IndexedStorage}
+const _MethodKernel = Union{PureKernel, BlackBoxKernel, MappedKernel, _IndexedStorage}

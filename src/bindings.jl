@@ -72,6 +72,29 @@ PureKernel(spec; have, want, types=nothing) = PureKernel(spec,
     prepare(spec; have=have, want=want), Tuple(have), want, types)
 invoke_kernel(k::PureKernel, args...) = k.prepared(args...)
 
+"""
+    MappedKernel(kernel::PureKernel; mapped)
+
+`kernel` applied to every slice along the last axis of the inputs flagged `true`
+in `mapped` (one flag per input, in `kernel.have` order); the other inputs are
+passed whole. Each result is stacked along a new last axis, so a scalar result
+becomes a vector and a vector a matrix, with the slices in order. The mapped
+inputs share one last-axis length, at least 1. Natively the slices run in a
+loop; JAX emits `jax.vmap(kernel, in_axes, out_axes=-1)`. A method that
+publishes a mapped result supplies its layout as a hint.
+"""
+struct MappedKernel{K<:PureKernel}
+    kernel::K
+    mapped::Tuple{Vararg{Bool}}
+    function MappedKernel(kernel::PureKernel; mapped)
+        flags = Tuple(Bool(m) for m in mapped)
+        length(flags) == length(kernel.have) || throw(ArgumentError(
+            "MappedKernel needs one flag per kernel input $(kernel.have), got $(length(flags))"))
+        any(flags) || throw(ArgumentError("MappedKernel maps no input"))
+        new{typeof(kernel)}(kernel, flags)
+    end
+end
+
 const _DenseCholesky = LinearAlgebra.Cholesky{T,Matrix{T}} where {T<:Union{Float32,Float64}}
 
 # RK retains a module-qualified call in a source closure. Resolve only a

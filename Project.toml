@@ -22,6 +22,7 @@ LinearAlgebra = "1"
 LogDensityProblems = "2"
 MutatingFunctions = "0.1"
 Random = "1"
+PythonCall = "0.9"
 ReactiveKernels = "0.1.339"
 RuntimeGeneratedFunctions = "0.5"
 SpecialFunctions = "2"
@@ -30,10 +31,12 @@ julia = "1.10"
 
 [weakdeps]
 BayesianRegressionModels = "cdd3e328-398d-47a6-a87b-6047aaf4b4bc"
+PythonCall = "6099a3de-0909-46bc-b1f4-468b9a2dfc0d"
 WarmupHMC = "60658175-6863-4866-a322-ab51a11c0cfe"
 
 [extensions]
 ReactiveKernelMethodsBRMExt = "BayesianRegressionModels"
+ReactiveKernelMethodsBRMPythonCallExt = ["BayesianRegressionModels", "PythonCall"]
 ReactiveKernelMethodsWarmupHMCExt = "WarmupHMC"
 
 [extras]
