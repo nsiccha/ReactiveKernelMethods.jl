@@ -2,16 +2,28 @@
     accumulator = zeros(eltype(control), length(control) * length(candidates), 8)
 end
 
+# One observation (a retained draw) per call, each its own group.
 @kernel _score_draw(acc, position, gradient, control, geometry, indices, candidates) = begin
+    new_group = one(eltype(control))
+    updated = _score_leaf(acc, position, gradient, control, geometry[1], geometry[2], indices,
+        candidates, new_group)
+    return updated
+end
+
+# One observation (a NUTS leaf) of every cell and candidate, with unit weight;
+# `new_group` is one for a trajectory's first scored leaf and zero after it,
+# as WarmupHMC's `record_nonlinear!` counts groups per trajectory.
+@kernel _score_leaf(acc, position, gradient, control, location, log_scale, indices, candidates,
+        new_group) = begin
     q = repeat(position[indices]; outer=length(candidates))
     g = repeat(gradient[indices]; outer=length(candidates))
     c = repeat(control; outer=length(candidates))
     t = repeat(candidates; inner=length(control))
-    location = repeat(geometry[1]; outer=length(candidates))
-    log_scale = repeat(geometry[2]; outer=length(candidates))
-    candidate_q, candidate_g, log_jacobians = candidate_observations(q, g, c, t, location, log_scale)
+    cell_location = repeat(location; outer=length(candidates))
+    cell_log_scale = repeat(log_scale; outer=length(candidates))
+    candidate_q, candidate_g, log_jacobians = candidate_observations(q, g, c, t, cell_location,
+        cell_log_scale)
     weights = ones(eltype(control), length(q))
-    new_group = one(eltype(control))
     updated = moment_update(acc, candidate_q, candidate_g, log_jacobians, weights, new_group)
     return updated
 end

@@ -941,14 +941,8 @@ def bind(**bindings):
             return result_9
 
 
-        def kernel(acc: ArrayLike, position: ArrayLike, gradient: ArrayLike, control: ArrayLike, geometry: Any, indices: ArrayLike, candidates: ArrayLike) -> jax.Array:
-            """Compute `updated` from the inputs."""
-            acc = jnp.asarray(acc)
-            position = jnp.asarray(position)
-            gradient = jnp.asarray(gradient)
-            control = jnp.asarray(control)
-            indices = jnp.asarray(indices)
-            candidates = jnp.asarray(candidates)
+        def _updated(acc: ArrayLike, position: ArrayLike, gradient: ArrayLike, control: ArrayLike, location: ArrayLike, log_scale: ArrayLike, indices: ArrayLike, candidates: ArrayLike, new_group: ArrayLike) -> jax.Array:
+            """Compute `updated` from its kernel plan."""
             if not (candidates.size >= 0):
                 raise ValueError("no outer repetition count may be negative")
             q = jnp.tile(position[indices - 1], (candidates.size,))
@@ -963,19 +957,32 @@ def bind(**bindings):
             t = jnp.repeat(candidates, control.size, axis=0)
             if not (candidates.size >= 0):
                 raise ValueError("no outer repetition count may be negative")
-            location = jnp.tile(geometry[0], (candidates.size,))
+            cell_location = jnp.tile(location, (candidates.size,))
             if not (candidates.size >= 0):
                 raise ValueError("no outer repetition count may be negative")
-            log_scale = jnp.tile(geometry[1], (candidates.size,))
+            cell_log_scale = jnp.tile(log_scale, (candidates.size,))
             delta = t - c
-            candidate_position = t * location + (q - c * location) * jnp.exp(delta * log_scale)
-            candidate_gradient = g * jnp.exp(-delta * log_scale)
-            delta_log_jacobian = delta * log_scale
+            candidate_position = t * cell_location + (q - c * cell_location) * jnp.exp(delta * cell_log_scale)
+            candidate_gradient = g * jnp.exp(-delta * cell_log_scale)
+            delta_log_jacobian = delta * cell_log_scale
             weights = jnp.ones((q.size,), dtype=jnp.float64)
-            new_group = 1.0
             moment_update = _moment_update(acc, candidate_position, candidate_gradient, delta_log_jacobian, weights, new_group)
             updated = moment_update
-            return jnp.asarray(updated)
+            return updated
+
+
+        def kernel(acc: ArrayLike, position: ArrayLike, gradient: ArrayLike, control: ArrayLike, geometry: Any, indices: ArrayLike, candidates: ArrayLike) -> jax.Array:
+            """Compute `updated` from the inputs."""
+            acc = jnp.asarray(acc)
+            position = jnp.asarray(position)
+            gradient = jnp.asarray(gradient)
+            control = jnp.asarray(control)
+            indices = jnp.asarray(indices)
+            candidates = jnp.asarray(candidates)
+            new_group = 1.0
+            updated = _updated(acc, position, gradient, control, geometry[0], geometry[1], indices, candidates, new_group)
+            updated_2 = updated
+            return jnp.asarray(updated_2)
 
         return kernel
 

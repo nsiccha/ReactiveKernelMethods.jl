@@ -41,11 +41,11 @@ record_value(state, name) = copy(read!(state, name))
 
 # Rounds of one evaluation: a transition spans several rounds, and its leaves
 # are complete in the round where it ends.
-function recorded_run(method, state; max_rounds)
+function recorded_run(method, state; max_rounds, stop=state -> false)
     rounds = Recorded[]
     initial = nothing
     for _ in 1:max_rounds
-        read!(state, :phase) <= 3 || break
+        read!(state, :phase) <= 3 && !stop(state) || break
         before = read!(state, :transitions)
         was = read!(state, :in_transition)
         RKM._run!(state, method.method.body)
@@ -174,6 +174,42 @@ end
         n = read!(state, :trace_count)
         @test oracle.recording_lpdf.posterior_position[:, end-n+1:end] ≈ read!(state, :draws)[:, 1:n]
     end
+end
+
+# WarmupHMC's online centring evidence (`record_nonlinear!`, `:all_good_leaves`)
+# fed the method's own leaves over its first window gives the method's moments.
+@testset "centring evidence matches WarmupHMC's online recorder" begin
+    m = OneCellFunnel(1.5, 0.5)
+    k = one_cell_kernels()
+    c = 0.4
+    proto = warmuphmc_prototype(Float64, 3; n_cells=1, control=[c], centering=:adapt, indices=[1],
+        n_draws=200, record_leaves=true)
+    method = warmuphmc_method(; value_and_gradient=one_cell_target(m), prototype=proto,
+        to_model=k.map, geometry=k.geometry)
+    state = warmuphmc_state(method, proto; key=UInt64(5), position=[0.1, 0.2, -0.3], inverse_mass=ones(3))
+    assign!(state, :segment_evaluations, 1)
+    run = recorded_run(method, state; max_rounds=20_000, stop=s -> read!(s, :window_index) > 0)
+    @test read!(state, :window_index) == 1
+    rp = WH.ReparametrizedProblem(WH.IndexedReparametrization([
+        1 => WH.Reparametrization(WH.PartiallyCentered(0.0), WH.PartiallyCentered(c), x -> x[2], x -> x[3])]), m)
+    recorder = WH.NonlinearRecorder(rp; mode=:all_good_leaves, trajectory_weighting=:unit,
+        good_leaf_threshold=log(1e-2))
+    leaves = WH.NUTSLeaves(3)
+    for t in run.rounds
+        WH.reset!(leaves)
+        for i in eachindex(t.dH)
+            WH.record_leaf!(leaves, t.leaves_q[:, i], t.leaves_g[:, i], t.dH[i])
+        end
+        WH.record_nonlinear!(recorder, rp, leaves, t.step_size_after)
+    end
+    rows = WH.candidate_scoring_losses(recorder)
+    acc = read!(state, :centering_acc)
+    ours = RKM._candidate_losses(acc, 0.0)
+    @test length(rows) == 11
+    @test [r.candidate for r in rows] == read!(state, :centering_candidates)
+    @test all(r -> r.groups == acc[1, 8], rows)
+    @test acc[1, 8] > 2
+    @test [r.loss for r in rows] ≈ ours rtol=1e-12
 end
 
 # Native WarmupHMC and the method over seeds, each with its own randomness: the
