@@ -151,7 +151,36 @@ A. The method above for targets without adapted centring (fixed controls),
 B. Centring with WarmupHMC's online leaf scoring (`record_nonlinear!`,
    `:all_good_leaves` for BRM's candidate-scoring plan), selection at restarts
    and transport of the halo and the current point, with rollback on a
-   nonfinite transport.
+   nonfinite transport. Plan (from WarmupHMC 0.3.14's source, after 0.1.11):
+   - **Evidence.** With a `CandidateScoringPlan`, `:linear_pool` is effectively
+     `:all_good_leaves`. A trajectory's leaves are stored (`NUTSLeaves`) and,
+     at its end, every good leaf (dH > log 0.01, not the start) of a valid
+     doubling (positive leaf weight) adds its candidates' `(Δlog|J|, qₜ, gₜ)`
+     to per-cell, per-candidate weighted moments with unit weight; the
+     trajectory increments `groups` once. Moments are additive, so the
+     evaluation-stepped tree needs no leaf storage: each doubling's good
+     leaves go to a pending accumulator, merged into the trajectory's when the
+     doubling is valid and dropped when it is not. Per-evaluation work stays
+     O(cells × 11); the accumulators reuse `_score_draw`'s 11 × 8 layout.
+   - **Selection** (`find_reparametrization!` with a recorder,
+     `optimize!(ir, recorder.online)`): per pair, the minimal finite weighted
+     position-gradient correlation once `groups > 2`, else the current
+     control. A `CandidateScoringPlan` keeps its per-pair choice, so
+     `_arbitrate_blocks!` leaves it alone. Then `_synchronize_scoring!`,
+     `_validated_transport!` (halo rows and the current point into the new
+     frame, rolled back when any transported value is nonfinite) and
+     `reset!(recorder)`, all before `_select_transformation!` refits the
+     metric from the transported halo.
+   - **Placement.** Transporting the ring is O(recording_target × d), which
+     under `vmap` must not sit in the per-evaluation branches. A restarting
+     window with cells sets a pending flag and the chain stops evaluating for
+     the rest of its round; the lane runner then runs one vmapped transport
+     executable over the lanes with the flag set (masked), between rounds.
+   - **Online halo.** It has no rows to transport, so `halo=:online` refuses
+     centring cells until a frame-change rule for its sums is chosen.
+   - **Verification.** Extend the oracle: WarmupHMC's own recorder and
+     selection see the replayed leaves, so controls, transported halo and
+     metric must agree exactly on a `ReparametrizedProblem` with cells.
 C. WarmupHMC's completion-quorum details beyond the current lockstep pass
    (the warm-up step-size collapse check of WarmupHMC 0.3.12).
 
