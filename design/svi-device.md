@@ -67,8 +67,20 @@ separate no-op case.
 ## 3. Device state and randomness
 
 Shapes are fixed per fit.
-- **Globals:** `μ, ρ (D)`, `Β (D, r)`, Adam `m, v (2D + D r)`, `t`. The pilot
-  has r = 0, D globals and N = 149 units, with B = 32 per batch.
+- **Globals:** `μ, ρ (D)`, `Β (D, r)`, Adam `m, v (2D + D r)`, `t`.
+- **Pilot shapes** (measured by the BRM handler with native BRM 0.2.375, kk = 60,
+  n = 3, N = 149 units, B = 32 per batch, global rank 0; every unit is dense
+  under the default limit 64, so one bucket per model suffices):
+
+  | model | D | unit d | touched | packed |
+  | --- | --- | --- | --- | --- |
+  | baseline | 6 | 62 | all 6 | 9,244 |
+  | clustered | 190 | 4 | all 190 | 786 |
+
+  A station has 334 to 351 training rows (52,126 in all, 114 stations at 351),
+  so padding its observations to 351 adds 173 rows (0.33%). The baseline's
+  native optimizer took 93.11 s for 32 updates after warm-up, on one CPU at
+  load 68.
 - **Dense units:** grouped into buckets by true factor size, so padding never
   enters a unit's trust radius, eigenvalue cap or orthogonal design. Per
   bucket, `M (n_b, d_b)` and `U (n_b, d_b, d_b)`, the lower Cholesky of the
