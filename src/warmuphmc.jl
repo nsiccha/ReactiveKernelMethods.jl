@@ -129,10 +129,12 @@ end
         halo_sum_qq = halo_sum_qq .+ add_q .* add_q .- drop_q .* drop_q
         halo_sum_g = halo_sum_g .+ add_g .- drop_g
         halo_sum_gg = halo_sum_gg .+ add_g .* add_g .- drop_g .* drop_g
-        kept_position = ifelse.(write, point.position, old_position)
-        kept_gradient = ifelse.(write, point.gradient, old_gradient)
-        halo[slot].position = kept_position
-        halo[slot].gradient = kept_gradient
+        # The row itself is stored by `store_halo!`, outside every branch: under
+        # `vmap` a branch's outputs are selected whole, and the ring is large.
+        halo_pending = write
+        halo_pending_slot = slot
+        halo_pending_q = point.position
+        halo_pending_g = point.gradient
         if write
             halo_written = true
             halo_size = max(halo_size, slot)
@@ -331,6 +333,16 @@ end
         end
     end
 
+    store_halo!() = begin
+        stored_position = halo[halo_pending_slot].position
+        stored_gradient = halo[halo_pending_slot].gradient
+        kept_position = ifelse.(halo_pending, halo_pending_q, stored_position)
+        kept_gradient = ifelse.(halo_pending, halo_pending_g, stored_gradient)
+        halo[halo_pending_slot].position = kept_position
+        halo[halo_pending_slot].gradient = kept_gradient
+        halo_pending = false
+    end
+
     round!() = begin
         trace_count = 0
         trace_epoch = restarts
@@ -343,6 +355,7 @@ end
             if active
                 evaluation!()
             end
+            store_halo!()
         end
     end
 end
@@ -462,7 +475,8 @@ function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, 
        restart=false, restarts=0, gate_restarts=0, warmup_divergences=0, sampling_divergences=0,
        draw_index=0, variance_cond=T(Inf),
        halo_positions=zeros(T, R, d), halo_gradients=zeros(T, R, d), halo_size=0, halo_slot=1,
-       halo_inner=0, halo_triggered=false, halo_written=false, halo_shift_q=vec(), halo_shift_g=vec(),
+       halo_inner=0, halo_triggered=false, halo_written=false, halo_pending=false, halo_pending_slot=1,
+       halo_pending_q=vec(), halo_pending_g=vec(), halo_shift_q=vec(), halo_shift_g=vec(),
        halo_sum_q=vec(), halo_sum_qq=vec(), halo_sum_g=vec(), halo_sum_gg=vec(),
        draws=zeros(T, d, S), log_densities=zeros(T, S), _stream_initial(T, d, S)...,
        initial_step=zero(T), verdict=T[0, NaN, NaN, NaN],
@@ -512,7 +526,8 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
         momentum0=zeros(T, d), _whmc_key_hints(prototype.key)..., mass=zeros(T, 2), summary=zeros(T, 6),
         model_position=zeros(T, d), model_jacobian=z, forward=false, signed_step=z,
         add_q=zeros(T, d), add_g=zeros(T, d), drop_q=zeros(T, d), drop_g=zeros(T, d),
-        kept_position=zeros(T, d), kept_gradient=zeros(T, d),
+        kept_position=zeros(T, d), kept_gradient=zeros(T, d), stored_position=zeros(T, d),
+        stored_gradient=zeros(T, d),
         (record ? (; unit_weight=z, zero_weight=z, stay_probability=z, row_weight=z, old_row=0, new_row=0) : (;))...)
     ctx = MethodSource(; inputs=prototype, hints)
     groups = (; _nuts_fields(:dynamichmc)..., halo=(; position=:halo_positions, gradient=:halo_gradients))

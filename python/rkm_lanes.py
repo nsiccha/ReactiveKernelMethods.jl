@@ -74,7 +74,8 @@ class LaneExecutables:
             return {n: jax.vmap(lambda s: module.READERS[index(n)](s)[1])(states) for n in names}
 
         self.start = jax.jit(start)
-        self.run = jax.jit(run)
+        # Lane states are large (the halo): update them in place.
+        self.run = jax.jit(run, donate_argnums=2)
         self.judge = jax.jit(judge)
         self.admit = jax.jit(admit, static_argnums=2)
         self.read = jax.jit(read, static_argnums=1)
