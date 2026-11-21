@@ -77,6 +77,15 @@ Shapes are fixed per fit.
   | baseline | 6 | 62 | all 6 | 9,244 |
   | clustered | 190 | 4 | all 190 | 786 |
 
+  The default curvature design is orthogonal: each visited station is
+  evaluated at d antithetic pairs whose whitened draws are the columns of
+  `E = √d Q`, so an update costs 2 × 62 × 32 = 3,968 station gradients for the
+  baseline (2.910 s per update natively). The clustered model adds
+  LinearCoupling's auxiliary baseline, one more call per station: 288 per
+  update (0.684 s). On the device, all 2d draws of all B slots are one
+  vmapped value-and-gradient call. The orthogonal step also needs a symmetric
+  eigendecomposition (the positive part and the trust radius).
+
   A station has 334 to 351 training rows (52,126 in all, 114 stations at 351),
   so padding its observations to 351 adds 173 rows (0.33%). The baseline's
   native optimizer took 93.11 s for 32 updates after warm-up, on one CPU at
