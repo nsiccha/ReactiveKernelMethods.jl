@@ -213,18 +213,28 @@ def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, s
         if on_round is not None:
             on_round(rounds, settled, busy)
         states = assign(states)
+    # A chain's verdict can settle after its lane was released: report the final one.
     for f, fit_id in enumerate(ids):
         for c in range(C):
             if not started[f, c]:
                 reports[fit_id][c].update(status="not_started")
+            else:
+                reports[fit_id][c].update(_verdict_report(bundle.module, verdicts[f, c]))
     return dict(traces=traces, outcomes=reports, rounds=rounds, timing=timing, lanes=L)
 
 
+def _reference(v):
+    return None if np.isnan(v) else float(v) if np.isfinite(v) else str(float(v))
+
+
+def _verdict_report(module, verdict):
+    return dict(status=module.STATUSES[int(verdict[0])], reference_step_size=_reference(verdict[1]),
+                reference_log_mass=_reference(verdict[2]), reference_log_mass_se=_reference(verdict[3]))
+
+
 def _chain_report(module, report, lane, verdict):
-    def reference(v):
-        return None if np.isnan(v) else float(v) if np.isfinite(v) else str(float(v))
     return dict(
-        status=module.STATUSES[int(verdict[0])], phase=module.PHASES[int(report["phase"][lane]) - 1],
+        _verdict_report(module, verdict), phase=module.PHASES[int(report["phase"][lane]) - 1],
         windows=int(report["window_index"][lane]), retained_draws=int(report["draw_index"][lane]),
         restarts=int(report["restarts"][lane]), gate_restarts=int(report["gate_restarts"][lane]),
         warmup_divergences=int(report["warmup_divergences"][lane]),
@@ -232,6 +242,4 @@ def _chain_report(module, report, lane, verdict):
         transitions=int(report["transitions"][lane]), evaluations=int(report["evaluations"][lane]),
         step_size=float(report["step_size"][lane]), initial_step_size=float(report["initial_step"][lane]),
         warmup_depths=report["warmup_depths"][lane].tolist(),
-        sampling_depths=report["sampling_depths"][lane].tolist(),
-        reference_step_size=reference(verdict[1]), reference_log_mass=reference(verdict[2]),
-        reference_log_mass_se=reference(verdict[3]))
+        sampling_depths=report["sampling_depths"][lane].tolist())
