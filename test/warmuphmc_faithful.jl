@@ -178,38 +178,53 @@ end
 
 # Native WarmupHMC and the method over seeds, each with its own randomness: the
 # warm-up's outcome distributions agree (WarmupHMC restricted to a diagonal
-# metric by a diagonal start and `max_reflections = 0`).
-@testset "outcome distributions match native WarmupHMC over seeds" begin
-    scales = exp.(range(-2, 2; length=6))
-    g = ScaledGaussian(scales)
-    d = length(scales)
-    proto = warmuphmc_prototype(Float64, d; n_draws=400)
-    method = warmuphmc_method(; value_and_gradient=gaussian_target(g), prototype=proto)
-    seeds = 1:24
-    ours, theirs = NamedTuple[], NamedTuple[]
-    for seed in seeds
+# metric by a diagonal start and `max_reflections = 0`). On the logistic target
+# the halo's leaves decide the refit, so it also checks the online halo.
+function outcome_runs(g, target; halo, seeds=1:24, n_draws=400)
+    d = LDP.dimension(g)
+    proto = warmuphmc_prototype(Float64, d; n_draws, halo)
+    method = warmuphmc_method(; value_and_gradient=target, prototype=proto)
+    map(seeds) do seed
         q0 = randn(Xoshiro(1000 + seed), d)
         state = warmuphmc_state(method, proto; key=UInt64(seed), position=q0, inverse_mass=ones(d))
         traces = advance_streaming!(quorum_state([state], method; min_completed=1))[1]
         draws = traces[read!(state, :restarts)]
-        push!(ours, (; step=log(read!(state, :step_size)), metric=log.(read!(state, :inverse_mass)) ./ 2,
-            evaluations=read!(state, :evaluations), mean=row_mean(draws), sd=row_sd(draws)))
+        (; step=log(read!(state, :step_size)), metric=log.(read!(state, :inverse_mass)) ./ 2,
+            evaluations=read!(state, :evaluations), mean=row_mean(draws), sd=row_sd(draws))
+    end
+end
+function warmuphmc_runs(g; seeds=1:24, n_draws=400)
+    d = LDP.dimension(g)
+    map(seeds) do seed
+        q0 = randn(Xoshiro(1000 + seed), d)
         r = WH.adaptive_warmup_mcmc(Xoshiro(seed), g; init=(; position=q0, squared_scale=ones(d)),
-            n_draws=400, max_reflections=0, monitor_ess=false)
+            n_draws, max_reflections=0, monitor_ess=false)
         L = r.scale_options[r.active_transformation]
-        push!(theirs, (; step=log(r.stepsize), metric=log.(abs.(diag(Matrix(L)))),
-            evaluations=r.total_evaluation_counter, mean=row_mean(r.posterior_position), sd=row_sd(r.posterior_position)))
+        (; step=log(r.stepsize), metric=log.(abs.(diag(Matrix(L)))),
+            evaluations=r.total_evaluation_counter, mean=row_mean(r.posterior_position), sd=row_sd(r.posterior_position))
     end
-    agree(f) = begin
-        a, b = map(f, ours), map(f, theirs)
-        se = sqrt(var(a) / length(a) + var(b) / length(b))
-        abs(mean(a) - mean(b)) <= 4se
+end
+function agree(ours, theirs, f)
+    a, b = map(f, ours), map(f, theirs)
+    se = sqrt(var(a) / length(a) + var(b) / length(b))
+    abs(mean(a) - mean(b)) <= 4se
+end
+
+@testset "outcome distributions match native WarmupHMC over seeds" begin
+    scales = exp.(range(-2, 2; length=6))
+    d = length(scales)
+    for (g, target, spread) in ((ScaledGaussian(scales), gaussian_target, 1.0),
+                                (ScaledLogistic(scales), logistic_target, π / sqrt(3)))
+        theirs = warmuphmc_runs(g)
+        for halo in (g isa ScaledGaussian ? (:ring,) : (:ring, :online))
+            ours = outcome_runs(g, target(g); halo)
+            @test agree(ours, theirs, x -> x.step)
+            @test all(i -> agree(ours, theirs, x -> x.metric[i]), 1:d)
+            @test agree(ours, theirs, x -> log(x.evaluations))
+            @test all(i -> agree(ours, theirs, x -> x.sd[i] / scales[i]), 1:d)
+            @test all(x -> all(abs.(x.mean ./ (spread .* scales)) .< 0.5), ours)
+        end
     end
-    @test agree(x -> x.step)
-    @test all(i -> agree(x -> x.metric[i]), 1:d)
-    @test agree(x -> log(x.evaluations))
-    @test all(i -> agree(x -> x.sd[i] / scales[i]), 1:d)
-    @test all(x -> all(abs.(x.mean ./ scales) .< 0.5), ours)
 end
 
 end

@@ -95,6 +95,43 @@ end
     # ring took after it was emptied, follow every write.
     halo_visit!(good) = begin
         write = good & !halo_triggered
+        if online_halo
+            online_visit!(write)
+        else
+            ring_visit!(write)
+        end
+    end
+    # The online halo keeps no rows: the block's current pick is added to the
+    # running sums when its block closes, and the sums cover the current
+    # window (they restart at every window end and at a restart).
+    online_visit!(write) = begin
+        if write
+            halo_block_q = point.position
+            halo_block_g = point.gradient
+            halo_written = true
+            halo_triggered = halo_uniform(key, n_states) <= 1 / (thin - halo_inner)
+        end
+        halo_inner += 1
+        if halo_inner == thin
+            if halo_written
+                if halo_size == 0
+                    halo_shift_q = halo_block_q
+                    halo_shift_g = halo_block_g
+                end
+                add_q = halo_block_q .- halo_shift_q
+                add_g = halo_block_g .- halo_shift_g
+                halo_sum_q = halo_sum_q .+ add_q
+                halo_sum_qq = halo_sum_qq .+ add_q .* add_q
+                halo_sum_g = halo_sum_g .+ add_g
+                halo_sum_gg = halo_sum_gg .+ add_g .* add_g
+                halo_size += 1
+            end
+            halo_inner = 0
+            halo_triggered = false
+            halo_written = false
+        end
+    end
+    ring_visit!(write) = begin
         slot = halo_slot
         occupied = slot <= halo_size
         old_position = halo[slot].position
@@ -217,11 +254,14 @@ end
         epoch_transitions = 0
         inverse_mass = halo_refit(halo_size, halo_sum_q, halo_sum_qq, halo_sum_g, halo_sum_gg,
             halo_shift_g, inverse_mass)
-        halo_size = 0
         halo_slot = 1
         halo_inner = 0
         halo_triggered = false
         halo_written = false
+        empty_halo!()
+    end
+    empty_halo!() = begin
+        halo_size = 0
         halo_sum_q = zero(halo_sum_q)
         halo_sum_qq = zero(halo_sum_qq)
         halo_sum_g = zero(halo_sum_g)
@@ -247,6 +287,9 @@ end
             thin = max(1, div(window_budget, recording_target))
             if restart
                 restart_epoch!()
+            end
+            if online_halo
+                empty_halo!()
             end
             window_index += 1
             window_evaluations = 0
@@ -316,6 +359,11 @@ end
     end
 
     store_halo!() = begin
+        if !online_halo
+            store_ring!()
+        end
+    end
+    store_ring!() = begin
         stored_position = halo[halo_pending_slot].position
         stored_gradient = halo[halo_pending_slot].gradient
         kept_position = ifelse.(halo_pending, halo_pending_q, stored_position)
@@ -413,6 +461,12 @@ Fixed-shape exemplars of one chain's state, with WarmupHMC's defaults for every
 setting not given. One quorum round is `segment_evaluations` gradient
 evaluations of every chain; `segment_length` draws bound a round's streamed
 trace (a chain waits for the next round rather than overfill it).
+
+`halo=:ring` keeps WarmupHMC's halo: the last `recording_target` picked leaves,
+two `recording_target × dimension` matrices per chain. `halo=:online` keeps no
+rows: running sums of the leaves picked in the current window, which restart
+at every window end. It picks the same leaves; the statistics differ from
+WarmupHMC's only when a window picks more or fewer than `recording_target`.
 """
 function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, key=UInt64(0),
         chain_key=key,
@@ -426,7 +480,8 @@ function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, 
         max_divergent_fraction=WARMUPHMC_DEFAULTS.max_divergent_fraction,
         max_windows=WARMUPHMC_DEFAULTS.max_windows,
         segment_evaluations=WARMUPHMC_DEFAULTS.segment_evaluations,
-        segment_length=WARMUPHMC_DEFAULTS.segment_length, record_leaves::Bool=false) where {T<:AbstractFloat}
+        segment_length=WARMUPHMC_DEFAULTS.segment_length, halo::Symbol=:ring,
+        record_leaves::Bool=false) where {T<:AbstractFloat}
     d = Int(dimension)
     d > 0 || throw(ArgumentError("the warm-up needs a nonempty position"))
     length(position) == d && length(inverse_mass) == d || throw(DimensionMismatch("position and inverse_mass"))
@@ -439,8 +494,12 @@ function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, 
     0 <= max_divergent_fraction <= 1 || throw(ArgumentError("max_divergent_fraction must lie in [0, 1]"))
     variance_cond_target >= 1 || throw(ArgumentError("variance_cond_target must be at least 1"))
     0 <= max_tree_depth < 8sizeof(Int) - 1 || throw(ArgumentError("max_tree_depth exceeds the tree capacity"))
+    halo in (:ring, :online) || throw(ArgumentError("halo must be :ring or :online"))
     S, R, D = Int(segment_length), Int(recording_target), Int(max_tree_depth)
     vec() = zeros(T, d)
+    # The online halo stores no rows; its one-row ring is never read.
+    rows = halo === :ring ? R : 1
+    online = halo === :online ? (; halo_block_q=vec(), halo_block_g=vec()) : (;)
     (; control=T.(control), inverse_mass=T.(inverse_mass), key, chain_key, step_size=one(T),
        max_depth=D, divergence_threshold=T(1000), position=T.(position), checkpoint_first=zeros(T, D, d), checkpoint_sum=zeros(T, D, d),
        checkpoint_last=zeros(T, D, d),
@@ -456,7 +515,7 @@ function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, 
        thin=max(1, div(Int(n_evaluations), R)), window_index=0, transitions=0, evaluations=0,
        restart=false, restarts=0, gate_restarts=0, warmup_divergences=0, sampling_divergences=0,
        draw_index=0, variance_cond=T(Inf),
-       halo_positions=zeros(T, R, d), halo_gradients=zeros(T, R, d), halo_size=0, halo_slot=1,
+       halo_positions=zeros(T, rows, d), halo_gradients=zeros(T, rows, d), online..., halo_size=0, halo_slot=1,
        halo_inner=0, halo_triggered=false, halo_written=false, halo_pending=false, halo_pending_slot=1,
        halo_pending_q=vec(), halo_pending_g=vec(), halo_shift_q=vec(), halo_shift_g=vec(),
        halo_sum_q=vec(), halo_sum_qq=vec(), halo_sum_g=vec(), halo_sum_gg=vec(),
@@ -465,6 +524,13 @@ function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, 
        (record_leaves ? (; leaf_positions=zeros(T, 1 << D, d), leaf_gradients=zeros(T, 1 << D, d),
            energy_errors=zeros(T, 1 << D), leaf_weights=zeros(T, 1 << D)) : (;))...)
 end
+
+"""
+    warmuphmc_halo(prototype)
+
+The halo a [`warmuphmc_prototype`](@ref) was built for: `:ring` or `:online`.
+"""
+warmuphmc_halo(prototype::NamedTuple) = haskey(prototype, :halo_block_q) ? :online : :ring
 
 # Layouts of the keys NUTS derives from a transition key.
 _whmc_key_hints(key::UInt64) = (; tree_key=key, subtree_key=key, choice_key=key)
@@ -488,6 +554,7 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
     T = eltype(prototype.position)
     d = length(prototype.position)
     record = haskey(prototype, :leaf_positions)
+    online_halo = warmuphmc_halo(prototype) === :online
     mapped = !isnothing(to_model)
     mapped == !isempty(prototype.control) || throw(ArgumentError("supply to_model exactly when there are centring cells"))
     k = _nuts_kernels(T, :diagonal, :dynamichmc)
@@ -514,7 +581,7 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
     ctx = MethodSource(; inputs=prototype, hints)
     groups = (; _nuts_fields(:dynamichmc)..., halo=(; position=:halo_positions, gradient=:halo_gradients))
     round = kernel_method(ctx, (_euclidean_phasepoint, _nuts_tree, _whmc_chain), :round!; bindings,
-        groups, constants=(; blackjax=false, record, observe=true, mapped))
+        groups, constants=(; blackjax=false, record, observe=true, mapped, online_halo))
     QuorumMethod(round, _centering_admission(T); summary=:summary, verdict=:verdict,
         phases=WARMUPHMC_PHASES, statuses=CENTERING_STATUSES, prototypes=method_prototypes(ctx))
 end

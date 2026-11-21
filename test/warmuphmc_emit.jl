@@ -15,13 +15,14 @@ json_value(x::AbstractFloat) = isfinite(x) ? x : isnan(x) ? "nan" : x > 0 ? "inf
 json_value(x) = x
 
 function emit_case(directory; seed, scales, chains=3, n_draws=60, segment_evaluations=64,
-        segment_length=32, max_tree_depth=6,
+        segment_length=32, max_tree_depth=6, halo=:ring,
         transitions=4000, float_type::Type{T}=Float64) where {T}
     g = ScaledGaussian(scales)
     d = length(scales)
     tapes = [warmuphmc_replay_tapes(Xoshiro(seed + i), T, d, transitions; max_tree_depth) for i in 1:chains]
     proto = warmuphmc_prototype(T, d; key=RKM._whmc_replay_key(tapes[1], 0), chain_key=tapes[1],
-        n_draws, segment_evaluations, segment_length, max_tree_depth, recording_target=200, n_evaluations=200)
+        n_draws, segment_evaluations, segment_length, max_tree_depth, recording_target=200, n_evaluations=200,
+        halo)
     method = warmuphmc_method(; value_and_gradient=gaussian_target(g), prototype=proto,
         randomness=warmuphmc_randomness(:replay))
     carried = warmuphmc_carried(method)
@@ -42,7 +43,8 @@ function emit_case(directory; seed, scales, chains=3, n_draws=60, segment_evalua
 end
 
 if abspath(PROGRAM_FILE) == @__FILE__
-    directory = only(ARGS)
-    carry = emit_case(directory; seed=21, scales=exp.(range(-2, 2; length=5)))
+    directory = ARGS[1]
+    halo = length(ARGS) > 1 ? Symbol(ARGS[2]) : :ring
+    carry = emit_case(directory; seed=21, scales=exp.(range(-2, 2; length=5)), halo)
     println("native quorum: ", carry.rounds, " rounds, ", carry.admitted, " admitted")
 end

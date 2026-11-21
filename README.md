@@ -339,6 +339,13 @@ WarmupHMC's and DynamicHMC's code. `export_brm_method(...; kind=:warmuphmc)`
 exports BRM models with or without centring cells, and `run_fits` runs a
 `WarmupHMCBundle`'s chains on refilled lanes (`python/rkm_lanes.py`).
 
+WarmupHMC's halo is a ring of the last `recording_target` (1000) picked
+leaves: two `recording_target × d` matrices per chain, 19 MB at d = 1,205 in
+Float64. `warmuphmc_prototype(...; halo=:online)` stores no rows. It keeps
+running sums of the leaves picked in the current window, restarted at every
+window end, which picks the same leaves and differs from WarmupHMC only when
+a window picks more or fewer than `recording_target` of them.
+
 ## BRM integration
 
 Load BayesianRegressionModels and call `brm_centering_kernels(rk)` on an RKBRMI
@@ -630,6 +637,8 @@ kb-jax-cuda-python test/fit_acceptance.py /new/artifacts --kind fixed_dense --dt
 kb-jax-cuda-python test/fit_edges.py /new/edge-artifacts
 julia --startup-file=no --project=test test/warmuphmc_emit.jl /new/replay-case
 kb-jax-python test/warmuphmc_jax.py /new/replay-case
+julia --startup-file=no --project=test test/warmuphmc_emit.jl /new/online-case online
+kb-jax-python test/warmuphmc_jax.py /new/online-case
 julia --startup-file=no --project=test test/warmuphmc_bundle.jl /new/gaussian-bundle
 kb-jax-python test/warmuphmc_lanes.py /new/gaussian-bundle /new/lane-output
 kb-jax-python test/warmuphmc_pathfinder.py /new/targets.json

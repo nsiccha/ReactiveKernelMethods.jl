@@ -185,7 +185,7 @@ function export_brm_warmuphmc(dir, rk, start, emit, progress, prepared, ::Type{T
     settings = (; (n => getproperty(prototype, n) for n in (:n_draws, :segment_evaluations,
         :segment_length, :recording_target, :stepsize_adaptation_limit, :target_acceptance,
         :max_depth, :variance_cond_target, :max_divergent_fraction, :max_windows,
-        :window_budget))...)
+        :window_budget))..., halo=String(warmuphmc_halo(prototype)))
     payload = (; start, indices=prepared.kernels.indices, dtype=T === Float32 ? "float32" : "float64",
         kind="warmuphmc", values=String.(collect(values)), streaming=true,
         names=String.(coordinate_names(rk.model.layout)), cells=rows.cells,
