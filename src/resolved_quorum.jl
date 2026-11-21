@@ -13,8 +13,9 @@ be assigned before it is read. The module offers the interface of
 `jax_source(method)` (`initialize`, `run`, `READERS`, `WRITERS`, `QUANTITIES`,
 `begin_quorum`, `round_quorum`, `judge_quorum`, `advance_quorum`,
 `run_quorum`, `PHASES`, `STATUSES`) plus `admit(summaries, verdicts, settle,
-thresholds)` and `summary(state)` for a caller that schedules chains of several
-fits on its own lanes, where `QUANTITIES` lists `carried` and
+thresholds)`, `summary(state)` and `between(state)` (with `BETWEEN_WHEN`, the
+index of its carried flag, or `None`) for a caller that schedules chains of
+several fits on its own lanes, where `QUANTITIES` lists `carried` and
 the summary, and a chain state is `(values, valid)` with every carried value
 valid.
 """
@@ -26,9 +27,15 @@ function jax_source(q::QuorumMethod, carried::Tuple{Vararg{Symbol}})
     locals = Tuple(x.name for x in graph.quantities if x.kernel === nothing && x.name ∉ carried)
     round = resolve_method(q.method; valid=carried, outputs=carried, locals)
     summary = resolve_method(MethodSpec(graph, Sequence()); valid=carried, outputs=(q.summary,), locals)
+    programs = [("_round_scope", round), ("_summary_scope", summary)]
+    if q.between !== nothing
+        q.between_when in carried || throw(ArgumentError("the carried state must include $(q.between_when)"))
+        push!(programs, ("_between_scope",
+            resolve_method(MethodSpec(graph, q.between); valid=carried, outputs=carried, locals)))
+    end
     out = IOBuffer()
     println(out, "import jax\nimport jax.numpy as jnp\n")
-    for (name, program) in (("_round_scope", round), ("_summary_scope", summary))
+    for (name, program) in programs
         println(out, "def $name(bindings):")
         for line in split(_resolved_jax_body(program), '\n')
             startswith(line, "from __future__ import ") && continue
@@ -36,7 +43,9 @@ function jax_source(q::QuorumMethod, carried::Tuple{Vararg{Symbol}})
         end
         println(out, "    return SimpleNamespace(transition=transition, INPUTS=INPUTS, OUTPUTS=OUTPUTS)\n")
     end
-    println(out, "_round = _round_scope(bindings)\n_summary = _summary_scope(bindings)\n")
+    println(out, "_round = _round_scope(bindings)\n_summary = _summary_scope(bindings)")
+    println(out, q.between === nothing ? "_between = None\n" : "_between = _between_scope(bindings)\n")
+    println(out, "BETWEEN_WHEN = ", q.between === nothing ? "None" : findfirst(==(q.between_when), carried) - 1)
     _emit_kernel(out, q.admission, "admission")
     names = [_jax_name(n) for n in carried]
     verdict = findfirst(==(q.verdict), carried) - 1
@@ -75,8 +84,22 @@ def _writer(i):
 READERS = tuple(_reader(i) for i in range(_CARRIED + 1))
 WRITERS = tuple(_writer(i) for i in range(_CARRIED + 1))
 
+def between(state):
+    \"\"\"The chain's between-rounds step, which a caller runs when the carried
+    `BETWEEN_WHEN` flag is set after a round (the identity without one).\"\"\"
+    if _between is None:
+        return state
+    values, valid = state
+    result = _between.transition(*values)
+    return tuple(_like(a, b) for a, b in zip(result, values)), valid
+
+def _after_round(state):
+    if _between is None:
+        return state
+    return jax.lax.cond(state[0][BETWEEN_WHEN], between, lambda s: s, state)
+
 def _run_batch(states):
-    return jax.vmap(run)(states)
+    return jax.vmap(lambda s: _after_round(run(s)))(states)
 
 def _check_count(count):
     if count < 0:
@@ -143,7 +166,8 @@ def run_quorum(states, min_completed, thresholds):
     return carry.states
 """)
     names = ["initialize", "run", "READERS", "WRITERS", "QUANTITIES", "run_quorum", "begin_quorum",
-        "advance_quorum", "round_quorum", "judge_quorum", "admit", "summary", "PHASES", "STATUSES"]
+        "advance_quorum", "round_quorum", "judge_quorum", "admit", "summary", "PHASES", "STATUSES",
+        "between", "BETWEEN_WHEN"]
     _bound_jax_module(String(take!(out)), names; preamble=
         "QuorumCarry = namedtuple('QuorumCarry', 'states admitted active finished rounds min_completed thresholds pending')\n")
 end

@@ -141,13 +141,14 @@ end
 """
     advance_streaming!(carry::QuorumState)
 
-Run a streaming quorum to completion natively, as `run_fits` does on JAX: after
+Run a streaming quorum to completion (or until `stop(carry)` holds after a
+round) natively, as `run_fits` does on JAX: after
 every round, each chain's streamed density prefixes join its epoch's host
 record and the batch-means endpoints of the current epoch are published before
 the round is judged. Returns, per chain, every streamed draw by epoch
 (`Dict(epoch => coordinates × draws)`).
 """
-function advance_streaming!(carry::QuorumState)
+function advance_streaming!(carry::QuorumState; stop=carry -> false)
     states = carry.states
     T = eltype(read!(first(states), :trace_prefix))
     prefixes = [Dict{Int,Vector{T}}() for _ in states]
@@ -179,6 +180,7 @@ function advance_streaming!(carry::QuorumState)
         end
         carry.rounds += 1
         _settle!(_judge!(carry, false))
+        stop(carry) && break
     end
     traces
 end
