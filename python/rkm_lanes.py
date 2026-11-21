@@ -159,12 +159,17 @@ def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, s
     states = assign(template)
     jax.block_until_ready(states)
     timing["compile"] += time.perf_counter() - t0
+    # The round compiles ahead of the loop, so its minutes of compilation are
+    # reported as such rather than inside the first round's device time.
+    t0 = time.perf_counter()
+    run_round = executables.run.lower(stacked, jnp.asarray(lane_fit), states, evaluations).compile()
+    timing["compile"] += time.perf_counter() - t0
     rounds = 0
     small = ("trace_count", "trace_epoch", "trace_start", "trace_transition_start", "phase",
              "draw_index", "restarts", "verdict")
     while not np.all(settled):
         t0 = time.perf_counter()
-        states = jax.block_until_ready(executables.run(stacked, jnp.asarray(lane_fit), states, evaluations))
+        states = jax.block_until_ready(run_round(stacked, jnp.asarray(lane_fit), states, evaluations))
         timing["device"] += time.perf_counter() - t0
         rounds += 1
         t0 = time.perf_counter()
