@@ -15,12 +15,14 @@ json_rows(x::AbstractFloat) = isfinite(x) ? x : isnan(x) ? "nan" : x > 0 ? "inf"
 json_rows(x) = x
 
 function prepare_brm_method(rk; streaming=false, kind=:centering,
-        float_type::Type{T}=Float64, hsgp=true, hsgp_levels=false, fields=false) where {T<:AbstractFloat}
-    kind in (:centering, :fixed_dense) || throw(ArgumentError("unknown method kind"))
+        float_type::Type{T}=Float64, hsgp=true, hsgp_levels=false, fields=false,
+        warmuphmc=(;)) where {T<:AbstractFloat}
+    kind in (:centering, :fixed_dense, :warmuphmc) || throw(ArgumentError("unknown method kind"))
     centering_options = (; hsgp, hsgp_levels, fields)
     backend = AutoEnzyme(; mode=Enzyme.Reverse)
     problem = rk_logdensity_problem(rk; ad_backend=backend)
     rows = adaptive_centering_cells(rk; centering_options...)
+    kind === :warmuphmc && return prepare_brm_warmuphmc(rk, problem, backend, rows, centering_options, T; warmuphmc...)
     # The native reference checkpoint always runs in Float64. `kernels` and the
     # method carry the exported precision.
     native_kernels = centering_kernels(rows)
@@ -41,6 +43,51 @@ function prepare_brm_method(rk; streaming=false, kind=:centering,
             sampler_step=binding(:sampler_step), sampler_tuning=binding(:sampler_tuning), float_type=T)
     end
     (; backend, problem, kernels, native_kernels, method, rows, centering_options)
+end
+
+# WarmupHMC's warm-up (`warmuphmc_method`) at fixed centring controls. A model
+# without centring cells samples its own coordinates, as WarmupHMC does with
+# `nonlinear_adapt = false`.
+function prepare_brm_warmuphmc(rk, problem, backend, rows, centering_options, ::Type{T};
+        settings...) where {T}
+    n_cells = length(rows.cells)
+    kernels = n_cells == 0 ? nothing : centering_kernels(rows; float_type=T)
+    native = n_cells == 0 ? nothing : (T === Float64 ? kernels : centering_kernels(rows))
+    targets = Dict{Vector{Float64},Any}()
+    target(control) = n_cells == 0 ? problem : get!(targets, Float64.(control)) do
+        adaptive_centering_problem(rk, problem, backend; centeredness=Float64.(control), centering_options...)
+    end
+    value_and_gradient = BlackBoxKernel(:value_and_gradient;
+        native=NativeBinding((q, control) -> LogDensityProblems.logdensity_and_gradient(target(control), q)))
+    d = LogDensityProblems.dimension(problem)
+    prototype = warmuphmc_prototype(T, d; n_cells, settings...)
+    method = warmuphmc_method(; value_and_gradient, prototype,
+        to_model=n_cells == 0 ? nothing : kernels.map)
+    (; backend, problem, kernels=(; indices=n_cells == 0 ? Int[] : kernels.indices),
+       map_kernels=kernels, native_kernels=native, method, prototype, rows, centering_options, target)
+end
+
+# The native density and gradient at the start, checked against independent
+# directional finite differences of the RK target in the sampler frame.
+function brm_warmuphmc_checkpoint(prepared, start; direction_checks=4, progress=nothing)
+    control = zeros(length(prepared.kernels.indices))
+    point = isempty(control) ? start : invoke_kernel(prepared.native_kernels.from_model, start, control)
+    value, gradient = with_progress(progress; description="Native density and gradient") do _
+        LogDensityProblems.logdensity_and_gradient(prepared.target(control), point)
+    end
+    all(isfinite, gradient) && isfinite(value) || error("nonfinite native density at the start")
+    target(v) = LogDensityProblems.logdensity(prepared.target(control), v)
+    directions = map(1:direction_checks) do i
+        direction = randn(Xoshiro(100 + i), length(point))
+        direction ./= sqrt(sum(abs2, direction))
+        h = 1e-5
+        numeric = (target(point .+ h .* direction) - target(point .- h .* direction)) / (2h)
+        analytic = sum(gradient .* direction)
+        isapprox(numeric, analytic; rtol=1e-4, atol=1e-4) ||
+            error("native gradient differs from its finite difference along direction $i")
+        (; numeric, analytic)
+    end
+    (; point, control, value, gradient, directions)
 end
 
 function brm_native_checkpoint(rk, prepared, start; direction_checks=4, progress=nothing)
@@ -94,11 +141,12 @@ end
 
 function export_brm_method_body(dir, rk, start, emit, progress; streaming=false, kind=:centering,
         float_type::Type{T}=Float64, values=(), hsgp=true, hsgp_levels=false,
-        fields=false) where {T<:AbstractFloat}
+        fields=false, warmuphmc=(;)) where {T<:AbstractFloat}
     T in (Float32, Float64) || throw(ArgumentError("float_type must be Float32 or Float64"))
     prepared = with_progress(progress; description="Prepare native target and centering kernels") do _
-        prepare_brm_method(rk; streaming, kind, float_type=T, hsgp, hsgp_levels, fields)
+        prepare_brm_method(rk; streaming, kind, float_type=T, hsgp, hsgp_levels, fields, warmuphmc)
     end
+    kind === :warmuphmc && return export_brm_warmuphmc(dir, rk, start, emit, progress, prepared, T, values)
     (; method, kernels, problem) = prepared
     check = brm_native_checkpoint(rk, prepared, start; progress)
     payload = (; start, indices=kernels.indices, dtype=T === Float32 ? "float32" : "float64",
@@ -131,25 +179,60 @@ function export_brm_method_body(dir, rk, start, emit, progress; streaming=false,
     (; prepared..., payload)
 end
 
+function export_brm_warmuphmc(dir, rk, start, emit, progress, prepared, ::Type{T}, values) where {T}
+    (; method, prototype, rows) = prepared
+    check = brm_warmuphmc_checkpoint(prepared, start; progress)
+    settings = (; (n => getproperty(prototype, n) for n in (:n_draws, :segment_length, :recording_target,
+        :stepsize_adaptation_limit, :target_acceptance, :max_depth, :variance_cond_target,
+        :max_divergent_fraction, :max_windows, :window_budget))...)
+    payload = (; start, indices=prepared.kernels.indices, dtype=T === Float32 ? "float32" : "float64",
+        kind="warmuphmc", values=String.(collect(values)), streaming=true,
+        names=String.(coordinate_names(rk.model.layout)), cells=rows.cells,
+        centering_options=prepared.centering_options, segment_length=prototype.segment_length,
+        settings, state_spec=warmuphmc_state_spec(prototype), check)
+    open(joinpath(dir, "native-check.json"), "w") do io
+        JSON.print(io, json_rows(payload))
+    end
+    if emit
+        method_source = with_progress(progress; description="Emit method") do _
+            jax_source(method, warmuphmc_carried(prototype))
+        end
+        density = with_progress(progress; description="Emit model density") do _
+            jax_source(rk.model, rk_bound_plan(rk); values=Tuple(Symbol.(collect(values))), float_type=T)
+        end
+        write(joinpath(dir, "method.py"), method_source)
+        isempty(rows.cells) || write(joinpath(dir, "centering.py"), jax_kernels((; map=prepared.map_kernels.map)))
+        write(joinpath(dir, "model.py"), string(density))
+        payload = merge(payload, (; inputs=rk_bound_data(rk, density)))
+        open(joinpath(dir, "export.json"), "w") do io
+            JSON.print(io, json_rows(payload))
+        end
+    end
+    (; prepared..., payload)
+end
+
 """
     export_brm_method(dir, rk; streaming=false, kind=:centering, float_type=Float64, values=())
 
 Write `model.py`, `method.py`, `export.json` and, for centring, `centering.py`
-to `dir`. `float_type` sets the precision of the emitted model, kernels and
+to `dir`. `kind = :warmuphmc` exports WarmupHMC's warm-up (`warmuphmc_method`)
+at fixed centring controls, for a model with or without centring cells; its
+`warmuphmc = (; n_draws, segment_length, ...)` settings go to
+`warmuphmc_prototype`. `float_type` sets the precision of the emitted model, kernels and
 method (`export.json["dtype"]`); the native reference checkpoint stays Float64.
 `values` names model quantities the module's `constrain` also returns, for a
 consumer's predictions; they are listed in `export.json["values"]`.
 """
 function export_brm_method(dir, rk; start=brm_start(rk, (;); base=:prior_median),
         emit=true, progress=:state, streaming=false, kind=:centering,
-        float_type=Float64, values=(), hsgp=true, hsgp_levels=false, fields=false)
+        float_type=Float64, values=(), hsgp=true, hsgp_levels=false, fields=false, warmuphmc=(;))
     mkpath(dir)
     snapshot = nothing
     try
         with_progress(progress; description="BRM centering export") do root
             snapshot = snapshot_progress(root, get(ENV, "KB_PROGRESS_FILE", joinpath(dir, "export.progress")))
             export_brm_method_body(dir, rk, start, emit, root; streaming, kind, float_type, values,
-                hsgp, hsgp_levels, fields)
+                hsgp, hsgp_levels, fields, warmuphmc)
         end
     finally
         snapshot === nothing || close(snapshot)
