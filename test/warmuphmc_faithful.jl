@@ -6,6 +6,7 @@
 # feeds its leaves to WarmupHMC's halo recorder, with the method's reservoir
 # uniforms. Windows, step sizes, the halo, restarts, the refitted metric and the
 # retained draws must then agree transition by transition.
+module WarmupHMCFaithful
 using Test, Random, LinearAlgebra
 using ReactiveKernelMethods
 import ReactiveKernelMethods as RKM
@@ -209,4 +210,6 @@ end
     @test agree(x -> log(x.evaluations))
     @test all(i -> agree(x -> x.sd[i] / scales[i]), 1:d)
     @test all(x -> all(abs.(x.mean ./ scales) .< 0.5), ours)
+end
+
 end
