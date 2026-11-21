@@ -189,8 +189,9 @@ class ExportBundle:
 class WarmupHMCBundle:
     """An export of ``warmuphmc_method`` (``export_brm_method(...; kind=:warmuphmc)``).
 
-    WarmupHMC's adaptive warm-up per chain, run in lockstep rounds of the
-    exported ``segment_length`` transitions with WarmupHMC's completion quorum.
+    WarmupHMC's adaptive warm-up per chain with WarmupHMC's completion quorum,
+    in rounds of the exported ``segment_evaluations`` gradient evaluations per
+    lane; a round streams at most ``segment_length`` draws per chain.
     ``init="pathfinder"`` (WarmupHMC's default) starts each chain at a draw of
     Pathfinder from a ``Uniform(-2, 2)`` start, with the diagonal of its
     covariance as the first metric; ``init="start"`` starts every chain at the

@@ -177,10 +177,11 @@ def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, s
         counts = fields["trace_count"] * busy
         width = int(counts.max(initial=0))
         if width:
+            # Only the trace fields of the lanes with draws, cut to the round's width.
             lanes_with = np.flatnonzero(counts)
-            big = jax.device_get(executables.read(
-                jax.tree.map(lambda x: x[lanes_with], states), ("draws", "log_densities", "trace_prefix",
-                                                               "trace_divergent")))
+            take = jnp.asarray(lanes_with)
+            big = jax.device_get({name: value[take][..., :width] for name, value in executables.read(
+                states, ("draws", "log_densities", "trace_prefix", "trace_divergent")).items()})
         timing["transfer"] += time.perf_counter() - t0
         # Trace blocks in the existing per-fit format: one row per chain of the fit.
         for f in np.unique(lane_fit[busy & (counts > 0)]) if width else []:
