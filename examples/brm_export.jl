@@ -189,13 +189,13 @@ function export_brm_warmuphmc(dir, rk, start, emit, progress, prepared, ::Type{T
         kind="warmuphmc", values=String.(collect(values)), streaming=true,
         names=String.(coordinate_names(rk.model.layout)), cells=rows.cells,
         centering_options=prepared.centering_options, segment_length=prototype.segment_length,
-        settings, state_spec=warmuphmc_state_spec(prototype), check)
+        settings, state_spec=warmuphmc_state_spec(method, prototype), check)
     open(joinpath(dir, "native-check.json"), "w") do io
         JSON.print(io, json_rows(payload))
     end
     if emit
         method_source = with_progress(progress; description="Emit method") do _
-            jax_source(method, warmuphmc_carried(prototype))
+            jax_source(method, warmuphmc_carried(method))
         end
         density = with_progress(progress; description="Emit model density") do _
             jax_source(rk.model, rk_bound_plan(rk); values=Tuple(Symbol.(collect(values))), float_type=T)
