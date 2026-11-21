@@ -9,6 +9,13 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.12
+
+- `warmuphmc_prototype(...; centering=:adapt, indices)` adapts the centring cells' controls as WarmupHMC's `adaptive_warmup_mcmc` does with `nonlinear_adapt = true` and a candidate-scoring plan. Every good NUTS leaf adds each cell's candidate observations to weighted moments (`:all_good_leaves`). A restarting window selects each cell's first minimal finite loss, and a changed control moves the halo and the current point into the new frame, rolling back on a nonfinite result. `warmuphmc_method` then takes `from_model` and `geometry`; `warmuphmc_centering(prototype)` names the mode. The default stays `:fixed`, and the online halo refuses `:adapt`. `export_brm_method(...; kind=:warmuphmc, warmuphmc=(; centering=:adapt))` exports it, and exports record `centering` in their settings.
+- A `QuorumMethod` can carry a per-chain step between rounds (`between`, `between_when`). The native drivers run it after a chain's round. The emitted quorum module exposes it as `between(state)` with `BETWEEN_WHEN`, `round_quorum` runs it, and `run_fits` lanes run it for the flagged lanes.
+- `advance_streaming!(carry; stop)` stops after the round where `stop(carry)` holds.
+- The centring scorer's moment kernels work on whole columns, with each row's arithmetic unchanged.
+
 ## 0.1.11
 
 - Add `warmuphmc_method`, WarmupHMC's adaptive warm-up as one reactive method with the reactive NUTS (DynamicHMC rule), emitted to native Julia and JAX: DynamicHMC's initial step-size search and dual averaging, windows budgeted in gradient evaluations, the halo, the restart test, the diagonal refit and the divergence gate, at fixed centring controls. Each chain steps one gradient evaluation at a time on its own tree. `warmuphmc_prototype`, `warmuphmc_state`, `warmuphmc_randomness` (`:native` or `:replay` with `warmuphmc_replay_tapes`), `warmuphmc_carried` and `warmuphmc_state_spec` build and describe its state.

@@ -60,9 +60,14 @@ function prepare_brm_warmuphmc(rk, problem, backend, rows, centering_options, ::
     value_and_gradient = BlackBoxKernel(:value_and_gradient;
         native=NativeBinding((q, control) -> LogDensityProblems.logdensity_and_gradient(target(control), q)))
     d = LogDensityProblems.dimension(problem)
-    prototype = warmuphmc_prototype(T, d; n_cells, settings...)
+    # `centering=:adapt` adapts the cells' controls from WarmupHMC's online leaf
+    # evidence; the default keeps them, as `nonlinear_adapt = false`.
+    adapt = get(settings, :centering, :fixed) === :adapt
+    prototype = warmuphmc_prototype(T, d; n_cells, (adapt ? (; indices=kernels.indices) : (;))...,
+        settings...)
     method = warmuphmc_method(; value_and_gradient, prototype,
-        to_model=n_cells == 0 ? nothing : kernels.map)
+        to_model=n_cells == 0 ? nothing : kernels.map,
+        from_model=adapt ? kernels.from_model : nothing, geometry=adapt ? kernels.geometry : nothing)
     (; backend, problem, kernels=(; indices=n_cells == 0 ? Int[] : kernels.indices),
        map_kernels=kernels, native_kernels=native, method, prototype, rows, centering_options, target)
 end
@@ -185,7 +190,8 @@ function export_brm_warmuphmc(dir, rk, start, emit, progress, prepared, ::Type{T
     settings = (; (n => getproperty(prototype, n) for n in (:n_draws, :segment_evaluations,
         :segment_length, :recording_target, :stepsize_adaptation_limit, :target_acceptance,
         :max_depth, :variance_cond_target, :max_divergent_fraction, :max_windows,
-        :window_budget))..., halo=String(warmuphmc_halo(prototype)))
+        :window_budget))..., halo=String(warmuphmc_halo(prototype)),
+        centering=String(warmuphmc_centering(prototype)))
     payload = (; start, indices=prepared.kernels.indices, dtype=T === Float32 ? "float32" : "float64",
         kind="warmuphmc", values=String.(collect(values)), streaming=true,
         names=String.(coordinate_names(rk.model.layout)), cells=rows.cells,

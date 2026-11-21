@@ -151,7 +151,8 @@ A. The method above for targets without adapted centring (fixed controls),
 B. Centring with WarmupHMC's online leaf scoring (`record_nonlinear!`,
    `:all_good_leaves` for BRM's candidate-scoring plan), selection at restarts
    and transport of the halo and the current point, with rollback on a
-   nonfinite transport. Plan (from WarmupHMC 0.3.14's source, after 0.1.11):
+   nonfinite transport. Built in 0.1.12 as planned here, from WarmupHMC 0.3.14's
+   source:
    - **Evidence.** With a `CandidateScoringPlan`, `:linear_pool` is effectively
      `:all_good_leaves`. A trajectory's leaves are stored (`NUTSLeaves`) and,
      at its end, every good leaf (dH > log 0.01, not the start) of a valid
@@ -178,9 +179,20 @@ B. Centring with WarmupHMC's online leaf scoring (`record_nonlinear!`,
      executable over the lanes with the flag set (masked), between rounds.
    - **Online halo.** It has no rows to transport, so `halo=:online` refuses
      centring cells until a frame-change rule for its sums is chosen.
-   - **Verification.** Extend the oracle: WarmupHMC's own recorder and
-     selection see the replayed leaves, so controls, transported halo and
-     metric must agree exactly on a `ReparametrizedProblem` with cells.
+   - **Transport by re-evaluation.** A moved halo row's gradient is the new
+     frame's own gradient at the moved position, which WarmupHMC obtains by
+     differentiating the frame maps; the method evaluates the target there
+     instead (equal to rounding, no derivatives of the maps on either target).
+     The moved rows only feed the metric refit, as WarmupHMC empties the halo
+     after it, so their sums are formed without overwriting the ring, and a
+     rejection leaves everything as it was.
+   - **Verification.** The oracle replays the method's transitions through
+     WarmupHMC's own window code with `nonlinear_adapt = true` on a one-cell
+     funnel: controls, the metric refit from the moved halo, step sizes,
+     windows, draws and moved start points agree. The native-vs-JAX replay
+     stops at the round of the first transport: over a whole run on a
+     nonlinear target the compilers' rounding differences become different
+     trajectories.
 C. WarmupHMC's completion-quorum details beyond the current lockstep pass
    (the warm-up step-size collapse check of WarmupHMC 0.3.12).
 

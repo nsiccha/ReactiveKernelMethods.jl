@@ -46,6 +46,28 @@ include(joinpath(@__DIR__, "..", "examples", "brm_export.jl"))
     end
 end
 
+@testset "BRM warmuphmc export adapts centring cells on request" begin
+    data = (; y=[1.0, 1.2, 2.0, 2.2], g=categorical(["a", "a", "b", "b"]))
+    rk = RKBRMI(@brm data begin
+        mu ~ 1 + (1 | g)
+        effect(mu, Intercept) ~ Normal(1.5, 2)
+        sd(:, g) ~ Exponential(1)
+        y ~ Normal(mu, 0.2)
+    end)
+    for centering in (:adapt, :fixed)
+        mktempdir() do dir
+            export_brm_method(dir, rk; kind=:warmuphmc,
+                warmuphmc=(; centering, n_draws=100, segment_length=32))
+            saved = JSON.parsefile(joinpath(dir, "export.json"))
+            method = read(joinpath(dir, "method.py"), String)
+            @test saved["settings"]["centering"] == String(centering)
+            @test !isempty(saved["indices"])
+            @test occursin(centering === :adapt ? r"BETWEEN_WHEN = \d+" : r"BETWEEN_WHEN = None", method)
+            @test isfile(joinpath(dir, "centering.py"))
+        end
+    end
+end
+
 @testset "BRM export shares centering family options" begin
     x = collect(range(-1.0, 1.0; length=12))
     data = (; x, y=sin.(x), g=repeat(1:3; inner=4))
