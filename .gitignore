@@ -8,3 +8,4 @@ Manifest-v*.toml
 *.cov
 __pycache__/
 *.pyc
+LocalPreferences.toml

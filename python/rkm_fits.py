@@ -95,7 +95,8 @@ def _graph_fingerprint(executable):
 
 
 def _environment():
-    files = ("rkm_fits.py", "rkm_bundle.py", "rkm_state.py", "rkm_blackjax.py", "rkm_storage.py", "rkm_trace.py")
+    files = ("rkm_fits.py", "rkm_bundle.py", "rkm_state.py", "rkm_blackjax.py", "rkm_storage.py", "rkm_trace.py",
+             "rkm_warmuphmc.py", "rkm_lanes.py")
     return dict(python=platform.python_version(),
         packages={n: importlib.metadata.version(n) for n in ("jax", "jaxlib", "numpy", "blackjax")},
         accelerator_packages={d.metadata["Name"]: d.version for d in importlib.metadata.distributions()
@@ -123,7 +124,8 @@ def _compiled(bundle, segment_draws, data, starts, warm_keys, sample_keys, timin
             state = template
             for name, v in values.items():
                 state = method.WRITERS[method.QUANTITIES.index(name)](state, v)
-            state = method.WRITERS[method.QUANTITIES.index("key")](state, warm_key)
+            root = "chain_key" if "chain_key" in method.QUANTITIES else "key"
+            state = method.WRITERS[method.QUANTITIES.index(root)](state, warm_key)
             if "sampling_key" in method.QUANTITIES:
                 state = method.WRITERS[method.QUANTITIES.index("sampling_key")](state, sample_key)
             return state
@@ -173,7 +175,7 @@ def _outcomes(bundle, states, index):
     return reports
 
 
-def run_fits(bundle, jobs, output, *, batch_size, segment_draws, resume=False):
+def run_fits(bundle, jobs, output, *, batch_size, segment_draws, resume=False, lanes=None):
     """Run all fits with isolated chain quorums and an atomic checkpoint per round.
 
     Resume requires identical sources, inputs, starts, environment and batching.
@@ -185,6 +187,11 @@ def run_fits(bundle, jobs, output, *, batch_size, segment_draws, resume=False):
     interrupted and pending batches; committed complete batches are not rerun.
     The root ledger is written when a call starts and when it ends; read it
     with ``fit_ledger`` after a hard stop.
+
+    A ``WarmupHMCBundle`` runs each batch's chains on ``lanes`` lanes (default:
+    every chain of the batch at once), batched by gradient evaluation: a fit's
+    lanes are released as soon as its quorum settles and refilled with queued
+    chains (``rkm_lanes``). Such a run cannot yet resume an interrupted batch.
     """
     if batch_size < 1 or segment_draws < 1:
         raise ValueError("batch_size and segment_draws must be positive")
@@ -196,7 +203,7 @@ def run_fits(bundle, jobs, output, *, batch_size, segment_draws, resume=False):
     with output_lock(output):
         root = Store(output)
         try:
-            return _run_locked(bundle, jobs, root, batch_size, segment_draws, resume)
+            return _run_locked(bundle, jobs, root, batch_size, segment_draws, resume, lanes)
         except BaseException as error:
             atomic_json(root.directory / f"error-{time.time_ns()}.json",
                 dict(type=type(error).__name__, message=str(error), resume=resume))
@@ -232,7 +239,7 @@ def fit_ledger(output):
     return ledger
 
 
-def _run_locked(bundle, jobs, root, batch_size, segment_draws, resume):
+def _run_locked(bundle, jobs, root, batch_size, segment_draws, resume, lanes=None):
     prepared, initials, attempts, groups = {}, {}, {}, defaultdict(list)
     identities = []
     for job in jobs:
@@ -242,7 +249,7 @@ def _run_locked(bundle, jobs, root, batch_size, segment_draws, resume):
             fit_key(job.seed, job.fit_id, 0, "warmup")  # validate before compilation
             identity.update(inputs=fingerprint(job.inputs), initial=fingerprint(job.initial))
             prepared[job.fit_id] = bundle.prepare(deepcopy(job.inputs))
-            initials[job.fit_id] = bundle.initial_values(job)
+            initials[job.fit_id] = bundle.initial_values(job, prepared[job.fit_id])
             identity.update(prepared=fingerprint(prepared[job.fit_id]),
                             initial_values=fingerprint(initials[job.fit_id]))
             signature = digest(canonical(_signature((prepared[job.fit_id], initials[job.fit_id]))))
@@ -260,6 +267,13 @@ def _run_locked(bundle, jobs, root, batch_size, segment_draws, resume):
                 attempts[job.fit_id] = dict(status="pending", group=group_id)
     identity = dict(bundle=bundle.identity, environment=_environment(), jobs=identities,
                     batch_size=batch_size, segment_draws=segment_draws, padding=0)
+    if bundle.kind == "warmuphmc":
+        lanes = batch_size * bundle.chains if lanes is None else lanes
+        if lanes < 1:
+            raise ValueError("lanes must be positive")
+        identity.update(lanes=lanes)
+    elif lanes is not None:
+        raise ValueError("only a warmuphmc bundle schedules chains on lanes")
     identity_hash = digest(canonical(identity))
     if (root.directory / "manifest.json").exists():
         if not resume:
@@ -270,7 +284,7 @@ def _run_locked(bundle, jobs, root, batch_size, segment_draws, resume):
         attempts = ledger["attempts"]
     else:
         ledger = dict(identity=identity, identity_hash=identity_hash, attempts=attempts,
-                      selection_warning=SELECTION_WARNING if bundle.kind == "centering" else None)
+                      selection_warning=SELECTION_WARNING if bundle.kind != "fixed_dense" else None)
         root.commit(ledger)
 
     # Between that commit and the one below, each batch's own manifest is its
@@ -285,8 +299,12 @@ def _run_locked(bundle, jobs, root, batch_size, segment_draws, resume):
                 store = Store(root.directory / group_id)
                 with tb.with_progress(progress, description=f"Fits {', '.join(ids)}") as group_progress:
                     try:
-                        manifest = _run_group(bundle, batch, prepared, initials, store, identity_hash,
-                                              signature, segment_draws, resume, group_progress)
+                        if bundle.kind == "warmuphmc":
+                            manifest = _run_group_lanes(bundle, batch, prepared, initials, store,
+                                identity_hash, segment_draws, lanes, group_progress)
+                        else:
+                            manifest = _run_group(bundle, batch, prepared, initials, store, identity_hash,
+                                                  signature, segment_draws, resume, group_progress)
                     except BaseException as error:
                         for fit_id in ids:
                             attempts[fit_id] = dict(status="interrupted", group=group_id,
@@ -402,4 +420,40 @@ def _run_group(bundle, jobs, prepared, initials, store, identity_hash, signature
     timing["diagnostics"] += time.perf_counter() - started
     manifest["complete"] = True
     commit()
+    return manifest
+
+
+def _run_group_lanes(bundle, jobs, prepared, initials, store, identity_hash, segment_draws, lanes, progress):
+    """One batch of a warmuphmc bundle on its lanes (``rkm_lanes.run_lanes``)."""
+    from rkm_lanes import run_lanes
+    ids = [j.fit_id for j in jobs]
+    if (store.directory / "manifest.json").exists():
+        saved = store.manifest()
+        if saved.get("complete") and saved["identity_hash"] == identity_hash and saved["ids"] == ids:
+            return saved
+        raise NotImplementedError("a lane-scheduled batch cannot resume yet; rerun it into a new output")
+    keys = {j.fit_id: jnp.stack([fit_key(j.seed, j.fit_id, c, "method") for c in range(bundle.chains)])
+            for j in jobs}
+    manifest = dict(identity_hash=identity_hash, ids=ids, coordinates=bundle.coordinates,
+                    coordinate_frame="model", complete=False, host=platform.node(), lanes=lanes)
+    store.commit(manifest)
+    with tb.with_progress(progress, description="Warm-up and sampling rounds") as rounds:
+        def on_round(n, settled, busy):
+            tb.update_progress(rounds, f"round {n}: {int(settled.sum())} of {len(ids)} fits settled, "
+                                       f"{int(busy.sum())} lanes busy")
+        result = run_lanes(bundle, jobs, prepared, initials, keys, lanes=lanes,
+                           segment_draws=segment_draws, store=store, on_round=on_round)
+    fits = {}
+    for fit_id in ids:
+        finite = True
+        for reference in result["traces"][fit_id]:
+            block = store.read_arrays(reference)
+            for c, n in enumerate(block["count"]):
+                finite &= bool(np.all(np.isfinite(block["draws"][c, :, :int(n)])))
+                finite &= bool(np.all(np.isfinite(block["log_density"][c, :int(n)])))
+        fits[fit_id] = dict(traces=result["traces"][fit_id], outcomes=result["outcomes"][fit_id],
+            diagnostics=dict(status="ok" if finite else "nonfinite", finite=finite,
+                scope="all recorded chains and epochs; mixing diagnostics remain a consumer view"))
+    manifest.update(fits=fits, timing=result["timing"], rounds=result["rounds"], complete=True)
+    store.commit(manifest)
     return manifest

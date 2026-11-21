@@ -1,0 +1,276 @@
+"""Lane scheduling of chains across fits, for methods batched by gradient evaluation.
+
+A warmuphmc export runs each chain on a lane of a vmapped batch; every round is
+a fixed number of gradient evaluations per lane. After each round the host
+streams the lanes' traces into their fits' blocks, judges every fit's
+completion quorum (chains not yet started count as still running), releases
+lanes whose chain finished or whose fit settled, and refills them with queued
+chains of unsettled fits. The emitted method owns all numerical decisions; this
+module only moves chains between lanes and indexes their traces.
+"""
+import time
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+from rkm_state import value
+from rkm_trace import PrefixIndex
+
+# Summary row of a chain that has not started: running, keeping no draws.
+_WAITING = (2.0, 1.0, 0.0, np.nan, np.nan, 0.0)
+_TRACE = dict(draws="draws", log_density="log_densities", prefix="trace_prefix",
+              divergent="trace_divergent", count="trace_count", epoch="trace_epoch",
+              start="trace_start", transition_start="trace_transition_start",
+              phase_after_round="phase", verdict_before_judging="verdict")
+_REPORT = ("phase", "draw_index", "restarts", "window_index", "warmup_divergences",
+           "sampling_divergences", "transitions", "evaluations", "step_size", "initial_step",
+           "warmup_depths", "sampling_depths", "gate_restarts")
+
+
+def _where(mask, new, old):
+    def pick(n, o):
+        if jax.dtypes.issubdtype(n.dtype, jax.dtypes.prng_key):
+            data = _where(mask, jax.random.key_data(n), jax.random.key_data(o))
+            return jax.random.wrap_key_data(data, impl=jax.random.key_impl(n))
+        return jnp.where(mask.reshape(mask.shape + (1,) * (n.ndim - 1)), n, o)
+    return jax.tree.map(pick, new, old)
+
+
+# A round's loops (its evaluations and NUTS's subtree merges) run as CUDA graphs
+# with conditional nodes instead of host-driven loops: without them the host
+# waits on the device at every loop test, and the GPU idled about 60% of a round
+# of the pretest model (80 lanes, 1,205 coordinates).
+COMMAND_BUFFERS = {"xla_gpu_enable_command_buffer": "FUSION,CUBLAS,CUBLASLT,CUSTOM_CALL,CUDNN,WHILE,CONDITIONAL",
+                   "xla_gpu_graph_min_graph_size": 1}
+
+
+class LaneExecutables:
+    """Compiled lane operations for one bundle, batch of fits and lane count.
+
+    On a GPU the round is compiled with `COMMAND_BUFFERS` unless
+    `command_buffers=False`.
+    """
+
+    def __init__(self, bundle, segment_draws, *, command_buffers=True):
+        module, quantities = bundle.module, bundle.module.QUANTITIES
+        index = quantities.index
+        gather = lambda stacked, fit: jax.tree.map(lambda x: x[fit], stacked)
+
+        def fresh(stacked, fit, initial, key):
+            prepared = gather(stacked, fit)
+            method = bundle.bind(prepared)
+            state = bundle.template(prepared, segment_draws)
+            for name, v in initial.items():
+                state = method.WRITERS[index(name)](state, v)
+            return method.WRITERS[index("chain_key")](state, key)
+
+        def start(stacked, states, mask, fit, initial, key):
+            new = jax.vmap(fresh, in_axes=(None, 0, 0, 0))(stacked, fit, initial, key)
+            return _where(mask, new, states)
+
+        # Every lane runs the same number of evaluations per round. The count is
+        # passed unbatched: a per-lane loop bound would make `vmap` select every
+        # carried array, the halo included, at every evaluation.
+        evaluations_at = index("segment_evaluations")
+
+        def run(stacked, fit, states, evaluations):
+            def one(f, s):
+                old = module.READERS[evaluations_at](s)[1]
+                s = module.WRITERS[evaluations_at](s, evaluations.astype(old.dtype))
+                return bundle.bind(gather(stacked, f)).run(s)
+            return jax.vmap(one)(fit, states)
+
+        def judge(states, endpoints, counts):
+            def one(s, e, c):
+                s = module.WRITERS[index("mass_prefix")](s, e)
+                s = module.WRITERS[index("mass_prefix_count")](s, c)
+                return s, module.summary(s)
+            return jax.vmap(one)(states, endpoints, counts)
+
+        def admit(summaries, verdicts, settle, thresholds):
+            return jax.vmap(lambda s, v: module.admit(s, v, settle, thresholds))(summaries, verdicts)
+
+        def read(states, names):
+            return {n: jax.vmap(lambda s: module.READERS[index(n)](s)[1])(states) for n in names}
+
+        # Lane states are large (the halo): every operation that returns them
+        # updates them in place, so the card never holds two copies.
+        self.start = jax.jit(start, donate_argnums=1)
+        options = COMMAND_BUFFERS if command_buffers and jax.default_backend() == "gpu" else None
+        self.run = jax.jit(run, donate_argnums=2, compiler_options=options)
+        self.judge = jax.jit(judge, donate_argnums=0)
+        self.admit = jax.jit(admit, static_argnums=2)
+        self.read = jax.jit(read, static_argnums=1)
+        self.verdicts = jax.jit(jax.vmap(module.WRITERS[index("verdict")]), donate_argnums=0)
+
+
+def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, store, on_round=None):
+    """Run every chain of `jobs` (one FitJob each) on at most `lanes` lanes.
+
+    `initials[fit_id]` holds per-chain start arrays, `keys[fit_id]` the chains'
+    root keys. Returns per-fit traces (block references), outcomes and timing.
+    """
+    timing = {k: 0.0 for k in ("compile", "initialize", "device", "transfer", "checkpoint")}
+    ids = [j.fit_id for j in jobs]
+    F, C = len(ids), bundle.chains
+    L = min(lanes, F * C)
+    started_at = time.perf_counter()
+    stacked = jax.tree.map(lambda *xs: jnp.stack(xs), *[prepared[i] for i in ids])
+    starts = jax.tree.map(lambda *xs: jnp.stack(xs), *[initials[i] for i in ids])   # (F, C, ...)
+    chain_keys = jnp.stack([keys[i] for i in ids])                                  # (F, C)
+    executables = LaneExecutables(bundle, segment_draws)
+    evaluations = jnp.asarray(bundle.segment_evaluations)
+    queue = [(f, c) for f in range(F) for c in range(C)]
+    lane_fit, lane_chain = np.zeros(L, np.int32), np.zeros(L, np.int32)
+    busy = np.zeros(L, bool)
+    started, done = np.zeros((F, C), bool), np.zeros((F, C), bool)
+    summaries = np.tile(np.asarray(_WAITING, bundle.dtype), (F, C, 1))
+    verdicts = np.tile(np.asarray([0.0, np.nan, np.nan, np.nan], bundle.dtype), (F, C, 1))
+    settled = np.zeros(F, bool)
+    indices = [PrefixIndex(C) for _ in ids]
+    traces = {i: [] for i in ids}
+    reports = {i: [dict(chain=c + 1, started=False) for c in range(C)] for i in ids}
+    timing["initialize"] += time.perf_counter() - started_at
+
+    def assign(states):
+        free = [l for l in range(L) if not busy[l]]
+        take = []
+        while free and queue:
+            f, c = queue.pop(0)
+            if settled[f]:
+                continue
+            l = free.pop(0)
+            lane_fit[l], lane_chain[l], busy[l] = f, c, True
+            started[f, c] = True
+            reports[ids[f]][c]["started"] = True
+            take.append(l)
+        if not take:
+            return states
+        mask = np.zeros(L, bool)
+        mask[take] = True
+        pick = lambda tree: jax.tree.map(lambda x: x[lane_fit, lane_chain], tree)
+        return executables.start(stacked, states, jnp.asarray(mask), jnp.asarray(lane_fit),
+                                 pick(starts), chain_keys[lane_fit, lane_chain])
+
+    # Every lane starts with the first fit's first chain as a placeholder state.
+    t0 = time.perf_counter()
+    template = jax.vmap(lambda k: bundle.template(prepared[ids[0]], segment_draws))(jnp.arange(L))
+    states = assign(template)
+    jax.block_until_ready(states)
+    timing["compile"] += time.perf_counter() - t0
+    # The round compiles ahead of the loop, so its minutes of compilation are
+    # reported as such rather than inside the first round's device time.
+    t0 = time.perf_counter()
+    run_round = executables.run.lower(stacked, jnp.asarray(lane_fit), states, evaluations).compile()
+    timing["compile"] += time.perf_counter() - t0
+    rounds = 0
+    small = ("trace_count", "trace_epoch", "trace_start", "trace_transition_start", "phase",
+             "draw_index", "restarts", "verdict")
+    while not np.all(settled):
+        t0 = time.perf_counter()
+        states = jax.block_until_ready(run_round(stacked, jnp.asarray(lane_fit), states, evaluations))
+        timing["device"] += time.perf_counter() - t0
+        rounds += 1
+        t0 = time.perf_counter()
+        fields = {k: np.asarray(v) for k, v in jax.device_get(executables.read(states, small)).items()}
+        counts = fields["trace_count"] * busy
+        width = int(counts.max(initial=0))
+        if width:
+            # Only the trace fields of the lanes with draws, cut to the round's width.
+            lanes_with = np.flatnonzero(counts)
+            take = jnp.asarray(lanes_with)
+            big = jax.device_get({name: value[take][..., :width] for name, value in executables.read(
+                states, ("draws", "log_densities", "trace_prefix", "trace_divergent")).items()})
+        timing["transfer"] += time.perf_counter() - t0
+        # Trace blocks in the existing per-fit format: one row per chain of the fit.
+        for f in np.unique(lane_fit[busy & (counts > 0)]) if width else []:
+            rows = [l for l in np.flatnonzero(busy & (lane_fit == f) & (counts > 0))]
+            d = big["draws"].shape[1]
+            block = dict(draws=np.zeros((C, d, width), bundle.dtype),
+                         log_density=np.zeros((C, width), bundle.dtype),
+                         prefix=np.zeros((C, width), bundle.dtype), divergent=np.zeros((C, width), bool),
+                         count=np.zeros(C, np.int64), epoch=np.zeros(C, np.int64), start=np.zeros(C, np.int64),
+                         transition_start=np.zeros(C, np.int64), phase_after_round=np.zeros(C, np.int64),
+                         verdict_before_judging=np.asarray(verdicts[f]).copy())
+            for l in rows:
+                c, k = lane_chain[l], int(np.flatnonzero(lanes_with == l)[0])
+                n = int(counts[l])
+                block["draws"][c, :, :n] = big["draws"][k][:, :n]
+                block["log_density"][c, :n] = big["log_densities"][k][:n]
+                block["prefix"][c, :n] = big["trace_prefix"][k][:n]
+                block["divergent"][c, :n] = big["trace_divergent"][k][:n]
+                for name in ("count", "epoch", "start", "transition_start"):
+                    block[name][c] = fields["trace_" + name][l] if name != "count" else n
+                block["phase_after_round"][c] = fields["phase"][l]
+            indices[f].append(block)
+            t0 = time.perf_counter()
+            traces[ids[f]].append(store.write_arrays(block))
+            timing["checkpoint"] += time.perf_counter() - t0
+        # Batch-means endpoints of each lane's current epoch, then every fit's quorum.
+        endpoints = np.zeros((L, 21), bundle.dtype)
+        for l in np.flatnonzero(busy):
+            f, c = lane_fit[l], lane_chain[l]
+            epochs = np.zeros(C, np.int64)
+            draws = np.zeros(C, np.int64)
+            epochs[c], draws[c] = fields["restarts"][l], fields["draw_index"][l]
+            endpoints[l] = indices[f].endpoints(epochs, draws, bundle.dtype)[c]
+        t0 = time.perf_counter()
+        states, rows = executables.judge(states, jnp.asarray(endpoints), jnp.asarray(fields["draw_index"]))
+        rows = np.asarray(jax.device_get(rows))
+        for l in np.flatnonzero(busy):
+            summaries[lane_fit[l], lane_chain[l]] = rows[l]
+        new, admitted, active = (np.asarray(x) for x in jax.device_get(
+            executables.admit(jnp.asarray(summaries), jnp.asarray(verdicts), False, jnp.asarray(bundle.thresholds))))
+        verdicts = np.where(settled[:, None, None], verdicts, new)
+        finishing = ~settled & ((admitted >= bundle.min_completed) | ~active)
+        if np.any(finishing):
+            final, _, _ = (np.asarray(x) for x in jax.device_get(
+                executables.admit(jnp.asarray(summaries), jnp.asarray(verdicts), True, jnp.asarray(bundle.thresholds))))
+            verdicts = np.where(finishing[:, None, None], final, verdicts)
+            settled |= finishing
+        lane_verdicts = verdicts[lane_fit, lane_chain]
+        states = executables.verdicts(states, jnp.asarray(lane_verdicts))
+        timing["device"] += time.perf_counter() - t0
+        # Release lanes whose chain ended or whose fit settled, with each chain's report.
+        release = busy & ((fields["phase"] >= 4) | settled[lane_fit])
+        if np.any(release):
+            report = {k: np.asarray(v) for k, v in jax.device_get(executables.read(states, _REPORT)).items()}
+            for l in np.flatnonzero(release):
+                f, c = lane_fit[l], lane_chain[l]
+                done[f, c] = True
+                reports[ids[f]][c].update(_chain_report(bundle.module, report, l, verdicts[f, c]))
+            busy &= ~release
+        if on_round is not None:
+            on_round(rounds, settled, busy)
+        states = assign(states)
+    # A chain's verdict can settle after its lane was released: report the final one.
+    for f, fit_id in enumerate(ids):
+        for c in range(C):
+            if not started[f, c]:
+                reports[fit_id][c].update(status="not_started")
+            else:
+                reports[fit_id][c].update(_verdict_report(bundle.module, verdicts[f, c]))
+    return dict(traces=traces, outcomes=reports, rounds=rounds, timing=timing, lanes=L)
+
+
+def _reference(v):
+    return None if np.isnan(v) else float(v) if np.isfinite(v) else str(float(v))
+
+
+def _verdict_report(module, verdict):
+    return dict(status=module.STATUSES[int(verdict[0])], reference_step_size=_reference(verdict[1]),
+                reference_log_mass=_reference(verdict[2]), reference_log_mass_se=_reference(verdict[3]))
+
+
+def _chain_report(module, report, lane, verdict):
+    return dict(
+        _verdict_report(module, verdict), phase=module.PHASES[int(report["phase"][lane]) - 1],
+        windows=int(report["window_index"][lane]), retained_draws=int(report["draw_index"][lane]),
+        restarts=int(report["restarts"][lane]), gate_restarts=int(report["gate_restarts"][lane]),
+        warmup_divergences=int(report["warmup_divergences"][lane]),
+        sampling_divergences=int(report["sampling_divergences"][lane]),
+        transitions=int(report["transitions"][lane]), evaluations=int(report["evaluations"][lane]),
+        step_size=float(report["step_size"][lane]), initial_step_size=float(report["initial_step"][lane]),
+        warmup_depths=report["warmup_depths"][lane].tolist(),
+        sampling_depths=report["sampling_depths"][lane].tolist())

@@ -1,9 +1,11 @@
 # Bounded sampling output. The host persists each round before reusing the
 # buffers, and supplies density prefix endpoints for the current batch means.
 # Prefix accumulation, moments and the log-mass calculation remain RK kernels.
-@traceable function _stream_retained(draws, densities, prefixes, divergent_flags, used,
-        count, limit, divergences, moments, density_sum, column, density, divergent)
-    next_draws, next_densities = copy(draws), copy(densities)
+# One retained draw's bookkeeping, without its column: densities, prefixes,
+# divergence flags, counts and moments.
+@traceable function _stream_counted(densities, prefixes, divergent_flags, used, count, limit,
+        divergences, moments, density_sum, column, density, divergent)
+    next_densities = copy(densities)
     next_prefixes, next_flags = copy(prefixes), copy(divergent_flags)
     next_moments = copy(moments)
     next_used, next_count, next_divergences = used, count, divergences
@@ -13,19 +15,30 @@
         next_count = count + 1
         next_divergences = divergences + divergent
         next_sum = density_sum + density
-        for i in eachindex(column)
-            delta = column[i] - moments[i, 1]
-            mean = moments[i, 1] + delta / next_count
-            next_moments[i, 1] = mean
-            next_moments[i, 2] = moments[i, 2] + delta * (column[i] - mean)
-            next_draws[i, next_used] = column[i]
-        end
+        # Whole columns: a loop over coordinates would emit a JAX loop of
+        # `d` iterations at every recorded draw.
+        delta = column .- moments[:, 1]
+        mean = moments[:, 1] .+ delta ./ next_count
+        next_moments[:, 1] = mean
+        next_moments[:, 2] = moments[:, 2] .+ delta .* (column .- mean)
         next_densities[next_used] = density
         next_prefixes[next_used] = next_sum
         next_flags[next_used] = divergent
     end
-    return next_draws, next_densities, next_prefixes, next_flags, next_used,
-        next_count, next_divergences, next_moments, next_sum
+    return next_densities, next_prefixes, next_flags, next_used, next_count, next_divergences,
+        next_moments, next_sum
+end
+
+@traceable function _stream_retained(draws, densities, prefixes, divergent_flags, used,
+        count, limit, divergences, moments, density_sum, column, density, divergent)
+    counted = _stream_counted(densities, prefixes, divergent_flags, used, count, limit,
+        divergences, moments, density_sum, column, density, divergent)
+    next_draws = copy(draws)
+    if count < limit
+        next_draws[:, counted[4]] = column
+    end
+    return next_draws, counted[1], counted[2], counted[3], counted[4], counted[5], counted[6],
+        counted[7], counted[8]
 end
 
 @kernel _stream_draw(draws, densities, prefixes, flags, used, count, limit, divergences,
@@ -43,6 +56,23 @@ end
     new_sum = recorded[9]
     return new_draws, new_densities, new_prefixes, new_flags, new_used, new_count,
         new_divergences, new_moments, new_sum
+end
+
+# The retained draw's bookkeeping alone; the caller stores its column.
+@kernel _stream_count(densities, prefixes, flags, used, count, limit, divergences,
+        moments, density_sum, model_position, logdensity, log_jacobian, divergent) = begin
+    counted = _stream_counted(densities, prefixes, flags, used, count, limit,
+        divergences, moments, density_sum, model_position, logdensity - log_jacobian, divergent)
+    new_densities = counted[1]
+    new_prefixes = counted[2]
+    new_flags = counted[3]
+    new_used = counted[4]
+    new_count = counted[5]
+    new_divergences = counted[6]
+    new_moments = counted[7]
+    new_sum = counted[8]
+    return new_densities, new_prefixes, new_flags, new_used, new_count, new_divergences,
+        new_moments, new_sum
 end
 
 @traceable function _stream_log_mass(moments, density_sum, count, prefix, prefix_count)
@@ -85,11 +115,16 @@ function _stream_kernels(::Type{T}) where {T}
         (draws=matrix, densities=vector, prefixes=vector, flags=Vector{Bool}, used=Int,
          count=Int, limit=Int, divergences=Int, moments=matrix, density_sum=T,
          model_position=vector, logdensity=T, log_jacobian=T, divergent=Bool))
+    record_counts = kernel(_stream_count, (:new_densities, :new_prefixes, :new_flags,
+        :new_used, :new_count, :new_divergences, :new_moments, :new_sum),
+        (densities=vector, prefixes=vector, flags=Vector{Bool}, used=Int,
+         count=Int, limit=Int, divergences=Int, moments=matrix, density_sum=T,
+         model_position=vector, logdensity=T, log_jacobian=T, divergent=Bool))
     mass = kernel(_stream_mass, :estimate,
         (moments=matrix, density_sum=T, count=Int, prefix=vector, prefix_count=Int))
     reset = kernel(_reset_stream, (:new_moments, :new_sum), (moments=matrix, density_sum=T))
     increment = kernel(_increment, :next, (count=Int,))
-    (; record, mass, reset, increment)
+    (; record, record_counts, mass, reset, increment)
 end
 
 const STREAM_SOURCES = (:trace_prefix, :trace_divergent, :trace_count, :trace_epoch,
@@ -101,4 +136,48 @@ function _stream_initial(::Type{T}, dimension, capacity) where {T}
         trace_epoch=0, trace_start=0, trace_transition_start=0, transitions=0,
         sample_moments=zeros(T, dimension, 2), density_sum=zero(T),
         mass_prefix=zeros(T, 21), mass_prefix_count=0)
+end
+
+"""
+    advance_streaming!(carry::QuorumState)
+
+Run a streaming quorum to completion natively, as `run_fits` does on JAX: after
+every round, each chain's streamed density prefixes join its epoch's host
+record and the batch-means endpoints of the current epoch are published before
+the round is judged. Returns, per chain, every streamed draw by epoch
+(`Dict(epoch => coordinates × draws)`).
+"""
+function advance_streaming!(carry::QuorumState)
+    states = carry.states
+    T = eltype(read!(first(states), :trace_prefix))
+    prefixes = [Dict{Int,Vector{T}}() for _ in states]
+    traces = [Dict{Int,Matrix{T}}() for _ in states]
+    while !carry.finished
+        for (i, state) in enumerate(states)
+            run!(state, carry.method.method)
+            n, epoch = read!(state, :trace_count), read!(state, :trace_epoch)
+            if n > 0
+                prefix = get!(prefixes[i], epoch, [zero(T)])
+                length(prefix) - 1 == read!(state, :trace_start) ||
+                    throw(ArgumentError("chain $i streamed a non-contiguous trace"))
+                append!(prefix, read!(state, :trace_prefix)[1:n])
+                draws = read!(state, :draws)
+                traces[i][epoch] = hcat(get(traces[i], epoch, zeros(T, size(draws, 1), 0)), draws[:, 1:n])
+            end
+            count = read!(state, :draw_index)
+            endpoints = zeros(T, 21)
+            if count > 0
+                prefix = prefixes[i][read!(state, :restarts)]
+                size_of_batch = max(1, count ÷ 20)
+                for b in 0:min(20, count ÷ size_of_batch)
+                    endpoints[b + 1] = prefix[b * size_of_batch + 1]
+                end
+            end
+            assign!(state, :mass_prefix, endpoints)
+            assign!(state, :mass_prefix_count, count)
+        end
+        carry.rounds += 1
+        _settle!(_judge!(carry, false))
+    end
+    traces
 end

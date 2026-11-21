@@ -327,6 +327,25 @@ BlackJAX exposes only the draw and endpoints. This shared method uses one
 retained draw per transition, so it does not reproduce that online leaf stream.
 The native and BlackJAX linear tuning algorithms also differ.
 
+## WarmupHMC warm-up
+
+`warmuphmc_method` translates WarmupHMC's adaptive warm-up into one reactive
+method with the reactive NUTS, for batched GPU fits: budgeted windows,
+DynamicHMC's step-size search and dual averaging, the halo, the restart test,
+the diagonal refit and the divergence gate, with fixed centring controls. Each
+chain steps one gradient evaluation at a time on its own tree, so a round is a
+number of gradient evaluations per lane. `design/warmuphmc-jax.md` maps it to
+WarmupHMC's and DynamicHMC's code. `export_brm_method(...; kind=:warmuphmc)`
+exports BRM models with or without centring cells, and `run_fits` runs a
+`WarmupHMCBundle`'s chains on refilled lanes (`python/rkm_lanes.py`).
+
+WarmupHMC's halo is a ring of the last `recording_target` (1000) picked
+leaves: two `recording_target × d` matrices per chain, 19 MB at d = 1,205 in
+Float64. `warmuphmc_prototype(...; halo=:online)` stores no rows. It keeps
+running sums of the leaves picked in the current window, restarted at every
+window end, which picks the same leaves and differs from WarmupHMC only when
+a window picks more or fewer than `recording_target` of them.
+
 ## BRM integration
 
 Load BayesianRegressionModels and call `brm_centering_kernels(rk)` on an RKBRMI
@@ -616,7 +635,27 @@ julia --startup-file=no --project=test test/orchestration_export.jl
 kb-jax-cuda-python test/streaming_parity.py
 kb-jax-cuda-python test/fit_acceptance.py /new/artifacts --kind fixed_dense --dtype Float64 --extended
 kb-jax-cuda-python test/fit_edges.py /new/edge-artifacts
+julia --startup-file=no --project=test test/warmuphmc_emit.jl /new/replay-case
+kb-jax-python test/warmuphmc_jax.py /new/replay-case
+julia --startup-file=no --project=test test/warmuphmc_emit.jl /new/online-case online
+kb-jax-python test/warmuphmc_jax.py /new/online-case
+julia --startup-file=no --project=test test/warmuphmc_bundle.jl /new/gaussian-bundle
+kb-jax-python test/warmuphmc_lanes.py /new/gaussian-bundle /new/lane-output
+kb-jax-python test/warmuphmc_pathfinder.py /new/targets.json
+julia --startup-file=no --project=test test/warmuphmc_pathfinder.jl /new/targets.json
 ```
+
+`test/warmuphmc_faithful.jl` (in `runtests.jl`) checks the warm-up against
+WarmupHMC itself: it drives WarmupHMC's own window code with the method's NUTS
+transitions and compares every step size, window, budget, halo, restart,
+metric and draw, and it compares outcomes over seeds with native WarmupHMC.
+`test/warmuphmc_jax.py` replays the same variates in the emitted module and
+compares every carried value of every chain with the native run; set
+`XLA_FLAGS=--xla_gpu_autotune_level=0` for CUDA. The Pathfinder pair compares
+the JAX start (BlackJAX's Pathfinder with WarmupHMC's settings) with
+WarmupHMC's own on the same Gaussians: where each starts and how far its first
+diagonal metric is from the true variances. Put `python/` (and
+Treebars' `python/` for the lane test) on `PYTHONPATH`.
 
 Run the fresh-process acceptance for both `fixed_dense` and `centering`, and
 both `Float32` and `Float64`. It compares every checkpoint leaf and trace block

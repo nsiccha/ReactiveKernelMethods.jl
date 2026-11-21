@@ -18,7 +18,7 @@ export Quantity, MethodGraph, MethodState, read!, assign!, isvalid,
 export Materialize, Assign, Transition, Sequence, Repeat, While, Choose, MethodSpec,
        Publish, SetValue, run!, jax_source, jax_kernels, centering_primitives,
        native_nuts, native_adaptive_nuts, adaptive_centering_method, centering_state,
-       QuorumMethod, QuorumState, quorum_state, advance!, CENTERING_PHASES, CENTERING_STATUSES
+       QuorumMethod, QuorumState, quorum_state, advance!, advance_streaming!, CENTERING_PHASES, CENTERING_STATUSES
 export centering_kernels, brm_centering_kernels
 export fixed_shared_method, fixed_state
 export MethodSource, method_graph, method_prototypes, @steps, @sampler, SamplerTransition, metropolis_hastings, hamiltonian_monte_carlo, riemannian_hmc
@@ -27,6 +27,9 @@ export compile_state_transition
 export resolve_method, run_resolved, resolved_inputs, resolved_kernel_sites
 export reactive_nuts_method, reactive_nuts_state, reactive_nuts_prototypes,
        nuts_inputs, nuts_outputs, nuts_randomness, jax_nuts_source
+export warmuphmc_method, warmuphmc_prototype, warmuphmc_state, warmuphmc_state_spec, warmuphmc_carried,
+       warmuphmc_randomness, warmuphmc_replay_tapes, warmuphmc_halo,
+       WARMUPHMC_PHASES, WARMUPHMC_DEFAULTS
 
 include("bindings.jl")
 include("indexed.jl")
@@ -47,6 +50,7 @@ include("resolved_entry.jl")
 include("quorum.jl")
 include("jax.jl")
 include("resolved_jax.jl")
+include("resolved_quorum.jl")
 include("adaptive_centering.jl")
 include("streaming.jl")
 include("fixed.jl")
@@ -56,6 +60,7 @@ include("leapfrog.jl")
 include("nuts.jl")
 include("nuts_state.jl")
 include("nuts_jax.jl")
+include("warmuphmc.jl")
 include("sampler_transition.jl")
 include("kernel_transition.jl")
 include("sampler_authoring.jl")

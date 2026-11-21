@@ -1,0 +1,230 @@
+# The emitted WarmupHMC warm-up against WarmupHMC itself.
+#
+# The oracle drives WarmupHMC's own window code (`run_outer_iteration!` and
+# `_finish_outer_iteration!`, WarmupHMC 0.3.14) with this method's NUTS
+# transitions: a replay algorithm hands WarmupHMC each recorded transition and
+# feeds its leaves to WarmupHMC's halo recorder, with the method's reservoir
+# uniforms. Windows, step sizes, the halo, restarts, the refitted metric and the
+# retained draws must then agree transition by transition.
+module WarmupHMCFaithful
+using Test, Random, LinearAlgebra
+using ReactiveKernelMethods
+import ReactiveKernelMethods as RKM
+import WarmupHMC as WH
+const DH = WH.DynamicHMC
+import LogDensityProblems as LDP
+
+include(joinpath(@__DIR__, "warmuphmc_targets.jl"))
+
+mean(x) = sum(x) / length(x)
+var(x) = sum(abs2, x .- mean(x)) / (length(x) - 1)
+row_mean(x) = vec(sum(x; dims=2)) ./ size(x, 2)
+row_sd(x) = sqrt.(vec(sum(abs2, x .- row_mean(x); dims=2)) ./ (size(x, 2) - 1))
+
+# One transition of the method as WarmupHMC's NUTS would have reported it.
+struct Recorded
+    key::UInt64
+    leaves_q::Matrix{Float64}
+    leaves_g::Matrix{Float64}
+    dH::Vector{Float64}
+    position::Vector{Float64}
+    logdensity::Float64
+    gradient::Vector{Float64}
+    steps::Int
+    depth::Int
+    acceptance_rate::Float64
+    divergent::Bool
+    step_size_after::Float64
+end
+
+record_value(state, name) = copy(read!(state, name))
+
+# Rounds of one evaluation: a transition spans several rounds, and its leaves
+# are complete in the round where it ends.
+function recorded_run(method, state; max_rounds)
+    rounds = Recorded[]
+    initial = nothing
+    for _ in 1:max_rounds
+        read!(state, :phase) <= 3 || break
+        before = read!(state, :transitions)
+        was = read!(state, :in_transition)
+        RKM._run!(state, method.method.body)
+        initial === nothing && (initial = read!(state, :initial_step))
+        ended = !read!(state, :in_transition) && (was || read!(state, :transitions) != before)
+        ended || continue
+        n = read!(state, :n_states)
+        rows = 1:(n + 1)
+        push!(rounds, Recorded(read!(state, :key), Matrix(read!(state, :leaf_positions)[rows, :]'),
+            Matrix(read!(state, :leaf_gradients)[rows, :]'), read!(state, :energy_errors)[rows],
+            record_value(state, :position), read!(state, :logdensity), record_value(state, :gradient),
+            n, read!(state, :valid_depth), read!(state, :acceptance_rate), read!(state, :diverged),
+            read!(state, :step_size)))
+    end
+    (; initial, rounds)
+end
+
+# DynamicHMC's sample_tree, replaced by the recorded transitions.
+mutable struct ReplayNUTS
+    transitions::Vector{Recorded}
+    next::Int
+    seen_steps::Vector{Float64}
+    seen_positions::Vector{Vector{Float64}}
+end
+
+# The halo recorder's `rand(p.rng)`, answered with the method's uniform of the
+# leaf being recorded.
+mutable struct LeafUniform <: Random.AbstractRNG
+    value::Float64
+end
+Random.rand(r::LeafUniform, ::Random.SamplerTrivial{Random.CloseOpen01{Float64}}) = r.value
+
+function DH.sample_tree(rng, alg::ReplayNUTS, H, Q, ϵ)
+    t = alg.transitions[alg.next]
+    alg.next += 1
+    push!(alg.seen_steps, ϵ)
+    push!(alg.seen_positions, copy(Q.q))
+    recorder = H.ℓ
+    for i in eachindex(t.dH)
+        recorder.rng.value = RKM._whmc_halo_uniform(t.key, i - 1)
+        z = DH.PhasePoint(DH.EvaluatedLogDensity(t.leaves_q[:, i], 0.0, t.leaves_g[:, i]), zeros(length(Q.q)))
+        WH.observe_leaf!(recorder, z, t.dH[i], i == 1)
+    end
+    termination = t.divergent ? DH.InvalidTree(1) : DH.REACHED_MAX_DEPTH
+    stats = DH.TreeStatisticsNUTS(0.0, t.depth, termination, t.acceptance_rate, t.steps, DH.Directions(UInt32(0)))
+    DH.EvaluatedLogDensity(copy(t.position), t.logdensity, copy(t.gradient)), stats
+end
+
+# WarmupHMC's adaptive state at `init = (; position, squared_scale)`, with the
+# replay algorithm and the leaf-uniform generator in place of its NUTS and RNG.
+function oracle_state(target, position, squared_scale, initial_step, replay; kwargs...)
+    s = WH.init_state(Xoshiro(0), target, nothing; init=(; position, squared_scale),
+        n_draws=kwargs[:n_draws], n_evaluations=1000, recording_target=1000,
+        stepsize_adaptation_limit=50, target_acceptance_rate=0.8, max_tree_depth=10,
+        monitor_ess=false, nonlinear_adapt=false, nonlinear_evidence=:linear_pool,
+        nonlinear_trajectory_weighting=:unit, nonlinear_good_leaf_threshold=log(1e-2),
+        variance_cond_target=2.0, max_reflections=0)
+    rng = LeafUniform(0.0)
+    r = s.recording_lpdf
+    recording = WH.RecordingPosterior2(r.posterior, r.halo_position, r.halo_gradient,
+        r.posterior_position, r.posterior_gradient, r.leaves, r.recorder, rng)
+    fields = Any[getfield(s, f) for f in fieldnames(typeof(s))]
+    names = fieldnames(typeof(s))
+    fields[findfirst(==(:algorithm), names)] = replay
+    fields[findfirst(==(:recording_lpdf), names)] = recording
+    fields[findfirst(==(:rng), names)] = rng
+    state = WH.AWMState(fields...)
+    # The method's searched step size, which the search test checks against DynamicHMC.
+    state.stepsize = initial_step
+    state.stepsize_state = DH.initial_adaptation_state(state.stepsize_adaptation, initial_step)
+    state
+end
+
+@testset "initial step-size search matches DynamicHMC's" begin
+    g = ScaledGaussian(exp.(range(-2, 2; length=5)))
+    for seed in 1:8
+        proto = warmuphmc_prototype(Float64, 5)
+        method = warmuphmc_method(; value_and_gradient=gaussian_target(g), prototype=proto)
+        q0 = randn(Xoshiro(seed), 5)
+        state = warmuphmc_state(method, proto; key=UInt64(seed), position=q0, inverse_mass=ones(5))
+        assign!(state, :segment_evaluations, 1)
+        RKM._run!(state, method.method.body)
+        momentum = first(RKM._nuts_momentum(RKM._whmc_transition_key(UInt64(seed), 0), q0, ones(5)))
+        κ = DH.GaussianKineticEnergy(Diagonal(ones(5)))
+        H = DH.Hamiltonian(κ, g)
+        z = DH.PhasePoint(DH.evaluate_ℓ(g, q0; strict=true), momentum)
+        expected = DH.find_initial_stepsize(DH.InitialStepsizeSearch(), DH.local_log_acceptance_ratio(H, z))
+        @test read!(state, :initial_step) == expected
+    end
+end
+
+@testset "windows, step sizes, halo and restarts match WarmupHMC's own code" begin
+    for (seed, scales) in ((11, exp.(range(-2, 2; length=5))), (12, exp.(range(-3, 1; length=8))))
+        g = ScaledGaussian(scales)
+        d = length(scales)
+        proto = warmuphmc_prototype(Float64, d; n_draws=300, segment_evaluations=1, record_leaves=true)
+        method = warmuphmc_method(; value_and_gradient=gaussian_target(g), prototype=proto)
+        q0 = randn(Xoshiro(seed), d)
+        state = warmuphmc_state(method, proto; key=UInt64(seed), position=q0, inverse_mass=ones(d))
+        run = recorded_run(method, state; max_rounds=200_000)
+        @test read!(state, :phase) == 4
+        replay = ReplayNUTS(run.rounds, 1, Float64[], Vector{Float64}[])
+        oracle = oracle_state(g, q0, ones(d), run.initial, replay; n_draws=300)
+        windows = 0
+        while size(oracle.recording_lpdf.posterior_position, 2) < 300
+            WH.run_outer_iteration!(oracle)
+            windows += 1
+        end
+        @test replay.next - 1 == length(run.rounds)
+        # The step size each transition ran with, and the chain it started from.
+        steps = [run.initial; [r.step_size_after for r in run.rounds[1:end-1]]]
+        @test replay.seen_steps ≈ steps rtol=1e-12
+        @test oracle.stepsize ≈ read!(state, :step_size) rtol=1e-12
+        @test windows == read!(state, :window_index) + 1
+        @test oracle.n_evaluations == read!(state, :window_budget)
+        @test oracle.total_evaluation_counter == read!(state, :evaluations)
+        @test oracle.outer_counter == windows
+        # Restarts drop the epoch's draws; the method counts epochs.
+        @test size(oracle.recording_lpdf.posterior_position, 2) == read!(state, :draw_index)
+        @test oracle.n_divergent_samples == read!(state, :sampling_divergences)
+        @test diag(oracle.scale_options.diagonal) .^ 2 ≈ read!(state, :inverse_mass) rtol=1e-10
+        halo = size(oracle.recording_lpdf.halo_position, 2)
+        @test halo == read!(state, :halo_size)
+        @test oracle.recording_lpdf.halo_position ≈ read!(state, :halo_positions)[1:halo, :]'
+        # The retained draws are the last ones the method streamed.
+        n = read!(state, :trace_count)
+        @test oracle.recording_lpdf.posterior_position[:, end-n+1:end] ≈ read!(state, :draws)[:, 1:n]
+    end
+end
+
+# Native WarmupHMC and the method over seeds, each with its own randomness: the
+# warm-up's outcome distributions agree (WarmupHMC restricted to a diagonal
+# metric by a diagonal start and `max_reflections = 0`). On the logistic target
+# the halo's leaves decide the refit, so it also checks the online halo.
+function outcome_runs(g, target; halo, seeds=1:24, n_draws=400)
+    d = LDP.dimension(g)
+    proto = warmuphmc_prototype(Float64, d; n_draws, halo)
+    method = warmuphmc_method(; value_and_gradient=target, prototype=proto)
+    map(seeds) do seed
+        q0 = randn(Xoshiro(1000 + seed), d)
+        state = warmuphmc_state(method, proto; key=UInt64(seed), position=q0, inverse_mass=ones(d))
+        traces = advance_streaming!(quorum_state([state], method; min_completed=1))[1]
+        draws = traces[read!(state, :restarts)]
+        (; step=log(read!(state, :step_size)), metric=log.(read!(state, :inverse_mass)) ./ 2,
+            evaluations=read!(state, :evaluations), mean=row_mean(draws), sd=row_sd(draws))
+    end
+end
+function warmuphmc_runs(g; seeds=1:24, n_draws=400)
+    d = LDP.dimension(g)
+    map(seeds) do seed
+        q0 = randn(Xoshiro(1000 + seed), d)
+        r = WH.adaptive_warmup_mcmc(Xoshiro(seed), g; init=(; position=q0, squared_scale=ones(d)),
+            n_draws, max_reflections=0, monitor_ess=false)
+        L = r.scale_options[r.active_transformation]
+        (; step=log(r.stepsize), metric=log.(abs.(diag(Matrix(L)))),
+            evaluations=r.total_evaluation_counter, mean=row_mean(r.posterior_position), sd=row_sd(r.posterior_position))
+    end
+end
+function agree(ours, theirs, f)
+    a, b = map(f, ours), map(f, theirs)
+    se = sqrt(var(a) / length(a) + var(b) / length(b))
+    abs(mean(a) - mean(b)) <= 4se
+end
+
+@testset "outcome distributions match native WarmupHMC over seeds" begin
+    scales = exp.(range(-2, 2; length=6))
+    d = length(scales)
+    for (g, target, spread) in ((ScaledGaussian(scales), gaussian_target, 1.0),
+                                (ScaledLogistic(scales), logistic_target, π / sqrt(3)))
+        theirs = warmuphmc_runs(g)
+        for halo in (g isa ScaledGaussian ? (:ring,) : (:ring, :online))
+            ours = outcome_runs(g, target(g); halo)
+            @test agree(ours, theirs, x -> x.step)
+            @test all(i -> agree(ours, theirs, x -> x.metric[i]), 1:d)
+            @test agree(ours, theirs, x -> log(x.evaluations))
+            @test all(i -> agree(ours, theirs, x -> x.sd[i] / scales[i]), 1:d)
+            @test all(x -> all(abs.(x.mean ./ (spread .* scales)) .< 0.5), ours)
+        end
+    end
+end
+
+end

@@ -9,6 +9,15 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.11
+
+- Add `warmuphmc_method`, WarmupHMC's adaptive warm-up as one reactive method with the reactive NUTS (DynamicHMC rule), emitted to native Julia and JAX: DynamicHMC's initial step-size search and dual averaging, windows budgeted in gradient evaluations, the halo, the restart test, the diagonal refit and the divergence gate, at fixed centring controls. Each chain steps one gradient evaluation at a time on its own tree. `warmuphmc_prototype`, `warmuphmc_state`, `warmuphmc_randomness` (`:native` or `:replay` with `warmuphmc_replay_tapes`), `warmuphmc_carried` and `warmuphmc_state_spec` build and describe its state.
+- Emit a quorum method through the resolver with `jax_source(method, carried)`, whose module also exports `admit` and `summary`. Run a streaming quorum natively with `advance_streaming!`.
+- The reactive NUTS tree is split into per-step methods with an opt-in leaf hook (`observe`); its emitted programs are unchanged.
+- `export_brm_method(...; kind=:warmuphmc)` exports BRM models with or without centring cells. `run_fits` runs a `WarmupHMCBundle`'s chains on refilled lanes (`lanes=`), judging every fit's quorum after each round of gradient evaluations.
+- `warmuphmc_prototype(...; halo=:online)` keeps no halo rows: running sums of the leaves picked in the current window, restarted at every window end, in place of WarmupHMC's ring of `recording_target` rows (two `recording_target × d` matrices per chain). `warmuphmc_halo(prototype)` names the mode; exports record it in their settings.
+- The shared streaming recorder writes whole columns; programs emitted from earlier releases loop over coordinates and remain valid.
+
 ## 0.1.10
 
 - Preserve sampler field names in generated Julia and JAX transitions. The prepared Julia driver emits supported scalar equations and in-place broadcasts directly. JAX emits supported array equations inside its conditionals and loops. Model callbacks retain their bindings.
