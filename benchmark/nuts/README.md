@@ -142,6 +142,12 @@ With default autotuning, fresh compilations of BlackJAX itself selected
 different floating-point reductions and produced different low bits in an
 energy or acceptance diagnostic. The timing commands use the device defaults.
 
+That flag is enough for the oracle's analytic targets. The panel's gradient
+still differs in its last bits between calls of one compiled function, in about
+30 of its 56 coordinates and by at most 1.2e-10 on entries up to 2.7e5. Adding
+`--xla_gpu_deterministic_ops=true` makes it repeat bit for bit, also across
+fresh processes. Use both flags for a bitwise CUDA comparison on such a model.
+
 The two `panel_jax.py` commands measure a single-chain Float64 executable on the selected JAX device.
 The factory accepts the same density, step size, inverse mass and maximum number of
 doublings as `blackjax.nuts`. It supplies `init(position)` and `step(key, state)`.

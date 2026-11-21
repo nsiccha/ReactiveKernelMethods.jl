@@ -156,7 +156,9 @@ The emitted program and BlackJAX 1.7.1 took exactly the same number of steps for
 | CPU 15, alternating by seed in one process | 31.71 µs | 26.15 µs | 0.870 [0.684, 0.954] |
 | RTX 5060 Ti, exclusive, separate processes | 5.582 ms | 5.626 ms | 1.01 [0.999, 1.03] |
 
-Both arms in the alternating CPU run used 97.4% as much process CPU time as timed wall time. The exclusive GPU reservation ran from 00:41:21 to 00:45:46 UTC on 2026-11-20. Both receipts record GPU sharing disabled. The independent GPU smoke lane had no active lock at the start and its grants log stayed byte-identical until the end. These timings used JAX `0.12.0.1.dev20261116+a67d713e1`, jaxlib 0.12.0.1 and Float64. The maximum absolute checkpoint gradient discrepancy was 5.82e-11 on CPU and 8.73e-11 on CUDA.
+Both arms in the alternating CPU run used 97.4% as much process CPU time as timed wall time. The exclusive GPU reservation ran from 00:41:21 to 00:45:46 UTC on 2026-11-20. Both receipts record GPU sharing disabled. The independent GPU smoke lane had no active lock at the start and its grants log stayed byte-identical until the end. These timings used JAX `0.12.0.1.dev20261116+a67d713e1`, jaxlib 0.12.0.1 and Float64. The maximum absolute checkpoint gradient discrepancy was 5.82e-11 on CPU. On CUDA it was 8.73e-11 in the BlackJAX process and 1.16e-10 in the candidate's: the panel gradient's last bits differ from call to call there unless `--xla_gpu_deterministic_ops=true` is set, as described in the benchmark README.
+
+The CUDA runs of 20 November 2026 were clients of a shared NVIDIA MPS daemon, which could return wrong values while another GPU run was active. The timing run held the card alone. The BlackJAX oracle, the injected-trajectory replay, the standard sampler checks and the target-call counts were repeated on 21 November 2026 without MPS, with the same results.
 
 Fresh-process startup times below measure the first transition after sampler initialization and with persistent compilation caching disabled.
 
