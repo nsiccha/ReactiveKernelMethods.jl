@@ -84,26 +84,34 @@ function _input(np, x)
 end
 _inputs(np, data::NamedTuple) = pydict([String(k) => _input(np, v) for (k, v) in pairs(data)])
 
-_literal(x::AbstractFloat) = isfinite(x) ? repr(Float64(x)) : isnan(x) ? "float('nan')" : x > 0 ? "float('inf')" : "float('-inf')"
-
 # The full-data density restricted to the free coordinates at the fixed packed
-# point. The projection is appended to the emitted module as literals, so the
-# bundle's source digest covers the point and the free indices.
-function _projected_model(density, problem, ::Type{T}) where {T}
-    free = join(string.(problem.free .- 1), ", ")
-    point = join(_literal.(problem.point), ", ")
-    dtype = T === Float32 ? "jnp.float32" : "jnp.float64"
+# point. The point and the free coordinates' indices are two more data inputs
+# of the emitted module, so neither its source nor a program compiled from it
+# holds their values, and a fit's identity covers them through its data.
+const _PROJECTION_INPUTS = (:rkm_point, :rkm_free)
+function _projected_model(density, ::Type{T}) where {T}
+    dtype = T === Float32 ? "float32" : "float64"
     string(density, """
 
 # Projection onto the free coordinates of BRM's fixed-hyperparameter problem,
-# appended by ReactiveKernelMethods.
+# appended by ReactiveKernelMethods. `rkm_point` is the fixed packed point and
+# `rkm_free` holds the positions of the sampled coordinates in it.
+_full_prepare_data = prepare_data
 _full_log_density = log_density
-_free = jnp.asarray([$free], dtype=jnp.int64)
-_point = jnp.asarray([$point], dtype=$dtype)
+_projection = {"rkm_point": {"dtype": "$dtype", "ndim": 1, "ragged": False},
+               "rkm_free": {"dtype": "int64", "ndim": 1, "ragged": False}}
+DATA = dict(DATA, **_projection)
+PREPARED = dict(PREPARED, **_projection)
+def prepare_data(*, rkm_point, rkm_free, **inputs):
+    prepared = _full_prepare_data(**inputs)
+    if any(name in prepared for name in _projection):
+        raise ValueError("the model's prepared data already use the projection's names")
+    return dict(prepared, rkm_point=np.asarray(rkm_point, dtype=np.$dtype),
+                rkm_free=np.asarray(rkm_free, dtype=np.int64))
 def dimension(prepared):
-    return $(length(problem.free))
-def log_density(position, **prepared):
-    return _full_log_density(_point.at[_free].set(position), **prepared)
+    return int(np.shape(prepared["rkm_free"])[-1])
+def log_density(position, *, rkm_point, rkm_free, **prepared):
+    return _full_log_density(jnp.asarray(rkm_point).at[rkm_free].set(position), **prepared)
 """)
 end
 
@@ -118,7 +126,7 @@ function _write_bundle(dir, s::WarmupHMCGPU, problem, py)
         "the GPU warm-up binds its target in JAX"))))
     method = warmuphmc_method(; value_and_gradient=target, prototype)
     density = ReactiveKernels.jax_source(rk.model, BRM.rk_bound_plan(rk); float_type=T)
-    write(joinpath(dir, "model.py"), _projected_model(string(density), problem, T))
+    write(joinpath(dir, "model.py"), _projected_model(string(density), T))
     write(joinpath(dir, "method.py"), jax_source(method, warmuphmc_carried(method)))
     names = (:n_draws, :segment_evaluations, :segment_length, :recording_target,
         :stepsize_adaptation_limit, :target_acceptance, :max_depth, :variance_cond_target,
@@ -129,7 +137,10 @@ function _write_bundle(dir, s::WarmupHMCGPU, problem, py)
         dtype=T === Float32 ? "float32" : "float64", segment_length=prototype.segment_length,
         settings, start=collect(problem.position), state_spec=warmuphmc_state_spec(method, prototype))
     write(joinpath(dir, "export.json"), pyconvert(String, py.json.dumps(_py(metadata))))
-    BRM.rk_bound_data(rk, density)
+    data = BRM.rk_bound_data(rk, density)
+    any(in(keys(data)), _PROJECTION_INPUTS) && throw(ArgumentError(
+        "device=:gpu: the model's data already use the names $(join(_PROJECTION_INPUTS, " and "))"))
+    merge(data, (; rkm_point=collect(Float64, problem.point), rkm_free=collect(Int, problem.free .- 1)))
 end
 
 function _sample(s::WarmupHMCGPU, problem, rng, dir, output)
