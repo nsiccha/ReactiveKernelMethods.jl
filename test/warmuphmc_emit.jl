@@ -34,6 +34,7 @@ function emit_case(directory; seed, scales=Float64[], chains=3, n_draws=60, segm
             randomness=warmuphmc_randomness(:replay))
     end
     carried = warmuphmc_carried(method)
+    mkpath(directory)
     write(joinpath(directory, "method.py"), jax_source(method, carried))
     starts = [T.((model === :one_cell ? 0.5 : 1.0) .* randn(Xoshiro(seed + 100 + i), d)) for i in 1:chains]
     states = [warmuphmc_state(method, proto; key=tapes[i], position=starts[i], inverse_mass=ones(T, d))
