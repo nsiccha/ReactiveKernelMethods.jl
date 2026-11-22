@@ -439,6 +439,11 @@ function _svi_auxiliary_source(K; structured=false)
             structured_variances=(K.structured_variances, (; log_scale=V, loading=M)),
             structured_metric=(K.structured_metric, (; log_scale=V, loading=M, direction=V))))
     end
+    if haskey(K, :narrow_geometry)
+        # BRM 0.2.382 and later: the test for the regime its diagonal-plus-
+        # low-rank kernels do not cover, for the global and structured factors.
+        specs = merge(specs, (; narrow_geometry=(K.narrow_geometry, (; log_scale=V, loading=M))))
+    end
     kernels = map(specs) do (spec, types)
         PureKernel(spec; have=keys(types), want=:result, types)
     end

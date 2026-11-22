@@ -262,6 +262,13 @@ def _build(model, method, bound, metadata, coupling, kernels, structured, partia
             slots = tuple(x[..., indices] for x in center)
             means = state[7][:, indices]
             first_factor, second_factor = (x[..., indices] for x in state[8:10])
+            narrow = ()
+            if hasattr(kernels, "narrow_geometry"):
+                # BRM's diagonal-plus-low-rank kernels hold only while this is
+                # false for the factors this update reads.
+                stepped = (jax.vmap(kernels.narrow_geometry, (-1, -1))(first_factor, second_factor) & mask
+                           if structured else jnp.zeros(batch.shape, bool))
+                narrow = (kernels.narrow_geometry(state[1], state[2]), stepped)
             local_slots = ()
             if structured:
                 local_slots = (*(x[..., indices] for x in unit_opt[:3]), structured_rate, structured_rank)
@@ -342,7 +349,7 @@ def _build(model, method, bound, metadata, coupling, kernels, structured, partia
             if coupled:
                 finite &= jnp.all(jnp.isfinite(coupled[0][:, :, indices]))
                 finite &= jnp.all(jnp.isfinite(coupled[1][:, indices]))
-            result = (value, records, finite, *out[-2:]) if partial else (value, records, finite)
+            result = (value, records, finite, narrow, *out[-2:]) if partial else (value, records, finite, narrow)
             return (state, center, coupled, averages, unit_opt), result
         if partial:
             def skipped(carry, row):
@@ -356,7 +363,9 @@ def _build(model, method, bound, metadata, coupling, kernels, structured, partia
                     if coupled:
                         width += coupled[0].shape[0] * coupled[0].shape[1]
                     record = (jnp.zeros(2 * D), jnp.zeros((width, B)))
-                return carry, (jnp.zeros(()), record, jnp.array(True), jnp.zeros(B), jnp.zeros((D, B)))
+                narrow = ((jnp.array(False), jnp.zeros(B, bool))
+                          if hasattr(kernels, "narrow_geometry") else ())
+                return carry, (jnp.zeros(()), record, jnp.array(True), narrow, jnp.zeros(B), jnp.zeros((D, B)))
 
             def selected(carry, row):
                 return jax.lax.cond(jnp.any(row[1]), one, skipped, carry, row)
@@ -392,11 +401,14 @@ def bind_buckets(step, buckets, kernels):
             delta_entropy = []
             records = []
             valid = []
+            narrow_units = []
             for method, state, row in zip(methods, states, rows):
                 labels, mask = row[:2]
                 carry_out, result = method(state, jax.tree.map(lambda x: x[None], row), settings,
                                            history=history, polish=polish)
-                _, record, finite, value, gradient = result
+                _, record, finite, narrow, value, gradient = result
+                if narrow:
+                    narrow_units.append(narrow[1][0])
                 visited.append(carry_out)
                 valid.append(finite[0])
                 values.append(jnp.where(mask, value[0], 0.))
@@ -426,7 +438,12 @@ def bind_buckets(step, buckets, kernels):
                 widths = jax.vmap(kernels.marginal_logsd)(globals_[1], globals_[2])
                 history_out = (jnp.concatenate((globals_[0], widths)), units)
             finite = jnp.all(jnp.stack([jnp.all(jnp.isfinite(x)) for x in (*globals_[:5], elbo)]))
-            return (tuple(combined), entropy_sum), (elbo, history_out, finite & jnp.all(jnp.stack(valid)))
+            narrow = ()
+            if hasattr(kernels, "narrow_geometry"):
+                # A bucket with no visit reports nothing, so the shared global
+                # factor is tested here, on the state every bucket read.
+                narrow = (kernels.narrow_geometry(global_old[1], global_old[2]), tuple(narrow_units))
+            return (tuple(combined), entropy_sum), (elbo, history_out, finite & jnp.all(jnp.stack(valid)), narrow)
         return jax.lax.scan(one, carry, draws)
 
     return Block(jax.jit(block, static_argnames=("history", "polish"), compiler_options=compiler_options()), bound)

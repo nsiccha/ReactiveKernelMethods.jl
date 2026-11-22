@@ -255,6 +255,39 @@ function _svi_records!(run, draws, trace, records)
     run.iteration += length(draws)
 end
 
+# BRM's shared kernels hold the Cholesky form of a diagonal-plus-low-rank
+# factor, which is valid while `narrow_geometry` is false. The block reports
+# that test for the state each update read: the global factor and every
+# structured unit the update stepped. The first update that read a narrow
+# factor stops the fit before any of the block is recorded, so the host keeps
+# its last synchronized state. BRM before 0.2.382 has no such kernel and the
+# block then reports nothing.
+function _svi_require_geometry(py, narrow, run, draws, last, bucketed)
+    pylen(narrow) == 0 && return nothing
+    globals = pyconvert(Vector{Bool}, py.np.asarray(narrow[0]))
+    units = bucketed ? [pyconvert(Matrix{Bool}, py.np.asarray(x)) for x in narrow[1]] :
+        [pyconvert(Matrix{Bool}, py.np.asarray(narrow[1]))]
+    for k in 1:last
+        factor = if globals[k]
+            "the global factor"
+        else
+            slots = [findfirst(view(flags, k, :)) for flags in units]
+            hit = findfirst(!isnothing, slots)
+            if hit === nothing
+                nothing
+            else
+                indices = draws[k].batch.indices
+                "the factor of unit $(indices[min(slots[hit], length(indices))])"
+            end
+        end
+        factor === nothing && continue
+        error("brm_svi_fit: device=:gpu cannot continue at iteration $(run.iteration + k - 1). A diagonal ",
+            "scale of $factor is so small relative to its rank loadings that the fit needs the QR ",
+            "geometry, which only device=:cpu provides. Continue from the last checkpoint with device=:cpu.")
+    end
+    nothing
+end
+
 function _svi_advance(advance, block, py, problem, run, c)
     buckets = block isa NamedTuple ? block.buckets : nothing
     if buckets !== nothing
@@ -323,6 +356,7 @@ function _svi_advance(advance, block, py, problem, run, c)
             t = time_ns()
             trace = pyconvert(Vector{Float64}, py.np.asarray(outputs[0]))
             invalid = findfirst(!, pyconvert(Vector{Bool}, py.np.asarray(outputs[2])))
+            _svi_require_geometry(py, outputs[3], run, draws, something(invalid, count), buckets !== nothing)
             isnothing(invalid) || error("nonfinite device SVI update at iteration ", run.iteration + invalid,
                 " for stations ", draws[invalid].batch.indices)
             records = history ? Tuple(pyconvert(Array, py.np.asarray(x)) for x in outputs[1]) : nothing

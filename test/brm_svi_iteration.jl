@@ -159,10 +159,10 @@ function check(family, curvature; unit_rank=nothing, dimension=3)
     end
 end
 
-# A single checkpoint with three dense dimensions (including zero) and a
-# structured bucket. The model labels are one-based in the original fit.
-function check_buckets()
-    dimensions = [3, 1, 0, 3, 2]
+# The Gaussian station problem behind the device-runner checks: by default
+# three dense dimensions (including zero) and a structured bucket, with linear
+# coupling. The model labels are one-based in the original fit.
+function station_fixture(; dimensions=[3, 1, 0, 3, 2], unit_dense_limit=2)
     N, B, D = length(dimensions), 3, 2
     stops = D .+ cumsum(dimensions)
     units = [collect(last-d+1:last) for (last,d) in zip(stops, dimensions)]
@@ -172,7 +172,7 @@ function check_buckets()
         polish_lr=0.01, window=10, patience=2, min_windows=10, polish_windows=5,
         stationarity=true, unit_curvature=:orthogonal, unit_sampling=:work, sd_bound=1.0)
     q = BRM._brm_svi_params(t, [-0.2, 0.3], BRM.LowRankGlobal(1); global_scale=0.4,
-        unit_scale=0.8, unit_dense_limit=2, unit_rank=1)
+        unit_scale=0.8, unit_dense_limit, unit_rank=1)
     q.Β .= 0.12
     for f in q.Λ
         f isa BRM._BRMSVIUnitPrecision && (f.factor.Β .= 0.09)
@@ -197,6 +197,12 @@ function check_buckets()
     for (i, u) in enumerate(units)
         owner[u] .= i
     end
+    (; N, D, t, c, p, ref, run, owner)
+end
+
+# Bind the Gaussian station model of `f` and pass its device program on.
+function with_station_program(body, f)
+    (; D, owner, p, run, c) = f
     ext = Base.get_extension(RKM, :ReactiveKernelMethodsBRMPythonCallExt)
     py = ext._jax_runtime()
     mktempdir() do dir
@@ -213,7 +219,15 @@ def unit_log_density(point, label, owners):
     residual = jnp.where(mask, point - label / 3 - g, 0.)
     return jnp.where(jnp.any(mask), -(1 + label / 4) * jnp.vdot(residual, residual) / 2, label * g)
 """)
-        program = ext._svi_bind(py, py.modules.load_module(path), pydict(), py.np.asarray(owner), p, run, c, dir)
+        body(ext._svi_bind(py, py.modules.load_module(path), pydict(), py.np.asarray(owner), p, run, c, dir), ext, py)
+    end
+end
+
+# A single checkpoint advanced through all three phases against native BRM.
+function check_buckets()
+    f = station_fixture()
+    (; N, t, c, p, ref, run) = f
+    with_station_program(f) do program, ext, py
         @test length(program.buckets) == 4
         ext._svi_advance(program, py, p, run, c) do step!, sync!
             for (phase, count) in ((:exploring, 4), (:settling, 2), (:polishing, 3))
@@ -268,6 +282,55 @@ def unit_log_density(point, label, owners):
     end
 end
 
+# BRM 0.2.382 and later: its diagonal-plus-low-rank kernels are valid while
+# `narrow_geometry` is false. The runner stops at the first update that reads a
+# narrow factor (the global one, or a structured unit that update steps), names
+# it, and records nothing of the block, so the host keeps its previous state.
+function check_narrow_geometry()
+    if !haskey(BRM._rk_svi_kernels(), :narrow_geometry)
+        @test_skip "this BayesianRegressionModels has no narrow_geometry kernel"
+        return
+    end
+    structured(run) = findall(f -> f isa BRM._BRMSVIUnitPrecision, run.q.Λ)
+    first_visit(f, unit) = findfirst(d -> unit in d.batch.indices,
+        f.p.iteration_draws(f.run, f.c, :exploring, 8; rng=copy(f.run.rng)))
+    # One bucket of structured stations, and the mixed buckets above.
+    for layout in ((; dimensions=[2, 2, 2, 2, 2], unit_dense_limit=0), (;)), factor in (:global, :unit)
+        f = station_fixture(; layout...)
+        run = f.run
+        if factor === :global
+            run.q.ρ .= -20.0
+            expected, update = "the global factor", 1
+        else
+            # The structured station whose first visit comes latest in the block.
+            visits = [(something(first_visit(f, i), 0), i) for i in structured(run)]
+            update, unit = maximum(visits)
+            @test update > 0
+            run.q.Λ[unit].factor.ρ .= -20.0
+            @test first_visit(f, unit) == update
+            expected = "the factor of unit $unit"
+        end
+        before = deepcopy(run)
+        err = with_station_program(f) do program, ext, py
+            try
+                ext._svi_advance(program, py, f.p, run, f.c) do step!, _
+                    step!(8, :exploring)
+                end
+                nothing
+            catch e
+                e
+            end
+        end
+        @test err isa ErrorException
+        @test occursin("cannot continue at iteration $(before.iteration + update - 1). ", err.msg)
+        @test occursin("scale of $expected is so small", err.msg)
+        @test run.iteration == before.iteration && run.trace == before.trace
+        @test run.sampling.visits == before.sampling.visits
+        @test run.q.μ == before.q.μ && run.q.ρ == before.q.ρ
+        @test rand(copy(run.rng), UInt64, 8) == rand(copy(before.rng), UInt64, 8)
+    end
+end
+
 pyimport("jax").config.update("jax_enable_x64", true)
 @testset "BRM Gaussian station iteration" begin
     for family in (BRM.MeanFieldGlobal(), BRM.LowRankGlobal(1)), curvature in (:orthogonal, :pair)
@@ -277,6 +340,9 @@ pyimport("jax").config.update("jax_enable_x64", true)
     end
     @testset "mixed station buckets" begin
         check_buckets()
+    end
+    @testset "narrow geometry stops the device runner" begin
+        check_narrow_geometry()
     end
     @testset "promoted local coordinates" begin
         check(BRM.MeanFieldGlobal(), :orthogonal; dimension=0)
