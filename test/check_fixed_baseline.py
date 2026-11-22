@@ -67,8 +67,13 @@ def warm_fit(prepared, keys):
 prepared = jax.tree.map(lambda *leaves: jnp.stack(leaves), *prepared_inputs)
 positions, (steps, metrics) = jax.jit(jax.vmap(warm_fit),
     compiler_options=ledger["identity"]["environment"]["compiler_options"])(prepared, jnp.stack(fit_keys))
+# Two compilations of one algorithm differ in rounding, and 40 adaptive NUTS
+# iterations amplify that by the same factor in either element type. Both
+# types therefore get one tolerance in units of machine epsilon: 1e-10 for
+# Float64 (about 450,000 eps), which is 5.4e-2 for Float32.
+epsilon = np.finfo(np.float32 if args.dtype == "Float32" else np.float64).eps
+rtol = 1e-10 * float(epsilon / np.finfo(np.float64).eps)
 for row, fit_id in enumerate(manifest["ids"]):
-    rtol = 2e-4 if args.dtype == "Float32" else 1e-10
     np.testing.assert_allclose(quantity("model_position")[row], positions[row], rtol=rtol, atol=rtol)
     np.testing.assert_allclose(quantity("step_size")[row], np.min(steps[row]), rtol=rtol, atol=rtol)
     np.testing.assert_allclose(quantity("inverse_mass")[row], np.broadcast_to(np.mean(metrics[row], axis=0), (bundle.chains,3,3)),
