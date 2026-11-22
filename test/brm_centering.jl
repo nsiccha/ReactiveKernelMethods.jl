@@ -3,6 +3,9 @@ using Test, Random, BayesianRegressionModels, Distributions, CategoricalArrays
 using ReactiveKernels, ReactiveKernelsPPL, ReactiveKernelsDistributionKernels
 using ReactiveKernelMethods, WarmupHMC, LogDensityProblems, Enzyme
 using DifferentiationInterface: AutoEnzyme
+# BRM builds a `car` term through SelectedInversion, a weak dependency of it
+# since BRM 0.2.355.
+import SelectedInversion
 
 const BRM_AD = AutoEnzyme(; mode=Enzyme.Reverse)
 const BRM_OUTPUT = get(ENV, "RKM_BRM_OUTPUT", joinpath(@__DIR__, "generated_brm"))
