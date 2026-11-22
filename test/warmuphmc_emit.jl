@@ -59,7 +59,12 @@ end
 if abspath(PROGRAM_FILE) == @__FILE__
     directory = ARGS[1]
     kind = length(ARGS) > 1 ? Symbol(ARGS[2]) : :ring
-    carry = kind === :centring ? emit_case(directory; seed=21, model=:one_cell) :
+    # The tape length sets every variate, so it selects the trajectories. With
+    # 2000 transitions all three chains reach the first transport well
+    # conditioned: one unit in the last place of a start moves no final value
+    # by more than 1e-9. With 4000 the second chain turns that into 1e-6, more
+    # than any two compilers can agree on.
+    carry = kind === :centring ? emit_case(directory; seed=21, model=:one_cell, transitions=2000) :
         emit_case(directory; seed=21, scales=exp.(range(-2, 2; length=5)), halo=kind)
     println("native quorum: ", carry.rounds, " rounds, ", carry.admitted, " admitted")
 end
