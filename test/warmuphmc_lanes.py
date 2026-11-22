@@ -9,6 +9,8 @@ and each fit's admitted draws must have the fit's scales.
 import json
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 import jax
 
@@ -20,7 +22,41 @@ from rkm_fits import run_fits
 from rkm_storage import Store
 
 
+def check_round_storage():
+    with TemporaryDirectory() as directory:
+        store = Store(directory)
+        blocks = [(str(i), dict(draws=np.arange(i + 7, dtype=np.float32))) for i in range(2)]
+        legacy = store.write_arrays(blocks[0][1])
+        refs = store.write_round(blocks)
+        first, second = refs.values()
+        assert first["file"] == second["file"] and second["offset"] == first["bytes"]
+        assert first["sha256"] == legacy["sha256"]
+        for fit_id, arrays in blocks:
+            np.testing.assert_array_equal(store.read_arrays(refs[fit_id])["draws"], arrays["draws"])
+        np.testing.assert_array_equal(store.read_arrays(legacy)["draws"], blocks[0][1]["draws"])
+        store.commit(dict(complete=False))
+        path = store.directory / first["file"]
+        with path.open("r+b") as stream:
+            stream.write(b"X")
+        with np.testing.assert_raises_regex(ValueError, "checksum mismatch"):
+            store.read_arrays(first)
+        np.testing.assert_array_equal(store.read_arrays(second)["draws"], blocks[1][1]["draws"])
+        with path.open("r+b") as stream:
+            stream.truncate(second["offset"])
+        with np.testing.assert_raises_regex(ValueError, "truncated"):
+            store.read_arrays(second)
+        with np.testing.assert_raises_regex(ValueError, "invalid"):
+            store.read_arrays(dict(first, file="../" + first["file"]))
+        existing = set(store.directory.iterdir())
+        with patch("rkm_storage.os.replace", side_effect=OSError("failed publication")):
+            with np.testing.assert_raises_regex(OSError, "failed publication"):
+                store.write_round(blocks[1:])
+        assert set(store.directory.iterdir()) == existing
+        assert not store.manifest()["complete"]
+
+
 def main(bundle_dir, output):
+    check_round_storage()
     bundle = WarmupHMCBundle(bundle_dir, chains=4, init="start")
     if bundle.n_cells:
         return centring(bundle, output)
@@ -34,6 +70,9 @@ def main(bundle_dir, output):
     group = next(iter(attempts.values()))["group"]
     store = Store(Path(output) / group)
     manifest = store.manifest()
+    files = {ref["file"] for fit in manifest["fits"].values() for ref in fit["traces"]}
+    assert files == {p.name for p in store.directory.glob("*.npzpack")}
+    assert 0 < len(files) <= manifest["rounds"]
     print("rounds", manifest["rounds"], "lanes", manifest["lanes"], "timing",
           {k: round(v, 1) for k, v in manifest["timing"].items()})
     for job in jobs:

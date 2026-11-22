@@ -9,6 +9,10 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.13
+
+- WarmupHMC lane batches publish one trace file per round that produces draws. **Breaking:** consumers that opened a lane trace's `file` directly with NumPy must pass the fit's manifest reference to `Store(group_directory).read_arrays(reference)`. It reads and verifies the requested fit's block and also accepts existing standalone archives.
+
 ## 0.1.12
 
 - `warmuphmc_prototype(...; centering=:adapt, indices)` adapts the centring cells' controls as WarmupHMC's `adaptive_warmup_mcmc` does with `nonlinear_adapt = true` and a candidate-scoring plan. Every good NUTS leaf adds each cell's candidate observations to weighted moments (`:all_good_leaves`). A restarting window selects each cell's first minimal finite loss, and a changed control moves the halo and the current point into the new frame, rolling back on a nonfinite result. `warmuphmc_method` then takes `from_model` and `geometry`; `warmuphmc_centering(prototype)` names the mode. The default stays `:fixed`, and the online halo refuses `:adapt`. `export_brm_method(...; kind=:warmuphmc, warmuphmc=(; centering=:adapt))` exports it, and exports record `centering` in their settings.
