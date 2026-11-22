@@ -9,6 +9,10 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.15
+
+- A float32 `WarmupHMCBundle` can use `init="pathfinder"` (the default). BlackJAX's Pathfinder, run under the 64-bit mode a bundle switches on, evaluated the density at float64 points and returned a float64 draw, which a float32 model or centring map rejected (`TypeError: cond branches must have equal output types`). `rkm_warmuphmc.pathfinder_start` now casts every point BlackJAX hands the density to the bundle's dtype, and its start and metric come back in that dtype. The 64-bit mode stays on, as the emitted modules need it for their internal float64 and int64 arithmetic.
+
 ## 0.1.14
 
 - WarmupHMC lane batches publish one trace file per round that produces draws. **Breaking:** consumers that opened a lane trace's `file` directly with NumPy must pass the fit's manifest reference to `Store(group_directory).read_arrays(reference)`. It reads and verifies the requested fit's block and also accepts existing standalone archives.
