@@ -250,6 +250,7 @@ function minibatch_svi_method(kernels; global_term::BlackBoxKernel, station_term
     outputs = (:next_mean, :next_log_scale, :next_loading, :next_moment, :next_variance, :next_count,
         :next_clipped, :next_unit_mean, :next_unit_root, :next_unit_precision, :next_unit_entropy,
         :next_entropy_sum, :trace_value)
-    (; method, program=resolve_method(method; valid=inputs, outputs), inputs, outputs,
+    locals = Tuple(n for n in unique(names) if n ∉ inputs)
+    (; method, program=resolve_method(method; valid=inputs, outputs, locals), inputs, outputs,
        shapes=(; globals=D, rank=r, unit_dimension=d, units=N, batch_size=B))
 end

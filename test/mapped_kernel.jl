@@ -12,6 +12,11 @@ end
     q = transpose(v) * w + c
 end
 
+function mapped_bytes(ws, out, args::T) where {T}
+    transition!(ws, out, nothing, args...)
+    @allocated transition!(ws, out, nothing, args...)
+end
+
 @testset "mapped kernels" begin
     V, Mx = Vector{Float64}, Matrix{Float64}
     affine = PureKernel(mapped_affine; have=(:x, :A, :b), want=(:y, :s), types=(x=V, A=Mx, b=V))
@@ -45,11 +50,12 @@ end
     body = Sequence(Transition((:ys, :ss), by_slice, (:xs, :A, :b)),
         Transition((:ws, :qs), per_unit, (:Ms, :vs, :cs)))
     method = MethodSpec(graph, body)
-    state = MethodState(graph; xs, A, b, Ms, vs, cs)
+    state = MethodState(graph; xs, A, b, Ms, vs, cs, ys=zero(ys), ss=zero(ss), ws=zero(ws), qs=zero(qs))
     run!(state, method)
     @test read!(state, :ys) == ys && read!(state, :qs) == qs
 
-    program = resolve_method(method; valid=(:xs, :A, :b, :Ms, :vs, :cs), outputs=(:ys, :ss, :ws, :qs))
+    program = resolve_method(method; valid=(:xs, :A, :b, :Ms, :vs, :cs), outputs=(:ys, :ss, :ws, :qs),
+        locals=(:ys, :ss, :ws, :qs))
     @test all(map(==, run_resolved(program, xs, A, b, Ms, vs, cs), (ys, ss, ws, qs)))
     prototypes = (; xs, A, b, Ms, vs, cs, ys=zero(ys), ss=zero(ss), ws=zero(ws), qs=zero(qs))
     compiled = prepare_julia(program, prototypes)
@@ -57,8 +63,7 @@ end
     @test all(map(==, out, (ys, ss, ws, qs)))
     # The mapped loop copies slices into private buffers: no allocation per call.
     destinations = (zero(ys), zero(ss), zero(ws), zero(qs))
-    transition!(compiled, destinations, nothing, xs, A, b, Ms, vs, cs)
-    @test (@allocated transition!(compiled, destinations, nothing, xs, A, b, Ms, vs, cs)) == 0
+    @test mapped_bytes(compiled, destinations, (xs, A, b, Ms, vs, cs)) == 0
 
     mktempdir() do dir
         write(joinpath(dir, "mapped.py"), jax_source(program))

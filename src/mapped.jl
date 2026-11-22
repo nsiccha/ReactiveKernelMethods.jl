@@ -33,28 +33,48 @@ function invoke_kernel(k::MappedKernel, args...)
 end
 
 _mapped_store!(dest::AbstractVector, r::Number, j) = (dest[j] = r; dest)
-_mapped_store!(dest::AbstractArray, r::AbstractArray, j) = (copyto!(selectdim(dest, ndims(dest), j), r); dest)
-_mapped_store!(dest::Tuple, r::Tuple, j) = (foreach((d, x) -> _mapped_store!(d, x, j), dest, r); dest)
+_mapped_store!(dest::AbstractArray, r::AbstractArray, j) = (copyto!(_last_slice(dest, j), r); dest)
+_mapped_store!(dest::Tuple, r::Tuple, j) = (map((d, x) -> _mapped_store!(d, x, j), dest, r); dest)
 
 # The compiled native call: the inner kernel is prepared once on a first slice,
 # and every slice is copied into private buffers of that slice's layout, since
-# RK's prepared kernels take the declared concrete argument types.
+# RK's prepared kernels take the declared concrete argument types. The mapped
+# flags are `Val`s, so the slot loop is type-stable and allocates nothing.
+struct _MappedInto{F,G<:Tuple,B<:Tuple}
+    f::F
+    flags::G
+    buffers::B
+end
 function _mapped_into(k::MappedKernel, exemplars)
     examples = _mapped_args(k, exemplars, 1)
+    flags = map(m -> Val(m), k.mapped)
     buffers = map((a, m) -> m && a isa AbstractArray ? copy(a) : nothing, examples, k.mapped)
-    f = ReactiveKernels.prepare_nonallocating(k.kernel.prepared, examples...)
-    function into!(dest, args...)
-        n = _mapped_count(k, args)
-        for j in 1:n
-            slices = map(args, k.mapped, buffers) do a, m, b
-                m || return a
-                isnothing(b) && return a[j]
-                copyto!(b, selectdim(a, ndims(a), j))
-            end
-            _mapped_store!(dest, f(slices...), j)
-        end
-        dest
+    _MappedInto(ReactiveKernels.prepare_nonallocating(k.kernel.prepared, examples...), flags, buffers)
+end
+@inline _mapped_length(a, ::Val{true}) = size(a, ndims(a))
+@inline _mapped_length(a, ::Val{false}) = 0
+@inline _mapped_lengths_agree(::Tuple{}, ::Tuple{}, n) = true
+@inline _mapped_lengths_agree(l::Tuple, g::Tuple, n) =
+    (first(g) === Val(false) || first(l) == n) && _mapped_lengths_agree(Base.tail(l), Base.tail(g), n)
+@inline _mapped_slot(a, ::Val{false}, b, j) = a
+@inline _mapped_slot(a::AbstractVector, ::Val{true}, ::Nothing, j) = @inbounds a[j]
+# A slice along the last axis with a compile-time count of colons (`selectdim`
+# with a runtime dimension builds its index tuple type-unstably).
+@inline _last_slice(a::AbstractArray{T,N}, j) where {T,N} = view(a, ntuple(_ -> Colon(), Val(N - 1))..., j)
+@inline _mapped_slot(a::AbstractArray, ::Val{true}, b::AbstractArray, j) = copyto!(b, _last_slice(a, j))
+# `Vararg{Any,N}` makes Julia specialize on the arguments' types; plain
+# `args...` may not, and the unspecialized loop allocates per slice.
+function (m::_MappedInto)(dest, args::Vararg{Any,N}) where {N}
+    lengths = map(_mapped_length, args, m.flags)
+    n = maximum(lengths)
+    _mapped_lengths_agree(lengths, m.flags, n) ||
+        throw(DimensionMismatch("mapped inputs differ in their last-axis lengths $lengths"))
+    n >= 1 || throw(ArgumentError("a mapped kernel needs at least one slice"))
+    for j in 1:n
+        slices = map((a, g, b) -> _mapped_slot(a, g, b, j), args, m.flags, m.buffers)
+        _mapped_store!(dest, m.f(slices...), j)
     end
+    dest
 end
 
 _julia_binding(p, k::MappedKernel, inputs) =
