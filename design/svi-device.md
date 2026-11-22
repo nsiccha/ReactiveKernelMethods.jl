@@ -82,8 +82,13 @@ Shapes are fixed per fit.
   `E = √d Q`, so an update costs 2 × 62 × 32 = 3,968 station gradients for the
   baseline (2.910 s per update natively). The clustered model adds
   LinearCoupling's auxiliary baseline, one more call per station: 288 per
-  update (0.684 s). On the device, all 2d draws of all B slots are one
-  vmapped value-and-gradient call. The orthogonal step also needs a symmetric
+  update (0.684 s). On the device the station terms are one call: an outer
+  `jax.lax.map` over the batch's stations around an inner `jax.vmap` over a
+  station's 2d design points. The BRM handler measured it on the full-size
+  baseline on the RTX: all 3,968 gradients in one call with 142 MB of compiled
+  buffers. A flat vmap over all 3,968 points compiled to 4.42 GB, and even the
+  half-width version exhausted a shared allocation. Only each lane's station
+  coordinates and touched globals leave the gradient. The orthogonal step also needs a symmetric
   eigendecomposition (the positive part and the trust radius).
 
   A station has 334 to 351 training rows (52,126 in all, 114 stations at 351),
