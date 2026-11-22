@@ -89,7 +89,7 @@ def _graph_fingerprint(executable):
 
 
 def _environment():
-    files = ("rkm_fits.py", "rkm_bundle.py", "rkm_state.py", "rkm_blackjax.py", "rkm_storage.py", "rkm_trace.py",
+    files = ("rkm_fits.py", "rkm_bundle.py", "rkm_jax.py", "rkm_state.py", "rkm_blackjax.py", "rkm_storage.py", "rkm_trace.py",
              "rkm_warmuphmc.py", "rkm_lanes.py")
     return dict(python=platform.python_version(),
         packages={n: importlib.metadata.version(n) for n in ("jax", "jaxlib", "numpy", "blackjax")},
@@ -254,24 +254,34 @@ def admitted_draws(output, fit_id):
     fit = manifest["fits"][fit_id]
     outcomes = fit["outcomes"]
     chains = [c for c, o in enumerate(outcomes) if o.get("status") == "admitted"]
-    blocks = [store.read_arrays(reference) for reference in fit["traces"]]
+    # Copy the retained slices so the block's discarded epochs, excluded
+    # chains and diagnostic arrays can be released before reading the next.
+    pieces = {c: [] for c in chains}
+    dimension = 0
+    for reference in fit["traces"]:
+        block = store.read_arrays(reference)
+        dimension = block["draws"].shape[1]
+        for c in chains:
+            n = int(block["count"][c])
+            if n > 0 and int(block["epoch"][c]) == int(outcomes[c]["restarts"]):
+                if n > min(block["draws"].shape[-1], block["log_density"].shape[-1]):
+                    raise ValueError(f"chain {c} of fit {fit_id!r}: count exceeds trace block capacity")
+                pieces[c].append((int(block["start"][c]), block["draws"][c, :, :n].T.copy(),
+                                  block["log_density"][c, :n].copy()))
     draws, densities, lengths = [], [], []
     for c in chains:
-        epoch = int(outcomes[c]["restarts"])
-        pieces = sorted((int(b["start"][c]), b) for b in blocks
-                        if int(b["count"][c]) > 0 and int(b["epoch"][c]) == epoch)
         offset = 0
-        for start, b in pieces:
+        for start, positions, log_density in sorted(pieces[c], key=lambda piece: piece[0]):
             if start != offset:
                 raise ValueError(f"chain {c} of fit {fit_id!r}: trace block at {start}, expected {offset}")
-            n = int(b["count"][c])
-            draws.append(np.asarray(b["draws"][c, :, :n]).T)
-            densities.append(np.asarray(b["log_density"][c, :n]))
-            offset += n
+            draws.append(positions)
+            densities.append(log_density)
+            offset += len(positions)
+        if offset != int(outcomes[c].get("retained_draws", offset)):
+            raise ValueError(f"chain {c} of fit {fit_id!r}: trace length differs from its recorded total")
         lengths.append(offset)
-    d = blocks[0]["draws"].shape[1] if blocks else 0
     return dict(
-        draws=np.concatenate(draws) if draws else np.zeros((0, d)),
+        draws=np.concatenate(draws) if draws else np.zeros((0, dimension)),
         log_density=np.concatenate(densities) if densities else np.zeros(0),
         chains=chains, lengths=lengths, outcomes=outcomes, batch_timing=manifest.get("timing", {}))
 
