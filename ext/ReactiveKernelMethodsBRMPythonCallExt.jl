@@ -37,8 +37,7 @@ end
 # Julia's logical indices (RK's JAX modules keep Julia's axis order).
 _py(x::NamedTuple) = pydict([String(k) => _py(v) for (k, v) in pairs(x)])
 _py(x::AbstractDict) = pydict([string(k) => _py(v) for (k, v) in pairs(x)])
-_py(x::Union{Tuple,AbstractVector{<:Union{NamedTuple,AbstractDict,AbstractString,Symbol,AbstractArray}}}) =
-    pylist([_py(v) for v in x])
+_py(x::Union{Tuple,AbstractVector}) = pylist([_py(v) for v in x])
 _py(x::Symbol) = String(x)
 _py(x) = x
 _array(np, x::AbstractArray) = np.array(collect(x))
