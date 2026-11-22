@@ -11,7 +11,7 @@ this file. An entry that breaks something a dependant relies on says
 
 ## 0.1.13
 
-- `export_brm_method` accepts a `checkpoint` named tuple to set the central-difference step and the absolute and relative tolerances for its four native gradient checks. The defaults are `step=1e-5`, `atol=1e-4` and `rtol=1e-4`. Exports record the settings alongside the directional slopes, and a failed check reports both slopes and the settings.
+- `export_brm_method` accepts a `checkpoint` named tuple to set the central-difference step and the absolute and relative tolerances for its four native gradient checks. The defaults are `step=1e-5`, `atol=1e-4` and `rtol=1e-4`. Exports record the settings alongside the directional slopes. A failed check reports the settings, both slopes of all four directions and, for each direction, the difference between the two at steps from `1e-2` to `1e-7`, so one failed export shows whether the disagreement is evaluation error of the density (it shrinks towards larger steps, as for an adaptive ODE solve) or an error in the gradient, and which settings fit.
 
 ## 0.1.12
 

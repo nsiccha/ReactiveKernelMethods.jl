@@ -18,13 +18,32 @@ prepare_brm_method(p::WrongBRMGradient; kwargs...) =
     @test all(s -> abs(s.numeric) ≈ 0.01 && iszero(s.analytic), slopes)
     @test_throws ErrorException brm_directional_checks(cubic, [0.0], [0.0],
         merge(settings, (; atol=0.009)), 4, nothing)
+    # A density with evaluation error: a smooth quadratic plus a ripple of
+    # amplitude 1e-7, checked against the gradient of the smooth part. The
+    # default step resolves the ripple and refuses; a step of 1e-2 averages it.
+    rippled(q) = -sum(abs2, q) / 2 + 1e-7 * sin(1e6 * (q[1] - 3))
+    point = [3.0, 2.0]
+    @test_throws r"choose `checkpoint=\(; step, atol, rtol\)` from these rows" brm_directional_checks(
+        rippled, point, -point, brm_checkpoint_settings(), 4, nothing)
+    @test length(brm_directional_checks(rippled, point, -point,
+        brm_checkpoint_settings(step=1e-2), 4, nothing)) == 4
     mktempdir() do dir
         attempt(checkpoint) = export_brm_method(dir, WrongBRMGradient(); start=[0.0],
             kind=:warmuphmc, checkpoint)
         for settings in ((; step=0), (; step=NaN), (; atol=-0.1), (; rtol=Inf))
             @test_throws ArgumentError attempt(settings)
         end
-        @test_throws r"direction 1: numeric=.*analytic=.*step=0.01, atol=0.05, rtol=0.0001" attempt((; step=1e-2, atol=0.05))
+        refusal = try
+            attempt((; step=1e-2, atol=0.05))
+            ""
+        catch e
+            sprint(showerror, e)
+        end
+        @test occursin("along directions 1, 2, 3 and 4 (step=0.01, atol=0.05, rtol=0.0001)", refusal)
+        @test occursin(r"direction 1: numeric=-?1\.0\S*, analytic=-?1\.0\n", refusal)
+        # The reversed slope is off by two at every reported step: an error in
+        # the gradient, not evaluation error of the density.
+        @test occursin(r"numeric - analytic at steps 0\.01, 0\.001, 0\.0001, 1\.0e-5, 1\.0e-6, 1\.0e-7:\ndirection 1: (-?2\.0, ){5}-?2\.0\n", refusal)
         @test !isfile(joinpath(dir, "export.json"))
     end
 end

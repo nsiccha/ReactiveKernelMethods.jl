@@ -80,24 +80,53 @@ function brm_checkpoint_settings(; step::Real=1e-5, atol::Real=1e-4, rtol::Real=
     (; step, atol, rtol)
 end
 
+# The steps a failed check reports for every direction. One failed export then
+# shows whether the disagreement is evaluation error of the density, which
+# shrinks towards larger steps, or an error in the gradient, which does not.
+const BRM_CHECKPOINT_REPORT_STEPS = (1e-2, 1e-3, 1e-4, 1e-5, 1e-6, 1e-7)
+
 function brm_directional_checks(target, point, gradient, settings, direction_checks, progress)
     (; step, atol, rtol) = settings
+    slope(direction, h) = (target(point .+ h .* direction) - target(point .- h .* direction)) / (2h)
     with_progress(progress; description="Independent directional gradients") do parent
-        map(1:direction_checks) do i
+        directions = map(1:direction_checks) do i
+            direction = randn(Xoshiro(100 + i), length(point))
+            direction ./ sqrt(sum(abs2, direction))
+        end
+        checks = map(enumerate(directions)) do (i, direction)
             with_progress(parent; description="Direction $i") do _
-                direction = randn(Xoshiro(100 + i), length(point))
-                direction ./= sqrt(sum(abs2, direction))
-                plus = target(point .+ step .* direction)
-                minus = target(point .- step .* direction)
-                numeric = (plus - minus) / (2step)
-                analytic = sum(gradient .* direction)
-                isfinite(numeric) && isfinite(analytic) && isapprox(numeric, analytic; rtol, atol) ||
-                    error("native gradient differs from its finite difference along direction $i: " *
-                          "numeric=$numeric, analytic=$analytic, step=$step, atol=$atol, rtol=$rtol")
-                (; numeric, analytic)
+                (; numeric=slope(direction, step), analytic=sum(gradient .* direction))
             end
         end
+        failed = findall(checks) do (; numeric, analytic)
+            !(isfinite(numeric) && isfinite(analytic) && isapprox(numeric, analytic; rtol, atol))
+        end
+        isempty(failed) && return checks
+        differences = with_progress(parent; description="Slopes by step for the failure report") do _
+            map(directions, checks) do direction, check
+                map(h -> slope(direction, h) - check.analytic, BRM_CHECKPOINT_REPORT_STEPS)
+            end
+        end
+        error(brm_directional_failure(checks, differences, failed, settings))
     end
+end
+
+function brm_directional_failure(checks, differences, failed, settings)
+    (; step, atol, rtol) = settings
+    lines = ["native gradient differs from its finite difference along direction" *
+             (length(failed) == 1 ? " " : "s ") * join(failed, ", ", " and ") *
+             " (step=$step, atol=$atol, rtol=$rtol)"]
+    for (i, check) in enumerate(checks)
+        push!(lines, "direction $i: numeric=$(check.numeric), analytic=$(check.analytic)")
+    end
+    push!(lines, "numeric - analytic at steps " * join(BRM_CHECKPOINT_REPORT_STEPS, ", ") * ":")
+    for (i, row) in enumerate(differences)
+        push!(lines, "direction $i: " * join((round(d; sigdigits=3) for d in row), ", "))
+    end
+    push!(lines, "Differences that shrink towards larger steps are evaluation error of the density, " *
+                 "as an adaptive ODE solve leaves: choose `checkpoint=(; step, atol, rtol)` from these rows. " *
+                 "A difference that stays the same across steps is an error in the gradient.")
+    join(lines, "\n")
 end
 
 # The native density and gradient at the start, checked against independent
@@ -242,7 +271,9 @@ method (`export.json["dtype"]`); the native reference checkpoint stays Float64.
 `checkpoint=(; step=1e-5, atol=1e-4, rtol=1e-4)` sets the central-difference
 step and slope tolerances for the four directional gradient checks. Supply
 individual fields to override their defaults. The native and emitted JSON
-record the effective settings and the measured slopes under `check`.
+record the effective settings and the measured slopes under `check`. A failed
+check reports both slopes of every direction and, for each, the difference at
+steps from 1e-2 to 1e-7, which is what a step and tolerances are chosen from.
 `values` names model quantities the module's `constrain` also returns, for a
 consumer's predictions; they are listed in `export.json["values"]`.
 """
