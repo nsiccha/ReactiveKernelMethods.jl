@@ -1,7 +1,7 @@
 name = "ReactiveKernelMethods"
 uuid = "5337a054-8c84-4baa-b1c0-323172177eff"
 authors = ["Nikolas Siccha <nikolassiccha@gmail.com>"]
-version = "0.1.14"
+version = "0.1.15"
 
 [deps]
 LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
@@ -14,7 +14,7 @@ SpecialFunctions = "276daf66-3868-5448-9aa4-cd146d93841b"
 
 [sources]
 MutatingFunctions = {url = "https://github.com/nsiccha/MutatingFunctions.jl.git", rev = "02eb981b9770e767f47a7fda287fcbfb9531d587"}
-ReactiveKernels = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "90e0f73a2fd262f2106be9f82598e2eea06f3603"}
+ReactiveKernels = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "7f387b534a1ada37b879569a9c6675eb6be39ce6"}
 
 [compat]
 BayesianRegressionModels = "0.2.332"
@@ -23,7 +23,7 @@ LogDensityProblems = "2"
 MutatingFunctions = "0.1"
 Random = "1"
 PythonCall = "0.9"
-ReactiveKernels = "0.1.362"
+ReactiveKernels = "0.1.369"
 RuntimeGeneratedFunctions = "0.5"
 SpecialFunctions = "2"
 WarmupHMC = "0.3.2"

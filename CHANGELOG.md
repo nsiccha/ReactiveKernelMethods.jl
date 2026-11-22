@@ -9,6 +9,17 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.15
+
+- BayesianRegressionModels' explicit GPU fits run from the Julia process. With BayesianRegressionModels and PythonCall loaded, the new extension `ReactiveKernelMethodsBRMPythonCallExt` runs RKM's emitted JAX programs in the Python that PythonCall hosts. PythonCall is a new weak dependency (`PythonCall = "0.9"`). The extension defines BRM's two device hooks when the loaded BRM has them, and the returned `execution` names the device and reports compilation, computation and transfer seconds.
+- `brm_svi_fit(rk; device=:gpu, subject_group, ...)` and `brm_svi_resume(...; device=:gpu)` advance BRM's station-minibatched SVI on the device (`BRM.brm_svi_device_runner(::Val{:gpu})`). The runner covers both global families, dense and diagonal-plus-low-rank station factors, also mixed in one fit, learned centring, linear coupling, and the exploring, settling and polishing phases. BRM draws the batches and the noise from the checkpoint's Julia RNG; checkpoints and Julia callbacks receive the host state. A streaming prior, sparse sites, a field sweep or local reoptimization raise an `ArgumentError`: use `device=:cpu` for those. With a BRM that provides `narrow_geometry` (0.2.382 and later), the runner stops before an update that reads a diagonal-plus-low-rank factor in that regime, for the global factor or a structured station, with BRM's error naming the factor and the iteration; the host keeps its last synchronized state.
+- `WarmupHMCGPU(; chains=4, min_completed=3, seed, output, lanes, float_type, settings...)` is the sampler for `brm_fixed_hyper_fit(WarmupHMCGPU(...), rk, start; device=:gpu)` (`BRM.brm_fixed_hyper_sample(::Val{:gpu}, ...)`): the emitted `warmuphmc_method` on the problem's free coordinates, run on `run_fits` lanes.
+- Neither path compiles data values into its programs. The model's data, the fixed packed point and the index and coefficient tables are inputs, so a compilation depends on the model's structure and on array shapes only. With JAX's persistent compilation cache (`JAX_COMPILATION_CACHE_DIR`), an SVI program compiled for one dataset is reused for another of the same shapes.
+- `MappedKernel(kernel; mapped)` applies a `PureKernel` to every slice along the last axis of its flagged inputs: a loop natively, `jax.vmap` in JAX.
+- `minibatch_svi_method(kernels; ...)` composes one iteration of BRM's station-minibatched SVI from BRM's shared kernels as a resolved method. `MINIBATCH_SVI_STATE`, `MINIBATCH_SVI_DRAWS` and `MINIBATCH_SVI_CONTROLS` name its positional interface.
+- `rkm_fits.admitted_draws(output, fit_id)` returns a completed fit's admitted chains' retained draws and log densities, reading one trace block at a time.
+- Requires ReactiveKernels 0.1.369 (was 0.1.339), the release whose JAX station reads evaluate events with runtime checks, which BRM's clustered station models need. It also includes the Float32 ODE solve fix of 0.1.367.
+
 ## 0.1.14
 
 - WarmupHMC lane batches publish one trace file per round that produces draws. **Breaking:** consumers that opened a lane trace's `file` directly with NumPy must pass the fit's manifest reference to `Store(group_directory).read_arrays(reference)`. It reads and verifies the requested fit's block and also accepts existing standalone archives.
