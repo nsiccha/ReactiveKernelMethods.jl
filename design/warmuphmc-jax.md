@@ -111,7 +111,10 @@ step-size state, so its windows end at its own transitions.
   sums when the block closes; the sums cover the current window and restart
   at every window end. Since `thin` makes a window pick about
   `recording_target` leaves, the two differ only when a window picks more or
-  fewer.
+  fewer. It is the default at fixed centring (snag
+  `warmuphmc-lane-h-0f4ab27f`: the ring's 47 MB per lane at d = 3,075 held a
+  216-lane batch off an 8 GB card); `centering=:adapt` keeps the ring, whose
+  rows it moves into the new frame.
 
 ## 3. NUTS with a leaf hook
 

@@ -144,11 +144,29 @@ end
     end
 end
 
+# Snag `warmuphmc-lane-h-0f4ab27f`: the ring's two recording_target × d matrices
+# per lane (47 MB at d = 3,075) held a 216-lane batch off an 8 GB card.
+@testset "the halo is online by default, and the ring under centring adaptation" begin
+    proto = warmuphmc_prototype(Float64, 4)
+    @test warmuphmc_halo(proto) === :online
+    lane_bytes(p) = sum(v -> v isa AbstractArray ? sizeof(v) : 0, values(p))
+    @test lane_bytes(warmuphmc_prototype(Float64, 4; recording_target=10)) ==
+        lane_bytes(warmuphmc_prototype(Float64, 4; recording_target=1000))
+    ring = warmuphmc_prototype(Float64, 4; halo=:ring)
+    @test warmuphmc_halo(ring) === :ring
+    @test size(ring.halo_positions) == (1000, 4)
+    adapt = (; n_cells=1, control=[0.0], centering=:adapt, indices=[1])
+    @test warmuphmc_halo(warmuphmc_prototype(Float64, 3; adapt...)) === :ring
+    @test_throws ArgumentError warmuphmc_prototype(Float64, 3; adapt..., halo=:online)
+end
+
 @testset "windows, step sizes, halo and restarts match WarmupHMC's own code" begin
     for (seed, scales) in ((11, exp.(range(-2, 2; length=5))), (12, exp.(range(-3, 1; length=8))))
         g = ScaledGaussian(scales)
         d = length(scales)
-        proto = warmuphmc_prototype(Float64, d; n_draws=300, segment_evaluations=1, record_leaves=true)
+        # WarmupHMC's own halo, whose rows the oracle compares.
+        proto = warmuphmc_prototype(Float64, d; n_draws=300, segment_evaluations=1, record_leaves=true,
+            halo=:ring)
         method = warmuphmc_method(; value_and_gradient=gaussian_target(g), prototype=proto)
         q0 = randn(Xoshiro(seed), d)
         state = warmuphmc_state(method, proto; key=UInt64(seed), position=q0, inverse_mass=ones(d))
