@@ -24,3 +24,9 @@ include("factorizations.jl")
 include("standard_mh_hmc.jl")
 include("standard_rmhmc.jl")
 include("sampler_programs.jl")
+
+if haskey(ENV, "RKM_GPU_TESTS")
+    include("brm_svi_iteration.jl")
+    include("brm_gpu_svi.jl")
+    include("brm_gpu_fixed_hyper.jl")
+end

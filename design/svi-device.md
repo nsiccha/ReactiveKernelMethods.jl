@@ -9,17 +9,19 @@ triggered by BayesianRegressionModels and PythonCall
 (`ReactiveKernelMethods/decisions/2026-11-21T22-36-08-841-011cv1y`, under the
 user's no-preference answer on `1d7tphb`).
 
-## 1. Interface (BRM candidate `10bba24`)
+## 1. Interface
 
 BRM's `src/nlme_svi_device.jl` calls `runner(advance, problem, run, controls)`,
 which RKM's BRM extension returns from `BRM.brm_svi_device_runner(::Val{:gpu})`.
 The runner puts its state on the device, calls `advance(step!, synchronize!)`
-once, and returns `(; device=:gpu, backend, device_name)`.
+once, and returns the device identity with elapsed setup, compilation, device
+computation, host draw generation, upload and download times.
+
 - **`step!(n, phase)`** advances exactly `n` iterations in `:exploring`,
   `:settling` or `:polishing`.
 - **At its return, `run.trace` and `run.iteration` are current**, one ELBO per
-  iteration. `synchronize!(:histories)` also reads back the iterate histories
-  for the stationarity check, and `synchronize!(:state)` everything a
+  iteration. The device returns compact iterate histories with the ELBOs when
+  stationarity checks are active. `synchronize!(:state)` reads back everything a
   checkpoint holds (raw factors, Adam moments, sampling counts, the random
   stream, entropy, the polishing average) before a transition, save, snapshot
   or return. BRM owns windows, phase transitions, stopping, checkpoints and the
@@ -44,20 +46,17 @@ ReactiveKernels' `@kernel`: BRM writes the per-iteration numerics once
 and exposes them as `problem.kernels`. RKM binds them as `PureKernel`s in a
 method (state, loops, branches) emitted to native Julia and JAX.
 
-| | |
-| --- | --- |
-| Emit to JAX at `10bba24` | `global_draw`, `antithetic_pair`, `work_weight`, `global_gradient`, `global_step_scale`, `batch_clip`, `clip_gradient` (reads Adam's previous `v`), `sd_shrink`, `precision_root`, `adam` (t's bias corrections passed in) |
-| Native only at `10bba24` | `mean_trust`, `curvature_axis`, `pair_stack`, `orthogonal_stack`, `dense_update`; their JAX emission needs RK's QR, norm and triangular-solve spellings (`ReactiveKernels` decision `1w92jg8`, snag `emit-the-reduced-6d1088d9`) |
-| Later | centring, coupling, structured (root) units, sites and the collapsed sparse globals |
+BRM candidate `83335b2a` exposes the global, dense and structured station
+updates, centring and coupling kernels. The structured step updates the mean,
+log diagonal scale and low-rank loading with Adam, applies the trust bound
+using the old factor, and carries each station's moments and clipping count.
+BRM retains the stationarity test, phase decisions and final posterior draws.
 
-The global and unit term values and gradients come from the RKPPL partition
-export (`ReactiveKernels:snag.export-an-rkppl-79ce2cc3/decisions/2026-11-21T22-06-22-090-11q9z93`,
-resolved by the user to the owner's judgment at 22:32, not yet implemented).
-Its module gives `global_log_density(u, **q)` and `unit_log_density(point,
-label, **q)` at a full packed point. A batch slot sets the globals and the
-unit's coordinates into `problem.point`, takes `value_and_grad`, and reads `gz`
-at `units[i]` and `gg` at `touched[i]`. Until it lands, the method binds both
-terms as black boxes, and analytic Gaussian terms stand in for them in tests.
+The RKPPL partition export provides `global_log_density(point, **partition)`
+and `unit_log_density(point, label, **partition)`. RKM scatters the global
+and selected station coordinates into the packed model point, applies that
+station's centring transform when active, and differentiates with JAX. Tests
+can bind analytic Gaussian global and station terms to the same method.
 
 Every batch holds at least one unit (BRM validates `batch_size >= 1`, and the
 clip reads `maximum(weights)`). A unit may have no local coordinates or no
@@ -67,6 +66,7 @@ separate no-op case.
 ## 3. Device state and randomness
 
 Shapes are fixed per fit.
+
 - **Globals:** `μ, ρ (D)`, `Β (D, r)`, Adam `m, v (2D + D r)`, `t`.
 - **Pilot shapes** (measured by the BRM handler with native BRM 0.2.375, kk = 60,
   n = 3, N = 149 units, B = 32 per batch, global rank 0; every unit is dense
@@ -87,20 +87,19 @@ Shapes are fixed per fit.
   station's 2d design points. The BRM handler measured it on the full-size
   baseline on the RTX: all 3,968 gradients in one call with 142 MB of compiled
   buffers. A flat vmap over all 3,968 points compiled to 4.42 GB, and even the
-  half-width version exhausted a shared allocation. Only each lane's station
-  coordinates and touched globals leave the gradient. The orthogonal step also needs a symmetric
-  eigendecomposition (the positive part and the trust radius).
+  half-width version exhausted a shared allocation. Each lane returns its local and global gradients. The orthogonal step uses
+  a symmetric eigendecomposition for the positive part and trust radius.
 
   A station has 334 to 351 training rows (52,126 in all, 114 stations at 351),
   so padding its observations to 351 adds 173 rows (0.33%). The baseline's
   native optimizer took 93.11 s for 32 updates after warm-up, on one CPU at
   load 68.
-- **Dense units:** grouped into buckets by true factor size, so padding never
-  enters a unit's trust radius, eigenvalue cap or orthogonal design. Per
-  bucket, `M (n_b, d_b)` and `U (n_b, d_b, d_b)`, the lower Cholesky of the
-  precision; `Λ = U Uᵀ` is derived. A batch slot holding no unit is masked.
-- **Touched globals:** `touched (N, t_max)` with a mask. The batch's `w` is a
-  scatter-add of the units' global gradients.
+- **Station state.** Group stations by local dimension, factor type and rank,
+  and compatible centring and coupling shapes. The final axis indexes
+  stations. Dense stations carry both the precision and its root. Structured
+  stations carry the diagonal log scales and loading matrix. An absent slot
+  has zero weight and cannot change the station. Global values and gradients
+  are combined in the original batch order across buckets for one global update.
 - **Randomness: the native Julia stream** (agreed with the BRM handler
   2026-11-22, replacing an earlier keyed-device plan with `jax_seed`). Each
   iteration's draws are independent of the factors' state, so the host draws
@@ -109,8 +108,10 @@ Shapes are fixed per fit.
   - each iteration's `batch` (`indices`, `multiplicities`, `weights`; uniform
     without replacement, or work sampling with merged duplicates);
   - `epsilon` (D) and `eta` (r);
-  - `units` (raw normals for an orthogonal dense design, or a vector for a pair);
-  - `reoptimization` and `field` draws, where they apply.
+  - `units` (raw normals for an orthogonal dense design, or a vector for a pair).
+
+  Field sweeps, streaming priors, sparse sites and local reoptimization
+  require the native runner.
 
   The device turns normals into designs with BRM's `unit_design` kernel. Then:
   - **Prefetch:** later chunks are drawn from a copy of the stream, and the
@@ -124,12 +125,14 @@ Shapes are fixed per fit.
 
 ## 4. Verification
 
-1. **Parity with BRM's native iteration** (`_brm_svi_iteration!`), with
-   injected inputs: the same batch, ε, η and unit draws feed both, and the
-   factors, moments and ELBO must agree on analytic Gaussian fixtures. It
-   starts with the global half and adds the unit step when its kernel lands.
-2. **Native against JAX**, through the emitted method, as for the warm-up.
-3. **On the GPU:** both pilot declarations, including an unequal-length
-   station batch. Report compilation, steady-state iteration time and total
-   fit time against a native run at the same revision, with convergence
-   reported separately.
+- `test/brm_svi_iteration.jl` feeds the same batches and draws to native BRM,
+  the resolved Julia method, compiled Julia and emitted JAX. It covers both
+  global families, dense and structured stations, zero-dimensional stations,
+  full and partial coupled rows, histories and polishing averages.
+- `test/brm_gpu_svi.jl` compares native and public CUDA checkpoints at each
+  Julia callback after resuming a CPU fit. `test/brm_gpu_fixed_hyper.jl`
+  compares the density of each retained draw against native BRM for projected
+  and all-free sampling. Set `RKM_GPU_TESTS` to run the GPU checks.
+- The BRM integration lane compares full ODL optimizer checkpoints, including
+  the next RNG words, and reports synchronized computation separately from
+  compilation and cold end-to-end wall time.
