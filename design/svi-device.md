@@ -96,16 +96,26 @@ Shapes are fixed per fit.
   precision; `Λ = U Uᵀ` is derived. A batch slot holding no unit is masked.
 - **Touched globals:** `touched (N, t_max)` with a mask. The batch's `w` is a
   scatter-add of the units' global gradients.
-- **Randomness:** `key_t = fold_in(key(jax_seed), t)`, with `t` the absolute
-  iteration and `jax_seed` stored once in `run.sampling` at the first
-  numerical step, so a resume or a different `step!` partition reproduces the
-  stream. From `key_t` come:
-  - the batch: `:uniform` takes B distinct units at weight N/B; `:work` takes B
-    draws with replacement from `run.sampler.probabilities`, merged duplicates,
-    weight count/(B p_i);
-  - `ε (D)` and `η (r)`;
-  - the units' `ε_i` (antithetic pairs);
-  - the orthogonal designs `E = √d Q` (sign-fixed QR) for `curvature=:orthogonal`.
+- **Randomness: the native Julia stream** (agreed with the BRM handler
+  2026-11-22, replacing an earlier keyed-device plan with `jax_seed`). Each
+  iteration's draws are independent of the factors' state, so the host draws
+  them from `run.rng` in native order with BRM's
+  `problem.iteration_draws(run, c, phase, n; rng)`:
+  - each iteration's `batch` (`indices`, `multiplicities`, `weights`; uniform
+    without replacement, or work sampling with merged duplicates);
+  - `epsilon` (D) and `eta` (r);
+  - `units` (raw normals for an orthogonal dense design, or a vector for a pair);
+  - `reoptimization` and `field` draws, where they apply.
+
+  The device turns normals into designs with BRM's `unit_design` kernel. Then:
+  - **Prefetch:** later chunks are drawn from a copy of the stream, and the
+    advanced stream is committed only together with a completed block.
+  - **Controls:** the step sizes and switches come from
+    `problem.iteration_controls(run, c, phase, it)`.
+  - **Parity:** a GPU fit follows the CPU fit's own trajectory to rounding, and
+    resume and any partition of `step!` calls keep the stream by construction.
+  - **Cost:** about 0.94 MiB of normals per baseline update, counted in the
+    timings.
 
 ## 4. Verification
 
