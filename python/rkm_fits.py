@@ -242,14 +242,16 @@ def admitted_draws(output, fit_id):
     admitted chains one after another in chain order), ``log_density`` (one per
     draw), ``chains`` (the admitted chain indices), ``lengths`` (draws per
     admitted chain) and ``outcomes`` (every chain's outcome, admitted or not:
-    see ``SELECTION_WARNING``). Raises unless the fit completed.
+    see ``SELECTION_WARNING``), plus ``batch_timing`` in seconds for the batch
+    containing the fit. Raises unless the fit completed.
     """
     output = Path(output)
     attempt = fit_ledger(output)["attempts"][fit_id]
     if attempt["status"] != "complete":
         raise ValueError(f"fit {fit_id!r} is {attempt['status']}, not complete")
     store = Store(output / attempt["group"])
-    fit = store.manifest()["fits"][fit_id]
+    manifest = store.manifest()
+    fit = manifest["fits"][fit_id]
     outcomes = fit["outcomes"]
     chains = [c for c, o in enumerate(outcomes) if o.get("status") == "admitted"]
     blocks = [store.read_arrays(reference) for reference in fit["traces"]]
@@ -271,7 +273,7 @@ def admitted_draws(output, fit_id):
     return dict(
         draws=np.concatenate(draws) if draws else np.zeros((0, d)),
         log_density=np.concatenate(densities) if densities else np.zeros(0),
-        chains=chains, lengths=lengths, outcomes=outcomes)
+        chains=chains, lengths=lengths, outcomes=outcomes, batch_timing=manifest.get("timing", {}))
 
 
 def _run_locked(bundle, jobs, root, batch_size, segment_draws, resume, lanes=None):

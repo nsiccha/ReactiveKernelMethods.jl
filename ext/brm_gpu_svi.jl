@@ -1,9 +1,10 @@
 # Julia owns the exact optimizer RNG. Only its inputs, small iterate records
 # and explicitly synchronized checkpoints cross the PythonCall boundary.
-function _svi_centering_metadata(problem)
+function _svi_centering_metadata(problem, ids)
     plan = problem.centering
     plan === nothing && return nothing
-    D, N = length(problem.globals), length(problem.units)
+    D, N = length(problem.globals), length(ids)
+    groups = view(plan.instances, ids)
     port(x) = isnothing(x) ? nothing : something(findfirst(==(x), plan.ports)) - 1
     paths = [String.(get(problem.expected_layout.name_paths, p, (p,))) for p in plan.ports]
     families = map(plan.families) do f
@@ -14,10 +15,10 @@ function _svi_centering_metadata(problem)
             scale=isnothing(r.scales) ? port(r.scale) : nothing, scales=isnothing(r.scales) ? nothing : map(port, r.scales),
             known=get(r, :known_scales, fill(1.0, f.K)), L=port(r.L), cor)
     end
-    all(==(length(first(plan.instances))), length.(plan.instances)) ||
+    all(==(length(first(groups))), length.(groups)) ||
         throw(ArgumentError("device SVI needs equal centering instance layouts in each dense bucket"))
-    instances = map(eachindex(first(plan.instances))) do k
-        blocks = getindex.(plan.instances, k)
+    instances = map(eachindex(first(groups))) do k
+        blocks = getindex.(groups, k)
         b = first(blocks)
         all(x -> typeof(x) == typeof(b) && length(x.positions) == length(b.positions), blocks) ||
             throw(ArgumentError("device SVI needs aligned centering blocks in the station bucket"))
@@ -47,6 +48,7 @@ function _svi_centering_metadata(problem)
        exact_scale=exp(BRM._ADAPTIVE_HSGP_LOG_SCALE_EXACT))
 end
 
+_svi_structured(q) = first(q.Λ) isa BRM._BRMSVIUnitPrecision
 _svi_coupled(q) = hasproperty(q, :coupling) && any(!isempty, q.coupling.V)
 function _svi_coupling_metadata(q, problem, c)
     _svi_coupled(q) || return nothing
@@ -62,42 +64,71 @@ end
 _svi_device_only(args...) = error("the device SVI method binds its station and global terms in JAX")
 
 function _svi_compile(py, problem, run, c, dir)
-    q = run.q
-    all(x -> x isa Matrix, q.Λ) && allequal(length.(q.M)) && !isempty(first(q.M)) ||
-        throw(ArgumentError("device SVI needs a homogeneous bucket of nonempty dense units"))
     isnothing(run.sites) && isnothing(problem.field_sweep) && isnothing(problem.previous) ||
         throw(ArgumentError("device SVI cannot run this site's, field sweep's or streaming prior's update"))
     part = problem.partition
     ports = isnothing(problem.centering) ? () : problem.centering.ports
     density = ReactiveKernels.jax_source(part.built, part.bound, part.observations; values=ports,
         part.by, part.partitioned, problem.global_factors, problem.unit_factors, problem.expected_layout)
-    centered = !isnothing(problem.centering)
-    native = NativeBinding(_svi_device_only)
-    method = minibatch_svi_method(problem.kernels; global_term=BlackBoxKernel(:global_term; native),
-        station_terms=BlackBoxKernel(:station_terms; native), centered, coupled=_svi_coupled(q),
-        orthogonal=BRM._brm_svi_unit_curvature_mode(c) === :orthogonal, globals=length(q.μ), rank=size(q.Β,2),
-        unit_dimension=length(first(q.M)), units=length(q.M), batch_size=c.batch_size)
+    path = joinpath(dir, "model.py")
+    write(path, density.source)
+    raw = _inputs(py.np, problem.bound_data(density.source))
+    _svi_bind(py, py.modules.load_module(path), raw, _py(density.partition_data), problem, run, c, dir)
+end
+
+function _svi_bind(py, model, raw, owners, problem, run, c, dir)
     function load(name, source)
         path = joinpath(dir, name * ".py")
         write(path, source)
         py.modules.load_module(path)
     end
-    model = load("model", density.source)
-    step = load("step", jax_source(method.program))
-    helpers = load("helpers", RKM._svi_auxiliary_source(problem.kernels))
-    metadata = _svi_centering_metadata(problem)
-    raw = _inputs(py.np, problem.bound_data(density.source))
-    owners = _py(density.partition_data)
-    pyimport("rkm_svi").bind(model, step, raw, owners, py.np.asarray(problem.point),
-        py.np.asarray(problem.globals .- 1), py.np.asarray(permutedims(stack(problem.units)) .- 1),
-        _input(py.np, metadata), _input(py.np, _svi_coupling_metadata(q, problem, c)), helpers)
+    centered = !isnothing(problem.centering)
+    native = NativeBinding(_svi_device_only)
+    runtime = pyimport("rkm_svi")
+    data = runtime.prepare(model, raw, owners)
+    buckets = _svi_buckets(problem, run.q)
+    partial = length(buckets) > 1
+    methods = Py[]
+    shared = nothing
+    helpers = nothing
+    for (i, bucket) in enumerate(buckets)
+        ids = bucket.ids
+        q = partial ? _svi_bucket_q(run.q, ids) : run.q
+        structured = _svi_structured(q)
+        method = minibatch_svi_method(problem.kernels; global_term=BlackBoxKernel(:global_term; native),
+            station_terms=BlackBoxKernel(:station_terms; native), centered, structured, coupled=_svi_coupled(q),
+            orthogonal=BRM._brm_svi_unit_curvature_mode(c) === :orthogonal, globals=length(q.μ), rank=size(q.Β,2),
+            unit_dimension=length(first(q.M)), units=length(q.M), batch_size=c.batch_size)
+        program = method.program
+        if partial
+            locals = Tuple(unique(n for node in method.method.body.instructions for n in node.outputs))
+            program = resolve_method(method.method; valid=method.inputs,
+                outputs=(method.outputs..., :unit_value, :unit_global), locals)
+            isnothing(shared) && (shared = load("shared", jax_source(RKM._svi_global_method(method))))
+        end
+        step = load("step_$i", jax_source(program))
+        helpers = load("helpers_$i", RKM._svi_auxiliary_source(problem.kernels; structured))
+        metadata = _svi_centering_metadata(problem, ids)
+        block = runtime.bind(model, step, raw, owners, py.np.asarray(problem.point),
+            py.np.asarray(problem.globals .- 1), py.np.asarray(permutedims(stack(problem.units[ids])) .- 1),
+            _input(py.np, metadata), _input(py.np, _svi_coupling_metadata(q, problem, c)), helpers, structured,
+            py.np.asarray(ids), partial; data)
+        partial || return block
+        push!(methods, block)
+    end
+    (; block=runtime.bind_buckets(shared, pytuple(methods), helpers), buckets)
 end
 
 function _svi_upload(py, run)
     q, a = run.q, run.adam
     put(x) = py.jax.device_put(py.np.asarray(x))
-    state = map(put, (q.μ, q.ρ, q.Β, a.m, a.v, a.t, a.clipped, stack(q.M), stack(q.U),
-        stack(q.Λ), run.unit_entropy, run.entropy_sum))
+    structured = _svi_structured(q)
+    factors = structured ? (stack(x.factor.ρ for x in q.Λ), stack(x.factor.Β for x in q.Λ)) :
+        (stack(q.U), stack(q.Λ))
+    state = map(put, (q.μ, q.ρ, q.Β, a.m, a.v, a.t, a.clipped, stack(q.M), factors...,
+        run.unit_entropy, run.entropy_sum))
+    unit_opt = structured ? map(put, (stack(o.m for o in q.unit_opt), stack(o.v for o in q.unit_opt),
+        [o.t for o in q.unit_opt], [o.clipped for o in q.unit_opt])) : ()
     center = if hasproperty(q, :centering)
         h = q.centering
         map(put, (stack(h.x), stack([o.m for o in h.opt]), stack([o.v for o in h.opt]),
@@ -117,15 +148,17 @@ function _svi_upload(py, run)
         ()
     else
         a = run.average
-        (pytuple(map(put, (a.μ,a.ρ,a.Β))), put(stack(a.M)), put(stack(a.Λ)), put(run.averaged_through),
+        factors = structured ? (put(stack(x.factor.ρ for x in a.Λ)), put(stack(x.factor.Β for x in a.Λ))) :
+            (put(stack(a.Λ)),)
+        (pytuple(map(put, (a.μ,a.ρ,a.Β))), put(stack(a.M)), pytuple(factors), put(run.averaged_through),
             _svi_coupled(q) ? put(stack(a.coupling.V)) : put(Float64[]))
     end
-    pytuple(map(pytuple, (state, center, coupled, averages)))
+    pytuple(map(pytuple, (state, center, coupled, averages, unit_opt)))
 end
 
 function _svi_download!(py, run, device)
     arrays = py.jax.device_get(device)
-    state, center, coupled, averages = arrays
+    state, center, coupled, averages, unit_opt = arrays
     host(x) = pyconvert(Array, py.np.asarray(x))
     q, a = run.q, run.adam
     for (dest, src) in zip((q.μ,q.ρ,q.Β,a.m,a.v), state)
@@ -133,9 +166,18 @@ function _svi_download!(py, run, device)
     end
     a.t = pyconvert(Int, state[5].item())
     a.clipped = pyconvert(Int, state[6].item())
-    for (collection, src) in zip((q.M,q.U,q.Λ), (state[7],state[8],state[9]))
+    structured = _svi_structured(q)
+    factors = structured ? ([x.factor.ρ for x in q.Λ], [x.factor.Β for x in q.Λ]) : (q.U, q.Λ)
+    for (collection, src) in zip((q.M, factors...), (state[7],state[8],state[9]))
         for (dest, slice) in zip(collection, eachslice(host(src); dims=pyconvert(Int,src.ndim)))
             copyto!(dest, slice)
+        end
+    end
+    if structured
+        foreach(copyto!, [o.m for o in q.unit_opt], eachcol(host(unit_opt[0])))
+        foreach(copyto!, [o.v for o in q.unit_opt], eachcol(host(unit_opt[1])))
+        for (o, count, clipped) in zip(q.unit_opt, host(unit_opt[2]), host(unit_opt[3]))
+            o.t, o.clipped = count, clipped
         end
     end
     copyto!(run.unit_entropy, host(state[10]))
@@ -163,21 +205,24 @@ function _svi_download!(py, run, device)
             copyto!(dest, host(x))
         end
         foreach(copyto!, a.M, eachcol(host(averages[1])))
-        foreach(copyto!, a.Λ, eachslice(host(averages[2]); dims=3))
+        if structured
+            foreach(copyto!, [x.factor.ρ for x in a.Λ], eachcol(host(averages[2][0])))
+            foreach(copyto!, [x.factor.Β for x in a.Λ], eachslice(host(averages[2][1]); dims=3))
+        else
+            foreach(copyto!, a.Λ, eachslice(host(averages[2][0]); dims=3))
+        end
         copyto!(run.averaged_through, host(averages[3]))
         _svi_coupled(q) && foreach(copyto!, a.coupling.V, eachslice(host(averages[4]); dims=3))
     end
 end
 
-function _svi_inputs(py, draw, opts, run, problem, c)
+function _svi_inputs(py, draw, opts, run, problem, c, bucket=nothing)
     rows = map(eachindex(draw), draw, opts) do k, row, opt
-        ids = row.batch.indices
-        slots = min.(1:c.batch_size, length(ids))
-        mask = collect(1:c.batch_size .<= length(ids))
         opt.reoptimize == 0 && isnothing(row.field) ||
-            throw(ArgumentError("device SVI cannot execute the requested curvature, reoptimization or field draw"))
-        (; batch=ids[slots], mask, weights=mask .* row.batch.weights[slots],
-           row.epsilon, row.eta, normals=stack([reshape(u, length(first(run.q.M)), :) for u in row.units[slots]]), opt.lr, opt.β, opt.rank_step, coupling_rate=hasproperty(run.q, :coupling) ? opt.coupling_scale * run.q.coupling.step : 0.,
+            throw(ArgumentError("device SVI cannot execute reoptimization or a field draw"))
+        selected = _svi_bucket_draw(row, run.q, bucket, c.batch_size, opt.curvature === :orthogonal)
+        (; selected.batch, selected.mask, selected.weights, row.epsilon, row.eta, selected.normals, opt.lr, opt.β, opt.rank_step, opt.structured_step, opt.structured_rank,
+           coupling_rate=hasproperty(run.q, :coupling) ? opt.coupling_scale * run.q.coupling.step : 0.,
            count=run.iteration+k-run.polish_start)
     end
     xs = pytuple([py.np.asarray(stack(getproperty.(rows, field); dims=1)) for field in keys(first(rows))])
@@ -202,8 +247,7 @@ function _svi_records!(run, draws, trace, records)
             for (b, i) in enumerate(indices)
                 slot = BRM._brm_svi_iterate_slot!(h.units[i])
                 isnothing(slot) && continue
-                length(slot) == size(units, 2) || throw(DimensionMismatch("SVI unit history width"))
-                copyto!(slot, view(units,k,:,b))
+                copyto!(slot, view(units, k, 1:length(slot), b))
             end
         end
     end
@@ -212,13 +256,29 @@ function _svi_records!(run, draws, trace, records)
 end
 
 function _svi_advance(advance, block, py, problem, run, c)
+    buckets = block isa NamedTuple ? block.buckets : nothing
+    if buckets !== nothing
+        block = block.block
+    end
     executables = Dict{Tuple{Int,Bool,Bool},Py}()
     compile_seconds = 0.0
     compute_seconds = 0.0
+    draw_seconds = 0.0
+    upload_seconds = 0.0
+    download_seconds = 0.0
     device = nothing
     function synchronize!(what)
         if what === :state && device !== nothing
-            _svi_download!(py, run, device)
+            t = time_ns()
+            if buckets === nothing
+                _svi_download!(py, run, device)
+            else
+                for (bucket, values) in zip(buckets, device[0])
+                    _svi_download!(py, _svi_bucket_run(run, bucket.ids), values)
+                end
+                run.entropy_sum = pyconvert(Float64, device[1].item())
+            end
+            download_seconds += (time_ns() - t) * 1e-9
             device = nothing
         end
         nothing
@@ -226,13 +286,30 @@ function _svi_advance(advance, block, py, problem, run, c)
     function step!(n, phase)
         for offset in 1:8:n
             count = min(8, n-offset+1)
+            t = time_ns()
             rng = copy(run.rng)
             draws = problem.iteration_draws(run, c, phase, count; rng)
             opts = [problem.iteration_controls(run, c, phase, run.iteration+k) for k in 1:count]
             polish = phase === :polishing
             history = !polish && hasproperty(run.sampling, :stationarity)
-            xs, settings = _svi_inputs(py, draws, opts, run, problem, c)
-            current = device === nothing ? _svi_upload(py, run) : device
+            draw_seconds += (time_ns() - t) * 1e-9
+            t = time_ns()
+            if buckets === nothing
+                xs, settings = _svi_inputs(py, draws, opts, run, problem, c)
+                current = device === nothing ? _svi_upload(py, run) : device
+            else
+                inputs = [_svi_inputs(py, draws, opts, run, problem, c, bucket) for bucket in buckets]
+                xs, settings = pytuple(first.(inputs)), last(first(inputs))
+                current = if device === nothing
+                    states = [_svi_upload(py, _svi_bucket_run(run, b.ids)) for b in buckets]
+                    pytuple((pytuple(states), py.jax.device_put(py.np.asarray(run.entropy_sum))))
+                else
+                    device
+                end
+            end
+            xs, settings = py.jax.device_put(pytuple((xs, settings)))
+            py.jax.block_until_ready(pytuple((current, xs, settings)))
+            upload_seconds += (time_ns() - t) * 1e-9
             executable = get!(executables, (count, history, polish)) do
                 t = time_ns()
                 fn = block.lower(current, xs, settings; history, polish).compile()
@@ -243,28 +320,34 @@ function _svi_advance(advance, block, py, problem, run, c)
             next, outputs = executable(current, xs, settings)
             py.jax.block_until_ready((next, outputs))
             compute_seconds += (time_ns() - t) * 1e-9
+            t = time_ns()
             trace = pyconvert(Vector{Float64}, py.np.asarray(outputs[0]))
             invalid = findfirst(!, pyconvert(Vector{Bool}, py.np.asarray(outputs[2])))
             isnothing(invalid) || error("nonfinite device SVI update at iteration ", run.iteration + invalid,
                 " for stations ", draws[invalid].batch.indices)
             records = history ? Tuple(pyconvert(Array, py.np.asarray(x)) for x in outputs[1]) : nothing
             _svi_records!(run, draws, trace, records)
+            download_seconds += (time_ns() - t) * 1e-9
             run.rng = rng
             device = next
         end
     end
     advance(step!, synchronize!)
-    (; compile_seconds, compute_seconds)
+    (; compile_seconds, compute_seconds, draw_seconds, upload_seconds, download_seconds)
 end
 
 function _svi_fit(advance, problem, run, c)
     py = _jax_runtime()
     execution = _accelerator(py)
     mktempdir() do dir
+        t = time_ns()
         block = _svi_compile(py, problem, run, c, dir)
+        setup_seconds = (time_ns() - t) * 1e-9
         timings = _svi_advance(advance, block, py, problem, run, c)
-        (; execution..., timings...)
+        (; execution..., setup_seconds, timings...)
     end
 end
+
+include("brm_svi_buckets.jl")
 
 BRM.brm_svi_device_runner(::Val{:gpu}) = _svi_fit

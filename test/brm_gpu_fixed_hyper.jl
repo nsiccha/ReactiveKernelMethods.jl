@@ -3,7 +3,7 @@
 # RKM_GPU_TESTS is set: PythonCall must host a Python with JAX on a GPU
 # (JULIA_CONDAPKG_BACKEND=Null, JULIA_PYTHONCALL_EXE), under a GPU slot.
 using Test, Distributions, CategoricalArrays, LogDensityProblems, Random
-using BayesianRegressionModels, ReactiveKernelMethods
+using BayesianRegressionModels, ReactiveKernelMethods, ReactiveKernelsPPL, ReactiveKernelsDistributionKernels
 using DifferentiationInterface: AutoEnzyme
 import Enzyme
 
@@ -33,6 +33,7 @@ else
             p = fit.problem
             @test fit.execution.device === :gpu && fit.execution.backend === :jax
             @test !isempty(fit.execution.device_name)
+            @test fit.execution.compile_seconds >= 0 && fit.execution.compute_seconds > 0
             @test length(fit.execution.chains) >= 3
             @test size(fit.draws) == (length(p.point), sum(fit.execution.lengths))
             @test all(fit.draws[p.fixed, :] .== p.point[p.fixed])
@@ -41,7 +42,8 @@ else
             @test maximum(abs.(native .- fit.execution.log_density)) <= 1e-9 * max(1.0, maximum(abs, native))
             println("fixed=", length(p.fixed), " free=", length(p.free), " chains=", fit.execution.chains,
                 " draws=", size(fit.draws, 2), " on ", fit.execution.device_name,
-                "; largest density difference ", maximum(abs.(native .- fit.execution.log_density)))
+                ", compile seconds ", fit.execution.compile_seconds, ", device seconds ", fit.execution.compute_seconds,
+                ", largest density difference ", maximum(abs.(native .- fit.execution.log_density)))
         end
     end
 end

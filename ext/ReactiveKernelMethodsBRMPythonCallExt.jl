@@ -147,20 +147,28 @@ function _sample(s::WarmupHMCGPU, problem, rng, dir, output)
     draws = pyconvert(Matrix{Float64}, py.np.asarray(result["draws"], dtype=py.np.float64))
     log_density = pyconvert(Vector{Float64}, py.np.asarray(result["log_density"], dtype=py.np.float64))
     isempty(draws) && error("the GPU warm-up admitted no chain")
+    timing = result["batch_timing"] # This run has one fit in the batch.
     (; draws=permutedims(draws), execution..., log_density,
+       compile_seconds=pyconvert(Float64, timing["compile"]), compute_seconds=pyconvert(Float64, timing["device"]),
+       transfer_seconds=pyconvert(Float64, timing["transfer"]),
        chains=pyconvert(Vector{Int}, result["chains"]) .+ 1,
        lengths=pyconvert(Vector{Int}, result["lengths"]),
        outcomes=pyconvert(String, py.json.dumps(result["outcomes"])), seed)
 end
 
-function BRM.brm_fixed_hyper_sample(::Val{:gpu}, s::WarmupHMCGPU, problem, rng)
-    mktempdir() do dir
-        s.output === nothing && return _sample(s, problem, rng, dir, joinpath(dir, "fit"))
-        mkpath(s.output)
-        _sample(s, problem, rng, dir, s.output)
+# Older supported BRM releases can still load the centering integration.
+if isdefined(BRM, :brm_fixed_hyper_sample)
+    function BRM.brm_fixed_hyper_sample(::Val{:gpu}, s::WarmupHMCGPU, problem, rng)
+        mktempdir() do dir
+            s.output === nothing && return _sample(s, problem, rng, dir, joinpath(dir, "fit"))
+            mkpath(s.output)
+            _sample(s, problem, rng, dir, s.output)
+        end
     end
 end
 
-include("brm_gpu_svi.jl")
+if isdefined(BRM, :brm_svi_device_runner)
+    include("brm_gpu_svi.jl")
+end
 
 end
