@@ -1,8 +1,42 @@
-"""Bind the station densities and scan the emitted BRM optimizer on its device."""
+"""Bind the station densities and scan the emitted BRM optimizer on its device.
+
+The model's data, the fixed point and every index or coefficient table are
+arguments of the compiled block, held on the device and passed at each call.
+The compiled program depends on their shapes and on the model's structure, not
+on their values, so one compilation serves every dataset of the same shapes.
+"""
+from functools import partial as _partial
+
 import jax
 import jax.numpy as jnp
 
 from rkm_jax import compiler_options
+
+
+class Block:
+    """A jitted block whose first argument is the model's bound device data."""
+    def __init__(self, function, bound):
+        self.function = function
+        self.bound = bound
+
+    def __call__(self, *args, **static):
+        return self.function(self.bound, *args, **static)
+
+    def lower(self, *args, **static):
+        return Lowered(self.function.lower(self.bound, *args, **static), self.bound)
+
+
+class Lowered:
+    """A lowered block; its compiled executable takes the block's own arguments."""
+    def __init__(self, lowered, bound):
+        self.lowered = lowered
+        self.bound = bound
+
+    def as_text(self, *args, **kwargs):
+        return self.lowered.as_text(*args, **kwargs)
+
+    def compile(self):
+        return _partial(self.lowered.compile(), self.bound)
 
 
 def _port(outputs, path):
@@ -11,12 +45,26 @@ def _port(outputs, path):
     return outputs["return"] if isinstance(outputs, dict) else outputs
 
 
-def _centering(model, prepared, base, globals_, spec, kernels):
+_CENTERING_TABLES = ("positions", "cells", "elements", "constant", "location", "family_index")
+
+
+def _centering_values(spec):
+    """The centring plan's numeric values; `spec` keeps its structure."""
+    families = [{name: jnp.asarray(f[name]) for name in ("known", "cor") if f[name] is not None}
+                for f in spec["families"]]
+    instances = [{name: jnp.asarray(inst[name]) for name in _CENTERING_TABLES if name in inst}
+                 for inst in spec["instances"]]
+    return dict(families=families, instances=instances, scale_floor=jnp.asarray(spec["scale_floor"]),
+                exact_scale=jnp.asarray(spec["exact_scale"]))
+
+
+def _centering(model, prepared, base, globals_, spec, values, kernels):
     # Families describe shared constrained model values. A block's unit-local
     # positions and population location coefficients can vary between stations.
+    # `spec` holds the plan's structure and `values` its numbers.
     paths = spec["paths"]
-    families = spec["families"]
-    instances = spec["instances"]
+    families = list(zip(spec["families"], values["families"]))
+    instances = list(zip(spec["instances"], values["instances"]))
     @jax.custom_jvp
     def control(x):
         return kernels.centering_control(x)
@@ -34,7 +82,7 @@ def _centering(model, prepared, base, globals_, spec, kernels):
         out = model.constrain(base.at[globals_].set(g), **prepared)
         ports = [_port(out, path) for path in paths]
         factors = []
-        for f in families:
+        for f, numbers in families:
             stratum = f["stratum"]
 
             def select(k):
@@ -44,12 +92,12 @@ def _centering(model, prepared, base, globals_, spec, kernels):
             if f["scales"] is None:
                 scale = jnp.atleast_1d(select(f["scale"]))
             else:
-                scale = jnp.stack([known if k is None else select(k)
-                                   for k, known in zip(f["scales"], f["known"])])
+                scale = jnp.stack([numbers["known"][j] if k is None else select(k)
+                                   for j, k in enumerate(f["scales"])])
             if f["spectral"]:
                 # The soft floor of log(scale) is log(scale + exp(floor)).
-                scale = jnp.where(scale > spec["exact_scale"], scale, scale + spec["scale_floor"])
-            cor = f["cor"]
+                scale = jnp.where(scale > values["exact_scale"], scale, scale + values["scale_floor"])
+            cor = numbers.get("cor")
             if f["L"] is not None:
                 cor = ports[f["L"]]
                 if stratum is not None:
@@ -61,14 +109,14 @@ def _centering(model, prepared, base, globals_, spec, kernels):
         ports, factors = frame(g)
         c = controls(logits)
         y, jacobian = z, 0.
-        for inst in instances:
-            pos = inst["positions"][unit]
-            cells = inst["cells"][unit]
+        for inst, tables in instances:
+            pos = tables["positions"][unit]
+            cells = tables["cells"][unit]
             x = c[cells]
             if "families" in inst:
                 choices = [factors[k] for k in inst["families"]]
-                factor = choices[0] if len(choices) == 1 else jnp.stack(choices)[inst["family_index"][unit]]
-                loc = inst["constant"][unit] + inst["location"][unit] @ g
+                factor = choices[0] if len(choices) == 1 else jnp.stack(choices)[tables["family_index"][unit]]
+                loc = tables["constant"][unit] + tables["location"][unit] @ g
                 if factor.ndim == 2:
                     # Each row reads the earlier packed coordinates of this block.
                     def row(j, carry):
@@ -82,7 +130,7 @@ def _centering(model, prepared, base, globals_, spec, kernels):
                         z[pos], x, 0., loc, jnp.log(factor))
                     lj = jnp.sum(delta)
             else:
-                ix = inst["elements"][unit]
+                ix = tables["elements"][unit]
                 loc = jnp.atleast_1d(ports[inst["mean"]])[ix]
                 scale = jnp.atleast_1d(ports[inst["scale"]])[ix]
                 values, delta = jax.vmap(kernels.center_cell, (0, 0, None, 0, 0))(
@@ -95,27 +143,50 @@ def _centering(model, prepared, base, globals_, spec, kernels):
 
 
 def prepare(model, raw, owners):
+    """The model's prepared data and station partition, placed on the device once."""
     prepared = model.prepare_data(*(raw[k] for k in model.DATA))
-    return prepared, model.prepare_partition(prepared, owners)
+    partition = model.prepare_partition(prepared, owners)
+    shared = partition.get("prepared") is prepared
+    partition = jax.device_put(partition)
+    return (partition["prepared"] if shared else jax.device_put(prepared)), partition
 
 
 def bind(model, method, raw, owners, point, global_indices, unit_indices, metadata,
          coupling, kernels, structured=False, labels=None, partial=False, *, data=None):
-    prepared, partition = prepare(model, raw, owners) if data is None else data
-    base = jnp.asarray(point)
-    gx = jnp.asarray(global_indices)
-    ux = jnp.asarray(unit_indices)
-    labels = jnp.arange(1, len(ux) + 1) if labels is None else jnp.asarray(labels)
-    if metadata is not None:
-        for inst in metadata["instances"]:
-            for name in ("positions", "cells", "elements", "constant", "location", "family_index"):
-                if name in inst:
-                    inst[name] = jnp.asarray(inst[name])
-        transform = _centering(model, prepared, base, gx, metadata, kernels)
+    """The compiled block of one station bucket, as a `Block` over its device values.
 
+    With `partial`, returns the block's builder and those values for `bind_buckets`.
+    """
+    prepared, partition = prepare(model, raw, owners) if data is None else data
+    bound = dict(partition=partition, base=jnp.asarray(point), gx=jnp.asarray(global_indices),
+                 ux=jnp.asarray(unit_indices),
+                 labels=jnp.arange(1, len(unit_indices) + 1) if labels is None else jnp.asarray(labels))
+    if metadata is not None:
+        bound.update(prepared=prepared, centering=_centering_values(metadata))
     if coupling is not None:
-        rows = jnp.asarray(coupling["rows"])
-        columns = jnp.asarray(coupling["columns"])
+        bound.update(rows=jnp.asarray(coupling["rows"]), columns=jnp.asarray(coupling["columns"]),
+                     trust=jnp.asarray(coupling["trust"]))
+
+    def build(bound):
+        return _build(model, method, bound, metadata, coupling, kernels, structured, partial)
+    if partial:
+        return build, bound
+
+    def block(bound, carry, draws, settings, *, history, polish):
+        return build(bound)[0](carry, draws, settings, history=history, polish=polish)
+    return Block(jax.jit(block, static_argnames=("history", "polish"), compiler_options=compiler_options()), bound)
+
+
+def _build(model, method, bound, metadata, coupling, kernels, structured, partial):
+    # Called while a block is traced: `bound` holds that block's arguments, so
+    # the densities and updates below read the data as inputs.
+    partition, base, gx, ux, labels = (bound[k] for k in ("partition", "base", "gx", "ux", "labels"))
+    units = ux.shape[0]
+    if metadata is not None:
+        transform = _centering(model, bound["prepared"], base, gx, metadata, bound["centering"], kernels)
+    if coupling is not None:
+        rows, columns, trust = bound["rows"], bound["columns"], bound["trust"]
+
     def global_density(g):
         return model.global_log_density(base.at[gx].set(g), **partition)
 
@@ -141,7 +212,7 @@ def bind(model, method, raw, owners, point, global_indices, unit_indices, metada
 
     global_vg = jax.value_and_grad(global_density)
     step = method.bind(global_term=global_vg, station_terms=station_terms).transition
-    unit_ids = jnp.arange(1, len(ux) + 1)
+    unit_ids = jnp.arange(1, units + 1)
 
     baseline_vg = jax.value_and_grad(unit_density, 1)
 
@@ -175,7 +246,7 @@ def bind(model, method, raw, owners, point, global_indices, unit_indices, metada
             metric = jnp.where(jnp.all(scale == 1), jnp.vdot(g, direction), metric)
         else:
             scaled, metric, noise, count = direction, jnp.vdot(g, direction), old_noise, updates
-        next_V = kernels.coupling_step(V, scaled, zeta, metric, rate, coupling["trust"])
+        next_V = kernels.coupling_step(V, scaled, zeta, metric, rate, trust)
         active = (rate > 0) & jnp.any(zeta != 0)
         return tuple(jnp.where(active, new, old)
                      for new, old in zip((next_V, noise, count), (V, old_noise, updates)))
@@ -187,7 +258,7 @@ def bind(model, method, raw, owners, point, global_indices, unit_indices, metada
              structured_rate, structured_rank, coupling_rate, count) = row
             whiten, positive, sd_bound, beta1, beta2, clip, unit_trust, mean_trust = settings
             indices = batch - 1
-            dest = jnp.where(mask, indices, len(ux))
+            dest = jnp.where(mask, indices, units)
             slots = tuple(x[..., indices] for x in center)
             means = state[7][:, indices]
             first_factor, second_factor = (x[..., indices] for x in state[8:10])
@@ -291,17 +362,22 @@ def bind(model, method, raw, owners, point, global_indices, unit_indices, metada
                 return jax.lax.cond(jnp.any(row[1]), one, skipped, carry, row)
             return jax.lax.scan(selected, carry, draws)
         return jax.lax.scan(one, carry, draws)
-    if partial:
-        return block, global_vg
-    return jax.jit(block, static_argnames=("history", "polish"), compiler_options=compiler_options())
+    return block, global_vg
 
 
 def bind_buckets(step, buckets, kernels):
-    """Scan shape-specialized unit updates, reducing their contributions in batch order."""
-    methods = [b[0] for b in buckets]
-    shared = step.bind(global_term=buckets[0][1]).transition
+    """Scan shape-specialized unit updates, reducing their contributions in batch order.
 
-    def block(carry, draws, settings, *, history, polish):
+    Each bucket is the builder and device values a partial `bind` returned.
+    """
+    builders = [b[0] for b in buckets]
+    bound = tuple(b[1] for b in buckets)
+
+    def block(bound, carry, draws, settings, *, history, polish):
+        built = [build(values) for build, values in zip(builders, bound)]
+        methods = [b[0] for b in built]
+        shared = step.bind(global_term=built[0][1]).transition
+
         def one(carry, rows):
             states, entropy_sum = carry
             global_old = states[0][0][:7]
@@ -353,4 +429,4 @@ def bind_buckets(step, buckets, kernels):
             return (tuple(combined), entropy_sum), (elbo, history_out, finite & jnp.all(jnp.stack(valid)))
         return jax.lax.scan(one, carry, draws)
 
-    return jax.jit(block, static_argnames=("history", "polish"), compiler_options=compiler_options())
+    return Block(jax.jit(block, static_argnames=("history", "polish"), compiler_options=compiler_options()), bound)
