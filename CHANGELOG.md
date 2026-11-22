@@ -9,6 +9,10 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.13
+
+- `export_brm_method` accepts a `checkpoint` named tuple to set the central-difference step and the absolute and relative tolerances for its four native gradient checks. The defaults are `step=1e-5`, `atol=1e-4` and `rtol=1e-4`. Exports record the settings alongside the directional slopes, and a failed check reports both slopes and the settings.
+
 ## 0.1.12
 
 - `warmuphmc_prototype(...; centering=:adapt, indices)` adapts the centring cells' controls as WarmupHMC's `adaptive_warmup_mcmc` does with `nonlinear_adapt = true` and a candidate-scoring plan. Every good NUTS leaf adds each cell's candidate observations to weighted moments (`:all_good_leaves`). A restarting window selects each cell's first minimal finite loss, and a changed control moves the halo and the current point into the new frame, rolling back on a nonfinite result. `warmuphmc_method` then takes `from_model` and `geometry`; `warmuphmc_centering(prototype)` names the mode. The default stays `:fixed`, and the online halo refuses `:adapt`. `export_brm_method(...; kind=:warmuphmc, warmuphmc=(; centering=:adapt))` exports it, and exports record `centering` in their settings.
