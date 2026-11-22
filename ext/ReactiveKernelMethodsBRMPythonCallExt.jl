@@ -22,13 +22,22 @@ function _treebars_python()
     isdir(dir) ? dir : nothing
 end
 
-# JAX, NumPy and RKM's Python helpers, with float64 enabled before any export
-# is loaded. RKM's `python` directory (and Treebars') joins `sys.path` once.
+function _python_path(dir)
+    isnothing(dir) && return
+    path = pyimport("sys").path
+    pyconvert(Bool, pycontains(path, dir)) || path.insert(0, dir)
+end
+
+function _jax_runtime()
+    _python_path(joinpath(pkgdir(RKM), "python"))
+    jax = pyimport("jax")
+    jax.config.update("jax_enable_x64", true)
+    (; jax, np=pyimport("numpy"), modules=pyimport("rkm_jax"))
+end
+
 function _python()
-    sys = pyimport("sys")
-    for dir in (joinpath(pkgdir(RKM), "python"), _treebars_python())
-        dir === nothing || pyconvert(Bool, pycontains(sys.path, dir)) || sys.path.insert(0, dir)
-    end
+    base = _jax_runtime()
+    _python_path(_treebars_python())
     try
         pyimport("treebars")
     catch err
@@ -37,9 +46,7 @@ function _python()
             "Treebars.jl to the Julia environment (its `python` directory is then found), or put " *
             "Treebars.jl's `python` directory on PYTHONPATH. Python said: " * sprint(showerror, err)))
     end
-    jax = pyimport("jax")
-    jax.config.update("jax_enable_x64", true)
-    (; jax, np=pyimport("numpy"), json=pyimport("json"), bundle=pyimport("rkm_bundle"),
+    (; base..., json=pyimport("json"), bundle=pyimport("rkm_bundle"),
        fits=pyimport("rkm_fits"))
 end
 
@@ -153,5 +160,7 @@ function BRM.brm_fixed_hyper_sample(::Val{:gpu}, s::WarmupHMCGPU, problem, rng)
         _sample(s, problem, rng, dir, s.output)
     end
 end
+
+include("brm_gpu_svi.jl")
 
 end

@@ -74,21 +74,21 @@ step = jax.jit(bind(global_term=global_term, station_terms=station_terms).transi
     scope["step"]
 end
 
-function check(family)
+function check(family, curvature)
     N, B, d, D = 5, 3, 3, 2
     units = [collect(D+(i-1)*d+1:D+i*d) for i in 1:N]
     plan = (; footprints=[vcat(1:D, u) for u in units])
     t = GaussianStations(collect(1:D), units, plan, [plan], [nothing], [0.3,0.7])
     c = BRM._brm_svi_controls(N; batch_size=B, max_iterations=100, lr_global=0.02,
         unit_step=0.1, polish_lr=0.01, window=10, patience=2, min_windows=10, polish_windows=5,
-        stationarity=false, unit_curvature=:orthogonal, unit_sampling=:work, sd_bound=1.0)
+        stationarity=false, unit_curvature=curvature, unit_sampling=:work, sd_bound=1.0)
     q = BRM._brm_svi_params(t, [-0.2, 0.3], family; global_scale=0.4, unit_scale=0.8)
     q.Β .= 0.12
     run = BRM._brm_svi_run(Xoshiro(81), q, c, t)
     built = minibatch_svi_method(BRM._rk_svi_kernels();
         global_term=BlackBoxKernel(:global_term; native=NativeBinding(global_term)),
         station_terms=BlackBoxKernel(:station_terms; native=NativeBinding(station_terms)),
-        globals=D, rank=size(q.Β,2), unit_dimension=d, units=N, batch_size=B)
+        orthogonal=curvature === :orthogonal, globals=D, rank=size(q.Β,2), unit_dimension=d, units=N, batch_size=B)
     compiled = device = nothing
     np = pyimport("numpy")
     for phase in (:exploring, :exploring, :settling)
@@ -99,7 +99,7 @@ function check(family)
         slots = [min(k, length(indices)) for k in 1:B]
         mask = [k <= length(indices) for k in 1:B]
         inputs = (; state(run)..., batch=indices[slots], mask, weights=mask .* draw.batch.weights[slots],
-            draw.epsilon, draw.eta, normals=stack(draw.units[slots]), unit_ids=collect(1:N),
+            draw.epsilon, draw.eta, normals=stack([reshape(u, d, :) for u in draw.units[slots]]), unit_ids=collect(1:N),
             rate=opt.lr, unit_rate=opt.β, opt.whiten, opt.rank_step, positive=opt.positive_part,
             sd_bound=opt.sd_bound .* t.sd_prior, beta1=run.adam.β1, beta2=run.adam.β2,
             clip_multiplier=BRM._BRM_SVI_GLOBAL_CLIP, unit_trust=BRM._BRM_SVI_UNIT_TRUST,
@@ -128,9 +128,9 @@ end
 
 pyimport("jax").config.update("jax_enable_x64", true)
 @testset "BRM Gaussian station iteration" begin
-    for family in (BRM.MeanFieldGlobal(), BRM.LowRankGlobal(1))
-        @testset "$(typeof(family))" begin
-            check(family)
+    for family in (BRM.MeanFieldGlobal(), BRM.LowRankGlobal(1)), curvature in (:orthogonal, :pair)
+        @testset "$(typeof(family)) $curvature" begin
+            check(family, curvature)
         end
     end
 end

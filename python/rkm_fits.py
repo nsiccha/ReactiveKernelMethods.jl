@@ -20,6 +20,7 @@ import treebars as tb
 
 from rkm_bundle import FitJob, ExportBundle
 from rkm_state import chain_report, value
+from rkm_jax import compiler_options as _compiler_options
 from rkm_storage import Store, atomic_json, canonical, digest, file_digest, output_lock
 from rkm_trace import PrefixIndex, trace_block
 
@@ -74,13 +75,6 @@ def _stack(trees):
 
 def _slice(tree, index):
     return jax.tree.map(lambda x: x[index], tree)
-
-
-def _compiler_options():
-    # Public XLA determinism controls: reproducible kernel selection plus
-    # deterministic lowering. An unsupported operation fails compilation.
-    return dict(xla_gpu_exclude_nondeterministic_ops=True, xla_gpu_autotune_level=0) \
-        if jax.default_backend() == "gpu" else {}
 
 
 def _jit(function):

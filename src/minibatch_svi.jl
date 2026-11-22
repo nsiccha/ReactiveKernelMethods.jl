@@ -111,6 +111,9 @@ end
 @kernel _svi_trace_value(value, entropy_sum, logdet) = begin
     result = value + entropy_sum + logdet / 2
 end
+@kernel _svi_vec(x) = begin
+    result = vec(x)
+end
 @kernel _svi_exp(x) = begin
     result = exp.(x)
 end
@@ -120,6 +123,17 @@ end
     result = ifelse.(whiten, exp.(log_scale), 1.0)
 end
 
+# A station's derivative in its centering logits, averaged over both signs
+# and the columns of its orthogonal design.
+@kernel _svi_center_gradient(plus, minus) = begin
+    result = vec(sum(plus .+ minus; dims=2)) ./ (2 * size(plus, 2))
+end
+@kernel _svi_control_corrections(count, beta1, beta2) = begin
+    next = count + 1
+    result = (1 - beta1^next, 1 - beta2^next, next)
+end
+const MINIBATCH_SVI_CENTER_INPUTS = (:batch_logits, :center_moment, :center_variance, :center_count, :center_rate)
+const MINIBATCH_SVI_CENTER_OUTPUTS = (:next_logits, :next_center_moment, :next_center_variance, :next_center_count)
 const MINIBATCH_SVI_STATE = (:mean, :log_scale, :loading, :moment, :variance, :step_count,
     :clipped, :unit_mean, :unit_root, :unit_precision, :unit_entropy, :entropy_sum)
 const MINIBATCH_SVI_DRAWS = (:batch, :mask, :weights, :epsilon, :eta, :normals)
@@ -128,29 +142,35 @@ const MINIBATCH_SVI_CONTROLS = (:unit_ids, :rate, :unit_rate, :whiten, :rank_ste
 
 """
     minibatch_svi_method(kernels; global_term, station_terms, globals, rank, unit_dimension,
-        units, batch_size)
+        units, batch_size, orthogonal=true, centered=false, coupled=false)
 
-One iteration of BRM's station-minibatched SVI with dense units on the
-orthogonal curvature design, composed from BRM's shared RK kernels
+One iteration of BRM's station-minibatched SVI with dense units, composed from BRM's shared RK kernels
 (`problem.kernels`), as a `ResolvedMethod` whose positional `transition` takes
-`MINIBATCH_SVI_STATE`, then `MINIBATCH_SVI_DRAWS`, then `MINIBATCH_SVI_CONTROLS`, and
+`MINIBATCH_SVI_STATE`, then `MINIBATCH_SVI_DRAWS`, then `MINIBATCH_SVI_CONTROLS` in the default configuration. It
 returns the next state followed by the iteration's ELBO trace value.
+`built.inputs` and `built.outputs` give the complete positional interface for the selected options.
 
 The draws are one row of BRM's `problem.iteration_draws`: `batch` (B unit
 indices, padded slots repeating a batch unit), `mask` (false for a padded
 slot, whose weight is 0), `weights`, `epsilon` (`globals`), `eta` (`rank`) and
 `normals (d, d, B)`, the raw normal matrices `unit_design` turns into designs.
-The controls are BRM's `problem.iteration_controls`.
+With `orthogonal=false`, each pair uses one normal vector and `normals` has
+shape `(d, 1, B)`. The controls include `unit_ids = collect(1:units)`, the
+step sizes from BRM's `problem.iteration_controls`, and the fit's trust bounds.
 
 `global_term(g) -> (value, gradient)` is the shared term at the global draw.
 `station_terms(g, points, batch) -> (values (d, B), local (d, d, B), global
 (D, d, B))` evaluates every unit's term at the d design points (columns of
 `points (d, d, B)`) of its slot: the value, the gradient in the unit's
 coordinates and in the globals. Both are black boxes with a native callable;
-the JAX module takes them through `bind`.
+the JAX module takes them through `bind`. With `centered=true`, station terms
+also take the selected logits and return the gradient in those logits at each
+design point. The method updates their Adam state for the selected stations.
+With `coupled=true`, the method takes a shift of each selected station's
+conditional mean and returns the local gradient used for its coupling step.
 """
 function minibatch_svi_method(kernels; global_term::BlackBoxKernel, station_terms::BlackBoxKernel,
-        globals::Integer, rank::Integer, unit_dimension::Integer, units::Integer, batch_size::Integer)
+        globals::Integer, rank::Integer, unit_dimension::Integer, units::Integer, batch_size::Integer, centered::Bool=false, coupled::Bool=false, orthogonal::Bool=true)
     D, r, d, N, B = globals, rank, unit_dimension, units, batch_size
     T, V, M, A, I, VI, VB = Float64, Vector{Float64}, Matrix{Float64}, Array{Float64,3}, Int, Vector{Int}, Vector{Bool}
     k(spec, have; want=:result, types...) = PureKernel(spec; have, want, types=(; types...))
@@ -168,13 +188,40 @@ function minibatch_svi_method(kernels; global_term::BlackBoxKernel, station_term
     step!((:reader,), rk(_svi_index_onehot, (:index, :unit_ids); index=VI, unit_ids=VI), (:batch, :unit_ids))
     step!((:batch_mean,), rk(_svi_gather_columns, (:a, :onehot); a=M, onehot=M), (:unit_mean, :reader))
     step!((:batch_root,), rk(_svi_gather_slices, (:a, :onehot); a=A, onehot=M), (:unit_root, :reader))
-    step!((:design,), mapped(k(K.unit_design, (:normals,); normals=M), true), (:normals,))
+    design = :normals
+    if orthogonal
+        step!((:design,), mapped(k(K.unit_design, (:normals,); normals=M), true), (:normals,))
+        design = :design
+    end
     step!((:offsets,), mapped(k(K.unit_offset, (:root, :epsilon); root=M, epsilon=M), true, true),
-        (:batch_root, :design))
+        (:batch_root, design))
+    draw_mean = :batch_mean
+    if coupled
+        step!((:shifted_mean,), k(_svi_shifted_mean, (:mean, :shift); mean=M, shift=M), (:batch_mean, :shift))
+        draw_mean = :shifted_mean
+    end
     step!((:points_plus, :points_minus), mapped(k(K.antithetic_pair, (:mean, :offset); mean=V, offset=M), true, true),
-        (:batch_mean, :offsets))
-    step!((:values_plus, :local_plus, :global_plus), station_terms, (:g, :points_plus, :batch))
-    step!((:values_minus, :local_minus, :global_minus), station_terms, (:g, :points_minus, :batch))
+        (draw_mean, :offsets))
+    for (points, outputs, control) in (
+            (:points_plus, (:values_plus, :local_plus, :global_plus), :control_plus),
+            (:points_minus, (:values_minus, :local_minus, :global_minus), :control_minus))
+        inputs = (:g, points, :batch)
+        step!(centered ? (outputs..., control) : outputs, station_terms,
+            centered ? (inputs..., :batch_logits) : inputs)
+    end
+    if centered
+        step!((:center_gradient,), mapped(k(_svi_center_gradient, (:plus, :minus); plus=M, minus=M),
+            true, true), (:control_plus, :control_minus))
+        step!((:center_b1, :center_b2, :next_center_count),
+            mapped(k(_svi_control_corrections, (:count, :beta1, :beta2); count=I, beta1=T, beta2=T),
+                true, false, false), (:center_count, :beta1, :beta2))
+        step!((:next_logits, :next_center_moment, :next_center_variance), mapped(k(K.adam,
+            (:x, :moment, :variance, :gradient, :beta1, :beta2, :correction1, :correction2, :rate);
+            x=V, moment=V, variance=V, gradient=V, beta1=T, beta2=T, correction1=T, correction2=T, rate=T),
+            true, true, true, true, false, false, true, true, true),
+            (:batch_logits, :center_moment, :center_variance, :center_gradient, :beta1, :beta2,
+            :center_b1, :center_b2, :center_rate))
+    end
     step!((:unit_value, :unit_local, :unit_global, :half_difference),
         mapped(rk(_svi_design_terms, (:value_plus, :value_minus, :local_plus, :local_minus, :global_plus, :global_minus);
             value_plus=V, value_minus=V, local_plus=M, local_minus=M, global_plus=M, global_minus=M),
@@ -182,8 +229,6 @@ function minibatch_svi_method(kernels; global_term::BlackBoxKernel, station_term
         (:values_plus, :values_minus, :local_plus, :local_minus, :global_plus, :global_minus))
     step!((:whitened,), mapped(k(K.whitened_difference, (:root, :difference); root=M, difference=M), true, true),
         (:batch_root, :half_difference))
-    step!((:curvature,), mapped(k(K.design_curvature, (:whitened, :design); whitened=M, design=M), true, true),
-        (:whitened, :design))
     step!((:w,), rk(_svi_batch_globals, (:global_gradient, :weights, :unit_gradients);
         global_gradient=V, weights=V, unit_gradients=M), (:global_gradient, :weights, :unit_global))
     step!((:batch_value,), rk(_svi_batch_value, (:global_value, :weights, :values); global_value=T, weights=V, values=V),
@@ -220,11 +265,26 @@ function minibatch_svi_method(kernels; global_term::BlackBoxKernel, station_term
         x=V, mean=V, loading=M), (:next_x, :mean, :loading))
     step!((:next_log_scale, :next_loading), k(K.bound_sd, (:log_scale, :loading, :bound);
         log_scale=V, loading=M, bound=V), (:stepped_log_scale, :stepped_loading, :sd_bound))
-    step!((:gap, :radius), mapped(k(K.orthogonal_gap, (:curvature, :positive); curvature=M, positive=Bool), true, false),
-        (:curvature, :positive))
-    step!((:stack, :unit_step), mapped(k(K.orthogonal_stack, (:root, :gap, :radius, :rate, :trust);
-        root=M, gap=M, radius=T, rate=T, trust=T), true, true, true, false, false),
-        (:batch_root, :gap, :radius, :unit_rate, :unit_trust))
+    if orthogonal
+        step!((:curvature,), mapped(k(K.design_curvature, (:whitened, :design); whitened=M, design=M), true, true),
+            (:whitened, :design))
+        step!((:gap, :radius), mapped(k(K.orthogonal_gap, (:curvature, :positive); curvature=M, positive=Bool), true, false),
+            (:curvature, :positive))
+        step!((:stack, :unit_step), mapped(k(K.orthogonal_stack, (:root, :gap, :radius, :rate, :trust);
+            root=M, gap=M, radius=T, rate=T, trust=T), true, true, true, false, false),
+            (:batch_root, :gap, :radius, :unit_rate, :unit_trust))
+    else
+        as_vectors = mapped(k(_svi_vec, (:x,); x=M), true)
+        step!((:difference,), as_vectors, (:whitened,))
+        step!((:pair_noise,), as_vectors, (:normals,))
+        step!((:lambda, :axis), mapped(k(K.curvature_axis, (:w, :epsilon); w=V, epsilon=V), true, true),
+            (:difference, :pair_noise))
+        step!((:batch_precision,), rk(_svi_gather_slices, (:a, :onehot); a=A, onehot=M),
+            (:unit_precision, :reader))
+        step!((:stack, :unit_step), mapped(k(K.pair_stack, (:root, :precision, :lambda, :axis, :rate, :trust);
+            root=M, precision=M, lambda=T, axis=V, rate=T, trust=T), true, true, true, true, false, false),
+            (:batch_root, :batch_precision, :lambda, :axis, :unit_rate, :unit_trust))
+    end
     step!((:next_batch_mean, :next_batch_precision, :next_batch_root), mapped(k(K.dense_update,
         (:mean, :old_root, :stack, :gradient, :rate, :trust); mean=V, old_root=M, stack=M, gradient=V, rate=T, trust=T),
         true, true, true, true, true, false), (:batch_mean, :batch_root, :stack, :unit_local, :unit_step, :mean_trust))
@@ -245,12 +305,52 @@ function minibatch_svi_method(kernels; global_term::BlackBoxKernel, station_term
         (:batch_value, :next_entropy_sum, :logdet))
 
     inputs = (MINIBATCH_SVI_STATE..., MINIBATCH_SVI_DRAWS..., MINIBATCH_SVI_CONTROLS...)
+    centered && (inputs = (inputs..., MINIBATCH_SVI_CENTER_INPUTS...))
+    coupled && (inputs = (inputs..., :shift))
     graph = MethodGraph([Quantity(n) for n in unique((inputs..., names...))])
     method = MethodSpec(graph, Sequence(steps...))
     outputs = (:next_mean, :next_log_scale, :next_loading, :next_moment, :next_variance, :next_count,
         :next_clipped, :next_unit_mean, :next_unit_root, :next_unit_precision, :next_unit_entropy,
         :next_entropy_sum, :trace_value)
+    centered && (outputs = (outputs..., MINIBATCH_SVI_CENTER_OUTPUTS...))
+    coupled && (outputs = (outputs..., :unit_local))
     locals = Tuple(n for n in unique(names) if n ∉ inputs)
     (; method, program=resolve_method(method; valid=inputs, outputs, locals), inputs, outputs,
        shapes=(; globals=D, rank=r, unit_dimension=d, units=N, batch_size=B))
+end
+
+@kernel _svi_shifted_mean(mean, shift) = begin
+    result = mean .+ shift
+end
+
+@kernel _svi_center_cell(position, control, packed, location, log_scale) = begin
+    log_jacobian = (packed - control) * log_scale
+    value = packed * location + (position - control * location) * exp(log_jacobian)
+    result = (value, log_jacobian)
+end
+
+# The same BRM primitives used for the checkpoint histories and the
+# control-logit gradient through the target's change of coordinates.
+function _svi_auxiliary_source(K)
+    T, V, M = Float64, Vector{Float64}, Matrix{Float64}
+    specs = (
+        center_cell=(_svi_center_cell, (; position=T, control=T, packed=T, location=T, log_scale=T)),
+        centering_control=(K.centering_control, (; x=T)),
+        marginal_logsd=(K.marginal_logsd, (; log_scale=T, loading_row=V)),
+        dense_logsd=(K.dense_logsd, (; precision=M)),
+        coupling_noise=(K.coupling_noise, (; epsilon=V, columns=Vector{Int}, eta=V)),
+        coupled_mean=(K.coupled_mean, (; mean_rows=V, loading=M, noise=V)),
+        coupling_baseline=(K.coupling_baseline, (; value=T, gradient=V)),
+        coupling_direction=(K.coupling_direction, (; root=M, gradient=V)),
+        coupling_variances=(K.coupling_variances, (; root=M)),
+        coupling_row_update=(K.coupling_row_update, (; noise=V, updates=Int, direction=V, variance=V)),
+        coupling_metric=(K.coupling_metric, (; precision=M, direction=V)),
+        coupling_step=(K.coupling_step, (; loading=M, direction=V, noise=V, metric=T, rate=T, trust=T)),
+        unit_covariance=(K.unit_covariance, (; precision=M)),
+        running_average=(K.running_average, (; previous=V, current=V, count=Int)),
+        weighted_average=(K.weighted_average, (; previous=V, current=V, weight=T)))
+    kernels = map(specs) do (spec, types)
+        PureKernel(spec; have=keys(types), want=:result, types)
+    end
+    jax_kernels(kernels)
 end

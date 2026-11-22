@@ -1,10 +1,8 @@
 """Public exported-model adapter for the shared fit runner."""
 from dataclasses import dataclass
-import importlib.util
 import json
 from pathlib import Path
 import re
-import sys
 
 import jax
 import jax.numpy as jnp
@@ -13,21 +11,7 @@ import numpy as np
 from rkm_blackjax import make_adaptive_nuts
 from rkm_state import centering_state, fixed_state, quorum_thresholds
 from rkm_storage import file_digest, digest, canonical
-
-
-def load_module(path):
-    path = Path(path)
-    name = "rkm_export_" + file_digest(path)
-    if name not in sys.modules:
-        spec = importlib.util.spec_from_file_location(name, path)
-        module = importlib.util.module_from_spec(spec)
-        sys.modules[name] = module
-        try:
-            spec.loader.exec_module(module)
-        except BaseException:
-            del sys.modules[name]
-            raise
-    return sys.modules[name]
+from rkm_jax import load_module
 
 
 @dataclass(frozen=True)
