@@ -11,12 +11,32 @@ const RKM = ReactiveKernelMethods
 
 const _FIT_ID = "brm-fixed-hyper"
 
+# RKM's Python driver imports `treebars`, which ships in Treebars.jl's `python`
+# directory. When Treebars is installed in Julia's environment stack, that
+# directory joins `sys.path`; otherwise the Python must already import it.
+const _TREEBARS = Base.PkgId(Base.UUID("e1e568c4-3a56-40a4-95fa-9b9c6c16fccb"), "Treebars")
+function _treebars_python()
+    path = Base.locate_package(_TREEBARS)
+    path === nothing && return nothing
+    dir = joinpath(dirname(dirname(path)), "python")
+    isdir(dir) ? dir : nothing
+end
+
 # JAX, NumPy and RKM's Python helpers, with float64 enabled before any export
-# is loaded. RKM's `python` directory joins `sys.path` once.
+# is loaded. RKM's `python` directory (and Treebars') joins `sys.path` once.
 function _python()
     sys = pyimport("sys")
-    helpers = joinpath(pkgdir(RKM), "python")
-    pyconvert(Bool, pycontains(sys.path, helpers)) || sys.path.insert(0, helpers)
+    for dir in (joinpath(pkgdir(RKM), "python"), _treebars_python())
+        dir === nothing || pyconvert(Bool, pycontains(sys.path, dir)) || sys.path.insert(0, dir)
+    end
+    try
+        pyimport("treebars")
+    catch err
+        err isa PyException || rethrow()
+        throw(ArgumentError("device=:gpu: RKM's Python driver needs the `treebars` module. Add " *
+            "Treebars.jl to the Julia environment (its `python` directory is then found), or put " *
+            "Treebars.jl's `python` directory on PYTHONPATH. Python said: " * sprint(showerror, err)))
+    end
     jax = pyimport("jax")
     jax.config.update("jax_enable_x64", true)
     (; jax, np=pyimport("numpy"), json=pyimport("json"), bundle=pyimport("rkm_bundle"),
@@ -40,9 +60,21 @@ _py(x::AbstractDict) = pydict([string(k) => _py(v) for (k, v) in pairs(x)])
 _py(x::Union{Tuple,AbstractVector}) = pylist([_py(v) for v in x])
 _py(x::Symbol) = String(x)
 _py(x) = x
-_array(np, x::AbstractArray) = np.array(collect(x))
-_array(np, x) = x
-_inputs(np, data::NamedTuple) = pydict([String(k) => _array(np, v) for (k, v) in pairs(data)])
+# The model's data as `prepare_data` reads them and `rkm_fits.fingerprint`
+# hashes them: a dense numeric array as a NumPy copy, and anything else array-
+# or tuple-shaped (ragged rows, nested records) as a Python list of its
+# elements, encoded the same way, as the JSON export spells them.
+function _input(np, x)
+    x isa AbstractArray{<:Number} && return np.array(collect(x))
+    x isa AbstractArray{<:Union{AbstractString,Symbol}} && ndims(x) == 1 &&
+        return pylist([String(v) for v in x])
+    x isa Union{Tuple,AbstractVector} && return pylist([_input(np, v) for v in x])
+    x isa NamedTuple && return pydict([String(k) => _input(np, v) for (k, v) in pairs(x)])
+    x isa Symbol && return String(x)
+    x isa AbstractArray && throw(ArgumentError("device=:gpu: no Python encoding for model data of type $(typeof(x))"))
+    x
+end
+_inputs(np, data::NamedTuple) = pydict([String(k) => _input(np, v) for (k, v) in pairs(data)])
 
 _literal(x::AbstractFloat) = isfinite(x) ? repr(Float64(x)) : isnan(x) ? "float('nan')" : x > 0 ? "float('inf')" : "float('-inf')"
 

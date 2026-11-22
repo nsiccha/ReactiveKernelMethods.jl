@@ -7,8 +7,12 @@ A GPU sampler for BayesianRegressionModels' fixed-hyperparameter MCMC,
 It runs RKM's emitted WarmupHMC warm-up (`warmuphmc_method`) with its
 completion quorum through `rkm_fits.run_fits`, on the free coordinates of the
 problem, from the Julia process. Loading BayesianRegressionModels and
-PythonCall activates it; PythonCall must run a Python with JAX on the
-accelerator (`JULIA_CONDAPKG_BACKEND=Null`, `JULIA_PYTHONCALL_EXE`).
+PythonCall activates it. PythonCall must run a Python with JAX on the
+accelerator: start Julia with `JULIA_CONDAPKG_BACKEND=Null`,
+`JULIA_PYTHONCALL_EXE` set to that Python, and `JAX_PLATFORMS=cuda,cpu`.
+RKM's Python driver also imports `treebars`: install Treebars.jl in the
+Julia environment, whose `python` directory is then added to `sys.path`, or
+put that directory on `PYTHONPATH`.
 
 `settings` are `warmuphmc_prototype`'s keywords (`n_draws`, `segment_length`,
 `segment_evaluations`, ...). Every chain starts at the problem's `position`
