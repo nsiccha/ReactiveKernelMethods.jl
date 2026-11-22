@@ -27,7 +27,7 @@ export compile_state_transition
 export resolve_method, run_resolved, resolved_inputs, resolved_kernel_sites
 export reactive_nuts_method, reactive_nuts_state, reactive_nuts_prototypes,
        nuts_inputs, nuts_outputs, nuts_randomness, jax_nuts_source
-export WarmupHMCGPU
+export WarmupHMCGPU, minibatch_svi_method, MINIBATCH_SVI_STATE, MINIBATCH_SVI_DRAWS, MINIBATCH_SVI_CONTROLS
 export warmuphmc_method, warmuphmc_prototype, warmuphmc_state, warmuphmc_state_spec, warmuphmc_carried,
        warmuphmc_randomness, warmuphmc_replay_tapes, warmuphmc_halo, warmuphmc_centering,
        WARMUPHMC_PHASES, WARMUPHMC_DEFAULTS
@@ -64,6 +64,7 @@ include("nuts_state.jl")
 include("nuts_jax.jl")
 include("warmuphmc.jl")
 include("warmuphmc_gpu.jl")
+include("minibatch_svi.jl")
 include("sampler_transition.jl")
 include("kernel_transition.jl")
 include("sampler_authoring.jl")
