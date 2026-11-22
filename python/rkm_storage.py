@@ -8,9 +8,11 @@ the checkpoint. One writer owns an output directory at a time.
 from contextlib import contextmanager
 import fcntl
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 
 import jax
@@ -83,39 +85,90 @@ def _schema(tree):
     return dict(tree=str(structure), leaves=entries), arrays, structure
 
 
+def _save_arrays(stream, arrays):
+    arrays = {key: np.asarray(value) for key, value in arrays.items()}
+    for key, array in arrays.items():
+        if not key.isidentifier() or array.dtype.hasobject:
+            raise ValueError("blocks require identifier names and non-object arrays")
+    np.savez(stream, **arrays)
+
+
+def _load_arrays(source):
+    with np.load(source, allow_pickle=False) as archive:
+        return {key: archive[key] for key in archive.files}
+
+
 class Store:
     def __init__(self, directory):
         self.directory = Path(directory)
         self.directory.mkdir(parents=True, exist_ok=True)
 
-    def write_arrays(self, arrays):
-        arrays = {key: np.asarray(value) for key, value in arrays.items()}
-        for key, array in arrays.items():
-            if not key.isidentifier() or array.dtype.hasobject:
-                raise ValueError("blocks require identifier names and non-object arrays")
+    @contextmanager
+    def _temporary_block(self):
         fd, temporary = tempfile.mkstemp(prefix=".block-", dir=self.directory)
         try:
             with os.fdopen(fd, "wb") as stream:
-                np.savez(stream, **arrays)
-                stream.flush()
-                os.fsync(stream.fileno())
-            checksum = file_digest(temporary)
-            name = f"{checksum}.npz"
-            os.replace(temporary, self.directory / name)
-            _sync_directory(self.directory)
-            return dict(file=name, sha256=checksum, bytes=(self.directory / name).stat().st_size)
+                yield stream, Path(temporary)
         finally:
             Path(temporary).unlink(missing_ok=True)
 
+    def _publish(self, stream, temporary, name):
+        stream.flush()
+        os.fsync(stream.fileno())
+        os.replace(temporary, self.directory / name)
+        _sync_directory(self.directory)
+
+    def write_arrays(self, arrays):
+        with self._temporary_block() as (stream, temporary):
+            _save_arrays(stream, arrays)
+            stream.flush()
+            checksum = file_digest(temporary)
+            name = f"{checksum}.npz"
+            self._publish(stream, temporary, name)
+            return dict(file=name, sha256=checksum, bytes=stream.tell())
+
+    def write_round(self, blocks):
+        """Publish one round of (fit id, arrays) pairs and index its NPZ slices."""
+        references = {}
+        # The ordered, fixed-size slice digests identify the entire file.
+        round_hash = hashlib.sha256()
+        with self._temporary_block() as (stream, temporary):
+            for fit_id, arrays in blocks:
+                with io.BytesIO() as archive:
+                    _save_arrays(archive, arrays)
+                    with archive.getbuffer() as data:
+                        checksum = hashlib.sha256(data).digest()
+                        references[fit_id] = dict(offset=stream.tell(), bytes=len(data), sha256=checksum.hex())
+                        round_hash.update(checksum)
+                        stream.write(data)
+            if references:
+                name = f"{round_hash.hexdigest()}.npzpack"
+                self._publish(stream, temporary, name)
+                for reference in references.values():
+                    reference["file"] = name
+        return references
+
     def read_arrays(self, reference):
         name = reference["file"]
+        if "offset" in reference:
+            offset, size = reference["offset"], reference["bytes"]
+            if (not re.fullmatch(r"[0-9a-f]{64}\.npzpack", name)
+                    or type(offset) is not int or type(size) is not int or offset < 0 or size <= 0):
+                raise ValueError("invalid round block reference")
+            with (self.directory / name).open("rb") as stream:
+                if offset + size > os.fstat(stream.fileno()).st_size:
+                    raise ValueError(f"truncated round block: {name} at {offset}")
+                stream.seek(offset)
+                data = stream.read(size)
+            if len(data) != size or digest(data) != reference["sha256"]:
+                raise ValueError(f"checksum mismatch: {name} at {offset}")
+            return _load_arrays(io.BytesIO(data))
         if name != f"{reference['sha256']}.npz" or Path(name).name != name:
             raise ValueError("invalid block reference")
         path = self.directory / name
         if path.stat().st_size != reference["bytes"] or file_digest(path) != reference["sha256"]:
             raise ValueError(f"checksum mismatch: {name}")
-        with np.load(path, allow_pickle=False) as archive:
-            return {key: archive[key] for key in archive.files}
+        return _load_arrays(path)
 
     def checkpoint(self, carry):
         schema, arrays, _ = _schema(carry)

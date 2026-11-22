@@ -131,6 +131,36 @@ class LaneExecutables:
 BETWEEN = 8
 
 
+def _round_blocks(ids, indices, lane_fit, lane_chain, lanes_with, fields, big, verdicts):
+    """Yield one sparse round in the per-fit layout, in original chain order."""
+    by_fit = {}
+    for k, lane in enumerate(lanes_with):
+        by_fit.setdefault(lane_fit[lane], []).append((k, lane))
+    C = verdicts.shape[1]
+    _, d, width = big["draws"].shape
+    dtype = big["draws"].dtype
+    counts = fields["trace_count"]
+    for f, rows in by_fit.items():
+        block = dict(draws=np.zeros((C, d, width), dtype),
+                     log_density=np.zeros((C, width), dtype),
+                     prefix=np.zeros((C, width), dtype), divergent=np.zeros((C, width), bool),
+                     count=np.zeros(C, np.int64), epoch=np.zeros(C, np.int64), start=np.zeros(C, np.int64),
+                     transition_start=np.zeros(C, np.int64), phase_after_round=np.zeros(C, np.int64),
+                     verdict_before_judging=np.asarray(verdicts[f]).copy())
+        for k, l in rows:
+            c = lane_chain[l]
+            n = int(counts[l])
+            block["draws"][c, :, :n] = big["draws"][k][:, :n]
+            block["log_density"][c, :n] = big["log_densities"][k][:n]
+            block["prefix"][c, :n] = big["trace_prefix"][k][:n]
+            block["divergent"][c, :n] = big["trace_divergent"][k][:n]
+            for name in ("count", "epoch", "start", "transition_start"):
+                block[name][c] = fields["trace_" + name][l] if name != "count" else n
+            block["phase_after_round"][c] = fields["phase"][l]
+        indices[f].append(block)
+        yield ids[f], block
+
+
 def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, store, on_round=None):
     """Run every chain of `jobs` (one FitJob each) on at most `lanes` lanes.
 
@@ -218,29 +248,11 @@ def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, s
             big = jax.device_get({name: value[take][..., :width] for name, value in executables.read(
                 states, ("draws", "log_densities", "trace_prefix", "trace_divergent")).items()})
         timing["transfer"] += time.perf_counter() - t0
-        # Trace blocks in the existing per-fit format: one row per chain of the fit.
-        for f in np.unique(lane_fit[busy & (counts > 0)]) if width else []:
-            rows = [l for l in np.flatnonzero(busy & (lane_fit == f) & (counts > 0))]
-            d = big["draws"].shape[1]
-            block = dict(draws=np.zeros((C, d, width), bundle.dtype),
-                         log_density=np.zeros((C, width), bundle.dtype),
-                         prefix=np.zeros((C, width), bundle.dtype), divergent=np.zeros((C, width), bool),
-                         count=np.zeros(C, np.int64), epoch=np.zeros(C, np.int64), start=np.zeros(C, np.int64),
-                         transition_start=np.zeros(C, np.int64), phase_after_round=np.zeros(C, np.int64),
-                         verdict_before_judging=np.asarray(verdicts[f]).copy())
-            for l in rows:
-                c, k = lane_chain[l], int(np.flatnonzero(lanes_with == l)[0])
-                n = int(counts[l])
-                block["draws"][c, :, :n] = big["draws"][k][:, :n]
-                block["log_density"][c, :n] = big["log_densities"][k][:n]
-                block["prefix"][c, :n] = big["trace_prefix"][k][:n]
-                block["divergent"][c, :n] = big["trace_divergent"][k][:n]
-                for name in ("count", "epoch", "start", "transition_start"):
-                    block[name][c] = fields["trace_" + name][l] if name != "count" else n
-                block["phase_after_round"][c] = fields["phase"][l]
-            indices[f].append(block)
+        if width:
             t0 = time.perf_counter()
-            traces[ids[f]].append(store.write_arrays(block))
+            blocks = _round_blocks(ids, indices, lane_fit, lane_chain, lanes_with, fields, big, verdicts)
+            for fit_id, reference in store.write_round(blocks).items():
+                traces[fit_id].append(reference)
             timing["checkpoint"] += time.perf_counter() - t0
         # Batch-means endpoints of each lane's current epoch, then every fit's quorum.
         endpoints = np.zeros((L, 21), bundle.dtype)

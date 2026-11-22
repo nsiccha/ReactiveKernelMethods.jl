@@ -9,6 +9,10 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.14
+
+- WarmupHMC lane batches publish one trace file per round that produces draws. **Breaking:** consumers that opened a lane trace's `file` directly with NumPy must pass the fit's manifest reference to `Store(group_directory).read_arrays(reference)`. It reads and verifies the requested fit's block and also accepts existing standalone archives.
+
 ## 0.1.13
 
 - `export_brm_method` accepts a `checkpoint` named tuple to set the central-difference step and the absolute and relative tolerances for its four native gradient checks. The defaults are `step=1e-5`, `atol=1e-4` and `rtol=1e-4`. Exports record the settings alongside the directional slopes. A failed check reports the settings, both slopes of all four directions and, for each direction, the difference between the two at steps from `1e-2` to `1e-7`, so one failed export shows whether the disagreement is evaluation error of the density (it shrinks towards larger steps, as for an adaptive ODE solve) or an error in the gradient, and which settings fit.
