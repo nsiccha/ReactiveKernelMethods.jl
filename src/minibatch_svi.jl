@@ -6,40 +6,46 @@
 # or batch slots (`normals (d, d, B)`), so a slot is a column or a matrix slice
 # and `MappedKernel` maps BRM's per-unit kernels over the batch.
 
-@kernel _svi_gather_columns(a, index) = begin
-    result = a[:, index]
+# Gather and scatter by a one-hot matrix `onehot[n, k] = (index[k] == n) & mask[k]`:
+# a column of a matrix product then holds one nonzero term, so a distinct
+# index set gathers and scatters exactly, with no data-dependent indexing to
+# emit. (Non-finite factors would spread through the products; an iteration
+# with non-finite terms fails before it updates.)
+@kernel _svi_onehot(index, mask, n) = begin
+    result = Float64.((reshape(collect(1:n), n, 1) .== reshape(index, 1, length(index))) .&
+        reshape(mask, 1, length(mask)))
 end
-@kernel _svi_gather_slices(a, index) = begin
-    result = a[:, :, index]
+# Gathers read every slot, a padded one repeating a batch unit, so its terms stay
+# finite at weight zero; only the scatter is masked.
+@kernel _svi_index_onehot(index, n) = begin
+    result = Float64.(reshape(collect(1:n), n, 1) .== reshape(index, 1, length(index)))
 end
-# Scatter a batch's columns (slices) back; a slot whose `mask` is false (a
-# padded work-sampling slot) leaves its unit unchanged.
-@kernel _svi_scatter_columns(a, index, mask, values) = begin
-    result = copy(a)
-    for k in eachindex(index)
-        if mask[k]
-            result[:, index[k]] = values[:, k]
-        end
-    end
-    return result
+@kernel _svi_gather_columns(a, onehot) = begin
+    result = a * onehot
 end
-@kernel _svi_scatter_slices(a, index, mask, values) = begin
-    result = copy(a)
-    for k in eachindex(index)
-        if mask[k]
-            result[:, :, index[k]] = values[:, :, k]
-        end
-    end
-    return result
+@kernel _svi_gather_slices(a, onehot) = begin
+    d = size(a, 1)
+    result = reshape(reshape(a, d * size(a, 2), size(a, 3)) * onehot, d, size(a, 2), size(onehot, 2))
 end
-@kernel _svi_scatter_entries(a, index, mask, values) = begin
-    result = copy(a)
-    for k in eachindex(index)
-        if mask[k]
-            result[index[k]] = values[k]
-        end
-    end
-    return result
+@kernel _svi_gather_entries(a, onehot) = begin
+    result = transpose(onehot) * a
+end
+# A slot whose `mask` is false (a padded work-sampling slot) leaves its unit
+# unchanged: its one-hot column is zero.
+@kernel _svi_scatter_columns(a, onehot, values) = begin
+    untouched = 1 .- vec(sum(onehot; dims=2))
+    result = a .* reshape(untouched, 1, length(untouched)) .+ values * transpose(onehot)
+end
+@kernel _svi_scatter_slices(a, onehot, values) = begin
+    d = size(a, 1)
+    untouched = 1 .- vec(sum(onehot; dims=2))
+    flat = reshape(a, d * size(a, 2), size(a, 3)) .* reshape(untouched, 1, length(untouched)) .+
+        reshape(values, d * size(values, 2), size(values, 3)) * transpose(onehot)
+    result = reshape(flat, size(a))
+end
+@kernel _svi_scatter_entries(a, onehot, values) = begin
+    untouched = 1 .- vec(sum(onehot; dims=2))
+    result = a .* untouched .+ onehot * values
 end
 
 # One unit's terms on its orthogonal design, from the station terms at the d
@@ -105,9 +111,6 @@ end
 @kernel _svi_trace_value(value, entropy_sum, logdet) = begin
     result = value + entropy_sum + logdet / 2
 end
-@kernel _svi_gather_entries(a, index) = begin
-    result = a[index]
-end
 @kernel _svi_exp(x) = begin
     result = exp.(x)
 end
@@ -120,7 +123,7 @@ end
 const MINIBATCH_SVI_STATE = (:mean, :log_scale, :loading, :moment, :variance, :step_count,
     :clipped, :unit_mean, :unit_root, :unit_precision, :unit_entropy, :entropy_sum)
 const MINIBATCH_SVI_DRAWS = (:batch, :mask, :weights, :epsilon, :eta, :normals)
-const MINIBATCH_SVI_CONTROLS = (:rate, :unit_rate, :whiten, :rank_step, :positive, :sd_bound,
+const MINIBATCH_SVI_CONTROLS = (:units, :rate, :unit_rate, :whiten, :rank_step, :positive, :sd_bound,
     :beta1, :beta2, :clip_multiplier, :unit_trust, :mean_trust)
 
 """
@@ -161,8 +164,10 @@ function minibatch_svi_method(kernels; global_term::BlackBoxKernel, station_term
     step!((:g,), k(K.global_draw, (:mean, :log_scale, :loading, :epsilon, :eta);
         mean=V, log_scale=V, loading=M, epsilon=V, eta=V), (:mean, :log_scale, :loading, :epsilon, :eta))
     step!((:global_value, :global_gradient), global_term, (:g,))
-    step!((:batch_mean,), rk(_svi_gather_columns, (:a, :index); a=M, index=VI), (:unit_mean, :batch))
-    step!((:batch_root,), rk(_svi_gather_slices, (:a, :index); a=A, index=VI), (:unit_root, :batch))
+    step!((:onehot,), rk(_svi_onehot, (:index, :mask, :n); index=VI, mask=VB, n=I), (:batch, :mask, :units))
+    step!((:reader,), rk(_svi_index_onehot, (:index, :n); index=VI, n=I), (:batch, :units))
+    step!((:batch_mean,), rk(_svi_gather_columns, (:a, :onehot); a=M, onehot=M), (:unit_mean, :reader))
+    step!((:batch_root,), rk(_svi_gather_slices, (:a, :onehot); a=A, onehot=M), (:unit_root, :reader))
     step!((:design,), mapped(k(K.unit_design, (:normals,); normals=M), true), (:normals,))
     step!((:offsets,), mapped(k(K.unit_offset, (:root, :epsilon); root=M, epsilon=M), true, true),
         (:batch_root, :design))
@@ -223,18 +228,18 @@ function minibatch_svi_method(kernels; global_term::BlackBoxKernel, station_term
     step!((:next_batch_mean, :next_batch_precision, :next_batch_root), mapped(k(K.dense_update,
         (:mean, :old_root, :stack, :gradient, :rate, :trust); mean=V, old_root=M, stack=M, gradient=V, rate=T, trust=T),
         true, true, true, true, true, false), (:batch_mean, :batch_root, :stack, :unit_local, :unit_step, :mean_trust))
-    step!((:next_unit_mean,), rk(_svi_scatter_columns, (:a, :index, :mask, :values); a=M, index=VI, mask=VB, values=M),
-        (:unit_mean, :batch, :mask, :next_batch_mean))
-    step!((:next_unit_precision,), rk(_svi_scatter_slices, (:a, :index, :mask, :values); a=A, index=VI, mask=VB, values=A),
-        (:unit_precision, :batch, :mask, :next_batch_precision))
-    step!((:next_unit_root,), rk(_svi_scatter_slices, (:a, :index, :mask, :values); a=A, index=VI, mask=VB, values=A),
-        (:unit_root, :batch, :mask, :next_batch_root))
+    step!((:next_unit_mean,), rk(_svi_scatter_columns, (:a, :onehot, :values); a=M, onehot=M, values=M),
+        (:unit_mean, :onehot, :next_batch_mean))
+    step!((:next_unit_precision,), rk(_svi_scatter_slices, (:a, :onehot, :values); a=A, onehot=M, values=A),
+        (:unit_precision, :onehot, :next_batch_precision))
+    step!((:next_unit_root,), rk(_svi_scatter_slices, (:a, :onehot, :values); a=A, onehot=M, values=A),
+        (:unit_root, :onehot, :next_batch_root))
     step!((:new_entropy,), mapped(k(K.unit_entropy, (:root,); root=M), true), (:next_batch_root,))
-    step!((:old_entropy,), rk(_svi_gather_entries, (:a, :index); a=V, index=VI), (:unit_entropy, :batch))
+    step!((:old_entropy,), rk(_svi_gather_entries, (:a, :onehot); a=V, onehot=M), (:unit_entropy, :reader))
     step!((:next_entropy_sum,), rk(_svi_entropy_sum, (:entropy_sum, :old_entropy, :new_entropy, :mask);
         entropy_sum=T, old_entropy=V, new_entropy=V, mask=VB), (:entropy_sum, :old_entropy, :new_entropy, :mask))
-    step!((:next_unit_entropy,), rk(_svi_scatter_entries, (:a, :index, :mask, :values); a=V, index=VI, mask=VB, values=V),
-        (:unit_entropy, :batch, :mask, :new_entropy))
+    step!((:next_unit_entropy,), rk(_svi_scatter_entries, (:a, :onehot, :values); a=V, onehot=M, values=V),
+        (:unit_entropy, :onehot, :new_entropy))
     step!((:logdet,), k(K.global_logdet, (:log_scale, :loading); log_scale=V, loading=M), (:next_log_scale, :next_loading))
     step!((:trace_value,), rk(_svi_trace_value, (:value, :entropy_sum, :logdet); value=T, entropy_sum=T, logdet=T),
         (:batch_value, :next_entropy_sum, :logdet))
