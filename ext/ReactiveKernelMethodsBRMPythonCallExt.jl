@@ -72,6 +72,7 @@ _py(x) = x
 # or tuple-shaped (ragged rows, nested records) as a Python list of its
 # elements, encoded the same way, as the JSON export spells them.
 function _input(np, x)
+    x isa BRM.CA.CategoricalValue && return _input(np, BRM.CA.unwrap(x))
     x isa AbstractArray{<:Number} && return np.array(collect(x))
     x isa AbstractArray{<:Union{AbstractString,Symbol}} && ndims(x) == 1 &&
         return pylist([String(v) for v in x])
