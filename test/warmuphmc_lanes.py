@@ -55,6 +55,44 @@ def check_round_storage():
         assert not store.manifest()["complete"]
 
 
+def check_starts(bundle_dir, job):
+    # Compare the bundle's shared start to the same points supplied per chain,
+    # and check that callers choosing direct positions keep those values.
+    shared = WarmupHMCBundle(bundle_dir, chains=4, init="pathfinder_from_start")
+    prepared = shared.prepare(job.inputs)
+    points = np.tile(np.asarray(shared.metadata["start"], dtype=shared.dtype), (shared.chains, 1))
+    def initial(bundle, **values):
+        return bundle.initial_values(FitJob(job.fit_id, job.inputs, job.seed, values), prepared)
+
+    exported = initial(shared)
+    same_points = initial(shared, position=points)
+    np.testing.assert_allclose(same_points["position"], exported["position"], atol=1e-8)
+    np.testing.assert_allclose(same_points["inverse_mass"], exported["inverse_mass"], atol=1e-8)
+    assert not np.allclose(exported["position"], points)
+    assert not np.allclose(exported["inverse_mass"], 1)
+
+    points = points + np.arange(shared.chains)[:, None] + 1
+    default = WarmupHMCBundle(bundle_dir, chains=4)
+    from_points = initial(default, position=points)
+    overridden = initial(shared, position=points)
+    np.testing.assert_array_equal(from_points["position"], overridden["position"])
+    np.testing.assert_array_equal(from_points["inverse_mass"], overridden["inverse_mass"])
+    assert not np.allclose(from_points["position"], exported["position"])
+    metric = np.full_like(points, 2.5)
+    direct = initial(default, position=points, inverse_mass=metric)
+    np.testing.assert_array_equal(direct["position"], points)
+    np.testing.assert_array_equal(direct["inverse_mass"], metric)
+    metric_only = initial(shared, inverse_mass=metric)
+    np.testing.assert_array_equal(metric_only["position"], exported["position"])
+    np.testing.assert_array_equal(metric_only["inverse_mass"], metric)
+    direct = initial(WarmupHMCBundle(bundle_dir, init="start"), position=points)
+    np.testing.assert_array_equal(direct["position"], points)
+    np.testing.assert_array_equal(direct["inverse_mass"], np.ones_like(points))
+    points[1, 0] = np.nan
+    with np.testing.assert_raises_regex(ValueError, r"nonfinite .*chains \[2\]"):
+        initial(default, position=points)
+
+
 def main(bundle_dir, output):
     check_round_storage()
     bundle = WarmupHMCBundle(bundle_dir, chains=4, init="start")
@@ -64,6 +102,7 @@ def main(bundle_dir, output):
     rng = np.random.default_rng(5)
     jobs = [FitJob(fit_id=f"fit{i}", inputs=dict(scales=np.exp(rng.uniform(-2, 2, d))), seed=100 + i)
             for i in range(8)]
+    check_starts(bundle_dir, jobs[0])
     ledger = run_fits(bundle, jobs, output, batch_size=8, segment_draws=bundle.segment_length, lanes=12)
     attempts = ledger["attempts"]
     assert all(a["status"] == "complete" for a in attempts.values()), attempts

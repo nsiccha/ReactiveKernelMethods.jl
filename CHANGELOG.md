@@ -9,6 +9,11 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.18
+
+- `WarmupHMCBundle(..., init="pathfinder_from_start")` runs Pathfinder from the exported start for each chain. Both Pathfinder modes draw from the selected fit and use its covariance diagonal as the first metric. A supplied point must have finite density and gradient. If it yields no fit, Pathfinder retries with Gaussian jitter of standard deviation 0.05, then 1, then uses the supplied point with a unit metric. The default `init="pathfinder"` tries up to ten uniform starts when a random point is invalid or yields no fit.
+- **Breaking:** Under `init="pathfinder"`, giving only `FitJob.initial["position"]` now runs Pathfinder from each row. To start directly at those positions, select `init="start"` or also pass `inverse_mass` (ones for a unit metric).
+
 ## 0.1.17
 
 - A float32 `WarmupHMCBundle` can use `init="pathfinder"` (the default). BlackJAX's Pathfinder, run under the 64-bit mode a bundle switches on, evaluated the density at float64 points and returned a float64 draw, which a float32 model or centring map rejected (`TypeError: cond branches must have equal output types`). `rkm_warmuphmc.pathfinder_start` now casts every point BlackJAX hands the density to the bundle's dtype, and its start and metric come back in that dtype. The 64-bit mode stays on, as the emitted modules need it for their internal float64 and int64 arithmetic.
