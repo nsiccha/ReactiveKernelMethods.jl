@@ -26,14 +26,20 @@ function _centering_arrays(plan, ::Type{T}) where T
     ci = zeros(Int, n, terms)
     cv = zeros(T, n, terms)
     conditioning = zeros(Int, n, terms)
-    factors = zeros(Int, n, max(1, maximum(length(r.location.factors) for r in rows)))
+    # A location's further terms (coordinate, weight, log-scale coordinate or
+    # 0) and the earlier walk cells it reads, with their weights.
+    term_width = max(1, maximum(length(r.location.terms) for r in rows))
+    tc, tw, tl = zeros(Int, n, term_width), zeros(T, n, term_width), zeros(Int, n, term_width)
+    walk_width = max(1, maximum(length(r.location.walks) for r in rows))
+    wc, ww = zeros(Int, n, walk_width), zeros(T, n, walk_width)
     containers = zeros(Int, n, max(1, maximum(length(r.location.containers) for r in rows)))
     mixing = zeros(Int, n)
     stick = zeros(Int, n, width(:simplex))
     for (p, c) in enumerate(rows)
         all(q -> 1 <= q < p, c.conditioning) &&
-            all(q -> 1 <= q < p, c.location.containers) ||
-            throw(ArgumentError("conditioning and containing cells must precede cell $p"))
+            all(q -> 1 <= q < p, c.location.containers) &&
+            all(w -> 1 <= w.cell < p, c.location.walks) ||
+            throw(ArgumentError("conditioning, containing and walk cells must precede cell $p"))
         for (j, a) in enumerate(scales[p].linear)
             li[p, j], lw[p, j] = a.coordinate, a.weight
         end
@@ -60,13 +66,18 @@ function _centering_arrays(plan, ::Type{T}) where T
             end
             conditioning[p, j] = c.conditioning[j]
         end
-        factors[p, 1:length(c.location.factors)] .= c.location.factors
+        for (j, a) in enumerate(c.location.terms)
+            tc[p, j], tw[p, j], tl[p, j] = a.coordinate, a.weight, a.log_scale
+        end
+        for (j, a) in enumerate(c.location.walks)
+            wc[p, j], ww[p, j] = a.cell, a.weight
+        end
         containers[p, 1:length(c.location.containers)] .= c.location.containers
         mixing[p] = c.mixing
     end
     merge((; effect=Int[r.effect for r in rows],
        target=T[r.target for r in rows],
-       coefficient=Int[r.location.coefficient for r in rows], factors, containers,
+       coefficient=Int[r.location.coefficient for r in rows], tc, tw, tl, wc, ww, containers,
        constant=T[s.constant for s in scales], li, lw, ui, uw, uv, bi, bw, blo, bhi,
        si, sw, se, sn, stick, ci, cv, conditioning, mixing), _centering_spectral_arrays(rows, T))
 end
@@ -151,7 +162,7 @@ end
         base = _centering_cell_logscale(x, m, p)
         rest = one(eltype(x))
         location = _centering_field_location(x, m, p)
-        # Conditioning and containing effects are read in the model frame.
+        # Conditioning, containing and walk effects are read in the model frame.
         for j in axes(m.conditioning, 2)
             q = m.conditioning[p, j]
             if q > 0
@@ -166,10 +177,13 @@ end
         if m.coefficient[p] > 0
             location += x[m.coefficient[p]]
         end
-        for j in axes(m.factors, 2)
-            q = m.factors[p, j]
+        # Further terms are coordinates no cell rewrites, each by its weight
+        # and, where it names one, the exponential of a log-scale coordinate.
+        for j in axes(m.tc, 2)
+            q = m.tc[p, j]
             if q > 0
-                location += x[q]
+                factor = m.tl[p, j] > 0 ? exp(x[m.tl[p, j]]) : one(eltype(x))
+                location += m.tw[p, j] * factor * x[q]
             end
         end
         for j in axes(m.containers, 2)
@@ -177,6 +191,14 @@ end
             if q > 0
                 model_effect = inverse ? x[m.effect[q]] : y[m.effect[q]]
                 location += m.target[q] == 0 ? exp(log_scale[q]) * model_effect : model_effect
+            end
+        end
+        # A walk cell's effect is its scale times its compiled value.
+        for j in axes(m.wc, 2)
+            q = m.wc[p, j]
+            if q > 0
+                model_effect = inverse ? x[m.effect[q]] : y[m.effect[q]]
+                location += m.ww[p, j] * exp(log_scale[q]) * model_effect
             end
         end
         ls = base + log(rest) / 2
@@ -197,8 +219,10 @@ end
 
 Prepare native/JAX RK kernels from the plain `(; blocks, cells)` description
 returned by BRM's `adaptive_centering_cells`. Metadata is captured once.
-Cells of family `:ranef`, `:hsgp` (basis and level blocks), `:car` and `:cdar`
-are built; any other family raises an `ArgumentError` naming it.
+Cells of family `:ranef`, `:rw` (a zero-start walk's innovations), `:hsgp`
+(basis and level blocks), `:car` and `:cdar` are built; any other family raises
+an `ArgumentError` naming it. A random-effect location reads BRM 0.2.387's
+weighted `terms` and the walk cells in `walks`.
 Returns `map(position, control) -> (model_position, log_jacobian)`,
 `to_model`, `log_jacobian`, `from_model`, `geometry(model_position) -> (location, log_scale)`,
 and the effect `indices` in control order. Kernels are invoked with

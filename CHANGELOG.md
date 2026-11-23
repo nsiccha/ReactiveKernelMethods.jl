@@ -9,6 +9,11 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.18
+
+- `centering_kernels` and `brm_centering_kernels` read BayesianRegressionModels 0.2.387's public centring rows. A random-effect cell's location adds each entry of `location.terms` as `weight * x[coordinate]`, times `exp(x[log_scale])` when the entry names a log-scale coordinate, and the effect `scale * value` of each earlier walk cell in `location.walks`, by its weight. The innovation cells of a zero-start `rw(...)` walk (`family = :rw`) map like random-effect cells. **Breaking:** the rows of BayesianRegressionModels before 0.2.387, whose locations list `factors`, are no longer read; the compatibility floor is now 0.2.387 (was 0.2.332).
+- `test/warmuphmc_ode_bundle.jl` and `test/warmuphmc_ode_bundle.py` check that a Float32 warmuphmc bundle of a model with an `rk_ode_rk45_tol` solve evaluates its density and gradient in float32 with JAX's 64-bit mode on and agrees with the Float64 bundle.
+
 ## 0.1.17
 
 - A float32 `WarmupHMCBundle` can use `init="pathfinder"` (the default). BlackJAX's Pathfinder, run under the 64-bit mode a bundle switches on, evaluated the density at float64 points and returned a float64 draw, which a float32 model or centring map rejected (`TypeError: cond branches must have equal output types`). `rkm_warmuphmc.pathfinder_start` now casts every point BlackJAX hands the density to the bundle's dtype, and its start and metric come back in that dtype. The 64-bit mode stays on, as the emitted modules need it for their internal float64 and int64 arithmetic.

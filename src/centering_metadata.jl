@@ -1,7 +1,7 @@
 # Normalize the public BRM rows on the host. Numerical transformations stay
 # in the RK kernels; no BRM implementation types or private functions enter.
 _centering_empty_scale() = (; constant=0.0, linear=[], unit=[], simplex=[], bounded=[])
-_centering_empty_location() = (; coefficient=0, factors=Int[], containers=Int[])
+_centering_empty_location() = (; coefficient=0, terms=[], containers=Int[], walks=[])
 _centering_known(value) = (; coordinate=0, lower=value, upper=value)
 
 # Every family fills the same row; a field a family does not use keeps the
@@ -24,6 +24,10 @@ function _centering_row(c, b, ::Val{:ranef})
         conditioning=c.conditioning, correlation=b.correlation,
         mixing=isempty(b.mixing) ? 0 : b.mixing[c.level_index]))
 end
+
+# A zero-start `rw` walk's innovation cell has a random-effect cell's fields:
+# one term, the walk's SD as its log scale, target 0 and an empty location.
+_centering_row(c, b, ::Val{:rw}) = _centering_row(c, b, Val(:ranef))
 
 _centering_spectrum(::Val{:exp_quad}) = 1
 _centering_spectrum(::Val{:periodic}) = 2

@@ -1,7 +1,7 @@
 name = "ReactiveKernelMethods"
 uuid = "5337a054-8c84-4baa-b1c0-323172177eff"
 authors = ["Nikolas Siccha <nikolassiccha@gmail.com>"]
-version = "0.1.17"
+version = "0.1.18"
 
 [deps]
 LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
@@ -17,7 +17,7 @@ MutatingFunctions = {url = "https://github.com/nsiccha/MutatingFunctions.jl.git"
 ReactiveKernels = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "7f387b534a1ada37b879569a9c6675eb6be39ce6"}
 
 [compat]
-BayesianRegressionModels = "0.2.332"
+BayesianRegressionModels = "0.2.387"
 LinearAlgebra = "1"
 LogDensityProblems = "2"
 MutatingFunctions = "0.1"

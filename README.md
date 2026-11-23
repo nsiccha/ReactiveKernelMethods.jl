@@ -383,6 +383,13 @@ they also include every other cell family an RKBRMI's rows describe:
 - Areal `car` fields (conditional autoregressive, `:icar` and `:bym2`) and
   `cdar` walks (per-group stationary AR(1) deviations), under `fields = true`.
 
+From 0.1.18 (BRM 0.2.387 or newer) a random-effect cell's location also reads
+BRM's weighted terms: a factor level, covariates projected on the level's own
+design, and a sum-to-zero `rw(...)` walk's path scaled by its SD. It reads the
+effects of the walk cells it lies on too: a zero-start `rw(...)` walk's
+innovations are cells of their own (`family = :rw`), mapped before the
+random-effect cells.
+
 Coordinates that BRM does not adapt pass through unchanged. This does not
 extend the BRM wrapper's coverage to new model families.
 
