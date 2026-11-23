@@ -51,8 +51,57 @@ def float32_under_x64():
     print(f"float32 under x64: starts and metrics float32, median |log(metric / variance)| {np.median(np.abs(ratio)):.2f}")
 
 
+
+def retries_nonfinite_starts():
+    """The first successful uniform try is preserved; failed starts get fresh draws."""
+    def logdensity(q):
+        return jnp.where(jnp.all(jnp.abs(q) < 1.5), -q @ q / 2, -jnp.inf)
+
+    keys = jax.random.split(jax.random.key(17), 16)
+    def run(tries):
+        one = lambda key: pathfinder_start(key, logdensity, 3, jnp.float64, tries=tries)
+        return jax.device_get(jax.jit(jax.vmap(one))(keys))
+    first_position, first_metric, first = run(1)
+    position, metric, usable = run(10)
+    assert first.any() and not first.all()
+    assert usable.all() and np.isfinite(jax.vmap(logdensity)(position)).all()
+    np.testing.assert_array_equal(position[first], first_position[first])
+    np.testing.assert_array_equal(metric[first], first_metric[first])
+    assert (metric > 0).all()
+    print(f"uniform retries: {int((~first).sum())} of 16 need a fresh start; all 16 fit")
+
+
+def given_points():
+    # This target excludes the uniform box. At x = 8 its density is finite
+    # but its gradient is infinite. Its mode at x = 10 needs a jittered fit.
+    def logdensity(q):
+        x = jnp.sqrt(q[0] - 8)
+        return -(x - jnp.sqrt(2.0)) ** 2 - (2 * q[1]) ** 2
+
+    key = jax.random.key(57)
+    starting_points = jnp.array([[11., 1.], [10., 0.], [7., 1.], [8., 0.]])
+    run = jax.jit(jax.vmap(lambda q: pathfinder_start(key, logdensity, 2, q.dtype, start=q)))
+    position, metric, usable = jax.device_get(run(starting_points))
+    np.testing.assert_array_equal(usable, [True, True, False, False])
+    assert np.isfinite(jax.vmap(logdensity)(position[:2])).all()
+    assert (metric[:2] > 0).all()
+    for i in (0, 1):
+        assert not np.allclose(position[i], starting_points[i])
+        # Selecting the first L-BFGS iterate can legitimately give a unit metric.
+
+    # No jitter can produce a fit on a constant target.
+    start = jnp.array([4., 5.])
+    position, metric, usable = pathfinder_start(key, lambda q: jnp.array(0.), 2, start.dtype, start=start)
+    assert usable
+    np.testing.assert_array_equal(position, start)
+    np.testing.assert_array_equal(metric, np.ones(2))
+    print("given points: regular and stationary points fit; invalid density and gradient refused; flat target uses unit metric")
+
+
 def main(path=None):
     float32_under_x64()
+    retries_nonfinite_starts()
+    given_points()
     rng = np.random.default_rng(3)
     record = []
     for d, rho in ((6, 0.0), (20, 0.5)):

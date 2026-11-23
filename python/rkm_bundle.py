@@ -178,16 +178,18 @@ class WarmupHMCBundle:
     lane; a round streams at most ``segment_length`` draws per chain.
     ``init="pathfinder"`` (WarmupHMC's default) starts each chain at a draw of
     Pathfinder from a ``Uniform(-2, 2)`` start, with the diagonal of its
-    covariance as the first metric; ``init="start"`` starts every chain at the
-    exported start with a unit metric. Explicit ``FitJob.initial`` values
-    (``position``, ``inverse_mass``) override either. Centring controls, when
-    the model has cells, stay at ``initial_control``.
+    covariance as the first metric. ``init="pathfinder_from_start"`` runs
+    Pathfinder from the exported start. In either mode a per-chain
+    ``FitJob.initial["position"]`` gives Pathfinder its starting points.
+    Supply both position and inverse_mass to use them directly, or choose
+    ``init="start"`` for a direct start with a default unit metric. Centring
+    controls, when the model has cells, stay at ``initial_control``.
     """
     kind = "warmuphmc"
 
     def __init__(self, directory, *, chains=4, min_completed=None, init="pathfinder",
                  initial_control=0.0, thresholds=(10.0, 0.1, 25.0)):
-        if chains < 1 or init not in ("pathfinder", "start"):
+        if chains < 1 or init not in ("pathfinder", "pathfinder_from_start", "start"):
             raise ValueError("invalid fit settings")
         self.directory = Path(directory)
         self.metadata = json.loads((self.directory / "export.json").read_text())
@@ -219,7 +221,7 @@ class WarmupHMCBundle:
         self.module = load_module(self.directory / "method.py")
         self.maps = load_module(self.directory / "centering.py") if self.n_cells else None
         self.executables = {}
-        self._starts = {}
+        self._starts = jax.jit(self._pathfinder_starts)
 
     @property
     def identity(self):
@@ -248,40 +250,62 @@ class WarmupHMCBundle:
             return jax.value_and_grad(logdensity)(position, control)
         return self.module.bind(value_and_gradient=value_and_gradient)
 
+    def _pathfinder_starts(self, prepared, keys, points, control):
+        from rkm_warmuphmc import _pathfinder_start
+        logdensity = self.logdensity(prepared)
+        def one(key, point):
+            return _pathfinder_start(key, lambda q: logdensity(q, control), len(self.coordinates),
+                                     self.dtype, start=point)
+        # One shared point (d,) and control give one deterministic L-BFGS path.
+        # Per-chain points (chains, d) map that path too.
+        axis = 0 if points is not None and points.ndim == 2 else None
+        return jax.vmap(one, in_axes=(0, axis))(keys, points)
+
     def initial_values(self, job, prepared):
         from rkm_fits import fit_key
-        from rkm_warmuphmc import pathfinder_start
         c, d = self.chains, len(self.coordinates)
         control = np.full((c, self.n_cells), self.settings["initial_control"], dtype=self.dtype)
-        if self.settings["init"] == "pathfinder" and not (job.initial and "position" in job.initial):
-            if d not in self._starts:
-                logdensity = self.logdensity
-                def starts(prepared, keys, control):
-                    def one(key, control):
-                        density = lambda q: logdensity(prepared)(q, control)
-                        return pathfinder_start(key, density, d, self.dtype)
-                    return jax.vmap(one)(keys, control)
-                self._starts[d] = jax.jit(starts)
-            keys = jnp.stack([fit_key(job.seed, job.fit_id, i, "initialization") for i in range(c)])
-            position, inverse_mass, usable = jax.device_get(self._starts[d](prepared, keys, control))
-            if not np.all(usable):
-                raise ValueError(f"Pathfinder found no finite start for chains {np.flatnonzero(~usable) + 1}")
-        else:
-            start = np.asarray(self.metadata["start"], dtype=self.dtype)
-            position = np.broadcast_to(start, (c, d)).copy()
-            inverse_mass = np.ones((c, d), dtype=self.dtype)
-        initial = dict(position=np.asarray(position, dtype=self.dtype),
-                       inverse_mass=np.asarray(inverse_mass, dtype=self.dtype), control=control)
+        given = {}
         for name, value in (job.initial or {}).items():
             if name not in ("position", "inverse_mass"):
                 raise ValueError("initial values contain unsupported state; exact resume uses checkpoints")
             array = np.asarray(value, dtype=self.dtype)
-            if array.shape != initial[name].shape:
-                raise ValueError(f"initial {name} has shape {array.shape}; expected {initial[name].shape}")
-            initial[name] = array.copy()
-        if not all(np.all(np.isfinite(a)) for a in initial.values()) or np.any(initial["inverse_mass"] <= 0):
-            raise ValueError("initial positions must be finite and inverse masses positive")
-        return initial
+            if array.shape != (c, d):
+                raise ValueError(f"initial {name} has shape {array.shape}; expected {(c, d)}")
+            given[name] = array.copy()
+
+        mode = self.settings["init"]
+        position = given.get("position")
+        inverse_mass = given.get("inverse_mass")
+        if inverse_mass is not None and not np.all(np.isfinite(inverse_mass) & (inverse_mass > 0)):
+            raise ValueError("initial inverse masses must be finite and positive")
+        if not np.all(np.isfinite(control)):
+            raise ValueError("initial centring control must be finite")
+        direct = mode == "start" or (position is not None and inverse_mass is not None)
+        if position is None and mode in ("start", "pathfinder_from_start"):
+            position = np.asarray(self.metadata["start"], dtype=self.dtype)
+            if position.shape != (d,):
+                raise ValueError("exported start must match the coordinate layout")
+
+        if direct:
+            if position.ndim == 1:
+                position = np.broadcast_to(position, (c, d)).copy()
+            if not np.all(np.isfinite(position)):
+                raise ValueError("initial positions must be finite")
+            if inverse_mass is None:
+                inverse_mass = np.ones((c, d), dtype=self.dtype)
+        else:
+            keys = jnp.stack([fit_key(job.seed, job.fit_id, i, "initialization") for i in range(c)])
+            position, metric, usable, valid = jax.device_get(
+                self._starts(prepared, keys, position, control[0]))
+            if not np.all(valid):
+                raise ValueError("Pathfinder start has nonfinite position, density or gradient for chains "
+                                 f"{np.flatnonzero(~valid) + 1}")
+            if not np.all(usable):
+                raise ValueError(f"Pathfinder found no finite start for chains {np.flatnonzero(~usable) + 1}")
+            if inverse_mass is None:
+                inverse_mass = metric
+        return dict(position=position, inverse_mass=inverse_mass, control=control)
 
     def template(self, prepared, segment_draws):
         from rkm_warmuphmc import warmuphmc_state
