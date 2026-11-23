@@ -340,11 +340,15 @@ exports BRM models with or without centring cells, and `run_fits` runs a
 `WarmupHMCBundle`'s chains on refilled lanes (`python/rkm_lanes.py`).
 
 WarmupHMC's halo is a ring of the last `recording_target` (1000) picked
-leaves: two `recording_target × d` matrices per chain, 19 MB at d = 1,205 in
-Float64. `warmuphmc_prototype(...; halo=:online)` stores no rows. It keeps
-running sums of the leaves picked in the current window, restarted at every
-window end, which picks the same leaves and differs from WarmupHMC only when
-a window picks more or fewer than `recording_target` of them.
+leaves: two `recording_target × d` matrices per chain, 19 MB at d = 1,205 and
+47 MB at d = 3,075 in Float64. The method's default halo (`halo=:online`)
+stores no rows. It keeps running sums of the leaves picked in the current
+window, restarted at every window end, which picks the same leaves and differs
+from WarmupHMC only when a window picks more or fewer than `recording_target`
+of them. A chain's state then stays O(d): 5.1 MB at d = 3,075 with 128-draw
+trace segments, so the card's memory does not set a batch's lane count.
+`halo=:ring` keeps WarmupHMC's ring, which `centering=:adapt` needs and
+selects by default.
 
 With centring cells, `warmuphmc_prototype(...; centering=:adapt, indices)`
 adapts their controls as WarmupHMC does (`nonlinear_adapt = true`), from every

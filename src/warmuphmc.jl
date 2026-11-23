@@ -582,11 +582,13 @@ setting not given. One quorum round is `segment_evaluations` gradient
 evaluations of every chain; `segment_length` draws bound a round's streamed
 trace (a chain waits for the next round rather than overfill it).
 
-`halo=:ring` keeps WarmupHMC's halo: the last `recording_target` picked leaves,
-two `recording_target × dimension` matrices per chain. `halo=:online` keeps no
-rows: running sums of the leaves picked in the current window, which restart
-at every window end. It picks the same leaves; the statistics differ from
-WarmupHMC's only when a window picks more or fewer than `recording_target`.
+`halo=:online` keeps no halo rows: running sums of the leaves picked in the
+current window, which restart at every window end, so a chain's state stays
+O(dimension). `halo=:ring` keeps WarmupHMC's halo: the last `recording_target`
+picked leaves, two `recording_target × dimension` matrices per chain. Both pick
+the same leaves; the statistics differ from WarmupHMC's only when a window picks
+more or fewer than `recording_target`. The default is `:online`, and `:ring`
+under `centering=:adapt`, which moves the halo's rows into a new centring frame.
 """
 function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, key=UInt64(0),
         chain_key=key,
@@ -600,8 +602,9 @@ function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, 
         max_divergent_fraction=WARMUPHMC_DEFAULTS.max_divergent_fraction,
         max_windows=WARMUPHMC_DEFAULTS.max_windows,
         segment_evaluations=WARMUPHMC_DEFAULTS.segment_evaluations,
-        segment_length=WARMUPHMC_DEFAULTS.segment_length, halo::Symbol=:ring,
-        centering::Symbol=:fixed, indices=Int[], record_leaves::Bool=false) where {T<:AbstractFloat}
+        segment_length=WARMUPHMC_DEFAULTS.segment_length, centering::Symbol=:fixed,
+        halo::Symbol=(centering === :adapt ? :ring : :online),
+        indices=Int[], record_leaves::Bool=false) where {T<:AbstractFloat}
     d = Int(dimension)
     d > 0 || throw(ArgumentError("the warm-up needs a nonempty position"))
     length(position) == d && length(inverse_mass) == d || throw(DimensionMismatch("position and inverse_mass"))

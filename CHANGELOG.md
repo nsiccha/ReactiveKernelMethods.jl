@@ -9,6 +9,10 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.16
+
+- `warmuphmc_prototype`'s halo is online by default (`halo=:online`: running sums of the picked leaves, no halo rows), and WarmupHMC's ring (`halo=:ring`) only under `centering=:adapt`, which moves the ring's rows into a new centring frame. A lane's state is then O(d): at d = 3,075 it is 5.1 MB with 128-draw trace segments where the ring's two `recording_target × d` matrices made it 52 MB, which held a 216-lane batch off an 8 GB card. `export_brm_method(...; kind=:warmuphmc)` follows the same default and records the halo in `export.json["settings"]`. Pass `halo=:ring` to keep WarmupHMC's ring at fixed centring. Existing exports are unchanged; a new export without `halo` draws differently for a given seed than the same export under 0.1.14.
+
 ## 0.1.15
 
 - BayesianRegressionModels' explicit GPU fits run from the Julia process. With BayesianRegressionModels and PythonCall loaded, the new extension `ReactiveKernelMethodsBRMPythonCallExt` runs RKM's emitted JAX programs in the Python that PythonCall hosts. PythonCall is a new weak dependency (`PythonCall = "0.9"`). The extension defines BRM's two device hooks when the loaded BRM has them, and the returned `execution` names the device and reports compilation, computation and transfer seconds.

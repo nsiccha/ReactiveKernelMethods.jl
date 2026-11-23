@@ -266,7 +266,8 @@ Write `model.py`, `method.py`, `export.json` and, for centring, `centering.py`
 to `dir`. `kind = :warmuphmc` exports WarmupHMC's warm-up (`warmuphmc_method`)
 at fixed centring controls, for a model with or without centring cells; its
 `warmuphmc = (; n_draws, segment_length, ...)` settings go to
-`warmuphmc_prototype`. `float_type` sets the precision of the emitted model, kernels and
+`warmuphmc_prototype`, whose halo is online (no halo rows) unless the settings
+ask for `centering=:adapt` or `halo=:ring`. `float_type` sets the precision of the emitted model, kernels and
 method (`export.json["dtype"]`); the native reference checkpoint stays Float64.
 `checkpoint=(; step=1e-5, atol=1e-4, rtol=1e-4)` sets the central-difference
 step and slope tolerances for the four directional gradient checks. Supply
