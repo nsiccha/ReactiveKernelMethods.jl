@@ -22,7 +22,37 @@ import numpy as np
 from rkm_warmuphmc import pathfinder_start
 
 
+def float32_under_x64():
+    """A float32 start under the x64 mode a bundle switches on stays float32.
+
+    The density mirrors an emitted centring map: a ``lax.cond`` whose arms are
+    a float32 constant and a value computed from the position, so a float64
+    position fails to trace (snag ``float32-bundle-p-10361cfb``). Emitted
+    modules also compute internally in float64 (RK's Bessel functions), so the
+    density must still run under x64.
+    """
+    assert jax.config.jax_enable_x64
+    lower = jnp.float32(-1)
+    precision = jnp.asarray(np.diag(np.exp(np.linspace(-1, 1, 5))), jnp.float32)
+
+    def logdensity(q):
+        assert q.dtype == jnp.float32, q.dtype
+        assert jnp.asarray(q[0], jnp.float64).dtype == jnp.float64, "the density ran without x64"
+        shift = jax.lax.cond(q[0] > 10, lambda: lower, lambda: lower + jnp.exp(-q[1]) * 0)
+        return -q @ precision @ q / 2 + shift
+
+    keys = jax.random.split(jax.random.key(5), 8)
+    position, squared, usable = jax.jit(jax.vmap(lambda k: pathfinder_start(k, logdensity, 5, jnp.float32)))(keys)
+    assert jax.config.jax_enable_x64
+    assert position.dtype == squared.dtype == jnp.float32, (position.dtype, squared.dtype)
+    assert np.asarray(usable).all() and np.isfinite(np.asarray(position)).all()
+    ratio = np.log(np.asarray(squared) / (1 / np.diag(np.asarray(precision))))
+    assert np.median(np.abs(ratio)) < 1, ratio
+    print(f"float32 under x64: starts and metrics float32, median |log(metric / variance)| {np.median(np.abs(ratio)):.2f}")
+
+
 def main(path=None):
+    float32_under_x64()
     rng = np.random.default_rng(3)
     record = []
     for d, rho in ((6, 0.0), (20, 0.5)):

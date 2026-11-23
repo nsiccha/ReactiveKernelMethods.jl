@@ -40,17 +40,27 @@ def pathfinder_start(key, logdensity, dimension, dtype, *, init_radius=2.0, maxi
     the diagonal of the fit's covariance, WarmupHMC's first diagonal metric
     (``_initial_diagonal_scale``), plus whether the start is finite.
     The line search is BlackJAX's, not Pathfinder.jl's Hager-Zhang search.
+
+    The log density only ever sees ``dtype`` positions, under the caller's
+    x64 setting. Under x64 BlackJAX builds part of the fit in float64 (its
+    ELBO draws and ``sample``), which a float32 model rejects, so every point
+    is cast at the density. The x64 mode itself stays on: emitted modules
+    request float64 and int64 internally (special functions, indices).
     """
     from blackjax.vi import pathfinder
 
+    def density(q):
+        return logdensity(jnp.asarray(q, dtype))
+
     start_key, fit_key, draw_key = jax.random.split(key, 3)
     start = jax.random.uniform(start_key, (dimension,), dtype, -init_radius, init_radius)
-    fit, _ = pathfinder.approximate(fit_key, logdensity, start, num_samples=ndraws_elbo,
+    fit, _ = pathfinder.approximate(fit_key, density, start, num_samples=ndraws_elbo,
                                     maxiter=maxiter, maxcor=history_length)
 
     def draw(i):
         position, _ = pathfinder.sample(jax.random.fold_in(draw_key, i), fit)
-        return position, jnp.isfinite(logdensity(position))
+        position = jnp.asarray(position, dtype)
+        return position, jnp.isfinite(density(position))
 
     def redraw(carry):
         i, position, finite = carry
@@ -62,7 +72,7 @@ def pathfinder_start(key, logdensity, dimension, dtype, *, init_radius=2.0, maxi
         lambda c: jnp.logical_and(~c[2], c[0] < redraws + 1), redraw, (1, first, finite))
     position = jnp.where(finite, position, fit.position).astype(dtype)
     squared_scale = _diagonal_covariance(fit).astype(dtype)
-    usable = jnp.all(jnp.isfinite(squared_scale) & (squared_scale > 0)) & jnp.isfinite(logdensity(position))
+    usable = jnp.all(jnp.isfinite(squared_scale) & (squared_scale > 0)) & jnp.isfinite(density(position))
     return position, squared_scale, usable
 
 
