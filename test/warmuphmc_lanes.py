@@ -1,6 +1,7 @@
 """run_fits with a warmuphmc bundle on fewer lanes than chains: refill and quorums.
 
 Usage: python test/warmuphmc_lanes.py <bundle from test/warmuphmc_bundle.jl> <new output>
+       python test/warmuphmc_lanes.py <bundles from test/warmuphmc_bundle.jl DIR precision>
 
 Eight Gaussian fits with different scales, four chains each, run on 12 lanes:
 every fit must settle its quorum, chains must be refilled onto released lanes,
@@ -15,11 +16,43 @@ from unittest.mock import patch
 import jax
 
 jax.config.update("jax_enable_x64", True)
+import jax.numpy as jnp
 import numpy as np
 
 from rkm_bundle import FitJob, WarmupHMCBundle
 from rkm_fits import run_fits
+from rkm_lanes import LaneExecutables
 from rkm_storage import Store
+
+
+def check_lane_precision(directory):
+    """Compile and execute the first batched round with x64 on in all four exports."""
+    print("lane precision on", jax.devices())
+    for dtype in (np.float32, np.float64):
+        for halo in ("ring", "online"):
+            path = Path(directory) / f"{dtype.__name__.capitalize()}-{halo}"
+            bundle = WarmupHMCBundle(path, chains=2, init="start")
+            assert jax.config.jax_enable_x64
+            assert bundle.dtype == dtype and bundle.settings["method"]["halo"] == halo
+            job = FitJob("gaussian", {"scales": [1.0, 1.5]}, seed=13)
+            prepared = bundle.prepare(job.inputs)
+            stacked = jax.tree.map(lambda x: jnp.expand_dims(x, 0), prepared)
+            lane_fit = jnp.zeros(2, dtype=jnp.int32)
+            lanes = LaneExecutables(bundle, bundle.segment_length)
+            template = bundle.template(prepared, bundle.segment_length)
+            states = jax.tree.map(lambda x: jnp.stack([x, x]), template)
+            keys = jax.random.split(jax.random.key(job.seed), bundle.chains)
+            states = lanes.start(stacked, states, jnp.ones(2, dtype=bool), lane_fit,
+                                 bundle.initial_values(job, prepared), keys)
+            args = (stacked, lane_fit, states, jnp.asarray(bundle.segment_evaluations))
+            run = lanes.run.lower(*args).compile()
+            fields = jax.device_get(lanes.read(run(*args),
+                ("evaluations", "in_transition", "n_states", "halo_size", "halo_sum_q")))
+            evaluations = fields["evaluations"] + np.where(fields["in_transition"], fields["n_states"], 0)
+            assert np.all(evaluations == bundle.segment_evaluations), fields
+            assert np.all(fields["halo_size"] > 0), fields
+            assert fields["halo_sum_q"].dtype == dtype and np.isfinite(fields["halo_sum_q"]).all()
+            print(path.name, "evaluations", evaluations, "halo size", fields["halo_size"])
 
 
 def check_round_storage():
@@ -172,4 +205,7 @@ def centring(bundle, output):
 
 
 if __name__ == "__main__":
-    main(*sys.argv[1:])
+    if len(sys.argv) == 2:
+        check_lane_precision(sys.argv[1])
+    else:
+        main(*sys.argv[1:])

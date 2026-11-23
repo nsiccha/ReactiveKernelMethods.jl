@@ -97,6 +97,10 @@ end
     searching = (phase == 2) & !crossed & (search_iterations < max_search_iterations)
     mass = stream_mass(sample_moments, density_sum, draw_index, mass_prefix, mass_prefix_count)
     summary = summarize(phase, step_size, sampling_divergences, draw_index, mass)
+    # The keyed draw is a derived quantity. Only its decision needs to survive
+    # a leaf visit, and the comparison uses the chain's floating-point type.
+    halo_draw = halo_uniform(key, n_states)
+    pick_halo_leaf = oftype(step_size, halo_draw) <= one(step_size) / (thin - halo_inner)
 
     # WarmupHMC's halo recorder (`record!` with `LimitedRecorder2`): one good
     # leaf drawn uniformly per block of `thin` leaf visits, into a ring of
@@ -118,7 +122,7 @@ end
             halo_block_q = point.position
             halo_block_g = point.gradient
             halo_written = true
-            halo_triggered = halo_uniform(key, n_states) <= 1 / (thin - halo_inner)
+            halo_triggered = pick_halo_leaf
         end
         halo_inner += 1
         if halo_inner == thin
@@ -166,7 +170,7 @@ end
         if write
             halo_written = true
             halo_size = max(halo_size, slot)
-            halo_triggered = halo_uniform(key, n_states) <= 1 / (thin - halo_inner)
+            halo_triggered = pick_halo_leaf
         end
         halo_inner += 1
         if halo_inner == thin
