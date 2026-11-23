@@ -409,9 +409,13 @@ def bind(**bindings):
         jax.config.update("jax_enable_x64", True)
 
 
+        def _rk_softplus(x):
+            return jax.nn.softplus(x)
+
+
         def _log1p_of(x: ArrayLike) -> jax.Array:
             """Compute `_rk_log1p_of` from its authored source."""
-            return jax.nn.softplus(jnp.asarray(x, dtype=jnp.float64))
+            return _rk_softplus(jnp.asarray(x, dtype=jnp.float64))
 
 
         def kernel(a: ArrayLike, b: ArrayLike) -> jax.Array:

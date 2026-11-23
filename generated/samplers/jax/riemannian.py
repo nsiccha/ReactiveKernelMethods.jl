@@ -1072,6 +1072,7 @@ def bind(**bindings):
             lower = factor
             if not (lower.shape[0] == jnp.diag(jnp.vectorize(_one)(jnp.diag(metric))).shape[0]):
                 raise ValueError("triangular solve: incompatible dimensions")
+            _rk_check(jnp.all(jnp.diag(lower) != 0), "triangular solve: singular matrix")
             inverse_factor = jax.scipy.linalg.solve_triangular(lower, jnp.diag(jnp.vectorize(_one)(jnp.diag(metric))), lower=True, check_finite=False)
             factor_2 = jnp.vectorize(_oftype)(metric, lower)
             precision = jnp.vectorize(_oftype)(metric, jnp.transpose(inverse_factor) @ inverse_factor)

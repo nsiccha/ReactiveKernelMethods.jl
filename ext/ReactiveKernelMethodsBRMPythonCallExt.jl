@@ -1,0 +1,186 @@
+module ReactiveKernelMethodsBRMPythonCallExt
+
+# BRM's GPU fits from the Julia process: RKM's emitted JAX programs run in the
+# Python that PythonCall hosts (decision 011cv1y). BRM owns the model, its
+# packed layout and the returned fit; this extension owns the device run.
+
+using ReactiveKernelMethods, BayesianRegressionModels, PythonCall
+import ReactiveKernels
+const BRM = BayesianRegressionModels
+const RKM = ReactiveKernelMethods
+
+const _FIT_ID = "brm-fixed-hyper"
+
+# RKM's Python driver imports `treebars`, which ships in Treebars.jl's `python`
+# directory. When Treebars is installed in Julia's environment stack, that
+# directory joins `sys.path`; otherwise the Python must already import it.
+const _TREEBARS = Base.PkgId(Base.UUID("e1e568c4-3a56-40a4-95fa-9b9c6c16fccb"), "Treebars")
+function _treebars_python()
+    path = Base.locate_package(_TREEBARS)
+    path === nothing && return nothing
+    dir = joinpath(dirname(dirname(path)), "python")
+    isdir(dir) ? dir : nothing
+end
+
+function _python_path(dir)
+    isnothing(dir) && return
+    path = pyimport("sys").path
+    pyconvert(Bool, pycontains(path, dir)) || path.insert(0, dir)
+end
+
+function _jax_runtime()
+    _python_path(joinpath(pkgdir(RKM), "python"))
+    jax = pyimport("jax")
+    jax.config.update("jax_enable_x64", true)
+    (; jax, np=pyimport("numpy"), modules=pyimport("rkm_jax"))
+end
+
+function _python()
+    base = _jax_runtime()
+    _python_path(_treebars_python())
+    try
+        pyimport("treebars")
+    catch err
+        err isa PyException || rethrow()
+        throw(ArgumentError("device=:gpu: RKM's Python driver needs the `treebars` module. Add " *
+            "Treebars.jl to the Julia environment (its `python` directory is then found), or put " *
+            "Treebars.jl's `python` directory on PYTHONPATH. Python said: " * sprint(showerror, err)))
+    end
+    (; base..., json=pyimport("json"), bundle=pyimport("rkm_bundle"),
+       fits=pyimport("rkm_fits"))
+end
+
+# The accelerator JAX places work on by default; a GPU fit refuses anything else.
+function _accelerator(py)
+    device = first(py.jax.devices())
+    platform = pyconvert(String, device.platform)
+    platform == "gpu" || throw(ArgumentError(
+        "device=:gpu: JAX's default device is $platform; start Julia with PythonCall's Python " *
+        "on a GPU (JAX_PLATFORMS=cuda,cpu) and a GPU visible"))
+    (; device=:gpu, backend=:jax, device_name=pyconvert(String, device.device_kind))
+end
+
+# Julia values as JSON-ready Python values, and arrays as NumPy copies with
+# Julia's logical indices (RK's JAX modules keep Julia's axis order).
+_py(x::NamedTuple) = pydict([String(k) => _py(v) for (k, v) in pairs(x)])
+_py(x::AbstractDict) = pydict([string(k) => _py(v) for (k, v) in pairs(x)])
+_py(x::Union{Tuple,AbstractVector}) = pylist([_py(v) for v in x])
+_py(x::Symbol) = String(x)
+_py(x) = x
+# The model's data as `prepare_data` reads them and `rkm_fits.fingerprint`
+# hashes them: a dense numeric array as a NumPy copy, and anything else array-
+# or tuple-shaped (ragged rows, nested records) as a Python list of its
+# elements, encoded the same way, as the JSON export spells them.
+function _input(np, x)
+    x isa BRM.CA.CategoricalValue && return _input(np, BRM.CA.unwrap(x))
+    x isa AbstractArray{<:Number} && return np.array(collect(x))
+    x isa AbstractArray{<:Union{AbstractString,Symbol}} && ndims(x) == 1 &&
+        return pylist([String(v) for v in x])
+    x isa Union{Tuple,AbstractVector} && return pylist([_input(np, v) for v in x])
+    x isa NamedTuple && return pydict([String(k) => _input(np, v) for (k, v) in pairs(x)])
+    x isa Symbol && return String(x)
+    x isa AbstractArray && throw(ArgumentError("device=:gpu: no Python encoding for model data of type $(typeof(x))"))
+    x
+end
+_inputs(np, data::NamedTuple) = pydict([String(k) => _input(np, v) for (k, v) in pairs(data)])
+
+# The full-data density restricted to the free coordinates at the fixed packed
+# point. The point and the free coordinates' indices are two more data inputs
+# of the emitted module, so neither its source nor a program compiled from it
+# holds their values, and a fit's identity covers them through its data.
+const _PROJECTION_INPUTS = (:rkm_point, :rkm_free)
+function _projected_model(density, ::Type{T}) where {T}
+    dtype = T === Float32 ? "float32" : "float64"
+    string(density, """
+
+# Projection onto the free coordinates of BRM's fixed-hyperparameter problem,
+# appended by ReactiveKernelMethods. `rkm_point` is the fixed packed point and
+# `rkm_free` holds the positions of the sampled coordinates in it.
+_full_prepare_data = prepare_data
+_full_log_density = log_density
+_projection = {"rkm_point": {"dtype": "$dtype", "ndim": 1, "ragged": False},
+               "rkm_free": {"dtype": "int64", "ndim": 1, "ragged": False}}
+DATA = dict(DATA, **_projection)
+PREPARED = dict(PREPARED, **_projection)
+def prepare_data(*, rkm_point, rkm_free, **inputs):
+    prepared = _full_prepare_data(**inputs)
+    if any(name in prepared for name in _projection):
+        raise ValueError("the model's prepared data already use the projection's names")
+    return dict(prepared, rkm_point=np.asarray(rkm_point, dtype=np.$dtype),
+                rkm_free=np.asarray(rkm_free, dtype=np.int64))
+def dimension(prepared):
+    return int(np.shape(prepared["rkm_free"])[-1])
+def log_density(position, *, rkm_point, rkm_free, **prepared):
+    return _full_log_density(jnp.asarray(rkm_point).at[rkm_free].set(position), **prepared)
+""")
+end
+
+# The `WarmupHMCBundle` directory for `problem`: the projected model, the
+# emitted warm-up over the free coordinates and `export.json`. Returns the
+# emitted module's inputs.
+function _write_bundle(dir, s::WarmupHMCGPU, problem, py)
+    rk = problem.backend
+    T = s.float_type
+    prototype = warmuphmc_prototype(T, length(problem.free); s.settings...)
+    target = BlackBoxKernel(:value_and_gradient; native=NativeBinding((q, c) -> throw(ArgumentError(
+        "the GPU warm-up binds its target in JAX"))))
+    method = warmuphmc_method(; value_and_gradient=target, prototype)
+    density = ReactiveKernels.jax_source(rk.model, BRM.rk_bound_plan(rk); float_type=T)
+    write(joinpath(dir, "model.py"), _projected_model(string(density), T))
+    write(joinpath(dir, "method.py"), jax_source(method, warmuphmc_carried(method)))
+    names = (:n_draws, :segment_evaluations, :segment_length, :recording_target,
+        :stepsize_adaptation_limit, :target_acceptance, :max_depth, :variance_cond_target,
+        :max_divergent_fraction, :max_windows, :window_budget)
+    settings = (; (n => getproperty(prototype, n) for n in names)...,
+        halo=String(RKM.warmuphmc_halo(prototype)), centering="fixed")
+    metadata = (; kind="warmuphmc", names=String.(problem.names), indices=Int[],
+        dtype=T === Float32 ? "float32" : "float64", segment_length=prototype.segment_length,
+        settings, start=collect(problem.position), state_spec=warmuphmc_state_spec(method, prototype))
+    write(joinpath(dir, "export.json"), pyconvert(String, py.json.dumps(_py(metadata))))
+    data = BRM.rk_bound_data(rk, density)
+    any(in(keys(data)), _PROJECTION_INPUTS) && throw(ArgumentError(
+        "device=:gpu: the model's data already use the names $(join(_PROJECTION_INPUTS, " and "))"))
+    merge(data, (; rkm_point=collect(Float64, problem.point), rkm_free=collect(Int, problem.free .- 1)))
+end
+
+function _sample(s::WarmupHMCGPU, problem, rng, dir, output)
+    py = _python()
+    execution = _accelerator(py)
+    data = _write_bundle(dir, s, problem, py)
+    bundle = py.bundle.WarmupHMCBundle(dir; chains=s.chains, min_completed=s.min_completed, init="start")
+    seed = s.seed === nothing ? rand(rng, UInt32) : s.seed
+    job = py.bundle.FitJob(_FIT_ID; inputs=_inputs(py.np, data), seed=Int(seed))
+    ledger = py.fits.run_fits(bundle, pylist([job]), output; batch_size=1,
+        segment_draws=bundle.segment_length, lanes=something(s.lanes, s.chains))
+    attempt = ledger["attempts"][_FIT_ID]
+    status = pyconvert(String, attempt["status"])
+    status == "complete" || error("the GPU warm-up did not complete: ", pyconvert(String, py.json.dumps(attempt)))
+    result = py.fits.admitted_draws(output, _FIT_ID)
+    draws = pyconvert(Matrix{Float64}, py.np.asarray(result["draws"], dtype=py.np.float64))
+    log_density = pyconvert(Vector{Float64}, py.np.asarray(result["log_density"], dtype=py.np.float64))
+    isempty(draws) && error("the GPU warm-up admitted no chain")
+    timing = result["batch_timing"] # This run has one fit in the batch.
+    (; draws=permutedims(draws), execution..., log_density,
+       compile_seconds=pyconvert(Float64, timing["compile"]), compute_seconds=pyconvert(Float64, timing["device"]),
+       transfer_seconds=pyconvert(Float64, timing["transfer"]),
+       chains=pyconvert(Vector{Int}, result["chains"]) .+ 1,
+       lengths=pyconvert(Vector{Int}, result["lengths"]),
+       outcomes=pyconvert(String, py.json.dumps(result["outcomes"])), seed)
+end
+
+# Older supported BRM releases can still load the centering integration.
+if isdefined(BRM, :brm_fixed_hyper_sample)
+    function BRM.brm_fixed_hyper_sample(::Val{:gpu}, s::WarmupHMCGPU, problem, rng)
+        mktempdir() do dir
+            s.output === nothing && return _sample(s, problem, rng, dir, joinpath(dir, "fit"))
+            mkpath(s.output)
+            _sample(s, problem, rng, dir, s.output)
+        end
+    end
+end
+
+if isdefined(BRM, :brm_svi_device_runner)
+    include("brm_gpu_svi.jl")
+end
+
+end

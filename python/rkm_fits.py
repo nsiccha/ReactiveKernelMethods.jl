@@ -20,6 +20,7 @@ import treebars as tb
 
 from rkm_bundle import FitJob, ExportBundle
 from rkm_state import chain_report, value
+from rkm_jax import compiler_options as _compiler_options
 from rkm_storage import Store, atomic_json, canonical, digest, file_digest, output_lock
 from rkm_trace import PrefixIndex, trace_block
 
@@ -76,13 +77,6 @@ def _slice(tree, index):
     return jax.tree.map(lambda x: x[index], tree)
 
 
-def _compiler_options():
-    # Public XLA determinism controls: reproducible kernel selection plus
-    # deterministic lowering. An unsupported operation fails compilation.
-    return dict(xla_gpu_exclude_nondeterministic_ops=True, xla_gpu_autotune_level=0) \
-        if jax.default_backend() == "gpu" else {}
-
-
 def _jit(function):
     return jax.jit(function, compiler_options=_compiler_options())
 
@@ -95,7 +89,7 @@ def _graph_fingerprint(executable):
 
 
 def _environment():
-    files = ("rkm_fits.py", "rkm_bundle.py", "rkm_state.py", "rkm_blackjax.py", "rkm_storage.py", "rkm_trace.py",
+    files = ("rkm_fits.py", "rkm_bundle.py", "rkm_jax.py", "rkm_state.py", "rkm_blackjax.py", "rkm_storage.py", "rkm_trace.py",
              "rkm_warmuphmc.py", "rkm_lanes.py")
     return dict(python=platform.python_version(),
         packages={n: importlib.metadata.version(n) for n in ("jax", "jaxlib", "numpy", "blackjax")},
@@ -237,6 +231,59 @@ def fit_ledger(output):
             dict(status="interrupted", group=group, error_type=None,
                  error="stopped before its batch completed"))
     return ledger
+
+
+def admitted_draws(output, fit_id):
+    """The retained draws of a completed fit's admitted chains, read back from ``output``.
+
+    A chain's retained draws are the trace blocks of its final epoch (its
+    ``restarts`` count), in order of their ``start`` offsets, which must be
+    contiguous from 0. Returns a dict with ``draws`` (draws × coordinates, the
+    admitted chains one after another in chain order), ``log_density`` (one per
+    draw), ``chains`` (the admitted chain indices), ``lengths`` (draws per
+    admitted chain) and ``outcomes`` (every chain's outcome, admitted or not:
+    see ``SELECTION_WARNING``), plus ``batch_timing`` in seconds for the batch
+    containing the fit. Raises unless the fit completed.
+    """
+    output = Path(output)
+    attempt = fit_ledger(output)["attempts"][fit_id]
+    if attempt["status"] != "complete":
+        raise ValueError(f"fit {fit_id!r} is {attempt['status']}, not complete")
+    store = Store(output / attempt["group"])
+    manifest = store.manifest()
+    fit = manifest["fits"][fit_id]
+    outcomes = fit["outcomes"]
+    chains = [c for c, o in enumerate(outcomes) if o.get("status") == "admitted"]
+    # Copy the retained slices so the block's discarded epochs, excluded
+    # chains and diagnostic arrays can be released before reading the next.
+    pieces = {c: [] for c in chains}
+    dimension = 0
+    for reference in fit["traces"]:
+        block = store.read_arrays(reference)
+        dimension = block["draws"].shape[1]
+        for c in chains:
+            n = int(block["count"][c])
+            if n > 0 and int(block["epoch"][c]) == int(outcomes[c]["restarts"]):
+                if n > min(block["draws"].shape[-1], block["log_density"].shape[-1]):
+                    raise ValueError(f"chain {c} of fit {fit_id!r}: count exceeds trace block capacity")
+                pieces[c].append((int(block["start"][c]), block["draws"][c, :, :n].T.copy(),
+                                  block["log_density"][c, :n].copy()))
+    draws, densities, lengths = [], [], []
+    for c in chains:
+        offset = 0
+        for start, positions, log_density in sorted(pieces[c], key=lambda piece: piece[0]):
+            if start != offset:
+                raise ValueError(f"chain {c} of fit {fit_id!r}: trace block at {start}, expected {offset}")
+            draws.append(positions)
+            densities.append(log_density)
+            offset += len(positions)
+        if offset != int(outcomes[c].get("retained_draws", offset)):
+            raise ValueError(f"chain {c} of fit {fit_id!r}: trace length differs from its recorded total")
+        lengths.append(offset)
+    return dict(
+        draws=np.concatenate(draws) if draws else np.zeros((0, dimension)),
+        log_density=np.concatenate(densities) if densities else np.zeros(0),
+        chains=chains, lengths=lengths, outcomes=outcomes, batch_timing=manifest.get("timing", {}))
 
 
 def _run_locked(bundle, jobs, root, batch_size, segment_draws, resume, lanes=None):
