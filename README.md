@@ -652,6 +652,8 @@ julia --startup-file=no --project=test test/warmuphmc_bundle.jl /new/one-cell-bu
 kb-jax-python test/warmuphmc_lanes.py /new/one-cell-bundle /new/centring-lanes
 julia --startup-file=no --project=test test/warmuphmc_bundle.jl /new/gaussian-bundle
 kb-jax-python test/warmuphmc_lanes.py /new/gaussian-bundle /new/lane-output
+julia --startup-file=no --project=test test/warmuphmc_ode_bundle.jl /new/ode-bundles
+kb-jax-python test/warmuphmc_ode_bundle.py /new/ode-bundles
 kb-jax-python test/warmuphmc_pathfinder.py /new/targets.json
 julia --startup-file=no --project=test test/warmuphmc_pathfinder.jl /new/targets.json
 ```
@@ -665,7 +667,11 @@ compares every carried value of every chain with the native run; set
 `XLA_FLAGS=--xla_gpu_autotune_level=0` for CUDA. The Pathfinder pair compares
 the JAX start (BlackJAX's Pathfinder with WarmupHMC's settings) with
 WarmupHMC's own on the same Gaussians: where each starts and how far its first
-diagonal metric is from the true variances. Put `python/` (and
+diagonal metric is from the true variances. The ODE bundle pair exports a
+small model with an `rk_ode_rk45_tol` solve in Float32 and Float64 and checks
+that the Float32 density and gradient evaluate in float32 with 64-bit mode on
+and agree with the Float64 ones; before ReactiveKernels 0.1.367 the Float32
+solve returned float64 there and the density failed. Put `python/` (and
 Treebars' `python/` for the lane test) on `PYTHONPATH`.
 
 Run the fresh-process acceptance for both `fixed_dense` and `centering`, and
