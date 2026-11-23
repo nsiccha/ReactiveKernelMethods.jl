@@ -1,7 +1,7 @@
 # Normalize the public BRM rows on the host. Numerical transformations stay
 # in the RK kernels; no BRM implementation types or private functions enter.
 _centering_empty_scale() = (; constant=0.0, linear=[], unit=[], simplex=[], bounded=[])
-_centering_empty_location() = (; coefficient=0, factors=Int[], containers=Int[])
+_centering_empty_location() = (; coefficient=0, terms=[], containers=Int[], walks=[])
 _centering_known(value) = (; coordinate=0, lower=value, upper=value)
 
 # Every family fills the same row; a field a family does not use keeps the
@@ -12,7 +12,7 @@ function _centering_base(c, b)
        conditioning=Int[], correlation=(; free=Int[], cpc=Float64[]), mixing=0,
        spectrum=0, hyperparameters=[], omega2=Float64[], harmonic=0.0,
        rho_floor=0.0, field=0, share=false, phi=0, log_inv_scale=0.0,
-       cdiag=1.0, step=1)
+       cdiag=1.0, step=1, log_scale_shift=0.0)
 end
 
 _centering_row(c, b) = _centering_row(c, b, Val(c.family))
@@ -24,6 +24,10 @@ function _centering_row(c, b, ::Val{:ranef})
         conditioning=c.conditioning, correlation=b.correlation,
         mixing=isempty(b.mixing) ? 0 : b.mixing[c.level_index]))
 end
+
+# A zero-start `rw` walk's innovation cell has a random-effect cell's fields:
+# one term, the walk's SD as its log scale, target 0 and an empty location.
+_centering_row(c, b, ::Val{:rw}) = _centering_row(c, b, Val(:ranef))
 
 _centering_spectrum(::Val{:exp_quad}) = 1
 _centering_spectrum(::Val{:periodic}) = 2
@@ -49,7 +53,8 @@ _centering_hsgp_row(c, b, row, ::Val{K}) where K =
 function _centering_row(c, b, ::Val{:car})
     base = _centering_base(c, b)
     merge(base, (; field=1, hyperparameters=Any[c.scale.sigma, c.scale.rho],
-        share=c.scale.share, phi=c.location.phi, log_inv_scale=c.location.log_inv_scale,
+        share=c.scale.share, log_scale_shift=c.scale.log_scale_shift,
+        phi=c.location.phi, log_inv_scale=c.location.log_inv_scale,
         location=merge(base.location, (; coefficient=c.location.intercept))))
 end
 
@@ -98,5 +103,6 @@ function _centering_spectral_arrays(rows, ::Type{T}) where T
        rho_floor=T[r.rho_floor for r in rows], field=Int[r.field for r in rows],
        share=Int[r.share for r in rows], phi=Int[r.phi for r in rows],
        log_inv_scale=T[r.log_inv_scale for r in rows],
-       cdiag=T[r.cdiag for r in rows], step=Int[r.step for r in rows])
+       cdiag=T[r.cdiag for r in rows], step=Int[r.step for r in rows],
+       log_scale_shift=T[r.log_scale_shift for r in rows])
 end

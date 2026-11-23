@@ -66,6 +66,8 @@ end
         if m.share[p] != 0
             value += _centering_log1m(x, m.hi[p, 2], m.hlo[p, 2], m.hhi[p, 2]) / 2
         end
+        # A variance-scaled ICAR field's `phi` cell is scaled by 1 / sqrt(s_c).
+        value += m.log_scale_shift[p]
     else
         rho = _centering_constrain(x, m.hi[p, 2], m.hlo[p, 2], m.hhi[p, 2])
         step = m.step[p]

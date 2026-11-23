@@ -161,6 +161,12 @@ function check_hsgp_and_field_cells()
         y ~ Normal(mu, 1.0)
     end); fields=true)
     @test all(c -> c.family === :car, icar.rows.cells)
+    # A variance-scaled ICAR field's cells carry `scale.log_scale_shift`.
+    scaled = check_brm_centering("car_icar_scaled", @brm(field_data, begin
+        mu ~ 1 + car(area; edges=(from, to), type=:icar, scaled=true)
+        y ~ Normal(mu, 1.0)
+    end); fields=true)
+    @test any(c -> c.family === :car && c.scale.log_scale_shift != 0, scaled.rows.cells)
 end
 
 function check_brm_centering(name, brmi; gradient=false,
@@ -274,6 +280,43 @@ end
         sd(:, g) ~ Exponential(5)
         y ~ Normal(mu, se)
     end)
+end
+
+# BRM 0.2.387's public rows: a random-effect location reads weighted terms
+# (a factor level, covariates projected on the level's own design, a
+# sum-to-zero walk's path scaled by its SD) and the cells of a zero-start
+# `rw` walk, whose innovations come first as `:rw` cells. The data follow
+# BRM's own cross-backend case for these rows.
+function projected_walk_data()
+    rng = Xoshiro(11)
+    NT, NR = 24, 5
+    near = repeat(Float64.(rand(rng, 0:1, NT)); inner=NR)
+    (; trip=repeat(["t$(lpad(i, 2, '0'))" for i in 1:NT]; inner=NR),
+       year=repeat([2021 + mod(i, 3) for i in 1:NT]; inner=NR),
+       dtype=repeat([isodd(i) ? "a" : "b" for i in 1:NT]; inner=NR),
+       near, pos=repeat(collect(1.0:NR), NT),
+       lprev=near .+ 0.1 .* randn(rng, NT * NR), y=randn(rng, NT * NR))
+end
+
+@testset "BRM projected locations and rw walk cells" begin
+    data = projected_walk_data()
+    walk = check_brm_centering("projected_walk", @brm(data, begin
+        sigma ~ Exponential(1)
+        mu ~ 0 + factor(dtype) + near + lprev + (1 + pos || trip) + rw(year)
+        y ~ Normal(mu, sigma)
+    end); gradient=true)
+    cells = walk.rows.cells
+    @test [c.family for c in cells[1:3]] == [:rw, :rw, :ranef]
+    @test any(c -> !isempty(c.location.walks), cells)
+    @test any(c -> any(a -> !isone(a.weight), c.location.terms), cells)
+    check_float32(walk)
+    centred = check_brm_centering("projected_sum_to_zero", @brm(data, begin
+        sigma ~ Exponential(1)
+        mu ~ 0 + factor(dtype) + near + lprev + (1 + pos || trip) + rw(year; sum_to_zero=true)
+        y ~ Normal(mu, sigma)
+    end); gradient=true)
+    @test any(c -> any(a -> a.log_scale != 0, c.location.terms), centred.rows.cells)
+    @test !any(c -> c.family === :rw, centred.rows.cells)
 end
 
 @testset "BRM HSGP and field centering cells" begin

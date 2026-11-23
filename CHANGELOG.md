@@ -9,6 +9,12 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.19
+
+- `centering_kernels` and `brm_centering_kernels` read BayesianRegressionModels 0.2.387's public centring rows. A random-effect cell's location adds each entry of `location.terms` as `weight * x[coordinate]`, times `exp(x[log_scale])` when the entry names a log-scale coordinate, and the effect `scale * value` of each earlier walk cell in `location.walks`, by its weight. The innovation cells of a zero-start `rw(...)` walk (`family = :rw`) map like random-effect cells. **Breaking:** the rows of BayesianRegressionModels before 0.2.387, whose locations list `factors`, are no longer read; the compatibility floor is now 0.2.387 (was 0.2.332).
+- A variance-scaled ICAR field's cells (`car(...; type=:icar, scaled=true)`, BRM 0.2.345 and later) are scaled by `exp(scale.log_scale_shift)` as BRM's rows specify. The kernels ignored that factor, so their map and log-Jacobian for these cells differed from BRM's wrapper; the posterior was unaffected, since map and Jacobian stayed consistent with each other.
+- `test/warmuphmc_ode_bundle.jl` and `test/warmuphmc_ode_bundle.py` check that a Float32 warmuphmc bundle of a model with an `rk_ode_rk45_tol` solve evaluates its density and gradient in float32 with JAX's 64-bit mode on and agrees with the Float64 bundle.
+
 ## 0.1.18
 
 - `WarmupHMCBundle(..., init="pathfinder_from_start")` runs Pathfinder from the exported start for each chain. Both Pathfinder modes draw from the selected fit and use its covariance diagonal as the first metric. A supplied point must have finite density and gradient. If it yields no fit, Pathfinder retries with Gaussian jitter of standard deviation 0.05, then 1, then uses the supplied point with a unit metric. The default `init="pathfinder"` tries up to ten uniform starts when a random point is invalid or yields no fit.
