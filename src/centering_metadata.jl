@@ -12,7 +12,7 @@ function _centering_base(c, b)
        conditioning=Int[], correlation=(; free=Int[], cpc=Float64[]), mixing=0,
        spectrum=0, hyperparameters=[], omega2=Float64[], harmonic=0.0,
        rho_floor=0.0, field=0, share=false, phi=0, log_inv_scale=0.0,
-       cdiag=1.0, step=1)
+       cdiag=1.0, step=1, log_scale_shift=0.0)
 end
 
 _centering_row(c, b) = _centering_row(c, b, Val(c.family))
@@ -53,7 +53,8 @@ _centering_hsgp_row(c, b, row, ::Val{K}) where K =
 function _centering_row(c, b, ::Val{:car})
     base = _centering_base(c, b)
     merge(base, (; field=1, hyperparameters=Any[c.scale.sigma, c.scale.rho],
-        share=c.scale.share, phi=c.location.phi, log_inv_scale=c.location.log_inv_scale,
+        share=c.scale.share, log_scale_shift=c.scale.log_scale_shift,
+        phi=c.location.phi, log_inv_scale=c.location.log_inv_scale,
         location=merge(base.location, (; coefficient=c.location.intercept))))
 end
 
@@ -102,5 +103,6 @@ function _centering_spectral_arrays(rows, ::Type{T}) where T
        rho_floor=T[r.rho_floor for r in rows], field=Int[r.field for r in rows],
        share=Int[r.share for r in rows], phi=Int[r.phi for r in rows],
        log_inv_scale=T[r.log_inv_scale for r in rows],
-       cdiag=T[r.cdiag for r in rows], step=Int[r.step for r in rows])
+       cdiag=T[r.cdiag for r in rows], step=Int[r.step for r in rows],
+       log_scale_shift=T[r.log_scale_shift for r in rows])
 end
