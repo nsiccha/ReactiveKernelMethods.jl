@@ -534,7 +534,7 @@ compute one batch's report while it samples the next.
 In a replica-exchange pilot with 10,000 draws per admitted chain and 3,075
 coordinates, the original GPU jobs spent 192 seconds on diagnostics for
 three held-out fits and 42 seconds for one full-data fit. A CPU-only replay
-from those traces took 154 and 35 seconds respectively on one core and
+from those traces took 160 and 37 seconds respectively on one core and
 reproduced all four reports exactly.
 
 `inputs1` and `inputs2` are the generated `model.prepare_data` inputs, such as

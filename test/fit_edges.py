@@ -126,6 +126,9 @@ with tb.with_progress("state", description="RKM storage and allocation edges") a
     with patch("rkm_fits.diagnose_retained", side_effect=AssertionError("sampling computed diagnostics")):
         sampled = sample_fits(shared, four, staged, batch_size=2, segment_draws=20)
         assert all(a["status"] == "sampled" and "diagnostics" not in a for a in sampled["attempts"].values())
+        Store(staged).commit(dict(sampled, attempts={
+            i: dict(status="pending", group=a["group"]) for i, a in sampled["attempts"].items()}))
+        assert fit_ledger(staged) == sampled
         with patch("rkm_fits._run_group", side_effect=AssertionError("sampled batch was rerun")):
             assert sample_fits(shared, four, staged, batch_size=2, segment_draws=20, resume=True) == sampled
     with output_lock(staged), np.testing.assert_raises_regex(RuntimeError, "another writer"):

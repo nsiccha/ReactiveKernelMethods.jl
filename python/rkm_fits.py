@@ -474,7 +474,10 @@ def _run_group(bundle, jobs, prepared, initials, store, identity_hash, signature
         store.commit(manifest)
         timing["checkpoint"] += time.perf_counter() - started
 
-    if not saved:
+    if saved:
+        # A stop after the last round may leave no further rounds to commit.
+        manifest["checkpoint"] = saved["checkpoint"]
+    else:
         commit()
     with tb.with_progress(progress, description="Warm-up and sampling rounds") as rounds:
         while not np.all(np.asarray(carry.finished)):

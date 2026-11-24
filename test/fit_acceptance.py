@@ -116,6 +116,9 @@ with tb.with_progress("state", description=f"RKM restart acceptance: {args.kind}
     check_pause("sampling", sampling=True)
     worker("sampling", "--resume")
     compare("sampling")
+    worker("last-round", "--stop-before-sampled", expected=75)
+    worker("last-round", "--resume")
+    compare("last-round")
     if args.extended:
         worker("tail", "--stop-round", "3", "--before-commit", expected=75)
         worker("tail", "--resume")
