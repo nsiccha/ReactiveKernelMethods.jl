@@ -46,10 +46,19 @@ def prepare_data(y, sigma):
 def dimension(prepared):
     return 3
 
-def log_density(position, y, sigma):
+def log_prior(position, **prepared):
+    return -jnp.vdot(position, position) / 2
+
+def log_jacobian(position, **prepared):
+    return jnp.zeros((), position.dtype)
+
+def log_likelihood(position, y, sigma):
     z, mu, log_tau = position[0], position[1], position[2]
     r = y - mu - jnp.exp(log_tau) * z
-    return -(z * z + mu * mu + log_tau * log_tau) / 2 - r * r / (2 * sigma * sigma)
+    return -r * r / (2 * sigma * sigma)
+
+def log_density(position, y, sigma):
+    return log_prior(position) + log_likelihood(position, y, sigma)
 """
 
 function write_one_cell_bundle(directory; control=0.0, float_type::Type{T}=Float64, settings...) where {T}
@@ -63,7 +72,7 @@ function write_one_cell_bundle(directory; control=0.0, float_type::Type{T}=Float
         from_model=k.from_model, geometry=k.geometry)
     write(joinpath(directory, "method.py"), jax_source(method, warmuphmc_carried(method)))
     write(joinpath(directory, "model.py"), ONE_CELL_MODEL)
-    write(joinpath(directory, "centering.py"), jax_kernels((; map=k.map)))
+    write(joinpath(directory, "centering.py"), jax_kernels((; map=k.map, inverse=k.from_model)))
     payload = Dict("kind" => "warmuphmc", "names" => ["x", "mu", "log_tau"],
         "start" => zeros(3), "dtype" => T === Float32 ? "float32" : "float64", "indices" => [1],
         "segment_length" => prototype.segment_length,
@@ -83,6 +92,9 @@ if abspath(PROGRAM_FILE) == @__FILE__
                 halo, max_tree_depth=3, n_evaluations=128, recording_target=64,
                 segment_evaluations=32, segment_length=16)
         end
+    elseif length(ARGS) == 2 && ARGS[2] == "replica-centring"
+        write_one_cell_bundle(ARGS[1]; n_draws=150, n_evaluations=250, recording_target=250,
+            variance_cond_target=1.1, segment_evaluations=128, segment_length=32, max_tree_depth=7)
     elseif length(ARGS) > 1 && ARGS[2] == "centring"
         write_one_cell_bundle(ARGS[1]; n_draws=200, segment_evaluations=128, segment_length=64,
             max_tree_depth=8)

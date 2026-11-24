@@ -24,6 +24,7 @@ export fixed_shared_method, fixed_state
 export MethodSource, method_graph, method_prototypes, @steps, @sampler, SamplerTransition, metropolis_hastings, hamiltonian_monte_carlo, riemannian_hmc
 export prepare_julia, transition!, julia_expr, bind_julia_oracle
 export compile_state_transition
+export replica_exchange_pair, write_replica_exchange
 export resolve_method, run_resolved, resolved_inputs, resolved_kernel_sites
 export reactive_nuts_method, reactive_nuts_state, reactive_nuts_prototypes,
        nuts_inputs, nuts_outputs, nuts_randomness, jax_nuts_source
@@ -70,6 +71,7 @@ include("kernel_transition.jl")
 include("sampler_authoring.jl")
 include("metropolis.jl")
 include("hamiltonian.jl")
+include("replica_exchange.jl")
 include("riemannian.jl")
 
 """Construct the WarmupHMC native NUTS binding; load WarmupHMC first."""

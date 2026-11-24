@@ -1,0 +1,71 @@
+# Both positions represent the same model, but each temperature can have
+# learned a different centring map. Only the model-frame likelihood enters
+# detailed balance. The position crossing the edge enters its new frame.
+@kernel _replica_pair(left, right, left_control, right_control, beta_left, beta_right, uniform) = begin
+    exchange!() = begin
+        model_left, jac_left = to_model(left, left_control)
+        model_right, jac_right = to_model(right, right_control)
+        ll_left = likelihood(model_left)
+        ll_right = likelihood(model_right)
+        log_ratio = (beta_right - beta_left) * (ll_left - ll_right)
+        accepted = log(uniform) < min(zero(log_ratio), log_ratio)
+        if accepted
+            left = from_model(model_right, left_control)
+            right = from_model(model_left, right_control)
+        end
+    end
+end
+
+"""
+    replica_exchange_pair(likelihood, to_model, from_model; left, right,
+                          left_control, right_control, beta_left, beta_right, uniform)
+
+One Metropolis exchange between neighboring inverse temperatures. `likelihood(q)`
+is the model-frame log likelihood. `to_model(q, control)` returns a position and its
+log Jacobian, and `from_model(q, control)` returns the sampler-frame position.
+Only positions move. Supply a fresh uniform variate for each attempted exchange.
+"""
+function replica_exchange_pair(likelihood, to_model, from_model; left, right,
+        left_control=similar(left, 0), right_control=similar(right, 0), beta_left, beta_right, uniform)
+    T = eltype(left)
+    T in (Float32, Float64) && eltype(right) === T || throw(ArgumentError("positions must share floating precision"))
+    length(left) == length(right) || throw(DimensionMismatch("replica positions must have equal length"))
+    0 <= beta_left < beta_right <= 1 || throw(ArgumentError("need 0 <= beta_left < beta_right <= 1"))
+    inputs = (; left, right, left_control, right_control, beta_left=T(beta_left),
+              beta_right=T(beta_right), uniform=_sampler_uniform(T(uniform)))
+    hints = (; model_left=left, model_right=right, jac_left=zero(T), jac_right=zero(T),
+             ll_left=zero(T), ll_right=zero(T))
+    compile_state_transition(_replica_pair, :exchange!, inputs; bindings=(; likelihood, to_model, from_model),
+                             hints, outputs=(:left, :right, :accepted, :log_ratio))
+end
+
+@kernel _replica_density(prior, likelihood, jacobian, beta) = begin
+    density = prior + jacobian + ifelse(iszero(beta), zero(likelihood), beta * likelihood)
+end
+
+"""
+    write_replica_exchange(directory, T=Float64)
+
+Emit the local HMC, pair exchange and quorum kernels for `ReplicaExchangeBundle`
+in the model export's precision. These modules can be shared by exports of the
+same precision. Bind model evaluations and centring maps at run time.
+"""
+function write_replica_exchange(directory, ::Type{T}=Float64) where {T<:Union{Float32,Float64}}
+    mkpath(directory)
+    z, q = zero(T), zeros(T, 1)
+    foreign(name) = BlackBoxKernel(name; native=NativeBinding((args...) -> error("bind the model to $name")))
+    pair = replica_exchange_pair(foreign(:likelihood), foreign(:to_model), foreign(:from_model);
+        left=q, right=q, beta_left=z, beta_right=one(T), uniform=T(0.5))
+    local_step = hamiltonian_monte_carlo(foreign(:value_and_gradient); position=q,
+        step_size=one(T), n_steps=1, control=T[], cached=(z, q))
+    target = PureKernel(_replica_density; have=(:prior, :likelihood, :jacobian, :beta), want=:density,
+        types=(prior=T, likelihood=T, jacobian=T, beta=T))
+    stream = _stream_kernels(T)
+    summary = PureKernel(_whmc_summary; have=(:phase, :step_size, :divergences, :count, :estimate),
+        want=:summary, types=(phase=Int, step_size=T, divergences=Int, count=Int, estimate=Vector{T}))
+    write(joinpath(directory, "replica_hmc.py"), jax_source(local_step; float_type=T))
+    write(joinpath(directory, "replica_pair.py"), jax_source(pair; float_type=T))
+    write(joinpath(directory, "replica_kernels.py"), jax_kernels((; target, stream.record_counts,
+        stream.mass, summary)), "\nDTYPE = \"", T === Float64 ? "float64" : "float32", "\"\n")
+    directory
+end

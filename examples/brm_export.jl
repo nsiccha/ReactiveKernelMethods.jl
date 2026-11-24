@@ -249,7 +249,7 @@ function export_brm_warmuphmc(dir, rk, start, emit, progress, prepared, ::Type{T
             jax_source(rk.model, rk_bound_plan(rk); values=Tuple(Symbol.(collect(values))), float_type=T)
         end
         write(joinpath(dir, "method.py"), method_source)
-        isempty(rows.cells) || write(joinpath(dir, "centering.py"), jax_kernels((; map=prepared.map_kernels.map)))
+        isempty(rows.cells) || write(joinpath(dir, "centering.py"), jax_kernels((; map=prepared.map_kernels.map, inverse=prepared.map_kernels.from_model)))
         write(joinpath(dir, "model.py"), string(density))
         payload = merge(payload, (; inputs=rk_bound_data(rk, density)))
         open(joinpath(dir, "export.json"), "w") do io

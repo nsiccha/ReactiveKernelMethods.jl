@@ -22,6 +22,7 @@ include("sampler_authoring.jl")
 include("kernel_methods.jl")
 include("factorizations.jl")
 include("standard_mh_hmc.jl")
+include("replica_exchange.jl")
 include("standard_rmhmc.jl")
 include("sampler_programs.jl")
 
