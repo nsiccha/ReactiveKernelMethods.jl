@@ -77,7 +77,13 @@ function write_one_cell_bundle(directory; control=0.0, float_type::Type{T}=Float
 end
 
 if abspath(PROGRAM_FILE) == @__FILE__
-    if length(ARGS) > 1 && ARGS[2] == "centring"
+    if length(ARGS) == 2 && ARGS[2] == "precision"
+        for T in (Float32, Float64), halo in (:ring, :online)
+            write_gaussian_bundle(joinpath(ARGS[1], "$T-$halo"); dimension=2, float_type=T,
+                halo, max_tree_depth=3, n_evaluations=128, recording_target=64,
+                segment_evaluations=32, segment_length=16)
+        end
+    elseif length(ARGS) > 1 && ARGS[2] == "centring"
         write_one_cell_bundle(ARGS[1]; n_draws=200, segment_evaluations=128, segment_length=64,
             max_tree_depth=8)
     else

@@ -9,6 +9,10 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.20
+
+- Float32 WarmupHMC lane rounds support both ring and online halos with JAX's 64-bit mode enabled. Re-export older Float32 bundles to regenerate the method and its carried state. To reproduce an older ring-halo run, pass `warmuphmc=(; halo=:ring)` along with the original warm-up settings.
+
 ## 0.1.19
 
 - `centering_kernels` and `brm_centering_kernels` read BayesianRegressionModels 0.2.387's public centring rows. A random-effect cell's location adds each entry of `location.terms` as `weight * x[coordinate]`, times `exp(x[log_scale])` when the entry names a log-scale coordinate, and the effect `scale * value` of each earlier walk cell in `location.walks`, by its weight. The innovation cells of a zero-start `rw(...)` walk (`family = :rw`) map like random-effect cells. **Breaking:** the rows of BayesianRegressionModels before 0.2.387, whose locations list `factors`, are no longer read; the compatibility floor is now 0.2.387 (was 0.2.332).

@@ -665,6 +665,8 @@ julia --startup-file=no --project=test test/warmuphmc_bundle.jl /new/gaussian-bu
 kb-jax-python test/warmuphmc_lanes.py /new/gaussian-bundle /new/lane-output
 julia --startup-file=no --project=test test/warmuphmc_ode_bundle.jl /new/ode-bundles
 kb-jax-python test/warmuphmc_ode_bundle.py /new/ode-bundles
+julia --startup-file=no --project=test test/warmuphmc_bundle.jl /new/precision-bundles precision
+kb-jax-python test/warmuphmc_lanes.py /new/precision-bundles
 kb-jax-python test/warmuphmc_pathfinder.py /new/targets.json
 julia --startup-file=no --project=test test/warmuphmc_pathfinder.jl /new/targets.json
 ```
