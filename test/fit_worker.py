@@ -62,5 +62,9 @@ if args.stop_round is not None or args.stop_before_sampled:
     Store.commit = stop_after_commit
 result = run_fits(bundle, jobs, args.output, batch_size=args.batch_size, segment_draws=20,
                   resume=args.resume)
-assert all(r["status"] == "complete" for r in result["attempts"].values()), result
-print("completed", args.kind, args.dtype, args.output, flush=True)
+for fit_id, attempt in result["attempts"].items():
+    fit = Store(args.output / attempt["group"]).manifest()["fits"][fit_id]
+    admitted = sum(chain["status"] == "admitted" for chain in fit["outcomes"])
+    assert attempt["quorum"] == {"admitted": admitted, "required": bundle.min_completed}
+    assert attempt["status"] == ("complete" if admitted >= bundle.min_completed else "quorum_failed")
+print("finalized", args.kind, args.dtype, args.output, flush=True)

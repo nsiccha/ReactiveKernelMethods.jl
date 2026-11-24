@@ -604,8 +604,8 @@ before the manifest is atomically replaced; blocks outside that manifest are
 uncommitted and ignored. One writer holds the output directory lock. Corruption
 or identity changes raise and leave an error record. Old checkpoint blocks are
 retained; this first format does not compact them or migrate across environments.
-A resume continues interrupted and pending batches. Batches already committed
-as complete are not rerun or initialized again.
+A resume continues interrupted and pending batches. It skips batches in which
+every fit has reached its final status.
 
 By default every chain of a fit starts at the exported start with step size 1,
 the unit metric and `initial_control`. A cold fit may override any of the
@@ -627,13 +627,17 @@ the mapping and values, initializes new target-dependent caches, and adapts
 again. It never carries gradients, log densities or adaptation state from the
 old target. This feature is opt-in; it is separate from `resume=True`.
 
-The root ledger records every attempted fit as invalid, pending, interrupted,
-sampled or complete. Each batch manifest commits its own progress. After a
-hard stop, `rkm_fits.fit_ledger(output)` reconciles the last root ledger
-with the on-disk batches. It can recover a completed report, a sampled batch
-ready for CPU finalization, or a batch interrupted during sampling.
-Treebars shows the batch in progress. Completion means the method stopped, not
-that inference is adequate. Each fit's initial state is built from its own
+The root ledger records every attempt. After sampling, `attempt["quorum"]`
+gives the `admitted` and `required` chain counts (cold chains for replica
+exchange). The status is `sampled` until finalization, then `complete` if
+the fit met its quorum or `quorum_failed` if it fell short. Both statuses
+are terminal on resume. Other fits in the batch finish independently.
+`admitted_draws` and Julia's GPU sampler report a shortfall before returning
+samples. All chain outcomes and traces remain available in the batch.
+Read `rkm_fits.fit_ledger(output)` after a hard stop or for an older run.
+It reconciles pending, interrupted and sampled attempts and derives missing
+quorum counts from the original outcomes and settings.
+Treebars shows the batch in progress. Each fit's initial state is built from its own
 prepared data; no stored state holds values computed from another fit's data.
 Install the fit diagnostics dependency in the runner's Python environment with
 `python -m pip install -r python/requirements-fits.txt`. Each completed fit

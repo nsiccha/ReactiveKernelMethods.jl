@@ -181,7 +181,9 @@ def run_fits(bundle, jobs, output, *, batch_size, segment_draws, resume=False, l
     All trace blocks include every chain, even excluded or nonfinite outcomes.
     Batches with the same prepared shapes and length share one compilation,
     kept on the bundle for later calls in this process. A resume continues
-    interrupted and pending batches; committed complete batches are not rerun.
+    interrupted and pending batches. A finalized fit is "quorum_failed" if
+    fewer than min_completed chains were admitted. Both final statuses are
+    terminal on resume, and a shortfall leaves the other fits free to finish.
     The root ledger is written when a call starts and when it ends; read it
     with ``fit_ledger`` after a hard stop.
 
@@ -227,6 +229,8 @@ def fit_ledger(output):
     After a hard stop the root ledger can lag behind a batch's own manifest.
     This reader recovers sampled and completed batches from their commit
     points, and reports unfinished sampling in a partial batch as interrupted.
+    For older completed attempts it derives the quorum counts and fit status
+    from the saved chain outcomes and the run's original min_completed.
     """
     output = Path(output)
     if not (output / "manifest.json").exists():
@@ -237,21 +241,26 @@ def fit_ledger(output):
 def _reconcile(ledger, output):
     by_group = defaultdict(list)
     for fit_id, attempt in ledger["attempts"].items():
-        if attempt["status"] in ("pending", "interrupted", "sampled"):
+        legacy_complete = attempt["status"] == "complete" and "quorum" not in attempt
+        if legacy_complete or attempt["status"] in ("pending", "interrupted", "sampled"):
             by_group[attempt["group"]].append(fit_id)
     for group, ids in by_group.items():
         if not (output / group / "manifest.json").exists():
-            if any(ledger["attempts"][i]["status"] == "sampled" for i in ids):
-                raise FileNotFoundError(f"sampled batch {group} is missing its manifest")
+            if any(ledger["attempts"][i]["status"] in ("sampled", "complete") for i in ids):
+                raise FileNotFoundError(f"batch {group} is missing its manifest")
             continue
         saved = Store(output / group).manifest()
         if saved["identity_hash"] != ledger["identity_hash"] or not set(ids).issubset(saved["ids"]):
             raise ValueError(f"batch {group} does not belong to this run")
         for fit_id in ids:
-            if saved["complete"]:
-                attempt = dict(status="complete", group=group, diagnostics=saved["fits"][fit_id]["diagnostics"])
-            elif saved.get("sampled"):
-                attempt = dict(status="sampled", group=group)
+            if saved["complete"] or saved.get("sampled"):
+                fit = saved["fits"][fit_id]
+                required = ledger["identity"]["bundle"]["settings"]["min_completed"]
+                admitted = sum(chain["status"] == "admitted" for chain in fit["outcomes"])
+                attempt = dict(status="sampled", group=group, quorum=dict(admitted=admitted, required=required))
+                if saved["complete"]:
+                    attempt.update(status="complete" if admitted >= required else "quorum_failed",
+                                   diagnostics=fit["diagnostics"])
             elif ledger["attempts"][fit_id]["status"] == "interrupted":
                 continue  # Preserve a recorded sampling exception.
             else:
@@ -315,6 +324,10 @@ def admitted_draws(output, fit_id):
     """
     output = Path(output)
     attempt = fit_ledger(output)["attempts"][fit_id]
+    if attempt["status"] == "quorum_failed":
+        quorum = attempt["quorum"]
+        raise ValueError(f"fit {fit_id!r} is quorum_failed: admitted {quorum['admitted']} "
+                         f"of {quorum['required']} required")
     if attempt["status"] != "complete":
         raise ValueError(f"fit {fit_id!r} is {attempt['status']}, not complete")
     store = Store(output / attempt["group"])
@@ -379,7 +392,7 @@ def _run_locked(bundle, jobs, root, batch_size, segment_draws, resume, lanes, fi
     def sampled_batches(progress):
         for signature, group_id, batch in batches:
             ids = [job.fit_id for job in batch]
-            if all(attempts[i]["status"] == "complete" for i in ids):
+            if all(attempts[i]["status"] in ("complete", "quorum_failed") for i in ids):
                 continue
             store = Store(root.directory / group_id)
             if all(attempts[i]["status"] == "sampled" for i in ids):

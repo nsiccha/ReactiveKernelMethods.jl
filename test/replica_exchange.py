@@ -166,6 +166,9 @@ def check_failure(gaussian, methods, output):
     jobs = [FitJob("flat", {"separation": 0.}, seed=123), FitJob("normal", {"separation": 1.}, seed=124)]
     ledger = run_fits(bundle, jobs, output / "failed-fit",
                       batch_size=2, segment_draws=bundle.segment_length, lanes=9)
+    assert ledger["attempts"]["flat"]["status"] == "quorum_failed"
+    assert ledger["attempts"]["flat"]["quorum"] == {"admitted": 0, "required": 1}
+    assert ledger["attempts"]["normal"]["status"] == "complete"
     group = ledger["attempts"]["flat"]["group"]
     fits = json.loads((output / "failed-fit" / group / "manifest.json").read_text())["fits"]
     fit = fits["flat"]
@@ -173,6 +176,13 @@ def check_failure(gaussian, methods, output):
     assert all(c["status"] == "unconverged" and c["retained_draws"] == 0 for c in fit["outcomes"])
     assert all(c["warmup"]["phase"][0] == bundle.module.PHASES[4] for c in fit["outcomes"])
     assert fits["normal"]["traces"] and any(c["status"] == "admitted" for c in fits["normal"]["outcomes"])
+    admitted = sum(c["status"] == "admitted" for c in fits["normal"]["outcomes"])
+    assert ledger["attempts"]["normal"]["quorum"] == {"admitted": admitted, "required": 1}
+    assert len(admitted_draws(output / "failed-fit", "normal")["chains"]) == admitted
+    with np.testing.assert_raises_regex(ValueError, "admitted 0 of 1 required"):
+        admitted_draws(output / "failed-fit", "flat")
+    assert run_fits(bundle, jobs, output / "failed-fit", batch_size=2,
+                    segment_draws=bundle.segment_length, lanes=9, resume=True) == ledger
 
 
 def check_centering(export, methods, output):

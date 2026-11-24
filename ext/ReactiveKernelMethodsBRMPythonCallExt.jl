@@ -143,6 +143,18 @@ function _write_bundle(dir, s::WarmupHMCGPU, problem, py)
     merge(data, (; rkm_point=collect(Float64, problem.point), rkm_free=collect(Int, problem.free .- 1)))
 end
 
+function _read_gpu_draws(py, output, fit_id, ledger)
+    attempt = ledger["attempts"][fit_id]
+    status = pyconvert(String, attempt["status"])
+    if status == "quorum_failed"
+        quorum = attempt["quorum"]
+        error("the GPU warm-up missed its completion quorum: admitted ",
+            pyconvert(Int, quorum["admitted"]), " of ", pyconvert(Int, quorum["required"]), " required")
+    end
+    status == "complete" || error("the GPU warm-up did not complete: ", pyconvert(String, py.json.dumps(attempt)))
+    py.fits.admitted_draws(output, fit_id)
+end
+
 function _sample(s::WarmupHMCGPU, problem, rng, dir, output)
     py = _python()
     execution = _accelerator(py)
@@ -152,10 +164,7 @@ function _sample(s::WarmupHMCGPU, problem, rng, dir, output)
     job = py.bundle.FitJob(_FIT_ID; inputs=_inputs(py.np, data), seed=Int(seed))
     ledger = py.fits.run_fits(bundle, pylist([job]), output; batch_size=1,
         segment_draws=bundle.segment_length, lanes=something(s.lanes, s.chains))
-    attempt = ledger["attempts"][_FIT_ID]
-    status = pyconvert(String, attempt["status"])
-    status == "complete" || error("the GPU warm-up did not complete: ", pyconvert(String, py.json.dumps(attempt)))
-    result = py.fits.admitted_draws(output, _FIT_ID)
+    result = _read_gpu_draws(py, output, _FIT_ID, ledger)
     draws = pyconvert(Matrix{Float64}, py.np.asarray(result["draws"], dtype=py.np.float64))
     log_density = pyconvert(Vector{Float64}, py.np.asarray(result["log_density"], dtype=py.np.float64))
     isempty(draws) && error("the GPU warm-up admitted no chain")

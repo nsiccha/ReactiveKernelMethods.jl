@@ -184,7 +184,6 @@ def centring(bundle, output):
             for i, s in enumerate((0.05, 0.05, 0.1, 0.2, 0.5, 1.0))]
     ledger = run_fits(bundle, jobs, output, batch_size=6, segment_draws=bundle.segment_length, lanes=10)
     attempts = ledger["attempts"]
-    assert all(a["status"] == "complete" for a in attempts.values()), attempts
     group = next(iter(attempts.values()))["group"]
     store = Store(Path(output) / group)
     manifest = store.manifest()
@@ -193,6 +192,10 @@ def centring(bundle, output):
     updates = 0
     for job in jobs:
         outcomes = manifest["fits"][job.fit_id]["outcomes"]
+        admitted = sum(chain["status"] == "admitted" for chain in outcomes)
+        attempt = attempts[job.fit_id]
+        assert attempt["quorum"] == {"admitted": admitted, "required": bundle.min_completed}
+        assert attempt["status"] == ("complete" if admitted >= bundle.min_completed else "quorum_failed")
         started = [o for o in outcomes if o.get("started")]
         assert all(o["centering_rejections"] == 0 for o in started)
         updates += sum(o["centering_updates"] for o in started)
