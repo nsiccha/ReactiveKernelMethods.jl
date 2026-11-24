@@ -74,3 +74,47 @@ def posterior_blocks(store, manifest, *, include_excluded=False):
             n = int(block["count"][chain])
             if n:
                 yield chain, block["draws"][chain, :, :n].T
+
+
+def retained_trace(store, fit_id, fit, *, diagnostics=False):
+    """Read admitted final epochs in chain order, optionally auditing every recorded block."""
+    outcomes = fit["outcomes"]
+    chains = [c for c, o in enumerate(outcomes) if o.get("status") == "admitted"]
+    # Copy the retained slices so the block's discarded epochs, excluded
+    # chains and diagnostic arrays can be released before reading the next.
+    pieces = {c: [] for c in chains}
+    dimension = divergences = 0
+    finite = True
+    for reference in fit["traces"]:
+        block = store.read_arrays(reference)
+        dimension = block["draws"].shape[1]
+        for c, count in enumerate(block["count"]):
+            n = int(count)
+            if not 0 <= n <= min(block["draws"].shape[-1], block["log_density"].shape[-1]):
+                raise ValueError(f"chain {c} of fit {fit_id!r}: invalid trace count {n}")
+            if diagnostics:
+                finite &= bool(np.isfinite(block["draws"][c, :, :n]).all() and
+                               np.isfinite(block["log_density"][c, :n]).all())
+            if c not in pieces:
+                continue
+            if n > 0 and int(block["epoch"][c]) == int(outcomes[c]["restarts"]):
+                if diagnostics:
+                    divergences += int(np.count_nonzero(block["divergent"][c, :n]))
+                pieces[c].append((int(block["start"][c]), block["draws"][c, :, :n].T.copy(),
+                                  block["log_density"][c, :n].copy()))
+    draws, densities, lengths = [], [], []
+    for c in chains:
+        offset = 0
+        for start, positions, log_density in sorted(pieces[c], key=lambda piece: piece[0]):
+            if start != offset:
+                raise ValueError(f"chain {c} of fit {fit_id!r}: trace block at {start}, expected {offset}")
+            draws.append(positions)
+            densities.append(log_density)
+            offset += len(positions)
+        if offset != int(outcomes[c].get("retained_draws", offset)):
+            raise ValueError(f"chain {c} of fit {fit_id!r}: trace length differs from its recorded total")
+        lengths.append(offset)
+    return dict(
+        draws=np.concatenate(draws) if draws else np.zeros((0, dimension)),
+        log_density=np.concatenate(densities) if densities else np.zeros(0),
+        chains=chains, lengths=lengths), finite, divergences

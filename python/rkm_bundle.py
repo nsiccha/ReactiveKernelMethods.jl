@@ -14,6 +14,12 @@ from rkm_storage import file_digest, digest, canonical
 from rkm_jax import load_module
 
 
+def _rhat_threshold(value):
+    if not np.isfinite(value) or value < 1:
+        raise ValueError("rhat_threshold must be finite and at least 1")
+    return float(value)
+
+
 @dataclass(frozen=True)
 class FitJob:
     fit_id: str
@@ -34,7 +40,7 @@ class ExportBundle:
     def __init__(self, directory, *, kind="centering", chains=4, draws=1000,
                  window_length=100, warmup=1000, max_windows=16, min_completed=None,
                  initial_control=0.0, variance_cond_target=2.0, target_acceptance=0.8,
-                 max_tree_depth=10, thresholds=(10.0, 0.1, 25.0)):
+                 max_tree_depth=10, thresholds=(10.0, 0.1, 25.0), rhat_threshold=1.02):
         if kind not in ("centering", "fixed_dense"):
             raise ValueError("unknown exported method kind")
         if chains < 1 or draws < 0 or window_length < 3 or warmup < 3 or max_windows < 1:
@@ -54,7 +60,7 @@ class ExportBundle:
         if self.dtype == np.dtype("float64") and not jax.config.jax_enable_x64:
             raise ValueError("enable jax_enable_x64 before loading a float64 export")
         self.kind, self.chains = kind, chains
-        self.settings = dict(kind=kind, chains=chains, draws=draws, window_length=window_length,
+        self.settings = dict(rhat_threshold=_rhat_threshold(rhat_threshold), kind=kind, chains=chains, draws=draws, window_length=window_length,
             warmup=warmup, max_windows=max_windows, initial_control=initial_control,
             variance_cond_target=variance_cond_target, target_acceptance=target_acceptance,
             max_tree_depth=max_tree_depth)
@@ -188,7 +194,7 @@ class WarmupHMCBundle:
     kind = "warmuphmc"
 
     def __init__(self, directory, *, chains=4, min_completed=None, init="pathfinder",
-                 initial_control=0.0, thresholds=(10.0, 0.1, 25.0)):
+                 initial_control=0.0, thresholds=(10.0, 0.1, 25.0), rhat_threshold=1.02):
         if chains < 1 or init not in ("pathfinder", "pathfinder_from_start", "start"):
             raise ValueError("invalid fit settings")
         self.directory = Path(directory)
@@ -212,7 +218,7 @@ class WarmupHMCBundle:
             raise ValueError("the export does not record segment_evaluations; re-export it")
         self.segment_evaluations = int(self.metadata["settings"]["segment_evaluations"])
         self.n_cells = len(self.metadata.get("indices", []))
-        self.settings = dict(kind=self.kind, chains=chains, init=init, initial_control=initial_control,
+        self.settings = dict(rhat_threshold=_rhat_threshold(rhat_threshold), kind=self.kind, chains=chains, init=init, initial_control=initial_control,
             min_completed=self.min_completed, method=self.metadata["settings"],
             thresholds=[float(x) if np.isfinite(x) else str(float(x)) for x in self.thresholds])
         names = ["model.py", "method.py", "export.json"] + (["centering.py"] if self.n_cells else [])

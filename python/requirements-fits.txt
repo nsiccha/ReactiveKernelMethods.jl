@@ -1,0 +1,2 @@
+# Host-side R-hat and ESS in the existing JAX/BlackJAX fit environment.
+arviz-stats>=0.6.0

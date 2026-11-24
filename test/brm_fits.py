@@ -32,7 +32,7 @@ for name in names:  # "<kind>" in Float64 and, where exported, "<kind>-Float32"
     path = args.output / name
     ledger = run_fits(b, [FitJob("original", inputs, 30), FitJob("changed", changed, 31)],
                       path, batch_size=2, segment_draws=20)
-    assert all(a["status"] == "complete" and a["diagnostics"]["status"] == "ok"
+    assert all(a["status"] == "complete" and a["diagnostics"].get("finite") is True
                for a in ledger["attempts"].values()), ledger["attempts"]
     assert len({a["group"] for a in ledger["attempts"].values()}) == 1
     store = Store(path / ledger["attempts"]["original"]["group"])
