@@ -9,6 +9,12 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.23
+
+- Refill replica warm-up lanes as individual temperatures finish and narrow the
+  batch as the queue drains. Sampling and admission keep their original groups
+  of cold chains.
+
 ## 0.1.22
 
 - Add opt-in likelihood replica exchange to the shared lane runner. Each independent ladder

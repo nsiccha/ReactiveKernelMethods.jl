@@ -1,5 +1,6 @@
 """Likelihood replica exchange with independently tuned WarmupHMC replicas."""
 from dataclasses import replace
+from itertools import islice, product
 import json
 from pathlib import Path
 import time
@@ -146,25 +147,109 @@ def _sample_segments(bundle):
     return jax.jit(jax.vmap(segment, in_axes=(0, 0, 0, 0, 0, 0, 0, 0, 0, None, None)), static_argnums=10)
 
 
-def _warm_ladders(bundle, executables, data, initials, keys, segment_draws, progress):
-    """Warm each physical lane to a completed window, including pending frame transports."""
-    n = len(keys)
-    rows = jnp.arange(n)
-    template = jax.vmap(lambda _: bundle.template(data, segment_draws))(rows)
-    states = executables.start(data, template, jnp.ones(n, bool), rows, initials, keys)
-    evaluations = jnp.asarray(bundle.segment_evaluations)
-    rounds = 0
-    while True:
-        states = executables.run(data, rows, states, evaluations)
-        states = executables.transport_pending(data, rows, states, np.ones(n, bool))
-        phase = np.asarray(executables.read(states, ("phase",))["phase"])
-        rounds += 1
-        progress(rounds, phase < 4)
-        if np.all(phase >= 4):
-            break
+@jax.jit
+def _take_lanes(states, take):
+    return jax.tree.map(lambda x: x[take], states)
+
+
+def _finished_tuning(executables, states, done, width):
     names = ("position", "control", "inverse_mass", "step_size", "evaluations", "transitions",
              "warmup_divergences", "restarts", "phase", "search_iterations")
-    return executables.read(states, names), rounds
+    fields = executables.read(states, names)
+    if len(done) < width:
+        # Transfer just the finished rows, padding to reuse small gather kernels.
+        padded = min(width, 1 << (len(done) - 1).bit_length())
+        fields = _take_lanes(fields, np.pad(done, (0, padded - len(done)), mode="edge"))
+    host = jax.device_get(fields)
+    return [{name: values[i].copy() for name, values in host.items()} for i in range(len(done))]
+
+
+def _warm_cohorts(bundle, executables, ids, prepared, initials, keys, lanes, segment_draws, settled, progress):
+    """Refill individual temperatures, but yield the original cold-chain admission groups.
+
+    The caller judges each returned group and updates settled before requesting
+    the next. Look-ahead work for a subsequently settled fit is discarded.
+    """
+    if not ids:
+        return
+    chains, levels = bundle.chains, bundle.levels
+    fits = range(len(ids))
+    ladders = ((f, c) for f, c in product(fits, range(chains)) if not settled[f])
+    temperatures = ((f, c, t) for f, c, t in product(fits, range(chains), range(levels)) if not settled[f])
+    group_size = min(lanes // levels, len(ids) * chains)
+    capacity = min(lanes, len(ids) * chains * levels)
+    slots = np.zeros((capacity, 3), np.int32)
+    busy = np.zeros(capacity, bool)
+    betas = jnp.asarray(bundle.betas)
+    starts = [initials[i] for i in ids]
+    roots = jnp.stack([keys[i] for i in ids])
+    warm_keys = jax.vmap(jax.vmap(lambda k: jax.random.split(jax.random.fold_in(k, 0), levels)))(roots)
+    states = None
+    data = None
+    rows = jnp.arange(capacity)
+    evaluations = jnp.asarray(bundle.segment_evaluations)
+    ready = [{} for _ in ids]
+    sparse_rounds = 0
+    while cohort := list(islice(ladders, group_size)):
+        busy &= ~settled[slots[:, 0]]
+        for f in np.flatnonzero(settled):
+            ready[f].clear()
+        required = [(f, c, t) for f, c in cohort for t in range(levels)]
+        while any((c, t) not in ready[f] for f, c, t in required):
+            free = np.flatnonzero(~busy)
+            new = list(islice(temperatures, len(free)))
+            if new:
+                take = free[:len(new)]
+                previous_fits = slots[take, 0]
+                slots[take] = new
+                busy[take] = True
+                f, c, t = slots.T
+                if data is None or np.any(previous_fits != f[take]):
+                    distinct, per_lane = np.unique(f, return_inverse=True)
+                    fit_data = jax.tree.map(lambda *xs: jnp.stack(xs)[per_lane], *(prepared[ids[i]] for i in distinct))
+                else:
+                    fit_data = data[0]
+                data = (fit_data, betas[t])
+                mask = np.zeros(len(slots), bool)
+                mask[take] = True
+                if states is None:
+                    example = (prepared[ids[f[0]]], bundle.betas[t[0]])
+                    states = jax.vmap(lambda _: bundle.template(example, segment_draws))(jnp.arange(len(slots)))
+                initial = {name: np.stack([starts[fit][name][chain, temp] for fit, chain, temp in slots])
+                           for name in starts[0]}
+                states = executables.start(data, states, mask, rows, initial, warm_keys[f, c, t])
+
+            count = int(busy.sum())
+            # Geometric widths bound the number of compilations. Only compile a
+            # narrower kernel if the pool stays sparse for eight rounds.
+            width = len(slots)
+            while width > 1 and count <= max(1, width // 4):
+                width = max(1, width // 4)
+            sparse_rounds = sparse_rounds + 1 if width < len(slots) else 0
+            if sparse_rounds == 8:
+                take = np.r_[np.flatnonzero(busy), np.flatnonzero(~busy)[:width - count]]
+                states = _take_lanes(states, take)
+                data = _take_lanes(data, take)
+                slots, busy = slots[take], busy[take]
+                rows = jnp.arange(width)
+                sparse_rounds = 0
+
+            states = executables.run(data, rows, states, evaluations)
+            states = executables.transport_pending(data, rows, states, busy)
+            phase = np.asarray(executables.read(states, ("phase",))["phase"])
+            done = np.flatnonzero(busy & (phase >= 4))
+            if len(done):
+                records = _finished_tuning(executables, states, done, len(slots))
+                for (f, c, t), record in zip(slots[done], records):
+                    ready[f][c, t] = record
+                busy[done] = False
+                if len(done) == count:
+                    states = None
+            progress(busy.copy())
+
+        records = [ready[f].pop((c, t)) for f, c, t in required]
+        yield cohort, jax.tree.map(lambda *xs: np.stack(xs).reshape((len(cohort), levels) + xs[0].shape),
+                                   *records)
 
 
 def _record_visits(stages, trips, hot_labels, cold_labels):
@@ -182,8 +267,6 @@ def run_replica_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_
     if lanes < levels:
         raise ValueError(f"replica exchange requires at least {levels} physical lanes for one ladder")
     ids = [j.fit_id for j in jobs]
-    queue = [(f, c) for f in range(len(ids)) for c in range(chains)]
-    width = min(lanes // levels, len(queue))
     indices = [PrefixIndex(chains) for _ in ids]
     reports = {i: [dict(chain=c + 1, started=False, status="not_started") for c in range(chains)] for i in ids}
     traces = {i: [] for i in ids}
@@ -196,25 +279,18 @@ def run_replica_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_
         4, eps, div, n, bundle.kernels.mass(m, total, n, p, n)))
     count_rounds = 0
     timing = dict(warmup=0., sampling=0., checkpoint=0.)
-    while queue:
-        cohort, queue = queue[:width], queue[width:]
-        n = len(cohort)
+
+    def warm_progress(active):
+        nonlocal count_rounds
+        count_rounds += 1
+        if on_round:
+            on_round(count_rounds, settled, active)
+
+    t0 = time.perf_counter()
+    for cohort, tuning in _warm_cohorts(bundle, warmup, ids, prepared, initials, keys, lanes,
+                                        segment_draws, settled, warm_progress):
         data = jax.tree.map(lambda *a: jnp.stack(a), *(prepared[ids[f]] for f, _ in cohort))
-        repeated = jax.tree.map(lambda a: jnp.repeat(a, levels, axis=0), data)
-        physical = (repeated, jnp.tile(bundle.betas, n))
-        starts = jax.tree.map(lambda *a: jnp.concatenate(a),
-            *(jax.tree.map(lambda a: a[c], initials[ids[f]]) for f, c in cohort))
         roots = jnp.stack([keys[ids[f]][c] for f, c in cohort])
-        warm_keys = jax.vmap(lambda k: jax.random.split(jax.random.fold_in(k, 0), levels))(roots).reshape(-1)
-        t0 = time.perf_counter()
-        def warm_progress(r, active):
-            if on_round:
-                on_round(count_rounds + r, settled, active)
-        tuned, rounds = _warm_ladders(bundle, warmup, physical, starts, warm_keys, segment_draws, warm_progress)
-        count_rounds += rounds
-        tuned = {k: v.reshape((n, levels) + v.shape[1:]) for k, v in tuned.items()}
-        tuning = jax.device_get({name: tuned[name] for name in (
-            "phase", "evaluations", "warmup_divergences", "transitions", "control", "step_size", "restarts", "search_iterations")})
         good = np.all(tuning["phase"] == 4, axis=1)
         for row, (f, c) in enumerate(cohort):
             report = {k: tuning[k][row].tolist() for k in ("evaluations", "transitions", "control", "restarts")}
@@ -231,7 +307,7 @@ def run_replica_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_
         active = [cohort[r] for r in good_rows]
         if active:
             choose = lambda x: x[good_rows]
-            q, control, metric, epsilon = (choose(tuned[k]) for k in ("position", "control", "inverse_mass", "step_size"))
+            q, control, metric, epsilon = (choose(tuning[k]) for k in ("position", "control", "inverse_mass", "step_size"))
             active_data = jax.tree.map(choose, data)
             sampling_keys = jax.vmap(lambda k: jax.random.fold_in(k, 1))(choose(roots))
             size = len(active)
@@ -288,7 +364,7 @@ def run_replica_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_
             final, _, _ = warmup.admit(summaries, verdicts, True, bundle.thresholds)
             verdicts = np.where(finishing[:, None, None], np.asarray(final), verdicts)
             settled |= finishing
-            queue = [(f, c) for f, c in queue if not settled[f]]
+        t0 = time.perf_counter()
     for f, i in enumerate(ids):
         for c, report in enumerate(reports[i]):
             if report["started"]:
