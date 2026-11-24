@@ -126,6 +126,18 @@ class LaneExecutables:
             self.between = jax.jit(between, donate_argnums=2, compiler_options=options)
 
 
+    def transport_pending(self, stacked, fit, states, busy):
+        if self.between_flag is None:
+            return states
+        flag = self.between_flag
+        pending = np.flatnonzero(np.asarray(self.read(states, (flag,))[flag]) & busy)
+        for start in range(0, len(pending), BETWEEN):
+            chunk = pending[start:start + BETWEEN]
+            take = np.pad(chunk, (0, BETWEEN - len(chunk)), mode="edge")
+            states = self.between(stacked, fit, states, jnp.asarray(take), jnp.asarray(len(chunk)))
+        return states
+
+
 # Lanes whose between-rounds step runs together: one compilation, and a group
 # costs about what one lane does on a GPU.
 BETWEEN = 8
@@ -226,15 +238,8 @@ def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, s
     while not np.all(settled):
         t0 = time.perf_counter()
         states = jax.block_until_ready(run_round(stacked, jnp.asarray(lane_fit), states, evaluations))
-        if executables.between_flag is not None:
-            flag = executables.between_flag
-            pending = np.flatnonzero(np.asarray(jax.device_get(executables.read(states, (flag,))[flag])) & busy)
-            for start in range(0, len(pending), BETWEEN):
-                chunk = pending[start:start + BETWEEN]
-                take = np.concatenate([chunk, np.full(BETWEEN - len(chunk), chunk[0])])
-                states = executables.between(stacked, jnp.asarray(lane_fit), states, jnp.asarray(take),
-                                             jnp.asarray(len(chunk)))
-            jax.block_until_ready(states)
+        states = executables.transport_pending(stacked, jnp.asarray(lane_fit), states, busy)
+        jax.block_until_ready(states)
         timing["device"] += time.perf_counter() - t0
         rounds += 1
         t0 = time.perf_counter()

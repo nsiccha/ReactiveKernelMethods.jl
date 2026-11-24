@@ -7,6 +7,7 @@ fit or removes a diagnostic exception from the attempted-fit ledger.
 """
 from collections import defaultdict
 from copy import deepcopy
+from functools import partial
 import importlib.metadata
 import os
 from pathlib import Path
@@ -286,9 +287,10 @@ def _run_locked(bundle, jobs, root, batch_size, segment_draws, resume, lanes=Non
     identity = dict(bundle=bundle.identity, environment=_environment(), jobs=identities,
                     batch_size=batch_size, segment_draws=segment_draws, padding=0)
     if bundle.kind == "warmuphmc":
-        lanes = batch_size * bundle.chains if lanes is None else lanes
-        if lanes < 1:
-            raise ValueError("lanes must be positive")
+        levels = getattr(bundle, "levels", 1)
+        lanes = batch_size * bundle.chains * levels if lanes is None else lanes
+        if not isinstance(lanes, (int, np.integer)) or lanes < levels:
+            raise ValueError(f"lanes must be an integer of at least {levels}")
         identity.update(lanes=lanes)
     elif lanes is not None:
         raise ValueError("only a warmuphmc bundle schedules chains on lanes")
@@ -449,7 +451,8 @@ def _run_group_lanes(bundle, jobs, prepared, initials, store, identity_hash, seg
         def on_round(n, settled, busy):
             tb.update_progress(rounds, f"round {n}: {int(settled.sum())} of {len(ids)} fits settled, "
                                        f"{int(busy.sum())} lanes busy")
-        result = run_lanes(bundle, jobs, prepared, initials, keys, lanes=lanes,
+        runner = getattr(bundle, "run_lanes", partial(run_lanes, bundle))
+        result = runner(jobs, prepared, initials, keys, lanes=lanes,
                            segment_draws=segment_draws, store=store, on_round=on_round)
     started = time.perf_counter()
     fits = {}

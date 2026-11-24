@@ -641,6 +641,31 @@ The emitted equivalents are `begin_quorum` and `advance_quorum`. Zero rounds
 is a no-op; finished carries are unchanged. The split `round_quorum` /
 `judge_quorum` operations are each idempotent until their counterpart runs.
 
+### Likelihood replica exchange on lanes
+
+For a WarmupHMC export with a model-frame log prior, log likelihood and log Jacobian,
+`write_replica_exchange("methods", Float64)` emits the local HMC and exchange
+modules. Use the export's precision. Exports with centring cells must provide both
+forward and inverse maps in `centering.py`.
+
+```python
+from rkm_replica import ReplicaExchangeBundle
+from rkm_fits import run_fits
+
+bundle = ReplicaExchangeBundle("export", methods="methods", temperatures=[0, .1, .4, 1],
+                               chains=4, min_completed=3, steps=8, draws=2000)
+run_fits(bundle, jobs, "run", batch_size=2, segment_draws=bundle.segment_length, lanes=32)
+```
+
+One chain occupies a whole ladder. Each replica warms up at its own temperature.
+Subsequent local HMC transitions use its frozen metric, step size and centring
+controls. Exchanges move positions in the model frame. The runner streams one
+posterior draw per completed cold transition and applies the usual quorum to
+independent cold chains. Each started chain reports tuning work for every
+temperature. A sampled chain also reports local divergences, gradient evaluations,
+swap counts per edge and cold–hot–cold round trips per labelled walker.
+The ladder, sample length, local step count and random-key scheme enter restart identity.
+
 ## Verification
 
 After resolving the environment, run:

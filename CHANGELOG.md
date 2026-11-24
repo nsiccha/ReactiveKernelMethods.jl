@@ -9,6 +9,13 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.22
+
+- Add opt-in likelihood replica exchange to the shared lane runner. Each independent ladder
+  warms up at the specified temperatures, freezes its tuning and exchanges model positions
+  between local HMC transitions. Posterior traces and admission use the cold chains.
+  Manifests include per-temperature work, divergences, neighboring swap counts and round trips.
+
 ## 0.1.21
 
 - **Breaking:** A completed `run_fits` attempt can report `diagnostics.status="disagree"` when admitted chains exceed the bundle's `rhat_threshold` (default 1.02), or `"unavailable"` when agreement cannot be measured. Use `diagnostics.finite` for the previous all-chain, all-epoch finiteness check. Both runners now report the maximum rank-normalized split R-hat, minimum bulk and tail ESS, the coordinates responsible, and retained divergences. Install `arviz-stats` in the fit runner's Python environment.
