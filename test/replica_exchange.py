@@ -87,7 +87,7 @@ def check_refill_schedule():
     rest = [(f, c) for f in ids[1:] for c in range(chains)]
     width = lanes // levels
     assert batches[1:] == [rest[i:i+width] for i in range(0, len(rest), width)]
-    assert widths[0] == lanes and widths[-1] == 1
+    assert widths[0] == lanes and min(widths) == widths[-1] == 2
     lockstep = sum(len(g) * levels * max(duration[f, c].max() for f, c in g) for g in batches)
     assert sum(widths) < lockstep
 

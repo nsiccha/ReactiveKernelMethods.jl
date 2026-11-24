@@ -221,10 +221,12 @@ def _warm_cohorts(bundle, executables, ids, prepared, initials, keys, lanes, seg
 
             count = int(busy.sum())
             # Geometric widths bound the number of compilations. Only compile a
-            # narrower kernel if the pool stays sparse for eight rounds.
+            # narrower kernel if the pool stays sparse for eight rounds. Keep
+            # two rows even for the last temperature: at width one the CUDA
+            # command-buffer round can corrupt an otherwise valid phase.
             width = len(slots)
-            while width > 1 and count <= max(1, width // 4):
-                width = max(1, width // 4)
+            while width > 2 and count <= max(2, width // 4):
+                width = max(2, width // 4)
             sparse_rounds = sparse_rounds + 1 if width < len(slots) else 0
             if sparse_rounds == 8:
                 take = np.r_[np.flatnonzero(busy), np.flatnonzero(~busy)[:width - count]]

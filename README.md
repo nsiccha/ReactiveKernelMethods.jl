@@ -662,7 +662,10 @@ lane for a queued temperature, including one from a later ladder or fit in the
 batch. The runner narrows the batch when few calibrations remain. Sampling and
 admission use groups of up to `lanes // len(temperatures)` ladders in the original
 fit and chain order. When a fit settles, the runner drops any calibrations it
-began for later ladders of that fit. Each replica's local HMC transitions use
+began for later ladders of that fit. Each temperature keeps its random stream.
+Changing the batch width can change floating-point rounding during calibration,
+so a seeded fit can produce different trajectories and admission outcomes.
+Each replica's local HMC transitions use
 its frozen metric, step size and centring controls. Exchanges move positions in
 the model frame. The runner streams one
 posterior draw per completed cold transition and applies the usual quorum to
