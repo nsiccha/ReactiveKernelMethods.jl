@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import shutil
 import sys
+from types import SimpleNamespace
 
 import jax
 jax.config.update("jax_enable_x64", True)
@@ -16,7 +17,7 @@ import numpy as np
 
 from rkm_bundle import FitJob
 from rkm_fits import admitted_draws, run_fits
-from rkm_replica import ReplicaExchangeBundle
+from rkm_replica import ReplicaExchangeBundle, _warm_cohorts
 
 MODEL = """
 import jax.numpy as jnp
@@ -30,8 +31,65 @@ def log_likelihood(q, separation):
     v = q[0] * separation
     return jnp.logaddexp(v, -v) - jnp.log(2.)
 def log_density(q, **data):
-    return log_prior(q) + log_likelihood(q, **data)
+    return log_prior(q, **data) + log_likelihood(q, **data)
 """
+
+
+def check_refill_schedule():
+    # One slow temperature holds the first admission group. Another belongs to
+    # a later chain of that fit and must be dropped when the fit settles.
+    fits, chains, levels, lanes = 7, 3, 2, 5
+    number = np.arange(fits * chains * levels).reshape(fits, chains, levels)
+    duration = np.ones_like(number)
+    duration[0, 0, 0], duration[0, 2, 0], duration[-1, -1, -1] = 6, 70, 50
+    ids = list(range(fits))
+    initials = {f: dict(number=number[f], duration=duration[f]) for f in ids}
+    prepared = {f: np.asarray(f) for f in ids}
+    keys = {f: jax.random.split(jax.random.key(f), chains) for f in ids}
+    bundle = SimpleNamespace(chains=chains, levels=levels, betas=np.arange(levels),
+        segment_evaluations=1, template=lambda data, draws: jnp.zeros(2, dtype=int))
+    widths, assigned = [], []
+
+    class TimedLanes:
+        def start(self, data, states, mask, rows, initial, keys):
+            fresh = np.stack((initial["number"], initial["duration"]), axis=1)
+            return np.where(mask[:, None], fresh, states)
+
+        def run(self, data, rows, states, evaluations):
+            states = np.array(states).copy()
+            live = states[:, 1] > 0
+            tag = states[live, 0]
+            # Check the actual model data and temperature after refill or compaction.
+            np.testing.assert_array_equal(np.asarray(data[0])[rows[live]], tag // (chains * levels))
+            np.testing.assert_array_equal(np.asarray(data[1])[rows[live]], tag % levels)
+            widths.append(len(rows))
+            assigned.append(set(tag))
+            states[:, 1] -= 1
+            return states
+
+        def transport_pending(self, data, rows, states, busy):
+            return states
+
+        def read(self, states, names):
+            return {n: np.where(states[:, 1] <= 0, 4, 2) if n == "phase" else states[:, 0] for n in names}
+
+    settled = np.zeros(fits, bool)
+    groups = _warm_cohorts(bundle, TimedLanes(), ids, prepared, initials, keys, lanes, 1, settled, lambda _: None)
+    first, states = next(groups)
+    assert first == [(0, 0), (0, 1)]
+    np.testing.assert_array_equal(states["position"], number[0, :2])
+    assert any(0 in tags and number[1, 0, 0] in tags for tags in assigned)
+    settled[0] = True
+    batches = [first]
+    for group, states in groups:
+        batches.append(group)
+        np.testing.assert_array_equal(states["position"], [number[f, c] for f, c in group])
+    rest = [(f, c) for f in ids[1:] for c in range(chains)]
+    width = lanes // levels
+    assert batches[1:] == [rest[i:i+width] for i in range(0, len(rest), width)]
+    assert widths[0] == lanes and min(widths) == widths[-1] == 2
+    lockstep = sum(len(g) * levels * max(duration[f, c].max() for f, c in g) for g in batches)
+    assert sum(widths) < lockstep
 
 
 def check(gaussian, methods, output):
@@ -95,18 +153,22 @@ def check_failure(gaussian, methods, output):
         if field["name"] == "max_search_iterations":
             field["value"] = 6
     (fixture / "export.json").write_text(json.dumps(metadata))
-    (fixture / "model.py").write_text(MODEL.replace("return -jnp.vdot(q, q) / 2",
-        "return jnp.zeros((), q.dtype)").replace("return jnp.logaddexp(v, -v) - jnp.log(2.)",
-        "return -jnp.vdot(q, q) / 2"))
+    model = MODEL.replace("return -jnp.vdot(q, q) / 2",
+                          'return jnp.where(data["separation"] == 0, 0., -jnp.vdot(q, q) / 2)')
+    (fixture / "model.py").write_text(model.replace("return jnp.logaddexp(v, -v) - jnp.log(2.)",
+                                                   "return -jnp.vdot(q, q) / 2"))
     bundle = ReplicaExchangeBundle(fixture, methods=methods, temperatures=[0, .5, 1], chains=2,
         min_completed=1, init="start", draws=16)
-    ledger = run_fits(bundle, [FitJob("flat", {"separation": 0.}, seed=123)], output / "failed-fit",
-                      batch_size=1, segment_draws=bundle.segment_length, lanes=3)
+    jobs = [FitJob("flat", {"separation": 0.}, seed=123), FitJob("normal", {"separation": 1.}, seed=124)]
+    ledger = run_fits(bundle, jobs, output / "failed-fit",
+                      batch_size=2, segment_draws=bundle.segment_length, lanes=9)
     group = ledger["attempts"]["flat"]["group"]
-    fit = json.loads((output / "failed-fit" / group / "manifest.json").read_text())["fits"]["flat"]
+    fits = json.loads((output / "failed-fit" / group / "manifest.json").read_text())["fits"]
+    fit = fits["flat"]
     assert fit["traces"] == []
     assert all(c["status"] == "unconverged" and c["retained_draws"] == 0 for c in fit["outcomes"])
     assert all(c["warmup"]["phase"][0] == bundle.module.PHASES[4] for c in fit["outcomes"])
+    assert fits["normal"]["traces"] and any(c["status"] == "admitted" for c in fits["normal"]["outcomes"])
 
 
 def check_centering(export, methods, output):
@@ -137,6 +199,7 @@ if __name__ == "__main__":
     if sys.argv[1] == "--centering":
         check_centering(*map(Path, sys.argv[2:]))
     else:
+        check_refill_schedule()
         paths = tuple(map(Path, sys.argv[1:]))
         check(*paths)
         check_failure(*paths)

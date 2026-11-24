@@ -657,9 +657,17 @@ bundle = ReplicaExchangeBundle("export", methods="methods", temperatures=[0, .1,
 run_fits(bundle, jobs, "run", batch_size=2, segment_draws=bundle.segment_length, lanes=32)
 ```
 
-One chain occupies a whole ladder. Each replica warms up at its own temperature.
-Subsequent local HMC transitions use its frozen metric, step size and centring
-controls. Exchanges move positions in the model frame. The runner streams one
+Each chain has one ladder. During warm-up a finished temperature releases its
+lane for a queued temperature, including one from a later ladder or fit in the
+batch. The runner narrows the batch when few calibrations remain. Sampling and
+admission use groups of up to `lanes // len(temperatures)` ladders in the original
+fit and chain order. When a fit settles, the runner drops any calibrations it
+began for later ladders of that fit. Each temperature keeps its random stream.
+Changing the batch width can change floating-point rounding during calibration,
+so a seeded fit can produce different trajectories and admission outcomes.
+Each replica's local HMC transitions use
+its frozen metric, step size and centring controls. Exchanges move positions in
+the model frame. The runner streams one
 posterior draw per completed cold transition and applies the usual quorum to
 independent cold chains. Each started chain reports tuning work for every
 temperature. A sampled chain also reports local divergences, gradient evaluations,
