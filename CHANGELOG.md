@@ -9,6 +9,14 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.25
+
+- **Breaking:** A finalized fit with fewer admitted chains than `min_completed`
+  now has status `quorum_failed`. Sampled and finalized attempts report
+  `quorum.admitted` and `quorum.required`. Use `fit_ledger(output)` to recover
+  the verdict for older outputs. Python and Julia sample readers report the
+  shortfall, and the original traces remain available for inspection.
+
 ## 0.1.24
 
 - Add `rkm_fits.sample_fits(...)` and `finalize_fit_diagnostics(output)`.

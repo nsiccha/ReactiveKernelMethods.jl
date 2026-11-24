@@ -17,7 +17,7 @@ import jax.numpy as jnp
 import numpy as np
 import treebars as tb
 from rkm_bundle import ExportBundle, FitJob
-from rkm_fits import run_fits, sample_fits, finalize_fit_diagnostics, fit_key, fit_ledger, fingerprint, _compiled, _stack
+from rkm_fits import admitted_draws, run_fits, sample_fits, finalize_fit_diagnostics, fit_key, fit_ledger, fingerprint, _compiled, _stack
 from rkm_storage import Store, output_lock
 from rkm_blackjax import make_adaptive_nuts
 
@@ -219,13 +219,33 @@ with tb.with_progress("state", description="RKM storage and allocation edges") a
         return excluded.module.bind(**dict(bindings, sampler_step=marked))
     excluded.bind = excluded_binding
     path = args.output / "all-excluded"
-    result = run_fits(excluded, jobs[:1], path, batch_size=1, segment_draws=20)
+    sampled = sample_fits(excluded, jobs[:1], path, batch_size=1, segment_draws=20)
+    assert sampled["attempts"]["good"]["status"] == "sampled"
+    assert sampled["attempts"]["good"]["quorum"] == {"admitted": 0, "required": 2}
+    result = finalize_fit_diagnostics(path)
+    attempt = result["attempts"]["good"]
+    assert attempt["status"] == "quorum_failed" and attempt["quorum"] == sampled["attempts"]["good"]["quorum"]
+    with np.testing.assert_raises_regex(ValueError, "admitted 0 of 2 required"):
+        admitted_draws(path, "good")
     assert result["selection_warning"]
     store = groups(path)[0]
     fit = store.manifest()["fits"]["good"]
     assert fit["diagnostics"]["status"] == "unavailable" and not fit["diagnostics"]["admitted_chains"]
     assert all(o["status"] == "stuck_divergence" and o["retained_draws"] == 5 for o in fit["outcomes"])
     assert sum(int(np.sum(store.read_arrays(t)["count"])) for t in fit["traces"]) == 10
+
+    # Older roots marked a reported fit complete even when it missed quorum.
+    # Recover its verdict from outcomes without reading traces or rerunning diagnostics.
+    legacy = deepcopy(result)
+    legacy["attempts"]["good"]["status"] = "complete"
+    del legacy["attempts"]["good"]["quorum"]
+    Store(path).commit(legacy)
+    with patch.object(Store, "read_arrays", side_effect=AssertionError("read trace during recovery")):
+        assert fit_ledger(path) == result
+        assert Store(path).manifest() == legacy
+        assert finalize_fit_diagnostics(path) == result and Store(path).manifest() == result
+    with patch("rkm_fits._run_group", side_effect=AssertionError("reran a terminal fit")):
+        assert run_fits(excluded, jobs[:1], path, batch_size=1, segment_draws=20, resume=True) == result
 
     # A diagnostic exception remains a visible outcome, without retrying a fit.
     original_read = Store.read_arrays
