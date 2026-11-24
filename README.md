@@ -509,6 +509,34 @@ ledger = run_fits(bundle, jobs, "fit-output", batch_size=2, segment_draws=100)
 # After an interruption, repeat the same inputs/settings and add resume=True.
 ```
 
+To release a GPU allocation before computing chain agreement, split the run
+between two jobs that share the output directory (RKM 0.1.24).
+
+```python
+# GPU job. Exit after this call so the scheduler can release the card.
+from rkm_fits import sample_fits
+ledger = sample_fits(bundle, jobs, "fit-output", batch_size=2, segment_draws=100)
+```
+
+```python
+# Later, in a CPU-only fit-runner environment.
+from rkm_fits import finalize_fit_diagnostics
+ledger = finalize_fit_diagnostics("fit-output")
+```
+
+An attempt with status `sampled` has durable traces and chain outcomes and
+is waiting for its report. The CPU job needs only the output directory. It
+checks the trace blocks, computes the report using the saved coordinates and
+R-hat threshold, and marks the batch complete in one atomic write. A retry
+skips completed batches. `run_fits` does both stages in one call and can
+compute one batch's report while it samples the next.
+
+In a replica-exchange pilot with 10,000 draws per admitted chain and 3,075
+coordinates, the original GPU jobs spent 192 seconds on diagnostics for
+three held-out fits and 42 seconds for one full-data fit. A CPU-only replay
+from those traces took 160 and 37 seconds respectively on one core and
+reproduced all four reports exactly.
+
 `inputs1` and `inputs2` are the generated `model.prepare_data` inputs, such as
 the BRM export's `export.json["inputs"]`; study preprocessing and predictive
 policy remain with the consumer. Preparation runs once per fit. Compatible
@@ -599,13 +627,11 @@ the mapping and values, initializes new target-dependent caches, and adapts
 again. It never carries gradients, log densities or adaptation state from the
 old target. This feature is opt-in; it is separate from `resume=True`.
 
-The root ledger records every attempted fit as invalid, pending, interrupted
-or complete. It is written when a `run_fits` call starts and when it returns or
-raises; between those points each batch's own manifest is its commit point, so
-the cost of a run stays linear in the number of fits. After a hard stop the
-ledger file still lists that call's fits as pending: read it with
-`rkm_fits.fit_ledger(output)`, which reports fits whose batch manifest is
-complete as complete and fits with a partial batch manifest as interrupted.
+The root ledger records every attempted fit as invalid, pending, interrupted,
+sampled or complete. Each batch manifest commits its own progress. After a
+hard stop, `rkm_fits.fit_ledger(output)` reconciles the last root ledger
+with the on-disk batches. It can recover a completed report, a sampled batch
+ready for CPU finalization, or a batch interrupted during sampling.
 Treebars shows the batch in progress. Completion means the method stopped, not
 that inference is adequate. Each fit's initial state is built from its own
 prepared data; no stored state holds values computed from another fit's data.

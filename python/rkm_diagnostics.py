@@ -15,7 +15,7 @@ def _extreme(values, names, *, largest):
     return ("Infinity" if np.isposinf(value) else value), where
 
 
-def agreement(trace, names, threshold):
+def agreement(trace, names, threshold, *, on_block=None):
     """Summarize equally long retained chains. Never drop a short or stuck chain."""
     from arviz_stats.base import array_stats
 
@@ -30,15 +30,23 @@ def agreement(trace, names, threshold):
     nchain, ndraw = len(lengths), lengths[0]
     draws = trace["draws"].reshape(nchain, ndraw, len(names))
     density = trace["log_density"].reshape(nchain, ndraw)
-    # Evaluate density separately so the coordinate matrix needs no appended copy.
+    metrics = (("max_rhat", array_stats.rhat, dict(method="rank")),
+               ("min_bulk_ess", array_stats.ess, dict(method="bulk")),
+               ("min_tail_ess", array_stats.ess, dict(method="tail", prob=(0.05, 0.95))))
+    estimates = {field: np.empty(len(names) + 1) for field, _, _ in metrics}
     with np.errstate(invalid="ignore", divide="ignore"):
-        for field, function, method in (("max_rhat", array_stats.rhat, "rank"),
-                                        ("min_bulk_ess", array_stats.ess, "bulk"),
-                                        ("min_tail_ess", array_stats.ess, "tail")):
-            kwargs = dict(chain_axis=0, draw_axis=1, method=method)
-            if method == "tail":
-                kwargs["prob"] = (0.05, 0.95)
-            values = np.append(function(draws, **kwargs), function(density, **kwargs))
+        # ArviZ ranks one quantity at a time. Keep its chain/draw slices
+        # contiguous and reuse the same bounded copy for all three metrics.
+        for start in range(0, len(names), 32):
+            stop = min(start + 32, len(names))
+            if on_block is not None:
+                on_block(start, stop)
+            block = np.ascontiguousarray(draws[:, :, start:stop].transpose(2, 0, 1))
+            for field, function, kwargs in metrics:
+                estimates[field][start:stop] = function(block, chain_axis=1, draw_axis=2, **kwargs)
+        for field, function, kwargs in metrics:
+            values = estimates[field]
+            values[-1] = function(density, chain_axis=0, draw_axis=1, **kwargs)
             report[field], report["worst"][field] = _extreme(values, names, largest=field == "max_rhat")
             undefined = np.flatnonzero(np.isnan(values))
             if len(undefined):
@@ -53,9 +61,13 @@ def agreement(trace, names, threshold):
 
 def fit_diagnostics(store, fit_id, fit, bundle):
     """Audit all recorded epochs and summarize only admitted, retained draws."""
+    return diagnose_retained(store, fit_id, fit, bundle.coordinates, bundle.settings["rhat_threshold"])
+
+
+def diagnose_retained(store, fit_id, fit, coordinates, rhat_threshold, *, on_block=None):
     try:
         trace, finite, divergences = retained_trace(store, fit_id, fit, diagnostics=True)
-        result = agreement(trace, bundle.coordinates, bundle.settings["rhat_threshold"])
+        result = agreement(trace, coordinates, rhat_threshold, on_block=on_block)
         count = sum(trace["lengths"])
         result.update(scope="finite over all chains and epochs; agreement and divergences over admitted final epochs",
                       finite=finite, divergences=divergences,

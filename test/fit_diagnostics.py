@@ -36,6 +36,14 @@ stuck = np.broadcast_to(np.arange(4.)[:, None, None], (4, 10, 2))
 assert report(stuck)["status"] == "disagree" and report(stuck)["max_rhat"] == "Infinity"
 density_only = draws[:, :, [0, 2]]
 assert report(density_only)["worst"]["max_rhat"] == {"quantity": "log_density"}
+# A tied extreme on opposite sides of the packing boundary keeps the first
+# global coordinate. An undefined coordinate in the final short block is named.
+wide = np.repeat(draws[:, :, :1], 67, axis=2)
+wide[:, :, [31, 32]] = draws[:, :, 2:3]
+wide[:, :, 64] = 1
+packed = report(wide)
+assert packed["worst"]["max_rhat"] == {"coordinate": "x31"}
+assert packed["undefined"]["max_rhat"] == dict(count=1, first={"coordinate": "x64"})
 
 # The all-epoch finite check sees an excluded NaN. Divergences from a
 # discarded epoch and an excluded chain never enter the retained total.

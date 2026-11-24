@@ -2,8 +2,12 @@
 import argparse
 from copy import deepcopy
 import json
+import os
 from pathlib import Path
+import subprocess
 import sys
+from threading import Event
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "python")]
@@ -13,8 +17,8 @@ import jax.numpy as jnp
 import numpy as np
 import treebars as tb
 from rkm_bundle import ExportBundle, FitJob
-from rkm_fits import run_fits, fit_key, fit_ledger, fingerprint, _compiled, _stack
-from rkm_storage import Store
+from rkm_fits import run_fits, sample_fits, finalize_fit_diagnostics, fit_key, fit_ledger, fingerprint, _compiled, _stack
+from rkm_storage import Store, output_lock
 from rkm_blackjax import make_adaptive_nuts
 
 parser = argparse.ArgumentParser()
@@ -117,6 +121,70 @@ with tb.with_progress("state", description="RKM storage and allocation edges") a
     assert {s.directory.name: s.manifest() for s in groups(path)} == before
     assert Store(path).manifest() == result
     tb.update_progress(progress, "Batches share one compilation and match an independent one exactly")
+
+    staged = args.output / "staged"
+    with patch("rkm_fits.diagnose_retained", side_effect=AssertionError("sampling computed diagnostics")):
+        sampled = sample_fits(shared, four, staged, batch_size=2, segment_draws=20)
+        assert all(a["status"] == "sampled" and "diagnostics" not in a for a in sampled["attempts"].values())
+        Store(staged).commit(dict(sampled, attempts={
+            i: dict(status="pending", group=a["group"]) for i, a in sampled["attempts"].items()}))
+        assert fit_ledger(staged) == sampled
+        with patch("rkm_fits._run_group", side_effect=AssertionError("sampled batch was rerun")):
+            assert sample_fits(shared, four, staged, batch_size=2, segment_draws=20, resume=True) == sampled
+    with output_lock(staged), np.testing.assert_raises_regex(RuntimeError, "another writer"):
+        finalize_fit_diagnostics(staged)
+    # Finalize in a process with no usable JAX backend. Exit just after the
+    # first batch commit, before the root ledger or lock can be cleaned up.
+    interrupted = subprocess.run(
+        [sys.executable, str(ROOT / "test/fit_worker.py"), str(staged), "--stop-after-report"],
+        env=dict(os.environ, CUDA_VISIBLE_DEVICES="", JAX_PLATFORMS="cuda"))
+    assert interrupted.returncode == 75 and Store(staged).manifest() == sampled
+
+    # A retry that loses the second completion write still preserves the first.
+    original_commit = Store.commit
+    def fail_second(store, manifest):
+        if manifest.get("complete") and manifest["ids"] == ["c", "d"]:
+            raise OSError("interrupted publication")
+        original_commit(store, manifest)
+
+    with patch.object(Store, "commit", fail_second), np.testing.assert_raises_regex(OSError, "publication"):
+        finalize_fit_diagnostics(staged)
+    partial = fit_ledger(staged)["attempts"]
+    assert [partial[i]["status"] for i in "abcd"] == ["complete", "complete", "sampled", "sampled"]
+    first_path = staged / partial["a"]["group"] / "manifest.json"
+    first_bytes = first_path.read_bytes()
+    with patch("rkm_fits._run_group", side_effect=AssertionError("sampled batch was rerun")):
+        finished = run_fits(shared, four, staged, batch_size=2, segment_draws=20, resume=True)
+    assert first_path.read_bytes() == first_bytes and finished == result
+    with patch("rkm_fits.diagnose_retained", side_effect=AssertionError("repeated diagnostics")):
+        assert finalize_fit_diagnostics(staged) == result
+
+    # The first report can wait for the second batch to finish sampling.
+    # Its exception reaches the caller and both batches can still finalize.
+    failed = args.output / "worker-error"
+    second_sampled = Event()
+    def record_sampling(store, manifest):
+        original_commit(store, manifest)
+        if manifest.get("sampled") and manifest["ids"] == ["c", "d"]:
+            second_sampled.set()
+
+    def fail_during_overlap(*args, **kwargs):
+        assert second_sampled.wait(timeout=30), "diagnostics held up sampling the second batch"
+        raise OSError("report read failed")
+
+    with patch.object(Store, "commit", record_sampling), patch("rkm_fits.diagnose_retained", fail_during_overlap):
+        with np.testing.assert_raises_regex(OSError, "report read failed"):
+            run_fits(shared, four, failed, batch_size=2, segment_draws=20)
+    assert all(a["status"] == "sampled" for a in fit_ledger(failed)["attempts"].values())
+    assert finalize_fit_diagnostics(failed) == result
+
+    # Older complete group manifests predate the sampled marker and settings.
+    for store in groups(staged):
+        legacy = store.manifest()
+        del legacy["sampled"], legacy["rhat_threshold"]
+        store.commit(legacy)
+    Store(staged).commit(sampled)
+    assert finalize_fit_diagnostics(staged) == result
 
     b = bundle()
     jobs = [FitJob("good", deepcopy(inputs), 91),
