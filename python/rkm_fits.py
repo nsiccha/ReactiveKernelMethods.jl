@@ -6,6 +6,7 @@ indexes trace blocks and commits complete carries. It never retries a failed
 fit or removes a diagnostic exception from the attempted-fit ledger.
 """
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from functools import partial
 import importlib.metadata
@@ -24,7 +25,7 @@ from rkm_state import chain_report, value
 from rkm_jax import compiler_options as _compiler_options
 from rkm_storage import Store, atomic_json, canonical, digest, file_digest, output_lock
 from rkm_trace import PrefixIndex, retained_trace, trace_block
-from rkm_diagnostics import fit_diagnostics
+from rkm_diagnostics import diagnose_retained
 
 SELECTION_WARNING = (
     "Completion-based chain selection can bias inference. Inspect all chain outcomes; "
@@ -189,6 +190,20 @@ def run_fits(bundle, jobs, output, *, batch_size, segment_draws, resume=False, l
     lanes are released as soon as its quorum settles and refilled with queued
     chains (``rkm_lanes``). Such a run cannot yet resume an interrupted batch.
     """
+    return _fit_call(bundle, jobs, output, batch_size, segment_draws, resume, lanes, finalize=True)
+
+
+def sample_fits(bundle, jobs, output, *, batch_size, segment_draws, resume=False, lanes=None):
+    """Run the sampling stage of run_fits, with the same arguments and restart rules.
+
+    Each newly sampled batch commits its traces, outcomes and diagnostic inputs.
+    Its attempts have status "sampled" until finalize_fit_diagnostics(output)
+    or a synchronous run_fits resume commits the reports.
+    """
+    return _fit_call(bundle, jobs, output, batch_size, segment_draws, resume, lanes, finalize=False)
+
+
+def _fit_call(bundle, jobs, output, batch_size, segment_draws, resume, lanes, finalize):
     if batch_size < 1 or segment_draws < 1:
         raise ValueError("batch_size and segment_draws must be positive")
     jobs = sorted(list(jobs), key=lambda j: j.fit_id)
@@ -199,7 +214,7 @@ def run_fits(bundle, jobs, output, *, batch_size, segment_draws, resume=False, l
     with output_lock(output):
         root = Store(output)
         try:
-            return _run_locked(bundle, jobs, root, batch_size, segment_draws, resume, lanes)
+            return _run_locked(bundle, jobs, root, batch_size, segment_draws, resume, lanes, finalize)
         except BaseException as error:
             atomic_json(root.directory / f"error-{time.time_ns()}.json",
                 dict(type=type(error).__name__, message=str(error), resume=resume))
@@ -209,30 +224,81 @@ def run_fits(bundle, jobs, output, *, batch_size, segment_draws, resume=False, l
 def fit_ledger(output):
     """The root ledger of ``output``, reconciled with its batch manifests.
 
-    Each batch's manifest is its own commit point; the root ledger is written
-    when a ``run_fits`` call starts and when it returns or raises. After a hard
-    stop it therefore still lists that call's fits as pending. This reader
-    reports those whose batch manifest is complete as complete and those with
-    a partial batch manifest as interrupted.
+    After a hard stop the root ledger can lag behind a batch's own manifest.
+    This reader recovers sampled and completed batches from their commit
+    points, and reports unfinished sampling in a partial batch as interrupted.
     """
     output = Path(output)
     if not (output / "manifest.json").exists():
         raise FileNotFoundError(f"no committed run in {output}")
-    ledger, saved = Store(output).manifest(), {}
+    return _reconcile(Store(output).manifest(), output)
+
+
+def _reconcile(ledger, output):
+    by_group = defaultdict(list)
     for fit_id, attempt in ledger["attempts"].items():
-        group = attempt.get("group")
-        if attempt["status"] != "pending" or not (output / group / "manifest.json").exists():
+        if attempt["status"] in ("pending", "interrupted", "sampled"):
+            by_group[attempt["group"]].append(fit_id)
+    for group, ids in by_group.items():
+        if not (output / group / "manifest.json").exists():
+            if any(ledger["attempts"][i]["status"] == "sampled" for i in ids):
+                raise FileNotFoundError(f"sampled batch {group} is missing its manifest")
             continue
-        if group not in saved:
-            saved[group] = Store(output / group).manifest()
-        if saved[group]["identity_hash"] != ledger["identity_hash"] or fit_id not in saved[group]["ids"]:
+        saved = Store(output / group).manifest()
+        if saved["identity_hash"] != ledger["identity_hash"] or not set(ids).issubset(saved["ids"]):
             raise ValueError(f"batch {group} does not belong to this run")
-        ledger["attempts"][fit_id] = (
-            dict(status="complete", group=group, diagnostics=saved[group]["fits"][fit_id]["diagnostics"])
-            if saved[group]["complete"] else
-            dict(status="interrupted", group=group, error_type=None,
-                 error="stopped before its batch completed"))
+        for fit_id in ids:
+            if saved["complete"]:
+                attempt = dict(status="complete", group=group, diagnostics=saved["fits"][fit_id]["diagnostics"])
+            elif saved.get("sampled"):
+                attempt = dict(status="sampled", group=group)
+            elif ledger["attempts"][fit_id]["status"] == "interrupted":
+                continue  # Preserve a recorded sampling exception.
+            else:
+                attempt = dict(status="interrupted", group=group, error_type=None,
+                               error="stopped before its batch completed")
+            ledger["attempts"][fit_id] = attempt
     return ledger
+
+
+def _finalize_group(store, manifest, progress):
+    started = time.perf_counter()
+    coordinates = manifest["coordinates"]
+    for fit_id in manifest["ids"]:
+        fit = manifest["fits"][fit_id]
+        with tb.with_progress(progress, description=f"Diagnostics for {fit_id}") as report:
+            tb.update_progress(report, "Reading retained draws")
+            def on_block(start, stop):
+                tb.update_progress(report, f"Coordinates {start + 1}–{stop} of {len(coordinates)}")
+            fit["diagnostics"] = diagnose_retained(store, fit_id, fit, coordinates,
+                                                   manifest["rhat_threshold"], on_block=on_block)
+    manifest["timing"]["diagnostics"] = time.perf_counter() - started
+    manifest["complete"] = True
+    store.commit(manifest)
+
+
+def finalize_fit_diagnostics(output):
+    """Commit reports for sampled batches from disk in a CPU-only environment.
+
+    Completed batches are skipped. Pending, interrupted and invalid attempts
+    retain their status. Retry after an I/O failure or a process interruption.
+    """
+    output = Path(output)
+    with output_lock(output):
+        ledger = fit_ledger(output)
+        groups = dict.fromkeys(a["group"] for a in ledger["attempts"].values() if a["status"] == "sampled")
+        root = Store(output)
+        try:
+            with tb.with_progress("state", description="Fit diagnostics",
+                                  snapshot=os.environ.get("KB_PROGRESS_FILE")) as progress:
+                for group in groups:
+                    store = Store(output / group)
+                    _finalize_group(store, store.manifest(), progress)
+        finally:
+            _reconcile(ledger, output)
+            if ledger != root.manifest():
+                root.commit(ledger)
+        return ledger
 
 
 def admitted_draws(output, fit_id):
@@ -258,7 +324,7 @@ def admitted_draws(output, fit_id):
     return dict(trace, outcomes=fit["outcomes"], batch_timing=manifest.get("timing", {}))
 
 
-def _run_locked(bundle, jobs, root, batch_size, segment_draws, resume, lanes=None):
+def _run_locked(bundle, jobs, root, batch_size, segment_draws, resume, lanes, finalize):
     prepared, initials, attempts, groups = {}, {}, {}, defaultdict(list)
     identities = []
     for job in jobs:
@@ -310,31 +376,50 @@ def _run_locked(bundle, jobs, root, batch_size, segment_draws, resume, lanes=Non
     # Between that commit and the one below, each batch's own manifest is its
     # commit point: rewriting this ledger per batch would cost time and disk
     # quadratic in the number of fits.
+    def sampled_batches(progress):
+        for signature, group_id, batch in batches:
+            ids = [job.fit_id for job in batch]
+            if all(attempts[i]["status"] == "complete" for i in ids):
+                continue
+            store = Store(root.directory / group_id)
+            if all(attempts[i]["status"] == "sampled" for i in ids):
+                if finalize:
+                    yield store, store.manifest()
+                continue
+            with tb.with_progress(progress, description=f"Fits {', '.join(ids)}") as group_progress:
+                try:
+                    if bundle.kind == "warmuphmc":
+                        manifest = _run_group_lanes(bundle, batch, prepared, initials, store,
+                            identity_hash, segment_draws, lanes, group_progress)
+                    else:
+                        manifest = _run_group(bundle, batch, prepared, initials, store, identity_hash,
+                                              signature, segment_draws, resume, group_progress)
+                    manifest.update(sampled=True, rhat_threshold=bundle.settings["rhat_threshold"])
+                    store.commit(manifest)
+                except BaseException as error:
+                    for fit_id in ids:
+                        attempts[fit_id] = dict(status="interrupted", group=group_id,
+                            error_type=type(error).__name__, error=str(error))
+                    raise
+            yield store, manifest
+
     try:
         with tb.with_progress("state", description="RKM fits", snapshot=os.environ.get("KB_PROGRESS_FILE")) as progress:
-            for signature, group_id, batch in batches:
-                ids = [job.fit_id for job in batch]
-                if all(attempts[i]["status"] == "complete" for i in ids):
-                    continue  # Committed by an earlier call; not rerun.
-                store = Store(root.directory / group_id)
-                with tb.with_progress(progress, description=f"Fits {', '.join(ids)}") as group_progress:
-                    try:
-                        if bundle.kind == "warmuphmc":
-                            manifest = _run_group_lanes(bundle, batch, prepared, initials, store,
-                                identity_hash, segment_draws, lanes, group_progress)
-                        else:
-                            manifest = _run_group(bundle, batch, prepared, initials, store, identity_hash,
-                                                  signature, segment_draws, resume, group_progress)
-                    except BaseException as error:
-                        for fit_id in ids:
-                            attempts[fit_id] = dict(status="interrupted", group=group_id,
-                                error_type=type(error).__name__, error=str(error))
-                        raise
-                    for fit_id in ids:
-                        attempts[fit_id] = dict(status="complete", group=group_id,
-                            diagnostics=manifest["fits"][fit_id]["diagnostics"])
+            with ThreadPoolExecutor(max_workers=1) as worker:
+                pending_report = None
+                try:
+                    for store, manifest in sampled_batches(progress):
+                        if finalize:
+                            # Sample one batch while the previous report runs.
+                            # Join it before submitting the next one.
+                            if pending_report is not None:
+                                pending_report.result()
+                            pending_report = worker.submit(_finalize_group, store, manifest, progress)
+                finally:
+                    if pending_report is not None:
+                        pending_report.result()
     finally:
-        root.commit(ledger)
+        root.commit(_reconcile(ledger, root.directory))
     return root.manifest()
 
 
@@ -422,14 +507,9 @@ def _run_group(bundle, jobs, prepared, initials, store, identity_hash, signature
             commit()
             tb.update_progress(rounds, f"round {int(np.max(np.asarray(carry.rounds)))}")
 
-    started = time.perf_counter()
     host = jax.device_get(carry.states)
     for i, fit_id in enumerate(ids):
         fits[fit_id]["outcomes"] = _outcomes(bundle, _slice(host, i), indices[i])
-        fits[fit_id]["diagnostics"] = fit_diagnostics(store, fit_id, fits[fit_id], bundle)
-    timing["diagnostics"] += time.perf_counter() - started
-    manifest["complete"] = True
-    commit()
     return manifest
 
 
@@ -454,13 +534,8 @@ def _run_group_lanes(bundle, jobs, prepared, initials, store, identity_hash, seg
         runner = getattr(bundle, "run_lanes", partial(run_lanes, bundle))
         result = runner(jobs, prepared, initials, keys, lanes=lanes,
                            segment_draws=segment_draws, store=store, on_round=on_round)
-    started = time.perf_counter()
-    fits = {}
-    for fit_id in ids:
-        fit = dict(traces=result["traces"][fit_id], outcomes=result["outcomes"][fit_id])
-        fit["diagnostics"] = fit_diagnostics(store, fit_id, fit, bundle)
-        fits[fit_id] = fit
-    result["timing"]["diagnostics"] = time.perf_counter() - started
-    manifest.update(fits=fits, timing=result["timing"], rounds=result["rounds"], complete=True)
-    store.commit(manifest)
+    fits = {i: dict(traces=result["traces"][i], outcomes=result["outcomes"][i], diagnostics=None)
+            for i in ids}
+    result["timing"]["diagnostics"] = 0.0
+    manifest.update(fits=fits, timing=result["timing"], rounds=result["rounds"])
     return manifest

@@ -16,7 +16,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from rkm_bundle import FitJob
-from rkm_fits import admitted_draws, run_fits
+from rkm_fits import admitted_draws, finalize_fit_diagnostics, run_fits, sample_fits
 from rkm_replica import ReplicaExchangeBundle, _warm_cohorts
 
 MODEL = """
@@ -114,7 +114,11 @@ def check(gaussian, methods, output):
         np.testing.assert_allclose([actual[0][0],actual[1][0],actual[2],actual[3]],want,atol=1e-6)
     job = FitJob("mixture", {"separation": 3.}, seed=31871)
     run = output / "run"
-    ledger = run_fits(bundle, [job], run, batch_size=1, segment_draws=bundle.segment_length, lanes=12)
+    sampled = sample_fits(bundle, [job], run, batch_size=1, segment_draws=bundle.segment_length, lanes=12)
+    assert sampled["attempts"][job.fit_id]["status"] == "sampled"
+    assert sample_fits(bundle, [job], run, batch_size=1, segment_draws=bundle.segment_length,
+                       lanes=12, resume=True) == sampled
+    ledger = finalize_fit_diagnostics(run)
     attempt = ledger["attempts"][job.fit_id]
     assert attempt["status"] == "complete", attempt
     fit = json.loads((run / attempt["group"] / "manifest.json").read_text())["fits"][job.fit_id]

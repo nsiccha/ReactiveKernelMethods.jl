@@ -8,7 +8,6 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from rkm_blackjax import make_adaptive_nuts
 from rkm_state import centering_state, fixed_state, quorum_thresholds
 from rkm_storage import file_digest, digest, canonical
 from rkm_jax import load_module
@@ -99,6 +98,10 @@ class ExportBundle:
                             else np.asarray(x), prepared)
 
     def bind(self, prepared):
+        # BlackJAX initializes a JAX backend on import. Readers and CPU
+        # report finalizers only need the bundle interface.
+        from rkm_blackjax import make_adaptive_nuts
+
         def factory(control):
             def logdensity(position):
                 if self.maps is None:

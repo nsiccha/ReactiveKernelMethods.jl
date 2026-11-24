@@ -9,6 +9,13 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.24
+
+- Add `rkm_fits.sample_fits(...)` and `finalize_fit_diagnostics(output)`.
+  A GPU job can exit with its traces and outcomes committed, then a CPU job
+  can finish the agreement reports. `run_fits` returns completed reports and
+  can overlap a batch's diagnostics with sampling the next batch.
+
 ## 0.1.23
 
 - Refill replica warm-up lanes as individual temperatures finish and narrow the

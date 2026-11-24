@@ -10,7 +10,7 @@ import jax
 jax.config.update("jax_enable_x64", True)
 import numpy as np
 from rkm_bundle import ExportBundle, FitJob
-from rkm_fits import run_fits
+from rkm_fits import finalize_fit_diagnostics, run_fits
 from rkm_storage import Store
 
 parser = argparse.ArgumentParser()
@@ -20,10 +20,21 @@ parser.add_argument("--dtype", default="Float64")
 parser.add_argument("--resume", action="store_true")
 parser.add_argument("--stop-round", type=int)
 parser.add_argument("--before-commit", action="store_true")
+parser.add_argument("--stop-after-report", action="store_true")
 parser.add_argument("--draws", type=int, default=35)
 parser.add_argument("--batch-size", type=int, default=2)
 parser.add_argument("--reverse", action="store_true")
 args = parser.parse_args()
+if args.stop_after_report:
+    commit = Store.commit
+    def stop_after_report(store, manifest):
+        commit(store, manifest)
+        if manifest.get("complete"):
+            os._exit(75)  # The group was published, the sampled root was not updated.
+    Store.commit = stop_after_report
+    finalize_fit_diagnostics(args.output)
+    raise AssertionError("expected a sampled group")
+
 bundle = ExportBundle(ROOT / "test" / "generated" / "orchestration" / f"{args.kind}-{args.dtype}",
     kind=args.kind, chains=4, draws=args.draws, warmup=40, window_length=20,
     max_windows=3, min_completed=4, variance_cond_target=50, max_tree_depth=4)
