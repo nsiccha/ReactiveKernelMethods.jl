@@ -9,6 +9,10 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.21
+
+- GPU station fits use ReactiveKernels 0.1.376. Its JAX exporter prepares repeated station indices once and batches indexed reads with shared branch conditions. Regenerate existing JAX model exports to pick up the changes.
+
 ## 0.1.20
 
 - Float32 WarmupHMC lane rounds support both ring and online halos with JAX's 64-bit mode enabled. Re-export older Float32 bundles to regenerate the method and its carried state. To reproduce an older ring-halo run, pass `warmuphmc=(; halo=:ring)` along with the original warm-up settings.
