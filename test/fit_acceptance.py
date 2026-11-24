@@ -67,7 +67,10 @@ def compare(name):
             for leaf in a.files:
                 np.testing.assert_array_equal(a[leaf], b[leaf], err_msg=f"{name}: {leaf}")
     for fit in right["fits"].values():
-        assert fit["diagnostics"]["status"] == "ok"
+        diagnostics = fit["diagnostics"]
+        assert diagnostics["finite"] and diagnostics["status"] in ("ok", "disagree", "unavailable")
+        if diagnostics["max_rhat"] is not None:
+            assert (diagnostics["status"] == "disagree") == (float(diagnostics["max_rhat"]) > 1.02)
         assert len(fit["outcomes"]) == 4
         epoch_counts = [dict() for _ in range(4)]
         for reference in fit["traces"]:

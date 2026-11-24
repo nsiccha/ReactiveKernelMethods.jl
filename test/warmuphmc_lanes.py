@@ -153,6 +153,9 @@ def main(bundle_dir, output):
         statuses = [o.get("status") for o in outcomes]
         admitted = [o["chain"] - 1 for o in outcomes if o.get("status") == "admitted"]
         assert len(admitted) >= bundle.min_completed, (job.fit_id, statuses)
+        diagnostics = fit["diagnostics"]
+        assert diagnostics["admitted_chains"] == admitted and diagnostics["finite"]
+        assert diagnostics["status"] == ("disagree" if diagnostics["max_rhat"] > 1.02 else "ok")
         draws = {c: [] for c in admitted}
         for reference in fit["traces"]:
             block = store.read_arrays(reference)

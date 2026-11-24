@@ -22,7 +22,8 @@ from rkm_bundle import FitJob, ExportBundle
 from rkm_state import chain_report, value
 from rkm_jax import compiler_options as _compiler_options
 from rkm_storage import Store, atomic_json, canonical, digest, file_digest, output_lock
-from rkm_trace import PrefixIndex, trace_block
+from rkm_trace import PrefixIndex, retained_trace, trace_block
+from rkm_diagnostics import fit_diagnostics
 
 SELECTION_WARNING = (
     "Completion-based chain selection can bias inference. Inspect all chain outcomes; "
@@ -90,9 +91,9 @@ def _graph_fingerprint(executable):
 
 def _environment():
     files = ("rkm_fits.py", "rkm_bundle.py", "rkm_jax.py", "rkm_state.py", "rkm_blackjax.py", "rkm_storage.py", "rkm_trace.py",
-             "rkm_warmuphmc.py", "rkm_lanes.py")
+             "rkm_warmuphmc.py", "rkm_lanes.py", "rkm_diagnostics.py")
     return dict(python=platform.python_version(),
-        packages={n: importlib.metadata.version(n) for n in ("jax", "jaxlib", "numpy", "blackjax")},
+        packages={n: importlib.metadata.version(n) for n in ("jax", "jaxlib", "numpy", "scipy", "blackjax", "arviz-stats")},
         accelerator_packages={d.metadata["Name"]: d.version for d in importlib.metadata.distributions()
                               if d.metadata["Name"].lower().replace("_", "-").startswith(("jax-cuda", "nvidia-"))},
         runtime={n: file_digest(Path(__file__).with_name(n)) for n in files},
@@ -252,38 +253,8 @@ def admitted_draws(output, fit_id):
     store = Store(output / attempt["group"])
     manifest = store.manifest()
     fit = manifest["fits"][fit_id]
-    outcomes = fit["outcomes"]
-    chains = [c for c, o in enumerate(outcomes) if o.get("status") == "admitted"]
-    # Copy the retained slices so the block's discarded epochs, excluded
-    # chains and diagnostic arrays can be released before reading the next.
-    pieces = {c: [] for c in chains}
-    dimension = 0
-    for reference in fit["traces"]:
-        block = store.read_arrays(reference)
-        dimension = block["draws"].shape[1]
-        for c in chains:
-            n = int(block["count"][c])
-            if n > 0 and int(block["epoch"][c]) == int(outcomes[c]["restarts"]):
-                if n > min(block["draws"].shape[-1], block["log_density"].shape[-1]):
-                    raise ValueError(f"chain {c} of fit {fit_id!r}: count exceeds trace block capacity")
-                pieces[c].append((int(block["start"][c]), block["draws"][c, :, :n].T.copy(),
-                                  block["log_density"][c, :n].copy()))
-    draws, densities, lengths = [], [], []
-    for c in chains:
-        offset = 0
-        for start, positions, log_density in sorted(pieces[c], key=lambda piece: piece[0]):
-            if start != offset:
-                raise ValueError(f"chain {c} of fit {fit_id!r}: trace block at {start}, expected {offset}")
-            draws.append(positions)
-            densities.append(log_density)
-            offset += len(positions)
-        if offset != int(outcomes[c].get("retained_draws", offset)):
-            raise ValueError(f"chain {c} of fit {fit_id!r}: trace length differs from its recorded total")
-        lengths.append(offset)
-    return dict(
-        draws=np.concatenate(draws) if draws else np.zeros((0, dimension)),
-        log_density=np.concatenate(densities) if densities else np.zeros(0),
-        chains=chains, lengths=lengths, outcomes=outcomes, batch_timing=manifest.get("timing", {}))
+    trace, _, _ = retained_trace(store, fit_id, fit)
+    return dict(trace, outcomes=fit["outcomes"], batch_timing=manifest.get("timing", {}))
 
 
 def _run_locked(bundle, jobs, root, batch_size, segment_draws, resume, lanes=None):
@@ -453,17 +424,7 @@ def _run_group(bundle, jobs, prepared, initials, store, identity_hash, signature
     host = jax.device_get(carry.states)
     for i, fit_id in enumerate(ids):
         fits[fit_id]["outcomes"] = _outcomes(bundle, _slice(host, i), indices[i])
-        try:
-            finite = True
-            for reference in fits[fit_id]["traces"]:
-                block = store.read_arrays(reference)
-                for c, n in enumerate(block["count"]):
-                    finite &= bool(np.all(np.isfinite(block["draws"][c, :, :int(n)])))
-                    finite &= bool(np.all(np.isfinite(block["log_density"][c, :int(n)])))
-            fits[fit_id]["diagnostics"] = dict(status="ok" if finite else "nonfinite", finite=finite,
-                scope="all recorded chains and epochs; mixing diagnostics remain a consumer view")
-        except Exception as error:
-            fits[fit_id]["diagnostics"] = dict(status="error", error_type=type(error).__name__, error=str(error))
+        fits[fit_id]["diagnostics"] = fit_diagnostics(store, fit_id, fits[fit_id], bundle)
     timing["diagnostics"] += time.perf_counter() - started
     manifest["complete"] = True
     commit()
@@ -490,17 +451,13 @@ def _run_group_lanes(bundle, jobs, prepared, initials, store, identity_hash, seg
                                        f"{int(busy.sum())} lanes busy")
         result = run_lanes(bundle, jobs, prepared, initials, keys, lanes=lanes,
                            segment_draws=segment_draws, store=store, on_round=on_round)
+    started = time.perf_counter()
     fits = {}
     for fit_id in ids:
-        finite = True
-        for reference in result["traces"][fit_id]:
-            block = store.read_arrays(reference)
-            for c, n in enumerate(block["count"]):
-                finite &= bool(np.all(np.isfinite(block["draws"][c, :, :int(n)])))
-                finite &= bool(np.all(np.isfinite(block["log_density"][c, :int(n)])))
-        fits[fit_id] = dict(traces=result["traces"][fit_id], outcomes=result["outcomes"][fit_id],
-            diagnostics=dict(status="ok" if finite else "nonfinite", finite=finite,
-                scope="all recorded chains and epochs; mixing diagnostics remain a consumer view"))
+        fit = dict(traces=result["traces"][fit_id], outcomes=result["outcomes"][fit_id])
+        fit["diagnostics"] = fit_diagnostics(store, fit_id, fit, bundle)
+        fits[fit_id] = fit
+    result["timing"]["diagnostics"] = time.perf_counter() - started
     manifest.update(fits=fits, timing=result["timing"], rounds=result["rounds"], complete=True)
     store.commit(manifest)
     return manifest

@@ -125,7 +125,7 @@ with tb.with_progress("state", description="RKM storage and allocation edges") a
     path = args.output / "failed-fits"
     result = run_fits(b, jobs, path, batch_size=2, segment_draws=20)
     assert result["attempts"]["invalid"]["status"] == "invalid"
-    assert result["attempts"]["good"]["diagnostics"]["status"] == "ok"
+    assert result["attempts"]["good"]["diagnostics"].get("finite") is True
     assert result["attempts"]["nonfinite"]["diagnostics"]["status"] == "nonfinite"
     for store in groups(path):
         for fit in store.manifest()["fits"].values():
@@ -155,6 +155,7 @@ with tb.with_progress("state", description="RKM storage and allocation edges") a
     assert result["selection_warning"]
     store = groups(path)[0]
     fit = store.manifest()["fits"]["good"]
+    assert fit["diagnostics"]["status"] == "unavailable" and not fit["diagnostics"]["admitted_chains"]
     assert all(o["status"] == "stuck_divergence" and o["retained_draws"] == 5 for o in fit["outcomes"])
     assert sum(int(np.sum(store.read_arrays(t)["count"])) for t in fit["traces"]) == 10
 
@@ -191,7 +192,7 @@ with tb.with_progress("state", description="RKM storage and allocation edges") a
     # The same call with resume=True then finishes the interrupted and pending fits.
     resumed = run_fits(b, [jobs[0], FitJob("pending", deepcopy(inputs), 94)], path,
                        batch_size=1, segment_draws=20, resume=True)
-    assert all(a["status"] == "complete" and a["diagnostics"]["status"] == "ok"
+    assert all(a["status"] == "complete" and a["diagnostics"].get("finite") is True
                for a in resumed["attempts"].values()), resumed["attempts"]
 
     # Changed-target starts contain only explicitly mapped model-frame values.
@@ -219,7 +220,7 @@ with tb.with_progress("state", description="RKM storage and allocation edges") a
     unsupported = FitJob("bad-initial", deepcopy(inputs), 98, dict(gradient=np.zeros((2, 3))))
     result = run_fits(b, [dispersed, unsupported], args.output / "cold-initial", batch_size=2, segment_draws=20)
     assert result["attempts"]["bad-initial"]["status"] == "invalid"
-    assert result["attempts"]["dispersed"]["diagnostics"]["status"] == "ok"
+    assert result["attempts"]["dispersed"]["diagnostics"].get("finite") is True
     recorded = {j["fit_id"]: j for j in result["identity"]["jobs"]}
     assert recorded["dispersed"]["parent"] is None and recorded["dispersed"]["initial"] != fingerprint(None)
     tb.update_progress(progress, "Diagnostic/infrastructure errors, changed-target and cold starts retained")

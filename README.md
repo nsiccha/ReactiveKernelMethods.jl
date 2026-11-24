@@ -609,12 +609,20 @@ complete as complete and fits with a partial batch manifest as interrupted.
 Treebars shows the batch in progress. Completion means the method stopped, not
 that inference is adequate. Each fit's initial state is built from its own
 prepared data; no stored state holds values computed from another fit's data.
-Diagnostics record finite/nonfinite traces over **all** epochs and
-chains; outcome records include divergence totals, admission status and restart
-counts. A diagnostic exception remains an error result. Infrastructure failures
-stop the batch and preserve pending attempts. No diagnostic triggers a retry.
-Rank R-hat, ESS and predictive decisions remain consumer analyses of retained
-draws. `rkm_trace.posterior_blocks(store, fit_manifest)` offers an unthinned
+Install the fit diagnostics dependency in the runner's Python environment with
+`python -m pip install -r python/requirements-fits.txt`. Each completed fit
+records `diagnostics.finite` over all recorded chains and epochs. Across the
+admitted chains' final draws it reports `max_rhat` (rank-normalized split
+R-hat), `min_bulk_ess`, `min_tail_ess`, their locations in `worst`, and
+`divergences` and `divergent_percent`. All exported coordinates and the log
+density enter the extrema. Both bundle constructors accept `rhat_threshold`
+(default 1.02). A finite fit reports `disagree` above this threshold and
+`unavailable` for insufficient chains, short or unequal lengths, or undefined
+diagnostics that otherwise would have passed. Infinite R-hat is serialized as
+`"Infinity"`. A nonfinite trace in any recorded epoch takes precedence.
+A diagnostic exception is recorded per fit. Infrastructure failures stop
+the batch and preserve pending attempts. Predictive checks remain with the
+consumer. `rkm_trace.posterior_blocks(store, fit_manifest)` offers an unthinned
 current-epoch admitted-chain view; `include_excluded=True` includes partial
 chains. Completion-based selection can bias inference, and diagnostics of the
 selected draws cannot rule out that bias.
@@ -647,6 +655,7 @@ julia --startup-file=no --project=test test/brm_centering.jl
 kb-jax-python test/brm_centering.py
 julia --startup-file=no --project=test test/brm_export.jl
 julia --startup-file=no --project=test test/brm_diagnostics.jl
+julia --startup-file=no --project=test test/fit_diagnostics.jl
 julia --startup-file=no --project=test test/panel_export.jl
 kb-jax-python test/progress_sampling.py
 julia --startup-file=no --project=test test/orchestration_export.jl
