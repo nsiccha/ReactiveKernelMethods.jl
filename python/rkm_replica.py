@@ -13,6 +13,7 @@ from rkm_bundle import WarmupHMCBundle
 from rkm_jax import load_module
 from rkm_lanes import LaneExecutables, _WAITING, _reference, _round_blocks, _verdict_report
 from rkm_nuts_random import momentum_and_tree
+from rkm_replica_memory import TUNING_FIELDS, replica_lane_plan
 from rkm_storage import file_digest
 from rkm_trace import PrefixIndex
 
@@ -50,7 +51,7 @@ class ReplicaExchangeBundle(WarmupHMCBundle):
             setattr(self, name, load_module(path))
         if self.kernels.DTYPE != self.dtype.name:
             raise ValueError("exchange modules and model must have the same precision")
-        for runtime in ("rkm_replica.py", "rkm_nuts_random.py"):
+        for runtime in ("rkm_replica.py", "rkm_replica_memory.py", "rkm_nuts_random.py"):
             self.sources[runtime] = file_digest(Path(__file__).with_name(runtime))
         self.settings.update(replica_exchange=dict(temperatures=self.betas.tolist(), steps=self.steps,
             draws=self.draws, seed_domains="rkm-replica-v1"))
@@ -153,9 +154,7 @@ def _take_lanes(states, take):
 
 
 def _finished_tuning(executables, states, done, width):
-    names = ("position", "control", "inverse_mass", "step_size", "evaluations", "transitions",
-             "warmup_divergences", "restarts", "phase", "search_iterations")
-    fields = executables.read(states, names)
+    fields = executables.read(states, TUNING_FIELDS)
     if len(done) < width:
         # Transfer just the finished rows, padding to reuse small gather kernels.
         padded = min(width, 1 << (len(done) - 1).bit_length())
@@ -164,7 +163,8 @@ def _finished_tuning(executables, states, done, width):
     return [{name: values[i].copy() for name, values in host.items()} for i in range(len(done))]
 
 
-def _warm_cohorts(bundle, executables, ids, prepared, initials, keys, lanes, segment_draws, settled, progress):
+def _warm_cohorts(bundle, executables, ids, prepared, initials, keys, lanes, segment_draws, settled,
+                  progress, *, capacity=None):
     """Refill individual temperatures, but yield the original cold-chain admission groups.
 
     The caller judges each returned group and updates settled before requesting
@@ -177,7 +177,7 @@ def _warm_cohorts(bundle, executables, ids, prepared, initials, keys, lanes, seg
     ladders = ((f, c) for f, c in product(fits, range(chains)) if not settled[f])
     temperatures = ((f, c, t) for f, c, t in product(fits, range(chains), range(levels)) if not settled[f])
     group_size = min(lanes // levels, len(ids) * chains)
-    capacity = min(lanes, len(ids) * chains * levels)
+    capacity = min(lanes if capacity is None else capacity, len(ids) * chains * levels)
     slots = np.zeros((capacity, 3), np.int32)
     busy = np.zeros(capacity, bool)
     betas = jnp.asarray(bundle.betas)
@@ -195,7 +195,13 @@ def _warm_cohorts(bundle, executables, ids, prepared, initials, keys, lanes, seg
         for f in np.flatnonzero(settled):
             ready[f].clear()
         required = [(f, c, t) for f, c in cohort for t in range(levels)]
-        while any((c, t) not in ready[f] for f, c, t in required):
+        pending = iter(required)
+        missing = next(pending, None)
+        while missing is not None:
+            f, c, t = missing
+            if (c, t) in ready[f]:
+                missing = next(pending, None)
+                continue
             free = np.flatnonzero(~busy)
             new = list(islice(temperatures, len(free)))
             if new:
@@ -264,7 +270,8 @@ def _record_visits(stages, trips, hot_labels, cold_labels):
         stages[cold] = 1
 
 
-def run_replica_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, store, on_round=None):
+def run_replica_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, store,
+                      on_round=None, on_plan=None):
     levels, chains = bundle.levels, bundle.chains
     if lanes < levels:
         raise ValueError(f"replica exchange requires at least {levels} physical lanes for one ladder")
@@ -275,12 +282,19 @@ def run_replica_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_
     summaries = np.tile(np.asarray(_WAITING, bundle.dtype), (len(ids), chains, 1))
     verdicts = np.tile(np.asarray([0, np.nan, np.nan, np.nan], bundle.dtype), (len(ids), chains, 1))
     settled = np.zeros(len(ids), bool)
+    timing = dict(warmup=0., sampling=0., checkpoint=0.)
+    if not ids:
+        return dict(traces=traces, outcomes=reports, rounds=0, timing=timing)
     warmup = LaneExecutables(bundle, segment_draws)
     sample = _sample_segments(bundle)
+    plan = replica_lane_plan(bundle, warmup, sample, prepared[ids[0]], initials[ids[0]], keys[ids[0]][0],
+                             lanes, len(ids), segment_draws)
+    if on_plan:
+        on_plan(plan)
+    capacity = plan["physical_lanes"]
     stats = jax.jit(lambda m, total, n, p, eps, div: bundle.kernels.summary(
         4, eps, div, n, bundle.kernels.mass(m, total, n, p, n)))
     count_rounds = 0
-    timing = dict(warmup=0., sampling=0., checkpoint=0.)
 
     def warm_progress(active):
         nonlocal count_rounds
@@ -288,9 +302,8 @@ def run_replica_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_
         if on_round:
             on_round(count_rounds, settled, active)
 
-    t0 = time.perf_counter()
-    for cohort, tuning in _warm_cohorts(bundle, warmup, ids, prepared, initials, keys, lanes,
-                                        segment_draws, settled, warm_progress):
+    def sample_chunk(cohort, tuning):
+        nonlocal count_rounds
         data = jax.tree.map(lambda *a: jnp.stack(a), *(prepared[ids[f]] for f, _ in cohort))
         roots = jnp.stack([keys[ids[f]][c] for f, c in cohort])
         good = np.all(tuning["phase"] == 4, axis=1)
@@ -304,7 +317,6 @@ def run_replica_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_
                 step_size=report["step_size"][-1], retained_draws=0, restarts=0, warmup=report)
             if not good[row]:
                 summaries[f, c] = [5, 0, 0, np.nan, np.nan, 0]
-        timing["warmup"] += time.perf_counter() - t0
         good_rows = np.flatnonzero(good)
         active = [cohort[r] for r in good_rows]
         if active:
@@ -327,6 +339,7 @@ def run_replica_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_
                 (q, labels, moments, density_sum), events = sample(active_data, q, control, metric,
                     epsilon, sampling_keys, labels, moments, density_sum, start, length)
                 draws, density, prefix, div, tried, accepted, hot, cold = jax.device_get(events)
+                del events
                 attempts += tried.sum(axis=1)
                 accepts += accepted.sum(axis=1)
                 divergences += div.sum(axis=1)
@@ -359,6 +372,14 @@ def run_replica_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_
                         pair_attempts=attempts[k].tolist(), pair_accepts=accepts[k].tolist(),
                         round_trips=trips[k].tolist(), sampling_divergences=divergences[k].tolist(),
                         gradient_evaluations_per_temperature=bundle.draws * (bundle.steps + 1)))
+    t0 = time.perf_counter()
+    for cohort, tuning in _warm_cohorts(bundle, warmup, ids, prepared, initials, keys, lanes,
+                                        segment_draws, settled, warm_progress, capacity=capacity):
+        timing["warmup"] += time.perf_counter() - t0
+        chunk_size = capacity // levels
+        for start in range(0, len(cohort), chunk_size):
+            rows = slice(start, start + chunk_size)
+            sample_chunk(cohort[rows], {name: values[rows] for name, values in tuning.items()})
         new, admitted, running = map(np.asarray, warmup.admit(summaries, verdicts, False, bundle.thresholds))
         verdicts = np.where(settled[:, None, None], verdicts, new)
         finishing = ~settled & ((admitted >= bundle.min_completed) | ~running)

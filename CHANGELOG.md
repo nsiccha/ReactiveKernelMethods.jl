@@ -9,6 +9,15 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.28
+
+- GPU replica fits now treat `lanes` as an upper bound. Before warm-up,
+  the runner sizes the physical batch against the process's remaining allocator
+  budget, using the exported array shapes and compiled workspace. Sampling
+  runs in whole-ladder chunks and judges cold chains at the original admission
+  boundaries. The group manifest records the requested width, physical width,
+  budget and estimated peak by phase.
+
 ## 0.1.27
 
 - GPU station fits use ReactiveKernels 0.1.376. Its JAX exporter prepares repeated station indices once and batches indexed reads with shared branch conditions. Regenerate existing JAX model exports to pick up the changes.

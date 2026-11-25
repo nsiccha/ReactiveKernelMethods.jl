@@ -28,3 +28,18 @@ def compiler_options(platform=None):
     # deterministic lowering. An unsupported operation fails compilation.
     return dict(xla_gpu_exclude_nondeterministic_ops=True, xla_gpu_autotune_level=0) \
         if (platform or jax.default_backend()) == "gpu" else {}
+
+
+def allocator_budget(device):
+    """Remaining bytes in this process's allocator, with headroom for rounding."""
+    stats = device.memory_stats() or {}
+    if "bytes_limit" in stats and "bytes_in_use" in stats:
+        return max(0, (int(stats["bytes_limit"]) - int(stats["bytes_in_use"])) * 9 // 10)
+    return None
+
+
+def allocation_error(error):
+    message = str(error).lower()
+    return isinstance(error, MemoryError) or (
+        isinstance(error, jax.errors.JaxRuntimeError)
+        and any(s in message for s in ("out of memory", "failed to allocate", "cuda_error_out_of_memory")))

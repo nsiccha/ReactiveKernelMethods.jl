@@ -9,6 +9,7 @@ from pathlib import Path
 import shutil
 import sys
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import jax
 jax.config.update("jax_enable_x64", True)
@@ -17,7 +18,9 @@ import numpy as np
 
 from rkm_bundle import FitJob
 from rkm_fits import admitted_draws, finalize_fit_diagnostics, run_fits, sample_fits
-from rkm_replica import ReplicaExchangeBundle, _warm_cohorts
+from rkm_lanes import LaneExecutables
+from rkm_replica import ReplicaExchangeBundle, _sample_segments, _warm_cohorts
+from rkm_replica_memory import replica_lane_plan
 
 MODEL = """
 import jax.numpy as jnp
@@ -99,7 +102,7 @@ def check(gaussian, methods, output):
         shutil.copyfile(gaussian / name, fixture / name)
     (fixture / "model.py").write_text(MODEL)
     bundle = ReplicaExchangeBundle(fixture, methods=methods, temperatures=[0, .25, .65, 1],
-        chains=3, min_completed=3, init="start", steps=5, draws=1200)
+        chains=3, min_completed=2, init="start", steps=5, draws=1200)
     for bad in ([0, 0, 1], [0, .5], [0, np.nan, 1], [0, 1, .9, 1]):
         with np.testing.assert_raises_regex(ValueError, "strictly"):
             ReplicaExchangeBundle(fixture, methods=methods, temperatures=bad)
@@ -114,8 +117,26 @@ def check(gaussian, methods, output):
         np.testing.assert_allclose([actual[0][0],actual[1][0],actual[2],actual[3]],want,atol=1e-6)
     job = FitJob("mixture", {"separation": 3.}, seed=31871)
     run = output / "run"
-    sampled = sample_fits(bundle, [job], run, batch_size=1, segment_draws=bundle.segment_length, lanes=12)
+    # Fit just one physical ladder at a time, but keep all three cold chains in
+    # the original admission group. Judging after each chunk would omit one.
+    data = bundle.prepare(job.inputs)
+    args = (bundle, LaneExecutables(bundle, bundle.segment_length), _sample_segments(bundle),
+            data, bundle.initial_values(job, data), jax.random.key(0))
+    with patch("rkm_replica_memory.allocator_budget", return_value=1):
+        with np.testing.assert_raises_regex(MemoryError, "One replica ladder"):
+            replica_lane_plan(*args, 12, 1, bundle.segment_length)
+    with patch("rkm_replica_memory.allocator_budget", return_value=2**40):
+        one = replica_lane_plan(*args, bundle.levels, 1, bundle.segment_length)
+    with patch("rkm_replica_memory.allocator_budget", return_value=one["estimated_peak_bytes"]):
+        requested = np.int64(12) if dtype == np.float32 else None
+        sampled = sample_fits(bundle, [job], run, batch_size=1, segment_draws=bundle.segment_length,
+                              lanes=requested)
     assert sampled["attempts"][job.fit_id]["status"] == "sampled"
+    group = sampled["attempts"][job.fit_id]["group"]
+    plan = json.loads((run / group / "manifest.json").read_text())["lane_plan"]
+    assert plan["requested_lanes"] == 12 and plan["physical_lanes"] < 2 * bundle.levels
+    assert plan["stage_bytes"][plan["limiting_phase"]] == plan["estimated_peak_bytes"] <= plan["budget_bytes"]
+    # Omitted and explicit full-batch widths still have the same resume identity.
     assert sample_fits(bundle, [job], run, batch_size=1, segment_draws=bundle.segment_length,
                        lanes=12, resume=True) == sampled
     ledger = finalize_fit_diagnostics(run)
@@ -128,7 +149,7 @@ def check(gaussian, methods, output):
                        lanes=12, resume=True)
     assert resumed["attempts"] == ledger["attempts"]
     changed = ReplicaExchangeBundle(fixture, methods=methods, temperatures=[0, .2, .65, 1],
-        chains=3, min_completed=3, init="start", steps=5, draws=1200)
+        chains=3, min_completed=2, init="start", steps=5, draws=1200)
     with np.testing.assert_raises_regex(ValueError, "identity mismatch"):
         run_fits(changed, [job], run, batch_size=1, segment_draws=bundle.segment_length,
                  lanes=12, resume=True)
