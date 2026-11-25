@@ -3,6 +3,7 @@ module ReactiveKernelMethods
 import LinearAlgebra
 import ReactiveKernels
 import MutatingFunctions
+import Treebars
 import RuntimeGeneratedFunctions
 RuntimeGeneratedFunctions.init(@__MODULE__)
 import Base: isvalid, read!
@@ -21,6 +22,7 @@ export Materialize, Assign, Transition, Sequence, Repeat, While, Choose, MethodS
        QuorumMethod, QuorumState, quorum_state, advance!, advance_streaming!, CENTERING_PHASES, CENTERING_STATUSES
 export centering_kernels, brm_centering_kernels
 export fixed_shared_method, fixed_state
+export run_reader
 export MethodSource, method_graph, method_prototypes, @steps, @sampler, SamplerTransition, metropolis_hastings, hamiltonian_monte_carlo, riemannian_hmc
 export prepare_julia, transition!, julia_expr, bind_julia_oracle
 export compile_state_transition
@@ -56,6 +58,7 @@ include("mapped.jl")
 include("resolved_quorum.jl")
 include("adaptive_centering.jl")
 include("streaming.jl")
+include("reader.jl")
 include("fixed.jl")
 include("nuts_random.jl")
 include("nuts_kernels.jl")

@@ -23,6 +23,7 @@ import treebars as tb
 from rkm_bundle import FitJob, ExportBundle
 from rkm_state import chain_report, value
 from rkm_jax import compiler_options as _compiler_options
+from rkm_reader import run_reader
 from rkm_storage import Store, atomic_json, canonical, digest, file_digest, output_lock
 from rkm_trace import PrefixIndex, retained_trace, trace_block
 from rkm_diagnostics import diagnose_retained

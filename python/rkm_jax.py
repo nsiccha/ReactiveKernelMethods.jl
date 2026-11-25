@@ -23,8 +23,8 @@ def load_module(path):
     return sys.modules[name]
 
 
-def compiler_options():
+def compiler_options(platform=None):
     # Public XLA determinism controls: reproducible kernel selection plus
     # deterministic lowering. An unsupported operation fails compilation.
     return dict(xla_gpu_exclude_nondeterministic_ops=True, xla_gpu_autotune_level=0) \
-        if jax.default_backend() == "gpu" else {}
+        if (platform or jax.default_backend()) == "gpu" else {}
