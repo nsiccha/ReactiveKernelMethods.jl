@@ -192,6 +192,8 @@ def run_fits(bundle, jobs, output, *, batch_size, segment_draws, resume=False, l
     every chain of the batch at once), batched by gradient evaluation: a fit's
     lanes are released as soon as its quorum settles and refilled with queued
     chains (``rkm_lanes``). Such a run cannot yet resume an interrupted batch.
+    For GPU replica exchange, ``lanes`` bounds physical concurrency. The group
+    manifest's ``lane_plan`` records the chosen width and allocator budget.
     """
     return _fit_call(bundle, jobs, output, batch_size, segment_draws, resume, lanes, finalize=True)
 
@@ -371,6 +373,7 @@ def _run_locked(bundle, jobs, root, batch_size, segment_draws, resume, lanes, fi
         lanes = batch_size * bundle.chains * levels if lanes is None else lanes
         if not isinstance(lanes, (int, np.integer)) or lanes < levels:
             raise ValueError(f"lanes must be an integer of at least {levels}")
+        lanes = int(lanes)
         identity.update(lanes=lanes)
     elif lanes is not None:
         raise ValueError("only a warmuphmc bundle schedules chains on lanes")
@@ -533,6 +536,7 @@ def _run_group(bundle, jobs, prepared, initials, store, identity_hash, signature
 def _run_group_lanes(bundle, jobs, prepared, initials, store, identity_hash, segment_draws, lanes, progress):
     """One batch of a warmuphmc bundle on its lanes (``rkm_lanes.run_lanes``)."""
     from rkm_lanes import run_lanes
+    from rkm_replica import ReplicaExchangeBundle
     ids = [j.fit_id for j in jobs]
     if (store.directory / "manifest.json").exists():
         saved = store.manifest()
@@ -549,8 +553,16 @@ def _run_group_lanes(bundle, jobs, prepared, initials, store, identity_hash, seg
             tb.update_progress(rounds, f"round {n}: {int(settled.sum())} of {len(ids)} fits settled, "
                                        f"{int(busy.sum())} lanes busy")
         runner = getattr(bundle, "run_lanes", partial(run_lanes, bundle))
+        options = {}
+        if isinstance(bundle, ReplicaExchangeBundle):
+            def on_plan(plan):
+                manifest["lane_plan"] = plan
+                store.commit(manifest)
+                tb.update_progress(rounds, f"{plan['physical_lanes']} physical replica lanes "
+                                   f"({plan['requested_lanes']} requested)")
+            options["on_plan"] = on_plan
         result = runner(jobs, prepared, initials, keys, lanes=lanes,
-                           segment_draws=segment_draws, store=store, on_round=on_round)
+                        segment_draws=segment_draws, store=store, on_round=on_round, **options)
     fits = {i: dict(traces=result["traces"][i], outcomes=result["outcomes"][i], diagnostics=None)
             for i in ids}
     result["timing"]["diagnostics"] = 0.0

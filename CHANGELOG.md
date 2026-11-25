@@ -9,6 +9,15 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.27
+
+- GPU replica fits now treat `lanes` as an upper bound. Before warm-up,
+  the runner sizes the physical batch against the process's remaining allocator
+  budget, using the exported array shapes and compiled workspace. Sampling
+  runs in whole-ladder chunks and judges cold chains at the original admission
+  boundaries. The group manifest records the requested width, physical width,
+  budget and estimated peak by phase.
+
 ## 0.1.26
 
 - Stream posterior reads into an ordered callback or memory-mapped array with

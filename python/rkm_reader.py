@@ -11,7 +11,7 @@ import jaxlib
 import numpy as np
 import treebars as tb
 
-from rkm_jax import compiler_options
+from rkm_jax import allocation_error, allocator_budget, compiler_options
 from rkm_storage import atomic_json, canonical, digest
 
 
@@ -27,13 +27,6 @@ class ReaderStats:
     read_seconds: float = 0.0
     copy_wait_seconds: float = 0.0
     sink_seconds: float = 0.0
-
-
-def _allocation_error(error):
-    message = str(error).lower()
-    return isinstance(error, MemoryError) or (
-        isinstance(error, jax.errors.JaxRuntimeError)
-        and any(s in message for s in ("out of memory", "failed to allocate", "cuda_error_out_of_memory")))
 
 
 def _check_dtype(value):
@@ -70,10 +63,9 @@ def _block(array, start, size):
 
 
 def _available(device, budget):
-    stats = device.memory_stats() or {}
-    if "bytes_limit" in stats and "bytes_in_use" in stats:
-        # Leave room for allocator rounding and other work on this device.
-        budget = min(budget, int(0.9 * (stats["bytes_limit"] - stats["bytes_in_use"])))
+    remaining = allocator_budget(device)
+    if remaining is not None:
+        budget = min(budget, remaining)
     elif device.platform != "cpu" and math.isinf(budget):
         raise ValueError("device reports no free allocator memory; supply memory_budget_bytes")
     return budget
@@ -185,7 +177,7 @@ def _tune(reader, profile, cold, limit, progress):
             reader.host(reader.launch(plan, 0), size)
             _record(profile, plan, size / (perf_counter() - start))
         except (MemoryError, jax.errors.JaxRuntimeError) as error:
-            if not _allocation_error(error) or size == 1:
+            if not allocation_error(error) or size == 1:
                 raise
             if candidates is not None:
                 return
@@ -250,7 +242,7 @@ def _stream(reader, profile, rates, cold, total, progress):
             tb.update_progress(progress, "Reading draws")
             yield from _blocks(reader, plan, start, total, overlap)
         except (MemoryError, jax.errors.JaxRuntimeError) as error:
-            if not _allocation_error(error):
+            if not allocation_error(error):
                 raise
             # Sink calls are outside this generator. Restart at the exact
             # committed cursor, first releasing the extra transfer if in use.
