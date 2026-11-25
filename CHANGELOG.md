@@ -9,6 +9,10 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.27
+
+- GPU station fits use ReactiveKernels 0.1.376. Its JAX exporter prepares repeated station indices once and batches indexed reads with shared branch conditions. Regenerate existing JAX model exports to pick up the changes.
+
 ## 0.1.26
 
 - Stream posterior reads into an ordered callback or memory-mapped array with
