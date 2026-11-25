@@ -9,6 +9,14 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.26
+
+- Stream posterior reads into an ordered callback or memory-mapped array with
+  Python's `rkm_fits.run_reader` or Julia's `run_reader`. The JAX runner keeps
+  shared inputs on the selected device, fuses an optional per-draw reduction,
+  and starts with a block that fits its memory budget. Use `tune=True` to
+  benchmark block sizes and reuse measured throughput across reports.
+
 ## 0.1.25
 
 - **Breaking:** A finalized fit with fewer admitted chains than `min_completed`
