@@ -69,11 +69,14 @@ def posterior_blocks(store, manifest, *, include_excluded=False):
         for chain, outcome in enumerate(outcomes):
             if not include_excluded and outcome["status"] != "admitted":
                 continue
+            n = int(block["count"][chain])
+            # A quorum can settle before a queued chain starts. Its empty
+            # sparse row has no epoch to read from the chain's outcome.
+            if not n:
+                continue
             if int(block["epoch"][chain]) != outcome["restarts"]:
                 continue
-            n = int(block["count"][chain])
-            if n:
-                yield chain, block["draws"][chain, :, :n].T
+            yield chain, block["draws"][chain, :, :n].T
 
 
 def retained_trace(store, fit_id, fit, *, diagnostics=False):

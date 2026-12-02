@@ -8,6 +8,7 @@ lanes whose chain finished or whose fit settled, and refills them with queued
 chains of unsettled fits. The emitted method owns all numerical decisions; this
 module only moves chains between lanes and indexes their traces.
 """
+from collections import deque
 import time
 
 import jax
@@ -189,7 +190,7 @@ def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, s
     chain_keys = jnp.stack([keys[i] for i in ids])                                  # (F, C)
     executables = LaneExecutables(bundle, segment_draws)
     evaluations = jnp.asarray(bundle.segment_evaluations)
-    queue = [(f, c) for f in range(F) for c in range(C)]
+    queue = deque((f, c) for f in range(F) for c in range(C))
     lane_fit, lane_chain = np.zeros(L, np.int32), np.zeros(L, np.int32)
     busy = np.zeros(L, bool)
     started, done = np.zeros((F, C), bool), np.zeros((F, C), bool)
@@ -202,13 +203,13 @@ def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, s
     timing["initialize"] += time.perf_counter() - started_at
 
     def assign(states):
-        free = [l for l in range(L) if not busy[l]]
+        free = deque(l for l in range(L) if not busy[l])
         take = []
         while free and queue:
-            f, c = queue.pop(0)
+            f, c = queue.popleft()
             if settled[f]:
                 continue
-            l = free.pop(0)
+            l = free.popleft()
             lane_fit[l], lane_chain[l], busy[l] = f, c, True
             started[f, c] = True
             reports[ids[f]][c]["started"] = True
