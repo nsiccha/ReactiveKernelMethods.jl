@@ -61,8 +61,9 @@ julia --project=test/dhmc_replay -e '
 
 Run `reference.jl --record` in the resolved environment to refresh the
 stored outputs from the inputs. It validates the named turn witnesses against
-the momenta observed at the terminating merge before replacing the fixture.
-The default invocation checks the reference against the stored data.
+the momenta observed at the terminating merge before replacing the fixture,
+and records the versions used for the new outputs. The default invocation
+checks the reference against the stored data without changing that provenance.
 
 ## Cross-backend replay
 

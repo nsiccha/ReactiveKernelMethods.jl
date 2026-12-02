@@ -100,8 +100,8 @@ function main(args)
     record = !isempty(args)
     fixtures = TOML.parsefile(FIXTURES)
     @testset "DynamicHMC / WarmupHMC reference" begin
-        @test string(Base.pkgversion(DH)) == fixtures["dynamichmc"]
-        @test string(Base.pkgversion(WH)) == fixtures["warmuphmc"]
+        # Version fields describe the recorded oracle, not the environment
+        # checking it. Current dependencies must reproduce the same results.
         for row in fixtures["case"]
             @testset "$(row["name"])" begin
                 input = inputs(row, fixtures["uniforms"])
@@ -130,6 +130,8 @@ function main(args)
         end
     end
     if record
+        fixtures["dynamichmc"] = string(Base.pkgversion(DH))
+        fixtures["warmuphmc"] = string(Base.pkgversion(WH))
         mktemp(dirname(FIXTURES)) do path, io
             TOML.print(io, fixtures; sorted=true)
             close(io)
