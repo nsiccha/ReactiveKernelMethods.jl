@@ -1,4 +1,4 @@
-import { defineConfig } from 'vitepress'
+import { defineConfig, type HeadConfig } from 'vitepress'
 import { tabsMarkdownPlugin } from 'vitepress-plugin-tabs'
 import { mathjaxPlugin } from './mathjax-plugin.ts'
 import { juliaReplTransformer } from './julia-repl-transformer.ts'
@@ -11,6 +11,10 @@ await mathjax.init
 const baseTemp = {
   base: 'REPLACE_ME_DOCUMENTER_VITEPRESS',// TODO: replace this in makedocs!
 }
+
+// Empty for standalone builds; deployment writes the shared list at this URL.
+const versionsJs = 'REPLACE_ME_DOCUMENTER_VITEPRESS_VERSIONS_JS'
+const versionsHead: HeadConfig[] = versionsJs ? [['script', { src: versionsJs }]] : []
 
 // A local build is rooted at "/". The site is read through a path prefix of
 // the KB proxy, which `docs/serve` passes as DOCS_BASE.
@@ -36,6 +40,8 @@ export default defineConfig({
   head: [
     // The repository is private and the site is read through the KB only.
     ['meta', { name: 'robots', content: 'noindex,nofollow' }],
+    ...versionsHead,
+    ['script', { src: `${base}siteinfo.js` }],
     // REPLACE_ME_DOCUMENTER_VITEPRESS_NOINDEX
   ],
 
