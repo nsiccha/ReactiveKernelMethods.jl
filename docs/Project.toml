@@ -1,41 +1,19 @@
 [deps]
-BayesianRegressionModels = "cdd3e328-398d-47a6-a87b-6047aaf4b4bc"
 Documenter = "e30172f5-a6a5-5a46-863b-614d45cd2de4"
 DocumenterVitepress = "4710194d-e776-4893-9690-8d956a29c365"
 LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
 Markdown = "d6f4376e-aef5-505a-96c1-9c027394607a"
 NodeJS = "2bd173c7-0d6d-553b-b6af-13a54713934c"
-MutatingFunctions = "8a4c2d94-4b3b-4f9e-be63-a3c0cd816e3a"
-OutputSignatures = "86cfaae4-1704-4c69-ba62-d919d81ae5f8"
-Pathfinder = "b1d3bc72-d0e7-4279-b92f-7fa5d6d2d454"
-PowerScaling = "ea5902b9-87b7-4ea4-9e46-f9c5bf9e0b31"
 ReactiveKernelMethods = "5337a054-8c84-4baa-b1c0-323172177eff"
 ReactiveKernels = "78e9f072-d36b-4c73-b7a3-751b0eb26cf9"
-ReparametrizableDistributions = "7d03e222-df96-4b80-bcdc-d089be88b5f2"
-StanBlocks = "2e771a56-c23a-4e0b-9282-20c2e37157e9"
-Treebars = "e1e568c4-3a56-40a4-95fa-9b9c6c16fccb"
-WarmupHMC = "60658175-6863-4866-a322-ab51a11c0cfe"
-Distributions = "31c24e10-a181-5473-b8eb-7969acd0382f"
 SpecialFunctions = "276daf66-3868-5448-9aa4-cd146d93841b"
-StatsFuns = "4c63d2b9-4356-54db-8cca-17b64c39e42c"
 
 [compat]
-BayesianRegressionModels = "0.2.478"
 Documenter = "1.20.0"
 DocumenterVitepress = "0.3.11"
-MutatingFunctions = "0.1.4"
 NodeJS = "2.0.1"
-OutputSignatures = "0.1.7"
-Pathfinder = "0.10.9"
-PowerScaling = "0.1.1"
 ReactiveKernels = "0.1.489"
-ReparametrizableDistributions = "0.3.1"
-StanBlocks = "0.2.77"
-Treebars = "0.1.7"
-WarmupHMC = "0.3.33"
-Distributions = "0.25.136"
 SpecialFunctions = "2.9.2"
-StatsFuns = "2.3.1"
 
 [sources.ReactiveKernelMethods]
 path = ".."
@@ -48,22 +26,9 @@ rev = "2a150d0fa05e8803431791c6d21354ee031a839c"
 url = "https://github.com/nsiccha/NodeJS.jl"
 rev = "4a4e114422587ae10bd301c019ed59cdb446397c"
 
-[sources.Pathfinder]
-url = "https://github.com/nsiccha/Pathfinder.jl"
-rev = "b084d1588ddcce03f71e8639cb7aa3480be102d1"
-
-# Keep published numerical repairs explicit in this consumer environment.
-[sources.Distributions]
-url = "https://github.com/nsiccha/Distributions.jl.git"
-rev = "42eb27aeeb9c6da302eb81a3e9bfb77bac25c419"
-
 [sources.SpecialFunctions]
 url = "https://github.com/nsiccha/SpecialFunctions.jl.git"
 rev = "34ca7f6c7fd3698bd5db1642f9435124ea8996a1"
-
-[sources.StatsFuns]
-url = "https://github.com/nsiccha/StatsFuns.jl.git"
-rev = "12e056b8a3c84f77bd773361f986d5dad3dcc1ab"
 
 [sources.ReactiveKernels]
 url = "https://github.com/nsiccha/ReactiveKernels.jl.git"
