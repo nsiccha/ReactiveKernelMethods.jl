@@ -15,19 +15,20 @@ Treebars = "e1e568c4-3a56-40a4-95fa-9b9c6c16fccb"
 
 [sources]
 MutatingFunctions = {url = "https://github.com/nsiccha/MutatingFunctions.jl.git", rev = "78b9162896f1ad5cb88e7600cd99540cb2926a8f"}
-ReactiveKernels = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "cb77445da839cd1d3e7598e518a3b5727486ef46"}
-Treebars = {url = "https://github.com/nsiccha/Treebars.jl", rev = "99497076ee5ab0adbc97b0447f380ccffe681540"}
+ReactiveKernels = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "96a18d7141f5bd85053715875b32c6232c2a917c"}
+SpecialFunctions = {url = "https://github.com/nsiccha/SpecialFunctions.jl.git", rev = "34ca7f6c7fd3698bd5db1642f9435124ea8996a1"}
+Treebars = {url = "https://github.com/nsiccha/Treebars.jl", rev = "43d1ff5fb3f6371fc6c733191bc959df903a2ed7"}
 
 [compat]
 BayesianRegressionModels = "0.2.478"
 LogDensityProblems = "2.2.1"
 MutatingFunctions = "0.1.4"
 PythonCall = "0.9.37"
-ReactiveKernels = "0.1.484"
+ReactiveKernels = "0.1.487"
 RuntimeGeneratedFunctions = "0.5.27"
 SpecialFunctions = "2.9.2"
 Treebars = "0.1.7"
-WarmupHMC = "0.3.32"
+WarmupHMC = "0.3.33"
 julia = "1.10"
 
 [weakdeps]

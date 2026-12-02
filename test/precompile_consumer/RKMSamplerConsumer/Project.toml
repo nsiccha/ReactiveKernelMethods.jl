@@ -5,7 +5,14 @@ version = "0.1.0"
 [deps]
 PrecompileTools = "aea7be01-6a6a-4083-8856-8a6e6704d82a"
 ReactiveKernelMethods = "5337a054-8c84-4baa-b1c0-323172177eff"
+SpecialFunctions = "276daf66-3868-5448-9aa4-cd146d93841b"
 
 [compat]
 # 1.4 is the maintained release on Julia >=1.12; Julia 1.10 uses 1.2.
 PrecompileTools = "1.2"
+SpecialFunctions = "2.9.2"
+
+# Keep published numerical repairs explicit in this consumer environment.
+[sources.SpecialFunctions]
+url = "https://github.com/nsiccha/SpecialFunctions.jl.git"
+rev = "34ca7f6c7fd3698bd5db1642f9435124ea8996a1"

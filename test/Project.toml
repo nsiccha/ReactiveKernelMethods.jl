@@ -24,6 +24,10 @@ SelectedInversion = "043bf095-3f01-458a-9f1c-8cf4448fe908"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 Treebars = "e1e568c4-3a56-40a4-95fa-9b9c6c16fccb"
 WarmupHMC = "60658175-6863-4866-a322-ab51a11c0cfe"
+SpecialFunctions = "276daf66-3868-5448-9aa4-cd146d93841b"
+StatsFuns = "4c63d2b9-4356-54db-8cca-17b64c39e42c"
+CompilerCaching = "9db33cc3-5358-4881-8759-fa4194144afd"
+LMDB = "11f193de-5e89-5f17-923a-7d207d56daf9"
 
 [compat]
 BayesianRegressionModels = "0.2.478"
@@ -35,16 +39,22 @@ JSON = "1.13.4"
 LogDensityProblems = "2.2.1"
 MCMCDiagnosticTools = "0.3.20"
 OffsetArrays = "1.18.0"
-OutputSignatures = "0.1.6"
+OutputSignatures = "0.1.7"
 Pathfinder = "0.10.9"
 PythonCall = "0.9.37"
-ReactiveKernels = "0.1.484"
-ReactiveKernelsPPL = "0.1.316"
+ReactiveKernels = "0.1.487"
+ReactiveKernelsPPL = "0.1.320"
 ReactiveKernelsDistributionKernels = "0.1.23"
 ReparametrizableDistributions = "0.3.1"
 SelectedInversion = "0.2.2"
 Treebars = "0.1.7"
-WarmupHMC = "0.3.32"
+WarmupHMC = "0.3.33"
+
+SpecialFunctions = "2.9.2"
+StatsFuns = "2.3.1"
+CompilerCaching = "0.6.1"
+LMDB = "3.0.1"
+EnzymeCore = "0.8.29"
 
 # WarmupHMC's bounded-memory initialization is not in the registered release.
 [sources.Pathfinder]
@@ -53,17 +63,48 @@ rev = "b084d1588ddcce03f71e8639cb7aa3480be102d1"
 
 [sources.Enzyme]
 url = "https://github.com/nsiccha/Enzyme.jl"
-rev = "4912e31a7876403bc7dc665d2d78909ed77992a0"
+rev = "ce5987d6c4b8c1216bf3006f1478993b7dbb7a8d"
 
 [sources.EnzymeCore]
 url = "https://github.com/nsiccha/Enzyme.jl"
-rev = "4912e31a7876403bc7dc665d2d78909ed77992a0"
+rev = "ce5987d6c4b8c1216bf3006f1478993b7dbb7a8d"
 subdir = "lib/EnzymeCore"
 
 # The repaired Cholesky/LU contract shares version 0.2.2 with the registry.
 [sources.SelectedInversion]
 url = "https://github.com/nsiccha/SelectedInversion.jl"
 rev = "664f4324a406be5a6bc2c559547e8ac9219f69ff"
+
+# Keep published numerical repairs explicit in this consumer environment.
+[sources.Distributions]
+url = "https://github.com/nsiccha/Distributions.jl.git"
+rev = "42eb27aeeb9c6da302eb81a3e9bfb77bac25c419"
+
+[sources.SpecialFunctions]
+url = "https://github.com/nsiccha/SpecialFunctions.jl.git"
+rev = "34ca7f6c7fd3698bd5db1642f9435124ea8996a1"
+
+[sources.StatsFuns]
+url = "https://github.com/nsiccha/StatsFuns.jl.git"
+rev = "12e056b8a3c84f77bd773361f986d5dad3dcc1ab"
+
+[sources.LMDB]
+url = "https://github.com/nsiccha/LMDB.jl.git"
+rev = "029c338dab880bae326a35415a87c76984a2ed28"
+
+[sources.ReactiveKernels]
+url = "https://github.com/nsiccha/ReactiveKernels.jl.git"
+rev = "96a18d7141f5bd85053715875b32c6232c2a917c"
+
+[sources.ReactiveKernelsPPL]
+url = "https://github.com/nsiccha/ReactiveKernels.jl.git"
+rev = "96a18d7141f5bd85053715875b32c6232c2a917c"
+subdir = "packages/ReactiveKernelsPPL"
+
+[sources.ReactiveKernelsDistributionKernels]
+url = "https://github.com/nsiccha/ReactiveKernels.jl.git"
+rev = "96a18d7141f5bd85053715875b32c6232c2a917c"
+subdir = "packages/ReactiveKernelsDistributionKernels"
 
 [extras]
 Enzyme_jll = "7cc45869-7501-5eee-bdea-0790c847d4ef"
