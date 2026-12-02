@@ -10,8 +10,8 @@ SpecialFunctions = "276daf66-3868-5448-9aa4-cd146d93841b"
 
 [compat]
 Documenter = "1.20.0"
-DocumenterVitepress = "0.3.12"
-NodeJS = "2.0.1"
+DocumenterVitepress = "0.3.14"
+NodeJS = "2.0.2"
 ReactiveKernels = "0.1.490"
 SpecialFunctions = "2.9.2"
 
@@ -20,11 +20,11 @@ path = ".."
 
 [sources.DocumenterVitepress]
 url = "https://github.com/nsiccha/DocumenterVitepress.jl"
-rev = "5e5ea4a068f1f4391d0e2d14479c7df343fe04b6"
+rev = "35f9df9da53662dfc20d7ee2f7dcc0d243e60073"
 
 [sources.NodeJS]
 url = "https://github.com/nsiccha/NodeJS.jl"
-rev = "4a4e114422587ae10bd301c019ed59cdb446397c"
+rev = "0d6d10698fac72c61f7094bfbe4b65f67330d84c"
 
 [sources.SpecialFunctions]
 url = "https://github.com/nsiccha/SpecialFunctions.jl.git"
