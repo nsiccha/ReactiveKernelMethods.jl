@@ -1033,24 +1033,27 @@ def bind(**bindings):
         jax.config.update("jax_enable_x64", True)
 
 
-        def _rk_check(valid, message):
+        def _rk_check(valid: ArrayLike, message: str) -> None:
             # ReactiveKernels._runtime_check: raises when the program runs on values
             # that fail the check.
             def check(v):
                 import numpy as np
                 if not np.all(v):
                     raise ValueError(message)
-            # A plate checks all active lanes with one callback. Re-entering checked
+            # A plate checks all active lanes together. Re-entering checked
             # batches outer vmap axes too; an empty axis executes no checks.
             @jax.custom_batching.custom_vmap
             def checked(v):
-                jax.debug.callback(check, v)
+                # Keep a successful check on the device, including inside scans.
+                jax.lax.cond(jnp.all(v), lambda: None, lambda: jax.debug.callback(check, v))
                 return ()
             @checked.def_vmap
             def checked_batch(axis_size, in_batched, v):
                 if axis_size:
                     checked(jnp.all(v))
                 return (), ()
+            # Indexed reads may batch this call: every lane shares its failure guard.
+            checked_batch._rk_checks_all_lanes = True
             checked(valid)
 
 
@@ -1102,7 +1105,7 @@ def bind(**bindings):
             precision = jnp.asarray(precision)
             velocity = jnp.asarray(velocity)
             metric_jacobian = jnp.asarray(metric_jacobian)
-            derivatives = jnp.reshape(metric_jacobian, (velocity.size ** 2, velocity.size), order="F")
+            derivatives = jnp.reshape(metric_jacobian, (velocity.size * velocity.size, velocity.size), order="F")
             vvT = jnp.outer(velocity, velocity)
             derivative = jnp.transpose(derivatives) @ jnp.ravel(precision - vvT, order="F") / 2 - gradient
             return jnp.asarray(derivative)

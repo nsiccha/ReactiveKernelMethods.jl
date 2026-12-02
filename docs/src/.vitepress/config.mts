@@ -1,16 +1,20 @@
-import { defineConfig } from 'vitepress'
+import { defineConfig, type HeadConfig } from 'vitepress'
 import { tabsMarkdownPlugin } from 'vitepress-plugin-tabs'
-import { mathjaxPlugin } from './mathjax-plugin'
-import { juliaReplTransformer } from './julia-repl-transformer'
-import { repositoryFiles } from './repository-files'
-import footnote from "markdown-it-footnote";
+import { mathjaxPlugin } from './mathjax-plugin.ts'
+import { juliaReplTransformer } from './julia-repl-transformer.ts'
+import { repositoryFiles } from './repository-files.ts'
 import path from 'path'
 
 const mathjax = mathjaxPlugin()
+await mathjax.init
 
 const baseTemp = {
   base: 'REPLACE_ME_DOCUMENTER_VITEPRESS',// TODO: replace this in makedocs!
 }
+
+// Empty for standalone builds; deployment writes the shared list at this URL.
+const versionsJs = 'REPLACE_ME_DOCUMENTER_VITEPRESS_VERSIONS_JS'
+const versionsHead: HeadConfig[] = versionsJs ? [['script', { src: versionsJs }]] : []
 
 // A local build is rooted at "/". The site is read through a path prefix of
 // the KB proxy, which `docs/serve` passes as DOCS_BASE.
@@ -36,16 +40,20 @@ export default defineConfig({
   head: [
     // The repository is private and the site is read through the KB only.
     ['meta', { name: 'robots', content: 'noindex,nofollow' }],
+    ...versionsHead,
+    ['script', { src: `${base}siteinfo.js` }],
     // REPLACE_ME_DOCUMENTER_VITEPRESS_NOINDEX
   ],
 
   markdown: {
+    // Preserve Documenter's explicit, case-sensitive heading and citation anchors.
+    anchor: { slugify: (anchor) => anchor },
+    component: { inlineTags: ['CitationPreview'] },
     codeTransformers: [juliaReplTransformer()],
     config(md) {
       md.use(tabsMarkdownPlugin);
-      md.use(footnote);
       mathjax.markdownConfig(md);
-      repositoryFiles(md, base, path.join(__dirname, '..', 'public'));
+      repositoryFiles(md, base, path.join(import.meta.dirname, '..', 'public'));
     },
     theme: {
       light: "github-light",
@@ -61,7 +69,7 @@ export default defineConfig({
     },
     resolve: {
       alias: {
-        '@': path.resolve(__dirname, '../components')
+        '@': path.resolve(import.meta.dirname, '../components')
       }
     },
 

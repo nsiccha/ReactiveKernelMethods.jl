@@ -4,8 +4,11 @@ The eight Float64 fixtures in `trajectories.toml` record one standard-normal
 transition each. They contain every position and gradient in evaluation order,
 including the initial state, the energy error and marginal proposal probability
 of every leaf, and the step count, depth, termination span and acceptance rate.
-The reference uses DynamicHMC 3.6.0's `sample_tree` and WarmupHMC 0.3.12's
-leaf observer and `leaf_weights!`.
+The recorded reference used DynamicHMC 3.6.0's `sample_tree` and WarmupHMC
+0.3.12's leaf observer and `leaf_weights!`. The reference environment now
+tracks the maintained dependencies declared in `Project.toml`; its default
+run checks those implementations against the historical fixtures. Updating
+dependencies does not regenerate the expected trajectories.
 
 ## Check a candidate
 
@@ -58,8 +61,9 @@ julia --project=test/dhmc_replay -e '
 
 Run `reference.jl --record` in the resolved environment to refresh the
 stored outputs from the inputs. It validates the named turn witnesses against
-the momenta observed at the terminating merge before replacing the fixture.
-The default invocation checks the reference against the stored data.
+the momenta observed at the terminating merge before replacing the fixture,
+and records the versions used for the new outputs. The default invocation
+checks the reference against the stored data without changing that provenance.
 
 ## Cross-backend replay
 

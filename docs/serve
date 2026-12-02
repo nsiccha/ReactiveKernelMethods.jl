@@ -53,7 +53,7 @@ def build(wanted):
         sys.exit(f"docs/serve: cannot build the site, missing {', '.join(missing)}")
     STAMP.unlink(missing_ok=True)
     subprocess.run(
-        [tools["kb-acquire-compute-token"], "--here",
+        [tools["kb-acquire-compute-token"], "--here=port",
          "--why", f"Build the ReactiveKernelMethods documentation at {wanted[:7]}",
          "--", tools["kb-docs-build"]],
         cwd=ROOT, env=environment, check=True)

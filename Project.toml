@@ -14,22 +14,21 @@ SpecialFunctions = "276daf66-3868-5448-9aa4-cd146d93841b"
 Treebars = "e1e568c4-3a56-40a4-95fa-9b9c6c16fccb"
 
 [sources]
-MutatingFunctions = {url = "https://github.com/nsiccha/MutatingFunctions.jl.git", rev = "02eb981b9770e767f47a7fda287fcbfb9531d587"}
-ReactiveKernels = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "131f57bcbaf702869c69978a450fe56521d7858b"}
-Treebars = {url = "https://github.com/nsiccha/Treebars.jl", rev = "99497076ee5ab0adbc97b0447f380ccffe681540"}
+MutatingFunctions = {url = "https://github.com/nsiccha/MutatingFunctions.jl.git", rev = "78b9162896f1ad5cb88e7600cd99540cb2926a8f"}
+ReactiveKernels = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "4ce512e34499b1881ee9f0bb71ce89b4ad72cb1c"}
+SpecialFunctions = {url = "https://github.com/nsiccha/SpecialFunctions.jl.git", rev = "34ca7f6c7fd3698bd5db1642f9435124ea8996a1"}
+Treebars = {url = "https://github.com/nsiccha/Treebars.jl", rev = "43d1ff5fb3f6371fc6c733191bc959df903a2ed7"}
 
 [compat]
-BayesianRegressionModels = "0.2.387"
-LinearAlgebra = "1"
-LogDensityProblems = "2"
-MutatingFunctions = "0.1"
-Random = "1"
-PythonCall = "0.9"
-ReactiveKernels = "0.1.376"
-RuntimeGeneratedFunctions = "0.5"
-SpecialFunctions = "2"
+BayesianRegressionModels = "0.2.478"
+LogDensityProblems = "2.2.1"
+MutatingFunctions = "0.1.4"
+PythonCall = "0.9.37"
+ReactiveKernels = "0.1.490"
+RuntimeGeneratedFunctions = "0.5.27"
+SpecialFunctions = "2.9.2"
 Treebars = "0.1.7"
-WarmupHMC = "0.3.2"
+WarmupHMC = "0.3.33"
 julia = "1.10"
 
 [weakdeps]
