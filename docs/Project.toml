@@ -6,6 +6,7 @@ LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
 Markdown = "d6f4376e-aef5-505a-96c1-9c027394607a"
 MutatingFunctions = "8a4c2d94-4b3b-4f9e-be63-a3c0cd816e3a"
 OutputSignatures = "86cfaae4-1704-4c69-ba62-d919d81ae5f8"
+Pathfinder = "b1d3bc72-d0e7-4279-b92f-7fa5d6d2d454"
 PowerScaling = "ea5902b9-87b7-4ea4-9e46-f9c5bf9e0b31"
 ReactiveKernelMethods = "5337a054-8c84-4baa-b1c0-323172177eff"
 ReactiveKernels = "78e9f072-d36b-4c73-b7a3-751b0eb26cf9"
@@ -15,8 +16,22 @@ Treebars = "e1e568c4-3a56-40a4-95fa-9b9c6c16fccb"
 WarmupHMC = "60658175-6863-4866-a322-ab51a11c0cfe"
 
 [compat]
-Documenter = "1"
-DocumenterVitepress = "0.3.9"
+BayesianRegressionModels = "0.2.478"
+Documenter = "1.20.0"
+DocumenterVitepress = "0.3.10"
+MutatingFunctions = "0.1.4"
+OutputSignatures = "0.1.6"
+Pathfinder = "0.10.9"
+PowerScaling = "0.1.1"
+ReactiveKernels = "0.1.484"
+ReparametrizableDistributions = "0.3.1"
+StanBlocks = "0.2.77"
+Treebars = "0.1.7"
+WarmupHMC = "0.3.32"
 
 [sources.ReactiveKernelMethods]
 path = ".."
+
+[sources.Pathfinder]
+url = "https://github.com/nsiccha/Pathfinder.jl"
+rev = "b084d1588ddcce03f71e8639cb7aa3480be102d1"
