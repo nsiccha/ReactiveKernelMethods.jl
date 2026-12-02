@@ -1,12 +1,12 @@
 import { defineConfig } from 'vitepress'
 import { tabsMarkdownPlugin } from 'vitepress-plugin-tabs'
-import { mathjaxPlugin } from './mathjax-plugin'
-import { juliaReplTransformer } from './julia-repl-transformer'
-import { repositoryFiles } from './repository-files'
-import footnote from "markdown-it-footnote";
+import { mathjaxPlugin } from './mathjax-plugin.ts'
+import { juliaReplTransformer } from './julia-repl-transformer.ts'
+import { repositoryFiles } from './repository-files.ts'
 import path from 'path'
 
 const mathjax = mathjaxPlugin()
+await mathjax.init
 
 const baseTemp = {
   base: 'REPLACE_ME_DOCUMENTER_VITEPRESS',// TODO: replace this in makedocs!
@@ -40,12 +40,14 @@ export default defineConfig({
   ],
 
   markdown: {
+    // Preserve Documenter's explicit, case-sensitive heading and citation anchors.
+    anchor: { slugify: (anchor) => anchor },
+    component: { inlineTags: ['CitationPreview'] },
     codeTransformers: [juliaReplTransformer()],
     config(md) {
       md.use(tabsMarkdownPlugin);
-      md.use(footnote);
       mathjax.markdownConfig(md);
-      repositoryFiles(md, base, path.join(__dirname, '..', 'public'));
+      repositoryFiles(md, base, path.join(import.meta.dirname, '..', 'public'));
     },
     theme: {
       light: "github-light",
@@ -61,7 +63,7 @@ export default defineConfig({
     },
     resolve: {
       alias: {
-        '@': path.resolve(__dirname, '../components')
+        '@': path.resolve(import.meta.dirname, '../components')
       }
     },
 
