@@ -60,5 +60,10 @@ url = "https://github.com/nsiccha/Enzyme.jl"
 rev = "4912e31a7876403bc7dc665d2d78909ed77992a0"
 subdir = "lib/EnzymeCore"
 
+# The repaired Cholesky/LU contract shares version 0.2.2 with the registry.
+[sources.SelectedInversion]
+url = "https://github.com/nsiccha/SelectedInversion.jl"
+rev = "664f4324a406be5a6bc2c559547e8ac9219f69ff"
+
 [extras]
 Enzyme_jll = "7cc45869-7501-5eee-bdea-0790c847d4ef"
