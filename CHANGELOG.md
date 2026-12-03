@@ -9,6 +9,13 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.32
+
+- Preserve Julia call arguments when importing bound function calls into a
+  state transition. Expressions such as `f(x + step)` are evaluated before
+  calling `f`; repeated arguments, literals, captures and nested bound calls
+  retain their positional semantics across Julia and JAX execution.
+
 ## 0.1.31
 
 - Free update kernels can export final local values with a terminal

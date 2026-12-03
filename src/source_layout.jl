@@ -176,6 +176,8 @@ end
 
 function _layout_expr(x, env, author)
     x isa Number && return x
+    x isa QuoteNode && return x.value
+    x isa GlobalRef && return getglobal(x.mod, x.name)
     if x isa Symbol
         haskey(env,x) && return env[x]
         x in (:Inf,:NaN,:π,:nothing,:missing) && return getfield(Base,x)
@@ -203,9 +205,17 @@ function _layout_expr(x, env, author)
     (x.head === :call || dotted) || return _unknown_layout
     f = first(x.args)
     scope = author
-    if Meta.isexpr(f, :., 2) && first(f.args) isa Symbol && last(f.args) isa QuoteNode
-        isdefined(author, first(f.args)) || return _unknown_layout
-        scope = getglobal(author, first(f.args))
+    if f isa GlobalRef
+        scope, f = f.mod, f.name
+    elseif Meta.isexpr(f, :., 2) && last(f.args) isa QuoteNode
+        owner = first(f.args)
+        scope = if owner isa GlobalRef
+            getglobal(owner.mod, owner.name)
+        elseif owner isa Symbol && isdefined(author, owner)
+            getglobal(author, owner)
+        else
+            return _unknown_layout
+        end
         scope isa Module || return _unknown_layout
         f = last(f.args).value
     end
@@ -213,9 +223,10 @@ function _layout_expr(x, env, author)
     operands = dotted ? last(x.args).args : x.args[2:end]
     if !dotted && f in (:sum,:prod,:maximum,:minimum,:all,:any) && length(operands) == 2
         mapper, collection = operands
-        if mapper isa Symbol && !haskey(env, mapper) && isdefined(author, mapper) &&
+        mapper_scope, mapper_name = mapper isa GlobalRef ? (mapper.mod, mapper.name) : (author, mapper)
+        if mapper_name isa Symbol && !haskey(env, mapper_name) && isdefined(mapper_scope, mapper_name) &&
                 isdefined(scope, f) && getglobal(scope, f) === getglobal(Base, f)
-            fn = getglobal(author, mapper)
+            fn = getglobal(mapper_scope, mapper_name)
             array = _layout_expr(collection,env,author)
             if fn isa Function && array isa AbstractArray
                 T = Base.promote_op(getglobal(Base,f),typeof(fn),typeof(array))
