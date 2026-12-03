@@ -152,7 +152,7 @@ function advance_streaming!(carry::QuorumState; stop=carry -> false)
     states = carry.states
     T = eltype(read!(first(states), :trace_prefix))
     prefixes = [Dict{Int,Vector{T}}() for _ in states]
-    traces = [Dict{Int,Matrix{T}}() for _ in states]
+    traces = [Dict{Int,Vector{Matrix{T}}}() for _ in states]
     while !carry.finished
         for (i, state) in enumerate(states)
             run!(state, carry.method.method)
@@ -164,7 +164,14 @@ function advance_streaming!(carry::QuorumState; stop=carry -> false)
                     throw(ArgumentError("chain $i streamed a non-contiguous trace"))
                 append!(prefix, read!(state, :trace_prefix)[1:n])
                 draws = read!(state, :draws)
-                traces[i][epoch] = hcat(get(traces[i], epoch, zeros(T, size(draws, 1), 0)), draws[:, 1:n])
+                # Retain an owned snapshot before the next round can reuse the
+                # buffer. Assemble once at return, without recopying the prefix.
+                block = draws[:, 1:n]
+                blocks = get!(Vector{Matrix{T}}, traces[i], epoch)
+                if !isempty(blocks) && size(first(blocks), 1) != size(block, 1)
+                    throw(DimensionMismatch("number of rows of each array must match (got ($(size(first(blocks), 1)), $(size(block, 1))))"))
+                end
+                push!(blocks, block)
             end
             count = read!(state, :draw_index)
             endpoints = zeros(T, 21)
@@ -182,5 +189,6 @@ function advance_streaming!(carry::QuorumState; stop=carry -> false)
         _settle!(_judge!(carry, false))
         stop(carry) && break
     end
-    traces
+    [Dict{Int,Matrix{T}}(epoch => reduce(hcat, blocks) for (epoch, blocks) in trace)
+        for trace in traces]
 end
