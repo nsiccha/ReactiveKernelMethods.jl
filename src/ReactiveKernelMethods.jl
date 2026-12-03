@@ -8,7 +8,7 @@ import Treebars
 import RuntimeGeneratedFunctions
 RuntimeGeneratedFunctions.init(@__MODULE__)
 import Base: isvalid, read!
-import ReactiveKernels: jax_source
+import ReactiveKernels: jax_source, cpp_source
 using ReactiveKernels: @traceable, prepare
 using SpecialFunctions: besselix
 
@@ -29,6 +29,7 @@ export prepare_julia, transition!, julia_expr, bind_julia_oracle
 export compile_state_transition
 export replica_exchange_pair, write_replica_exchange
 export resolve_method, run_resolved, resolved_inputs, resolved_kernel_sites
+export resolved_kernel, cpp_source
 export reactive_nuts_method, reactive_nuts_state, reactive_nuts_prototypes,
        nuts_inputs, nuts_outputs, nuts_randomness, jax_nuts_source
 export WarmupHMCGPU, minibatch_svi_method, MINIBATCH_SVI_STATE, MINIBATCH_SVI_DRAWS, MINIBATCH_SVI_CONTROLS
@@ -52,6 +53,7 @@ include("julia.jl")
 include("resolve_method.jl")
 include("resolve_liveness.jl")
 include("resolved_entry.jl")
+include("resolved_kernel.jl")
 include("quorum.jl")
 include("jax.jl")
 include("resolved_jax.jl")

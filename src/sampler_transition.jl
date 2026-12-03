@@ -21,6 +21,9 @@ struct SamplerTransition{Names,P,I,O,F,R,V}
     validate::V
 end
 
+resolved_kernel(s::SamplerTransition; kwargs...) = resolved_kernel(s.program,s.prototypes; kwargs...)
+cpp_source(s::SamplerTransition; kwargs...) = cpp_source(s.program,s.prototypes; kwargs...)
+
 _sampler_binding(name, f::_MethodKernel) = f
 function _sampler_binding(name, spec::ReactiveKernels.KernelSpec)
     outputs = Tuple(spec.want_names)
