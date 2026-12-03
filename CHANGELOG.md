@@ -9,6 +9,20 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.33
+
+- Authored `compile_state_transition` loops now fall back to selective runtime
+  cache checks when their derived reads cannot be scheduled statically. Reads
+  preserve supplied and assigned cache overrides until invalidation, without
+  extra author-maintained state or speculative native target calls. Existing
+  static schedules keep their emission. Pass `cache_mode=:static` to require
+  one; low-level `resolve_method` retains that default and accepts `:auto`.
+- JAX export of a resolved runtime-cache program accepts `prototypes` for
+  unavailable carried values, without evaluating recipes to discover shapes.
+  Authored transitions supply these layouts from their inputs and hints.
+  As with other mapped conditionals, JAX batching may execute target work
+  for lanes that do not need it; it does not preserve scalar call counts.
+
 ## 0.1.32
 
 - Preserve Julia call arguments when importing bound function calls into a

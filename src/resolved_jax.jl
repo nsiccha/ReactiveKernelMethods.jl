@@ -70,13 +70,14 @@ mutable struct _ResolvedJAX
     helpers::IOBuffer
     float_type::DataType
     enable_x64::Bool
+    prototypes::NamedTuple
 end
 
-function _ResolvedJAX(graph, float_type)
+function _ResolvedJAX(graph, float_type, prototypes=(;))
     used = Set{String}(_JAX_RESERVED)
     names = Dict(q.name => ReactiveKernels._jax_param_name(used, q.name) for q in graph.quantities)
     _ResolvedJAX(graph, names, used, IdDict{Any, _JAXCallee}(),
-        IOBuffer(), float_type, false)
+        IOBuffer(), float_type, false, prototypes)
 end
 function _jax_value!(e, scope, q; local_input=false)
     old = get(scope.values, q, nothing)
@@ -290,6 +291,35 @@ function _resolved_jax!(e, out, indent, env, x::ResolvedConst)
     old = get(env.values, x.destination,"None")
     _jax_assign!(e, out, indent, env, (x.destination,),"_scalar_like($(_python_literal(x.value)), $old)")
 end
+
+function _jax_placeholder(e, value)
+    if value isa NamedTuple
+        return "{" * join((_jax_name(n) * ": " * _jax_placeholder(e, v)
+            for (n, v) in pairs(value)), ", ") * "}"
+    elseif value isa Tuple
+        return _jax_pack(map(v -> _jax_placeholder(e, v), value))
+    elseif value isa LinearAlgebra.Cholesky
+        return _jax_placeholder(e, value.factors)
+    end
+    T = value isa AbstractArray ? eltype(value) : typeof(value)
+    T <: AbstractFloat && (T = e.float_type)
+    dtype = if T === Bool
+        "bool_"
+    elseif T <: Union{Signed,Unsigned,AbstractFloat} && isbitstype(T)
+        lowercase(string(T))
+    else
+        throw(ArgumentError("unsupported JAX cache placeholder type $T"))
+    end
+    sizeof(T) == 8 && (e.enable_x64 = true)
+    shape = value isa AbstractArray ? _jax_pack(string.(size(value))) : "()"
+    "jnp.zeros($shape, dtype=jnp.$dtype)"
+end
+
+function _resolved_jax!(e, out, indent, env, x::ResolvedPlaceholder)
+    haskey(e.prototypes, x.destination) || throw(ArgumentError(
+        "JAX runtime cache storage for $(x.destination) needs prototypes=(name=example, ...); no recipe is evaluated to infer it"))
+    _jax_assign!(e, out, indent, env, (x.destination,), _jax_placeholder(e, e.prototypes[x.destination]))
+end
 function _jax_arm!(body, e, out, indent, env, merged, label)
     f = _jax_label!(e, label)
     branch = copy(env)
@@ -375,21 +405,25 @@ function _resolved_jax!(e, out, indent, env, x::ResolvedWhile)
 end
 
 """
-    jax_source(program::ResolvedMethod)
+    jax_source(program::ResolvedMethod; float_type=Float64, prototypes=(;))
 
 Emit an executable Python module whose transition inputs and returned tuple
 follow the ordered public names in `INPUTS` and `OUTPUTS`. Local assignments
 retain the original quantity names, with distinct locals for overlapping scopes. Bind
 external targets with `bind(**bindings)`. Transitions support `jax.jit` and
 `jax.vmap`; each branch and loop carry must preserve its pytree and dtypes.
+Runtime-cache programs may carry unavailable values. Supply their shape/type
+examples in `prototypes`; export reserves zero-valued storage without calling
+any recipe or marking that cache current. Authored `SamplerTransition` export
+supplies its inferred layouts and caller hints automatically.
 """
-jax_source(program::ResolvedMethod; float_type=Float64) =
-    _bound_jax_module(_resolved_jax_body(program; float_type), ["transition","INPUTS","OUTPUTS"])
+jax_source(program::ResolvedMethod; float_type=Float64, prototypes=(;)) =
+    _bound_jax_module(_resolved_jax_body(program; float_type, prototypes), ["transition","INPUTS","OUTPUTS"])
 
 # The module body of a resolved program, before `bind` wraps it; a resolved
 # quorum module composes two of them.
-function _resolved_jax_body(program::ResolvedMethod; float_type=Float64, output_names=program.outputs)
-    e = _ResolvedJAX(program.graph, float_type)
+function _resolved_jax_body(program::ResolvedMethod; float_type=Float64, output_names=program.outputs, prototypes=(;))
+    e = _ResolvedJAX(_resolved_storage_graph(program), float_type, prototypes)
     inputs = map(n -> e.names[n], program.inputs)
     body=IOBuffer()
     env = _JAXScope(Dict{Symbol, String}(zip(program.inputs, inputs)), Set(program.inputs), Dict{String, String}())

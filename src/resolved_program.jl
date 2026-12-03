@@ -29,6 +29,11 @@ struct ResolvedConst <: ResolvedInstruction
     value::Union{Bool,Int,Float64}
 end
 
+"""Reserve an unavailable value's layout for tuple-carry emitters; never evaluate its recipe."""
+struct ResolvedPlaceholder <: ResolvedInstruction
+    destination::Symbol
+end
+
 struct ResolvedIf <: ResolvedInstruction
     condition::Symbol
     yes::ResolvedSequence
@@ -76,6 +81,16 @@ struct ResolvedMethod
     inputs::Tuple{Vararg{Symbol}}
     outputs::Tuple{Vararg{Symbol}}
     body::ResolvedSequence
+    cache_flags::Tuple{Vararg{Symbol}}
+end
+ResolvedMethod(graph, inputs, outputs, body) = ResolvedMethod(graph, inputs, outputs, body, ())
+
+# Compiler-owned Boolean slots never become authored graph quantities or public
+# inputs. Only the resolved storage/emission views include them.
+function _resolved_storage_graph(program::ResolvedMethod)
+    isempty(program.cache_flags) && return program.graph
+    MethodGraph([program.graph.quantities; Quantity.(collect(program.cache_flags))];
+        implicit=program.graph.implicit)
 end
 
 """
@@ -124,12 +139,14 @@ calls are explicit in the instruction stream. This reference interpreter
 keeps the ordinary kernel and publication semantics of [`run!`](@ref).
 """
 function run_resolved(program::ResolvedMethod, args...)
-    graph = program.graph
+    graph = _resolved_storage_graph(program)
     values = Vector{Any}(undef, length(graph.quantities))
     _store_resolved!(values, graph, program.inputs, args)
     _execute_resolved!(values, graph, program.body)
     _resolved_values(values, graph, program.outputs)
 end
+
+_execute_resolved!(values, graph, ::ResolvedPlaceholder) = nothing
 
 _resolved_values(values, graph, names) = map(name -> values[graph.index[name]], names)
 
