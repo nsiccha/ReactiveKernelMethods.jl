@@ -9,6 +9,16 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.29
+
+- Dynamic JAX methods now import callback and module names containing Python
+  keywords through the same safe import path as resolved methods.
+- `jax_kernels` rejects Python keywords and `__debug__` as export names with
+  `ArgumentError`, instead of returning invalid Python. Valid export aliases
+  that resemble generated helper names keep their own kernels.
+- Native streamed traces retain owned blocks and assemble each epoch once,
+  avoiding repeated copying of all earlier draws.
+
 ## 0.1.28
 
 - GPU replica fits now treat `lanes` as an upper bound. Before warm-up,

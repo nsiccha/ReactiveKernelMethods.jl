@@ -210,12 +210,8 @@ function _jax_callee!(e, k::BlackBoxKernel, outputs)
     if isnothing(binding)
         message = "supply the JAX callback " * repr(String(k.name)) * " to module.bind(...)"
         println(e.helpers, "def $fallback(*args):\n    raise ValueError(", _jax_name(message),")")
-    elseif any(n -> n in _JAX_KEYWORDS, (split(binding.module_name, '.')..., binding.function_name))
-        println(e.helpers, "from importlib import import_module")
-        println(e.helpers, "$fallback = getattr(import_module(", _jax_name(binding.module_name),
-            "), ", _jax_name(binding.function_name), ")")
     else
-        println(e.helpers, "from $(binding.module_name) import $(binding.function_name) as $fallback")
+        _emit_jax_import(e.helpers, binding, fallback)
     end
     println(e.helpers, "$name = bindings.get(", _jax_name(k.name),", $fallback)\n")
     _JAXCallee(name, nothing)
