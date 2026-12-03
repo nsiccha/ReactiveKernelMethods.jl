@@ -1,9 +1,9 @@
-# Portable method emission: blocked prototype
+# Portable method emission: compiler prototype
 
 This private development branch is **not a supported sampler export** and is
 not ready to land. It retains a compiler prototype, minimal upstream
-reproductions, and the acceptance cases to resume after the compiler repairs.
-No sampler, chain or fit was run.
+reproductions, and bounded control-flow acceptance. Aggregate state export and
+the complete sampler remain unfinished. No sampler, chain or fit was run.
 
 ## Lowering and intended consumer interface
 
@@ -32,35 +32,50 @@ compiled C and its license/provenance records. Installed binary use must not
 load Julia, Python, Stan or a compiler. This branch has only reached a bounded
 C++ compile/ABI check; it has **not** validated exported plain C or an R package.
 
-## Reproduced compiler blockers
+## Compiler repairs and remaining blocker
 
-Checked with Julia 1.10.12 and RK 0.1.502 (`779b214db9`).
+The original reproductions used Julia 1.10.12 and RK 0.1.502 (`779b214db9`).
+Rechecked on 3 December with RK 0.1.510
+(`d0d20325bead7e778d64e246c14a4756ff0ad229`), which includes the delivered
+authored-error and structured-child fixes and the landed broadcast code:
 
-| Reproduction | Result | RK snag |
+| Reproduction | Result at RK 0.1.510 | RK snag |
 | --- | --- | --- |
-| Child kernel after a loop mutates scalar inputs | Native returns old inputs; inline expression is correct | `structured-child-ad0024eb` |
-| `x .+ delta` on a vector | `_native_broadcasted` has no C++ translation | `portable-cpp-aut-312148ff` |
-| Tuple result, tuple input, matrix input, multiple WANTs | Current portable ABI refuses each | `portable-cpp-agg-1d5a0923` |
-| Reject a negative repeat count with `throw(ArgumentError(...))` | Error constructor has no C++ translation | `portable-cpp-exp-35d170bd` |
+| Child kernel after a loop mutates scalar inputs | Matches the inline expression | `structured-child-ad0024eb` |
+| `x .+ delta` on a vector | Emits; repeated vector updates pass native/C ABI parity | `portable-cpp-aut-312148ff` |
+| Tuple result, tuple input, matrix input, multiple WANTs | Portable ABI still refuses each | `portable-cpp-agg-1d5a0923` |
+| Reject a negative repeat count with `throw(ArgumentError(...))` | Emits; rejection preserves the caller's scalar output | `portable-cpp-exp-35d170bd` |
 
 `mutation.jl` is the small native wrong-value reproduction. For counts 0:4,
-the inline swap returns `[12,21,12,21,12]`, while the child call returns
-`[12,12,12,12,12]`. This blocks semantic acceptance before C emission.
-`capabilities.jl` prints the other refusals and a positive scalar result from
-vector inputs. A local tuple carry can emit; tuple *ABI* support is the gap.
+both the inline swap and the unchanged child call now return `[12,21,12,21,12]`.
+The original child call returned `[12,12,12,12,12]` at RK 0.1.502.
+`capabilities.jl` prints the remaining aggregate refusals and successful scalar,
+local tuple-carry, broadcast and checked-repeat emissions. A local tuple carry
+can emit; tuple *ABI* support is still the gap.
 
-`test/resolved_kernel.jl` is the pending acceptance script, intentionally not
-included by `test/runtests.jl` while this private draft is held. Its first
-testset currently reports 8 pass, 2 fail and 1 error: the stale inputs and the
-unsupported negative-count guard. Later testsets were not reached. Do not
-interpret their presence as validation. In particular do not run its while
-cases until the child-call semantics are repaired.
+`test/resolved_kernel.jl` passed all 92 assertions on the unchanged RKM
+checkpoint `cea2ace`: 56 control-flow checks, 34 closed-binding/runtime-vector
+checks, and 2 authored-equation checks. This covers parallel swaps, branches,
+captured repeat counts, while tests, peeled loops, negative-count rejection,
+runtime lengths 0/1/5, input ownership, output-capacity failure atomicity and
+construction without calling a native oracle. The file remains outside
+`test/runtests.jl` while this private draft is held; its validation environment
+explicitly selected RK 0.1.510 rather than the older committed source pins.
 
 `smoke.jl` exercises only a straight-line, closed scalar log call. Its 11
-checks passed: C++17 compilation with exceptions disabled, four native/C ABI
+checks also passed fresh: C++17 compilation with exceptions disabled, four native/C ABI
 values, domain status 4 with unchanged output, and emitted bytes unchanged by
-prototype values. This does not accept structured control flow, vector
-mutation, aggregate state, RNG, NUTS, initialization or warm-up.
+prototype values. The checks above validate scalar/vector C++ emission, not
+aggregate state, plain C through LLVM-CBE, RNG, NUTS, initialization or warm-up.
+
+The four scripts ran in separate modules of one fresh Julia 1.10.12 process
+(fleet build `1.10.12-kb13`), with exact source path/version assertions and exit
+0. The evidence bundle is retained on gordito under
+`/home/niko/scratch/kb-agent-artifacts/ReactiveKernelMethods-c-sampler/rk510-acceptance-20261203/`.
+It includes the complete log, environment, runner and resolver program. An
+earlier setup attempt failed before tests because the test environment kept an
+older RKPPL source; explicit matching overlays for all three RK packages fixed
+that environment. No sampler source change was needed for these repairs.
 
 ## Initialization and warm-up dependency plan
 

@@ -1,5 +1,6 @@
 # Only straight-line, closed scalar calls. This does not accept the full
-# lowering, whose structured control flow has known upstream blockers.
+# lowering or the full sampler; broader control-flow checks live in
+# test/resolved_kernel.jl.
 module PortableMethodSmoke
 using Test, Libdl
 using ReactiveKernelMethods

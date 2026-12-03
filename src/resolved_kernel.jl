@@ -130,9 +130,9 @@ Every black-box operation must be closed over an explicit `PureKernel` in
 types and operations can be emitted. In particular its current portable C ABI
 cannot return the full multi-output NUTS state.
 
-Experimental: this path is not yet accepted. RK child-call composition after
-local mutation currently reads stale inputs; counted-loop rejection and
-aggregate state also need backend support. See `benchmark/c_emission/README.md`.
+Experimental: bounded control-flow, vector and error-path checks pass with
+RK 0.1.510. Aggregate state still needs backend support, and full sampler
+acceptance remains open. See `benchmark/c_emission/README.md`.
 """
 function resolved_kernel(program::ResolvedMethod, prototypes::NamedTuple;
         bindings::NamedTuple=(;), outputs=program.outputs)
