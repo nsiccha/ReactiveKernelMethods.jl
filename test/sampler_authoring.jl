@@ -32,6 +32,135 @@ end
 end
 using .HarmonicExample: harmonic_trajectory
 
+module LocalOutputExample
+using ReactiveKernelMethods: @kernel
+
+@kernel point(step, target) = begin
+    value = target(step)
+end
+@kernel point_with_counter(step, tries, target) = begin
+    value = target(step)
+end
+@kernel halve_keyword!(s; tries, limit) = begin
+    tries = 0
+    while tries < limit
+        s.step /= 2
+        tries += 1
+    end
+    return tries
+end
+@kernel private_keyword!(s; tries) = begin
+    tries = 0
+    while tries < 3
+        s.step /= 2
+        tries += 1
+    end
+end
+@kernel half!(s) = begin
+    tries = 100
+    s.step /= 2
+    return tries
+end
+@kernel halve_local!(s; limit) = begin
+    tries = 0
+    while tries < limit
+        half!(s)
+        tries += 1
+    end
+    accepted = tries == limit
+    return tries, accepted
+end
+@kernel local_array!(s, offsets) = begin
+    offsets = offsets .+ s.step
+    return offsets
+end
+@kernel read_argument!(s; limit) = begin
+    return limit
+end
+@kernel state_counter!(s) = begin
+    s.tries = 0
+    while s.tries < 3
+        s.step /= 2
+        s.tries += 1
+    end
+end
+@kernel private_local!(s) = begin
+    tries = 3
+end
+end
+
+@testset "Free updates explicitly return final local values" begin
+    A = LocalOutputExample
+    calls = Ref(0)
+    target(x) = (calls[] += 1; x*x)
+    bindings = (; target)
+    for T in (Float32,Float64)
+        inputs = (; step=one(T), tries=9, limit=3)
+        s = compile_state_transition(A.point,A.halve_keyword!,inputs;
+            bindings,hints=(value=zero(T),),outputs=(:step,:tries))
+        native = prepare_julia(s)
+        source = jax_source(s)
+        @test calls[] == 0
+        @test occursin("OUTPUTS = (\"step\", \"tries\",)",source)
+        @test run!(s) == transition!(native) == (; step=T(0.125),tries=3)
+        @test transition!(native;limit=0,tries=17) == (;step=one(T),tries=0)
+        @test run!(s;limit=2) == transition!(native;limit=2) == (;step=T(0.25),tries=2)
+        @test inputs.tries == 9
+        # An explicit local result also wins a collision with a state field.
+        shadow = compile_state_transition(A.point_with_counter,A.halve_keyword!,inputs;
+            bindings,hints=(value=zero(T),),outputs=(:tries,:step))
+        @test run!(shadow) == transition!(prepare_julia(shadow)) == (;tries=3,step=T(0.125))
+        local_inputs = (;step=one(T),limit=3)
+        local_result = compile_state_transition(A.point,A.halve_local!,local_inputs;
+            bindings,hints=(value=zero(T),),outputs=(:accepted,:tries,:step))
+        @test keys(local_result.inputs) == (:step,:limit)
+        @test run!(local_result) == transition!(prepare_julia(local_result)) == (;accepted=true,tries=3,step=T(0.125))
+        # Helpers may have returned locals of the same name without exporting them to their caller.
+        @test run!(local_result;limit=0) == (;accepted=true,tries=0,step=one(T))
+        array = compile_state_transition(A.point,A.local_array!, (;step=one(T),offsets=T[2,4]);
+            bindings,outputs=:offsets)
+        @test run!(array) == transition!(prepare_julia(array)) == (;offsets=T[3,5])
+        @test array.inputs.offsets == T[2,4]
+        read_only = compile_state_transition(A.point,A.read_argument!,local_inputs;bindings,outputs=:limit)
+        @test run!(read_only) == transition!(prepare_julia(read_only)) == (;limit=3)
+        state = compile_state_transition(A.point_with_counter,A.state_counter!,inputs;
+            bindings,outputs=(:step,:tries))
+        @test run!(state) == transition!(prepare_julia(state)) == (;step=T(0.125),tries=3)
+        @test calls[] == 0
+        # Returning a local does not change the default output list or force unused state equations.
+        default = compile_state_transition(A.point,A.halve_local!,local_inputs;bindings,hints=(value=zero(T),))
+        @test calls[] == 0
+        @test run!(default) == (;value=T(0.125)^2)
+        @test calls[] == 1
+        calls[] = 0
+    end
+    # Refusals implement the explicit named-return contract chosen in design
+    # 1xp66a3: locals need an export; fields must be declared; returns are final
+    # and name distinct values rather than expressions or receiver fields.
+    @test_throws r"private.*terminal `return tries`" compile_state_transition(A.point,A.private_keyword!,
+        (;step=1.0,tries=0);bindings,outputs=(:step,:tries))
+    # Private bookkeeping is still valid when it is not selected.
+    private = compile_state_transition(A.point,A.private_keyword!, (;step=1.0,tries=0);bindings,outputs=:step)
+    @test run!(private) == (;step=0.125)
+    @test_throws r"private.*terminal `return tries`" compile_state_transition(A.point,A.private_local!,
+        (;step=1.0);bindings,outputs=:tries)
+    @test_throws r"unknown output missing.*terminal return" compile_state_transition(A.point,A.halve_local!,
+        (;step=1.0,limit=3);bindings,outputs=:missing)
+    @test_throws r"no reactive field tries declared by the state kernel" compile_state_transition(A.point,A.state_counter!,
+        (;step=1.0,tries=0);bindings,outputs=:step)
+    @test_throws r"distinct names" compile_state_transition(A.point,A.halve_local!,
+        (;step=1.0,limit=3);bindings,outputs=(:tries,:tries))
+    for code in (:(@kernel bad!(s) = begin x=1; return x,x end),
+                 :(@kernel bad!(s) = begin x=1; return x+1 end),
+                 :(@kernel bad!(s) = begin x=1; return s.step end))
+        @test_throws r"distinct named" macroexpand(LocalOutputExample,code)
+    end
+    @test_throws r"returned names must be local" macroexpand(LocalOutputExample,
+        :(@kernel bad!(s) = begin x=1; return typo end))
+    @test_throws r"only a terminal return" macroexpand(LocalOutputExample,
+        :(@kernel bad!(s) = begin x=1; if x>0; return x; end; return x end))
+end
+
 @testset "The selected joint RK producer supplies both fields across writes" begin
     position = [0.5]
     inputs = (; q=position, p=[1.0], dt=0.5)
@@ -129,6 +258,14 @@ end
                     inputs; bindings=(potential=error, joint=error), hints=(energy=zero(T), force=q),
                     outputs=(:q,:p,:energy))
                 write(joinpath(dir,"joint_$T.py"),jax_source(joint))
+                A = LocalOutputExample
+                for (name,update,inputs,outputs) in (
+                    ("keyword",A.halve_keyword!,(;step=one(T),tries=9,limit=3),(:tries,:step)),
+                    ("local",A.halve_local!,(;step=one(T),limit=3),(:accepted,:tries,:step)),
+                    ("array",A.local_array!,(;step=one(T),offsets=T[2,4]),(:offsets,)))
+                    exported = compile_state_transition(A.point,update,inputs;bindings=(target=error,),outputs)
+                    write(joinpath(dir,"$(name)_$T.py"),jax_source(exported))
+                end
             end
             @test success(pipeline(`$python $(joinpath(@__DIR__,"sampler_authoring.py")) $dir`;stdout,stderr))
         end

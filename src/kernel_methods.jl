@@ -5,6 +5,7 @@ struct _KernelRoutine{F,W}
     positional::Tuple
     keywords::Tuple
     locals::Tuple
+    returns::Tuple
     build::F
     writes!::W
 end
@@ -26,7 +27,12 @@ end
 
 _kernel_subscope(s, args) = _KernelScope(s.source, s.bindings, s.constants, s.groups, s.methods, args)
 _kernel_ref(s, n) = get(s.arguments, n, get(s.groups, n, n === :__self__ ? :self : n))
-_kernel_field(x::NamedTuple, field) = x[field]
+function _kernel_field(x::NamedTuple, field)
+    haskey(x,field) || throw(ArgumentError(
+        "no reactive field $field declared by the state kernel; available fields: $(keys(x)). " *
+        "Declare a state field, or use a local and export it with a terminal return; adding an input alone does not declare a field."))
+    x[field]
+end
 function _kernel_field(x::Symbol, field)
     x === :self || throw(ArgumentError("no reactive fields declared for $x (accessed .$field)"))
     field
@@ -90,7 +96,7 @@ function _kernel_affected(ctx, name, writes)
     false
 end
 
-function _kernel_invoke(s, f::_KernelRoutine, args, kws)
+function _kernel_expand(s, f::_KernelRoutine, args, kws)
     formals = _kernel_formals(f, args, kws)
     prefix = Symbol("#", f.name, "_", length(s.source.index) + 1, "_")
     prelude = MethodInstruction[]
@@ -131,9 +137,14 @@ function _kernel_invoke(s, f::_KernelRoutine, args, kws)
             push!(prelude,_source_copy(s.source,slot,formals[name]))
         end
     end
-    body = f.build(_kernel_subscope(s, merge(formals, local_slots)))
-    isempty(prelude) ? body : Sequence(prelude...,body)
+    scope = _kernel_subscope(s, merge(formals, local_slots))
+    body = f.build(scope)
+    results = NamedTuple{f.returns}(map(n -> _kernel_ref(scope,n), f.returns))
+    all(x -> x isa Symbol && x !== :self, results) ||
+        throw(ArgumentError("$(f.name) must return named local values or value arguments, not a state receiver"))
+    (isempty(prelude) ? body : Sequence(prelude...,body)), results
 end
+_kernel_invoke(s, f::_KernelRoutine, args, kws) = first(_kernel_expand(s,f,args,kws))
 
 """Build a method from reactive equations and the named update in a stateful
 `@kernel`. Functions shared among backends are supplied in `bindings`.
@@ -169,14 +180,15 @@ kernel_method(ctx, states::Tuple, name::Symbol; kwargs...) =
     only(kernel_method(ctx, states, (name,); kwargs...))
 kernel_method(ctx, s::_KernelState, entries; kwargs...) = kernel_method(ctx, (s,), entries; kwargs...)
 
-function kernel_method(ctx, f::_KernelRoutine; bindings=(;), constants=(;), groups=(;))
+function _kernel_entry(ctx, f::_KernelRoutine; bindings=(;), constants=(;), groups=(;))
     env = _KernelScope(ctx, bindings, constants, groups, (;), (;))
     args = map(f.positional) do n
         n === first(f.positional) ? get(groups, n, :self) : _kernel_ref(env, n)
     end
-    body = _kernel_invoke(env, f, args, NamedTuple{f.keywords}(map(n -> _kernel_ref(env,n), f.keywords)))
-    MethodSpec(method_graph(ctx), body)
+    body, results = _kernel_expand(env, f, args, NamedTuple{f.keywords}(map(n -> _kernel_ref(env,n), f.keywords)))
+    MethodSpec(method_graph(ctx), body), results
 end
+kernel_method(ctx, f::_KernelRoutine; kwargs...) = first(_kernel_entry(ctx,f;kwargs...))
 
 _kr_call(n, args...) = Expr(:call, GlobalRef(@__MODULE__, n), args...)
 _kr_code(x) = Expr(:$, x)
@@ -501,6 +513,8 @@ function _kr_block(x, env, line, caller, derived)
         return _kr_call(:Repeat,_kr_call(:_source_slot,ctx,count),_kr_block(body,env,line,caller,derived),index)
     elseif x.head === :call
         return _kr_invoke(x,env,caller)
+    elseif x.head === :return
+        throw(ArgumentError("a free update supports only a terminal return of distinct named local values or arguments"))
     end
     throw(ArgumentError("unsupported reactive method statement $x"))
 end
@@ -570,7 +584,24 @@ function _kr_routine(def, line, caller; free=false)
     env, writes = gensym.((:scope,:writes))
     locals = Symbol[]
     free && _kernel_locals!(locals, body)
+    returns = ()
+    if free
+        parts = Meta.isexpr(body,:block) ? copy(body.args) : Any[body]
+        last_statement = findlast(x -> !(x isa LineNumberNode), parts)
+        if !isnothing(last_statement) && Meta.isexpr(parts[last_statement],:return)
+            ret = parts[last_statement]
+            result = length(ret.args) == 1 ? only(ret.args) : nothing
+            returns = result isa Symbol ? (result,) : Meta.isexpr(result,:tuple) ? Tuple(result.args) : ()
+            !isempty(returns) && all(n -> n isa Symbol,returns) && allunique(returns) ||
+                throw(ArgumentError("return one or more distinct named local values or arguments"))
+            all(n -> n in locals || n in pos || n in kw,returns) ||
+                throw(ArgumentError("returned names must be local values or arguments of $(first(sig.args))"))
+            deleteat!(parts,last_statement)
+            body = Expr(:block,parts...)
+        end
+    end
     _kr_call(:_KernelRoutine,QuoteNode(first(sig.args)),QuoteNode(Tuple(pos)),QuoteNode(Tuple(kw)),QuoteNode(Tuple(unique(locals))),
+        QuoteNode(returns),
         Expr(:->,env,_kr_block(body,env,line,caller,false)),
         Expr(:->,Expr(:tuple,env,writes),_kr_effects(body,env,writes,caller)))
 end

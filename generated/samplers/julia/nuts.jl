@@ -167,9 +167,9 @@
                     if take
                         (sub_position, sub_momentum, sub_logdensity, sub_gradient, sub_energy) = (_julia_store!(sub_position_buffer, position), _julia_store!(sub_momentum_buffer, momentum), logdensity, _julia_store!(sub_gradient_buffer, gradient), energy)
                     end
-                    sub_weight = _julia_store!(nothing, ws.kernels.compute_sub_weight(sub_weight, energy_error))
+                    sub_weight = _julia_store!(nothing, LogExpFunctions.logaddexp(sub_weight, energy_error))
                     leaf_log_accept = min(energy_error, zero(energy_error))
-                    sub_accept = _julia_store!(nothing, ws.kernels.compute_sub_accept(sub_accept, leaf_log_accept))
+                    sub_accept = _julia_store!(nothing, LogExpFunctions.logaddexp(sub_accept, leaf_log_accept))
                     sub_sum = (sub_sum_buffer .= sub_sum .+ momentum)
                 end
                 span_first = _julia_store!(span_first_buffer, momentum)
@@ -201,7 +201,7 @@
                         end)
                 leaf_index = leaf_index + 1
             end
-            sum_log_accept = _julia_store!(nothing, ws.kernels.compute_sum_log_accept(sum_log_accept, sub_accept))
+            sum_log_accept = _julia_store!(nothing, LogExpFunctions.logaddexp(sum_log_accept, sub_accept))
             valid_subtree = !diverged & !turning
             if valid_subtree
                 log_switch = min(sub_weight - weight, zero(weight))
@@ -210,7 +210,7 @@
                 if take
                     (proposal_position, proposal_momentum, proposal_logdensity, proposal_gradient, proposal_energy) = (_julia_store!(proposal_position_buffer, sub_position), _julia_store!(proposal_momentum_buffer, sub_momentum), sub_logdensity, _julia_store!(proposal_gradient_buffer, sub_gradient), sub_energy)
                 end
-                weight = _julia_store!(nothing, ws.kernels.compute_weight(weight, sub_weight))
+                weight = _julia_store!(nothing, LogExpFunctions.logaddexp(weight, sub_weight))
                 valid_depth = valid_depth + 1
             end
             merged_sum = (merged_sum_buffer .= momentum_sum .+ sub_sum)

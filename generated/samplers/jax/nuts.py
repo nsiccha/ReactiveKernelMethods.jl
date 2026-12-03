@@ -409,20 +409,18 @@ def bind(**bindings):
         jax.config.update("jax_enable_x64", True)
 
 
-        def _rk_softplus(x):
-            return jax.nn.softplus(x)
-
-
-        def _log1p_of(x: ArrayLike) -> jax.Array:
-            """Compute `_rk_log1p_of` from its authored source."""
-            return _rk_softplus(jnp.asarray(x, dtype=jnp.float64))
+        def _rk_logaddexp(x, y):
+            # log(exp(x) + exp(y)), as ReactiveKernels' tie-exact logaddexp.
+            tie = jnp.isinf(x) & (x == y)
+            first = x >= y
+            high = jnp.where(tie, 0.0, jnp.where(first, x, y))
+            low = jnp.where(tie, 0.0, jnp.where(first, y, x))
+            return jnp.where(tie, x, high + jnp.log1p(jnp.exp(low - high)))
 
 
         def kernel(a: ArrayLike, b: ArrayLike) -> jax.Array:
             """Compute `total` from the inputs."""
-            high = jnp.maximum(a, b)
-            log1p_of = _log1p_of(-jnp.abs(a - b))
-            total = jnp.where(jnp.isfinite(high), high + log1p_of, high)
+            total = _rk_logaddexp(a, b)
             return jnp.asarray(total, dtype=jnp.float64)
 
         return kernel

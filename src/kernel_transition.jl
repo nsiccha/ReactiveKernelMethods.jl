@@ -156,9 +156,15 @@ end
 
 Compile a pure RK state definition and a free update kernel into one
 `SamplerTransition`. The first argument of the update method is the state.
-The remaining arguments and keywords take their values from the named inputs.
-Field equations are recomputed on demand after updates. `outputs` selects the
-fields returned by the interpreter, native Julia transition and JAX module.
+The remaining arguments and keywords take their values from the named inputs;
+reassigning them changes a private local. A terminal `return tries` or
+`return tries, accepted` exports named locals or value arguments. `outputs`
+selects and orders state fields, inputs, and these explicit results. An exported
+name selects its final local value even when an input has the same name;
+requesting a reassigned argument without returning it is an error. A local
+initialized inside the update needs no input. The default output list remains
+the state kernel's outputs. Field equations are recomputed on demand after
+updates. Interpreter, native Julia and JAX return the same selected values.
 For a state with its own update methods, select the entry by name. Its fields
 are in scope inside the method. Construction-time Boolean policies can be
 supplied in `constants`.
@@ -183,12 +189,24 @@ function compile_state_transition(state::ReactiveKernels.KernelSpec, update!::_K
     fields = (; (n => names[_field_id(state,state.ports[n])] for n in state.port_order)...)
     group = NamedTuple{(first(update!.positional),)}((fields,))
     selected = outputs isa Symbol ? (outputs,) : Tuple(outputs)
+    all(n -> n isa Symbol,selected) && allunique(selected) ||
+        throw(ArgumentError("outputs must select distinct names"))
+    arguments = (Base.tail(update!.positional)..., update!.keywords...)
+    for name in selected
+        name in update!.returns && continue
+        if name in update!.locals && (name in arguments || !haskey(fields,name))
+            throw(ArgumentError("output $name is private to $(update!.name); add a terminal `return $name` to select its final value"))
+        end
+        haskey(fields,name) || haskey(inputs,name) || throw(ArgumentError(
+            "unknown output $name; select a declared state field, an input, or a local explicitly exported by the update's terminal return"))
+    end
     kernels = (; (name => _sampler_binding(name,f) for (name,f) in pairs(bindings))...)
-    requested = _requested_fields(update!, fields, inputs, group, kernels, selected)
+    requested = _requested_fields(update!, fields, inputs, group, kernels, filter(n -> n ∉ update!.returns,selected))
     ctx = MethodSource(; inputs, hints)
     _attach_kernel!(ctx, state, kernels; requested, names)
-    method = kernel_method(ctx, update!; bindings=kernels, groups=group)
-    _sampler_transition(method, method_prototypes(ctx), keys(inputs), selected)
+    method, results = _kernel_entry(ctx, update!; bindings=kernels, groups=group)
+    slots = map(n -> get(results,n,n), selected)
+    _sampler_transition(method, method_prototypes(ctx), keys(inputs), slots; names=selected)
 end
 
 function compile_state_transition(state::_KernelState, update::Symbol, inputs::NamedTuple;
