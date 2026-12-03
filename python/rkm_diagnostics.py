@@ -2,6 +2,7 @@
 import numpy as np
 
 from rkm_trace import retained_trace
+from rkm_storage import CompactedTraceError
 
 
 def _extreme(values, names, *, largest):
@@ -75,7 +76,7 @@ def diagnose_retained(store, fit_id, fit, coordinates, rhat_threshold, *, on_blo
         if not finite:
             result["status"] = "nonfinite"
         return result
-    except OSError:
+    except (OSError, CompactedTraceError):
         raise
     except Exception as error:
         return dict(status="error", error_type=type(error).__name__, error=str(error))

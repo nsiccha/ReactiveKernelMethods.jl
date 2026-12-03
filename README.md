@@ -607,6 +607,80 @@ retained; this first format does not compact them or migrate across environments
 A resume continues interrupted and pending batches. It skips batches in which
 every fit has reached its final status.
 
+### Explicit post-consumer trace compaction
+
+RKM 0.1.30 adds `register_fit_consumer` and `compact_fit_traces` in `rkm_fits`.
+Full raw retention remains the default. Register **all** consumers of a fit
+before its first release, either after sampling or before consuming the draws:
+
+```python
+from rkm_fits import register_fit_consumer, compact_fit_traces, fit_ledger
+
+register_fit_consumer(output, "study-results-v1", fit_ids)
+# The consumer now commits and verifies its immutable checkpoint and outputs.
+# Each artifact is {"path": absolute_path, "sha256": expected_sha256}.
+result = compact_fit_traces(
+    output, consumer="study-results-v1", fit_ids=fit_ids,
+    checkpoint=checkpoint_artifact, outputs=output_artifacts,
+    validate=validate_current_consumer,
+)
+# Retry an interrupted removal using the same current-state validation:
+result = compact_fit_traces(output, validate=validate_current_consumer)
+```
+
+The required `validate(fit_id, consumer, receipt)` callback must return exactly
+`True` after checking the consumer's current checkpoint, schema, completeness
+and artifact identities. Missing, rolled-back or obsolete checkpoints must
+raise or return `False`. `receipt` is exactly
+`{"checkpoint": {"path": ..., "sha256": ...}, "outputs": [{"path": ..., "sha256": ...}, ...]}`,
+with canonical absolute paths (outside the fit directory is supported).
+The callback runs under the RKM writer lock, after artifact hashes/fsync and
+before committing release evidence; it runs again for each batch immediately
+before the compaction commit and unlink, including on retries. It must be
+read-only, must not acquire the same lock, and can be called several times.
+Consumers must keep retained artifacts immutable and coordinate any live
+mutation with this lock. The package verifies bytes; the consumer verifies
+that they contain its scientific results and continuation state. A validation
+callback is required even when retrying without a new release.
+
+Registration is idempotent and only adds obligations. After a consumer's first
+release its fit membership cannot grow; after a fit's first release no unknown
+consumer can join it. Re-registering known membership changes nothing, even
+after compaction. A release is immutable. It requires a finalized fit
+(`complete` or `quorum_failed`), a checkpoint, and at least one output artifact.
+Consumer evidence must preserve compact scientific results and any inputs
+needed by later consumers, including their carry/adaptation inputs. Register
+those later consumers too while they still need raw traces.
+
+All registered consumers of every fit sharing a physical file must release it.
+An incomplete batch, unregistered fit, unreleased consumer, or non-trace storage
+reference to the same file prevents its deletion. Collection removes only
+manifest-referenced raw `.npz`/`.npzpack` files whose complete contents are
+accounted for. It does not collect old carries or orphan blocks. `removed`
+and `blocked` list physical files and owners; `removed_bytes` counts bytes
+unlinked by this call, so a retry can return zero after an earlier unlink.
+
+Root `manifest.json` changes for registrations/releases; never use its active
+path as immutable consumer evidence. Save a separate immutable snapshot if
+needed. Batch sampling manifests stay byte-for-byte unchanged, retaining all
+chain outcomes (including failures), diagnostics, selection warnings and raw
+references. Each batch's atomic `compaction.json` records its manifest hash,
+run identity, releases and removed-file hashes **before** unlink. A crash
+before that commit keeps the raw contract; after it, readers refuse the marked
+files even if their unlink is unfinished. Retry revalidates current consumer
+state and the exact retained bytes before removing anything else.
+
+Read `fit_ledger(output)["attempts"][fit_id].get("trace_disposition", "retained")`
+before raw-dependent recovery. `partial` or `compacted` carries
+`recompute_required=True`; fit status and scientific outcomes stay unchanged.
+This is metadata recovery, not a raw integrity audit. `admitted_draws`, trace
+readers, `Store.read_arrays`, diagnostic recalculation and exact resume raise
+`rkm_storage.CompactedTraceError` when their raw inputs have been compacted.
+Whole-run resume refuses before model preparation if any batch was compacted.
+Recomputation requires an explicit new output; nothing refits automatically.
+Before a durable consumer checkpoint/release, the existing raw crash recovery
+and resume rules remain unchanged.
+
 By default every chain of a fit starts at the exported start with step size 1,
 the unit metric and `initial_control`. A cold fit may override any of the
 per-chain fields `model_position`, `control`, `step_size` and `inverse_mass`
