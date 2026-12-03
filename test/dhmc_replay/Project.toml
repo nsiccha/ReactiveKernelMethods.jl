@@ -14,7 +14,7 @@ DynamicHMC = "3.6.2"
 LogDensityProblems = "2.2.1"
 Pathfinder = "0.10.9"
 ReparametrizableDistributions = "0.3.1"
-Treebars = "0.1.7"
+Treebars = "0.1.8"
 WarmupHMC = "0.3.33"
 Distributions = "0.25.136"
 SpecialFunctions = "2.9.2"
@@ -23,7 +23,7 @@ StatsFuns = "2.3.1"
 [sources]
 Pathfinder = {url = "https://github.com/nsiccha/Pathfinder.jl", rev = "b084d1588ddcce03f71e8639cb7aa3480be102d1"}
 ReparametrizableDistributions = {url = "https://github.com/nsiccha/ReparametrizableDistributions.jl", rev = "4c8373c619402b01ec15d37209f06798acf68072"}
-Treebars = {url = "https://github.com/nsiccha/Treebars.jl", rev = "43d1ff5fb3f6371fc6c733191bc959df903a2ed7"}
+Treebars = {url = "https://github.com/nsiccha/Treebars.jl", rev = "ca6bc934c109ce6329a39cbaff99ec6e434e92ea"}
 WarmupHMC = {url = "https://github.com/nsiccha/WarmupHMC.jl", rev = "08c661710026770379383438b4c02e4e78ca697d"}
 
 # Keep published numerical repairs explicit in this consumer environment.

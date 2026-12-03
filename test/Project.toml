@@ -47,7 +47,7 @@ ReactiveKernelsPPL = "0.1.324"
 ReactiveKernelsDistributionKernels = "0.1.23"
 ReparametrizableDistributions = "0.3.1"
 SelectedInversion = "0.2.2"
-Treebars = "0.1.7"
+Treebars = "0.1.8"
 WarmupHMC = "0.3.33"
 
 SpecialFunctions = "2.9.2"
