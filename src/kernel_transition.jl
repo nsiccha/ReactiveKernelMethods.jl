@@ -67,6 +67,48 @@ function _phase_names(spec)
     names
 end
 
+# A recipe's inputs are its unique dependencies, not the positional arguments
+# of a call. Reuse the state authoring path to materialize argument expressions
+# and retain argument order, repetitions, and nested bound calls.
+function _field_call_source(x, params, captures, author)
+    if x isa Symbol
+        x in params && return x
+        if haskey(captures, x)
+            value = captures[x]
+            return value isa Core.Box ?
+                Expr(:call, GlobalRef(Core, :getfield), QuoteNode(value), QuoteNode(:contents)) :
+                QuoteNode(value)
+        end
+        return isdefined(author, x) ? GlobalRef(author, x) : x
+    end
+    x isa Expr || return x
+    x.head === :kw && return Expr(:kw, first(x.args),
+        _field_call_source(last(x.args), params, captures, author))
+    Expr(x.head, (_field_call_source(a, params, captures, author) for a in x.args)...)
+end
+
+function _attach_field_call!(ctx, recipe, inputs, dest, bindings)
+    rk = ReactiveKernels
+    op = recipe.op
+    params = rk._recipe_source_names(recipe)
+    captures = rk._source_captures(op.f)
+    rhs = _field_call_source(recipe.source, params, captures, op.mod)
+    output = gensym(:result)
+    scope = gensym(:scope)
+    arguments = merge(NamedTuple{Tuple(params)}(inputs), NamedTuple{(output,)}((dest,)))
+    env = _KernelScope(ctx, bindings, (;), (;), (;), arguments)
+    args = rhs.args[2:end]
+    if all(a -> a isa Symbol && a in params, args)
+        return _kernel_bound_call(env, true, dest, first(rhs.args),
+            Tuple(arguments[a] for a in args))
+    end
+    build = _kr_assign(output, rhs, scope, LineNumberNode(0), op.mod, true)
+    # RK's construction evaluator preserves caller-module hygiene and works
+    # while that module is being precompiled, just as ordinary @kernel does.
+    rk._kernel_eval_construction(op.mod, macroexpand(op.mod, build),
+        NamedTuple{(scope,)}((env,)))
+end
+
 function _attach_kernel!(ctx, spec::ReactiveKernels.KernelSpec, bindings;
         requested=spec.port_order, names=_phase_names(spec))
     have = [spec.ports[n] for n in spec.have_names]
@@ -83,17 +125,15 @@ function _attach_kernel!(ctx, spec::ReactiveKernels.KernelSpec, bindings;
         if portcall
             port = first(inputs)
             haskey(bindings, port) || throw(ArgumentError("supply a binding for callable field $port"))
-            kernel = _sampler_binding(port, bindings[port])
-            deps = Base.tail(inputs)
-            kernel isa PureKernel && _bound_field_layout!(ctx, dest, deps, kernel)
+            _attach_field_call!(ctx, recipe, inputs, dest, bindings)
         else
             kernel = _field_recipe(recipe)
             deps = inputs
             _layout_rule!(ctx, (dest,), deps) do args
                 _field_layout(recipe, args)
             end
+            _source_recipe(ctx, true, dest, kernel, deps)
         end
-        _source_recipe(ctx, true, dest, kernel, deps)
         if joint
             # Store a joint result once. Publish only the fields this recipe
             # owns: another selected producer may return a collateral output.
