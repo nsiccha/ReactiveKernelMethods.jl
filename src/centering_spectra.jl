@@ -16,7 +16,7 @@ end
     if coordinate == 0
         log1p(-lower)
     elseif upper == 1
-        log(upper - lower) - _centering_softplus(x[coordinate])
+        log(upper - lower) - LogExpFunctions.log1pexp(x[coordinate])
     else
         log1p(-_centering_constrain(x, coordinate, lower, upper))
     end
@@ -57,7 +57,7 @@ end
         value += (log(convert(eltype(x), 2)) + log(besselix(m.harmonic[p], 1 / rho^2))) / 2
     end
     # BRM's smooth floor: the scale stays a normal number at every control.
-    value > -110 ? value : -150 + _centering_softplus(value + 150)
+    value > -110 ? value : -150 + LogExpFunctions.log1pexp(value + 150)
 end
 
 @traceable function _centering_field_logscale(x, m, p)
@@ -94,7 +94,7 @@ end
     for j in axes(indices, 3)
         if j <= n && j <= entry
             z = x[indices[p, a, j]] + log(convert(eltype(x), n + 1 - j))
-            value -= j == entry ? _centering_softplus(-z) : _centering_softplus(z)
+            value -= j == entry ? LogExpFunctions.log1pexp(-z) : LogExpFunctions.log1pexp(z)
         end
     end
     value

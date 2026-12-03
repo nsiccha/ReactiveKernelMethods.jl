@@ -24,8 +24,7 @@ end
     turn = (dot(left, rho) < 0) | (dot(right, rho) < 0)
 end
 @kernel _nuts_logaddexp(a, b) = begin
-    high = max(a, b)
-    total = ifelse(isfinite(high), high + log1p(exp(-abs(a - b))), high)
+    total = LogExpFunctions.logaddexp(a, b)
 end
 
 function _nuts_kernels(::Type{T}, metric, rule) where {T}

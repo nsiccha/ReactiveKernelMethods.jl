@@ -1,0 +1,30 @@
+[deps]
+Enzyme = "7da242da-08ed-463a-9acd-ee780be4f1d9"
+LogExpFunctions = "2ab3a3ac-af41-5b50-aa03-7779005ae688"
+MutatingFunctions = "8a4c2d94-4b3b-4f9e-be63-a3c0cd816e3a"
+ReactiveKernelMethods = "5337a054-8c84-4baa-b1c0-323172177eff"
+ReactiveKernels = "78e9f072-d36b-4c73-b7a3-751b0eb26cf9"
+SpecialFunctions = "276daf66-3868-5448-9aa4-cd146d93841b"
+Treebars = "e1e568c4-3a56-40a4-95fa-9b9c6c16fccb"
+Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+TOML = "fa267f1f-6049-4f14-aa54-33bafae1ed76"
+
+[compat]
+Enzyme = "0.13.221"
+julia = "1.10"
+
+# Match the package's numerical sources; this focused environment omits BRM,
+# sampler integrations and their unrelated test dependencies.
+[sources]
+LogExpFunctions = {url = "https://github.com/nsiccha/LogExpFunctions.jl.git", rev = "e6105c2f6238776e6e78883deea2820479eb267b"}
+MutatingFunctions = {url = "https://github.com/nsiccha/MutatingFunctions.jl.git", rev = "78b9162896f1ad5cb88e7600cd99540cb2926a8f"}
+ReactiveKernels = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "4ce512e34499b1881ee9f0bb71ce89b4ad72cb1c"}
+SpecialFunctions = {url = "https://github.com/nsiccha/SpecialFunctions.jl.git", rev = "34ca7f6c7fd3698bd5db1642f9435124ea8996a1"}
+Treebars = {url = "https://github.com/nsiccha/Treebars.jl", rev = "ca6bc934c109ce6329a39cbaff99ec6e434e92ea"}
+
+[sources.Enzyme]
+url = "https://github.com/nsiccha/Enzyme.jl"
+rev = "ce5987d6c4b8c1216bf3006f1478993b7dbb7a8d"
+
+[extras]
+Enzyme_jll = "7cc45869-7501-5eee-bdea-0790c847d4ef"

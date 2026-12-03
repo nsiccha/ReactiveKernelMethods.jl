@@ -82,10 +82,6 @@ function _centering_arrays(plan, ::Type{T}) where T
        si, sw, se, sn, stick, ci, cv, conditioning, mixing), _centering_spectral_arrays(rows, T))
 end
 
-@traceable function _centering_softplus(x)
-    x > 0 ? x + log1p(exp(-x)) : log1p(exp(x))
-end
-
 # Stan's isometric log-ratio simplex transform, from its free coordinates.
 @traceable function _centering_log_simplex(x, indices, p, a, n, entry)
     z = zeros(eltype(x), size(indices, 3) + 1)
@@ -120,8 +116,8 @@ end
     for j in axes(m.ui, 2)
         q = m.ui[p, j]
         if q > 0
-            value -= m.uw[p, j] * _centering_softplus(-x[q]) +
-                     m.uv[p, j] * _centering_softplus(x[q])
+            value -= m.uw[p, j] * LogExpFunctions.log1pexp(-x[q]) +
+                     m.uv[p, j] * LogExpFunctions.log1pexp(x[q])
         end
     end
     for j in axes(m.bi, 2)
