@@ -230,13 +230,56 @@ class CompactionTest(unittest.TestCase):
 
     def test_interruption_after_unlink_does_not_repeat_removal(self):
         self.register()
-        with patch("rkm_compaction._sync_directory", side_effect=lambda p: (
-                (_ for _ in ()).throw(OSError("directory sync interrupted"))
-                if Path(p) == self.store.directory else None)):
+        def fail_after_unlink(path):
+            if Path(path) == self.store.directory and not self.raw_path().exists():
+                raise OSError("directory sync interrupted")
+        with patch("rkm_compaction._sync_directory", side_effect=fail_after_unlink):
             with self.assertRaisesRegex(OSError, "directory sync interrupted"):
                 self.release()
         self.assertFalse(self.raw_path().exists())
         self.assertEqual(self.collect()["removed"], [])
+
+    def test_retry_syncs_visible_compaction_record_before_unlink(self):
+        self.register()
+        from rkm_storage import _sync_directory
+        def fail_record_directory_sync(path):
+            if Path(path) == self.store.directory:
+                raise OSError("record directory sync failed")
+            _sync_directory(path)
+        # atomic_json publishes via rename, but its final directory fsync fails.
+        with patch("rkm_storage._sync_directory", side_effect=fail_record_directory_sync):
+            with self.assertRaisesRegex(OSError, "record directory sync failed"):
+                self.release()
+        record_path = self.store.directory / "compaction.json"
+        visible_record = record_path.read_bytes()
+        self.assertTrue(self.raw_path().exists())
+        # The unchanged visible record must not bypass durability on retry.
+        with patch("rkm_compaction._sync_directory", side_effect=fail_record_directory_sync):
+            with self.assertRaisesRegex(OSError, "record directory sync failed"):
+                self.collect()
+        self.assertEqual(record_path.read_bytes(), visible_record)
+        self.assertTrue(self.raw_path().exists())
+        events = []
+        import os
+        fsync, unlink = os.fsync, Path.unlink
+        def record_fsync(fd):
+            if os.fstat(fd).st_ino == record_path.stat().st_ino:
+                events.append("record fsync")
+            return fsync(fd)
+        def directory_fsync(path):
+            _sync_directory(path)
+            if Path(path) == self.store.directory:
+                events.append("directory fsync")
+        def checked_unlink(path, *args, **kw):
+            if path == self.raw_path():
+                self.assertEqual(events, ["record fsync", "directory fsync"])
+                events.append("unlink")
+            return unlink(path, *args, **kw)
+        with patch("rkm_compaction.os.fsync", side_effect=record_fsync), \
+             patch("rkm_compaction._sync_directory", side_effect=directory_fsync), \
+             patch.object(Path, "unlink", checked_unlink):
+            self.assertEqual(len(self.collect()["removed"]), 1)
+        self.assertEqual(events, ["record fsync", "directory fsync", "unlink", "directory fsync"])
 
     def test_artifacts_reverified_after_removal_commit(self):
         self.register()

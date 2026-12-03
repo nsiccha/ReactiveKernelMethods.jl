@@ -268,6 +268,13 @@ def compact_fit_traces(output, *, validate, consumer=None, fit_ids=None, checkpo
             _validate_releases(record["releases"], validate)
             if record != original:
                 atomic_json(store.directory / "compaction.json", record)
+            # A previous atomic_json may have replaced the record, then failed
+            # its directory fsync. Visibility is not proof of durability. Flush
+            # the record and its directory on every attempt before any unlink,
+            # even when this retry has no metadata change to publish.
+            with (store.directory / "compaction.json").open("rb") as stream:
+                os.fsync(stream.fileno())
+            _sync_directory(store.directory)
             # A crash at any subsequent point is recoverable from this record.
             # The hashes are declarations of removed bytes, never a successful
             # audit of absent bytes. Missing files here mean unlink already ran.
