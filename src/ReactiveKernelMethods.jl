@@ -1,6 +1,7 @@
 module ReactiveKernelMethods
 
 import LinearAlgebra
+import LogExpFunctions
 import ReactiveKernels
 import MutatingFunctions
 import Treebars
