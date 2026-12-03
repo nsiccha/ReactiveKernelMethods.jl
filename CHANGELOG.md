@@ -9,6 +9,19 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.31
+
+- Free update kernels can export final local values with a terminal
+  `return tries` or `return tries, accepted`. `compile_state_transition`
+  selects these results by name alongside state fields; interpreter, native
+  Julia and JAX preserve the selected names and order. Locals initialized by
+  the update need no scratch input or state field.
+- **Breaking:** selecting a reassigned update argument without explicitly
+  returning it now raises an informative error instead of returning its stale
+  entry value. Add a terminal return to export the local result, or keep the
+  counter in a declared state field. Unknown fields and outputs also explain
+  the available authoring forms.
+
 ## 0.1.30
 
 - Add explicit post-consumer trace compaction with `register_fit_consumer` and

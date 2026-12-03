@@ -388,7 +388,7 @@ jax_source(program::ResolvedMethod; float_type=Float64) =
 
 # The module body of a resolved program, before `bind` wraps it; a resolved
 # quorum module composes two of them.
-function _resolved_jax_body(program::ResolvedMethod; float_type=Float64)
+function _resolved_jax_body(program::ResolvedMethod; float_type=Float64, output_names=program.outputs)
     e = _ResolvedJAX(program.graph, float_type)
     inputs = map(n -> e.names[n], program.inputs)
     body=IOBuffer()
@@ -399,9 +399,9 @@ function _resolved_jax_body(program::ResolvedMethod; float_type=Float64)
 
     out = IOBuffer()
     println(out, "import jax\nimport jax.numpy as jnp\nfrom jax.experimental import checkify\n")
-    names = Dict(name => _jax_name(name) for name in (program.inputs..., program.outputs...))
+    names = Dict(name => _jax_name(name) for name in (program.inputs..., output_names...))
     println(out, "INPUTS = ", _jax_tuple(names, program.inputs))
-    println(out, "OUTPUTS = ", _jax_tuple(names, program.outputs), "\n")
+    println(out, "OUTPUTS = ", _jax_tuple(names, output_names), "\n")
     write(out, take!(body))
     println(out)
     println(out, """def _outputs(value, n):

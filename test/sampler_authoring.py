@@ -20,6 +20,26 @@ def leapfrog(q, p, dt, n):
 
 for dtype in (np.float32, np.float64):
     suffix = "Float32" if dtype is np.float32 else "Float64"
+    keyword = importlib.import_module(f"keyword_{suffix}")
+    local = importlib.import_module(f"local_{suffix}")
+    array = importlib.import_module(f"array_{suffix}")
+    assert keyword.INPUTS == ("step", "tries", "limit")
+    assert keyword.OUTPUTS == ("tries", "step")
+    assert local.INPUTS == ("step", "limit")
+    assert local.OUTPUTS == ("accepted", "tries", "step")
+    assert array.OUTPUTS == ("offsets",)
+    for n in (0, 3):
+        count, step = jax.jit(keyword.transition)(dtype(1), np.int64(9), np.int64(n))
+        assert count == n and step == dtype(2.0**-n) and step.dtype == dtype
+        accepted, count, step = jax.jit(local.transition)(dtype(1), np.int64(n))
+        assert accepted and count == n and step == dtype(2.0**-n)
+    accepted, counts_out, steps_out = jax.jit(jax.vmap(local.transition))(
+        np.array([1, 2], dtype), np.array([0, 3], np.int64))
+    np.testing.assert_array_equal(accepted, [True, True])
+    np.testing.assert_array_equal(counts_out, [0, 3])
+    np.testing.assert_array_equal(steps_out, [1, 0.25])
+    (offsets,) = jax.jit(array.transition)(dtype(1), np.array([2, 4], dtype))
+    np.testing.assert_array_equal(offsets, [3, 5])
     pure = importlib.import_module(f"trajectory_{suffix}")
     opaque = importlib.import_module(f"forced_{suffix}")
     assert pure.INPUTS == ("q", "p", "dt", "steps")
