@@ -28,7 +28,34 @@ class FitJob:
     parent: dict | None = None
 
 
-class ExportBundle:
+class _ExportedModel:
+    """Shared host-side loading and data contract for exported model bundles."""
+
+    def _load_sources(self, centering):
+        names = ["model.py", "method.py", "export.json"]
+        if centering:
+            names.append("centering.py")
+        self.sources = {name: file_digest(self.directory / name) for name in names}
+        self.model = load_module(self.directory / "model.py")
+        self.module = load_module(self.directory / "method.py")
+        self.maps = load_module(self.directory / "centering.py") if centering else None
+
+    @property
+    def identity(self):
+        return dict(sources=self.sources, coordinates=self.coordinates, frame="model",
+                    dtype=self.dtype.str, settings=self.settings)
+
+    def prepare(self, inputs):
+        # Preserve integer/boolean metadata. The export owns preparation and
+        # data names; no perturbation or private prepared-leaf discovery.
+        prepared = self.model.prepare_data(**inputs)
+        if hasattr(self.model, "dimension") and self.model.dimension(prepared) != len(self.coordinates):
+            raise ValueError("prepared data changes the exported coordinate layout; export a new bundle")
+        return jax.tree.map(lambda x: np.asarray(x, dtype=self.dtype) if np.asarray(x).dtype.kind == "f"
+                            else np.asarray(x), prepared)
+
+
+class ExportBundle(_ExportedModel):
     """An RKM export plus explicit sampler settings; no inferred data leaves.
 
     ``kind`` is ``"centering"`` or ``"fixed_dense"``. The method must be
@@ -70,32 +97,12 @@ class ExportBundle:
         self.thresholds = np.asarray(quorum_thresholds(*thresholds), dtype=self.dtype)
         self.settings.update(min_completed=self.min_completed,
                              thresholds=[float(x) if np.isfinite(x) else str(float(x)) for x in self.thresholds])
-        names = ["model.py", "method.py", "export.json"]
-        if kind == "centering":
-            names.append("centering.py")
-        self.sources = {name: file_digest(self.directory / name) for name in names}
-        self.model = load_module(self.directory / "model.py")
-        self.module = load_module(self.directory / "method.py")
-        self.maps = load_module(self.directory / "centering.py") if kind == "centering" else None
+        self._load_sources(kind == "centering")
         if "trace_count" not in self.module.QUANTITIES:
             raise ValueError("re-export the method with bounded streaming enabled")
         # The runner's compiled executables for this bundle, by identity, prepared
         # shapes, batch length and segment length; reused within this process.
         self.executables = {}
-
-    @property
-    def identity(self):
-        return dict(sources=self.sources, coordinates=self.coordinates, frame="model",
-                    dtype=self.dtype.str, settings=self.settings)
-
-    def prepare(self, inputs):
-        # Preserve integer/boolean metadata. The export owns preparation and
-        # data names; no perturbation or private prepared-leaf discovery.
-        prepared = self.model.prepare_data(**inputs)
-        if hasattr(self.model, "dimension") and self.model.dimension(prepared) != len(self.coordinates):
-            raise ValueError("prepared data changes the exported coordinate layout; export a new bundle")
-        return jax.tree.map(lambda x: np.asarray(x, dtype=self.dtype) if np.asarray(x).dtype.kind == "f"
-                            else np.asarray(x), prepared)
 
     def bind(self, prepared):
         # BlackJAX initializes a JAX backend on import. Readers and CPU
@@ -179,7 +186,7 @@ class ExportBundle:
             variance_cond_target=self.settings["variance_cond_target"])
 
 
-class WarmupHMCBundle:
+class WarmupHMCBundle(_ExportedModel):
     """An export of ``warmuphmc_method`` (``export_brm_method(...; kind=:warmuphmc)``).
 
     WarmupHMC's adaptive warm-up per chain with WarmupHMC's completion quorum,
@@ -224,25 +231,9 @@ class WarmupHMCBundle:
         self.settings = dict(rhat_threshold=_rhat_threshold(rhat_threshold), kind=self.kind, chains=chains, init=init, initial_control=initial_control,
             min_completed=self.min_completed, method=self.metadata["settings"],
             thresholds=[float(x) if np.isfinite(x) else str(float(x)) for x in self.thresholds])
-        names = ["model.py", "method.py", "export.json"] + (["centering.py"] if self.n_cells else [])
-        self.sources = {name: file_digest(self.directory / name) for name in names}
-        self.model = load_module(self.directory / "model.py")
-        self.module = load_module(self.directory / "method.py")
-        self.maps = load_module(self.directory / "centering.py") if self.n_cells else None
+        self._load_sources(self.n_cells > 0)
         self.executables = {}
         self._starts = jax.jit(self._pathfinder_starts)
-
-    @property
-    def identity(self):
-        return dict(sources=self.sources, coordinates=self.coordinates, frame="model",
-                    dtype=self.dtype.str, settings=self.settings)
-
-    def prepare(self, inputs):
-        prepared = self.model.prepare_data(**inputs)
-        if hasattr(self.model, "dimension") and self.model.dimension(prepared) != len(self.coordinates):
-            raise ValueError("prepared data changes the exported coordinate layout; export a new bundle")
-        return jax.tree.map(lambda x: np.asarray(x, dtype=self.dtype) if np.asarray(x).dtype.kind == "f"
-                            else np.asarray(x), prepared)
 
     def logdensity(self, prepared):
         """The sampler-frame log density at fixed controls."""
