@@ -165,18 +165,26 @@ requesting a reassigned argument without returning it is an error. A local
 initialized inside the update needs no input. The default output list remains
 the state kernel's outputs. Field equations are recomputed on demand after
 updates. Interpreter, native Julia and JAX return the same selected values.
+
+The default `cache_mode=:auto` first tries a static schedule. If a loop needs
+to remember whether a derived field is current, the compiler adds selective
+runtime cache checks. Use `cache_mode=:static` to require a flag-free schedule.
+Existing statically resolved updates use the same emission in both modes.
+Under JAX `vmap`, conditional target work can execute on both arms; cache
+checks preserve results but do not promise per-lane evaluation counts.
 For a state with its own update methods, select the entry by name. Its fields
 are in scope inside the method. Construction-time Boolean policies can be
 supplied in `constants`.
 
 Bind callable fields by name. Supply shape examples in `hints` for opaque
-results. Building the method never evaluates a target or mutates the inputs.
+results, including storage for currently unavailable cached values. Building
+the method never evaluates a target or mutates the inputs.
 For a dense real SPD matrix, a published Cholesky factor is a
 `LinearAlgebra.Cholesky` in Julia. In JAX it is the lower-triangular array
 `L` satisfying `A = L * L'`.
 """
 function compile_state_transition(state::ReactiveKernels.KernelSpec, update!::_KernelRoutine,
-        inputs::NamedTuple; outputs=Tuple(state.want_names), bindings=(;), hints=(;))
+        inputs::NamedTuple; outputs=Tuple(state.want_names), bindings=(;), hints=(;), cache_mode=:auto)
     isempty(update!.positional) && throw(ArgumentError("the first update argument must be the phase point"))
     isempty(intersect(keys(inputs),keys(bindings))) || throw(ArgumentError("bind callable fields separately from numeric inputs"))
     for name in state.have_names
@@ -206,11 +214,11 @@ function compile_state_transition(state::ReactiveKernels.KernelSpec, update!::_K
     _attach_kernel!(ctx, state, kernels; requested, names)
     method, results = _kernel_entry(ctx, update!; bindings=kernels, groups=group)
     slots = map(n -> get(results,n,n), selected)
-    _sampler_transition(method, method_prototypes(ctx), keys(inputs), slots; names=selected)
+    _sampler_transition(method, method_prototypes(ctx), keys(inputs), slots; names=selected, cache_mode)
 end
 
 function compile_state_transition(state::_KernelState, update::Symbol, inputs::NamedTuple;
-        outputs, bindings=(;), hints=(;), constants=(;))
+        outputs, bindings=(;), hints=(;), constants=(;), cache_mode=:auto)
     available = union(keys(inputs),keys(bindings),keys(constants))
     for n in state.inputs
         n in available || throw(ArgumentError("missing state input $n"))
@@ -224,5 +232,5 @@ function compile_state_transition(state::_KernelState, update::Symbol, inputs::N
     kernels = (; (name => _sampler_binding(name,f) for (name,f) in pairs(bindings))...)
     method = kernel_method(ctx, state, update; bindings=kernels, constants)
     selected = outputs isa Symbol ? (outputs,) : Tuple(outputs)
-    _sampler_transition(method, method_prototypes(ctx), keys(inputs), selected)
+    _sampler_transition(method, method_prototypes(ctx), keys(inputs), selected; cache_mode)
 end

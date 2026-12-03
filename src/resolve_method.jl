@@ -1,5 +1,5 @@
 # A differing fact records the control-flow join that produced it. It exists
-# only during resolution. Neither the value slots nor the IR contain a flag.
+# only during resolution. Static schedules contain no runtime validity flags.
 mutable struct _ValidityJoin
     site::String
 end
@@ -15,6 +15,7 @@ end
 struct _Resolution
     graph::MethodGraph
     recomputable::Set{Symbol}
+    cache_flags::Union{Nothing,Dict{Symbol,Symbol}}
 end
 
 struct _Schedule
@@ -29,6 +30,30 @@ function _demand!(s, name)
     i = graph.index[name]
     fact = s.valid[i]
     fact === true && return
+    flags = s.resolution.cache_flags
+    if fact isa _ValidityJoin && flags !== nothing && name ∉ s.resolution.recomputable &&
+            !isnothing(graph.quantities[i].kernel)
+        flag = get!(flags, name) do
+            # The index makes stems distinct even for arbitrary authored names.
+            stem = Symbol("#current#", i, '#', name)
+            candidate, suffix = stem, 1
+            while haskey(graph.index, candidate)
+                suffix += 1
+                candidate = Symbol(stem, '#', suffix)
+            end
+            candidate
+        end
+        # When current, even an explicitly supplied/assigned value is
+        # authoritative. Demand dependencies only on the stale arm.
+        stale = _Schedule(s.resolution, s.valid)
+        stale.valid[i] = false
+        _demand!(stale, name)
+        push!(s.code, ResolvedIf(flag, ResolvedSequence(),
+            ResolvedSequence(stale.code), ()))
+        s.valid .= _join_facts(s.valid, stale.valid, _ValidityJoin("cached read of $name"))
+        s.valid[i] = true
+        return
+    end
     if fact isa _ValidityJoin && name ∉ s.resolution.recomputable
         throw(_PathDependentRead(name, fact))
     end
@@ -37,12 +62,29 @@ function _demand!(s, name)
         _demand!(s, dep)
     end
     push!(s.code, ResolvedCompute(name))
+    flags !== nothing && haskey(flags, name) && push!(s.code, ResolvedConst(flags[name], true))
     s.valid[i] = true
+end
+
+function _write_cache_flags!(code, resolution, destinations)
+    flags = resolution.cache_flags
+    (isnothing(flags) || isempty(flags)) && return
+    graph = resolution.graph
+    invalid = _dependent_indices(graph, map(n -> graph.index[n], destinations))
+    # Visit affected descendants, not every cache for every independent write.
+    for i in invalid
+        name = graph.quantities[i].name
+        haskey(flags, name) && name ∉ destinations && push!(code, ResolvedConst(flags[name], false))
+    end
+    for name in destinations
+        haskey(flags, name) && push!(code, ResolvedConst(flags[name], true))
+    end
 end
 
 function _emit_write!(s, node, destinations, sources)
     foreach(n -> _demand!(s, n), sources)
     push!(s.code, node)
+    _write_cache_flags!(s.code, s.resolution, destinations)
     _publish_validity!(s.valid, s.resolution.graph, map(n -> s.resolution.graph.index[n], destinations))
 end
 _schedule!(s, x::Materialize, _) = _demand!(s, x.quantity)
@@ -73,7 +115,13 @@ function _repeat_iteration(g, head, x, site)
     if x.index !== nothing
         _publish_validity!(entry, g.graph, (g.graph.index[x.index],))
     end
-    _schedule_block(g, entry, x.body, site * "/body")
+    body = _schedule_block(g, entry, x.body, site * "/body")
+    if x.index !== nothing
+        prefix = ResolvedInstruction[]
+        _write_cache_flags!(prefix, g, (x.index,))
+        prepend!(body.code, prefix)
+    end
+    body
 end
 
 function _repeat_steady(g, entry, x, join)
@@ -212,11 +260,26 @@ _writes_field(x::Choose, name) = _writes_field(x.yes, name) || _writes_field(x.n
 _writes_field(x::While, name) = _writes_field(x.body, name)
 _writes_field(x::Repeat, name) = x.index === name || _writes_field(x.body, name)
 
-function _resolve_invocation(graph, invocation, facts, supplied)
-    resolution = _Resolution(graph, Set{Symbol}())
+function _resolve_cached_invocation(resolution, invocation, facts, supplied)
+    dynamic = _Resolution(resolution.graph, resolution.recomputable, Dict{Symbol,Symbol}())
+    # Discover every needed flag in one pass. Replay once so writes that
+    # precede a flag's discovery also maintain it. Neither pass runs kernels;
+    # no whole-program retry per cache or enumeration of cache combinations.
+    _schedule_block(dynamic, facts, invocation, "method")
+    count = length(dynamic.cache_flags)
+    schedule = _schedule_block(dynamic, facts, invocation, "method")
+    @assert length(dynamic.cache_flags) == count
+    flags = sort!(collect(dynamic.cache_flags); by=p -> dynamic.graph.index[first(p)])
+    prepend!(schedule.code, [ResolvedConst(flag, name in supplied) for (name, flag) in flags])
+    schedule, Tuple(last.(flags))
+end
+
+function _resolve_invocation(graph, invocation, facts, supplied, cache_mode)
+    resolution = _Resolution(graph, Set{Symbol}(), nothing)
     while true
         try
-            return _schedule_block(resolution, facts, invocation, "method")
+            schedule = _schedule_block(resolution, facts, invocation, "method")
+            return schedule, ()
         catch err
             err isa _PathDependentRead || rethrow()
             n = err.quantity
@@ -226,6 +289,13 @@ function _resolve_invocation(graph, invocation, facts, supplied)
             if n ∉ resolution.recomputable && graph.quantities[graph.index[n]].kernel isa PureKernel &&
                     n ∉ supplied && !_writes_field(invocation, n)
                 push!(resolution.recomputable, n)
+            elseif cache_mode === :auto && !isnothing(graph.quantities[graph.index[n]].kernel)
+                try
+                    return _resolve_cached_invocation(resolution, invocation, facts, supplied)
+                catch remaining
+                    remaining isa _PathDependentRead || rethrow()
+                    throw(ArgumentError("validity of $(remaining.quantity) depends on the incoming path at $(remaining.join.site)"))
+                end
             else
                 throw(ArgumentError("validity of $n depends on the incoming path at $(err.join.site)"))
             end
@@ -234,7 +304,7 @@ function _resolve_invocation(graph, invocation, facts, supplied)
 end
 
 """
-    resolve_method(method::MethodSpec; valid, outputs) -> ResolvedMethod
+    resolve_method(method::MethodSpec; valid, outputs, cache_mode=:static) -> ResolvedMethod
 
 Schedule one invocation for the ordered tuple of exact stored entry values
 `valid`, followed by reads of `outputs` in order. A source that will be
@@ -242,9 +312,16 @@ assigned before its first read can be listed in `locals`. Every other source
 requires an entry value. A supplied derived value is authoritative until invalidated. No
 kernel runs during resolution. Pass the corresponding values to
 [`run_resolved`](@ref). A loop that cannot be scheduled statically raises an
-`ArgumentError` naming the demand and the loop.
+`ArgumentError` naming the demand and the loop in the default `:static` mode.
+With `cache_mode=:auto`, try the same static schedule first, then carry
+selective runtime cache checks for unresolved derived reads. Supplied and
+explicitly assigned derived values stay authoritative until invalidated.
+The fallback never permits a source read before assignment. JAX export of
+a fallback program takes `prototypes` for unavailable carried values;
+native preparation already takes the corresponding layout examples.
 """
-function resolve_method(method::MethodSpec; valid::Tuple{Vararg{Symbol}}, outputs::Tuple{Vararg{Symbol}}, locals=())
+function resolve_method(method::MethodSpec; valid::Tuple{Vararg{Symbol}}, outputs::Tuple{Vararg{Symbol}}, locals=(), cache_mode=:static)
+    cache_mode in (:static, :auto) || throw(ArgumentError("cache_mode must be :static or :auto"))
     graph = method.graph
     foreach(n -> _require_quantity(graph, n), valid)
     foreach(n -> _require_quantity(graph, n), outputs)
@@ -261,7 +338,17 @@ function resolve_method(method::MethodSpec; valid::Tuple{Vararg{Symbol}}, output
     end
     facts = _ValidityFact[q.name in supplied for q in graph.quantities]
     invocation = Sequence(method.body, Materialize.(outputs)...)
-    schedule = _resolve_invocation(graph, invocation, facts, supplied)
-    body = _resolve_liveness(graph, ResolvedSequence(schedule.code), outputs)
-    ResolvedMethod(graph, valid, outputs, body)
+    schedule, flags = _resolve_invocation(graph, invocation, facts, supplied, cache_mode)
+    body = ResolvedSequence(schedule.code)
+    storage = _resolved_storage_graph(ResolvedMethod(graph, valid, outputs, body, flags))
+    if !isempty(flags)
+        flow = _flow!(IdDict{ResolvedInstruction,_ValueFlow}(), storage, body)
+        missing = setdiff(_live_in(flow, Set(outputs)), supplied)
+        # These values are physically carried by a branch/loop while their
+        # cache is stale. Their placeholders are never observable reads.
+        prefix = ResolvedPlaceholder.(_ordered_values(storage, missing))
+        body = ResolvedSequence(prefix..., body.instructions...)
+    end
+    body = _resolve_liveness(storage, body, outputs)
+    ResolvedMethod(graph, valid, outputs, body, flags)
 end

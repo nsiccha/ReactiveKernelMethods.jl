@@ -30,9 +30,9 @@ end
 _sampler_binding(name, f) = BlackBoxKernel(name; native=NativeBinding(f))
 
 function _sampler_transition(method, prototypes::NamedTuple, inputs, outputs; gradient=nothing, draw=nothing,
-        random_inputs=(), validate=nothing, names=outputs)
+        random_inputs=(), validate=nothing, names=outputs, cache_mode=:static)
     locals = Tuple(q.name for q in method.graph.quantities if isnothing(q.kernel) && q.name ∉ inputs)
-    program = resolve_method(method; valid=inputs, outputs, locals)
+    program = resolve_method(method; valid=inputs, outputs, locals, cache_mode)
     entry = NamedTuple{inputs}(prototypes)
     SamplerTransition{names,typeof(prototypes),typeof(entry),typeof(outputs),typeof(draw),typeof(random_inputs),typeof(validate)}(
         method, program, prototypes, entry, outputs, gradient, draw, random_inputs, validate)
@@ -163,4 +163,4 @@ function _sampler_precision(inputs)
 end
 
 jax_source(s::SamplerTransition{Names}; float_type=_sampler_precision(s.inputs)) where Names =
-    _bound_jax_module(_resolved_jax_body(s.program; float_type, output_names=Names), ["transition","INPUTS","OUTPUTS"])
+    _bound_jax_module(_resolved_jax_body(s.program; float_type, output_names=Names, prototypes=s.prototypes), ["transition","INPUTS","OUTPUTS"])

@@ -425,6 +425,7 @@ function _julia_code!(p, x::ResolvedCompute)
 end
 _julia_code!(p, x::ResolvedSequence) = Expr(:block, (_julia_code!(p, i) for i in x.instructions)...)
 _julia_code!(p, x::ResolvedConst) = :($(_julia_value(p, x.destination)) = $(x.value))
+_julia_code!(p, ::ResolvedPlaceholder) = nothing
 function _julia_code!(p, x::ResolvedIf)
     Expr(:if, _julia_value(p, x.condition), _julia_code!(p, x.yes), _julia_code!(p, x.no))
 end
@@ -532,7 +533,8 @@ execution time. Each concurrent caller needs its own preparation.
 """
 function prepare_julia(program::ResolvedMethod, prototypes::NamedTuple; gradient::Union{Symbol,Nothing}=nothing)
     isempty(program.graph.implicit) || (prototypes = merge((; program.graph.implicit...), prototypes))
-    p = _JuliaPlan(program.graph,prototypes,gradient)
+    prototypes = merge(prototypes, (; (n => false for n in program.cache_flags)...))
+    p = _JuliaPlan(_resolved_storage_graph(program),prototypes,gradient)
     body = _julia_code!(p, program.body)
     setup = Expr[]
     input_loads = Expr[]

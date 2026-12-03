@@ -13,6 +13,7 @@ _value_flow(g, x::ResolvedCompute, _) = _ValueFlow(dependencies(g, x.quantity), 
 _value_flow(g, x::ResolvedCall, _) = _ValueFlow(x.inputs, x.outputs)
 _value_flow(g, x::ResolvedPublish, _) = _ValueFlow(x.sources, x.destinations)
 _value_flow(g, x::ResolvedConst, _) = _ValueFlow((), (x.destination,))
+_value_flow(g, x::ResolvedPlaceholder, _) = _ValueFlow((), (x.destination,))
 
 function _append_flow!(flow, part)
     union!(flow.uses, setdiff(part.uses, flow.defines))

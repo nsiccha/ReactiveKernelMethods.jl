@@ -5,10 +5,10 @@ Specialize the method to the values currently valid in `state`, in graph
 declaration order. This includes explicitly assigned derived quantities.
 Inspecting validity leaves every recipe unevaluated.
 """
-function resolve_method(method::MethodSpec, state::MethodState; outputs)
+function resolve_method(method::MethodSpec, state::MethodState; outputs, cache_mode=:static)
     state.graph === method.graph || throw(ArgumentError("state belongs to a different method graph"))
     inputs = Tuple(q.name for (q, valid) in zip(state.graph.quantities, state.valid) if valid)
-    resolve_method(method; valid=inputs, outputs)
+    resolve_method(method; valid=inputs, outputs, cache_mode)
 end
 
 """
