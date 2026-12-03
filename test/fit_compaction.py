@@ -151,6 +151,15 @@ class CompactionTest(unittest.TestCase):
             self.release(ids=["failed"])
         self.assertTrue(self.raw_path().exists())
 
+    def test_terminal_status_does_not_replace_missing_diagnostics(self):
+        self.register()
+        self.manifest["fits"]["success"]["diagnostics"] = None
+        self.store.commit(self.manifest)
+        with self.assertRaisesRegex(ValueError, "lacks finalized"):
+            self.release()
+        self.assertTrue(self.raw_path().exists())
+        self.assertIsNone(self.store.compaction())
+
     def test_partial_compaction_and_remaining_shared_file(self):
         extra = self.store.write_arrays(self.block(10))
         self.manifest["fits"]["success"]["traces"].append(extra)

@@ -221,6 +221,14 @@ def compact_fit_traces(output, *, validate, consumer=None, fit_ids=None, checkpo
             forbidden_paths.add((store.directory / "compaction.json").resolve())
             groups[group] = (store, manifest, files, protected)
 
+        for fit_id, consumers in registry.items():
+            if not any(r is not None for r in consumers.values()):
+                continue
+            group = ledger["attempts"][fit_id].get("group")
+            fit = groups[group][1].get("fits", {}).get(fit_id) if group in groups else None
+            if not fit or fit.get("outcomes") is None or fit.get("diagnostics") is None:
+                raise ValueError(f"fit {fit_id!r} lacks finalized outcomes or diagnostics")
+
         receipts = [r for consumers in registry.values() for r in consumers.values() if r is not None]
         _verify_artifacts(receipts, forbidden_paths)
         _validate_releases(registry, validate)
