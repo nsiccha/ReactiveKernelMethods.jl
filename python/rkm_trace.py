@@ -63,6 +63,7 @@ def posterior_blocks(store, manifest, *, include_excluded=False):
     Admission is data dependent and can bias a pooled posterior. Inspect every
     chain's outcome and the complete trace before using this convenience view.
     """
+    store.require_raw(manifest["traces"])
     outcomes = manifest["outcomes"]
     for reference in manifest["traces"]:
         block = store.read_arrays(reference)
@@ -81,6 +82,7 @@ def posterior_blocks(store, manifest, *, include_excluded=False):
 
 def retained_trace(store, fit_id, fit, *, diagnostics=False):
     """Read admitted final epochs in chain order, optionally auditing every recorded block."""
+    store.require_raw(fit["traces"])
     outcomes = fit["outcomes"]
     chains = [c for c, o in enumerate(outcomes) if o.get("status") == "admitted"]
     # Copy the retained slices so the block's discarded epochs, excluded

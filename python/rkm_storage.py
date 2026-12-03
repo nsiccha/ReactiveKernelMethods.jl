@@ -3,7 +3,8 @@
 A manifest is the sole commit point. Content-addressed blocks written before
 it are harmless orphans after a crash. Reading requires a freshly initialized
 carry with exactly the recorded leaf schema; no code or pickle is loaded from
-the checkpoint. One writer owns an output directory at a time.
+the checkpoint. Explicit post-consumer removal has its own compaction manifest,
+committed before unlink. One writer owns an output directory at a time.
 """
 from contextlib import contextmanager
 import fcntl
@@ -19,6 +20,10 @@ import jax
 import numpy as np
 
 FORMAT = 1
+
+
+class CompactedTraceError(RuntimeError):
+    """Raw traces were explicitly released; reading/resuming requires recomputation."""
 
 
 def canonical(value):
@@ -149,6 +154,29 @@ class Store:
         return references
 
     def read_arrays(self, reference):
+        with self.checked_source(reference) as source:
+            return _load_arrays(source)
+
+    def compaction(self):
+        path = self.directory / "compaction.json"
+        if not path.exists():
+            return None
+        record = json.loads(path.read_text())
+        if record.get("format") != FORMAT:
+            raise ValueError("unsupported compaction version")
+        return record
+
+    def require_raw(self, references=None):
+        record = self.compaction()
+        if record and (references is None or any(r["file"] in record["files"] for r in references)):
+            raise CompactedTraceError(
+                f"raw traces in {self.directory} are compacted; recompute into a new output "
+                "to read raw draws or resume exactly (historical hashes are not a raw audit)")
+
+    @contextmanager
+    def checked_source(self, reference):
+        """Verify a stored block without decoding its arrays (also used before compaction)."""
+        self.require_raw([reference])
         name = reference["file"]
         if "offset" in reference:
             offset, size = reference["offset"], reference["bytes"]
@@ -162,19 +190,22 @@ class Store:
                 data = stream.read(size)
             if len(data) != size or digest(data) != reference["sha256"]:
                 raise ValueError(f"checksum mismatch: {name} at {offset}")
-            return _load_arrays(io.BytesIO(data))
+            with io.BytesIO(data) as source:
+                yield source
+            return
         if name != f"{reference['sha256']}.npz" or Path(name).name != name:
             raise ValueError("invalid block reference")
         path = self.directory / name
         if path.stat().st_size != reference["bytes"] or file_digest(path) != reference["sha256"]:
             raise ValueError(f"checksum mismatch: {name}")
-        return _load_arrays(path)
+        yield path
 
     def checkpoint(self, carry):
         schema, arrays, _ = _schema(carry)
         return dict(block=self.write_arrays(arrays), schema=schema)
 
     def restore(self, checkpoint, template):
+        self.require_raw()
         schema, _, structure = _schema(template)
         if checkpoint["schema"] != schema:
             raise ValueError("checkpoint carry schema differs from the initialized executable")

@@ -24,6 +24,7 @@ from rkm_bundle import FitJob, ExportBundle
 from rkm_state import chain_report, value
 from rkm_jax import compiler_options as _compiler_options
 from rkm_reader import run_reader
+from rkm_compaction import compact_fit_traces, register_fit_consumer
 from rkm_storage import Store, atomic_json, canonical, digest, file_digest, output_lock
 from rkm_trace import PrefixIndex, retained_trace, trace_block
 from rkm_diagnostics import diagnose_retained
@@ -94,7 +95,7 @@ def _graph_fingerprint(executable):
 
 def _environment():
     files = ("rkm_fits.py", "rkm_bundle.py", "rkm_jax.py", "rkm_state.py", "rkm_blackjax.py", "rkm_storage.py", "rkm_trace.py",
-             "rkm_warmuphmc.py", "rkm_lanes.py", "rkm_diagnostics.py")
+             "rkm_warmuphmc.py", "rkm_lanes.py", "rkm_diagnostics.py", "rkm_compaction.py")
     return dict(python=platform.python_version(),
         packages={n: importlib.metadata.version(n) for n in ("jax", "jaxlib", "numpy", "scipy", "blackjax", "arviz-stats")},
         accelerator_packages={d.metadata["Name"]: d.version for d in importlib.metadata.distributions()
@@ -219,6 +220,12 @@ def _fit_call(bundle, jobs, output, batch_size, segment_draws, resume, lanes, fi
     with output_lock(output):
         root = Store(output)
         try:
+            if resume and (root.directory / "manifest.json").exists():
+                # Refuse before preparing/compiling a model, including completed
+                # batches that ordinary resume would otherwise silently skip.
+                groups = {a["group"] for a in root.manifest()["attempts"].values() if "group" in a}
+                for group in groups:
+                    Store(root.directory / group).require_raw()
             return _run_locked(bundle, jobs, root, batch_size, segment_draws, resume, lanes, finalize)
         except BaseException as error:
             atomic_json(root.directory / f"error-{time.time_ns()}.json",
@@ -270,6 +277,25 @@ def _reconcile(ledger, output):
                 attempt = dict(status="interrupted", group=group, error_type=None,
                                error="stopped before its batch completed")
             ledger["attempts"][fit_id] = attempt
+    # Compaction has a separate durable commit point and never rewrites the
+    # sampling manifests. Reconcile its disposition even after an interrupted
+    # unlink, without pretending to verify the removed bytes.
+    groups = {a["group"] for a in ledger["attempts"].values() if "group" in a}
+    for group in groups:
+        if not (output / group / "compaction.json").exists():
+            continue
+        store = Store(output / group)
+        record = store.compaction()
+        if record:
+            if (record["identity_hash"] != ledger["identity_hash"] or
+                    file_digest(store.directory / "manifest.json") != record["manifest_sha256"]):
+                raise ValueError("compaction provenance no longer matches the batch manifest")
+            for fit_id, fit in store.manifest()["fits"].items():
+                removed = sum(ref["file"] in record["files"] for ref in fit["traces"])
+                if removed:
+                    ledger["attempts"][fit_id].update(
+                        trace_disposition="compacted" if removed == len(fit["traces"]) else "partial",
+                        recompute_required=True)
     return ledger
 
 
@@ -327,6 +353,8 @@ def admitted_draws(output, fit_id):
     """
     output = Path(output)
     attempt = fit_ledger(output)["attempts"][fit_id]
+    if attempt.get("recompute_required"):
+        Store(output / attempt["group"]).require_raw()
     if attempt["status"] == "quorum_failed":
         quorum = attempt["quorum"]
         raise ValueError(f"fit {fit_id!r} is quorum_failed: admitted {quorum['admitted']} "

@@ -9,6 +9,18 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.29
+
+- Add explicit post-consumer trace compaction with `register_fit_consumer` and
+  `compact_fit_traces`. Verified durable checkpoints and outputs, a current
+  consumer validation callback, finalized diagnostics and all shared-block
+  owners' releases are required. Removal commits preserve historical hashes,
+  every chain's outcomes, diagnostics and provenance before unlinking raw
+  files; carries and adaptation inputs remain. Interrupted removal is retryable.
+  `fit_ledger` exposes partial/compacted trace disposition; raw readers and
+  exact resume raise `CompactedTraceError` rather than silently refitting or
+  auditing removed bytes.
+
 ## 0.1.28
 
 - GPU replica fits now treat `lanes` as an upper bound. Before warm-up,
