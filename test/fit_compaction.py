@@ -1,11 +1,15 @@
 """Synthetic CPU ledger/storage acceptance. No model fits, exports or GPU work.
 
-Run with: kb-jax-python -m unittest discover -s test -p 'fit_compaction.py'
+Run with: kb-jax-python -B -m unittest discover -s test -p 'fit_compaction.py'
 """
+import sys
+
+# Imports may read installed Julia package trees; never add bytecode there.
+sys.dont_write_bytecode = True
+
 from copy import deepcopy
 import json
 from pathlib import Path
-import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest

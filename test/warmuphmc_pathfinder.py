@@ -10,8 +10,12 @@ Over seeds, the start must lie in the target's bulk and the first metric (the
 diagonal of Pathfinder's covariance) must be close to the true variances, as
 WarmupHMC's own Pathfinder start gives on such a target.
 """
-import json
 import sys
+
+# Imports may read installed Julia package trees; never add bytecode there.
+sys.dont_write_bytecode = True
+
+import json
 
 import jax
 

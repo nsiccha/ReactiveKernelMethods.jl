@@ -1,10 +1,14 @@
 """Fresh-process interrupted/uninterrupted acceptance of the shared runner."""
+import sys
+
+# Imports may read installed Julia package trees; never add bytecode there.
+sys.dont_write_bytecode = True
+
 import argparse
 import json
 import os
 from pathlib import Path
 import subprocess
-import sys
 import time
 
 ROOT = Path(__file__).resolve().parents[1]

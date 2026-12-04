@@ -23,8 +23,12 @@ function _treebars_python()
 end
 
 function _python_path(dir)
+    # Installed Julia sources are immutable. Set this before any bundled
+    # import, and keep it for later/lazy imports in the shared interpreter.
+    sys = pyimport("sys")
+    sys.dont_write_bytecode = true
     isnothing(dir) && return
-    path = pyimport("sys").path
+    path = sys.path
     pyconvert(Bool, pycontains(path, dir)) || path.insert(0, dir)
 end
 

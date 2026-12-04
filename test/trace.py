@@ -1,9 +1,13 @@
 """Host-only trace-reader regressions; no model export or JAX execution needed.
 
-Run with: kb-jax-python test/trace.py
+Run with: kb-jax-python -B test/trace.py
 """
-from pathlib import Path
 import sys
+
+# Imports may read installed Julia package trees; never add bytecode there.
+sys.dont_write_bytecode = True
+
+from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 

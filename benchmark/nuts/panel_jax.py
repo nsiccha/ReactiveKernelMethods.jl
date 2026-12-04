@@ -1,4 +1,9 @@
 """Time a BlackJAX-compatible, fixed-tuning NUTS transition on the exported panel."""
+import sys
+
+# Imports may read installed Julia package trees; never add bytecode there.
+sys.dont_write_bytecode = True
+
 import argparse
 import importlib
 import importlib.metadata
@@ -6,7 +11,6 @@ import json
 import os
 from pathlib import Path
 import platform
-import sys
 from time import perf_counter, process_time
 import tomllib
 

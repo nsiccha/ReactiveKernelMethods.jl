@@ -1,7 +1,11 @@
 """Compare every quantity to Julia on the same draws and exercise manifest edge cases."""
+import sys
+
+# Imports may read installed Julia package trees; never add bytecode there.
+sys.dont_write_bytecode = True
+
 import json
 from pathlib import Path
-import sys
 from types import SimpleNamespace
 
 import numpy as np

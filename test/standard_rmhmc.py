@@ -1,6 +1,10 @@
 """Compare the generated JAX transition to independent analytic dynamics and SciPy roots."""
-import importlib
 import sys
+
+# Imports may read installed Julia package trees; never add bytecode there.
+sys.dont_write_bytecode = True
+
+import importlib
 from pathlib import Path
 
 import jax

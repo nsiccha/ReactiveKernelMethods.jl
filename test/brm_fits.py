@@ -1,8 +1,12 @@
 """Run the public BRM export through shared orchestration with static layout data."""
+import sys
+
+# Imports may read installed Julia package trees; never add bytecode there.
+sys.dont_write_bytecode = True
+
 import argparse
 import json
 from pathlib import Path
-import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "python")]
 import jax

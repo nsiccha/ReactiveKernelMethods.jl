@@ -1,4 +1,9 @@
 """Run the JAX acceptance surface on one provisioned backend."""
+import sys
+
+# Imports may read installed Julia package trees; never add bytecode there.
+sys.dont_write_bytecode = True
+
 import os
 from pathlib import Path
 import runpy

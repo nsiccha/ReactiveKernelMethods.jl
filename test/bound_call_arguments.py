@@ -1,6 +1,10 @@
 """Execute emitted bound calls against their mathematical Julia results."""
-import importlib
 import sys
+
+# Imports may read installed Julia package trees; never add bytecode there.
+sys.dont_write_bytecode = True
+
+import importlib
 
 import jax
 import numpy as np

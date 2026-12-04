@@ -1,5 +1,9 @@
-from importlib import import_module
 import sys
+
+# Imports may read installed Julia package trees; never add bytecode there.
+sys.dont_write_bytecode = True
+
+from importlib import import_module
 
 import jax
 import jax.numpy as jnp

@@ -1,7 +1,11 @@
 """Compare JIT-compiled injected transitions with cross_target.jl's interpreter results."""
+import sys
+
+# Imports may read installed Julia package trees; never add bytecode there.
+sys.dont_write_bytecode = True
+
 from importlib import import_module
 from pathlib import Path
-import sys
 import tomllib
 
 import jax

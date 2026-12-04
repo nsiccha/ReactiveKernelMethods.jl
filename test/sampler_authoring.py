@@ -1,6 +1,10 @@
 """Execute the two public authoring examples with different positions and trip counts."""
-import importlib
 import sys
+
+# Imports may read installed Julia package trees; never add bytecode there.
+sys.dont_write_bytecode = True
+
+import importlib
 
 import jax
 import jax.numpy as jnp

@@ -8,9 +8,13 @@ Integers, flags and the number of rounds agree exactly; floating-point values to
 a scaled deviation of 1e-7 (the two compilers round differently).
 Put RKM's ``python`` directory on PYTHONPATH.
 """
+import sys
+
+# Imports may read installed Julia package trees; never add bytecode there.
+sys.dont_write_bytecode = True
+
 import importlib.util
 import json
-import sys
 from pathlib import Path
 
 import jax

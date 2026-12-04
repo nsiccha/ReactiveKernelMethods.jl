@@ -1,8 +1,12 @@
 """Actual CUDA sampler parity with Treebars callbacks, without Julia or BRM."""
+import sys
+
+# Imports may read installed Julia package trees; never add bytecode there.
+sys.dont_write_bytecode = True
+
 import os
 import json
 from pathlib import Path
-import sys
 import tempfile
 from types import SimpleNamespace
 

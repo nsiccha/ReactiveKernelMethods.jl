@@ -1,6 +1,10 @@
 """Run the mapped-kernel module emitted by mapped_kernel.jl and compare with NumPy."""
-import importlib
 import sys
+
+# Imports may read installed Julia package trees; never add bytecode there.
+sys.dont_write_bytecode = True
+
+import importlib
 
 import jax
 

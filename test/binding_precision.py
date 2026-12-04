@@ -1,6 +1,10 @@
 """Compile real fixed and adaptive BlackJAX transitions in both precisions."""
-from pathlib import Path
 import sys
+
+# Imports may read installed Julia package trees; never add bytecode there.
+sys.dont_write_bytecode = True
+
+from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
 import jax
 import jax.numpy as jnp

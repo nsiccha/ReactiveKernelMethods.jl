@@ -1,6 +1,10 @@
 """Import and execute the small modules emitted by jax_names.jl."""
-import importlib
 import sys
+
+# Imports may read installed Julia package trees; never add bytecode there.
+sys.dont_write_bytecode = True
+
+import importlib
 from pathlib import Path
 from types import ModuleType
 

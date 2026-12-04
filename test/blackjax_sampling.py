@@ -1,6 +1,10 @@
 """Actual black-box NUTS on the emitted triangular method (not BRM acceptance)."""
-from pathlib import Path
 import sys
+
+# Imports may read installed Julia package trees; never add bytecode there.
+sys.dont_write_bytecode = True
+
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "generated"), str(ROOT / "python")]

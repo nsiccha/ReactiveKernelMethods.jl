@@ -1,4 +1,9 @@
 """Run an emitted BRM centering method with BlackJAX on CUDA, without Julia."""
+import sys
+
+# Imports may read installed Julia package trees; never add bytecode there.
+sys.dont_write_bytecode = True
+
 import argparse
 import hashlib
 import importlib.util
@@ -6,7 +11,6 @@ import importlib.metadata
 import json
 import os
 from pathlib import Path
-import sys
 import time
 
 import jax

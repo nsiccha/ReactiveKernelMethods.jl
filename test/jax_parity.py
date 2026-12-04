@@ -1,4 +1,9 @@
 """Numerical agreement checks of emitted code, under CPU or CUDA JAX."""
+import sys
+
+# Imports may read installed Julia package trees; never add bytecode there.
+sys.dont_write_bytecode = True
+
 import importlib.util
 from pathlib import Path
 
