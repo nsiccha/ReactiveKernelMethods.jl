@@ -47,6 +47,29 @@ function interpreted(m, args)
     NamedTuple{nuts_outputs(m)}(map(n -> read!(s, n), nuts_outputs(m)))
 end
 
+# Entry shape errors are status 1 (DimensionMismatch, or ArgumentError for the
+# depth), each made by changing one argument of a valid case `a`. A too-short
+# output buffer, first or last of the array outputs, is status 6.
+function failures(a, out, metric)
+    d, k = length(a.position), a.key
+    mass = metric === :diagonal ? ones(d + 1) : ones(d, d + 1)
+    shapes = (
+        (; position=Float64[]) => DimensionMismatch,
+        (; max_depth=-1) => ArgumentError,
+        (; max_depth=63) => ArgumentError,
+        (; inverse_mass=mass) => DimensionMismatch,
+        (; key=(k[1][1:end-1], k[2], k[3], k[4])) => DimensionMismatch,
+        (; key=(k[1], k[2][1:end-1], k[3], k[4])) => DimensionMismatch,
+        (; key=(k[1], k[2], k[3][1:end-1], k[4])) => DimensionMismatch,
+        (; key=(k[1], k[2], k[3], k[4][1:end-1])) => DimensionMismatch,
+        (; gradient=a.gradient[1:end-1]) => DimensionMismatch)
+    arrays = [n for n in keys(out) if out[n] isa AbstractArray]
+    vcat([(; args=merge(a, change), outputs=out, spare=Dict{Symbol,Int}(), status=1, exception)
+          for (change, exception) in shapes],
+         [(; args=a, outputs=out, spare=Dict(n => -1), status=6, exception=nothing)
+          for n in (first(arrays), last(arrays))])
+end
+
 ctype(::Type{Float64}) = "double"
 ctype(::Type{Int64}) = "int64_t"
 ctype(::Type{Bool}) = "bool"
@@ -68,30 +91,49 @@ end
 assign!(io, decl, path, x::Tuple) = foreach(i -> assign!(io, decl, "$path.item_$i", x[i]), eachindex(x))
 assign!(io, decl, path, x) = println(io, "  $path = $(cvalue(x));")
 
-# Give each array output a buffer with spare capacity, then print every value.
+# Give each array output a buffer with `spare` extra capacity (negative: too
+# short), filled with a pattern so that a failed call can be checked for writes.
 function buffers!(io, decl, path, x::AbstractArray{T}; spare=2) where T
-    name = "out_$(length(decl))"
-    push!(decl, "static $(ctype(T)) $name[$(length(x) + spare)];")
-    println(io, "  $path.data = $name;\n  $path.capacity = $(length(x) + spare);")
+    name, capacity = "out_$(length(decl))", length(x) + spare
+    push!(decl, "static $(ctype(T)) $name[$(max(capacity, 1))];")
+    println(io, "  for (int64_t i = 0; i < $(max(capacity, 1)); ++i) $name[i] = ($(ctype(T)))(-(i % 5) - 1);")
+    println(io, "  $path.data = $name;\n  $path.capacity = $capacity;")
+    name
 end
 buffers!(io, decl, path, x; spare=2) = nothing
-printer(T) = T <: AbstractFloat ? ("%a", "") : T === Bool ? ("%d", "(int)") : ("%lld", "(long long)")
+
+# NaN and infinities print as Julia's `%a` does, whatever their sign bit.
+printer(T) = T <: AbstractFloat ? "print_double" : T === Bool ? "print_bool" : "print_int"
 function emit_print(io, label, path, x::AbstractArray{T}) where T
-    fmt, cast = printer(T)
     println(io, "  printf(\"$label %lld\", (long long)$path.length);")
-    println(io, "  for (int64_t i = 0; i < $path.length; ++i) printf(\" $fmt\", $cast$path.data[i]);")
+    println(io, "  for (int64_t i = 0; i < $path.length; ++i) $(printer(T))($path.data[i]);")
     println(io, "  printf(\"\\n\");")
 end
 function emit_print(io, label, path, x::T) where T
-    fmt, cast = printer(T)
-    println(io, "  printf(\"$label $fmt\\n\", $cast$path);")
+    println(io, "  printf(\"$label\");\n  $(printer(T))($path);\n  printf(\"\\n\");")
 end
 
-formatted(x::AbstractArray) = join([string(length(x)); [x isa AbstractArray{<:AbstractFloat} ? @sprintf("%a", v) : string(Int(v)) for v in vec(x)]], " ")
-formatted(x::AbstractFloat) = @sprintf("%a", x)
-formatted(x) = string(Int(x))
+# Native `dot` and matrix-vector products call BLAS, while RK's C++ sums them in
+# index order from zero (ReactiveKernels `docs/src/cpp-translations.md`), so
+# values agree to rounding. With one coordinate each is a single product, so
+# d = 1 must be bitwise. Counts, flags, lengths and statuses are always exact.
+const PARITY_RTOL = 1e-12
+parse_float(w) = w == "NaN" ? NaN : w == "Inf" ? Inf : w == "-Inf" ? -Inf : parse(Float64, w)
+close_to(got, want, exact) = isequal(got, want) ||
+    (!exact && isfinite(want) && abs(got - want) <= PARITY_RTOL * abs(want))
+function agrees(words, want::AbstractArray, exact)
+    parse(Int, words[1]) == length(want) == length(words) - 1 || return false
+    eltype(want) <: AbstractFloat ?
+        all(close_to(parse_float(w), v, exact) for (w, v) in zip(words[2:end], vec(want))) :
+        all(parse(Int, w) == Int(v) for (w, v) in zip(words[2:end], vec(want)))
+end
+agrees(words, want::AbstractFloat, exact) = close_to(parse_float(only(words)), want, exact)
+agrees(words, want, exact) = parse(Int, only(words)) == Int(want)
 
-function host_source(name, cases, expected)
+# One C11 program: every parity case, then every failure. A failure prints its
+# status and whether the call left the output record and every buffer exactly
+# as they were.
+function host_source(name, cases, expected; failures=())
     decl, body = String[], IOBuffer()
     for (k, (args, out)) in enumerate(zip(cases, expected))
         println(body, "static void case_$k(void) {\n  $(name)_inputs in;\n  $(name)_outputs out;")
@@ -102,7 +144,24 @@ function host_source(name, cases, expected)
         foreach(n -> emit_print(body, "$k $n", "out.rk_result.rk_$n", out[n]), keys(out))
         println(body, "}")
     end
-    calls = join(("  case_$k();" for k in eachindex(cases)), "\n")
+    for (k, f) in enumerate(failures)
+        println(body, "static void failure_$k(void) {\n  $(name)_inputs in;\n  $(name)_outputs out;")
+        println(body, "  memset(&in, 0, sizeof(in));\n  memset(&out, 0, sizeof(out));")
+        foreach(n -> assign!(body, decl, "in.rk_$n", f.args[n]), ENTRY)
+        filled = filter(!isnothing, [buffers!(body, decl, "out.rk_result.rk_$n", f.outputs[n];
+            spare=get(f.spare, n, 2)) for n in keys(f.outputs)])
+        println(body, "  $(name)_outputs before = out;")
+        for b in filled
+            push!(decl, "static unsigned char saved_$b[sizeof($b)];")
+            println(body, "  memcpy(saved_$b, $b, sizeof($b));")
+        end
+        same = join(["memcmp(&out, &before, sizeof(out)) == 0";
+            ["memcmp(saved_$b, $b, sizeof($b)) == 0" for b in filled]], " && ")
+        println(body, "  int status = $name(&in, &out);")
+        println(body, "  printf(\"failure $k status %d unchanged %d\\n\", status, ($same) ? 1 : 0);\n}")
+    end
+    calls = join(vcat(["  case_$k();" for k in eachindex(cases)],
+        ["  failure_$k();" for k in eachindex(failures)]), "\n")
     """
     #include "nuts.h"
     #include <math.h>
@@ -110,6 +169,13 @@ function host_source(name, cases, expected)
     #include <stdint.h>
     #include <stdio.h>
     #include <string.h>
+    static inline void print_double(double v) {
+      if (isnan(v)) printf(" NaN");
+      else if (isinf(v)) printf(v > 0 ? " Inf" : " -Inf");
+      else printf(" %a", v);
+    }
+    static inline void print_bool(bool v) { printf(" %d", (int)v); }
+    static inline void print_int(int64_t v) { printf(" %lld", (long long)v); }
     $(join(decl, "\n"))
     $(String(take!(body)))
     int main(void) {
@@ -133,6 +199,12 @@ function compile_and_run(source, header, host)
         read(`$dir/check`, String)
     end
 end
+
+# `(kind, k) => rest of the line` for every printed line.
+output_lines(output) = Dict(begin
+    words = split(line; limit=3)
+    (words[1], words[2]) => words[3]
+end for line in split(output, '\n'; keepempty=false))
 
 const CASES = (d=(1, 3, 5), max_depth=(0, 1, 4, 7))
 cases(metric) = (rng = Xoshiro(20261204);
@@ -162,16 +234,15 @@ cases(metric) = (rng = Xoshiro(20261204);
         e = entry(map(n -> args[n], ENTRY)...)
         @test all(n -> isequal(e[n], expected[n]), keys(expected))
     end
-    a = all_cases[end]
-    short_gradient = merge(a, (; gradient=a.gradient[1:end-1]))
-    short_tape = merge(a, (; key=(a.key[1], a.key[2][1:end-1], a.key[3], a.key[4])))
-    @test_throws DimensionMismatch entry(map(n -> short_gradient[n], ENTRY)...)
-    @test_throws DimensionMismatch entry(map(n -> short_tape[n], ENTRY)...)
+    for f in failures(all_cases[end], native(graph, all_cases[end]), metric)
+        f.exception === nothing || @test_throws f.exception entry(map(n -> f.args[n], ENTRY)...)
+    end
 end
 
-# Needs RK portable C++ translations for dot, <<, oftype, div, isodd,
-# logaddexp and a row-vector product (ReactiveKernels snag
-# portable-c-scala-40b8158e); until then emission raises CppEmissionError.
+# Needs ReactiveKernels snag portable-c-if-ar-4082ee78: a local assigned in
+# both arms of an `if` (the trajectory endpoints `old_far`/`old_near`) must be
+# declared for the read after it, and a workspace that receives a supplied
+# vector must accept it. Until then emission raises CppEmissionError.
 @testset "portable NUTS transition, compiled: $rule, $metric" for rule in (:dynamichmc, :blackjax), metric in (:diagonal, :dense)
     graph = method(rule, metric, :injected_graph)
     all_cases = cases(metric)
@@ -181,16 +252,19 @@ end
     header = nuts_cpp_header(graph; exemplar...)
     # Exemplar values and dimensions never change the emitted bytes.
     @test source == nuts_cpp_source(graph; case(Xoshiro(2), 6, 9, metric)...)
-    output = compile_and_run(source, header, host_source(:nuts_transition, all_cases, expected))
-    lines = Dict(begin
-        words = split(line; limit=3)
-        (words[1], words[2]) => words[3]
-    end for line in split(output, '\n'; keepempty=false))
-    for (k, out) in enumerate(expected)
+    broken = failures(all_cases[end], expected[end], metric)
+    lines = output_lines(compile_and_run(source, header,
+        host_source(:nuts_transition, all_cases, expected; failures=broken)))
+    for (k, (args, out)) in enumerate(zip(all_cases, expected))
         @test lines[("case", "$k")] == "status 0"
+        exact = length(args.position) == 1
         for n in keys(out)
-            @test lines[("$k", "$n")] == formatted(out[n])
+            @test agrees(split(lines[("$k", "$n")]), out[n], exact)
         end
+    end
+    # A failed call returns its status and writes no output.
+    for (k, f) in enumerate(broken)
+        @test lines[("failure", "$k")] == "status $(f.status) unchanged 1"
     end
 end
 end
