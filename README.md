@@ -4,6 +4,15 @@ Write a sampler as Julia equations and control flow. RKM tracks which derived
 quantities are current, schedules their evaluation, and emits a native Julia
 transition and a JAX module. ReactiveKernels compiles each numerical recipe.
 
+When importing bundled Python helpers or emitted modules, start Python with
+`-B` (for example, `kb-jax-python -B`) or set `PYTHONDONTWRITEBYTECODE=1`
+before starting it. This keeps `__pycache__` out of installed Julia package
+trees. In an existing interpreter, set `sys.dont_write_bytecode = True` before
+the first bundled import. Setting it inside the imported module is too late
+to protect that module itself. RKM's standalone drivers set this policy at
+startup; from RKM 0.1.35 the PythonCall bridge also sets it before adding
+package paths and keeps it active for later imports in that interpreter.
+
 ## Author a sampler
 
 The phase point defines its Hamiltonian and its two derivatives. The integrator
@@ -791,37 +800,48 @@ After resolving the environment, run:
 ```sh
 julia --startup-file=no --project=test test/runtests.jl
 julia --startup-file=no --project=test test/native_sampling.jl
-kb-jax-python test/jax_parity.py
-kb-jax-python test/adaptive_parity.py
-kb-jax-python test/blackjax_sampling.py
+kb-jax-python -B test/jax_parity.py
+kb-jax-python -B test/adaptive_parity.py
+kb-jax-python -B test/blackjax_sampling.py
 julia --startup-file=no --project=test test/brm_centering.jl
-kb-jax-python test/brm_centering.py
+kb-jax-python -B test/brm_centering.py
 julia --startup-file=no --project=test test/brm_export.jl
 julia --startup-file=no --project=test test/brm_diagnostics.jl
 julia --startup-file=no --project=test test/fit_diagnostics.jl
 julia --startup-file=no --project=test test/panel_export.jl
-kb-jax-python test/progress_sampling.py
+kb-jax-python -B test/progress_sampling.py
 julia --startup-file=no --project=test test/orchestration_export.jl
-kb-jax-cuda-python test/streaming_parity.py
-kb-jax-cuda-python test/fit_acceptance.py /new/artifacts --kind fixed_dense --dtype Float64 --extended
-kb-jax-cuda-python test/fit_edges.py /new/edge-artifacts
+kb-jax-cuda-python -B test/streaming_parity.py
+kb-jax-cuda-python -B test/fit_acceptance.py /new/artifacts --kind fixed_dense --dtype Float64 --extended
+kb-jax-cuda-python -B test/fit_edges.py /new/edge-artifacts
 julia --startup-file=no --project=test test/warmuphmc_emit.jl /new/replay-case
-kb-jax-python test/warmuphmc_jax.py /new/replay-case
+kb-jax-python -B test/warmuphmc_jax.py /new/replay-case
 julia --startup-file=no --project=test test/warmuphmc_emit.jl /new/online-case online
-kb-jax-python test/warmuphmc_jax.py /new/online-case
+kb-jax-python -B test/warmuphmc_jax.py /new/online-case
 julia --startup-file=no --project=test test/warmuphmc_emit.jl /new/centring-case centring
-kb-jax-python test/warmuphmc_jax.py /new/centring-case
+kb-jax-python -B test/warmuphmc_jax.py /new/centring-case
 julia --startup-file=no --project=test test/warmuphmc_bundle.jl /new/one-cell-bundle centring
-kb-jax-python test/warmuphmc_lanes.py /new/one-cell-bundle /new/centring-lanes
+kb-jax-python -B test/warmuphmc_lanes.py /new/one-cell-bundle /new/centring-lanes
 julia --startup-file=no --project=test test/warmuphmc_bundle.jl /new/gaussian-bundle
-kb-jax-python test/warmuphmc_lanes.py /new/gaussian-bundle /new/lane-output
+kb-jax-python -B test/warmuphmc_lanes.py /new/gaussian-bundle /new/lane-output
 julia --startup-file=no --project=test test/warmuphmc_ode_bundle.jl /new/ode-bundles
-kb-jax-python test/warmuphmc_ode_bundle.py /new/ode-bundles
+kb-jax-python -B test/warmuphmc_ode_bundle.py /new/ode-bundles
 julia --startup-file=no --project=test test/warmuphmc_bundle.jl /new/precision-bundles precision
-kb-jax-python test/warmuphmc_lanes.py /new/precision-bundles
-kb-jax-python test/warmuphmc_pathfinder.py /new/targets.json
+kb-jax-python -B test/warmuphmc_lanes.py /new/precision-bundles
+kb-jax-python -B test/warmuphmc_pathfinder.py /new/targets.json
 julia --startup-file=no --project=test test/warmuphmc_pathfinder.jl /new/targets.json
 ```
+
+The import regression checks run on CPU with the provisioned JAX Python:
+
+```sh
+JULIA_CONDAPKG_BACKEND=Null JULIA_PYTHONCALL_EXE="$(kb-jax-python -B -c 'import sys; print(sys.executable)')" julia --startup-file=no --project=test test/python_imports.jl
+kb-jax-python -B test/python_imports.py "$(julia --startup-file=no --project=test -e 'using Treebars; print(joinpath(pkgdir(Treebars), "python"))')"
+```
+
+`RKM_PYTHON_TESTS=1` includes the PythonCall check in `runtests.jl` when that
+interpreter is configured. The tests compare fresh source trees before and
+after imports and include a control that demonstrates bytecode writes.
 
 `test/warmuphmc_faithful.jl` (in `runtests.jl`) checks the warm-up against
 WarmupHMC itself: it drives WarmupHMC's own window code with the method's NUTS

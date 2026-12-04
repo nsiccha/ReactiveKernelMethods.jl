@@ -1,7 +1,11 @@
 """Whole-method native/JAX agreement with a deterministic sampler interface."""
+import sys
+
+# Imports may read installed Julia package trees; never add bytecode there.
+sys.dont_write_bytecode = True
+
 import json
 from pathlib import Path
-import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "generated"), str(ROOT / "python"), str(ROOT / "test")]

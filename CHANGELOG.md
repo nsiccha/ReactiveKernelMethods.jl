@@ -9,6 +9,15 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.35
+
+- PythonCall setup disables Python bytecode writes before importing bundled
+  helpers, preserving installed Julia package trees, including Treebars.
+  The policy remains active for later imports in that Python interpreter.
+  Standalone examples, tests and benchmark drivers set the same policy before
+  their imports; direct consumers start Python with `-B` or
+  `PYTHONDONTWRITEBYTECODE=1`.
+
 ## 0.1.34
 
 - Require MutatingFunctions 0.1.6 and ReactiveKernels 0.1.510 for the shared

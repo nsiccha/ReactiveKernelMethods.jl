@@ -4,10 +4,14 @@ Run with a Gaussian warmuphmc_bundle.jl export, same-precision write_replica_exc
 modules and a new output directory. For adaptive maps pass --centering and an export
 from warmuphmc_bundle.jl DIR replica-centring instead.
 """
+import sys
+
+# Imports may read installed Julia package trees; never add bytecode there.
+sys.dont_write_bytecode = True
+
 import json
 from pathlib import Path
 import shutil
-import sys
 from types import SimpleNamespace
 from unittest.mock import patch
 

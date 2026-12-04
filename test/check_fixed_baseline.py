@@ -5,9 +5,13 @@ the consumer's arithmetic mean metric / minimum step rule within each fit.
 It shares the PRNG and recorded compilation/batch context, not the emitted
 method's phase graph. Different batch shapes need not follow the same path.
 """
+import sys
+
+# Imports may read installed Julia package trees; never add bytecode there.
+sys.dont_write_bytecode = True
+
 import argparse
 from pathlib import Path
-import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "python")]
 import jax

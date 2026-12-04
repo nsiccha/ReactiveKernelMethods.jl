@@ -1,13 +1,18 @@
 """Same-key NUTS transition oracle for BlackJAX 1.7.1.
 
-Run with kb-jax-python test/blackjax_oracle.py --backend cpu or with
-kb-jax-cuda-python test/blackjax_oracle.py --backend cuda in a GPU slot.
+Run with kb-jax-python -B test/blackjax_oracle.py --backend cpu or with
+kb-jax-cuda-python -B test/blackjax_oracle.py --backend cuda in a GPU slot.
 Use --candidate module:factory to test an emission. Put the module on PYTHONPATH.
 factory(logdensity_fn, *, max_num_doublings) returns a single-chain function
 step(key, state, step_size, inverse_mass) -> (state, info). Bind any fixed
 controls in the adapter. State and info must expose the BlackJAX named fields,
 including the endpoints. By default its public algorithm is the self-test.
 """
+import sys
+
+# Imports may read installed Julia package trees; never add bytecode there.
+sys.dont_write_bytecode = True
+
 import argparse
 from importlib import import_module
 from itertools import product

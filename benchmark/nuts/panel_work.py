@@ -1,8 +1,12 @@
 """Count logical leaves and actual scalar and vmapped gradient work on the fixed panel."""
+import sys
+
+# Imports may read installed Julia package trees; never add bytecode there.
+sys.dont_write_bytecode = True
+
 from argparse import ArgumentParser
 import json
 from pathlib import Path
-import sys
 import tomllib
 
 import blackjax

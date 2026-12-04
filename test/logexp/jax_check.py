@@ -1,8 +1,12 @@
 """Execute the actual emitted modules against the native acceptance fixtures."""
+import sys
+
+# Imports may read installed Julia package trees; never add bytecode there.
+sys.dont_write_bytecode = True
+
 from importlib import import_module
 import argparse
 from pathlib import Path
-import sys
 import tomllib
 
 import jax

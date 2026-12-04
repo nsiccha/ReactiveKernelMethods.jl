@@ -2,6 +2,11 @@
 
 First run test/brm_centering.jl with RKM_BRM_OUTPUT pointing to the same directory.
 """
+import sys
+
+# Imports may read installed Julia package trees; never add bytecode there.
+sys.dont_write_bytecode = True
+
 import importlib.util
 import os
 from pathlib import Path

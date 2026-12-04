@@ -1,7 +1,11 @@
 """Streamed quorum decisions, epoch retention and non-executable checkpoints."""
+import sys
+
+# Imports may read installed Julia package trees; never add bytecode there.
+sys.dont_write_bytecode = True
+
 import json
 from pathlib import Path
-import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]

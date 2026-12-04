@@ -7,8 +7,12 @@ Eight Gaussian fits with different scales, four chains each, run on 12 lanes:
 every fit must settle its quorum, chains must be refilled onto released lanes,
 and each fit's admitted draws must have the fit's scales.
 """
-import json
 import sys
+
+# Imports may read installed Julia package trees; never add bytecode there.
+sys.dont_write_bytecode = True
+
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch

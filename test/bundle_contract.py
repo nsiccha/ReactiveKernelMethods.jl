@@ -1,8 +1,12 @@
 """CPU-only exported-bundle contract checks; no sampler or generated fixtures."""
+import sys
+
+# Imports may read installed Julia package trees; never add bytecode there.
+sys.dont_write_bytecode = True
+
 import hashlib
 import json
 from pathlib import Path
-import sys
 from tempfile import TemporaryDirectory
 import unittest
 

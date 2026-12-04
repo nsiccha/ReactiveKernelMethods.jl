@@ -1,11 +1,15 @@
 """Runner failure retention, key ownership and compiled allocation acceptance."""
+import sys
+
+# Imports may read installed Julia package trees; never add bytecode there.
+sys.dont_write_bytecode = True
+
 import argparse
 from copy import deepcopy
 import json
 import os
 from pathlib import Path
 import subprocess
-import sys
 from threading import Event
 from unittest.mock import patch
 

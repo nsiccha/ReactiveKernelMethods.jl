@@ -1,6 +1,6 @@
 """A Float32 bundle of a model with an ODE solve evaluates, in float32.
 
-Usage: kb-jax-python test/warmuphmc_ode_bundle.py <directory written by test/warmuphmc_ode_bundle.jl>
+Usage: kb-jax-python -B test/warmuphmc_ode_bundle.py <directory written by test/warmuphmc_ode_bundle.jl>
 
 Loading a bundle switches JAX's 64-bit mode on (its ``method.py`` does), and
 until ReactiveKernels 0.1.367 an emitted Float32 ODE solve returned float64
@@ -9,8 +9,12 @@ output types``. The Float32 bundle's value and gradient at the start must be
 finite float32 and agree with the Float64 bundle's.
 Put RKM's ``python`` directory on PYTHONPATH.
 """
-import json
 import sys
+
+# Imports may read installed Julia package trees; never add bytecode there.
+sys.dont_write_bytecode = True
+
+import json
 from pathlib import Path
 
 import jax

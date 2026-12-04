@@ -1,3 +1,8 @@
+import sys
+
+# Imports may read installed Julia package trees; never add bytecode there.
+sys.dont_write_bytecode = True
+
 import emitted  # noqa: F401  (import path for the emitted modules)
 import jax
 import jax.numpy as jnp

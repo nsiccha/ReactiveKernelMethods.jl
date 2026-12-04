@@ -1,7 +1,11 @@
 """Run directly or with the emitted model + native Float32 output from reader.jl."""
+import sys
+
+# Imports may read installed Julia package trees; never add bytecode there.
+sys.dont_write_bytecode = True
+
 import os
 from pathlib import Path
-import sys
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
