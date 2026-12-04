@@ -9,6 +9,14 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.34
+
+- Require MutatingFunctions 0.1.6 and ReactiveKernels 0.1.510 for the shared
+  dense-array addition/subtraction adapters. Maintained environments pin the
+  published MutatingFunctions release and ReactiveKernels 0.1.512, including
+  its nested packages. Native transitions retain their existing fixed-shape
+  storage, caller-input ownership and output-publication contract.
+
 ## 0.1.33
 
 - Authored `compile_state_transition` loops now fall back to selective runtime
