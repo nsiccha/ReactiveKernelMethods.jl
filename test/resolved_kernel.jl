@@ -173,3 +173,101 @@ end
     @test cpp_source(s;name=:authored_accumulator) isa String
 end
 end
+
+module PortableRecordStorage
+using Test
+using ReactiveKernelMethods
+using ReactiveKernels: @kernel, prepare
+const RKM = ReactiveKernelMethods
+
+@kernel record_scale(row, scale) = begin
+    result = row .* scale
+end
+@kernel record_sum(row) = begin
+    total = sum(row)
+end
+
+# A C11 caller of the generated header: named input fields, named state in
+# rk_result, a bank output reusing the input buffer, and failed calls that
+# leave every output unchanged.
+const HOST = raw"""
+#include "storage.h"
+#include <stdio.h>
+#include <string.h>
+static int call(int64_t level, int64_t row_capacity) {
+  double bank[6] = {1, 4, 2, 5, 3, 6}; /* column-major 2x3 */
+  double row[4] = {-9, -9, -9, -9};
+  storage_inputs in = {{bank, 2, 3}, level, 2.0};
+  storage_outputs out;
+  memset(&out, 0, sizeof(out));
+  out.rk_result.rk_bank.data = bank;
+  out.rk_result.rk_bank.capacity = 6;
+  out.rk_result.rk_row.data = row;
+  out.rk_result.rk_row.capacity = row_capacity;
+  out.rk_result.rk_total = -1;
+  storage_outputs before = out;
+  double saved[6];
+  memcpy(saved, bank, sizeof(bank));
+  int status = storage(&in, &out);
+  if (status != 0) {
+    int same = memcmp(&out, &before, sizeof(out)) == 0 && memcmp(bank, saved, sizeof(bank)) == 0 &&
+      row[0] == -9 && row[1] == -9 && row[2] == -9;
+    printf("%lld %d %d\n", (long long)level, status, same);
+    return 0;
+  }
+  printf("%lld %d %g %lld %lld %lld", (long long)level, status, out.rk_result.rk_total,
+    (long long)out.rk_result.rk_bank.rows, (long long)out.rk_result.rk_bank.cols,
+    (long long)out.rk_result.rk_row.length);
+  for (int i = 0; i < 6; ++i) printf(" %g", bank[i]);
+  for (int i = 0; i < 3; ++i) printf(" %g", row[i]);
+  printf("\n");
+  return 0;
+}
+int main(void) {
+  call(0, 4); call(1, 4); call(2, 4); call(-1, 4); call(0, 2);
+  return 0;
+}
+"""
+
+@testset "record ABI and indexed storage" begin
+    scale = PureKernel(record_scale; have=(:row, :scale), want=:result)
+    total = PureKernel(record_sum; have=(:row,), want=:total)
+    graph = MethodGraph(Quantity[Quantity(n) for n in (:bank, :level, :scale, :row, :total)])
+    # Zero-based row read, scaled, written back to the same row.
+    body = RKM.ResolvedSequence(
+        RKM.ResolvedCall((:row,), RKM._ReadSlice{1}(0), (:bank, :level)),
+        RKM.ResolvedCall((:row,), scale, (:row, :scale)),
+        RKM.ResolvedCall((:bank,), RKM._ReplaceSlice{1}(0), (:bank, :level, :row)),
+        RKM.ResolvedCall((:total,), total, (:row,)))
+    p = RKM.ResolvedMethod(graph, (:bank, :level, :scale), (:bank, :total, :row), body)
+    proto = (; bank=zeros(2, 3), level=0, scale=1.0, row=zeros(3), total=0.0)
+    f = prepare(resolved_kernel(p, proto); want=:result)
+    bank = [1.0 2 3; 4 5 6]
+    for level in (0, 1)
+        result = f(bank, level, 2.0)
+        @test keys(result) == (:bank, :total, :row)
+        @test Tuple(result) == run_resolved(p, bank, level, 2.0)
+    end
+    @test bank == [1.0 2 3; 4 5 6]
+    @test_throws ArgumentError f(bank, 2, 2.0)
+    @test_throws BoundsError run_resolved(p, bank, 2, 2.0)
+    source = cpp_source(p, proto; name=:storage)
+    @test source == cpp_source(p, (; bank=ones(7, 4), level=3, scale=9.0, row=ones(4), total=1.0); name=:storage)
+    cc, cxx = Sys.which("cc"), something(Sys.which("clang++-21"), Sys.which("c++"))
+    output = mktempdir() do dir
+        write(joinpath(dir, "storage.cpp"), source)
+        write(joinpath(dir, "storage.h"), cpp_header(p, proto; name=:storage))
+        write(joinpath(dir, "host.c"), HOST)
+        run(`$cc -std=c11 -Wall -Werror -I$dir -c $dir/host.c -o $dir/host.o`)
+        run(`$cxx -std=c++17 -O1 -fno-exceptions -c $dir/storage.cpp -o $dir/storage.o`)
+        run(`$cxx $dir/host.o $dir/storage.o -o $dir/check`)
+        split(read(`$dir/check`, String), '\n'; keepempty=false)
+    end
+    # Rows 0 and 1 succeed; the bank output reuses (and updates) the input buffer.
+    @test output[1] == "0 0 12 2 3 3 2 4 4 5 6 6 2 4 6"
+    @test output[2] == "1 0 30 2 3 3 1 8 2 10 3 12 8 10 12"
+    # Out-of-range rows are status 1 and a short row buffer is status 6;
+    # every output scalar, dimension and buffer is unchanged.
+    @test output[3:5] == ["2 1 1", "-1 1 1", "0 6 1"]
+end
+end

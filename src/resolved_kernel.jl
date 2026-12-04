@@ -3,6 +3,7 @@
 # temporaries, error handling and exported ABI. No sampler arithmetic lives here.
 mutable struct _ResolvedKernelEmitter
     program::ResolvedMethod
+    graph::MethodGraph
     scope::Module
     names::Dict{Symbol,Symbol}
     bindings::NamedTuple
@@ -17,6 +18,15 @@ function _resolved_temp!(e)
 end
 _resolved_name(e, n) = e.names[n]
 _resolved_names(e, ns) = map(n -> _resolved_name(e, n), ns)
+
+# Entry ports keep their quantity names, which become the C record's field
+# names. Every other quantity uses a generated local name.
+const _RESOLVED_GENERATED = r"^(value|temporary|child)_[0-9]+$"
+function _resolved_port_name(n::Symbol)
+    (n in (:result, :method_kernel) || occursin(_RESOLVED_GENERATED, String(n))) && throw(ArgumentError(
+        "resolved_kernel input $n collides with a generated name; rename that quantity"))
+    n
+end
 
 function _resolved_child!(e, k::PureKernel)
     get!(e.children, k) do
@@ -46,16 +56,75 @@ function _resolved_call_expr(e, k::Union{PureKernel,BlackBoxKernel}, inputs)
     selected = k isa BlackBoxKernel ? e.bindings[k.name] : k
     selected.want isa Tuple && length(selected.want) == 1 ? Expr(:tuple,call) : call
 end
-_resolved_call_expr(e, k::_IndexedStorage, inputs) = throw(ArgumentError(
-    "resolved_kernel does not yet lower indexed storage; preserve its axes, origin and ownership contract in RK"))
 _resolved_call_expr(e, k::MappedKernel, inputs) = throw(ArgumentError(
     "resolved_kernel does not yet lower MappedKernel; retain its mapped axes in RK before C emission"))
+
+# Indexed storage selects one whole slice of a vector or matrix. The emitted
+# code checks the origin-relative index explicitly (status 1 when out of range),
+# then copies through call-owned storage, so no borrowed input is written.
+function _resolved_storage(e, k::_IndexedStorage{D}, array, index) where D
+    haskey(e.prototypes, array) || throw(ArgumentError(
+        "indexed storage on $array needs a prototype; its rank and element type are not inferred"))
+    prototype = e.prototypes[array]
+    rank = prototype isa AbstractArray ? ndims(prototype) : 0
+    1 <= rank <= 2 && D <= rank || throw(ArgumentError(
+        "resolved_kernel lowers indexed storage on vectors and matrices only; $array has rank $rank"))
+    a, i, j = _resolved_name(e, array), _resolved_name(e, index), _resolved_temp!(e)
+    check = quote
+        $j = $i - $(k.origin - 1)
+        if $j < 1 || $j > size($a, $D)
+            throw(ArgumentError("indexed storage index is out of range"))
+        end
+    end
+    (; a, j, check, rank, other=3 - D, T=eltype(prototype))
+end
+_resolved_entry(D, a, j, m) = D == 1 ? :($a[$j, $m]) : :($a[$m, $j])
+
+function _resolved_call_expr(e, k::_ReadSlice{D}, inputs) where D
+    s = _resolved_storage(e, k, inputs...)
+    s.rank == 1 && return Expr(:block, s.check, :($(s.a)[$(s.j)]))
+    slice, m = _resolved_temp!(e), _resolved_temp!(e)
+    quote
+        $(s.check)
+        $slice = zeros($(s.T), size($(s.a), $(s.other)))
+        for $m in 1:size($(s.a), $(s.other))
+            $slice[$m] = $(_resolved_entry(D, s.a, s.j, m))
+        end
+        $slice
+    end
+end
+
+function _resolved_call_expr(e, k::_ReplaceSlice{D}, inputs) where D
+    array, index, value = inputs
+    s = _resolved_storage(e, k, array, index)
+    v, out = _resolved_name(e, value), _resolved_temp!(e)
+    if s.rank == 1
+        return quote
+            $(s.check)
+            $out = copy($(s.a))
+            $out[$(s.j)] = $v
+            $out
+        end
+    end
+    m = _resolved_temp!(e)
+    quote
+        $(s.check)
+        if length($v) != size($(s.a), $(s.other))
+            throw(DimensionMismatch("replacement slice axes"))
+        end
+        $out = copy($(s.a))
+        for $m in 1:size($(s.a), $(s.other))
+            $(_resolved_entry(D, out, s.j, m)) = $v[$m]
+        end
+        $out
+    end
+end
 
 function _resolved_kernel_expr(e, node::ResolvedSequence)
     Expr(:block, (_resolved_kernel_expr(e, n) for n in node.instructions)...)
 end
 function _resolved_kernel_expr(e, node::ResolvedCompute)
-    q = e.program.graph.quantities[e.program.graph.index[node.quantity]]
+    q = e.graph.quantities[e.graph.index[node.quantity]]
     Expr(:(=), _resolved_name(e, q.name), _resolved_call_expr(e, q.kernel, q.dependencies))
 end
 function _resolved_kernel_expr(e, node::ResolvedCall)
@@ -72,6 +141,22 @@ function _resolved_kernel_expr(e, node::ResolvedPublish)
 end
 _resolved_kernel_expr(e, node::ResolvedConst) =
     Expr(:(=), _resolved_name(e,node.destination), node.value)
+
+# A runtime-cache slot that is unavailable at entry is written before any
+# read. It only needs a value of the right type; arrays start empty, so the
+# emitted source does not depend on the prototype's dimensions.
+_resolved_placeholder(x::Union{Bool,Integer,AbstractFloat}) = zero(x)
+_resolved_placeholder(x::AbstractArray{T,N}) where {T,N} = :(zeros($T, $(ntuple(_ -> 0, N)...)))
+_resolved_placeholder(x::Tuple) = Expr(:tuple, map(_resolved_placeholder, x)...)
+_resolved_placeholder(x::NamedTuple) =
+    Expr(:tuple, (Expr(:(=), n, _resolved_placeholder(v)) for (n, v) in pairs(x))...)
+_resolved_placeholder(x) = throw(ArgumentError(
+    "resolved_kernel cannot reserve runtime cache storage of type $(typeof(x))"))
+function _resolved_kernel_expr(e, node::ResolvedPlaceholder)
+    haskey(e.prototypes, node.destination) || throw(ArgumentError(
+        "runtime cache storage for $(node.destination) needs a prototype; no recipe is evaluated to infer it"))
+    Expr(:(=), _resolved_name(e, node.destination), _resolved_placeholder(e.prototypes[node.destination]))
+end
 function _resolved_kernel_expr(e, node::ResolvedIf)
     Expr(:if, _resolved_name(e,node.condition), _resolved_kernel_expr(e,node.yes),
         _resolved_kernel_expr(e,node.no))
@@ -120,36 +205,42 @@ end
     resolved_kernel(program, prototypes; bindings=(;), outputs=program.outputs)
 
 Lower a resolved method to one RK `KernelSpec`, preserving its ordered calls,
-parallel publications, branches and loops. The kernel's positional inputs
-follow `program.inputs`; its sole `result` is the selected output, or a tuple
-for multiple outputs. `prototypes` supplies types, never numerical constants
-or fixed array sizes. Construction never calls a model or runs the method.
+parallel publications, branches, loops, indexed storage and runtime-cache
+slots. The kernel's positional inputs follow `program.inputs` and keep their
+quantity names. Its sole WANT `result` is the selected output, or a named tuple
+of all selected outputs in order. `prototypes` supplies types, never numerical
+constants or fixed array sizes; indexed storage and runtime-cache slots need
+one for their array or value. Construction never calls a model or runs the
+method.
 
 Every black-box operation must be closed over an explicit `PureKernel` in
-`bindings`, keyed by its binding name. RK's backend determines which resulting
-types and operations can be emitted. In particular its current portable C ABI
-cannot return the full multi-output NUTS state.
+`bindings`, keyed by its binding name; a method built from `PureKernel`s
+needs none. RK's backend determines which resulting types and operations can
+be emitted. `MappedKernel` is not lowered yet.
 
-Experimental: bounded control-flow, vector and error-path checks pass with
-RK 0.1.510. Aggregate state still needs backend support, and full sampler
-acceptance remains open. See `benchmark/c_emission/README.md`.
+Experimental: see `benchmark/c_emission/README.md` for the validated scope.
 """
 function resolved_kernel(program::ResolvedMethod, prototypes::NamedTuple;
         bindings::NamedTuple=(;), outputs=program.outputs)
-    prototypes = merge((; program.graph.implicit...), prototypes)
+    graph = _resolved_storage_graph(program)
+    prototypes = merge((; program.graph.implicit...), (; (n => false for n in program.cache_flags)...), prototypes)
     outputs = outputs isa Symbol ? (outputs,) : Tuple(outputs)
     isempty(outputs) && throw(ArgumentError("resolved_kernel needs at least one output"))
     all(n -> n in program.outputs, outputs) || throw(ArgumentError(
         "select only outputs present in the resolved method"))
-    names = Dict(q.name => Symbol(:value_, i) for (i,q) in enumerate(program.graph.quantities))
+    names = Dict(q.name => Symbol(:value_, i) for (i,q) in enumerate(graph.quantities))
+    for n in program.inputs
+        names[n] = _resolved_port_name(n)
+    end
     scope = Module(:RKMResolvedKernel)
-    e = _ResolvedKernelEmitter(program, scope, names, bindings, prototypes, IdDict{Any,Symbol}(), 0)
+    e = _ResolvedKernelEmitter(program, graph, scope, names, bindings, prototypes, IdDict{Any,Symbol}(), 0)
     args = map(program.inputs) do n
         haskey(prototypes,n) || throw(ArgumentError("missing input prototype $n"))
-        Expr(:(::), names[n], typeof(prototypes[n]))
+        Expr(:(::), n, typeof(prototypes[n]))
     end
     body = _resolved_kernel_expr(e,program.body)
-    result = length(outputs) == 1 ? names[only(outputs)] : Expr(:tuple, _resolved_names(e,outputs)...)
+    result = length(outputs) == 1 ? names[only(outputs)] :
+        Expr(:tuple, (Expr(:(=), n, names[n]) for n in outputs)...)
     push!(body.args, result)
     definition = Expr(:(=), Expr(:call, :method_kernel, args...),
         Expr(:block, Expr(:(=), :result, body)))
@@ -160,14 +251,28 @@ end
 """
     cpp_source(program::ResolvedMethod, prototypes; bindings=(;), outputs=program.outputs, name=:transition)
 
-Emit a closed resolved method through RK's portable C++ backend. The status
-and pointer/length ABI is exactly `ReactiveKernels.cpp_source(runtime=:portable)`.
-No native callback, RNG or sampler execution is used during emission. Current
-RK output restrictions apply; selecting one output does not export a complete
-sampler state. Keep generated RKM source private.
+Emit a closed resolved method through RK's portable C++ backend. A single
+scalar or vector output keeps `ReactiveKernels.cpp_source(runtime=:portable)`'s
+pointer/length signature. Several outputs, or tuple and matrix inputs, use RK's
+generated record ABI: `int name(const name_inputs*, name_outputs*)`, with input
+fields `rk_<input>` in `program.inputs` order and the state in
+`outputs.rk_result.rk_<output>`. [`cpp_header`](@ref) gives the matching C
+declarations. No native callback, RNG or sampler execution is used during
+emission. Keep generated RKM source private.
 """
 function cpp_source(program::ResolvedMethod, prototypes::NamedTuple;
         bindings::NamedTuple=(;), outputs=program.outputs, name=:transition)
     spec = resolved_kernel(program,prototypes; bindings,outputs)
     ReactiveKernels.cpp_source(spec; want=:result, runtime=:portable, name)
+end
+
+"""
+    cpp_header(program::ResolvedMethod, prototypes; bindings=(;), outputs=program.outputs, name=:transition)
+
+The C declarations for [`cpp_source`](@ref) with the same arguments.
+"""
+function cpp_header(program::ResolvedMethod, prototypes::NamedTuple;
+        bindings::NamedTuple=(;), outputs=program.outputs, name=:transition)
+    spec = resolved_kernel(program,prototypes; bindings,outputs)
+    ReactiveKernels.cpp_header(spec; want=:result, runtime=:portable, name)
 end

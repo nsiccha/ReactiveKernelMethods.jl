@@ -23,6 +23,7 @@ end
 
 resolved_kernel(s::SamplerTransition; kwargs...) = resolved_kernel(s.program,s.prototypes; kwargs...)
 cpp_source(s::SamplerTransition; kwargs...) = cpp_source(s.program,s.prototypes; kwargs...)
+cpp_header(s::SamplerTransition; kwargs...) = cpp_header(s.program,s.prototypes; kwargs...)
 
 _sampler_binding(name, f::_MethodKernel) = f
 function _sampler_binding(name, spec::ReactiveKernels.KernelSpec)

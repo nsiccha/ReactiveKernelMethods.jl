@@ -8,7 +8,7 @@ import Treebars
 import RuntimeGeneratedFunctions
 RuntimeGeneratedFunctions.init(@__MODULE__)
 import Base: isvalid, read!
-import ReactiveKernels: jax_source, cpp_source
+import ReactiveKernels: jax_source, cpp_source, cpp_header
 using ReactiveKernels: @traceable, prepare
 using SpecialFunctions: besselix
 
@@ -29,9 +29,9 @@ export prepare_julia, transition!, julia_expr, bind_julia_oracle
 export compile_state_transition
 export replica_exchange_pair, write_replica_exchange
 export resolve_method, run_resolved, resolved_inputs, resolved_kernel_sites
-export resolved_kernel, cpp_source
+export resolved_kernel, cpp_source, cpp_header
 export reactive_nuts_method, reactive_nuts_state, reactive_nuts_prototypes,
-       nuts_inputs, nuts_outputs, nuts_randomness, jax_nuts_source
+       nuts_inputs, nuts_outputs, nuts_randomness, jax_nuts_source, nuts_cpp_source, nuts_cpp_header
 export WarmupHMCGPU, minibatch_svi_method, MINIBATCH_SVI_STATE, MINIBATCH_SVI_DRAWS, MINIBATCH_SVI_CONTROLS
 export warmuphmc_method, warmuphmc_prototype, warmuphmc_state, warmuphmc_state_spec, warmuphmc_carried,
        warmuphmc_randomness, warmuphmc_replay_tapes, warmuphmc_halo, warmuphmc_centering,
@@ -69,6 +69,7 @@ include("leapfrog.jl")
 include("nuts.jl")
 include("nuts_state.jl")
 include("nuts_jax.jl")
+include("nuts_cpp.jl")
 include("warmuphmc.jl")
 include("warmuphmc_gpu.jl")
 include("minibatch_svi.jl")
