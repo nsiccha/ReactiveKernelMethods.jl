@@ -103,8 +103,8 @@ when collecting a chain. To replay an HMC step on both targets, pass the same
 momentum and acceptance uniform. Each constructor's docstring describes its
 variates and cache inputs.
 
-Native dense-array addition and subtraction use MutatingFunctions 0.1.6
-through ReactiveKernels 0.1.510 or later. Each prepared workspace owns its
+Prepared ReactiveKernels calls use MutatingFunctions 0.1.6 for dense-array
+addition and subtraction, with ReactiveKernels 0.1.510 or later. Each workspace owns its
 kernel caches and retains borrowed results in fixed-shape state buffers.
 Caller inputs remain unchanged, and low-level `transition!` fills the
 disjoint output destinations supplied by the caller.
