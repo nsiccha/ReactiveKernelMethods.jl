@@ -46,11 +46,14 @@ The producer path is emitted portable C++17, then LLVM, then the RK-owned
 compiled C and its license/provenance records. Installed binary use loads no
 Julia, Python, Stan or compiler.
 
-## Evidence at RK 0.1.535 (`51c7f28d36311ceea8b3b01c733d68722144a86a`)
+## Evidence at RK 0.1.536 (`4042c005e85f3f228ef3696168fe63a7481ec172`)
 
 All runs used Julia 1.10.12 on gordito, in one fresh process whose
-environment develops this worktree and an exact clone of RK main `51c7f28d`
-(0.1.535, which contains 0.1.533's fix). No override.
+environment develops this worktree and an exact clone of RK main `4042c005`
+(0.1.536, which contains 0.1.533's translator fixes and 0.1.536's
+loop-scoped temporaries). No override. The table's results are identical to
+the earlier run at RK 0.1.535 (`51c7f28d`): the compiled C and C++ programs
+print byte-identical output for all four variants.
 
 | Check | Result |
 | --- | --- |
@@ -59,19 +62,42 @@ environment develops this worktree and an exact clone of RK main `51c7f28d`
 | `test/nuts_cpp.jl`, compiled | 252/252 per variant. Every call returns status 0. Statuses, counts, flags and lengths equal native exactly; floats are bitwise at d = 1 and within 1e-12 relative otherwise (native `dot` and `m * v` call BLAS, RK sums in index order). The 9 shape errors return status 1 and the 2 short output buffers status 6, with the output record and every buffer unchanged |
 | `nuts_cbe.jl` | For all four variants, `export.py` (LLVM 21, Enzyme plugin `8778f07b`, llvm-cbe `0ed9e679`) gives a `kernel.h` byte-identical to `nuts_cpp_header`. A C compiler alone (`-std=c11`) builds `kernel.c`, which needs only `calloc exp free log1p malloc __stack_chk_fail`. The C program prints the C++ build's 251 lines byte for byte |
 
-The run log, environment, per-variant plain-C bundles and their SHA-256 sums
-are retained on gordito under
-`/home/niko/scratch/kb-agent-artifacts/ReactiveKernelMethods-c-sampler/rk535-landed-20261205/`.
+The run log, environment and per-variant plain-C bundles are retained on
+gordito under
+`/home/niko/scratch/kb-agent-artifacts/ReactiveKernelMethods-c-sampler/rk536-loopfree-20261205/`,
+and the RK 0.1.535 run with its SHA-256 sums beside it in
+`rk535-landed-20261205/`. The full `test/runtests.jl` passes there: 94
+testsets, 10,062 tests (`runtests.log`).
 The RK 0.1.525 discovery run that routed around the two defects is beside it
 in `rk525-probe-20261205/`; the landed run reproduces its results without
 the overrides.
 
-**Memory.** Counting `malloc`/`free` around the same twelve compiled cases
-shows about 41 allocations and about 40 position-length vectors per visited
-leaf, all held until the call returns: RK's portable runtime releases an
-entry's arrays only at return. An RK-only `@kernel` loop shows the same
-growth (RK snag `portable-c-loop-240ca0ed`; probe in
-`rk535-alloc-probe-20261205/` beside the run above).
+**Memory.** A `malloc`/`free` wrapper (`-Wl,--wrap=malloc -Wl,--wrap=free`;
+the emitted object calls no other allocator) measures one call's peak live
+heap. Before RK 0.1.536 the portable runtime released an entry's arrays only
+at return, so a call held about 40 position-length vectors per visited leaf
+(RK snag `portable-c-loop-240ca0ed`). RK 0.1.536 frees each loop iteration's
+dead arrays. The probe below sets a step size of 1e-3 on a standard Gaussian,
+so the tree never turns and reaches `max_depth` with 2^`max_depth` − 1 new
+states. Peak bytes of the DynamicHMC diagonal transition:
+
+| d | RK | depth 1 | 4 | 7 | 10 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 5 | 0.1.535 | 3,416 | 25,360 | 237,536 | 2,255,320 |
+| 5 | 0.1.536 | 3,080 | 5,808 | 7,248 | 8,688 |
+| 100 | 0.1.535 | 49,776 | 400,800 | 3,961,536 | 38,866,800 |
+| 100 | 0.1.536 | 44,880 | 92,448 | 121,248 | 150,048 |
+
+From depth 4 on, each extra level adds exactly 12 position-length vectors
+under DynamicHMC and 8 under BlackJAX, diagonal and dense alike, so peak
+memory is linear in depth, not in leaves. Every call returns status 0 and
+leaves no live allocation. On the twelve deterministic cases (DynamicHMC
+diagonal) the peak at depth 3 falls by more than half (d = 5: 16,344 to
+7,248 bytes), with identical outputs. Allocation counts are unchanged, 34
+(BlackJAX diagonal) to 40 per leaf: reusing freed storage is RK's parked
+follow-up. Probe sources and
+outputs are in `rk536-loopfree-20261205/depth/` (sweep) and `probe/` (twelve
+cases); the RK 0.1.535 probe is `rk535-alloc-probe-20261205/`.
 
 ## Initialization and warm-up dependency plan
 

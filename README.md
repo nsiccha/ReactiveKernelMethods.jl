@@ -285,10 +285,12 @@ no output. `resolved_kernel(program, prototypes)` re-expresses any
 `resolve_method` result as one RK `KernelSpec`; `cpp_source` and `cpp_header`
 emit it the same way. RK's `benchmark/cpp_export/export.py` lowers the C++ to
 plain C11; [benchmark/c_emission](benchmark/c_emission/README.md) drives and
-checks that path. Initialization and warm-up are not emitted yet. Peak memory
-of one call currently grows with the trajectory length, because RK's portable
-runtime frees an entry's arrays only when it returns (RK snag
-`portable-c-loop-240ca0ed`).
+checks that path. Initialization and warm-up are not emitted yet. From 0.1.38
+(ReactiveKernels 0.1.536), the portable runtime frees each loop iteration's
+dead arrays. Peak memory of one call therefore grows with the tree depth, by
+12 (DynamicHMC) or 8 (BlackJAX) position-length vectors per doubling, and no
+longer with the number of visited leaves. Each leaf still makes 34 to 40
+short-lived allocations.
 
 ## Centring primitives
 

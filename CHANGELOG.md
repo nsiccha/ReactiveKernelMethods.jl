@@ -9,6 +9,17 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.38
+
+- Require ReactiveKernels 0.1.536, whose portable C++ loops free each
+  iteration's dead arrays. The peak memory of one emitted NUTS transition now
+  grows with the tree depth, by 12 (DynamicHMC) or 8 (BlackJAX)
+  position-length vectors per doubling, instead of with the number of visited
+  leaves. At d = 100 and depth 10 the DynamicHMC peak is 150 KB instead of
+  38.9 MB. Emitted results are byte-identical.
+  Maintained environments pin ReactiveKernels 0.1.536 (`4042c005`), including
+  its nested packages.
+
 ## 0.1.37
 
 - Emit a resolved method, including one fixed-metric NUTS transition, to
