@@ -34,7 +34,7 @@ JSON = "1.13.4"
 LogDensityProblems = "2.2.1"
 Pathfinder = "0.10.9"
 PrecompileTools = "1.2"
-ReactiveKernels = "0.1.510"
+ReactiveKernels = "0.1.533"
 ReactiveKernelsPPL = "0.1.329"
 Treebars = "0.1.8"
 WarmupHMC = "0.3.33"
@@ -76,11 +76,11 @@ rev = "029c338dab880bae326a35415a87c76984a2ed28"
 
 [sources.ReactiveKernels]
 url = "https://github.com/nsiccha/ReactiveKernels.jl.git"
-rev = "fca43399de270e01a4e79b6fdb7475e6df2d561c"
+rev = "51c7f28d36311ceea8b3b01c733d68722144a86a"
 
 [sources.ReactiveKernelsPPL]
 url = "https://github.com/nsiccha/ReactiveKernels.jl.git"
-rev = "fca43399de270e01a4e79b6fdb7475e6df2d561c"
+rev = "51c7f28d36311ceea8b3b01c733d68722144a86a"
 subdir = "packages/ReactiveKernelsPPL"
 
 [extras]

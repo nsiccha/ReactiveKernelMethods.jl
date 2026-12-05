@@ -32,6 +32,8 @@ include("standard_mh_hmc.jl")
 include("replica_exchange.jl")
 include("standard_rmhmc.jl")
 include("sampler_programs.jl")
+include("resolved_kernel.jl")
+include("nuts_cpp.jl")
 if haskey(ENV, "RKM_PYTHON_TESTS")
     include("python_imports.jl")
 end

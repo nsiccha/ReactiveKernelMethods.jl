@@ -239,10 +239,10 @@ cases(metric) = (rng = Xoshiro(20261204);
     end
 end
 
-# Needs ReactiveKernels snag portable-c-if-ar-4082ee78: a local assigned in
-# both arms of an `if` (the trajectory endpoints `old_far`/`old_near`) must be
-# declared for the read after it, and a workspace that receives a supplied
-# vector must accept it. Until then emission raises CppEmissionError.
+# Needs ReactiveKernels 0.1.533 (snag portable-c-if-ar-4082ee78): it declares
+# a local assigned in both arms of an `if` (the trajectory endpoints
+# `old_far`/`old_near`) for the read after it, and copies a supplied vector
+# into a workspace that receives it.
 @testset "portable NUTS transition, compiled: $rule, $metric" for rule in (:dynamichmc, :blackjax), metric in (:diagonal, :dense)
     graph = method(rule, metric, :injected_graph)
     all_cases = cases(metric)
