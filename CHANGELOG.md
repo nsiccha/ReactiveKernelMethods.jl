@@ -9,6 +9,26 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.37
+
+- Emit a resolved method, including one fixed-metric NUTS transition, to
+  portable C++17 through ReactiveKernels' record ABI. New exports:
+  `resolved_kernel(program, prototypes)` re-expresses a `resolve_method`
+  result as one RK `KernelSpec`; `cpp_source` and `cpp_header` emit it;
+  `nuts_cpp_source` and `nuts_cpp_header` emit the NUTS entry
+  `int nuts_transition(const nuts_transition_inputs*, nuts_transition_outputs*)`,
+  which checks shapes first (status 1), refuses a short output buffer
+  (status 6) and writes no output on failure. The method must be closed over
+  RK graphs, with `nuts_randomness(:injected_graph)`, which now expresses the
+  injected-variates contract as `PureKernel`s. RK's `export.py` lowers the
+  emitted C++ to plain C11 (`benchmark/c_emission/nuts_cbe.jl`).
+- Require ReactiveKernels 0.1.533, which declares a local assigned in every
+  arm of a conditional before it and copies a borrowed array assigned to an
+  owned workspace. Maintained environments pin ReactiveKernels 0.1.535
+  (`51c7f28d`), including its nested packages.
+- `test/runtests.jl` includes `resolved_kernel.jl` and `nuts_cpp.jl`, which
+  compile the emitted C++ with a C++17 compiler (clang++-21 or c++).
+
 ## 0.1.36
 
 - Declare SpecialFunctions in `[sources]` at the fork's `dogfood` branch

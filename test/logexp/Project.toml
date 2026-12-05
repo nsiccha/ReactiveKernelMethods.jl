@@ -11,8 +11,8 @@ TOML = "fa267f1f-6049-4f14-aa54-33bafae1ed76"
 
 [compat]
 MutatingFunctions = "0.1.6"
-ReactiveKernels = "0.1.510"
-Enzyme = "0.13.221"
+ReactiveKernels = "0.1.533"
+Enzyme = "0.13.222"
 julia = "1.10"
 
 # Match the package's numerical sources; this focused environment omits BRM,
@@ -20,13 +20,13 @@ julia = "1.10"
 [sources]
 LogExpFunctions = {url = "https://github.com/nsiccha/LogExpFunctions.jl.git", rev = "e6105c2f6238776e6e78883deea2820479eb267b"}
 MutatingFunctions = {url = "https://github.com/nsiccha/MutatingFunctions.jl.git", rev = "0a288a655832b7cd8fe45907cd5af6c8ba92c743"}
-ReactiveKernels = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "fca43399de270e01a4e79b6fdb7475e6df2d561c"}
+ReactiveKernels = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "51c7f28d36311ceea8b3b01c733d68722144a86a"}
 SpecialFunctions = {url = "https://github.com/nsiccha/SpecialFunctions.jl.git", rev = "34ca7f6c7fd3698bd5db1642f9435124ea8996a1"}
 Treebars = {url = "https://github.com/nsiccha/Treebars.jl", rev = "ca6bc934c109ce6329a39cbaff99ec6e434e92ea"}
 
 [sources.Enzyme]
 url = "https://github.com/nsiccha/Enzyme.jl"
-rev = "ce5987d6c4b8c1216bf3006f1478993b7dbb7a8d"
+rev = "fca125e295ceda35b2d7938128a0284fdc685a7a"
 
 [extras]
 Enzyme_jll = "7cc45869-7501-5eee-bdea-0790c847d4ef"

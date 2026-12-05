@@ -39,6 +39,10 @@ def bind(**bindings):
 
         def kernel(x: ArrayLike, increment: ArrayLike) -> jax.Array:
             """Compute `y` from the inputs."""
+            if not (jnp.asarray(x).ndim == 0 and (jnp.asarray(x).dtype == jnp.float64)):
+                raise ValueError("authored argument requires Float64")
+            if not (jnp.asarray(increment).ndim == 0 and (jnp.asarray(increment).dtype == jnp.float64)):
+                raise ValueError("authored argument requires Float64")
             y = x + increment
             return jnp.asarray(y, dtype=jnp.float64)
 

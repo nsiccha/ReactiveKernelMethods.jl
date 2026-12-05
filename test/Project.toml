@@ -34,7 +34,7 @@ BayesianRegressionModels = "0.2.478"
 CategoricalArrays = "1.1.1"
 DifferentiationInterface = "0.7.22"
 Distributions = "0.25.136"
-Enzyme = "0.13.221"
+Enzyme = "0.13.222"
 JSON = "1.13.4"
 LogDensityProblems = "2.2.1"
 MCMCDiagnosticTools = "0.3.20"
@@ -42,7 +42,7 @@ OffsetArrays = "1.18.0"
 OutputSignatures = "0.1.7"
 Pathfinder = "0.10.9"
 PythonCall = "0.9.37"
-ReactiveKernels = "0.1.510"
+ReactiveKernels = "0.1.533"
 ReactiveKernelsPPL = "0.1.329"
 ReactiveKernelsDistributionKernels = "0.1.23"
 ReparametrizableDistributions = "0.3.1"
@@ -63,11 +63,11 @@ rev = "b084d1588ddcce03f71e8639cb7aa3480be102d1"
 
 [sources.Enzyme]
 url = "https://github.com/nsiccha/Enzyme.jl"
-rev = "ce5987d6c4b8c1216bf3006f1478993b7dbb7a8d"
+rev = "fca125e295ceda35b2d7938128a0284fdc685a7a"
 
 [sources.EnzymeCore]
 url = "https://github.com/nsiccha/Enzyme.jl"
-rev = "ce5987d6c4b8c1216bf3006f1478993b7dbb7a8d"
+rev = "fca125e295ceda35b2d7938128a0284fdc685a7a"
 subdir = "lib/EnzymeCore"
 
 # The repaired Cholesky/LU contract shares version 0.2.2 with the registry.
@@ -94,16 +94,16 @@ rev = "029c338dab880bae326a35415a87c76984a2ed28"
 
 [sources.ReactiveKernels]
 url = "https://github.com/nsiccha/ReactiveKernels.jl.git"
-rev = "fca43399de270e01a4e79b6fdb7475e6df2d561c"
+rev = "51c7f28d36311ceea8b3b01c733d68722144a86a"
 
 [sources.ReactiveKernelsPPL]
 url = "https://github.com/nsiccha/ReactiveKernels.jl.git"
-rev = "fca43399de270e01a4e79b6fdb7475e6df2d561c"
+rev = "51c7f28d36311ceea8b3b01c733d68722144a86a"
 subdir = "packages/ReactiveKernelsPPL"
 
 [sources.ReactiveKernelsDistributionKernels]
 url = "https://github.com/nsiccha/ReactiveKernels.jl.git"
-rev = "fca43399de270e01a4e79b6fdb7475e6df2d561c"
+rev = "51c7f28d36311ceea8b3b01c733d68722144a86a"
 subdir = "packages/ReactiveKernelsDistributionKernels"
 
 [extras]

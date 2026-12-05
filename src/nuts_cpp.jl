@@ -1,0 +1,90 @@
+# A portable entry for one NUTS transition: the caller passes chain state and
+# controls; every workspace is created inside the call, as jax_nuts_source's
+# pack_inputs does. The transition itself is the resolved method, unchanged.
+function _nuts_cpp_spec(method::MethodSpec; cached::Bool=true, bindings::NamedTuple=(;), prototypes...)
+    graph = method.graph
+    inputs = nuts_inputs(method; cached)
+    outputs = nuts_outputs(method)
+    program = resolve_method(method; valid=inputs, outputs)
+    values = reactive_nuts_prototypes(method; prototypes...)
+    values.key isa Tuple{AbstractVector,AbstractVector{Bool},AbstractVector,AbstractVector} ||
+        throw(ArgumentError("portable NUTS takes supplied randomness: key=(momentum, directions, leaf uniforms, doubling uniforms) with nuts_randomness(:injected_graph)"))
+    transition = resolved_kernel(program, values; bindings, outputs)
+    metric_type = graph.quantities[graph.index[:velocity]].kernel.types.metric
+    T = eltype(metric_type)
+    entry = cached ? (:key, :position, :logdensity, :gradient, :step_size, :inverse_mass,
+        :control, :max_depth, :divergence_threshold) :
+        (:key, :position, :step_size, :inverse_mass, :control, :max_depth, :divergence_threshold)
+    d = :dimension
+    defaults = _nuts_workspace_defaults(graph; scalar=zero(T), count=0, flag=false,
+        vector=:(zeros($T, $d)), checkpoint=:(zeros($T, max_depth, $d)),
+        tape_matrix=:(zeros($T, 1 << max_depth, $d)), tape_vector=:(zeros($T, 1 << max_depth)))
+    merge!(defaults, Dict(:tree_key => :key, :subtree_key => :((key[3], 1)),
+        :choice_key => zero(eltype(values.key[4]))))
+    foreach(n -> defaults[n] = n, entry)
+    missing_inputs = filter(n -> !haskey(defaults, n), collect(inputs))
+    isempty(missing_inputs) || throw(ArgumentError("no portable NUTS entry value for $(missing_inputs)"))
+    mass_check = metric_type <: AbstractVector ? :(length(inverse_mass) != $d) :
+        :(size(inverse_mass, 1) != $d || size(inverse_mass, 2) != $d)
+    checks = quote
+        $d = length(position)
+        if $d < 1
+            throw(DimensionMismatch("position must be a nonempty vector"))
+        end
+        if max_depth < 0 || max_depth > $(8sizeof(Int) - 2)
+            throw(ArgumentError("max_depth exceeds the integer tree capacity"))
+        end
+        if $mass_check
+            throw(DimensionMismatch("inverse mass shape differs from the emitted metric"))
+        end
+        if length(key[1]) != $d || length(key[2]) < max_depth ||
+                length(key[3]) < (1 << max_depth) - 1 || length(key[4]) < max_depth
+            throw(DimensionMismatch("injected momentum or draw tape has the wrong shape"))
+        end
+    end
+    if cached
+        push!(checks.args, quote
+            if length(gradient) != $d
+                throw(DimensionMismatch("gradient must match position"))
+            end
+        end)
+    end
+    scope = Module(:RKMNUTSEntry)
+    Core.eval(scope, :(const nuts_transition_method = $(QuoteNode(transition))))
+    args = map(n -> Expr(:(::), n, typeof(values[n])), entry)
+    call = Expr(:call, :nuts_transition_method, (defaults[n] for n in inputs)...)
+    definition = Expr(:(=), Expr(:call, :nuts_transition, args...),
+        Expr(:block, Expr(:(=), :result, Expr(:block, checks, call))))
+    Core.eval(scope, Expr(:macrocall, GlobalRef(ReactiveKernels, Symbol("@kernel")),
+        LineNumberNode(0), definition))
+end
+
+"""
+    nuts_cpp_source(method; cached=true, name=:nuts_transition, bindings=(;), prototypes...)
+
+Emit one fixed-metric NUTS transition through RK's portable C++ record ABI:
+`int name(const name_inputs*, name_outputs*)`. The inputs are `key`,
+`position`, then `logdensity` and `gradient` when `cached`, `step_size`,
+`inverse_mass`, `control`, `max_depth` and `divergence_threshold`. Every
+workspace is created inside the call. The result record `rk_result` carries
+`nuts_outputs(method)` by name. Shape errors return status 1.
+
+`prototypes` are [`reactive_nuts_prototypes`](@ref)'s keywords. They fix
+types only: the emitted bytes do not depend on their values or dimensions.
+The method must be closed over RK graphs: a `PureKernel` target, or a
+`bindings` entry for its black box, and `nuts_randomness(:injected_graph)`,
+whose `key` tuple carries the supplied momentum and uniforms. Nothing is drawn
+or evaluated during emission. Keep generated RKM source private.
+"""
+function nuts_cpp_source(method::MethodSpec; name=:nuts_transition, kwargs...)
+    ReactiveKernels.cpp_source(_nuts_cpp_spec(method; kwargs...); want=:result, runtime=:portable, name)
+end
+
+"""
+    nuts_cpp_header(method; cached=true, name=:nuts_transition, bindings=(;), prototypes...)
+
+The C declarations for [`nuts_cpp_source`](@ref) with the same arguments.
+"""
+function nuts_cpp_header(method::MethodSpec; name=:nuts_transition, kwargs...)
+    ReactiveKernels.cpp_header(_nuts_cpp_spec(method; kwargs...); want=:result, runtime=:portable, name)
+end
