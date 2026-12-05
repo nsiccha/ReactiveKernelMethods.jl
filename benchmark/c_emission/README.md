@@ -51,7 +51,10 @@ for a `nuts_segment_method`: `n_transitions` transitions of the diagonal-metric
 transition in one call, with the step size adapted between transitions by a
 replaceable `PureKernel` rule. The first rule is `dual_averaging_rule()`, the
 dual averaging of `warmuphmc_method`, whose state `dual_averaging_state(step;
-limit, ...)` builds. The entry takes the state (`position`, `logdensity`,
+...)` builds. It counts no transitions: it adapts while the state's
+`adapting` flag holds, and the caller ends adaptation on its own evidence by
+copying `adaptation.averaged_step_size` into the step size and clearing the
+flag. The entry takes the state (`position`, `logdensity`,
 `gradient`, `step_size`, `adaptation`), `inverse_mass`, `control`,
 `n_transitions`, `max_depth`, `divergence_threshold` and `variates`: four
 tapes with one column per transition, standard normals (`d` rows), doubling
@@ -96,7 +99,7 @@ print byte-identical output for all four variants.
 | `test/resolved_kernel.jl` | 103/103 (56 + 34 + 2 + 11; the last 11: compiled C11 record/storage caller, status 1 and 6, outputs unchanged on failure) |
 | `test/nuts_cpp.jl`, native | 57/57 for each of DynamicHMC/BlackJAX × diagonal/dense: 12 synthetic cases (d = 1, 3, 5; depth limits 0, 1, 4, 7) where the lowered recipe and the portable entry equal `run_resolved` bitwise and graph randomness equals `:injected`, plus the 9 entry shape errors |
 | `test/nuts_cpp.jl`, compiled | 252/252 per variant. Every call returns status 0. Statuses, counts, flags and lengths equal native exactly; floats are bitwise at d = 1 and within 1e-12 relative otherwise (native `dot` and `m * v` call BLAS, RK sums in index order). The 9 shape errors return status 1 and the 2 short output buffers status 6, with the output record and every buffer unchanged |
-| `test/nuts_segment.jl`, native | 71/71 for each of DynamicHMC/BlackJAX (diagonal metric): 12 cases (d = 1, 3, 5; depth limits 0, 1, 4, 7; (n, dual-averaging limit) = (0, 50), (1, 50), (2, 50), (5, 3), (8, 2)) where the segment equals the single transition, run once per column, followed by dual averaging written in Julia, bitwise; a run split into two calls equals the whole; and the portable entry run natively equals both. Plus the entry's shape errors |
+| `test/nuts_segment.jl`, native | 71/71 for each of DynamicHMC/BlackJAX (diagonal metric): 12 cases (d = 1, 3, 5; depth limits 0, 1, 4, 7; n = 0, 1, 2, 5, 8, the runs of 2 and 8 with adaptation already ended) where the segment equals the single transition, run once per column, followed by dual averaging written in Julia, bitwise; a run split into two calls equals the whole; and the portable entry run natively equals both. Plus the entry's shape errors |
 | `test/nuts_segment.jl`, compiled | 554/554 per rule. A C11 host calls the emitted C++ once per case, then as two calls, the second continuing in C from the first's returned state and the tapes' later columns. Statuses, counts and flags equal native exactly; floats are bitwise at d = 1 and within 1e-12 relative otherwise; the split run equals the whole byte for byte. Shape errors return status 1, short buffers status 6, with every output unchanged |
 | `test/nuts_segment.jl`, search | Native 34/34: 8 cases (d = 1, 3, 5; doubling from 1e-4 and 0.1, halving from 20; two searches stopped before crossing) where the resolved search and its portable entry run natively equal DynamicHMC's search written out in Julia bitwise, plus 8 entry errors. Compiled 129/129: every case status 0 with outputs equal to native (bitwise at d = 1, within 1e-12 relative otherwise), every error status 1 with the output record unchanged |
 | `segment_cbe.jl` | For both rules, `kernel.h` is byte-identical to `nuts_segment_cpp_header`. `kernel.c` builds with a C compiler alone and needs only `calloc exp free log1p malloc memset pow sqrt __stack_chk_fail`. The C program prints the C++ build's 625 lines byte for byte. The search's `kernel.c` needs only `calloc free log malloc sqrt __stack_chk_fail` and prints the C++ build's 128 lines byte for byte |

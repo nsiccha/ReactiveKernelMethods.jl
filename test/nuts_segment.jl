@@ -21,7 +21,7 @@ segment(rule) = nuts_segment_method(; value_and_gradient=TARGET, rule)
 single(rule) = reactive_nuts_method(; value_and_gradient=TARGET, rule,
     randomness=nuts_randomness(:injected_graph))
 
-function case(rng, d, max_depth, n; limit=50)
+function case(rng, d, max_depth, n; adapting=true)
     position = randn(rng, d)
     control = 0.5 .+ rand(rng, d)
     logdensity, gradient = gaussian(position, control)
@@ -29,12 +29,14 @@ function case(rng, d, max_depth, n; limit=50)
     variates = (randn(rng, d, n), rand(rng, Bool, D, n), rand(rng, (1 << D) - 1, n), rand(rng, D, n))
     step_size = 0.1 + rand(rng)
     (; variates, position, logdensity, gradient, step_size, inverse_mass=0.5 .+ rand(rng, d),
-       adaptation=dual_averaging_state(step_size; limit), control, n_transitions=n, max_depth,
+       adaptation=merge(dual_averaging_state(step_size), (; adapting)), control, n_transitions=n, max_depth,
        divergence_threshold=1000.0)
 end
-const CASES = [(d, D, n, limit) for (i, (d, D)) in enumerate(Iterators.product((1, 3, 5), (0, 1, 4, 7)))
-    for (n, limit) in ((0, 50), (1, 50), (2, 50), (5, 3), (8, 2))[mod1(i, 5):mod1(i, 5)]]
-cases() = (rng = Xoshiro(20261205); [case(rng, d, D, n; limit) for (d, D, n, limit) in CASES])
+# Two of every five runs keep a fixed step size, as after the caller has ended
+# adaptation.
+const CASES = [(d, D, n, adapting) for (i, (d, D)) in enumerate(Iterators.product((1, 3, 5), (0, 1, 4, 7)))
+    for (n, adapting) in ((0, true), (1, true), (2, false), (5, true), (8, false))[mod1(i, 5):mod1(i, 5)]]
+cases() = (rng = Xoshiro(20261205); [case(rng, d, D, n; adapting) for (d, D, n, adapting) in CASES])
 
 # The segment as a resolved program, run natively.
 function native(m, args)
@@ -44,20 +46,15 @@ function native(m, args)
     NamedTuple{nuts_segment_outputs(m)}(run_resolved(program, map(n -> values[n], inputs)...))
 end
 
-# WarmupHMC's dual averaging (`warmuphmc_method`'s `transition_end!`), in Julia.
+# WarmupHMC's dual averaging (`warmuphmc_method`'s `transition_end!`), in Julia,
+# while the state adapts; a state that does not adapt keeps the step size.
 function dual_averaging(a, step_size, acceptance)
-    transitions = a.transitions + 1
-    m, hbar, log_step, log_step_bar = a.m, a.hbar, a.log_step, a.log_step_bar
-    if transitions < a.limit
-        m += 1
-        hbar += (a.target_acceptance - acceptance - hbar) / (m + a.t0)
-        log_step = a.mu - sqrt(Float64(m)) / a.gamma * hbar
-        log_step_bar += Float64(m)^(-a.kappa) * (log_step - log_step_bar)
-        step_size = exp(log_step)
-    elseif transitions == a.limit
-        step_size = exp(log_step_bar)
-    end
-    step_size, merge(a, (; m, hbar, log_step, log_step_bar, transitions))
+    a.adapting || return step_size, a
+    m = a.m + 1
+    hbar = a.hbar + (a.target_acceptance - acceptance - a.hbar) / (m + a.t0)
+    log_step = a.mu - sqrt(Float64(m)) / a.gamma * hbar
+    log_step_bar = a.log_step_bar + Float64(m)^(-a.kappa) * (log_step - a.log_step_bar)
+    exp(log_step), merge(a, (; m, hbar, log_step, log_step_bar, averaged_step_size=exp(log_step_bar)))
 end
 
 # Reference: the established single reactive transition, once per column of
@@ -366,12 +363,12 @@ end
 # Julia for a diagonal metric.
 search_method() = nuts_step_size_search_method(; value_and_gradient=TARGET)
 
-function search_case(rng, d; initial_step_size=0.1, max_iterations=400, limit=50)
+function search_case(rng, d; initial_step_size=0.1, max_iterations=400, target_acceptance=0.8)
     position = randn(rng, d)
     control = 0.5 .+ rand(rng, d)
     logdensity, gradient = gaussian(position, control)
     (; normals=randn(rng, d), position, logdensity, gradient, inverse_mass=0.5 .+ rand(rng, d), control,
-       settings=dual_averaging_settings(; limit), initial_step_size, log_threshold=log(0.8), max_iterations)
+       settings=dual_averaging_settings(; target_acceptance), initial_step_size, log_threshold=log(0.8), max_iterations)
 end
 # Doubling from below, halving from above, and searches stopped before crossing.
 const SEARCH_CASES = ((1, 0.1, 400), (3, 0.1, 400), (5, 0.1, 400), (1, 20.0, 400), (3, 20.0, 400),

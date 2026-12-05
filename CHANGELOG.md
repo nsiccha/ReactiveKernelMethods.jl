@@ -17,7 +17,10 @@ this file. An entry that breaks something a dependant relies on says
   NUTS from a state and caller-supplied variates, and adapts the step size
   between transitions through a replaceable `PureKernel` rule;
   `dual_averaging_rule` and `dual_averaging_state` give `warmuphmc_method`'s
-  dual averaging as such a rule; `nuts_segment_inputs`,
+  dual averaging as such a rule. It counts no transitions: it adapts while
+  the state's `adapting` flag holds, and the caller ends adaptation on its own
+  evidence by copying the state's `averaged_step_size` into the step size and
+  clearing the flag. `nuts_segment_inputs`,
   `nuts_segment_outputs` and `nuts_segment_prototypes` run it natively;
   `nuts_segment_cpp_source` and `nuts_segment_cpp_header` emit
   `int nuts_segment(const nuts_segment_inputs*, nuts_segment_outputs*)`,
@@ -34,7 +37,8 @@ this file. An entry that breaks something a dependant relies on says
   emit `int nuts_step_size_search(...)`. `dual_averaging_settings` holds dual
   averaging's settings as one record and `dual_averaging_start` starts the
   state from a step size as a `PureKernel`; `dual_averaging_state` builds the
-  same state natively.
+  same state natively. `warmuphmc_method` and the segment's rule now share one
+  definition of the dual-averaging restart and update.
 - `resolved_kernel` writes an input array in place when the program reads and
   writes it only through indexed storage (one copy at entry) instead of
   copying it at every write. The NUTS transition's peak memory at d = 100 and

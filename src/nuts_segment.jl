@@ -30,48 +30,76 @@ end
     take = key[1][key[3] + leaf, key[2]] < probability
 end
 
-# WarmupHMC's dual averaging, as `warmuphmc_method` adapts the step size at the
-# end of a transition: the first `limit - 1` transitions of a window adapt, the
-# `limit`th sets the averaged step size, and later ones keep it.
+# Stan's dual averaging of the log step size as WarmupHMC runs it, written once
+# for `warmuphmc_method` and the segment's rule: the state a restart at
+# `step_size` sets (`m` counts from 1), and one adapting transition's update.
+@traceable _dual_averaging_restart(step_size) =
+    (log(oftype(step_size, 10)) + log(step_size), 1, zero(step_size), log(step_size), zero(step_size))
+@traceable function _dual_averaging_update(mu, m, hbar, log_step_bar, acceptance_rate, target, gamma, t0, kappa)
+    next_m = m + 1
+    next_hbar = hbar + (target - acceptance_rate - hbar) / (next_m + t0)
+    log_step = mu - sqrt(oftype(next_hbar, next_m)) / gamma * next_hbar
+    (next_m, next_hbar, log_step,
+     log_step_bar + oftype(next_hbar, next_m)^(-kappa) * (log_step - log_step_bar))
+end
+@kernel _dual_averaging_restarted(step_size) = begin
+    restart = _dual_averaging_restart(step_size)
+    mu = restart[1]
+    m = restart[2]
+    hbar = restart[3]
+    log_step = restart[4]
+    log_step_bar = restart[5]
+end
+@kernel _dual_averaging_adapted(mu, m, hbar, log_step_bar, acceptance_rate, target, gamma, t0, kappa) = begin
+    updated = _dual_averaging_update(mu, m, hbar, log_step_bar, acceptance_rate, target, gamma, t0, kappa)
+    next_m = updated[1]
+    next_hbar = updated[2]
+    next_log_step = updated[3]
+    next_log_step_bar = updated[4]
+end
+
+# The segment's rule: while the state's `adapting` flag holds, every transition
+# adapts and the next one takes `exp(log_step)`; the averaged step size is kept
+# in the state. Nothing counts transitions: the caller ends adaptation on its
+# own evidence by copying `averaged_step_size` into the step size and clearing
+# the flag, after which the step size stays fixed.
 @kernel _dual_averaging(adaptation, step_size, acceptance_rate, transition, n_transitions) = begin
-    seen = adaptation.transitions + 1
-    adapting = seen < adaptation.limit
-    freezing = seen == adaptation.limit
-    m = ifelse(adapting, adaptation.m + 1, adaptation.m)
-    hbar = ifelse(adapting, adaptation.hbar + (adaptation.target_acceptance - acceptance_rate -
-        adaptation.hbar) / (m + adaptation.t0), adaptation.hbar)
-    log_step = ifelse(adapting, adaptation.mu - sqrt(oftype(hbar, m)) / adaptation.gamma * hbar,
-        adaptation.log_step)
-    log_step_bar = ifelse(adapting, adaptation.log_step_bar +
-        oftype(hbar, m)^(-adaptation.kappa) * (log_step - adaptation.log_step_bar), adaptation.log_step_bar)
-    next_step = ifelse(adapting, exp(log_step), ifelse(freezing, exp(log_step_bar), step_size))
-    next_adaptation = (; mu=adaptation.mu, m, hbar, log_step, log_step_bar, transitions=seen,
-        limit=adaptation.limit, target_acceptance=adaptation.target_acceptance,
-        gamma=adaptation.gamma, t0=adaptation.t0, kappa=adaptation.kappa)
+    adapting = adaptation.adapting
+    updated = _dual_averaging_update(adaptation.mu, adaptation.m, adaptation.hbar, adaptation.log_step_bar,
+        acceptance_rate, adaptation.target_acceptance, adaptation.gamma, adaptation.t0, adaptation.kappa)
+    m = ifelse(adapting, updated[1], adaptation.m)
+    hbar = ifelse(adapting, updated[2], adaptation.hbar)
+    log_step = ifelse(adapting, updated[3], adaptation.log_step)
+    log_step_bar = ifelse(adapting, updated[4], adaptation.log_step_bar)
+    averaged_step_size = ifelse(adapting, exp(log_step_bar), adaptation.averaged_step_size)
+    next_step = ifelse(adapting, exp(log_step), step_size)
+    next_adaptation = (; mu=adaptation.mu, m, hbar, log_step, log_step_bar, averaged_step_size, adapting,
+        target_acceptance=adaptation.target_acceptance, gamma=adaptation.gamma, t0=adaptation.t0,
+        kappa=adaptation.kappa)
 end
 
 """
-    dual_averaging_settings(float_type=Float64; limit=50, target_acceptance=0.8, gamma=0.05,
-        t0=10, kappa=0.75)
+    dual_averaging_settings(float_type=Float64; target_acceptance=0.8, gamma=0.05, t0=10, kappa=0.75)
 
 Dual averaging's settings as one record: the runtime input from which
 [`nuts_step_size_search_method`](@ref) starts the state, and the fields
-[`dual_averaging_state`](@ref) copies into it.
+[`dual_averaging_state`](@ref) copies into it. There is no number of
+adapting transitions: the caller ends adaptation (see
+[`dual_averaging_rule`](@ref)).
 """
-function dual_averaging_settings(::Type{T}=Float64; limit::Integer=50, target_acceptance=0.8,
+function dual_averaging_settings(::Type{T}=Float64; target_acceptance=0.8,
         gamma=0.05, t0::Integer=10, kappa=0.75) where {T<:AbstractFloat}
-    limit >= 1 || throw(ArgumentError("limit must be at least 1"))
     0 < target_acceptance < 1 || throw(ArgumentError("target_acceptance must lie in (0, 1)"))
-    (; limit=Int(limit), target_acceptance=T(target_acceptance), gamma=T(gamma), t0=Int(t0),
-       kappa=T(kappa))
+    (; target_acceptance=T(target_acceptance), gamma=T(gamma), t0=Int(t0), kappa=T(kappa))
 end
 
 # The state after a search found `step_size`, as `warmuphmc_method` starts and
-# restarts dual averaging. Native and emitted starts share this definition.
+# restarts dual averaging, adapting. Native and emitted starts share this
+# definition.
 @traceable function _dual_averaging_start(step_size, settings)
-    (; mu=log(oftype(step_size, 10)) + log(step_size), m=1, hbar=zero(step_size),
-       log_step=log(step_size), log_step_bar=zero(step_size), transitions=0,
-       limit=settings.limit, target_acceptance=settings.target_acceptance,
+    restart = _dual_averaging_restart(step_size)
+    (; mu=restart[1], m=restart[2], hbar=restart[3], log_step=restart[4], log_step_bar=restart[5],
+       averaged_step_size=step_size, adapting=true, target_acceptance=settings.target_acceptance,
        gamma=settings.gamma, t0=settings.t0, kappa=settings.kappa)
 end
 @kernel _dual_averaging_begin(step_size, settings) = begin
@@ -79,12 +107,13 @@ end
 end
 
 """
-    dual_averaging_state(step_size; limit=50, target_acceptance=0.8, gamma=0.05, t0=10, kappa=0.75)
+    dual_averaging_state(step_size; target_acceptance=0.8, gamma=0.05, t0=10, kappa=0.75)
 
 The state [`dual_averaging_rule`](@ref) starts from after a step-size search
 found `step_size`, as `warmuphmc_method` restarts it: `mu = log(10 step_size)`,
-`m = 1`, no transitions seen. Every setting is a runtime field of the state
-(see [`dual_averaging_settings`](@ref)).
+`m = 1`, adapting, with `averaged_step_size = step_size` until a transition has
+adapted. Every setting is a runtime field of the state (see
+[`dual_averaging_settings`](@ref)).
 """
 function dual_averaging_state(step_size::T; settings...) where {T<:AbstractFloat}
     isfinite(step_size) && step_size > 0 || throw(ArgumentError("step_size must be positive and finite"))
@@ -112,6 +141,11 @@ transition, n_transitions)` to `(step_size, adaptation)`, called after every
 transition of a segment; `transition` counts from 1 within the call and
 `types.adaptation` names its state's type. This one ignores the call's
 boundaries, so splitting a run into calls does not change it.
+
+It counts no transitions and has no preset end. While `adaptation.adapting`
+holds, every transition adapts. To end adaptation, on whatever evidence it
+uses, the caller copies `adaptation.averaged_step_size` into the step size and
+sets `adapting` to false; later transitions then keep that step size.
 """
 function dual_averaging_rule(::Type{T}=Float64) where {T<:AbstractFloat}
     A = typeof(dual_averaging_state(one(T)))
