@@ -70,9 +70,10 @@ function _resolved_storage(e, k::_IndexedStorage{D}, array, index) where D
     1 <= rank <= 2 && D <= rank || throw(ArgumentError(
         "resolved_kernel lowers indexed storage on vectors and matrices only; $array has rank $rank"))
     a, i, j = _resolved_name(e, array), _resolved_name(e, index), _resolved_temp!(e)
+    extent = rank == 1 ? :(length($a)) : :(size($a, $D))
     check = quote
         $j = $i - $(k.origin - 1)
-        if $j < 1 || $j > size($a, $D)
+        if $j < 1 || $j > $extent
             throw(ArgumentError("indexed storage index is out of range"))
         end
     end

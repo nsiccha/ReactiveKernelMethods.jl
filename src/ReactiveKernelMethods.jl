@@ -32,6 +32,8 @@ export resolve_method, run_resolved, resolved_inputs, resolved_kernel_sites
 export resolved_kernel, cpp_source, cpp_header
 export reactive_nuts_method, reactive_nuts_state, reactive_nuts_prototypes,
        nuts_inputs, nuts_outputs, nuts_randomness, jax_nuts_source, nuts_cpp_source, nuts_cpp_header
+export nuts_segment_method, nuts_segment_inputs, nuts_segment_outputs, nuts_segment_prototypes,
+       nuts_segment_cpp_source, nuts_segment_cpp_header, dual_averaging_rule, dual_averaging_state
 export WarmupHMCGPU, minibatch_svi_method, MINIBATCH_SVI_STATE, MINIBATCH_SVI_DRAWS, MINIBATCH_SVI_CONTROLS
 export warmuphmc_method, warmuphmc_prototype, warmuphmc_state, warmuphmc_state_spec, warmuphmc_carried,
        warmuphmc_randomness, warmuphmc_replay_tapes, warmuphmc_halo, warmuphmc_centering,
@@ -70,6 +72,7 @@ include("nuts.jl")
 include("nuts_state.jl")
 include("nuts_jax.jl")
 include("nuts_cpp.jl")
+include("nuts_segment.jl")
 include("warmuphmc.jl")
 include("warmuphmc_gpu.jl")
 include("minibatch_svi.jl")
