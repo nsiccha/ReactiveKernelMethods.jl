@@ -10,6 +10,7 @@ mutable struct _ResolvedKernelEmitter
     prototypes::NamedTuple
     children::IdDict{Any,Symbol}
     serial::Int
+    inplace::Set{Symbol}
 end
 
 function _resolved_temp!(e)
@@ -95,9 +96,54 @@ function _resolved_call_expr(e, k::_ReadSlice{D}, inputs) where D
     end
 end
 
+# An input array that the program reads and writes only through indexed
+# storage, replacing it with its own updated value, and may return, is copied
+# once at entry and then written in place. No other quantity can hold the
+# value a write replaces, so the copy per write (O(size) each, quadratic over
+# a loop that fills the array) is not needed; native Julia reuses it likewise.
+function _resolved_inplace(program, graph, prototypes)
+    written, barred = Set{Symbol}(), Set{Symbol}()
+    use(kernel, inputs, outputs) = if kernel isa _ReplaceSlice && length(outputs) == 1 &&
+            only(outputs) === first(inputs)
+        push!(written, first(inputs))
+        union!(barred, Base.tail(inputs))
+    elseif kernel isa _ReadSlice
+        union!(barred, Base.tail(inputs), outputs)
+    else
+        union!(barred, inputs, outputs)
+    end
+    visit(node::ResolvedSequence) = foreach(visit, node.instructions)
+    visit(node::ResolvedCompute) = (q = graph.quantities[graph.index[node.quantity]];
+        use(q.kernel, q.dependencies, (q.name,)))
+    visit(node::ResolvedCall) = use(node.kernel, node.inputs, node.outputs)
+    visit(node::ResolvedPublish) = union!(barred, node.destinations, node.sources)
+    visit(node::Union{ResolvedConst,ResolvedPlaceholder}) = push!(barred, node.destination)
+    visit(node::ResolvedIf) = (push!(barred, node.condition); visit(node.yes); visit(node.no))
+    visit(node::ResolvedRepeat) = (push!(barred, node.count); visit(node.body))
+    visit(node::ResolvedPeelRepeat) = (push!(barred, node.count);
+        foreach(visit, (node.first, node.body, node.finish, node.empty)))
+    visit(node::ResolvedWhile) = (push!(barred, node.condition); visit(node.test); visit(node.body))
+    visit(program.body)
+    Set(n for n in setdiff(written, barred) if n in program.inputs && get(prototypes, n, nothing) isa AbstractArray)
+end
+
 function _resolved_call_expr(e, k::_ReplaceSlice{D}, inputs) where D
     array, index, value = inputs
     s = _resolved_storage(e, k, array, index)
+    if array in e.inplace
+        v = _resolved_name(e, value)
+        s.rank == 1 && return Expr(:block, s.check, :($(s.a)[$(s.j)] = $v))
+        m = _resolved_temp!(e)
+        return quote
+            $(s.check)
+            if length($v) != size($(s.a), $(s.other))
+                throw(DimensionMismatch("replacement slice axes"))
+            end
+            for $m in 1:size($(s.a), $(s.other))
+                $(_resolved_entry(D, s.a, s.j, m)) = $v[$m]
+            end
+        end
+    end
     v, out = _resolved_name(e, value), _resolved_temp!(e)
     if s.rank == 1
         return quote
@@ -124,14 +170,19 @@ end
 function _resolved_kernel_expr(e, node::ResolvedSequence)
     Expr(:block, (_resolved_kernel_expr(e, n) for n in node.instructions)...)
 end
+_resolved_writes_inplace(e, kernel, outputs) =
+    kernel isa _ReplaceSlice && length(outputs) == 1 && only(outputs) in e.inplace
 function _resolved_kernel_expr(e, node::ResolvedCompute)
     q = e.graph.quantities[e.graph.index[node.quantity]]
-    Expr(:(=), _resolved_name(e, q.name), _resolved_call_expr(e, q.kernel, q.dependencies))
+    call = _resolved_call_expr(e, q.kernel, q.dependencies)
+    _resolved_writes_inplace(e, q.kernel, (q.name,)) ? call : Expr(:(=), _resolved_name(e, q.name), call)
 end
 function _resolved_kernel_expr(e, node::ResolvedCall)
+    call = _resolved_call_expr(e, node.kernel, node.inputs)
+    _resolved_writes_inplace(e, node.kernel, node.outputs) && return call
     lhs = length(node.outputs) == 1 ? _resolved_name(e, only(node.outputs)) :
         Expr(:tuple, _resolved_names(e, node.outputs)...)
-    Expr(:(=), lhs, _resolved_call_expr(e, node.kernel, node.inputs))
+    Expr(:(=), lhs, call)
 end
 function _resolved_kernel_expr(e, node::ResolvedPublish)
     # Evaluate every source before any destination changes, including cycles.
@@ -234,12 +285,20 @@ function resolved_kernel(program::ResolvedMethod, prototypes::NamedTuple;
         names[n] = _resolved_port_name(n)
     end
     scope = Module(:RKMResolvedKernel)
-    e = _ResolvedKernelEmitter(program, graph, scope, names, bindings, prototypes, IdDict{Any,Symbol}(), 0)
+    e = _ResolvedKernelEmitter(program, graph, scope, names, bindings, prototypes, IdDict{Any,Symbol}(), 0,
+        _resolved_inplace(program, graph, prototypes))
     args = map(program.inputs) do n
         haskey(prototypes,n) || throw(ArgumentError("missing input prototype $n"))
         Expr(:(::), n, typeof(prototypes[n]))
     end
+    # The one copy of an array written in place is a local: RK keeps an
+    # input port borrowed even when it is rebound.
+    copies = map(filter(n -> n in e.inplace, collect(program.inputs))) do n
+        names[n] = _resolved_temp!(e)
+        :($(names[n]) = copy($n))
+    end
     body = _resolved_kernel_expr(e,program.body)
+    prepend!(body.args, copies)
     result = length(outputs) == 1 ? names[only(outputs)] :
         Expr(:tuple, (Expr(:(=), n, names[n]) for n in outputs)...)
     push!(body.args, result)
