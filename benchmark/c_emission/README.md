@@ -63,6 +63,20 @@ Transition t's momentum is `normals[:, t] ./ sqrt.(inverse_mass)`. It returns
 again from that state with the tapes' next columns, it continues the run
 exactly.
 
+`nuts_step_size_search_cpp_source(method; prototypes...)` and
+`nuts_step_size_search_cpp_header` emit
+`int nuts_step_size_search(const nuts_step_size_search_inputs*, nuts_step_size_search_outputs*)`
+for a `nuts_step_size_search_method`: `warmuphmc_method`'s initial step-size
+search, which is DynamicHMC's `InitialStepsizeSearch` with
+`local_log_acceptance_ratio`. From `position` (with its `logdensity` and
+`gradient`) and a momentum of standard `normals` scaled by `inverse_mass`,
+it takes one leapfrog step per trial step size, doubling or halving from
+`initial_step_size` until the log acceptance ratio crosses `log_threshold`,
+at most `max_iterations` trials after the first (DynamicHMC: 0.1, log 0.8,
+400). It returns `step_size`, the rule's starting state `adaptation` (from
+`settings`, `dual_averaging_settings(...)`), `crossed` and
+`search_iterations`; a segment starts from them.
+
 The producer path is emitted portable C++17, then LLVM, then the RK-owned
 `benchmark/cpp_export/export.py`/LLVM-CBE driver. The final package contains
 compiled C and its license/provenance records. Installed binary use loads no
@@ -84,7 +98,8 @@ print byte-identical output for all four variants.
 | `test/nuts_cpp.jl`, compiled | 252/252 per variant. Every call returns status 0. Statuses, counts, flags and lengths equal native exactly; floats are bitwise at d = 1 and within 1e-12 relative otherwise (native `dot` and `m * v` call BLAS, RK sums in index order). The 9 shape errors return status 1 and the 2 short output buffers status 6, with the output record and every buffer unchanged |
 | `test/nuts_segment.jl`, native | 71/71 for each of DynamicHMC/BlackJAX (diagonal metric): 12 cases (d = 1, 3, 5; depth limits 0, 1, 4, 7; (n, dual-averaging limit) = (0, 50), (1, 50), (2, 50), (5, 3), (8, 2)) where the segment equals the single transition, run once per column, followed by dual averaging written in Julia, bitwise; a run split into two calls equals the whole; and the portable entry run natively equals both. Plus the entry's shape errors |
 | `test/nuts_segment.jl`, compiled | 554/554 per rule. A C11 host calls the emitted C++ once per case, then as two calls, the second continuing in C from the first's returned state and the tapes' later columns. Statuses, counts and flags equal native exactly; floats are bitwise at d = 1 and within 1e-12 relative otherwise; the split run equals the whole byte for byte. Shape errors return status 1, short buffers status 6, with every output unchanged |
-| `segment_cbe.jl` | For both rules, `kernel.h` is byte-identical to `nuts_segment_cpp_header`. `kernel.c` builds with a C compiler alone and needs only `calloc exp free log1p malloc memset pow sqrt __stack_chk_fail`. The C program prints the C++ build's 625 lines byte for byte |
+| `test/nuts_segment.jl`, search | Native 34/34: 8 cases (d = 1, 3, 5; doubling from 1e-4 and 0.1, halving from 20; two searches stopped before crossing) where the resolved search and its portable entry run natively equal DynamicHMC's search written out in Julia bitwise, plus 8 entry errors. Compiled 129/129: every case status 0 with outputs equal to native (bitwise at d = 1, within 1e-12 relative otherwise), every error status 1 with the output record unchanged |
+| `segment_cbe.jl` | For both rules, `kernel.h` is byte-identical to `nuts_segment_cpp_header`. `kernel.c` builds with a C compiler alone and needs only `calloc exp free log1p malloc memset pow sqrt __stack_chk_fail`. The C program prints the C++ build's 625 lines byte for byte. The search's `kernel.c` needs only `calloc free log malloc sqrt __stack_chk_fail` and prints the C++ build's 128 lines byte for byte |
 | `nuts_cbe.jl` | For all four variants, `export.py` (LLVM 21, Enzyme plugin `8778f07b`, llvm-cbe `0ed9e679`) gives a `kernel.h` byte-identical to `nuts_cpp_header`. A C compiler alone (`-std=c11`) builds `kernel.c`, which needs only `calloc exp free log1p malloc __stack_chk_fail`. The C program prints the C++ build's 251 lines byte for byte |
 
 The run log, environment and per-variant plain-C bundles are retained on

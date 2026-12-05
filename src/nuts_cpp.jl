@@ -49,11 +49,18 @@ function _nuts_cpp_spec(method::MethodSpec; cached::Bool=true, bindings::NamedTu
             end
         end)
     end
-    scope = Module(:RKMNUTSEntry)
-    Core.eval(scope, :(const nuts_transition_method = $(QuoteNode(transition))))
+    _portable_entry(:nuts_transition, transition, entry, values, defaults, inputs, checks)
+end
+
+# A portable entry `name(entry...)` as an RK kernel: the shape `checks`, then
+# the resolved `kernel` called with every program input, the entry's own by
+# name and the others from `defaults` (workspaces built inside the call).
+function _portable_entry(name::Symbol, kernel, entry, values, defaults, inputs, checks)
+    scope = Module(:RKMPortableEntry)
+    Core.eval(scope, :(const resolved = $(QuoteNode(kernel))))
     args = map(n -> Expr(:(::), n, typeof(values[n])), entry)
-    call = Expr(:call, :nuts_transition_method, (defaults[n] for n in inputs)...)
-    definition = Expr(:(=), Expr(:call, :nuts_transition, args...),
+    call = Expr(:call, :resolved, (defaults[n] for n in inputs)...)
+    definition = Expr(:(=), Expr(:call, name, args...),
         Expr(:block, Expr(:(=), :result, Expr(:block, checks, call))))
     Core.eval(scope, Expr(:macrocall, GlobalRef(ReactiveKernels, Symbol("@kernel")),
         LineNumberNode(0), definition))

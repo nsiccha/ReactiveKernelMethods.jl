@@ -1,24 +1,27 @@
-# Plain-C acceptance of the portable NUTS segment, as `nuts_cbe.jl` checks the
-# single transition: the emitted C++ goes through ReactiveKernels' maintainer
-# driver (`benchmark/cpp_export/export.py`: clang++ -> LLVM -> Enzyme pass ->
-# opt -> llvm-cbe) to `kernel.c`, which a C compiler alone builds and links
-# against the generated C11 host of `test/nuts_segment.jl`: every case as one
-# call and as two calls continued in C, then every failure. Deterministic
-# synthetic inputs only: no chain or fit.
+# Plain-C acceptance of the portable NUTS segment and the initial step-size
+# search, as `nuts_cbe.jl` checks the single transition: the emitted C++ goes
+# through ReactiveKernels' maintainer driver (`benchmark/cpp_export/export.py`:
+# clang++ -> LLVM -> Enzyme pass -> opt -> llvm-cbe) to `kernel.c`, which a C
+# compiler alone builds and links against the generated C11 host of
+# `test/nuts_segment.jl`: for the segment every case as one call and as two
+# calls continued in C, for the search every case, then every failure.
+# Deterministic synthetic inputs only: no chain or fit.
 #
 # Including `test/nuts_segment.jl` runs its native and compiled testsets first.
 # The toolchain variables are `nuts_cbe.jl`'s (`RKM_ENZYME_PLUGIN` and
 # `RKM_LLVM_CBE` required; `RKM_CLANG`, `RKM_OPT`, `RKM_CC`, `RKM_CBE_OUT`).
 #
-# Per rule it checks that `kernel.h` equals `nuts_segment_cpp_header` byte for
-# byte, that `kernel.o` needs no C++ runtime, and that the C program prints
-# exactly the lines of the C++ build. Keep the generated sources private.
+# Per entry (the segment under each rule, the search) it checks that
+# `kernel.h` equals the emitted header byte for byte, that `kernel.o` needs no
+# C++ runtime, and that the C program prints exactly the lines of the C++
+# build. Keep the generated sources private.
 include(joinpath(@__DIR__, "..", "..", "test", "nuts_segment.jl"))
 
 module PortableNUTSSegmentCBE
 using Test, Random, ReactiveKernels
 using ReactiveKernelMethods
-using ..PortableNUTSSegment: segment, cases, native, case, failures, host_source, compile_and_run
+using ..PortableNUTSSegment: segment, cases, native, case, failures, host_source, compile_and_run,
+    search_method, search_cases, search_native, search_case, search_failures, search_host_source
 
 function tool(variable, fallbacks...)
     path = get(ENV, variable, "")
@@ -37,16 +40,9 @@ required(variable) = (p = get(ENV, variable, ""); isfile(p) ? p :
 # plain C; the C library and libm are allowed and reported.
 cxx_symbol(s) = startswith(s, "_Z") || startswith(s, "__cxa") || startswith(s, "__gxx") || occursin("Unwind", s)
 
-function variant(rule, root; export_py, clang, opt, enzyme, cbe, cc)
-    m = segment(rule)
-    all_cases = cases()
-    expected = map(args -> native(m, args), all_cases)
-    exemplar = case(Xoshiro(1), 2, 3, 4)
-    source = nuts_segment_cpp_source(m; exemplar...)
-    header = nuts_segment_cpp_header(m; exemplar...)
-    host = host_source(:nuts_segment, all_cases, expected;
-        failures=failures(all_cases[end], expected[end]))
-    dir = mkpath(joinpath(root, "segment-$(rule)"))
+# Emit, build as C++ and as C through export.py, and compare the two programs.
+function bundle(dir, source, header, host; export_py, clang, opt, enzyme, cbe, cc)
+    mkpath(dir)
     write(joinpath(dir, "segment.cpp"), source)
     write(joinpath(dir, "host.c"), host)
     cpp_lines = compile_and_run(source, header, host)
@@ -68,6 +64,27 @@ function variant(rule, root; export_py, clang, opt, enzyme, cbe, cc)
        cxx=filter(cxx_symbol, undefined), c_same=c_lines == cpp_lines, lines=count(==('\n'), c_lines))
 end
 
+function variant(rule, root; tools...)
+    m = segment(rule)
+    all_cases = cases()
+    expected = map(args -> native(m, args), all_cases)
+    exemplar = case(Xoshiro(1), 2, 3, 4)
+    host = host_source(:nuts_segment, all_cases, expected;
+        failures=failures(all_cases[end], expected[end]))
+    bundle(joinpath(root, "segment-$(rule)"), nuts_segment_cpp_source(m; exemplar...),
+        nuts_segment_cpp_header(m; exemplar...), host; tools...)
+end
+
+function search_variant(root; tools...)
+    m = search_method()
+    all_cases = search_cases()
+    expected = map(args -> search_native(m, args), all_cases)
+    exemplar = search_case(Xoshiro(1), 2)
+    host = search_host_source(all_cases, expected; failures=search_failures(all_cases[2]))
+    bundle(joinpath(root, "step-size-search"), nuts_step_size_search_cpp_source(m; exemplar...),
+        nuts_step_size_search_cpp_header(m; exemplar...), host; tools...)
+end
+
 function main()
     export_py = joinpath(pkgdir(ReactiveKernels), "benchmark", "cpp_export", "export.py")
     isfile(export_py) || error("ReactiveKernels checkout has no $export_py")
@@ -76,9 +93,12 @@ function main()
         enzyme=required("RKM_ENZYME_PLUGIN"), cbe=required("RKM_LLVM_CBE"), cc=tool("RKM_CC", "cc"))
     root = get(ENV, "RKM_CBE_OUT", "")
     root = isempty(root) ? mktempdir() : mkpath(root)
-    @testset "portable NUTS segment, plain C via LLVM-CBE: $rule" for rule in (:dynamichmc, :blackjax)
-        r = variant(rule, root; tools...)
-        println("segment $rule: $(r.lines) lines, header identical=$(r.header_same), C equals C++=$(r.c_same), ",
+    @testset "portable NUTS segment and search, plain C via LLVM-CBE: $label" for (label, build) in (
+            "segment dynamichmc" => () -> variant(:dynamichmc, root; tools...),
+            "segment blackjax" => () -> variant(:blackjax, root; tools...),
+            "step-size search" => () -> search_variant(root; tools...))
+        r = build()
+        println("$label: $(r.lines) lines, header identical=$(r.header_same), C equals C++=$(r.c_same), ",
             "undefined=$(join(r.undefined, ' ')) -> $(r.dir)")
         @test r.header_same
         @test isempty(r.cxx)

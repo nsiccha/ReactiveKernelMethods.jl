@@ -243,8 +243,12 @@ function host_source(name, cases, expected; failures=())
         println(body, "  int status = $name(&in, &out);")
         println(body, "  printf(\"failure $k status %d unchanged %d\\n\", status, ($same) ? 1 : 0);\n}")
     end
-    calls = join(vcat(["  case_$k();" for k in eachindex(cases)],
-        ["  failure_$k();" for k in eachindex(failures)]), "\n")
+    calls = vcat(["case_$k" for k in eachindex(cases)], ["failure_$k" for k in eachindex(failures)])
+    host_program(decl, String(take!(body)), calls)
+end
+
+# The C11 program around generated declarations, functions and their calls.
+function host_program(decl, functions, calls)
     """
     #include "segment.h"
     #include <math.h>
@@ -260,9 +264,9 @@ function host_source(name, cases, expected; failures=())
     static inline void print_bool(bool v) { printf(" %d", (int)v); }
     static inline void print_int(int64_t v) { printf(" %lld", (long long)v); }
     $(join(decl, "\n"))
-    $(String(take!(body)))
+    $functions
     int main(void) {
-    $calls
+    $(join(["  $c();" for c in calls], "\n"))
       return 0;
     }
     """
@@ -354,6 +358,142 @@ end
     end
     for (k, f) in enumerate(broken)
         @test lines[("failure", "$k")] == "status $(f.status) unchanged 1"
+    end
+end
+
+# The initial step-size search, against DynamicHMC's `find_initial_stepsize(
+# InitialStepsizeSearch(), local_log_acceptance_ratio(H, z))` written out in
+# Julia for a diagonal metric.
+search_method() = nuts_step_size_search_method(; value_and_gradient=TARGET)
+
+function search_case(rng, d; initial_step_size=0.1, max_iterations=400, limit=50)
+    position = randn(rng, d)
+    control = 0.5 .+ rand(rng, d)
+    logdensity, gradient = gaussian(position, control)
+    (; normals=randn(rng, d), position, logdensity, gradient, inverse_mass=0.5 .+ rand(rng, d), control,
+       settings=dual_averaging_settings(; limit), initial_step_size, log_threshold=log(0.8), max_iterations)
+end
+# Doubling from below, halving from above, and searches stopped before crossing.
+const SEARCH_CASES = ((1, 0.1, 400), (3, 0.1, 400), (5, 0.1, 400), (1, 20.0, 400), (3, 20.0, 400),
+    (5, 1e-4, 400), (3, 1e-4, 2), (3, 0.1, 0))
+search_cases() = (rng = Xoshiro(20261206); [search_case(rng, d; initial_step_size, max_iterations)
+    for (d, initial_step_size, max_iterations) in SEARCH_CASES])
+const SEARCH_ENTRY = (:normals, :position, :logdensity, :gradient, :inverse_mass, :control, :settings,
+    :initial_step_size, :log_threshold, :max_iterations)
+
+function search_native(m, args)
+    values = nuts_step_size_search_prototypes(m; args...)
+    outputs = nuts_step_size_search_outputs(m)
+    program = RKM._resolve_step_size_search(m)
+    NamedTuple{outputs}(run_resolved(program, map(n -> values[n], nuts_step_size_search_inputs(m))...))
+end
+
+function search_reference(args)
+    M, c = args.inverse_mass, args.control
+    hamiltonian(lp, p) = lp - dot(M .* p, p) / 2
+    p0 = args.normals ./ sqrt.(M)
+    target = hamiltonian(args.logdensity, p0)
+    function A(step)
+        p = p0 .+ (step / 2) .* args.gradient
+        q = args.position .+ step .* (M .* p)
+        lp, g = gaussian(q, c)
+        p = p .+ (step / 2) .* g
+        delta = hamiltonian(lp, p) - target
+        isfinite(delta) ? delta : oftype(delta, -Inf)
+    end
+    step, threshold = args.initial_step_size, args.log_threshold
+    doubles = A(step) > threshold
+    crossed, iterations = false, 0
+    while !crossed && iterations < args.max_iterations
+        step = doubles ? 2 * step : step / 2
+        crossed = doubles ? A(step) < threshold : A(step) > threshold
+        iterations += 1
+    end
+    (; step_size=step, adaptation=dual_averaging_state(step; pairs(args.settings)...), crossed,
+       search_iterations=iterations)
+end
+
+function search_failures(a)
+    d = length(a.position)
+    [(; args=merge(a, change), exception) for (change, exception) in (
+        (; position=Float64[]) => DimensionMismatch,
+        (; normals=ones(d + 1)) => DimensionMismatch,
+        (; inverse_mass=ones(d - 1)) => DimensionMismatch,
+        (; gradient=a.gradient[1:end-1]) => DimensionMismatch,
+        (; max_iterations=-1) => ArgumentError,
+        (; initial_step_size=0.0) => ArgumentError,
+        (; initial_step_size=Inf) => ArgumentError,
+        (; log_threshold=0.0) => ArgumentError)]
+end
+
+# Every case, then every failure, which prints its status and whether the
+# call left the output record as it was.
+function search_host_source(cases, expected; failures=())
+    decl, body = String[], IOBuffer()
+    for (k, (args, out)) in enumerate(zip(cases, expected))
+        println(body, "static void search_$k(void) {\n  nuts_step_size_search_inputs in;\n  nuts_step_size_search_outputs out;")
+        println(body, "  memset(&in, 0, sizeof(in));\n  memset(&out, 0, sizeof(out));")
+        foreach(n -> assign!(body, decl, "in.rk_$n", args[n]), SEARCH_ENTRY)
+        println(body, "  int status = nuts_step_size_search(&in, &out);\n  printf(\"search $k status %d\\n\", status);")
+        foreach(n -> emit_print(body, "$k search.$n", "out.rk_result.rk_$n", out[n]), keys(out))
+        println(body, "}")
+    end
+    for (k, f) in enumerate(failures)
+        println(body, "static void refused_$k(void) {\n  nuts_step_size_search_inputs in;\n  nuts_step_size_search_outputs out;")
+        println(body, "  memset(&in, 0, sizeof(in));\n  memset(&out, 0xA5, sizeof(out));")
+        foreach(n -> assign!(body, decl, "in.rk_$n", f.args[n]), SEARCH_ENTRY)
+        println(body, "  nuts_step_size_search_outputs before = out;")
+        println(body, "  int status = nuts_step_size_search(&in, &out);")
+        println(body, "  printf(\"refused $k status %d unchanged %d\\n\", status, memcmp(&out, &before, sizeof(out)) == 0);\n}")
+    end
+    calls = vcat(["search_$k" for k in eachindex(cases)], ["refused_$k" for k in eachindex(failures)])
+    host_program(decl, String(take!(body)), calls)
+end
+
+@testset "NUTS step-size search, native" begin
+    m = search_method()
+    all_cases = search_cases()
+    entry = prepare(RKM._nuts_step_size_search_cpp_spec(m; all_cases[1]...); want=:result)
+    for args in all_cases
+        got = search_native(m, args)
+        @test keys(got) == nuts_step_size_search_outputs(m)
+        want = search_reference(args)
+        @test all(k -> isequal(got[k], want[k]), keys(want))
+        e = entry(map(n -> args[n], SEARCH_ENTRY)...)
+        @test all(k -> isequal(e[k], got[k]), keys(got))
+    end
+    # Both directions and both endings occur.
+    outcomes = map(args -> search_reference(args), all_cases)
+    @test any(o -> o.crossed && o.step_size > 0.1, outcomes) && any(o -> o.crossed && o.step_size < 20, outcomes)
+    @test count(o -> !o.crossed, outcomes) == 2
+    for f in search_failures(all_cases[2])
+        @test_throws f.exception entry(map(n -> f.args[n], SEARCH_ENTRY)...)
+    end
+end
+
+@testset "NUTS step-size search, compiled" begin
+    m = search_method()
+    all_cases = search_cases()
+    expected = map(args -> search_native(m, args), all_cases)
+    exemplar = search_case(Xoshiro(1), 2)
+    source = nuts_step_size_search_cpp_source(m; exemplar...)
+    header = nuts_step_size_search_cpp_header(m; exemplar...)
+    @test source == nuts_step_size_search_cpp_source(m; search_case(Xoshiro(2), 7; max_iterations=3)...)
+    broken = search_failures(all_cases[2])
+    lines = output_lines(compile_and_run(source, header, search_host_source(all_cases, expected; failures=broken)))
+    for (k, (args, out)) in enumerate(zip(all_cases, expected))
+        @test lines[("search", "$k")] == "status 0"
+        exact = length(args.position) == 1
+        for n in keys(out)
+            if out[n] isa NamedTuple
+                foreach(f -> @test(agrees(split(lines[("$k", "search.$n.$f")]), out[n][f], exact)), keys(out[n]))
+            else
+                @test agrees(split(lines[("$k", "search.$n")]), out[n], exact)
+            end
+        end
+    end
+    for k in eachindex(broken)
+        @test lines[("refused", "$k")] == "status 1 unchanged 1"
     end
 end
 end

@@ -23,6 +23,18 @@ this file. An entry that breaks something a dependant relies on says
   `int nuts_segment(const nuts_segment_inputs*, nuts_segment_outputs*)`,
   which returns the trace and the state to continue from. A second call from
   that state continues the run exactly.
+- Emit the initial step-size search. New exports:
+  `nuts_step_size_search_method(; value_and_gradient, step_size_start)` is
+  `warmuphmc_method`'s search (DynamicHMC's `InitialStepsizeSearch`) from a
+  supplied momentum of standard normals, returning the step size, the step-size
+  rule's starting state, whether it crossed, and its iterations;
+  `nuts_step_size_search_inputs`, `nuts_step_size_search_outputs` and
+  `nuts_step_size_search_prototypes` run it natively;
+  `nuts_step_size_search_cpp_source` and `nuts_step_size_search_cpp_header`
+  emit `int nuts_step_size_search(...)`. `dual_averaging_settings` holds dual
+  averaging's settings as one record and `dual_averaging_start` starts the
+  state from a step size as a `PureKernel`; `dual_averaging_state` builds the
+  same state natively.
 - `resolved_kernel` writes an input array in place when the program reads and
   writes it only through indexed storage (one copy at entry) instead of
   copying it at every write. The NUTS transition's peak memory at d = 100 and
