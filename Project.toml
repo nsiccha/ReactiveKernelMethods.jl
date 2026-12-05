@@ -1,7 +1,7 @@
 name = "ReactiveKernelMethods"
 uuid = "5337a054-8c84-4baa-b1c0-323172177eff"
 authors = ["Nikolas Siccha <nikolassiccha@gmail.com>"]
-version = "0.1.35"
+version = "0.1.36"
 
 [deps]
 LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
@@ -18,7 +18,10 @@ Treebars = "e1e568c4-3a56-40a4-95fa-9b9c6c16fccb"
 LogExpFunctions = {url = "https://github.com/nsiccha/LogExpFunctions.jl.git", rev = "e6105c2f6238776e6e78883deea2820479eb267b"}
 MutatingFunctions = {url = "https://github.com/nsiccha/MutatingFunctions.jl.git", rev = "0a288a655832b7cd8fe45907cd5af6c8ba92c743"}
 ReactiveKernels = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "fca43399de270e01a4e79b6fdb7475e6df2d561c"}
-SpecialFunctions = {url = "https://github.com/nsiccha/SpecialFunctions.jl.git", rev = "34ca7f6c7fd3698bd5db1642f9435124ea8996a1"}
+# BayesianRegressionModels and its pinned Distributions fork declare this as
+# `rev = "dogfood"`. A consumer's resolver reads every table, so this one must
+# name the same url and rev, or it stops with `[sources] conflict`.
+SpecialFunctions = {url = "https://github.com/nsiccha/SpecialFunctions.jl.git", rev = "dogfood"}
 Treebars = {url = "https://github.com/nsiccha/Treebars.jl", rev = "ca6bc934c109ce6329a39cbaff99ec6e434e92ea"}
 
 [compat]
