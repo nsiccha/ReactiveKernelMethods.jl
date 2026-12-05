@@ -21,10 +21,14 @@ not written again for the C target.
   `int name(const name_inputs*, name_outputs*)` with fields `rk_<input>` and
   `rk_result.rk_<state>`. `cpp_header(program, prototypes; ...)` returns the C
   declarations. Compile C callers against that header; do not flatten state.
-- Indexed storage lowers to explicit checks and call-owned copies: a vector
-  entry, or a matrix row/column (NUTS checkpoint banks). An index outside the
+- Indexed storage lowers to explicit checks: a vector entry, or a matrix
+  row/column (NUTS checkpoint banks, a segment's trace). An index outside the
   axis is `ArgumentError`, status 1. A replacement of the wrong length is
-  `DimensionMismatch`, also status 1.
+  `DimensionMismatch`, also status 1. An input array that the program reads
+  and writes only through indexed storage, each write replacing it with its
+  own updated value, is copied once at entry and then written in place, as
+  native Julia reuses it (`reuse_first`); any other written array is copied
+  at each write.
 - Runtime-cache flags become `false` entry values. Placeholders are zero-valued
   and are always written before they are read.
 - `MappedKernel` still refuses emission.
@@ -40,6 +44,24 @@ be closed over RK graphs: a `PureKernel` target and
 `nuts_randomness(:injected_graph)`. The latter reads the supplied
 `(momentum, directions, leaf uniforms, doubling uniforms)` tuple exactly like
 `:injected`, but as `PureKernel`s rather than native functions.
+
+`nuts_segment_cpp_source(method; prototypes...)` and `nuts_segment_cpp_header`
+emit `int nuts_segment(const nuts_segment_inputs*, nuts_segment_outputs*)`
+for a `nuts_segment_method`: `n_transitions` transitions of the diagonal-metric
+transition in one call, with the step size adapted between transitions by a
+replaceable `PureKernel` rule. The first rule is `dual_averaging_rule()`, the
+dual averaging of `warmuphmc_method`, whose state `dual_averaging_state(step;
+limit, ...)` builds. The entry takes the state (`position`, `logdensity`,
+`gradient`, `step_size`, `adaptation`), `inverse_mass`, `control`,
+`n_transitions`, `max_depth`, `divergence_threshold` and `variates`: four
+tapes with one column per transition, standard normals (`d` rows), doubling
+directions (at least `max_depth` rows), leaf uniforms (at least
+2^`max_depth` − 1 rows) and doubling uniforms (at least `max_depth` rows).
+Transition t's momentum is `normals[:, t] ./ sqrt.(inverse_mass)`. It returns
+`positions` (`d` × n), `logdensities`, `acceptance_rates`, `depths`,
+`gradient_counts`, `divergences` and the state to continue from. Called
+again from that state with the tapes' next columns, it continues the run
+exactly.
 
 The producer path is emitted portable C++17, then LLVM, then the RK-owned
 `benchmark/cpp_export/export.py`/LLVM-CBE driver. The final package contains
@@ -60,6 +82,9 @@ print byte-identical output for all four variants.
 | `test/resolved_kernel.jl` | 103/103 (56 + 34 + 2 + 11; the last 11: compiled C11 record/storage caller, status 1 and 6, outputs unchanged on failure) |
 | `test/nuts_cpp.jl`, native | 57/57 for each of DynamicHMC/BlackJAX × diagonal/dense: 12 synthetic cases (d = 1, 3, 5; depth limits 0, 1, 4, 7) where the lowered recipe and the portable entry equal `run_resolved` bitwise and graph randomness equals `:injected`, plus the 9 entry shape errors |
 | `test/nuts_cpp.jl`, compiled | 252/252 per variant. Every call returns status 0. Statuses, counts, flags and lengths equal native exactly; floats are bitwise at d = 1 and within 1e-12 relative otherwise (native `dot` and `m * v` call BLAS, RK sums in index order). The 9 shape errors return status 1 and the 2 short output buffers status 6, with the output record and every buffer unchanged |
+| `test/nuts_segment.jl`, native | 71/71 for each of DynamicHMC/BlackJAX (diagonal metric): 12 cases (d = 1, 3, 5; depth limits 0, 1, 4, 7; (n, dual-averaging limit) = (0, 50), (1, 50), (2, 50), (5, 3), (8, 2)) where the segment equals the single transition, run once per column, followed by dual averaging written in Julia, bitwise; a run split into two calls equals the whole; and the portable entry run natively equals both. Plus the entry's shape errors |
+| `test/nuts_segment.jl`, compiled | 554/554 per rule. A C11 host calls the emitted C++ once per case, then as two calls, the second continuing in C from the first's returned state and the tapes' later columns. Statuses, counts and flags equal native exactly; floats are bitwise at d = 1 and within 1e-12 relative otherwise; the split run equals the whole byte for byte. Shape errors return status 1, short buffers status 6, with every output unchanged |
+| `segment_cbe.jl` | For both rules, `kernel.h` is byte-identical to `nuts_segment_cpp_header`. `kernel.c` builds with a C compiler alone and needs only `calloc exp free log1p malloc memset pow sqrt __stack_chk_fail`. The C program prints the C++ build's 625 lines byte for byte |
 | `nuts_cbe.jl` | For all four variants, `export.py` (LLVM 21, Enzyme plugin `8778f07b`, llvm-cbe `0ed9e679`) gives a `kernel.h` byte-identical to `nuts_cpp_header`. A C compiler alone (`-std=c11`) builds `kernel.c`, which needs only `calloc exp free log1p malloc __stack_chk_fail`. The C program prints the C++ build's 251 lines byte for byte |
 
 The run log, environment and per-variant plain-C bundles are retained on
@@ -87,17 +112,39 @@ states. Peak bytes of the DynamicHMC diagonal transition:
 | 5 | 0.1.536 | 3,080 | 5,808 | 7,248 | 8,688 |
 | 100 | 0.1.535 | 49,776 | 400,800 | 3,961,536 | 38,866,800 |
 | 100 | 0.1.536 | 44,880 | 92,448 | 121,248 | 150,048 |
+| 5 | 0.1.536, in place | 3,080 | 5,144 | 5,864 | 6,584 |
+| 100 | 0.1.536, in place | 44,880 | 78,864 | 93,264 | 107,664 |
 
 From depth 4 on, each extra level adds exactly 12 position-length vectors
 under DynamicHMC and 8 under BlackJAX, diagonal and dense alike, so peak
-memory is linear in depth, not in leaves. Every call returns status 0 and
+memory is linear in depth, not in leaves. Writing the checkpoint banks in
+place (the rows "in place", DynamicHMC diagonal) halves that to 6 vectors per
+level and removes 15% of the allocations; outputs are byte-identical. Every call returns status 0 and
 leaves no live allocation. On the twelve deterministic cases (DynamicHMC
 diagonal) the peak at depth 3 falls by more than half (d = 5: 16,344 to
 7,248 bytes), with identical outputs. Allocation counts are unchanged, 34
 (BlackJAX diagonal) to 40 per leaf: reusing freed storage is RK's parked
 follow-up. Probe sources and
 outputs are in `rk536-loopfree-20261205/depth/` (sweep) and `probe/` (twelve
-cases); the RK 0.1.535 probe is `rk535-alloc-probe-20261205/`.
+cases); the RK 0.1.535 probe is `rk535-alloc-probe-20261205/`, the in-place
+sweep `segment-20261205/depth-transition/`.
+
+A segment's peak does not grow with n beyond its outputs. With d = 100, depth
+limit 6 and a step size of 1e-3 (every tree full, 63 gradients per
+transition), one call's peak is:
+
+| rule | n = 1 | 10 | 100 | 400 |
+| --- | ---: | ---: | ---: | ---: |
+| DynamicHMC | 91,138 | 110,212 | 308,460 | 1,058,160 |
+| BlackJAX | 76,610 | 94,868 | 296,380 | 1,046,080 |
+
+From n = 100 on, each transition adds exactly 2,499 bytes under DynamicHMC,
+three times its 833 bytes of output (the position column, four 8-byte
+entries, the divergence flag): the entry's zero-filled trace, the copy the
+program writes in place, and the record ABI's staging of the result before
+it is copied into the caller's buffers. The tree workspace stays fixed. The
+probe is in `segment-20261205/memory/`, the plain-C bundles in
+`segment-20261205/cbe/`.
 
 ## Initialization and warm-up dependency plan
 
@@ -130,11 +177,12 @@ nested experiment as a production initializer.
 
 1. Resolve an environment that develops this checkout with the RK revision
    in `test/Project.toml`'s `[sources]`.
-2. In one fresh process, run `test/resolved_kernel.jl` and
+2. In one fresh process, run `test/resolved_kernel.jl`,
    `benchmark/c_emission/nuts_cbe.jl` (which includes `test/nuts_cpp.jl`; its
-   toolchain variables are documented in the script). `test/runtests.jl`
-   includes both test files; only `nuts_cbe.jl` needs the LLVM/Enzyme/CBE
-   toolchain.
+   toolchain variables are documented in the script) and
+   `benchmark/c_emission/segment_cbe.jl` (which includes
+   `test/nuts_segment.jl`). `test/runtests.jl` includes the three test files;
+   only the two scripts need the LLVM/Enzyme/CBE toolchain.
 
 Do not silence the rejection guard or replace failed calls with handwritten
 sampler arithmetic.

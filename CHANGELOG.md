@@ -9,6 +9,27 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.39
+
+- Emit a resumable segment of NUTS transitions with step-size adaptation.
+  New exports: `nuts_segment_method(; value_and_gradient, rule,
+  step_size_rule)` runs `n_transitions` transitions of the diagonal-metric
+  NUTS from a state and caller-supplied variates, and adapts the step size
+  between transitions through a replaceable `PureKernel` rule;
+  `dual_averaging_rule` and `dual_averaging_state` give `warmuphmc_method`'s
+  dual averaging as such a rule; `nuts_segment_inputs`,
+  `nuts_segment_outputs` and `nuts_segment_prototypes` run it natively;
+  `nuts_segment_cpp_source` and `nuts_segment_cpp_header` emit
+  `int nuts_segment(const nuts_segment_inputs*, nuts_segment_outputs*)`,
+  which returns the trace and the state to continue from. A second call from
+  that state continues the run exactly.
+- `resolved_kernel` writes an input array in place when the program reads and
+  writes it only through indexed storage (one copy at entry) instead of
+  copying it at every write. The NUTS transition's peak memory at d = 100 and
+  depth 10 falls from 150 KB to 108 KB; emitted results are byte-identical.
+  Its checks of rank-1 indexed storage use `length`, which RK's portable C++
+  translates.
+
 ## 0.1.38
 
 - Require ReactiveKernels 0.1.536, whose portable C++ loops free each
