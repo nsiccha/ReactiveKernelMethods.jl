@@ -9,6 +9,16 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.36
+
+- Declare SpecialFunctions in `[sources]` at the fork's `dogfood` branch
+  instead of its commit `34ca7f6c`, matching BayesianRegressionModels 0.2.497
+  and its pinned Distributions fork. A package depending on
+  ReactiveKernelMethods now resolves without choosing SpecialFunctions' source
+  itself. The resolved code is unchanged today: `dogfood` points at
+  `34ca7f6c`. The in-repository test, docs and benchmark environments keep that
+  exact commit.
+
 ## 0.1.35
 
 - PythonCall setup disables Python bytecode writes before importing bundled
