@@ -285,7 +285,10 @@ no output. `resolved_kernel(program, prototypes)` re-expresses any
 `resolve_method` result as one RK `KernelSpec`; `cpp_source` and `cpp_header`
 emit it the same way. RK's `benchmark/cpp_export/export.py` lowers the C++ to
 plain C11; [benchmark/c_emission](benchmark/c_emission/README.md) drives and
-checks that path. Initialization and warm-up are not emitted yet.
+checks that path. Initialization and warm-up are not emitted yet. Peak memory
+of one call currently grows with the trajectory length, because RK's portable
+runtime frees an entry's arrays only when it returns (RK snag
+`portable-c-loop-240ca0ed`).
 
 ## Centring primitives
 

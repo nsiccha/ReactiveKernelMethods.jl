@@ -66,6 +66,13 @@ The RK 0.1.525 discovery run that routed around the two defects is beside it
 in `rk525-probe-20261205/`; the landed run reproduces its results without
 the overrides.
 
+**Memory.** Counting `malloc`/`free` around the same twelve compiled cases
+shows about 41 allocations and about 40 position-length vectors per visited
+leaf, all held until the call returns: RK's portable runtime releases an
+entry's arrays only at return. An RK-only `@kernel` loop shows the same
+growth (RK snag `portable-c-loop-240ca0ed`; probe in
+`rk535-alloc-probe-20261205/` beside the run above).
+
 ## Initialization and warm-up dependency plan
 
 The 3 December user decisions `0on8v0h` and `09evgbt` distinguish two tasks.
