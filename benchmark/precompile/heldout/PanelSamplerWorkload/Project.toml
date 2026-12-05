@@ -29,7 +29,7 @@ BayesianRegressionModels = "0.2.478"
 CategoricalArrays = "1.1.1"
 DifferentiationInterface = "0.7.22"
 Distributions = "0.25.136"
-Enzyme = "0.13.221"
+Enzyme = "0.13.222"
 JSON = "1.13.4"
 LogDensityProblems = "2.2.1"
 Pathfinder = "0.10.9"
@@ -50,11 +50,11 @@ rev = "b084d1588ddcce03f71e8639cb7aa3480be102d1"
 
 [sources.Enzyme]
 url = "https://github.com/nsiccha/Enzyme.jl"
-rev = "ce5987d6c4b8c1216bf3006f1478993b7dbb7a8d"
+rev = "fca125e295ceda35b2d7938128a0284fdc685a7a"
 
 [sources.EnzymeCore]
 url = "https://github.com/nsiccha/Enzyme.jl"
-rev = "ce5987d6c4b8c1216bf3006f1478993b7dbb7a8d"
+rev = "fca125e295ceda35b2d7938128a0284fdc685a7a"
 subdir = "lib/EnzymeCore"
 
 # Keep published numerical repairs explicit in this consumer environment.
