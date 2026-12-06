@@ -70,56 +70,113 @@ function _flow!(flows, graph, node)
     flows[node] = _value_flow(graph, node, flows)
 end
 
+function _is_dead_literal_compute(g, x::ResolvedCompute, live)
+    x.quantity in live && return false
+    q = g.quantities[g.index[x.quantity]]
+    q.kernel isa PureKernel && isempty(q.dependencies) || return false
+    recipes = q.kernel.spec.graph.recipes
+    length(recipes) == 1 && only(recipes).source isa Union{Bool,Number}
+end
+
 _ordered_values(g, names) = Tuple(sort!(collect(names); by=n -> g.index[n]))
-_live_node(g, node, live, flows) = node
+_live_node(g, node, live, flows, changed) = node
 
-function _live_node(g, x::ResolvedSequence, live, flows)
-    result = similar(x.instructions)
-    for i in reverse(eachindex(result))
+function _live_node(g, x::ResolvedSequence, live, flows, changed)
+    kept = ResolvedInstruction[]
+    for i in reverse(eachindex(x.instructions))
         node = x.instructions[i]
-        result[i] = _live_node(g, node, live, flows)
-        live = _live_in(flows[node], live)
+        if (node isa ResolvedConst || node isa ResolvedPlaceholder) && node.destination ∉ live
+            changed[] = true
+            continue
+        elseif node isa ResolvedCompute && _is_dead_literal_compute(g, node, live)
+            changed[] = true
+            continue
+        elseif node isa ResolvedPublish
+            lanes = [k for k in eachindex(node.destinations)
+                     if node.destinations[k] in live && node.destinations[k] !== node.sources[k]]
+            if length(lanes) != length(node.destinations)
+                changed[] = true
+            end
+            if isempty(lanes)
+                continue
+            end
+            pruned = length(lanes) == length(node.destinations) ? node :
+                ResolvedPublish(Tuple(node.destinations[lanes]), Tuple(node.sources[lanes]))
+            push!(kept, pruned)
+            live = union(Set{Symbol}(pruned.sources), setdiff(live, pruned.destinations))
+            continue
+        end
+        rewritten = _live_node(g, node, live, flows, changed)
+        if rewritten isa ResolvedIf && isempty(rewritten.merged) &&
+                isempty(rewritten.yes.instructions) && isempty(rewritten.no.instructions)
+            changed[] = true
+            continue
+        end
+        push!(kept, rewritten)
+        live = _live_in(_flow!(flows, g, rewritten), live)
     end
-    ResolvedSequence(result)
+    reverse!(kept)
+    ResolvedSequence(kept)
 end
 
-function _live_node(g, x::ResolvedIf, live, flows)
-    merged = intersect(flows[x].writes, live)
-    ResolvedIf(x.condition, _live_node(g, x.yes, live, flows), _live_node(g, x.no, live, flows),
-        _ordered_values(g, merged))
+function _live_node(g, x::ResolvedIf, live, flows, changed)
+    yes = _live_node(g, x.yes, live, flows, changed)
+    no = _live_node(g, x.no, live, flows, changed)
+    writes = union(_flow!(flows, g, yes).writes, _flow!(flows, g, no).writes)
+    merged = _ordered_values(g, intersect(writes, live))
+    merged != x.merged && (changed[] = true)
+    ResolvedIf(x.condition, yes, no, merged)
 end
 
-function _live_node(g, x::ResolvedRepeat, live, flows)
+function _live_node(g, x::ResolvedRepeat, live, flows, changed)
     # The bound itself is captured once; only ordinary reads of that name
     # in the body or on exit can make it part of the carry.
     index = x.index === nothing ? () : (x.index,)
     head = union(live, setdiff(flows[x.body].uses, index))
-    ResolvedRepeat(x.count, x.index, _live_node(g, x.body, head, flows),
-        _ordered_values(g, intersect(flows[x].writes, head)))
+    body = _live_node(g, x.body, head, flows, changed)
+    carried = _ordered_values(g, intersect(union(_flow!(flows, g, body).writes, index), head))
+    carried != x.carried && (changed[] = true)
+    ResolvedRepeat(x.count, x.index, body, carried)
 end
 
-function _live_node(g, x::ResolvedPeelRepeat, live, flows)
+function _live_node(g, x::ResolvedPeelRepeat, live, flows, changed)
     index = x.index === nothing ? () : (x.index,)
-    body = flows[x.body]
-    head = union(_live_in(flows[x.finish], live), setdiff(body.uses, index))
-    carried = _ordered_values(g, intersect(union(body.writes, index), head))
-    merged = _ordered_values(g, intersect(flows[x].writes, live))
-    ResolvedPeelRepeat(x.count, x.index, _live_node(g, x.first, head, flows),
-        _live_node(g, x.body, head, flows), carried, _live_node(g, x.empty, live, flows),
-        _live_node(g, x.finish, live, flows), merged)
+    finish = _live_node(g, x.finish, live, flows, changed)
+    finish_flow = _flow!(flows, g, finish)
+    head = union(_live_in(finish_flow, live), setdiff(flows[x.body].uses, index))
+    body = _live_node(g, x.body, head, flows, changed)
+    body_flow = _flow!(flows, g, body)
+    first_arm = _live_node(g, x.first, head, flows, changed)
+    empty_arm = _live_node(g, x.empty, live, flows, changed)
+    carried = _ordered_values(g, intersect(union(body_flow.writes, index), head))
+    all_writes = union(_flow!(flows, g, first_arm).writes, body_flow.writes, index,
+        finish_flow.writes, _flow!(flows, g, empty_arm).writes)
+    merged = _ordered_values(g, intersect(all_writes, live))
+    (carried != x.carried || merged != x.merged) && (changed[] = true)
+    ResolvedPeelRepeat(x.count, x.index, first_arm, body, carried, empty_arm, finish, merged)
 end
 
-function _live_node(g, x::ResolvedWhile, live, flows)
+function _live_node(g, x::ResolvedWhile, live, flows, changed)
     head = _live_in(flows[x], live)
     tested = union(live, (x.condition,), _live_in(flows[x.body], head))
     # A tuple-carry emitter runs the test once before the loop, then after
     # each body. Carry both the inputs to the next test and its live results.
-    ResolvedWhile(_live_node(g, x.test, tested, flows), x.condition, _live_node(g, x.body, head, flows),
-        _ordered_values(g, intersect(flows[x].writes, union(tested, head))))
+    test = _live_node(g, x.test, tested, flows, changed)
+    body = _live_node(g, x.body, head, flows, changed)
+    writes = union(_flow!(flows, g, test).writes, _flow!(flows, g, body).writes)
+    carried = _ordered_values(g, intersect(writes, union(tested, head)))
+    carried != x.carried && (changed[] = true)
+    ResolvedWhile(test, x.condition, body, carried)
 end
 
 function _resolve_liveness(g, body, outputs)
-    flows = IdDict{ResolvedInstruction,_ValueFlow}()
-    _flow!(flows, g, body)
-    _live_node(g, body, Set{Symbol}(outputs), flows)
+    target = Set{Symbol}(outputs)
+    while true
+        changed = Ref(false)
+        flows = IdDict{ResolvedInstruction,_ValueFlow}()
+        _flow!(flows, g, body)
+        next = _live_node(g, body, target, flows, changed)
+        changed[] || return next
+        body = next
+    end
 end

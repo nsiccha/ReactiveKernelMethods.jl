@@ -552,8 +552,10 @@ function prepare_julia(program::ResolvedMethod, prototypes::NamedTuple; gradient
     sources = Expr[]
     destinations = Expr[]
     results = Symbol[]
+    entry_flow = _flow!(IdDict{ResolvedInstruction,_ValueFlow}(), p.graph, program.body)
+    live_entry = _live_in(entry_flow, Set{Symbol}(program.outputs))
     # Explicit locals make a definition in a loop available on its exit.
-    visible = Set(_julia_value(p,n) for n in program.inputs)
+    visible = Set(_julia_value(p,n) for n in program.inputs if n in live_entry)
     nested = Set{Symbol}()
     _julia_assigned!(visible,nested,body)
     declarations = [_julia_value(p,q.name) for q in p.graph.quantities if
@@ -563,11 +565,13 @@ function prepare_julia(program::ResolvedMethod, prototypes::NamedTuple; gradient
         value = _julia_value(p, name)
         arg = :(args[$i])
         push!(setup, :(_julia_check(ws.inputs[$i], $arg, false)))
-        if name in p.kernel_inputs
-            bank = _julia_bank!(p, name, false)
-            push!(input_loads, :($value = _julia_argument!($bank, $arg)))
-        else
-            push!(input_loads, :($value = $arg))
+        if name in live_entry
+            if name in p.kernel_inputs
+                bank = _julia_bank!(p, name, false)
+                push!(input_loads, :($value = _julia_argument!($bank, $arg)))
+            else
+                push!(input_loads, :($value = $arg))
+            end
         end
         _julia_array_refs!(sources, prototypes[name], arg)
     end
