@@ -102,6 +102,37 @@ The producer path is emitted portable C++17, then LLVM, then the RK-owned
 compiled C and its license/provenance records. Installed binary use loads no
 Julia, Python, Stan or compiler.
 
+## Evidence at RK 0.1.553 (`cb85d7d9589e02db48f67fb18518a0e30660def1`)
+
+The checks ran with Julia 1.10.12 on gordito, at commit `cecffef`, in one
+fresh process whose environment develops this checkout and RK `cb85d7d9`
+(0.1.553): every file of `test/runtests.jl` once, `test/nuts_cpp.jl` and
+`test/nuts_segment.jl` through the two plain-C scripts that include them.
+13,398 of 13,399 tests pass. The one failure is `test/reader.jl`'s Python
+half: `reader.py` imports `treebars`, which Python finds only when
+Treebars.jl's `python` directory is on `PYTHONPATH` (`No module named
+'treebars'`); with that directory on `PYTHONPATH`, `reader.jl` passes 10/10
+at the same commit. The Gaussian checks give the results of the RK 0.1.543
+run (its table below), with one more check per compiled transition variant
+(253 each): that only the AD target's source calls Enzyme.
+
+The AD target (`test/ad_target.jl`, a product of Student-t densities whose
+gradient `ad_value_and_gradient_kernel` takes) is compiled through static
+Enzyme: clang++ and opt from LLVM 21.1.8 with the libEnzyme `a17a6bea`
+plugin that ReactiveKernels 0.1.553's acceptance used (`RKM_ENZYME_PLUGIN`).
+
+| Check | Result |
+| --- | --- |
+| `test/nuts_cpp.jl`, AD target, native | 59/59 for each of DynamicHMC diagonal and BlackJAX dense: the 57 checks of a Gaussian variant plus the model's two failures through the portable entry (an index out of range, `BoundsError`; the log of a negative number, `DomainError`). The value and gradient equal the closed form within 1e-14 and 1e-13 relative (6/6) |
+| `test/nuts_cpp.jl`, AD target, compiled | 255/255 per variant. Every case returns status 0, counts and flags equal native exactly, floats agree within 1e-12 relative. The model's index out of range returns status 3 and the log of a negative number status 4, with the output record and every buffer unchanged |
+| `test/nuts_segment.jl`, AD target | 577/577 per rule: the portable entry run natively equals the resolved segment bitwise; compiled, every case as one call and as two calls continued in C returns status 0, floats agree within 1e-12 relative, and the split run equals the whole byte for byte |
+| `nuts_cbe.jl` | Each Gaussian variant's C program prints the C++ build's 251 lines byte for byte, each AD variant's its 253. Every `kernel.h` equals `nuts_cpp_header`. The AD target's `kernel.c` builds with a C compiler alone and needs only `calloc exp free log log1p malloc memset realloc __stack_chk_fail trunc`: no Enzyme and no C++ runtime |
+| `segment_cbe.jl` | Both rules and the AD target's DynamicHMC segment print the C++ build's 661 lines byte for byte; the search its 128 and the generator its 31. Every `kernel.h` equals the emitted header. The AD segment's `kernel.c` needs only `calloc exp free log log1p malloc memset pow realloc sqrt __stack_chk_fail trunc` |
+
+The session log is retained on gordito as
+`/home/niko/scratch/kb-agent-artifacts/ReactiveKernelMethods-c-sampler-snag.portable-nuts-ta-e6ba139e/rk553/session-rkmvg.log`,
+with the plain-C bundles in `cbe-out/` beside it.
+
 ## Evidence at RK 0.1.543 (`69747e4e799c9de2ba9f6c40134819e81a76cee6`)
 
 The tests ran with Julia 1.10.12 on strato2, at commit `b1c6ffb`, in one
