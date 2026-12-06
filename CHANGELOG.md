@@ -50,8 +50,10 @@ this file. An entry that breaks something a dependant relies on says
   `int nuts_variates(const nuts_variates_inputs*, nuts_variates_outputs*)`.
 - Require ReactiveKernels 0.1.543: its counter-based draws (0.1.542), and a
   portable runtime that hands call-owned results and single-owner storage on
-  without copying them (0.1.543). Maintained environments pin ReactiveKernels
-  `69747e4e`, including its nested packages.
+  without copying them (0.1.543). A segment's peak memory now grows by one
+  copy of each transition's outputs, not three: at d = 100, 1,633 bytes per
+  transition. Maintained environments pin ReactiveKernels `69747e4e`,
+  including its nested packages.
 - `resolved_kernel` writes an input array in place when the program reads and
   writes it only through indexed storage (one copy at entry) instead of
   copying it at every write. The NUTS transition's peak memory at d = 100 and

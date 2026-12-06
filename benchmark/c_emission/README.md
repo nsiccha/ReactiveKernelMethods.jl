@@ -102,35 +102,33 @@ The producer path is emitted portable C++17, then LLVM, then the RK-owned
 compiled C and its license/provenance records. Installed binary use loads no
 Julia, Python, Stan or compiler.
 
-## Evidence at RK 0.1.536 (`4042c005e85f3f228ef3696168fe63a7481ec172`)
+## Evidence at RK 0.1.543 (`69747e4e799c9de2ba9f6c40134819e81a76cee6`)
 
-All runs used Julia 1.10.12 on gordito, in one fresh process whose
-environment develops this worktree and an exact clone of RK main `4042c005`
-(0.1.536, which contains 0.1.533's translator fixes and 0.1.536's
-loop-scoped temporaries). No override. The table's results are identical to
-the earlier run at RK 0.1.535 (`51c7f28d`): the compiled C and C++ programs
-print byte-identical output for all four variants.
+The tests ran with Julia 1.10.12 on strato2, at commit `b1c6ffb`, in one
+fresh process whose environment develops this checkout and RK main
+`69747e4e` (0.1.543), with no override. The full `test/runtests.jl` passes:
+102 testsets, 11,574 tests. The plain-C scripts need the LLVM 22 that
+llvm-cbe was built against, which only gordito has; their run there at RK
+0.1.543 is pending, and the last plain-C evidence is RK 0.1.536's, in
+`rk536-loopfree-20261205/`.
 
 | Check | Result |
 | --- | --- |
 | `test/resolved_kernel.jl` | 103/103 (56 + 34 + 2 + 11; the last 11: compiled C11 record/storage caller, status 1 and 6, outputs unchanged on failure) |
 | `test/nuts_cpp.jl`, native | 57/57 for each of DynamicHMC/BlackJAX × diagonal/dense: 12 synthetic cases (d = 1, 3, 5; depth limits 0, 1, 4, 7) where the lowered recipe and the portable entry equal `run_resolved` bitwise and graph randomness equals `:injected`, plus the 9 entry shape errors |
-| `test/nuts_cpp.jl`, compiled | 252/252 per variant. Every call returns status 0. Statuses, counts, flags and lengths equal native exactly; floats are bitwise at d = 1 and within 1e-12 relative otherwise (native `dot` and `m * v` call BLAS, RK sums in index order). The 9 shape errors return status 1 and the 2 short output buffers status 6, with the output record and every buffer unchanged |
-| `test/nuts_segment.jl`, native | 71/71 for each of DynamicHMC/BlackJAX (diagonal metric): 12 cases (d = 1, 3, 5; depth limits 0, 1, 4, 7; n = 0, 1, 2, 5, 8, the runs of 2 and 8 with adaptation already ended) where the segment equals the single transition, run once per column, followed by dual averaging written in Julia, bitwise; a run split into two calls equals the whole; and the portable entry run natively equals both. Plus the entry's shape errors |
-| `test/nuts_segment.jl`, compiled | 554/554 per rule. A C11 host calls the emitted C++ once per case, then as two calls, the second continuing in C from the first's returned state and the tapes' later columns. Statuses, counts and flags equal native exactly; floats are bitwise at d = 1 and within 1e-12 relative otherwise; the split run equals the whole byte for byte. Shape errors return status 1, short buffers status 6, with every output unchanged |
-| `test/nuts_segment.jl`, search | Native 34/34: 8 cases (d = 1, 3, 5; doubling from 1e-4 and 0.1, halving from 20; two searches stopped before crossing) where the resolved search and its portable entry run natively equal DynamicHMC's search written out in Julia bitwise, plus 8 entry errors. Compiled 129/129: every case status 0 with outputs equal to native (bitwise at d = 1, within 1e-12 relative otherwise), every error status 1 with the output record unchanged |
-| `segment_cbe.jl` | For both rules, `kernel.h` is byte-identical to `nuts_segment_cpp_header`. `kernel.c` builds with a C compiler alone and needs only `calloc exp free log1p malloc memset pow sqrt __stack_chk_fail`. The C program prints the C++ build's 625 lines byte for byte. The search's `kernel.c` needs only `calloc free log malloc sqrt __stack_chk_fail` and prints the C++ build's 128 lines byte for byte |
-| `nuts_cbe.jl` | For all four variants, `export.py` (LLVM 21, Enzyme plugin `8778f07b`, llvm-cbe `0ed9e679`) gives a `kernel.h` byte-identical to `nuts_cpp_header`. A C compiler alone (`-std=c11`) builds `kernel.c`, which needs only `calloc exp free log1p malloc __stack_chk_fail`. The C program prints the C++ build's 251 lines byte for byte |
+| `test/nuts_cpp.jl`, compiled | 252/252 per variant. Every call returns status 0. Statuses, counts, flags and lengths equal native exactly; floats agree within 1e-12 relative, at d = 1 too (native `dot` and `m * v` call BLAS where RK sums in index order, and the C library's `exp` rounds differently from Julia's in the last bit for about 1% of arguments). The 9 shape errors return status 1 and the 2 short output buffers status 6, with the output record and every buffer unchanged |
+| `test/nuts_segment.jl`, native | 71/71 for each of DynamicHMC/BlackJAX (diagonal metric): 12 cases (d = 1, 3, 5; depth limits 0, 1, 4, 7; n = 0, 1, 2, 5, 8, the runs of 2 and 8 with adaptation already ended) where the segment, its trace's positions and gradients included, equals the single transition run once per column followed by dual averaging written in Julia, bitwise; a run split into two calls equals the whole; and the portable entry run natively equals both. Plus the entry's shape errors |
+| `test/nuts_segment.jl`, compiled | 578/578 per rule. A C11 host calls the emitted C++ once per case, then as two calls, the second continuing in C from the first's returned state and the tapes' later columns. Statuses, counts and flags equal native exactly; floats agree within 1e-12 relative; the split run equals the whole byte for byte. Shape errors return status 1, short buffers status 6, with every output unchanged |
+| `test/nuts_segment.jl`, search | Native 34/34: 8 cases (d = 1, 3, 5; doubling from 1e-4 and 0.1, halving from 20; two searches stopped before crossing) where the resolved search and its portable entry run natively equal DynamicHMC's search written out in Julia bitwise, plus 8 entry errors. Compiled 129/129: every case status 0 with outputs equal to native within 1e-12 relative, every error status 1 with the output record unchanged |
+| `test/nuts_segment.jl`, variates | Native 20/20: 5 cases (seeds 20261206, −7, 11 and `typemax(Int64)`; first transitions 0 to 5; 0 to 4 transitions; d = 1 to 4; depth limits 0 to 5) equal the four tapes drawn with RK's `random_fold`, `random_normal`, `random_bool` and `random_uniform`, bitwise; a run split at a later transition equals the whole's columns; other seeds, transitions and tapes give other draws; the segment runs on them; and 5 argument errors. Compiled 31/31: every case status 0, directions and uniforms bitwise, normals within 1e-12 relative; each argument error status 1 and a short buffer status 6, outputs unchanged |
+| `segment_cbe.jl`, `nuts_cbe.jl` | Pending at RK 0.1.543 (queued on gordito) |
 
-The run log, environment and per-variant plain-C bundles are retained on
-gordito under
-`/home/niko/scratch/kb-agent-artifacts/ReactiveKernelMethods-c-sampler/rk536-loopfree-20261205/`,
-and the RK 0.1.535 run with its SHA-256 sums beside it in
-`rk535-landed-20261205/`. The full `test/runtests.jl` passes there: 94
-testsets, 10,062 tests (`runtests.log`).
-The RK 0.1.525 discovery run that routed around the two defects is beside it
-in `rk525-probe-20261205/`; the landed run reproduces its results without
-the overrides.
+The run logs are retained on gordito under
+`/home/niko/scratch/kb-agent-artifacts/ReactiveKernelMethods-c-sampler/segment-20261205/rk543/`
+(`runtests.out`, `cbe.out`, `cbe-strato2.out`). The RK 0.1.536 evidence
+this replaces is in `rk536-loopfree-20261205/`, the RK 0.1.535 run with its
+SHA-256 sums in `rk535-landed-20261205/`, and the RK 0.1.525 discovery run
+that routed around two RK defects in `rk525-probe-20261205/`.
 
 **Memory.** A `malloc`/`free` wrapper (`-Wl,--wrap=malloc -Wl,--wrap=free`;
 the emitted object calls no other allocator) measures one call's peak live
@@ -164,21 +162,26 @@ outputs are in `rk536-loopfree-20261205/depth/` (sweep) and `probe/` (twelve
 cases); the RK 0.1.535 probe is `rk535-alloc-probe-20261205/`, the in-place
 sweep `segment-20261205/depth-transition/`.
 
-A segment's peak does not grow with n beyond its outputs. With d = 100, depth
-limit 6 and a step size of 1e-3 (every tree full, 63 gradients per
-transition), one call's peak is:
+A segment's peak does not grow with n beyond one copy of its outputs. With
+d = 100, depth limit 6 and a step size of 1e-3 (every tree full, 63
+gradients per transition), one call's peak at RK 0.1.543, with `calloc`
+wrapped as well and the caller's output buffers static, is:
 
 | rule | n = 1 | 10 | 100 | 400 |
 | --- | ---: | ---: | ---: | ---: |
-| DynamicHMC | 91,138 | 110,212 | 308,460 | 1,058,160 |
-| BlackJAX | 76,610 | 94,868 | 296,380 | 1,046,080 |
+| DynamicHMC | 76,577 | 95,354 | 242,324 | 732,224 |
+| BlackJAX | 66,865 | 84,826 | 231,796 | 721,696 |
 
-From n = 100 on, each transition adds exactly 2,499 bytes under DynamicHMC,
-three times its 833 bytes of output (the position column, four 8-byte
-entries, the divergence flag): the entry's zero-filled trace, the copy the
-program writes in place, and the record ABI's staging of the result before
-it is copied into the caller's buffers. The tree workspace stays fixed. The
-probe is in `segment-20261205/memory/`, the plain-C bundles in
+From n = 100 on, each transition adds exactly 1,633 bytes under both rules:
+one copy of its output (the position and gradient columns, four 8-byte
+entries, the divergence flag). The entry fills its own trace and copies it
+into the caller's buffers once at return. At RK 0.1.536, before `gradients`
+joined the trace, each transition cost 2,499 bytes, three copies of its 833
+bytes of output. RK 0.1.543 removed the other two: the copy the program
+wrote in place, and the record ABI's staging of the result. The tree
+workspace stays fixed. Every call returns status 0 and leaves no live
+allocation. The probe is in `segment-20261205/memory/`, its RK 0.1.543 run
+in `segment-20261205/rk543/cbe-strato2.out`, and the plain-C bundles in
 `segment-20261205/cbe/`.
 
 ## Initialization and warm-up dependency plan
@@ -216,11 +219,12 @@ nested experiment as a production initializer.
 1. Resolve an environment that develops this checkout with the RK revision
    in `test/Project.toml`'s `[sources]`.
 2. In one fresh process, run `test/resolved_kernel.jl`,
-   `benchmark/c_emission/nuts_cbe.jl` (which includes `test/nuts_cpp.jl`; its
-   toolchain variables are documented in the script) and
+   `benchmark/c_emission/nuts_cbe.jl` (which includes `test/nuts_cpp.jl`) and
    `benchmark/c_emission/segment_cbe.jl` (which includes
    `test/nuts_segment.jl`). `test/runtests.jl` includes the three test files;
-   only the two scripts need the LLVM/Enzyme/CBE toolchain.
+   only the two scripts need the LLVM/Enzyme/CBE toolchain, whose variables
+   `cbe_bundle.jl` documents. llvm-cbe needs the LLVM it was built against:
+   on 6 December only gordito had LLVM 22.
 
 Do not silence the rejection guard or replace failed calls with handwritten
 sampler arithmetic.
