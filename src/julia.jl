@@ -190,6 +190,63 @@ _julia_copy_row!(dst, src) = copyto!(dst, src)
 _julia_copy_row!(dst::StridedVector{T}, src::StridedVector{T}) where T =
     _julia_copy_vector!(dst, src)
 
+function _julia_gather_last!(dst::Array{T,N}, a::AbstractArray{T,N}, index::AbstractVector{<:Integer}) where {T,N}
+    Base.front(axes(dst)) == Base.front(axes(a)) && axes(dst, N) == axes(index, 1) ||
+        throw(DimensionMismatch("Julia last-axis gather result axes"))
+    ax_last = axes(a, N)
+    for k in eachindex(index)
+        checkbounds(Bool, ax_last, index[k]) || throw(BoundsError(a, index[k]))
+    end
+    stride = prod(Base.front(size(dst)))
+    stride == 0 && return dst
+    a_first = first(ax_last)
+    i_first = firstindex(index)
+    if a isa Array{T,N} && isbitstype(T)
+        @inbounds for k in eachindex(index)
+            u = Int(index[k]) - a_first
+            d_off = (k - i_first) * stride + 1
+            unsafe_copyto!(dst, d_off, a, u * stride + 1, stride)
+        end
+    else
+        @inbounds for (d_k, k) in enumerate(eachindex(index))
+            copyto!(selectdim(dst, N, d_k), selectdim(a, N, Int(index[k])))
+        end
+    end
+    dst
+end
+
+function _julia_scatter_last!(dst::Array{T,N}, a::AbstractArray{T,N},
+        index::AbstractVector{<:Integer}, mask::AbstractVector{Bool}, values::AbstractArray{T,N}) where {T,N}
+    axes(dst) == axes(a) && axes(index, 1) == axes(mask, 1) == axes(values, N) &&
+        Base.front(axes(values)) == Base.front(axes(a)) ||
+        throw(DimensionMismatch("Julia last-axis scatter result axes"))
+    ax_last = axes(a, N)
+    for k in eachindex(index)
+        checkbounds(Bool, ax_last, index[k]) || throw(BoundsError(a, index[k]))
+    end
+    dst === a || copyto!(dst, a)
+    stride = prod(Base.front(size(dst)))
+    stride == 0 && return dst
+    a_first = first(ax_last)
+    v_first = first(axes(values, N))
+    if values isa Array{T,N} && isbitstype(T)
+        @inbounds for k in eachindex(index, mask)
+            if mask[k]
+                u = Int(index[k]) - a_first
+                v_off = (k - v_first) * stride + 1
+                unsafe_copyto!(dst, u * stride + 1, values, v_off, stride)
+            end
+        end
+    else
+        @inbounds for (v_k, k) in enumerate(eachindex(index, mask))
+            if mask[k]
+                copyto!(selectdim(dst, N, Int(index[k])), selectdim(values, N, v_k))
+            end
+        end
+    end
+    dst
+end
+
 _julia_store!(b::NTuple{N,Any}, v::NTuple{N,Any}) where N = map(_julia_store!, b, v)
 _julia_store!(b::NamedTuple{K}, v::NamedTuple{K}) where K = NamedTuple{K}(_julia_store!(values(b), values(v)))
 _julia_store!(::_JuliaProduct, v) = throw(ArgumentError("Julia transition result tuple does not match its prototype"))

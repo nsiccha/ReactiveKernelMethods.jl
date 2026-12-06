@@ -164,6 +164,11 @@ function _julia_unwrap_source(@nospecialize(callable))
     cap_sym, src.captures, formals, body
 end
 
+function _julia_is_colon(x, @nospecialize(k))
+    x === :(:) && return true
+    _julia_math_function(x, k) === (:)
+end
+
 function _julia_clean_stmts(args)
     [s for s in args if !(s isa LineNumberNode || Meta.isexpr(s, :meta))]
 end
@@ -256,6 +261,19 @@ function _julia_math_term(p,@nospecialize(k),x,env,temporaries,used)
             a.element === b.element && a.element <: Union{Float32,Float64} || return nothing
             out_ax = length(b.axes) == 1 ? (a.axes[1],) : (a.axes[1], b.axes[2])
             return _JuliaMathTerm((a.expression, b.expression), a.element, out_ax, :matmul)
+        elseif length(operands) >= 4
+            cache, table, src_arg = operands[1], operands[2], operands[3]
+            Meta.isexpr(cache,:ref,2) && cache.args[1] === :__caches__ || return nothing
+            marker = _julia_math_function(table,k)
+            marker isa ReactiveKernels._GatherStep || return nothing
+            a = _julia_math_term(p,k,src_arg,env,temporaries,used)
+            idx = _julia_math_term(p,k,operands[end],env,temporaries,used)
+            !isnothing(a) && !isnothing(idx) && a.kind === :array && idx.kind === :array || return nothing
+            nd = length(a.axes)
+            nd >= 1 && length(operands) == nd + 3 && length(idx.axes) == 1 && idx.element <: Integer || return nothing
+            all(c -> _julia_is_colon(c, k), operands[4:end-1]) || return nothing
+            out_ax = (Base.front(a.axes)..., idx.axes[1])
+            return _JuliaMathTerm((a.expression, idx.expression), a.element, out_ax, :gather_last)
         end
         return nothing
     end
@@ -272,7 +290,7 @@ function _julia_math_term(p,@nospecialize(k),x,env,temporaries,used)
         all(v -> v isa _JuliaReal, values(cap_val)) || return nothing
         length(sub_formals) == length(operands) || return nothing
         args = map(a -> _julia_math_term(p,k,a,env,temporaries,used), operands)
-        any(a -> isnothing(a) || a.kind === :materialize || a.kind === :matmul, args) && return nothing
+        any(a -> isnothing(a) || a.kind in (:materialize, :matmul, :gather_last), args) && return nothing
         sub_env = Dict{Symbol,_JuliaMathTerm}(zip(sub_formals, args))
         if !isempty(cap_val)
             sub_env[cap_sym] = _JuliaMathTerm(cap_sym, typeof(cap_val), nothing, :product, false, cap_val)
@@ -283,7 +301,7 @@ function _julia_math_term(p,@nospecialize(k),x,env,temporaries,used)
     args = map(a -> _julia_math_term(p,k,a,env,temporaries,used),operands)
     # A materialized intermediate belongs to the RK workspace. Leaving this
     # cut intact avoids allocating it or changing its evaluation schedule.
-    any(a -> !isnothing(a) && (a.kind === :materialize || a.kind === :matmul),args) && return nothing
+    any(a -> !isnothing(a) && a.kind in (:materialize, :matmul, :gather_last),args) && return nothing
     _julia_math_operation(p,f,args,broadcasted)
 end
 
@@ -308,6 +326,13 @@ function _julia_math(p,@nospecialize(f),inputs,dest)
         result, call = statements[1].args
         if result === only(statements[2].args) && Meta.isexpr(call,:call) && call.args[2:end] == formals
             op = _julia_math_function(first(call.args),k)
+            if op in (_svi_scatter_columns_impl, _svi_scatter_slices_impl, _svi_scatter_entries_impl) &&
+                    length(inputs) == 4 && p.prototypes[dest] isa Array
+                slots, rotations = _julia_writes!(p, (dest,), Base.tail(inputs))
+                field = _julia_value(p, dest)
+                call_expr = Expr(:call, :_julia_scatter_last!, only(slots), (_julia_value(p, n) for n in inputs)...)
+                return Expr(:block, :($field = $call_expr), rotations...)
+            end
             if op isa Function && parentmodule(op) !== Base && op !== LinearAlgebra.dot
                 mod,name = parentmodule(op),nameof(op)
                 if Base.isidentifier(String(name)) && isdefined(mod,name) && isconst(mod,name) && getglobal(mod,name) === op
@@ -398,6 +423,17 @@ function _julia_math(p,@nospecialize(f),inputs,dest)
                     end)
                 end
                 return :($field = $(_julia_math_wrap_lets(let_bindings, :(LinearAlgebra.mul!($buffer, $a_expr, $b_expr)))))
+            elseif term.kind === :gather_last && output isa Array{term.element} && axes(output) == term.axes
+                a_expr, idx_expr = term.expression
+                buffer = _julia_bank!(p, dest, false)
+                if dest in inputs
+                    spare = _julia_bank!(p, dest, true)
+                    return _julia_math_wrap_lets(let_bindings, quote
+                        $field = _julia_gather_last!($spare, $a_expr, $idx_expr)
+                        ($buffer, $spare) = ($spare, $buffer)
+                    end)
+                end
+                return :($field = $(_julia_math_wrap_lets(let_bindings, :(_julia_gather_last!($buffer, $a_expr, $idx_expr)))))
             end
             return nothing
         else

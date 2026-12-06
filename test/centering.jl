@@ -147,4 +147,16 @@ end
     v1 = [-2.0, -4.0, -99.0]
     @test invoke_kernel(g_ent, a1, idx) == a1[idx]
     @test invoke_kernel(s_ent, a1, idx, msk, v1) == [10.0, -2.0, 30.0, -4.0, 50.0]
+
+    # Native `prepare_julia` lowers last-axis gathers and masked scatters directly into workspace banks (`ws.kernels == ()`), including in-place state reuse.
+    g_m = MethodGraph([Quantity(:u), Quantity(:b), Quantity(:m), Quantity(:v), Quantity(:g)])
+    prog = RKM.ResolvedMethod(g_m, (:u, :b, :m, :v), (:g, :u), RKM.ResolvedSequence(
+        RKM.ResolvedCall((:g,), g_col, (:u, :b)),
+        RKM.ResolvedCall((:u,), s_col, (:u, :b, :m, :v))))
+    u0 = reshape(collect(1.0:15.0), 3, 5)
+    ws = prepare_julia(prog, (; u=u0, b=idx, m=msk, v=v2, g=v2))
+    @test isempty(ws.kernels)
+    got_g, got_u = transition!(ws, (similar(v2), similar(u0)), nothing, u0, idx, msk, v2)
+    @test got_g == u0[:, idx]
+    @test got_u[:, 2] == v2[:, 1] && got_u[:, 4] == v2[:, 2] && got_u[:, [1, 3, 5]] == u0[:, [1, 3, 5]]
 end
