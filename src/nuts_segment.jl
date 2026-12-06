@@ -160,6 +160,7 @@ end
             key = segment_key(variates, transition)
             step!()
             positions[:, transition] = point.position
+            gradients[:, transition] = point.gradient
             logdensities[transition] = point.logdensity
             acceptance_rates[transition] = acceptance_rate
             depths[transition] = depth
@@ -171,7 +172,7 @@ end
     end
 end
 
-const _SEGMENT_TRACE = (:positions, :logdensities, :acceptance_rates, :depths, :gradient_counts, :divergences)
+const _SEGMENT_TRACE = (:positions, :gradients, :logdensities, :acceptance_rates, :depths, :gradient_counts, :divergences)
 const _SEGMENT_STATE = (:position, :logdensity, :gradient, :step_size, :adaptation)
 const _SEGMENT_ENTRY = (:variates, :position, :logdensity, :gradient, :step_size, :inverse_mass,
     :adaptation, :control, :n_transitions, :max_depth, :divergence_threshold)
@@ -210,7 +211,7 @@ function nuts_segment_method(; value_and_gradient, rule=:dynamichmc, float_type:
         adapt_step_size=step_size_rule)
     source = _nuts_source(T, rule, :diagonal, false)
     types = (; variates=Any, adaptation=step_size_rule.types.adaptation, n_transitions=Int, transition=Int,
-        positions=Matrix{T}, logdensities=V, acceptance_rates=V, depths=Vector{Int},
+        positions=Matrix{T}, gradients=Matrix{T}, logdensities=V, acceptance_rates=V, depths=Vector{Int},
         gradient_counts=Vector{Int}, divergences=Vector{Bool})
     for (name, type) in pairs(types)
         _source_slot(source, name)
@@ -228,9 +229,9 @@ nuts_segment_inputs(method::MethodSpec; cached=true) = nuts_inputs(method; cache
 """
     nuts_segment_outputs(method)
 
-The per-transition trace (`positions`, one column per transition, then
-`logdensities`, `acceptance_rates`, `depths`, `gradient_counts` and
-`divergences`) followed by the state to continue from (`position`,
+The per-transition trace (`positions` and the log density's `gradients` there,
+one column per transition, then `logdensities`, `acceptance_rates`, `depths`,
+`gradient_counts` and `divergences`) followed by the state to continue from (`position`,
 `logdensity`, `gradient`, `step_size`, `adaptation`).
 """
 nuts_segment_outputs(::MethodSpec) = (_SEGMENT_TRACE..., _SEGMENT_STATE...)
@@ -268,7 +269,8 @@ function nuts_segment_prototypes(method::MethodSpec; variates, position, control
     key = (variates, 0)
     merge!(values, graph.implicit, pairs((; key, tree_key=key, subtree_key=(variates[3], 0, 0),
         choice_key=zero(T), variates, adaptation, n_transitions=n, transition=0,
-        positions=zeros(T, d, n), logdensities=zeros(T, n), acceptance_rates=zeros(T, n),
+        positions=zeros(T, d, n), gradients=zeros(T, d, n), logdensities=zeros(T, n),
+        acceptance_rates=zeros(T, n),
         depths=zeros(Int, n), gradient_counts=zeros(Int, n), divergences=zeros(Bool, n),
         position=convert(Vector{T}, position), control, step_size=T(step_size),
         inverse_mass=convert(Vector{T}, inverse_mass), max_depth=D,
@@ -300,7 +302,8 @@ function _nuts_segment_cpp_spec(method::MethodSpec; cached::Bool=true, bindings:
     merge!(defaults, Dict(:key => :((variates, 0)), :tree_key => :((variates, 0)),
         :subtree_key => :((variates[3], 0, 0)),
         :choice_key => zero(T), :transition => 0,
-        :positions => :(zeros($T, $d, $n)), :logdensities => :(zeros($T, $n)),
+        :positions => :(zeros($T, $d, $n)), :gradients => :(zeros($T, $d, $n)),
+        :logdensities => :(zeros($T, $n)),
         :acceptance_rates => :(zeros($T, $n)), :depths => :(zeros(Int, $n)),
         :gradient_counts => :(zeros(Int, $n)), :divergences => :(zeros(Bool, $n))))
     foreach(name -> defaults[name] = name, entry)
@@ -573,3 +576,107 @@ The C declarations for [`nuts_step_size_search_cpp_source`](@ref) with the same 
 nuts_step_size_search_cpp_header(method::MethodSpec; name=:nuts_step_size_search, kwargs...) =
     ReactiveKernels.cpp_header(_nuts_step_size_search_cpp_spec(method; kwargs...);
         want=:result, runtime=:portable, name)
+
+# ---------------------------------------------------------------- the variates from a seed
+
+# The segment's variates drawn from a seed with ReactiveKernels' counter-based
+# draws (Threefry2x32-20): transition t's tapes use keys folded from the seed
+# by tape (1 normals, 2 directions, 3 leaf uniforms, 4 doubling uniforms) and
+# then by t, each counter (the row, from 0) once. A run of transitions is the
+# same whatever calls it is split into. Transition 0 is the initial step-size
+# search's: its normals are that search's momentum.
+@traceable _variate_key(seed, tape, transition) = random_fold(random_fold(seed, tape), transition)
+@traceable function _segment_variates(seed, first_transition, n_transitions, dimension, max_depth)
+    leaves = (1 << max_depth) - 1
+    normals = zeros(dimension, n_transitions)
+    directions = fill(false, max_depth, n_transitions)
+    leaf_uniforms = zeros(leaves, n_transitions)
+    doubling_uniforms = zeros(max_depth, n_transitions)
+    for j in 1:n_transitions
+        t = first_transition + j - 1
+        normal_key = _variate_key(seed, 1, t)
+        for i in 1:dimension
+            normals[i, j] = random_normal(normal_key, i - 1)
+        end
+        direction_key = _variate_key(seed, 2, t)
+        doubling_key = _variate_key(seed, 4, t)
+        for i in 1:max_depth
+            directions[i, j] = random_bool(direction_key, i - 1)
+            doubling_uniforms[i, j] = random_uniform(doubling_key, i - 1)
+        end
+        leaf_key = _variate_key(seed, 3, t)
+        for i in 1:leaves
+            leaf_uniforms[i, j] = random_uniform(leaf_key, i - 1)
+        end
+    end
+    (normals, directions, leaf_uniforms, doubling_uniforms)
+end
+
+@kernel _nuts_variates(seed::Int64, first_transition::Int64, n_transitions::Int64, dimension::Int64,
+        max_depth::Int64) = begin
+    result = begin
+        if n_transitions < 0
+            throw(ArgumentError("n_transitions must be nonnegative"))
+        end
+        if first_transition < 0
+            throw(ArgumentError("first_transition must be nonnegative"))
+        end
+        if dimension < 1
+            throw(ArgumentError("dimension must be at least 1"))
+        end
+        if max_depth < 0 || max_depth > 62
+            throw(ArgumentError("max_depth exceeds the integer tree capacity"))
+        end
+        _segment_variates(seed, first_transition, n_transitions, dimension, max_depth)
+    end
+end
+const _NUTS_VARIATES = Ref{Any}(nothing)
+function _nuts_variates_entry()
+    entry = _NUTS_VARIATES[]
+    entry === nothing || return entry
+    _NUTS_VARIATES[] = prepare(_nuts_variates; want=:result)
+end
+
+"""
+    nuts_variates(seed, first_transition, n_transitions, dimension, max_depth)
+
+The variates of transitions `first_transition` to `first_transition +
+n_transitions - 1` of one chain, drawn from the `Int64` `seed` with
+ReactiveKernels' counter-based draws (Threefry2x32-20): the segment's
+`variates`, the tuple `(normals, directions, leaf_uniforms, doubling_uniforms)`
+of [`nuts_segment_method`](@ref), with one column per transition and
+`dimension`, `max_depth`, `2^max_depth - 1` and `max_depth` rows. Each transition's columns depend only
+on the seed and the transition's number, so a run is the same whatever calls
+it is split into. Transition 0 is reserved for the initial step-size search:
+`nuts_variates(seed, 0, 1, d, 0).normals[:, 1]` are its `normals` (see
+[`nuts_step_size_search_method`](@ref)); sampling transitions count from 1.
+Use one seed per chain. [`nuts_variates_cpp_source`](@ref) emits the same
+function.
+"""
+function nuts_variates(seed::Integer, first_transition::Integer, n_transitions::Integer,
+        dimension::Integer, max_depth::Integer)
+    _nuts_variates_entry()(Int64(seed), Int64(first_transition), Int64(n_transitions),
+        Int64(dimension), Int64(max_depth))
+end
+
+"""
+    nuts_variates_cpp_source(; name=:nuts_variates)
+
+Emit [`nuts_variates`](@ref) through RK's portable C++ record ABI: `int
+name(const name_inputs*, name_outputs*)` with inputs `rk_seed`,
+`rk_first_transition`, `rk_n_transitions`, `rk_dimension`, `rk_max_depth` and
+the four tapes, in the order and layout of the segment's `variates`, in the
+result record `rk_result` (column-major, caller-owned buffers). A negative count or first transition, a dimension below 1 or a depth
+limit outside 0 to 62 is status 1; a buffer too small for the tapes is
+status 6.
+"""
+nuts_variates_cpp_source(; name=:nuts_variates) =
+    ReactiveKernels.cpp_source(_nuts_variates; want=:result, runtime=:portable, name)
+
+"""
+    nuts_variates_cpp_header(; name=:nuts_variates)
+
+The C declarations for [`nuts_variates_cpp_source`](@ref).
+"""
+nuts_variates_cpp_header(; name=:nuts_variates) =
+    ReactiveKernels.cpp_header(_nuts_variates; want=:result, runtime=:portable, name)

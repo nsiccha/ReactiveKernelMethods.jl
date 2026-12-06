@@ -61,7 +61,7 @@ tapes with one column per transition, standard normals (`d` rows), doubling
 directions (at least `max_depth` rows), leaf uniforms (at least
 2^`max_depth` − 1 rows) and doubling uniforms (at least `max_depth` rows).
 Transition t's momentum is `normals[:, t] ./ sqrt.(inverse_mass)`. It returns
-`positions` (`d` × n), `logdensities`, `acceptance_rates`, `depths`,
+`positions` and their `gradients` (each `d` × n), `logdensities`, `acceptance_rates`, `depths`,
 `gradient_counts`, `divergences` and the state to continue from. Called
 again from that state with the tapes' next columns, it continues the run
 exactly.
@@ -79,6 +79,23 @@ at most `max_iterations` trials after the first (DynamicHMC: 0.1, log 0.8,
 400). It returns `step_size`, the rule's starting state `adaptation` (from
 `settings`, `dual_averaging_settings(...)`), `crossed` and
 `search_iterations`; a segment starts from them.
+
+`nuts_variates_cpp_source()` and `nuts_variates_cpp_header()` emit
+`int nuts_variates(const nuts_variates_inputs*, nuts_variates_outputs*)`, the
+generator of the segment's tapes: from an `Int64` `seed`, `first_transition`,
+`n_transitions`, `dimension` and `max_depth` it fills the four tapes of the
+segment's `variates` in their layout, one column per transition. It uses
+ReactiveKernels' counter-based Threefry2x32-20 draws (RK 0.1.542 and later): tape k of
+transition t reads the key `random_fold(random_fold(seed, k), t)` at counters
+0, 1, …, so a transition's columns depend only on the seed and its number and
+a run is the same whatever calls it is split into. Transition 0's normals
+are the search's momentum; sampling transitions count from 1. Use one seed
+per chain. A negative count or first transition, a dimension below 1 or a
+depth limit outside 0 to 62 is status 1; a buffer too small is status 6.
+Uniforms and directions agree with native Julia bit for bit in every build.
+Normals agree to rounding (1e-14 relative): C and C++ compilers fuse
+multiply-adds on FMA targets (arm64, x86-64 with `-march=native`) unless
+built with `-ffp-contract=off`, and AS 241's tails call `log` and `sqrt`.
 
 The producer path is emitted portable C++17, then LLVM, then the RK-owned
 `benchmark/cpp_export/export.py`/LLVM-CBE driver. The final package contains
@@ -184,9 +201,12 @@ nested experiment as a production initializer.
    available as compiler inputs. They are not evidence that the newer
    BatchedNUTS initialization/warm-up is selected or finished; that needs an
    approved, settled formulation from its experiment owner.
-4. Randomness is closed through `nuts_randomness(:injected_graph)`. No RNG
-   runs during emission, and no independent C RNG or NUTS exists. The
-   production random source and state/checkpoint acceptance remain open.
+4. The transition and the segment read supplied variates
+   (`nuts_randomness(:injected_graph)`); `nuts_variates` draws those tapes
+   from a seed with ReactiveKernels' counter-based Threefry2x32-20 (the
+   user's choice in RK decision `1f5aydo`). No RNG runs during emission, and
+   no RNG or NUTS exists here apart from RK's draws. State/checkpoint
+   acceptance remains open.
 5. Any sampler execution beyond the synthetic compiler scope requires the
    user's choice. EpiNow2:rk owns its R adapter. Publishing private generated
    source is not authorized. The parent acceptance remains open.

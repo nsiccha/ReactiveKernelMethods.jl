@@ -17,7 +17,7 @@ Treebars = "e1e568c4-3a56-40a4-95fa-9b9c6c16fccb"
 [sources]
 LogExpFunctions = {url = "https://github.com/nsiccha/LogExpFunctions.jl.git", rev = "e6105c2f6238776e6e78883deea2820479eb267b"}
 MutatingFunctions = {url = "https://github.com/nsiccha/MutatingFunctions.jl.git", rev = "0a288a655832b7cd8fe45907cd5af6c8ba92c743"}
-ReactiveKernels = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "4042c005e85f3f228ef3696168fe63a7481ec172"}
+ReactiveKernels = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "69747e4e799c9de2ba9f6c40134819e81a76cee6"}
 # BayesianRegressionModels and its pinned Distributions fork declare this as
 # `rev = "dogfood"`. A consumer's resolver reads every table, so this one must
 # name the same url and rev, or it stops with `[sources] conflict`.
@@ -30,7 +30,7 @@ LogDensityProblems = "2.2.1"
 LogExpFunctions = "1.0.6"
 MutatingFunctions = "0.1.6"
 PythonCall = "0.9.37"
-ReactiveKernels = "0.1.536"
+ReactiveKernels = "0.1.543"
 RuntimeGeneratedFunctions = "0.5.27"
 SpecialFunctions = "2.9.2"
 Treebars = "0.1.8"

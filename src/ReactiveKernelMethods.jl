@@ -9,7 +9,7 @@ import RuntimeGeneratedFunctions
 RuntimeGeneratedFunctions.init(@__MODULE__)
 import Base: isvalid, read!
 import ReactiveKernels: jax_source, cpp_source, cpp_header
-using ReactiveKernels: @traceable, prepare
+using ReactiveKernels: @traceable, prepare, random_fold, random_normal, random_uniform, random_bool
 using SpecialFunctions: besselix
 
 export Quantity, MethodGraph, MethodState, read!, assign!, isvalid,
@@ -36,7 +36,8 @@ export nuts_segment_method, nuts_segment_inputs, nuts_segment_outputs, nuts_segm
        nuts_segment_cpp_source, nuts_segment_cpp_header, dual_averaging_rule, dual_averaging_state,
     dual_averaging_settings, dual_averaging_start, nuts_step_size_search_method,
     nuts_step_size_search_inputs, nuts_step_size_search_outputs, nuts_step_size_search_prototypes,
-    nuts_step_size_search_cpp_source, nuts_step_size_search_cpp_header
+    nuts_step_size_search_cpp_source, nuts_step_size_search_cpp_header,
+    nuts_variates, nuts_variates_cpp_source, nuts_variates_cpp_header
 export WarmupHMCGPU, minibatch_svi_method, MINIBATCH_SVI_STATE, MINIBATCH_SVI_DRAWS, MINIBATCH_SVI_CONTROLS
 export warmuphmc_method, warmuphmc_prototype, warmuphmc_state, warmuphmc_state_spec, warmuphmc_carried,
        warmuphmc_randomness, warmuphmc_replay_tapes, warmuphmc_halo, warmuphmc_centering,

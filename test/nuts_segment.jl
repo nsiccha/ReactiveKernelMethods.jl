@@ -3,11 +3,12 @@
 # synthetic inputs and supplied variates only: no chain, fit or inference
 # comparison.
 module PortableNUTSSegment
-using Test, Printf, Random
+using Test, Random
 using LinearAlgebra: dot
 using ReactiveKernelMethods
-using ReactiveKernels: @kernel, prepare
+using ReactiveKernels: @kernel, prepare, random_fold, random_normal, random_uniform, random_bool
 const RKM = ReactiveKernelMethods
+include("portable_c_host.jl")
 
 # A synthetic anisotropic Gaussian; `control` holds its diagonal precision.
 @kernel segment_gaussian(position, control) = begin
@@ -64,7 +65,8 @@ function reference(rule, args)
     program = resolve_method(m; valid=nuts_inputs(m), outputs=nuts_outputs(m))
     q, lp, g, eps, a = args.position, args.logdensity, args.gradient, args.step_size, args.adaptation
     n, v = args.n_transitions, args.variates
-    trace = (positions=zeros(length(q), n), logdensities=zeros(n), acceptance_rates=zeros(n),
+    trace = (positions=zeros(length(q), n), gradients=zeros(length(q), n), logdensities=zeros(n),
+        acceptance_rates=zeros(n),
         depths=zeros(Int, n), gradient_counts=zeros(Int, n), divergences=zeros(Bool, n))
     for t in 1:n
         key = (v[1][:, t] ./ sqrt.(args.inverse_mass), v[2][:, t], v[3][:, t], v[4][:, t])
@@ -75,7 +77,7 @@ function reference(rule, args)
             divergence_threshold=args.divergence_threshold, logdensity=lp, gradient=g), (; step_size=eps))
         o = NamedTuple{nuts_outputs(m)}(run_resolved(program, map(n -> values[n], nuts_inputs(m))...))
         q, lp, g = o.position, o.logdensity, o.gradient
-        trace.positions[:, t] = q
+        trace.positions[:, t], trace.gradients[:, t] = q, g
         trace.logdensities[t], trace.acceptance_rates[t] = lp, o.acceptance_rate
         trace.depths[t], trace.gradient_counts[t], trace.divergences[t] = o.depth, o.n_states, o.diverged
         eps, a = dual_averaging(a, eps, o.acceptance_rate)
@@ -89,7 +91,7 @@ halves(args) = (h = args.n_transitions ÷ 2; n = args.n_transitions;
         position=s1.position, logdensity=s1.logdensity, gradient=s1.gradient,
         step_size=s1.step_size, adaptation=s1.adaptation))))
 
-const TRACE = (:positions, :logdensities, :acceptance_rates, :depths, :gradient_counts, :divergences)
+const TRACE = (:positions, :gradients, :logdensities, :acceptance_rates, :depths, :gradient_counts, :divergences)
 const ENTRY = (:variates, :position, :logdensity, :gradient, :step_size, :inverse_mass,
     :adaptation, :control, :n_transitions, :max_depth, :divergence_threshold)
 
@@ -117,55 +119,6 @@ function failures(a, out)
           for k in (first(arrays), last(arrays))])
 end
 
-ctype(::Type{Float64}) = "double"
-ctype(::Type{Int64}) = "int64_t"
-ctype(::Type{Bool}) = "bool"
-cvalue(x::Bool) = x ? "true" : "false"
-cvalue(x::Integer) = string(x, "LL")
-cvalue(x::AbstractFloat) = isnan(x) ? "NAN" : isinf(x) ? (x > 0 ? "INFINITY" : "-INFINITY") : @sprintf("%a", x)
-
-# Assign an input value at a C record path; arrays become static storage.
-function assign!(io, decl, path, x::AbstractArray{T}) where T
-    name = "data_$(length(decl))"
-    push!(decl, "static $(ctype(T)) $name[] = {$(join(isempty(x) ? [cvalue(zero(T))] : cvalue.(vec(x)), ", "))};")
-    println(io, "  $path.data = $name;")
-    if x isa AbstractVector
-        println(io, "  $path.length = $(length(x));")
-    else
-        println(io, "  $path.rows = $(size(x, 1));\n  $path.cols = $(size(x, 2));")
-    end
-end
-assign!(io, decl, path, x::Tuple) = foreach(i -> assign!(io, decl, "$path.item_$i", x[i]), eachindex(x))
-assign!(io, decl, path, x::NamedTuple) = foreach(k -> assign!(io, decl, "$path.rk_$k", x[k]), keys(x))
-assign!(io, decl, path, x) = println(io, "  $path = $(cvalue(x));")
-
-# Each array output gets a buffer with `spare` extra capacity (negative: too
-# short), filled with a pattern so that a failed call can be checked for writes.
-function buffers!(io, decl, path, x::AbstractArray{T}; spare=2) where T
-    name, capacity = "out_$(length(decl))", length(x) + spare
-    push!(decl, "static $(ctype(T)) $name[$(max(capacity, 1))];")
-    println(io, "  for (int64_t i = 0; i < $(max(capacity, 1)); ++i) $name[i] = ($(ctype(T)))(-(i % 5) - 1);")
-    println(io, "  $path.data = $name;\n  $path.capacity = $capacity;")
-    name
-end
-buffers!(io, decl, path, x; spare=2) = nothing
-
-printer(T) = T <: AbstractFloat ? "print_double" : T === Bool ? "print_bool" : "print_int"
-function emit_print(io, label, path, x::AbstractMatrix{T}) where T
-    println(io, "  printf(\"$label %lld %lld\", (long long)$path.rows, (long long)$path.cols);")
-    println(io, "  for (int64_t i = 0; i < $path.rows * $path.cols; ++i) $(printer(T))($path.data[i]);")
-    println(io, "  printf(\"\\n\");")
-end
-function emit_print(io, label, path, x::AbstractVector{T}) where T
-    println(io, "  printf(\"$label %lld\", (long long)$path.length);")
-    println(io, "  for (int64_t i = 0; i < $path.length; ++i) $(printer(T))($path.data[i]);")
-    println(io, "  printf(\"\\n\");")
-end
-emit_print(io, label, path, x::NamedTuple) = foreach(k -> emit_print(io, "$label.$k", "$path.rk_$k", x[k]), keys(x))
-function emit_print(io, label, path, x::T) where T
-    println(io, "  printf(\"$label\");\n  $(printer(T))($path);\n  printf(\"\\n\");")
-end
-
 # The continuation in C: the second call reads the first call's returned state
 # and the tapes' remaining columns in place.
 function continue!(io, h, args)
@@ -183,21 +136,6 @@ function continue!(io, h, args)
 end
 
 # NaN and infinities print as Julia's `%a` does, whatever their sign bit.
-const PARITY_RTOL = 1e-12
-parse_float(w) = w == "NaN" ? NaN : w == "Inf" ? Inf : w == "-Inf" ? -Inf : parse(Float64, w)
-close_to(got, want, exact) = isequal(got, want) ||
-    (!exact && isfinite(want) && abs(got - want) <= PARITY_RTOL * abs(want))
-function agrees(words, want::AbstractArray, exact)
-    dims = want isa AbstractMatrix ? 2 : 1
-    Tuple(parse.(Int, words[1:dims])) == size(want) && length(words) == dims + length(want) || return false
-    values = words[dims+1:end]
-    eltype(want) <: AbstractFloat ?
-        all(close_to(parse_float(w), v, exact) for (w, v) in zip(values, vec(want))) :
-        all(parse(Int, w) == Int(v) for (w, v) in zip(values, vec(want)))
-end
-agrees(words, want::AbstractFloat, exact) = close_to(parse_float(only(words)), want, exact)
-agrees(words, want, exact) = parse(Int, only(words)) == Int(want)
-
 # One C11 program: every case as one call and as two calls continued in C,
 # then every failure, which prints its status and whether the call left the
 # output record and every buffer exactly as they were.
@@ -225,70 +163,11 @@ function host_source(name, cases, expected; failures=())
         println(body, "}")
     end
     for (k, f) in enumerate(failures)
-        println(body, "static void failure_$k(void) {\n  $(name)_inputs in;\n  $(name)_outputs out;")
-        println(body, "  memset(&in, 0, sizeof(in));\n  memset(&out, 0, sizeof(out));")
-        foreach(n -> assign!(body, decl, "in.rk_$n", f.args[n]), ENTRY)
-        filled = filter(!isnothing, [buffers!(body, decl, "out.rk_result.rk_$n", f.outputs[n];
-            spare=get(f.spare, n, 2)) for n in keys(f.outputs)])
-        println(body, "  $(name)_outputs before = out;")
-        for b in filled
-            push!(decl, "static unsigned char saved_$b[sizeof($b)];")
-            println(body, "  memcpy(saved_$b, $b, sizeof($b));")
-        end
-        same = join(["memcmp(&out, &before, sizeof(out)) == 0";
-            ["memcmp(saved_$b, $b, sizeof($b)) == 0" for b in filled]], " && ")
-        println(body, "  int status = $name(&in, &out);")
-        println(body, "  printf(\"failure $k status %d unchanged %d\\n\", status, ($same) ? 1 : 0);\n}")
+        refusal!(body, decl, name, "failure", k, NamedTuple{ENTRY}(f.args), f.outputs; f.spare)
     end
     calls = vcat(["case_$k" for k in eachindex(cases)], ["failure_$k" for k in eachindex(failures)])
     host_program(decl, String(take!(body)), calls)
 end
-
-# The C11 program around generated declarations, functions and their calls.
-function host_program(decl, functions, calls)
-    """
-    #include "segment.h"
-    #include <math.h>
-    #include <stdbool.h>
-    #include <stdint.h>
-    #include <stdio.h>
-    #include <string.h>
-    static inline void print_double(double v) {
-      if (isnan(v)) printf(" NaN");
-      else if (isinf(v)) printf(v > 0 ? " Inf" : " -Inf");
-      else printf(" %a", v);
-    }
-    static inline void print_bool(bool v) { printf(" %d", (int)v); }
-    static inline void print_int(int64_t v) { printf(" %lld", (long long)v); }
-    $(join(decl, "\n"))
-    $functions
-    int main(void) {
-    $(join(["  $c();" for c in calls], "\n"))
-      return 0;
-    }
-    """
-end
-
-function compile_and_run(source, header, host)
-    cxx = something(Sys.which("clang++-21"), Sys.which("c++"))
-    cc = something(Sys.which("clang-21"), Sys.which("cc"))
-    mktempdir() do dir
-        write(joinpath(dir, "segment.cpp"), source)
-        write(joinpath(dir, "segment.h"), header)
-        write(joinpath(dir, "host.c"), host)
-        # No floating-point contraction: Julia evaluates the same expressions unfused.
-        run(`$cc -std=c11 -Wall -Werror -ffp-contract=off -I$dir -c $dir/host.c -o $dir/host.o`)
-        run(`$cxx -std=c++17 -O1 -fno-exceptions -ffp-contract=off -c $dir/segment.cpp -o $dir/segment.o`)
-        run(`$cxx $dir/host.o $dir/segment.o -o $dir/check`)
-        read(`$dir/check`, String)
-    end
-end
-
-# `(kind, k) => rest of the line` for every printed line.
-output_lines(output) = Dict(begin
-    words = split(line; limit=3)
-    (words[1], words[2]) => words[3]
-end for line in split(output, '\n'; keepempty=false))
 
 @testset "NUTS segment, native: $rule" for rule in (:dynamichmc, :blackjax)
     m = segment(rule)
@@ -331,22 +210,21 @@ end
         @test lines[("case", "$k")] == "status 0"
         @test lines[("first", "$k")] == "status 0"
         @test lines[("second", "$k")] == "status 0"
-        exact = length(args.position) == 1
         for n in keys(out)
             if out[n] isa NamedTuple
                 for f in keys(out[n])
-                    @test agrees(split(lines[("$k", "full.$n.$f")]), out[n][f], exact)
+                    @test parity(lines, k, "full.$n.$f", out[n][f])
                     @test lines[("$k", "second.$n.$f")] == lines[("$k", "full.$n.$f")]
                 end
             else
-                @test agrees(split(lines[("$k", "full.$n")]), out[n], exact)
+                @test parity(lines, k, "full.$n", out[n])
             end
         end
         # The continued run prints the one-call run byte for byte.
         h = args.n_transitions ÷ 2
         for n in TRACE
             full, first_half, second_half = (split(lines[("$k", "$p.$n")]) for p in ("full", "first", "second"))
-            dims = n === :positions ? 2 : 1
+            dims = n in (:positions, :gradients) ? 2 : 1
             @test full[dims+1:end] == vcat(first_half[dims+1:end], second_half[dims+1:end])
         end
         for n in (:position, :logdensity, :gradient, :step_size)
@@ -436,12 +314,7 @@ function search_host_source(cases, expected; failures=())
         println(body, "}")
     end
     for (k, f) in enumerate(failures)
-        println(body, "static void refused_$k(void) {\n  nuts_step_size_search_inputs in;\n  nuts_step_size_search_outputs out;")
-        println(body, "  memset(&in, 0, sizeof(in));\n  memset(&out, 0xA5, sizeof(out));")
-        foreach(n -> assign!(body, decl, "in.rk_$n", f.args[n]), SEARCH_ENTRY)
-        println(body, "  nuts_step_size_search_outputs before = out;")
-        println(body, "  int status = nuts_step_size_search(&in, &out);")
-        println(body, "  printf(\"refused $k status %d unchanged %d\\n\", status, memcmp(&out, &before, sizeof(out)) == 0);\n}")
+        refusal!(body, decl, :nuts_step_size_search, "refused", k, NamedTuple{SEARCH_ENTRY}(f.args), (;))
     end
     calls = vcat(["search_$k" for k in eachindex(cases)], ["refused_$k" for k in eachindex(failures)])
     host_program(decl, String(take!(body)), calls)
@@ -480,17 +353,93 @@ end
     lines = output_lines(compile_and_run(source, header, search_host_source(all_cases, expected; failures=broken)))
     for (k, (args, out)) in enumerate(zip(all_cases, expected))
         @test lines[("search", "$k")] == "status 0"
-        exact = length(args.position) == 1
         for n in keys(out)
             if out[n] isa NamedTuple
-                foreach(f -> @test(agrees(split(lines[("$k", "search.$n.$f")]), out[n][f], exact)), keys(out[n]))
+                foreach(f -> @test(parity(lines, k, "search.$n.$f", out[n][f])), keys(out[n]))
             else
-                @test agrees(split(lines[("$k", "search.$n")]), out[n], exact)
+                @test parity(lines, k, "search.$n", out[n])
             end
         end
     end
     for k in eachindex(broken)
         @test lines[("refused", "$k")] == "status 1 unchanged 1"
+    end
+end
+
+# The variates drawn from a seed: each tape is its own key's counters, so the
+# columns are Threefry2x32 draws written out here one by one.
+const VARIATE_CASES = ((20261206, 1, 3, 3, 3), (-7, 0, 1, 4, 0), (typemax(Int64), 5, 4, 2, 5), (11, 1, 0, 1, 2),
+    (20261206, 3, 1, 3, 3))
+const VARIATE_ENTRY = (:seed, :first_transition, :n_transitions, :dimension, :max_depth)
+variate_args(c) = NamedTuple{VARIATE_ENTRY}(c)
+
+function variates_reference(seed, first, n, d, D)
+    key(tape, t) = random_fold(random_fold(seed, tape), t)
+    ts = first:first+n-1
+    ([random_normal(key(1, t), i - 1) for i in 1:d, t in ts], Bool[random_bool(key(2, t), i - 1) for i in 1:D, t in ts],
+     [random_uniform(key(3, t), i - 1) for i in 1:(1 << D)-1, t in ts], [random_uniform(key(4, t), i - 1) for i in 1:D, t in ts])
+end
+
+variate_failures(a) = [merge(a, change) for change in ((; n_transitions=-1), (; first_transition=-1),
+    (; dimension=0), (; max_depth=-1), (; max_depth=63))]
+# Each refused call (status 1), then a leaf-uniform buffer one short (status 6).
+variate_refusals(a, out) = [[(; args, outputs=out, spare=Dict{Int,Int}(), status=1) for args in variate_failures(a)];
+    (; args=a, outputs=out, spare=Dict(3 => -1), status=6)]
+
+function variates_host_source(cases, expected; refusals=())
+    decl, body = String[], IOBuffer()
+    for (k, (args, out)) in enumerate(zip(cases, expected))
+        println(body, "static void variates_$k(void) {\n  nuts_variates_inputs in;\n  nuts_variates_outputs out;")
+        println(body, "  memset(&in, 0, sizeof(in));\n  memset(&out, 0, sizeof(out));")
+        foreach(n -> assign!(body, decl, "in.rk_$n", args[n]), VARIATE_ENTRY)
+        foreach(i -> buffers!(body, decl, "out.rk_result.item_$i", out[i]), eachindex(out))
+        println(body, "  int status = nuts_variates(&in, &out);\n  printf(\"variates $k status %d\\n\", status);")
+        emit_print(body, "$k variates", "out.rk_result", out)
+        println(body, "}")
+    end
+    for (k, f) in enumerate(refusals)
+        refusal!(body, decl, :nuts_variates, "refused", k, f.args, f.outputs; f.spare)
+    end
+    calls = vcat(["variates_$k" for k in eachindex(cases)], ["refused_$k" for k in eachindex(refusals)])
+    host_program(decl, String(take!(body)), calls)
+end
+
+@testset "NUTS variates from a seed, native" begin
+    for c in VARIATE_CASES
+        got = nuts_variates(c...)
+        want = variates_reference(c...)
+        @test typeof(got) == typeof(case(Xoshiro(1), 2, 3, 4).variates)
+        @test all(i -> size(got[i]) == size(want[i]) && isequal(got[i], want[i]), 1:4)
+    end
+    # A run is the same whatever calls it is split into.
+    whole = nuts_variates(20261206, 1, 3, 3, 3)
+    @test all(i -> isequal(nuts_variates(20261206, 3, 1, 3, 3)[i], whole[i][:, 3:3]), 1:4)
+    @test all(i -> isequal(nuts_variates(20261206, 2, 2, 3, 3)[i], whole[i][:, 2:3]), 1:4)
+    # Different tapes, transitions and seeds do not repeat draws.
+    @test whole[1][:, 1] != whole[1][:, 2] && whole[3][1:3, 1] != whole[4][:, 1]
+    @test nuts_variates(20261207, 1, 3, 3, 3)[1] != whole[1]
+    # The segment runs on them.
+    args = case(Xoshiro(3), 3, 3, 3)
+    run = native(segment(:dynamichmc), merge(args, (; variates=whole)))
+    @test size(run.positions) == (3, 3) && all(isfinite, run.positions)
+    for args in variate_failures(variate_args(VARIATE_CASES[1]))
+        @test_throws ArgumentError nuts_variates(args...)
+    end
+end
+
+@testset "NUTS variates from a seed, compiled" begin
+    source, header = nuts_variates_cpp_source(), nuts_variates_cpp_header()
+    all_cases = map(variate_args, VARIATE_CASES)
+    expected = map(a -> nuts_variates(a...), all_cases)
+    refusals = variate_refusals(all_cases[1], expected[1])
+    lines = output_lines(compile_and_run(source, header, variates_host_source(all_cases, expected; refusals)))
+    for (k, out) in enumerate(expected)
+        @test lines[("variates", "$k")] == "status 0"
+        # Uniforms and Bools bit for bit, normals to rounding (AS 241's tails call log and sqrt).
+        foreach(i -> @test(parity(lines, k, "variates.$i", out[i]; exact=i != 1)), 1:4)
+    end
+    for (k, f) in enumerate(refusals)
+        @test lines[("refused", "$k")] == "status $(f.status) unchanged 1"
     end
 end
 end
