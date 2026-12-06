@@ -1,6 +1,7 @@
 using Test
 using ReactiveKernelMethods
 using ReactiveKernels: @kernel
+import SpecialFunctions
 import ReactiveKernelMethods as RKM
 
 @testset "resolved JAX transitions" begin
@@ -112,8 +113,42 @@ import ReactiveKernelMethods as RKM
     keyword_callback = BlackBoxKernel(:class; native=NativeBinding(-), jax=JAXBinding("resolved_jax", "class"))
     foreign_keyword = RKM.ResolvedMethod(graph, (:position,), (:total,),
         seq(call((:total,), keyword_callback, (:position,))))
+    @kernel resolved_div2(a) = begin
+        q = div(a, 2)
+    end
+    @kernel resolved_erf_err(initial, energy) = begin
+        delta = initial - energy
+        val = ifelse(isnan(delta), oftype(delta, -Inf), SpecialFunctions.erf(delta))
+    end
+    k_div2 = PureKernel(resolved_div2; have=(:a,), want=:q, types=(a=Int64,))
+    k_erf_err = PureKernel(resolved_erf_err; have=(:initial, :energy), want=:val,
+        types=(initial=Float64, energy=Float64))
+    inline_special = RKM.ResolvedMethod(graph, (:count, :position, :scale), (:k, :total),
+        seq(call((:k,), k_div2, (:count,)), call((:total,), k_erf_err, (:position, :scale))))
+    @test !occursin("_build_kernel_", jax_source(inline_special))
+    @test occursin("import jax.scipy.special as jsp", jax_source(inline_special))
+
+    # Float32 resolved QuorumMethod keeps Float32 kernels and never forces x64.
+    @kernel q32_step(x) = begin
+        y = x .+ 0.5f0
+    end
+    @kernel q32_sum(x) = begin
+        s = x
+    end
+    pk_step32 = PureKernel(q32_step; have=(:x,), want=:y, types=(x=Vector{Float32},))
+    pk_sum32 = PureKernel(q32_sum; have=(:x,), want=:s, types=(x=Vector{Float32},))
+    qg32 = MethodGraph([Quantity(:x), Quantity(:verdict), Quantity(:summary, (:x,), pk_sum32)])
+    qm32 = QuorumMethod(MethodSpec(qg32, Transition((:x,), pk_step32, (:x,))),
+        RKM._centering_admission(Float32); summary=:summary, verdict=:verdict,
+        phases=["run"], statuses=["running", "done"],
+        prototypes=(x=zeros(Float32, 6), verdict=zeros(Float32, 4), summary=zeros(Float32, 6)))
+    qsrc32 = jax_source(qm32, (:x, :verdict))
+    @test !occursin("jax_enable_x64", qsrc32)
+    @test !occursin("float64", qsrc32)
+    @test !occursin("jax_enable_x64", jax_kernels((; step=pk_step32)))
+
     mktempdir() do dir
-        programs = (; precision, foreign_keyword, while_program, nested, branch_program, repeat_program, peeled, single,
+        programs = (; precision, foreign_keyword, inline_special, while_program, nested, branch_program, repeat_program, peeled, single,
             replace_slot, bool_count, empty_program, indexed, collision)
         for (name, program) in pairs(programs)
             source = jax_source(program)

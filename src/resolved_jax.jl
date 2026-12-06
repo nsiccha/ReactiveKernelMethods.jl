@@ -75,6 +75,7 @@ end
 
 function _ResolvedJAX(graph, float_type, prototypes=(;))
     used = Set{String}(_JAX_RESERVED)
+    push!(used, "jsp")
     names = Dict(q.name => ReactiveKernels._jax_param_name(used, q.name) for q in graph.quantities)
     _ResolvedJAX(graph, names, used, IdDict{Any, _JAXCallee}(),
         IOBuffer(), float_type, false, prototypes)
@@ -101,7 +102,9 @@ function _jax_straight_line(expr, operands)
     occursin(r"^[A-Za-z_0-9.,+*/%<>=!&|~()@^:\[\] \-]+$", expr) || return false
     all(eachmatch(_JAX_TOKEN, expr)) do m
         t=m.match
-        t in operands || startswith(t,"jnp.") || t in ("True","False","None","dtype=")
+        (t in operands || startswith(t,"jnp.") || startswith(t,"jax.nn.") || startswith(t,"jsp.") ||
+            (startswith(t,"jax.lax.") && t ∉ ("jax.lax.cond","jax.lax.while_loop","jax.lax.fori_loop","jax.lax.scan","jax.lax.switch")) ||
+            t in ("True","False","None","dtype="))
     end
 end
 
@@ -136,15 +139,27 @@ function _jax_inline(source)
         push!(arrays, m[1])
         index += 1
     end
-    index + 1 <= length(lines) || return nothing
-    assign = match(r"^    (\w+) = (.+)$", lines[index])
-    ret = match(r"^    return (.+)$", lines[index+1])
-    (isnothing(assign) || isnothing(ret)) && return nothing
-    all(isempty, @view lines[index+2:end]) || return nothing
-    result, expression = assign.captures
-    _jax_straight_line(expression, args) && _jax_straight_line(ret[1], (result,)) || return nothing
+    live_ops = copy(args)
+    assigns = Pair{String,String}[]
+    while index <= length(lines) && !startswith(lines[index], "    return ")
+        assign = match(r"^    ([A-Za-z_][A-Za-z0-9_]*) = (.+)$", lines[index])
+        isnothing(assign) && return nothing
+        lhs, rhs = assign[1], assign[2]
+        lhs ∉ live_ops && lhs ∉ _JAX_KEYWORDS && _jax_straight_line(rhs, live_ops) || return nothing
+        push!(assigns, lhs => rhs)
+        push!(live_ops, lhs)
+        index += 1
+    end
+    1 <= length(assigns) <= 8 && index <= length(lines) || return nothing
+    ret = match(r"^    return (.+)$", lines[index])
+    isnothing(ret) && return nothing
+    all(isempty, @view lines[index+1:end]) || return nothing
+    result, expression = last(assigns)
+    _jax_straight_line(ret[1], (result,)) || return nothing
     count(m -> m.match == result, eachmatch(_JAX_TOKEN, ret[1])) == 1 || return nothing
-    _JAXInline(args, arrays, expression, result, ret[1])
+    packed = isempty(@view assigns[1:end-1]) ? expression :
+        join([string(k, " = ", v) for (k, v) in @view assigns[1:end-1]], "\n") * "\n" * expression
+    _JAXInline(args, arrays, packed, result, ret[1])
 end
 
 function _jax_inline_call(e, out, indent, scope, recipe, args)
@@ -158,13 +173,22 @@ function _jax_inline_call(e, out, indent, scope, recipe, args)
             name
         end
     end
-    expression = replace(recipe.expression, _JAX_TOKEN => t -> get(words, t, t))
+    parts = split(recipe.expression, '\n')
+    for step in @view parts[1:end-1]
+        lhs, rhs = split(step, " = "; limit=2)
+        sub_rhs = replace(rhs, _JAX_TOKEN => t -> get(words, t, t))
+        tmp = _jax_label!(e, lhs)
+        println(out, indent, tmp, " = ", sub_rhs)
+        words[lhs] = tmp
+    end
+    final_expr = last(parts)
+    expression = replace(final_expr, _JAX_TOKEN => t -> get(words, t, t))
 
     # Arithmetic on RK's normalized JAX arrays already returns an array.
     # Keep scalar, tuple and explicitly typed output conversions intact.
-    if recipe.returned == "jnp.asarray($(recipe.result))" &&
-        occursin(r"^[A-Za-z_0-9 ()+*/@%\-]+$", recipe.expression) &&
-        any(m -> m.match in recipe.arrays, eachmatch(_JAX_TOKEN, recipe.expression))
+    if length(parts) == 1 && recipe.returned == "jnp.asarray($(recipe.result))" &&
+        occursin(r"^[A-Za-z_0-9 ()+*/@%\-]+$", final_expr) &&
+        any(m -> m.match in recipe.arrays, eachmatch(_JAX_TOKEN, final_expr))
         return expression
     end
     recipe.returned == recipe.result && return expression
@@ -432,7 +456,11 @@ function _resolved_jax_body(program::ResolvedMethod; float_type=Float64, output_
     println(body,"    return ", _jax_return(env, program.outputs,"    "))
 
     out = IOBuffer()
-    println(out, "import jax\nimport jax.numpy as jnp\nfrom jax.experimental import checkify\n")
+    use_jsp = any(c -> !isnothing(c.inline) &&
+        (occursin("jsp.", c.inline.expression) || occursin("jsp.", c.inline.returned)), values(e.callees))
+    println(out, "import jax\nimport jax.numpy as jnp")
+    use_jsp && println(out, "import jax.scipy.special as jsp")
+    println(out, "from jax.experimental import checkify\n")
     names = Dict(name => _jax_name(name) for name in (program.inputs..., output_names...))
     println(out, "INPUTS = ", _jax_tuple(names, program.inputs))
     println(out, "OUTPUTS = ", _jax_tuple(names, output_names), "\n")

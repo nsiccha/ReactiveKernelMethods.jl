@@ -222,8 +222,29 @@ function _emit_pure_jax_source(out, source, id)
     println(out, "_kernel_$id = _build_kernel_$id()\n")
 end
 
+function _kernel_precision(k::PureKernel)
+    types = _port_types(k.types)
+    types === nothing && return nothing
+    for T in values(types)
+        E = T <: AbstractArray ? eltype(T) : T
+        E in (Float32, Float64) && return E
+    end
+    nothing
+end
+
+function _kernels_precision(ks)
+    found = nothing
+    for k in ks
+        k isa PureKernel || continue
+        T = _kernel_precision(k)
+        T === Float64 && return Float64
+        T === Float32 && (found = Float32)
+    end
+    something(found, Float64)
+end
+
 """Emit a named collection of RK kernels as one standalone Python module."""
-function jax_kernels(kernels::NamedTuple)
+function jax_kernels(kernels::NamedTuple; float_type=_kernels_precision(values(kernels)))
     all(k -> k isa PureKernel, kernels) || throw(ArgumentError("jax_kernels expects pure RK kernels"))
     names = Set(String.(keys(kernels)))
     for name in names
@@ -240,7 +261,7 @@ function jax_kernels(kernels::NamedTuple)
         while "_kernel_$i" in names || "_build_kernel_$i" in names
             i += 1
         end
-        _emit_kernel(out, kernel, i)
+        _emit_kernel(out, kernel, i; float_type)
         println(out, "$name = _kernel_$i\n")
     end
     _python_source(out)
@@ -277,9 +298,14 @@ owns the settings and last admission result, so resuming adds no judgment.
 after a round, publish any summary inputs before judging its pending result.
 Never run another round before that judgment. All operations are JIT-compatible.
 """
-jax_source(method::QuorumMethod) = _jax_module(method.method, method)
+function _quorum_precision(q::QuorumMethod)
+    q.prototypes !== nothing && return _sampler_precision(q.prototypes)
+    _kernels_precision((q.admission, (x.kernel for x in q.method.graph.quantities)...))
+end
 
-function _jax_module(method::MethodSpec, quorum)
+jax_source(method::QuorumMethod; float_type=_quorum_precision(method)) = _jax_module(method.method, method; float_type)
+
+function _jax_module(method::MethodSpec, quorum; float_type=Float64)
     e = _StatefulJAXEmitter(method.graph)
     run = IOBuffer()
     println(run, "def run(state):")
@@ -296,7 +322,7 @@ function _jax_module(method::MethodSpec, quorum)
     println(out, "def _check_count(count):\n    if count < 0:\n        raise ValueError('repeat count must be a nonnegative integer')\n")
     write(out,take!(run))
     for (name,kernel) in zip(e.kernel_names,e.kernels)
-        _emit_kernel(out,kernel,name)
+        _emit_kernel(out,kernel,name; float_type)
     end
     names = [String(q.name) for q in e.graph.quantities]
     println(out, "QUANTITIES = [", join(_jax_name.(names), ", "), "]")

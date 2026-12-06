@@ -19,7 +19,7 @@ several fits on its own lanes, where `QUANTITIES` lists `carried` and
 the summary, and a chain state is `(values, valid)` with every carried value
 valid.
 """
-function jax_source(q::QuorumMethod, carried::Tuple{Vararg{Symbol}})
+function jax_source(q::QuorumMethod, carried::Tuple{Vararg{Symbol}}; float_type=_quorum_precision(q))
     graph = q.method.graph
     q.synchronize === nothing || throw(ArgumentError("a resolved quorum module has no synchronization step"))
     q.verdict in carried || throw(ArgumentError("the carried state must include the verdict $(q.verdict)"))
@@ -33,11 +33,12 @@ function jax_source(q::QuorumMethod, carried::Tuple{Vararg{Symbol}})
         push!(programs, ("_between_scope",
             resolve_method(MethodSpec(graph, q.between); valid=carried, outputs=carried, locals)))
     end
+    protos = something(q.prototypes, (;))
     out = IOBuffer()
     println(out, "import jax\nimport jax.numpy as jnp\n")
     for (name, program) in programs
         println(out, "def $name(bindings):")
-        for line in split(_resolved_jax_body(program), '\n')
+        for line in split(_resolved_jax_body(program; float_type, prototypes=protos), '\n')
             startswith(line, "from __future__ import ") && continue
             println(out, "    ", line)
         end
@@ -46,7 +47,7 @@ function jax_source(q::QuorumMethod, carried::Tuple{Vararg{Symbol}})
     println(out, "_round = _round_scope(bindings)\n_summary = _summary_scope(bindings)")
     println(out, q.between === nothing ? "_between = None\n" : "_between = _between_scope(bindings)\n")
     println(out, "BETWEEN_WHEN = ", q.between === nothing ? "None" : findfirst(==(q.between_when), carried) - 1)
-    _emit_kernel(out, q.admission, "admission")
+    _emit_kernel(out, q.admission, "admission"; float_type)
     names = [_jax_name(n) for n in carried]
     verdict = findfirst(==(q.verdict), carried) - 1
     println(out, "QUANTITIES = [", join(names, ", "), ", ", _jax_name(q.summary), "]")
