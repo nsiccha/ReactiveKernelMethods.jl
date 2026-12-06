@@ -108,9 +108,9 @@ The tests ran with Julia 1.10.12 on strato2, at commit `b1c6ffb`, in one
 fresh process whose environment develops this checkout and RK main
 `69747e4e` (0.1.543), with no override. The full `test/runtests.jl` passes:
 102 testsets, 11,574 tests. The plain-C scripts need the LLVM 22 that
-llvm-cbe was built against, which only gordito has; their run there at RK
-0.1.543 is pending, and the last plain-C evidence is RK 0.1.536's, in
-`rk536-loopfree-20261205/`.
+llvm-cbe was built against, which only gordito has, so they ran there, at
+commit `747e962` (the same code). The memory probe gave the same bytes on
+both hosts.
 
 | Check | Result |
 | --- | --- |
@@ -121,18 +121,21 @@ llvm-cbe was built against, which only gordito has; their run there at RK
 | `test/nuts_segment.jl`, compiled | 578/578 per rule. A C11 host calls the emitted C++ once per case, then as two calls, the second continuing in C from the first's returned state and the tapes' later columns. Statuses, counts and flags equal native exactly; floats agree within 1e-12 relative; the split run equals the whole byte for byte. Shape errors return status 1, short buffers status 6, with every output unchanged |
 | `test/nuts_segment.jl`, search | Native 34/34: 8 cases (d = 1, 3, 5; doubling from 1e-4 and 0.1, halving from 20; two searches stopped before crossing) where the resolved search and its portable entry run natively equal DynamicHMC's search written out in Julia bitwise, plus 8 entry errors. Compiled 129/129: every case status 0 with outputs equal to native within 1e-12 relative, every error status 1 with the output record unchanged |
 | `test/nuts_segment.jl`, variates | Native 20/20: 5 cases (seeds 20261206, −7, 11 and `typemax(Int64)`; first transitions 0 to 5; 0 to 4 transitions; d = 1 to 4; depth limits 0 to 5) equal the four tapes drawn with RK's `random_fold`, `random_normal`, `random_bool` and `random_uniform`, bitwise; a run split at a later transition equals the whole's columns; other seeds, transitions and tapes give other draws; the segment runs on them; and 5 argument errors. Compiled 31/31: every case status 0, directions and uniforms bitwise, normals within 1e-12 relative; each argument error status 1 and a short buffer status 6, outputs unchanged |
-| `segment_cbe.jl`, `nuts_cbe.jl` | Pending at RK 0.1.543 (queued on gordito) |
+| `segment_cbe.jl` | For both rules, `kernel.h` is byte-identical to `nuts_segment_cpp_header`. `kernel.c` builds with a C compiler alone and needs only `calloc exp free log1p malloc memset pow sqrt __stack_chk_fail`. The C program prints the C++ build's 661 lines byte for byte. The search's `kernel.c` needs only `calloc free log malloc sqrt __stack_chk_fail` and prints the C++ build's 128 lines byte for byte; the generator's needs only `calloc free log malloc __stack_chk_fail` and prints the C++ build's 31 lines byte for byte |
+| `nuts_cbe.jl` | For all four variants, `export.py` (LLVM 21, Enzyme plugin `8778f07b`, llvm-cbe `0ed9e679`) gives a `kernel.h` byte-identical to `nuts_cpp_header`. A C compiler alone (`-std=c11`) builds `kernel.c`, which needs only `calloc exp free log1p malloc __stack_chk_fail`. The C program prints the C++ build's 251 lines byte for byte |
 
 The run logs are retained on gordito under
 `/home/niko/scratch/kb-agent-artifacts/ReactiveKernelMethods-c-sampler/segment-20261205/rk543/`
-(`runtests.out`, `cbe.out`, `cbe-strato2.out`). The RK 0.1.536 evidence
+(`runtests.out`, `cbe.out`, `cbe-strato2.out`), with the plain-C bundles
+in `cbe-out/`. The RK 0.1.536 evidence
 this replaces is in `rk536-loopfree-20261205/`, the RK 0.1.535 run with its
 SHA-256 sums in `rk535-landed-20261205/`, and the RK 0.1.525 discovery run
 that routed around two RK defects in `rk525-probe-20261205/`.
 
 **Memory.** A `malloc`/`free` wrapper (`-Wl,--wrap=malloc -Wl,--wrap=free`;
-the emitted object calls no other allocator) measures one call's peak live
-heap. Before RK 0.1.536 the portable runtime released an entry's arrays only
+the transition probes' C++ builds import no other allocator) measures one
+call's peak live heap. llvm-cbe's `kernel.c` also calls `calloc` (LLVM folds
+a `malloc` and `memset` into it), so the segment probe below wraps it too. Before RK 0.1.536 the portable runtime released an entry's arrays only
 at return, so a call held about 40 position-length vectors per visited leaf
 (RK snag `portable-c-loop-240ca0ed`). RK 0.1.536 frees each loop iteration's
 dead arrays. The probe below sets a step size of 1e-3 on a standard Gaussian,
