@@ -15,7 +15,7 @@ def bind(**bindings):
         position, momentum, uniform, step_size, n_steps, inverse_mass, control, logdensity,
         gradient,
     ):
-        (initial_position, initial_momentum, initial_logdensity, initial_gradient) = (position, momentum, logdensity, gradient)
+        (initial_position, initial_logdensity, initial_gradient) = (position, logdensity, gradient)
         inverse_mass_array = jnp.asarray(inverse_mass)
         momentum_array = jnp.asarray(momentum)
         drift_velocity = inverse_mass_array * momentum_array
@@ -59,7 +59,7 @@ def bind(**bindings):
         def when_accepted():
             return (position, logdensity, gradient)
         def unless_accepted():
-            (position_3, momentum_3, logdensity_3, gradient_3) = (initial_position, initial_momentum, initial_logdensity, initial_gradient)
+            (position_3, logdensity_3, gradient_3) = (initial_position, initial_logdensity, initial_gradient)
             return (position_3, logdensity_3, gradient_3)
         (position, logdensity, gradient) = jax.lax.cond(_boolean(accepted), when_accepted, unless_accepted)
         return (position, logdensity, gradient, accepted, log_acceptance, energy_error)

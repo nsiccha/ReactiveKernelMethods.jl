@@ -12,28 +12,21 @@ def bind(**bindings):
     OUTPUTS = ("position", "logdensity", "accepted", "log_acceptance",)
 
     def transition(position, noise, uniform, scale, control, logdensity):
-        accepted = _scalar_like(False, None)
         log_acceptance = jnp.asarray(-jnp.inf, dtype=jnp.float64)
-        supported = jnp.asarray(True, dtype=jnp.bool_)
-        def when_supported():
-            position_array = jnp.asarray(position)
-            noise_array = jnp.asarray(noise)
-            candidate = position_array + scale * noise_array
-            proposed_logdensity = callbacks.logdensity(candidate, control)
-            log_hastings = jnp.asarray(jnp.zeros_like(scale), dtype=jnp.float64)
-            log_ratio = jnp.asarray(proposed_logdensity - logdensity + log_hastings, dtype=jnp.float64)
-            log_acceptance_2 = jnp.asarray(jnp.where(jnp.isnan(log_ratio), -jnp.inf, jnp.minimum(jnp.zeros_like(log_ratio), log_ratio)), dtype=jnp.float64)
-            accepted_2 = jnp.asarray(jnp.log(uniform) < log_acceptance_2, dtype=jnp.bool_)
-            def when_accepted():
-                (position_2, logdensity_2) = (candidate, proposed_logdensity)
-                return (position_2, logdensity_2)
-            def unless_accepted():
-                return (position, logdensity)
-            (position_3, logdensity_3) = jax.lax.cond(_boolean(accepted_2), when_accepted, unless_accepted)
-            return (position_3, logdensity_3, accepted_2, log_acceptance_2)
-        def unless_supported():
-            return (position, logdensity, accepted, log_acceptance)
-        (position, logdensity, accepted, log_acceptance) = jax.lax.cond(_boolean(supported), when_supported, unless_supported)
+        position_array = jnp.asarray(position)
+        noise_array = jnp.asarray(noise)
+        candidate = position_array + scale * noise_array
+        proposed_logdensity = callbacks.logdensity(candidate, control)
+        log_hastings = jnp.asarray(jnp.zeros_like(scale), dtype=jnp.float64)
+        log_ratio = jnp.asarray(proposed_logdensity - logdensity + log_hastings, dtype=jnp.float64)
+        log_acceptance = jnp.asarray(jnp.where(jnp.isnan(log_ratio), -jnp.inf, jnp.minimum(jnp.zeros_like(log_ratio), log_ratio)), dtype=jnp.float64)
+        accepted = jnp.asarray(jnp.log(uniform) < log_acceptance, dtype=jnp.bool_)
+        def when_accepted():
+            (position_2, logdensity_2) = (candidate, proposed_logdensity)
+            return (position_2, logdensity_2)
+        def unless_accepted():
+            return (position, logdensity)
+        (position, logdensity) = jax.lax.cond(_boolean(accepted), when_accepted, unless_accepted)
         return (position, logdensity, accepted, log_acceptance)
 
     def _outputs(value, n):
