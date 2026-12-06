@@ -173,13 +173,17 @@ function _julia_copy_vector!(dst::StridedVector{T}, src::StridedVector{T}) where
     axes(dst) == axes(src) || throw(DimensionMismatch("Julia transition result axes"))
     dst === src && return dst
     n = length(src)
-    if n > 16 || !isbitstype(T) || sizeof(T) > 16 ||
-            (!(dst isa Vector && src isa Vector) && Base.mightalias(dst, src))
+    n == 0 && return dst
+    if dst isa Vector{T} && src isa Vector{T} && isbitstype(T)
+        return unsafe_copyto!(dst, 1, src, 1, n)
+    end
+    if !isbitstype(T) || Base.mightalias(dst, src)
         return copyto!(dst, src)
     end
-    # The dense case uses one overlap-safe memmove at each width. Other
-    # strided inputs reach the unrolled loop only when the arrays are disjoint.
-    Base.Cartesian.@nif 17 i -> (n == i) i -> _julia_copy_lanes!(dst, src, Val(i)) i -> dst
+    @inbounds @simd for lane in 0:(n - 1)
+        dst[firstindex(dst) + lane] = src[firstindex(src) + lane]
+    end
+    dst
 end
 _julia_store!(dst::Vector{T}, src::StridedVector{T}) where T = _julia_copy_vector!(dst, src)
 _julia_copy_row!(dst, src) = copyto!(dst, src)
@@ -351,6 +355,10 @@ _julia_binding(k::BlackBoxKernel) = k.native
 _julia_binding(k::_ReadSlice) = NativeBinding(k)
 _julia_binding(k::_ReplaceSlice) = NativeBinding(k; into! = (dst, a, i, rhs) -> _replace_slice!(k, dst, a, i, rhs, _julia_copy_row!), reuse_first=true)
 
+_julia_prepare_example(x::AbstractArray{T,N}) where {T,N} = x isa Array{T,N} ? x : Array{T,N}(undef, size(x))
+_julia_prepare_example(x::_JuliaProduct) = map(_julia_prepare_example, x)
+_julia_prepare_example(x) = x
+
 function _julia_call!(p, kernel, outputs, inputs)
     binding = _julia_binding(p, kernel, inputs)
     args = [_julia_value(p, n) for n in inputs]
@@ -362,13 +370,16 @@ function _julia_call!(p, kernel, outputs, inputs)
         throw(ArgumentError("reuse_first requires a single array result"))
     prepared = if kernel isa PureKernel && isnothing(binding)
         get!(p.prepared,(kernel,inputs)) do
-            examples = map(n -> _julia_example!(p,n),inputs)
+            examples = map(n -> _julia_prepare_example(p.prototypes[n]), inputs)
             ReactiveKernels.prepare_nonallocating(kernel.prepared,examples...)
         end
     end
     if !isnothing(prepared) && length(outputs) == 1
         math = _julia_math(p,prepared,inputs,only(outputs))
         isnothing(math) || return math
+    end
+    if !isnothing(prepared)
+        foreach(n -> _julia_example!(p, n), inputs)
     end
     slots, rotations = _julia_writes!(p, outputs, reuse ? Base.tail(inputs) : inputs)
     if gradient
