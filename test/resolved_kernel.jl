@@ -269,5 +269,25 @@ int main(void) {
     # Out-of-range rows are status 1 and a short row buffer is status 6;
     # every output scalar, dimension and buffer is unchanged.
     @test output[3:5] == ["2 1 1", "-1 1 1", "0 6 1"]
+
+    # Locally initialized arrays filled via _ReplaceSlice also mutate in place in O(d * n).
+    @kernel zero_cols(col, n) = begin
+        m = zeros(eltype(col), length(col), n)
+    end
+    init_mat = PureKernel(zero_cols; have=(:col, :n), want=:m)
+    local_graph = MethodGraph(Quantity[Quantity(n) for n in (:buf, :col, :n, :i, :tmp)])
+    loop = RKM.ResolvedRepeat(:n, :i, RKM.ResolvedSequence(
+        RKM.ResolvedCall((:tmp,), scale, (:col, :i)),
+        RKM.ResolvedCall((:buf,), RKM._ReplaceSlice{2}(1), (:buf, :i, :tmp))), (:buf, :i))
+    p_local = RKM.ResolvedMethod(local_graph, (:col, :n), (:buf,),
+        RKM.ResolvedSequence(RKM.ResolvedCall((:buf,), init_mat, (:col, :n)), loop))
+    col = [1.0, 2.0, 3.0, 4.0]
+    proto_local = (; buf=zeros(4, 2), col, n=2, i=1, tmp=col)
+    f_local = prepare(resolved_kernel(p_local, proto_local); want=:result)
+    @test f_local(col, 64) == col * transpose(collect(1.0:64.0))
+    b64 = @allocated f_local(col, 64)
+    b256 = @allocated f_local(col, 256)
+    @test b256 < 8 * b64
+    @test cpp_source(p_local, proto_local; name=:local_storage) isa String
 end
 end

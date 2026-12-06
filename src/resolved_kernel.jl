@@ -104,27 +104,32 @@ end
 function _resolved_inplace(program, graph, prototypes)
     written, barred = Set{Symbol}(), Set{Symbol}()
     use(kernel, inputs, outputs) = if kernel isa _ReplaceSlice && length(outputs) == 1 &&
-            only(outputs) === first(inputs)
+            only(outputs) === first(inputs) && first(inputs) ∉ Base.tail(inputs)
         push!(written, first(inputs))
         union!(barred, Base.tail(inputs))
-    elseif kernel isa _ReadSlice
+    elseif kernel isa _ReadSlice && !isempty(inputs)
         union!(barred, Base.tail(inputs), outputs)
     else
-        union!(barred, inputs, outputs)
+        # A single-output non-slice call may initialize an array before slice
+        # updates; copying that initial value once keeps inputs unaliased.
+        union!(barred, inputs)
+        length(outputs) == 1 || union!(barred, outputs)
     end
     visit(node::ResolvedSequence) = foreach(visit, node.instructions)
     visit(node::ResolvedCompute) = (q = graph.quantities[graph.index[node.quantity]];
         use(q.kernel, q.dependencies, (q.name,)))
     visit(node::ResolvedCall) = use(node.kernel, node.inputs, node.outputs)
     visit(node::ResolvedPublish) = union!(barred, node.destinations, node.sources)
-    visit(node::Union{ResolvedConst,ResolvedPlaceholder}) = push!(barred, node.destination)
+    visit(node::ResolvedConst) = push!(barred, node.destination)
+    visit(node::ResolvedPlaceholder) = nothing
     visit(node::ResolvedIf) = (push!(barred, node.condition); visit(node.yes); visit(node.no))
     visit(node::ResolvedRepeat) = (push!(barred, node.count); visit(node.body))
     visit(node::ResolvedPeelRepeat) = (push!(barred, node.count);
         foreach(visit, (node.first, node.body, node.finish, node.empty)))
     visit(node::ResolvedWhile) = (push!(barred, node.condition); visit(node.test); visit(node.body))
     visit(program.body)
-    Set(n for n in setdiff(written, barred) if n in program.inputs && get(prototypes, n, nothing) isa AbstractArray)
+    Set(n for n in setdiff(written, barred)
+        if (proto = get(prototypes, n, nothing); proto isa AbstractArray && 1 <= ndims(proto) <= 2))
 end
 
 function _resolved_call_expr(e, k::_ReplaceSlice{D}, inputs) where D
@@ -175,13 +180,19 @@ _resolved_writes_inplace(e, kernel, outputs) =
 function _resolved_kernel_expr(e, node::ResolvedCompute)
     q = e.graph.quantities[e.graph.index[node.quantity]]
     call = _resolved_call_expr(e, q.kernel, q.dependencies)
-    _resolved_writes_inplace(e, q.kernel, (q.name,)) ? call : Expr(:(=), _resolved_name(e, q.name), call)
+    _resolved_writes_inplace(e, q.kernel, (q.name,)) && return call
+    rhs = q.name in e.inplace && !(q.kernel isa _ReadSlice) ? :(copy($call)) : call
+    Expr(:(=), _resolved_name(e, q.name), rhs)
 end
 function _resolved_kernel_expr(e, node::ResolvedCall)
     call = _resolved_call_expr(e, node.kernel, node.inputs)
     _resolved_writes_inplace(e, node.kernel, node.outputs) && return call
-    lhs = length(node.outputs) == 1 ? _resolved_name(e, only(node.outputs)) :
-        Expr(:tuple, _resolved_names(e, node.outputs)...)
+    if length(node.outputs) == 1
+        out = only(node.outputs)
+        rhs = out in e.inplace && !(node.kernel isa _ReadSlice) ? :(copy($call)) : call
+        return Expr(:(=), _resolved_name(e, out), rhs)
+    end
+    lhs = Expr(:tuple, _resolved_names(e, node.outputs)...)
     Expr(:(=), lhs, call)
 end
 function _resolved_kernel_expr(e, node::ResolvedPublish)

@@ -194,7 +194,7 @@ function _pure_jax_source(kernel::PureKernel; rk_options...)
         return nothing
     elseif op === :factor
         return ReactiveKernels.jax_source(_jax_dense_cholesky; have=(:matrix,), want=:lower,
-            types=(matrix=only(types),), rk_options...)
+            types=(matrix=Matrix{eltype(only(types))},), rk_options...)
     elseif op === :logdet
         return ReactiveKernels.jax_source(_jax_factor_logdet; have=(:lower,), want=:result,
             types=(lower=Matrix{eltype(only(types))},), rk_options...)
