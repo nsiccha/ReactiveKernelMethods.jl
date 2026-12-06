@@ -11,30 +11,36 @@
 # Per variant it checks that `kernel.h` equals `nuts_cpp_header` byte for byte,
 # that `kernel.o` needs no C++ runtime, and that the C program prints exactly
 # the lines of the C++ build (whose agreement with native is tested by
-# `test/nuts_cpp.jl`). Keep the generated sources private.
+# `test/nuts_cpp.jl`). The variants are those of `test/nuts_cpp.jl`: the
+# Gaussian target with a written gradient in all four rule/metric variants,
+# and the Student-t target whose gradient static Enzyme takes in the emitted
+# code (`test/ad_target.jl`), whose `kernel.c` therefore needs no Enzyme
+# either. Keep the generated sources private.
 include(joinpath(@__DIR__, "..", "..", "test", "nuts_cpp.jl"))
 
 module PortableNUTSCBE
 using Test, Random
 using ReactiveKernelMethods
-using ..PortableNUTS: method, cases, native, case, failures, host_source, compile_and_run
+using ..PortableNUTS: method, cases, native, case, failures, host_source, compile_and_run,
+    tool, required, llvm_clang, llvm_opt, MODELS, MODEL_VARIANTS
 include("cbe_bundle.jl")
 
-function variant(rule, metric, root; tools...)
-    graph = method(rule, metric, :injected_graph)
-    all_cases = cases(metric)
+function variant(name, rule, metric, root; tools...)
+    model = MODELS[name]
+    graph = method(rule, metric, :injected_graph; model)
+    all_cases = cases(metric; model)
     expected = map(args -> native(graph, args), all_cases)
-    exemplar = case(Xoshiro(1), 2, 3, metric)
+    exemplar = case(Xoshiro(1), 2, 3, metric; model)
     host = host_source(:nuts_transition, all_cases, expected;
-        failures=failures(all_cases[end], expected[end], metric))
-    bundle(joinpath(root, "$(rule)-$(metric)"), nuts_cpp_source(graph; exemplar...),
+        failures=vcat(failures(all_cases[end], expected[end], metric), model.failures(all_cases[end], expected[end])))
+    bundle(joinpath(root, "$(name)-$(rule)-$(metric)"), nuts_cpp_source(graph; exemplar...),
         nuts_cpp_header(graph; exemplar...), host; tools...)
 end
 
 function main()
     tools, root = toolchain(), output_root()
-    @testset "portable NUTS transition, plain C via LLVM-CBE: $rule, $metric" for rule in (:dynamichmc, :blackjax), metric in (:diagonal, :dense)
-        check_bundle("$rule $metric", variant(rule, metric, root; tools...))
+    @testset "portable NUTS transition, plain C via LLVM-CBE: $name, $rule, $metric" for (name, rule, metric) in MODEL_VARIANTS
+        check_bundle("$name $rule $metric", variant(name, rule, metric, root; tools...))
     end
     root
 end

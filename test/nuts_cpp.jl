@@ -8,6 +8,7 @@ using ReactiveKernelMethods
 using ReactiveKernels: @kernel, prepare
 const RKM = ReactiveKernelMethods
 include("portable_c_host.jl")
+include("ad_target.jl")
 
 # A synthetic anisotropic Gaussian; `control` holds its diagonal precision.
 @kernel cpp_gaussian(position, control) = begin
@@ -17,13 +18,31 @@ end
 const TARGET = PureKernel(cpp_gaussian; have=(:position, :control), want=(:logdensity, :gradient))
 gaussian(q, c) = (-dot(q, c .* q) / 2, -(c .* q))
 
-method(rule, metric, randomness) = reactive_nuts_method(; value_and_gradient=TARGET, rule, metric,
-    randomness=nuts_randomness(randomness))
+# The model's own failures, made by changing one argument of a valid case `a`
+# with native outputs `out`: the Student-t's location shorter than the position
+# (an index out of bounds, status 3) and negative degrees of freedom (the log
+# of a negative number, status 4). Each fails in the target, inside the
+# differentiated sub-kernel, at the first leapfrog step.
+student_failures(a, out) = [
+    (; args=merge(a, (; control=merge(a.control, (; location=a.control.location[1:end-1])))), outputs=out,
+       spare=Dict{Symbol,Int}(), status=3, exception=BoundsError),
+    (; args=merge(a, (; control=merge(a.control, (; dof=-1e-3)))), outputs=out,
+       spare=Dict{Symbol,Int}(), status=4, exception=DomainError)]
 
-function case(rng, d, max_depth, metric)
+# A target, how a case draws its `control`, its closed-form value and gradient,
+# and its own failures. The Student-t target's gradient is AD's (`ad_target.jl`).
+const GAUSSIAN = (target=TARGET, control=(rng, d) -> 0.5 .+ rand(rng, d), value_and_gradient=gaussian,
+    failures=(a, out) -> [])
+const STUDENT = (target=AD_TARGET, control=student_control, value_and_gradient=student,
+    failures=student_failures)
+
+method(rule, metric, randomness; model=GAUSSIAN) = reactive_nuts_method(; value_and_gradient=model.target,
+    rule, metric, randomness=nuts_randomness(randomness))
+
+function case(rng, d, max_depth, metric; model=GAUSSIAN)
     position = randn(rng, d)
-    control = 0.5 .+ rand(rng, d)
-    logdensity, gradient = gaussian(position, control)
+    control = model.control(rng, d)
+    logdensity, gradient = model.value_and_gradient(position, control)
     S = (A = randn(rng, d, d); A * A')
     # S + S' is bitwise symmetric because addition commutes.
     inverse_mass = metric === :diagonal ? 0.5 .+ rand(rng, d) : (S + S') / 2d + Diagonal(ones(d))
@@ -93,16 +112,23 @@ function host_source(name, cases, expected; failures=())
 end
 
 const CASES = (d=(1, 3, 5), max_depth=(0, 1, 4, 7))
-cases(metric) = (rng = Xoshiro(20261204);
-    [case(rng, d, depth, metric) for d in CASES.d for depth in CASES.max_depth])
+cases(metric; model=GAUSSIAN) = (rng = Xoshiro(20261204);
+    [case(rng, d, depth, metric; model) for d in CASES.d for depth in CASES.max_depth])
+
+const MODELS = (gaussian=GAUSSIAN, student=STUDENT)
+# The AD target in one diagonal and one dense variant: its gradient binding is
+# the same code in every rule and metric.
+const MODEL_VARIANTS = vcat([(:gaussian, rule, metric) for rule in (:dynamichmc, :blackjax) for metric in (:diagonal, :dense)],
+    [(:student, :dynamichmc, :diagonal), (:student, :blackjax, :dense)])
 
 # Runs without a C++ compiler: the lowering and the portable entry, executed
 # natively by RK, against the resolved schedule and the established bindings.
-@testset "portable NUTS lowering, native: $rule, $metric" for rule in (:dynamichmc, :blackjax), metric in (:diagonal, :dense)
-    graph = method(rule, metric, :injected_graph)
-    reference = method(rule, metric, :injected)
+@testset "portable NUTS lowering, native: $name, $rule, $metric" for (name, rule, metric) in MODEL_VARIANTS
+    model = MODELS[name]
+    graph = method(rule, metric, :injected_graph; model)
+    reference = method(rule, metric, :injected; model)
     program = resolve_method(graph; valid=nuts_inputs(graph), outputs=nuts_outputs(graph))
-    all_cases = cases(metric)
+    all_cases = cases(metric; model)
     exemplar = reactive_nuts_prototypes(graph; all_cases[end]...)
     lowered = prepare(resolved_kernel(program, exemplar); want=:result)
     entry = prepare(RKM._nuts_cpp_spec(graph; all_cases[end]...); want=:result)
@@ -120,36 +146,62 @@ cases(metric) = (rng = Xoshiro(20261204);
         e = entry(map(n -> args[n], ENTRY)...)
         @test all(n -> isequal(e[n], expected[n]), keys(expected))
     end
-    for f in failures(all_cases[end], native(graph, all_cases[end]), metric)
+    last_case = all_cases[end]
+    for f in vcat(failures(last_case, native(graph, last_case), metric),
+                  model.failures(last_case, native(graph, last_case)))
         f.exception === nothing || @test_throws f.exception entry(map(n -> f.args[n], ENTRY)...)
+    end
+end
+
+# The AD target's value and gradient against their closed forms.
+@testset "AD target: value and gradient" begin
+    rng = Xoshiro(20261207)
+    evaluate = prepare(student_target; want=(:logdensity, :gradient))
+    for d in (1, 3, 5)
+        q, c = randn(rng, d), student_control(rng, d)
+        lp, g = student(q, c)
+        got_lp, got_g = evaluate(q, c)
+        @test got_lp ≈ lp rtol = 1e-14
+        @test got_g ≈ g rtol = 1e-13
     end
 end
 
 # Needs ReactiveKernels 0.1.533 (snag portable-c-if-ar-4082ee78): it declares
 # a local assigned in both arms of an `if` (the trajectory endpoints
 # `old_far`/`old_near`) for the read after it, and copies a supplied vector
-# into a workspace that receives it.
-@testset "portable NUTS transition, compiled: $rule, $metric" for rule in (:dynamichmc, :blackjax), metric in (:diagonal, :dense)
-    graph = method(rule, metric, :injected_graph)
-    all_cases = cases(metric)
-    expected = map(args -> native(graph, args), all_cases)
-    exemplar = case(Xoshiro(1), 2, 3, metric)
+# into a workspace that receives it. The AD target's source calls static
+# Enzyme and needs RKM_ENZYME_PLUGIN (`portable_c_host.jl`), else its compiled
+# check is skipped.
+@testset "portable NUTS transition, compiled: $name, $rule, $metric" for (name, rule, metric) in MODEL_VARIANTS
+    model = MODELS[name]
+    graph = method(rule, metric, :injected_graph; model)
+    exemplar = case(Xoshiro(1), 2, 3, metric; model)
     source = nuts_cpp_source(graph; exemplar...)
     header = nuts_cpp_header(graph; exemplar...)
     # Exemplar values and dimensions never change the emitted bytes.
-    @test source == nuts_cpp_source(graph; case(Xoshiro(2), 6, 9, metric)...)
-    broken = failures(all_cases[end], expected[end], metric)
-    lines = output_lines(compile_and_run(source, header,
-        host_source(:nuts_transition, all_cases, expected; failures=broken)))
-    for (k, (args, out)) in enumerate(zip(all_cases, expected))
-        @test lines[("case", "$k")] == "status 0"
-        for n in keys(out)
-            @test parity(lines, k, "$n", out[n])
+    @test source == nuts_cpp_source(graph; case(Xoshiro(2), 6, 9, metric; model)...)
+    # Only the AD target's source differentiates: its sub-kernel is a function
+    # of its own with a static Enzyme entry.
+    @test calls_enzyme(source) == (model === STUDENT)
+    if calls_enzyme(source) && !enzyme_available()
+        @test_skip "the AD target's compiled check needs RKM_ENZYME_PLUGIN"
+    else
+        all_cases = cases(metric; model)
+        expected = map(args -> native(graph, args), all_cases)
+        broken = vcat(failures(all_cases[end], expected[end], metric),
+                      model.failures(all_cases[end], expected[end]))
+        lines = output_lines(compile_and_run(source, header,
+            host_source(:nuts_transition, all_cases, expected; failures=broken)))
+        for (k, (args, out)) in enumerate(zip(all_cases, expected))
+            @test lines[("case", "$k")] == "status 0"
+            for n in keys(out)
+                @test parity(lines, k, "$n", out[n])
+            end
         end
-    end
-    # A failed call returns its status and writes no output.
-    for (k, f) in enumerate(broken)
-        @test lines[("failure", "$k")] == "status $(f.status) unchanged 1"
+        # A failed call returns its status and writes no output.
+        for (k, f) in enumerate(broken)
+            @test lines[("failure", "$k")] == "status $(f.status) unchanged 1"
+        end
     end
 end
 end

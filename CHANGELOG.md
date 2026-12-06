@@ -9,6 +9,22 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.40
+
+- A NUTS target's gradient can come from AD inside the emitted code: a
+  target `PureKernel` whose body calls a ReactiveKernels
+  `ad_value_and_gradient_kernel(model, AutoEnzyme(); active=:position,
+  want=:lp)` over a log-density-only `@kernel` emits through
+  `nuts_cpp_source` and `nuts_segment_cpp_source` unchanged. The model's
+  derivative is DifferentiationInterface with Enzyme natively and static
+  Enzyme in the emitted C++, so a source with such a target compiles only
+  through the Enzyme pass (LLVM's `opt` with the Enzyme plugin, libEnzyme
+  `cb5597b1` or later); RK's `export.py` turns it into C that needs no
+  plugin. No RKM code changed: the target is an ordinary closed `PureKernel`
+  (snag `portable-nuts-ta-e6ba139e`, decision `02p810r`).
+- Require ReactiveKernels 0.1.553 (`cb85d7d9`), which adds
+  `ad_value_and_gradient_kernel`. Every maintained environment pins it.
+
 ## 0.1.39
 
 - Emit a resumable segment of NUTS transitions with step-size adaptation.
