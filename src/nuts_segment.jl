@@ -1,0 +1,682 @@
+# A segment: a runtime number of fixed-metric NUTS transitions of one chain,
+# with the step size moved after each transition by a replaceable pure rule.
+# The caller supplies every variate, one column per transition, so a run of
+# 2n transitions split into two calls of n continues exactly.
+
+# A segment's key is the variate tapes and the transition's column; the
+# randomness reads that column in place, as `nuts_randomness(:injected_graph)`
+# reads one transition's tapes. Momentum enters as standard normals and is
+# scaled by the diagonal metric.
+@kernel _segment_key(variates, transition) = begin
+    key = (variates, transition)
+end
+@traceable function _segment_scaled_normals(normals, transition, inverse_mass)
+    momentum = copy(inverse_mass)
+    for i in 1:length(inverse_mass)
+        momentum[i] = normals[i, transition] / sqrt(inverse_mass[i])
+    end
+    momentum
+end
+@kernel _segment_momentum(key, position, inverse_mass) = begin
+    momentum = _segment_scaled_normals(key[1][1], key[2], inverse_mass)
+    tree_key = key
+end
+@kernel _segment_doubling(key, depth) = begin
+    forward = key[1][2][depth + 1, key[2]]
+    subtree_key = (key[1][3], key[2], 1 << depth)
+    choice_key = key[1][4][depth + 1, key[2]]
+end
+@kernel _segment_leaf(key, leaf, probability) = begin
+    take = key[1][key[3] + leaf, key[2]] < probability
+end
+
+# Stan's dual averaging of the log step size as WarmupHMC runs it, written once
+# for `warmuphmc_method` and the segment's rule: the state a restart at
+# `step_size` sets (`m` counts from 1), and one adapting transition's update.
+@traceable _dual_averaging_restart(step_size) =
+    (log(oftype(step_size, 10)) + log(step_size), 1, zero(step_size), log(step_size), zero(step_size))
+@traceable function _dual_averaging_update(mu, m, hbar, log_step_bar, acceptance_rate, target, gamma, t0, kappa)
+    next_m = m + 1
+    next_hbar = hbar + (target - acceptance_rate - hbar) / (next_m + t0)
+    log_step = mu - sqrt(oftype(next_hbar, next_m)) / gamma * next_hbar
+    (next_m, next_hbar, log_step,
+     log_step_bar + oftype(next_hbar, next_m)^(-kappa) * (log_step - log_step_bar))
+end
+@kernel _dual_averaging_restarted(step_size) = begin
+    restart = _dual_averaging_restart(step_size)
+    mu = restart[1]
+    m = restart[2]
+    hbar = restart[3]
+    log_step = restart[4]
+    log_step_bar = restart[5]
+end
+@kernel _dual_averaging_adapted(mu, m, hbar, log_step_bar, acceptance_rate, target, gamma, t0, kappa) = begin
+    updated = _dual_averaging_update(mu, m, hbar, log_step_bar, acceptance_rate, target, gamma, t0, kappa)
+    next_m = updated[1]
+    next_hbar = updated[2]
+    next_log_step = updated[3]
+    next_log_step_bar = updated[4]
+end
+
+# The segment's rule: while the state's `adapting` flag holds, every transition
+# adapts and the next one takes `exp(log_step)`; the averaged step size is kept
+# in the state. Nothing counts transitions: the caller ends adaptation on its
+# own evidence by copying `averaged_step_size` into the step size and clearing
+# the flag, after which the step size stays fixed.
+@kernel _dual_averaging(adaptation, step_size, acceptance_rate, transition, n_transitions) = begin
+    adapting = adaptation.adapting
+    updated = _dual_averaging_update(adaptation.mu, adaptation.m, adaptation.hbar, adaptation.log_step_bar,
+        acceptance_rate, adaptation.target_acceptance, adaptation.gamma, adaptation.t0, adaptation.kappa)
+    m = ifelse(adapting, updated[1], adaptation.m)
+    hbar = ifelse(adapting, updated[2], adaptation.hbar)
+    log_step = ifelse(adapting, updated[3], adaptation.log_step)
+    log_step_bar = ifelse(adapting, updated[4], adaptation.log_step_bar)
+    averaged_step_size = ifelse(adapting, exp(log_step_bar), adaptation.averaged_step_size)
+    next_step = ifelse(adapting, exp(log_step), step_size)
+    next_adaptation = (; mu=adaptation.mu, m, hbar, log_step, log_step_bar, averaged_step_size, adapting,
+        target_acceptance=adaptation.target_acceptance, gamma=adaptation.gamma, t0=adaptation.t0,
+        kappa=adaptation.kappa)
+end
+
+"""
+    dual_averaging_settings(float_type=Float64; target_acceptance=0.8, gamma=0.05, t0=10, kappa=0.75)
+
+Dual averaging's settings as one record: the runtime input from which
+[`nuts_step_size_search_method`](@ref) starts the state, and the fields
+[`dual_averaging_state`](@ref) copies into it. There is no number of
+adapting transitions: the caller ends adaptation (see
+[`dual_averaging_rule`](@ref)).
+"""
+function dual_averaging_settings(::Type{T}=Float64; target_acceptance=0.8,
+        gamma=0.05, t0::Integer=10, kappa=0.75) where {T<:AbstractFloat}
+    0 < target_acceptance < 1 || throw(ArgumentError("target_acceptance must lie in (0, 1)"))
+    (; target_acceptance=T(target_acceptance), gamma=T(gamma), t0=Int(t0), kappa=T(kappa))
+end
+
+# The state after a search found `step_size`, as `warmuphmc_method` starts and
+# restarts dual averaging, adapting. Native and emitted starts share this
+# definition.
+@traceable function _dual_averaging_start(step_size, settings)
+    restart = _dual_averaging_restart(step_size)
+    (; mu=restart[1], m=restart[2], hbar=restart[3], log_step=restart[4], log_step_bar=restart[5],
+       averaged_step_size=step_size, adapting=true, target_acceptance=settings.target_acceptance,
+       gamma=settings.gamma, t0=settings.t0, kappa=settings.kappa)
+end
+@kernel _dual_averaging_begin(step_size, settings) = begin
+    adaptation = _dual_averaging_start(step_size, settings)
+end
+
+"""
+    dual_averaging_state(step_size; target_acceptance=0.8, gamma=0.05, t0=10, kappa=0.75)
+
+The state [`dual_averaging_rule`](@ref) starts from after a step-size search
+found `step_size`, as `warmuphmc_method` restarts it: `mu = log(10 step_size)`,
+`m = 1`, adapting, with `averaged_step_size = step_size` until a transition has
+adapted. Every setting is a runtime field of the state (see
+[`dual_averaging_settings`](@ref)).
+"""
+function dual_averaging_state(step_size::T; settings...) where {T<:AbstractFloat}
+    isfinite(step_size) && step_size > 0 || throw(ArgumentError("step_size must be positive and finite"))
+    _dual_averaging_start(step_size, dual_averaging_settings(T; settings...))
+end
+
+"""
+    dual_averaging_start(float_type=Float64)
+
+The start of [`dual_averaging_rule`](@ref) as a `PureKernel` from
+`(step_size, settings)` to `adaptation`, for
+[`nuts_step_size_search_method`](@ref): the same state as
+[`dual_averaging_state`](@ref).
+"""
+dual_averaging_start(::Type{T}=Float64) where {T<:AbstractFloat} =
+    PureKernel(_dual_averaging_begin; have=(:step_size, :settings), want=:adaptation,
+        types=(; step_size=T, settings=typeof(dual_averaging_settings(T))))
+
+"""
+    dual_averaging_rule(float_type=Float64)
+
+WarmupHMC's dual averaging as a step-size rule for [`nuts_segment_method`](@ref).
+A rule is a `PureKernel` from `(adaptation, step_size, acceptance_rate,
+transition, n_transitions)` to `(step_size, adaptation)`, called after every
+transition of a segment; `transition` counts from 1 within the call and
+`types.adaptation` names its state's type. This one ignores the call's
+boundaries, so splitting a run into calls does not change it.
+
+It counts no transitions and has no preset end. While `adaptation.adapting`
+holds, every transition adapts. To end adaptation, on whatever evidence it
+uses, the caller copies `adaptation.averaged_step_size` into the step size and
+sets `adapting` to false; later transitions then keep that step size.
+"""
+function dual_averaging_rule(::Type{T}=Float64) where {T<:AbstractFloat}
+    A = typeof(dual_averaging_state(one(T)))
+    PureKernel(_dual_averaging; have=(:adaptation, :step_size, :acceptance_rate, :transition, :n_transitions),
+        want=(:next_step, :next_adaptation),
+        types=(; adaptation=A, step_size=T, acceptance_rate=T, transition=Int, n_transitions=Int))
+end
+
+@kernel _nuts_segment(point, variates, step_size, adaptation, n_transitions) = begin
+    segment!() = begin
+        for transition in 1:n_transitions
+            key = segment_key(variates, transition)
+            step!()
+            positions[:, transition] = point.position
+            gradients[:, transition] = point.gradient
+            logdensities[transition] = point.logdensity
+            acceptance_rates[transition] = acceptance_rate
+            depths[transition] = depth
+            gradient_counts[transition] = n_states
+            divergences[transition] = diverged
+            step_size, adaptation = adapt_step_size(adaptation, step_size, acceptance_rate,
+                transition, n_transitions)
+        end
+    end
+end
+
+const _SEGMENT_TRACE = (:positions, :gradients, :logdensities, :acceptance_rates, :depths, :gradient_counts, :divergences)
+const _SEGMENT_STATE = (:position, :logdensity, :gradient, :step_size, :adaptation)
+const _SEGMENT_ENTRY = (:variates, :position, :logdensity, :gradient, :step_size, :inverse_mass,
+    :adaptation, :control, :n_transitions, :max_depth, :divergence_threshold)
+
+"""
+    nuts_segment_method(; value_and_gradient, rule=:dynamichmc, float_type=Float64,
+                        step_size_rule=dual_averaging_rule(float_type))
+
+`n_transitions` fixed-metric NUTS transitions of one chain with a diagonal
+inverse mass, as one method: the reactive NUTS of [`reactive_nuts_method`](@ref)
+(`rule` is `:dynamichmc` or `:blackjax`) followed after each transition by
+`step_size_rule` (see [`dual_averaging_rule`](@ref)). The target binding takes
+`(position, control)` and returns `(logdensity, gradient)`.
+
+Variates are supplied: `variates = (normals, directions, leaf_uniforms,
+doubling_uniforms)`, matrices with one column per transition and, for a depth
+limit D, at least d, D, 2^D - 1 and D rows (layout as for
+`nuts_randomness(:injected)`, with standard normal momentum scaled by the
+metric). See [`nuts_segment_outputs`](@ref) for the results; the returned
+state continues the run exactly.
+"""
+function nuts_segment_method(; value_and_gradient, rule=:dynamichmc, float_type::Type{T}=Float64,
+        step_size_rule::PureKernel=dual_averaging_rule(float_type)) where {T<:AbstractFloat}
+    rule in (:blackjax, :dynamichmc) || throw(ArgumentError("unknown stopping rule $rule"))
+    k = _nuts_kernels(T, :diagonal, rule)
+    V = Vector{T}
+    bindings = (; target=value_and_gradient, kinetic_velocity=k.velocity,
+        drift=k.drift_velocity, hamiltonian_difference=k.energy_error,
+        uturn=k.turn, k.logaddexp,
+        momentum_and_tree=PureKernel(_segment_momentum; have=(:key, :position, :inverse_mass),
+            want=(:momentum, :tree_key)),
+        doubling=PureKernel(_segment_doubling; have=(:key, :depth), want=(:forward, :subtree_key, :choice_key)),
+        choose_leaf=PureKernel(_segment_leaf; have=(:key, :leaf, :probability), want=:take),
+        choose_doubling=nuts_randomness(:injected_graph).choose_doubling,
+        segment_key=PureKernel(_segment_key; have=(:variates, :transition), want=:key),
+        adapt_step_size=step_size_rule)
+    source = _nuts_source(T, rule, :diagonal, false)
+    types = (; variates=Any, adaptation=step_size_rule.types.adaptation, n_transitions=Int, transition=Int,
+        positions=Matrix{T}, gradients=Matrix{T}, logdensities=V, acceptance_rates=V, depths=Vector{Int},
+        gradient_counts=Vector{Int}, divergences=Vector{Bool})
+    for (name, type) in pairs(types)
+        _source_slot(source, name)
+        source.types[name] = type
+    end
+    kernel_method(source, (_euclidean_phasepoint, _nuts_tree, _nuts_segment), :segment!; bindings,
+        constants=(; blackjax=rule === :blackjax, record=false, observe=false),
+        groups=_nuts_fields(rule))
+end
+
+"""Ordered arguments to resolve_method for a segment; `cached` supplies the
+start's log density and gradient."""
+nuts_segment_inputs(method::MethodSpec; cached=true) = nuts_inputs(method; cached)
+
+"""
+    nuts_segment_outputs(method)
+
+The per-transition trace (`positions` and the log density's `gradients` there,
+one column per transition, then `logdensities`, `acceptance_rates`, `depths`,
+`gradient_counts` and `divergences`) followed by the state to continue from (`position`,
+`logdensity`, `gradient`, `step_size`, `adaptation`).
+"""
+nuts_segment_outputs(::MethodSpec) = (_SEGMENT_TRACE..., _SEGMENT_STATE...)
+
+"""
+    nuts_segment_prototypes(method; variates, position, control, step_size, inverse_mass,
+        adaptation, n_transitions, max_depth=10, divergence_threshold=1000,
+        logdensity=nothing, gradient=nothing)
+
+Values for every source of a segment, constructed without evaluating the
+target. Shapes are checked as the emitted entry checks them.
+"""
+function nuts_segment_prototypes(method::MethodSpec; variates, position, control, step_size,
+        inverse_mass, adaptation, n_transitions::Integer, max_depth::Integer=10, divergence_threshold=1000,
+        logdensity=nothing, gradient=nothing)
+    graph = method.graph
+    T = eltype(graph.quantities[graph.index[:velocity]].kernel.types.metric)
+    position isa AbstractVector{T} || throw(ArgumentError("position must be a vector of $T"))
+    d, D, n = length(position), Int(max_depth), Int(n_transitions)
+    d > 0 || throw(ArgumentError("NUTS requires a nonempty position"))
+    0 <= D < 8sizeof(Int) - 1 || throw(ArgumentError("max_depth exceeds the integer tree capacity"))
+    n >= 0 || throw(ArgumentError("n_transitions must be nonnegative"))
+    size(inverse_mass) == (d,) || throw(DimensionMismatch("inverse_mass must be a vector of length $d"))
+    _segment_variates_fit(variates, d, D, n) || throw(DimensionMismatch(
+        "variates must be (normals, directions, leaf uniforms, doubling uniforms) with at least " *
+        "$d, $D, $((1 << D) - 1) and $D rows and $n columns"))
+    (logdensity === nothing) == (gradient === nothing) ||
+        throw(ArgumentError("supply logdensity and gradient together"))
+    gradient === nothing || size(gradient) == (d,) || throw(DimensionMismatch("gradient"))
+    vec = zeros(T, d)
+    value = logdensity === nothing ? zero(T) : T(logdensity)
+    grad = gradient === nothing ? vec : convert(Vector{T}, gradient)
+    values = _nuts_workspace_defaults(graph; scalar=zero(T), count=0, flag=false,
+        vector=vec, checkpoint=zeros(T, D, d), tape_matrix=nothing, tape_vector=nothing)
+    key = (variates, 0)
+    merge!(values, graph.implicit, pairs((; key, tree_key=key, subtree_key=(variates[3], 0, 0),
+        choice_key=zero(T), variates, adaptation, n_transitions=n, transition=0,
+        positions=zeros(T, d, n), gradients=zeros(T, d, n), logdensities=zeros(T, n),
+        acceptance_rates=zeros(T, n),
+        depths=zeros(Int, n), gradient_counts=zeros(Int, n), divergences=zeros(Bool, n),
+        position=convert(Vector{T}, position), control, step_size=T(step_size),
+        inverse_mass=convert(Vector{T}, inverse_mass), max_depth=D,
+        divergence_threshold=T(divergence_threshold), logdensity=value, gradient=grad,
+        eval=(value, grad))))
+    (; (q.name => values[q.name] for q in graph.quantities)...)
+end
+
+function _segment_variates_fit(v, d, D, n)
+    v isa Tuple{AbstractMatrix,AbstractMatrix{Bool},AbstractMatrix,AbstractMatrix} || return false
+    size(v[1], 1) == d && size(v[2], 1) >= D && size(v[3], 1) >= (1 << D) - 1 &&
+        size(v[4], 1) >= D && all(x -> size(x, 2) >= n, v)
+end
+
+# The portable entry: every workspace and the trace's buffers are created
+# inside the call, sized by the runtime dimension, depth limit and count.
+function _nuts_segment_cpp_spec(method::MethodSpec; cached::Bool=true, bindings::NamedTuple=(;), prototypes...)
+    graph = method.graph
+    inputs = nuts_segment_inputs(method; cached)
+    outputs = nuts_segment_outputs(method)
+    program = resolve_method(method; valid=inputs, outputs)
+    values = nuts_segment_prototypes(method; prototypes...)
+    segment = resolved_kernel(program, values; bindings, outputs)
+    T = eltype(values.position)
+    entry = filter(n -> cached || !(n in (:logdensity, :gradient)), _SEGMENT_ENTRY)
+    d, n = :dimension, :n_transitions
+    defaults = _nuts_workspace_defaults(graph; scalar=zero(T), count=0, flag=false,
+        vector=:(zeros($T, $d)), checkpoint=:(zeros($T, max_depth, $d)), tape_matrix=nothing, tape_vector=nothing)
+    merge!(defaults, Dict(:key => :((variates, 0)), :tree_key => :((variates, 0)),
+        :subtree_key => :((variates[3], 0, 0)),
+        :choice_key => zero(T), :transition => 0,
+        :positions => :(zeros($T, $d, $n)), :gradients => :(zeros($T, $d, $n)),
+        :logdensities => :(zeros($T, $n)),
+        :acceptance_rates => :(zeros($T, $n)), :depths => :(zeros(Int, $n)),
+        :gradient_counts => :(zeros(Int, $n)), :divergences => :(zeros(Bool, $n))))
+    foreach(name -> defaults[name] = name, entry)
+    missing_inputs = filter(name -> !haskey(defaults, name), collect(inputs))
+    isempty(missing_inputs) || throw(ArgumentError("no portable segment entry value for $(missing_inputs)"))
+    checks = quote
+        $d = length(position)
+        if $d < 1
+            throw(DimensionMismatch("position must be a nonempty vector"))
+        end
+        if max_depth < 0 || max_depth > $(8sizeof(Int) - 2)
+            throw(ArgumentError("max_depth exceeds the integer tree capacity"))
+        end
+        if $n < 0
+            throw(ArgumentError("n_transitions must be nonnegative"))
+        end
+        if length(inverse_mass) != $d
+            throw(DimensionMismatch("inverse mass must be a vector of the position's length"))
+        end
+        if size(variates[1], 1) != $d || size(variates[2], 1) < max_depth ||
+                size(variates[3], 1) < (1 << max_depth) - 1 || size(variates[4], 1) < max_depth
+            throw(DimensionMismatch("a variate tape has too few rows"))
+        end
+        if size(variates[1], 2) < $n || size(variates[2], 2) < $n ||
+                size(variates[3], 2) < $n || size(variates[4], 2) < $n
+            throw(DimensionMismatch("a variate tape has too few columns"))
+        end
+    end
+    if cached
+        push!(checks.args, quote
+            if length(gradient) != $d
+                throw(DimensionMismatch("gradient must match position"))
+            end
+        end)
+    end
+    _portable_entry(:nuts_segment, segment, entry, values, defaults, inputs, checks)
+end
+
+"""
+    nuts_segment_cpp_source(method; cached=true, name=:nuts_segment, bindings=(;), prototypes...)
+
+Emit [`nuts_segment_method`](@ref) through RK's portable C++ record ABI:
+`int name(const name_inputs*, name_outputs*)`. The inputs are `variates`,
+`position`, then `logdensity` and `gradient` when `cached`, `step_size`,
+`inverse_mass`, `adaptation`, `control`, `n_transitions`, `max_depth` and
+`divergence_threshold`. The result record `rk_result` carries
+[`nuts_segment_outputs`](@ref) by name. Every workspace is created inside the
+call; shape errors return status 1.
+
+`prototypes` are [`nuts_segment_prototypes`](@ref)'s keywords. They fix types
+only: the emitted bytes do not depend on their values or dimensions. Keep
+generated RKM source private.
+"""
+function nuts_segment_cpp_source(method::MethodSpec; name=:nuts_segment, kwargs...)
+    ReactiveKernels.cpp_source(_nuts_segment_cpp_spec(method; kwargs...); want=:result, runtime=:portable, name)
+end
+
+"""
+    nuts_segment_cpp_header(method; cached=true, name=:nuts_segment, bindings=(;), prototypes...)
+
+The C declarations for [`nuts_segment_cpp_source`](@ref) with the same arguments.
+"""
+function nuts_segment_cpp_header(method::MethodSpec; name=:nuts_segment, kwargs...)
+    ReactiveKernels.cpp_header(_nuts_segment_cpp_spec(method; kwargs...); want=:result, runtime=:portable, name)
+end
+
+# The initial step-size search: DynamicHMC's `find_initial_stepsize(
+# InitialStepsizeSearch(), A)` with `local_log_acceptance_ratio`, as
+# `warmuphmc_method`'s `search_stepsize!` runs it. One momentum from standard
+# normals scaled by the metric, one leapfrog step per trial step size, doubling
+# or halving from `initial_step_size` until the log acceptance ratio crosses
+# `log_threshold`, at most `max_iterations` trials after the first. The step
+# size where it crosses starts the step-size rule; the position is unchanged.
+@traceable function _search_momentum(normals, inverse_mass)
+    momentum = copy(inverse_mass)
+    for i in 1:length(inverse_mass)
+        momentum[i] = normals[i] / sqrt(inverse_mass[i])
+    end
+    momentum
+end
+@kernel _step_size_search(point, left, normals, inverse_mass, settings, initial_step_size,
+        log_threshold, max_iterations) = begin
+    searching = !crossed & (search_iterations < max_iterations)
+    search_trial!(trial) = begin
+        copy!!(point, left)
+        _leapfrog!(point; step_size=trial)
+        acceptance_ratio = hamiltonian_difference(search_energy, energy)
+    end
+    search!() = begin
+        point.momentum = _search_momentum(normals, inverse_mass)
+        search_energy = energy
+        copy!!(left, point)
+        step_size = initial_step_size
+        search_trial!(step_size)
+        doubles = acceptance_ratio > log_threshold
+        search_iterations = 0
+        crossed = false
+        while searching
+            step_size = ifelse(doubles, 2 * step_size, step_size / 2)
+            search_trial!(step_size)
+            crossed = ifelse(doubles, acceptance_ratio < log_threshold, acceptance_ratio > log_threshold)
+            search_iterations += 1
+        end
+        copy!!(point, left)
+        adaptation = start_step_size(step_size, settings)
+    end
+end
+
+const _SEARCH_ENTRY = (:normals, :position, :logdensity, :gradient, :inverse_mass, :control,
+    :settings, :initial_step_size, :log_threshold, :max_iterations)
+const _SEARCH_OUTPUTS = (:step_size, :adaptation, :crossed, :search_iterations)
+
+"""
+    nuts_step_size_search_method(; value_and_gradient, float_type=Float64,
+                                 step_size_start=dual_averaging_start(float_type))
+
+The initial step-size search of `warmuphmc_method` (DynamicHMC's
+`InitialStepsizeSearch`) as one method, for the diagonal metric of
+[`nuts_segment_method`](@ref): from `position` and a momentum of standard
+`normals` scaled by `inverse_mass`, one leapfrog step per trial step size,
+doubling or halving from `initial_step_size` until the log acceptance ratio
+crosses `log_threshold` (DynamicHMC: 0.1, log(0.8), 400 iterations).
+`step_size_start` turns the found step size and `settings` into the step-size
+rule's state. Outputs: [`nuts_step_size_search_outputs`](@ref).
+"""
+function nuts_step_size_search_method(; value_and_gradient, float_type::Type{T}=Float64,
+        step_size_start::PureKernel=dual_averaging_start(float_type)) where {T<:AbstractFloat}
+    k = _nuts_kernels(T, :diagonal, :dynamichmc)
+    bindings = (; target=value_and_gradient, kinetic_velocity=k.velocity, drift=k.drift_velocity,
+        hamiltonian_difference=k.energy_error, start_step_size=step_size_start)
+    source = _nuts_source(T, :dynamichmc, :diagonal, false)
+    types = (; normals=Vector{T}, settings=step_size_start.types.settings, initial_step_size=T,
+        log_threshold=T, max_iterations=Int, search_iterations=Int, crossed=Bool, doubles=Bool,
+        search_energy=T, acceptance_ratio=T, adaptation=Any)
+    for (name, type) in pairs(types)
+        _source_slot(source, name)
+        source.types[name] = type
+    end
+    kernel_method(source, (_euclidean_phasepoint, _nuts_tree, _step_size_search), :search!; bindings,
+        constants=(; blackjax=false, record=false, observe=false), groups=_nuts_fields(:dynamichmc))
+end
+
+"""Ordered arguments to resolve_method for a search; `cached` supplies the
+position's log density and gradient."""
+nuts_step_size_search_inputs(::MethodSpec; cached=true) =
+    filter(n -> cached || !(n in (:logdensity, :gradient)), _SEARCH_ENTRY)
+
+# The transition's other sources: workspace the search writes before it reads,
+# or never touches.
+nuts_step_size_search_locals(method::MethodSpec) = Tuple(q.name for q in method.graph.quantities
+    if q.kernel === nothing && !(q.name in _SEARCH_ENTRY))
+
+"""
+    nuts_step_size_search_outputs(method)
+
+`step_size` (where the search crossed, or its last trial), `adaptation` (the
+step-size rule's state from it), `crossed` (false when `max_iterations` trials
+did not cross: DynamicHMC raises an error there) and `search_iterations`.
+"""
+nuts_step_size_search_outputs(::MethodSpec) = _SEARCH_OUTPUTS
+
+"""
+    nuts_step_size_search_prototypes(method; normals, position, control, inverse_mass,
+        settings=dual_averaging_settings(eltype(position)), initial_step_size=0.1,
+        log_threshold=log(0.8), max_iterations=400, logdensity=nothing, gradient=nothing)
+
+Values for every source of a search, constructed without evaluating the target.
+"""
+function nuts_step_size_search_prototypes(method::MethodSpec; normals, position, control, inverse_mass,
+        settings=dual_averaging_settings(eltype(position)), initial_step_size=0.1, log_threshold=log(0.8),
+        max_iterations::Integer=400, logdensity=nothing, gradient=nothing,
+        adaptation=_dual_averaging_start(one(eltype(position)), settings))
+    graph = method.graph
+    T = eltype(graph.quantities[graph.index[:velocity]].kernel.types.metric)
+    position isa AbstractVector{T} || throw(ArgumentError("position must be a vector of $T"))
+    d = length(position)
+    d > 0 || throw(ArgumentError("the search requires a nonempty position"))
+    size(normals) == (d,) || throw(DimensionMismatch("normals must be a vector of length $d"))
+    size(inverse_mass) == (d,) || throw(DimensionMismatch("inverse_mass must be a vector of length $d"))
+    max_iterations >= 0 || throw(ArgumentError("max_iterations must be nonnegative"))
+    isfinite(initial_step_size) && initial_step_size > 0 ||
+        throw(ArgumentError("initial_step_size must be positive and finite"))
+    log_threshold < 0 || throw(ArgumentError("log_threshold must be negative"))
+    (logdensity === nothing) == (gradient === nothing) ||
+        throw(ArgumentError("supply logdensity and gradient together"))
+    gradient === nothing || size(gradient) == (d,) || throw(DimensionMismatch("gradient"))
+    vec = zeros(T, d)
+    value = logdensity === nothing ? zero(T) : T(logdensity)
+    grad = gradient === nothing ? vec : convert(Vector{T}, gradient)
+    values = _nuts_workspace_defaults(graph; scalar=zero(T), count=0, flag=false,
+        vector=vec, checkpoint=zeros(T, 0, d), tape_matrix=nothing, tape_vector=nothing)
+    merge!(values, graph.implicit, pairs((; key=0, tree_key=0, subtree_key=0, choice_key=0,
+        normals=convert(Vector{T}, normals), settings, initial_step_size=T(initial_step_size),
+        log_threshold=T(log_threshold), max_iterations=Int(max_iterations), search_iterations=0,
+        crossed=false, doubles=false, searching=false, search_energy=zero(T), acceptance_ratio=zero(T),
+        adaptation, position=convert(Vector{T}, position), control, inverse_mass=convert(Vector{T}, inverse_mass),
+        logdensity=value, gradient=grad, eval=(value, grad))))
+    (; (q.name => values[q.name] for q in graph.quantities)...)
+end
+
+"""
+Resolve a search for the given entry values: the transition's workspace is
+local to it.
+"""
+_resolve_step_size_search(method::MethodSpec; cached=true) = resolve_method(method;
+    valid=nuts_step_size_search_inputs(method; cached), outputs=nuts_step_size_search_outputs(method),
+    locals=nuts_step_size_search_locals(method))
+
+# The portable search entry: its inputs are the entry's arguments.
+function _nuts_step_size_search_cpp_spec(method::MethodSpec; cached::Bool=true, bindings::NamedTuple=(;),
+        prototypes...)
+    inputs = nuts_step_size_search_inputs(method; cached)
+    outputs = nuts_step_size_search_outputs(method)
+    values = nuts_step_size_search_prototypes(method; prototypes...)
+    search = resolved_kernel(_resolve_step_size_search(method; cached), values; bindings, outputs)
+    d = :dimension
+    checks = quote
+        $d = length(position)
+        if $d < 1
+            throw(DimensionMismatch("position must be a nonempty vector"))
+        end
+        if length(normals) != $d || length(inverse_mass) != $d
+            throw(DimensionMismatch("normals and inverse mass must be vectors of the position's length"))
+        end
+        if max_iterations < 0
+            throw(ArgumentError("max_iterations must be nonnegative"))
+        end
+        if !(initial_step_size > 0) || !isfinite(initial_step_size)
+            throw(ArgumentError("initial_step_size must be positive and finite"))
+        end
+        if !(log_threshold < 0)
+            throw(ArgumentError("log_threshold must be negative"))
+        end
+    end
+    if cached
+        push!(checks.args, quote
+            if length(gradient) != $d
+                throw(DimensionMismatch("gradient must match position"))
+            end
+        end)
+    end
+    defaults = Dict{Symbol,Any}(n => n for n in inputs)
+    _portable_entry(:nuts_step_size_search, search, inputs, values, defaults, inputs, checks)
+end
+
+"""
+    nuts_step_size_search_cpp_source(method; cached=true, name=:nuts_step_size_search,
+        bindings=(;), prototypes...)
+
+Emit [`nuts_step_size_search_method`](@ref) through RK's portable C++ record
+ABI: `int name(const name_inputs*, name_outputs*)` with inputs `normals`,
+`position`, then `logdensity` and `gradient` when `cached`, `inverse_mass`,
+`control`, `settings`, `initial_step_size`, `log_threshold` and
+`max_iterations`, and the result record carrying
+[`nuts_step_size_search_outputs`](@ref) by name. Shape errors, a nonpositive
+or nonfinite initial step size and a nonnegative threshold return status 1.
+`prototypes` are [`nuts_step_size_search_prototypes`](@ref)'s keywords; they
+fix types only. Keep generated RKM source private.
+"""
+nuts_step_size_search_cpp_source(method::MethodSpec; name=:nuts_step_size_search, kwargs...) =
+    ReactiveKernels.cpp_source(_nuts_step_size_search_cpp_spec(method; kwargs...);
+        want=:result, runtime=:portable, name)
+
+"""
+    nuts_step_size_search_cpp_header(method; cached=true, name=:nuts_step_size_search,
+        bindings=(;), prototypes...)
+
+The C declarations for [`nuts_step_size_search_cpp_source`](@ref) with the same arguments.
+"""
+nuts_step_size_search_cpp_header(method::MethodSpec; name=:nuts_step_size_search, kwargs...) =
+    ReactiveKernels.cpp_header(_nuts_step_size_search_cpp_spec(method; kwargs...);
+        want=:result, runtime=:portable, name)
+
+# ---------------------------------------------------------------- the variates from a seed
+
+# The segment's variates drawn from a seed with ReactiveKernels' counter-based
+# draws (Threefry2x32-20): transition t's tapes use keys folded from the seed
+# by tape (1 normals, 2 directions, 3 leaf uniforms, 4 doubling uniforms) and
+# then by t, each counter (the row, from 0) once. A run of transitions is the
+# same whatever calls it is split into. Transition 0 is the initial step-size
+# search's: its normals are that search's momentum.
+@traceable _variate_key(seed, tape, transition) = random_fold(random_fold(seed, tape), transition)
+@traceable function _segment_variates(seed, first_transition, n_transitions, dimension, max_depth)
+    leaves = (1 << max_depth) - 1
+    normals = zeros(dimension, n_transitions)
+    directions = fill(false, max_depth, n_transitions)
+    leaf_uniforms = zeros(leaves, n_transitions)
+    doubling_uniforms = zeros(max_depth, n_transitions)
+    for j in 1:n_transitions
+        t = first_transition + j - 1
+        normal_key = _variate_key(seed, 1, t)
+        for i in 1:dimension
+            normals[i, j] = random_normal(normal_key, i - 1)
+        end
+        direction_key = _variate_key(seed, 2, t)
+        doubling_key = _variate_key(seed, 4, t)
+        for i in 1:max_depth
+            directions[i, j] = random_bool(direction_key, i - 1)
+            doubling_uniforms[i, j] = random_uniform(doubling_key, i - 1)
+        end
+        leaf_key = _variate_key(seed, 3, t)
+        for i in 1:leaves
+            leaf_uniforms[i, j] = random_uniform(leaf_key, i - 1)
+        end
+    end
+    (normals, directions, leaf_uniforms, doubling_uniforms)
+end
+
+@kernel _nuts_variates(seed::Int64, first_transition::Int64, n_transitions::Int64, dimension::Int64,
+        max_depth::Int64) = begin
+    result = begin
+        if n_transitions < 0
+            throw(ArgumentError("n_transitions must be nonnegative"))
+        end
+        if first_transition < 0
+            throw(ArgumentError("first_transition must be nonnegative"))
+        end
+        if dimension < 1
+            throw(ArgumentError("dimension must be at least 1"))
+        end
+        if max_depth < 0 || max_depth > 62
+            throw(ArgumentError("max_depth exceeds the integer tree capacity"))
+        end
+        _segment_variates(seed, first_transition, n_transitions, dimension, max_depth)
+    end
+end
+const _NUTS_VARIATES = Ref{Any}(nothing)
+function _nuts_variates_entry()
+    entry = _NUTS_VARIATES[]
+    entry === nothing || return entry
+    _NUTS_VARIATES[] = prepare(_nuts_variates; want=:result)
+end
+
+"""
+    nuts_variates(seed, first_transition, n_transitions, dimension, max_depth)
+
+The variates of transitions `first_transition` to `first_transition +
+n_transitions - 1` of one chain, drawn from the `Int64` `seed` with
+ReactiveKernels' counter-based draws (Threefry2x32-20): the segment's
+`variates`, the tuple `(normals, directions, leaf_uniforms, doubling_uniforms)`
+of [`nuts_segment_method`](@ref), with one column per transition and
+`dimension`, `max_depth`, `2^max_depth - 1` and `max_depth` rows. Each transition's columns depend only
+on the seed and the transition's number, so a run is the same whatever calls
+it is split into. Transition 0 is reserved for the initial step-size search:
+`nuts_variates(seed, 0, 1, d, 0).normals[:, 1]` are its `normals` (see
+[`nuts_step_size_search_method`](@ref)); sampling transitions count from 1.
+Use one seed per chain. [`nuts_variates_cpp_source`](@ref) emits the same
+function.
+"""
+function nuts_variates(seed::Integer, first_transition::Integer, n_transitions::Integer,
+        dimension::Integer, max_depth::Integer)
+    _nuts_variates_entry()(Int64(seed), Int64(first_transition), Int64(n_transitions),
+        Int64(dimension), Int64(max_depth))
+end
+
+"""
+    nuts_variates_cpp_source(; name=:nuts_variates)
+
+Emit [`nuts_variates`](@ref) through RK's portable C++ record ABI: `int
+name(const name_inputs*, name_outputs*)` with inputs `rk_seed`,
+`rk_first_transition`, `rk_n_transitions`, `rk_dimension`, `rk_max_depth` and
+the four tapes, in the order and layout of the segment's `variates`, in the
+result record `rk_result` (column-major, caller-owned buffers). A negative count or first transition, a dimension below 1 or a depth
+limit outside 0 to 62 is status 1; a buffer too small for the tapes is
+status 6.
+"""
+nuts_variates_cpp_source(; name=:nuts_variates) =
+    ReactiveKernels.cpp_source(_nuts_variates; want=:result, runtime=:portable, name)
+
+"""
+    nuts_variates_cpp_header(; name=:nuts_variates)
+
+The C declarations for [`nuts_variates_cpp_source`](@ref).
+"""
+nuts_variates_cpp_header(; name=:nuts_variates) =
+    ReactiveKernels.cpp_header(_nuts_variates; want=:result, runtime=:portable, name)

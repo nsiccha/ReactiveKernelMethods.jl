@@ -241,11 +241,7 @@ end
         copy!!(point, left)
         step_size = search_step
         initial_step = search_step
-        da_mu = log(oftype(search_step, 10)) + log(search_step)
-        da_m = 1
-        da_hbar = zero(search_step)
-        da_log_step = log(search_step)
-        da_log_step_bar = zero(search_step)
+        da_mu, da_m, da_hbar, da_log_step, da_log_step_bar = dual_restart(search_step)
         phase = ifelse(crossed, 1, 5)
     end
 
@@ -286,11 +282,7 @@ end
         density_sum = zero(density_sum)
         phase = 1
         final_step = exp(da_log_step_bar)
-        da_mu = log(oftype(final_step, 10)) + log(final_step)
-        da_m = 1
-        da_hbar = zero(final_step)
-        da_log_step = log(final_step)
-        da_log_step_bar = zero(final_step)
+        da_mu, da_m, da_hbar, da_log_step, da_log_step_bar = dual_restart(final_step)
         step_size = exp(da_log_step)
         epoch_transitions = 0
         if adapt_centering
@@ -428,10 +420,8 @@ end
             warmup_depths = count_depth(warmup_depths, depth)
         end
         if epoch_transitions < stepsize_adaptation_limit
-            da_m += 1
-            da_hbar += (target_acceptance - acceptance_rate - da_hbar) / (da_m + da_t0)
-            da_log_step = da_mu - sqrt(oftype(da_hbar, da_m)) / da_gamma * da_hbar
-            da_log_step_bar += oftype(da_hbar, da_m)^(-da_kappa) * (da_log_step - da_log_step_bar)
+            da_m, da_hbar, da_log_step, da_log_step_bar = dual_average(da_mu, da_m, da_hbar,
+                da_log_step_bar, acceptance_rate, target_acceptance, da_gamma, da_t0, da_kappa)
             step_size = exp(da_log_step)
         elseif epoch_transitions == stepsize_adaptation_limit
             step_size = exp(da_log_step_bar)
@@ -718,10 +708,13 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
     refit = rk(_halo_refit, :refit; n=Int, sum_q=V, sum_qq=V, sum_g=V, sum_gg=V, shift_g=V, inverse_mass=V)
     summarize = rk(_whmc_summary, :summary; phase=Int, step_size=T, divergences=Int, count=Int, estimate=V)
     count_depth = rk(_count_at, :counted; counts=Vector{Int}, depth=Int)
+    dual_restart = rk(_dual_averaging_restarted, (:mu, :m, :hbar, :log_step, :log_step_bar); step_size=T)
+    dual_average = rk(_dual_averaging_adapted, (:next_m, :next_hbar, :next_log_step, :next_log_step_bar);
+        mu=T, m=Int, hbar=T, log_step_bar=T, acceptance_rate=T, target=T, gamma=T, t0=Int, kappa=T)
     bindings = (; target=value_and_gradient, kinetic_velocity=k.velocity, drift=k.drift_velocity,
         hamiltonian_difference=k.energy_error, uturn=k.turn, k.logaddexp, randomness...,
         record_counts=stream.record_counts, stream_mass=stream.mass,
-        summarize, halo_condition=condition, halo_refit=refit, count_depth)
+        summarize, halo_condition=condition, halo_refit=refit, count_depth, dual_restart, dual_average)
     mapped && (bindings = (; bindings..., to_model))
     if adapt_centering
         score_observation = rk(_score_leaf, :updated; acc=Matrix{T}, position=V, gradient=V, control=V,
