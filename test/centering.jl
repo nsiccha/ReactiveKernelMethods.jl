@@ -49,3 +49,102 @@
     selected = invoke_kernel(p.select, [NaN Inf -Inf; 0.3 -0.2 -0.2; Inf 0.2 0.4], [0., 0.5, 1.], [0.7, 0.8, 0.9])
     @test selected == [0.7, 0.5, 0.5]
 end
+
+@testset "centering_kernels O(K) ILR simplex and atom specialization" begin
+    empty_loc = (; coefficient=0, terms=NamedTuple[], containers=Int[], walks=NamedTuple[])
+    lin_scale = (; constant=0.0, linear=[(; coordinate=2, weight=1.0)],
+                   unit=NamedTuple[], bounded=NamedTuple[], simplex=NamedTuple[])
+    lin_plan = (;
+        blocks=[(; target=1.0, log_scales=[lin_scale], correlation=(; free=Int[], cpc=Float64[]), mixing=Int[])],
+        cells=[(; cell=1, block=1, effect=1, family=:ranef, term=1, level_index=1,
+                  conditioning=Int[], location=empty_loc)])
+    ck_lin = centering_kernels(lin_plan)
+    src_lin = jax_kernels((; ck_lin.map))
+    @test count("fori_loop", src_lin) == 2
+
+    function bf_ilr_log_simplex(coords, entry)
+        n = length(coords)
+        x = BigFloat.(coords)
+        z = zeros(BigFloat, n + 1)
+        for j in 1:(n + 1)
+            val = zero(BigFloat)
+            for i in j:n
+                val += x[i] / sqrt(BigFloat(i * (i + 1)))
+            end
+            if j > 1
+                val -= (j - 1) * x[j - 1] / sqrt(BigFloat((j - 1) * j))
+            end
+            z[j] = val
+        end
+        mz = maximum(z)
+        Float64(z[entry] - mz - log(sum(exp.(z .- mz))))
+    end
+
+    # Multi-cell plan exercising both padded (n = 2 < K = 8) and full (n = K = 8) ILR simplices.
+    s_pad = (; constant=0.0, linear=NamedTuple[], unit=NamedTuple[], bounded=NamedTuple[],
+               simplex=[(; coordinates=[3, 4], entry=2, weight=0.7, transform=:stan)])
+    s_full = (; constant=0.1, linear=NamedTuple[], unit=NamedTuple[], bounded=NamedTuple[],
+                simplex=[(; coordinates=collect(5:12), entry=5, weight=-0.4, transform=:stan)])
+    ilr_plan = (;
+        blocks=[(; target=1.0, log_scales=[s_pad], correlation=(; free=Int[], cpc=Float64[]), mixing=Int[]),
+                (; target=0.5, log_scales=[s_full], correlation=(; free=Int[], cpc=Float64[]), mixing=Int[])],
+        cells=[(; cell=1, block=1, effect=1, family=:ranef, term=1, level_index=1, conditioning=Int[], location=empty_loc),
+               (; cell=2, block=2, effect=2, family=:ranef, term=1, level_index=1, conditioning=Int[], location=empty_loc)])
+    ck_ilr = centering_kernels(ilr_plan)
+    q = [0.4, -0.3, 0.25, -0.6, 0.1, -0.2, 0.5, 0.3, -0.4, 0.15, -0.35, 0.2]
+    ctrl = [0.2, 0.8]
+    mp, lj = invoke_kernel(ck_ilr.map, q, ctrl)
+    @test invoke_kernel(ck_ilr.from_model, mp, ctrl) ≈ q
+    _, scales = invoke_kernel(ck_ilr.geometry, mp)
+    @test isapprox(scales[1], 0.7 * bf_ilr_log_simplex(q[3:4], 2); rtol=1e-13, atol=1e-14)
+    @test isapprox(scales[2], 0.1 - 0.4 * bf_ilr_log_simplex(q[5:12], 5); rtol=1e-13, atol=1e-14)
+    @test isapprox(lj, (1.0 - ctrl[1]) * scales[1] + (0.5 - ctrl[2]) * scales[2]; rtol=1e-13, atol=1e-14)
+end
+
+@testset "minibatch_svi O(B) indexed gather and masked scatter" begin
+    RKM = ReactiveKernelMethods
+    g_col = PureKernel(RKM._svi_gather_columns; have=(:a, :index), want=:result,
+        types=(; a=Matrix{Float64}, index=Vector{Int}))
+    g_slc = PureKernel(RKM._svi_gather_slices; have=(:a, :index), want=:result,
+        types=(; a=Array{Float64,3}, index=Vector{Int}))
+    g_ent = PureKernel(RKM._svi_gather_entries; have=(:a, :index), want=:result,
+        types=(; a=Vector{Float64}, index=Vector{Int}))
+    s_col = PureKernel(RKM._svi_scatter_columns; have=(:a, :index, :mask, :values), want=:result,
+        types=(; a=Matrix{Float64}, index=Vector{Int}, mask=Vector{Bool}, values=Matrix{Float64}))
+    s_slc = PureKernel(RKM._svi_scatter_slices; have=(:a, :index, :mask, :values), want=:result,
+        types=(; a=Array{Float64,3}, index=Vector{Int}, mask=Vector{Bool}, values=Array{Float64,3}))
+    s_ent = PureKernel(RKM._svi_scatter_entries; have=(:a, :index, :mask, :values), want=:result,
+        types=(; a=Vector{Float64}, index=Vector{Int}, mask=Vector{Bool}, values=Vector{Float64}))
+
+    src = jax_kernels((; g_col, g_slc, g_ent, s_col, s_slc, s_ent))
+    @test !occursin("_rk_empty_access", src)
+
+    # Active slots + padded duplicate index (`mask[3] == false` repeats index 2) + NaN in untouched unit 1
+    a2 = reshape(collect(1.0:15.0), 3, 5)
+    a2[1, 1] = NaN
+    v2 = reshape(collect(101.0:109.0), 3, 3)
+    idx = [2, 4, 2]
+    msk = Bool[true, true, false]
+    @test invoke_kernel(g_col, a2, idx) == a2[:, idx]
+    out2 = invoke_kernel(s_col, a2, idx, msk, v2)
+    @test out2[:, 2] == v2[:, 1]
+    @test out2[:, 4] == v2[:, 2]
+    @test isequal(out2[:, [1, 3, 5]], a2[:, [1, 3, 5]])
+    @test isequal(invoke_kernel(s_col, a2, [2, 2, 2], Bool[false, false, false], v2), a2)
+
+    # Zero-dimension promoted unit columns (d = 0)
+    @test size(invoke_kernel(g_col, zeros(0, 5), idx)) == (0, 3)
+    @test size(invoke_kernel(s_col, zeros(0, 5), idx, msk, zeros(0, 3))) == (0, 5)
+
+    # 3D slices and 1D entries
+    a3 = reshape(collect(1.0:45.0), 3, 3, 5)
+    v3 = reshape(collect(201.0:227.0), 3, 3, 3)
+    @test invoke_kernel(g_slc, a3, idx) == a3[:, :, idx]
+    out3 = invoke_kernel(s_slc, a3, idx, msk, v3)
+    @test out3[:, :, 2] == v3[:, :, 1] && out3[:, :, 4] == v3[:, :, 2] && out3[:, :, [1, 3, 5]] == a3[:, :, [1, 3, 5]]
+
+    a1 = [10.0, 20.0, 30.0, 40.0, 50.0]
+    v1 = [-2.0, -4.0, -99.0]
+    @test invoke_kernel(g_ent, a1, idx) == a1[idx]
+    @test invoke_kernel(s_ent, a1, idx, msk, v1) == [10.0, -2.0, 30.0, -4.0, 50.0]
+end
