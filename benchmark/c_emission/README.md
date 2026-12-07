@@ -105,6 +105,40 @@ The producer path is emitted portable C++17, then LLVM, then the RK-owned
 compiled C and its license/provenance records. Installed binary use loads no
 Julia, Python, Stan or compiler.
 
+## Evidence for 0.1.46 at RK 0.1.553 (`cb85d7d9589e02db48f67fb18518a0e30660def1`)
+
+The checks of the browser module and its driver ran with Julia 1.10.12 on
+gordito, on commit `6215a4b`'s tree, in one session whose environment
+develops this checkout, RK `cb85d7d9` (0.1.553) and BayesianRegressionModels
+`686dfa72` (0.2.504). The session ran:
+
+- `segment_cbe.jl`, which includes `test/nuts_segment.jl`;
+- `segment_wasm.jl`;
+- `nuts_cbe.jl`, which includes `test/nuts_cpp.jl`;
+- `test/reader.jl`.
+
+The run started on `55da152` with `segment_wasm.jl` as a working change.
+That change's first version stopped at its first build (`tool` not
+imported). The fixed file, committed as `6215a4b`, ran in the same session;
+the other scripts do not include it. The toolchain:
+
+- static Enzyme: clang++ and opt from LLVM 21.1.8, with a clean build of
+  libEnzyme `cb5597b1` (`RKM_ENZYME_PLUGIN`), a descendant of `bd648461`,
+  which wasm32 needs;
+- wasm32: wasi-sdk 34;
+- Node 26.14.0.
+
+| Check | Result |
+| --- | --- |
+| `segment_cbe.jl` | 2,986/2,986 in 24 testsets. Both rules and the AD target's DynamicHMC segment print the C++ build's 661 lines byte for byte. The search prints its 128 lines and the generator its 31. Every `kernel.h` equals the emitted header |
+| `segment_wasm.jl` | 19/19. **Driver:** `runResumable` over the synthetic resumable entry makes 3 calls in Node, and each call's outputs equal native Julia's. Stopping between calls and resuming from the returned outputs ends as the whole run does. The module (65,060 bytes) imports nothing and exports the two entries, `memory`, `rk_wasm_alloc` and `rk_wasm_free`. **Entries:** each wasm32 module prints its native C++ build's lines. The DynamicHMC segment (661 lines) is 425,840 bytes; BlackJAX's (661) is 421,263; the AD target's DynamicHMC segment (661) is 439,418, the first wasm32 build whose target gradient static Enzyme takes. The step-size search (128 lines) is 203,419 bytes and the variate generator (31) is 189,829 |
+| `nuts_cbe.jl` | 1,904/1,904 in 19 testsets. Every Gaussian and AD variant's C program prints its C++ build's lines byte for byte |
+| `test/reader.jl` | 10/10, its Python half included (`RK_JAX_PYTHON` set; Treebars' `python` directory found by the test itself) |
+
+The session log is retained on gordito as
+`/home/niko/scratch/kb-agent-artifacts/ReactiveKernelMethods-c-sampler/rebase553-20261207/session-c553.log`,
+with the bundles in `cbe-out/` and `wasm-out/` beside it.
+
 ## Evidence at RK 0.1.553 (`cb85d7d9589e02db48f67fb18518a0e30660def1`)
 
 The checks ran with Julia 1.10.12 on gordito, at commit `cecffef`, in one
