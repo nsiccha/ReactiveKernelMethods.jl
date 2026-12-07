@@ -700,6 +700,24 @@ function nuts_variates(seed::Integer, first_transition::Integer, n_transitions::
         Int64(dimension), Int64(max_depth))
 end
 
+const _VARIATES_ENTRY = (:seed, :first_transition, :n_transitions, :dimension, :max_depth)
+
+"""
+    nuts_variates_kernel()
+
+[`nuts_variates`](@ref) as a `PureKernel` from `(seed, first_transition,
+n_transitions, dimension, max_depth)`, each an `Int64`, to `result`, the
+segment's `variates` tuple `(normals, directions, leaf_uniforms,
+doubling_uniforms)` of `Float64`, `Bool`, `Float64` and `Float64` matrices. A
+closed method that binds it draws a segment's variates inside its own entry,
+so no host sequences the draws between calls: `resolved_kernel` and
+[`cpp_source`](@ref) emit it inline, with the draws of `nuts_variates` and
+[`nuts_variates_cpp_source`](@ref). Its argument checks throw `ArgumentError`
+natively and return status 1 when emitted.
+"""
+nuts_variates_kernel() = PureKernel(_nuts_variates; have=_VARIATES_ENTRY, want=:result,
+    types=NamedTuple{_VARIATES_ENTRY}(ntuple(_ -> Int64, length(_VARIATES_ENTRY))))
+
 """
     nuts_variates_cpp_source(; name=:nuts_variates)
 

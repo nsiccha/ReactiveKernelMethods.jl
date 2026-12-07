@@ -9,6 +9,16 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.43
+
+- `nuts_variates_kernel()` is the seeded variate generator as a public
+  `PureKernel` from `(seed, first_transition, n_transitions, dimension,
+  max_depth)` to `result`, the segment's `variates` tuple. A closed method
+  binds it to draw a segment's variates inside its own entry, so no host
+  sequences the draws between calls; `resolved_kernel` and `cpp_source` emit it
+  inline. It draws what `nuts_variates` and `nuts_variates_cpp_source` draw.
+  Bind it instead of the internal `_nuts_variates`.
+
 ## 0.1.42
 
 - `resolved_kernel`, `cpp_source` and `cpp_header` now lower a child kernel
