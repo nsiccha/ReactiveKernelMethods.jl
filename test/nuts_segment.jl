@@ -442,4 +442,114 @@ end
         @test lines[("refused", "$k")] == "status $(f.status) unchanged 1"
     end
 end
+
+# ---------------------------------------------------------------- the variates bound in a closed method
+
+# One closed entry that draws a segment's variates from a seed and runs the
+# segment: `nuts_variates_kernel()` bound beside the segment's portable entry
+# and emitted inline with it, so no host sequences the draws.
+const DRAWN_ENTRY = (VARIATE_ENTRY..., :position, :logdensity, :gradient, :step_size, :inverse_mass,
+    :adaptation, :control, :divergence_threshold)
+drawn_inputs(a) = NamedTuple{DRAWN_ENTRY}(map(n -> a[n], DRAWN_ENTRY))
+drawn_case(rng, seed, first_transition, d, D, n; adapting=true) =
+    merge(case(rng, d, D, n; adapting), (; seed, first_transition, dimension=d))
+const DRAWN_CASES = ((20261207, 1, 1, 0, 2, true), (20261207, 4, 3, 4, 5, true), (-3, 9, 5, 7, 3, false),
+    (11, 1, 2, 2, 0, true))
+drawn_cases() = (rng = Xoshiro(20261207); [drawn_case(rng, c[1:5]...; adapting=c[6]) for c in DRAWN_CASES])
+
+function drawn_segment(rule)
+    exemplar = drawn_case(Xoshiro(1), 1, 1, 2, 3, 4)
+    entry = PureKernel(RKM._nuts_segment_cpp_spec(segment(rule); NamedTuple{ENTRY}(exemplar)...); have=ENTRY,
+        want=:result)
+    graph = MethodGraph(Quantity[Quantity(n) for n in (DRAWN_ENTRY..., :variates, :segment)])
+    body = RKM.ResolvedSequence(RKM.ResolvedCall((:variates,), nuts_variates_kernel(), VARIATE_ENTRY),
+        RKM.ResolvedCall((:segment,), entry, ENTRY))
+    RKM.ResolvedMethod(graph, DRAWN_ENTRY, (:segment,), body), drawn_inputs(exemplar)
+end
+drawn_expected(rule, a) = native(segment(rule),
+    NamedTuple{ENTRY}(merge(a, (; variates=nuts_variates(map(n -> a[n], VARIATE_ENTRY)...)))))
+
+function drawn_host_source(cases, expected; refusals=())
+    decl, body = String[], IOBuffer()
+    for (k, (args, out)) in enumerate(zip(cases, expected))
+        println(body, "static void drawn_$k(void) {\n  drawn_segment_inputs in;\n  drawn_segment_outputs out;")
+        println(body, "  memset(&in, 0, sizeof(in));\n  memset(&out, 0, sizeof(out));")
+        foreach(n -> assign!(body, decl, "in.rk_$n", args[n]), DRAWN_ENTRY)
+        foreach(n -> buffers!(body, decl, "out.rk_result.rk_$n", out[n]), keys(out))
+        println(body, "  int status = drawn_segment(&in, &out);\n  printf(\"drawn $k status %d\\n\", status);")
+        foreach(n -> emit_print(body, "$k drawn.$n", "out.rk_result.rk_$n", out[n]), keys(out))
+        println(body, "}")
+    end
+    for (k, f) in enumerate(refusals)
+        refusal!(body, decl, :drawn_segment, "refused", k, drawn_inputs(f.args), f.outputs)
+    end
+    calls = vcat(["drawn_$k" for k in eachindex(cases)], ["refused_$k" for k in eachindex(refusals)])
+    host_program(decl, String(take!(body)), calls)
+end
+
+@testset "NUTS variates as a kernel" begin
+    k = nuts_variates_kernel()
+    @test k isa PureKernel && k.have == VARIATE_ENTRY && k.want === :result
+    for c in VARIATE_CASES
+        @test all(i -> isequal(invoke_kernel(k, c...)[i], nuts_variates(c...)[i]), 1:4)
+    end
+    for args in variate_failures(variate_args(VARIATE_CASES[1]))
+        @test_throws ArgumentError invoke_kernel(k, args...)
+    end
+end
+
+@testset "NUTS variates bound in a closed method: $rule" for rule in (:dynamichmc, :blackjax)
+    p, proto = drawn_segment(rule)
+    f = prepare(resolved_kernel(p, proto); want=:result)
+    for a in drawn_cases()
+        got, want = f(drawn_inputs(a)...), drawn_expected(rule, a)
+        @test all(n -> isequal(got[n], want[n]), keys(want))
+        # Continuing from the returned state at the next transition's number
+        # repeats the one-call run.
+        h = a.n_transitions ÷ 2
+        s1 = f(drawn_inputs(merge(a, (; n_transitions=h)))...)
+        s2 = f(drawn_inputs(merge(a, (; first_transition=a.first_transition + h, n_transitions=a.n_transitions - h,
+            position=s1.position, logdensity=s1.logdensity, gradient=s1.gradient, step_size=s1.step_size,
+            adaptation=s1.adaptation)))...)
+        @test all(n -> isequal(cat(s1[n], s2[n]; dims=ndims(want[n])), want[n]), TRACE)
+        @test all(n -> isequal(s2[n], want[n]), (:position, :logdensity, :gradient, :step_size, :adaptation))
+    end
+    @test_throws ArgumentError f(drawn_inputs(merge(drawn_cases()[2], (; first_transition=-1)))...)
+end
+
+@testset "NUTS variates bound in a closed method, compiled: $rule" for rule in (:dynamichmc, :blackjax)
+    p, proto = drawn_segment(rule)
+    source, header = cpp_source(p, proto; name=:drawn_segment), cpp_header(p, proto; name=:drawn_segment)
+    all_cases = drawn_cases()
+    expected = map(a -> drawn_expected(rule, a), all_cases)
+    # A negative first transition (the generator's check) and a dimension that
+    # is not the position's (the segment's) are status 1.
+    a = all_cases[2]
+    refusals = [(; args=merge(a, change), outputs=expected[2]) for change in
+        ((; first_transition=-1), (; dimension=a.dimension + 1))]
+    lines = output_lines(compile_and_run(source, header, drawn_host_source(all_cases, expected; refusals)))
+    for (k, out) in enumerate(expected)
+        @test lines[("drawn", "$k")] == "status 0"
+        for n in keys(out)
+            if out[n] isa NamedTuple
+                foreach(f -> @test(parity(lines, k, "drawn.$n.$f", out[n][f])), keys(out[n]))
+            elseif n === :acceptance_rates
+                # A rate is exp of an energy error, and a rounding difference
+                # in that error moves the rate by as much relative: case 2's
+                # third rate is exp(-204.5), where native and C differ by
+                # 1.1e-12. So a rate's tolerance grows with |log rate|.
+                words = split(lines[("$k", "drawn.$n")])
+                @test parse(Int, words[1]) == length(out[n]) && length(words) == 1 + length(out[n])
+                @test all(zip(parse_float.(words[2:end]), out[n])) do (got, want)
+                    isequal(got, want) || abs(got - want) <= PARITY_RTOL * max(1, abs(log(want))) * want
+                end
+            else
+                @test parity(lines, k, "drawn.$n", out[n])
+            end
+        end
+    end
+    for k in eachindex(refusals)
+        @test lines[("refused", "$k")] == "status 1 unchanged 1"
+    end
+end
 end
