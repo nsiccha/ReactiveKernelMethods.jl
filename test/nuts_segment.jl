@@ -413,6 +413,185 @@ end
     end
 end
 
+# PreWarmupHMC's first-step heuristic, `rule=:prewarmuphmc`, against
+# `first_step_size` (PreWarmupHMC `src/online/stepsize.jl` at `c43b1af`)
+# written out in Julia for one chain, with RKM's energy arithmetic so that
+# native results are bitwise equal.
+first_step_method(target=TARGET) = nuts_step_size_search_method(; value_and_gradient=target, rule=:prewarmuphmc)
+const FIRST_STEP_ENTRY = (:normals, :position, :logdensity, :gradient, :inverse_mass, :control, :settings,
+    :initial_step_size, :acceptance_threshold, :max_iterations, :max_step_size, :min_step_size, :step_size_floor)
+const FIRST_STEP_SETTINGS = (; acceptance_threshold=0.8, max_iterations=220, max_step_size=1e6,
+    min_step_size=1e-250, step_size_floor=1e-290)
+
+# A Gaussian that is -Inf or NaN (`control.outside`) outside a ball of squared
+# radius `control.radius`, so that long trial steps leave its support.
+@kernel bounded_gaussian(position, control) = begin
+    inside = dot(position, position) < control.radius
+    logdensity = ifelse(inside, -dot(position, control.precision .* position) / 2, control.outside)
+    gradient = -(control.precision .* position)
+end
+const BOUNDED = PureKernel(bounded_gaussian; have=(:position, :control), want=(:logdensity, :gradient))
+bounded(q, c) = (dot(q, q) < c.radius ? -dot(q, c.precision .* q) / 2 : c.outside, -(c.precision .* q))
+
+function first_step_case(rng, d; initial_step_size=0.1, outside=nothing, rule_settings...)
+    position = randn(rng, d)
+    precision = 0.5 .+ rand(rng, d)
+    control = outside === nothing ? precision :
+        (; precision, radius=dot(position, position) + 0.5, outside=Float64(outside))
+    logdensity, gradient = (outside === nothing ? gaussian : bounded)(position, control)
+    (; normals=randn(rng, d), position, logdensity, gradient, inverse_mass=0.5 .+ rand(rng, d), control,
+       settings=dual_averaging_settings(), initial_step_size, merge(FIRST_STEP_SETTINGS, (; rule_settings...))...)
+end
+# Doubling from below and halving from above until the test turns, each
+# stopped at its bound, out of rounds (2 and 0), floored, and on a target
+# whose long trial steps reach -Inf or NaN.
+const FIRST_STEP_CASES = ((1, 0.1, (;)), (3, 0.1, (;)), (5, 0.1, (;)), (1, 20.0, (;)), (3, 20.0, (;)),
+    (3, 0.1, (; max_step_size=0.15)), (3, 20.0, (; min_step_size=5.0)), (5, 1e-4, (; max_iterations=2)),
+    (3, 0.1, (; max_iterations=0)), (3, 20.0, (; step_size_floor=3.0)))
+const BOUNDED_CASES = ((3, 0.1, (; outside=-Inf)), (3, 20.0, (; outside=NaN)), (2, 0.1, (; outside=NaN)))
+first_step_cases() = (rng = Xoshiro(20261207);
+    [first_step_case(rng, d; initial_step_size, c...) for (d, initial_step_size, c) in FIRST_STEP_CASES])
+bounded_cases() = (rng = Xoshiro(20261208);
+    [first_step_case(rng, d; initial_step_size, c...) for (d, initial_step_size, c) in BOUNDED_CASES])
+
+# `first_step_size` for one chain. It also says why it stopped and how many
+# trials reached a non-finite log density.
+function first_step_reference(args; value_and_gradient=gaussian)
+    M = args.inverse_mass
+    hamiltonian(lp, p) = lp - dot(M .* p, p) / 2
+    p0 = args.normals ./ sqrt.(M)
+    target = hamiltonian(args.logdensity, p0)
+    nonfinite = 0
+    function accepted(e)
+        p = p0 .+ (e / 2) .* args.gradient
+        q = args.position .+ e .* (M .* p)
+        lp, g = value_and_gradient(q, args.control)
+        nonfinite += !isfinite(lp)
+        p = p .+ (e / 2) .* g
+        a = exp(min(0.0, hamiltonian(lp, p) - target))
+        (isfinite(a) ? a : 0.0) >= args.acceptance_threshold
+    end
+    step = args.initial_step_size
+    ok = accepted(step)
+    up, down = ok, !ok
+    doubled, rounds, stop = ok, 0, :rounds
+    for _ in 1:args.max_iterations
+        up || down || break
+        trial = up ? 2 * step : step / 2
+        ok = accepted(trial)
+        step = (up & ok) | down ? trial : step
+        stop = up ? (ok ? :max_step_size : :turned) : (ok ? :turned : :min_step_size)
+        up, down = up & ok & (trial < args.max_step_size), down & !ok & (trial > args.min_step_size)
+        rounds += 1
+    end
+    stop = up | down ? :rounds : stop
+    floored = step < args.step_size_floor
+    step = max(step, args.step_size_floor)
+    (; step_size=step, adaptation=dual_averaging_state(step; pairs(args.settings)...), crossed=!(up | down),
+       search_iterations=rounds), (; stop, doubled, floored, nonfinite)
+end
+
+function first_step_failures(a)
+    d = length(a.position)
+    [(; args=merge(a, change), exception) for (change, exception) in (
+        (; position=Float64[]) => DimensionMismatch,
+        (; normals=ones(d + 1)) => DimensionMismatch,
+        (; gradient=a.gradient[1:end-1]) => DimensionMismatch,
+        (; max_iterations=-1) => ArgumentError,
+        (; initial_step_size=0.0) => ArgumentError,
+        (; acceptance_threshold=0.0) => ArgumentError,
+        (; acceptance_threshold=1.0) => ArgumentError,
+        (; min_step_size=0.0) => ArgumentError,
+        (; min_step_size=2e6) => ArgumentError,
+        (; step_size_floor=0.0) => ArgumentError,
+        (; step_size_floor=Inf) => ArgumentError)]
+end
+
+function first_step_host_source(name, cases, expected; failures=())
+    decl, body = String[], IOBuffer()
+    for (k, (args, out)) in enumerate(zip(cases, expected))
+        println(body, "static void search_$k(void) {\n  $(name)_inputs in;\n  $(name)_outputs out;")
+        println(body, "  memset(&in, 0, sizeof(in));\n  memset(&out, 0, sizeof(out));")
+        foreach(n -> assign!(body, decl, "in.rk_$n", args[n]), FIRST_STEP_ENTRY)
+        println(body, "  int status = $name(&in, &out);\n  printf(\"search $k status %d\\n\", status);")
+        foreach(n -> emit_print(body, "$k search.$n", "out.rk_result.rk_$n", out[n]), keys(out))
+        println(body, "}")
+    end
+    for (k, f) in enumerate(failures)
+        refusal!(body, decl, name, "refused", k, NamedTuple{FIRST_STEP_ENTRY}(f.args), (;))
+    end
+    calls = vcat(["search_$k" for k in eachindex(cases)], ["refused_$k" for k in eachindex(failures)])
+    host_program(decl, String(take!(body)), calls)
+end
+
+@testset "NUTS step-size search, PreWarmupHMC's rule, native" begin
+    for (m, all_cases, vg) in ((first_step_method(), first_step_cases(), gaussian),
+                               (first_step_method(BOUNDED), bounded_cases(), bounded))
+        @test nuts_step_size_search_inputs(m) == FIRST_STEP_ENTRY
+        @test nuts_step_size_search_outputs(m) == nuts_step_size_search_outputs(search_method())
+        kernel = nuts_step_size_search_kernel(m; all_cases[1]...)
+        @test kernel isa PureKernel && kernel.have == FIRST_STEP_ENTRY && kernel.want === :result
+        @test nuts_step_size_search_kernel(m; cached=false, all_cases[1]...).have ==
+            filter(n -> !(n in (:logdensity, :gradient)), FIRST_STEP_ENTRY)
+        entry = (args...) -> invoke_kernel(kernel, args...)
+        for args in all_cases
+            got = search_native(m, args)
+            want, _ = first_step_reference(args; value_and_gradient=vg)
+            @test all(k -> isequal(got[k], want[k]), keys(want))
+            e = entry(map(n -> args[n], FIRST_STEP_ENTRY)...)
+            @test all(k -> isequal(e[k], got[k]), keys(got))
+        end
+        for f in first_step_failures(all_cases[2])
+            @test_throws f.exception entry(map(n -> f.args[n], FIRST_STEP_ENTRY)...)
+        end
+    end
+    # Every way to stop occurs, as the cases above say.
+    how = map(args -> first_step_reference(args)[2], first_step_cases())
+    @test [h.stop for h in how] == [:turned, :turned, :turned, :turned, :turned, :max_step_size, :min_step_size,
+        :rounds, :rounds, :turned]
+    @test all(h -> h.doubled, how[1:3]) && !any(h -> h.doubled, how[4:5])
+    @test count(h -> h.floored, how) == 1 && how[10].floored
+    bounded_how = map(args -> first_step_reference(args; value_and_gradient=bounded)[2], bounded_cases())
+    @test all(h -> h.nonfinite > 0 && h.stop === :turned, bounded_how)
+    # Doubling keeps the last step size that passed, where DynamicHMC's search
+    # returns the first that fails: half as large from the same start.
+    a = first_step_cases()[2]
+    dhmc = search_native(search_method(), NamedTuple{SEARCH_ENTRY}(merge(a, (; log_threshold=log(0.8),
+        max_iterations=400))))
+    @test dhmc.step_size == 2 * search_native(first_step_method(), a).step_size
+    # Each rule refuses the other's settings.
+    @test_throws ArgumentError nuts_step_size_search_prototypes(first_step_method(); a..., log_threshold=-0.2)
+    @test_throws ArgumentError nuts_step_size_search_prototypes(search_method(); search_cases()[1]...,
+        acceptance_threshold=0.8)
+    @test_throws ArgumentError nuts_step_size_search_method(; value_and_gradient=TARGET, rule=:stan)
+end
+
+@testset "NUTS step-size search, PreWarmupHMC's rule, compiled" begin
+    for (m, all_cases, name) in ((first_step_method(), first_step_cases(), :first_step_size),
+                                 (first_step_method(BOUNDED), bounded_cases(), :bounded_first_step_size))
+        expected = map(args -> search_native(m, args), all_cases)
+        source = nuts_step_size_search_cpp_source(m; name, all_cases[1]...)
+        header = nuts_step_size_search_cpp_header(m; name, all_cases[1]...)
+        @test source == nuts_step_size_search_cpp_source(m; name, all_cases[end]...)
+        broken = first_step_failures(all_cases[2])
+        lines = output_lines(compile_and_run(source, header,
+            first_step_host_source(name, all_cases, expected; failures=broken)))
+        for (k, out) in enumerate(expected)
+            @test lines[("search", "$k")] == "status 0"
+            for n in keys(out)
+                if out[n] isa NamedTuple
+                    foreach(f -> @test(parity(lines, k, "search.$n.$f", out[n][f])), keys(out[n]))
+                else
+                    @test parity(lines, k, "search.$n", out[n])
+                end
+            end
+        end
+        for k in eachindex(broken)
+            @test lines[("refused", "$k")] == "status 1 unchanged 1"
+        end
+    end
+end
+
 # ---------------------------------------------------------------- the segment bound in another closed method
 
 # An update that calls the segment's public kernel by its binding name with the

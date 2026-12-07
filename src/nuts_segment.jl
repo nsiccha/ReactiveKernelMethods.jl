@@ -423,70 +423,172 @@ end
     end
 end
 
-const _SEARCH_ENTRY = (:normals, :position, :logdensity, :gradient, :inverse_mass, :control,
-    :settings, :initial_step_size, :log_threshold, :max_iterations)
+# PreWarmupHMC's first-step heuristic for one chain (`first_step_size`, from
+# InitializerExperiments' `step_size_search`). The same momentum and leapfrog
+# step, but a trial passes when its acceptance probability, exp(min(0, H0 -
+# H1)), is at least `acceptance_threshold`; a NaN energy error is -Inf, so it
+# fails. Doubling keeps the last step size that passed and halving takes each
+# trial, until the test turns, doubling reaches `max_step_size` or halving
+# reaches `min_step_size`, or after `max_iterations` rounds. The result is at
+# least `step_size_floor`. `crossed` is true when the search stopped on its own.
+@kernel _first_step_size_search(point, left, normals, inverse_mass, settings, initial_step_size,
+        acceptance_threshold, max_iterations, max_step_size, min_step_size, step_size_floor) = begin
+    searching = !crossed & (search_iterations < max_iterations)
+    try_step!(e) = begin
+        copy!!(point, left)
+        _leapfrog!(point; step_size=e)
+        acceptance_ratio = hamiltonian_difference(search_energy, energy)
+        accepted = exp(min(zero(acceptance_ratio), acceptance_ratio)) >= acceptance_threshold
+    end
+    search!() = begin
+        point.momentum = normals ./ sqrt.(inverse_mass)
+        search_energy = energy
+        copy!!(left, point)
+        step_size = initial_step_size
+        try_step!(step_size)
+        doubles = accepted
+        halves = !accepted
+        search_iterations = 0
+        crossed = false
+        while searching
+            trial = ifelse(doubles, 2 * step_size, step_size / 2)
+            try_step!(trial)
+            step_size = ifelse((doubles & accepted) | halves, trial, step_size)
+            doubles = doubles & accepted & (trial < max_step_size)
+            halves = halves & !accepted & (trial > min_step_size)
+            crossed = !(doubles | halves)
+            search_iterations += 1
+        end
+        step_size = max(step_size, step_size_floor)
+        copy!!(point, left)
+        adaptation = start_step_size(step_size, settings)
+    end
+end
+
+# The inputs every search starts from, each rule's settings after them, and
+# each rule's authored search.
+const _SEARCH_START = (:normals, :position, :logdensity, :gradient, :inverse_mass, :control,
+    :settings, :initial_step_size)
+const _SEARCH_SETTINGS = (; dynamichmc=(:log_threshold, :max_iterations),
+    prewarmuphmc=(:acceptance_threshold, :max_iterations, :max_step_size, :min_step_size, :step_size_floor))
+const _SEARCH_KERNELS = (; dynamichmc=_step_size_search, prewarmuphmc=_first_step_size_search)
 const _SEARCH_OUTPUTS = (:step_size, :adaptation, :crossed, :search_iterations)
 
+# A search's rule, read from its rule's own settings among its quantities.
+_search_rule(method::MethodSpec) = haskey(method.graph.index, :acceptance_threshold) ? :prewarmuphmc : :dynamichmc
+_search_entry(rule::Symbol) = (_SEARCH_START..., _SEARCH_SETTINGS[rule]...)
+
 """
-    nuts_step_size_search_method(; value_and_gradient, float_type=Float64,
+    nuts_step_size_search_method(; value_and_gradient, rule=:dynamichmc, float_type=Float64,
                                  step_size_start=dual_averaging_start(float_type))
 
-The initial step-size search of `warmuphmc_method` (DynamicHMC's
-`InitialStepsizeSearch`) as one method, for the diagonal metric of
-[`nuts_segment_method`](@ref): from `position` and a momentum of standard
+An initial step-size search as one method, for the diagonal metric of
+[`nuts_segment_method`](@ref): from `position` and one momentum of standard
 `normals` scaled by `inverse_mass`, one leapfrog step per trial step size,
-doubling or halving from `initial_step_size` until the log acceptance ratio
-crosses `log_threshold` (DynamicHMC: 0.1, log(0.8), 400 iterations).
-`step_size_start` turns the found step size and `settings` into the step-size
-rule's state. Outputs: [`nuts_step_size_search_outputs`](@ref).
+doubling or halving from `initial_step_size`. `rule` names the search it
+reproduces, with its own settings among the inputs
+([`nuts_step_size_search_inputs`](@ref)):
+
+- `:dynamichmc`, the search of `warmuphmc_method` (DynamicHMC's
+  `InitialStepsizeSearch`): it stops at the first trial whose log acceptance
+  ratio crosses `log_threshold`, at most `max_iterations` trials after the
+  first (DynamicHMC: 0.1, log(0.8), 400).
+- `:prewarmuphmc`, PreWarmupHMC's first-step heuristic (`first_step_size`): a
+  trial passes when its acceptance probability `exp(min(0, ΔH))` is at least
+  `acceptance_threshold`. Doubling keeps the last step size that passed, and
+  stops at `max_step_size`; halving stops at the first step size that passes
+  or at `min_step_size`; at most `max_iterations` rounds. The result is at
+  least `step_size_floor` (PreWarmupHMC: 0.8, 220, 1e6, 1e-250, 1e-290; it
+  starts from the chain's current step size, or `8 d^(-1/4)` the first time).
+
+Every setting is a runtime input. `step_size_start` turns the found step size
+and `settings` into the step-size rule's state. Outputs:
+[`nuts_step_size_search_outputs`](@ref).
 """
-function nuts_step_size_search_method(; value_and_gradient, float_type::Type{T}=Float64,
+function nuts_step_size_search_method(; value_and_gradient, rule=:dynamichmc, float_type::Type{T}=Float64,
         step_size_start::PureKernel=dual_averaging_start(float_type)) where {T<:AbstractFloat}
+    rule in keys(_SEARCH_KERNELS) || throw(ArgumentError("unknown step-size search rule $rule"))
     k = _nuts_kernels(T, :diagonal, :dynamichmc)
     bindings = (; target=value_and_gradient, kinetic_velocity=k.velocity, drift=k.drift_velocity,
         hamiltonian_difference=k.energy_error, start_step_size=step_size_start)
     source = _nuts_source(T, :dynamichmc, :diagonal, false)
-    types = (; normals=Vector{T}, settings=step_size_start.types.settings, initial_step_size=T,
-        log_threshold=T, max_iterations=Int, search_iterations=Int, crossed=Bool, doubles=Bool,
-        search_energy=T, acceptance_ratio=T, adaptation=Any)
+    settings = NamedTuple{_SEARCH_SETTINGS[rule]}(map(n -> n === :max_iterations ? Int : T, _SEARCH_SETTINGS[rule]))
+    workspace = rule === :dynamichmc ? (;) : (; halves=Bool, accepted=Bool, trial=T)
+    types = (; normals=Vector{T}, settings=step_size_start.types.settings, initial_step_size=T, settings...,
+        search_iterations=Int, crossed=Bool, doubles=Bool, search_energy=T, acceptance_ratio=T, adaptation=Any,
+        workspace...)
     for (name, type) in pairs(types)
         _source_slot(source, name)
         source.types[name] = type
     end
-    kernel_method(source, (_euclidean_phasepoint, _nuts_tree, _step_size_search), :search!; bindings,
+    kernel_method(source, (_euclidean_phasepoint, _nuts_tree, _SEARCH_KERNELS[rule]), :search!; bindings,
         constants=(; blackjax=false, record=false, observe=false), groups=_nuts_fields(:dynamichmc))
 end
 
-"""Ordered arguments to resolve_method for a search; `cached` supplies the
-position's log density and gradient."""
-nuts_step_size_search_inputs(::MethodSpec; cached=true) =
-    filter(n -> cached || !(n in (:logdensity, :gradient)), _SEARCH_ENTRY)
+"""
+    nuts_step_size_search_inputs(method; cached=true)
+
+Ordered arguments to resolve_method for a search: `normals`, `position`, then
+`logdensity` and `gradient` when `cached`, `inverse_mass`, `control`,
+`settings`, `initial_step_size` and the rule's settings, `log_threshold` and
+`max_iterations` (`:dynamichmc`) or `acceptance_threshold`, `max_iterations`,
+`max_step_size`, `min_step_size` and `step_size_floor` (`:prewarmuphmc`).
+"""
+nuts_step_size_search_inputs(method::MethodSpec; cached=true) =
+    filter(n -> cached || !(n in (:logdensity, :gradient)), _search_entry(_search_rule(method)))
 
 # The transition's other sources: workspace the search writes before it reads,
 # or never touches.
-nuts_step_size_search_locals(method::MethodSpec) = Tuple(q.name for q in method.graph.quantities
-    if q.kernel === nothing && !(q.name in _SEARCH_ENTRY))
+nuts_step_size_search_locals(method::MethodSpec) = (entry = _search_entry(_search_rule(method));
+    Tuple(q.name for q in method.graph.quantities if q.kernel === nothing && !(q.name in entry)))
 
 """
     nuts_step_size_search_outputs(method)
 
-`step_size` (where the search crossed, or its last trial), `adaptation` (the
-step-size rule's state from it), `crossed` (false when `max_iterations` trials
-did not cross: DynamicHMC raises an error there) and `search_iterations`.
+`step_size` (where the search stopped, or its last trial), `adaptation` (the
+step-size rule's state from it), `crossed` and `search_iterations`, the number
+of trials or rounds after the first trial. `crossed` is false when the search
+ran out of `max_iterations` while still going: under `:dynamichmc` no trial
+crossed (DynamicHMC raises an error there); under `:prewarmuphmc` neither the
+test turned nor a bound was reached.
 """
 nuts_step_size_search_outputs(::MethodSpec) = _SEARCH_OUTPUTS
+
+# Each rule's settings, their defaults and their checks. A setting of the other
+# rule is refused.
+_search_settings(rule::Symbol, ::Type{T}; kwargs...) where {T} = _search_settings(Val(rule), T; kwargs...)
+function _search_settings(::Val{:dynamichmc}, ::Type{T}; log_threshold=log(0.8), max_iterations::Integer=400) where {T}
+    max_iterations >= 0 || throw(ArgumentError("max_iterations must be nonnegative"))
+    log_threshold < 0 || throw(ArgumentError("log_threshold must be negative"))
+    (; log_threshold=T(log_threshold), max_iterations=Int(max_iterations))
+end
+function _search_settings(::Val{:prewarmuphmc}, ::Type{T}; acceptance_threshold=0.8, max_iterations::Integer=220,
+        max_step_size=1e6, min_step_size=1e-250, step_size_floor=1e-290) where {T}
+    max_iterations >= 0 || throw(ArgumentError("max_iterations must be nonnegative"))
+    0 < acceptance_threshold < 1 || throw(ArgumentError("acceptance_threshold must lie in (0, 1)"))
+    0 < min_step_size < max_step_size ||
+        throw(ArgumentError("the step-size bounds must satisfy 0 < min_step_size < max_step_size"))
+    isfinite(step_size_floor) && step_size_floor > 0 ||
+        throw(ArgumentError("step_size_floor must be positive and finite"))
+    (; acceptance_threshold=T(acceptance_threshold), max_iterations=Int(max_iterations),
+       max_step_size=T(max_step_size), min_step_size=T(min_step_size), step_size_floor=T(step_size_floor))
+end
 
 """
     nuts_step_size_search_prototypes(method; normals, position, control, inverse_mass,
         settings=dual_averaging_settings(eltype(position)), initial_step_size=0.1,
-        log_threshold=log(0.8), max_iterations=400, logdensity=nothing, gradient=nothing)
+        logdensity=nothing, gradient=nothing, rule_settings...)
 
 Values for every source of a search, constructed without evaluating the target.
+`rule_settings` are the method's rule's: `log_threshold=log(0.8)` and
+`max_iterations=400` (`:dynamichmc`), or `acceptance_threshold=0.8`,
+`max_iterations=220`, `max_step_size=1e6`, `min_step_size=1e-250` and
+`step_size_floor=1e-290` (`:prewarmuphmc`); the other rule's are refused.
 """
 function nuts_step_size_search_prototypes(method::MethodSpec; normals, position, control, inverse_mass,
-        settings=dual_averaging_settings(eltype(position)), initial_step_size=0.1, log_threshold=log(0.8),
-        max_iterations::Integer=400, logdensity=nothing, gradient=nothing,
-        adaptation=_dual_averaging_start(one(eltype(position)), settings))
+        settings=dual_averaging_settings(eltype(position)), initial_step_size=0.1,
+        logdensity=nothing, gradient=nothing,
+        adaptation=_dual_averaging_start(one(eltype(position)), settings), rule_settings...)
     graph = method.graph
     T = eltype(graph.quantities[graph.index[:velocity]].kernel.types.metric)
     position isa AbstractVector{T} || throw(ArgumentError("position must be a vector of $T"))
@@ -494,10 +596,12 @@ function nuts_step_size_search_prototypes(method::MethodSpec; normals, position,
     d > 0 || throw(ArgumentError("the search requires a nonempty position"))
     size(normals) == (d,) || throw(DimensionMismatch("normals must be a vector of length $d"))
     size(inverse_mass) == (d,) || throw(DimensionMismatch("inverse_mass must be a vector of length $d"))
-    max_iterations >= 0 || throw(ArgumentError("max_iterations must be nonnegative"))
+    rule = _search_rule(method)
+    unknown = filter(n -> !(n in _SEARCH_SETTINGS[rule]), collect(keys(rule_settings)))
+    isempty(unknown) || throw(ArgumentError("the $rule search takes no setting $(join(unknown, ", "))"))
+    rule_values = _search_settings(rule, T; rule_settings...)
     isfinite(initial_step_size) && initial_step_size > 0 ||
         throw(ArgumentError("initial_step_size must be positive and finite"))
-    log_threshold < 0 || throw(ArgumentError("log_threshold must be negative"))
     (logdensity === nothing) == (gradient === nothing) ||
         throw(ArgumentError("supply logdensity and gradient together"))
     gradient === nothing || size(gradient) == (d,) || throw(DimensionMismatch("gradient"))
@@ -508,8 +612,9 @@ function nuts_step_size_search_prototypes(method::MethodSpec; normals, position,
         vector=vec, checkpoint=zeros(T, 0, d), tape_matrix=nothing, tape_vector=nothing)
     merge!(values, graph.implicit, pairs((; key=0, tree_key=0, subtree_key=0, choice_key=0,
         normals=convert(Vector{T}, normals), settings, initial_step_size=T(initial_step_size),
-        log_threshold=T(log_threshold), max_iterations=Int(max_iterations), search_iterations=0,
-        crossed=false, doubles=false, searching=false, search_energy=zero(T), acceptance_ratio=zero(T),
+        rule_values..., search_iterations=0,
+        crossed=false, doubles=false, halves=false, accepted=false, searching=false, trial=zero(T),
+        search_energy=zero(T), acceptance_ratio=zero(T),
         adaptation, position=convert(Vector{T}, position), control, inverse_mass=convert(Vector{T}, inverse_mass),
         logdensity=value, gradient=grad, eval=(value, grad))))
     (; (q.name => values[q.name] for q in graph.quantities)...)
@@ -522,6 +627,25 @@ local to it.
 _resolve_step_size_search(method::MethodSpec; cached=true) = resolve_method(method;
     valid=nuts_step_size_search_inputs(method; cached), outputs=nuts_step_size_search_outputs(method),
     locals=nuts_step_size_search_locals(method))
+
+# The emitted entry's checks of each rule's own settings, as
+# `_search_settings` checks them natively.
+_search_checks(::Val{:dynamichmc}) = quote
+    if !(log_threshold < 0)
+        throw(ArgumentError("log_threshold must be negative"))
+    end
+end
+_search_checks(::Val{:prewarmuphmc}) = quote
+    if !(acceptance_threshold > 0) || !(acceptance_threshold < 1)
+        throw(ArgumentError("acceptance_threshold must lie in (0, 1)"))
+    end
+    if !(min_step_size > 0) || !(min_step_size < max_step_size)
+        throw(ArgumentError("the step-size bounds must satisfy 0 < min_step_size < max_step_size"))
+    end
+    if !(step_size_floor > 0) || !isfinite(step_size_floor)
+        throw(ArgumentError("step_size_floor must be positive and finite"))
+    end
+end
 
 # The portable search entry: its inputs are the entry's arguments.
 function _nuts_step_size_search_cpp_spec(method::MethodSpec; cached::Bool=true, bindings::NamedTuple=(;),
@@ -545,10 +669,8 @@ function _nuts_step_size_search_cpp_spec(method::MethodSpec; cached::Bool=true, 
         if !(initial_step_size > 0) || !isfinite(initial_step_size)
             throw(ArgumentError("initial_step_size must be positive and finite"))
         end
-        if !(log_threshold < 0)
-            throw(ArgumentError("log_threshold must be negative"))
-        end
     end
+    append!(checks.args, _search_checks(Val(_search_rule(method))).args)
     if cached
         push!(checks.args, quote
             if length(gradient) != $d
@@ -581,14 +703,19 @@ nuts_step_size_search_kernel(method::MethodSpec; kwargs...) =
         bindings=(;), prototypes...)
 
 Emit [`nuts_step_size_search_method`](@ref) through RK's portable C++ record
-ABI: `int name(const name_inputs*, name_outputs*)` with inputs `normals`,
+ABI: `int name(const name_inputs*, name_outputs*)` with inputs
+[`nuts_step_size_search_inputs`](@ref)`(method; cached)` (`normals`,
 `position`, then `logdensity` and `gradient` when `cached`, `inverse_mass`,
-`control`, `settings`, `initial_step_size`, `log_threshold` and
-`max_iterations`, and the result record carrying
-[`nuts_step_size_search_outputs`](@ref) by name. Shape errors, a nonpositive
-or nonfinite initial step size and a nonnegative threshold return status 1.
-`prototypes` are [`nuts_step_size_search_prototypes`](@ref)'s keywords; they
-fix types only. Keep generated RKM source private.
+`control`, `settings`, `initial_step_size` and the method's rule's settings),
+and the result record carrying [`nuts_step_size_search_outputs`](@ref) by
+name. The entry emits the rule the method was built with. Shape errors, a
+negative `max_iterations`, a nonpositive or nonfinite initial step size and a
+setting outside its rule's range (`:dynamichmc`: a nonnegative
+`log_threshold`; `:prewarmuphmc`: an `acceptance_threshold` outside (0, 1),
+bounds without `0 < min_step_size < max_step_size`, a nonpositive or nonfinite
+`step_size_floor`) return status 1. `prototypes` are
+[`nuts_step_size_search_prototypes`](@ref)'s keywords; they fix types only.
+Keep generated RKM source private.
 """
 nuts_step_size_search_cpp_source(method::MethodSpec; name=:nuts_step_size_search, kwargs...) =
     ReactiveKernels.cpp_source(_nuts_step_size_search_cpp_spec(method; kwargs...);

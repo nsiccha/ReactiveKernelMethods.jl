@@ -9,6 +9,25 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.48
+
+- `nuts_step_size_search_method` takes a `rule` keyword: `:dynamichmc`, the
+  default and the search it ran before, or `:prewarmuphmc`, PreWarmupHMC's
+  first-step heuristic (`first_step_size`). The new rule tests a trial's
+  acceptance probability, `exp(min(0, ΔH)) >= acceptance_threshold`, keeps the
+  last step size that passed when doubling, stops at `max_step_size` when
+  doubling and at `min_step_size` when halving, runs at most `max_iterations`
+  rounds and returns at least `step_size_floor`. Its settings are runtime
+  inputs in place of `log_threshold`: `acceptance_threshold`,
+  `max_iterations`, `max_step_size`, `min_step_size` and `step_size_floor`
+  (PreWarmupHMC: 0.8, 220, 1e6, 1e-250, 1e-290).
+  `nuts_step_size_search_inputs`, `nuts_step_size_search_prototypes`,
+  `nuts_step_size_search_kernel` and `nuts_step_size_search_cpp_source` /
+  `_cpp_header` follow the method's rule, and the emitted entry checks the
+  new settings (status 1). `nuts_step_size_search_prototypes` refuses the
+  other rule's settings. The `:dynamichmc` search, its inputs and its emitted
+  entry are unchanged.
+
 ## 0.1.47
 
 - A browser module carries what its outputs mean. New keyword `meta` on
