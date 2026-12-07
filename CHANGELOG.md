@@ -9,6 +9,21 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.40
+
+- `cpp_source`, `cpp_header` and `resolved_kernel` of a `SamplerTransition`
+  name the result by the transition's outputs, as its native result and
+  `jax_source` do: the C++ record's fields are `rk_result.rk_<output>`, and
+  the closed kernel's result has the same keys. A free update's exported
+  locals were named by internal slots (`rk__halve_local__3_tries_6`), which
+  an unrelated edit to the update renumbers. `outputs=` on these methods
+  selects by the same names. New keyword `output_names` on
+  `resolved_kernel`, `cpp_source` and `cpp_header` of a `ResolvedMethod`
+  names the result fields by position; it defaults to `outputs`, so their
+  emission is unchanged. **Breaking:** a C caller of a free update's record
+  that used the internal field names uses `rk_<output>` instead, and
+  `outputs=` takes the public names, not internal slots.
+
 ## 0.1.39
 
 - Emit a resumable segment of NUTS transitions with step-size adaptation.

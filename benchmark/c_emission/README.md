@@ -11,7 +11,7 @@ only: no sampler, chain or fit was run on emitted code.
 
 ## Lowering and consumer interface
 
-`resolved_kernel(program, prototypes; bindings, outputs)` rebuilds the resolved
+`resolved_kernel(program, prototypes; bindings, outputs, output_names)` rebuilds the resolved
 control schedule as one structured RK recipe. Calls reuse the original
 `PureKernel` graph and its HAVE/WANT cut, so the readable sampler equations are
 not written again for the C target.
@@ -19,7 +19,10 @@ not written again for the C target.
 - Entry ports are named after their quantities. Several selected outputs
   return as one named tuple. RK 0.1.522's record ABI therefore exposes
   `int name(const name_inputs*, name_outputs*)` with fields `rk_<input>` and
-  `rk_result.rk_<state>`. `cpp_header(program, prototypes; ...)` returns the C
+  `rk_result.rk_<state>`, one per `output_names` entry (default: the
+  outputs). A `SamplerTransition` passes its public output names, so a free
+  update's exported locals are `rk_<output>` too, never internal slots.
+  `cpp_header(program, prototypes; ...)` returns the C
   declarations. Compile C callers against that header; do not flatten state.
 - Indexed storage lowers to explicit checks: a vector entry, or a matrix
   row/column (NUTS checkpoint banks, a segment's trace). An index outside the
