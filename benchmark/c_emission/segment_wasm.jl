@@ -6,7 +6,9 @@
 #
 # 1. Entries: `segment_cbe.jl`'s generated C11 hosts, built natively and for
 #    wasm32 (`wasm_bundle.jl`), print the same lines: every case, the split
-#    runs and every failure.
+#    runs and every failure. The segments are those of `segment_cbe.jl`: both
+#    rules on the Gaussian target, and DynamicHMC's on the Student-t target
+#    whose gradient static Enzyme takes in the emitted code.
 # 2. The driver: `wasm_sources` of a synthetic resumable entry (it sums a
 #    vector a chunk at a time; its state, the next index and the running total,
 #    are outputs it takes back) and its start entry, linked into one module that
@@ -24,6 +26,7 @@ module PortableNUTSSegmentWasm
 using Test, Random
 using ReactiveKernelMethods
 using ..PortableNUTSSegment: segment, cases, native, case, failures, host_source, compile_and_run,
+    tool, required, llvm_clang, llvm_opt, GAUSSIAN, STUDENT,
     search_method, search_cases, search_native, search_case, search_failures, search_host_source,
     VARIATE_CASES, variate_args, variate_refusals, variates_host_source
 const RKM = ReactiveKernelMethods
@@ -32,19 +35,25 @@ include("wasm_bundle.jl")
 
 # ---------------------------------------------------------------- 1. the entries
 
+# The segment of one rule and target model; the Student-t target's gradient is static Enzyme's in the emitted code
+# (`test/ad_target.jl`), so its wasm32 object is the one that shows the Enzyme pass works for that target.
+function segment_build(rule, root, label; model=GAUSSIAN, tools...)
+    m = segment(rule; model)
+    all_cases = cases(; model)
+    expected = map(args -> native(m, args), all_cases)
+    exemplar = case(Xoshiro(1), 2, 3, 4; model)
+    host = host_source(:nuts_segment, all_cases, expected; failures=failures(all_cases[end], expected[end]))
+    wasm_host_bundle(joinpath(root, label), nuts_segment_cpp_source(m; exemplar...),
+        nuts_segment_cpp_header(m; exemplar...), host; tools...)
+end
+
 function entry_bundles(root; tools...)
-    exemplar = case(Xoshiro(1), 2, 3, 4)
     builds = Pair{String,Function}[]
     for rule in (:dynamichmc, :blackjax)
-        push!(builds, "segment $rule" => () -> begin
-            m = segment(rule)
-            all_cases = cases()
-            expected = map(args -> native(m, args), all_cases)
-            host = host_source(:nuts_segment, all_cases, expected; failures=failures(all_cases[end], expected[end]))
-            wasm_host_bundle(joinpath(root, "segment-$rule"), nuts_segment_cpp_source(m; exemplar...),
-                nuts_segment_cpp_header(m; exemplar...), host; tools...)
-        end)
+        push!(builds, "segment $rule" => () -> segment_build(rule, root, "segment-$rule"; tools...))
     end
+    push!(builds, "segment dynamichmc, AD target" =>
+        () -> segment_build(:dynamichmc, root, "segment-dynamichmc-student"; model=STUDENT, tools...))
     push!(builds, "step-size search" => () -> begin
         m = search_method()
         all_cases = search_cases()
