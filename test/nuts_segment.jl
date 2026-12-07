@@ -299,11 +299,12 @@ search_cases() = (rng = Xoshiro(20261206); [search_case(rng, d; initial_step_siz
 const SEARCH_ENTRY = (:normals, :position, :logdensity, :gradient, :inverse_mass, :control, :settings,
     :initial_step_size, :log_threshold, :max_iterations)
 
+# The search resolved with its workspace local to the call, interpreted.
 function search_native(m, args)
     values = nuts_step_size_search_prototypes(m; args...)
-    outputs = nuts_step_size_search_outputs(m)
-    program = RKM._resolve_step_size_search(m)
-    NamedTuple{outputs}(run_resolved(program, map(n -> values[n], nuts_step_size_search_inputs(m))...))
+    inputs, outputs = nuts_step_size_search_inputs(m), nuts_step_size_search_outputs(m)
+    program = resolve_method(m; valid=inputs, outputs, locals=nuts_step_size_search_locals(m))
+    NamedTuple{outputs}(run_resolved(program, map(n -> values[n], inputs)...))
 end
 
 function search_reference(args)
@@ -564,6 +565,41 @@ end
     @test_throws ArgumentError nuts_step_size_search_prototypes(search_method(); search_cases()[1]...,
         acceptance_threshold=0.8)
     @test_throws ArgumentError nuts_step_size_search_method(; value_and_gradient=TARGET, rule=:stan)
+end
+
+# Both searches natively on a black-box target, the model's own Julia function
+# (`NativeBinding`), as a consumer without an RK graph of its model runs them:
+# resolved with the workspace local to the call, prepared, and called through
+# `transition!` with an oracle. Bitwise the closed target's interpreted search.
+@testset "NUTS step-size search on a native target" begin
+    native_target(f) = BlackBoxKernel(:eval; native=NativeBinding(f))
+    for (closed, all_cases, vg) in ((search_method(), search_cases(), gaussian),
+                                    (first_step_method(), first_step_cases(), gaussian),
+                                    (first_step_method(BOUNDED), bounded_cases(), bounded))
+        rule = haskey(all_cases[1], :log_threshold) ? :dynamichmc : :prewarmuphmc
+        m = nuts_step_size_search_method(; value_and_gradient=native_target(vg), rule)
+        oracle!(g, q, c) = (v = vg(q, c); g .= v[2]; v[1])
+        outputs = nuts_step_size_search_outputs(m)
+        @test nuts_step_size_search_locals(m) == nuts_step_size_search_locals(closed)
+        @test isempty(intersect(nuts_step_size_search_locals(m), nuts_step_size_search_inputs(m)))
+        for cached in (true, false)
+            inputs = nuts_step_size_search_inputs(m; cached)
+            program = resolve_method(m; valid=inputs, outputs, locals=nuts_step_size_search_locals(m))
+            # One workspace per dimension, reused across its cases: it carries
+            # nothing from one call to the next.
+            workspaces = Dict{Int,Any}()
+            for args in all_cases
+                ws = get!(workspaces, length(args.position)) do
+                    prepare_julia(program, nuts_step_size_search_prototypes(m; args...); gradient=:eval)
+                end
+                dest = (nothing, map(_ -> nothing, dual_averaging_state(1.0)), nothing, nothing)
+                got = NamedTuple{outputs}(transition!(ws, dest, oracle!; inputs=map(n -> args[n], inputs)))
+                want = search_native(closed, args)
+                @test all(k -> isequal(got[k], want[k]), outputs)
+            end
+            @test length(workspaces) < length(all_cases)
+        end
+    end
 end
 
 @testset "NUTS step-size search, PreWarmupHMC's rule, compiled" begin

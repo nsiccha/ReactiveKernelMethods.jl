@@ -504,6 +504,19 @@ reproduces, with its own settings among the inputs
 Every setting is a runtime input. `step_size_start` turns the found step size
 and `settings` into the step-size rule's state. Outputs:
 [`nuts_step_size_search_outputs`](@ref).
+
+Run it natively by resolving it with its workspace local to the call, which
+also takes a native target (`BlackBoxKernel(:eval; native=NativeBinding(f))`),
+as the emitted entry cannot:
+
+    program = resolve_method(search; valid=nuts_step_size_search_inputs(search; cached),
+        outputs=nuts_step_size_search_outputs(search), locals=nuts_step_size_search_locals(search))
+    ws = prepare_julia(program, nuts_step_size_search_prototypes(search; exemplar...); gradient=:eval)
+    transition!(ws, destinations, oracle!; inputs)   # in nuts_step_size_search_inputs order
+
+`run_resolved(program, inputs...)` interprets the same program. A closed
+target can also be emitted: [`nuts_step_size_search_kernel`](@ref),
+[`nuts_step_size_search_cpp_source`](@ref).
 """
 function nuts_step_size_search_method(; value_and_gradient, rule=:dynamichmc, float_type::Type{T}=Float64,
         step_size_start::PureKernel=dual_averaging_start(float_type)) where {T<:AbstractFloat}
@@ -533,12 +546,24 @@ Ordered arguments to resolve_method for a search: `normals`, `position`, then
 `settings`, `initial_step_size` and the rule's settings, `log_threshold` and
 `max_iterations` (`:dynamichmc`) or `acceptance_threshold`, `max_iterations`,
 `max_step_size`, `min_step_size` and `step_size_floor` (`:prewarmuphmc`).
+These are the entry's arguments. The method's other sources are its
+workspace, [`nuts_step_size_search_locals`](@ref).
 """
 nuts_step_size_search_inputs(method::MethodSpec; cached=true) =
     filter(n -> cached || !(n in (:logdensity, :gradient)), _search_entry(_search_rule(method)))
 
-# The transition's other sources: workspace the search writes before it reads,
-# or never touches.
+"""
+    nuts_step_size_search_locals(method)
+
+The search's workspace: every source of the method that is not among
+[`nuts_step_size_search_inputs`](@ref), whether or not it is `cached`. The
+search writes each before it reads it, so a resolve takes them as `locals`
+and they need no entry values: `resolve_method(method;
+valid=nuts_step_size_search_inputs(method; cached), outputs,
+locals=nuts_step_size_search_locals(method))`. Without them that resolve
+raises `missing source quantity`. See [`nuts_step_size_search_method`](@ref)
+for running it natively.
+"""
 nuts_step_size_search_locals(method::MethodSpec) = (entry = _search_entry(_search_rule(method));
     Tuple(q.name for q in method.graph.quantities if q.kernel === nothing && !(q.name in entry)))
 
@@ -693,7 +718,9 @@ one result, `result`, is a named tuple of
 workspace is created inside the call. Shape and argument errors throw natively
 and are status 1 when emitted. `prototypes` are
 [`nuts_step_size_search_prototypes`](@ref)'s keywords; they fix types only. See
-[`nuts_segment_kernel`](@ref) for binding one.
+[`nuts_segment_kernel`](@ref) for binding one. The kernel emits the target, so
+the target must be closed (an RK graph); a native target runs through the
+resolve in [`nuts_step_size_search_method`](@ref).
 """
 nuts_step_size_search_kernel(method::MethodSpec; kwargs...) =
     _portable_kernel(_nuts_step_size_search_cpp_spec(method; kwargs...))
