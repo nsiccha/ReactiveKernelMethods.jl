@@ -345,7 +345,7 @@ function _resolve_invocation(graph, invocation, facts, supplied, cache_mode)
 end
 
 """
-    resolve_method(method::MethodSpec; valid, outputs, cache_mode=:static) -> ResolvedMethod
+    resolve_method(method::MethodSpec; valid, outputs, locals=(), cache_mode=:static) -> ResolvedMethod
 
 Schedule one invocation for the ordered tuple of exact stored entry values
 `valid`, followed by reads of `outputs` in order. A source that will be
@@ -375,7 +375,9 @@ function resolve_method(method::MethodSpec; valid::Tuple{Vararg{Symbol}}, output
         isnothing(q.kernel) && name ∉ supplied || throw(ArgumentError("local $name must be a source without an entry value"))
     end
     for q in graph.quantities
-        q.kernel === nothing && q.name ∉ supplied && q.name ∉ locals && throw(ArgumentError("missing source quantity $(q.name)"))
+        q.kernel === nothing && q.name ∉ supplied && q.name ∉ locals && throw(ArgumentError(
+            "missing source quantity $(q.name): give it an entry value in `valid`, or list it in `locals` " *
+            "if the method assigns it before reading it"))
     end
     facts = _ValidityFact[q.name in supplied for q in graph.quantities]
     invocation = Sequence(method.body, Materialize.(outputs)...)

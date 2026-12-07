@@ -9,6 +9,21 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.49
+
+- The step-size search runs natively on a black-box target. New export
+  `nuts_step_size_search_locals(search)` names the search's workspace, the
+  sources outside `nuts_step_size_search_inputs`, which the search writes
+  before it reads. `resolve_method(search; valid=nuts_step_size_search_inputs(search;
+  cached), outputs, locals=nuts_step_size_search_locals(search))` then resolves
+  it for its own arguments, and `prepare_julia(program,
+  nuts_step_size_search_prototypes(search; ...); gradient=:eval)` runs it with
+  the target as an oracle, as the segment runs natively. Before, only the
+  emitted kernel had a public resolve, and it needs a closed target. Both
+  rules, cached or not, give bitwise the closed target's results.
+- `resolve_method`'s missing-source error says to give the source an entry
+  value or list it in `locals`.
+
 ## 0.1.48
 
 - `nuts_step_size_search_method` takes a `rule` keyword: `:dynamichmc`, the
