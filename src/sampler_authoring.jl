@@ -38,8 +38,16 @@ Construction and emission never evaluate the model.
 macro sampler(args...)
     length(args) in (1,2) || throw(ArgumentError("use @sampler [result_examples] function ... end"))
     def = last(args)
-    Meta.isexpr(def,:function) || throw(ArgumentError("@sampler expects a function definition"))
-    signature, body = def.args
+    is_short_fn = Meta.isexpr(def, :(=), 2) && begin
+        c = first(def.args)
+        while Meta.isexpr(c, :where) || Meta.isexpr(c, :(::))
+            c = first(c.args)
+        end
+        Meta.isexpr(c, :call)
+    end
+    (Meta.isexpr(def,:function,2) || is_short_fn) || throw(ArgumentError("@sampler expects a function definition"))
+    signature, raw_body = def.args
+    body = Meta.isexpr(raw_body, :block) ? raw_body : Expr(:block, raw_body)
     call = signature
     while Meta.isexpr(call,:where) || Meta.isexpr(call,:(::))
         call = first(call.args)
@@ -50,7 +58,8 @@ macro sampler(args...)
     for arg in parameters
         Meta.isexpr(arg,:parameters) && append!(arguments,_author_argument.(arg.args))
     end
-    statements = copy(body.args)
+    statements = [s for s in body.args if !(s isa LineNumberNode)]
+    isempty(statements) && throw(ArgumentError("end the sampler with return and its named outputs"))
     ret = pop!(statements)
     Meta.isexpr(ret,:return,1) || throw(ArgumentError("end the sampler with return and its named outputs"))
     result = only(ret.args)

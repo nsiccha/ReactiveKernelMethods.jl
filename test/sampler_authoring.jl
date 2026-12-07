@@ -285,6 +285,19 @@ end
     return y
 end
 
+import LogExpFunctions
+
+@sampler short_inv_step(x) = begin
+    y = inv(x)
+    return y
+end
+
+@sampler function general_layout_step(a, b, q)
+    y = LogExpFunctions.logaddexp(a, b)
+    z = zero(q) .+ y
+    return y, z
+end
+
 @testset "Layout inference inspects shapes without evaluating user code" begin
     q, p = Float32[1,2], Float32[2,3]
     s = pair_and_norm(q, p)
@@ -293,6 +306,12 @@ end
     @test s.prototypes.pair == (q,p)
     @test !isempty(jax_source(s))
     @test_throws ArgumentError missing_callback_shape(q, x -> error("callback was evaluated"))
+
+    s_short = short_inv_step(2.0)
+    @test run!(s_short) == transition!(prepare_julia(s_short)) == (; y=0.5)
+    s_gen = general_layout_step(1.0, 2.0, [3.0, 4.0])
+    lae = LogExpFunctions.logaddexp(1.0, 2.0)
+    @test run!(s_gen).y ≈ lae && run!(s_gen).z ≈ [lae, lae]
 
     ctx = MethodSource(;inputs=(;q,p=zeros(Float32,3),guard=true))
     @steps ctx if guard

@@ -75,44 +75,92 @@ function _centering_arrays(plan, ::Type{T}) where T
         containers[p, 1:length(c.location.containers)] .= c.location.containers
         mixing[p] = c.mixing
     end
-    merge((; effect=Int[r.effect for r in rows],
-       target=T[r.target for r in rows],
-       coefficient=Int[r.location.coefficient for r in rows], tc, tw, tl, wc, ww, containers,
-       constant=T[s.constant for s in scales], li, lw, ui, uw, uv, bi, bw, blo, bhi,
-       si, sw, se, sn, stick, ci, cv, conditioning, mixing), _centering_spectral_arrays(rows, T))
+    spectral = _centering_spectral_arrays(rows, T)
+    coefficient = Int[r.location.coefficient for r in rows]
+    has_linear = any(>(0), li)
+    has_unit = any(>(0), ui)
+    has_bounded = any(>(0), bi)
+    has_simplex = any(>(0), se)
+    has_stick = any(i -> se[i] > 0 && stick[i] == 1, eachindex(se))
+    has_ilr = any(i -> se[i] > 0 && stick[i] == 0, eachindex(se))
+    has_mixing = any(>(0), mixing)
+    has_spectrum = any(!=(0), spectral.spectrum)
+    has_field = any(!=(0), spectral.field)
+    has_phi = any(>(0), spectral.phi)
+    has_conditioning = any(>(0), conditioning)
+    has_coefficient = any(>(0), coefficient)
+    has_terms = any(>(0), tc)
+    has_term_logscale = any(>(0), tl)
+    has_containers = any(>(0), containers)
+    has_walks = any(>(0), wc)
+    data = (; effect=Int[r.effect for r in rows],
+              target=T[r.target for r in rows],
+              constant=T[s.constant for s in scales])
+    has_linear && (data = merge(data, (; li, lw)))
+    has_unit && (data = merge(data, (; ui, uw, uv)))
+    has_bounded && (data = merge(data, (; bi, bw, blo, bhi)))
+    has_simplex && (data = merge(data, (; si, sw, se, sn, stick)))
+    has_mixing && (data = merge(data, (; mixing)))
+    has_conditioning && (data = merge(data, (; ci, cv, conditioning)))
+    has_coefficient && (data = merge(data, (; coefficient)))
+    has_terms && (data = merge(data, (has_term_logscale ? (; tc, tw, tl) : (; tc, tw))))
+    has_containers && (data = merge(data, (; containers)))
+    has_walks && (data = merge(data, (; wc, ww)))
+    (has_spectrum || has_field || has_phi) && (data = merge(data, spectral))
+    simplex_fn = !has_simplex ? _centering_noop_scale :
+        (has_stick && has_ilr ? _centering_add_simplex_both :
+         has_stick ? _centering_add_simplex_stick : _centering_add_simplex_ilr)
+    terms_fn = !has_terms ? _centering_noop_loc :
+        (has_term_logscale ? _centering_add_terms_scaled : _centering_add_terms_plain)
+    (; data,
+       f_lin = has_linear ? _centering_add_linear : _centering_noop_scale,
+       f_unit = has_unit ? _centering_add_unit : _centering_noop_scale,
+       f_bnd = has_bounded ? _centering_add_bounded : _centering_noop_scale,
+       f_smp = simplex_fn,
+       f_mix = has_mixing ? _centering_add_mixing : _centering_noop_scale,
+       f_spec = has_spectrum ? _centering_add_spectrum : _centering_noop_scale,
+       f_fld = has_field ? _centering_add_field : _centering_noop_scale,
+       f_loc = has_phi ? _centering_field_location : _centering_zero_location,
+       f_cond = has_conditioning ? _centering_add_conditioning : _centering_noop_cond,
+       f_coef = has_coefficient ? _centering_add_coefficient : _centering_noop_loc,
+       f_trm = terms_fn,
+       f_cnt = has_containers ? _centering_add_containers : _centering_noop_dep,
+       f_wlk = has_walks ? _centering_add_walks : _centering_noop_dep)
 end
 
 # Stan's isometric log-ratio simplex transform, from its free coordinates.
 @traceable function _centering_log_simplex(x, indices, p, a, n, entry)
-    z = zeros(eltype(x), size(indices, 3) + 1)
-    for j in eachindex(z)
-        value = zero(eltype(x))
-        if j <= n + 1
-            for i in axes(indices, 3)
-                if j <= i && i <= n
-                    value += x[indices[p, a, i]] / sqrt(convert(eltype(x), i * (i + 1)))
-                end
-            end
-            if j > 1
-                value -= (j - 1) * x[indices[p, a, j - 1]] / sqrt(convert(eltype(x), (j - 1) * j))
-            end
+    K = size(indices, 3)
+    z = zeros(eltype(x), K + 1)
+    suffix = zero(eltype(x))
+    for step in axes(indices, 3)
+        i = K + 1 - step
+        if i <= n
+            term = x[indices[p, a, i]] / sqrt(convert(eltype(x), i * (i + 1)))
+            z[i + 1] = suffix - i * term
+            suffix += term
         else
-            value = convert(eltype(x), -Inf)
+            z[i + 1] = convert(eltype(x), -Inf)
         end
-        z[j] = value
     end
+    z[1] = suffix
     maximum_z = maximum(z)
     z[entry] - maximum_z - log(sum(exp.(z .- maximum_z)))
 end
 
-@traceable function _centering_cell_logscale(x, m, p)
-    value = m.constant[p]
+@traceable _centering_noop_scale(value, x, m, p) = value
+
+@traceable function _centering_add_linear(value, x, m, p)
     for j in axes(m.li, 2)
         q = m.li[p, j]
         if q > 0
             value += m.lw[p, j] * x[q]
         end
     end
+    value
+end
+
+@traceable function _centering_add_unit(value, x, m, p)
     for j in axes(m.ui, 2)
         q = m.ui[p, j]
         if q > 0
@@ -120,6 +168,10 @@ end
                      m.uv[p, j] * LogExpFunctions.log1pexp(x[q])
         end
     end
+    value
+end
+
+@traceable function _centering_add_bounded(value, x, m, p)
     for j in axes(m.bi, 2)
         q = m.bi[p, j]
         if q > 0
@@ -128,6 +180,28 @@ end
             value += m.bw[p, j] * v
         end
     end
+    value
+end
+
+@traceable function _centering_add_simplex_stick(value, x, m, p)
+    for j in axes(m.si, 2)
+        if m.se[p, j] > 0
+            value += m.sw[p, j] * _centering_log_stick(x, m.si, p, j, m.sn[p, j], m.se[p, j])
+        end
+    end
+    value
+end
+
+@traceable function _centering_add_simplex_ilr(value, x, m, p)
+    for j in axes(m.si, 2)
+        if m.se[p, j] > 0
+            value += m.sw[p, j] * _centering_log_simplex(x, m.si, p, j, m.sn[p, j], m.se[p, j])
+        end
+    end
+    value
+end
+
+@traceable function _centering_add_simplex_both(value, x, m, p)
     for j in axes(m.si, 2)
         if m.se[p, j] > 0
             atom = m.stick[p, j] == 1 ?
@@ -136,18 +210,107 @@ end
             value += m.sw[p, j] * atom
         end
     end
-    if m.mixing[p] > 0
-        value += x[m.mixing[p]] / 2
-    end
-    if m.spectrum[p] != 0
-        value += _centering_spectral_logscale(x, m, p)
-    elseif m.field[p] != 0
-        value += _centering_field_logscale(x, m, p)
-    end
     value
 end
 
-@traceable function _centering_cell_transform(x, control, m, inverse)
+@traceable _centering_add_mixing(value, x, m, p) =
+    m.mixing[p] > 0 ? value + x[m.mixing[p]] / 2 : value
+
+@traceable _centering_add_spectrum(value, x, m, p) =
+    m.spectrum[p] != 0 ? value + _centering_spectral_logscale(x, m, p) : value
+
+@traceable _centering_add_field(value, x, m, p) =
+    m.field[p] != 0 ? value + _centering_field_logscale(x, m, p) : value
+
+@traceable function _centering_cell_logscale(x, m, p, f_lin, f_unit, f_bnd, f_smp, f_mix, f_spec, f_fld)
+    value = m.constant[p]
+    value = f_lin(value, x, m, p)
+    value = f_unit(value, x, m, p)
+    value = f_bnd(value, x, m, p)
+    value = f_smp(value, x, m, p)
+    value = f_mix(value, x, m, p)
+    value = f_spec(value, x, m, p)
+    value = f_fld(value, x, m, p)
+    value
+end
+
+@traceable _centering_zero_location(x, m, p) = zero(eltype(x))
+@traceable _centering_noop_loc(location, x, m, p) = location
+@traceable _centering_noop_cond(location, rest, base, x, y, loc, log_scale, m, p, f_eff) = (location, rest)
+@traceable _centering_noop_dep(location, x, y, log_scale, m, p, f_eff) = location
+
+@traceable _centering_effect_forward(x, y, q) = y[q]
+@traceable _centering_effect_inverse(x, y, q) = x[q]
+
+@traceable function _centering_add_conditioning(location, rest, base, x, y, loc, log_scale, m, p, f_eff)
+    for j in axes(m.conditioning, 2)
+        q = m.conditioning[p, j]
+        if q > 0
+            coordinate = m.ci[p, j]
+            r = coordinate > 0 ? tanh(x[coordinate]) : m.cv[p, j]
+            C = exp(base) * r * sqrt(rest)
+            rest *= 1 - r * r
+            model_effect = f_eff(x, y, m.effect[q])
+            location += C * (model_effect - m.target[q] * loc[q]) * exp(-m.target[q] * log_scale[q])
+        end
+    end
+    (location, rest)
+end
+
+@traceable _centering_add_coefficient(location, x, m, p) =
+    m.coefficient[p] > 0 ? location + x[m.coefficient[p]] : location
+
+@traceable function _centering_add_terms_plain(location, x, m, p)
+    for j in axes(m.tc, 2)
+        q = m.tc[p, j]
+        if q > 0
+            location += m.tw[p, j] * x[q]
+        end
+    end
+    location
+end
+
+@traceable function _centering_add_terms_scaled(location, x, m, p)
+    for j in axes(m.tc, 2)
+        q = m.tc[p, j]
+        if q > 0
+            factor = m.tl[p, j] > 0 ? exp(x[m.tl[p, j]]) : one(eltype(x))
+            location += m.tw[p, j] * factor * x[q]
+        end
+    end
+    location
+end
+
+@traceable function _centering_add_containers(location, x, y, log_scale, m, p, f_eff)
+    for j in axes(m.containers, 2)
+        q = m.containers[p, j]
+        if q > 0
+            model_effect = f_eff(x, y, m.effect[q])
+            location += m.target[q] == 0 ? exp(log_scale[q]) * model_effect : model_effect
+        end
+    end
+    location
+end
+
+@traceable function _centering_add_walks(location, x, y, log_scale, m, p, f_eff)
+    for j in axes(m.wc, 2)
+        q = m.wc[p, j]
+        if q > 0
+            model_effect = f_eff(x, y, m.effect[q])
+            location += m.ww[p, j] * exp(log_scale[q]) * model_effect
+        end
+    end
+    location
+end
+
+@traceable _centering_frame_forward(xp, loc, ls, c, t) =
+    t * loc + (xp - c * loc) * exp((t - c) * ls)
+@traceable _centering_frame_inverse(xp, loc, ls, c, t) =
+    c * loc + (xp - t * loc) * exp((c - t) * ls)
+
+@traceable function _centering_cell_transform(x, control, m,
+        f_lin, f_unit, f_bnd, f_smp, f_mix, f_spec, f_fld,
+        f_loc, f_cond, f_coef, f_trm, f_cnt, f_wlk, f_eff, f_frm)
     length(control) == length(m.effect) ||
         throw(DimensionMismatch("one control per centering cell is required"))
     y = copy(x)
@@ -155,55 +318,20 @@ end
     log_scale = zeros(eltype(x), length(m.effect))
     log_jacobian = zero(eltype(x))
     for p in eachindex(m.effect)
-        base = _centering_cell_logscale(x, m, p)
-        rest = one(eltype(x))
-        location = _centering_field_location(x, m, p)
+        base = _centering_cell_logscale(x, m, p, f_lin, f_unit, f_bnd, f_smp, f_mix, f_spec, f_fld)
+        location = f_loc(x, m, p)
         # Conditioning, containing and walk effects are read in the model frame.
-        for j in axes(m.conditioning, 2)
-            q = m.conditioning[p, j]
-            if q > 0
-                coordinate = m.ci[p, j]
-                r = coordinate > 0 ? tanh(x[coordinate]) : m.cv[p, j]
-                C = exp(base) * r * sqrt(rest)
-                rest *= 1 - r * r
-                model_effect = inverse ? x[m.effect[q]] : y[m.effect[q]]
-                location += C * (model_effect - m.target[q] * loc[q]) * exp(-m.target[q] * log_scale[q])
-            end
-        end
-        if m.coefficient[p] > 0
-            location += x[m.coefficient[p]]
-        end
+        location, rest = f_cond(location, one(eltype(x)), base, x, y, loc, log_scale, m, p, f_eff)
+        location = f_coef(location, x, m, p)
         # Further terms are coordinates no cell rewrites, each by its weight
         # and, where it names one, the exponential of a log-scale coordinate.
-        for j in axes(m.tc, 2)
-            q = m.tc[p, j]
-            if q > 0
-                factor = m.tl[p, j] > 0 ? exp(x[m.tl[p, j]]) : one(eltype(x))
-                location += m.tw[p, j] * factor * x[q]
-            end
-        end
-        for j in axes(m.containers, 2)
-            q = m.containers[p, j]
-            if q > 0
-                model_effect = inverse ? x[m.effect[q]] : y[m.effect[q]]
-                location += m.target[q] == 0 ? exp(log_scale[q]) * model_effect : model_effect
-            end
-        end
+        location = f_trm(location, x, m, p)
+        location = f_cnt(location, x, y, log_scale, m, p, f_eff)
         # A walk cell's effect is its scale times its compiled value.
-        for j in axes(m.wc, 2)
-            q = m.wc[p, j]
-            if q > 0
-                model_effect = inverse ? x[m.effect[q]] : y[m.effect[q]]
-                location += m.ww[p, j] * exp(log_scale[q]) * model_effect
-            end
-        end
+        location = f_wlk(location, x, y, log_scale, m, p, f_eff)
         ls = base + log(rest) / 2
         c, t = control[p], m.target[p]
-        if inverse
-            y[m.effect[p]] = c * location + (x[m.effect[p]] - t * location) * exp((c - t) * ls)
-        else
-            y[m.effect[p]] = t * location + (x[m.effect[p]] - c * location) * exp((t - c) * ls)
-        end
+        y[m.effect[p]] = f_frm(x[m.effect[p]], location, ls, c, t)
         log_jacobian += (t - c) * ls
         loc[p], log_scale[p] = location, ls
     end
@@ -225,20 +353,33 @@ and the effect `indices` in control order. Kernels are invoked with
 `invoke_kernel`; their specs remain available for RK composition/emission.
 """
 function centering_kernels(plan; float_type::Type{T}=Float64) where {T<:AbstractFloat}
-    metadata = _centering_arrays(plan, T)
+    p = _centering_arrays(plan, T)
+    metadata = p.data
+    f_lin, f_unit, f_bnd, f_smp = p.f_lin, p.f_unit, p.f_bnd, p.f_smp
+    f_mix, f_spec, f_fld, f_loc = p.f_mix, p.f_spec, p.f_fld, p.f_loc
+    f_cond, f_coef, f_trm, f_cnt, f_wlk = p.f_cond, p.f_coef, p.f_trm, p.f_cnt, p.f_wlk
     map_spec = @kernel cell_map(position, control) = begin
-        transformed = _centering_cell_transform(position, control, metadata, false)
+        transformed = _centering_cell_transform(position, control, metadata,
+            f_lin, f_unit, f_bnd, f_smp, f_mix, f_spec, f_fld,
+            f_loc, f_cond, f_coef, f_trm, f_cnt, f_wlk,
+            _centering_effect_forward, _centering_frame_forward)
         model_position = transformed[1]
         log_jacobian = transformed[2]
         return model_position, log_jacobian
     end
     inverse_spec = @kernel cell_inverse(model_position, control) = begin
-        transformed = _centering_cell_transform(model_position, control, metadata, true)
+        transformed = _centering_cell_transform(model_position, control, metadata,
+            f_lin, f_unit, f_bnd, f_smp, f_mix, f_spec, f_fld,
+            f_loc, f_cond, f_coef, f_trm, f_cnt, f_wlk,
+            _centering_effect_inverse, _centering_frame_inverse)
         position = transformed[1]
         return position
     end
     geometry_spec = @kernel cell_geometry(model_position) = begin
-        transformed = _centering_cell_transform(model_position, metadata.target, metadata, false)
+        transformed = _centering_cell_transform(model_position, metadata.target, metadata,
+            f_lin, f_unit, f_bnd, f_smp, f_mix, f_spec, f_fld,
+            f_loc, f_cond, f_coef, f_trm, f_cnt, f_wlk,
+            _centering_effect_forward, _centering_frame_forward)
         location = transformed[3]
         log_scale = transformed[4]
         return location, log_scale

@@ -124,7 +124,8 @@ function _factor_operation(kernel, types)
     kernel.have == map(v -> v.name, recipe.inputs) || return nothing
     length(recipe.outputs) == 1 && kernel.want === only(recipe.outputs).name || return nothing
     op = _direct_operator(recipe)
-    if op === LinearAlgebra.cholesky && length(types) == 1 && only(types) <: Matrix{<:Union{Float32,Float64}}
+    if op === LinearAlgebra.cholesky && length(types) == 1 &&
+            only(types) <: Union{Matrix{<:Union{Float32,Float64}}, LinearAlgebra.Symmetric{<:Union{Float32,Float64},<:Matrix}}
         return :factor
     elseif op === LinearAlgebra.logdet && length(types) == 1 && only(types) <: _DenseCholesky
         return :logdet

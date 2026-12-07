@@ -123,53 +123,96 @@ function _product_example(a, b)
     _array_example(eltype(T),ax,(a,b))
 end
 
+function _layout_pure_scalar(@nospecialize(f), op, ts)
+    all(t -> t <: Number, ts) || return nothing
+    T = Base.promote_op(f, ts...)
+    isconcretetype(T) && isbitstype(T) && T <: Number || return nothing
+    eff = Base.infer_effects(f, Tuple{ts...})
+    if op in _layout_scalar_ops || (Core.Compiler.is_effect_free(eff) && Core.Compiler.is_consistent(eff))
+        return T
+    end
+    nothing
+end
+
 function _layout_call(author, op, args, broadcasted)
-    scope = op in (:dot, :cholesky, :logdet) ? LinearAlgebra : Base
-    isdefined(scope,op) && isdefined(author,op) &&
-        getglobal(scope,op) === getglobal(author,op) || return _unknown_layout
-    if !broadcasted && op === :cholesky && length(args) == 1
+    fn = if isdefined(author, op) && isconst(author, op)
+        getglobal(author, op)
+    elseif op in (:dot, :cholesky, :logdet, :Symmetric, :transpose, :adjoint, :diag, :norm) && isdefined(LinearAlgebra, op)
+        getglobal(LinearAlgebra, op)
+    elseif isdefined(Base, op)
+        getglobal(Base, op)
+    else
+        return _unknown_layout
+    end
+    fn isa Function || fn isa Type || return _unknown_layout
+    if !broadcasted && fn === LinearAlgebra.cholesky && length(args) == 1
         a = only(args)
-        a isa Matrix{<:Union{Float32,Float64}} || return _unknown_layout
-        size(a,1) == size(a,2) || throw(DimensionMismatch("Cholesky requires a square matrix"))
+        mat = a isa LinearAlgebra.Symmetric ? parent(a) : a
+        mat isa Matrix{<:Union{Float32,Float64}} || return _unknown_layout
+        size(mat,1) == size(mat,2) || throw(DimensionMismatch("Cholesky requires a square matrix"))
         # Only the representation and axes are needed. In particular, never
         # factor an input or inspect its numerical values to build a sampler.
-        return LinearAlgebra.Cholesky(similar(a), 'U', 0)
-    elseif !broadcasted && op === :logdet && length(args) == 1 && only(args) isa LinearAlgebra.Cholesky
+        return LinearAlgebra.Cholesky(similar(mat), 'U', 0)
+    elseif !broadcasted && fn === LinearAlgebra.Symmetric && length(args) in (1, 2) && first(args) isa Matrix
+        m = first(args)
+        size(m,1) == size(m,2) || throw(DimensionMismatch("Symmetric requires a square matrix"))
+        return LinearAlgebra.Symmetric(m)
+    elseif !broadcasted && (fn === LinearAlgebra.transpose || fn === LinearAlgebra.adjoint) &&
+            length(args) == 1 && only(args) isa AbstractVecOrMat
+        a = only(args)
+        ax = a isa AbstractVector ? (Base.OneTo(1), axes(a, 1)) : (axes(a, 2), axes(a, 1))
+        return _array_example(eltype(a), ax, ())
+    elseif !broadcasted && (fn === Base.zero || fn === Base.copy || fn === Base.similar) &&
+            length(args) == 1 && only(args) isa AbstractArray
+        return only(args)
+    elseif !broadcasted && fn === Base.oftype && length(args) == 2 &&
+            first(args) isa AbstractArray && last(args) isa AbstractArray
+        axes(first(args)) == axes(last(args)) || return _unknown_layout
+        return first(args)
+    elseif !broadcasted && fn === Base.vec && length(args) == 1 && only(args) isa AbstractArray
+        a = only(args)
+        return _array_example(eltype(a), (Base.OneTo(length(a)),), (a,))
+    elseif !broadcasted && fn === LinearAlgebra.diag && length(args) == 1 && only(args) isa AbstractMatrix
+        a = only(args)
+        return _array_example(eltype(a), (Base.OneTo(min(size(a, 1), size(a, 2))),), ())
+    elseif !broadcasted && fn === LinearAlgebra.logdet && length(args) == 1 && only(args) isa LinearAlgebra.Cholesky
         return zero(eltype(only(args)))
-    elseif !broadcasted && op === :(\) && length(args) == 2 && first(args) isa LinearAlgebra.Cholesky
+    elseif !broadcasted && fn === (\) && length(args) == 2 && first(args) isa LinearAlgebra.Cholesky
         factor, rhs = args
         rhs isa Union{Vector,Matrix} && eltype(rhs) === eltype(factor) || return _unknown_layout
         size(factor,1) == size(rhs,1) || throw(DimensionMismatch("Cholesky solve right-hand side"))
         return rhs
-    elseif !broadcasted && op === :dot && length(args) == 2 && all(x -> x isa AbstractArray, args)
+    elseif !broadcasted && fn === LinearAlgebra.dot && length(args) == 2 && all(x -> x isa AbstractArray, args)
         length(args[1]) == length(args[2]) || throw(DimensionMismatch("sampler dot product lengths"))
         T = Base.promote_op(LinearAlgebra.dot, typeof.(args)...)
         return isconcretetype(T) && T <: Number ? zero(T) : _unknown_layout
-    elseif !broadcasted && op in (:sum,:maximum,:minimum,:all,:any,:length) && length(args) == 1
+    elseif !broadcasted && fn in (Base.sum,Base.prod,Base.maximum,Base.minimum,Base.all,Base.any,Base.length,LinearAlgebra.norm) && length(args) == 1
         a = only(args)
         a isa AbstractArray || return _unknown_layout
-        T = Base.promote_op(getfield(Base,op), typeof(a))
+        T = Base.promote_op(fn, typeof(a))
         return isconcretetype(T) && T <: Number ? zero(T) : _unknown_layout
     end
-    op in _layout_scalar_ops || return _unknown_layout
-    if !broadcasted && op === :ifelse && length(args) == 3
+    fn isa Function || return _unknown_layout
+    if !broadcasted && fn === Base.ifelse && length(args) == 3
+        args[1] isa Bool || return _unknown_layout
         _same_layout(args[2],args[3]) || throw(ArgumentError("sampler ifelse branches must have matching layouts"))
         return args[2]
     end
-    f = getfield(Base,op)
     arrays = filter(a -> a isa AbstractArray, args)
-    isempty(arrays) && return _numeric_example(f,args)
+    ts = map(_layout_eltype, args)
+    T = _layout_pure_scalar(fn, op, ts)
+    isnothing(T) && return _unknown_layout
+    isempty(arrays) && return zero(T)
     if broadcasted
-        return _numeric_example(f,args,Base.Broadcast.combine_axes(args...))
-    elseif op === :* && length(arrays) == 2 && length(args) == 2
+        return _array_example(T, Base.Broadcast.combine_axes(args...), args)
+    elseif fn === (*) && length(arrays) == 2 && length(args) == 2
         return _product_example(args...)
-    elseif op in (:+,:-) && length(arrays) == length(args)
+    elseif fn in ((+),(-)) && length(arrays) == length(args)
         ax = axes(first(arrays))
         all(a -> axes(a) == ax, arrays) || throw(DimensionMismatch("sampler array addition or subtraction axes"))
-        return _numeric_example(f,args,ax)
-    elseif length(args) == 2 && length(arrays) == 1 && (op === :* || (op === :/ && first(args) isa AbstractArray))
-        return _numeric_example(f,args,axes(only(arrays)))
-
+        return _array_example(T, ax, args)
+    elseif length(args) == 2 && length(arrays) == 1 && (fn === (*) || (fn === (/) && first(args) isa AbstractArray))
+        return _array_example(T, axes(only(arrays)), args)
     end
     _unknown_layout
 end
@@ -204,6 +247,7 @@ function _layout_expr(x, env, author)
     dotted = x.head === :. && Meta.isexpr(last(x.args),:tuple)
     (x.head === :call || dotted) || return _unknown_layout
     f = first(x.args)
+    f isa Symbol && haskey(env, f) && return _unknown_layout
     scope = author
     if f isa GlobalRef
         scope, f = f.mod, f.name

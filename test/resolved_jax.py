@@ -163,6 +163,12 @@ if __name__ == "__main__":
         assert result.dtype == jnp.float64 and float(result) == value
     foreign = importlib.import_module("foreign_keyword")
     assert_tree(jax.jit(foreign.transition)(jnp.int32(3)), (jnp.int32(-3),))
+    special = importlib.import_module("inline_special")
+    q_div, erf_val = jax.jit(special.transition)(jnp.int64(7), jnp.float64(1.0), jnp.float64(0.5))
+    assert int(q_div) == 3
+    np.testing.assert_allclose(float(erf_val), float(jax.scipy.special.erf(0.5)), rtol=1e-12)
+    _, nan_val = jax.jit(special.transition)(jnp.int64(7), jnp.float64(1.0), jnp.float64(np.nan))
+    assert nan_val == -np.inf
     for dtype in (jnp.float32, jnp.float64):
         test_while(importlib.import_module("while_program"), dtype)
     test_branch(importlib.import_module("branch_program"))

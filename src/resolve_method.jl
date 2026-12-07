@@ -99,8 +99,49 @@ _schedule!(s, x::SetValue, _) =
 _join_facts(left, right, join) =
     _ValidityFact[a === b ? a : join for (a, b) in zip(left, right)]
 
+function _const_bool_recipe(graph, name)
+    q = graph.quantities[graph.index[name]]
+    q.kernel isa PureKernel && isempty(q.dependencies) || return nothing
+    recipes = q.kernel.spec.graph.recipes
+    length(recipes) == 1 || return nothing
+    src = only(recipes).source
+    src isa Bool ? src : nothing
+end
+
+function _known_bool_condition(s, name)
+    graph = s.resolution.graph
+    i = graph.index[name]
+    if s.valid[i] === false
+        return _const_bool_recipe(graph, name)
+    elseif s.valid[i] === true
+        for k in reverse(eachindex(s.code))
+            ins = s.code[k]
+            if ins isa ResolvedConst && ins.destination === name
+                return ins.value isa Bool ? ins.value : nothing
+            elseif ins isa ResolvedCompute && ins.quantity === name
+                return _const_bool_recipe(graph, name)
+            elseif ins isa ResolvedPublish && name in ins.destinations
+                return nothing
+            elseif ins isa ResolvedCall && name in ins.outputs
+                return nothing
+            elseif ins isa Union{ResolvedIf,ResolvedRepeat,ResolvedPeelRepeat,ResolvedWhile}
+                return nothing
+            end
+        end
+    end
+    nothing
+end
+
 function _schedule!(s, x::Choose, join)
+    known = _known_bool_condition(s, x.condition)
     _demand!(s, x.condition)
+    if !isnothing(known)
+        arm = _schedule_block(s.resolution, s.valid, known ? x.yes : x.no,
+            join.site * (known ? "/yes" : "/no"))
+        append!(s.code, arm.code)
+        s.valid .= arm.valid
+        return
+    end
     yes = _schedule_block(s.resolution, s.valid, x.yes, join.site * "/yes")
     no = _schedule_block(s.resolution, s.valid, x.no, join.site * "/no")
     push!(s.code, ResolvedIf(x.condition, ResolvedSequence(yes.code), ResolvedSequence(no.code), ()))

@@ -9,6 +9,43 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.45
+
+- `@sampler` now accepts short-form Julia function definitions (`@sampler f(x) =
+  ...`), and `@sampler` / `MethodSource` layout inference generalizes from the
+  fixed arithmetic allowlist to compiler-verified pure scalar functions
+  (`LogExpFunctions`, `SpecialFunctions`, `Base.inv`, etc.) and structural array
+  operations (`zero`, `copy`, `similar`, `oftype`, `vec`, `diag`, `transpose`,
+  `adjoint`, `Symmetric`, and `cholesky(::Symmetric)`) without evaluating caller
+  callback parameters.
+- `jax_source(::QuorumMethod)` and `jax_kernels` derive their module floating-point
+  precision from the method prototypes and kernel port types instead of
+  hardcoding `Float64`, so `Float32` `QuorumMethod` and `PureKernel` modules
+  stay in `float32` without enabling `jax_enable_x64`. `jax_source` also inlines
+  multi-statement straight-line RK kernels and pure `jax.lax`, `jax.nn`, and
+  `jax.scipy.special` scalar operations directly instead of wrapping them in
+  `_build_kernel_*` closures.
+- `prepare_julia` generalizes inline math recovery to compiler-verified pure
+  scalar functions, multi-use scalar locals, tuple/record projections, undotted
+  linear array algebra (`q + dt * p`), in-place `LinearAlgebra.mul!` for dense
+  matrix-vector/matrix products, last-axis array gathers (`_GatherStep`), masked
+  last-axis slice scatters, and threshold-free `unsafe_copyto!` vector copies,
+  while skipping dead entry input loads.
+- `resolve_method` folds constant-boolean `Choose` branches on non-overridden
+  `Bool` literals and runs dead-instruction liveness pruning to fixed point
+  across `ResolvedConst`, `ResolvedPlaceholder`, zero-dependency literal
+  computes, empty branches, and dead `ResolvedPublish` lanes.
+- `resolved_kernel` extends in-place indexed-slice storage from input arrays to
+  locally initialized rank-1 and rank-2 arrays whose initialization is wrapped
+  once in `copy(...)`.
+- `minibatch_svi_method` replaces dense $O(N \cdot B)$ one-hot matrix gather and
+  scatter kernels with $O(B)$ indexed gathers and whole-slice masked `ifelse.`
+  scatters while keeping `MINIBATCH_SVI_CONTROLS` compatible.
+- `centering_kernels` replaces the $O(K^2)$ nested loop in
+  `_centering_log_simplex` with an $O(K)$ reverse suffix scan and specializes
+  `_centering_cell_logscale` and `_centering_cell_transform` to present atom
+  families at trace time via `@traceable` higher-order helpers.
+
 ## 0.1.44
 
 - A NUTS target's gradient can come from AD inside the emitted code: a

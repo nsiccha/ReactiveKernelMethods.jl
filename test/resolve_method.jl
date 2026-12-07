@@ -189,4 +189,35 @@ end
         end
     end
 end
+
+@kernel always_true() = begin
+    ok = true
+end
+
+@testset "constant Choose folding and cascade dead-publish elimination" begin
+    log = []
+    const_true = PureKernel(always_true; have=(), want=:ok)
+    g = MethodGraph([Quantity(:x), Quantity(:s1), Quantity(:s2), Quantity(:n),
+        Quantity(:ok, (), const_true),
+        Quantity(:go, (:n,), traced(log, :go, n -> n > 0)),
+        Quantity(:dec, (:n,), traced(log, :dec, n -> n - 1)),
+        Quantity(:bad, (), traced(log, :bad, () -> error("dead arm evaluated")))])
+
+    m = MethodSpec(g, Sequence(
+        Assign(:s1, :x),
+        Choose(:ok, Assign(:x, :n), Materialize(:bad)),
+        While(:go, Sequence(Assign(:s2, :s1), Assign(:n, :dec)))))
+    p = differential(m, (x=7, s1=0, s2=0, n=3), (:x, :n), log)
+    # Neither the constant-true Choose nor the cascaded dead copies (s2 <- s1 <- x) remain.
+    @test !any(i -> i isa R.ResolvedIf || i isa R.ResolvedCompute, p.body.instructions)
+    w = only(filter(i -> i isa R.ResolvedWhile, p.body.instructions))
+    @test :s1 ∉ w.carried && :s2 ∉ w.carried
+
+    # An explicit entry override of `ok` in `valid` is authoritative and must NOT fold away `no`.
+    m_override = MethodSpec(g, Choose(:ok, SetValue(:x, 1), SetValue(:x, 2)))
+    p_override = resolve_method(m_override; valid=(:x, :s1, :s2, :n, :ok), outputs=(:x,))
+    @test run_resolved(p_override, 0, 0, 0, 0, false) == (2,)
+    @test run_resolved(p_override, 0, 0, 0, 0, true) == (1,)
+end
+
 end

@@ -502,4 +502,71 @@ end
     @test ordered_bytes(ws,out,oracle!,args) == 0
 end
 
+import LogExpFunctions
+
+@kernel inline_logaddexp_neg(a, b) = begin
+    r = LogExpFunctions.logaddexp(a, -b)
+end
+@kernel inline_prob_inv(a, b) = begin
+    r = inv(one(a) + exp(a - b))
+end
+@kernel inline_multi_local(initial, energy) = begin
+    delta = initial - energy
+    r = ifelse(isnan(delta), oftype(delta, -Inf), delta)
+end
+@kernel inline_tuple_second(pair) = begin
+    r = pair[2]
+end
+@kernel inline_undotted_step(q, dt, p) = begin
+    q2 = q + dt * p
+end
+@kernel inline_dense_vel(M, p) = begin
+    v = M * p
+end
+
+@testset "general pure scalar, tuple projection, undotted broadcast and matmul inlining" begin
+    single_method(k, ins, outs) = R.ResolvedMethod(
+        sources(unique((ins..., outs...))...), ins, outs,
+        sequence(R.ResolvedCall(outs, k, ins)))
+
+    ws_lae = prepare_julia(single_method(PureKernel(inline_logaddexp_neg; have=(:a,:b), want=:r), (:a,:b), (:r,)), (a=0.3,b=0.7,r=0.0))
+    @test isempty(ws_lae.kernels)
+    @test transition!(ws_lae, (nothing,), nothing, 0.3, 0.7) == (LogExpFunctions.logaddexp(0.3, -0.7),)
+
+    ws_inv = prepare_julia(single_method(PureKernel(inline_prob_inv; have=(:a,:b), want=:r), (:a,:b), (:r,)), (a=-1.2,b=-0.5,r=0.0))
+    @test isempty(ws_inv.kernels)
+    @test transition!(ws_inv, (nothing,), nothing, -1.2, -0.5) == (inv(1.0 + exp(-0.7)),)
+
+    ws_loc = prepare_julia(single_method(PureKernel(inline_multi_local; have=(:initial,:energy), want=:r), (:i,:e), (:r,)), (i=-2.0,e=-1.5,r=0.0))
+    @test isempty(ws_loc.kernels)
+    @test transition!(ws_loc, (nothing,), nothing, -2.0, -1.5) == (-0.5,)
+    @test transition!(ws_loc, (nothing,), nothing, -2.0, NaN) == (-Inf,)
+
+    arr3 = reshape(collect(1.0:8.0), 2, 2, 2)
+    ws_prj = prepare_julia(single_method(PureKernel(inline_tuple_second; have=(:pair,), want=:r), (:pair,), (:out3,)), (pair=(0.5, arr3), out3=arr3))
+    @test isempty(ws_prj.kernels) && length(ws_prj.banks) == 1
+    out3 = similar(arr3)
+    @test transition!(ws_prj, (out3,), nothing, (0.5, arr3)) == (arr3,)
+    @test warmbytes(ws_prj, (out3,), nothing, ((0.5, arr3),)) == 0
+
+    q, p = [1.0, 2.0, 3.0], [4.0, -1.0, 2.0]
+    ws_undot = prepare_julia(single_method(PureKernel(inline_undotted_step; have=(:q,:dt,:p), want=:q2), (:q,:dt,:p), (:q2,)), (q=q,dt=0.25,p=p,q2=q))
+    @test isempty(ws_undot.kernels) && length(ws_undot.banks) == 1
+    qdest = similar(q)
+    @test transition!(ws_undot, (qdest,), nothing, q, 0.25, p) == (q .+ 0.25 .* p,)
+    @test warmbytes(ws_undot, (qdest,), nothing, (q, 0.25, p)) == 0
+
+    M = [2.0 0.5 0.0; 0.5 1.5 -0.25; 0.0 -0.25 3.0]
+    ws_mul = prepare_julia(single_method(PureKernel(inline_dense_vel; have=(:M,:p), want=:v), (:M,:p), (:v,)), (M=M,p=p,v=p))
+    @test isempty(ws_mul.kernels)
+    vdest = similar(p)
+    @test transition!(ws_mul, (vdest,), nothing, M, p) == (M * p,)
+    @test warmbytes(ws_mul, (vdest,), nothing, (M, p)) == 0
+    # Self-overwriting `p = M * p` stages through spare without aliasing corruption.
+    ws_self = prepare_julia(single_method(PureKernel(inline_dense_vel; have=(:M,:p), want=:v), (:M,:p), (:p,)), (M=M,p=p))
+    @test isempty(ws_self.kernels)
+    @test transition!(ws_self, (vdest,), nothing, M, p) == (M * p,)
+    @test p == [4.0, -1.0, 2.0]
+end
+
 end

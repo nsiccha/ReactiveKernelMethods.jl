@@ -2,8 +2,8 @@
         ws.validate(ws, out, args)
         local p_buffer = ws.banks.p_buffer
         local q_buffer = ws.banks.q_buffer
-        q = _julia_argument!(q_buffer, args[1])
-        p = _julia_argument!(p_buffer, args[2])
+        q = args[1]
+        p = args[2]
         dt = args[3]
         steps = args[4]
         for iteration = 1:_repeat_count(steps)
