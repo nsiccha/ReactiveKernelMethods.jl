@@ -112,8 +112,47 @@ function host_program(decl, functions, calls)
     """
 end
 
+# A tool from an environment variable, else the first fallback on PATH or on disk.
+function tool(variable, fallbacks...)
+    path = get(ENV, variable, "")
+    isempty(path) || return path
+    for f in fallbacks
+        found = Sys.which(f)
+        found === nothing || return found
+        isfile(f) && return f
+    end
+    error("set $variable: no fallback among $(fallbacks) exists")
+end
+required(variable) = (p = get(ENV, variable, ""); isfile(p) ? p :
+    error("set $variable to an existing file (see test/portable_c_host.jl)"))
+
+# A source that calls static Enzyme, such as a target whose gradient comes from
+# ReactiveKernels' `ad_value_and_gradient_kernel` (`ad_target.jl`), compiles only
+# through the Enzyme pass:
+#
+#   RKM_ENZYME_PLUGIN  LLVMEnzyme-<llvm>.so for the clang/opt below, libEnzyme
+#                      cb5597b1 or later (required for such a source)
+#   RKM_CLANG          clang++ (default: clang++-21 on PATH)
+#   RKM_OPT            opt (default: opt-21, else /usr/lib/llvm-21/bin/opt)
+#
+# Tests of such a source skip their compiled checks while the plugin is unset.
+calls_enzyme(source) = occursin("__enzyme_autodiff", source)
+enzyme_available() = isfile(get(ENV, "RKM_ENZYME_PLUGIN", ""))
+llvm_clang() = tool("RKM_CLANG", "clang++-21", "/usr/lib/llvm-21/bin/clang++")
+llvm_opt() = tool("RKM_OPT", "opt-21", "/usr/lib/llvm-21/bin/opt")
+
+# C++ to an object through static Enzyme: clang++ -O2 to LLVM IR, the Enzyme
+# pass (`preserve-nvvm` keeps RK's derivative registrations), then opt -O2.
+function enzyme_object(cpp, object)
+    clang, opt, plugin, dir = llvm_clang(), llvm_opt(), required("RKM_ENZYME_PLUGIN"), dirname(object)
+    run(`$clang -std=c++17 -O2 -fno-exceptions -ffp-contract=off -S -emit-llvm $cpp -o $dir/primal.ll`)
+    run(`$opt -load-pass-plugin=$plugin -passes=preserve-nvvm,enzyme $dir/primal.ll -o $dir/enzyme.bc`)
+    run(`$opt "-passes=default<O2>" $dir/enzyme.bc -o $dir/optimized.bc`)
+    run(`$clang -ffp-contract=off -c $dir/optimized.bc -o $object`)
+end
+
 function compile_and_run(source, header, host)
-    cxx = something(Sys.which("clang++-21"), Sys.which("c++"))
+    cxx = calls_enzyme(source) ? llvm_clang() : something(Sys.which("clang++-21"), Sys.which("c++"))
     cc = something(Sys.which("clang-21"), Sys.which("cc"))
     mktempdir() do dir
         write(joinpath(dir, "kernel.cpp"), source)
@@ -121,7 +160,11 @@ function compile_and_run(source, header, host)
         write(joinpath(dir, "host.c"), host)
         # No floating-point contraction: Julia evaluates the same expressions unfused.
         run(`$cc -std=c11 -Wall -Werror -ffp-contract=off -I$dir -c $dir/host.c -o $dir/host.o`)
-        run(`$cxx -std=c++17 -O1 -fno-exceptions -ffp-contract=off -c $dir/kernel.cpp -o $dir/kernel.o`)
+        if calls_enzyme(source)
+            enzyme_object("$dir/kernel.cpp", "$dir/kernel.o")
+        else
+            run(`$cxx -std=c++17 -O1 -fno-exceptions -ffp-contract=off -c $dir/kernel.cpp -o $dir/kernel.o`)
+        end
         run(`$cxx $dir/host.o $dir/kernel.o -o $dir/check`)
         read(`$dir/check`, String)
     end

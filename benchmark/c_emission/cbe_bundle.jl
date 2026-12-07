@@ -2,9 +2,9 @@
 # ReactiveKernels' maintainer driver (`benchmark/cpp_export/export.py`:
 # clang++ -> LLVM -> Enzyme pass -> opt -> llvm-cbe) to `kernel.c`, built with a
 # C compiler alone and linked against a generated C11 host. Each script
-# includes this file in its module, where `compile_and_run` of
-# `test/portable_c_host.jl` is in scope. The toolchain comes from the
-# environment:
+# includes this file in its module, where `compile_and_run`, `tool`,
+# `required`, `llvm_clang` and `llvm_opt` of `test/portable_c_host.jl` are in
+# scope. The toolchain comes from the environment:
 #
 #   RKM_ENZYME_PLUGIN  LLVMEnzyme-<llvm>.so for the clang/opt below (required)
 #   RKM_LLVM_CBE       the llvm-cbe executable (required)
@@ -14,24 +14,10 @@
 #   RKM_CBE_OUT        directory for the bundles (default: a temporary one)
 using Test, ReactiveKernels
 
-function tool(variable, fallbacks...)
-    path = get(ENV, variable, "")
-    isempty(path) || return path
-    for f in fallbacks
-        found = Sys.which(f)
-        found === nothing || return found
-        isfile(f) && return f
-    end
-    error("set $variable: no fallback among $(fallbacks) exists")
-end
-required(variable) = (p = get(ENV, variable, ""); isfile(p) ? p :
-    error("set $variable to an existing file (see benchmark/c_emission/cbe_bundle.jl)"))
-
 function toolchain()
     export_py = joinpath(pkgdir(ReactiveKernels), "benchmark", "cpp_export", "export.py")
     isfile(export_py) || error("ReactiveKernels checkout has no $export_py")
-    (; export_py, clang=tool("RKM_CLANG", "clang++-21", "/usr/lib/llvm-21/bin/clang++"),
-       opt=tool("RKM_OPT", "opt-21", "/usr/lib/llvm-21/bin/opt"),
+    (; export_py, clang=llvm_clang(), opt=llvm_opt(),
        enzyme=required("RKM_ENZYME_PLUGIN"), cbe=required("RKM_LLVM_CBE"), cc=tool("RKM_CC", "cc"))
 end
 output_root() = (root = get(ENV, "RKM_CBE_OUT", ""); isempty(root) ? mktempdir() : mkpath(root))

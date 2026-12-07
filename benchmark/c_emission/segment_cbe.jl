@@ -10,28 +10,31 @@
 # The toolchain variables are documented in `cbe_bundle.jl`
 # (`RKM_ENZYME_PLUGIN` and `RKM_LLVM_CBE` are required).
 #
-# Per entry (the segment under each rule, the search, the generator) it
-# checks that `kernel.h` equals the emitted header byte for byte, that
-# `kernel.o` needs no C++ runtime, and that the C program prints exactly the
-# lines of the C++ build. Keep the generated sources private.
+# Per entry (the segment under each rule, the segment with the Student-t
+# target whose gradient static Enzyme takes in the emitted code
+# (`test/ad_target.jl`), the search, the generator) it checks that `kernel.h`
+# equals the emitted header byte for byte, that `kernel.o` needs no C++
+# runtime, and that the C program prints exactly the lines of the C++ build.
+# Keep the generated sources private.
 include(joinpath(@__DIR__, "..", "..", "test", "nuts_segment.jl"))
 
 module PortableNUTSSegmentCBE
 using Test, Random
 using ReactiveKernelMethods
 using ..PortableNUTSSegment: segment, cases, native, case, failures, host_source, compile_and_run,
+    tool, required, llvm_clang, llvm_opt, GAUSSIAN, STUDENT,
     search_method, search_cases, search_native, search_case, search_failures, search_host_source,
     VARIATE_CASES, variate_args, variate_refusals, variates_host_source
 include("cbe_bundle.jl")
 
-function variant(rule, root; tools...)
-    m = segment(rule)
-    all_cases = cases()
+function variant(rule, root; model=GAUSSIAN, label="segment-$(rule)", tools...)
+    m = segment(rule; model)
+    all_cases = cases(; model)
     expected = map(args -> native(m, args), all_cases)
-    exemplar = case(Xoshiro(1), 2, 3, 4)
+    exemplar = case(Xoshiro(1), 2, 3, 4; model)
     host = host_source(:nuts_segment, all_cases, expected;
         failures=failures(all_cases[end], expected[end]))
-    bundle(joinpath(root, "segment-$(rule)"), nuts_segment_cpp_source(m; exemplar...),
+    bundle(joinpath(root, label), nuts_segment_cpp_source(m; exemplar...),
         nuts_segment_cpp_header(m; exemplar...), host; tools...)
 end
 
@@ -57,6 +60,8 @@ function main()
     @testset "portable NUTS segment, search and variates, plain C via LLVM-CBE: $label" for (label, build) in (
             "segment dynamichmc" => () -> variant(:dynamichmc, root; tools...),
             "segment blackjax" => () -> variant(:blackjax, root; tools...),
+            "segment dynamichmc, AD target" => () -> variant(:dynamichmc, root; model=STUDENT,
+                label="segment-dynamichmc-student", tools...),
             "step-size search" => () -> search_variant(root; tools...),
             "variates" => () -> variates_variant(root; tools...))
         check_bundle(label, build())

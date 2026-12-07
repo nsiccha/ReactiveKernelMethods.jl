@@ -9,6 +9,7 @@ using ReactiveKernelMethods
 using ReactiveKernels: @kernel, prepare, random_fold, random_normal, random_uniform, random_bool
 const RKM = ReactiveKernelMethods
 include("portable_c_host.jl")
+include("ad_target.jl")
 
 # A synthetic anisotropic Gaussian; `control` holds its diagonal precision.
 @kernel segment_gaussian(position, control) = begin
@@ -18,14 +19,19 @@ end
 const TARGET = PureKernel(segment_gaussian; have=(:position, :control), want=(:logdensity, :gradient))
 gaussian(q, c) = (-dot(q, c .* q) / 2, -(c .* q))
 
-segment(rule) = nuts_segment_method(; value_and_gradient=TARGET, rule)
+# A target, how a case draws its `control`, and its closed-form value and
+# gradient. The Student-t target's gradient is AD's (`ad_target.jl`).
+const GAUSSIAN = (target=TARGET, control=(rng, d) -> 0.5 .+ rand(rng, d), value_and_gradient=gaussian)
+const STUDENT = (target=AD_TARGET, control=student_control, value_and_gradient=student)
+
+segment(rule; model=GAUSSIAN) = nuts_segment_method(; value_and_gradient=model.target, rule)
 single(rule) = reactive_nuts_method(; value_and_gradient=TARGET, rule,
     randomness=nuts_randomness(:injected_graph))
 
-function case(rng, d, max_depth, n; adapting=true)
+function case(rng, d, max_depth, n; adapting=true, model=GAUSSIAN)
     position = randn(rng, d)
-    control = 0.5 .+ rand(rng, d)
-    logdensity, gradient = gaussian(position, control)
+    control = model.control(rng, d)
+    logdensity, gradient = model.value_and_gradient(position, control)
     D = max_depth
     variates = (randn(rng, d, n), rand(rng, Bool, D, n), rand(rng, (1 << D) - 1, n), rand(rng, D, n))
     step_size = 0.1 + rand(rng)
@@ -37,7 +43,8 @@ end
 # adaptation.
 const CASES = [(d, D, n, adapting) for (i, (d, D)) in enumerate(Iterators.product((1, 3, 5), (0, 1, 4, 7)))
     for (n, adapting) in ((0, true), (1, true), (2, false), (5, true), (8, false))[mod1(i, 5):mod1(i, 5)]]
-cases() = (rng = Xoshiro(20261205); [case(rng, d, D, n; adapting) for (d, D, n, adapting) in CASES])
+cases(; model=GAUSSIAN) = (rng = Xoshiro(20261205);
+    [case(rng, d, D, n; adapting, model) for (d, D, n, adapting) in CASES])
 
 # The segment as a resolved program, run natively.
 function native(m, args)
@@ -199,18 +206,9 @@ end
     end
 end
 
-@testset "NUTS segment, compiled: $rule" for rule in (:dynamichmc, :blackjax)
-    m = segment(rule)
-    all_cases = cases()
-    expected = map(args -> native(m, args), all_cases)
-    exemplar = case(Xoshiro(1), 2, 3, 4)
-    source = nuts_segment_cpp_source(m; exemplar...)
-    header = nuts_segment_cpp_header(m; exemplar...)
-    # Exemplar values and dimensions never change the emitted bytes.
-    @test source == nuts_segment_cpp_source(m; case(Xoshiro(2), 6, 9, 3)...)
-    broken = failures(all_cases[end], expected[end])
-    lines = output_lines(compile_and_run(source, header,
-        host_source(:nuts_segment, all_cases, expected; failures=broken)))
+# The compiled cases against native: statuses, outputs within RKM's parity
+# rule, and the run continued in C equal to the whole, byte for byte.
+function segment_parity(lines, all_cases, expected)
     for (k, (args, out)) in enumerate(zip(all_cases, expected))
         @test lines[("case", "$k")] == "status 0"
         @test lines[("first", "$k")] == "status 0"
@@ -236,8 +234,48 @@ end
             @test lines[("$k", "second.$n")] == lines[("$k", "full.$n")]
         end
     end
+end
+
+@testset "NUTS segment, compiled: $rule" for rule in (:dynamichmc, :blackjax)
+    m = segment(rule)
+    all_cases = cases()
+    expected = map(args -> native(m, args), all_cases)
+    exemplar = case(Xoshiro(1), 2, 3, 4)
+    source = nuts_segment_cpp_source(m; exemplar...)
+    header = nuts_segment_cpp_header(m; exemplar...)
+    # Exemplar values and dimensions never change the emitted bytes.
+    @test source == nuts_segment_cpp_source(m; case(Xoshiro(2), 6, 9, 3)...)
+    broken = failures(all_cases[end], expected[end])
+    lines = output_lines(compile_and_run(source, header,
+        host_source(:nuts_segment, all_cases, expected; failures=broken)))
+    segment_parity(lines, all_cases, expected)
     for (k, f) in enumerate(broken)
         @test lines[("failure", "$k")] == "status $(f.status) unchanged 1"
+    end
+end
+
+# The Student-t target, whose gradient is AD's (`ad_target.jl`), through the
+# segment: the portable entry run natively equals the resolved segment, and
+# the compiled entry, built through static Enzyme (RKM_ENZYME_PLUGIN,
+# `portable_c_host.jl`; skipped while it is unset), agrees with native.
+@testset "NUTS segment, AD target: $rule" for rule in (:dynamichmc, :blackjax)
+    m = segment(rule; model=STUDENT)
+    all_cases = cases(; model=STUDENT)
+    expected = map(args -> native(m, args), all_cases)
+    entry = prepare(RKM._nuts_segment_cpp_spec(m; all_cases[end]...); want=:result)
+    for (args, want) in zip(all_cases, expected)
+        e = entry(map(n -> args[n], ENTRY)...)
+        @test all(k -> isequal(e[k], want[k]), keys(want))
+    end
+    exemplar = case(Xoshiro(1), 2, 3, 4; model=STUDENT)
+    source = nuts_segment_cpp_source(m; exemplar...)
+    @test calls_enzyme(source)
+    if enzyme_available()
+        header = nuts_segment_cpp_header(m; exemplar...)
+        lines = output_lines(compile_and_run(source, header, host_source(:nuts_segment, all_cases, expected)))
+        segment_parity(lines, all_cases, expected)
+    else
+        @test_skip "the AD target's compiled segment needs RKM_ENZYME_PLUGIN"
     end
 end
 
