@@ -174,6 +174,55 @@ end
 end
 end
 
+module LiteralChildren
+using Test
+using ReactiveKernelMethods
+using ReactiveKernelMethods: @kernel
+using ReactiveKernels: @traceable, prepare
+import ..compiled
+
+# A helper called only on literals becomes a child kernel with no inputs.
+@traceable literal_nan(x) = NaN + 0.0 * x
+@traceable literal_fill(n, x) = fill(x, n)
+@kernel point(step) = begin
+    value = step * step
+end
+@kernel start!(s; limit) = begin
+    phase = 0
+    pending = literal_nan(0.0)
+    warming = literal_fill(3, 1.5)
+    tries = 0
+    while tries < limit
+        s.step /= 2
+        tries += 1
+    end
+    return phase, pending, warming, tries
+end
+
+@testset "children with no inputs are values" begin
+    s = compile_state_transition(point, start!, (; step=1.0, limit=3);
+        hints=(; pending=0.0, warming=zeros(3)), outputs=(:step, :phase, :pending, :warming, :tries))
+    expected = run!(s)
+    @test isequal(expected, (; step=0.125, phase=0, pending=NaN, warming=[1.5, 1.5, 1.5], tries=3))
+    # The closed kernel computes each child's value, not its graph view.
+    closed = prepare(resolved_kernel(s); want=:result)(1.0, 3)
+    @test isequal(Tuple(closed), Tuple(expected))
+    # Emitted C++: a scalar and a vector output, each from a child with no inputs.
+    outputs = s.program.outputs
+    compiled(s.program, s.prototypes; outputs=outputs[3]) do f, _
+        out = Ref(-999.0)
+        @test ccall(f, Cint, (Cdouble, Int64, Ref{Cdouble}), 1.0, 3, out) == 0
+        @test isnan(out[])
+    end
+    compiled(s.program, s.prototypes; outputs=outputs[4]) do f, _
+        out, len = fill(-9.0, 4), Ref{Int64}(-1)
+        @test ccall(f, Cint, (Cdouble, Int64, Ptr{Cdouble}, Int64, Ref{Int64}), 1.0, 3, out, 4, len) == 0
+        @test len[] == 3
+        @test out[1:3] == [1.5, 1.5, 1.5]
+    end
+end
+end
+
 module PortableRecordStorage
 using Test
 using ReactiveKernelMethods

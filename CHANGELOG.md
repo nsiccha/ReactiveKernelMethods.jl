@@ -9,6 +9,16 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.40
+
+- `resolved_kernel`, `cpp_source` and `cpp_header` now lower a child kernel
+  with no inputs, which a free update makes from a helper called only on
+  literals (`pending = online_nan(0.0)`). Construction failed with a
+  `MethodError` for `KernelSpec` (the empty input list had element type
+  `Union{}`), and RK reads a child called with no arguments as a graph view,
+  not a value. Such a child is now applied through its prepared kernel, so the
+  closed kernel, the emitted C++ and `run!` give the same values.
+
 ## 0.1.39
 
 - Emit a resumable segment of NUTS transitions with step-size adaptation.

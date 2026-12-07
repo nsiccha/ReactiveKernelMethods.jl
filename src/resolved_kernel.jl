@@ -34,11 +34,15 @@ function _resolved_child!(e, k::PureKernel)
         # A fresh boundary over the same graph retains PureKernel's exact
         # ordered HAVE/WANT cut, without mutating its specification.
         spec = k.spec
-        wants = k.want isa Symbol ? [k.want] : collect(k.want)
+        wants = k.want isa Symbol ? Symbol[k.want] : collect(Symbol, k.want)
         child = ReactiveKernels.KernelSpec(spec.graph, spec.ports,
-            spec.port_order, collect(k.have), wants)
+            spec.port_order, collect(Symbol, k.have), wants)
+        # A child with no inputs (a helper called only on literals) is applied
+        # through its prepared kernel: RK reads `child()` as a graph view, not
+        # a value. Preparing plans and lowers it; nothing is evaluated.
+        callee = isempty(k.have) ? ReactiveKernels.prepare(child) : child
         name = Symbol(:child_, length(e.children) + 1)
-        Core.eval(e.scope, :(const $name = $(QuoteNode(child))))
+        Core.eval(e.scope, :(const $name = $(QuoteNode(callee))))
         name
     end
 end
