@@ -254,15 +254,16 @@ function _resolved_kernel_expr(e, node::ResolvedWhile)
 end
 
 """
-    resolved_kernel(program, prototypes; bindings=(;), outputs=program.outputs)
+    resolved_kernel(program, prototypes; bindings=(;), outputs=program.outputs, output_names=outputs)
 
 Lower a resolved method to one RK `KernelSpec`, preserving its ordered calls,
 parallel publications, branches, loops, indexed storage and runtime-cache
 slots. The kernel's positional inputs follow `program.inputs` and keep their
 quantity names. Its sole WANT `result` is the selected output, or a named tuple
-of all selected outputs in order. `prototypes` supplies types, never numerical
-constants or fixed array sizes; indexed storage and runtime-cache slots need
-one for their array or value. Construction never calls a model or runs the
+of all selected outputs in order, whose fields are named by `output_names`
+(one distinct name per output, by position). `prototypes` supplies types,
+never numerical constants or fixed array sizes; indexed storage and
+runtime-cache slots need one for their array or value. Construction never calls a model or runs the
 method.
 
 Every black-box operation must be closed over an explicit `PureKernel` in
@@ -273,13 +274,17 @@ be emitted. `MappedKernel` is not lowered yet.
 Experimental: see `benchmark/c_emission/README.md` for the validated scope.
 """
 function resolved_kernel(program::ResolvedMethod, prototypes::NamedTuple;
-        bindings::NamedTuple=(;), outputs=program.outputs)
+        bindings::NamedTuple=(;), outputs=program.outputs, output_names=outputs)
     graph = _resolved_storage_graph(program)
     prototypes = merge((; program.graph.implicit...), (; (n => false for n in program.cache_flags)...), prototypes)
     outputs = outputs isa Symbol ? (outputs,) : Tuple(outputs)
+    output_names = output_names isa Symbol ? (output_names,) : Tuple(output_names)
     isempty(outputs) && throw(ArgumentError("resolved_kernel needs at least one output"))
     all(n -> n in program.outputs, outputs) || throw(ArgumentError(
         "select only outputs present in the resolved method"))
+    length(output_names) == length(outputs) && all(n -> n isa Symbol, output_names) &&
+        allunique(output_names) || throw(ArgumentError(
+            "output_names must give one distinct name for each selected output"))
     names = Dict(q.name => Symbol(:value_, i) for (i,q) in enumerate(graph.quantities))
     for n in program.inputs
         names[n] = _resolved_port_name(n)
@@ -300,7 +305,7 @@ function resolved_kernel(program::ResolvedMethod, prototypes::NamedTuple;
     body = _resolved_kernel_expr(e,program.body)
     prepend!(body.args, copies)
     result = length(outputs) == 1 ? names[only(outputs)] :
-        Expr(:tuple, (Expr(:(=), n, names[n]) for n in outputs)...)
+        Expr(:tuple, (Expr(:(=), field, names[n]) for (field, n) in zip(output_names, outputs))...)
     push!(body.args, result)
     definition = Expr(:(=), Expr(:call, :method_kernel, args...),
         Expr(:block, Expr(:(=), :result, body)))
@@ -309,30 +314,32 @@ function resolved_kernel(program::ResolvedMethod, prototypes::NamedTuple;
 end
 
 """
-    cpp_source(program::ResolvedMethod, prototypes; bindings=(;), outputs=program.outputs, name=:transition)
+    cpp_source(program::ResolvedMethod, prototypes; bindings=(;), outputs=program.outputs, output_names=outputs, name=:transition)
 
 Emit a closed resolved method through RK's portable C++ backend. A single
 scalar or vector output keeps `ReactiveKernels.cpp_source(runtime=:portable)`'s
 pointer/length signature. Several outputs, or tuple and matrix inputs, use RK's
 generated record ABI: `int name(const name_inputs*, name_outputs*)`, with input
 fields `rk_<input>` in `program.inputs` order and the state in
-`outputs.rk_result.rk_<output>`. [`cpp_header`](@ref) gives the matching C
-declarations. No native callback, RNG or sampler execution is used during
-emission. Keep generated RKM source private.
+`outputs.rk_result.rk_<name>`, one field per `output_names` entry in order.
+A `SamplerTransition` passes its public output names, so a free update's
+exported locals appear as `rk_<output>` as well. [`cpp_header`](@ref) gives
+the matching C declarations. No native callback, RNG or sampler execution is
+used during emission. Keep generated RKM source private.
 """
 function cpp_source(program::ResolvedMethod, prototypes::NamedTuple;
-        bindings::NamedTuple=(;), outputs=program.outputs, name=:transition)
-    spec = resolved_kernel(program,prototypes; bindings,outputs)
+        bindings::NamedTuple=(;), outputs=program.outputs, output_names=outputs, name=:transition)
+    spec = resolved_kernel(program,prototypes; bindings,outputs,output_names)
     ReactiveKernels.cpp_source(spec; want=:result, runtime=:portable, name)
 end
 
 """
-    cpp_header(program::ResolvedMethod, prototypes; bindings=(;), outputs=program.outputs, name=:transition)
+    cpp_header(program::ResolvedMethod, prototypes; bindings=(;), outputs=program.outputs, output_names=outputs, name=:transition)
 
 The C declarations for [`cpp_source`](@ref) with the same arguments.
 """
 function cpp_header(program::ResolvedMethod, prototypes::NamedTuple;
-        bindings::NamedTuple=(;), outputs=program.outputs, name=:transition)
-    spec = resolved_kernel(program,prototypes; bindings,outputs)
+        bindings::NamedTuple=(;), outputs=program.outputs, output_names=outputs, name=:transition)
+    spec = resolved_kernel(program,prototypes; bindings,outputs,output_names)
     ReactiveKernels.cpp_header(spec; want=:result, runtime=:portable, name)
 end

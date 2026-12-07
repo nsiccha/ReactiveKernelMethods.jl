@@ -5,8 +5,9 @@ import Random, LinearAlgebra
 `run!(sampler; inputs...)` interprets one step. For repeated native steps,
 call `p = prepare_julia(sampler)`, then `transition!(p; inputs...)`.
 `jax_source(sampler)` emits a module with the same positional `INPUTS` and
-`OUTPUTS`. Injection of the random variates makes each transition replayable
-on either backend. Supplying a new position or control at a cached entry
+`OUTPUTS`; `cpp_source(sampler)` and `cpp_header(sampler)` name the result
+record's fields `rk_<output>` by the same outputs. Injection of the random
+variates makes each transition replayable on either backend. Supplying a new position or control at a cached entry
 also requires its corresponding cached target outputs.
 """
 struct SamplerTransition{Names,P,I,O,F,R,V}
@@ -21,9 +22,21 @@ struct SamplerTransition{Names,P,I,O,F,R,V}
     validate::V
 end
 
-resolved_kernel(s::SamplerTransition; kwargs...) = resolved_kernel(s.program,s.prototypes; kwargs...)
-cpp_source(s::SamplerTransition; kwargs...) = cpp_source(s.program,s.prototypes; kwargs...)
-cpp_header(s::SamplerTransition; kwargs...) = cpp_header(s.program,s.prototypes; kwargs...)
+# Emission selects and names outputs by the transition's public names, as the
+# native result and `jax_source` do; a free update's exported locals are
+# internal slots of the program, matched to those names by position.
+function _sampler_emission(s::SamplerTransition{Names}; outputs=Names, kwargs...) where Names
+    selected = outputs isa Symbol ? (outputs,) : Tuple(outputs)
+    slots = map(selected) do n
+        i = findfirst(==(n), Names)
+        isnothing(i) && throw(ArgumentError("unknown output $n; select among $(Names)"))
+        s.outputs[i]
+    end
+    (; outputs=slots, output_names=selected, kwargs...)
+end
+resolved_kernel(s::SamplerTransition; kwargs...) = resolved_kernel(s.program,s.prototypes; _sampler_emission(s; kwargs...)...)
+cpp_source(s::SamplerTransition; kwargs...) = cpp_source(s.program,s.prototypes; _sampler_emission(s; kwargs...)...)
+cpp_header(s::SamplerTransition; kwargs...) = cpp_header(s.program,s.prototypes; _sampler_emission(s; kwargs...)...)
 
 _sampler_binding(name, f::_MethodKernel) = f
 function _sampler_binding(name, spec::ReactiveKernels.KernelSpec)

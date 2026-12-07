@@ -271,3 +271,81 @@ int main(void) {
     @test output[3:5] == ["2 1 1", "-1 1 1", "0 6 1"]
 end
 end
+
+module PublicOutputNames
+using Test
+using ReactiveKernelMethods
+using ReactiveKernelMethods: @kernel
+import ReactiveKernels
+
+ReactiveKernels.@kernel squared(x) = begin
+    result = x * x
+end
+@kernel point(step, target) = begin
+    value = target(step)
+end
+@kernel halve_local!(s; limit) = begin
+    tries = 0
+    while tries < limit
+        s.step /= 2
+        tries += 1
+    end
+    accepted = tries == limit
+    return tries, accepted
+end
+
+# A C11 caller that names the result fields by the transition's outputs. It
+# compiles only if the record says rk_accepted and rk_tries, not the free
+# update's internal locals.
+const HOST = raw"""
+#include "names.h"
+#include <stdio.h>
+int main(void) {
+  for (int64_t limit = 0; limit < 5; ++limit) {
+    names_inputs in = {1.0, limit};
+    names_outputs out;
+    int status = names(&in, &out);
+    printf("%d %d %lld %.17g\n", status, (int)out.rk_result.rk_accepted,
+      (long long)out.rk_result.rk_tries, out.rk_result.rk_step);
+  }
+  return 0;
+}
+"""
+
+@testset "a transition's C++ result is named by its outputs" begin
+    s = compile_state_transition(point, halve_local!, (; step=1.0, limit=3);
+        bindings=(; target=squared), outputs=(:accepted, :tries, :step))
+    # The exported locals are internal slots of the resolved program.
+    @test s.program.outputs[3] == :step && !(:tries in s.program.outputs)
+    native = prepare_julia(s)
+    closed = ReactiveKernels.prepare(resolved_kernel(s); want=:result)
+    @test closed(1.0, 3) == transition!(native) == (; accepted=true, tries=3, step=0.125)
+    header = cpp_header(s; name=:names)
+    @test occursin("bool rk_accepted;", header) && occursin("int64_t rk_tries;", header)
+    @test !occursin("halve_local", header) && !occursin("halve_local", cpp_source(s; name=:names))
+    # Outputs are selected by the same public names; internal slots are not names.
+    subset = cpp_header(s; outputs=(:tries, :step), name=:names)
+    @test occursin("rk_tries;", subset) && !occursin("rk_accepted", subset)
+    @test_throws ArgumentError cpp_header(s; outputs=:unknown)
+    @test_throws ArgumentError cpp_header(s; outputs=(s.program.outputs[1],))
+    @test_throws ArgumentError resolved_kernel(s.program, s.prototypes; output_names=(:a, :b))
+    @test_throws ArgumentError resolved_kernel(s.program, s.prototypes; output_names=(:a, :a, :b))
+    cc, cxx = Sys.which("cc"), something(Sys.which("clang++-21"), Sys.which("c++"))
+    output = mktempdir() do dir
+        write(joinpath(dir, "names.cpp"), cpp_source(s; name=:names))
+        write(joinpath(dir, "names.h"), header)
+        write(joinpath(dir, "host.c"), HOST)
+        run(`$cc -std=c11 -Wall -Werror -I$dir -c $dir/host.c -o $dir/host.o`)
+        run(`$cxx -std=c++17 -O1 -fno-exceptions -c $dir/names.cpp -o $dir/names.o`)
+        run(`$cxx $dir/host.o $dir/names.o -o $dir/check`)
+        split(read(`$dir/check`, String), '\n'; keepempty=false)
+    end
+    @test length(output) == 5
+    for (limit, line) in zip(0:4, output)
+        status, accepted, tries, step = split(line)
+        r = transition!(native; step=1.0, limit)
+        @test (parse(Int, status), parse(Int, accepted) == 1, parse(Int, tries), parse(Float64, step)) ==
+            (0, r.accepted, r.tries, r.step)
+    end
+end
+end
