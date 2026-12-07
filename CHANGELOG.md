@@ -9,6 +9,24 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.47
+
+- A browser module carries what its outputs mean. New keyword `meta` on
+  `wasm_sources(dir, entries; inputs, meta)` writes `meta.mjs` exporting it
+  as `meta`: values fixed on the Julia side that a page needs to read the
+  outputs and that no entry takes, such as a trace row's field names, the
+  layout of a packed output or the model's coordinate names. Besides what
+  `inputs` takes it writes strings, symbols (as strings), `nothing` (null),
+  tuples and vectors of any of these (arrays), and object keys that are not
+  identifiers as strings. A value with no literal throws before anything is
+  written. New exports `packed_layout(parts)` and `unpack_layout(layout,
+  values)`: the layout of numbers packed one after another into one vector
+  (a `NamedTuple` of shapes `()`, `(n,)` or `(rows, cols)` in column order,
+  or names of numbers), as `(; length, fields)` with each part's `offset`
+  and `shape`, and its reader. `wasm_sources` also writes `layout.mjs`,
+  whose `unpackLayout(layout, values)` reads the same layout in JavaScript.
+  Inputs are written as before.
+
 ## 0.1.46
 
 - Run emitted entries in the browser. New export: `wasm_sources(dir, entries;
