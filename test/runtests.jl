@@ -35,6 +35,7 @@ include("sampler_programs.jl")
 include("resolved_kernel.jl")
 include("nuts_cpp.jl")
 include("nuts_segment.jl")
+include("wasm_sources.jl")
 if haskey(ENV, "RKM_PYTHON_TESTS")
     include("python_imports.jl")
 end
