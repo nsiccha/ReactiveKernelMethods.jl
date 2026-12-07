@@ -54,7 +54,11 @@ end
                 types=(position=Vector{Float32}, effect=Vector{Float32}, scale=Vector{Float32}))
             write(joinpath(dir, "model.py"), source)
             write(joinpath(dir, "native.f32"), native)
-            @test success(pipeline(`$python $(joinpath(@__DIR__, "reader.py")) $dir`; stdout, stderr))
+            # rkm_fits imports `treebars`, which ships in Treebars.jl's `python` directory.
+            treebars = joinpath(pkgdir(ReactiveKernelMethods.Treebars), "python")
+            path = join(filter(!isempty, [treebars, get(ENV, "PYTHONPATH", "")]), ':')
+            reader = addenv(`$python $(joinpath(@__DIR__, "reader.py")) $dir`, "PYTHONPATH" => path)
+            @test success(pipeline(reader; stdout, stderr))
         end
     end
 end
