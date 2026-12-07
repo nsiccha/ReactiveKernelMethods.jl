@@ -16,7 +16,8 @@
 # and the Student-t target whose gradient static Enzyme takes in the emitted
 # code (`test/ad_target.jl`), whose `kernel.c` therefore needs no Enzyme
 # either. Keep the generated sources private.
-include(joinpath(@__DIR__, "..", "..", "test", "nuts_cpp.jl"))
+# A session that has loaded it already skips its testsets.
+isdefined(Main, :PortableNUTS) || include(joinpath(@__DIR__, "..", "..", "test", "nuts_cpp.jl"))
 
 module PortableNUTSCBE
 using Test, Random

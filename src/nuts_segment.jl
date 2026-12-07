@@ -10,15 +10,8 @@
 @kernel _segment_key(variates, transition) = begin
     key = (variates, transition)
 end
-@traceable function _segment_scaled_normals(normals, transition, inverse_mass)
-    momentum = copy(inverse_mass)
-    for i in 1:length(inverse_mass)
-        momentum[i] = normals[i, transition] / sqrt(inverse_mass[i])
-    end
-    momentum
-end
 @kernel _segment_momentum(key, position, inverse_mass) = begin
-    momentum = _segment_scaled_normals(key[1][1], key[2], inverse_mass)
+    momentum = key[1][1][:, key[2]] ./ sqrt.(inverse_mass)
     tree_key = key
 end
 @kernel _segment_doubling(key, depth) = begin
@@ -402,13 +395,6 @@ end
 # or halving from `initial_step_size` until the log acceptance ratio crosses
 # `log_threshold`, at most `max_iterations` trials after the first. The step
 # size where it crosses starts the step-size rule; the position is unchanged.
-@traceable function _search_momentum(normals, inverse_mass)
-    momentum = copy(inverse_mass)
-    for i in 1:length(inverse_mass)
-        momentum[i] = normals[i] / sqrt(inverse_mass[i])
-    end
-    momentum
-end
 @kernel _step_size_search(point, left, normals, inverse_mass, settings, initial_step_size,
         log_threshold, max_iterations) = begin
     searching = !crossed & (search_iterations < max_iterations)
@@ -418,7 +404,7 @@ end
         acceptance_ratio = hamiltonian_difference(search_energy, energy)
     end
     search!() = begin
-        point.momentum = _search_momentum(normals, inverse_mass)
+        point.momentum = normals ./ sqrt.(inverse_mass)
         search_energy = energy
         copy!!(left, point)
         step_size = initial_step_size
@@ -689,7 +675,7 @@ of [`nuts_segment_method`](@ref), with one column per transition and
 `dimension`, `max_depth`, `2^max_depth - 1` and `max_depth` rows. Each transition's columns depend only
 on the seed and the transition's number, so a run is the same whatever calls
 it is split into. Transition 0 is reserved for the initial step-size search:
-`nuts_variates(seed, 0, 1, d, 0).normals[:, 1]` are its `normals` (see
+`nuts_variates(seed, 0, 1, d, 0)[1][:, 1]` are its `normals` (see
 [`nuts_step_size_search_method`](@ref)); sampling transitions count from 1.
 Use one seed per chain. [`nuts_variates_cpp_source`](@ref) emits the same
 function.
