@@ -262,6 +262,11 @@ nested experiment as a production initializer.
    only the two scripts need the LLVM/Enzyme/CBE toolchain, whose variables
    `cbe_bundle.jl` documents. llvm-cbe needs the LLVM it was built against:
    on 6 December only gordito had LLVM 22.
+3. `benchmark/c_emission/segment_wasm.jl` (which includes
+   `test/nuts_segment.jl`) builds the wasm32 entries and a browser module
+   of a synthetic resumable entry, and runs them in Node; `wasm_bundle.jl` documents its
+   toolchain variables (wasi-sdk 34, LLVM 21, an Enzyme plugin at
+   `bd648461` or later, Node).
 
 Do not silence the rejection guard or replace failed calls with handwritten
 sampler arithmetic.

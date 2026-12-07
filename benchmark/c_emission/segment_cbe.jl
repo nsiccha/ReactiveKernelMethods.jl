@@ -16,7 +16,8 @@
 # equals the emitted header byte for byte, that `kernel.o` needs no C++
 # runtime, and that the C program prints exactly the lines of the C++ build.
 # Keep the generated sources private.
-include(joinpath(@__DIR__, "..", "..", "test", "nuts_segment.jl"))
+# A session that has loaded it already skips its testsets.
+isdefined(Main, :PortableNUTSSegment) || include(joinpath(@__DIR__, "..", "..", "test", "nuts_segment.jl"))
 
 module PortableNUTSSegmentCBE
 using Test, Random

@@ -9,6 +9,29 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.46
+
+- Run emitted entries in the browser. New export: `wasm_sources(dir, entries;
+  inputs=nothing)` writes a browser module of ReactiveKernels `CppEntry`s:
+  each entry's portable C++, ReactiveKernels' generated WebAssembly binding of
+  all of them (`bindings.c`, `bindings.mjs`), `resumable_driver.mjs` and, with
+  `inputs`, `inputs.mjs`, the inputs fixed on the Julia side. Built for wasm32
+  and linked into one module, the driver's `runResumable({ module, entry,
+  inputs, resume, start, startInputs, stopRequested, onCall })` calls one
+  resumable entry as `entry({ ...inputs, ...last })` until the entry reports
+  `finished`, where `last` is everything the previous call returned: an
+  output the entry also takes, its state as one record or as separate fields,
+  goes back in under its name. The first `last` is the outputs of the `start`
+  entry, or `resume`. It hands every call's outputs to `onCall`, yields one
+  macrotask after each call, stops between calls when `stopRequested()` holds,
+  and returns `{ finished, stopped, calls, outputs }`; a stopped run continues
+  with `resume: outputs`. The driver decides nothing: when to end warm-up,
+  when to stop and every number come from the entries or the inputs. Requires
+  ReactiveKernels 0.1.551 or later (0.1.553 is pinned).
+- Internal: the segment and the search draw their momentum as one broadcast,
+  which ReactiveKernels 0.1.544 translates to portable C++; the emitted
+  entries compute the same values.
+
 ## 0.1.45
 
 - `@sampler` now accepts short-form Julia function definitions (`@sampler f(x) =
