@@ -66,6 +66,25 @@ function _portable_entry(name::Symbol, kernel, entry, values, defaults, inputs, 
         LineNumberNode(0), definition))
 end
 
+# A portable entry as a pure kernel that another closed method binds: its
+# arguments in the entry's order, its one result the entry's output record.
+_portable_kernel(entry::ReactiveKernels.KernelSpec) = PureKernel(entry; have=Tuple(entry.have_names), want=:result)
+
+"""
+    nuts_transition_kernel(method; cached=true, bindings=(;), prototypes...)
+
+The portable entry [`nuts_cpp_source`](@ref) emits, as a `PureKernel` that
+another closed method binds. Its arguments are the entry's, in its order:
+`key`, `position`, then `logdensity` and `gradient` when `cached`,
+`step_size`, `inverse_mass`, `control`, `max_depth` and
+`divergence_threshold`. Its one result, `result`, is a named tuple of
+`nuts_outputs(method)` in that order. Every workspace is created inside the
+call, sized by the arguments. Shape errors throw natively and are status 1
+when emitted. `prototypes` are [`reactive_nuts_prototypes`](@ref)'s keywords;
+they fix types only. See [`nuts_segment_kernel`](@ref) for binding one.
+"""
+nuts_transition_kernel(method::MethodSpec; kwargs...) = _portable_kernel(_nuts_cpp_spec(method; kwargs...))
+
 """
     nuts_cpp_source(method; cached=true, name=:nuts_transition, bindings=(;), prototypes...)
 

@@ -343,6 +343,31 @@ function _nuts_segment_cpp_spec(method::MethodSpec; cached::Bool=true, bindings:
 end
 
 """
+    nuts_segment_kernel(method; cached=true, bindings=(;), prototypes...)
+
+The portable entry [`nuts_segment_cpp_source`](@ref) emits, as a
+`PureKernel` that another closed method binds. Its arguments are the entry's,
+in its order: `variates`, `position`, then `logdensity` and `gradient` when
+`cached`, `step_size`, `inverse_mass`, `adaptation`, `control`,
+`n_transitions`, `max_depth` and `divergence_threshold`. Its one result,
+`result`, is a named tuple of [`nuts_segment_outputs`](@ref) in that order.
+Every workspace and the trace's buffers are created inside the call, sized by
+the arguments. Shape errors throw natively and are status 1 when emitted.
+`prototypes` are [`nuts_segment_prototypes`](@ref)'s keywords; they fix types
+only. The segment resolved with `valid=nuts_segment_inputs(method)` is not
+this kernel: it takes every source of the method, workspaces included.
+
+An update of [`compile_state_transition`](@ref) calls it by its binding name,
+`seg = segment(variates, position, ...)`, and reads the result by position
+(`seg[8]` is the `position` to continue from), since an update cannot read a
+local's fields. Give the result's layout as a hint, `hints=(; seg=exemplar)`,
+with `exemplar` a result of this kernel (`invoke_kernel(kernel, args...)`).
+`resolved_kernel` and [`cpp_source`](@ref) then emit the segment inside that
+method's entry, for any dimension, depth limit and count.
+"""
+nuts_segment_kernel(method::MethodSpec; kwargs...) = _portable_kernel(_nuts_segment_cpp_spec(method; kwargs...))
+
+"""
     nuts_segment_cpp_source(method; cached=true, name=:nuts_segment, bindings=(;), prototypes...)
 
 Emit [`nuts_segment_method`](@ref) through RK's portable C++ record ABI:
@@ -548,6 +573,22 @@ function _nuts_step_size_search_cpp_spec(method::MethodSpec; cached::Bool=true, 
     defaults = Dict{Symbol,Any}(n => n for n in inputs)
     _portable_entry(:nuts_step_size_search, search, inputs, values, defaults, inputs, checks)
 end
+
+"""
+    nuts_step_size_search_kernel(method; cached=true, bindings=(;), prototypes...)
+
+The portable entry [`nuts_step_size_search_cpp_source`](@ref) emits, as a
+`PureKernel` that another closed method binds. Its arguments are
+[`nuts_step_size_search_inputs`](@ref)`(method; cached)` in that order and its
+one result, `result`, is a named tuple of
+[`nuts_step_size_search_outputs`](@ref) in that order. The transition's
+workspace is created inside the call. Shape and argument errors throw natively
+and are status 1 when emitted. `prototypes` are
+[`nuts_step_size_search_prototypes`](@ref)'s keywords; they fix types only. See
+[`nuts_segment_kernel`](@ref) for binding one.
+"""
+nuts_step_size_search_kernel(method::MethodSpec; kwargs...) =
+    _portable_kernel(_nuts_step_size_search_cpp_spec(method; kwargs...))
 
 """
     nuts_step_size_search_cpp_source(method; cached=true, name=:nuts_step_size_search,

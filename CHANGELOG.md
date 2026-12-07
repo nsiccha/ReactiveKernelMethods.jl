@@ -9,6 +9,22 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.40
+
+- `nuts_segment_kernel`, `nuts_step_size_search_kernel` and
+  `nuts_transition_kernel` (same arguments as their `*_cpp_source`, without
+  `name`) are the portable entries those functions emit, as public
+  `PureKernel`s that another closed method binds. Each takes the entry's
+  arguments in its order and builds every workspace inside the call; its one
+  result `result` is a named tuple of the method's outputs. An update of
+  `compile_state_transition` calls the segment's as
+  `seg = segment(variates, position, ...)`, reads `seg[k]` by position with
+  `hints=(; seg=exemplar)`, and `resolved_kernel` and `cpp_source` emit it
+  inside that method's entry. Bind these instead of the internal
+  `_nuts_segment_cpp_spec`, `_nuts_step_size_search_cpp_spec` and
+  `_nuts_cpp_spec`. The segment resolved with `valid=nuts_segment_inputs(m)`
+  is not this kernel: it takes every source, workspaces included.
+
 ## 0.1.39
 
 - Emit a resumable segment of NUTS transitions with step-size adaptation.
