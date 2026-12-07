@@ -105,7 +105,12 @@ cases(metric) = (rng = Xoshiro(20261204);
     all_cases = cases(metric)
     exemplar = reactive_nuts_prototypes(graph; all_cases[end]...)
     lowered = prepare(resolved_kernel(program, exemplar); want=:result)
-    entry = prepare(RKM._nuts_cpp_spec(graph; all_cases[end]...); want=:result)
+    # The public kernel of the portable entry, as another closed method binds it.
+    kernel = nuts_transition_kernel(graph; all_cases[end]...)
+    @test kernel isa PureKernel && kernel.have == ENTRY && kernel.want === :result
+    @test nuts_transition_kernel(graph; cached=false, all_cases[end]...).have ==
+        filter(n -> !(n in (:logdensity, :gradient)), ENTRY)
+    entry = (args...) -> invoke_kernel(kernel, args...)
     for args in all_cases
         expected = native(graph, args)
         # Graph randomness reads the supplied variates exactly as the

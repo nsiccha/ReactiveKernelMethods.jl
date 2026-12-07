@@ -172,7 +172,12 @@ end
 @testset "NUTS segment, native: $rule" for rule in (:dynamichmc, :blackjax)
     m = segment(rule)
     all_cases = cases()
-    entry = prepare(RKM._nuts_segment_cpp_spec(m; all_cases[end]...); want=:result)
+    # The public kernel of the portable entry, as another closed method binds it.
+    kernel = nuts_segment_kernel(m; all_cases[end]...)
+    @test kernel isa PureKernel && kernel.have == ENTRY && kernel.want === :result
+    @test nuts_segment_kernel(m; cached=false, all_cases[end]...).have ==
+        filter(n -> !(n in (:logdensity, :gradient)), ENTRY)
+    entry = (args...) -> invoke_kernel(kernel, args...)
     for args in all_cases
         got = native(m, args)
         @test keys(got) == nuts_segment_outputs(m)
@@ -323,7 +328,11 @@ end
 @testset "NUTS step-size search, native" begin
     m = search_method()
     all_cases = search_cases()
-    entry = prepare(RKM._nuts_step_size_search_cpp_spec(m; all_cases[1]...); want=:result)
+    kernel = nuts_step_size_search_kernel(m; all_cases[1]...)
+    @test kernel isa PureKernel && kernel.have == SEARCH_ENTRY && kernel.want === :result
+    @test nuts_step_size_search_kernel(m; cached=false, all_cases[1]...).have ==
+        filter(n -> !(n in (:logdensity, :gradient)), SEARCH_ENTRY)
+    entry = (args...) -> invoke_kernel(kernel, args...)
     for args in all_cases
         got = search_native(m, args)
         @test keys(got) == nuts_step_size_search_outputs(m)
@@ -364,6 +373,112 @@ end
     for k in eachindex(broken)
         @test lines[("refused", "$k")] == "status 1 unchanged 1"
     end
+end
+
+# ---------------------------------------------------------------- the segment bound in another closed method
+
+# An update that calls the segment's public kernel by its binding name with the
+# entry's eleven arguments, as a warm-up entry does, and reads the result by
+# position (`nuts_segment_outputs` order): the position and step size to
+# continue from, the acceptance rates and the positions' trace.
+module BoundSegment
+using ReactiveKernelMethods: @kernel
+@kernel chain(position0, step0, rates0, trace0) = begin
+    position = position0
+    step = step0
+    rates = rates0
+    trace = trace0
+end
+@kernel advance!(s; variates, logdensity, gradient, inverse_mass, adaptation, control, n_transitions, max_depth,
+        divergence_threshold) = begin
+    seg = segment(variates, s.position, logdensity, gradient, s.step, inverse_mass, adaptation, control,
+        n_transitions, max_depth, divergence_threshold)
+    s.position = seg[8]
+    s.step = seg[11]
+    s.rates = seg[4]
+    s.trace = seg[1]
+end
+end
+const BOUND_KEYWORDS = (:variates, :logdensity, :gradient, :inverse_mass, :adaptation, :control, :n_transitions,
+    :max_depth, :divergence_threshold)
+bound_inputs(a) = (; position0=a.position, step0=a.step_size, rates0=zeros(a.n_transitions),
+    trace0=zeros(length(a.position), a.n_transitions), (n => a[n] for n in BOUND_KEYWORDS)...)
+bound_expected(out) = (; position=out.position, step=out.step_size, rates=out.acceptance_rates, trace=out.positions)
+const BOUND_CASES = ((2, 0, 1, true), (5, 6, 2, false), (3, 4, 5, true), (1, 7, 8, true))
+bound_cases() = (rng = Xoshiro(20261207); [case(rng, d, D, n; adapting) for (d, D, n, adapting) in BOUND_CASES])
+
+# The composed method, built from one case's values: the binding's result
+# layout is a hint, a result of the kernel for that case.
+function bound_segment(rule, a)
+    m = segment(rule)
+    kernel = nuts_segment_kernel(m; a...)
+    seg = invoke_kernel(kernel, map(n -> a[n], ENTRY)...)
+    @test nuts_segment_outputs(m)[[8, 11, 4, 1]] == (:position, :step_size, :acceptance_rates, :positions)
+    compile_state_transition(BoundSegment.chain, BoundSegment.advance!, bound_inputs(a);
+        bindings=(; segment=kernel), hints=(; seg), outputs=(:position, :step, :rates, :trace))
+end
+bound_args(t, a) = (values = merge(t.prototypes, bound_inputs(a)); map(n -> values[n], t.program.inputs))
+
+@testset "NUTS segment bound in a closed method: $rule" for rule in (:dynamichmc, :blackjax)
+    m = segment(rule)
+    all_cases = bound_cases()
+    t = bound_segment(rule, all_cases[3])
+    # RKM's native driver of the composed method runs the segment it binds.
+    got = transition!(prepare_julia(t))
+    want = bound_expected(native(m, all_cases[3]))
+    @test all(n -> isequal(got[n], want[n]), keys(want))
+    # Lowered to one kernel, the method runs every case: other dimensions,
+    # depth limits and counts than the case it was built from.
+    lowered = prepare(resolved_kernel(t.program, t.prototypes); want=:result)
+    for a in all_cases
+        got, want = lowered(bound_args(t, a)...), bound_expected(native(m, a))
+        @test all(n -> isequal(got[n], want[n]), keys(want))
+    end
+    @test_throws DimensionMismatch lowered(bound_args(t, merge(all_cases[2], (; inverse_mass=ones(6))))...)
+end
+
+@testset "NUTS segment bound in a closed method, compiled: $rule" for rule in (:dynamichmc, :blackjax)
+    m = segment(rule)
+    all_cases = bound_cases()
+    t = bound_segment(rule, all_cases[3])
+    source, header = cpp_source(t.program, t.prototypes; name=:bound_segment),
+        cpp_header(t.program, t.prototypes; name=:bound_segment)
+    expected = map(a -> bound_expected(native(m, a)), all_cases)
+    named(a) = NamedTuple{t.program.inputs}(bound_args(t, a))
+    decl, body = String[], IOBuffer()
+    for (k, (a, out)) in enumerate(zip(all_cases, expected))
+        println(body, "static void bound_$k(void) {\n  bound_segment_inputs in;\n  bound_segment_outputs out;")
+        println(body, "  memset(&in, 0, sizeof(in));\n  memset(&out, 0, sizeof(out));")
+        assign!(body, decl, "in", named(a))
+        foreach(n -> buffers!(body, decl, "out.rk_result.rk_$n", out[n]), keys(out))
+        println(body, "  int status = bound_segment(&in, &out);\n  printf(\"bound $k status %d\\n\", status);")
+        foreach(n -> emit_print(body, "$k bound.$n", "out.rk_result.rk_$n", out[n]), keys(out))
+        println(body, "}")
+    end
+    # The segment's own shape check, inside the composed entry: an inverse
+    # mass of the wrong length is status 1 and writes no output.
+    refusal!(body, decl, :bound_segment, "refused", 1, named(merge(all_cases[2], (; inverse_mass=ones(6)))),
+        expected[2])
+    calls = vcat(["bound_$k" for k in eachindex(all_cases)], ["refused_1"])
+    lines = output_lines(compile_and_run(source, header, host_program(decl, String(take!(body)), calls)))
+    for (k, out) in enumerate(expected)
+        @test lines[("bound", "$k")] == "status 0"
+        for n in keys(out)
+            if n === :rates
+                # A rate is exp of an energy error, so a rounding difference in
+                # that error moves a rate near zero by as much relative: the
+                # tolerance grows with |log rate|.
+                words = split(lines[("$k", "bound.$n")])
+                @test parse(Int, words[1]) == length(out[n]) && length(words) == 1 + length(out[n])
+                @test all(zip(parse_float.(words[2:end]), out[n])) do (got, want)
+                    isequal(got, want) || abs(got - want) <= PARITY_RTOL * max(1, abs(log(want))) * want
+                end
+            else
+                @test parity(lines, k, "bound.$n", out[n])
+            end
+        end
+    end
+    @test lines[("refused", "1")] == "status 1 unchanged 1"
 end
 
 # The variates drawn from a seed: each tape is its own key's counters, so the
