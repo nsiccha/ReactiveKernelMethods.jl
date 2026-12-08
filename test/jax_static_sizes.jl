@@ -1,0 +1,71 @@
+# An update that takes a size from an array's shape into a local, and sizes an
+# allocation with it, emits to JAX as the same size written inline does: the
+# shape is known while JAX traces (snag jax-size-local-f-7516ebaa).
+module JAXStaticSizes
+using ReactiveKernelMethods: @kernel
+using ReactiveKernels: @traceable
+
+@kernel phase(X0) = begin
+    lanes = size(X0, 2)
+end
+
+@traceable pair_count() = 3
+
+# Locals bound to the sizes of an input and of a copy of a field, integer
+# arithmetic on them, an argument-free call and the derived field size the
+# allocations, also inside a loop.
+@kernel start!(s, scale, pool) = begin
+    starts = s.X0
+    d = size(starts, 1)
+    n = size(starts, 2)
+    capacity = length(pool)
+    pairs = pair_count()
+    O = zeros(2 * d, n)
+    O = O .+ scale
+    tries = 0
+    while tries < 2
+        O = O .+ zeros(2 * d, n)
+        tries += 1
+    end
+    W = zeros(pairs * d + 2, capacity)
+    v = zeros(s.lanes)
+    return O, W, v
+end
+
+# A size that adds an entry input is data: JAX has no static length for it.
+@kernel data_sized!(s, k) = begin
+    d = size(s.X0, 1)
+    m = k + d
+    O = zeros(m)
+    return O
+end
+end
+
+@testset "Sizes taken from shapes are static in JAX" begin
+    S = JAXStaticSizes
+    X0, scale, pool = zeros(3, 4), 1.5, zeros(5)
+    # The size locals need no hints; the allocations are opaque results.
+    s = compile_state_transition(S.phase, S.start!, (; X0, scale, pool);
+        hints=(; O=zeros(6, 4), W=zeros(11, 5), v=zeros(4)), outputs=(:O, :W, :v))
+    expected = (; O=fill(1.5, 6, 4), W=zeros(11, 5), v=zeros(4))
+    @test run!(s) == expected
+    @test transition!(prepare_julia(s)) == expected
+    # Before, RK refused these allocations: an array whose length depends on data.
+    source = jax_source(s)
+    @test source isa String
+
+    data = compile_state_transition(S.phase, S.data_sized!, (; X0, k=2);
+        hints=(; O=zeros(5)), outputs=(:O,))
+    @test run!(data) == (; O=zeros(5))
+    @test_throws "an array whose length depends on data" jax_source(data)
+
+    python = get(ENV, "RK_JAX_PYTHON", "")
+    if isempty(python)
+        @test_skip "set RK_JAX_PYTHON to trace the emitted sizes in JAX"
+    else
+        mktempdir() do dir
+            write(joinpath(dir, "static_sizes.py"), source)
+            @test success(pipeline(`$python $(joinpath(@__DIR__, "jax_static_sizes.py")) $dir`; stdout, stderr))
+        end
+    end
+end

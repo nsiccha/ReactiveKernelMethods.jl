@@ -169,6 +169,11 @@ function _layout_call(author, op, args, broadcasted)
             first(args) isa AbstractArray && last(args) isa AbstractArray
         axes(first(args)) == axes(last(args)) || return _unknown_layout
         return first(args)
+    elseif !broadcasted && fn === Base.size && length(args) in (1, 2) &&
+            first(args) isa AbstractArray && (length(args) == 1 || last(args) isa Integer)
+        # An array's size is an Int, or a tuple of them; like `length` below,
+        # its layout is only its type. JAX emission keeps the value static.
+        return length(args) == 1 ? map(zero, size(first(args))) : zero(Int)
     elseif !broadcasted && fn === Base.vec && length(args) == 1 && only(args) isa AbstractArray
         a = only(args)
         return _array_example(eltype(a), (Base.OneTo(length(a)),), (a,))

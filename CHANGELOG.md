@@ -9,6 +9,18 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.50
+
+- An update's local may hold an array's size: `d = size(X, 1)` (or `size(X)`)
+  needs no layout hint, as `length(X)` already did not. In `jax_source`, an
+  integer computed only from array sizes, integer literals and calls of these
+  (`2 * size(X, 1)`, `pair_count()`) stays static, as it is when written
+  inline: a call that reads it, such as `zeros(2d, n)`, gets the integer's
+  producer composed into its own kernel, so RK reads the size from the
+  array's shape. Before, such an allocation was refused as "an array whose
+  length depends on data". An integer that also depends on an entry argument
+  is still data.
+
 ## 0.1.49
 
 - The step-size search runs natively on a black-box target. New export
