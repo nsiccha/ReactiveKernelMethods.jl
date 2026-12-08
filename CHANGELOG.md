@@ -9,6 +9,22 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.51
+
+- In `jax_source`, an integer local written by one literal (`count = 2`)
+  stays static, as one computed from array sizes does since 0.1.50: a call
+  that reads it can size an allocation with it. Before, it was data, so such
+  a call was refused as "an array whose length depends on data".
+- A bound kernel whose signature declares its arguments (`n::Int64`) now
+  reads static integers too. Its typed ports read an untyped size, such as
+  `d = size(X, 1)`, through an identity recipe of the declared type. Before,
+  RK refused to compose the two, so the call fell back to data sizes. In
+  particular, a closed method that binds `variates = nuts_variates_kernel()`
+  and calls `variates(seed, first, 1, size(pool, 1), 0)` sizes the tapes
+  statically in JAX. Its JAX emission also needs ReactiveKernels to translate
+  `<<`, which `nuts_variates` uses for the leaf count; that is snag
+  `ReactiveKernels/jax-integer-shif-20cd901b`.
+
 ## 0.1.50
 
 - An update's local may hold an array's size: `d = size(X, 1)` (or `size(X)`)

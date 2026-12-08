@@ -298,7 +298,8 @@ end
 # A quantity is such an integer when it is not an entry input, its layout is
 # an `Integer`, and every write is one pure call whose recipes read arrays only
 # through `size` or `length` and otherwise combine integer literals, other
-# such integers, and calls of these alone.
+# such integers, and calls of these alone, or every write is the same integer
+# literal (`count = 1`, which resolves to a `ResolvedConst`).
 function _jax_static_integers(program::ResolvedMethod, graph, prototypes)
     writes = Dict{Symbol, Vector{Any}}()
     statics = Dict{Symbol, Any}()
@@ -309,9 +310,13 @@ function _jax_static_integers(program::ResolvedMethod, graph, prototypes)
     Dict{Symbol, Tuple{PureKernel, Tuple{Vararg{Symbol}}}}(n => s for (n, s) in statics if !isnothing(s))
 end
 
-# Every write of each quantity: its pure call and arguments, or `nothing` for
-# any other write. Returns false for an instruction it does not know, so that
-# no quantity is taken for static on an incomplete account of its writes.
+# Every write of each quantity: its pure call and arguments, its integer
+# literal, or `nothing` for any other write. Returns false for an instruction
+# it does not know, so that no quantity is taken for static on an incomplete
+# account of its writes.
+struct _JAXIntLiteral
+    value::Int
+end
 _jax_write!(writes, name, how) = (push!(get!(Vector{Any}, writes, name), how); true)
 _jax_writes!(writes, graph, x::ResolvedInstruction) = false
 _jax_writes!(writes, graph, x::ResolvedSequence) = all(i -> _jax_writes!(writes, graph, i), x.instructions)
@@ -324,7 +329,9 @@ function _jax_writes!(writes, graph, x::ResolvedCompute)
     _jax_write!(writes, q.name, (q.kernel, q.dependencies))
 end
 _jax_writes!(writes, graph, x::ResolvedPublish) = all(d -> _jax_write!(writes, d, nothing), x.destinations)
-_jax_writes!(writes, graph, x::Union{ResolvedConst, ResolvedPlaceholder}) = _jax_write!(writes, x.destination, nothing)
+_jax_writes!(writes, graph, x::ResolvedConst) =
+    _jax_write!(writes, x.destination, x.value isa Int ? _JAXIntLiteral(x.value) : nothing)
+_jax_writes!(writes, graph, x::ResolvedPlaceholder) = _jax_write!(writes, x.destination, nothing)
 _jax_writes!(writes, graph, x::ResolvedIf) = _jax_writes!(writes, graph, x.yes) && _jax_writes!(writes, graph, x.no)
 _jax_writes!(writes, graph, x::ResolvedWhile) = _jax_writes!(writes, graph, x.test) && _jax_writes!(writes, graph, x.body)
 function _jax_writes!(writes, graph, x::ResolvedRepeat)
@@ -342,6 +349,7 @@ function _jax_static!(statics, writes, prototypes, inputs, name)
     get(prototypes, name, nothing) isa Integer || return nothing
     hows = unique(get(writes, name, Any[]))
     length(hows) == 1 && !isnothing(only(hows)) || return nothing
+    only(hows) isa _JAXIntLiteral && return (statics[name] = (_jax_literal_kernel(only(hows).value), ()))
     kernel, args = only(hows)
     kernel isa PureKernel && kernel.spec isa ReactiveKernels.KernelSpec || return nothing
     kinds = map(args) do a
@@ -350,6 +358,28 @@ function _jax_static!(statics, writes, prototypes, inputs, name)
     end
     _jax_static_kernel(kernel, kinds) || return nothing
     statics[name] = (kernel, Tuple(args))
+end
+
+# The producer of an integer literal, for `_jax_fused_kernel` to compose into
+# a call that reads it: a kernel without inputs that captures the literal,
+# which RK translates as a Python integer while it traces. It is never run, so
+# it is not prepared.
+#
+# `compose` merges recipes of one `@kernel` definition that read the same
+# inputs, whatever they capture, so the recipe is keyed by its value: two
+# literals read by one call stay two values.
+function _jax_literal_kernel(literal::Int)
+    rk = ReactiveKernels
+    template = ReactiveKernels.@kernel begin
+        value = literal
+    end
+    recipe = only(template.graph.recipes)
+    graph = rk.Graph()
+    value = rk.value!(graph, :value, Int)
+    rk.add!(graph; inputs=(), outputs=(value,), op=recipe.op, source=recipe.source,
+        cse_key=(:jax_integer_literal, literal))
+    spec = rk.KernelSpec(graph, Dict{Symbol, rk.Value}(:value => value), Symbol[:value], Symbol[], Symbol[:value])
+    PureKernel(spec, nothing, (), :value, NamedTuple())
 end
 
 function _jax_static_kernel(kernel::PureKernel, kinds)
@@ -418,20 +448,40 @@ end
 # Each kernel's ports are renamed to the quantities they carry in this call, so
 # `compose` joins a static input to its producer's result. Other ports, and the
 # call's own results, get names private to this composition.
+#
+# `compose` joins only ports of one type. A quantity's port has its producer's
+# result type, or for an input of the call, the type of the first port that
+# reads it. A port of another type, such as the `n_transitions::Int64` of a
+# bound kernel reading an untyped `size(x, 1)`, reads the quantity through an
+# identity recipe of its own type (`_jax_port_bridge`).
 function _jax_fused_kernel(e, x::ResolvedCall)
     specs = ReactiveKernels.KernelSpec[]
     leaves = Symbol[]
     types = Dict{Symbol, Any}()
     typed = true
     added = Set{Symbol}()
+    shared = Dict{Symbol, Any}()
     port(q) = Symbol(e.names[q])
+    port_type(kernel, p) = _port_type(kernel.spec.ports[p])
+    function produced_type(q)
+        producer = first(e.statics[q])
+        port_type(producer, producer.want isa Symbol ? producer.want : only(producer.want))
+    end
+    function reader!(k, kernel, p, q)
+        T = port_type(kernel, p)
+        S = get!(() -> haskey(e.statics, q) ? produced_type(q) : T, shared, port(q))
+        S == T && return port(q)
+        name = Symbol("_fused", k, "_", p)
+        push!(specs, ReactiveKernels.rename(_jax_port_bridge(S, T), :raw => port(q), :value => name))
+        name
+    end
     function include!(kernel, inputs, results)
         kernel.spec isa ReactiveKernels.KernelSpec && length(kernel.have) == length(inputs) || return false
         k = length(specs) + 1
         wants = kernel.want isa Symbol ? (kernel.want,) : Tuple(kernel.want)
         length(wants) == length(results) || return false
         names = Dict{Symbol, Symbol}()
-        foreach((p, q) -> names[p] = port(q), kernel.have, inputs)
+        foreach((p, q) -> names[p] = reader!(k, kernel, p, q), kernel.have, inputs)
         foreach((p, r) -> names[p] = r, wants, results)
         foreach(p -> haskey(names, p) || (names[p] = Symbol("_fused", k, "_", p)), kernel.spec.port_order)
         push!(specs, ReactiveKernels.rename(kernel.spec, (p => n for (p, n) in names if p !== n)...))
@@ -462,6 +512,17 @@ function _jax_fused_kernel(e, x::ResolvedCall)
     want = x.kernel.want isa Symbol ? only(results) : results
     kernel_types = typed ? NamedTuple{have}(Tuple(types[h] for h in have)) : nothing
     PureKernel(spec, nothing, have, want, kernel_types), Tuple(leaves)
+end
+
+# A kernel whose one recipe passes its input `raw` of type `S` on as `value`
+# of type `T`. JAX translates `identity` as its argument, which keeps a size
+# known while JAX traces.
+function _jax_port_bridge(S, T)
+    rk = ReactiveKernels
+    graph = rk.Graph()
+    raw, value = rk.value!(graph, :raw, S), rk.value!(graph, :value, T)
+    rk.add!(graph; inputs=(raw,), outputs=(value,), op=identity)
+    rk.KernelSpec(graph, Dict{Symbol, rk.Value}(:raw => raw, :value => value), Symbol[:raw, :value], Symbol[:raw], Symbol[:value])
 end
 
 function _resolved_jax!(e, out, indent, env, x::ResolvedCall)

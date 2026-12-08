@@ -4,6 +4,7 @@
 module JAXStaticSizes
 using ReactiveKernelMethods: @kernel
 using ReactiveKernels: @traceable
+import ReactiveKernels
 
 @kernel phase(X0) = begin
     lanes = size(X0, 2)
@@ -47,6 +48,22 @@ end
     O = zeros(m)
     return O
 end
+
+# A bound kernel whose signature declares its integer arguments.
+ReactiveKernels.@kernel tiles(seed::Int64, n::Int64, d::Int64, depth::Int64) = begin
+    result = fill(Float64(seed), d * depth, n)
+end
+
+# Integer literals size allocations too, inline and through the bound kernel,
+# which reads two different literals, a size and an entry input in one call.
+@kernel literal_sized!(s, seed) = begin
+    d = size(s.X0, 1)
+    count = 2
+    depth = 3
+    L = zeros(d, count)
+    T = tiled(seed, count, d, depth)
+    return L, T
+end
 end
 
 @testset "Sizes taken from shapes are static in JAX" begin
@@ -68,12 +85,23 @@ end
     @test run!(data) == (; O=zeros(5))
     @test_throws "an array whose length depends on data" jax_source(data)
 
+    # Literal locals are static as well, also for a bound kernel that declares
+    # `Int64` arguments (snag jax-nuts-variate-44b97653).
+    tiled = ReactiveKernelMethods.PureKernel(S.tiles; have=(:seed, :n, :d, :depth), want=:result,
+        types=(; seed=Int64, n=Int64, d=Int64, depth=Int64))
+    literal = compile_state_transition(S.phase, S.literal_sized!, (; X0, seed=7);
+        bindings=(; tiled), hints=(; L=zeros(3, 2), T=zeros(9, 2)), outputs=(:L, :T))
+    @test run!(literal) == (; L=zeros(3, 2), T=fill(7.0, 9, 2))
+    literal_source = jax_source(literal)
+    @test literal_source isa String
+
     python = get(ENV, "RK_JAX_PYTHON", "")
     if isempty(python)
         @test_skip "set RK_JAX_PYTHON to trace the emitted sizes in JAX"
     else
         mktempdir() do dir
             write(joinpath(dir, "static_sizes.py"), source)
+            write(joinpath(dir, "literal_sizes.py"), literal_source)
             @test success(pipeline(`$python $(joinpath(@__DIR__, "jax_static_sizes.py")) $dir`; stdout, stderr))
         end
     end
