@@ -14,8 +14,9 @@ jax.config.update("jax_enable_x64", True)
 
 module = importlib.import_module("static_sizes")
 assert module.INPUTS == ("X0", "scale", "pool"), module.INPUTS
-assert module.OUTPUTS == ("O", "W", "v"), module.OUTPUTS
-O, W, v = jax.jit(module.transition)(np.zeros((3, 4)), np.float64(1.5), np.zeros(5))
+assert module.OUTPUTS == ("O", "W", "v", "ones_d"), module.OUTPUTS
+O, W, v, ones_d = jax.jit(module.transition)(np.zeros((3, 4)), np.float64(1.5), np.zeros(5))
 np.testing.assert_array_equal(O, np.full((6, 4), 1.5))
 np.testing.assert_array_equal(W, np.zeros((11, 5)))
 np.testing.assert_array_equal(v, np.zeros(4))
+np.testing.assert_array_equal(ones_d, np.ones(3))

@@ -10,10 +10,17 @@ using ReactiveKernels: @traceable
 end
 
 @traceable pair_count() = 3
+@traceable function filled(n, x)
+    v = zeros(n)
+    for i in 1:n
+        v[i] = x
+    end
+    v
+end
 
 # Locals bound to the sizes of an input and of a copy of a field, integer
 # arithmetic on them, an argument-free call and the derived field size the
-# allocations, also inside a loop.
+# allocations, also inside a loop and through a traced helper.
 @kernel start!(s, scale, pool) = begin
     starts = s.X0
     d = size(starts, 1)
@@ -29,7 +36,8 @@ end
     end
     W = zeros(pairs * d + 2, capacity)
     v = zeros(s.lanes)
-    return O, W, v
+    ones_d = filled(d, 1.0)
+    return O, W, v, ones_d
 end
 
 # A size that adds an entry input is data: JAX has no static length for it.
@@ -46,8 +54,9 @@ end
     X0, scale, pool = zeros(3, 4), 1.5, zeros(5)
     # The size locals need no hints; the allocations are opaque results.
     s = compile_state_transition(S.phase, S.start!, (; X0, scale, pool);
-        hints=(; O=zeros(6, 4), W=zeros(11, 5), v=zeros(4)), outputs=(:O, :W, :v))
-    expected = (; O=fill(1.5, 6, 4), W=zeros(11, 5), v=zeros(4))
+        hints=(; O=zeros(6, 4), W=zeros(11, 5), v=zeros(4), ones_d=zeros(3)),
+        outputs=(:O, :W, :v, :ones_d))
+    expected = (; O=fill(1.5, 6, 4), W=zeros(11, 5), v=zeros(4), ones_d=ones(3))
     @test run!(s) == expected
     @test transition!(prepare_julia(s)) == expected
     # Before, RK refused these allocations: an array whose length depends on data.
