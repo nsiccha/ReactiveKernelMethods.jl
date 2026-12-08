@@ -16,6 +16,10 @@
 #   RKM_WASM_LD        wasm-ld (default: wasm-ld-21)
 #   RKM_NODE           node (default: node on PATH)
 #   RKM_WASM_OUT       directory for the bundles (default: a temporary one)
+#   RKM_ISYSTEM        system include directories of the emitted C++, separated
+#                      by `:` (default: none), passed to export.py's --isystem:
+#                      the Boost headers that `loggamma`'s digamma and the ODE
+#                      solves include (on gordito, a boost_jll artifact's include/)
 using Test, ReactiveKernels
 
 function wasm_toolchain()
@@ -29,16 +33,25 @@ function wasm_toolchain()
     (; export_py, sysroot, builtins, clang=tool("RKM_CLANG", "clang++-21", "/usr/lib/llvm-21/bin/clang++"),
        cc=tool("RKM_CC_WASM", "clang-21", "/usr/lib/llvm-21/bin/clang"),
        opt=tool("RKM_OPT", "opt-21", "/usr/lib/llvm-21/bin/opt"), enzyme=required("RKM_ENZYME_PLUGIN"),
-       wasm_ld=tool("RKM_WASM_LD", "wasm-ld-21", "/usr/lib/llvm-21/bin/wasm-ld"), node=tool("RKM_NODE", "node"))
+       wasm_ld=tool("RKM_WASM_LD", "wasm-ld-21", "/usr/lib/llvm-21/bin/wasm-ld"), node=tool("RKM_NODE", "node"),
+       isystem=wasm_isystem())
+end
+function wasm_isystem()
+    dirs = filter(!isempty, split(get(ENV, "RKM_ISYSTEM", ""), ':'))
+    for d in dirs
+        isdir(d) || error("RKM_ISYSTEM names $d, which is not a directory")
+    end
+    String.(dirs)
 end
 wasm_output_root() = (root = get(ENV, "RKM_WASM_OUT", ""); isempty(root) ? mktempdir() : mkpath(root))
 
 # One translation unit to a wasm32 object through export.py; returns the
 # object and the directory export.py wrote (kernel.h, manifest, IR, logs).
-function wasm_object(cpp, out; export_py, sysroot, clang, opt, enzyme, _...)
+function wasm_object(cpp, out; export_py, sysroot, clang, opt, enzyme, isystem=String[], _...)
     rm(out; force=true, recursive=true)
+    includes = collect(Iterators.flatten(("--isystem", d) for d in isystem))
     run(`python3 -I $export_py --clang $clang --opt $opt --enzyme $enzyme --target wasm32-wasip1
-        --sysroot $sysroot $cpp $out`)
+        --sysroot $sysroot $includes $cpp $out`)
     (; object=joinpath(out, "kernel.o"), dir=out)
 end
 
