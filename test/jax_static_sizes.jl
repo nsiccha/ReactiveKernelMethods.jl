@@ -88,7 +88,11 @@ end
         d = size(s.X0, 1)
         A = zeros(d) .+ scale
     end
-    return A
+    # A slice read is a call to a kernel of RKM's own, not a pure kernel.
+    X = s.X0
+    j = 2
+    col = X[:, j]
+    return A, col
 end
 
 # A bound kernel whose signature declares its integer arguments.
@@ -164,10 +168,15 @@ _variates_py(M::AbstractMatrix) = "[" * join(("[" * join((_variates_py(M[i, j]) 
     @test_throws "length depends on data" jax_source(fixed)
     fixed_source = jax_source(fixed; data=(:cfg, :k))
 
-    repeated = compile_state_transition(S.phase, S.repeated!, (; X0, scale); hints=(; A=zeros(3)), outputs=(:A,))
-    @test run!(repeated) == (; A=fill(1.5, 3))
+    X1 = reshape(collect(1.0:12.0), 3, 4)
+    repeated = compile_state_transition(S.phase, S.repeated!, (; X0=X1, scale);
+        hints=(; A=zeros(3), col=zeros(3)), outputs=(:A, :col))
+    @test run!(repeated) == (; A=fill(1.5, 3), col=[4.0, 5.0, 6.0])
     repeated_source = jax_source(repeated)
     @test repeated_source isa String
+    # With data declared, the calls of kernels that read no data emit as before.
+    repeated_data_source = jax_source(repeated; data=(:scale,))
+    @test occursin("DATA = (\"scale\",)", repeated_data_source)
 
     # Literal locals are static as well, also for a bound kernel that declares
     # `Int64` arguments (snag jax-nuts-variate-44b97653).
@@ -200,6 +209,7 @@ _variates_py(M::AbstractMatrix) = "[" * join(("[" * join((_variates_py(M[i, j]) 
             write(joinpath(dir, "data_sizes.py"), data_source)
             write(joinpath(dir, "fixed_sizes.py"), fixed_source)
             write(joinpath(dir, "repeated_sizes.py"), repeated_source)
+            write(joinpath(dir, "repeated_data_sizes.py"), repeated_data_source)
             write(joinpath(dir, "literal_sizes.py"), literal_source)
             write(joinpath(dir, "variates_draw.py"), draw_source)
             open(joinpath(dir, "variates_expected.py"), "w") do io

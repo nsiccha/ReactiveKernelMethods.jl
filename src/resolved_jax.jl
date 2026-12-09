@@ -741,7 +741,8 @@ function _resolved_jax!(e, out, indent, env, x::ResolvedCall)
     data = Tuple(first.(ports))
     f = get!(e.callees, isempty(data) ? x.kernel : (x.kernel, data)) do
         try
-            _jax_callee!(e, x.kernel, x.outputs, data)
+            isempty(data) ? _jax_callee!(e, x.kernel, x.outputs) :
+                _jax_callee!(e, x.kernel, x.outputs, data)
         catch err
             err isa ReactiveKernels.JAXEmissionError || rethrow()
             throw(_jax_emission_error(e, x, err))
