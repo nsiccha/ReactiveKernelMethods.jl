@@ -9,7 +9,16 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
-## 0.1.53
+## 0.1.54
+
+- `wasm_sources` writes a float vector of `inputs.mjs` and `meta.mjs` as
+  `new Float64Array([...])`, and one of +0.0s only as
+  `new Float64Array(n)`. Before, it wrote `Float64Array.of(...)`, a call with
+  one argument per number: a module with a vector of 32,768 numbers, such as
+  PreWarmupHMC's first report buffers, failed to import in a Chrome Web
+  Worker (`RangeError: Maximum call stack size exceeded`), and one of
+  65,526 or more failed to parse in Chrome and Node alike (V8 takes at most
+  65,525 arguments). The values are the same, bit for bit.
 
 - `jax_source(program; data = (...))` and `jax_source(sampler; data = (...))`
   name entry inputs that stay the same for every call of a run: sizes,

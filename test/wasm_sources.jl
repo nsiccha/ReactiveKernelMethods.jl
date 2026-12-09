@@ -50,6 +50,9 @@ let threw = 'none';
 try { unpackLayout(meta.control, [1, 2]); } catch (e) { threw = e.constructor.name; }
 put('threw', threw);
 put('inputs', `${inputs.limit} ${inputs.x.constructor.name} ${Array.from(inputs.x).map(String).join(' ')}`);
+put('zero', `${inputs.zero.constructor.name} ${Array.from(inputs.zero).join(' ')}`);
+put('signed', Array.from(inputs.signed, (v) => (Object.is(v, -0) ? '-0' : String(v))).join(' '));
+put('long', `${inputs.long.constructor.name} ${inputs.long.length} ${inputs.long[0]} ${inputs.long.at(-1)}`);
 console.log(out.join('\n'));
 """
 
@@ -85,13 +88,19 @@ end
     coordinates = ("mu", "log_tau", "theta[1]")
     meta = merge((; note, coordinates, missing=nothing, bound=Inf, lower=-Inf, nan=NaN, n=3, flags=[true, false],
                   trace, control=chart), NamedTuple{(Symbol("theta[1]"),)}((1.5,)))
+    # A float vector longer than a JavaScript call takes arguments (V8: about 65,500), and one of +0.0s only, which
+    # is written as its length; -0.0 is not +0.0.
+    long = collect(1.0:65_536.0)
     mktempdir() do dir
-        bundle = wasm_sources(dir, [entry]; inputs=(; limit=3, x=[1.0, NaN], M=[1 2; 3 4]), meta)
+        bundle = wasm_sources(dir, [entry];
+            inputs=(; limit=3, x=[1.0, NaN], M=[1 2; 3 4], zero=zeros(3), signed=[0.0, -0.0], long), meta)
         @test Set(keys(bundle.paths)) == Set([:halve, :bindings_c, :bindings, :inputs, :meta, :driver, :layout])
         @test read(bundle.paths.layout, String) == read(joinpath(pkgdir(ReactiveKernelMethods), "js", "layout.mjs"), String)
         # The inputs keep the binding's form, text for text.
         @test readlines(bundle.paths.inputs)[2] ==
-            "export const inputs = { limit: 3, x: Float64Array.of(1.0, NaN), M: { data: [1, 3, 2, 4], rows: 2, cols: 2 } };"
+            "export const inputs = { limit: 3, x: new Float64Array([1.0, NaN]), M: { data: [1, 3, 2, 4], rows: 2, " *
+            "cols: 2 }, zero: new Float64Array(3), signed: new Float64Array([0.0, -0.0]), long: new Float64Array([" *
+            join(string.(long), ", ") * "]) };"
         # A transition's outputs reach the binding under their public names (0.1.40), not the update's locals.
         js = read(bundle.paths.bindings, String)
         @test all(n -> occursin("[\"$n\", {", js), ("accepted", "tries", "step")) && !occursin("halve_local", js)
@@ -121,6 +130,9 @@ end
             @test got["trace"] == "$(hex("transition"))=7,$(hex("step size"))=8"
             @test got["threw"] == "RangeError"
             @test got["inputs"] == "3 Float64Array 1 NaN"
+            @test got["zero"] == "Float64Array 0 0 0"
+            @test got["signed"] == "0 -0"
+            @test got["long"] == "Float64Array 65536 1 65536"
         end
     end
     # A value with no literal leaves no module behind.
