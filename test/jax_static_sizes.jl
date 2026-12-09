@@ -49,6 +49,48 @@ end
     return O
 end
 
+# Entry inputs that stay the same for every call of a run, declared data
+# (`jax_source(s; data = (:k, :cfg))`), set sizes and loop bounds that JAX knows
+# while it traces: a scalar input in integer arithmetic, a record's field, the
+# product of a record's integer array, and a field of a record that another
+# update builds from them. `k` also bounds a loop of the transition itself
+# (snag jax-source-integ-0b52f6e3). An update reads a record's fields through
+# helpers: `x.name` there reads a reactive field.
+@traceable framed(control, cfg) = (; control, cfg)
+@traceable rows_of(cfg) = cfg.n
+@traceable cells_of(cfg) = prod(cfg.modes)
+@traceable framed_rows(fc) = fc.cfg.n
+@kernel fixed!(s, k, cfg, scale) = begin
+    d = size(s.X0, 1)
+    m = k + d
+    O = zeros(m)
+    n = rows_of(cfg)
+    W = zeros(n, d)
+    P = cells_of(cfg)
+    V = filled(P, scale)
+    fc = framed(k, cfg)
+    c = framed_rows(fc)
+    U = zeros(2 * c)
+    tries = 0
+    while tries < k
+        U = U .+ 1.0
+        tries += 1
+    end
+    return O, W, V, U
+end
+
+# A size written again by the same recipe from the same array is still known
+# while JAX traces: the writes agree, since an array keeps its layout.
+@kernel repeated!(s, scale) = begin
+    d = size(s.X0, 1)
+    A = zeros(d)
+    if scale > 0
+        d = size(s.X0, 1)
+        A = zeros(d) .+ scale
+    end
+    return A
+end
+
 # A bound kernel whose signature declares its integer arguments.
 ReactiveKernels.@kernel tiles(seed::Int64, n::Int64, d::Int64, depth::Int64) = begin
     result = fill(Float64(seed), d * depth, n)
@@ -105,6 +147,27 @@ _variates_py(M::AbstractMatrix) = "[" * join(("[" * join((_variates_py(M[i, j]) 
         hints=(; O=zeros(5)), outputs=(:O,))
     @test run!(data) == (; O=zeros(5))
     @test_throws "an array whose length depends on data" jax_source(data)
+    # The refusal names the entry input the size is computed from, besides the
+    # shape of `X0`, which JAX knows.
+    @test_throws ["computed from the entry inputs `k`.", "jax_source(...; data = (:k,))"] jax_source(data)
+    @test_throws "not an entry input" jax_source(data; data=(:m,))
+    # Declared data, `k` sets the size: the transition takes `X0`, and
+    # `prepare_data` takes `k` once per run.
+    data_source = jax_source(data; data=(:k,))
+    @test occursin("DATA = (\"k\",)", data_source) && occursin("INPUTS = (\"X0\",)", data_source)
+
+    cfg = (; n=3, modes=[2, 3])
+    fixed = compile_state_transition(S.phase, S.fixed!, (; X0, k=2, cfg, scale);
+        hints=(; n=3, P=6, fc=(; control=2, cfg), c=3, O=zeros(5), W=zeros(3, 3), V=zeros(6), U=zeros(6)),
+        outputs=(:O, :W, :V, :U))
+    @test run!(fixed) == (; O=zeros(5), W=zeros(3, 3), V=fill(1.5, 6), U=fill(2.0, 6))
+    @test_throws "length depends on data" jax_source(fixed)
+    fixed_source = jax_source(fixed; data=(:cfg, :k))
+
+    repeated = compile_state_transition(S.phase, S.repeated!, (; X0, scale); hints=(; A=zeros(3)), outputs=(:A,))
+    @test run!(repeated) == (; A=fill(1.5, 3))
+    repeated_source = jax_source(repeated)
+    @test repeated_source isa String
 
     # Literal locals are static as well, also for a bound kernel that declares
     # `Int64` arguments (snag jax-nuts-variate-44b97653).
@@ -134,6 +197,9 @@ _variates_py(M::AbstractMatrix) = "[" * join(("[" * join((_variates_py(M[i, j]) 
     else
         mktempdir() do dir
             write(joinpath(dir, "static_sizes.py"), source)
+            write(joinpath(dir, "data_sizes.py"), data_source)
+            write(joinpath(dir, "fixed_sizes.py"), fixed_source)
+            write(joinpath(dir, "repeated_sizes.py"), repeated_source)
             write(joinpath(dir, "literal_sizes.py"), literal_source)
             write(joinpath(dir, "variates_draw.py"), draw_source)
             open(joinpath(dir, "variates_expected.py"), "w") do io

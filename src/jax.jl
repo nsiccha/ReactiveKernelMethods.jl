@@ -210,7 +210,9 @@ function _emit_pure_jax_source(out, ::Nothing, id)
     println(out, "def _kernel_$id(lower, rhs):\n    import jax.scipy.linalg as linalg\n    return linalg.cho_solve((lower, True), rhs)\n")
 end
 
-function _emit_pure_jax_source(out, source, id)
+# With `prepare`, the module was emitted with prepared data, and its
+# `prepare_data` is kept beside the kernel as `_prepare_<id>`.
+function _emit_pure_jax_source(out, source, id; prepare=false)
     text = sprint(io -> write(io, source))
     println(out, "def _build_kernel_$id():")
     for line in split(text, '\n')
@@ -218,8 +220,13 @@ function _emit_pure_jax_source(out, source, id)
         startswith(line, "from __future__ import ") && continue
         println(out, "    ", line)
     end
-    println(out, "    return kernel\n")
-    println(out, "_kernel_$id = _build_kernel_$id()\n")
+    if prepare
+        println(out, "    return kernel, prepare_data\n")
+        println(out, "_kernel_$id, _prepare_$id = _build_kernel_$id()\n")
+    else
+        println(out, "    return kernel\n")
+        println(out, "_kernel_$id = _build_kernel_$id()\n")
+    end
 end
 
 function _kernel_precision(k::PureKernel)

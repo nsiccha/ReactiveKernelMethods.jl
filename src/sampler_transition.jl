@@ -5,7 +5,9 @@ import Random, LinearAlgebra
 `run!(sampler; inputs...)` interprets one step. For repeated native steps,
 call `p = prepare_julia(sampler)`, then `transition!(p; inputs...)`.
 `jax_source(sampler)` emits a module with the same positional `INPUTS` and
-`OUTPUTS`; `cpp_source(sampler)` and `cpp_header(sampler)` name the result
+`OUTPUTS`; `jax_source(sampler; data = (...))` takes the entry inputs it names,
+which stay the same for every call of a run, through the module's
+`prepare_data` instead (see `jax_source(::ResolvedMethod)`); `cpp_source(sampler)` and `cpp_header(sampler)` name the result
 record's fields `rk_<output>` by the same outputs. Injection of the random
 variates makes each transition replayable on either backend. Supplying a new position or control at a cached entry
 also requires its corresponding cached target outputs.
@@ -179,5 +181,5 @@ function _sampler_precision(inputs)
     Float64
 end
 
-jax_source(s::SamplerTransition{Names}; float_type=_sampler_precision(s.inputs)) where Names =
-    _bound_jax_module(_resolved_jax_body(s.program; float_type, output_names=Names, prototypes=s.prototypes), ["transition","INPUTS","OUTPUTS"])
+jax_source(s::SamplerTransition{Names}; float_type=_sampler_precision(s.inputs), data=()) where Names =
+    _resolved_jax_module(s.program; float_type, output_names=Names, prototypes=s.prototypes, data)

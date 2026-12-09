@@ -21,6 +21,32 @@ np.testing.assert_array_equal(W, np.zeros((11, 5)))
 np.testing.assert_array_equal(v, np.zeros(4))
 np.testing.assert_array_equal(ones_d, np.ones(3))
 
+# Entry inputs declared data: `prepare_data` takes them once per run, and the
+# sizes they set are static to jax.jit; new values trace again.
+data = importlib.import_module("data_sizes")
+assert data.INPUTS == ("X0",) and data.DATA == ("k",), (data.INPUTS, data.DATA)
+step = jax.jit(data.transition)
+(O,) = step(np.zeros((3, 4)), **data.prepare_data(2))
+np.testing.assert_array_equal(O, np.zeros(5))
+(O,) = step(np.zeros((3, 4)), **data.prepare_data(4))
+np.testing.assert_array_equal(O, np.zeros(7))
+
+fixed = importlib.import_module("fixed_sizes")
+assert fixed.INPUTS == ("X0", "scale") and fixed.DATA == ("k", "cfg"), (fixed.INPUTS, fixed.DATA)
+assert fixed.OUTPUTS == ("O", "W", "V", "U"), fixed.OUTPUTS
+step = jax.jit(fixed.transition)
+for k, cfg in ((2, {"n": 3, "modes": [2, 3]}), (1, {"n": 2, "modes": np.array([2, 2])})):
+    O, W, V, U = step(np.zeros((3, 4)), np.float64(1.5), **fixed.prepare_data(k, cfg))
+    np.testing.assert_array_equal(O, np.zeros(k + 3))
+    np.testing.assert_array_equal(W, np.zeros((cfg["n"], 3)))
+    np.testing.assert_array_equal(V, np.full(int(np.prod(cfg["modes"])), 1.5))
+    np.testing.assert_array_equal(U, np.full(2 * cfg["n"], float(k)))
+
+# A size written again by the same recipe is static too.
+repeated = importlib.import_module("repeated_sizes")
+(A,) = jax.jit(repeated.transition)(np.zeros((3, 4)), np.float64(1.5))
+np.testing.assert_array_equal(A, np.full(3, 1.5))
+
 # Literal sizes, also read by a bound kernel with Int64 arguments: two
 # different literals stay two values.
 literal = importlib.import_module("literal_sizes")
