@@ -64,7 +64,28 @@ end
     T = tiled(seed, count, d, depth)
     return L, T
 end
+
+# A closed method that binds the segment's variates draws them in its own
+# entry. The literal counts and the array size keep the tapes static, and RK
+# keeps the leaf count `(1 << max_depth) - 1` static too (RK 0.1.590).
+@kernel draw!(s, seed, t) = begin
+    d = size(s.X0, 1)
+    count = 2
+    depth = 3
+    tape = variates(seed, t, count, d, depth)
+    normals = tape[1]
+    directions = tape[2]
+    leaves = tape[3]
+    doublings = tape[4]
+    return normals, directions, leaves, doublings
 end
+end
+
+# Python literals of the reference tapes, which the JAX check compares with.
+_variates_py(x::Bool) = x ? "True" : "False"
+_variates_py(x::Float64) = repr(x)
+_variates_py(M::AbstractMatrix) = "[" * join(("[" * join((_variates_py(M[i, j]) for j in axes(M, 2)), ", ") * "]"
+    for i in axes(M, 1)), ", ") * "]"
 
 @testset "Sizes taken from shapes are static in JAX" begin
     S = JAXStaticSizes
@@ -95,6 +116,18 @@ end
     literal_source = jax_source(literal)
     @test literal_source isa String
 
+    # The segment's variates, bound in a closed method, emit inline: the same
+    # tapes as `nuts_variates` (snag jax-nuts-variate-44b97653).
+    draws = ((7, 1), (123456789, 40))
+    reference = [nuts_variates(seed, t, 2, 3, 3) for (seed, t) in draws]
+    draw = compile_state_transition(S.phase, S.draw!, (; X0, seed=7, t=1);
+        bindings=(; variates=nuts_variates_kernel()), hints=(; tape=reference[1]),
+        outputs=(:normals, :directions, :leaves, :doublings))
+    native = run!(draw)
+    @test all(i -> isequal(native[i], reference[1][i]), 1:4)
+    draw_source = jax_source(draw)
+    @test draw_source isa String
+
     python = get(ENV, "RK_JAX_PYTHON", "")
     if isempty(python)
         @test_skip "set RK_JAX_PYTHON to trace the emitted sizes in JAX"
@@ -102,6 +135,11 @@ end
         mktempdir() do dir
             write(joinpath(dir, "static_sizes.py"), source)
             write(joinpath(dir, "literal_sizes.py"), literal_source)
+            write(joinpath(dir, "variates_draw.py"), draw_source)
+            open(joinpath(dir, "variates_expected.py"), "w") do io
+                println(io, "DRAWS = ", repr(collect(draws)))
+                println(io, "TAPES = [", join(("(" * join(map(_variates_py, tapes), ", ") * ")" for tapes in reference), ", "), "]")
+            end
             @test success(pipeline(`$python $(joinpath(@__DIR__, "jax_static_sizes.py")) $dir`; stdout, stderr))
         end
     end

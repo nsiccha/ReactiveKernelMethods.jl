@@ -29,3 +29,27 @@ assert literal.OUTPUTS == ("L", "T"), literal.OUTPUTS
 L, T = jax.jit(literal.transition)(np.zeros((3, 4)), np.int64(7))
 np.testing.assert_array_equal(L, np.zeros((3, 2)))
 np.testing.assert_array_equal(T, np.full((9, 2), 7.0))
+
+# The segment's variates bound in a closed method: directions and both uniform
+# tapes are those of nuts_variates exactly, the normals to rounding, and a
+# failed argument check raises when the program runs.
+draw = importlib.import_module("variates_draw")
+expected = importlib.import_module("variates_expected")
+assert draw.INPUTS == ("X0", "seed", "t"), draw.INPUTS
+assert draw.OUTPUTS == ("normals", "directions", "leaves", "doublings"), draw.OUTPUTS
+step = jax.jit(draw.transition)
+for (seed, t), tapes in zip(expected.DRAWS, expected.TAPES):
+    normals, directions, leaves, doublings = step(np.zeros((3, 4)), np.int64(seed), np.int64(t))
+    want = [np.asarray(w) for w in tapes]
+    assert np.shape(normals) == (3, 2) and np.shape(leaves) == (7, 2), (np.shape(normals), np.shape(leaves))
+    np.testing.assert_allclose(normals, want[0], rtol=1e-15, atol=1e-15)
+    np.testing.assert_array_equal(directions, want[1])
+    assert np.asarray(directions).dtype == np.bool_
+    np.testing.assert_array_equal(leaves, want[2])
+    np.testing.assert_array_equal(doublings, want[3])
+try:
+    jax.block_until_ready(step(np.zeros((3, 4)), np.int64(7), np.int64(-1)))
+except Exception as error:
+    assert "first_transition must be nonnegative" in str(error), str(error)
+else:
+    raise AssertionError("a negative transition number did not raise")

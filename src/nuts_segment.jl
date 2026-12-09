@@ -858,9 +858,9 @@ natively and return status 1 when emitted.
 `jax_source` of such a method emits it inline as well when `n_transitions`,
 `dimension` and `max_depth` are known while JAX traces (integer literals,
 array sizes, and integers computed from these), since they size the tapes. A
-failed argument check then raises a JAX runtime error. The leaf count uses
-`<<`, which JAX emission needs ReactiveKernels to translate (snag
-`ReactiveKernels/jax-integer-shif-20cd901b`). Emitted on its own,
+failed argument check then raises a JAX runtime error. The leaf count's
+`1 << max_depth` stays static through ReactiveKernels' JAX translation of
+integer shifts (RK 0.1.590). Emitted on its own,
 `jax_kernels((; variates = nuts_variates_kernel()))` traces the sizes as
 data, and RK refuses it ("an array whose length depends on data").
 """
