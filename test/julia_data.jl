@@ -7,6 +7,7 @@ module TestJuliaData
 using Test
 using ReactiveKernelMethods
 using ReactiveKernels: @kernel, @traceable
+using LinearAlgebra: dot
 import ReactiveKernelMethods as R
 
 sequence(xs...) = R.ResolvedSequence(xs...)
@@ -23,8 +24,10 @@ end
 @kernel data_field(fc) = begin
     z = fc.data.z
 end
+# Without temporaries, so that a warm call allocates nothing.
 @kernel data_density(x, fc) = begin
-    lp = -sum(abs2.(fc.data.z .- x[1])) / 2 - fc.control[1] * sum(fc.data.y)
+    lp = -(dot(fc.data.z, fc.data.z) - 2 * x[1] * sum(fc.data.z) + length(fc.data.z) * x[1]^2) / 2 -
+        fc.control[1] * sum(fc.data.y)
 end
 @kernel doubled_data(fc) = begin
     w = 2 .* fc.data.z
@@ -54,11 +57,11 @@ prototypes(data) = (; x=zeros(2), control=[0.5], data, fc=(control=[0.5], data),
     for frame in (box(:frame, (control, data) -> (; control, data)),
                   PureKernel(pure_frame; have=(:control, :data), want=:fc))
         m = frame_method(frame)
-        expected(data) = (-sum(abs2, data.z .- x[1]) / 2 - control[1] * sum(data.y), data.z)
+        density(data) = -sum(abs2, data.z .- x[1]) / 2 - control[1] * sum(data.y)
 
         # Without a declaration the entry keeps the prototype's axes.
         fixed = prepare_julia(m, prototypes(dataA))
-        @test transition!(fixed, (nothing, similar(zA)), nothing, x, control, dataA) == expected(dataA)
+        @test transition!(fixed, (nothing, similar(zA)), nothing, x, control, dataA)[1] ≈ density(dataA)
         @test_throws DimensionMismatch transition!(fixed, (nothing, similar(zA)), nothing, x, control, dataB)
 
         wsA = prepare_julia(m, prototypes(dataA); data=(:data,))
@@ -67,8 +70,8 @@ prototypes(data) = (; x=zeros(2), control=[0.5], data, fc=(control=[0.5], data),
         rA = transition!(wsA, out, nothing, x, control, dataA)
         rAB = transition!(wsA, out, nothing, x, control, dataB)
         rBB = transition!(wsB, (nothing, similar(zB)), nothing, x, control, dataB)
-        @test isequal(rAB, rBB) && isequal(rAB, expected(dataB))
-        @test isequal(rA, expected(dataA)) && !isequal(rA[1], rAB[1])
+        @test isequal(rAB, rBB) && rAB[1] ≈ density(dataB) && rAB[2] == zB
+        @test rA[1] ≈ density(dataA) && rA[2] == zA && !isequal(rA[1], rAB[1])
         # A result holding a data array returns that array, not a copy.
         @test rAB[2] === dataB.z
         @test isequal(transition!(wsA, out, nothing, x, control, dataA), rA)
@@ -83,8 +86,9 @@ prototypes(data) = (; x=zeros(2), control=[0.5], data, fc=(control=[0.5], data),
         @test_throws ArgumentError transition!(wsA, out, nothing, x, control, (; z=zB, y=yB))
         # Other inputs keep their axes.
         @test_throws DimensionMismatch transition!(wsA, out, nothing, zeros(3), control, dataB)
-        # Destinations stay disjoint from the data.
-        @test_throws ArgumentError transition!(wsA, (nothing, dataB.z), nothing, x, control, dataB)
+        # Destinations keep the prototype's axes and stay disjoint from the data.
+        @test_throws DimensionMismatch transition!(wsA, (nothing, similar(zB)), nothing, x, control, dataB)
+        @test_throws ArgumentError transition!(wsA, (nothing, dataA.z), nothing, x, control, dataA)
     end
 end
 
