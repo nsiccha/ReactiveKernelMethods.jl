@@ -91,10 +91,13 @@ mutable struct _ResolvedJAX
     fused::IdDict{Any, Dict{Any, Any}}
     # Run-fixed data (`jax_source(...; data)`): the entry inputs declared data,
     # the quantities computed from them alone, each with its one producing call
-    # (`_jax_run_fixed`), and the prepared data of the calls that read them.
+    # (`_jax_run_fixed`), the quantities that copy a declared input (`x = s.k`)
+    # with the input (`_jax_data_aliases`), and the prepared data of the calls
+    # that read them.
     program::Union{Nothing, ResolvedMethod}
     data::Tuple{Vararg{Symbol}}
     fixed::Dict{Symbol, Tuple{PureKernel, Tuple{Vararg{Symbol}}}}
+    aliases::Dict{Symbol, Symbol}
     prepared::Vector{_JAXPrepared}
     sites::Dict{Any, String}
 end
@@ -102,13 +105,13 @@ end
 const _JAXProducers = Dict{Symbol, Tuple{PureKernel, Tuple{Vararg{Symbol}}}}
 
 function _ResolvedJAX(graph, float_type, prototypes=(;); statics=_JAXProducers(), program=nothing, data=(),
-        fixed=_JAXProducers())
+        fixed=_JAXProducers(), aliases=Dict{Symbol, Symbol}())
     used = Set{String}(_JAX_RESERVED)
     push!(used, "jsp")
     names = Dict(q.name => ReactiveKernels._jax_param_name(used, q.name) for q in graph.quantities)
     _ResolvedJAX(graph, names, used, IdDict{Any, _JAXCallee}(),
         IOBuffer(), float_type, false, prototypes, statics, IdDict{Any, Dict{Any, Any}}(),
-        program, Tuple(data), fixed, _JAXPrepared[], Dict{Any, String}())
+        program, Tuple(data), fixed, aliases, _JAXPrepared[], Dict{Any, String}())
 end
 function _jax_value!(e, scope, q; local_input=false)
     old = get(scope.values, q, nothing)
@@ -376,6 +379,25 @@ function _jax_run_fixed(program::ResolvedMethod, writes, data)
     _JAXProducers(n => s for (n, s) in found if s isa Tuple)
 end
 
+# Each quantity whose every write copies a declared input, directly or through
+# another such copy (`carried = s.control`), with that input: a call reads it
+# as the input's prepared data.
+function _jax_data_aliases(writes, data)
+    aliases = Dict{Symbol, Symbol}()
+    (isempty(data) || isnothing(writes)) && return aliases
+    function source(name, seen)
+        name in data && return name
+        name in seen && return nothing
+        how = _jax_one_write(get(writes, name, Any[]))
+        how isa _JAXAlias ? source(how.source, push!(seen, name)) : nothing
+    end
+    for name in keys(writes)
+        s = source(name, Set{Symbol}())
+        isnothing(s) || s === name || (aliases[name] = s)
+    end
+    aliases
+end
+
 # `:data` for a declared input, `:literal` for an integer literal, the one
 # producing call of a quantity computed from them, or `nothing`.
 function _jax_fixed!(found, writes, inputs, data, name)
@@ -385,6 +407,7 @@ function _jax_fixed!(found, writes, inputs, data, name)
     name in inputs && return nothing
     how = _jax_one_write(get(writes, name, Any[]))
     how isa _JAXIntLiteral && return (found[name] = :literal)
+    how isa _JAXAlias && return (found[name] = _jax_fixed!(found, writes, inputs, data, how.source))
     how isa Tuple || return nothing
     kernel, args = how
     kernel isa PureKernel && kernel.spec isa ReactiveKernels.KernelSpec || return nothing
@@ -445,11 +468,14 @@ end
 _jax_recipe_module(r) = hasproperty(r.op, :mod) ? r.op.mod : parentmodule(typeof(r.op))
 
 # Every write of each quantity: its pure call and arguments, its integer
-# literal, or `nothing` for any other write. Returns false for an instruction
-# it does not know, so that no quantity is taken for static on an incomplete
-# account of its writes.
+# literal, the quantity it copies, or `nothing` for any other write. Returns
+# false for an instruction it does not know, so that no quantity is taken for
+# static on an incomplete account of its writes.
 struct _JAXIntLiteral
     value::Int
+end
+struct _JAXAlias
+    source::Symbol
 end
 _jax_write!(writes, name, how) = (push!(get!(Vector{Any}, writes, name), how); true)
 _jax_writes!(writes, graph, x::ResolvedInstruction) = false
@@ -462,7 +488,8 @@ function _jax_writes!(writes, graph, x::ResolvedCompute)
     q = graph.quantities[graph.index[x.quantity]]
     _jax_write!(writes, q.name, (q.kernel, q.dependencies))
 end
-_jax_writes!(writes, graph, x::ResolvedPublish) = all(d -> _jax_write!(writes, d, nothing), x.destinations)
+_jax_writes!(writes, graph, x::ResolvedPublish) =
+    all(((d, s),) -> _jax_write!(writes, d, _JAXAlias(s)), zip(x.destinations, x.sources))
 _jax_writes!(writes, graph, x::ResolvedConst) =
     _jax_write!(writes, x.destination, x.value isa Int ? _JAXIntLiteral(x.value) : nothing)
 _jax_writes!(writes, graph, x::ResolvedPlaceholder) = _jax_write!(writes, x.destination, nothing)
@@ -484,6 +511,7 @@ function _jax_static!(statics, writes, prototypes, inputs, name, data=())
     how = _jax_one_write(get(writes, name, Any[]); static=true)
     isnothing(how) && return nothing
     how isa _JAXIntLiteral && return (statics[name] = (_jax_literal_kernel(how.value), ()))
+    how isa _JAXAlias && return (statics[name] = _jax_static!(statics, writes, prototypes, inputs, how.source, data))
     kernel, args = how
     kernel isa PureKernel && kernel.spec isa ReactiveKernels.KernelSpec || return nothing
     kinds = map(args) do a
@@ -671,7 +699,7 @@ function _jax_data_ports(e, x::ResolvedCall)
     k = x.kernel
     k isa PureKernel && k.spec isa ReactiveKernels.KernelSpec &&
         isnothing(_factor_operation(k, _port_types(k.types))) || return Pair{Symbol, Symbol}[]
-    [p => q for (p, q) in zip(k.have, x.inputs) if q in e.data]
+    [p => get(e.aliases, q, q) for (p, q) in zip(k.have, x.inputs) if get(e.aliases, q, q) in e.data]
 end
 
 # The name `transition` takes a call's prepared data by: one per kernel and
@@ -966,7 +994,7 @@ function _resolved_jax_body(program::ResolvedMethod; float_type=Float64, output_
     writes = _jax_program_writes(program, graph)
     e = _ResolvedJAX(graph, float_type, prototypes;
         statics=_jax_static_integers(program, graph, prototypes, writes, data), program, data,
-        fixed=_jax_run_fixed(program, writes, data))
+        fixed=_jax_run_fixed(program, writes, data), aliases=_jax_data_aliases(writes, data))
     python(names) = map(n -> e.names[n], names)
     positional = Tuple(n for n in program.inputs if !(n in data))
     env = _JAXScope(Dict{Symbol, String}(zip(program.inputs, python(program.inputs))), Set(program.inputs),

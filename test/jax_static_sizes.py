@@ -42,6 +42,13 @@ for k, cfg in ((2, {"n": 3, "modes": [2, 3]}), (1, {"n": 2, "modes": np.array([2
     np.testing.assert_array_equal(V, np.full(int(np.prod(cfg["modes"])), 1.5))
     np.testing.assert_array_equal(U, np.full(2 * cfg["n"], float(k)))
 
+aliased = importlib.import_module("aliased_sizes")
+assert aliased.INPUTS == ("X0",) and aliased.DATA == ("k", "cfg"), (aliased.INPUTS, aliased.DATA)
+step = jax.jit(aliased.transition)
+for k, n in ((2, 3), (1, 2)):
+    (U,) = step(np.zeros((3, 4)), **aliased.prepare_data(k, {"n": n, "modes": [2, 3]}))
+    np.testing.assert_array_equal(U, np.zeros(k + n))
+
 # A size written again by the same recipe is static too.
 X1 = np.arange(1.0, 13.0).reshape((4, 3)).T
 repeated = importlib.import_module("repeated_sizes")

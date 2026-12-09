@@ -81,6 +81,18 @@ end
 
 # A size written again by the same recipe from the same array is still known
 # while JAX traces: the writes agree, since an array keeps its layout.
+# A state input copied into a local (`kk = s.k`) is the declared input itself.
+@kernel aliased_phase(X0, k) = begin
+    lanes = size(X0, 2)
+end
+@kernel aliased!(s, cfg) = begin
+    kk = s.k
+    fc = framed(kk, cfg)
+    c = framed_rows(fc)
+    U = zeros(c + kk)
+    return U
+end
+
 @kernel repeated!(s, scale) = begin
     d = size(s.X0, 1)
     A = zeros(d)
@@ -167,6 +179,11 @@ _variates_py(M::AbstractMatrix) = "[" * join(("[" * join((_variates_py(M[i, j]) 
     @test run!(fixed) == (; O=zeros(5), W=zeros(3, 3), V=fill(1.5, 6), U=fill(2.0, 6))
     @test_throws "length depends on data" jax_source(fixed)
     fixed_source = jax_source(fixed; data=(:cfg, :k))
+    aliased = compile_state_transition(S.aliased_phase, S.aliased!, (; X0, k=2, cfg);
+        hints=(; fc=(; control=2, cfg), c=3, U=zeros(5)), outputs=(:U,))
+    @test run!(aliased) == (; U=zeros(5))
+    @test_throws "length depends on data" jax_source(aliased)
+    aliased_source = jax_source(aliased; data=(:k, :cfg))
 
     X1 = reshape(collect(1.0:12.0), 3, 4)
     repeated = compile_state_transition(S.phase, S.repeated!, (; X0=X1, scale);
@@ -208,6 +225,7 @@ _variates_py(M::AbstractMatrix) = "[" * join(("[" * join((_variates_py(M[i, j]) 
             write(joinpath(dir, "static_sizes.py"), source)
             write(joinpath(dir, "data_sizes.py"), data_source)
             write(joinpath(dir, "fixed_sizes.py"), fixed_source)
+            write(joinpath(dir, "aliased_sizes.py"), aliased_source)
             write(joinpath(dir, "repeated_sizes.py"), repeated_source)
             write(joinpath(dir, "repeated_data_sizes.py"), repeated_data_source)
             write(joinpath(dir, "literal_sizes.py"), literal_source)
