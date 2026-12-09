@@ -9,6 +9,16 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.52
+
+- Requires ReactiveKernels 0.1.590 (`47591a0f`), whose `jax_source`
+  translates integer `<<`, `>>` and `>>>`, keeping a shift of static operands
+  static. A closed method that binds `variates = nuts_variates_kernel()` and
+  calls it with static `n_transitions`, `dimension` and `max_depth` now emits
+  to JAX and runs under `jax.jit`: its tapes are those of `nuts_variates`, and
+  a failed argument check raises a JAX runtime error. Before, its emission
+  stopped at the leaf count's `1 << max_depth`.
+
 ## 0.1.51
 
 - In `jax_source`, an integer local written by one literal (`count = 2`)

@@ -16,15 +16,17 @@ def bind(**bindings):
         reverse_tolerance, logdensity, gradient,
     ):
         metric_data = callbacks.metric_and_jacobian(position, control)
-        metric = jnp.asarray(metric_data[0])
+        metric = _kernel_metric(metric_data)
         metric_terms = _kernel_metric_terms(metric)
-        factor = jnp.asarray(metric_terms[0])
+        factor = _kernel_factor(metric_terms)
+        factor_array = jnp.asarray(factor)
         noise_array = jnp.asarray(noise)
-        momentum = factor @ noise_array
+        momentum = factor_array @ noise_array
         (start_position, start_momentum, start_logdensity, start_gradient) = (position, momentum, logdensity, gradient)
-        log_volume = jnp.asarray(metric_terms[2], dtype=jnp.float64)
-        precision = jnp.asarray(metric_terms[1])
-        velocity = precision @ momentum
+        log_volume = _kernel_log_volume(metric_terms)
+        precision = _kernel_precision(metric_terms)
+        precision_array = jnp.asarray(precision)
+        velocity = precision_array @ momentum
         energy = jnp.asarray(-logdensity + log_volume + jnp.vdot(momentum, velocity) / 2, dtype=jnp.float64)
         start_energy = energy
         converged = jnp.asarray(jnp.isfinite(start_energy), dtype=jnp.bool_)
@@ -34,8 +36,8 @@ def bind(**bindings):
             half_momentum = momentum
             iteration = _scalar_like(0, None)
             half_step = jnp.asarray(step_size / 2, dtype=jnp.float64)
-            half_velocity = precision @ half_momentum
-            metric_jacobian = jnp.asarray(metric_data[1])
+            half_velocity = precision_array @ half_momentum
+            metric_jacobian = _kernel_metric_jacobian(metric_data)
             position_derivative = _kernel_position_derivative(gradient, precision, half_velocity, metric_jacobian)
             position_derivative_array = jnp.asarray(position_derivative)
             next_momentum = momentum - half_step * position_derivative_array
@@ -50,7 +52,7 @@ def bind(**bindings):
                         momentum_residual, iteration,
                     ) = carry
                     half_momentum_array = jnp.asarray(half_momentum)
-                    half_velocity = precision @ half_momentum_array
+                    half_velocity = precision_array @ half_momentum_array
                     position_derivative_2 = _kernel_position_derivative(gradient, precision, half_velocity, metric_jacobian)
                     position_derivative_2_array = jnp.asarray(position_derivative_2)
                     next_momentum = momentum - half_step * position_derivative_2_array
@@ -86,9 +88,10 @@ def bind(**bindings):
             def when_converged():
                 (trial_position, trial_terms, trial_data) = (position, metric_terms, metric_data)
                 iteration_3 = _scalar_like(0, iteration)
-                trial_precision = jnp.asarray(trial_terms[1])
+                trial_precision = _kernel_trial_precision(trial_terms)
+                trial_precision_array = jnp.asarray(trial_precision)
                 half_momentum_array_2 = jnp.asarray(half_momentum)
-                trial_velocity = trial_precision @ half_momentum_array_2
+                trial_velocity = trial_precision_array @ half_momentum_array_2
                 position_array = jnp.asarray(position)
                 half_velocity_array = jnp.asarray(half_velocity)
                 next_position = position_array + half_step * (half_velocity_array + trial_velocity)
@@ -104,10 +107,11 @@ def bind(**bindings):
                             next_position, position_residual, iteration,
                         ) = carry_3
                         trial_data = callbacks.metric_and_jacobian(trial_position, control)
-                        trial_metric = jnp.asarray(trial_data[0])
+                        trial_metric = _kernel_trial_metric(trial_data)
                         trial_terms = _kernel_metric_terms(trial_metric)
-                        trial_precision_2 = jnp.asarray(trial_terms[1])
-                        trial_velocity_2 = trial_precision_2 @ half_momentum_array_2
+                        trial_precision_2 = _kernel_trial_precision(trial_terms)
+                        trial_precision_2_array = jnp.asarray(trial_precision_2)
+                        trial_velocity_2 = trial_precision_2_array @ half_momentum_array_2
                         next_position = position_array + half_step * (half_velocity_array + trial_velocity_2)
                         trial_position_array_2 = jnp.asarray(trial_position)
                         position_residual = jnp.asarray(jnp.max(jnp.abs(next_position - trial_position_array_2)), dtype=jnp.float64)
@@ -142,14 +146,15 @@ def bind(**bindings):
                 def when_converged_2():
                     (position_2, metric_data_2, metric_terms_2) = (trial_position, trial_data, trial_terms)
                     target = callbacks.value_and_gradient(position_2, control)
-                    gradient_2 = jnp.asarray(target[1])
-                    precision_2 = jnp.asarray(metric_terms_2[1])
-                    half_velocity_3 = precision_2 @ half_momentum_array_2
-                    metric_jacobian_2 = jnp.asarray(metric_data_2[1])
+                    gradient_2 = _kernel_gradient(target)
+                    precision_2 = _kernel_precision(metric_terms_2)
+                    precision_2_array = jnp.asarray(precision_2)
+                    half_velocity_3 = precision_2_array @ half_momentum_array_2
+                    metric_jacobian_2 = _kernel_metric_jacobian(metric_data_2)
                     position_derivative_3 = _kernel_position_derivative(gradient_2, precision_2, half_velocity_3, metric_jacobian_2)
                     position_derivative_3_array = jnp.asarray(position_derivative_3)
                     momentum_2 = half_momentum_array_2 - half_step * position_derivative_3_array
-                    logdensity_2 = jnp.asarray(target[0], dtype=jnp.float64)
+                    logdensity_2 = _kernel_logdensity(target)
                     converged_4 = jnp.asarray(jnp.isfinite(logdensity_2) & jnp.all(jnp.isfinite(momentum_2)), dtype=jnp.bool_)
                     return (
                         position_2, logdensity_2, gradient_2, metric_data_2,
@@ -201,9 +206,9 @@ def bind(**bindings):
                         condition2, half_velocity, half_momentum, next_momentum,
                         momentum_residual, iteration,
                     ) = carry_7
-                    precision_array = jnp.asarray(precision)
+                    precision_array_2 = jnp.asarray(precision)
                     half_momentum_array_3 = jnp.asarray(half_momentum)
-                    half_velocity = precision_array @ half_momentum_array_3
+                    half_velocity = precision_array_2 @ half_momentum_array_3
                     position_derivative_4 = _kernel_position_derivative(gradient, precision, half_velocity, metric_jacobian)
                     momentum_array = jnp.asarray(momentum)
                     position_derivative_4_array = jnp.asarray(position_derivative_4)
@@ -236,9 +241,10 @@ def bind(**bindings):
                 def when_converged_3():
                     (trial_position, trial_terms, trial_data) = (position, metric_terms, metric_data)
                     iteration_6 = _scalar_like(0, iteration_5)
-                    trial_precision = jnp.asarray(trial_terms[1])
+                    trial_precision = _kernel_trial_precision(trial_terms)
+                    trial_precision_array_2 = jnp.asarray(trial_precision)
                     half_momentum_3_array = jnp.asarray(half_momentum_3)
-                    trial_velocity = trial_precision @ half_momentum_3_array
+                    trial_velocity = trial_precision_array_2 @ half_momentum_3_array
                     position_array_2 = jnp.asarray(position)
                     half_velocity_4_array = jnp.asarray(half_velocity_4)
                     next_position = position_array_2 + half_step * (half_velocity_4_array + trial_velocity)
@@ -254,10 +260,11 @@ def bind(**bindings):
                                 next_position, position_residual, iteration,
                             ) = carry_9
                             trial_data = callbacks.metric_and_jacobian(trial_position, control)
-                            trial_metric = jnp.asarray(trial_data[0])
+                            trial_metric = _kernel_trial_metric(trial_data)
                             trial_terms = _kernel_metric_terms(trial_metric)
-                            trial_precision_3 = jnp.asarray(trial_terms[1])
-                            trial_velocity_3 = trial_precision_3 @ half_momentum_3_array
+                            trial_precision_3 = _kernel_trial_precision(trial_terms)
+                            trial_precision_3_array = jnp.asarray(trial_precision_3)
+                            trial_velocity_3 = trial_precision_3_array @ half_momentum_3_array
                             next_position = position_array_2 + half_step * (half_velocity_4_array + trial_velocity_3)
                             trial_position_array_4 = jnp.asarray(trial_position)
                             position_residual = jnp.asarray(jnp.max(jnp.abs(next_position - trial_position_array_4)), dtype=jnp.float64)
@@ -292,14 +299,15 @@ def bind(**bindings):
                     def when_converged_4():
                         (position_5, metric_data_5, metric_terms_5) = (trial_position, trial_data, trial_terms)
                         target = callbacks.value_and_gradient(position_5, control)
-                        gradient_5 = jnp.asarray(target[1])
-                        precision_5 = jnp.asarray(metric_terms_5[1])
-                        half_velocity_5 = precision_5 @ half_momentum_3_array
-                        metric_jacobian_4 = jnp.asarray(metric_data_5[1])
+                        gradient_5 = _kernel_gradient(target)
+                        precision_5 = _kernel_precision(metric_terms_5)
+                        precision_5_array = jnp.asarray(precision_5)
+                        half_velocity_5 = precision_5_array @ half_momentum_3_array
+                        metric_jacobian_4 = _kernel_metric_jacobian(metric_data_5)
                         position_derivative_5 = _kernel_position_derivative(gradient_5, precision_5, half_velocity_5, metric_jacobian_4)
                         position_derivative_5_array = jnp.asarray(position_derivative_5)
                         momentum_5 = half_momentum_3_array - half_step * position_derivative_5_array
-                        logdensity_5 = jnp.asarray(target[0], dtype=jnp.float64)
+                        logdensity_5 = _kernel_logdensity(target)
                         converged_6 = jnp.asarray(jnp.isfinite(logdensity_5) & jnp.all(jnp.isfinite(momentum_5)), dtype=jnp.bool_)
                         return (
                             position_5, logdensity_5, gradient_5, metric_data_5,
@@ -350,7 +358,7 @@ def bind(**bindings):
             accepted = _scalar_like(False, None)
             def when_forward_converged():
                 (proposal_position, proposal_momentum, proposal_logdensity, proposal_gradient) = (position_4, momentum_4, logdensity_4, gradient_4)
-                log_volume_2 = jnp.asarray(metric_terms_4[2], dtype=jnp.float64)
+                log_volume_2 = _kernel_log_volume(metric_terms_4)
                 precision_4_array = jnp.asarray(precision_4)
                 momentum_4_array = jnp.asarray(momentum_4)
                 velocity_2 = precision_4_array @ momentum_4_array
@@ -380,9 +388,9 @@ def bind(**bindings):
                             half_velocity, half_momentum, next_momentum, momentum_residual,
                             iteration,
                         ) = carry_13
-                        precision_array_2 = jnp.asarray(precision)
+                        precision_array_3 = jnp.asarray(precision)
                         half_momentum_array_4 = jnp.asarray(half_momentum)
-                        half_velocity = precision_array_2 @ half_momentum_array_4
+                        half_velocity = precision_array_3 @ half_momentum_array_4
                         position_derivative_6 = _kernel_position_derivative(gradient, precision, half_velocity, metric_jacobian)
                         momentum_array_2 = jnp.asarray(momentum)
                         position_derivative_6_array = jnp.asarray(position_derivative_6)
@@ -415,9 +423,10 @@ def bind(**bindings):
                     def when_converged_5():
                         (trial_position, trial_terms, trial_data) = (position, metric_terms, metric_data)
                         iteration_9 = _scalar_like(0, iteration_8)
-                        trial_precision = jnp.asarray(trial_terms[1])
+                        trial_precision = _kernel_trial_precision(trial_terms)
+                        trial_precision_array_3 = jnp.asarray(trial_precision)
                         half_momentum_4_array = jnp.asarray(half_momentum_4)
-                        trial_velocity = trial_precision @ half_momentum_4_array
+                        trial_velocity = trial_precision_array_3 @ half_momentum_4_array
                         position_array_3 = jnp.asarray(position)
                         half_velocity_6_array = jnp.asarray(half_velocity_6)
                         next_position = position_array_3 + half_step * (half_velocity_6_array + trial_velocity)
@@ -433,10 +442,11 @@ def bind(**bindings):
                                     next_position, position_residual, iteration,
                                 ) = carry_15
                                 trial_data = callbacks.metric_and_jacobian(trial_position, control)
-                                trial_metric = jnp.asarray(trial_data[0])
+                                trial_metric = _kernel_trial_metric(trial_data)
                                 trial_terms = _kernel_metric_terms(trial_metric)
-                                trial_precision_4 = jnp.asarray(trial_terms[1])
-                                trial_velocity_4 = trial_precision_4 @ half_momentum_4_array
+                                trial_precision_4 = _kernel_trial_precision(trial_terms)
+                                trial_precision_4_array = jnp.asarray(trial_precision_4)
+                                trial_velocity_4 = trial_precision_4_array @ half_momentum_4_array
                                 next_position = position_array_3 + half_step * (half_velocity_6_array + trial_velocity_4)
                                 trial_position_array_6 = jnp.asarray(trial_position)
                                 position_residual = jnp.asarray(jnp.max(jnp.abs(next_position - trial_position_array_6)), dtype=jnp.float64)
@@ -474,14 +484,15 @@ def bind(**bindings):
                         def when_converged_6():
                             (position_7, metric_data_7, metric_terms_7) = (trial_position, trial_data, trial_terms)
                             target = callbacks.value_and_gradient(position_7, control)
-                            gradient_7 = jnp.asarray(target[1])
-                            precision_7 = jnp.asarray(metric_terms_7[1])
-                            half_velocity_7 = precision_7 @ half_momentum_4_array
-                            metric_jacobian_6 = jnp.asarray(metric_data_7[1])
+                            gradient_7 = _kernel_gradient(target)
+                            precision_7 = _kernel_precision(metric_terms_7)
+                            precision_7_array = jnp.asarray(precision_7)
+                            half_velocity_7 = precision_7_array @ half_momentum_4_array
+                            metric_jacobian_6 = _kernel_metric_jacobian(metric_data_7)
                             position_derivative_7 = _kernel_position_derivative(gradient_7, precision_7, half_velocity_7, metric_jacobian_6)
                             position_derivative_7_array = jnp.asarray(position_derivative_7)
                             momentum_8 = half_momentum_4_array - half_step * position_derivative_7_array
-                            logdensity_7 = jnp.asarray(target[0], dtype=jnp.float64)
+                            logdensity_7 = _kernel_logdensity(target)
                             converged_8 = jnp.asarray(jnp.isfinite(logdensity_7) & jnp.all(jnp.isfinite(momentum_8)), dtype=jnp.bool_)
                             return (
                                 position_7, logdensity_7, gradient_7, metric_data_7,
@@ -586,8 +597,8 @@ def bind(**bindings):
                     half_momentum = momentum_11
                     iteration = _scalar_like(0, None)
                     half_step = jnp.asarray(step_size / 2, dtype=jnp.float64)
-                    half_velocity = precision @ half_momentum
-                    metric_jacobian = jnp.asarray(metric_data[1])
+                    half_velocity = precision_array @ half_momentum
+                    metric_jacobian = _kernel_metric_jacobian(metric_data)
                     position_derivative = _kernel_position_derivative(gradient, precision, half_velocity, metric_jacobian)
                     position_derivative_array_2 = jnp.asarray(position_derivative)
                     next_momentum = momentum_11 - half_step * position_derivative_array_2
@@ -602,7 +613,7 @@ def bind(**bindings):
                                 momentum_residual, iteration,
                             ) = carry_17
                             half_momentum_array_5 = jnp.asarray(half_momentum)
-                            half_velocity = precision @ half_momentum_array_5
+                            half_velocity = precision_array @ half_momentum_array_5
                             position_derivative_8 = _kernel_position_derivative(gradient, precision, half_velocity, metric_jacobian)
                             position_derivative_8_array = jnp.asarray(position_derivative_8)
                             next_momentum = momentum_11 - half_step * position_derivative_8_array
@@ -638,9 +649,10 @@ def bind(**bindings):
                     def when_converged_7():
                         (trial_position, trial_terms, trial_data) = (position, metric_terms, metric_data)
                         iteration_12 = _scalar_like(0, iteration)
-                        trial_precision = jnp.asarray(trial_terms[1])
+                        trial_precision = _kernel_trial_precision(trial_terms)
+                        trial_precision_array_4 = jnp.asarray(trial_precision)
                         half_momentum_array_6 = jnp.asarray(half_momentum)
-                        trial_velocity = trial_precision @ half_momentum_array_6
+                        trial_velocity = trial_precision_array_4 @ half_momentum_array_6
                         position_array_4 = jnp.asarray(position)
                         half_velocity_array_2 = jnp.asarray(half_velocity)
                         next_position = position_array_4 + half_step * (half_velocity_array_2 + trial_velocity)
@@ -656,10 +668,11 @@ def bind(**bindings):
                                     next_position, position_residual, iteration,
                                 ) = carry_19
                                 trial_data = callbacks.metric_and_jacobian(trial_position, control)
-                                trial_metric = jnp.asarray(trial_data[0])
+                                trial_metric = _kernel_trial_metric(trial_data)
                                 trial_terms = _kernel_metric_terms(trial_metric)
-                                trial_precision_5 = jnp.asarray(trial_terms[1])
-                                trial_velocity_5 = trial_precision_5 @ half_momentum_array_6
+                                trial_precision_5 = _kernel_trial_precision(trial_terms)
+                                trial_precision_5_array = jnp.asarray(trial_precision_5)
+                                trial_velocity_5 = trial_precision_5_array @ half_momentum_array_6
                                 next_position = position_array_4 + half_step * (half_velocity_array_2 + trial_velocity_5)
                                 trial_position_array_8 = jnp.asarray(trial_position)
                                 position_residual = jnp.asarray(jnp.max(jnp.abs(next_position - trial_position_array_8)), dtype=jnp.float64)
@@ -697,14 +710,15 @@ def bind(**bindings):
                         def when_converged_8():
                             (position_11, metric_data_10, metric_terms_10) = (trial_position, trial_data, trial_terms)
                             target = callbacks.value_and_gradient(position_11, control)
-                            gradient_11 = jnp.asarray(target[1])
-                            precision_10 = jnp.asarray(metric_terms_10[1])
-                            half_velocity_9 = precision_10 @ half_momentum_array_6
-                            metric_jacobian_9 = jnp.asarray(metric_data_10[1])
+                            gradient_11 = _kernel_gradient(target)
+                            precision_10 = _kernel_precision(metric_terms_10)
+                            precision_10_array = jnp.asarray(precision_10)
+                            half_velocity_9 = precision_10_array @ half_momentum_array_6
+                            metric_jacobian_9 = _kernel_metric_jacobian(metric_data_10)
                             position_derivative_9 = _kernel_position_derivative(gradient_11, precision_10, half_velocity_9, metric_jacobian_9)
                             position_derivative_9_array = jnp.asarray(position_derivative_9)
                             momentum_12 = half_momentum_array_6 - half_step * position_derivative_9_array
-                            logdensity_11 = jnp.asarray(target[0], dtype=jnp.float64)
+                            logdensity_11 = _kernel_logdensity(target)
                             converged_12 = jnp.asarray(jnp.isfinite(logdensity_11) & jnp.all(jnp.isfinite(momentum_12)), dtype=jnp.bool_)
                             return (
                                 position_11, logdensity_11, gradient_11, metric_data_10,
@@ -762,9 +776,9 @@ def bind(**bindings):
                                 condition5, half_velocity, half_momentum, next_momentum,
                                 momentum_residual, iteration,
                             ) = carry_23
-                            precision_array_3 = jnp.asarray(precision)
+                            precision_array_4 = jnp.asarray(precision)
                             half_momentum_array_7 = jnp.asarray(half_momentum)
-                            half_velocity = precision_array_3 @ half_momentum_array_7
+                            half_velocity = precision_array_4 @ half_momentum_array_7
                             position_derivative_10 = _kernel_position_derivative(gradient, precision, half_velocity, metric_jacobian)
                             momentum_array_3 = jnp.asarray(momentum)
                             position_derivative_10_array = jnp.asarray(position_derivative_10)
@@ -797,9 +811,10 @@ def bind(**bindings):
                         def when_converged_9():
                             (trial_position, trial_terms, trial_data) = (position, metric_terms, metric_data)
                             iteration_15 = _scalar_like(0, iteration_14)
-                            trial_precision = jnp.asarray(trial_terms[1])
+                            trial_precision = _kernel_trial_precision(trial_terms)
+                            trial_precision_array_5 = jnp.asarray(trial_precision)
                             half_momentum_6_array = jnp.asarray(half_momentum_6)
-                            trial_velocity = trial_precision @ half_momentum_6_array
+                            trial_velocity = trial_precision_array_5 @ half_momentum_6_array
                             position_array_5 = jnp.asarray(position)
                             half_velocity_10_array = jnp.asarray(half_velocity_10)
                             next_position = position_array_5 + half_step * (half_velocity_10_array + trial_velocity)
@@ -815,10 +830,11 @@ def bind(**bindings):
                                         next_position, position_residual, iteration,
                                     ) = carry_25
                                     trial_data = callbacks.metric_and_jacobian(trial_position, control)
-                                    trial_metric = jnp.asarray(trial_data[0])
+                                    trial_metric = _kernel_trial_metric(trial_data)
                                     trial_terms = _kernel_metric_terms(trial_metric)
-                                    trial_precision_6 = jnp.asarray(trial_terms[1])
-                                    trial_velocity_6 = trial_precision_6 @ half_momentum_6_array
+                                    trial_precision_6 = _kernel_trial_precision(trial_terms)
+                                    trial_precision_6_array = jnp.asarray(trial_precision_6)
+                                    trial_velocity_6 = trial_precision_6_array @ half_momentum_6_array
                                     next_position = position_array_5 + half_step * (half_velocity_10_array + trial_velocity_6)
                                     trial_position_array_10 = jnp.asarray(trial_position)
                                     position_residual = jnp.asarray(jnp.max(jnp.abs(next_position - trial_position_array_10)), dtype=jnp.float64)
@@ -857,17 +873,18 @@ def bind(**bindings):
                             def when_converged_10():
                                 (position_14, metric_data_13, metric_terms_13) = (trial_position, trial_data, trial_terms)
                                 target = callbacks.value_and_gradient(position_14, control)
-                                gradient_14 = jnp.asarray(target[1])
-                                precision_13 = jnp.asarray(metric_terms_13[1])
-                                half_velocity_11 = precision_13 @ half_momentum_6_array
-                                metric_jacobian_11 = jnp.asarray(metric_data_13[1])
+                                gradient_14 = _kernel_gradient(target)
+                                precision_13 = _kernel_precision(metric_terms_13)
+                                precision_13_array = jnp.asarray(precision_13)
+                                half_velocity_11 = precision_13_array @ half_momentum_6_array
+                                metric_jacobian_11 = _kernel_metric_jacobian(metric_data_13)
                                 position_derivative_11 = _kernel_position_derivative(
                                     gradient_14, precision_13, half_velocity_11,
                                     metric_jacobian_11,
                                 )
                                 position_derivative_11_array = jnp.asarray(position_derivative_11)
                                 momentum_15 = half_momentum_6_array - half_step * position_derivative_11_array
-                                logdensity_14 = jnp.asarray(target[0], dtype=jnp.float64)
+                                logdensity_14 = _kernel_logdensity(target)
                                 converged_14 = jnp.asarray(jnp.isfinite(logdensity_14) & jnp.all(jnp.isfinite(momentum_15)), dtype=jnp.bool_)
                                 return (
                                     position_14, logdensity_14, gradient_14, metric_data_13,
@@ -1017,6 +1034,29 @@ def bind(**bindings):
         raise ValueError("supply the JAX callback \U00000022metric_and_jacobian\U00000022 to module.bind(...)")
     callbacks.metric_and_jacobian = bindings.get("metric_and_jacobian", default_metric_and_jacobian)
 
+    def _build_kernel_metric():
+        """Generated by ReactiveKernels.jax_source; do not edit."""
+        from typing import Any
+
+        import jax
+        import jax.numpy as jnp
+        import jax.scipy.linalg
+        import jax.scipy.special as jsp
+        from jax.typing import ArrayLike
+
+        jax.config.update("jax_enable_x64", True)
+
+
+        def kernel(metric_data: Any) -> jax.Array:
+            """Compute `metric` from the inputs."""
+            metric_data = (jnp.asarray(metric_data[0]), jnp.asarray(metric_data[1]))
+            metric = metric_data[0]
+            return jnp.asarray(metric)
+
+        return kernel
+
+    _kernel_metric = _build_kernel_metric()
+
     def _build_kernel_metric_terms():
         """Generated by ReactiveKernels.jax_source; do not edit."""
         import scipy.linalg
@@ -1086,6 +1126,98 @@ def bind(**bindings):
 
     _kernel_metric_terms = _build_kernel_metric_terms()
 
+    def _build_kernel_factor():
+        """Generated by ReactiveKernels.jax_source; do not edit."""
+        from typing import Any
+
+        import jax
+        import jax.numpy as jnp
+        import jax.scipy.linalg
+        import jax.scipy.special as jsp
+        from jax.typing import ArrayLike
+
+        jax.config.update("jax_enable_x64", True)
+
+
+        def kernel(metric_terms: Any) -> jax.Array:
+            """Compute `factor` from the inputs."""
+            metric_terms = (jnp.asarray(metric_terms[0]), jnp.asarray(metric_terms[1]), metric_terms[2])
+            factor = metric_terms[0]
+            return jnp.asarray(factor)
+
+        return kernel
+
+    _kernel_factor = _build_kernel_factor()
+
+    def _build_kernel_log_volume():
+        """Generated by ReactiveKernels.jax_source; do not edit."""
+        from typing import Any
+
+        import jax
+        import jax.numpy as jnp
+        import jax.scipy.linalg
+        import jax.scipy.special as jsp
+        from jax.typing import ArrayLike
+
+        jax.config.update("jax_enable_x64", True)
+
+
+        def kernel(metric_terms: Any) -> jax.Array:
+            """Compute `log_volume` from the inputs."""
+            metric_terms = (jnp.asarray(metric_terms[0]), jnp.asarray(metric_terms[1]), metric_terms[2])
+            log_volume = metric_terms[2]
+            return jnp.asarray(log_volume, dtype=jnp.float64)
+
+        return kernel
+
+    _kernel_log_volume = _build_kernel_log_volume()
+
+    def _build_kernel_precision():
+        """Generated by ReactiveKernels.jax_source; do not edit."""
+        from typing import Any
+
+        import jax
+        import jax.numpy as jnp
+        import jax.scipy.linalg
+        import jax.scipy.special as jsp
+        from jax.typing import ArrayLike
+
+        jax.config.update("jax_enable_x64", True)
+
+
+        def kernel(metric_terms: Any) -> jax.Array:
+            """Compute `precision` from the inputs."""
+            metric_terms = (jnp.asarray(metric_terms[0]), jnp.asarray(metric_terms[1]), metric_terms[2])
+            precision = metric_terms[1]
+            return jnp.asarray(precision)
+
+        return kernel
+
+    _kernel_precision = _build_kernel_precision()
+
+    def _build_kernel_metric_jacobian():
+        """Generated by ReactiveKernels.jax_source; do not edit."""
+        from typing import Any
+
+        import jax
+        import jax.numpy as jnp
+        import jax.scipy.linalg
+        import jax.scipy.special as jsp
+        from jax.typing import ArrayLike
+
+        jax.config.update("jax_enable_x64", True)
+
+
+        def kernel(metric_data: Any) -> jax.Array:
+            """Compute `metric_jacobian` from the inputs."""
+            metric_data = (jnp.asarray(metric_data[0]), jnp.asarray(metric_data[1]))
+            metric_jacobian = metric_data[1]
+            return jnp.asarray(metric_jacobian)
+
+        return kernel
+
+    _kernel_metric_jacobian = _build_kernel_metric_jacobian()
+
     def _build_kernel_position_derivative():
         """Generated by ReactiveKernels.jax_source; do not edit."""
         from typing import Any
@@ -1114,9 +1246,101 @@ def bind(**bindings):
 
     _kernel_position_derivative = _build_kernel_position_derivative()
 
+    def _build_kernel_trial_precision():
+        """Generated by ReactiveKernels.jax_source; do not edit."""
+        from typing import Any
+
+        import jax
+        import jax.numpy as jnp
+        import jax.scipy.linalg
+        import jax.scipy.special as jsp
+        from jax.typing import ArrayLike
+
+        jax.config.update("jax_enable_x64", True)
+
+
+        def kernel(trial_terms: Any) -> jax.Array:
+            """Compute `trial_precision` from the inputs."""
+            trial_terms = (jnp.asarray(trial_terms[0]), jnp.asarray(trial_terms[1]), trial_terms[2])
+            trial_precision = trial_terms[1]
+            return jnp.asarray(trial_precision)
+
+        return kernel
+
+    _kernel_trial_precision = _build_kernel_trial_precision()
+
+    def _build_kernel_trial_metric():
+        """Generated by ReactiveKernels.jax_source; do not edit."""
+        from typing import Any
+
+        import jax
+        import jax.numpy as jnp
+        import jax.scipy.linalg
+        import jax.scipy.special as jsp
+        from jax.typing import ArrayLike
+
+        jax.config.update("jax_enable_x64", True)
+
+
+        def kernel(trial_data: Any) -> jax.Array:
+            """Compute `trial_metric` from the inputs."""
+            trial_data = (jnp.asarray(trial_data[0]), jnp.asarray(trial_data[1]))
+            trial_metric = trial_data[0]
+            return jnp.asarray(trial_metric)
+
+        return kernel
+
+    _kernel_trial_metric = _build_kernel_trial_metric()
+
     def default_value_and_gradient(*args):
         raise ValueError("supply the JAX callback \U00000022value_and_gradient\U00000022 to module.bind(...)")
     callbacks.value_and_gradient = bindings.get("value_and_gradient", default_value_and_gradient)
+
+    def _build_kernel_gradient():
+        """Generated by ReactiveKernels.jax_source; do not edit."""
+        from typing import Any
+
+        import jax
+        import jax.numpy as jnp
+        import jax.scipy.linalg
+        import jax.scipy.special as jsp
+        from jax.typing import ArrayLike
+
+        jax.config.update("jax_enable_x64", True)
+
+
+        def kernel(target: Any) -> jax.Array:
+            """Compute `gradient` from the inputs."""
+            target = (target[0], jnp.asarray(target[1]))
+            gradient = target[1]
+            return jnp.asarray(gradient)
+
+        return kernel
+
+    _kernel_gradient = _build_kernel_gradient()
+
+    def _build_kernel_logdensity():
+        """Generated by ReactiveKernels.jax_source; do not edit."""
+        from typing import Any
+
+        import jax
+        import jax.numpy as jnp
+        import jax.scipy.linalg
+        import jax.scipy.special as jsp
+        from jax.typing import ArrayLike
+
+        jax.config.update("jax_enable_x64", True)
+
+
+        def kernel(target: Any) -> jax.Array:
+            """Compute `logdensity` from the inputs."""
+            target = (target[0], jnp.asarray(target[1]))
+            logdensity = target[0]
+            return jnp.asarray(logdensity, dtype=jnp.float64)
+
+        return kernel
+
+    _kernel_logdensity = _build_kernel_logdensity()
 
 
     return SimpleNamespace(transition=transition, INPUTS=INPUTS, OUTPUTS=OUTPUTS)

@@ -609,6 +609,7 @@ def bind(**bindings):
         def kernel(moments: ArrayLike, tuned: Any) -> jax.Array:
             """Compute `condition` from the inputs."""
             moments = jnp.asarray(moments)
+            tuned = (tuned[0], jnp.asarray(tuned[1]))
             scale_condition = _scale_condition(moments, tuned[1])
             condition = scale_condition
             return jnp.asarray(condition, dtype=jnp.float64)
@@ -1070,6 +1071,7 @@ def bind(**bindings):
             position = jnp.asarray(position)
             gradient = jnp.asarray(gradient)
             control = jnp.asarray(control)
+            geometry = (jnp.asarray(geometry[0]), jnp.asarray(geometry[1]))
             indices = jnp.asarray(indices)
             candidates = jnp.asarray(candidates)
             new_group = 1.0
@@ -1419,6 +1421,7 @@ def bind(**bindings):
 
         def kernel(phase: ArrayLike, tuned: Any, divergences: ArrayLike, count: ArrayLike, estimate: ArrayLike) -> jax.Array:
             """Compute `summary` from the inputs."""
+            tuned = (tuned[0], jnp.asarray(tuned[1]))
             estimate = jnp.asarray(estimate)
             summarize = _summarize(phase, tuned[0], divergences, count, estimate)
             summary = summarize
