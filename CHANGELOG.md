@@ -9,6 +9,32 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.53
+
+- `jax_source(program; data = (...))` and `jax_source(sampler; data = (...))`
+  name entry inputs that stay the same for every call of a run: sizes,
+  capacities, settings, the model's data. The module then exports
+  `prepare_data(*DATA)`, which takes them in the order of `DATA` and computes
+  once what depends on them alone, and `transition(*inputs, **prepared)`
+  takes the other inputs, `INPUTS`, and the dictionary `prepare_data`
+  returns. Each call that reads them gets RK's prepared data
+  (`ReactiveKernels.jax_source(spec; data)`), with what is computed from them
+  alone composed in, so their integers that set a size, a loop bound or a
+  branch are static to `jax.jit`, also when they are a record's fields or are
+  computed by other updates from them alone, or a local copies them
+  (`carried = s.control`); new values trace again. Without `data` the module
+  is as before. Before, such a size was refused as "an array whose length
+  depends on data". A record built from data and per-call values, such as
+  `(; control, data)` with a `control` that changes between calls, is not
+  data: RK traces the fields it reads.
+- A static integer written again by the same recipe from the same arguments,
+  such as `dim = size(R, 1)` in each update that reads it, stays static, and
+  so does a local that copies one. Before, a second write or a copy made it
+  data.
+- The refusal of a size, loop bound or branch that JAX would trace names the
+  call it happened in and the entry inputs its value is computed from, with
+  the `data` declaration that makes them known while JAX traces.
+
 ## 0.1.52
 
 - Requires ReactiveKernels 0.1.590 (`47591a0f`), whose `jax_source`
