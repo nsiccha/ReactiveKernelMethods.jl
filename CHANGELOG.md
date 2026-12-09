@@ -21,12 +21,16 @@ this file. An entry that breaks something a dependant relies on says
   (`ReactiveKernels.jax_source(spec; data)`), with what is computed from them
   alone composed in, so their integers that set a size, a loop bound or a
   branch are static to `jax.jit`, also when they are a record's fields or are
-  computed by other updates from them alone; new values trace again. Without
-  `data` the module is as before. Before, such a size was refused as "an
-  array whose length depends on data".
+  computed by other updates from them alone, or a local copies them
+  (`carried = s.control`); new values trace again. Without `data` the module
+  is as before. Before, such a size was refused as "an array whose length
+  depends on data". A record built from data and per-call values, such as
+  `(; control, data)` with a `control` that changes between calls, is not
+  data: RK traces the fields it reads.
 - A static integer written again by the same recipe from the same arguments,
-  such as `dim = size(R, 1)` in each update that reads it, stays static.
-  Before, a second write made it data.
+  such as `dim = size(R, 1)` in each update that reads it, stays static, and
+  so does a local that copies one. Before, a second write or a copy made it
+  data.
 - The refusal of a size, loop bound or branch that JAX would trace names the
   call it happened in and the entry inputs its value is computed from, with
   the `data` declaration that makes them known while JAX traces.
