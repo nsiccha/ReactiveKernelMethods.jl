@@ -7,7 +7,9 @@ call `p = prepare_julia(sampler)`, then `transition!(p; inputs...)`.
 `jax_source(sampler)` emits a module with the same positional `INPUTS` and
 `OUTPUTS`; `jax_source(sampler; data = (...))` takes the entry inputs it names,
 which stay the same for every call of a run, through the module's
-`prepare_data` instead (see `jax_source(::ResolvedMethod)`); `cpp_source(sampler)` and `cpp_header(sampler)` name the result
+`prepare_data` instead (see `jax_source(::ResolvedMethod)`), and
+`prepare_julia(sampler; data = (...))` takes them with other array lengths
+than their examples; `cpp_source(sampler)` and `cpp_header(sampler)` name the result
 record's fields `rk_<output>` by the same outputs. Injection of the random
 variates makes each transition replayable on either backend. Supplying a new position or control at a cached entry
 also requires its corresponding cached target outputs.
@@ -139,11 +141,16 @@ Pass `oracle! = (gradient_dest, position, control) -> logdensity` to use an
 in-place joint target for HMC. A prepared transition borrows its result arrays
 from two alternating buffers. Use one step's result as input to the next
 and copy any draws to be retained. Each concurrent chain owns its preparation.
+
+`data = (...)` names the entry inputs that stay the same for every call of a
+run, such as the model's data record, as `jax_source(sampler; data)` does.
+Each call may then pass another dataset's values of the same types and
+structure, with other array lengths (see `prepare_julia(::ResolvedMethod)`).
 """
-function prepare_julia(s::SamplerTransition; oracle! = nothing)
+function prepare_julia(s::SamplerTransition; oracle! = nothing, data=())
     !isnothing(oracle!) && isnothing(s.gradient) &&
         throw(ArgumentError("this sampler has no replaceable joint gradient binding"))
-    ws = prepare_julia(s.program,s.prototypes; gradient=isnothing(oracle!) ? nothing : s.gradient)
+    ws = prepare_julia(s.program,s.prototypes; gradient=isnothing(oracle!) ? nothing : s.gradient, data)
     buffers() = map(n -> _julia_buffer(s.prototypes[n]), s.outputs)
     _PreparedSampler(s, ws, buffers(), buffers(), oracle!)
 end

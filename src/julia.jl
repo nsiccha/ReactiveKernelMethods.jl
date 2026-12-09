@@ -138,6 +138,64 @@ end
 _julia_check(l::NamedTuple{K}, v::NamedTuple{K}, d) where K = _julia_check(values(l), values(v), d)
 _julia_check(::_JuliaProduct, v, d) = throw(ArgumentError("Julia transition tuple does not match its prototype"))
 
+# An entry input declared data (`prepare_julia(...; data)`) is the same for
+# every call of a run, but another dataset of the model gives its arrays other
+# lengths. Its layout keeps the element types, the dimensions and the record
+# structure of the prototype, not the axes.
+struct _JuliaDataArray{T,N} end
+_julia_data_layout(x::_DenseCholesky) = _JuliaCholesky(_julia_data_layout(x.factors), x.uplo, x.info)
+_julia_data_layout(x::_JuliaProduct) = map(_julia_data_layout, x)
+function _julia_data_layout(x::AbstractArray{T,N}) where {T,N}
+    _julia_layout(x)
+    _JuliaDataArray{T,N}()
+end
+_julia_data_layout(x) = _julia_layout(x)
+function _julia_check(::_JuliaDataArray{T,N}, value, dest) where {T,N}
+    value isa AbstractArray{T,N} ||
+        throw(ArgumentError("expected a data array with element type $T and $N dimensions"))
+    nothing
+end
+
+# The arrays of the declared data inputs, as the driver loaded them. Every
+# copy, field read or record of them holds these same arrays, which the
+# caller owns and which no call changes, so the driver borrows them where it
+# would copy into its own fixed-shape storage (`_julia_store!` with leaves).
+@generated function _julia_data_leaves(x::Tuple)
+    paths = Any[]
+    function walk(T, expr)
+        if T <: AbstractArray
+            push!(paths, expr)
+        elseif T <: _DenseCholesky
+            push!(paths, :($expr.factors))
+        elseif T <: _JuliaProduct
+            foreach(i -> walk(fieldtype(T, i), :(getfield($expr, $i))), 1:fieldcount(T))
+        end
+    end
+    walk(x, :x)
+    Expr(:tuple, paths...)
+end
+# Only a leaf of the value's own type can be the value itself.
+@generated function _julia_is_leaf(value, leaves::Tuple)
+    checks = [:(leaves[$i] === value) for i in 1:fieldcount(leaves) if fieldtype(leaves, i) === value]
+    isempty(checks) ? false : foldr((a, b) -> :($a || $b), checks)
+end
+
+# A result leaf that is a data leaf passes with the data's own axes.
+_julia_check(layout, value, dest, leaves) = _julia_check(layout, value, dest)
+function _julia_check(layout::_JuliaArray{T}, value::AbstractArray, dest, leaves) where T
+    value isa AbstractArray{T} && _julia_is_leaf(value, leaves) && return nothing
+    _julia_check(layout, value, dest)
+end
+function _julia_check(layout::_JuliaCholesky, value::_DenseCholesky, dest, leaves)
+    value.uplo == layout.uplo && value.info == layout.info ||
+        throw(ArgumentError("expected a Cholesky factorization matching the prototype"))
+    _julia_check(layout.factors, value.factors, dest, leaves)
+end
+@generated function _julia_check(layout::NTuple{N,Any}, value::NTuple{N,Any}, dest, leaves) where N
+    Expr(:block, (:(_julia_check(layout[$i], value[$i], dest, leaves)) for i in 1:N)..., nothing)
+end
+_julia_check(l::NamedTuple{K}, v::NamedTuple{K}, d, leaves) where K = _julia_check(values(l), values(v), d, leaves)
+
 # Return the retained value. Scalars stay in locals, including the scalar
 # components of a joint (value, gradient) recipe.
 function _julia_store!(::Nothing, value)
@@ -251,6 +309,25 @@ _julia_store!(b::NTuple{N,Any}, v::NTuple{N,Any}) where N = map(_julia_store!, b
 _julia_store!(b::NamedTuple{K}, v::NamedTuple{K}) where K = NamedTuple{K}(_julia_store!(values(b), values(v)))
 _julia_store!(::_JuliaProduct, v) = throw(ArgumentError("Julia transition result tuple does not match its prototype"))
 
+# With declared data, an array that is one of its leaves is borrowed, not
+# copied into a bank of the exemplar's shape: a copy, field read or record of
+# data keeps the current dataset's arrays (`_julia_data_leaves`).
+_julia_store!(buffer, value, leaves) = _julia_store!(buffer, value)
+function _julia_store!(buffer::AbstractArray, value::AbstractArray, leaves)
+    typeof(value) === typeof(buffer) && _julia_is_leaf(value, leaves) && return value
+    axes(buffer) == axes(value) || throw(DimensionMismatch("Julia transition result axes: with declared " *
+        "data, only the data arrays themselves, and the copies, fields and records that hold them, may " *
+        "have other axes than at preparation; compute an array of the data's shape inside a kernel binding"))
+    _julia_store!(buffer, value)
+end
+function _julia_store!(buffer::_DenseCholesky, value::_DenseCholesky, leaves)
+    typeof(value) === typeof(buffer) && _julia_is_leaf(value.factors, leaves) && return value
+    _julia_store!(buffer, value)
+end
+_julia_store!(b::NTuple{N,Any}, v::NTuple{N,Any}, leaves) where N = map((x, y) -> _julia_store!(x, y, leaves), b, v)
+_julia_store!(b::NamedTuple{K}, v::NamedTuple{K}, leaves) where K =
+    NamedTuple{K}(_julia_store!(values(b), values(v), leaves))
+
 # RK prepares for exact argument types. A retained view uses the concrete
 # array type of its private bank. Normalize a borrowed entry to that same
 # representation once, and keep ordinary dense inputs borrowed without a copy.
@@ -260,6 +337,20 @@ function _julia_argument!(bank::AbstractArray, x::AbstractArray)
     typeof(x) === typeof(bank) ? x : _julia_store!(bank, x)
 end
 _julia_argument!(bank::_JuliaProduct, x::_JuliaProduct) = map(_julia_argument!, bank, x)
+
+# A declared data input is borrowed in the same way. One of another array type
+# and of other axes than its bank is copied into a vector bank resized to it,
+# and otherwise into new storage of its axes.
+_julia_data_argument!(bank, x) = _julia_argument!(bank, x)
+function _julia_data_argument!(bank::AbstractArray, x::AbstractArray)
+    (typeof(x) === typeof(bank) || axes(x) == axes(bank)) && return _julia_argument!(bank, x)
+    if bank isa Vector && x isa AbstractVector && !Base.has_offset_axes(x)
+        resize!(bank, length(x))
+        return copyto!(bank, x)
+    end
+    copyto!(similar(bank, axes(x)), x)
+end
+_julia_data_argument!(bank::_JuliaProduct, x::_JuliaProduct) = map(_julia_data_argument!, bank, x)
 
 # Keep authored names in the executable driver. Internal fields, Julia keywords
 # and collisions with the driver's own bindings receive stable local names.
@@ -297,22 +388,29 @@ mutable struct _JuliaPlan
     prepared::Dict{Any,Any}
     iteration::Symbol
     repeat_bound::Symbol
+    # The local holding the declared data's leaves, or nothing without data.
+    data_leaves::Union{Symbol,Nothing}
 end
 
 function _JuliaPlan(graph, prototypes, gradient)
     used = Set((:ws,:out,:oracle,:args,:results,:nothing,:missing,Symbol("true"),Symbol("false"),
                 :length,:throw,:Val,:iszero,:first,:typeof,:Base,:LinearAlgebra,:_julia_argument!,
-                :_julia_store!,:_oracle_value!,:_repeat_count,:_julia_results!,:_julia_outputs!))
+                :_julia_store!,:_oracle_value!,:_repeat_count,:_julia_results!,:_julia_outputs!,
+                :_julia_data_argument!,:_julia_data_leaves))
     names = Dict{Symbol,Symbol}()
     # Original Julia identifiers win over compiler-generated names.
     for q in sort(graph.quantities;by=q -> _julia_identifier(q.name) != q.name)
         names[q.name] = _julia_fresh!(used,_julia_identifier(q.name))
     end
     _JuliaPlan(graph,prototypes,gradient,Any[],Any[],Dict(),Dict(),Set{Symbol}(),Any[],
-               names,used,Dict(),Symbol[],Dict(),_julia_fresh!(used,:iteration),_julia_fresh!(used,:count))
+               names,used,Dict(),Symbol[],Dict(),_julia_fresh!(used,:iteration),_julia_fresh!(used,:count),nothing)
 end
 
 _julia_value(p,name) = p.fields[name]
+
+# A store into a bank, which with declared data borrows the data's own arrays.
+_julia_store_expr(p, slot, value) = isnothing(p.data_leaves) ?
+    :(_julia_store!($slot, $value)) : :(_julia_store!($slot, $value, $(p.data_leaves)))
 
 function _julia_bank!(p, name, spare)
     get!(p.buffers,(name,spare)) do
@@ -360,14 +458,20 @@ end
     values isa Tuple && length(values) == N || throw(DimensionMismatch("Julia transition result arity"))
     map(_julia_store!,buffers,values)
 end
+@inline function _julia_results!(buffers::NTuple{N,Any}, values, leaves) where N
+    values isa Tuple && length(values) == N || throw(DimensionMismatch("Julia transition result arity"))
+    map((b, v) -> _julia_store!(b, v, leaves), buffers, values)
+end
 
 function _julia_publish(p, outputs, result, slots, rotations)
     length(unique(outputs)) == length(outputs) || throw(ArgumentError("duplicate Julia publication"))
     fields = map(name -> _julia_value(p,name),outputs)
     write = if length(outputs) == 1
-        :($(only(fields)) = _julia_store!($(only(slots)),$result))
-    else
+        :($(only(fields)) = $(_julia_store_expr(p, only(slots), result)))
+    elseif isnothing(p.data_leaves)
         :($(Expr(:tuple,fields...)) = _julia_results!(($(slots...),),$result))
+    else
+        :($(Expr(:tuple,fields...)) = _julia_results!(($(slots...),),$result,$(p.data_leaves)))
     end
     Expr(:block,write,rotations...)
 end
@@ -385,12 +489,12 @@ function _julia_code!(p, x::ResolvedPublish)
             !_julia_has_array(p.prototypes[source]) && return :($target = $value)
             return :($target = _julia_store!(nothing,$value))
         end
-        return :($target = _julia_store!($(_julia_bank!(p,dest,false)),$value))
+        return :($target = $(_julia_store_expr(p, _julia_bank!(p,dest,false), value)))
     end
     slots, rotations = _julia_writes!(p,x.destinations,x.sources)
     values = map(x.sources,slots) do source,slot
         value = _julia_value(p,source)
-        isnothing(slot) && !_julia_has_array(p.prototypes[source]) ? value : :(_julia_store!($slot,$value))
+        isnothing(slot) && !_julia_has_array(p.prototypes[source]) ? value : _julia_store_expr(p, slot, value)
     end
     lhs = Expr(:tuple,(_julia_value(p,n) for n in x.destinations)...)
     Expr(:block,:($lhs = $(Expr(:tuple,values...))),rotations...)
@@ -558,6 +662,12 @@ end
     results = [:(_julia_store!(destinations[$i],values[$i])) for i in 1:N]
     Expr(:block,checks...,Expr(:tuple,results...))
 end
+# With declared data, a result that holds a data array returns that array.
+@generated function _julia_outputs!(layouts::NTuple{N,Any}, destinations, values, leaves) where N
+    checks = [:(_julia_check(layouts[$i],values[$i],false,leaves)) for i in 1:N]
+    results = [:(_julia_store!(destinations[$i],values[$i],leaves)) for i in 1:N]
+    Expr(:block,checks...,Expr(:tuple,results...))
+end
 
 # Flatten straight-line regions, preserving the scopes of loops and branches.
 function _julia_compact(x)
@@ -591,19 +701,44 @@ function _julia_assigned!(seen, nested, x, inner=false)
 end
 
 """
-    prepare_julia(program::ResolvedMethod, prototypes; gradient=nothing)
+    prepare_julia(program::ResolvedMethod, prototypes; gradient=nothing, data=())
 
 Compile a resolved schedule and allocate workspace-owned storage. `prototypes`
 is a named tuple of fixed-shape arrays, dense real Cholesky factorizations,
 isbits scalars and (possibly nested) tuples. Preparation never invokes the gradient.
 Set `gradient` to the joint black-box binding's name to supply its callable at
 execution time. Each concurrent caller needs its own preparation.
+
+`data` names entry inputs that stay the same for every call of a run, such as
+the model's data record, as in `jax_source(program; data)`. Their arrays may
+have other axes than their prototypes, so one preparation serves every dataset
+of the model: the entry checks their element types, dimensions and record
+structure, not their axes. The driver borrows these arrays wherever it would
+copy them into its own storage, so a quantity that copies, reads a field of or
+builds a record from them holds the current dataset's arrays, also when the
+record mixes them with per-call values. Kernel bindings receive them as they
+are. An array the method computes from them in its own updates keeps the
+shape of its prototype; compute such arrays inside a kernel binding instead.
+The method may not assign a declared input.
 """
-function prepare_julia(program::ResolvedMethod, prototypes::NamedTuple; gradient::Union{Symbol,Nothing}=nothing)
+function prepare_julia(program::ResolvedMethod, prototypes::NamedTuple; gradient::Union{Symbol,Nothing}=nothing,
+        data=())
+    data = data isa Symbol ? (data,) : Tuple(data)
+    for name in data
+        name in program.inputs || throw(ArgumentError(
+            "data input $name is not an entry input; declare among $(program.inputs)"))
+    end
     isempty(program.graph.implicit) || (prototypes = merge((; program.graph.implicit...), prototypes))
     prototypes = merge(prototypes, (; (n => false for n in program.cache_flags)...))
     p = _JuliaPlan(_resolved_storage_graph(program),prototypes,gradient)
+    isempty(data) || (p.data_leaves = _julia_fresh!(p.used, :data_leaves))
     body = _julia_code!(p, program.body)
+    written = Set{Symbol}()
+    _julia_assigned!(written, written, body)
+    for name in data
+        _julia_value(p, name) in written && throw(ArgumentError(
+            "data input $name is assigned by the method; data stays the same for every call of a run"))
+    end
     setup = Expr[]
     input_loads = Expr[]
     sources = Expr[]
@@ -623,7 +758,11 @@ function prepare_julia(program::ResolvedMethod, prototypes::NamedTuple; gradient
         arg = :(args[$i])
         push!(setup, :(_julia_check(ws.inputs[$i], $arg, false)))
         if name in live_entry
-            if name in p.kernel_inputs
+            # A data input's arrays become the leaves the driver borrows, so
+            # they take their bank's concrete types also when no kernel reads them.
+            if name in data && _julia_has_array(prototypes[name])
+                push!(input_loads, :($value = _julia_data_argument!($(_julia_bank!(p, name, false)), $arg)))
+            elseif name in p.kernel_inputs
                 bank = _julia_bank!(p, name, false)
                 push!(input_loads, :($value = _julia_argument!($bank, $arg)))
             else
@@ -644,6 +783,10 @@ function prepare_julia(program::ResolvedMethod, prototypes::NamedTuple; gradient
                 throw(ArgumentError("Julia transition destinations must be disjoint from inputs and one another"))))
         end
     end
+    if !isempty(data)
+        live_data = [_julia_value(p, n) for n in program.inputs if n in data && n in live_entry]
+        push!(input_loads, :(local $(p.data_leaves) = _julia_data_leaves(($(live_data...),))))
+    end
     keys_by_pos = Tuple(sort!(collect(keys(p.locals));by=k->p.locals[k]))
     loadbank = [:(local $k = ws.banks.$k) for k in keys_by_pos]
     validator = :(function (ws,out,args)
@@ -658,13 +801,14 @@ function prepare_julia(program::ResolvedMethod, prototypes::NamedTuple; gradient
         $(loadbank...)
         $(input_loads...)
         $body
-        return _julia_outputs!(ws.outputs,out,($(results...),))
+        return $(isempty(data) ? :(_julia_outputs!(ws.outputs,out,($(results...),))) :
+            :(_julia_outputs!(ws.outputs,out,($(results...),),$(p.data_leaves))))
     end)
     f = RuntimeGeneratedFunctions.@RuntimeGeneratedFunction(_julia_compact(driver))
     validate = RuntimeGeneratedFunctions.@RuntimeGeneratedFunction(validator)
-    layouts(names) = map(n -> _julia_layout(prototypes[n]), names)
+    layouts(names) = map(n -> n in data ? _julia_data_layout(prototypes[n]) : _julia_layout(prototypes[n]), names)
     JuliaWorkspace(f,NamedTuple{keys_by_pos}(Tuple(p.banks)),NamedTuple{Tuple(p.kernel_names)}(Tuple(p.kernels)),
-        layouts(program.inputs),layouts(program.outputs),Tuple(p.oracle_frames),validate)
+        layouts(program.inputs),map(n -> _julia_layout(prototypes[n]), program.outputs),Tuple(p.oracle_frames),validate)
 end
 
 """

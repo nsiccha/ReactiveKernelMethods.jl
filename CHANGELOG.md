@@ -9,6 +9,25 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.55
+
+- `prepare_julia(program, prototypes; data = (...))` and
+  `prepare_julia(sampler; data = (...))` name entry inputs that stay the same
+  for every call of a run, such as the model's data record, as
+  `jax_source(...; data)` does. One native preparation then serves every
+  dataset of the model: each call may pass another dataset's values of the
+  same element types, dimensions and record structure, with other array
+  lengths. The driver borrows the data's arrays wherever it would copy them
+  into its own storage, so a copy, a field read or a record of them (also one
+  that mixes them with per-call values, such as PreWarmupHMC's frame control
+  `(; control, ..., data)`) holds the current dataset's arrays, and a result
+  that holds one returns it. Kernel bindings receive them as they are. An
+  array the method computes from them in its own updates keeps its
+  prototype's shape and raises `DimensionMismatch` for another one; compute
+  such arrays inside a kernel binding. Without `data` the entry is as before.
+  Before, another dataset's lengths raised `DimensionMismatch("Julia
+  transition array axes")`, so each dataset needed its own preparation.
+
 ## 0.1.54
 
 - `wasm_sources` writes a float vector of `inputs.mjs` and `meta.mjs` as
