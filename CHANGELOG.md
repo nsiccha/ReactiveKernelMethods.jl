@@ -20,6 +20,8 @@ this file. An entry that breaks something a dependant relies on says
   65,526 or more failed to parse in Chrome and Node alike (V8 takes at most
   65,525 arguments). The values are the same, bit for bit.
 
+## 0.1.53
+
 - `jax_source(program; data = (...))` and `jax_source(sampler; data = (...))`
   name entry inputs that stay the same for every call of a run: sizes,
   capacities, settings, the model's data. The module then exports
