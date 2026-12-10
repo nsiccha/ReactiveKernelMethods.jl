@@ -3,7 +3,8 @@
 #
 #   resumable_c(entries; prefix = "rkr", aux = "b_", barrier = nothing) -> (; header, source)
 #
-# `entries` are ReactiveKernels `CppEntry`s (record ABI) or their C++ sources. The driver is written from each
+# `entries` are ReactiveKernels `CppEntry`s (record ABI), their C++ sources, or `(; header)` records holding an
+# entry's C header (`ReactiveKernels.cpp_header`, as saved beside a build). The driver is written from each
 # entry's C header (`ReactiveKernels.cpp_header`) alone; it holds no sampler arithmetic, decides no count, phase or
 # number, and calls nothing but the entries.
 #
@@ -17,7 +18,9 @@
 # Memory. The driver struct `<prefix>_driver` is the caller's: the driver keeps no global or static state, and frees
 # what it allocated in `<prefix>_free`. Each entry writes into output buffers the driver owns, in one of several sets
 # whose capacities it grows on the entry's own short-buffer status: on status 6 it asks the entry for the sizes
-# (null buffers of capacity zero, an evaluation of its own) and calls it again. Arrays the caller puts into the
+# (null buffers of capacity zero, an evaluation of its own) and calls it again. The first call of an entry asks for the
+# sizes first, and no call passes a null buffer: ReactiveKernels reads a null output of capacity zero as a size query,
+# which returns 0 having written nothing. Arrays the caller puts into the
 # record (settings, seeds, the model's data, starting points) stay the caller's and must outlive the calls that
 # read them. Each entry has its own ReactiveKernels workspace.
 #
@@ -78,8 +81,8 @@ end
 
 # The entry's name, its input fields and its output fields: name => (kind, C type, member path)
 function _rkr_entry(source_or_entry)
-    source = source_or_entry isa AbstractString ? source_or_entry : source_or_entry.source
-    header = ReactiveKernels.cpp_header(source)
+    header = source_or_entry isa NamedTuple ? String(source_or_entry.header) :
+             ReactiveKernels.cpp_header(source_or_entry isa AbstractString ? source_or_entry : source_or_entry.source)
     m = match(r"int (\w+)\(const (\w+)_inputs\* rk_inputs, \2_outputs\* rk_outputs\);", header)
     (m === nothing || m[1] != m[2]) && error("no record-ABI entry declaration in the header")
     name = m[1]
@@ -213,10 +216,12 @@ function resumable_c(entries; prefix::AbstractString = "rkr", aux::AbstractStrin
         push!(c, "static int $(p)_$(n)_grow($(p)_entry_$(n) *e, int64_t set, const int64_t *need) {",
               "  $T *o = &e->out[set];")
         na == 0 && push!(c, "  (void)o; (void)need;")
+        # never a NULL buffer: a NULL output of capacity zero is ReactiveKernels' size query, which writes nothing
         for (j, (m, k, path)) in enumerate(arrays)
-            push!(c, "  if (o->$path.capacity < need[$(j-1)]) {",
-                  "    void *b = realloc(o->$path.data, (size_t)(need[$(j-1)] > 0 ? need[$(j-1)] : 1) * sizeof($(k[2])));",
-                  "    if (b == NULL) return 5;", "    o->$path.data = ($(k[2]) *)b;", "    o->$path.capacity = need[$(j-1)];",
+            push!(c, "  if (o->$path.data == NULL || o->$path.capacity < need[$(j-1)]) {",
+                  "    int64_t n = need[$(j-1)] > 0 ? need[$(j-1)] : 1;",
+                  "    void *b = realloc(o->$path.data, (size_t)n * sizeof($(k[2])));",
+                  "    if (b == NULL) return 5;", "    o->$path.data = ($(k[2]) *)b;", "    o->$path.capacity = n;",
                   "  }")
         end
         push!(c, "  return 0;", "}")
@@ -248,21 +253,28 @@ function resumable_c(entries; prefix::AbstractString = "rkr", aux::AbstractStrin
                 _rkr_copy_record!(c, structs, k[2], rt, "in.$f", src, "  ")
             end
         end
-        push!(c, "  if (e->workspace == NULL) e->workspace = $(n)_workspace_new();",
+        push!(c, "  if (e->workspace == NULL) e->workspace = $(n)_workspace_new();", "  if (e->workspace == NULL) return 5;",
               "  if (set < 0) {", "    set = 0;", "    while (set == e->committed || set == e->written) ++set;", "  }",
-              "  int status = $(p)_$(n)_sets(e, set + 1);", "  if (status) return status;",
-              na > 0 ? "  if (e->sizes != NULL && (status = $(p)_$(n)_grow(e, set, e->sizes)) != 0) return status;" : "",
-              "  $T *o = &e->out[set];", "  status = $(n)_ws(e->workspace, &in, o);")
+              "  int status = 0;")
         if na > 0
-            push!(c, "  if (status == 6) {", "    $T q;", "    memset(&q, 0, sizeof q);",
-                  "    status = $(n)_ws(e->workspace, &in, &q);", "    if (status) return status;",
-                  "    if (e->sizes == NULL && (e->sizes = (int64_t *)calloc($na, sizeof(int64_t))) == NULL) return 5;")
+            # the size query (ReactiveKernels' null buffers of capacity zero: an evaluation that writes only lengths)
+            push!(c, "  int64_t got[$na];")
+            query = String["    $T q;", "    memset(&q, 0, sizeof q);",
+                           "    status = $(n)_ws(e->workspace, &in, &q);", "    if (status) return status;",
+                           "    if (e->sizes == NULL && (e->sizes = (int64_t *)calloc($na, sizeof(int64_t))) == NULL) return 5;"]
             for (j, (m, k, path)) in enumerate(arrays)
                 size = k[1] === :vector ? "q.$path.length" : "q.$path.rows * q.$path.cols"
-                push!(c, "    if (e->sizes[$(j-1)] < $size) e->sizes[$(j-1)] = $size;")
+                push!(query, "    got[$(j-1)] = $size;", "    if (e->sizes[$(j-1)] < got[$(j-1)]) e->sizes[$(j-1)] = got[$(j-1)];")
             end
-            push!(c, "    status = $(p)_$(n)_grow(e, set, e->sizes);", "    if (status) return status;",
-                  "    status = $(n)_ws(e->workspace, &in, o);", "  }")
+            push!(c, "  (void)got;", "  if (e->sizes == NULL) {", query..., "  }")
+        end
+        push!(c, "  status = $(p)_$(n)_sets(e, set + 1);", "  if (status) return status;",
+              na > 0 ? "  if ((status = $(p)_$(n)_grow(e, set, e->sizes)) != 0) return status;" : "",
+              "  $T *o = &e->out[set];", "  status = $(n)_ws(e->workspace, &in, o);")
+        if na > 0
+            # short buffers (an output grew since the sizes were known): ask again, grow, call again
+            push!(c, "  if (status == 6) {", query..., "    status = $(p)_$(n)_grow(e, set, e->sizes);",
+                  "    if (status) return status;", "    status = $(n)_ws(e->workspace, &in, o);", "  }")
         end
         push!(c, "  if (status) return status;")
         for (m, k, path) in e.outputs
