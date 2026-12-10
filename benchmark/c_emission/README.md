@@ -285,6 +285,188 @@ nested experiment as a production initializer.
    user's choice. EpiNow2:rk owns its R adapter. Publishing private generated
    source is not authorized. The parent acceptance remains open.
 
+## Resumable plain-C driver (`resumable_c.jl`)
+
+`resumable_c(entries; prefix, aux, barrier)` writes a driver in plain C for
+several record-ABI entries emitted together. It works from the entries' C
+headers alone. It is the C counterpart of `runResumable`, for a host such as
+an R package's `.Call` that drives a run one call at a time. It returns
+ReactiveKernels' status codes and never aborts. It keeps no global state. A
+failed call leaves the caller's record as it was, so the caller can resume or
+stop. It holds no sampler arithmetic: every number comes from the entries.
+The comment at the top of the file is the contract: the record, memory,
+failure and the functions.
+
+PreWarmupHMC's entries use it twice:
+
+- `rkr_first` over `first_start`, `first_step` and `first_points`.
+  `rkr_first_run(d, rkr_first_first_step, stop, each, ctx, &calls)` steps the
+  first stage until `finished`, and `stop` can end it between calls.
+- `rkr_online` over `online_inputs`, `online_start`, `online_group`,
+  `online_absorb` and `online_coordinate`, with
+  `barrier = (; group = :online_group, absorb = :online_absorb, coordinate = :online_coordinate)`.
+  `rkr_online_barrier(d, masks, groups, chains)` runs one barrier of a grouped
+  warm-up, all or nothing.
+
+### Evidence: EpiNow2's R-port model, 10 December 2026
+
+These are deterministic emission and ABI checks only. No chain ran to its end
+and no fit ran (todo `15frl60`). The scripts, the run's log and the
+`SHA256SUMS` are in one KB upload:
+`/home/niko/.local/state/kb-agents/uploads/27073855570ffc4024c94fc2420ac3cb4e7005986c793db8e15c1ae56f53c2d2.txt`.
+They are also in the private work directory
+`~/scratch/kb-agent-artifacts/ReactiveKernelMethods-c-sampler/groups-20261210/cdriver/`
+on gordito. The emitted C stays private.
+
+**Inputs:**
+
+- **Model:** EpiNow2 `d20b8d5a` (`inst/dev/rk/generated/primary.jl` last
+  changed in `ae12be83`), program `epinow2` bound to the reference group
+  `od_halfnormal_matern32`. It has d = 12, and its cell `eta` is declared
+  `coupled = true`. The model's `data` record (98 fields, 23 of them derived)
+  is an entry input.
+- **Packages:** PreWarmupHMC 0.1.9 (`e74be64`), RKM 0.1.55 with this branch,
+  RK 0.1.619 (`a3c38e586`) and RKPPL 0.1.395.
+- **Toolchain:** static Enzyme plugin `528cc75e`, clang and opt 21.1.8,
+  llvm-cbe `c99405ea`, and R 4.5.2's `R CMD SHLIB` with gcc 15.2.0.
+- **Host:** gordito, Linux x86_64.
+
+**Build.** The eight entries were emitted from case A8's preparation into one
+C++ translation unit with `cpp_source(...; runtime = :portable)`. `export.py`
+turned that into C. `resumable_c` wrote the two drivers, `vendor.py` vendored
+them, and `R CMD SHLIB` built the library.
+
+- The library needs only `libc.so.6`. It defines no C++ symbol, and its
+  undefined symbols are libc's allocator and libm's functions.
+- gcc printed one note, an ABI note about 128-byte alignment in an llvm-cbe
+  helper. There were no warnings.
+- Windows is not covered: RK snag `vendored-c-llp64-151db65a`.
+
+| File | Bytes | Lines |
+| --- | --- | --- |
+| C++ of the 8 entries (`rk_sampler.cpp`) | 9,566,797 | 107,456 |
+| C (`rk_sampler_kernel.c`) | 57,800,477 | 1,000,920 |
+| its header | 161,706 | |
+| `rkr_online_driver.c` / `.h` | 200,364 / 129,798 | |
+| `rkr_first_driver.c` / `.h` | 69,307 / 44,569 | |
+| shared library (`-O2`) | 26,559,568 | |
+| the model's own `src/rk_kernel.c`, for comparison | 17,148,931 | 366,708 |
+
+**Size against source.**
+
+- The C++ is in proportion. Lines per entry: `first_start` 11,516,
+  `first_step` 21,923, `first_points` 688, `online_inputs` 1,899,
+  `online_start` 11,916, `online_group` 21,192, `online_absorb` 2,891 and
+  `online_coordinate` 35,428. For comparison, the FlatPPL browser module
+  (RK 0.1.591) has `online_start` 12,043 and `online_step` 37,854.
+- The C is not in proportion. Enzyme's reverse-mode code is 82% of it
+  (47,231,254 B). The model's gradient appears five times, about 9.4 MB each,
+  once in every entry that evaluates the model, because entries share a
+  translation unit but no code. That is RK snag `cpp-entries-in-o-9d548cce`.
+
+**Times.** These are on gordito at load about 36 on 32 CPUs, with one CPU.
+The first call of each includes compiling.
+
+- Preparing case A8's native entries took 1,006 s, and its first-stage
+  entries 182 s.
+- C++ emission per entry: `first_start` 136 s, `first_step` 97 s,
+  `first_points` 0.3 s, `online_inputs` 10 s, `online_start` 21 s,
+  `online_group` 90 s, `online_absorb` 3 s and `online_coordinate` 186 s.
+- Export took 88 s and `R CMD SHLIB` 194 s.
+
+**Per-call parity with native, from native states.** One binary served four
+cases. Each case was compared with native entries prepared for it:
+
+- **A:** PreWarmupHMC's defaults for the model (`default_settings`: target
+  0.95 for the coupled cell, `max_depth` 10).
+- **B:** target 0.9, `max_depth` 8, segment 3, 32 rounds a batch, cap 2000 and
+  window 4000.
+- Each at 8 chains (two groups of 4) and at 1 chain.
+
+Per case the C was called from native's inputs for:
+
+- `first_start`, then every `first_step` call (64 rounds each) to the first
+  stage's end, then `first_points`;
+- `online_inputs` and `online_start`;
+- every `online_coordinate`, `online_group` and `online_absorb` call of the
+  first 40 barriers of a native grouped run.
+
+| | A8 | A1 | B8 | B1 |
+| --- | --- | --- | --- | --- |
+| statuses, counts, flags, lengths | all match except `online_group` | all match except `online_group` | all match | all match |
+| `online_group` calls with another leapfrog count | 20 of 78 | 8 of 39 | 0 of 78 | 0 of 39 |
+| bitwise in every call | `first_points`, `online_inputs`, `online_absorb` | same | same | same |
+| `online_coordinate` calls bitwise | 34 of 40 | 36 of 40 | 33 of 40 | 37 of 40 |
+| worst relative float difference, `online_coordinate` | 5.3e-6 (`PR`) | ≤ 1e-12 | 1.5e-12 | ≤ 1e-12 |
+| worst relative float difference, `online_group` with equal counts | | | 2.9e-6 (`NGX`) | 2.5e-7 (`GX`) |
+| worst relative float difference, `first_step` | 1.0e-11 (`W`) | 1.1e-5 (`shift`) | 1.0e-11 | 1.1e-5 |
+
+**Why the C differs from native.** The model evaluates nearly, not exactly,
+alike. At the 320 points the A8 run visited, the C's log density differs from
+native by at most 4.6e-15 relative and its gradient by at most 2.4e-13.
+199 of 320 log densities and 855 of 3,840 gradient entries are bitwise equal.
+The emitted C calls glibc's `exp`, `log`, `log1p`, `expm1`, `pow`, `erfc`,
+`lgamma`, `tgamma` and `tan`, where native calls Julia's own. Libm as the
+cause is a reading of the symbols, not isolated further.
+
+These last-bit differences grow along a call:
+
+- **Group counts:** `cdriver/sensitivity.jl` replays native `online_group`
+  from the same inputs with every start position `R`, or every start gradient
+  `G`, moved by one unit in the last place. Native's own counts change about
+  as often as the C build's differ:
+
+  | case | native, `R` +1 ULP | native, `G` +1 ULP | C build | replay (control) |
+  | --- | --- | --- | --- | --- |
+  | A8 | 17 calls, 29 chains | 12 calls, 16 chains | 17 calls, 27 chains | 0 |
+  | A1 | 5, 5 | 2, 2 | 7, 7 | 0 |
+  | B8 | 0 | 0 | 0 | 0 |
+
+- **First stage at 1 lane:** one `first_step` call from the same state, with
+  more and more rounds. Statuses and counts are equal throughout.
+
+  | rounds | 1 | 2 | 8 | 16 | 32 | 64 |
+  | --- | --- | --- | --- | --- | --- | --- |
+  | `W` relative difference | 0 (bitwise) | 3e-14 | 5e-14 | 7e-13 | 2e-9 | 3e-6 |
+
+  Moving native's input `W` by 1 ULP changes its 64-round output by only
+  2e-14. So this is not sensitivity to the start state. It is the
+  per-evaluation difference accumulating over the rounds.
+
+So floats match within 1e-12 only for short calls. Matching them in long
+calls would need the same libm on both sides.
+
+**Refusals.** Each refusal below left every output buffer unchanged.
+
+- Status 1 (input shape):
+  - `online_coordinate` and `first_step` with 7 seeds for 8 chains or lanes;
+  - `online_group` with 9 seeds.
+- Status 3: `online_absorb` with a part of d − 1 rows.
+- Status 2: `online_start` with d + 1 coordinates.
+- Status 6 (output capacity): a short `kept_X` (`online_coordinate`), `NX`
+  (`online_group`), `W` (`first_step`) and `WX` (`online_start`).
+- Not refused: `online_group` with 7 seeds for 8 chains returns 0 and runs a
+  7-chain group, where native refuses. The group kernel takes its chain count
+  from `length(seeds)` (PreWarmupHMC snag `online-group-see-9b64ca70`). Every
+  read stays in bounds.
+
+**Drivers.** They ran in a child process, against the same entries called
+directly, bit for bit.
+
+- `rkr_online`: `online_start`, `online_coordinate`, then 6 barriers at two
+  groups, all equal.
+  - A grouping that is not a partition returns 1, and the record is
+    unchanged.
+  - 7 seeds return 3 at the absorb, and the record is unchanged.
+  - A barrier after either refusal equals the direct one.
+- `rkr_first` at 2 rounds a call: `rkr_first_run` stopped by its `stop`
+  callback after 3 calls, then resumed for 2, equals 5 direct `first_step`
+  calls. `first_points` equals the direct call.
+
+Before commit `34f8c84` the driver's first call of an entry passed null
+buffers of capacity 0. ReactiveKernels reads those as a size query, so the
+entry returned 0 having written nothing.
+
 ## Running the checks
 
 1. Resolve an environment that develops this checkout with the RK revision
