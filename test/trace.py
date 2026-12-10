@@ -1,6 +1,6 @@
 """Host-only trace-reader regressions; no model export or JAX execution needed.
 
-Run with: kb-jax-python -B test/trace.py
+Run with: python3 -B test/trace.py
 """
 import sys
 

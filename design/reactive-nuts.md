@@ -3,58 +3,8 @@
 Revision 3, 2026-11-20. The construction and execution interfaces below
 describe the integrated candidate. Section 6 gives its acceptance criteria.
 
-## 0. Authority, goal and scope
-
-The user picked, on decision `0d83rcl` (2026-11-19 23:58): *"Build the
-formulation and both emissions, proven against BlackJAX and DynamicHMC and
-benchmarked; switch no method yet"*. Their comment, verbatim:
-
-> GO. Parallelize as much agentic and compute work as possible. I think another
-> follow up will be the ability to "somehow generally precompile" this, such
-> that eg whmc could at some point include our new reactive NUTS, and it would
-> only have to "pay" for the switched out gradient, not for "everthing else".
-> You may need to recruit several frontier agents to come up with a good,
-> general solution. The eventual goal would be to add more samplers through
-> this method, eg MH, Riemannian HMC (as prototyped initially in RHMC and RK
-> IIRC), and more. With the eventual pay off being that we'll be able to emit
-> Jax and base Julia code/algorithms (that hopefully eventually will maybe be
-> compatible with Reactant).
-
-Earlier wording that shaped this design (feedback #2 on `0d83rcl`, and the
-user's message of 2026-11-19 23:38): NUTS formulated "in the reactive RKM way"
-and transpiled "down to a jax kernel that's equivalent to the BlackJax Kernel";
-"One Reactive NUTS formulation, two emissions: JAX NUTS (like Blackjax meets
-DHMC meets WHMC) and 'most efficient Julia NUTS'", the latter something "that
-doesn't allocate, doesn't do more work than needed, that's fully compatible
-with WHMC, and handily beats DHMC and AHMC".
-
-**In scope (four increments).**
-
-1. A while-loop instruction and an emission-time validity resolver in RKM.
-2. NUTS as a reactive method.
-3. Its JAX emission, proven against BlackJAX.
-4. Its Julia emission, proven against DynamicHMC and benchmarked.
-
-**Not in scope now** (each is a later decision of the user's): switching any
-RKM method to the new kernels; WarmupHMC's tuners as reactive methods; the
-general precompile mechanism; wiring the kernel into WarmupHMC (public, while
-this repository is private); more samplers; Reactant.
-
-**Constraints.**
-
-- Keep reactive automatic invalidation (guiding point `rkm-fresh-start`). Do
-  not route the hot loop around the reactive layer; compile the layer away.
-- Nothing from `backup/2026-11-15/` is revived. Its receipts are reference
-  numbers only.
-- No Reactant target and no Reactant-specific lowering
-  (`reactant-pause`, `reactant-default-lowering`). The default Julia lowering
-  should be code Reactant could later handle: fixed shapes, explicit state, no
-  recursion.
-- AdvancedHMC may be loaded in a scratch benchmark environment as a comparator
-  only (decision `00qayzt`). Every other TuringLang package stays out.
-- The design must generalise: Metropolis–Hastings and Riemannian HMC are the
-  named next samplers. Nothing here may be NUTS-specific in the method
-  language, the resolver or the emitters.
+This is a historical design note for the November 2026 compiler restart.
+Current APIs and limitations are documented in the README and source docstrings.
 
 ## 1. Package responsibilities and starting point
 
@@ -89,8 +39,8 @@ recipe's operations run unconditionally and `select_n` picks the result. With
 chains batched, a gradient read through the baseline emitter would therefore be
 computed on every read, valid or not.
 
-Earlier measurement of the same lever natively (brief `v3reac` of
-ReactiveKernels:hmc, 2026-08-26, 8-dimensional Gaussian, trivial gradient):
+Earlier measurement of the same lever natively (2026-08-26,
+8-dimensional Gaussian, trivial gradient):
 run-time reactive NUTS about 0.49 million gradient evaluations per second;
 the same sampler with its leaf compiled to a straight-line schedule about
 2.70 million; AdvancedHMC about 1.13 million; DynamicHMC about 0.96 million.
@@ -358,7 +308,7 @@ A per-target binding with three modes:
   gives p = L⁻ᵀ z for standard normal z; a diagonal A uses z / √A. Following this exactly is what makes
   draw-for-draw equality possible. A kernel assembled by hand from BlackJAX's
   own parts already reproduced `blackjax.nuts.build_kernel()` on one key
-  (the sweep script in the evidence bundle of brief `8mv7po`).
+  (historical sweep; its full evidence bundle is not distributed here).
 - **Injected.** The caller passes the momentum, the direction bits and one
   uniform per choice. Used to compare interpreter, JAX and Julia on identical
   numbers, and for the DynamicHMC replay.
@@ -427,46 +377,11 @@ Notes:
 - Equality with the references is exact for discrete outcomes. For positions
   report whether it is bitwise; if a rounding difference appears, find the
   arithmetic-order cause before accepting a tolerance.
-- The speed claim told to the user: about a factor of two over DynamicHMC and
+- The historical performance target: about a factor of two over DynamicHMC and
   AdvancedHMC when the gradient is trivial (earlier receipts: 1.42 and 1.33
   million gradient evaluations per second against 2.27 for the earlier RK
   sampler and 2.65 for NUTS.jl on the AR(1) test); parity in gradient count
   when the gradient dominates.
-- Stopping-rule behaviour on the Stan looping test is in brief `8mv7po`.
-
-## 7. Work packages
-
-Ready now, independent of each other and of the design review:
-
-- **A. BlackJAX parity harness** (`test/`, Python): reference outputs of
-  `blackjax.nuts.build_kernel()` for a fixed set of keys, targets, step sizes
-  and metrics (all `NUTSInfo` fields), the key-discipline helper of 4.6, and a
-  tool that counts gradient evaluations and `select`s in a compiled function.
-- **B. DynamicHMC replay harness** (`test/`, Julia): the recording target
-  wrapper, runs of `sample_tree` with given `p` and `directions`, stored leaf
-  sequences and statistics, and `leaf_weights!` reference values.
-- **C. Benchmark harness** (scratch environment with DynamicHMC and
-  AdvancedHMC, never a dependency): the two trivial-gradient targets and the
-  panel, same gradient function for every sampler, gradient evaluations per
-  second and allocations, baseline numbers for the two comparators.
-
-After the design review:
-
-- **D. Resolver and `While`** (sections 2 and 3). Critical path.
-- **E. NUTS formulation** (section 4) on the interpreter. Needs only `While`
-  from D.
-- **F. JAX emitter** and **G. Julia emitter** over the resolved program
-  (section 3.2). Parallel to each other once 3.2 is frozen.
-
-Design review in parallel with A to C, by independent reviewers:
-
-1. the resolver's rules and the resolved program: soundness, and whether they
-   carry Metropolis–Hastings and Riemannian HMC (an implicit integrator is a
-   fixed-point `While`; a position-dependent metric is a quantity derived from
-   `q`);
-2. the Julia emission: buffer discipline, the gradient boundary, what the
-   later precompile work will need from it;
-3. the JAX emission: batched control flow, what stays cheap under `vmap`.
 
 ## 8. Choices in the integrated implementation
 
@@ -480,10 +395,7 @@ Float32 or Float64 scalar kernels, and optional leaf recording. Position,
 cached target values, controls, step size and inverse mass are entry values.
 The compilation mechanism for future samplers remains a separate decision.
 
-## 9. Sources read for this draft
+## 9. Reference versions
 
-- BlackJAX 1.7.1 and NumPyro 0.22.0 as installed in `kb-jax-cuda-python` on
-  gordito; DynamicHMC 3.6.0 in gordito's Julia depot; WarmupHMC `912e1ec`.
-- Briefs `pxc2m8`, `cfmb5o`, `8mv7po` of this lane; brief `v3reac` of
-  ReactiveKernels:hmc; receipt
-  `backup/2026-11-15/benchmark/receipts/nuts-g7-v1.toml`.
+BlackJAX 1.7.1, NumPyro 0.22.0, DynamicHMC 3.6.0 and WarmupHMC `912e1ec`.
+See the repository's third-party notices for licenses and attribution.

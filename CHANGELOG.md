@@ -1,7 +1,7 @@
 # Changelog
 
 All notable changes to ReactiveKernelMethods.jl are documented here, newest
-first. The nested packages under `packages/` keep their own versions.
+first. Historical entries also cover the retired nested packages.
 
 Every landing that adds or changes public API (an export, a macro, a keyword,
 a method, or documented behaviour a dependant can rely on) bumps the patch
@@ -29,6 +29,8 @@ this file. An entry that breaks something a dependant relies on says
   environments.
 
 ## 0.1.55
+
+- Prepare the public distribution: MIT license and third-party notices, a public dependency installation recipe, portable documentation commands, and removal of the retired compiler and study-specific launcher from the current tree. The retired source remains in git history; the documentation retains its historical authoring fixture.
 
 - `prepare_julia(program, prototypes; data = (...))` and
   `prepare_julia(sampler; data = (...))` name entry inputs that stay the same
@@ -644,8 +646,8 @@ this file. An entry that breaks something a dependant relies on says
 - Bind native WarmupHMC and JAX BlackJAX NUTS without translating their samplers.
 - Retain separate warm-up and sampling divergence totals through centring-frame changes.
 - Report standalone Python sampling through Treebars, including transition counts inside JIT and separate compilation/sampling phases.
-- Add `centering_kernels` over public BRM cell metadata and `brm_centering_kernels` through an optional BRM extension. The exact synthetic panel meets its CUDA mixing criterion with eight centering windows, the driver's default, and not with four; the full Cs137 model's emitted map and density agree with the native checkpoint on CUDA (`generated/panel/verification.md`).
-- Earlier versions below describe the archived package; its nested packages now live under `backup/2026-11-15/packages/`.
+- Add `centering_kernels` over public BRM cell metadata and `brm_centering_kernels` through an optional BRM extension. The exact synthetic panel meets its CUDA mixing criterion with eight centering windows, the driver's default, and not with four. See `generated/panel/verification.md` for the synthetic-panel evidence.
+- Earlier versions below describe the archived package; its nested packages remain in repository history under `backup/2026-11-15/packages/`.
 
 ## 0.1.0
 

@@ -1,33 +1,7 @@
 # WarmupHMC's warm-up as an RKM method, emitted to JAX
 
-Revision 1, 2026-11-21. Work row: todo `11e0n2n`.
-
-## 0. Authority and scope
-
-The user approved the feature on brief `218cm6` (feedback #6, 2026-11-21):
-"go. make sure it lands." The feature, in that brief's words: "WarmupHMC's
-warm-up authored as RKM methods and emitted to JAX: evaluation-budget windows,
-the reflected metric, its step-size search, online leaf scoring and WarmupHMC's
-NUTS, with parity tests against native WarmupHMC". The user's notes on the
-same brief bound the first build:
-
-- fixed 100-transition windows are "very different and very bad" (#1);
-- the diagonal metric is "okay for now" (#2);
-- the retained-draw centring evidence is to be fixed "long term (don't wait
-  for it)" (#3);
-- "would be good to use a nuts that exposes intermediate positions" (#4);
-- "we need Pathfinder" (#5).
-
-Later direction (brief `5emmol`, feedback #1): the lockstep "excess" is
-prototyped in JAX by Portfolio:vortest first; it is not part of this build.
-Per-lane windows inside a lockstep batch are. Portfolio:vortest also requires
-models with no centring cells (inbox 2026-11-21 08:31): the method must run
-like WarmupHMC with `nonlinear_adapt=false`.
-
-Guiding points in force: `rkm-fresh-start` (translate WarmupHMC's methods,
-reactive invalidation, native Julia and JAX emission) and
-`mathematical-sampler-source` (samplers as readable Julia equations and
-control flow, compiled by RK and RKM).
+Historical design note, 21 November 2026. Current APIs are documented in the
+README. This note maps the authored warm-up to its reference implementation.
 
 ## 1. The algorithm being translated
 
@@ -67,7 +41,7 @@ Per chain, after initialization:
 
 Not translated in this build, and stated as such in `reactivekernelmethods-use`:
 the `:pathfinder` and `:adaptive` (Householder) metric candidates (diagonal
-only, #2), opt-in step-size halving (`divergence_tolerance`, off by default),
+only), opt-in step-size halving (`divergence_tolerance`, off by default),
 `_check_current_point` (a debugging check that raises; JAX cannot raise),
 and progress labels.
 
@@ -140,7 +114,7 @@ uses (`initialize`, `READERS`, `WRITERS`, `begin_quorum`, `round_quorum`,
 
 WarmupHMC's default `init` is Pathfinder from a `Uniform(-2, 2)` start
 (`maxiters=100`). In JAX this is BlackJAX's `blackjax.vi.pathfinder`, run per
-chain before the method (Portfolio:cs runs it on the GPU). The chain starts at
+chain before the method. The chain starts at
 the selected draw, and the diagonal of Pathfinder's covariance gives the first
 metric (`_initial_diagonal_scale`). The method itself also accepts an explicit
 `(position, inverse_mass)` start, like WarmupHMC's `NamedTuple` `init`.
@@ -208,5 +182,5 @@ C. WarmupHMC's completion-quorum details beyond the current lockstep pass
 - Distribution parity against `adaptive_warmup_mcmc(...; init=(; position,
   squared_scale), max_reflections=0, nonlinear_adapt=false)` over seeds:
   windows, restarts, final step size and metric, evaluations, posterior moments.
-- A measured batched GPU run on a BRM fixture (Portfolio:vortest's pretest
+- A measured batched GPU run on a BRM fixture (the synthetic pretest
   model, d = 1,205, no cells).

@@ -29,5 +29,4 @@ makedocs(
     warnonly = false,
 )
 
-# The repository is private, so this site is not deployed. `docs/serve` builds
-# it on a fleet host and serves it through the KB.
+# Deployment is separate from this local documentation build.

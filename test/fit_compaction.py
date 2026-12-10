@@ -1,6 +1,6 @@
 """Synthetic CPU ledger/storage acceptance. No model fits, exports or GPU work.
 
-Run with: kb-jax-python -B -m unittest discover -s test -p 'fit_compaction.py'
+Run with: python3 -B -m unittest discover -s test -p 'fit_compaction.py'
 """
 import sys
 

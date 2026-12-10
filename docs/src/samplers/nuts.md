@@ -37,7 +37,7 @@ comparison("Stop when an endpoint turns back";
 The archived RK method recurses through child subtrees, while the current method grows the binary tree iteratively. Each set bit in the count of preceding leaves represents a completed sibling. `finish_leaf!` walks those bits, merges the pending spans, and saves a checkpoint at the first free level. One checkpoint row per level suffices. The method can also record one row per leaf when `record_leaves=true`.
 
 ```@eval kernels
-files("Archived tree" => "backup/2026-11-15/benchmark/nuts_kernel_authoring_fixture.jl",
+files("Archived tree" => "docs/examples/archived_nuts_kernel.jl",
     "Current checkpoint and leaf layout" => "src/nuts_state.jl"; inline=true)
 ```
 

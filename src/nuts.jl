@@ -1,3 +1,5 @@
+# Reactive formulations of the DynamicHMC and BlackJAX rules. These kernels
+# change their representation and execution; see THIRD_PARTY_NOTICES.md.
 # A doubling grows a subtree from one endpoint and merges its weighted proposal
 # into the trajectory. All endpoint updates use the same phase-point integrator.
 @kernel _nuts_tree(point, left, right, proposal, subtree, trajectory, saved, span,
