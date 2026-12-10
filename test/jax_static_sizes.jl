@@ -60,6 +60,84 @@ end
 @traceable rows_of(cfg) = cfg.n
 @traceable cells_of(cfg) = prod(cfg.modes)
 @traceable framed_rows(fc) = fc.cfg.n
+@traceable framed_fill(fc) = fill(fc.control, fc.cfg.n)
+@traceable wrapped_frame(fc) = (; frame=fc)
+@traceable wrapped_fill(w) = framed_fill(w.frame)
+@traceable changing_size(fc) = zeros(fc.control + fc.cfg.n)
+
+# The fixed size remains available through records of changing state. A
+# record captures the state at construction, including across nested scopes.
+@kernel mixed!(s, cfg, scale) = begin
+    control = scale + 1.0
+    fc = framed(control, cfg)
+    wrapped = wrapped_frame(fc)
+    saved = wrapped
+    control = control + 10.0
+    A = framed_fill(fc)
+    B = wrapped_fill(saved)
+    C = A
+    rounds = 2
+    for i in 1:rounds
+        control = control + 1.0
+        C = framed_fill(fc)
+    end
+    next = framed(control, cfg)
+    D = framed_fill(next)
+    return A, B, C, D, control
+end
+
+@kernel mixed_dynamic!(s, cfg, k) = begin
+    fc = framed(k, cfg)
+    value = changing_size(fc)
+    return value
+end
+
+@kernel mixed_loop!(s, cfg, scale) = begin
+    control = scale
+    n = rows_of(cfg)
+    total = zeros(n)
+    rounds = 3
+    for i in 1:rounds
+        fc = framed(control, cfg)
+        value = framed_fill(fc)
+        total = total .+ value
+        control = control + 1.0
+    end
+    return total, control
+end
+
+# Both arms construct the same record from different state. The join must
+# retain the state selected at construction, before either arm changes it.
+@kernel mixed_branch!(s, cfg, scale) = begin
+    if scale > 0
+        control = scale + 1.0
+        fc = framed(control, cfg)
+        wrapped = wrapped_frame(fc)
+        control = control + 100.0
+    else
+        control = scale - 1.0
+        fc = framed(control, cfg)
+        wrapped = wrapped_frame(fc)
+        control = control - 100.0
+    end
+    A = framed_fill(fc)
+    B = wrapped_fill(wrapped)
+    return A, B, control
+end
+
+ReactiveKernels.@kernel twins(x::Float64, n::Int64) = begin
+    left = fill(x, n)
+    right = fill(2x, n)
+end
+@kernel bundled_branch!(s, n, scale) = begin
+    if scale > 0
+        pair = twins_left(scale, n)
+    else
+        pair = twins_right(scale, n)
+    end
+    return pair
+end
+
 @kernel fixed!(s, k, cfg, scale) = begin
     d = size(s.X0, 1)
     m = k + d
@@ -185,6 +263,38 @@ _variates_py(M::AbstractMatrix) = "[" * join(("[" * join((_variates_py(M[i, j]) 
     @test_throws "length depends on data" jax_source(aliased)
     aliased_source = jax_source(aliased; data=(:k, :cfg))
 
+    mixed = compile_state_transition(S.phase, S.mixed!, (; X0, cfg, scale);
+        hints=(; fc=(; control=scale, cfg), wrapped=(; frame=(; control=scale, cfg)),
+            next=(; control=scale, cfg), A=zeros(3), B=zeros(3), C=zeros(3), D=zeros(3)),
+        outputs=(:A, :B, :C, :D, :control))
+    @test run!(mixed) == (; A=fill(scale + 1, 3), B=fill(scale + 1, 3), C=fill(scale + 1, 3),
+        D=fill(scale + 13, 3), control=scale + 13)
+    @test_throws "length depends on data" jax_source(mixed)
+    mixed_source = jax_source(mixed; data=(:cfg,))
+    mixed_loop = compile_state_transition(S.phase, S.mixed_loop!, (; X0, cfg, scale);
+        hints=(; fc=(; control=scale, cfg), n=3, value=zeros(3), total=zeros(3)),
+        outputs=(:total, :control))
+    @test run!(mixed_loop) == (; total=fill(3scale + 3, 3), control=scale + 3)
+    mixed_loop_source = jax_source(mixed_loop; data=(:cfg,))
+    mixed_branch = compile_state_transition(S.phase, S.mixed_branch!, (; X0, cfg, scale);
+        hints=(; fc=(; control=scale, cfg), wrapped=(; frame=(; control=scale, cfg)),
+            A=zeros(3), B=zeros(3)), outputs=(:A, :B, :control))
+    @test run!(mixed_branch) == (; A=fill(scale + 1, 3), B=fill(scale + 1, 3), control=scale + 101)
+    @test transition!(prepare_julia(mixed_branch)) == run!(mixed_branch)
+    mixed_branch_source = jax_source(mixed_branch; data=(:cfg,))
+    # One method output can bundle several RK result ports. It stays a
+    # materialized tuple, rather than pretending to have one producer port.
+    twins_left = PureKernel(S.twins; have=(:x, :n), want=(:left, :right), types=(; x=Float64, n=Int64))
+    twins_right = PureKernel(ReactiveKernels.rename(S.twins, :x => :other);
+        have=(:other, :n), want=(:left, :right), types=(; other=Float64, n=Int64))
+    bundled = compile_state_transition(S.phase, S.bundled_branch!, (; X0, n=3, scale);
+        bindings=(; twins_left, twins_right), hints=(; pair=(zeros(3), zeros(3))), outputs=(:pair,))
+    @test run!(bundled) == (; pair=(fill(scale, 3), fill(2scale, 3)))
+    bundled_source = jax_source(bundled; data=(:n,))
+    mixed_dynamic = compile_state_transition(S.phase, S.mixed_dynamic!, (; X0, cfg, k=2);
+        hints=(; fc=(; control=2, cfg), value=zeros(5)), outputs=(:value,))
+    @test_throws "length depends on data" jax_source(mixed_dynamic; data=(:cfg,))
+
     X1 = reshape(collect(1.0:12.0), 3, 4)
     repeated = compile_state_transition(S.phase, S.repeated!, (; X0=X1, scale);
         hints=(; A=zeros(3), col=zeros(3)), outputs=(:A, :col))
@@ -226,6 +336,10 @@ _variates_py(M::AbstractMatrix) = "[" * join(("[" * join((_variates_py(M[i, j]) 
             write(joinpath(dir, "data_sizes.py"), data_source)
             write(joinpath(dir, "fixed_sizes.py"), fixed_source)
             write(joinpath(dir, "aliased_sizes.py"), aliased_source)
+            write(joinpath(dir, "mixed_sizes.py"), mixed_source)
+            write(joinpath(dir, "mixed_loop_sizes.py"), mixed_loop_source)
+            write(joinpath(dir, "mixed_branch_sizes.py"), mixed_branch_source)
+            write(joinpath(dir, "bundled_branch_sizes.py"), bundled_source)
             write(joinpath(dir, "repeated_sizes.py"), repeated_source)
             write(joinpath(dir, "repeated_data_sizes.py"), repeated_data_source)
             write(joinpath(dir, "literal_sizes.py"), literal_source)

@@ -9,6 +9,25 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.56
+
+- `jax_source(...; data)` retains fixed sizes through a pure record constructor
+  that combines declared data with changing state, such as
+  `fc = frame(control, data)`. If a consumer needs those sizes, the emitter
+  composes the constructor into it through ReactiveKernels. Nested records,
+  local copies and equivalent constructors on both arms of an `if` retain
+  the data; state arguments retain their values at construction, including
+  after reassignment or inside a nested loop. A size depending on changing
+  state is still refused. Before, a size read through such a record was
+  traced, preventing PreWarmupHMC's online `step` from emitting.
+- Materialized tuple and named-record arguments use ReactiveKernels' positional
+  tuple input layout, including nested records. Named-record results remain
+  dictionaries. Before, a named-record result passed to another pure kernel
+  could raise `KeyError: 0` under `jax.jit`.
+- Requires ReactiveKernels 0.1.628 (`ab7d5461`), with prepared-data record
+  reads, in the package and maintained test, documentation and benchmark
+  environments.
+
 ## 0.1.55
 
 - `prepare_julia(program, prototypes; data = (...))` and
