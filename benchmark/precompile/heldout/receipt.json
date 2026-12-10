@@ -1,6 +1,6 @@
 {
   "julia": "1.10.12",
-  "host": "gordito",
+  "host": "Linux x86_64 benchmark host",
   "cpu_model": "AMD Ryzen 9 9950X",
   "logical_cpu": 13,
   "julia_threads": 1,

@@ -423,8 +423,8 @@ end
     end
 end
 
-# PreWarmupHMC's first-step heuristic for one chain (`first_step_size`, from
-# InitializerExperiments' `step_size_search`). The same momentum and leapfrog
+# PreWarmupHMC's first-step heuristic for one chain (`first_step_size`).
+# The same momentum and leapfrog
 # step, but a trial passes when its acceptance probability, exp(min(0, H0 -
 # H1)), is at least `acceptance_threshold`; a NaN energy error is -Inf, so it
 # fails. Doubling keeps the last step size that passed and halving takes each

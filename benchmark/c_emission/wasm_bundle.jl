@@ -8,8 +8,8 @@
 #   RKM_ENZYME_PLUGIN  LLVMEnzyme-<llvm>.so for the clang/opt below (required;
 #                      export.py always runs the Enzyme pass, and on wasm32 it
 #                      needs Enzyme bd648461 or later, see its README)
-#   RKM_WASI_SDK       the fleet's wasi-sdk 34 tree (default ~/.local/opt/wasi-sdk-34.0,
-#                      gordito): its wasi-sysroot and wasm32 compiler-rt builtins
+#   RKM_WASI_SDK       a wasi-sdk 34 tree (default ~/.local/opt/wasi-sdk-34.0,
+#                      installed locally): its wasi-sysroot and wasm32 compiler-rt builtins
 #   RKM_CLANG          clang++ (default: clang++-21 on PATH)
 #   RKM_CC_WASM        clang for the C sources (default: clang-21)
 #   RKM_OPT            opt (default: opt-21, else /usr/lib/llvm-21/bin/opt)
@@ -19,7 +19,7 @@
 #   RKM_ISYSTEM        system include directories of the emitted C++, separated
 #                      by `:` (default: none), passed to export.py's --isystem:
 #                      the Boost headers that `loggamma`'s digamma and the ODE
-#                      solves include (on gordito, a boost_jll artifact's include/)
+#                      solves include (for example, a boost_jll artifact's include/)
 using Test, ReactiveKernels
 
 function wasm_toolchain()

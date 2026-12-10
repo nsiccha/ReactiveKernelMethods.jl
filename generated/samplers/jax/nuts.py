@@ -112,13 +112,13 @@ def bind(**bindings):
                 position_array = jnp.asarray(position)
                 position = position_array + signed_step * drift_velocity
                 eval = callbacks.eval(position, control)
-                gradient = _kernel_gradient(eval)
+                gradient = _kernel_gradient(_record_input(eval, ((0, None), (1, None))))
                 gradient_array_2 = jnp.asarray(gradient)
                 momentum = momentum + signed_step / 2 * gradient_array_2
                 n_states = jnp.asarray(n_states + 1, dtype=jnp.int64)
                 velocity_2 = inverse_mass_array * momentum
                 kinetic_2 = jnp.asarray(jnp.vdot(velocity_2, momentum) / 2, dtype=jnp.float64)
-                logdensity = _kernel_logdensity(eval)
+                logdensity = _kernel_logdensity(_record_input(eval, ((0, None), (1, None))))
                 energy_2 = jnp.asarray(kinetic_2 - logdensity, dtype=jnp.float64)
                 delta = energy0 - energy_2
                 energy_error = jnp.asarray(jnp.where(jnp.isnan(delta), -jnp.inf, delta), dtype=jnp.float64)
@@ -305,6 +305,12 @@ def bind(**bindings):
         if not isinstance(value, tuple) or len(value) != n:
             raise ValueError(f'kernel must return a tuple of {n} outputs')
         return value
+
+    def _record_input(value, fields):
+        if fields is None:
+            return value
+        return tuple(_record_input(value[key] if isinstance(value, dict) else value[i], child)
+                     for i, (key, child) in enumerate(fields))
 
     def _scalar_like(value, previous):
         if jnp.isscalar(previous):

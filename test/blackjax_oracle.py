@@ -1,7 +1,7 @@
 """Same-key NUTS transition oracle for BlackJAX 1.7.1.
 
-Run with kb-jax-python -B test/blackjax_oracle.py --backend cpu or with
-kb-jax-cuda-python -B test/blackjax_oracle.py --backend cuda in a GPU slot.
+Run with python3 -B test/blackjax_oracle.py --backend cpu or with
+python3 -B test/blackjax_oracle.py --backend cuda in a GPU slot.
 Use --candidate module:factory to test an emission. Put the module on PYTHONPATH.
 factory(logdensity_fn, *, max_num_doublings) returns a single-chain function
 step(key, state, step_size, inverse_mass) -> (state, info). Bind any fixed

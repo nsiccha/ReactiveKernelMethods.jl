@@ -1,4 +1,4 @@
-# Shared export for the synthetic panel and the private Cs137 acceptance.
+# Shared model export for synthetic examples and external consumer models.
 # The model density and centering math are emitted by RK; only the black-box
 # target binding and method driver are authored in Python.
 using BayesianRegressionModels, ReactiveKernelsPPL, ReactiveKernels

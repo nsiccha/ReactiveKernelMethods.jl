@@ -20,7 +20,7 @@ using JSON, MCMCDiagnosticTools, Random, Test
         open(joinpath(dir, "oracle.json"), "w") do io
             JSON.print(io, (; rhat=rank.rhat, bulk=rank.ess, tail=ess(samples; kind=:tail, maxlag=size(samples, 1))))
         end
-        python = get(ENV, "RK_JAX_PYTHON", "kb-jax-python")
+        python = get(ENV, "RK_JAX_PYTHON", "python3")
         @test success(pipeline(`$python $(joinpath(@__DIR__, "fit_diagnostics.py")) $dir`;
                                stdout, stderr))
     end

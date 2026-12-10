@@ -29,7 +29,7 @@ def bind(**bindings):
             position_array = jnp.asarray(position)
             position_2 = position_array + step_size * drift_velocity_2
             eval = callbacks.value_and_gradient(position_2, control)
-            gradient_2 = _kernel_gradient(eval)
+            gradient_2 = _kernel_gradient(_record_input(eval, ((0, None), (1, None))))
             gradient_2_array = jnp.asarray(gradient_2)
             momentum_2 = momentum_2 + step_size / 2 * gradient_2_array
             def repeat_n_steps(iteration, carry):
@@ -41,14 +41,14 @@ def bind(**bindings):
                 position_array_2 = jnp.asarray(position)
                 position = position_array_2 + step_size * drift_velocity_3
                 eval = callbacks.value_and_gradient(position, control)
-                gradient = _kernel_gradient(eval)
+                gradient = _kernel_gradient(_record_input(eval, ((0, None), (1, None))))
                 gradient_array_3 = jnp.asarray(gradient)
                 momentum = momentum + step_size / 2 * gradient_array_3
                 return (position, momentum, gradient, eval)
             (position_2, momentum_2, gradient_2, eval) = jax.lax.fori_loop(jnp.ones_like(count_n_steps), count_n_steps, repeat_n_steps, (position_2, momentum_2, gradient_2, eval))
             momentum_2_array = jnp.asarray(momentum_2)
             drift_velocity_2 = inverse_mass_array * momentum_2_array
-            logdensity_2 = _kernel_logdensity(eval)
+            logdensity_2 = _kernel_logdensity(_record_input(eval, ((0, None), (1, None))))
             energy_2 = jnp.asarray(jnp.vdot(momentum_2_array, drift_velocity_2) / 2 - logdensity_2, dtype=jnp.float64)
             energy_error = jnp.asarray(energy_2 - initial_energy, dtype=jnp.float64)
             return (position_2, logdensity_2, gradient_2, energy_error)
@@ -70,6 +70,12 @@ def bind(**bindings):
         if not isinstance(value, tuple) or len(value) != n:
             raise ValueError(f'kernel must return a tuple of {n} outputs')
         return value
+
+    def _record_input(value, fields):
+        if fields is None:
+            return value
+        return tuple(_record_input(value[key] if isinstance(value, dict) else value[i], child)
+                     for i, (key, child) in enumerate(fields))
 
     def _scalar_like(value, previous):
         if jnp.isscalar(previous):

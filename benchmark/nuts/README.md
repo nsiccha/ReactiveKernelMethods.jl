@@ -106,7 +106,7 @@ clean checkout of the commit BRM's `test/setup_env.jl` pins:
 
 ```bash
 enzyme=$(mktemp -d)
-git clone --no-checkout ~/.local/state/kb-agents/git-mirrors/Enzyme.jl.git "$enzyme"
+git clone --no-checkout https://github.com/nsiccha/Enzyme.jl.git "$enzyme"
 git -C "$enzyme" checkout --detach b80617bad0ceec1325b5d1bedbc9aabf74bf0093
 export RESOLVE_ACCEPTANCE=1
 resolve_script "$bench_project" ReactiveKernelMethods "$PWD" \
@@ -125,17 +125,17 @@ intervals across seeds. Ratios are paired by seed.
 modules=$(mktemp -d)
 julia --project=. examples/emit_nuts.jl "$modules"
 export PYTHONPATH="$PWD/python:$PWD/test:$modules"
-kb-jax-python test/blackjax_oracle.py --backend cpu --candidate reactive_nuts_candidate:kernel
-kb-jax-python benchmark/nuts/panel_jax.py blackjax-panel.json
-kb-jax-python benchmark/nuts/panel_jax.py candidate-panel.json --factory reactive_nuts_candidate:nuts
-kb-jax-python benchmark/nuts/panel_work.py panel-work.json
+python3 test/blackjax_oracle.py --backend cpu --candidate reactive_nuts_candidate:kernel
+python3 benchmark/nuts/panel_jax.py blackjax-panel.json
+python3 benchmark/nuts/panel_jax.py candidate-panel.json --factory reactive_nuts_candidate:nuts
+python3 benchmark/nuts/panel_work.py panel-work.json
 ```
 
 The following command checks bitwise CUDA agreement with GPU autotuning
 disabled for both BlackJAX and the generated sampler in the same process.
 
 ```bash
-XLA_FLAGS=--xla_gpu_autotune_level=0 kb-jax-cuda-python test/blackjax_oracle.py --backend cuda --candidate reactive_nuts_candidate:kernel
+XLA_FLAGS=--xla_gpu_autotune_level=0 python3 test/blackjax_oracle.py --backend cuda --candidate reactive_nuts_candidate:kernel
 ```
 
 With default autotuning, fresh compilations of BlackJAX itself selected

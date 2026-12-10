@@ -1,13 +1,6 @@
-# BRM's minibatch SVI on a GPU (todo 04c5low)
+# BRM's minibatch SVI on a GPU
 
-Design of RKM's side of `brm_svi_fit(rk; device=:gpu)` and the GPU fixed-hyper
-sampler. BRM's design row is
-`BayesianRegressionModels:snag.brm-svi-fit-has-7217e954/decisions/2026-11-21T21-41-49-518-1pg70pk`
-(the user's pick: a GPU run only on an explicit request). A Julia call drives
-the JAX program in-process through PythonCall, in an RKM package extension
-triggered by BayesianRegressionModels and PythonCall
-(`ReactiveKernelMethods/decisions/2026-11-21T22-36-08-841-011cv1y`, under the
-user's no-preference answer on `1d7tphb`).
+Historical design note. Current entry points are documented in the README.
 
 ## 1. Interface
 
@@ -40,7 +33,7 @@ RKM's `warmuphmc_method` on the projected target is the sampler.
 
 ## 2. One source for the numerics
 
-BRM is public and RKM private, so BRM cannot depend on RKM. The shared unit is
+RKM consumes BRM through an optional extension. The shared numerical unit is
 ReactiveKernels' `@kernel`: BRM writes the per-iteration numerics once
 (`_BRM_SVI_KERNEL_DEFINITIONS`, `src/nlme_svi_kernels.jl`), runs them natively,
 and exposes them as `problem.kernels`. RKM binds them as `PureKernel`s in a

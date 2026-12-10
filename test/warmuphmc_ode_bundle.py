@@ -1,6 +1,6 @@
 """A Float32 bundle of a model with an ODE solve evaluates, in float32.
 
-Usage: kb-jax-python -B test/warmuphmc_ode_bundle.py <directory written by test/warmuphmc_ode_bundle.jl>
+Usage: python3 -B test/warmuphmc_ode_bundle.py <directory written by test/warmuphmc_ode_bundle.jl>
 
 Loading a bundle switches JAX's 64-bit mode on (its ``method.py`` does), and
 until ReactiveKernels 0.1.367 an emitted Float32 ODE solve returned float64

@@ -4,8 +4,41 @@ Write a sampler as Julia equations and control flow. RKM tracks which derived
 quantities are current, schedules their evaluation, and emits a native Julia
 transition and a JAX module. ReactiveKernels compiles each numerical recipe.
 
+## Install
+
+The package supports Julia 1.10 and later. It is not registered, and several
+compiler dependencies use fixes on public forks. From a clone of this repository,
+create an isolated consumer environment with the following Julia commands:
+
+```julia
+using Pkg
+Pkg.activate(".local-env")
+Pkg.add([
+    PackageSpec(url="https://github.com/nsiccha/LogExpFunctions.jl.git", rev="e6105c2f6238776e6e78883deea2820479eb267b"),
+    PackageSpec(url="https://github.com/nsiccha/MutatingFunctions.jl.git", rev="0a288a655832b7cd8fe45907cd5af6c8ba92c743"),
+    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="ab7d5461068859b471a32d8458b34f278a3c6084"),
+    PackageSpec(url="https://github.com/nsiccha/SpecialFunctions.jl.git", rev="dogfood"),
+    PackageSpec(url="https://github.com/nsiccha/Treebars.jl", rev="ca6bc934c109ce6329a39cbaff99ec6e434e92ea"),
+    PackageSpec(url="https://github.com/nsiccha/OutputSignatures.jl.git", rev="3bfb4c247fb349e0c209cad5e9af61da9d68a72d"),
+])
+Pkg.develop(path=".")
+using ReactiveKernelMethods
+```
+
+This lists the unregistered transitive dependency OutputSignatures explicitly;
+`Pkg.instantiate()` alone does not discover its source from ReactiveKernels.
+The resulting Manifest records the resolved versions. Run the core examples
+with `julia --project=.local-env`. The larger `test/` environment additionally
+loads optional integrations and their fork sources from its Project file.
+
+Python emission is optional. To execute the emitted examples, use a Python
+environment with JAX, NumPy and BlackJAX; ODE examples additionally need Diffrax,
+and fit diagnostics need `python/requirements-fits.txt`. Select that interpreter
+with `RK_JAX_PYTHON` when a Julia test launches Python. CUDA execution needs a
+CUDA-enabled JAX installation. Core Julia compilation needs no Python or GPU.
+
 When importing bundled Python helpers or emitted modules, start Python with
-`-B` (for example, `kb-jax-python -B`) or set `PYTHONDONTWRITEBYTECODE=1`
+`-B` (for example, `python3 -B`) or set `PYTHONDONTWRITEBYTECODE=1`
 before starting it. This keeps `__pycache__` out of installed Julia package
 trees. In an existing interpreter, set `sys.dont_write_bytecode = True` before
 the first bundled import. Setting it inside the imported module is too late
@@ -60,7 +93,7 @@ loop with `julia_expr(prepared)`. The runnable example writes both generated
 sources to the specified directory.
 
 ```sh
-julia --project=. examples/authored_leapfrog.jl /tmp/rkm-trajectory
+julia --project=.local-env examples/authored_leapfrog.jl /tmp/rkm-trajectory
 ```
 
 ```python
@@ -123,7 +156,7 @@ constructors, and `generated/samplers/` holds the Julia driver and JAX module
 each one emits. After a change to an emitter, refresh them with
 
 ```sh
-RK_JAX_PYTHON=kb-jax-python julia --startup-file=no --project=. examples/emit_samplers.jl
+RK_JAX_PYTHON=python3 julia --startup-file=no --project=.local-env examples/emit_samplers.jl
 ```
 
 `test/sampler_programs.jl` fails when a tracked program differs from what the
@@ -133,11 +166,23 @@ compiler emits.
 
 `docs/` shows each authored method beside its generated Julia and JAX programs.
 Every excerpt, complete file and result on its pages comes from this repository
-when the site is built, and the build stops on a stale program. The repository
-is private, so the site is not deployed. On a fleet host, `kb-docs-build`
-builds it into `docs/build/1`, and the KB service `rkm-kernel-docs-019` runs
-`docs/serve`, which rebuilds the site when its checkout has moved and serves
-it at `/p/<host>/18537/`.
+when the site is built, and the build stops on a stale program. To build it from
+the consumer environment above, add the documentation dependencies:
+
+```julia
+using Pkg
+Pkg.activate(".local-env")
+Pkg.add([
+    PackageSpec(name="Documenter", version="1.20.0"),
+    PackageSpec(url="https://github.com/nsiccha/DocumenterVitepress.jl", rev="35f9df9da53662dfc20d7ee2f7dcc0d243e60073"),
+    PackageSpec(url="https://github.com/nsiccha/NodeJS.jl", rev="0d6d10698fac72c61f7094bfbe4b65f67330d84c"),
+])
+```
+
+Run `julia --project=.local-env docs/make.jl` from the repository root.
+The build writes `docs/build/1/`; preview it with
+`python3 -m http.server --directory docs/build/1 8000`.
+A hosted documentation site is not part of this release.
 
 ## Reactive state
 
@@ -237,7 +282,7 @@ with an environment that includes this RKM checkout. The [held-out model benchma
 measures model setup and the first transition separately for a Gaussian and a BRM panel.
 
 Generate the BlackJAX-rule JAX modules in a directory of your choice with
-`julia --project=. examples/emit_nuts.jl /tmp/rkm-nuts`. Add that directory
+`julia --project=.local-env examples/emit_nuts.jl /tmp/rkm-nuts`. Add that directory
 and this checkout's `python` directory to `PYTHONPATH`.
 
 ```python
@@ -475,9 +520,8 @@ with eight centering windows and did not with four; `generated/panel/verificatio
 records those runs, the uncentered comparison and the quorum schedule's
 acceptance: with the driver's defaults, the quorum met the same bound over the
 admitted chains on seeds 51–56 (max rank R-hat 1.005–1.0199, three or four of
-four chains admitted, none left out as stuck). The full Cs137 model's map, inverse,
-Jacobian, density and gradient agree with the native checkpoint on CUDA; no
-Cs137 fit was run. The triangular example is neither of these checks.
+four chains admitted, none left out as stuck). The triangular example is a
+separate check.
 
 `examples/panel_export.jl` preserves the recovered four-term panel's exact data
 and priors, asserts its fingerprints, and records both native reference
@@ -508,10 +552,6 @@ set) and save `native-check.json` before emission starts.
 The ReactiveKernels dependency includes captured-metadata emission and indexed
 tuple-write support. Native checks alone do not establish BRM parity on JAX.
 
-The original Cs137 centring-control comparison is unavailable: the retained
-native posterior contains draws and a report, but no controls or checkpoint.
-The user accepted recording this historical comparison as unavailable; it has
-not passed. Independent map, density, gradient and GPU checks remain required.
 
 ## Shared fit orchestration
 
@@ -832,43 +872,43 @@ After resolving the environment, run:
 ```sh
 julia --startup-file=no --project=test test/runtests.jl
 julia --startup-file=no --project=test test/native_sampling.jl
-kb-jax-python -B test/jax_parity.py
-kb-jax-python -B test/adaptive_parity.py
-kb-jax-python -B test/blackjax_sampling.py
+python3 -B test/jax_parity.py
+python3 -B test/adaptive_parity.py
+python3 -B test/blackjax_sampling.py
 julia --startup-file=no --project=test test/brm_centering.jl
-kb-jax-python -B test/brm_centering.py
+python3 -B test/brm_centering.py
 julia --startup-file=no --project=test test/brm_export.jl
 julia --startup-file=no --project=test test/brm_diagnostics.jl
 julia --startup-file=no --project=test test/fit_diagnostics.jl
 julia --startup-file=no --project=test test/panel_export.jl
-kb-jax-python -B test/progress_sampling.py
+python3 -B test/progress_sampling.py
 julia --startup-file=no --project=test test/orchestration_export.jl
-kb-jax-cuda-python -B test/streaming_parity.py
-kb-jax-cuda-python -B test/fit_acceptance.py /new/artifacts --kind fixed_dense --dtype Float64 --extended
-kb-jax-cuda-python -B test/fit_edges.py /new/edge-artifacts
+python3 -B test/streaming_parity.py
+python3 -B test/fit_acceptance.py /new/artifacts --kind fixed_dense --dtype Float64 --extended
+python3 -B test/fit_edges.py /new/edge-artifacts
 julia --startup-file=no --project=test test/warmuphmc_emit.jl /new/replay-case
-kb-jax-python -B test/warmuphmc_jax.py /new/replay-case
+python3 -B test/warmuphmc_jax.py /new/replay-case
 julia --startup-file=no --project=test test/warmuphmc_emit.jl /new/online-case online
-kb-jax-python -B test/warmuphmc_jax.py /new/online-case
+python3 -B test/warmuphmc_jax.py /new/online-case
 julia --startup-file=no --project=test test/warmuphmc_emit.jl /new/centring-case centring
-kb-jax-python -B test/warmuphmc_jax.py /new/centring-case
+python3 -B test/warmuphmc_jax.py /new/centring-case
 julia --startup-file=no --project=test test/warmuphmc_bundle.jl /new/one-cell-bundle centring
-kb-jax-python -B test/warmuphmc_lanes.py /new/one-cell-bundle /new/centring-lanes
+python3 -B test/warmuphmc_lanes.py /new/one-cell-bundle /new/centring-lanes
 julia --startup-file=no --project=test test/warmuphmc_bundle.jl /new/gaussian-bundle
-kb-jax-python -B test/warmuphmc_lanes.py /new/gaussian-bundle /new/lane-output
+python3 -B test/warmuphmc_lanes.py /new/gaussian-bundle /new/lane-output
 julia --startup-file=no --project=test test/warmuphmc_ode_bundle.jl /new/ode-bundles
-kb-jax-python -B test/warmuphmc_ode_bundle.py /new/ode-bundles
+python3 -B test/warmuphmc_ode_bundle.py /new/ode-bundles
 julia --startup-file=no --project=test test/warmuphmc_bundle.jl /new/precision-bundles precision
-kb-jax-python -B test/warmuphmc_lanes.py /new/precision-bundles
-kb-jax-python -B test/warmuphmc_pathfinder.py /new/targets.json
+python3 -B test/warmuphmc_lanes.py /new/precision-bundles
+python3 -B test/warmuphmc_pathfinder.py /new/targets.json
 julia --startup-file=no --project=test test/warmuphmc_pathfinder.jl /new/targets.json
 ```
 
-The import regression checks run on CPU with the provisioned JAX Python:
+The import regression checks run on CPU with a Python environment with JAX and BlackJAX:
 
 ```sh
-JULIA_CONDAPKG_BACKEND=Null JULIA_PYTHONCALL_EXE="$(kb-jax-python -B -c 'import sys; print(sys.executable)')" julia --startup-file=no --project=test test/python_imports.jl
-kb-jax-python -B test/python_imports.py "$(julia --startup-file=no --project=test -e 'using Treebars; print(joinpath(pkgdir(Treebars), "python"))')"
+JULIA_CONDAPKG_BACKEND=Null JULIA_PYTHONCALL_EXE="$(python3 -B -c 'import sys; print(sys.executable)')" julia --startup-file=no --project=test test/python_imports.jl
+python3 -B test/python_imports.py "$(julia --startup-file=no --project=test -e 'using Treebars; print(joinpath(pkgdir(Treebars), "python"))')"
 ```
 
 `RKM_PYTHON_TESTS=1` includes the PythonCall check in `runtests.jl` when that
@@ -913,3 +953,14 @@ written non-atomically")` before any centring kernel runs. The same holds for
 Bindings were checked with BlackJAX 1.7.1 and JAX 0.12.0.1. The incremental
 BlackJAX adapter uses the public `window_adaptation.base` interface, which
 BlackJAX has deprecated; migrating it requires a replacement incremental API.
+
+## License and earlier implementation
+
+This package is MIT-licensed; see [LICENSE](LICENSE) and
+[third-party notices](THIRD_PARTY_NOTICES.md) for its reference implementations.
+The compiler was restarted on 15 November 2026. The retired implementation is
+preserved in repository history at commit
+`42f22144292d3d893e52a46b9f96e8aa9a35fd18`, under `backup/2026-11-15/`.
+The current tree retains only the historical authoring fixture used by the
+documentation, in `docs/examples/archived_nuts_kernel.jl`. The archived compiler
+is not a supported API.

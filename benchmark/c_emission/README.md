@@ -108,7 +108,7 @@ Julia, Python, Stan or compiler.
 ## Evidence for 0.1.46 at RK 0.1.553 (`cb85d7d9589e02db48f67fb18518a0e30660def1`)
 
 The checks of the browser module and its driver ran with Julia 1.10.12 on
-gordito, on commit `6215a4b`'s tree, in one session whose environment
+the Linux x86_64 build host, on commit `6215a4b`'s tree, in one session whose environment
 develops this checkout, RK `cb85d7d9` (0.1.553) and BayesianRegressionModels
 `686dfa72` (0.2.504). The session ran:
 
@@ -135,13 +135,12 @@ the other scripts do not include it. The toolchain:
 | `nuts_cbe.jl` | 1,904/1,904 in 19 testsets. Every Gaussian and AD variant's C program prints its C++ build's lines byte for byte |
 | `test/reader.jl` | 10/10, its Python half included (`RK_JAX_PYTHON` set; Treebars' `python` directory found by the test itself) |
 
-The session log is retained on gordito as
-`/home/niko/scratch/kb-agent-artifacts/ReactiveKernelMethods-c-sampler/rebase553-20261207/session-c553.log`,
-with the bundles in `cbe-out/` and `wasm-out/` beside it.
+The counts above are historical results; the full session logs and build bundles
+are not distributed in this repository.
 
 ## Evidence at RK 0.1.553 (`cb85d7d9589e02db48f67fb18518a0e30660def1`)
 
-The checks ran with Julia 1.10.12 on gordito, at commit `cecffef`, in one
+The checks ran with Julia 1.10.12 on the Linux x86_64 build host, at commit `cecffef`, in one
 fresh process whose environment develops this checkout and RK `cb85d7d9`
 (0.1.553): every file of `test/runtests.jl` once, `test/nuts_cpp.jl` and
 `test/nuts_segment.jl` through the two plain-C scripts that include them.
@@ -166,17 +165,16 @@ plugin that ReactiveKernels 0.1.553's acceptance used (`RKM_ENZYME_PLUGIN`).
 | `nuts_cbe.jl` | Each Gaussian variant's C program prints the C++ build's 251 lines byte for byte, each AD variant's its 253. Every `kernel.h` equals `nuts_cpp_header`. The AD target's `kernel.c` builds with a C compiler alone and needs only `calloc exp free log log1p malloc memset realloc __stack_chk_fail trunc`: no Enzyme and no C++ runtime |
 | `segment_cbe.jl` | Both rules and the AD target's DynamicHMC segment print the C++ build's 661 lines byte for byte; the search its 128 and the generator its 31. Every `kernel.h` equals the emitted header. The AD segment's `kernel.c` needs only `calloc exp free log log1p malloc memset pow realloc sqrt __stack_chk_fail trunc` |
 
-The session log is retained on gordito as
-`/home/niko/scratch/kb-agent-artifacts/ReactiveKernelMethods-c-sampler-snag.portable-nuts-ta-e6ba139e/rk553/session-rkmvg.log`,
-with the plain-C bundles in `cbe-out/` beside it.
+The counts above are historical results; the full session logs and build bundles
+are not distributed in this repository.
 
 ## Evidence at RK 0.1.543 (`69747e4e799c9de2ba9f6c40134819e81a76cee6`)
 
-The tests ran with Julia 1.10.12 on strato2, at commit `b1c6ffb`, in one
+The tests ran with Julia 1.10.12 on the second Linux x86_64 host, at commit `b1c6ffb`, in one
 fresh process whose environment develops this checkout and RK main
 `69747e4e` (0.1.543), with no override. The full `test/runtests.jl` passes:
 102 testsets, 11,574 tests. The plain-C scripts need the LLVM 22 that
-llvm-cbe was built against, which only gordito has, so they ran there, at
+llvm-cbe was built against, which was installed on the build host, so they ran there, at
 commit `747e962` (the same code). The memory probe gave the same bytes on
 both hosts.
 
@@ -192,13 +190,8 @@ both hosts.
 | `segment_cbe.jl` | For both rules, `kernel.h` is byte-identical to `nuts_segment_cpp_header`. `kernel.c` builds with a C compiler alone and needs only `calloc exp free log1p malloc memset pow sqrt __stack_chk_fail`. The C program prints the C++ build's 661 lines byte for byte. The search's `kernel.c` needs only `calloc free log malloc sqrt __stack_chk_fail` and prints the C++ build's 128 lines byte for byte; the generator's needs only `calloc free log malloc __stack_chk_fail` and prints the C++ build's 31 lines byte for byte |
 | `nuts_cbe.jl` | For all four variants, `export.py` (LLVM 21, Enzyme plugin `8778f07b`, llvm-cbe `0ed9e679`) gives a `kernel.h` byte-identical to `nuts_cpp_header`. A C compiler alone (`-std=c11`) builds `kernel.c`, which needs only `calloc exp free log1p malloc __stack_chk_fail`. The C program prints the C++ build's 251 lines byte for byte |
 
-The run logs are retained on gordito under
-`/home/niko/scratch/kb-agent-artifacts/ReactiveKernelMethods-c-sampler/segment-20261205/rk543/`
-(`runtests.out`, `cbe.out`, `cbe-strato2.out`), with the plain-C bundles
-in `cbe-out/`. The RK 0.1.536 evidence
-this replaces is in `rk536-loopfree-20261205/`, the RK 0.1.535 run with its
-SHA-256 sums in `rk535-landed-20261205/`, and the RK 0.1.525 discovery run
-that routed around two RK defects in `rk525-probe-20261205/`.
+The counts above are historical results. The full run logs and superseded build
+bundles are not distributed in this repository.
 
 **Memory.** A `malloc`/`free` wrapper (`-Wl,--wrap=malloc -Wl,--wrap=free`;
 the transition probes' C++ builds import no other allocator) measures one
@@ -251,9 +244,8 @@ joined the trace, each transition cost 2,499 bytes, three copies of its 833
 bytes of output. RK 0.1.543 removed the other two: the copy the program
 wrote in place, and the record ABI's staging of the result. The tree
 workspace stays fixed. Every call returns status 0 and leaves no live
-allocation. The probe is in `segment-20261205/memory/`, its RK 0.1.543 run
-in `segment-20261205/rk543/cbe-strato2.out`, and the plain-C bundles in
-`segment-20261205/cbe/`.
+allocation. The figures above are historical measurements; the full allocation-probe
+bundle is not distributed in this repository.
 
 ## Initialization and warm-up dependency plan
 
@@ -282,15 +274,13 @@ nested experiment as a production initializer.
 4. The transition and the segment read supplied variates
    (`nuts_randomness(:injected_graph)`); `nuts_variates` draws those tapes
    from a seed with ReactiveKernels' counter-based Threefry2x32-20 (the
-   user's choice in RK decision `1f5aydo`). No RNG runs during emission, and
+   counter-based random interface). No RNG runs during emission, and
    no RNG or NUTS exists here apart from RK's draws. State/checkpoint
    acceptance remains open.
-5. Any sampler execution beyond the synthetic compiler scope requires the
-   user's choice. EpiNow2:rk owns its R adapter. Generated source stays
-   private. The one exception is a compiled browser module handed to
-   SamplerPlayground (the wasm and the generated `.mjs`, never C++ or Julia
-   source; decisions `1ezk4t1` and `1oyh6gn`). The parent acceptance remains
-   open.
+5. The evidence reported here covers deterministic synthetic emission and ABI
+   checks. It does not establish completed-chain or fitted-model acceptance of
+   the R adapter. Model-specific generated bundles have their own distribution
+   scope and are not included with this package.
 
 ## Resumable plain-C driver (`resumable_c.jl`)
 
@@ -318,12 +308,8 @@ PreWarmupHMC's entries use it twice:
 ### Evidence: EpiNow2's R-port model, 10 December 2026
 
 These are deterministic emission and ABI checks only. No chain ran to its end
-and no fit ran (todo `15frl60`). The scripts, the run's log and the
-`SHA256SUMS` are in one KB upload:
-`/home/niko/.local/state/kb-agents/uploads/27073855570ffc4024c94fc2420ac3cb4e7005986c793db8e15c1ae56f53c2d2.txt`.
-They are also in the private work directory
-`~/scratch/kb-agent-artifacts/ReactiveKernelMethods-c-sampler/groups-20261210/cdriver/`
-on gordito. The emitted C stays private.
+and no fit ran. The full run log and emitted model-specific C bundle are not
+distributed in this repository.
 
 **Inputs:**
 
@@ -336,7 +322,7 @@ on gordito. The emitted C stays private.
   RK 0.1.619 (`a3c38e586`) and RKPPL 0.1.395.
 - **Toolchain:** static Enzyme plugin `528cc75e`, clang and opt 21.1.8,
   llvm-cbe `c99405ea`, and R 4.5.2's `R CMD SHLIB` with gcc 15.2.0.
-- **Host:** gordito, Linux x86_64.
+- **Host:** Linux x86_64.
 
 **Build.** The eight entries were emitted from case A8's preparation into one
 C++ translation unit with `cpp_source(...; runtime = :portable)`. `export.py`
@@ -379,7 +365,7 @@ them, and `R CMD SHLIB` built the library.
   once in every entry that evaluates the model, because entries share a
   translation unit but no code. That is RK snag `cpp-entries-in-o-9d548cce`.
 
-**Times.** These are on gordito at load about 36 on 32 CPUs, with one CPU.
+**Times.** These are on the Linux x86_64 build host at load about 36 on 32 CPUs, with one CPU.
 The first call of each includes compiling.
 
 - Preparing case A8's native entries took 1,006 s, and its first-stage
@@ -492,7 +478,7 @@ entry returned 0 having written nothing.
    `test/nuts_segment.jl`). `test/runtests.jl` includes the three test files;
    only the two scripts need the LLVM/Enzyme/CBE toolchain, whose variables
    `cbe_bundle.jl` documents. llvm-cbe needs the LLVM it was built against:
-   on 6 December only gordito had LLVM 22.
+   the 6 December build used LLVM 22 on its build host.
 3. `benchmark/c_emission/segment_wasm.jl` (which includes
    `test/nuts_segment.jl`) builds the wasm32 entries and a browser module
    of a synthetic resumable entry, and runs them in Node; `wasm_bundle.jl` documents its

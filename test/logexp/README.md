@@ -10,7 +10,7 @@ Run the Julia checks and generate Python modules into a scratch directory:
 
 ```sh
 julia --startup-file=no --project=test/logexp test/logexp/runtests.jl /path/to/output
-kb-jax-python test/logexp/jax_check.py /path/to/output
+python3 test/logexp/jax_check.py /path/to/output
 ```
 
 Use the host's normal compute admission for these commands. The Python check
@@ -43,6 +43,6 @@ acceptance; the scalar passes do not establish that acceptance. The full command
 keeps these failures visible. Independent passing groups can be run with:
 
 ```sh
-kb-jax-python test/logexp/jax_check.py /path/to/output --parts scalar
-kb-jax-python test/logexp/jax_check.py /path/to/output --precision Float64
+python3 test/logexp/jax_check.py /path/to/output --parts scalar
+python3 test/logexp/jax_check.py /path/to/output --precision Float64
 ```

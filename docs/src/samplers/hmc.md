@@ -46,12 +46,12 @@ files("Complete HMC transition and public constructor" => "src/hamiltonian.jl")
 The current kicks add ``\nabla\ell=-\nabla U``, giving the same momentum update as subtracting the potential gradient in the archived RK integrator.
 
 ```@eval kernels
-code("backup/2026-11-15/benchmark/nuts_kernel_authoring_fixture.jl";
+code("docs/examples/archived_nuts_kernel.jl";
     from=r"^@kernel leapfrog!\(phasepoint; stepsize\)", to=r"^end$")
 ```
 
 ```@eval kernels
-files("Archived phase point and leapfrog" => "backup/2026-11-15/benchmark/nuts_kernel_authoring_fixture.jl")
+files("Archived phase point and leapfrog" => "docs/examples/archived_nuts_kernel.jl")
 ```
 
 ## Three steps on a Gaussian
