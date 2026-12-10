@@ -263,18 +263,22 @@ initialization remains experimental until its exact and approximate methods
 have adequate convergence and cost. Nothing here authorizes freezing the
 nested experiment as a production initializer.
 
-1. Consume the RKM pre-init from BatchedNUTS:initialization:package (working
-   name PreWarmupHMC) rather than porting its algorithm independently.
-   On 5 December its RKM L-BFGS step still existed only on that package's
-   unlanded lane branch. The rest of the pre-init is held on its start lane's
-   approach decision. This branch does not build on either.
-2. Once that step lands, emit it with this same compiler. Keep all controls
-   and dimensions as runtime inputs. Use only deterministic synthetic
-   emission/ABI checks in this lane.
+1. The initialization and warm-up are PreWarmupHMC's
+   (BatchedNUTS:initialization:package), consumed here, never ported. Its
+   first stage is L-BFGS to the MALA level, adopted for EpiNow2 on
+   BatchedNUTS:initialization's decision `17oesxb`, with the entries
+   `first_start`, `first_step` and `first_points`. Its warm-up entries are
+   `online_*`, with the grouped `online_group`, `online_absorb` and
+   `online_coordinate` since PreWarmupHMC 0.1.9.
+2. This directory emits those entries unchanged, in two forms. Browser
+   modules use wasm32 with `wasm_sources` and `runResumable`. An R package
+   uses plain C with `resumable_c` (the next section). Data, chain count and
+   settings are run-time inputs; `bulk` and `levels` became inputs in
+   PreWarmupHMC 0.1.10. Use only deterministic emission and ABI checks in
+   this lane.
 3. Keep the existing authored `warmuphmc_method` and its warm-up state machine
-   available as compiler inputs. They are not evidence that the newer
-   BatchedNUTS initialization/warm-up is selected or finished; that needs an
-   approved, settled formulation from its experiment owner.
+   available as compiler inputs. They are not the initialization and warm-up
+   emitted here: that is PreWarmupHMC's (item 1).
 4. The transition and the segment read supplied variates
    (`nuts_randomness(:injected_graph)`); `nuts_variates` draws those tapes
    from a seed with ReactiveKernels' counter-based Threefry2x32-20 (the
@@ -282,8 +286,11 @@ nested experiment as a production initializer.
    no RNG or NUTS exists here apart from RK's draws. State/checkpoint
    acceptance remains open.
 5. Any sampler execution beyond the synthetic compiler scope requires the
-   user's choice. EpiNow2:rk owns its R adapter. Publishing private generated
-   source is not authorized. The parent acceptance remains open.
+   user's choice. EpiNow2:rk owns its R adapter. Generated source stays
+   private. The one exception is a compiled browser module handed to
+   SamplerPlayground (the wasm and the generated `.mjs`, never C++ or Julia
+   source; decisions `1ezk4t1` and `1oyh6gn`). The parent acceptance remains
+   open.
 
 ## Resumable plain-C driver (`resumable_c.jl`)
 
@@ -340,7 +347,15 @@ them, and `R CMD SHLIB` built the library.
   undefined symbols are libc's allocator and libm's functions.
 - gcc printed one note, an ABI note about 128-byte alignment in an llvm-cbe
   helper. There were no warnings.
-- Windows is not covered: RK snag `vendored-c-llp64-151db65a`.
+- Windows has not been built or run. RK snag `vendored-c-llp64-151db65a`
+  (fixed 9 December, decision `07xglgv`) made llvm-cbe select native 128-bit
+  types with `__SIZEOF_INT128__`, and this C has that header. Two checks
+  back it:
+  - `clang --target=x86_64-w64-windows-gnu -fsyntax-only
+    -Werror=implicit-function-declaration` (MinGW, LLP64) passes for
+    `rk_sampler_kernel.c` and both drivers.
+  - The same check fails with 20 errors when the header's old selection,
+    `defined(__GNUC__) && defined(__LP64__)`, is put back.
 
 | File | Bytes | Lines |
 | --- | --- | --- |
