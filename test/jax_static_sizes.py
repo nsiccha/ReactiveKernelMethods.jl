@@ -49,6 +49,57 @@ for k, n in ((2, 3), (1, 2)):
     (U,) = step(np.zeros((3, 4)), **aliased.prepare_data(k, {"n": n, "modes": [2, 3]}))
     np.testing.assert_array_equal(U, np.zeros(k + n))
 
+# Records carry fixed sizes together with changing state. Reusing the
+# preparation must use each call's state, while a record made before a state
+# update must retain the old value, also inside a loop and through aliases.
+mixed = importlib.import_module("mixed_sizes")
+mixed_loop = importlib.import_module("mixed_loop_sizes")
+mixed_branch = importlib.import_module("mixed_branch_sizes")
+for module in (mixed, mixed_loop, mixed_branch):
+    assert module.DATA == ("cfg",) and "scale" in module.INPUTS, (module.DATA, module.INPUTS)
+    step = jax.jit(module.transition)
+    def arguments(scale):
+        values = {"X0": np.zeros((3, 4)), "scale": scale}
+        return tuple(values[name] for name in module.INPUTS)
+    for n in (3, 5):
+        prepared = module.prepare_data({"n": n, "modes": [2, 3]})
+        for scale in (1.5, 4.0, -2.0):
+            result = step(*arguments(np.float64(scale)), **prepared)
+            if module is mixed:
+                A, B, C, D, control = result
+                for value in (A, B, C):
+                    np.testing.assert_array_equal(value, np.full(n, scale + 1))
+                np.testing.assert_array_equal(D, np.full(n, scale + 13))
+                assert control == scale + 13
+            elif module is mixed_loop:
+                total, control = result
+                np.testing.assert_array_equal(total, np.full(n, 3 * scale + 3))
+                assert control == scale + 3
+            else:
+                A, B, control = result
+                offset = 1 if scale > 0 else -1
+                np.testing.assert_array_equal(A, np.full(n, scale + offset))
+                np.testing.assert_array_equal(B, np.full(n, scale + offset))
+                assert control == scale + 101 * offset
+        batch = jax.jit(jax.vmap(lambda scale: module.transition(*arguments(scale), **prepared)))
+        result = batch(np.array([1.5, 4.0, -2.0]))
+        expected = np.array([1.5, 4.0, -2.0])
+        if module is mixed:
+            expected = expected + 1
+        elif module is mixed_loop:
+            expected = 3 * expected + 3
+        else:
+            expected = expected + np.where(expected > 0, 1, -1)
+        np.testing.assert_array_equal(result[0], np.repeat(expected[:, None], n, axis=1))
+
+# A single method result can bundle several RK output ports.
+bundled = importlib.import_module("bundled_branch_sizes")
+for scale in (1.5, -2.0):
+    values = {"X0": np.zeros((3, 4)), "scale": np.float64(scale)}
+    (pair,) = jax.jit(bundled.transition)(*(values[name] for name in bundled.INPUTS), **bundled.prepare_data(3))
+    np.testing.assert_array_equal(pair[0], np.full(3, scale))
+    np.testing.assert_array_equal(pair[1], np.full(3, 2 * scale))
+
 # A size written again by the same recipe is static too.
 X1 = np.arange(1.0, 13.0).reshape((4, 3)).T
 repeated = importlib.import_module("repeated_sizes")

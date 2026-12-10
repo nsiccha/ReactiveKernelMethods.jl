@@ -5,8 +5,11 @@ struct _JAXScope
     values::Dict{Symbol, String}
     owned::Set{Symbol}
     arrays::Dict{String, String}
+    snapshots::Dict{Symbol, Symbol}
+    protected::Set{String}
 end
-Base.copy(scope::_JAXScope) = _JAXScope(copy(scope.values), Set{Symbol}(), copy(scope.arrays))
+Base.copy(scope::_JAXScope) = _JAXScope(copy(scope.values), Set{Symbol}(), copy(scope.arrays),
+    copy(scope.snapshots), copy(scope.protected))
 _jax_values(scope::_JAXScope, names) = _jax_values(scope.values, names)
 _jax_values(env, names) = map(name -> env[name], names)
 _jax_args(env, names) = join(_jax_values(env, names), ", ")
@@ -25,7 +28,7 @@ const _JAX_KEYWORDS = Set(split("""
     return try while with yield"""))
 const _JAX_RESERVED = union(_JAX_KEYWORDS, split("""
     __debug__ float jax jnp checkify bindings callbacks SimpleNamespace transition
-    INPUTS OUTPUTS _outputs _scalar_like _boolean _repeat_count"""))
+    INPUTS OUTPUTS _outputs _scalar_like _boolean _repeat_count _record_input"""))
 
 function _jax_stem(name)
     s = replace(String(name), r"^##([^#]+)#\d+$" => s"\1")
@@ -100,6 +103,9 @@ mutable struct _ResolvedJAX
     aliases::Dict{Symbol, Symbol}
     prepared::Vector{_JAXPrepared}
     sites::Dict{Any, String}
+    # Pure producers of individual value snapshots that depend partly on data.
+    # Unlike `fixed`, these describe values at one point in one lexical scope.
+    mixed::Dict{Symbol, Tuple{PureKernel, Tuple{Vararg{Symbol}}}}
 end
 
 const _JAXProducers = Dict{Symbol, Tuple{PureKernel, Tuple{Vararg{Symbol}}}}
@@ -111,7 +117,7 @@ function _ResolvedJAX(graph, float_type, prototypes=(;); statics=_JAXProducers()
     names = Dict(q.name => ReactiveKernels._jax_param_name(used, q.name) for q in graph.quantities)
     _ResolvedJAX(graph, names, used, IdDict{Any, _JAXCallee}(),
         IOBuffer(), float_type, false, prototypes, statics, IdDict{Any, Dict{Any, Any}}(),
-        program, Tuple(data), fixed, aliases, _JAXPrepared[], Dict{Any, String}())
+        program, Tuple(data), fixed, aliases, _JAXPrepared[], Dict{Any, String}(), _JAXProducers())
 end
 function _jax_value!(e, scope, q; local_input=false)
     old = get(scope.values, q, nothing)
@@ -122,8 +128,10 @@ function _jax_value!(e, scope, q; local_input=false)
     else
         _jax_fresh!(e.used, e.names[q])
     end
+    name in scope.protected && (name = _jax_fresh!(e.used, e.names[q]))
     push!(scope.owned, q)
     delete!(scope.arrays, name)
+    delete!(scope.snapshots, q)
     scope.values[q] = name
 end
 _jax_label!(e, hint) = _jax_fresh!(e.used, hint)
@@ -620,7 +628,7 @@ end
 # reads it. A port of another type, such as the `n_transitions::Int64` of a
 # bound kernel reading an untyped `size(x, 1)`, reads the quantity through an
 # identity recipe of its own type (`_jax_port_bridge`).
-function _jax_fused_kernel(e, x::ResolvedCall)
+function _jax_fused_kernel(e, x::ResolvedCall; producer=q -> _jax_producer(e, q))
     specs = ReactiveKernels.KernelSpec[]
     leaves = Symbol[]
     types = Dict{Symbol, Any}()
@@ -630,12 +638,12 @@ function _jax_fused_kernel(e, x::ResolvedCall)
     port(q) = Symbol(e.names[q])
     port_type(kernel, p) = _port_type(kernel.spec.ports[p])
     function produced_type(q)
-        producer = first(_jax_producer(e, q))
-        port_type(producer, producer.want isa Symbol ? producer.want : only(producer.want))
+        k = first(producer(q))
+        port_type(k, k.want isa Symbol ? k.want : only(k.want))
     end
     function reader!(k, kernel, p, q)
         T = port_type(kernel, p)
-        S = get!(() -> isnothing(_jax_producer(e, q)) ? T : produced_type(q), shared, port(q))
+        S = get!(() -> isnothing(producer(q)) ? T : produced_type(q), shared, port(q))
         S == T && return port(q)
         name = Symbol("_fused", k, "_", p)
         push!(specs, ReactiveKernels.rename(_jax_port_bridge(S, T), :raw => port(q), :value => name))
@@ -653,11 +661,11 @@ function _jax_fused_kernel(e, x::ResolvedCall)
         push!(specs, ReactiveKernels.rename(kernel.spec, (p => n for (p, n) in names if p !== n)...))
         ports = _port_types(kernel.types)
         for (p, q) in zip(kernel.have, inputs)
-            if !isnothing(_jax_producer(e, q))
+            if !isnothing(producer(q))
                 q in added && continue
                 push!(added, q)
-                producer, args = _jax_producer(e, q)
-                include!(producer, args, (port(q),)) || return false
+                source, args = producer(q)
+                include!(source, args, (port(q),)) || return false
             elseif !(q in leaves)
                 push!(leaves, q)
                 ports isa NamedTuple && haskey(ports, p) ? (types[port(q)] = ports[p]) : (typed = false)
@@ -763,26 +771,130 @@ _jax_reads!(reads, graph, x::ResolvedWhile) = (_jax_reads!(reads, graph, x.test)
 _jax_reads!(reads, graph, x::ResolvedRepeat) = _jax_reads!(reads, graph, x.body)
 _jax_reads!(reads, graph, x::ResolvedPeelRepeat) = foreach(b -> _jax_reads!(reads, graph, b), (x.first, x.body, x.empty, x.finish))
 
-function _resolved_jax!(e, out, indent, env, x::ResolvedCall)
-    x = _jax_fused_call(e, env, x)
+# A mixed record is not run-fixed. Retain the pure call that built it and
+# the values that call read, rather than treating the entire record as data.
+# Its arguments are snapshots: a later assignment must not make a consumer
+# reconstruct an earlier record from newer state. Snapshot locals are never
+# reassigned, including when a nested loop unpacks its carry.
+function _jax_snapshot!(e, env, q)
+    q in e.data && return q
+    haskey(e.aliases, q) && return e.aliases[q]
+    !isnothing(_jax_producer(e, q)) && return q
+    get!(env.snapshots, q) do
+        key = gensym(:jax_value)
+        e.names[key] = env.values[q]
+        env.values[key] = env.values[q]
+        push!(env.protected, env.values[q])
+        key
+    end
+end
+
+_jax_has_data(e, q) = q in e.data || haskey(e.fixed, q) || haskey(e.mixed, q)
+
+function _jax_remember_call!(e, env, x, inputs)
+    isempty(inputs) && return
+    length(x.outputs) == 1 && x.kernel isa PureKernel &&
+        x.kernel.spec isa ReactiveKernels.KernelSpec || return
+    # A tuple that bundles several kernel outputs has no single result port
+    # for composition; ordinary tuple-valued ports still have one `want`.
+    (x.kernel.want isa Symbol || length(x.kernel.want) == 1) || return
+    any(q -> _jax_has_data(e, q), inputs) || return
+    p = ReactiveKernels.plan(x.kernel.spec; have=x.kernel.have, want=x.kernel.want)
+    any(r -> r.effectful, p.recipes) && return
+    q = only(x.outputs)
+    # Globally fixed quantities already have their original producer.
+    !isnothing(_jax_producer(e, q)) && return
+    snapshot = _jax_snapshot!(e, env, q)
+    e.mixed[snapshot] = (x.kernel, inputs)
+end
+
+function _jax_call_target!(e, x)
     ports = _jax_data_ports(e, x)
     data = Tuple(first.(ports))
     f = get!(e.callees, isempty(data) ? x.kernel : (x.kernel, data)) do
+        isempty(data) ? _jax_callee!(e, x.kernel, x.outputs) :
+            _jax_callee!(e, x.kernel, x.outputs, data)
+    end
+    f, ports
+end
+
+# RK returns a NamedTuple as a dictionary, but its positional record inputs
+# are tuples in field order. Bridge that interface for a materialized record;
+# RK still owns all array/dtype conversion and static-data preparation.
+function _jax_record_layout(T)
+    T isa Type && T <: Union{Tuple, NamedTuple} && isconcretetype(T) || return "None"
+    fields = ["(" * (T <: NamedTuple ? _jax_name(fieldname(T, i)) : string(i - 1)) *
+        ", " * _jax_record_layout(fieldtype(T, i)) * ")" for i in 1:fieldcount(T)]
+    _jax_pack(fields)
+end
+
+function _jax_call_values(env, x; data=())
+    x.kernel isa PureKernel || return _jax_values(env, x.inputs)
+    types = _port_types(x.kernel.types)
+    [begin
+        value = env.values[q]
+        layout = types isa NamedTuple && haskey(types, p) ? _jax_record_layout(types[p]) : "None"
+        layout == "None" ? value : "_record_input(" * value * ", " * layout * ")"
+    end for (p, q) in zip(x.kernel.have, x.inputs) if !(p in data)]
+end
+
+# Only a call that needs more static information expands mixed producers.
+# Expand one layer at a time: composing a record constructor usually exposes
+# its data port immediately. Its numerical inputs can then stay materialized,
+# instead of recomputing the possibly expensive work that produced them.
+function _jax_mixed_call!(e, env, x, inputs, original_error)
+    x.kernel isa PureKernel || throw(original_error)
+    frontier = collect(inputs)
+    included = Set{Symbol}()
+    while true
+        next = Symbol[]
+        for q in frontier
+            q in included && continue
+            haskey(e.mixed, q) || continue
+            push!(included, q)
+            append!(next, last(e.mixed[q]))
+        end
+        isempty(next) && throw(original_error)
+        producer(q) = q in included ? e.mixed[q] : _jax_producer(e, q)
+        fused = _jax_fused_kernel(e, ResolvedCall(x.outputs, x.kernel, inputs); producer)
+        if !isnothing(fused)
+            kernel, leaves = fused
+            if all(q -> haskey(env.values, q), leaves)
+                call = ResolvedCall(x.outputs, kernel, leaves)
+                try
+                    return call, _jax_call_target!(e, call)...
+                catch err
+                    err isa ReactiveKernels.JAXEmissionError || rethrow()
+                end
+            end
+        end
+        frontier = next
+    end
+end
+
+function _resolved_jax!(e, out, indent, env, original::ResolvedCall)
+    snapshots = isempty(e.data) ? () : Tuple(_jax_snapshot!(e, env, q) for q in original.inputs)
+    x = _jax_fused_call(e, env, original)
+    f, ports = try
+        _jax_call_target!(e, x)
+    catch err
+        err isa ReactiveKernels.JAXEmissionError || rethrow()
         try
-            isempty(data) ? _jax_callee!(e, x.kernel, x.outputs) :
-                _jax_callee!(e, x.kernel, x.outputs, data)
-        catch err
-            err isa ReactiveKernels.JAXEmissionError || rethrow()
-            throw(_jax_emission_error(e, x, err))
+            x, target, fixed = _jax_mixed_call!(e, env, original, snapshots, err)
+            target, fixed
+        catch failure
+            failure isa ReactiveKernels.JAXEmissionError || rethrow()
+            throw(_jax_emission_error(e, original, failure))
         end
     end
+    data = Tuple(first.(ports))
+    args = _jax_call_values(env, x; data)
     rhs = if !isempty(f.prepare)
-        args = _jax_values(env, [q for (p, q) in zip(x.kernel.have, x.inputs) if !(p in data)])
         f.name * _jax_pack([args..., "**" * _jax_site!(e, f, ports)], indent; single_comma=false)
     elseif isnothing(f.inline)
-        f.name*_jax_pack(_jax_values(env, x.inputs), indent;single_comma=false)
+        f.name*_jax_pack(args, indent;single_comma=false)
     else
-        _jax_inline_call(e, out, indent, env, f.inline, _jax_values(env, x.inputs))
+        _jax_inline_call(e, out, indent, env, f.inline, args)
     end
     length(x.outputs)==1 || (rhs="_outputs($rhs, $(length(x.outputs)))")
     _jax_assign!(e, out, indent, env, x.outputs, rhs)
@@ -790,9 +902,11 @@ function _resolved_jax!(e, out, indent, env, x::ResolvedCall)
         result = env.values[only(x.outputs)]
         env.arrays[result] = result
     end
+    _jax_remember_call!(e, env, original, snapshots)
 end
 function _resolved_jax!(e, out, indent, env, x::ResolvedPublish)
     sources = _jax_values(env, x.sources)
+    snapshots = isempty(e.data) ? () : Tuple(_jax_snapshot!(e, env, q) for q in x.sources)
     changed = findall(i -> get(env.values, x.destinations[i], nothing) != sources[i], eachindex(sources))
     isempty(changed) && return
     names = Tuple(x.destinations[i] for i in changed)
@@ -800,6 +914,9 @@ function _resolved_jax!(e, out, indent, env, x::ResolvedPublish)
     rhs = length(values)==1 ? only(values) : _jax_pack(values, indent)
     array_sources = map(v -> get(env.arrays, v, nothing) == v, values)
     _jax_assign!(e, out, indent, env, names, rhs)
+    for i in changed
+        isempty(snapshots) || (env.snapshots[x.destinations[i]] = snapshots[i])
+    end
     for (name, isarray) in zip(names, array_sources)
         result = env.values[name]
         isarray && (env.arrays[result] = result)
@@ -850,13 +967,101 @@ end
 function _jax_cond!(e, out, indent, env, condition, yes, no, merged)
     _jax_assign!(e, out, indent, env, merged,"jax.lax.cond($condition, $yes, $no)";destructure=true)
 end
-function _resolved_jax!(e, out, indent, env, x::ResolvedIf)
-    yes, no = map(((x.yes,"when_"), (x.no,"unless_"))) do (arm, label)
-        _jax_arm!(e, out, indent, env, x.merged, label*e.names[x.condition]) do inner, branch
-            _resolved_jax!(e, out, inner, branch, arm)
+
+# Let RK decide whether two producers compute the same function of their
+# arguments: rename corresponding inputs alike, compose, and ask whether RK
+# shares the results. Its CSE also distinguishes captured constants. Comparing
+# the Julia source text here would duplicate that analysis and miss captures.
+function _jax_same_producer(e, a, b)
+    a === b && return true
+    length(a.have) == length(b.have) || return false
+    ta, tb = _port_types(a.types), _port_types(b.types)
+    ta isa NamedTuple && tb isa NamedTuple || return false
+    Tuple(ta[p] for p in a.have) == Tuple(tb[p] for p in b.have) || return false
+    cache = get!(() -> Dict{Any, Any}(), e.fused, a)
+    get!(cache, (:same_producer, b)) do
+        specs = map(enumerate((a, b))) do (i, k)
+            want = k.want isa Symbol ? k.want : only(k.want)
+            names = Dict(p => Symbol("_join_input_", j) for (j, p) in enumerate(k.have))
+            names[want] = Symbol("_join_output_", i)
+            for p in k.spec.port_order
+                get!(names, p, Symbol("_join_private_", i, "_", p))
+            end
+            ReactiveKernels.rename(k.spec, (p => n for (p, n) in names if p !== n)...)
+        end
+        try
+            joined = ReactiveKernels.compose(specs...)
+            ReactiveKernels.canon_id(joined.graph, joined.ports[:_join_output_1].id) ==
+                ReactiveKernels.canon_id(joined.graph, joined.ports[:_join_output_2].id)
+        catch err
+            err isa ArgumentError || rethrow()
+            false
         end
     end
-    _jax_cond!(e, out, indent, env,"_boolean($(env.values[x.condition]))", yes, no, x.merged)
+end
+
+function _jax_join_key!(e)
+    key = gensym(:jax_join)
+    e.names[key] = _jax_label!(e, "joined_value")
+    key
+end
+
+# Equivalent producers on the two arms can be reconstructed after the join
+# from their selected arguments. Shared data stays outside the conditional;
+# differing arguments are extra results of it, preserving the selected values
+# even when the arm assigns them again after constructing its record.
+function _jax_join_value!(e, env, yes, no, a, b, extras, cache)
+    get!(cache, (a, b)) do
+        a == b && (haskey(env.values, a) || !isnothing(_jax_producer(e, a))) && return a
+        pa, pb = get(e.mixed, a, nothing), get(e.mixed, b, nothing)
+        if !isnothing(pa) && !isnothing(pb) && _jax_same_producer(e, first(pa), first(pb))
+            args = map(last(pa), last(pb)) do x, y
+                _jax_join_value!(e, env, yes, no, x, y, extras, cache)
+            end
+            if all(!isnothing, args)
+                key = _jax_join_key!(e)
+                e.mixed[key] = (first(pa), Tuple(args))
+                return key
+            end
+        end
+        haskey(yes.values, a) && haskey(no.values, b) || return nothing
+        key = _jax_join_key!(e)
+        push!(extras, (key, a, b))
+        key
+    end
+end
+
+function _resolved_jax!(e, out, indent, env, x::ResolvedIf)
+    arms = map(((x.yes,"when_"), (x.no,"unless_"))) do (arm, label)
+        name = _jax_label!(e, label * e.names[x.condition])
+        branch, code = copy(env), IOBuffer()
+        _resolved_jax!(e, code, indent * "    ", branch, arm)
+        (; name, branch, code=take!(code))
+    end
+    yes, no = getproperty.(arms, :branch)
+    extras = Tuple{Symbol, Symbol, Symbol}[]
+    joined = Dict{Symbol, Symbol}()
+    cache = Dict{Tuple{Symbol, Symbol}, Union{Nothing, Symbol}}()
+    for q in x.merged
+        a, b = get(yes.snapshots, q, nothing), get(no.snapshots, q, nothing)
+        (isnothing(a) || isnothing(b)) && continue
+        pa, pb = get(e.mixed, a, nothing), get(e.mixed, b, nothing)
+        (isnothing(pa) || isnothing(pb)) && continue
+        _jax_same_producer(e, first(pa), first(pb)) || continue
+        key = _jax_join_value!(e, env, yes, no, a, b, extras, cache)
+        isnothing(key) || !haskey(e.mixed, key) || (joined[q] = key)
+    end
+    for (i, arm) in enumerate(arms)
+        println(out, indent, "def ", arm.name, "():")
+        write(out, arm.code)
+        results = (x.merged..., (extra[i + 1] for extra in extras)...)
+        println(out, indent, "    return ", _jax_return(arm.branch, results, indent * "    "))
+    end
+    merged = (x.merged..., (first(extra) for extra in extras)...)
+    _jax_cond!(e, out, indent, env, "_boolean($(env.values[x.condition]))", arms[1].name, arms[2].name, merged)
+    for (q, key) in joined
+        e.mixed[_jax_snapshot!(e, env, q)] = e.mixed[key]
+    end
 end
 function _jax_count!(e, out, indent, env, name)
     count = _jax_label!(e,"count_"*e.names[name])
@@ -942,7 +1147,11 @@ them, in the order of `DATA`, and computes once what depends on them alone;
 dictionary it returns. While JAX traces, the integers computed from them that
 set a size, a loop bound or a branch are known: they are static to `jax.jit`,
 and new values trace again. Their arrays and records keep their values on the
-device.
+device. A pure record constructor may combine them with per-call state: a
+consumer needing their fixed sizes composes that constructor through RK.
+Nested records, local copies and equivalent constructors on both arms of an
+`if` retain the data, with state arguments captured at construction. Sizes
+depending on changing state remain dynamic and are refused.
 """
 jax_source(program::ResolvedMethod; float_type=Float64, prototypes=(;), data=()) =
     _resolved_jax_module(program; float_type, prototypes, data)
@@ -998,7 +1207,7 @@ function _resolved_jax_body(program::ResolvedMethod; float_type=Float64, output_
     python(names) = map(n -> e.names[n], names)
     positional = Tuple(n for n in program.inputs if !(n in data))
     env = _JAXScope(Dict{Symbol, String}(zip(program.inputs, python(program.inputs))), Set(program.inputs),
-        Dict{String, String}())
+        Dict{String, String}(), Dict{Symbol, Symbol}(), Set{String}())
     code = IOBuffer()
     _resolved_jax!(e, code,"    ", env, program.body)
     println(code,"    return ", _jax_return(env, program.outputs,"    "))
@@ -1027,6 +1236,12 @@ function _resolved_jax_body(program::ResolvedMethod; float_type=Float64, output_
     if not isinstance(value, tuple) or len(value) != n:
         raise ValueError(f'kernel must return a tuple of {n} outputs')
     return value
+
+def _record_input(value, fields):
+    if fields is None:
+        return value
+    return tuple(_record_input(value[key] if isinstance(value, dict) else value[i], child)
+                 for i, (key, child) in enumerate(fields))
 
 def _scalar_like(value, previous):
     if jnp.isscalar(previous):
