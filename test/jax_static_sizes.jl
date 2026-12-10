@@ -1,6 +1,7 @@
 # An update that takes a size from an array's shape into a local, and sizes an
 # allocation with it, emits to JAX as the same size written inline does: the
 # shape is known while JAX traces (snag jax-size-local-f-7516ebaa).
+import ReactiveKernels
 module JAXStaticSizes
 using ReactiveKernelMethods: @kernel
 using ReactiveKernels: @traceable
