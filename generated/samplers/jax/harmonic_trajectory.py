@@ -32,6 +32,12 @@ def bind(**bindings):
             raise ValueError(f'kernel must return a tuple of {n} outputs')
         return value
 
+    def _record_input(value, fields):
+        if fields is None:
+            return value
+        return tuple(_record_input(value[key] if isinstance(value, dict) else value[i], child)
+                     for i, (key, child) in enumerate(fields))
+
     def _scalar_like(value, previous):
         if jnp.isscalar(previous):
             dtype = jnp.result_type(previous)
