@@ -166,7 +166,20 @@ compiler emits.
 
 `docs/` shows each authored method beside its generated Julia and JAX programs.
 Every excerpt, complete file and result on its pages comes from this repository
-when the site is built, and the build stops on a stale program. Build it with the environment in `docs/` and `julia --project=docs docs/make.jl`.
+when the site is built, and the build stops on a stale program. To build it from
+the consumer environment above, add the documentation dependencies:
+
+```julia
+using Pkg
+Pkg.activate(".local-env")
+Pkg.add([
+    PackageSpec(name="Documenter", version="1.20.0"),
+    PackageSpec(url="https://github.com/nsiccha/DocumenterVitepress.jl", rev="35f9df9da53662dfc20d7ee2f7dcc0d243e60073"),
+    PackageSpec(url="https://github.com/nsiccha/NodeJS.jl", rev="0d6d10698fac72c61f7094bfbe4b65f67330d84c"),
+])
+```
+
+Run `julia --project=.local-env docs/make.jl` from the repository root.
 The build writes `docs/build/1/`; preview it with
 `python3 -m http.server --directory docs/build/1 8000`.
 A hosted documentation site is not part of this release.
