@@ -11,6 +11,8 @@ this file. An entry that breaks something a dependant relies on says
 
 ## 0.1.56
 
+- Prepare the public distribution: MIT license and third-party notices, a public dependency installation recipe, portable documentation commands, and removal of the retired compiler and study-specific launcher from the current tree. The retired source remains in git history; the documentation retains its historical authoring fixture.
+
 - `jax_source(...; data)` retains fixed sizes through a pure record constructor
   that combines declared data with changing state, such as
   `fc = frame(control, data)`. If a consumer needs those sizes, the emitter
@@ -30,7 +32,6 @@ this file. An entry that breaks something a dependant relies on says
 
 ## 0.1.55
 
-- Prepare the public distribution: MIT license and third-party notices, a public dependency installation recipe, portable documentation commands, and removal of the retired compiler and study-specific launcher from the current tree. The retired source remains in git history; the documentation retains its historical authoring fixture.
 
 - `prepare_julia(program, prototypes; data = (...))` and
   `prepare_julia(sampler; data = (...))` name entry inputs that stay the same
