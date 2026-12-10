@@ -105,9 +105,8 @@ url = "https://github.com/nsiccha/ReactiveKernels.jl.git"
 rev = "ab7d5461068859b471a32d8458b34f278a3c6084"
 
 [sources.ReactiveKernelsPPL]
-url = "https://github.com/nsiccha/ReactiveKernels.jl.git"
-rev = "ab7d5461068859b471a32d8458b34f278a3c6084"
-subdir = "packages/ReactiveKernelsPPL"
+url = "https://github.com/nsiccha/ReactiveKernelsPPL.jl.git"
+rev = "26145bdc86fd6d07c0a523c5abe3da8476194d9b"
 
 [sources.ReactiveKernelsDistributionKernels]
 url = "https://github.com/nsiccha/ReactiveKernels.jl.git"
