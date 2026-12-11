@@ -9,6 +9,17 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.57
+
+- When `jax_source(...; data)` cannot emit a call even after composing the
+  producers of its record inputs into it, the refusal names what stops the
+  composed call: the attempt with the most static information. The call
+  alone's refusal follows it, with the record inputs whose producers were
+  composed in. Before, the call alone's refusal was raised, which could
+  name a size the composition had already made static and hide the
+  construct actually blocking the call, such as an untranslatable keyword
+  argument in PreWarmupHMC's online refit.
+
 ## 0.1.56
 
 - Prepare the public distribution: MIT license and third-party notices, a public dependency installation recipe, portable documentation commands, and removal of the retired compiler and study-specific launcher from the current tree. The retired source remains in git history; the documentation retains its historical authoring fixture.

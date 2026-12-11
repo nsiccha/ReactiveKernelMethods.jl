@@ -842,10 +842,14 @@ end
 # Expand one layer at a time: composing a record constructor usually exposes
 # its data port immediately. Its numerical inputs can then stay materialized,
 # instead of recomputing the possibly expensive work that produced them.
+# When every layer fails too, the most expanded attempt's refusal is raised:
+# it had the most static information, so what stopped the call alone may
+# already be cured there (snag jax-mixed-record-b5235a12).
 function _jax_mixed_call!(e, env, x, inputs, original_error)
     x.kernel isa PureKernel || throw(original_error)
     frontier = collect(inputs)
     included = Set{Symbol}()
+    latest = original_error
     while true
         next = Symbol[]
         for q in frontier
@@ -854,7 +858,7 @@ function _jax_mixed_call!(e, env, x, inputs, original_error)
             push!(included, q)
             append!(next, last(e.mixed[q]))
         end
-        isempty(next) && throw(original_error)
+        isempty(next) && throw(_jax_mixed_error(x, inputs, included, original_error, latest))
         producer(q) = q in included ? e.mixed[q] : _jax_producer(e, q)
         fused = _jax_fused_kernel(e, ResolvedCall(x.outputs, x.kernel, inputs); producer)
         if !isnothing(fused)
@@ -865,11 +869,26 @@ function _jax_mixed_call!(e, env, x, inputs, original_error)
                     return call, _jax_call_target!(e, call)...
                 catch err
                     err isa ReactiveKernels.JAXEmissionError || rethrow()
+                    latest = err
                 end
             end
         end
         frontier = next
     end
+end
+
+# The refusal of the most expanded attempt, followed by the refusal of the
+# call alone and the record inputs whose producers were composed in, so
+# that both causes stay visible.
+function _jax_mixed_error(x, inputs, included, original, latest)
+    (latest === original || latest.message == original.message) && return original
+    records = unique(String(q) for (q, s) in zip(x.inputs, inputs) if s in included)
+    named = isempty(records) ? "inputs" : (length(records) == 1 ? "input " : "inputs ") *
+        join(("`" * r * "`" for r in records), ", ")
+    ReactiveKernels.JAXEmissionError(latest.message *
+        "\n  This is where the call stops once the producers of its record " * named *
+        " are composed into it, which is tried when the call alone fails. " *
+        "The call alone fails with: " * original.message)
 end
 
 function _resolved_jax!(e, out, indent, env, original::ResolvedCall)

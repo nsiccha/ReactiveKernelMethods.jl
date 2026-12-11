@@ -93,6 +93,21 @@ end
     return value
 end
 
+# The call alone is refused for its size, which composing the record's
+# producer cures; the composed call then stops at a construct RK does not
+# translate, the keyword `init` to `maximum` of PreWarmupHMC's online refit.
+# The refusal names that construct first (snag jax-mixed-record-b5235a12).
+@traceable function framed_peak(fc)
+    v = fill(fc.control, fc.cfg.n)
+    maximum(v; init = 0.0)
+end
+@kernel mixed_blocked!(s, cfg, scale) = begin
+    control = scale + 1.0
+    fc = framed(control, cfg)
+    A = framed_peak(fc)
+    return A
+end
+
 @kernel mixed_loop!(s, cfg, scale) = begin
     control = scale
     n = rows_of(cfg)
@@ -295,6 +310,21 @@ _variates_py(M::AbstractMatrix) = "[" * join(("[" * join((_variates_py(M[i, j]) 
     mixed_dynamic = compile_state_transition(S.phase, S.mixed_dynamic!, (; X0, cfg, k=2);
         hints=(; fc=(; control=2, cfg), value=zeros(5)), outputs=(:value,))
     @test_throws "length depends on data" jax_source(mixed_dynamic; data=(:cfg,))
+    mixed_blocked = compile_state_transition(S.phase, S.mixed_blocked!, (; X0, cfg, scale);
+        hints=(; fc=(; control=scale, cfg), A=0.0), outputs=(:A,))
+    @test run!(mixed_blocked) == (; A=scale + 1)
+    blocked = try
+        jax_source(mixed_blocked; data=(:cfg,))
+    catch err
+        err
+    end
+    @test blocked isa ReactiveKernels.JAXEmissionError
+    # The composed call's refusal leads; the call alone's follows it, after
+    # the record input whose producer was composed in.
+    @test startswith(blocked.message, "keyword arguments init to `maximum` have no JAX translation")
+    @test occursin(r"once the producers of its record input `[^`]*fc` are composed into it", blocked.message)
+    @test occursin("The call alone fails with: an array whose length depends on data", blocked.message)
+    @test occursin(r"in the transition's call that computes \([^)]*A\) from \([^)]*fc\)", blocked.message)
 
     X1 = reshape(collect(1.0:12.0), 3, 4)
     repeated = compile_state_transition(S.phase, S.repeated!, (; X0=X1, scale);
