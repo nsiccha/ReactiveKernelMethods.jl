@@ -31,7 +31,8 @@ for dtype in (np.float32, np.float64):
     assert keyword.OUTPUTS == ("tries", "step")
     assert local.INPUTS == ("step", "limit")
     assert local.OUTPUTS == ("accepted", "tries", "step")
-    assert array.OUTPUTS == ("offsets",)
+    assert array.INPUTS == ("step", "offsets")
+    assert array.OUTPUTS == ("shifted",)
     for n in (0, 3):
         count, step = jax.jit(keyword.transition)(dtype(1), np.int64(9), np.int64(n))
         assert count == n and step == dtype(2.0**-n) and step.dtype == dtype
@@ -42,8 +43,8 @@ for dtype in (np.float32, np.float64):
     np.testing.assert_array_equal(accepted, [True, True])
     np.testing.assert_array_equal(counts_out, [0, 3])
     np.testing.assert_array_equal(steps_out, [1, 0.25])
-    (offsets,) = jax.jit(array.transition)(dtype(1), np.array([2, 4], dtype))
-    np.testing.assert_array_equal(offsets, [3, 5])
+    (shifted,) = jax.jit(array.transition)(dtype(1), np.array([2, 4], dtype))
+    np.testing.assert_array_equal(shifted, [3, 5])
     pure = importlib.import_module(f"trajectory_{suffix}")
     opaque = importlib.import_module(f"forced_{suffix}")
     assert pure.INPUTS == ("q", "p", "dt", "steps")

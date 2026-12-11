@@ -4,7 +4,7 @@ include(joinpath(@__DIR__, "..", "examples", "authored_leapfrog.jl"))
 
 @kernel phase_with_target(q, p, potential, joint) = begin
     energy = potential(q)
-    energy, force = joint(q)
+    @recipe (energy, force) = joint(q)
     position = q
 end
 
@@ -71,8 +71,8 @@ end
     return tries, accepted
 end
 @kernel local_array!(s, offsets) = begin
-    offsets = offsets .+ s.step
-    return offsets
+    shifted = offsets .+ s.step
+    return shifted
 end
 @kernel read_argument!(s; limit) = begin
     return limit
@@ -118,8 +118,8 @@ end
         # Helpers may have returned locals of the same name without exporting them to their caller.
         @test run!(local_result;limit=0) == (;accepted=true,tries=0,step=one(T))
         array = compile_state_transition(A.point,A.local_array!, (;step=one(T),offsets=T[2,4]);
-            bindings,outputs=:offsets)
-        @test run!(array) == transition!(prepare_julia(array)) == (;offsets=T[3,5])
+            bindings,outputs=:shifted)
+        @test run!(array) == transition!(prepare_julia(array)) == (;shifted=T[3,5])
         @test array.inputs.offsets == T[2,4]
         read_only = compile_state_transition(A.point,A.read_argument!,local_inputs;bindings,outputs=:limit)
         @test run!(read_only) == transition!(prepare_julia(read_only)) == (;limit=3)
@@ -262,7 +262,7 @@ end
                 for (name,update,inputs,outputs) in (
                     ("keyword",A.halve_keyword!,(;step=one(T),tries=9,limit=3),(:tries,:step)),
                     ("local",A.halve_local!,(;step=one(T),limit=3),(:accepted,:tries,:step)),
-                    ("array",A.local_array!,(;step=one(T),offsets=T[2,4]),(:offsets,)))
+                    ("array",A.local_array!,(;step=one(T),offsets=T[2,4]),(:shifted,)))
                     exported = compile_state_transition(A.point,update,inputs;bindings=(target=error,),outputs)
                     write(joinpath(dir,"$(name)_$T.py"),jax_source(exported))
                 end

@@ -9,6 +9,16 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.59
+
+- Support ReactiveKernels 0.2 and require at least 0.1.674 on the 0.1
+  line. In a pure `@kernel`, use `@recipe (energy, force) = joint(q)` when
+  another equation already defines `energy`. Use a new name for a new
+  value. Ordered sampler updates keep their existing assignment semantics.
+- The installation example selects ReactiveKernels 0.1.674 and its
+  Treebars 0.1.14 dependency. The test and held-out environments use
+  ReactiveKernelsPPL 0.1.403 to meet BayesianRegressionModels' requirement.
+
 ## 0.1.58
 
 - Require ReactiveKernels 0.1.667 for prepared data through mixed records in

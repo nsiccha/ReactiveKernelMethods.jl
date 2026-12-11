@@ -44,12 +44,12 @@ OffsetArrays = "1.18.0"
 OutputSignatures = "0.1.7"
 Pathfinder = "0.10.9"
 PythonCall = "0.9.37"
-ReactiveKernels = "0.1.667"
+ReactiveKernels = "0.1.674, 0.2"
 ReactiveKernelsPPL = "0.1.329"
-ReactiveKernelsDistributionKernels = "0.1.23"
+ReactiveKernelsDistributionKernels = "0.1.30"
 ReparametrizableDistributions = "0.3.1"
 SelectedInversion = "0.2.2"
-Treebars = "0.1.8"
+Treebars = "0.1.14"
 WarmupHMC = "0.3.33"
 
 SpecialFunctions = "2.9.2"
@@ -102,15 +102,15 @@ rev = "029c338dab880bae326a35415a87c76984a2ed28"
 
 [sources.ReactiveKernels]
 url = "https://github.com/nsiccha/ReactiveKernels.jl.git"
-rev = "e108d623c14ba8a1199035cabb3b507faaaac87f"
+rev = "ff3dda017d0f0520f695c1a304147dd96c34db3c"
 
 [sources.ReactiveKernelsPPL]
 url = "https://github.com/nsiccha/ReactiveKernelsPPL.jl.git"
-rev = "4e69399a11770a4d4cd643c8e404b1a38f955d12"
+rev = "9e1b74720bf8110e3c660706c997c3efa557b972"
 
 [sources.ReactiveKernelsDistributionKernels]
 url = "https://github.com/nsiccha/ReactiveKernels.jl.git"
-rev = "e108d623c14ba8a1199035cabb3b507faaaac87f"
+rev = "ff3dda017d0f0520f695c1a304147dd96c34db3c"
 subdir = "packages/ReactiveKernelsDistributionKernels"
 
 [extras]
