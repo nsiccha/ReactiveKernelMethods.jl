@@ -20,7 +20,8 @@ this file. An entry that breaks something a dependant relies on says
   maintained environments and public installation recipe select RK `f5c4e6e9`.
 - Add native/JIT regression coverage for mixed and nested records, calls
   inside transition loops, changing prepared values at unchanged shape,
-  changed array lengths, empty ranges and changing controls.
+  changed array lengths, empty ranges and changing controls, and for unused
+  string labels in run-fixed data beside branches and counted loops.
 
 ## 0.1.57
 
