@@ -9,6 +9,29 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.58
+
+- Require ReactiveKernels 0.1.667 for prepared data through mixed records in
+  JAX. A kernel called through a record such as `frame(control, data)` can
+  use `1:prod(data.modes)` when `data` is declared run-fixed, also after
+  tuple unpacking such as `(modes, offset) = basis` (RK 0.1.647 and
+  0.1.658); `control` remains a changing input. String metadata among the
+  prepared data stays static to `jax.jit` (RK 0.1.660), with one class per
+  Python process, so the results of two kernels holding the same labels
+  join in an `if` of the transition (RK 0.1.667). The package, maintained
+  environments and public installation recipe select RK `e108d623`.
+- `prepare_data` of `jax_source(...; data)` returns only the run-fixed data
+  the transition still reads, beside each call's prepared data. Data used
+  only by preparation, such as a model's string level names, is no longer an
+  argument of `jax.jit(transition)(*inputs, **prepared)`; data read by a
+  branch or loop of the transition remains a keyword. **Breaking** only for
+  a caller that passed run-fixed data to `transition` by hand instead of
+  through `prepare_data`: drop the keywords the transition no longer takes.
+- Add native/JIT regression coverage for mixed and nested records, calls
+  inside transition loops, changing prepared values at unchanged shape,
+  changed array lengths, empty ranges and changing controls, and for unused
+  string labels in run-fixed data beside branches and counted loops.
+
 ## 0.1.57
 
 - When `jax_source(...; data)` cannot emit a call even after composing into

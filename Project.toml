@@ -1,7 +1,7 @@
 name = "ReactiveKernelMethods"
 uuid = "5337a054-8c84-4baa-b1c0-323172177eff"
 authors = ["Nikolas Siccha <nikolassiccha@gmail.com>"]
-version = "0.1.57"
+version = "0.1.58"
 
 [deps]
 LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
@@ -17,7 +17,7 @@ Treebars = "e1e568c4-3a56-40a4-95fa-9b9c6c16fccb"
 [sources]
 LogExpFunctions = {url = "https://github.com/nsiccha/LogExpFunctions.jl.git", rev = "e6105c2f6238776e6e78883deea2820479eb267b"}
 MutatingFunctions = {url = "https://github.com/nsiccha/MutatingFunctions.jl.git", rev = "0a288a655832b7cd8fe45907cd5af6c8ba92c743"}
-ReactiveKernels = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "ab7d5461068859b471a32d8458b34f278a3c6084"}
+ReactiveKernels = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "e108d623c14ba8a1199035cabb3b507faaaac87f"}
 # BayesianRegressionModels and its pinned Distributions fork declare this as
 # `rev = "dogfood"`. A consumer's resolver reads every table, so this one must
 # name the same url and rev, or it stops with `[sources] conflict`.
@@ -30,7 +30,7 @@ LogDensityProblems = "2.2.1"
 LogExpFunctions = "1.0.6"
 MutatingFunctions = "0.1.6"
 PythonCall = "0.9.37"
-ReactiveKernels = "0.1.628"
+ReactiveKernels = "0.1.667"
 RuntimeGeneratedFunctions = "0.5.27"
 SpecialFunctions = "2.9.2"
 Treebars = "0.1.8"

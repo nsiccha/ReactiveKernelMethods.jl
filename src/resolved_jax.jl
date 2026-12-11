@@ -7,10 +7,20 @@ struct _JAXScope
     arrays::Dict{String, String}
     snapshots::Dict{Symbol, Symbol}
     protected::Set{String}
+    # Reads emitted in this scope or any nested branch/loop. Metadata-only
+    # snapshots do not count: a data port consumed by prepare_data need not
+    # also become a raw JAX argument.
+    reads::Set{String}
 end
 Base.copy(scope::_JAXScope) = _JAXScope(copy(scope.values), Set{Symbol}(), copy(scope.arrays),
-    copy(scope.snapshots), copy(scope.protected))
-_jax_values(scope::_JAXScope, names) = _jax_values(scope.values, names)
+    copy(scope.snapshots), copy(scope.protected), scope.reads)
+function _jax_read(scope::_JAXScope, name)
+    value = scope.values[name]
+    push!(scope.reads, value)
+    value
+end
+_jax_read(scope::_JAXScope, name, default) = haskey(scope.values, name) ? _jax_read(scope, name) : default
+_jax_values(scope::_JAXScope, names) = map(name -> _jax_read(scope, name), names)
 _jax_values(env, names) = map(name -> env[name], names)
 _jax_args(env, names) = join(_jax_values(env, names), ", ")
 _jax_tuple(env, names) = isempty(names) ? "()" : "(" * _jax_args(env, names) * ",)"
@@ -832,7 +842,7 @@ function _jax_call_values(env, x; data=())
     x.kernel isa PureKernel || return _jax_values(env, x.inputs)
     types = _port_types(x.kernel.types)
     [begin
-        value = env.values[q]
+        value = _jax_read(env, q)
         layout = types isa NamedTuple && haskey(types, p) ? _jax_record_layout(types[p]) : "None"
         layout == "None" ? value : "_record_input(" * value * ", " * layout * ")"
     end for (p, q) in zip(x.kernel.have, x.inputs) if !(p in data)]
@@ -924,10 +934,11 @@ function _resolved_jax!(e, out, indent, env, original::ResolvedCall)
     _jax_remember_call!(e, env, original, snapshots)
 end
 function _resolved_jax!(e, out, indent, env, x::ResolvedPublish)
-    sources = _jax_values(env, x.sources)
+    sources = _jax_values(env.values, x.sources)
     snapshots = isempty(e.data) ? () : Tuple(_jax_snapshot!(e, env, q) for q in x.sources)
     changed = findall(i -> get(env.values, x.destinations[i], nothing) != sources[i], eachindex(sources))
     isempty(changed) && return
+    foreach(i -> _jax_read(env, x.sources[i]), changed)
     names = Tuple(x.destinations[i] for i in changed)
     values = Tuple(sources[i] for i in changed)
     rhs = length(values)==1 ? only(values) : _jax_pack(values, indent)
@@ -942,7 +953,7 @@ function _resolved_jax!(e, out, indent, env, x::ResolvedPublish)
     end
 end
 function _resolved_jax!(e, out, indent, env, x::ResolvedConst)
-    old = get(env.values, x.destination,"None")
+    old = _jax_read(env, x.destination, "None")
     _jax_assign!(e, out, indent, env, (x.destination,),"_scalar_like($(_python_literal(x.value)), $old)")
 end
 
@@ -1077,19 +1088,19 @@ function _resolved_jax!(e, out, indent, env, x::ResolvedIf)
         println(out, indent, "    return ", _jax_return(arm.branch, results, indent * "    "))
     end
     merged = (x.merged..., (first(extra) for extra in extras)...)
-    _jax_cond!(e, out, indent, env, "_boolean($(env.values[x.condition]))", arms[1].name, arms[2].name, merged)
+    _jax_cond!(e, out, indent, env, "_boolean($(_jax_read(env, x.condition)))", arms[1].name, arms[2].name, merged)
     for (q, key) in joined
         e.mixed[_jax_snapshot!(e, env, q)] = e.mixed[key]
     end
 end
 function _jax_count!(e, out, indent, env, name)
     count = _jax_label!(e,"count_"*e.names[name])
-    println(out, indent,"$count = _repeat_count($(env.values[name]))")
+    println(out, indent,"$count = _repeat_count($(_jax_read(env, name)))")
     count
 end
 function _jax_set_index!(e, out, indent, env, name, value)
     isnothing(name) && return
-    old = get(env.values, name,"None")
+    old = _jax_read(env, name, "None")
     _jax_assign!(e, out, indent, env, (name,),"_scalar_like($value, $old)")
 end
 function _jax_repeat!(e, out, indent, env, x, lower, count)
@@ -1163,7 +1174,9 @@ supplies its inferred layouts and caller hints automatically.
 sizes, settings and the model's data. The module's `prepare_data(*DATA)` takes
 them, in the order of `DATA`, and computes once what depends on them alone;
 `transition(*inputs, **prepared)` takes the other inputs, `INPUTS`, and the
-dictionary it returns. While JAX traces, the integers computed from them that
+dictionary it returns: the data the transition still reads and each call's
+prepared data. Data used only by preparation, such as string level names, is
+not a transition argument. While JAX traces, the integers computed from them that
 set a size, a loop bound or a branch are known: they are static to `jax.jit`,
 and new values trace again. Their arrays and records keep their values on the
 device. A pure record constructor may combine them with per-call state: a
@@ -1195,21 +1208,21 @@ end
 
 # The module's `prepare_data`: the run-fixed inputs, which `transition` reads
 # where no kernel takes them as prepared data, and each call's prepared data.
-function _jax_prepare_data!(out, e, data)
+function _jax_prepare_data!(out, e, data, runtime_data)
     println(out)
     println(out, "def prepare_data", _jax_pack(data; single_comma=false), ":")
     for line in ("\"\"\"The data `DATA`, the same for every call of a run, as `transition` takes them.", "",
-            "Call `transition(*inputs, **prepared)` with the result. It holds the data and,",
-            "for each call that reads them, what depends on them alone, computed here once.",
-            "Integers among it that set a size, a loop bound or a branch are static to",
-            "`jax.jit`; new values trace again.", "\"\"\"")
+            "Call `transition(*inputs, **prepared)` with the result. It holds the data the",
+            "transition still reads and, for each call that reads them, what depends on",
+            "them alone, computed here once. Integers among it that set a size, a loop",
+            "bound or a branch are static to `jax.jit`; new values trace again.", "\"\"\"")
         println(out, isempty(line) ? "" : "    " * line)
     end
     for p in e.prepared
         arguments = ["**{" * join((_jax_name(port) * ": " * e.names[q] for (port, q) in p.ports), ", ") * "}"]
         println(out, "    ", p.key, " = ", p.prepare, _jax_pack(arguments, "    "; single_comma=false))
     end
-    entries = [[_jax_name(n) * ": " * n for n in data]; [_jax_name(p.key) * ": " * p.key for p in e.prepared]]
+    entries = [[_jax_name(n) * ": " * n for n in runtime_data]; [_jax_name(p.key) * ": " * p.key for p in e.prepared]]
     println(out, "    return ", _jax_pack(entries, "    "; open="{", close="}", single_comma=false))
 end
 
@@ -1226,18 +1239,19 @@ function _resolved_jax_body(program::ResolvedMethod; float_type=Float64, output_
     python(names) = map(n -> e.names[n], names)
     positional = Tuple(n for n in program.inputs if !(n in data))
     env = _JAXScope(Dict{Symbol, String}(zip(program.inputs, python(program.inputs))), Set(program.inputs),
-        Dict{String, String}(), Dict{Symbol, Symbol}(), Set{String}())
+        Dict{String, String}(), Dict{Symbol, Symbol}(), Set{String}(), Set{String}())
     code = IOBuffer()
     _resolved_jax!(e, code,"    ", env, program.body)
     println(code,"    return ", _jax_return(env, program.outputs,"    "))
     # Run-fixed data and the calls' prepared data are keywords, after the
     # positional inputs: `transition(*inputs, **prepare_data(*data))`.
-    parameters = isempty(data) ? python(positional) :
-        [python(positional)..., "*", python(data)..., (p.key for p in e.prepared)...]
+    runtime_data = filter(n -> e.names[n] in env.reads, data)
+    keywords = [python(runtime_data)..., (p.key for p in e.prepared)...]
+    parameters = isempty(keywords) ? python(positional) : [python(positional)..., "*", keywords...]
     body = IOBuffer()
     println(body,"def transition", _jax_pack(parameters;single_comma=false),":")
     write(body, take!(code))
-    isempty(data) || _jax_prepare_data!(body, e, python(data))
+    isempty(data) || _jax_prepare_data!(body, e, python(data), python(runtime_data))
 
     out = IOBuffer()
     use_jsp = any(c -> !isnothing(c.inline) &&
