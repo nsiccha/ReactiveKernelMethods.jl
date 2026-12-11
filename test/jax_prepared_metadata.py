@@ -1,6 +1,8 @@
 """Unused string metadata among the run-fixed data does not block jax.jit
 (RK 0.1.660), also where two kernels' records holding it join in
-jax.lax.cond (RK 0.1.667)."""
+jax.lax.cond (RK 0.1.667). `prepare_data` returns only data the transition
+still reads, so `jax.jit(transition)(*inputs, **prepared)` takes no raw
+labels as arguments."""
 import sys, importlib
 import jax
 import numpy as np
@@ -37,6 +39,11 @@ for name in ('direct', 'branched', 'counted', 'joined'):
                     else:
                         result, (gx, gc) = jax.jit(jax.value_and_grad(value, argnums=(0,1)))(values['x'], control)
                     np.testing.assert_array_equal(result, 5 + sum(weights) + coefficient*control)
+                    # The documented call, with the prepared data as jax.jit
+                    # arguments rather than closed over.
+                    current = {**values, 'control':control}
+                    direct = jax.jit(m.transition)(*(current[k] for k in m.INPUTS), **prepared)[0]
+                    np.testing.assert_array_equal(direct, 5 + sum(weights) + coefficient*control)
                     np.testing.assert_array_equal(gx, [2.,4.])
                     np.testing.assert_array_equal(gc, coefficient)
                     cases += 1

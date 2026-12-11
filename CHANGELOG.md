@@ -20,6 +20,13 @@ this file. An entry that breaks something a dependant relies on says
   Python process, so the results of two kernels holding the same labels
   join in an `if` of the transition (RK 0.1.667). The package, maintained
   environments and public installation recipe select RK `e108d623`.
+- `prepare_data` of `jax_source(...; data)` returns only the run-fixed data
+  the transition still reads, beside each call's prepared data. Data used
+  only by preparation, such as a model's string level names, is no longer an
+  argument of `jax.jit(transition)(*inputs, **prepared)`; data read by a
+  branch or loop of the transition remains a keyword. **Breaking** only for
+  a caller that passed run-fixed data to `transition` by hand instead of
+  through `prepare_data`: drop the keywords the transition no longer takes.
 - Add native/JIT regression coverage for mixed and nested records, calls
   inside transition loops, changing prepared values at unchanged shape,
   changed array lengths, empty ranges and changing controls, and for unused
