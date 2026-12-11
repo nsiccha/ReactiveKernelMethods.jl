@@ -22,6 +22,14 @@ RK.@kernel target(x, data) = begin
 end
 @traceable framed_sum(x, fc) = target(x, fc.data) + fc.control
 @traceable wrapped_sum(x, wrapped) = framed_sum(x, wrapped.frame)
+@traceable basis(fc) = (fc.data.modes, fc.control)
+RK.@kernel unpacked_target(x, fc) = begin
+    prepared = basis(fc)
+    (modes, offset) = prepared
+    r = 1:prod(modes)
+    value = range_sum(x, r) + offset
+end
+@traceable unpacked_sum(x, fc) = unpacked_target(x, fc)
 
 @kernel phase(x) = begin
     n = length(x)
@@ -35,6 +43,11 @@ end
     fc = frame(control, data)
     wrapped = wrap(fc)
     value = wrapped_sum(s.x, wrapped)
+    return value
+end
+@kernel unpacked!(s, data, control) = begin
+    fc = frame(control, data)
+    value = unpacked_sum(s.x, fc)
     return value
 end
 @kernel repeated!(s, data, control) = begin
@@ -58,6 +71,7 @@ end
     mktempdir() do dir
         for (name, update, outputs) in (("mixed", mixed!, (:value,)),
                                       ("nested", nested!, (:value,)),
+                                      ("unpacked", unpacked!, (:value,)),
                                       ("repeated", repeated!, (:total, :control)))
             sampler = compile_state_transition(phase, update, inputs; hints, outputs)
             source = jax_source(sampler; data=(:data,))

@@ -12,7 +12,7 @@ jax.config.update("jax_enable_x64", True)
 sys.path.insert(0, sys.argv[1])
 x = np.arange(1.0, 9.0)
 cases = 0
-for name in ("mixed", "nested", "repeated"):
+for name in ("mixed", "nested", "unpacked", "repeated"):
     module = importlib.import_module(name)
     assert module.DATA == ("data",), module.DATA
     assert set(module.INPUTS) == {"x", "control"}, module.INPUTS
