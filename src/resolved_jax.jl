@@ -878,15 +878,15 @@ function _jax_mixed_call!(e, env, x, inputs, original_error)
 end
 
 # The refusal of the most expanded attempt, followed by the refusal of the
-# call alone and the record inputs whose producers were composed in, so
-# that both causes stay visible.
+# call alone and the inputs whose producing calls were composed in, so that
+# both causes stay visible. Those inputs are records or arrays alike.
 function _jax_mixed_error(x, inputs, included, original, latest)
     (latest === original || latest.message == original.message) && return original
-    records = unique(String(q) for (q, s) in zip(x.inputs, inputs) if s in included)
-    named = isempty(records) ? "inputs" : (length(records) == 1 ? "input " : "inputs ") *
-        join(("`" * r * "`" for r in records), ", ")
+    composed = unique(String(q) for (q, s) in zip(x.inputs, inputs) if s in included)
+    named = isempty(composed) ? "its inputs" : (length(composed) == 1 ? "its input " : "its inputs ") *
+        join(("`" * r * "`" for r in composed), ", ")
     ReactiveKernels.JAXEmissionError(latest.message *
-        "\n  This is where the call stops once the producers of its record " * named *
+        "\n  This is where the call stops once the calls that produce " * named *
         " are composed into it, which is tried when the call alone fails. " *
         "The call alone fails with: " * original.message)
 end

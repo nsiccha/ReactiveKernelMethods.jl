@@ -11,14 +11,15 @@ this file. An entry that breaks something a dependant relies on says
 
 ## 0.1.57
 
-- When `jax_source(...; data)` cannot emit a call even after composing the
-  producers of its record inputs into it, the refusal names what stops the
-  composed call: the attempt with the most static information. The call
-  alone's refusal follows it, with the record inputs whose producers were
-  composed in. Before, the call alone's refusal was raised, which could
-  name a size the composition had already made static and hide the
-  construct actually blocking the call, such as an untranslatable keyword
-  argument in PreWarmupHMC's online refit.
+- When `jax_source(...; data)` cannot emit a call even after composing into
+  it the calls that produce its inputs from declared data, such as a record
+  `frame(control, data)`, the refusal names what stops the composed call:
+  the attempt with the most static information. The call alone's refusal
+  follows it, with the inputs whose producing calls were composed in.
+  Before, the call alone's refusal was raised, which could name a size the
+  composition had already made static and hide the construct actually
+  blocking the call, such as an untranslatable keyword argument in
+  PreWarmupHMC's online refit.
 
 ## 0.1.56
 

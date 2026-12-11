@@ -320,9 +320,9 @@ _variates_py(M::AbstractMatrix) = "[" * join(("[" * join((_variates_py(M[i, j]) 
     end
     @test blocked isa ReactiveKernels.JAXEmissionError
     # The composed call's refusal leads; the call alone's follows it, after
-    # the record input whose producer was composed in.
+    # the input whose producing call was composed in.
     @test startswith(blocked.message, "keyword arguments init to `maximum` have no JAX translation")
-    @test occursin(r"once the producers of its record input `[^`]*fc` are composed into it", blocked.message)
+    @test occursin(r"once the calls that produce its input `[^`]*fc` are composed into it", blocked.message)
     @test occursin("The call alone fails with: an array whose length depends on data", blocked.message)
     @test occursin(r"in the transition's call that computes \([^)]*A\) from \([^)]*fc\)", blocked.message)
 
