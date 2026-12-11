@@ -1,4 +1,6 @@
-"""Unused string metadata among the run-fixed data does not block jax.jit (RK 0.1.660)."""
+"""Unused string metadata among the run-fixed data does not block jax.jit
+(RK 0.1.660), also where two kernels' records holding it join in
+jax.lax.cond (RK 0.1.667)."""
 import sys, importlib
 import jax
 import numpy as np
@@ -6,7 +8,7 @@ sys.dont_write_bytecode = True
 jax.config.update('jax_enable_x64', True)
 sys.path.insert(0, sys.argv[1])
 cases = 0
-for name in ('direct', 'branched', 'counted'):
+for name in ('direct', 'branched', 'counted', 'joined'):
     m = importlib.import_module(name)
     for weights in ([3.,4.], [1.,2.,3.]):
         for flag in (True, False):
@@ -18,8 +20,16 @@ for name in ('direct', 'branched', 'counted'):
                     def value(x, c):
                         current = {**values, 'x':x, 'control':c}
                         return m.transition(*(current[k] for k in m.INPUTS), **prepared)[0]
-                    coefficient = count if name == 'counted' else (-1 if name == 'branched' and not flag else 1)
-                    if name == 'counted':
+                    coefficient = count if name == 'counted' else (-1 if name == 'branched' and not flag else
+                        (0 if name == 'joined' and not flag else 1))
+                    if name == 'joined':
+                        # A traced flag, so the two arms meet in jax.lax.cond.
+                        def joined(x, c, f):
+                            current = {**values, 'x':x, 'control':c, 'flag':f}
+                            return m.transition(*(current[k] for k in m.INPUTS), **prepared)[0]
+                        result, (gx, gc) = jax.jit(jax.value_and_grad(joined, argnums=(0,1)))(
+                            values['x'], control, np.bool_(flag))
+                    elif name == 'counted':
                         # The retained count is a runtime loop bound, so use
                         # forward-mode differentiation for this case.
                         result = jax.jit(value)(values['x'], control)
