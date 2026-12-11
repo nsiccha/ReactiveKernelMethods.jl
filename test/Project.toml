@@ -44,7 +44,7 @@ OffsetArrays = "1.18.0"
 OutputSignatures = "0.1.7"
 Pathfinder = "0.10.9"
 PythonCall = "0.9.37"
-ReactiveKernels = "0.1.660"
+ReactiveKernels = "0.1.667"
 ReactiveKernelsPPL = "0.1.329"
 ReactiveKernelsDistributionKernels = "0.1.23"
 ReparametrizableDistributions = "0.3.1"
@@ -102,7 +102,7 @@ rev = "029c338dab880bae326a35415a87c76984a2ed28"
 
 [sources.ReactiveKernels]
 url = "https://github.com/nsiccha/ReactiveKernels.jl.git"
-rev = "f5c4e6e9500328a00da4f13b1fc2c12f3f34e241"
+rev = "e108d623c14ba8a1199035cabb3b507faaaac87f"
 
 [sources.ReactiveKernelsPPL]
 url = "https://github.com/nsiccha/ReactiveKernelsPPL.jl.git"
@@ -110,7 +110,7 @@ rev = "4e69399a11770a4d4cd643c8e404b1a38f955d12"
 
 [sources.ReactiveKernelsDistributionKernels]
 url = "https://github.com/nsiccha/ReactiveKernels.jl.git"
-rev = "f5c4e6e9500328a00da4f13b1fc2c12f3f34e241"
+rev = "e108d623c14ba8a1199035cabb3b507faaaac87f"
 subdir = "packages/ReactiveKernelsDistributionKernels"
 
 [extras]
