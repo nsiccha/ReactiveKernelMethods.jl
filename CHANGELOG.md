@@ -11,11 +11,13 @@ this file. An entry that breaks something a dependant relies on says
 
 ## 0.1.58
 
-- Require ReactiveKernels 0.1.647 (`025f418d`) for prepared integer-array
-  ranges through mixed records in JAX. A kernel called through a record
-  such as `frame(control, data)` can use `1:prod(data.modes)` when `data`
-  is declared run-fixed; `control` remains a changing input. The package,
-  maintained environments and public installation recipe select this fix.
+- Require ReactiveKernels 0.1.660 for prepared data through mixed records in
+  JAX. A kernel called through a record such as `frame(control, data)` can
+  use `1:prod(data.modes)` when `data` is declared run-fixed, also after
+  tuple unpacking such as `(modes, offset) = basis` (RK 0.1.647 and
+  0.1.658); `control` remains a changing input. String metadata among the
+  prepared data stays static to `jax.jit` (RK 0.1.660). The package,
+  maintained environments and public installation recipe select RK `f5c4e6e9`.
 - Add native/JIT regression coverage for mixed and nested records, calls
   inside transition loops, changing prepared values at unchanged shape,
   changed array lengths, empty ranges and changing controls.

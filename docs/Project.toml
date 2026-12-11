@@ -12,7 +12,7 @@ SpecialFunctions = "276daf66-3868-5448-9aa4-cd146d93841b"
 Documenter = "1.20.0"
 DocumenterVitepress = "0.3.14"
 NodeJS = "2.0.2"
-ReactiveKernels = "0.1.647"
+ReactiveKernels = "0.1.660"
 SpecialFunctions = "2.9.2"
 
 [sources.ReactiveKernelMethods]
@@ -32,4 +32,4 @@ rev = "34ca7f6c7fd3698bd5db1642f9435124ea8996a1"
 
 [sources.ReactiveKernels]
 url = "https://github.com/nsiccha/ReactiveKernels.jl.git"
-rev = "025f418dfdc269c6e8cb350be89fa477d6b73370"
+rev = "f5c4e6e9500328a00da4f13b1fc2c12f3f34e241"
