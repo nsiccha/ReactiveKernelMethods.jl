@@ -9,6 +9,19 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.59
+
+- Add `metric=:lowrank` to `nuts_segment_method` and
+  `nuts_step_size_search_method` for both rules. Pass `metric_directions`
+  (d × k) and `metric_variances` (length k) immediately after `inverse_mass`
+  in the entry, and by keyword in the prototypes. The orthonormal directions
+  and their positive variances modify the diagonal metric in O(dk) work per
+  leapfrog step. Use a zero column with variance 1 for each unused direction.
+  With every column unused, the results match the diagonal entry bit for bit
+  in Julia and JAX. The default diagonal entries are unchanged.
+- `kernel_method` applies input renames in `groups` to imported equations
+  as well as state updates.
+
 ## 0.1.58
 
 - Require ReactiveKernels 0.1.667 for prepared data through mixed records in

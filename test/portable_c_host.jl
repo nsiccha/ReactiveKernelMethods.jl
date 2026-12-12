@@ -145,7 +145,7 @@ llvm_opt() = tool("RKM_OPT", "opt-21", "/usr/lib/llvm-21/bin/opt")
 # pass (`preserve-nvvm` keeps RK's derivative registrations), then opt -O2.
 function enzyme_object(cpp, object)
     clang, opt, plugin, dir = llvm_clang(), llvm_opt(), required("RKM_ENZYME_PLUGIN"), dirname(object)
-    run(`$clang -std=c++17 -O2 -fno-exceptions -ffp-contract=off -S -emit-llvm $cpp -o $dir/primal.ll`)
+    run(`$clang -std=c++17 -O2 -fno-exceptions -ffp-contract=off -DRK_CPP_MATVEC_LOOP -S -emit-llvm $cpp -o $dir/primal.ll`)
     run(`$opt -load-pass-plugin=$plugin -passes=preserve-nvvm,enzyme $dir/primal.ll -o $dir/enzyme.bc`)
     run(`$opt "-passes=default<O2>" $dir/enzyme.bc -o $dir/optimized.bc`)
     run(`$clang -ffp-contract=off -c $dir/optimized.bc -o $object`)
@@ -158,12 +158,13 @@ function compile_and_run(source, header, host)
         write(joinpath(dir, "kernel.cpp"), source)
         write(joinpath(dir, "kernel.h"), header)
         write(joinpath(dir, "host.c"), host)
-        # No floating-point contraction: Julia evaluates the same expressions unfused.
+        # Match the plain C exporter's matrix-vector loops, without Eigen.
+        # Julia evaluates the same expressions without floating-point contraction.
         run(`$cc -std=c11 -Wall -Werror -ffp-contract=off -I$dir -c $dir/host.c -o $dir/host.o`)
         if calls_enzyme(source)
             enzyme_object("$dir/kernel.cpp", "$dir/kernel.o")
         else
-            run(`$cxx -std=c++17 -O1 -fno-exceptions -ffp-contract=off -c $dir/kernel.cpp -o $dir/kernel.o`)
+            run(`$cxx -std=c++17 -O1 -fno-exceptions -ffp-contract=off -DRK_CPP_MATVEC_LOOP -c $dir/kernel.cpp -o $dir/kernel.o`)
         end
         run(`$cxx $dir/host.o $dir/kernel.o -o $dir/check`)
         read(`$dir/check`, String)
