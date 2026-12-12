@@ -69,3 +69,73 @@ end
     @test read!(single, :draw_index) == 0
     @test read!(single, :key) == 201
 end
+
+@testset "fixed shared tuning at the end of a native round" begin
+    method = fixed_shared_method(; dense_fixture()...)
+    for n_draws in (0, 5), warmups in ((7, 7), (4, 7))
+        start() = quorum_state([fixed_state(method; key=k, sampling_key=100+i,
+            model_position=[0.1, 0.2], warmup=warmups[i], segment_draws=3, n_draws)
+            for (i,k) in enumerate((1,21))], method)
+        ordinary, streamed = start(), start()
+        expected = [zeros(2, 0) for _ in ordinary.states]
+        callbacks = Int[]
+        traces = advance_streaming!(streamed; stop=c -> begin
+            push!(callbacks, c.rounds)
+            advance!(ordinary, 1)
+            @test c.rounds == ordinary.rounds
+            @test c.admitted == ordinary.admitted
+            @test c.finished == ordinary.finished
+            for (i, (actual, reference)) in enumerate(zip(c.states, ordinary.states))
+                for field in (:phase, :key, :warmup_index, :draw_index, :transitions,
+                        :step_size, :inverse_mass, :verdict)
+                    @test isequal(read!(actual, field), read!(reference, field))
+                end
+                n = read!(reference, :trace_count)
+                expected[i] = hcat(expected[i], read!(reference, :draws)[:, 1:n])
+                @test read!(actual, :mass_prefix_count) == read!(actual, :draw_index)
+            end
+            if c.rounds == 2 && warmups[1] == 4
+                @test read!.(c.states, :phase) == [2, 1]
+                @test read!(c.states[1], :step_size) == 1 / 4
+            elseif c.rounds == 3
+                @test read!.(c.states, :step_size) == fill(1 / 27, 2)
+                pooled = (warmups[1] + 27) / 2
+                @test all(s -> read!(s, :inverse_mass) == [pooled 0.2; 0.2 pooled+1], c.states)
+            end
+            c.rounds >= 8
+        end)
+        @test callbacks == collect(1:(n_draws == 0 ? 3 : 5))
+        @test ordinary.finished && streamed.finished
+        @test streamed.admitted == 2
+        @test read!.(streamed.states, :key) == [101, 102] .+ n_draws
+        if n_draws == 0
+            @test all(isempty, traces)
+        else
+            @test all(t -> size(t[0]) == (2, 5), traces)
+            @test [t[0] for t in traces] == expected
+        end
+    end
+end
+
+@testset "a quorum counts distinct chain states" begin
+    method = fixed_shared_method(; dense_fixture()...)
+    start() = fixed_state(method; key=1, sampling_key=101, model_position=[0.1, 0.2],
+        warmup=7, segment_draws=3, n_draws=5)
+    for driver in (quorum_state, run!), repeated in (2, 3)
+        a, b = start(), start()
+        states = repeated == 2 ? [a, a] : [a, b, a]
+        verdicts = read!.(states, :verdict)
+        valid = [copy(s.valid) for s in states]
+        @test_throws ArgumentError("chains 1 and $repeated share the same MethodState") driver(states, method)
+        for (i,s) in enumerate(states)
+            @test s.valid == valid[i]
+            @test read!(s, :verdict) === verdicts[i]
+            @test read!(s, :transitions) == read!(s, :warmup_index) == read!(s, :draw_index) == 0
+        end
+    end
+    states = [start(), start()]
+    @test run!(states, method) === states
+    @test status.(states) == ["admitted", "admitted"]
+    @test read!.(states, :transitions) == [12, 12]
+    @test read!(states[1], :draws) == read!(states[2], :draws)
+end

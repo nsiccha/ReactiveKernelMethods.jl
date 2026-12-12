@@ -9,6 +9,20 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.61
+
+- Native streaming now pools tuning when all chains finish shared warm-up,
+  before judging that round. This lets a fixed shared fit start sampling or
+  finish immediately when it requests zero draws.
+- **Breaking:** Give each quorum slot a distinct `MethodState`. Reusing one
+  object now raises `ArgumentError` before the first judgement. Separate
+  states may still have the same keys and values.
+- **Breaking:** Pass vectors matching the model dimension and centring cell
+  count to `warmuphmc_prototype` and `warmuphmc_state`. Diagonal inverse mass
+  must stay positive and finite at the working precision. For warm-up and
+  its replay tapes, pass an integer `max_tree_depth` of at least one.
+  Standalone NUTS depth settings are unchanged.
+
 ## 0.1.60
 
 - Support ReactiveKernels 0.2 and require at least 0.1.674 on the 0.1

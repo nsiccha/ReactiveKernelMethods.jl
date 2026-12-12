@@ -103,13 +103,30 @@ function _settle!(carry::QuorumState)
     carry
 end
 
-"""Start a quorum with the same keywords as `run!`, judging its initial state once."""
+# Both native drivers call this once, after all per-chain work and any
+# streaming prefix updates. Admission must see the synchronized phase.
+function _finish_round!(carry::QuorumState)
+    _synchronize!(carry.states, carry.method)
+    carry.rounds += 1
+    _settle!(_judge!(carry, false))
+end
+
+"""Start a quorum with the same keywords as `run!`, judging its initial state once.
+
+Each chain needs a distinct `MethodState`. Separate chains may use identical
+inputs and keys.
+"""
 function quorum_state(states::AbstractVector{MethodState}, q::QuorumMethod;
         min_completed::Integer=length(states), stuck_stepsize_ratio::Real=10,
         max_admitted_divergent_fraction::Real=0.1, max_admitted_log_mass_gap::Real=25)
     isempty(states) && throw(ArgumentError("a quorum needs at least one chain"))
     1 <= min_completed <= length(states) || throw(ArgumentError("min_completed must lie in 1:$(length(states))"))
-    all(s -> s.graph === q.method.graph, states) || throw(ArgumentError("states belong to a different method graph"))
+    seen = IdDict{MethodState,Int}()
+    for (i, state) in pairs(states)
+        state.graph === q.method.graph || throw(ArgumentError("states belong to a different method graph"))
+        first_index = get!(seen, state, i)
+        first_index == i || throw(ArgumentError("chains $first_index and $i share the same MethodState"))
+    end
     thresholds = _quorum_thresholds(stuck_stepsize_ratio, max_admitted_divergent_fraction, max_admitted_log_mass_gap)
     carry = QuorumState(collect(states), q, min_completed, thresholds, 0, true, false, 0)
     _settle!(_judge!(carry, false))
@@ -126,9 +143,7 @@ function advance!(carry::QuorumState, max_rounds::Integer=typemax(Int))
         carry.finished && break
         foreach(s -> _run!(s, carry.method.method.body), carry.states)
         foreach(s -> _between!(s, carry.method), carry.states)
-        _synchronize!(carry.states, carry.method)
-        carry.rounds += 1
-        _settle!(_judge!(carry, false))
+        _finish_round!(carry)
     end
     carry
 end

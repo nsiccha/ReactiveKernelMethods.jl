@@ -21,12 +21,10 @@ read!(state::Dict, key) = state[key]
 assign!(state, key, value) = (state[key] = value)
 run!(state, method) = method(state)
 _between!(state, method) = (state[:between] += 1)
-function _judge!(carry, settle)
+function _finish_round!(carry)
+    carry.rounds += 1
     push!(carry.events, :judge)
     carry.admitted = carry.rounds >= carry.limit
-    carry
-end
-function _settle!(carry)
     push!(carry.events, :settle)
     carry.finished = carry.admitted
     carry

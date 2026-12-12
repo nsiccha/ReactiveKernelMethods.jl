@@ -547,16 +547,37 @@ function warmuphmc_randomness(mode=:native)
             jax=JAXBinding("rkm_warmuphmc", uniform[2])))
 end
 
+function _whmc_depth(depth)
+    limit = 8sizeof(Int) - 2
+    depth isa Integer && !(depth isa Bool) && 1 <= depth <= limit ||
+        throw(ArgumentError("max_tree_depth must be an integer in 1:$limit"))
+    Int(depth)
+end
+
+function _whmc_inputs(T, dimension, n_cells, position, inverse_mass, control)
+    for (name, value, n) in ((:position, position, dimension),
+            (:inverse_mass, inverse_mass, dimension), (:control, control, n_cells))
+        value isa AbstractVector && length(value) == n ||
+            throw(DimensionMismatch("$name must be a vector of length $n"))
+    end
+    mass = collect(T, inverse_mass)
+    all(x -> isfinite(x) && x > 0, mass) ||
+        throw(ArgumentError("inverse_mass must be positive and finite in $T"))
+    (; position=collect(T, position), inverse_mass=mass, control=collect(T, control))
+end
+
 """
     warmuphmc_replay_tapes(rng, T, dimension, transitions; max_tree_depth=10)
 
 Variates for `transitions` transitions and the step-size search: standard
 normal momenta (divided by the current metric's `sqrt.(inverse_mass)` when
 drawn), direction bits, NUTS's leaf and doubling uniforms and the
-halo's uniforms. Use with `warmuphmc_randomness(:replay)`.
+halo's uniforms. Use with `warmuphmc_randomness(:replay)`. The same positive
+integer depth as in `warmuphmc_prototype` is required.
 """
 function warmuphmc_replay_tapes(rng, ::Type{T}, dimension, transitions; max_tree_depth=10) where {T}
-    n, D = transitions + 1, max_tree_depth
+    D = _whmc_depth(max_tree_depth)
+    n = transitions + 1
     (randn(rng, T, n, dimension), rand(rng, Bool, n, D), rand(rng, T, n, (1 << D) - 1),
      rand(rng, T, n, D), rand(rng, T, n, 1 << D))
 end
@@ -575,6 +596,11 @@ Fixed-shape exemplars of one chain's state, with WarmupHMC's defaults for every
 setting not given. One quorum round is `segment_evaluations` gradient
 evaluations of every chain; `segment_length` draws bound a round's streamed
 trace (a chain waits for the next round rather than overfill it).
+
+`max_tree_depth` must be an integer in `1:(8sizeof(Int) - 2)`. Position and
+diagonal inverse mass each need one entry per coordinate, and `control` needs
+one entry per centring cell. All three are vectors. The inverse mass must be
+positive and finite after conversion to `T`.
 
 `halo=:online` keeps no halo rows: running sums of the leaves picked in the
 current window, which restart at every window end, so a chain's state stays
@@ -599,18 +625,16 @@ function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, 
         segment_length=WARMUPHMC_DEFAULTS.segment_length, centering::Symbol=:fixed,
         halo::Symbol=(centering === :adapt ? :ring : :online),
         indices=Int[], record_leaves::Bool=false) where {T<:AbstractFloat}
+    D = _whmc_depth(max_tree_depth)
     d = Int(dimension)
     d > 0 || throw(ArgumentError("the warm-up needs a nonempty position"))
-    length(position) == d && length(inverse_mass) == d || throw(DimensionMismatch("position and inverse_mass"))
-    all(x -> isfinite(x) && x > 0, inverse_mass) || throw(ArgumentError("inverse_mass must be positive and finite"))
-    length(control) == n_cells || throw(DimensionMismatch("one control per centring cell"))
+    inputs = _whmc_inputs(T, d, n_cells, position, inverse_mass, control)
     segment_length >= 1 && segment_evaluations >= 1 || throw(ArgumentError("rounds need evaluations and trace room"))
     n_draws >= 0 && n_evaluations >= 1 && recording_target >= 1 && max_windows >= 1 ||
         throw(ArgumentError("invalid warm-up counts"))
     0 < target_acceptance_rate < 1 || throw(ArgumentError("target_acceptance_rate must lie in (0, 1)"))
     0 <= max_divergent_fraction <= 1 || throw(ArgumentError("max_divergent_fraction must lie in [0, 1]"))
     variance_cond_target >= 1 || throw(ArgumentError("variance_cond_target must be at least 1"))
-    0 <= max_tree_depth < 8sizeof(Int) - 1 || throw(ArgumentError("max_tree_depth exceeds the tree capacity"))
     halo in (:ring, :online) || throw(ArgumentError("halo must be :ring or :online"))
     centering in (:fixed, :adapt) || throw(ArgumentError("centering must be :fixed or :adapt"))
     if centering === :adapt
@@ -619,7 +643,7 @@ function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, 
         halo === :ring || throw(ArgumentError(
             "the online halo keeps no rows to move into a new centring frame; adapt centring with halo=:ring"))
     end
-    S, R, D = Int(segment_length), Int(recording_target), Int(max_tree_depth)
+    S, R = Int(segment_length), Int(recording_target)
     vec() = zeros(T, d)
     # The online halo stores no rows; its one-row ring is never read.
     rows = halo === :ring ? R : 1
@@ -627,10 +651,10 @@ function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, 
     # WarmupHMC's candidate grid, 0.0:0.1:1.0, per cell; moments as `_score_draw`'s.
     adapt = centering === :adapt ? (; centering_acc=zeros(T, n_cells * 11, 8),
         centering_candidates=T.(collect(0.0:0.1:1.0)), centering_indices=Int.(collect(indices)),
-        centering_recorded=false, transport_pending=false, pending_control=T.(control),
+        centering_recorded=false, transport_pending=false, pending_control=copy(inputs.control),
         centering_updates=0, centering_rejections=0) : (;)
-    (; control=T.(control), inverse_mass=T.(inverse_mass), key, chain_key, step_size=one(T),
-       max_depth=D, divergence_threshold=T(1000), position=T.(position), checkpoint_first=zeros(T, D, d), checkpoint_sum=zeros(T, D, d),
+    (; control=inputs.control, inverse_mass=inputs.inverse_mass, key, chain_key, step_size=one(T),
+       max_depth=D, divergence_threshold=T(1000), position=inputs.position, checkpoint_first=zeros(T, D, d), checkpoint_sum=zeros(T, D, d),
        checkpoint_last=zeros(T, D, d),
        phase=2, segment_evaluations=Int(segment_evaluations), segment_length=S, in_transition=false,
        warmup_depths=zeros(Int, D + 1), sampling_depths=zeros(Int, D + 1), n_draws=Int(n_draws), stepsize_adaptation_limit=Int(stepsize_adaptation_limit),
@@ -764,17 +788,18 @@ end
 One chain's initial state from WarmupHMC's `init = (; position, squared_scale)`,
 with `key` as the chain's root key:
 the start position and the diagonal of the initial covariance as inverse mass.
+Position, inverse mass and control must match the prototype's vector shapes.
+The chain owns its copies of those inputs.
 The first round evaluates the target there and runs the initial step-size search.
 """
 function warmuphmc_state(method::QuorumMethod, prototype::NamedTuple; key, position,
         inverse_mass, control=prototype.control)
     T = eltype(prototype.position)
-    length(position) == length(prototype.position) || throw(DimensionMismatch("position"))
-    all(x -> isfinite(x) && x > 0, inverse_mass) || throw(ArgumentError("inverse_mass must be positive and finite"))
+    inputs = _whmc_inputs(T, length(prototype.position), length(prototype.control),
+        position, inverse_mass, control)
     graph = method.method.graph
     # Local workspace starts at zero; every local is written before it is read.
-    values = merge(_whmc_workspace(method), prototype, (; chain_key=key, position=T.(position),
-        inverse_mass=T.(inverse_mass), control=T.(control)))
+    values = merge(_whmc_workspace(method), prototype, inputs, (; chain_key=key))
     sources = (q.name for q in graph.quantities if q.kernel === nothing)
     MethodState(graph; (n => deepcopy(values[n]) for n in sources)...)
 end
