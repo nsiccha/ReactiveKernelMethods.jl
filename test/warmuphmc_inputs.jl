@@ -1,0 +1,107 @@
+module WarmupHMCInputs
+
+using Test, Random, ReactiveKernelMethods
+include("warmuphmc_bundle.jl")
+
+@testset "warm-up vectors match their prototype" begin
+    for d in (1, 2)
+        prototype = warmuphmc_prototype(Float32, d)
+        method = warmuphmc_method(; prototype, value_and_gradient=gaussian_target(ScaledGaussian(ones(d))))
+        position, inverse_mass = zeros(d), ones(d)
+        init(; kwargs...) = warmuphmc_state(method, prototype; key=UInt64(17), position, inverse_mass, kwargs...)
+        a, b = init(), init()
+        for (field, input) in ((:position, position), (:inverse_mass, inverse_mass), (:control, prototype.control))
+            @test read!(a, field) isa Vector{Float32}
+            @test read!(a, field) == input
+            @test read!(a, field) !== read!(b, field)
+            @test read!(a, field) !== prototype[field]
+        end
+        fill!(position, 2)
+        fill!(inverse_mass, 3)
+        @test read!(a, :position) == zeros(d)
+        @test read!(a, :inverse_mass) == ones(d)
+
+        for bad in ((; position=zeros(d, 1)), (; position=zeros(d+1)),
+                (; inverse_mass=ones(d, 1)), (; inverse_mass=ones(d-1)),
+                (; inverse_mass=1.0), (; control=[0.4]), (; control=zeros(0, 1)))
+            @test_throws DimensionMismatch init(; bad...)
+            @test_throws DimensionMismatch warmuphmc_prototype(Float32, d; bad...)
+        end
+        for x in (0.0, -1.0, NaN, Inf, 1e-100, 1e100)
+            @test_throws ArgumentError init(; inverse_mass=fill(x, d))
+            @test_throws ArgumentError warmuphmc_prototype(Float32, d; inverse_mass=fill(x, d))
+        end
+    end
+    control = [0.4]
+    proto = warmuphmc_prototype(Float64, 3; n_cells=1, control)
+    method = warmuphmc_method(; prototype=proto, value_and_gradient=one_cell_target(OneCellFunnel(1.5, 0.5)),
+        to_model=one_cell_kernels().map)
+    args = (; key=UInt64(17), position=zeros(3), inverse_mass=ones(3))
+    state = warmuphmc_state(method, proto; args..., control)
+    control[1] = 0.7
+    @test read!(state, :control) == proto.control == [0.4]
+    @test read!(state, :control) !== proto.control
+    @test_throws DimensionMismatch warmuphmc_state(method, proto; args..., control=Float64[])
+    @test_throws DimensionMismatch warmuphmc_state(method, proto; args..., control=ones(1,1))
+end
+
+function regression(q, control)
+    # Intercept and slope with independent standard normal priors and unit noise.
+    residual = [0.25, 0.5, 1.0] .- (q[1] .+ [-1, 0, 1] .* q[2])
+    -(sum(abs2, residual) + sum(abs2, q)) / 2, [sum(residual), residual[3] - residual[1]] .- q
+end
+
+function regression_run(seeds; depth=3, record_leaves=false)
+    proto = warmuphmc_prototype(Float64, 2; n_draws=6, stepsize_adaptation_limit=4,
+        segment_evaluations=1, max_tree_depth=depth, record_leaves)
+    target = BlackBoxKernel(:value_and_gradient; native=NativeBinding(regression))
+    method = warmuphmc_method(; value_and_gradient=target, prototype=proto)
+    states = [warmuphmc_state(method, proto; key=UInt64(seed), position=[0.25, -0.5],
+        inverse_mass=ones(2)) for seed in seeds]
+    carry = quorum_state(states, method)
+    traces = advance_streaming!(carry; stop=c -> c.rounds >= 128)
+    carry, traces
+end
+
+@testset "warm-up depth is checked before drawing variates" begin
+    for depth in (0, -1, 1.0, 1.5, true, 8sizeof(Int) - 1)
+        for record_leaves in (false, true)
+            @test_throws ArgumentError warmuphmc_prototype(Float64, 2; max_tree_depth=depth, record_leaves)
+        end
+        rng = Xoshiro(17)
+        @test_throws ArgumentError warmuphmc_replay_tapes(rng, Float64, 2, 4; max_tree_depth=depth)
+        @test rand(rng) == rand(Xoshiro(17))
+    end
+    tapes = warmuphmc_replay_tapes(Xoshiro(17), Float64, 2, 4; max_tree_depth=Int32(1))
+    @test size.(tapes) == ((5,2), (5,1), (5,1), (5,1), (5,2))
+    for record_leaves in (false, true)
+        carry, traces = regression_run([17]; depth=1, record_leaves)
+        @test carry.finished
+        @test size(only(traces)[0]) == (2, 6)
+    end
+end
+
+@testset "depth-three regression preserves independent chain draws" begin
+    single, alone = regression_run([17])
+    batch, together = regression_run([17, 29])
+    @test single.finished && batch.finished
+    @test single.admitted == 1 && batch.admitted == 2
+    @test size(alone[1][0]) == (2, 6)
+    @test alone[1] == together[1]
+    @test together[1] != together[2]
+end
+
+@testset "exported warm-up loader checks the same vector shapes" begin
+    if haskey(ENV, "RK_JAX_PYTHON")
+        mktempdir() do directory
+            write_gaussian_bundle(directory; dimension=2, max_tree_depth=3)
+            python = ENV["RK_JAX_PYTHON"]
+            script = joinpath(@__DIR__, "warmuphmc_inputs.py")
+            @test success(pipeline(`$python $script $directory`; stdout, stderr))
+        end
+    else
+        @test_skip "set RK_JAX_PYTHON to check the exported warm-up loader"
+    end
+end
+
+end

@@ -144,8 +144,9 @@ end
 Run a streaming quorum to completion (or until `stop(carry)` holds after a
 round) natively, as `run_fits` does on JAX: after
 every round, each chain's streamed density prefixes join its epoch's host
-record and the batch-means endpoints of the current epoch are published before
-the round is judged. Returns, per chain, every streamed draw by epoch
+record and the batch-means endpoints of the current epoch are published. Once
+all chains are ready, the method shares tuning before judging the round.
+Returns, per chain, every streamed draw by epoch
 (`Dict(epoch => coordinates × draws)`).
 """
 function advance_streaming!(carry::QuorumState; stop=carry -> false)
@@ -185,8 +186,7 @@ function advance_streaming!(carry::QuorumState; stop=carry -> false)
             assign!(state, :mass_prefix, endpoints)
             assign!(state, :mass_prefix_count, count)
         end
-        carry.rounds += 1
-        _settle!(_judge!(carry, false))
+        _finish_round!(carry)
         stop(carry) && break
     end
     [Dict{Int,Matrix{T}}(epoch => reduce(hcat, blocks) for (epoch, blocks) in trace)
