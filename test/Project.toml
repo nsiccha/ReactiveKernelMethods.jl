@@ -104,9 +104,13 @@ rev = "029c338dab880bae326a35415a87c76984a2ed28"
 url = "https://github.com/nsiccha/ReactiveKernels.jl.git"
 rev = "e108d623c14ba8a1199035cabb3b507faaaac87f"
 
+[sources.BayesianRegressionModels]
+url = "https://github.com/nsiccha/BayesianRegressionModels.jl.git"
+rev = "502f005594dbf8c82adc9a07971cf4f5f989f42c"
+
 [sources.ReactiveKernelsPPL]
 url = "https://github.com/nsiccha/ReactiveKernelsPPL.jl.git"
-rev = "4e69399a11770a4d4cd643c8e404b1a38f955d12"
+rev = "9e1b74720bf8110e3c660706c997c3efa557b972"
 
 [sources.ReactiveKernelsDistributionKernels]
 url = "https://github.com/nsiccha/ReactiveKernels.jl.git"
