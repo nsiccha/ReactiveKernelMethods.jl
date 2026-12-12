@@ -59,6 +59,37 @@ function _sampler_transition(method, prototypes::NamedTuple, inputs, outputs; gr
         method, program, prototypes, entry, outputs, gradient, draw, random_inputs, validate)
 end
 
+# A built-in step either replays both variates or takes fresh draws.
+# In automatic mode zeros only describe the entry layout.
+function _initial_variates(position::AbstractVector{T}, name, value, uniform) where T
+    auto = isnothing(value)
+    auto == isnothing(uniform) || throw(ArgumentError("supply $name and uniform together"))
+    vector = auto ? zeros(T, length(position)) : Vector{T}(value)
+    draws = (; name => vector, uniform=auto ? zero(T) : _sampler_uniform(T(uniform)))
+    draws, auto ? keys(draws) : ()
+end
+
+function _target_cache(position::AbstractVector{T}, cached) where T
+    isnothing(cached) && return (;)
+    cached isa Tuple && length(cached) == 2 ||
+        throw(ArgumentError("cached must be a (logdensity, gradient) pair"))
+    logdensity, gradient = T(cached[1]), Vector{T}(cached[2])
+    length(gradient) == length(position) || throw(DimensionMismatch("cached gradient must match position"))
+    (; logdensity, gradient)
+end
+
+_noise_draw(::Type{T}) where T = (rng, entry) ->
+    (; noise=randn(rng, T, length(entry.position)), uniform=rand(rng, T))
+
+function _standard_transition(states, entry, outputs; hints, bindings, random_inputs,
+        constants=(;), groups=(;), target=nothing, draw=_noise_draw(eltype(entry.position)))
+    ctx = MethodSource(; inputs=entry, hints)
+    method = kernel_method(ctx, states, :step!; bindings, constants, groups)
+    gradient = target isa BlackBoxKernel ? target.name : nothing
+    _sampler_transition(method, method_prototypes(ctx), keys(entry), outputs;
+        gradient, draw, random_inputs, validate=_standard_sampler_inputs)
+end
+
 _sampler_result(::SamplerTransition{Names}, result) where Names = NamedTuple{Names}(result)
 
 @inline function _sampler_variates(s, updates)

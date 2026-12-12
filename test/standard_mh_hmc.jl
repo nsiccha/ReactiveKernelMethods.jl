@@ -114,6 +114,35 @@ end
     @test_throws ArgumentError hamiltonian_monte_carlo(plain_target;position=[1.],step_size=1.,n_steps=1,inverse_mass=[-1.])
 end
 
+@testset "seeded draws replay through the public sampler inputs" begin
+    scalar(q,c) = -dot(q,q)/2
+    joint(q,c) = (scalar(q,c), -q)
+    for T in (Float32, Float64)
+        position = T[.25, -.5]
+        rng = Xoshiro(831)
+        noise, uniform = randn(rng, T, 2), rand(rng, T)
+        mh = metropolis_hastings(scalar; position)
+        replay = metropolis_hastings(scalar; position, noise, uniform)
+        @test run!(mh, Xoshiro(831)) == run!(replay)
+        @test run!(mh; noise, uniform) == run!(replay)
+
+        # A mass override must also change the momentum drawn for this step.
+        options = (; position, step_size=.125, n_steps=3, cached=joint(position, ()))
+        hmc = hamiltonian_monte_carlo(joint; options...)
+        inverse_mass = T[4, .25]
+        momentum = noise ./ sqrt.(inverse_mass)
+        fixed = hamiltonian_monte_carlo(joint; options..., inverse_mass, momentum, uniform)
+        @test transition!(prepare_julia(hmc), Xoshiro(831); inverse_mass) == transition!(prepare_julia(fixed))
+        @test run!(hmc; inverse_mass, momentum, uniform) == run!(fixed)
+
+        # Both constructors document a pair of replay inputs.
+        @test_throws ArgumentError metropolis_hastings(scalar; position, uniform)
+        @test_throws ArgumentError hamiltonian_monte_carlo(joint; options..., momentum)
+        @test_throws ArgumentError run!(hmc; uniform)
+        @test_throws DimensionMismatch hamiltonian_monte_carlo(joint; options..., cached=(0, T[1]))
+    end
+end
+
 @testset "emitted MH and HMC programs" begin
     mktempdir() do dir
         for T in (Float32,Float64)

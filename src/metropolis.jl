@@ -50,28 +50,22 @@ Existing `PureKernel` and `BlackBoxKernel` values keep their own bindings.
 function metropolis_hastings(logdensity; position::AbstractVector{T}, noise=nothing, uniform=nothing,
         scale=one(eltype(position)), control=(), proposal=nothing, in_support=nothing,
         cached_logdensity=nothing) where {T<:Union{Float32,Float64}}
-    auto = isnothing(noise)
-    auto == isnothing(uniform) || throw(ArgumentError("supply noise and uniform together"))
-    noise = auto ? zeros(T,length(position)) : Vector{T}(noise)
-    uniform = auto ? zero(T) : _sampler_uniform(T(uniform))
-    length(noise) == length(position) || throw(DimensionMismatch("random walk noise must match position"))
+    draws, random_inputs = _initial_variates(position, :noise, noise, uniform)
+    length(draws.noise) == length(position) || throw(DimensionMismatch("random walk noise must match position"))
     step = T(scale)
     isfinite(step) && step >= 0 || throw(ArgumentError("proposal scale must be finite and nonnegative"))
     q = Vector{T}(position)
     z = zero(T)
-    entry = (; position=q, noise, uniform, scale=step, control)
+    entry = (; position=q, draws..., scale=step, control)
     isnothing(cached_logdensity) || (entry = (; entry..., logdensity=T(cached_logdensity)))
     # Only foreign call results need shape contracts.
     hints = (; logdensity=z, proposed_logdensity=z)
     isnothing(proposal) || (hints = (; hints..., proposal_result=(q,z)))
     isnothing(in_support) || (hints = (; hints..., supported=false))
-    ctx = MethodSource(; inputs=entry, hints)
     bindings = (; density=_sampler_binding(:logdensity, logdensity),
         proposal=isnothing(proposal) ? nothing : _sampler_binding(:proposal, proposal),
         support=isnothing(in_support) ? nothing : _sampler_binding(:in_support, in_support))
     constants = (; random_walk=isnothing(proposal), guarded=!isnothing(in_support))
-    method = kernel_method(ctx, _metropolis_state, :step!; bindings, constants)
-    draw(rng, entry) = (; noise=randn(rng, T, length(entry.position)), uniform=rand(rng,T))
-    _sampler_transition(method, method_prototypes(ctx), keys(entry),
-        (:position, :logdensity, :accepted, :log_acceptance); draw, validate=_standard_sampler_inputs, random_inputs=auto ? (:noise,:uniform) : ())
+    outputs = (:position, :logdensity, :accepted, :log_acceptance)
+    _standard_transition(_metropolis_state, entry, outputs; hints, bindings, constants, random_inputs)
 end

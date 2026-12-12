@@ -45,12 +45,9 @@ The energy error is the proposed Hamiltonian minus the initial Hamiltonian.
 function hamiltonian_monte_carlo(value_and_gradient; position::AbstractVector{T}, momentum=nothing,
         uniform=nothing, step_size, n_steps::Integer, inverse_mass=ones(eltype(position),length(position)), control=(),
         cached=nothing) where {T<:Union{Float32,Float64}}
-    auto = isnothing(momentum)
-    auto == isnothing(uniform) || throw(ArgumentError("supply momentum and uniform together"))
+    draws, random_inputs = _initial_variates(position, :momentum, momentum, uniform)
     q = Vector{T}(position)
-    p = auto ? zeros(T,length(q)) : Vector{T}(momentum)
-    u = auto ? zero(T) : _sampler_uniform(T(uniform))
-    length(q) == length(p) || throw(DimensionMismatch("momentum must match position"))
+    length(q) == length(draws.momentum) || throw(DimensionMismatch("momentum must match position"))
     n_steps >= 0 || throw(ArgumentError("n_steps must be nonnegative"))
     dt = T(step_size)
     isfinite(dt) && dt > 0 || throw(ArgumentError("step_size must be finite and positive"))
@@ -59,21 +56,15 @@ function hamiltonian_monte_carlo(value_and_gradient; position::AbstractVector{T}
     size(inverse_mass) == expected || throw(DimensionMismatch("inverse mass has wrong shape"))
     mass = diagonal ? Vector{T}(inverse_mass) : Matrix{T}(inverse_mass)
     _check_inverse_mass(mass)
-    z = zero(T)
-    isnothing(cached) || (cached isa Tuple && length(cached) == 2) ||
-        throw(ArgumentError("cached must be a (logdensity, gradient) pair"))
-    value, g = isnothing(cached) ? (z, similar(q)) : (T(cached[1]), Vector{T}(cached[2]))
-    length(g) == length(q) || throw(DimensionMismatch("cached gradient must match position"))
-    entry = (; position=q, momentum=p, uniform=u, step_size=dt, n_steps=Int(n_steps), inverse_mass=mass, control)
-    isnothing(cached) || (entry = (; entry..., logdensity=value, gradient=g))
-    ctx = MethodSource(; inputs=entry, hints=(eval=(value,g), velocity=q, drift_velocity=q))
+    cache = _target_cache(q, cached)
+    entry = (; position=q, draws..., step_size=dt, n_steps=Int(n_steps), inverse_mass=mass, control, cache...)
+    hints = (; eval=isempty(cache) ? (zero(T), similar(q)) : Tuple(cache), velocity=q, drift_velocity=q)
     target = _sampler_binding(:value_and_gradient, value_and_gradient)
     velocity = diagonal ? _nuts_diagonal_velocity : _nuts_dense_velocity
     kinetic_velocity = _sampler_binding(:velocity, velocity)
     bindings = (; target, kinetic_velocity, drift=kinetic_velocity)
     point = (; _phasepoint_fields()..., drift_velocity=:drift_velocity)
     groups = (; point, initial=_phasepoint_fields(:initial))
-    method = kernel_method(ctx, (_euclidean_phasepoint, _hmc_state), :step!; bindings, groups)
     function draw(rng, entry)
         standard_normal = randn(rng, T, length(entry.position))
         A = entry.inverse_mass
@@ -81,7 +72,7 @@ function hamiltonian_monte_carlo(value_and_gradient; position::AbstractVector{T}
             LinearAlgebra.cholesky(LinearAlgebra.Symmetric(A)).U \ standard_normal
         (; momentum, uniform=rand(rng,T))
     end
-    _sampler_transition(method, method_prototypes(ctx), keys(entry),
-        (:position, :logdensity, :gradient, :accepted, :log_acceptance, :energy_error);
-        gradient=target isa BlackBoxKernel ? target.name : nothing, draw, validate=_standard_sampler_inputs, random_inputs=auto ? (:momentum,:uniform) : ())
+    outputs = (:position, :logdensity, :gradient, :accepted, :log_acceptance, :energy_error)
+    _standard_transition((_euclidean_phasepoint, _hmc_state), entry, outputs;
+        hints, bindings, groups, target, draw, random_inputs)
 end
