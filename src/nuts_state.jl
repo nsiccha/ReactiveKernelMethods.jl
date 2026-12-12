@@ -30,8 +30,22 @@ const _NUTS_FLAG_SLOTS = (:forward, :diverged, :turning, :span_turn, :take, :val
 const _NUTS_TAPES = (:leaf_positions, :leaf_gradients, :energy_errors, :leaf_weights)
 const _NUTS_KEYS = (:key, :tree_key, :subtree_key, :choice_key)
 
-function _nuts_sources(rule, record)
-    names = Symbol[:control, :inverse_mass, _NUTS_KEYS..., _NUTS_VECTOR_SLOTS...,
+# The low-rank metric's entry arguments beside `inverse_mass`, and the derived
+# value the shared tree reads in its place (`_nuts_groups`).
+const _LOWRANK_ENTRY = (:metric_directions, :metric_variances)
+const _LOWRANK_METRIC = :lowrank_metric
+_nuts_metric_entry(metric) = metric === :lowrank ? (:inverse_mass, _LOWRANK_ENTRY...) : (:inverse_mass,)
+_nuts_metric_of(graph::MethodGraph) = haskey(graph.index, _LOWRANK_METRIC) ? :lowrank : :diagonal
+
+# The tree, phase point and searches name the metric `inverse_mass`. The
+# low-rank metric's value is the derived `(inverse_mass, metric_directions,
+# metric_variances)`, so they read that instead; the entry keeps the diagonal
+# `inverse_mass` as the diagonal metric takes it.
+_nuts_groups(rule, metric) = metric === :lowrank ?
+    (; _nuts_fields(rule)..., inverse_mass=_LOWRANK_METRIC) : _nuts_fields(rule)
+
+function _nuts_sources(rule, record, metric=:diagonal)
+    names = Symbol[:control, _nuts_metric_entry(metric)..., _NUTS_KEYS..., _NUTS_VECTOR_SLOTS...,
         _NUTS_SCALAR_SLOTS..., _NUTS_COUNT_SLOTS..., _NUTS_FLAG_SLOTS...,
         :checkpoint_first, :checkpoint_sum]
     for (prefix, fields) in ((:left, _NUTS_PHASE), (:right, _NUTS_PHASE),
@@ -52,10 +66,44 @@ function _nuts_source(::Type{T}, rule, metric, record) where {T}
     types = _nuts_workspace_defaults(record; scalar=T, count=Int, flag=Bool,
         vector=V, checkpoint=M, tape_matrix=M, tape_vector=V)
     merge!(types, pairs((; control=Any, key=Any, tree_key=Any, subtree_key=Any, choice_key=Any,
-        inverse_mass=metric === :diagonal ? V : M,
+        inverse_mass=metric === :dense ? M : V,
         logdensity=T, gradient=V, eval=Tuple{T,V})))
-    MethodSource(types; quantities=_nuts_sources(rule, record))
+    source = MethodSource(types; quantities=_nuts_sources(rule, record, metric))
+    if metric === :lowrank
+        K = _nuts_metric_type(T, metric)
+        merge!(source.types, pairs((; metric_directions=M, metric_variances=V, _LOWRANK_METRIC => K)))
+        entry = _nuts_metric_entry(metric)
+        _source_recipe(source, true, _LOWRANK_METRIC, PureKernel(_nuts_lowrank_metric; have=entry, want=:metric), entry)
+    end
+    source
 end
+
+# Checked values of the low-rank metric's entry arguments for positions of
+# length `d`: `metric_directions` a d × k matrix, `metric_variances` k positive
+# finite variances. A metric other than `:lowrank` takes neither.
+function _lowrank_prototypes(graph::MethodGraph, ::Type{T}, d, metric_directions, metric_variances) where {T}
+    if _nuts_metric_of(graph) !== :lowrank
+        metric_directions === nothing && metric_variances === nothing ||
+            throw(ArgumentError("metric_directions and metric_variances need metric=:lowrank"))
+        return (;)
+    end
+    metric_directions isa AbstractMatrix && metric_variances isa AbstractVector || throw(ArgumentError(
+        "metric=:lowrank needs metric_directions (a d × k matrix) and metric_variances (a vector of length k)"))
+    k = size(metric_directions, 2)
+    size(metric_directions, 1) == d && length(metric_variances) == k || throw(DimensionMismatch(
+        "metric_directions must be a $d × k matrix and metric_variances a vector of its k columns' variances"))
+    U, S = convert(Matrix{T}, metric_directions), convert(Vector{T}, metric_variances)
+    all(isfinite, U) && all(s -> isfinite(s) && s > 0, S) ||
+        throw(ArgumentError("metric_directions must be finite and metric_variances positive and finite"))
+    (; metric_directions=U, metric_variances=S)
+end
+
+# The emitted entry's shape check of the low-rank metric's arguments.
+_lowrank_checks(graph::MethodGraph, d) = _nuts_metric_of(graph) === :lowrank ? quote
+    if size(metric_directions, 1) != $d || size(metric_directions, 2) != length(metric_variances)
+        throw(DimensionMismatch("metric directions must be a d × k matrix and metric variances a vector of length k"))
+    end
+end : quote end
 
 """Ordered arguments to resolve_method for a cold or cached NUTS transition."""
 function nuts_inputs(method::MethodSpec; cached=true)

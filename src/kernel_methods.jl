@@ -149,7 +149,8 @@ _kernel_invoke(s, f::_KernelRoutine, args, kws) = first(_kernel_expand(s,f,args,
 """Build a method from reactive equations and the named update in a stateful
 `@kernel`. Functions shared among backends are supplied in `bindings`.
 Boolean `constants` choose construction-time branches. Optional `groups`
-map fields of structured inputs onto existing quantities."""
+map structured fields or individual inputs onto existing quantities.
+The same input names apply to imported equations and state updates."""
 function kernel_method(ctx, states::Tuple, entries::Tuple;
         bindings=(;), constants=(;), groups=(;))
     members = (;)
@@ -164,7 +165,18 @@ function kernel_method(ctx, states::Tuple, entries::Tuple;
         if spec isa _KernelState
             spec.equations(env)
         else
-            _attach_kernel!(ctx, spec, bindings)
+            # A renamed input may depend on the original quantity. Publishing
+            # it back under its original name would introduce a cycle.
+            names = _phase_names(spec)
+            requested = copy(spec.port_order)
+            for name in spec.have_names
+                slot = _kernel_ref(env, name)
+                if slot isa Symbol && slot !== name
+                    names[_field_id(spec, spec.ports[name])] = slot
+                    filter!(!=(name), requested)
+                end
+            end
+            _attach_kernel!(ctx, spec, bindings; names, requested)
         end
     end
     bodies = map(entries) do name
