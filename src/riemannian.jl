@@ -164,7 +164,6 @@ function riemannian_hmc(value_and_gradient, metric_and_jacobian;
     q = Vector{T}(position)
     d = length(q)
     d > 0 || throw(ArgumentError("Riemannian HMC requires a nonempty position"))
-    isnothing(noise) || size(noise) == (d,) || throw(DimensionMismatch("normal draw must match the position"))
     draws, random_inputs = _initial_variates(q, :noise, noise, uniform)
     h, tol, revtol = T(step_size), T(tolerance), T(reverse_tolerance)
     isfinite(h) && h > 0 || throw(ArgumentError("step_size must be positive and finite"))

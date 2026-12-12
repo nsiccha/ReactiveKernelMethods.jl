@@ -1,5 +1,4 @@
 ((ws, out, oracle, args)->begin
-        ws.validate(ws, out, args)
         local p_buffer = ws.banks.p_buffer
         local q_buffer = ws.banks.q_buffer
         q = args[1]

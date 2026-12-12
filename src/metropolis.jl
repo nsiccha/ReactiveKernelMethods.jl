@@ -51,7 +51,6 @@ function metropolis_hastings(logdensity; position::AbstractVector{T}, noise=noth
         scale=one(eltype(position)), control=(), proposal=nothing, in_support=nothing,
         cached_logdensity=nothing) where {T<:Union{Float32,Float64}}
     draws, random_inputs = _initial_variates(position, :noise, noise, uniform)
-    length(draws.noise) == length(position) || throw(DimensionMismatch("random walk noise must match position"))
     step = T(scale)
     isfinite(step) && step >= 0 || throw(ArgumentError("proposal scale must be finite and nonnegative"))
     q = Vector{T}(position)

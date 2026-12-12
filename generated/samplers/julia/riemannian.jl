@@ -1,5 +1,4 @@
 ((ws, out, oracle, args)->begin
-        ws.validate(ws, out, args)
         local trial_metric
         local metric_data_buffer = ws.banks.metric_data_buffer
         local metric_buffer = ws.banks.metric_buffer

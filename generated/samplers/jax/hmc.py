@@ -15,6 +15,10 @@ def bind(**bindings):
         position, momentum, uniform, step_size, n_steps, inverse_mass, control, logdensity,
         gradient,
     ):
+        if jnp.ndim(position) != 1 or jnp.shape(momentum) != jnp.shape(position):
+            raise ValueError('momentum must be a vector matching position')
+        if jnp.ndim(position) != 1 or jnp.shape(gradient) != jnp.shape(position):
+            raise ValueError('gradient must be a vector matching position')
         (initial_position, initial_logdensity, initial_gradient) = (position, logdensity, gradient)
         inverse_mass_array = jnp.asarray(inverse_mass)
         momentum_array = jnp.asarray(momentum)

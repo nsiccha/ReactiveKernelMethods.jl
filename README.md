@@ -151,6 +151,14 @@ when collecting a chain. To replay an HMC step on both targets, pass the same
 momentum and acceptance uniform. Each constructor's docstring describes its
 variates and cache inputs.
 
+For Metropolis–Hastings and both HMC variants, supply a noise or momentum
+vector with one element per position coordinate. The same rule applies to a
+cached gradient. Julia checks these shapes on entry and generated JAX checks
+them when tracing. Supply either an RNG or explicit variates on a call.
+Julia rejects invalid entry arguments before drawing, so you can correct
+the inputs and retry with the same RNG. A target or proposal that fails
+after the draw can still advance the RNG.
+
 Prepared ReactiveKernels calls use MutatingFunctions 0.1.6 for dense-array
 addition and subtraction, with ReactiveKernels 0.1.510 or later. Each workspace owns its
 kernel caches and retains borrowed results in fixed-shape state buffers.

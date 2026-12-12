@@ -12,6 +12,8 @@ def bind(**bindings):
     OUTPUTS = ("position", "logdensity", "accepted", "log_acceptance",)
 
     def transition(position, noise, uniform, scale, control, logdensity):
+        if jnp.ndim(position) != 1 or jnp.shape(noise) != jnp.shape(position):
+            raise ValueError('noise must be a vector matching position')
         log_acceptance = jnp.asarray(-jnp.inf, dtype=jnp.float64)
         position_array = jnp.asarray(position)
         noise_array = jnp.asarray(noise)

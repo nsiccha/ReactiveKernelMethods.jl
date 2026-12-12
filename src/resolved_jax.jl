@@ -1229,7 +1229,7 @@ end
 # The module body of a resolved program, before `bind` wraps it; a resolved
 # quorum module composes two of them.
 function _resolved_jax_body(program::ResolvedMethod; float_type=Float64, output_names=program.outputs, prototypes=(;),
-        data=())
+        data=(), position_vectors=())
     data = _jax_data_inputs(program, data)
     graph = _resolved_storage_graph(program)
     writes = _jax_program_writes(program, graph)
@@ -1241,6 +1241,13 @@ function _resolved_jax_body(program::ResolvedMethod; float_type=Float64, output_
     env = _JAXScope(Dict{Symbol, String}(zip(program.inputs, python(program.inputs))), Set(program.inputs),
         Dict{String, String}(), Dict{Symbol, Symbol}(), Set{String}(), Set{String}())
     code = IOBuffer()
+    # Compare the actual entry shapes at trace time, including run-fixed inputs.
+    for name in position_vectors
+        position = _jax_read(env, :position)
+        vector = _jax_read(env, name)
+        println(code, "    if jnp.ndim($position) != 1 or jnp.shape($vector) != jnp.shape($position):")
+        println(code, "        raise ValueError('$name must be a vector matching position')")
+    end
     _resolved_jax!(e, code,"    ", env, program.body)
     println(code,"    return ", _jax_return(env, program.outputs,"    "))
     # Run-fixed data and the calls' prepared data are keywords, after the

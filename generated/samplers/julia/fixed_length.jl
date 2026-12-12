@@ -1,5 +1,4 @@
 ((ws, out, oracle, args)->begin
-        ws.validate(ws, out, args)
         phase = args[1]
         warmup_index = args[2]
         window_length = args[3]

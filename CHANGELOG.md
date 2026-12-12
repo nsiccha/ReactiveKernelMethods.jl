@@ -9,6 +9,16 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.62
+
+- **Breaking:** Metropolis–Hastings and both HMC variants now reject replay
+  noise, momentum and cached gradients that differ in shape from the position
+  vector. Pass one component per coordinate, including in generated JAX.
+  Regenerate existing JAX modules to get these checks at trace time.
+- Julia checks built-in sampler arguments before drawing. After an entry
+  error, correct the inputs and retry with the same RNG. An error in the
+  target or another callback can still advance the generator.
+
 ## 0.1.61
 
 - Native streaming now pools tuning when all chains finish shared warm-up,

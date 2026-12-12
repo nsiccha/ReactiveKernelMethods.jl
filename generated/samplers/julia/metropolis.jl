@@ -1,5 +1,4 @@
 ((ws, out, oracle, args)->begin
-        ws.validate(ws, out, args)
         local candidate_buffer = ws.banks.candidate_buffer
         local position_buffer = ws.banks.position_buffer
         position = args[1]

@@ -13,8 +13,13 @@ than their examples; `cpp_source(sampler)` and `cpp_header(sampler)` name the re
 record's fields `rk_<output>` by the same outputs. Injection of the random
 variates makes each transition replayable on either backend. Supplying a new position or control at a cached entry
 also requires its corresponding cached target outputs.
+
+For Metropolis–Hastings and both HMC variants, supply one noise or momentum
+component per position coordinate. A cached gradient has the same requirement.
+Julia checks entry arguments before drawing from an RNG. Errors during the
+step, including target and proposal errors, can still advance it.
 """
-struct SamplerTransition{Names,P,I,O,F,R,V}
+struct SamplerTransition{Names,P,I,O,F,R}
     method::MethodSpec
     program::ResolvedMethod
     prototypes::P
@@ -23,7 +28,6 @@ struct SamplerTransition{Names,P,I,O,F,R,V}
     gradient::Union{Symbol,Nothing}
     draw::F
     random_inputs::R
-    validate::V
 end
 
 # Emission selects and names outputs by the transition's public names, as the
@@ -51,12 +55,17 @@ end
 _sampler_binding(name, f) = BlackBoxKernel(name; native=NativeBinding(f))
 
 function _sampler_transition(method, prototypes::NamedTuple, inputs, outputs; gradient=nothing, draw=nothing,
-        random_inputs=(), validate=nothing, names=outputs, cache_mode=:static)
+        random_inputs=nothing, names=outputs, cache_mode=:static)
     locals = Tuple(q.name for q in method.graph.quantities if isnothing(q.kernel) && q.name ∉ inputs)
     program = resolve_method(method; valid=inputs, outputs, locals, cache_mode)
     entry = NamedTuple{inputs}(prototypes)
-    SamplerTransition{names,typeof(prototypes),typeof(entry),typeof(outputs),typeof(draw),typeof(random_inputs),typeof(validate)}(
-        method, program, prototypes, entry, outputs, gradient, draw, random_inputs, validate)
+    SamplerTransition{names,typeof(prototypes),typeof(entry),typeof(outputs),typeof(draw),typeof(random_inputs)}(
+        method, program, prototypes, entry, outputs, gradient, draw, random_inputs)
+end
+
+function _sampler_vector(position, name, value)
+    value isa AbstractVector && length(value) == length(position) ||
+        throw(DimensionMismatch("$name must be a vector matching position"))
 end
 
 # A built-in step either replays both variates or takes fresh draws.
@@ -64,18 +73,18 @@ end
 function _initial_variates(position::AbstractVector{T}, name, value, uniform) where T
     auto = isnothing(value)
     auto == isnothing(uniform) || throw(ArgumentError("supply $name and uniform together"))
+    auto || _sampler_vector(position, name, value)
     vector = auto ? zeros(T, length(position)) : Vector{T}(value)
     draws = (; name => vector, uniform=auto ? zero(T) : _sampler_uniform(T(uniform)))
-    draws, auto ? keys(draws) : ()
+    draws, (; names=keys(draws), automatic=auto)
 end
 
 function _target_cache(position::AbstractVector{T}, cached) where T
     isnothing(cached) && return (;)
     cached isa Tuple && length(cached) == 2 ||
         throw(ArgumentError("cached must be a (logdensity, gradient) pair"))
-    logdensity, gradient = T(cached[1]), Vector{T}(cached[2])
-    length(gradient) == length(position) || throw(DimensionMismatch("cached gradient must match position"))
-    (; logdensity, gradient)
+    _sampler_vector(position, :gradient, cached[2])
+    (; logdensity=T(cached[1]), gradient=Vector{T}(cached[2]))
 end
 
 _noise_draw(::Type{T}) where T = (rng, entry) ->
@@ -87,28 +96,54 @@ function _standard_transition(states, entry, outputs; hints, bindings, random_in
     method = kernel_method(ctx, states, :step!; bindings, constants, groups)
     gradient = target isa BlackBoxKernel ? target.name : nothing
     _sampler_transition(method, method_prototypes(ctx), keys(entry), outputs;
-        gradient, draw, random_inputs, validate=_standard_sampler_inputs)
+        gradient, draw, random_inputs)
 end
 
 _sampler_result(::SamplerTransition{Names}, result) where Names = NamedTuple{Names}(result)
 
-@inline function _sampler_variates(s, updates)
-    if !isempty(s.random_inputs) && !all(k -> haskey(updates,k), s.random_inputs)
-        any(k -> haskey(updates,k), s.random_inputs) &&
+@inline function _sampler_rng(inputs, updates, rng)
+    if isnothing(inputs)
+        isnothing(rng) || throw(ArgumentError("supply random variates explicitly for this sampler"))
+    elseif !isnothing(rng)
+        any(k -> haskey(updates, k), inputs.names) &&
+            throw(ArgumentError("supply either an RNG or its random variates"))
+    elseif inputs.automatic
+        any(k -> haskey(updates, k), inputs.names) || return Random.default_rng()
+        all(k -> haskey(updates, k), inputs.names) ||
             throw(ArgumentError("supply all injected random variates together"))
-        return _draw_updates(s, Random.default_rng(), updates)
     end
-    updates
+    rng
 end
 
-@inline function _sampler_args(s, supplied)
-    isnothing(s.validate) || s.validate(s.inputs, supplied)
-    resolved_inputs(s.inputs, _sampler_variates(s, supplied))
+@inline function _sampler_entry(s, updates, rng, prepared=nothing)
+    entry = NamedTuple{keys(s.inputs)}(resolved_inputs(s.inputs, updates))
+    rng = _sampler_rng(s.random_inputs, updates, rng)
+    isnothing(s.random_inputs) || _standard_sampler_inputs(s, entry, updates, isnothing(rng))
+    # Validate the layout and buffer disjointness with the variate placeholders.
+    # Fresh draws replace only those slots and cannot alias a destination.
+    if !isnothing(prepared)
+        ws = prepared.workspace
+        ws.validate(ws, prepared.current, Tuple(entry))
+    end
+    isnothing(rng) ? entry : merge(entry, s.draw(rng, entry))
 end
 
 # These are contracts of the built-in MCMC transitions. User-authored
 # equations may give the same input names different meanings.
-function _standard_sampler_inputs(entry, updates)
+function _sampler_vectors(s)
+    isnothing(s.random_inputs) && return ()
+    vector = first(s.random_inputs.names)
+    haskey(s.inputs, :gradient) ? (vector, :gradient) : (vector,)
+end
+
+function _standard_sampler_inputs(s, entry, updates, replay)
+    q = entry.position
+    q isa AbstractVector || throw(DimensionMismatch("position must be a vector"))
+    haskey(entry, :max_iterations) && isempty(q) &&
+        throw(ArgumentError("Riemannian HMC requires a nonempty position"))
+    for name in _sampler_vectors(s)
+        (replay || name === :gradient) && _sampler_vector(q, name, entry[name])
+    end
     if haskey(entry, :gradient) && xor(haskey(updates, :logdensity), haskey(updates, :gradient))
         throw(ArgumentError("supply cached logdensity and gradient together"))
     end
@@ -126,10 +161,11 @@ function _standard_sampler_inputs(entry, updates)
         isfinite(updates.scale) && updates.scale >= 0 ||
             throw(ArgumentError("proposal scale must be finite and nonnegative"))
     end
-    if haskey(updates, :inverse_mass)
-        mass = updates.inverse_mass
-        size(mass) == size(entry.inverse_mass) || throw(DimensionMismatch("inverse mass has wrong shape"))
-        _check_inverse_mass(mass)
+    if haskey(entry, :inverse_mass)
+        mass = entry.inverse_mass
+        expected = s.inputs.inverse_mass isa AbstractVector ? (length(q),) : (length(q), length(q))
+        size(mass) == expected || throw(DimensionMismatch("inverse mass has wrong shape"))
+        haskey(updates, :inverse_mass) && _check_inverse_mass(mass)
     end
     if haskey(updates, :max_iterations)
         _repeat_count(updates.max_iterations) >= 1 || throw(ArgumentError("max_iterations must be positive"))
@@ -148,8 +184,13 @@ function _sampler_uniform(u)
     u
 end
 
-function run!(s::SamplerTransition; updates...)
-    entries = NamedTuple{keys(s.inputs)}(_sampler_args(s, (; updates...)))
+run!(s::SamplerTransition; updates...) = _run_sampler(s, nothing, (; updates...))
+
+"""Draw fresh variates for one interpreted sampler transition."""
+run!(s::SamplerTransition, rng::Random.AbstractRNG; updates...) = _run_sampler(s, rng, (; updates...))
+
+function _run_sampler(s::SamplerTransition, rng, updates)
+    entries = _sampler_entry(s, updates, rng)
     graph = s.method.graph
     locals = (; (q.name => s.prototypes[q.name] for q in graph.quantities
         if isnothing(q.kernel) && !haskey(entries,q.name))...)
@@ -186,28 +227,18 @@ function prepare_julia(s::SamplerTransition; oracle! = nothing, data=())
     _PreparedSampler(s, ws, buffers(), buffers(), oracle!)
 end
 
-@inline function transition!(p::_PreparedSampler; updates...)
-    args = _sampler_args(p.sampler, (; updates...))
-    result = transition!(p.workspace,p.current,p.oracle!; inputs=args)
+@inline transition!(p::_PreparedSampler; updates...) = _run_sampler(p, nothing, (; updates...))
+
+"""Draw fresh variates for one prepared sampler transition."""
+@inline transition!(p::_PreparedSampler, rng::Random.AbstractRNG; updates...) =
+    _run_sampler(p, rng, (; updates...))
+
+@inline function _run_sampler(p::_PreparedSampler, rng, updates)
+    entry = _sampler_entry(p.sampler, updates, rng, p)
+    result = p.workspace.driver(p.workspace, p.current, p.oracle!, Tuple(entry))
     p.previous, p.current = p.current, p.previous
     _sampler_result(p.sampler, result)
 end
-
-function _draw_updates(s, rng, updates)
-    isnothing(s.draw) && throw(ArgumentError("supply random variates explicitly for this sampler"))
-    draws = s.draw(rng, merge(s.inputs, updates))
-    any(k -> haskey(updates,k), keys(draws)) &&
-        throw(ArgumentError("supply either an RNG or its random variates"))
-    merge(updates, draws)
-end
-
-"""Draw fresh variates for one interpreted sampler transition."""
-run!(s::SamplerTransition, rng::Random.AbstractRNG; updates...) =
-    run!(s; _draw_updates(s, rng, (; updates...))...)
-
-"""Draw fresh variates for one prepared sampler transition."""
-transition!(p::_PreparedSampler, rng::Random.AbstractRNG; updates...) =
-    transition!(p; _draw_updates(p.sampler, rng, (; updates...))...)
 
 julia_expr(p::_PreparedSampler) = julia_expr(p.workspace)
 
@@ -219,5 +250,7 @@ function _sampler_precision(inputs)
     Float64
 end
 
-jax_source(s::SamplerTransition{Names}; float_type=_sampler_precision(s.inputs), data=()) where Names =
-    _resolved_jax_module(s.program; float_type, output_names=Names, prototypes=s.prototypes, data)
+function jax_source(s::SamplerTransition{Names}; float_type=_sampler_precision(s.inputs), data=()) where Names
+    _resolved_jax_module(s.program; float_type, output_names=Names, prototypes=s.prototypes, data,
+        position_vectors=_sampler_vectors(s))
+end

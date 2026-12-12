@@ -1,5 +1,4 @@
 ((ws, out, oracle, args)->begin
-        ws.validate(ws, out, args)
         local subtree_key, choice_key, span_first, span_sum, saved_first, saved_sum, merged_sum, rho, v_a, v_d, old_far, probability, log_switch, leaf_index, level, bits, forward, span_turn, take, valid_subtree, eval, drift_velocity, energy_error, leaf_log_accept, leaf_diverged, signed_step, expanding, integrating, first_leaf, merge_pending
         local momentum0_buffer = ws.banks.momentum0_buffer
         local momentum_buffer = ws.banks.momentum_buffer
