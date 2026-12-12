@@ -113,6 +113,11 @@ end
     a = run!(s_rng,MersenneTwister(109))
     b = transition!(prepare_julia(s_rng),MersenneTwister(109))
     @test a.position ≈ b.position && a.accepted == b.accepted
+    replay_rng = MersenneTwister(109)
+    replay = riemannian_hmc(density, metric; bad_inputs...,
+        noise=randn(replay_rng, length(q)), uniform=rand(replay_rng))
+    @test a == run!(replay)
+    @test_throws DimensionMismatch riemannian_hmc(density, metric; bad_inputs..., cached=(0., [1.]))
 
     # Compare with the stored outputs of the original ReactiveHMC integrator
     # at ca9ea4ca41924bb0e1fadc01c717e1333916aba6. That fixture applies four

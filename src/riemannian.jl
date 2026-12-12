@@ -164,30 +164,21 @@ function riemannian_hmc(value_and_gradient, metric_and_jacobian;
     q = Vector{T}(position)
     d = length(q)
     d > 0 || throw(ArgumentError("Riemannian HMC requires a nonempty position"))
-    auto = isnothing(noise)
-    auto == isnothing(uniform) || throw(ArgumentError("supply noise and uniform together"))
-    auto || size(noise) == (d,) || throw(DimensionMismatch("normal draw must match the position"))
+    isnothing(noise) || size(noise) == (d,) || throw(DimensionMismatch("normal draw must match the position"))
+    draws, random_inputs = _initial_variates(q, :noise, noise, uniform)
     h, tol, revtol = T(step_size), T(tolerance), T(reverse_tolerance)
     isfinite(h) && h > 0 || throw(ArgumentError("step_size must be positive and finite"))
     n_steps >= 0 && max_iterations >= 1 || throw(ArgumentError("invalid step or solver iteration count"))
     _check_solver_tolerance(tol)
     _check_solver_tolerance(revtol)
-    z, v = zero(T), zero(q)
-    isnothing(cached) || (cached isa Tuple && length(cached) == 2) ||
-        throw(ArgumentError("cached must be a (logdensity, gradient) pair"))
-    value, grad = isnothing(cached) ? (z,v) : (T(cached[1]), Vector{T}(cached[2]))
-    length(grad) == d || throw(DimensionMismatch("cached gradient must match the position"))
-    entry = (; position=q, control, noise=auto ? v : Vector{T}(noise),
-        uniform=auto ? z : _sampler_uniform(T(uniform)), step_size=h, n_steps=Int(n_steps),
-        max_iterations=Int(max_iterations), tolerance=tol, reverse_tolerance=revtol)
-    if !isnothing(cached)
-        entry = (; entry..., logdensity=value, gradient=grad)
-    end
+    cache = _target_cache(q, cached)
+    entry = (; position=q, control, draws..., step_size=h, n_steps=Int(n_steps),
+        max_iterations=Int(max_iterations), tolerance=tol, reverse_tolerance=revtol, cache...)
+    z, v = zero(T), isnothing(noise) ? draws.noise : zero(q)
     matrix = zeros(T,d,d)
     hints = (; target=(z,v), metric_data=(matrix,zeros(T,d,d,d)),
         metric_terms=(matrix,matrix,z), position_derivative=v)
     isnothing(metric_only) || (hints = (; hints..., trial_metric=matrix))
-    ctx = MethodSource(; inputs=entry, hints)
     V, M = Vector{T}, Matrix{T}
     target = _sampler_binding(:value_and_gradient, value_and_gradient)
     bindings = (; value_and_gradient=target,
@@ -205,12 +196,9 @@ function riemannian_hmc(value_and_gradient, metric_and_jacobian;
         trial = (; trial..., metric_data=:trial_data)
     end
     groups = (; point, trial, initial=_phasepoint_fields(:start), proposal=_phasepoint_fields(:proposal))
-    method = kernel_method(ctx, (_riemannian_phasepoint, _implicit_leapfrog, _riemannian_state), :step!;
-        bindings, groups, constants=(; separate_metric=!isnothing(metric_only)))
+    states = (_riemannian_phasepoint, _implicit_leapfrog, _riemannian_state)
+    constants = (; separate_metric=!isnothing(metric_only))
     outputs = (:position,:logdensity,:gradient,:momentum,:accepted,:log_acceptance,
         :forward_converged,:reverse_converged,:reverse_error,:reversible)
-    draw(rng, entry) = (noise=randn(rng,T,length(entry.position)), uniform=rand(rng,T))
-    _sampler_transition(method, method_prototypes(ctx), keys(entry), outputs;
-        gradient=target isa BlackBoxKernel ? target.name : nothing, draw,
-        random_inputs=auto ? (:noise,:uniform) : (), validate=_standard_sampler_inputs)
+    _standard_transition(states, entry, outputs; hints, bindings, constants, groups, target, random_inputs)
 end
