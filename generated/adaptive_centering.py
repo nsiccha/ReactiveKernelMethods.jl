@@ -204,7 +204,7 @@ def bind(**bindings):
 
         def kernel(count: ArrayLike, divergent: ArrayLike) -> jax.Array:
             """Compute `updated_count` from the inputs."""
-            updated_count = count + divergent
+            updated_count = count + jnp.asarray(divergent, dtype=jnp.int64)
             return jnp.asarray(updated_count, dtype=jnp.int64)
 
         return kernel
@@ -274,7 +274,7 @@ def bind(**bindings):
                     loop_carry = jax.lax.fori_loop(1, column.shape[0] + 1, loop_body, carry_init) if 1 <= column.shape[0] else carry_init
                     next_densities_2 = (next_densities.at[index + 1 - 1].set(density) if next_densities.size != 0 else _rk_empty_access(next_densities, jnp.logical_not(index < draws.shape[1]), "BoundsError: attempt to access an empty axis of Vector{Float64}"))
                     next_index_2 = index + 1
-                    next_divergences_2 = divergences + divergent
+                    next_divergences_2 = divergences + jnp.asarray(divergent, dtype=jnp.int64)
                     return (None, next_densities_2, jnp.asarray(next_divergences_2, dtype=jnp.int64), jnp.asarray(next_index_2, dtype=jnp.int64), loop_carry[0])
                 branch = jax.lax.cond(index < draws.shape[1], then_arm, lambda: (None, next_densities, jnp.asarray(next_divergences, dtype=jnp.int64), jnp.asarray(next_index, dtype=jnp.int64), result))
                 value = (None, branch[1], jnp.asarray(branch[2], dtype=jnp.int64), jnp.asarray(branch[3], dtype=jnp.int64), branch[4])
