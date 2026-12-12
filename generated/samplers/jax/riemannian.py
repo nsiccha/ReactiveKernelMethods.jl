@@ -15,6 +15,10 @@ def bind(**bindings):
         position, control, noise, uniform, step_size, n_steps, max_iterations, tolerance,
         reverse_tolerance, logdensity, gradient,
     ):
+        if jnp.ndim(position) != 1 or jnp.shape(noise) != jnp.shape(position):
+            raise ValueError('noise must be a vector matching position')
+        if jnp.ndim(position) != 1 or jnp.shape(gradient) != jnp.shape(position):
+            raise ValueError('gradient must be a vector matching position')
         metric_data = callbacks.metric_and_jacobian(position, control)
         metric = _kernel_metric(_record_input(metric_data, ((0, None), (1, None))))
         metric_terms = _kernel_metric_terms(metric)

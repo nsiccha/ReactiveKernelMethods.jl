@@ -47,7 +47,6 @@ function hamiltonian_monte_carlo(value_and_gradient; position::AbstractVector{T}
         cached=nothing) where {T<:Union{Float32,Float64}}
     draws, random_inputs = _initial_variates(position, :momentum, momentum, uniform)
     q = Vector{T}(position)
-    length(q) == length(draws.momentum) || throw(DimensionMismatch("momentum must match position"))
     n_steps >= 0 || throw(ArgumentError("n_steps must be nonnegative"))
     dt = T(step_size)
     isfinite(dt) && dt > 0 || throw(ArgumentError("step_size must be finite and positive"))

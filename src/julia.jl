@@ -796,7 +796,6 @@ function prepare_julia(program::ResolvedMethod, prototypes::NamedTuple; gradient
         nothing
     end)
     driver = :(function (ws, out, oracle, args)
-        ws.validate(ws,out,args)
         $variables
         $(loadbank...)
         $(input_loads...)
@@ -825,9 +824,10 @@ and returns the scalar log density. Otherwise pass `nothing`. The caller owns
 the validity of any cached value/gradient supplied as an entry input.
 """
 @inline function transition!(ws::JuliaWorkspace, out::Tuple, oracle::F, inputs::Vararg{Any,N}) where {F,N}
-    ws.driver(ws, out, oracle, inputs)
+    transition!(ws, out, oracle; inputs)
 end
 @inline function transition!(ws::JuliaWorkspace, out::Tuple, oracle::F; inputs::Tuple=()) where F
+    ws.validate(ws, out, inputs)
     ws.driver(ws, out, oracle, inputs)
 end
 

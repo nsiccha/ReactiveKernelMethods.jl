@@ -1,5 +1,4 @@
 ((ws, out, oracle, args)->begin
-        ws.validate(ws, out, args)
         local selected_buffer = ws.banks.selected_buffer
         local control_buffer = ws.banks.control_buffer
         local next_buffer = ws.banks.next_buffer

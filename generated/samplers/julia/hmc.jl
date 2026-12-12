@@ -1,5 +1,4 @@
 ((ws, out, oracle, args)->begin
-        ws.validate(ws, out, args)
         local eval, energy_error
         local initial_position_buffer = ws.banks.initial_position_buffer
         local initial_gradient_buffer = ws.banks.initial_gradient_buffer
