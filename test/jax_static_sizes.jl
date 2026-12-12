@@ -29,8 +29,7 @@ end
     n = size(starts, 2)
     capacity = length(pool)
     pairs = pair_count()
-    O = zeros(2 * d, n)
-    O = O .+ scale
+    O = zeros(2 * d, n) .+ scale
     tries = 0
     while tries < 2
         O = O .+ zeros(2 * d, n)
@@ -69,11 +68,11 @@ end
 # The fixed size remains available through records of changing state. A
 # record captures the state at construction, including across nested scopes.
 @kernel mixed!(s, cfg, scale) = begin
-    control = scale + 1.0
-    fc = framed(control, cfg)
+    initial = scale + 1.0
+    fc = framed(initial, cfg)
     wrapped = wrapped_frame(fc)
     saved = wrapped
-    control = control + 10.0
+    control = initial + 10.0
     A = framed_fill(fc)
     B = wrapped_fill(saved)
     C = A

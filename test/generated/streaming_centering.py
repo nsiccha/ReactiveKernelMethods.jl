@@ -253,7 +253,7 @@ def bind(**bindings):
 
         def kernel(count: ArrayLike, divergent: ArrayLike) -> jax.Array:
             """Compute `updated_count` from the inputs."""
-            updated_count = count + divergent
+            updated_count = count + jnp.asarray(divergent, dtype=jnp.int64)
             return jnp.asarray(updated_count, dtype=jnp.int64)
 
         return kernel
@@ -322,7 +322,7 @@ def bind(**bindings):
             def then_arm():
                 next_used_2 = used + 1
                 next_count_2 = count + 1
-                next_divergences_2 = divergences + divergent
+                next_divergences_2 = divergences + jnp.asarray(divergent, dtype=jnp.int64)
                 next_sum_2 = density_sum + density
                 delta = column - (moments[:, 0] if moments.shape[1] != 0 else _rk_empty_access(jnp.zeros((moments.shape[0], 1,), dtype=moments.dtype)[:, 0], jnp.logical_not(count < limit), "BoundsError: attempt to access an empty axis of Matrix{Float64}"))
                 mean = (moments[:, 0] if moments.shape[1] != 0 else _rk_empty_access(jnp.zeros((moments.shape[0], 1,), dtype=moments.dtype)[:, 0], jnp.logical_not(count < limit), "BoundsError: attempt to access an empty axis of Matrix{Float64}")) + delta / next_count_2

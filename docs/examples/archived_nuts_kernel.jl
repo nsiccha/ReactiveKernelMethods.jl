@@ -72,7 +72,7 @@ example_nuts_binding(init, stepsize) =
 # recipes below are alternative producers, plan-resolved (see src/kernel_lowering.jl).
 @kernel euclidean_phasepoint(pot_f, grad_f, metric, pos, mom) = begin
     pot = pot_f(pos)                             # pot_f: authored alternative producer of pot (kept by identity)
-    pot, dpot_dpos = grad_f(pos)                 # grad_f also produces pot (+dpot); factory binds grad_f=pgrad!(g,x)
+    @recipe (pot, dpot_dpos) = grad_f(pos)       # grad_f also produces pot (+dpot); factory binds grad_f=pgrad!(g,x)
     chol_metric = cholesky(metric)
     dkin_dmom = chol_metric \ mom
     kin = oftype(pot, 0.5) * (@node(logdet(chol_metric)) + dot(mom, dkin_dmom))   # typed 1/2 (no Float64 promotion)

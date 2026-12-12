@@ -16,9 +16,9 @@ Pkg.activate(".local-env")
 Pkg.add([
     PackageSpec(url="https://github.com/nsiccha/LogExpFunctions.jl.git", rev="e6105c2f6238776e6e78883deea2820479eb267b"),
     PackageSpec(url="https://github.com/nsiccha/MutatingFunctions.jl.git", rev="0a288a655832b7cd8fe45907cd5af6c8ba92c743"),
-    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="e108d623c14ba8a1199035cabb3b507faaaac87f"),
+    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="ff3dda017d0f0520f695c1a304147dd96c34db3c"),
     PackageSpec(url="https://github.com/nsiccha/SpecialFunctions.jl.git", rev="dogfood"),
-    PackageSpec(url="https://github.com/nsiccha/Treebars.jl", rev="ca6bc934c109ce6329a39cbaff99ec6e434e92ea"),
+    PackageSpec(url="https://github.com/nsiccha/Treebars.jl.git", rev="36a242687ea8c7634c3d89431e7c5b2aba017191"),
     PackageSpec(url="https://github.com/nsiccha/OutputSignatures.jl.git", rev="3bfb4c247fb349e0c209cad5e9af61da9d68a72d"),
 ])
 Pkg.develop(path=".")
@@ -47,6 +47,12 @@ startup; from RKM 0.1.35 the PythonCall bridge also sets it before adding
 package paths and keeps it active for later imports in that interpreter.
 
 ## Author a sampler
+
+RKM supports ReactiveKernels 0.1.674 and later 0.1 releases, plus 0.2.
+In a pure `@kernel`, define names before use and give each new value its
+own name. When `energy = potential(q)` already defines `energy`, write
+`@recipe (energy, force) = joint(q)` to offer a second way to compute it.
+Ordered updates such as `leapfrog!` below still allow reassignment.
 
 The phase point defines its Hamiltonian and its two derivatives. The integrator
 reads those fields as it updates momentum, position and momentum. A separate
