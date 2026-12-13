@@ -182,26 +182,29 @@ end for line in split(output, '\n'; keepempty=false))
 # C library's `exp` and `log`, which round differently from Julia's own in the
 # last bit for about 1% of arguments (9,849 of 10^6 `exp` arguments in [-8, 0],
 # glibc 2.43). `exact` asks for bitwise floats where the arithmetic is integer
-# (counter-based uniforms). Counts, flags, shapes and statuses are always exact.
+# (counter-based uniforms). A test can also supply an absolute roundoff
+# allowance near zero. Counts, flags, shapes and statuses are always exact.
 const PARITY_RTOL = 1e-12
 parse_float(w) = w == "NaN" ? NaN : w == "Inf" ? Inf : w == "-Inf" ? -Inf : parse(Float64, w)
-close_to(got, want, exact) = isequal(got, want) ||
-    (!exact && isfinite(want) && abs(got - want) <= PARITY_RTOL * abs(want))
-function agrees(words, want::AbstractArray, exact)
+close_to(got, want, exact, atol=0.0) = isequal(got, want) ||
+    (!exact && isfinite(want) && abs(got - want) <= max(atol, PARITY_RTOL * abs(want)))
+function agrees(words, want::AbstractArray, exact, atol=0.0)
     dims = want isa AbstractMatrix ? 2 : 1
     Tuple(parse.(Int, words[1:dims])) == size(want) && length(words) == dims + length(want) || return false
     values = words[dims+1:end]
-    eltype(want) <: AbstractFloat ?
-        all(close_to(parse_float(w), v, exact) for (w, v) in zip(values, vec(want))) :
-        all(parse(Int, w) == Int(v) for (w, v) in zip(values, vec(want)))
+    if eltype(want) <: AbstractFloat
+        got = reshape(parse_float.(values), size(want))
+        return all(close_to.(got, want, exact, atol))
+    end
+    all(parse(Int, w) == Int(v) for (w, v) in zip(values, vec(want)))
 end
-agrees(words, want::AbstractFloat, exact) = close_to(parse_float(only(words)), want, exact)
-agrees(words, want, exact) = parse(Int, only(words)) == Int(want)
+agrees(words, want::AbstractFloat, exact, atol=0.0) = close_to(parse_float(only(words)), want, exact, atol)
+agrees(words, want, exact, atol=0.0) = parse(Int, only(words)) == Int(want)
 
 # `agrees` for the printed line `(k, label)`, naming both sides when it fails.
-function parity(lines, k, label, want; exact=false)
+function parity(lines, k, label, want; exact=false, atol=0.0)
     got = lines[("$k", label)]
-    ok = agrees(split(got), want, exact)
-    ok || @error "case $k $label: C differs from native" exact got want
+    ok = agrees(split(got), want, exact, atol)
+    ok || @error "case $k $label: C differs from native" exact atol got want
     ok
 end
