@@ -9,6 +9,19 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.63
+
+- From BayesianRegressionModels 0.2.580 the native centring wrapper samples
+  active `cdar` walks (`fields = true`) in level-path coordinates by default.
+  Cell rows cannot describe that frame, so `brm_centering_kernels` passes on
+  BRM's `ArgumentError` for such a model. Its docstring now says to pass
+  `cdar_coordinates = :innovations` to it and to `adaptive_centering_problem`.
+- `examples/brm_export.jl` requests that per-innovation frame for its rows and
+  its native wrapper whenever BRM accepts the keyword, and records it in
+  `centering_options`. An export with `fields = true` of a model with a `cdar`
+  walk now builds on BRM 0.2.580, and its native checkpoint compares the same
+  map. Earlier BRM releases, which have only that frame, are called as before.
+
 ## 0.1.62
 
 - **Breaking:** Metropolis–Hastings and both HMC variants now reject replay
