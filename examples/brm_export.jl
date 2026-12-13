@@ -14,11 +14,19 @@ json_rows(x::Symbol) = String(x)
 json_rows(x::AbstractFloat) = isfinite(x) ? x : isnan(x) ? "nan" : x > 0 ? "inf" : "-inf"
 json_rows(x) = x
 
+# From BRM 0.2.580 the native wrapper samples active `cdar` walks in
+# level-path coordinates by default. Public cell rows cannot describe that
+# frame, so `adaptive_centering_cells` raises for them. This export rebuilds
+# the wrapper's map from those rows, so it requests the per-innovation frame
+# from both. Earlier releases have only that frame and no such keyword.
+brm_row_frame() = hasmethod(adaptive_centering_cells, Tuple{RKBRMI}, (:cdar_coordinates,)) ?
+    (; cdar_coordinates=:innovations) : (;)
+
 function prepare_brm_method(rk; streaming=false, kind=:centering,
         float_type::Type{T}=Float64, hsgp=true, hsgp_levels=false, fields=false,
         warmuphmc=(;)) where {T<:AbstractFloat}
     kind in (:centering, :fixed_dense, :warmuphmc) || throw(ArgumentError("unknown method kind"))
-    centering_options = (; hsgp, hsgp_levels, fields)
+    centering_options = (; hsgp, hsgp_levels, fields, brm_row_frame()...)
     backend = AutoEnzyme(; mode=Enzyme.Reverse)
     problem = rk_logdensity_problem(rk; ad_backend=backend)
     rows = adaptive_centering_cells(rk; centering_options...)

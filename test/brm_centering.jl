@@ -9,6 +9,12 @@ import SelectedInversion
 
 const BRM_AD = AutoEnzyme(; mode=Enzyme.Reverse)
 const BRM_OUTPUT = get(ENV, "RKM_BRM_OUTPUT", joinpath(@__DIR__, "generated_brm"))
+# From BRM 0.2.580 the wrapper samples active `cdar` walks in level-path
+# coordinates by default, which cell rows cannot describe. The rows, the RK
+# kernels and the native wrapper are therefore compared in the per-innovation
+# frame, the only frame of earlier releases (which lack the keyword).
+const BRM_CDAR_ROWS = hasmethod(adaptive_centering_cells, Tuple{RKBRMI}, (:cdar_coordinates,)) ?
+    (; cdar_coordinates=:innovations) : (;)
 
 # A numeric fixture format: one CSV per vector or matrix, plus the raw bound
 # data stored by the JSON exporter below. No model-data preparation is copied.
@@ -144,9 +150,13 @@ function check_hsgp_and_field_cells()
     walk = check_brm_centering("cdar", @brm(data, begin
         mu ~ 1 + (1 | g) + cdar(step; by=g, cor=C)
         y ~ Normal(mu, 0.3)
-    end); fields=true)
+    end); fields=true, BRM_CDAR_ROWS...)
     @test any(c -> c.family === :cdar, walk.rows.cells)
-    check_float32(walk; fields=true)
+    check_float32(walk; fields=true, BRM_CDAR_ROWS...)
+    # BRM 0.2.580 documents that its rows refuse the default level frame,
+    # naming the keyword, rather than describe a map the wrapper does not build.
+    isempty(BRM_CDAR_ROWS) ||
+        @test_throws r"cdar_coordinates = :innovations" brm_centering_kernels(walk.rk; fields=true)
     field_data = (; area=["a", "b", "c", "d", "e", "f", "g", "a", "e"],
         y=[0.3, -0.2, 0.5, 1.1, -0.7, 0.0, 0.4, -0.1, 0.9],
         from=["a", "b", "c", "a", "d", "e"], to=["b", "c", "d", "c", "h", "f"])
