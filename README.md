@@ -488,6 +488,8 @@ they also include every other cell family an RKBRMI's rows describe:
   given the earlier levels, with bounded or predicted hyperparameters.
 - Areal `car` fields (conditional autoregressive, `:icar` and `:bym2`) and
   `cdar` walks (per-group stationary AR(1) deviations), under `fields = true`.
+  From BRM 0.2.580, `cdar` cells also need `cdar_coordinates = :innovations`
+  (below).
 
 From 0.1.19 (BRM 0.2.387 or newer) a random-effect cell's location also reads
 BRM's weighted terms: a factor level, covariates projected on the level's own
@@ -503,9 +505,15 @@ extend the BRM wrapper's coverage to new model families.
 these switches to BRM's `adaptive_centering_cells`; the values shown are BRM's
 defaults. Pass the same switches to `adaptive_centering_problem`, so the
 kernels and the native wrapper describe the same cells in the same order.
-`export_brm_method` in `examples/brm_export.jl` takes the same switches and
-applies them to the kernels, native sampler, checkpoint and saved cell
-inventory together. A row family these kernels do not build raises an
+From BRM 0.2.580 the wrapper samples active `cdar` walks (`fields = true`) in
+level-path coordinates by default. Rows cannot describe that frame, so
+`adaptive_centering_cells` raises for such a model: pass
+`cdar_coordinates = :innovations` to both functions to use the per-innovation
+frame these kernels build. Earlier BRM releases have only that frame and reject
+the keyword. `export_brm_method` in `examples/brm_export.jl` takes the same
+switches and applies them to the kernels, native sampler, checkpoint and saved
+cell inventory together, and from 0.1.63 adds `cdar_coordinates = :innovations`
+itself whenever BRM accepts it. A row family these kernels do not build raises an
 `ArgumentError` naming it. That is the case for an SBBRMI's exact-total and
 sum-to-zero rows (`family = :scalar`), which an RKBRMI never returns.
 

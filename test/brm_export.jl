@@ -142,3 +142,26 @@ end
         end
     end
 end
+
+@testset "BRM export rebuilds cdar field cells in the wrapper's frame" begin
+    # Under `fields = true` a `cdar` walk adapts. The native checkpoint raises
+    # unless the kernels rebuilt from BRM's rows reproduce its wrapper's map,
+    # so from BRM 0.2.580 both must be in the per-innovation frame.
+    x = collect(range(-1.0, 1.0; length=24))
+    data = (; y=sin.(2 .* x), g=repeat(1:3; inner=8), step=repeat(1:8, 3),
+            C=[1.0 0.4 0.2; 0.4 1.0 0.3; 0.2 0.3 1.0])
+    rk = RKBRMI(@brm data begin
+        mu ~ 1 + (1 | g) + cdar(step; by=g, cor=C)
+        y ~ Normal(mu, 0.3)
+    end)
+    mktempdir() do dir
+        exported = export_brm_method(dir, rk; emit=false, fields=true)
+        saved = JSON.parsefile(joinpath(dir, "native-check.json"))
+        options = saved["centering_options"]
+        @test options["fields"]
+        @test get(options, "cdar_coordinates", nothing) ==
+            (isempty(brm_row_frame()) ? nothing : "innovations")
+        @test any(c -> c["family"] == "cdar", saved["cells"])
+        @test length(saved["cells"]) == length(exported.kernels.indices)
+    end
+end
