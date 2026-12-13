@@ -4,8 +4,10 @@
 # builder function takes such a value as `@nospecialize` and never lets its type
 # into another signature: no closure captures it, no tuple or dictionary key
 # holds it (`_JuliaKey`), and `getfield` reads it. Names are walked as vectors
-# (`_julia_names`), because a tuple's type holds its length.
-function _julia_names(@nospecialize(names::Tuple))
+# (`_julia_names`), because a tuple's type holds its length. The equations
+# `@kernel` emits hold their kernels as constants, so the functions they call
+# are `Base.@nospecializeinfer` as well: inference would repeat itself per kernel.
+Base.@nospecializeinfer function _julia_names(@nospecialize(names::Tuple))
     n = nfields(names)
     out = Vector{Symbol}(undef, n)
     for i in 1:n
@@ -89,7 +91,7 @@ struct PureKernel{S, P}
         new{typeof(spec),typeof(prepared)}(spec, prepared, have, want, types)
 end
 PureKernel(@nospecialize(spec); have, want, types=nothing) = _pure_kernel(spec, Tuple(have), want, types)
-function _pure_kernel(@nospecialize(spec), @nospecialize(have::Tuple), @nospecialize(want), @nospecialize(types))
+Base.@nospecializeinfer function _pure_kernel(@nospecialize(spec), @nospecialize(have::Tuple), @nospecialize(want), @nospecialize(types))
     # `prepare(spec; have, want)` of a flat boundary, whose plan has one type
     # for every specification. Other boundaries take the general method.
     flat = want isa Symbol ? Symbol[want] : _symbol_names(want)

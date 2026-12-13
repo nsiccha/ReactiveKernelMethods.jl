@@ -48,7 +48,7 @@ function _source_slot(s, n::Symbol)
     end
     n
 end
-_source_names(s, @nospecialize(names)) = Tuple(_source_names!(Symbol[],s,names))
+Base.@nospecializeinfer _source_names(s, @nospecialize(names)) = Tuple(_source_names!(Symbol[],s,names))
 function _source_names!(out, s, @nospecialize(names))
     if names isa Tuple
         for i in 1:nfields(names)
@@ -88,7 +88,7 @@ Base.@nospecializeinfer function _source_recipe(s, derived, @nospecialize(dest),
     Transition(outputs,kernel,deps)
 end
 
-function _source_ports(s, @nospecialize(ports::Tuple), @nospecialize(names::Tuple))
+Base.@nospecializeinfer function _source_ports(s, @nospecialize(ports::Tuple), @nospecialize(names::Tuple))
     if !isnothing(s.layouts) && any(n -> !haskey(s.types,n),_julia_names(names))
         return _SourcePorts(s.types,ports,names)
     end
@@ -108,7 +108,7 @@ function (m::_MathLayout)(args)
     length(results) == 1 ? only(results) : Tuple(results)
 end
 
-function _source_math(s, derived, @nospecialize(dest), @nospecialize(spec), @nospecialize(ports::Tuple),
+Base.@nospecializeinfer function _source_math(s, derived, @nospecialize(dest), @nospecialize(spec), @nospecialize(ports::Tuple),
         @nospecialize(names::Tuple), @nospecialize(want), @nospecialize(expressions::Tuple), author)
     types = _source_ports(s,ports,names)
     if !isnothing(s.layouts)
@@ -118,7 +118,7 @@ function _source_math(s, derived, @nospecialize(dest), @nospecialize(spec), @nos
     _source_recipe(s,derived,dest,_pure_kernel(spec,ports,want,types),names)
 end
 
-function _source_copy(s,@nospecialize(dest),@nospecialize(src), @nospecialize(tuple_expression=nothing))
+Base.@nospecializeinfer function _source_copy(s,@nospecialize(dest),@nospecialize(src), @nospecialize(tuple_expression=nothing))
     lhs,rhs = _source_names(s,dest),_source_names(s,src)
     if length(lhs) != length(rhs)
         if !isnothing(s.layouts) && !isnothing(tuple_expression)

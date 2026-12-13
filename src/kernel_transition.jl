@@ -60,7 +60,7 @@ end
 # A callable bound to an RK graph exposes equations just like the enclosing
 # phase point. Propagate layout exemplars through its selected producers
 # without evaluating the callable. An opaque equation can still take a hint.
-function _bound_field_layout!(ctx, dest, deps, @nospecialize(kernel::PureKernel))
+Base.@nospecializeinfer function _bound_field_layout!(ctx, dest, deps, @nospecialize(kernel::PureKernel))
     isnothing(ctx.layouts) && return
     haskey(ctx.layouts.values, dest) && return
     wants = kernel.want isa Symbol ? (kernel.want,) : kernel.want
