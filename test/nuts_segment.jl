@@ -208,6 +208,35 @@ end
     end
 end
 
+# A drift can cancel nearly all of a coordinate. Rounding from earlier kicks
+# (including fused multiply-adds in the AD gradient) survives that cancellation.
+# For these short Student-t fixtures budget one Float64 epsilon per visited
+# leapfrog in units of each marginal's scale, 1/sqrt(precision). Count only
+# work through the draw, including leaves used to adapt the step size.
+function student_position_atol(control, counts, field)
+    steps = field === :positions ? transpose(cumsum(counts)) : sum(counts)
+    eps(Float64) .* steps ./ sqrt.(control.precision)
+end
+
+@testset "Student-t position roundoff near zero" begin
+    control = (; precision=[1.0, 4.0])
+    counts = [1, 3]
+    trace = student_position_atol(control, counts, :positions)
+    final = student_position_atol(control, counts, :position)
+    @test trace == eps(Float64) .* [1 4; 0.5 2]
+    @test final == trace[:, end]
+    @test iszero(student_position_atol(control, Int[], :position))
+    # The second coordinate has half the scale. The same error that fits
+    # after four leaves is too large on the first draw or in exact mode.
+    delta = cvalue(2eps(Float64))
+    @test agrees(split("2 2 0 0 0 $delta"), zeros(2, 2), false, trace)
+    @test !agrees(split("2 2 0 $delta 0 0"), zeros(2, 2), false, trace)
+    @test !agrees(split("2 0 $delta"), zeros(2), true, final)
+    @test !agrees(split("2 0 $delta"), zeros(2), false)
+    @test !agrees(split("2 0 $(cvalue(3eps(Float64)))"), zeros(2), false, final)
+    @test !agrees(split("2 0 NaN"), zeros(2), false, final)
+end
+
 # The compiled cases against native: statuses, outputs within RKM's parity
 # rule, and the run continued in C equal to the whole, byte for byte.
 function segment_parity(lines, all_cases, expected)
@@ -221,6 +250,9 @@ function segment_parity(lines, all_cases, expected)
                     @test parity(lines, k, "full.$n.$f", out[n][f])
                     @test lines[("$k", "second.$n.$f")] == lines[("$k", "full.$n.$f")]
                 end
+            elseif args.control isa StudentControl && n in (:positions, :position)
+                atol = student_position_atol(args.control, out.gradient_counts, n)
+                @test parity(lines, k, "full.$n", out[n]; atol)
             else
                 @test parity(lines, k, "full.$n", out[n])
             end
