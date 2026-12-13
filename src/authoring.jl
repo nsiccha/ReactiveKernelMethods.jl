@@ -48,15 +48,30 @@ function _source_slot(s, n::Symbol)
     end
     n
 end
-_source_names(s, n::Symbol) = haskey(s.groups,n) ? map(k->_source_slot(s,k), s.groups[n]) : (_source_slot(s,n),)
-_source_names(s, ns::Tuple) = Tuple(v for n in ns for v in _source_names(s,n))
+_source_names(s, @nospecialize(names)) = Tuple(_source_names!(Symbol[],s,names))
+function _source_names!(out, s, @nospecialize(names))
+    if names isa Tuple
+        for i in 1:nfields(names)
+            _source_names!(out,s,getfield(names,i))
+        end
+    elseif isdefined(s.groups,names::Symbol)
+        for name in getfield(s.groups,names)
+            push!(out,_source_slot(s,name))
+        end
+    else
+        push!(out,_source_slot(s,names))
+    end
+    out
+end
 
-function _source_recipe(s, derived, dest, kernel, inputs)
+Base.@nospecializeinfer function _source_recipe(s, derived, @nospecialize(dest), @nospecialize(kernel), @nospecialize(inputs))
     outputs = _source_names(s,dest)
     deps = _source_names(s,inputs)
-    if kernel isa PureKernel && isnothing(kernel.types) && (!isnothing(s.layouts) || all(n -> haskey(s.types,n),deps))
-        types = _source_ports(s, kernel.have, deps)
-        kernel = PureKernel(kernel.spec, kernel.prepared, kernel.have, kernel.want, types)
+    if kernel isa PureKernel && isnothing(getfield(kernel,:types)) &&
+            (!isnothing(s.layouts) || all(n -> haskey(s.types,n),_julia_names(deps)))
+        have = getfield(kernel,:have)
+        kernel = PureKernel(getfield(kernel,:spec), getfield(kernel,:prepared), have, getfield(kernel,:want),
+            _source_ports(s, have, deps))
     end
     if kernel isa _IndexedStorage && !isnothing(s.layouts)
         _layout_rule!(s,outputs,deps) do args
@@ -73,26 +88,37 @@ function _source_recipe(s, derived, dest, kernel, inputs)
     Transition(outputs,kernel,deps)
 end
 
-function _source_ports(s, ports, names)
-    if !isnothing(s.layouts) && any(n -> !haskey(s.types,n),names)
+function _source_ports(s, @nospecialize(ports::Tuple), @nospecialize(names::Tuple))
+    if !isnothing(s.layouts) && any(n -> !haskey(s.types,n),_julia_names(names))
         return _SourcePorts(s.types,ports,names)
     end
-    NamedTuple{ports}(map(n -> get(s.types,n,Any),names))
+    NamedTuple{ports}(Tuple(Any[get(s.types,n,Any) for n in _julia_names(names)]))
 end
 
-function _source_math(s, derived, dest, spec, ports, names, want, expressions, author)
+# The layouts of an equation's values. Its fields have the same types for every
+# equation, where a closure would carry the types of its ports and expressions.
+struct _MathLayout <: Function
+    ports::Vector{Symbol}
+    expressions::Vector{Any}
+    author::Module
+end
+function (m::_MathLayout)(args)
+    env = _kernel_arguments(m.ports,args)
+    results = Any[_layout_expr(x,env,m.author) for x in m.expressions]
+    length(results) == 1 ? only(results) : Tuple(results)
+end
+
+function _source_math(s, derived, @nospecialize(dest), @nospecialize(spec), @nospecialize(ports::Tuple),
+        @nospecialize(names::Tuple), @nospecialize(want), @nospecialize(expressions::Tuple), author)
     types = _source_ports(s,ports,names)
     if !isnothing(s.layouts)
-        _layout_rule!(s,_source_names(s,dest),names) do args
-            env = NamedTuple{ports}(args)
-            results = map(x -> _layout_expr(x,env,author), expressions)
-            length(results) == 1 ? only(results) : results
-        end
+        _layout_rule!(_MathLayout(_julia_names(ports),Any[expressions...],author),
+            s,_source_names(s,dest),names)
     end
-    _source_recipe(s,derived,dest,PureKernel(spec; have=ports,want,types),names)
+    _source_recipe(s,derived,dest,_pure_kernel(spec,ports,want,types),names)
 end
 
-function _source_copy(s,dest,src, tuple_expression=nothing)
+function _source_copy(s,@nospecialize(dest),@nospecialize(src), @nospecialize(tuple_expression=nothing))
     lhs,rhs = _source_names(s,dest),_source_names(s,src)
     if length(lhs) != length(rhs)
         if !isnothing(s.layouts) && !isnothing(tuple_expression)
@@ -101,7 +127,7 @@ function _source_copy(s,dest,src, tuple_expression=nothing)
         throw(DimensionMismatch("method tuple assignment"))
     end
     if !isnothing(s.layouts)
-        for (out,input) in zip(lhs,rhs)
+        for (out,input) in zip(_julia_names(lhs),_julia_names(rhs))
             _layout_rule!(only,s,(out,),(input,))
         end
     end

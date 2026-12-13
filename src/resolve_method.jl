@@ -81,8 +81,9 @@ function _write_cache_flags!(code, resolution, destinations)
     end
 end
 
-function _emit_write!(s, node, destinations, sources)
-    foreach(n -> _demand!(s, n), sources)
+function _emit_write!(s, node, @nospecialize(writes::Tuple), @nospecialize(reads::Tuple))
+    destinations = _julia_names(writes)
+    foreach(n -> _demand!(s, n), _julia_names(reads))
     push!(s.code, node)
     _write_cache_flags!(s.code, s.resolution, destinations)
     _publish_validity!(s.valid, s.resolution.graph, map(n -> s.resolution.graph.index[n], destinations))

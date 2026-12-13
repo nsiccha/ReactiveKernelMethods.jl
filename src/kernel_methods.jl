@@ -16,41 +16,61 @@ struct _KernelState{F,M}
     methods::M
 end
 
+# The arguments are a dictionary, since each call and each lifted operand adds
+# names: a `NamedTuple` of them would be a new type, and new code, every time.
+# For the same reason these functions read a record with the `isdefined` and
+# `getfield` builtins.
 struct _KernelScope{S}
     source::S
     bindings::NamedTuple
     constants::NamedTuple
     groups::NamedTuple
     methods::NamedTuple
-    arguments::NamedTuple
+    arguments::Dict{Symbol,Any}
 end
 
-_kernel_subscope(s, args) = _KernelScope(s.source, s.bindings, s.constants, s.groups, s.methods, args)
-_kernel_ref(s, n) = get(s.arguments, n, get(s.groups, n, n === :__self__ ? :self : n))
-function _kernel_field(x::NamedTuple, field)
-    haskey(x,field) || throw(ArgumentError(
+function _kernel_arguments(@nospecialize(names), @nospecialize(values))
+    out = Dict{Symbol,Any}()
+    for (n,v) in zip(Symbol[names...], Any[values...])
+        out[n] = v
+    end
+    out
+end
+_record_get(@nospecialize(x::NamedTuple), n::Symbol, @nospecialize(default)) =
+    isdefined(x, n) ? getfield(x, n) : default
+
+_kernel_subscope(s, args::Dict{Symbol,Any}) =
+    _KernelScope(s.source, s.bindings, s.constants, s.groups, s.methods, args)
+function _kernel_ref(s, n::Symbol)
+    haskey(s.arguments, n) && return s.arguments[n]
+    _record_get(s.groups, n, n === :__self__ ? :self : n)
+end
+function _kernel_field(@nospecialize(x::NamedTuple), field::Symbol)
+    isdefined(x,field) || throw(ArgumentError(
         "no reactive field $field declared by the state kernel; available fields: $(keys(x)). " *
         "Declare a state field, or use a local and export it with a terminal return; adding an input alone does not declare a field."))
-    x[field]
+    getfield(x,field)
 end
 function _kernel_field(x::Symbol, field)
     x === :self || throw(ArgumentError("no reactive fields declared for $x (accessed .$field)"))
     field
 end
 _kernel_slots(x::Symbol) = x
-_kernel_slots(x::NamedTuple) = Tuple(_kernel_slots(v) for v in values(x))
-_kernel_slots(x::Tuple) = map(_kernel_slots, x)
+_kernel_slots(@nospecialize(x::Union{Tuple,NamedTuple})) =
+    Tuple(Any[_kernel_slots(getfield(x,i)) for i in 1:nfields(x)])
 
-function _kernel_copy_fields!(outputs, inputs, dest, src)
+function _kernel_copy_fields!(outputs, inputs, @nospecialize(dest), @nospecialize(src))
     if dest isa NamedTuple && src isa NamedTuple
-        fields = filter(k -> haskey(src, k), keys(dest))
-        length(fields) == min(length(dest), length(src)) ||
+        fields = filter(k -> isdefined(src, k), _julia_names(fieldnames(typeof(dest))))
+        length(fields) == min(nfields(dest), nfields(src)) ||
             throw(ArgumentError("incompatible reactive fields $(keys(dest)) and $(keys(src))"))
         for k in fields
-            _kernel_copy_fields!(outputs,inputs,dest[k],src[k])
+            _kernel_copy_fields!(outputs,inputs,getfield(dest,k),getfield(src,k))
         end
-    elseif dest isa Union{Tuple,NamedTuple} && src isa Union{Tuple,NamedTuple} && length(dest) == length(src)
-        foreach((a,b) -> _kernel_copy_fields!(outputs,inputs,a,b), dest, src)
+    elseif dest isa Union{Tuple,NamedTuple} && src isa Union{Tuple,NamedTuple} && nfields(dest) == nfields(src)
+        for i in 1:nfields(dest)
+            _kernel_copy_fields!(outputs,inputs,getfield(dest,i),getfield(src,i))
+        end
     elseif dest isa Symbol && src isa Symbol
         push!(outputs,dest)
         push!(inputs,src)
@@ -59,28 +79,37 @@ function _kernel_copy_fields!(outputs, inputs, dest, src)
     end
 end
 
-function _kernel_copy(s, dest, src)
+function _kernel_copy(s, @nospecialize(dest), @nospecialize(src))
     outputs, inputs = Symbol[], Symbol[]
     _kernel_copy_fields!(outputs,inputs,dest,src)
     _source_copy(s.source,Tuple(outputs),Tuple(inputs))
 end
 
-function _kernel_formals(f, args, kws)
-    length(args) == length(f.positional) ||
+# A routine's formals and their actual slots, and the formals in call order.
+function _kernel_formals(@nospecialize(f), @nospecialize(args), @nospecialize(kws))
+    positional, keywords = _julia_names(f.positional), _julia_names(fieldnames(typeof(kws)))
+    nfields(args) == length(positional) ||
         throw(ArgumentError("$(f.name) expects arguments $(f.positional)"))
-    Set(keys(kws)) == Set(f.keywords) ||
+    Set(keywords) == Set(_julia_names(f.keywords)) ||
         throw(ArgumentError("$(f.name) expects keywords $(f.keywords)"))
-    merge(NamedTuple{f.positional}(args), kws)
+    merge!(_kernel_arguments(f.positional,args), _kernel_arguments(fieldnames(typeof(kws)),kws)),
+        append!(positional,keywords)
 end
 
 _kernel_write!(writes, slot::Symbol) = push!(writes, slot)
-_kernel_write!(writes, record) = foreach(slot -> _kernel_write!(writes, slot), record)
-function _kernel_writes!(writes, s, f, args, kws)
-    formals = _kernel_formals(f, args, kws)
+function _kernel_write!(writes, @nospecialize(record))
+    for i in 1:nfields(record)
+        _kernel_write!(writes, getfield(record,i))
+    end
+end
+function _kernel_writes!(writes, s, @nospecialize(f), @nospecialize(args), @nospecialize(kws))
+    formals, _ = _kernel_formals(f, args, kws)
     # These locals cannot designate any caller-visible field, even if the
     # caller owns a field with the same name.
-    locals = NamedTuple{f.locals}(map(n -> (), f.locals))
-    f.writes!(_kernel_subscope(s, merge(formals,locals)), writes)
+    for n in _julia_names(f.locals)
+        formals[n] = ()
+    end
+    f.writes!(_kernel_subscope(s, formals), writes)
 end
 
 function _kernel_affected(ctx, name, writes)
@@ -96,22 +125,22 @@ function _kernel_affected(ctx, name, writes)
     false
 end
 
-function _kernel_expand(s, f::_KernelRoutine, args, kws)
-    formals = _kernel_formals(f, args, kws)
+function _kernel_expand(s, @nospecialize(f::_KernelRoutine), @nospecialize(args), @nospecialize(kws))
+    formals, order = _kernel_formals(f, args, kws)
     prefix = Symbol("#", f.name, "_", length(s.source.index) + 1, "_")
     prelude = MethodInstruction[]
     # Passing a structured receiver preserves its reactive fields. For every
     # ordinary value argument, evaluate it now and hold it across the call
     # if the method can overwrite the field or invalidate any of its inputs.
-    byvalue = filter(n -> formals[n] isa Symbol && formals[n] !== :self, keys(formals))
+    byvalue = [n for n in order if formals[n] isa Symbol && formals[n] !== :self]
     if !isempty(byvalue)
         writes = Set{Symbol}()
         _kernel_writes!(writes,s,f,args,kws)
         for name in byvalue
-            slot = formals[name]
-            haskey(s.bindings,slot) && continue
-            if haskey(s.constants,slot)
-                push!(prelude,_source_literal(s.source,slot,s.constants[slot]))
+            slot = formals[name]::Symbol
+            isdefined(s.bindings,slot) && continue
+            if isdefined(s.constants,slot)
+                push!(prelude,_source_literal(s.source,slot,getfield(s.constants,slot)))
                 continue
             end
             name in f.locals && continue # its private binding is initialized below
@@ -119,7 +148,7 @@ function _kernel_expand(s, f::_KernelRoutine, args, kws)
                 saved = Symbol(prefix, :arg_, name)
                 haskey(s.source.types,slot) && (s.source.types[saved] = s.source.types[slot])
                 push!(prelude, _source_copy(s.source,saved,slot))
-                formals = merge(formals, NamedTuple{(name,)}((saved,)))
+                formals[name] = saved
             else
                 push!(prelude, Materialize(slot))
             end
@@ -128,8 +157,9 @@ function _kernel_expand(s, f::_KernelRoutine, args, kws)
 
     # Free Julia methods own their temporaries. Inlining two independent
     # invocations must never let a saved local clobber an enclosing method.
-    local_slots = NamedTuple{f.locals}(map(n -> Symbol(prefix, n), f.locals))
-    for (name,slot) in pairs(local_slots)
+    scope = _kernel_subscope(s, copy(formals))
+    for name in _julia_names(f.locals)
+        slot = scope.arguments[name] = Symbol(prefix, name)
         if !isnothing(s.source.layouts) && haskey(s.source.layouts.values, name)
             _record_layout!(s.source,slot,s.source.layouts.values[name])
         end
@@ -137,14 +167,14 @@ function _kernel_expand(s, f::_KernelRoutine, args, kws)
             push!(prelude,_source_copy(s.source,slot,formals[name]))
         end
     end
-    scope = _kernel_subscope(s, merge(formals, local_slots))
     body = f.build(scope)
-    results = NamedTuple{f.returns}(map(n -> _kernel_ref(scope,n), f.returns))
-    all(x -> x isa Symbol && x !== :self, results) ||
+    results = Dict{Symbol,Any}(n => _kernel_ref(scope,n) for n in _julia_names(f.returns))
+    all(x -> x isa Symbol && x !== :self, values(results)) ||
         throw(ArgumentError("$(f.name) must return named local values or value arguments, not a state receiver"))
     (isempty(prelude) ? body : Sequence(prelude...,body)), results
 end
-_kernel_invoke(s, f::_KernelRoutine, args, kws) = first(_kernel_expand(s,f,args,kws))
+_kernel_invoke(s, @nospecialize(f::_KernelRoutine), @nospecialize(args), @nospecialize(kws)) =
+    first(_kernel_expand(s,f,args,kws))
 
 """Build a method from reactive equations and the named update in a stateful
 `@kernel`. Functions shared among backends are supplied in `bindings`.
@@ -153,17 +183,26 @@ map structured fields or individual inputs onto existing quantities.
 The same input names apply to imported equations and state updates."""
 function kernel_method(ctx, states::Tuple, entries::Tuple;
         bindings=(;), constants=(;), groups=(;))
+    bodies = _kernel_bodies(ctx, states, entries, bindings, constants, groups)
+    graph = method_graph(ctx)
+    NamedTuple{entries}(Tuple(MethodSpec[MethodSpec(graph,body) for body in bodies]))
+end
+function _kernel_bodies(ctx, @nospecialize(states::Tuple), @nospecialize(entries::Tuple),
+        @nospecialize(bindings::NamedTuple), @nospecialize(constants::NamedTuple), @nospecialize(groups::NamedTuple))
     members = (;)
-    for spec in states
+    for i in 1:nfields(states)
+        spec = getfield(states, i)
         spec isa _KernelState || continue
-        overlap = intersect(keys(members), keys(spec.methods))
-        isempty(overlap) || throw(ArgumentError("duplicate reactive methods $overlap"))
-        members = merge(members, spec.methods)
+        added = getfield(spec, :methods)
+        overlap = intersect(_julia_names(fieldnames(typeof(members))), _julia_names(fieldnames(typeof(added))))
+        isempty(overlap) || throw(ArgumentError("duplicate reactive methods $(Tuple(overlap))"))
+        members = merge(members, added)
     end
-    env = _KernelScope(ctx, bindings, constants, groups, members, (;))
-    for spec in states
+    env = _KernelScope(ctx, bindings, constants, groups, members, Dict{Symbol,Any}())
+    for i in 1:nfields(states)
+        spec = getfield(states, i)
         if spec isa _KernelState
-            spec.equations(env)
+            getfield(spec, :equations)(env)
         else
             # A renamed input may depend on the original quantity. Publishing
             # it back under its original name would introduce a cycle.
@@ -179,21 +218,22 @@ function kernel_method(ctx, states::Tuple, entries::Tuple;
             _attach_kernel!(ctx, spec, bindings; names, requested)
         end
     end
-    bodies = map(entries) do name
-        haskey(members,name) || throw(ArgumentError("unknown reactive method $name"))
-        method = members[name]
-        _kernel_invoke(env, method, map(n -> _kernel_ref(env,n), method.positional),
-            NamedTuple{method.keywords}(map(n -> _kernel_ref(env,n), method.keywords)))
+    bodies = Any[]
+    for name in _julia_names(entries)
+        isdefined(members,name) || throw(ArgumentError("unknown reactive method $name"))
+        method = getfield(members,name)
+        positional = Any[_kernel_ref(env,n) for n in _julia_names(method.positional)]
+        keywords = Any[_kernel_ref(env,n) for n in _julia_names(method.keywords)]
+        push!(bodies, _kernel_invoke(env, method, Tuple(positional), NamedTuple{method.keywords}(Tuple(keywords))))
     end
-    graph = method_graph(ctx)
-    NamedTuple{entries}(map(body -> MethodSpec(graph,body), bodies))
+    bodies
 end
 kernel_method(ctx, states::Tuple, name::Symbol; kwargs...) =
     only(kernel_method(ctx, states, (name,); kwargs...))
 kernel_method(ctx, s::_KernelState, entries; kwargs...) = kernel_method(ctx, (s,), entries; kwargs...)
 
 function _kernel_entry(ctx, f::_KernelRoutine; bindings=(;), constants=(;), groups=(;))
-    env = _KernelScope(ctx, bindings, constants, groups, (;), (;))
+    env = _KernelScope(ctx, bindings, constants, groups, (;), Dict{Symbol,Any}())
     args = map(f.positional) do n
         n === first(f.positional) ? get(groups, n, :self) : _kernel_ref(env, n)
     end
@@ -272,7 +312,7 @@ function _kernel_constant(s, name)
     # A formal can forward a construction-time policy under another name.
     # A local or runtime actual shadows an outer policy of the same spelling.
     actual = _kernel_ref(s,name)
-    actual isa Symbol ? get(s.constants,actual,nothing) : nothing
+    actual isa Symbol ? _record_get(s.constants,actual,nothing) : nothing
 end
 
 function _kr_test(x, env, line, caller)
@@ -284,48 +324,54 @@ function _kr_test(x, env, line, caller)
     _kr_call(:_kernel_predicate,Expr(:->,scope,equation),env,QuoteNode(name))
 end
 
-function _kernel_predicate(build,s,tag)
+function _kernel_predicate(@nospecialize(build),s,tag::Symbol)
     name = _source_predicate(s.source)
-    build(_kernel_subscope(s,merge(s.arguments,NamedTuple{(tag,)}((name,)))))
+    build(_kernel_subscope(s,merge(s.arguments,Dict{Symbol,Any}(tag => name))))
     name
 end
 
-function _kernel_has_binding(s,name)
+function _kernel_has_binding(s,name::Symbol)
     actual = _kernel_ref(s,name)
-    actual isa Symbol && haskey(s.bindings,actual)
+    actual isa Symbol && isdefined(s.bindings,actual)
 end
-_kernel_uses_binding(s,names) = any(n -> _kernel_has_binding(s,n),names)
+_kernel_uses_binding(s,@nospecialize(names::Tuple)) = any(n -> _kernel_has_binding(s,n),_julia_names(names))
 
-function _kernel_bound_call(s, derived, dest, name, args)
-    actual = _kernel_ref(s,name)
-    kernel = _sampler_binding(actual,s.bindings[actual])
+# The scalar layout of a supplied callable's result. Scalar type inference
+# inspects code. It never evaluates the callable, and opaque array axes still
+# need a hint.
+struct _CallableLayout <: Function
+    callable::Any
+end
+function (c::_CallableLayout)(args)
+    T = Base.promote_op(c.callable,Any[typeof(a) for a in args]...)
+    isconcretetype(T) && isbitstype(T) && T <: Number ? zero(T) : _unknown_layout
+end
+
+function _kernel_bound_call(s, derived, @nospecialize(dest), name, @nospecialize(args::Tuple))
+    actual = _kernel_ref(s,name)::Symbol
+    kernel = _sampler_binding(actual,getfield(s.bindings,actual))
     if dest isa Symbol && !isnothing(s.source.layouts) && !haskey(s.source.layouts.values,dest)
         if kernel isa PureKernel
             _bound_field_layout!(s.source,dest,args,kernel)
         elseif kernel isa BlackBoxKernel
-            _layout_rule!(s.source,(dest,),args) do inputs
-                # Scalar type inference inspects code. It never evaluates the
-                # supplied callable, and opaque array axes still need a hint.
-                T = Base.promote_op(kernel.native.callable,map(typeof,inputs)...)
-                isconcretetype(T) && isbitstype(T) && T <: Number ? zero(T) : _unknown_layout
-            end
+            _layout_rule!(_CallableLayout(getfield(getfield(kernel,:native),:callable)),s.source,(dest,),args)
         end
     end
     _source_recipe(s.source,derived,dest,kernel,args)
 end
 
-function _kernel_temps(f,s,names,callees)
+function _kernel_temps(@nospecialize(f),s,@nospecialize(names::Tuple),@nospecialize(callees::Tuple))
     prefix = Symbol("#call_",length(s.source.index)+1,"_")
-    slots = ntuple(i -> Symbol(prefix,i),length(names))
+    slots = Symbol[Symbol(prefix,i) for i in 1:nfields(names)]
     foreach(n -> _source_slot(s.source,n),slots)
     if !isnothing(s.source.layouts)
-        for (n,callee) in zip(slots,callees)
+        for (n,callee) in zip(slots,Any[callees...])
             callee isa Symbol && _kernel_has_binding(s,callee) || continue
             actual = _kernel_ref(s,callee)
             haskey(s.source.layouts.values,actual) && _record_layout!(s.source,n,s.source.layouts.values[actual])
         end
     end
-    f(_kernel_subscope(s,merge(s.arguments,NamedTuple{names}(slots))))
+    f(_kernel_subscope(s,merge(s.arguments,_kernel_arguments(names,slots))))
 end
 
 # A binding inside a larger arithmetic expression must not resolve to a
@@ -367,8 +413,8 @@ function _kr_unsupported_bindings!(names,x,lazy=false)
     nothing
 end
 
-function _kernel_check_calls(s,names)
-    for name in names
+function _kernel_check_calls(s,@nospecialize(names::Tuple))
+    for name in _julia_names(names)
         _kernel_has_binding(s,name) && throw(ArgumentError(
             "write the bound call to $name as a direct field equation or inside an if statement"))
     end
@@ -394,7 +440,7 @@ function _kr_assign(lhs, rhs, env, line, caller, derived)
             equations = _kr_block(Expr(:block,Expr(:(=),t,rhs),
                 (Expr(:(=),a,Expr(:ref,t,i)) for (i,a) in enumerate(lhs.args))...),env,line,caller,true)
             return quote
-                $(_kr_call(:_layout_rule!,GlobalRef(Base,:identity),ctx,
+                $(_kr_call(:_layout_rule!,_src_ref(:_layout_tuple),ctx,
                     QuoteNode((t,)),_src_name(l)))
                 $equations
             end
@@ -474,7 +520,7 @@ end
 
 const _kr_updates = Dict(:(+=)=>:+, :(-=)=>:-, :(*=)=>:*, :(/=)=>:/,
     :(.+=)=>:.+, :(.-=)=>:.-, :(.*=)=>:.*, :(./=)=>:./)
-function _kernel_branch(flag, derived, inverted, test, yes, no)
+function _kernel_branch(flag, derived, inverted, @nospecialize(test), @nospecialize(yes), @nospecialize(no))
     flag isa Bool && return flag ? yes() : no()
     isnothing(flag) || throw(ArgumentError("a kernel branch constant must be a Bool"))
     derived && throw(ArgumentError("a conditional group of equations requires a Boolean construction constant"))

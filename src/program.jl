@@ -13,6 +13,8 @@ struct Transition <: MethodInstruction
     outputs::Tuple{Vararg{Symbol}}
     kernel::_MethodKernel
     inputs::Tuple{Vararg{Symbol}}
+    Transition(@nospecialize(outputs::Tuple), @nospecialize(kernel), @nospecialize(inputs::Tuple)) =
+        new(outputs, kernel, inputs)
 end
 Transition(output::Symbol, kernel, inputs::Tuple) = Transition((output,), kernel, inputs)
 

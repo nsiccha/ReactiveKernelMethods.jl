@@ -100,4 +100,6 @@ function native_nuts end
 function native_adaptive_nuts end
 function brm_centering_kernels end
 
+include("precompile.jl")
+
 end
