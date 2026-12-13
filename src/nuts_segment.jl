@@ -210,10 +210,21 @@ the run exactly.
 """
 function nuts_segment_method(; value_and_gradient, rule=:dynamichmc, metric=:diagonal, float_type::Type{T}=Float64,
         step_size_rule::PureKernel=dual_averaging_rule(float_type)) where {T<:AbstractFloat}
+    V = Vector{T}
+    types = (; adaptation=step_size_rule.types.adaptation, n_transitions=Int, transition=Int,
+        positions=Matrix{T}, gradients=Matrix{T}, logdensities=V, acceptance_rates=V, depths=Vector{Int},
+        gradient_counts=Vector{Int}, divergences=Vector{Bool})
+    _replay_method(T, rule, metric, value_and_gradient, _nuts_segment, :segment!, types;
+        adapt_step_size=step_size_rule)
+end
+
+# Whole segments and single leaves have the same phase point, tree and
+# variate indexing. Only the driver owns the trace and adaptation policy.
+function _replay_method(::Type{T}, rule, metric, value_and_gradient, driver, entry, types;
+        extra_bindings...) where {T}
     rule in (:blackjax, :dynamichmc) || throw(ArgumentError("unknown stopping rule $rule"))
     metric in (:diagonal, :lowrank) || throw(ArgumentError("unknown segment metric $metric"))
     k = _nuts_kernels(T, metric, rule)
-    V = Vector{T}
     bindings = (; target=value_and_gradient, kinetic_velocity=k.velocity,
         drift=k.drift_velocity, hamiltonian_difference=k.energy_error,
         uturn=k.turn, k.logaddexp,
@@ -222,17 +233,13 @@ function nuts_segment_method(; value_and_gradient, rule=:dynamichmc, metric=:dia
         doubling=PureKernel(_segment_doubling; have=(:key, :depth), want=(:forward, :subtree_key, :choice_key)),
         choose_leaf=PureKernel(_segment_leaf; have=(:key, :leaf, :probability), want=:take),
         choose_doubling=nuts_randomness(:injected_graph).choose_doubling,
-        segment_key=PureKernel(_segment_key; have=(:variates, :transition), want=:key),
-        adapt_step_size=step_size_rule)
+        segment_key=PureKernel(_segment_key; have=(:variates, :transition), want=:key), extra_bindings...)
     source = _nuts_source(T, rule, metric, false)
-    types = (; variates=Any, adaptation=step_size_rule.types.adaptation, n_transitions=Int, transition=Int,
-        positions=Matrix{T}, gradients=Matrix{T}, logdensities=V, acceptance_rates=V, depths=Vector{Int},
-        gradient_counts=Vector{Int}, divergences=Vector{Bool})
-    for (name, type) in pairs(types)
+    for (name, type) in pairs((; variates=Any, types...))
         _source_slot(source, name)
         source.types[name] = type
     end
-    kernel_method(source, (_euclidean_phasepoint, _nuts_tree, _nuts_segment), :segment!; bindings,
+    kernel_method(source, (_euclidean_phasepoint, _nuts_tree, driver), entry; bindings,
         constants=(; blackjax=rule === :blackjax, record=false, observe=false),
         groups=_nuts_groups(rule, metric))
 end
@@ -264,6 +271,19 @@ positive); another takes neither.
 function nuts_segment_prototypes(method::MethodSpec; variates, position, control, step_size,
         inverse_mass, adaptation, n_transitions::Integer, max_depth::Integer=10, divergence_threshold=1000,
         logdensity=nothing, gradient=nothing, metric_directions=nothing, metric_variances=nothing)
+    values = _replay_prototypes(method; variates, position, control, step_size, inverse_mass,
+        n_transitions, max_depth, divergence_threshold, logdensity, gradient, metric_directions,
+        metric_variances)
+    T, d, n = eltype(values[:position]), length(position), Int(n_transitions)
+    merge!(values, pairs((; adaptation, n_transitions=n, positions=zeros(T, d, n),
+        gradients=zeros(T, d, n), logdensities=zeros(T, n), acceptance_rates=zeros(T, n),
+        depths=zeros(Int, n), gradient_counts=zeros(Int, n), divergences=zeros(Bool, n))))
+    (; (q.name => values[q.name] for q in method.graph.quantities)...)
+end
+
+function _replay_prototypes(method; variates, position, control, step_size, inverse_mass,
+        n_transitions, max_depth, divergence_threshold, logdensity, gradient, metric_directions,
+        metric_variances)
     graph = method.graph
     T = eltype(graph.quantities[graph.index[:velocity]].kernel.types.p)
     position isa AbstractVector{T} || throw(ArgumentError("position must be a vector of $T"))
@@ -286,16 +306,12 @@ function nuts_segment_prototypes(method::MethodSpec; variates, position, control
         vector=vec, checkpoint=zeros(T, D, d), tape_matrix=nothing, tape_vector=nothing)
     key = (variates, 0)
     merge!(values, graph.implicit, pairs((; key, tree_key=key, subtree_key=(variates[3], 0, 0),
-        choice_key=zero(T), variates, adaptation, n_transitions=n, transition=0,
-        positions=zeros(T, d, n), gradients=zeros(T, d, n), logdensities=zeros(T, n),
-        acceptance_rates=zeros(T, n),
-        depths=zeros(Int, n), gradient_counts=zeros(Int, n), divergences=zeros(Bool, n),
+        choice_key=zero(T), variates, transition=0,
         position=convert(Vector{T}, position), control, step_size=T(step_size),
         inverse_mass=convert(Vector{T}, inverse_mass), max_depth=D,
         divergence_threshold=T(divergence_threshold), logdensity=value, gradient=grad,
         eval=(value, grad))))
     _lowrank_values!(values, lowrank)
-    (; (q.name => values[q.name] for q in graph.quantities)...)
 end
 
 # The low-rank metric's entry values and the derived metric the tree reads.
@@ -324,11 +340,8 @@ function _nuts_segment_cpp_spec(method::MethodSpec; cached::Bool=true, bindings:
     T = eltype(values.position)
     entry = filter(n -> cached || !(n in (:logdensity, :gradient)), _segment_entry(_nuts_metric_of(graph)))
     d, n = :dimension, :n_transitions
-    defaults = _nuts_workspace_defaults(graph; scalar=zero(T), count=0, flag=false,
-        vector=:(zeros($T, $d)), checkpoint=:(zeros($T, max_depth, $d)), tape_matrix=nothing, tape_vector=nothing)
-    merge!(defaults, Dict(:key => :((variates, 0)), :tree_key => :((variates, 0)),
-        :subtree_key => :((variates[3], 0, 0)),
-        :choice_key => zero(T), :transition => 0,
+    defaults = _replay_defaults(graph, T, d)
+    merge!(defaults, Dict(
         :positions => :(zeros($T, $d, $n)), :gradients => :(zeros($T, $d, $n)),
         :logdensities => :(zeros($T, $n)),
         :acceptance_rates => :(zeros($T, $n)), :depths => :(zeros(Int, $n)),
@@ -336,6 +349,19 @@ function _nuts_segment_cpp_spec(method::MethodSpec; cached::Bool=true, bindings:
     foreach(name -> defaults[name] = name, entry)
     missing_inputs = filter(name -> !haskey(defaults, name), collect(inputs))
     isempty(missing_inputs) || throw(ArgumentError("no portable segment entry value for $(missing_inputs)"))
+    checks = _replay_checks(graph, d, n, cached)
+    _portable_entry(:nuts_segment, segment, entry, values, defaults, inputs, checks)
+end
+
+function _replay_defaults(graph, T, d)
+    defaults = _nuts_workspace_defaults(graph; scalar=zero(T), count=0, flag=false,
+        vector=:(zeros($T, $d)), checkpoint=:(zeros($T, max_depth, $d)), tape_matrix=nothing, tape_vector=nothing)
+    merge!(defaults, Dict(:key => :((variates, 0)), :tree_key => :((variates, 0)),
+        :subtree_key => :((variates[3], 0, 0)),
+        :choice_key => zero(T), :transition => 0))
+end
+
+function _replay_checks(graph, d, n, cached)
     checks = quote
         $d = length(position)
         if $d < 1
@@ -367,7 +393,7 @@ function _nuts_segment_cpp_spec(method::MethodSpec; cached::Bool=true, bindings:
             end
         end)
     end
-    _portable_entry(:nuts_segment, segment, entry, values, defaults, inputs, checks)
+    checks
 end
 
 """

@@ -9,6 +9,14 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.65
+
+- `nuts_advance_kernel` advances one cached NUTS chain by one leapfrog step.
+  Start with `nuts_advance_state` and carry the tree and point between calls.
+  Each chain can start another transition on the round after it finishes.
+  The caller updates the step size on completion. Both segment stopping
+  rules and the diagonal and low-rank metrics use the segment's variates.
+
 ## 0.1.64
 
 - A sampler prepared with `prepare_julia(sampler)` computes each array result
