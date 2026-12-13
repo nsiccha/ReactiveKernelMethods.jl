@@ -9,6 +9,17 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.66
+
+- `nuts_advance_method` runs the leapfrog step of `nuts_advance_kernel`
+  natively on a target given as Julia functions, such as a `BlackBoxKernel`
+  with a `NativeBinding`, which the kernel cannot emit. Resolve it with
+  `nuts_advance_inputs` and `nuts_advance_outputs`, prepare it with
+  `prepare_julia(program, nuts_advance_prototypes(method; ...); gradient)`,
+  and read each `transition!` with `nuts_advance_result`, which gives the
+  kernel's result. Its transitions equal the kernel's and the segment's bit
+  for bit, and each call evaluates the target once.
+
 ## 0.1.65
 
 - `nuts_advance_kernel` advances one cached NUTS chain by one leapfrog step.
