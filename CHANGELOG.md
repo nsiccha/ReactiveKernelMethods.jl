@@ -9,6 +9,25 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.63
+
+- A sampler prepared with `prepare_julia(sampler)` computes each array result
+  in the result buffer it returns, instead of in a workspace array that it
+  copied out at the end, and keeps no copy of the transition's exemplars.
+  Each prepared sampler then holds about two fewer dense copies of the
+  transition's state.
+- `prepare_julia` keeps no workspace array for an entry input that the method
+  only reads until an argument of another array type needs converting.
+- A compiled `SamplerTransition` keeps its entry examples, which also supply
+  omitted entry inputs. For every other array exemplar, such as hints and
+  computed quantities, it keeps only the element type and size. Reading
+  `sampler.prototypes` still returns one example per quantity, and allocates
+  the arrays the transition does not keep.
+- A prepared sampler's step that throws can leave the alternate result buffer
+  partly written. The previous result stays intact, so retry from it as
+  before. A workspace from `prepare_julia(program, prototypes)` still leaves
+  the destinations passed to `transition!` untouched when it throws.
+
 ## 0.1.62
 
 - **Breaking:** Metropolis–Hastings and both HMC variants now reject replay

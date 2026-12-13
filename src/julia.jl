@@ -117,6 +117,16 @@ _julia_buffer(x::_DenseCholesky) = LinearAlgebra.Cholesky(similar(x.factors), x.
 _julia_buffer(x::_JuliaProduct) = map(_julia_buffer, x)
 _julia_buffer(x) = nothing
 
+# The bank of an entry input that the method only reads. It converts an
+# argument of another array type to the bank's, for the kernels prepared for
+# that type, and holds storage only once such an argument arrives.
+mutable struct _LazyBank{T,N}
+    value::Union{Nothing,Array{T,N}}
+    const dims::NTuple{N,Int}
+end
+_julia_lazy_bank(x::Array{T,N}) where {T,N} = isbitstype(T) ? _LazyBank{T,N}(nothing, size(x)) : _julia_buffer(x)
+_julia_lazy_bank(x) = _julia_buffer(x)
+
 function _julia_check(layout::_JuliaArray{T}, value, dest) where T
     value isa AbstractArray{T} || throw(ArgumentError("expected an array with element type $T"))
     axes(value) == layout.axes || throw(DimensionMismatch("Julia transition array axes"))
@@ -337,6 +347,15 @@ function _julia_argument!(bank::AbstractArray, x::AbstractArray)
     typeof(x) === typeof(bank) ? x : _julia_store!(bank, x)
 end
 _julia_argument!(bank::_JuliaProduct, x::_JuliaProduct) = map(_julia_argument!, bank, x)
+_julia_argument!(::_LazyBank{T,N}, x::Array{T,N}) where {T,N} = x
+function _julia_argument!(bank::_LazyBank{T,N}, x::AbstractArray) where {T,N}
+    storage = bank.value
+    if storage === nothing
+        storage = Array{T,N}(undef, bank.dims)
+        bank.value = storage
+    end
+    _julia_store!(storage, x)
+end
 
 # A declared data input is borrowed in the same way. One of another array type
 # and of other axes than its bank is copied into a vector bank resized to it,
@@ -375,7 +394,9 @@ mutable struct _JuliaPlan
     graph::MethodGraph
     prototypes::NamedTuple
     gradient::Union{Nothing,Symbol}
-    banks::Vector{Any}
+    # Each bank's (name, spare) key, by index. Storage is chosen once the
+    # driver is complete (`_julia_bank_storage`), from how the driver uses it.
+    banks::Vector{Tuple{Symbol,Bool}}
     kernels::Vector{Any}
     preparations::Dict{Any,Int}
     locals::Dict{Symbol,Int}
@@ -390,6 +411,8 @@ mutable struct _JuliaPlan
     repeat_bound::Symbol
     # The local holding the declared data's leaves, or nothing without data.
     data_leaves::Union{Symbol,Nothing}
+    # Banks the driver writes; any other bank only converts an entry argument.
+    written::Set{Symbol}
 end
 
 function _JuliaPlan(graph, prototypes, gradient)
@@ -402,8 +425,9 @@ function _JuliaPlan(graph, prototypes, gradient)
     for q in sort(graph.quantities;by=q -> _julia_identifier(q.name) != q.name)
         names[q.name] = _julia_fresh!(used,_julia_identifier(q.name))
     end
-    _JuliaPlan(graph,prototypes,gradient,Any[],Any[],Dict(),Dict(),Set{Symbol}(),Any[],
-               names,used,Dict(),Symbol[],Dict(),_julia_fresh!(used,:iteration),_julia_fresh!(used,:count),nothing)
+    _JuliaPlan(graph,prototypes,gradient,Tuple{Symbol,Bool}[],Any[],Dict(),Dict(),Set{Symbol}(),Any[],
+               names,used,Dict(),Symbol[],Dict(),_julia_fresh!(used,:iteration),_julia_fresh!(used,:count),nothing,
+               Set{Symbol}())
 end
 
 _julia_value(p,name) = p.fields[name]
@@ -412,23 +436,26 @@ _julia_value(p,name) = p.fields[name]
 _julia_store_expr(p, slot, value) = isnothing(p.data_leaves) ?
     :(_julia_store!($slot, $value)) : :(_julia_store!($slot, $value, $(p.data_leaves)))
 
-function _julia_bank!(p, name, spare)
-    get!(p.buffers,(name,spare)) do
+function _julia_bank!(p, name, spare; write=true)
+    slot = get!(p.buffers,(name,spare)) do
         localname = _julia_fresh!(p.used,Symbol(p.fields[name],spare ? "_spare" : "_buffer"))
-        push!(p.banks,_julia_buffer(p.prototypes[name]))
+        push!(p.banks,(name,spare))
         p.locals[localname] = length(p.banks)
         localname
     end
+    write && push!(p.written, slot)
+    slot
 end
 
 include("julia_math.jl")
 
+# A kernel prepared for exact argument types reads an entry input in its bank's
+# representation (`_julia_argument!`); every other input is already in its bank.
 function _julia_example!(p, name)
-    example = p.prototypes[name]
-    _julia_has_array(example) || return example
+    _julia_has_array(p.prototypes[name]) || return nothing
     push!(p.kernel_inputs, name)
-    slot = _julia_bank!(p, name, false)
-    _julia_argument!(p.banks[p.locals[slot]], example)
+    _julia_bank!(p, name, false; write=false)
+    nothing
 end
 
 # A name's private bank never escapes as another name's value. This lets a
@@ -551,8 +578,9 @@ function _julia_call!(p, kernel, outputs, inputs)
             throw(ArgumentError("gradient binding must produce (value, gradient array)"))
         g = pair ? :($(only(slots))[2]) : slots[2]
         frame = get!(p.preparations, (:oracle_frame, outputs, inputs)) do
-            bank = p.banks[p.locals[pair ? only(slots) : slots[2]]]
-            gradient_bank = pair ? bank[2] : bank
+            # The model writes the gradient bank itself, so the frame keeps
+            # only an empty array of the bank's type for its call signature.
+            gradient_bank = _oracle_scratch(_julia_buffer(proto[2]))
             push!(p.oracle_frames, _oracle_frame(proto[1], gradient_bank, map(n -> p.prototypes[n], inputs)))
             length(p.oracle_frames)
         end
@@ -700,6 +728,47 @@ function _julia_assigned!(seen, nested, x, inner=false)
     foreach(a -> _julia_assigned!(seen,nested,a,scope),x.args)
 end
 
+# With example destinations, each array output whose destination has its
+# bank's type is computed in that destination: its bank is `out[i]`, so the
+# driver holds no copy of the result. A destination then holds partial values
+# when the transition throws, so only a caller whose destinations hold no
+# result it still promises (a prepared sampler's alternate buffer) asks for it.
+# A data input keeps its own bank, which may take another dataset's length.
+function _julia_direct_outputs(program, prototypes, data, destinations)
+    direct = Dict{Symbol,Int}()
+    isnothing(destinations) && return direct
+    length(destinations) == length(program.outputs) ||
+        throw(ArgumentError("one example destination is needed per output"))
+    for (i, name) in enumerate(program.outputs)
+        count(==(name), program.outputs) == 1 && name ∉ data || continue
+        proto = prototypes[name]
+        _julia_has_array(proto) && typeof(destinations[i]) === Base.promote_op(_julia_buffer, typeof(proto)) ||
+            continue
+        direct[name] = i
+    end
+    direct
+end
+
+# Storage for each bank, chosen from how the finished driver uses it: an
+# output's own bank is its destination when `direct` names it, a bank that only
+# converts an entry argument holds storage only once one needs converting,
+# and every other bank owns an array of its prototype's layout.
+function _julia_bank_storage(p, data, direct)
+    names, values, loads = Symbol[], Any[], Expr[]
+    for slot in sort!(collect(keys(p.locals)); by=k -> p.locals[k])
+        name, spare = p.banks[p.locals[slot]]
+        if !spare && haskey(direct, name)
+            push!(loads, :(local $slot = out[$(direct[name])]))
+            continue
+        end
+        proto = p.prototypes[name]
+        push!(names, slot)
+        push!(values, slot in p.written || name in data ? _julia_buffer(proto) : _julia_lazy_bank(proto))
+        push!(loads, :(local $slot = ws.banks.$slot))
+    end
+    NamedTuple{Tuple(names)}(Tuple(values)), loads
+end
+
 """
     prepare_julia(program::ResolvedMethod, prototypes; gradient=nothing, data=())
 
@@ -722,7 +791,7 @@ shape of its prototype; compute such arrays inside a kernel binding instead.
 The method may not assign a declared input.
 """
 function prepare_julia(program::ResolvedMethod, prototypes::NamedTuple; gradient::Union{Symbol,Nothing}=nothing,
-        data=())
+        data=(), _destinations=nothing)
     data = data isa Symbol ? (data,) : Tuple(data)
     for name in data
         name in program.inputs || throw(ArgumentError(
@@ -763,7 +832,7 @@ function prepare_julia(program::ResolvedMethod, prototypes::NamedTuple; gradient
             if name in data && _julia_has_array(prototypes[name])
                 push!(input_loads, :($value = _julia_data_argument!($(_julia_bank!(p, name, false)), $arg)))
             elseif name in p.kernel_inputs
-                bank = _julia_bank!(p, name, false)
+                bank = _julia_bank!(p, name, false; write=false)
                 push!(input_loads, :($value = _julia_argument!($bank, $arg)))
             else
                 push!(input_loads, :($value = $arg))
@@ -771,9 +840,15 @@ function prepare_julia(program::ResolvedMethod, prototypes::NamedTuple; gradient
         end
         _julia_array_refs!(sources, prototypes[name], arg)
     end
+    direct = _julia_direct_outputs(program, prototypes, data, _destinations)
     for (i, name) in enumerate(program.outputs)
         dest = :(out[$i])
         push!(setup, :(_julia_check(ws.outputs[$i], $dest, true)))
+        if haskey(direct, name)
+            T = typeof(_destinations[i])
+            push!(setup, :($dest isa $T || throw(ArgumentError(
+                "this preparation computes its results in destinations of the prepared types"))))
+        end
         _julia_array_refs!(destinations, prototypes[name], dest)
         push!(results, _julia_value(p,name))
     end
@@ -787,8 +862,7 @@ function prepare_julia(program::ResolvedMethod, prototypes::NamedTuple; gradient
         live_data = [_julia_value(p, n) for n in program.inputs if n in data && n in live_entry]
         push!(input_loads, :(local $(p.data_leaves) = _julia_data_leaves(($(live_data...),))))
     end
-    keys_by_pos = Tuple(sort!(collect(keys(p.locals));by=k->p.locals[k]))
-    loadbank = [:(local $k = ws.banks.$k) for k in keys_by_pos]
+    banks, loadbank = _julia_bank_storage(p, data, direct)
     validator = :(function (ws,out,args)
         length(args) == $(length(program.inputs)) || throw(ArgumentError("Julia transition input arity"))
         length(out) == $(length(results)) || throw(ArgumentError("Julia transition output arity"))
@@ -806,7 +880,7 @@ function prepare_julia(program::ResolvedMethod, prototypes::NamedTuple; gradient
     f = RuntimeGeneratedFunctions.@RuntimeGeneratedFunction(_julia_compact(driver))
     validate = RuntimeGeneratedFunctions.@RuntimeGeneratedFunction(validator)
     layouts(names) = map(n -> n in data ? _julia_data_layout(prototypes[n]) : _julia_layout(prototypes[n]), names)
-    JuliaWorkspace(f,NamedTuple{keys_by_pos}(Tuple(p.banks)),NamedTuple{Tuple(p.kernel_names)}(Tuple(p.kernels)),
+    JuliaWorkspace(f,banks,NamedTuple{Tuple(p.kernel_names)}(Tuple(p.kernels)),
         layouts(program.inputs),map(n -> _julia_layout(prototypes[n]), program.outputs),Tuple(p.oracle_frames),validate)
 end
 

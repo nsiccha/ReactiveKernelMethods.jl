@@ -22,13 +22,65 @@ step, including target and proposal errors, can still advance it.
 struct SamplerTransition{Names,P,I,O,F,R}
     method::MethodSpec
     program::ResolvedMethod
-    prototypes::P
+    exemplars::P
     inputs::I
     outputs::O
     gradient::Union{Symbol,Nothing}
     draw::F
     random_inputs::R
 end
+
+# The entry examples are also the values of omitted entry inputs, so a
+# transition keeps them. Every other array exemplar describes only a layout:
+# the transition keeps its element type and size and allocates an exemplar
+# where a layout is consumed (preparation, emission, interpretation). A
+# compiled or prepared transition then holds no dense copy of each quantity
+# it computes. Leaves shared with the entry stay shared.
+struct _ArrayLayout{T,N}
+    dims::NTuple{N,Int}
+end
+struct _CholeskyLayout{F}
+    factors::F
+    uplo::Char
+    info::LinearAlgebra.BlasInt
+end
+
+_compact_exemplar(x, shared) = x
+_compact_exemplar(x::Array{T,N}, shared) where {T,N} =
+    isbitstype(T) && !(x in shared) ? _ArrayLayout{T,N}(size(x)) : x
+function _compact_exemplar(x::LinearAlgebra.Cholesky{T,Matrix{T}}, shared) where T
+    factors = _compact_exemplar(x.factors, shared)
+    factors isa _ArrayLayout ? _CholeskyLayout(factors, x.uplo, x.info) : x
+end
+_compact_exemplar(x::Union{Tuple,NamedTuple}, shared) = map(v -> _compact_exemplar(v, shared), x)
+
+_exemplar(x) = x
+_exemplar(x::_ArrayLayout{T,N}) where {T,N} = T <: Number ? zeros(T, x.dims) : Array{T,N}(undef, x.dims)
+_exemplar(x::_CholeskyLayout) = LinearAlgebra.Cholesky(_exemplar(x.factors), x.uplo, x.info)
+_exemplar(x::Union{Tuple,NamedTuple}) = map(_exemplar, x)
+
+function _array_leaves!(leaves, x)
+    if x isa AbstractArray
+        push!(leaves, x)
+    elseif x isa LinearAlgebra.Cholesky
+        push!(leaves, x.factors)
+    elseif x isa Union{Tuple,NamedTuple}
+        foreach(v -> _array_leaves!(leaves, v), x)
+    end
+    leaves
+end
+
+function _compact_exemplars(prototypes::NamedTuple{names}, entry) where names
+    shared = _array_leaves!(Base.IdSet{Any}(), entry)
+    NamedTuple{names}(map(n -> haskey(entry, n) ? prototypes[n] : _compact_exemplar(prototypes[n], shared), names))
+end
+
+"""The transition's exemplars, with an allocated array for each layout it keeps."""
+@inline function Base.getproperty(s::SamplerTransition, name::Symbol)
+    name === :prototypes && return _exemplar(getfield(s, :exemplars))
+    getfield(s, name)
+end
+Base.propertynames(s::SamplerTransition, private::Bool=false) = (fieldnames(typeof(s))..., :prototypes)
 
 # Emission selects and names outputs by the transition's public names, as the
 # native result and `jax_source` do; a free update's exported locals are
@@ -59,8 +111,9 @@ function _sampler_transition(method, prototypes::NamedTuple, inputs, outputs; gr
     locals = Tuple(q.name for q in method.graph.quantities if isnothing(q.kernel) && q.name ∉ inputs)
     program = resolve_method(method; valid=inputs, outputs, locals, cache_mode)
     entry = NamedTuple{inputs}(prototypes)
-    SamplerTransition{names,typeof(prototypes),typeof(entry),typeof(outputs),typeof(draw),typeof(random_inputs)}(
-        method, program, prototypes, entry, outputs, gradient, draw, random_inputs)
+    exemplars = _compact_exemplars(prototypes, entry)
+    SamplerTransition{names,typeof(exemplars),typeof(entry),typeof(outputs),typeof(draw),typeof(random_inputs)}(
+        method, program, exemplars, entry, outputs, gradient, draw, random_inputs)
 end
 
 function _sampler_vector(position, name, value)
@@ -192,7 +245,8 @@ run!(s::SamplerTransition, rng::Random.AbstractRNG; updates...) = _run_sampler(s
 function _run_sampler(s::SamplerTransition, rng, updates)
     entries = _sampler_entry(s, updates, rng)
     graph = s.method.graph
-    locals = (; (q.name => s.prototypes[q.name] for q in graph.quantities
+    exemplars = getfield(s, :exemplars)
+    locals = (; (q.name => _exemplar(exemplars[q.name]) for q in graph.quantities
         if isnothing(q.kernel) && !haskey(entries,q.name))...)
     state = MethodState(graph; locals..., entries...)
     run!(state, s.method)
@@ -213,6 +267,9 @@ Pass `oracle! = (gradient_dest, position, control) -> logdensity` to use an
 in-place joint target for HMC. A prepared transition borrows its result arrays
 from two alternating buffers. Use one step's result as input to the next
 and copy any draws to be retained. Each concurrent chain owns its preparation.
+The step computes each array result in the buffer it returns, so a step that
+throws can leave the alternate buffer partly written; the previous result stays
+intact.
 
 `data = (...)` names the entry inputs that stay the same for every call of a
 run, such as the model's data record, as `jax_source(sampler; data)` does.
@@ -222,9 +279,13 @@ structure, with other array lengths (see `prepare_julia(::ResolvedMethod)`).
 function prepare_julia(s::SamplerTransition; oracle! = nothing, data=())
     !isnothing(oracle!) && isnothing(s.gradient) &&
         throw(ArgumentError("this sampler has no replaceable joint gradient binding"))
-    ws = prepare_julia(s.program,s.prototypes; gradient=isnothing(oracle!) ? nothing : s.gradient, data)
-    buffers() = map(n -> _julia_buffer(s.prototypes[n]), s.outputs)
-    _PreparedSampler(s, ws, buffers(), buffers(), oracle!)
+    # Allocated exemplars live only while preparing.
+    prototypes = s.prototypes
+    buffers() = map(n -> _julia_buffer(prototypes[n]), s.outputs)
+    current, previous = buffers(), buffers()
+    ws = prepare_julia(s.program, prototypes; gradient=isnothing(oracle!) ? nothing : s.gradient, data,
+        _destinations=current)
+    _PreparedSampler(s, ws, current, previous, oracle!)
 end
 
 @inline transition!(p::_PreparedSampler; updates...) = _run_sampler(p, nothing, (; updates...))

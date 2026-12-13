@@ -5,7 +5,7 @@
         local metric_terms_buffer = ws.banks.metric_terms_buffer
         local factor_buffer = ws.banks.factor_buffer
         local noise_buffer = ws.banks.noise_buffer
-        local momentum_buffer = ws.banks.momentum_buffer
+        local momentum_buffer = out[4]
         local start_position_buffer = ws.banks.start_position_buffer
         local start_momentum_buffer = ws.banks.start_momentum_buffer
         local start_gradient_buffer = ws.banks.start_gradient_buffer
@@ -14,7 +14,7 @@
         local half_momentum_buffer = ws.banks.half_momentum_buffer
         local half_velocity_buffer = ws.banks.half_velocity_buffer
         local metric_jacobian_buffer = ws.banks.metric_jacobian_buffer
-        local gradient_buffer = ws.banks.gradient_buffer
+        local gradient_buffer = out[3]
         local position_derivative_buffer = ws.banks.position_derivative_buffer
         local next_momentum_buffer = ws.banks.next_momentum_buffer
         local trial_position_buffer = ws.banks.trial_position_buffer
@@ -24,7 +24,7 @@
         local trial_velocity_buffer = ws.banks.trial_velocity_buffer
         local next_position_buffer = ws.banks.next_position_buffer
         local trial_metric_buffer = ws.banks.trial_metric_buffer
-        local position_buffer = ws.banks.position_buffer
+        local position_buffer = out[1]
         local target_buffer = ws.banks.target_buffer
         local proposal_position_buffer = ws.banks.proposal_position_buffer
         local proposal_momentum_buffer = ws.banks.proposal_momentum_buffer

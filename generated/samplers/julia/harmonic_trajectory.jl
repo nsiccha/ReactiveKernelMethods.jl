@@ -1,6 +1,6 @@
 ((ws, out, oracle, args)->begin
-        local p_buffer = ws.banks.p_buffer
-        local q_buffer = ws.banks.q_buffer
+        local p_buffer = out[2]
+        local q_buffer = out[1]
         q = args[1]
         p = args[2]
         dt = args[3]

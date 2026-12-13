@@ -4,9 +4,9 @@
         local initial_gradient_buffer = ws.banks.initial_gradient_buffer
         local drift_velocity_buffer = ws.banks.drift_velocity_buffer
         local momentum_buffer = ws.banks.momentum_buffer
-        local position_buffer = ws.banks.position_buffer
+        local position_buffer = out[1]
         local eval_buffer = ws.banks.eval_buffer
-        local gradient_buffer = ws.banks.gradient_buffer
+        local gradient_buffer = out[3]
         position = args[1]
         momentum = args[2]
         uniform = args[3]

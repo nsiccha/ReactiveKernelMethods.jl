@@ -1,6 +1,6 @@
 ((ws, out, oracle, args)->begin
         local candidate_buffer = ws.banks.candidate_buffer
-        local position_buffer = ws.banks.position_buffer
+        local position_buffer = out[1]
         position = args[1]
         noise = args[2]
         uniform = args[3]
