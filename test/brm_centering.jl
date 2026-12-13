@@ -12,8 +12,10 @@ const BRM_OUTPUT = get(ENV, "RKM_BRM_OUTPUT", joinpath(@__DIR__, "generated_brm"
 # From BRM 0.2.580 the wrapper samples active `cdar` walks in level-path
 # coordinates by default, which cell rows cannot describe. The rows, the RK
 # kernels and the native wrapper are therefore compared in the per-innovation
-# frame, the only frame of earlier releases (which lack the keyword).
-const BRM_CDAR_ROWS = hasmethod(adaptive_centering_cells, Tuple{RKBRMI}, (:cdar_coordinates,)) ?
+# frame, the only frame of earlier releases (which lack the keyword). The
+# check names both positional arguments: the one-argument method Julia
+# generates for the default `unc_names` forwards every keyword.
+const BRM_CDAR_ROWS = hasmethod(adaptive_centering_cells, Tuple{RKBRMI,Any}, (:cdar_coordinates,)) ?
     (; cdar_coordinates=:innovations) : (;)
 
 # A numeric fixture format: one CSV per vector or matrix, plus the raw bound

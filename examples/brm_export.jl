@@ -18,8 +18,10 @@ json_rows(x) = x
 # level-path coordinates by default. Public cell rows cannot describe that
 # frame, so `adaptive_centering_cells` raises for them. This export rebuilds
 # the wrapper's map from those rows, so it requests the per-innovation frame
-# from both. Earlier releases have only that frame and no such keyword.
-brm_row_frame() = hasmethod(adaptive_centering_cells, Tuple{RKBRMI}, (:cdar_coordinates,)) ?
+# from both. Earlier releases have only that frame and no such keyword. The
+# check names both positional arguments: the one-argument method Julia
+# generates for the default `unc_names` forwards every keyword.
+brm_row_frame() = hasmethod(adaptive_centering_cells, Tuple{RKBRMI,Any}, (:cdar_coordinates,)) ?
     (; cdar_coordinates=:innovations) : (;)
 
 function prepare_brm_method(rk; streaming=false, kind=:centering,
