@@ -61,23 +61,91 @@ function _advance_result(call, slots)
     end
 end
 
-function _advance_program(T, rule, metric, value_and_gradient; variates, position, control,
-        step_size, inverse_mass, max_depth, divergence_threshold, logdensity, gradient,
-        metric_directions, metric_variances)
-    logdensity === nothing && throw(ArgumentError("advancing requires a cached log density and gradient"))
-    method = _replay_method(T, rule, metric, value_and_gradient, _nuts_advance, :advance!,
+function _advance_rule(method::MethodSpec)
+    haskey(method.graph.index, :in_transition) ||
+        throw(ArgumentError("expected a method from nuts_advance_method"))
+    haskey(method.graph.index, :checkpoint_last) ? :dynamichmc : :blackjax
+end
+
+"""
+    nuts_advance_method(; value_and_gradient, rule=:dynamichmc, metric=:diagonal, float_type=Float64)
+
+The leapfrog step of [`nuts_advance_kernel`](@ref) as a method. Use it when
+the target is a Julia function, a `BlackBoxKernel` with a `NativeBinding`,
+which the kernel cannot emit. Resolve it with
+`valid=nuts_advance_inputs(method)` and `outputs=nuts_advance_outputs(method)`,
+prepare it with `prepare_julia(program, nuts_advance_prototypes(method; ...);
+gradient=:eval)`, naming the target binding, and run it with `transition!`.
+Each call evaluates the target once and gives the kernel's result through
+[`nuts_advance_result`](@ref). The rules, metrics and variates are the
+kernel's.
+"""
+function nuts_advance_method(; value_and_gradient, rule=:dynamichmc, metric=:diagonal,
+        float_type::Type{T}=Float64) where {T<:AbstractFloat}
+    _replay_method(T, rule, metric, value_and_gradient, _nuts_advance, :advance!,
         (; transition=Int, in_transition=Bool))
-    graph = method.graph
+end
+
+"""
+    nuts_advance_inputs(method)
+
+The resolve entry of [`nuts_advance_method`](@ref): every source of the
+method, then the cached `logdensity` and `gradient`. They include the fields
+of the tree from [`nuts_advance_state`](@ref), by name, the kernel's
+arguments and the method's workspace. Take the workspace from
+[`nuts_advance_prototypes`](@ref) unchanged on every call.
+"""
+nuts_advance_inputs(method::MethodSpec) = (_advance_rule(method); nuts_inputs(method))
+
+"""
+    nuts_advance_outputs(method)
+
+`position`, `logdensity`, `gradient`, `depth`, `diverged` and
+`acceptance_rate`, then the fields of the next tree. Give these outputs to
+`resolve_method`, and pass the values `transition!` returns to
+[`nuts_advance_result`](@ref).
+"""
+nuts_advance_outputs(method::MethodSpec) = (_ADVANCE_OUTPUTS..., _advance_slots(_advance_rule(method))...)
+
+"""
+    nuts_advance_prototypes(method; variates, position, logdensity, gradient, step_size,
+        inverse_mass, control, max_depth=10, divergence_threshold=1000,
+        metric_directions=nothing, metric_variances=nothing)
+
+Values for every source of [`nuts_advance_method`](@ref), constructed
+without evaluating the target. Use them for `prepare_julia`, and as the
+inputs of each call with the moving values replaced. The tree fields hold a
+fresh tree and `transition` is 1. The depth limit must be positive. A
+`:lowrank` method takes `metric_directions` (d × k) and
+`metric_variances` (length k); another takes neither.
+"""
+function nuts_advance_prototypes(method::MethodSpec; variates, position, logdensity, gradient, step_size,
+        inverse_mass, control, max_depth::Integer=10, divergence_threshold=1000,
+        metric_directions=nothing, metric_variances=nothing)
+    _advance_rule(method)
+    logdensity === nothing && throw(ArgumentError("advancing requires a cached log density and gradient"))
+    max_depth >= 1 || throw(ArgumentError("invalid advance depth limit"))
     values = _replay_prototypes(method; variates, position, control, step_size, inverse_mass,
         n_transitions=1, max_depth, divergence_threshold, logdensity, gradient,
         metric_directions, metric_variances)
     values[:in_transition] = false
-    slots = _advance_slots(rule)
-    inputs = nuts_inputs(method)
-    outputs = (_ADVANCE_OUTPUTS..., slots...)
-    program = resolve_method(method; valid=inputs, outputs)
-    prototypes = (; (q.name => values[q.name] for q in graph.quantities)...)
-    program, prototypes
+    values[:transition] = 1
+    (; (q.name => values[q.name] for q in method.graph.quantities)...)
+end
+
+"""
+    nuts_advance_result(method, outputs)
+
+The result of [`nuts_advance_kernel`](@ref) from the values of
+[`nuts_advance_outputs`](@ref), in that order: `tree`, `position`,
+`logdensity`, `gradient`, `done`, `n_states`, `depth`, `diverged` and
+`acceptance_rate`. The tree and point share the arrays `transition!` wrote.
+"""
+function nuts_advance_result(method::MethodSpec, outputs::Tuple)
+    slots = _advance_slots(_advance_rule(method))
+    r = NamedTuple{(_ADVANCE_OUTPUTS..., slots...)}(outputs)
+    (; tree=NamedTuple{slots}(r), r.position, r.logdensity, r.gradient, done=!r.in_transition,
+        r.n_states, r.depth, r.diverged, r.acceptance_rate)
 end
 
 """
@@ -101,14 +169,19 @@ and all other inputs must stay fixed. Only on `done` is the point a draw and
 the diagnostic record complete. Then update the step size if adapting, select
 the next variates and call again to begin the next tree. A new chart requires
 the corresponding point and cache. Use a fresh tree if the layout changes.
+
+The kernel emits its target, so the target must be a ReactiveKernels graph.
+For a target given as Julia functions, run [`nuts_advance_method`](@ref)
+natively instead.
 """
 function nuts_advance_kernel(; value_and_gradient, rule=:dynamichmc, metric=:diagonal,
         float_type::Type{T}=Float64, bindings::NamedTuple=(;), variates, position, logdensity,
         gradient, step_size, inverse_mass, control, max_depth::Integer=10, divergence_threshold=1000,
         metric_directions=nothing, metric_variances=nothing) where {T<:AbstractFloat}
-    program, prototypes = _advance_program(T, rule, metric, value_and_gradient; variates, position,
-        logdensity, gradient, step_size, inverse_mass, control, max_depth, divergence_threshold,
-        metric_directions, metric_variances)
+    method = nuts_advance_method(; value_and_gradient, rule, metric, float_type)
+    prototypes = nuts_advance_prototypes(method; variates, position, logdensity, gradient, step_size,
+        inverse_mass, control, max_depth, divergence_threshold, metric_directions, metric_variances)
+    program = resolve_method(method; valid=nuts_advance_inputs(method), outputs=nuts_advance_outputs(method))
     graph, inputs = program.graph, program.inputs
     tree = nuts_advance_state(position, max_depth; rule)
     slots = keys(tree)

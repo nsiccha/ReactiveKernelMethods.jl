@@ -74,10 +74,12 @@ end
         invoke_kernel(TARGET, q, c)
     end))
     a = example(0.01)
-    program, p = RKM._advance_program(Float64, rule, :lowrank, target; a...)
+    method = nuts_advance_method(; value_and_gradient=target, rule, metric=:lowrank)
+    p = nuts_advance_prototypes(method; a...)
+    program = resolve_method(method; valid=nuts_advance_inputs(method), outputs=nuts_advance_outputs(method))
     @test resolved_kernel_sites(program) == [(; kernel=:counted, regions=())]
     @test calls[] == 0
-    values = (; p..., transition=1)
+    values = p
     for i in 1:15
         result = NamedTuple{program.outputs}(run_resolved(program, map(n -> values[n], program.inputs)...))
         @test calls[] == i
@@ -107,6 +109,58 @@ end
     @test_throws DimensionMismatch leaf(k, (; args..., max_depth=3))
     @test_throws DimensionMismatch leaf(k, (; args..., metric_variances=ones(3)))
     @test_throws ArgumentError nuts_advance_state(a.position, 0; rule)
+end
+
+# The same leaf prepared natively, for a target given as a Julia function,
+# which the kernel cannot emit. Every call passes the prototypes' workspace
+# unchanged and alternates the output buffers.
+struct Native{M,W,P,N,B}
+    method::M
+    ws::W
+    prototypes::P
+    names::N
+    buffers::B
+    turn::Base.RefValue{Int}
+end
+const NATIVE_CALLS = Ref(0)
+native_oracle!(g, q, c) = (NATIVE_CALLS[] += 1; (value, gradient) = invoke_kernel(TARGET, q, c);
+    g .= gradient; value)
+function native(rule, metric, a)
+    joint(q, c) = invoke_kernel(TARGET, q, c)
+    method = nuts_advance_method(; value_and_gradient=BlackBoxKernel(:eval; native=NativeBinding(joint)),
+        rule, metric)
+    p = nuts_advance_prototypes(method; a...)
+    outputs = nuts_advance_outputs(method)
+    ws = prepare_julia(resolve_method(method; valid=nuts_advance_inputs(method), outputs), p; gradient=:eval)
+    buffer() = map(n -> p[n] isa AbstractArray ? similar(p[n]) : nothing, outputs)
+    names = filter(!=(:tree), keys(start(a, rule)))
+    Native(method, ws, p, names, (buffer(), buffer()), Ref(1))
+end
+function leaf(n::Native, a)
+    args = merge(n.prototypes, a.tree, NamedTuple{n.names}(a))
+    n.turn[] = 3 - n.turn[]
+    nuts_advance_result(n.method, transition!(n.ws, n.buffers[n.turn[]], native_oracle!;
+        inputs=map(name -> args[name], nuts_advance_inputs(n.method))))
+end
+
+@testset "native leaf replay, $rule, $metric" for rule in (:dynamichmc, :blackjax), metric in (:lowrank, :diagonal)
+    for a in (example(0.01; metric), example(1.1; metric), example(9.0; n=1, threshold=0.0, metric),
+            example(0.2; D=1, n=1, metric))
+        n = native(rule, metric, a)
+        k = nuts_advance_kernel(; value_and_gradient=TARGET, metric, rule, a...)
+        @test isequal(leaf(n, start(a, rule)), leaf(k, start(a, rule)))
+        NATIVE_CALLS[] = 0
+        want = replay(n, rule, metric, a)
+        @test NATIVE_CALLS[] == sum(want.gradient_counts)
+    end
+    a = example(0.2; D=5, seed=5, metric)
+    replay(native(rule, metric, a), rule, metric, a; adapting=true)
+    method = nuts_advance_method(; value_and_gradient=TARGET, rule, metric)
+    @test nuts_advance_prototypes(method; a...).transition == 1
+    @test isequal(NamedTuple{keys(start(a, rule).tree)}(nuts_advance_prototypes(method; a...)),
+        start(a, rule).tree)
+    @test_throws ArgumentError nuts_advance_prototypes(method; a..., max_depth=0)
+    @test_throws ArgumentError nuts_advance_inputs(nuts_segment_method(; value_and_gradient=TARGET, rule, metric))
 end
 
 # Exercise the binding in a caller with a dynamic transition column per lane.
