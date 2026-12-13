@@ -55,13 +55,13 @@ end
 # A portable entry `name(entry...)` as an RK kernel: the shape `checks`, then
 # the resolved `kernel` called with every program input, the entry's own by
 # name and the others from `defaults` (workspaces built inside the call).
-function _portable_entry(name::Symbol, kernel, entry, values, defaults, inputs, checks)
+function _portable_entry(name::Symbol, kernel, entry, values, defaults, inputs, checks; wrap=identity)
     scope = Module(:RKMPortableEntry)
     Core.eval(scope, :(const resolved = $(QuoteNode(kernel))))
     args = map(n -> Expr(:(::), n, typeof(values[n])), entry)
     call = Expr(:call, :resolved, (defaults[n] for n in inputs)...)
     definition = Expr(:(=), Expr(:call, name, args...),
-        Expr(:block, Expr(:(=), :result, Expr(:block, checks, call))))
+        Expr(:block, Expr(:(=), :result, Expr(:block, checks, wrap(call)))))
     Core.eval(scope, Expr(:macrocall, GlobalRef(ReactiveKernels, Symbol("@kernel")),
         LineNumberNode(0), definition))
 end
