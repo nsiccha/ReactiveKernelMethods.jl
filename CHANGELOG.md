@@ -9,6 +9,18 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.69
+
+- `resolved_kernel` and `cpp_source` write an array in place however else the
+  program reads it. Before, one read of the array by any other call, such as a
+  sum after the loop that fills it, made every slice write copy the whole
+  array, and the loop quadratic in the array's size. A call's output that may
+  share the array's storage is now copied once, at that call, and only when it
+  is read after a later write. Results are unchanged.
+- `b = replace(a, i, v)`, a slice update assigned to another name, now takes
+  effect when `b` is also updated in place elsewhere. Before, `b` silently kept
+  its old value.
+
 ## 0.1.68
 
 - The first `compile_state_transition` and `prepare_julia` of a process no

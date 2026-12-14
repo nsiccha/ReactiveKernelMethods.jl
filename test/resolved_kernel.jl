@@ -341,6 +341,164 @@ int main(void) {
 end
 end
 
+module InPlaceStorage
+using Test
+import ..compiled
+using ReactiveKernelMethods
+using ReactiveKernelMethods: PureKernel, MethodGraph, Quantity, resolved_kernel, run_resolved, cpp_source
+using ReactiveKernels: @kernel, prepare
+const RKM = ReactiveKernelMethods
+
+@kernel scaled(col, s) = begin
+    tmp = col .* s
+end
+@kernel zero_cols(col, n) = begin
+    m = zeros(eltype(col), length(col), n)
+end
+@kernel zeros_and_count(col, n) = begin
+    m = zeros(eltype(col), length(col), n)
+    k = length(col)
+end
+@kernel total_of(buf) = begin
+    total = sum(buf)
+end
+@kernel flat(buf) = begin
+    v = vec(buf)
+end
+@kernel record(buf, total) = begin
+    rec = (; buf, total)
+end
+@kernel record_sum(rec) = begin
+    total = sum(rec.buf) + rec.total
+end
+@kernel plus(a, b) = begin
+    c = a + b
+end
+
+const SCALED = PureKernel(scaled; have=(:col, :s), want=:tmp)
+const ZEROS = PureKernel(zero_cols; have=(:col, :n), want=:m)
+const ZEROS_COUNT = PureKernel(zeros_and_count; have=(:col, :n), want=(:m, :k))
+const TOTAL = PureKernel(total_of; have=(:buf,), want=:total)
+const FLAT = PureKernel(flat; have=(:buf,), want=:v)
+const RECORD = PureKernel(record; have=(:buf, :total), want=:rec)
+const RECORD_SUM = PureKernel(record_sum; have=(:rec,), want=:total)
+const PLUS = PureKernel(plus; have=(:a, :b), want=:c)
+
+call(outputs, kernel, inputs) = RKM.ResolvedCall(outputs, kernel, inputs)
+write_column(array, index, value) = call((array,), RKM._ReplaceSlice{2}(1), (array, index, value))
+block(xs...) = RKM.ResolvedSequence(xs...)
+repeat_i(xs...) = RKM.ResolvedRepeat(:n, :i, block(xs...), ())
+const COL = [1.0, 2.0, 3.0, 4.0]
+const PROTO = (; col=COL, n=2, i=1, buf=zeros(4, 2), other=zeros(4, 2), tmp=COL, total=0.0, sum=0.0,
+    flat=zeros(8), late=zeros(8), rec=(; buf=zeros(4, 2), total=0.0), k=1)
+program(outputs, body...) = RKM.ResolvedMethod(MethodGraph(Quantity[Quantity(n) for n in keys(PROTO)]),
+    (:col, :n), outputs, block(body...))
+storage(p) = RKM._resolved_inplace(p, RKM._resolved_storage_graph(p), PROTO)
+copied(p) = sort!(reduce(vcat, (collect(v) for v in values(storage(p).copied)); init=Symbol[]))
+plain(x) = x isa NamedTuple ? map(plain, x) : x
+# The recipe's results, which must be the reference interpreter's, and what
+# filling `n` columns allocates at two sizes.
+function check(p; n=3)
+    f = prepare(resolved_kernel(p, PROTO); want=:result)
+    results(n) = (r = f(COL, n); length(p.outputs) == 1 ? (r,) : Tuple(r))
+    @test results(n) == run_resolved(p, COL, n)
+    @test COL == [1.0, 2.0, 3.0, 4.0]
+    @test cpp_source(p, PROTO; name=:storage) isa String
+    f(COL, 64)
+    (@allocated f(COL, 64)), (@allocated f(COL, 256))
+end
+linear((small, large)) = large < 8 * small
+
+const START = call((:buf,), ZEROS, (:col, :n))
+const FILL = (call((:tmp,), SCALED, (:col, :i)), write_column(:buf, :i, :tmp))
+const SUM = call((:total,), TOTAL, (:buf,))
+
+@testset "an array read by other calls is still written in place" begin
+    # Snag resolved-kernel-8d4361ba: a read after the loop made each write copy.
+    after = program((:buf, :total), START, repeat_i(FILL...), SUM)
+    @test storage(after).inplace == Set([:buf]) && isempty(copied(after))
+    @test linear(check(after))
+    # Read between the writes: every pass must see the columns written so far.
+    between = program((:buf, :total), START, SUM, repeat_i(SUM, call((:sum,), PLUS, (:total, :i)),
+        call((:tmp,), SCALED, (:col, :sum)), write_column(:buf, :i, :tmp)))
+    @test storage(between).inplace == Set([:buf]) && isempty(copied(between))
+    @test linear(check(between))
+    # One call that gives several outputs starts the array.
+    several = program((:buf, :k), call((:buf, :k), ZEROS_COUNT, (:col, :n)), repeat_i(FILL...))
+    @test storage(several).inplace == Set([:buf])
+    @test linear(check(several))
+end
+
+@testset "a value that may share the array is copied once, where it is read after a write" begin
+    # `flat` is the array's own storage. Read after more writes, it keeps its value.
+    kept = program((:buf, :flat), START, repeat_i(FILL...), call((:flat,), FLAT, (:buf,)),
+        repeat_i(call((:tmp,), SCALED, (:col, :n)), write_column(:buf, :i, :tmp)))
+    @test storage(kept).inplace == Set([:buf]) && copied(kept) == [:flat]
+    @test linear(check(kept))
+    # Read only before the next write, it needs no copy.
+    unread = program((:buf, :total), START, repeat_i(FILL...), call((:flat,), FLAT, (:buf,)),
+        call((:total,), TOTAL, (:flat,)), write_column(:buf, :n, :col))
+    @test storage(unread).inplace == Set([:buf]) && isempty(copied(unread))
+    check(unread)
+    # Held by a record, and by a value taken from one that shares it.
+    held = program((:buf, :total), START, call((:total,), TOTAL, (:buf,)), repeat_i(FILL...),
+        call((:rec,), RECORD, (:buf, :total)), write_column(:buf, :n, :col), call((:total,), RECORD_SUM, (:rec,)))
+    @test storage(held).inplace == Set([:buf]) && copied(held) == [:rec]
+    @test linear(check(held))
+    chained = program((:buf, :late), START, repeat_i(FILL...), call((:flat,), FLAT, (:buf,)),
+        call((:late,), FLAT, (:flat,)), write_column(:buf, :n, :col))
+    @test copied(chained) == [:flat]
+    check(chained)
+    # Borrowed in one pass of a loop and read in the next, after the write.
+    carried = program((:buf, :total), START, call((:flat,), FLAT, (:buf,)), call((:total,), TOTAL, (:buf,)),
+        repeat_i(call((:sum,), TOTAL, (:flat,)), call((:total,), PLUS, (:total, :sum)),
+            call((:flat,), FLAT, (:buf,)), FILL...))
+    @test storage(carried).inplace == Set([:buf]) && copied(carried) == [:flat]
+    check(carried)
+end
+
+@testset "what one copy cannot separate keeps the copy per write" begin
+    # Another name for the array, read after a write.
+    renamed = program((:buf, :other), START, RKM.ResolvedPublish((:other,), (:buf,)), repeat_i(FILL...))
+    @test isempty(storage(renamed).inplace)
+    check(renamed)
+    # Read before the next write, the second name changes nothing.
+    passing = program((:buf, :total), START, repeat_i(FILL...), RKM.ResolvedPublish((:other,), (:buf,)),
+        call((:total,), TOTAL, (:other,)))
+    @test storage(passing).inplace == Set([:buf])
+    @test linear(check(passing))
+    # An updated copy under another name leaves the array it came from alone.
+    branched = program((:buf, :other), START, repeat_i(FILL...), call((:tmp,), SCALED, (:col, :n)),
+        call((:other,), RKM._ReplaceSlice{2}(1), (:buf, :n, :col)), write_column(:other, :n, :tmp),
+        write_column(:buf, :n, :tmp))
+    @test storage(branched).inplace == Set([:buf, :other]) && isempty(copied(branched))
+    check(branched)
+end
+
+@testset "the emitted C++ reads the same values" begin
+    # A value kept from before a write, and one carried into the next pass.
+    n, d = 5, length(COL)
+    kept = program((:flat,), START, repeat_i(FILL...), call((:flat,), FLAT, (:buf,)),
+        write_column(:buf, :n, :col), call((:total,), TOTAL, (:buf,)))
+    @test copied(kept) == [:flat]
+    compiled(kept, PROTO) do f, _
+        out, len = fill(-9.0, d * n), Ref{Int64}(-1)
+        @test ccall(f, Cint, (Ptr{Cdouble}, Int64, Int64, Ptr{Cdouble}, Int64, Ref{Int64}),
+            COL, d, n, out, d * n, len) == 0
+        @test len[] == d * n && out == only(run_resolved(kept, COL, n))
+    end
+    carried = program((:total,), START, call((:flat,), FLAT, (:buf,)), call((:total,), TOTAL, (:buf,)),
+        repeat_i(FILL..., call((:sum,), TOTAL, (:flat,)), call((:total,), PLUS, (:total, :sum)),
+            call((:flat,), FLAT, (:buf,))))
+    @test copied(carried) == [:flat]
+    compiled(carried, PROTO) do f, _
+        out = Ref(-9.0)
+        @test ccall(f, Cint, (Ptr{Cdouble}, Int64, Int64, Ref{Cdouble}), COL, d, n, out) == 0
+        @test out[] == only(run_resolved(carried, COL, n))
+    end
+end
+end
+
 module PublicOutputNames
 using Test
 using ReactiveKernelMethods

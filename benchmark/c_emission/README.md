@@ -27,11 +27,14 @@ not written again for the C target.
 - Indexed storage lowers to explicit checks: a vector entry, or a matrix
   row/column (NUTS checkpoint banks, a segment's trace). An index outside the
   axis is `ArgumentError`, status 1. A replacement of the wrong length is
-  `DimensionMismatch`, also status 1. An input array that the program reads
-  and writes only through indexed storage, each write replacing it with its
-  own updated value, is copied once at entry and then written in place, as
-  native Julia reuses it (`reuse_first`); any other written array is copied
-  at each write.
+  `DimensionMismatch`, also status 1. An array whose writes replace it with its
+  own updated value is written in place, however else the program reads it: an
+  input is copied once at entry, and a computed array once where it is
+  assigned. A call's output that may share the array's storage, such as a view
+  of it or a record holding it, is copied once at that call, and only when it
+  is read after a later write. Each write copies the array only when a
+  publication assigns the array, or publishes it under another name that is
+  read after a later write.
 - Runtime-cache flags become `false` entry values. Placeholders are zero-valued
   and are always written before they are read.
 - `MappedKernel` still refuses emission.
