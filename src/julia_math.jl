@@ -322,6 +322,18 @@ function _julia_math_term(p,@nospecialize(k),@nospecialize(x),env,temporaries,us
     _julia_math_operation(p,f,args,broadcasted)
 end
 
+# A `let` local for the kernel's local `name`. It may not hide a function that
+# the expression calls by its bare name (`_julia_callable_callee`), as an
+# authored `max = a + b` would hide the `max` of a helper inlined beside it.
+function _julia_math_local!(used, name)
+    stem = _julia_identifier(name)
+    sym = _julia_fresh!(used, stem)
+    while isdefined(@__MODULE__, sym)
+        sym = _julia_fresh!(used, stem)
+    end
+    sym
+end
+
 function _julia_math_wrap_lets(let_bindings, expr)
     isempty(let_bindings) && return expr
     Expr(:let, Expr(:block, let_bindings...), expr)
@@ -363,6 +375,8 @@ function _julia_math(p,@nospecialize(f),inputs::Vector{Symbol},dest::Symbol)
     end
     env = Dict{Symbol,_JuliaMathTerm}()
     local_used = copy(p.used)
+    # The result's banks may get their names only once the locals have theirs.
+    foreach(spare -> _julia_fresh!(local_used,_julia_bank_name(p,dest,spare)), (false,true))
     for (formal,name) in zip(formals,inputs)
         formal isa Symbol || return nothing
         term = _julia_math_input(_julia_value(p,name),p.prototypes[name])
@@ -399,7 +413,7 @@ function _julia_math(p,@nospecialize(f),inputs::Vector{Symbol},dest::Symbol)
             is_final_ret = idx + 1 == length(statements) && Meta.isexpr(statements[idx+1], :return, 1) &&
                 only(statements[idx+1].args) === name && isempty(let_bindings)
             if value.kind === :scalar && value.expression isa Expr && !is_final_ret && get(ref_counts, name, 0) != 1
-                sym = _julia_fresh!(local_used, _julia_identifier(name))
+                sym = _julia_math_local!(local_used, name)
                 push!(let_bindings, :($sym = $(value.expression)))
                 env[name] = _JuliaMathTerm(sym, value.element, nothing, :scalar)
             else
