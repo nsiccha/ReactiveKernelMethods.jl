@@ -4,7 +4,7 @@ using Test, Random
 using LinearAlgebra: Diagonal, dot
 using OffsetArrays: OffsetArray
 using ReactiveKernelMethods
-using ReactiveKernels: @kernel
+using ReactiveKernels: @kernel, @traceable
 import ReactiveKernelMethods as R
 
 box(name, f; kwargs...) = BlackBoxKernel(name; native=NativeBinding(f; kwargs...),
@@ -567,6 +567,52 @@ end
     @test isempty(ws_self.kernels)
     @test transition!(ws_self, (vdest,), nothing, M, p) == (M * p,)
     @test p == [4.0, -1.0, 2.0]
+end
+
+# A helper's locals reach the driver as locals ReactiveKernels generated.
+@traceable function inline_blend(a, b, c)
+    rate = min(1.0, a / (2.0 * b))
+    gap = c - a
+    rate * gap + (1 - rate) * a + gap * gap
+end
+@kernel inline_two_blends(a, b, c) = begin
+    r = inline_blend(a, b, c) + inline_blend(c, b, a)
+end
+@traceable inline_bigger(a, b) = max(a, 2 * b)
+@kernel inline_local_named_max(a, b) = begin
+    max = a + b
+    r = max * inline_bigger(max, b) + max
+end
+@kernel inline_local_named_bank(a, x) = begin
+    y_buffer = a * 2 + 1
+    y = x .* y_buffer .+ y_buffer
+end
+
+@testset "one method has one driver type, whose inlined locals hide nothing" begin
+    prepare(k, have, want, prototypes) = prepare_julia(R.ResolvedMethod(
+        sources(have..., want), have, (want,),
+        sequence(R.ResolvedCall((want,), PureKernel(k; have, want), have))), prototypes)
+
+    # `gensym` numbers the helper's locals afresh at each preparation.
+    prototypes = (a=0.3, b=0.7, c=2.0, r=0.0)
+    ws, again = (prepare(inline_two_blends, (:a,:b,:c), :r, prototypes) for _ in 1:2)
+    source = string(julia_expr(ws))
+    @test isempty(ws.kernels) && occursin("traced_value = ", source)
+    @test string(julia_expr(again)) == source
+    @test typeof(again) === typeof(ws)
+    blends = inline_blend(0.3, 0.7, 2.0) + inline_blend(2.0, 0.7, 0.3)
+    @test transition!(ws, (nothing,), nothing, 0.3, 0.7, 2.0) == (blends,)
+    # The second preparation runs the first one's compiled driver.
+    @test transition!(again, (nothing,), nothing, 0.3, 0.7, 2.0) == (blends,)
+
+    ws_max = prepare(inline_local_named_max, (:a,:b), :r, (a=0.3, b=0.7, r=0.0))
+    @test isempty(ws_max.kernels)
+    @test transition!(ws_max, (nothing,), nothing, 0.3, 0.7) == (1.0 * max(1.0, 1.4) + 1.0,)
+
+    x = [1.0, 2.0]
+    ws_bank = prepare(inline_local_named_bank, (:a,:x), :y, (a=0.3, x=x, y=x))
+    @test isempty(ws_bank.kernels)
+    @test transition!(ws_bank, (similar(x),), nothing, 0.3, x) == (x .* 1.6 .+ 1.6,)
 end
 
 end

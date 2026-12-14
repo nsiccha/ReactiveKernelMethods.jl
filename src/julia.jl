@@ -401,9 +401,13 @@ end
 _julia_data_argument!(bank::_JuliaProduct, x::_JuliaProduct) = map(_julia_data_argument!, bank, x)
 
 # Keep authored names in the executable driver. Internal fields, Julia keywords
-# and collisions with the driver's own bindings receive stable local names.
-function _julia_identifier(name)
-    text = replace(String(name), r"[^\p{L}\p{N}_]+" => "_")
+# and collisions with the driver's own bindings receive stable local names. A
+# generated name drops its `gensym` number, which counts every `gensym` of the
+# process: a driver that spelled it had its own type at each preparation of one
+# method, and Julia compiled the whole driver again (snag rkm-julia-math-g-73652c0c).
+function _julia_identifier(name::Symbol)
+    text = Base.isidentifier(name) ? String(name) : ReactiveKernels._stable_generated_name(name)
+    text = replace(text, r"[^\p{L}\p{N}_]+" => "_")
     text = strip(text, '_')
     isempty(text) && return :value
     Base.isidentifier(text) && !Base.isoperator(Symbol(text)) ? Symbol(text) : Symbol(:value_,text)
@@ -466,9 +470,10 @@ _julia_value(p,name) = p.fields[name]
 _julia_store_expr(p, slot, value) = isnothing(p.data_leaves) ?
     :(_julia_store!($slot, $value)) : :(_julia_store!($slot, $value, $(p.data_leaves)))
 
+_julia_bank_name(p, name, spare) = Symbol(p.fields[name], spare ? "_spare" : "_buffer")
 function _julia_bank!(p, name, spare; write=true)
     slot = get!(p.buffers,(name,spare)) do
-        localname = _julia_fresh!(p.used,Symbol(p.fields[name],spare ? "_spare" : "_buffer"))
+        localname = _julia_fresh!(p.used,_julia_bank_name(p,name,spare))
         push!(p.banks,(name,spare))
         p.locals[localname] = length(p.banks)
         localname

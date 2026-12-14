@@ -9,6 +9,18 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.70
+
+- Preparing one method again with inputs of the same types now gives a driver
+  of the same type, which Julia has already compiled. Before, the locals of an
+  inlined `@traceable` helper kept their process-wide `gensym` numbers in the
+  driver (`traced_value_1948`), so each `prepare_julia` made a new driver type
+  and its first call compiled the whole driver again.
+- A kernel's local may have the name of a function that an inlined helper
+  calls, such as `max = a + b`, or of a driver's own storage, such as
+  `y_buffer` in an equation for `y`. Before, the local hid the function or the
+  storage inside the driver, and the transition threw.
+
 ## 0.1.69
 
 - `resolved_kernel` and `cpp_source` write an array in place however else the
