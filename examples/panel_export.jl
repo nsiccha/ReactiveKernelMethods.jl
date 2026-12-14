@@ -29,7 +29,7 @@ function panel_model(df; intercept_scale=30.0, slope_scale=1.0,
         sd(mu, g, t) ~ Exponential(slope_scale)
         sd(mu, g, c1) ~ Exponential(slope_scale)
         sd(mu, g, c2) ~ Exponential(slope_scale)
-        y ~ Normal(mu, se)
+        y .~ Normal.(mu, se)
     end
 end
 

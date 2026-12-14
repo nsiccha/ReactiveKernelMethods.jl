@@ -27,3 +27,8 @@ the emitted modules without requiring another Julia session. The recording
 kernel was regenerated after the first run to support empty histories under
 JAX tracing. The original module and results are retained with the
 [verification record](verification.md).
+
+`definition_sha256` in `reference.json` is the hash of `examples/panel_export.jl`
+at commit `9071402`. That file's likelihood line has since been respelled as
+`y .~ Normal.(mu, se)` for BayesianRegressionModels 0.3, so the current file has
+another hash.

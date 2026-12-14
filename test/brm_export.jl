@@ -54,7 +54,7 @@ end
         mu ~ 1 + (1 | g)
         effect(mu, Intercept) ~ Normal(1.5, 2)
         sd(:, g) ~ Exponential(1)
-        y ~ Normal(mu, 0.2)
+        y .~ Normal.(mu, 0.2)
     end
     rk = RKBRMI(model)
     mktempdir() do dir
@@ -107,7 +107,7 @@ end
         mu ~ 1 + (1 | g)
         effect(mu, Intercept) ~ Normal(1.5, 2)
         sd(:, g) ~ Exponential(1)
-        y ~ Normal(mu, 0.2)
+        y .~ Normal.(mu, 0.2)
     end)
     for centering in (:adapt, :fixed)
         mktempdir() do dir
@@ -130,7 +130,7 @@ end
     data = (; x, y=sin.(x), g=repeat(1:3; inner=4))
     rk = RKBRMI(@brm data begin
         mu ~ 1 + hsgp(x; k=3) + (1 | g)
-        y ~ Normal(mu, 0.2)
+        y .~ Normal.(mu, 0.2)
     end)
     for hsgp in (true, false)
         mktempdir() do dir
@@ -152,7 +152,7 @@ end
             C=[1.0 0.4 0.2; 0.4 1.0 0.3; 0.2 0.3 1.0])
     rk = RKBRMI(@brm data begin
         mu ~ 1 + (1 | g) + cdar(step; by=g, cor=C)
-        y ~ Normal(mu, 0.3)
+        y .~ Normal.(mu, 0.3)
     end)
     mktempdir() do dir
         exported = export_brm_method(dir, rk; emit=false, fields=true)
