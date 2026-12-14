@@ -9,6 +9,21 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.71
+
+- A native transition no longer allocates to carry a record of 32 or more
+  fields, or a call with that many results. Before, the entry checks, stores
+  and result checks boxed every field of such a record at each call: a
+  transition with one record of 38 fields took about 30 microseconds and 50 kB,
+  and now takes 0.3 microseconds and allocates nothing. The same holds for
+  records nested in records beside declared data, at any length, and for a
+  prepared sampler with more than 32 entry inputs.
+- A prepared sampler computes a record of 32 or more fields directly in the
+  buffers it returns, as it does for shorter ones.
+- `nuts_advance_result` has a type known to the compiler and allocates nothing.
+  Given another number of values than `nuts_advance_outputs` names, it still
+  throws an `ArgumentError`, with a new message.
+
 ## 0.1.70
 
 - Preparing one method again with inputs of the same types now gives a driver

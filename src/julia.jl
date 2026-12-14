@@ -10,6 +10,33 @@ mutable struct JuliaWorkspace{F,B,K,I,O,A,V}
     const validate::V
 end
 
+# `map(f, x, ys...)` for an `f` that maps itself over records, as the stores and
+# checks of every transition do, unrolled for records of any length and depth.
+# Base unrolls a `map` only below 32 elements, and the splat that makes a tuple
+# of a named tuple (`values(x)`, `Tuple(x)`) only up to 32. A longer record is
+# then read through a `Vector{Any}`, with each field boxed and dispatched on at
+# every call. Nested records of one shape are unrolled here down to their leaves:
+# a call of this function per level would be recursive, and inference widens the
+# types of such calls, which boxes nested records of any length.
+_julia_shape(T) = T <: NamedTuple ? fieldnames(T) : fieldcount(T)
+function _julia_unrolled(types, values)
+    T = first(types)
+    all(S -> isconcretetype(S) && S <: Union{Tuple,NamedTuple}, types) &&
+        all(S -> _julia_shape(S) == _julia_shape(T), types) || return nothing
+    fields = map(1:fieldcount(T)) do i
+        field = Any[:(getfield($x, $i)) for x in values]
+        something(_julia_unrolled(Any[fieldtype(S, i) for S in types], field), Expr(:call, :f, field...))
+    end
+    T <: NamedTuple ? :(NamedTuple{$(fieldnames(T))}(($(fields...),))) : Expr(:tuple, fields...)
+end
+@inline function _julia_map(f::F, x::X, ys::Vararg{Any,M}) where {F,X,M}
+    if @generated
+        something(_julia_unrolled(Any[x, ys...], Any[:x, (:(getfield(ys, $j)) for j in 1:M)...]), :(map(f, x, ys...)))
+    else
+        map(f, x, ys...)
+    end
+end
+
 # The sampler and frame type depend on the numerical ABI. Only the dispatched
 # leaf specializes on the user's callable. Returning nothing through that call
 # avoids boxing a scalar result on Julia 1.10.
@@ -43,14 +70,14 @@ end
 end
 _oracle_arg(scratch, arg) = arg
 _oracle_arg(scratch::AbstractArray, arg::AbstractArray) = _julia_argument!(scratch, arg)
-_oracle_arg(scratch::Union{NamedTuple,Tuple}, arg::Union{NamedTuple,Tuple}) = map(_oracle_arg, scratch, arg)
+_oracle_arg(scratch::Union{NamedTuple,Tuple}, arg::Union{NamedTuple,Tuple}) = _julia_map(_oracle_arg, scratch, arg)
 
 _oracle_reserve(scratch, arg) = scratch
 function _oracle_reserve(scratch::AbstractArray, arg::AbstractArray)
     typeof(scratch) === typeof(arg) && return scratch
     axes(scratch) == axes(arg) ? scratch : similar(scratch, axes(arg))
 end
-_oracle_reserve(scratch::Union{NamedTuple,Tuple}, arg::Union{NamedTuple,Tuple}) = map(_oracle_reserve, scratch, arg)
+_oracle_reserve(scratch::Union{NamedTuple,Tuple}, arg::Union{NamedTuple,Tuple}) = _julia_map(_oracle_reserve, scratch, arg)
 
 _oracle_args!(frame::_OracleFrame{R,A}, args::A) where {R,A} = args
 function _oracle_args!(frame::_OracleFrame{R,A}, args) where {R,A}
@@ -143,7 +170,7 @@ end
 _julia_buffer(x::AbstractArray) = similar(x)
 _julia_buffer(x::_DenseCholesky) = LinearAlgebra.Cholesky(similar(x.factors), x.uplo, x.info)
 # Typed by its record: `_julia_direct_outputs` infers the buffer's type.
-_julia_buffer(x::_JuliaProduct) = map(_julia_buffer, x)
+_julia_buffer(x::_JuliaProduct) = _julia_map(_julia_buffer, x)
 _julia_buffer(x) = nothing
 
 # The bank of an entry input that the method only reads. It converts an
@@ -171,10 +198,9 @@ function _julia_check(layout::_JuliaCholesky, value, dest)
         throw(ArgumentError("expected a Cholesky factorization matching the prototype"))
     _julia_check(layout.factors, value.factors, dest)
 end
-@generated function _julia_check(layout::NTuple{N,Any}, value::NTuple{N,Any}, dest) where N
-    Expr(:block, (:(_julia_check(layout[$i], value[$i], dest)) for i in 1:N)..., nothing)
-end
-_julia_check(l::NamedTuple{K}, v::NamedTuple{K}, d) where K = _julia_check(values(l), values(v), d)
+_julia_check_fields(layout, value, dest) = (_julia_map((l, v) -> _julia_check(l, v, dest), layout, value); nothing)
+_julia_check(l::NTuple{N,Any}, v::NTuple{N,Any}, d) where N = _julia_check_fields(l, v, d)
+_julia_check(l::NamedTuple{K}, v::NamedTuple{K}, d) where K = _julia_check_fields(l, v, d)
 _julia_check(::_JuliaProduct, v, d) = throw(ArgumentError("Julia transition tuple does not match its prototype"))
 
 # An entry input declared data (`prepare_julia(...; data)`) is the same for
@@ -230,10 +256,10 @@ function _julia_check(layout::_JuliaCholesky, value::_DenseCholesky, dest, leave
         throw(ArgumentError("expected a Cholesky factorization matching the prototype"))
     _julia_check(layout.factors, value.factors, dest, leaves)
 end
-@generated function _julia_check(layout::NTuple{N,Any}, value::NTuple{N,Any}, dest, leaves) where N
-    Expr(:block, (:(_julia_check(layout[$i], value[$i], dest, leaves)) for i in 1:N)..., nothing)
-end
-_julia_check(l::NamedTuple{K}, v::NamedTuple{K}, d, leaves) where K = _julia_check(values(l), values(v), d, leaves)
+_julia_check_fields(layout, value, dest, leaves) =
+    (_julia_map((l, v) -> _julia_check(l, v, dest, leaves), layout, value); nothing)
+_julia_check(l::NTuple{N,Any}, v::NTuple{N,Any}, d, leaves) where N = _julia_check_fields(l, v, d, leaves)
+_julia_check(l::NamedTuple{K}, v::NamedTuple{K}, d, leaves) where K = _julia_check_fields(l, v, d, leaves)
 
 # Return the retained value. Scalars stay in locals, including the scalar
 # components of a joint (value, gradient) recipe.
@@ -344,8 +370,8 @@ function _julia_scatter_last!(dst::Array{T,N}, a::AbstractArray{T,N},
     dst
 end
 
-_julia_store!(b::NTuple{N,Any}, v::NTuple{N,Any}) where N = map(_julia_store!, b, v)
-_julia_store!(b::NamedTuple{K}, v::NamedTuple{K}) where K = NamedTuple{K}(_julia_store!(values(b), values(v)))
+_julia_store!(b::NTuple{N,Any}, v::NTuple{N,Any}) where N = _julia_map(_julia_store!, b, v)
+_julia_store!(b::NamedTuple{K}, v::NamedTuple{K}) where K = _julia_map(_julia_store!, b, v)
 _julia_store!(::_JuliaProduct, v) = throw(ArgumentError("Julia transition result tuple does not match its prototype"))
 
 # With declared data, an array that is one of its leaves is borrowed, not
@@ -363,9 +389,9 @@ function _julia_store!(buffer::_DenseCholesky, value::_DenseCholesky, leaves)
     typeof(value) === typeof(buffer) && _julia_is_leaf(value.factors, leaves) && return value
     _julia_store!(buffer, value)
 end
-_julia_store!(b::NTuple{N,Any}, v::NTuple{N,Any}, leaves) where N = map((x, y) -> _julia_store!(x, y, leaves), b, v)
-_julia_store!(b::NamedTuple{K}, v::NamedTuple{K}, leaves) where K =
-    NamedTuple{K}(_julia_store!(values(b), values(v), leaves))
+_julia_store_fields!(b, v, leaves) = _julia_map((x, y) -> _julia_store!(x, y, leaves), b, v)
+_julia_store!(b::NTuple{N,Any}, v::NTuple{N,Any}, leaves) where N = _julia_store_fields!(b, v, leaves)
+_julia_store!(b::NamedTuple{K}, v::NamedTuple{K}, leaves) where K = _julia_store_fields!(b, v, leaves)
 
 # RK prepares for exact argument types. A retained view uses the concrete
 # array type of its private bank. Normalize a borrowed entry to that same
@@ -375,7 +401,7 @@ _julia_argument!(bank::_DenseCholesky, x::_DenseCholesky) = x
 function _julia_argument!(bank::AbstractArray, x::AbstractArray)
     typeof(x) === typeof(bank) ? x : _julia_store!(bank, x)
 end
-_julia_argument!(bank::_JuliaProduct, x::_JuliaProduct) = map(_julia_argument!, bank, x)
+_julia_argument!(bank::_JuliaProduct, x::_JuliaProduct) = _julia_map(_julia_argument!, bank, x)
 _julia_argument!(::_LazyBank{T,N}, x::Array{T,N}) where {T,N} = x
 function _julia_argument!(bank::_LazyBank{T,N}, x::AbstractArray) where {T,N}
     storage = bank.value
@@ -398,7 +424,7 @@ function _julia_data_argument!(bank::AbstractArray, x::AbstractArray)
     end
     copyto!(similar(bank, axes(x)), x)
 end
-_julia_data_argument!(bank::_JuliaProduct, x::_JuliaProduct) = map(_julia_data_argument!, bank, x)
+_julia_data_argument!(bank::_JuliaProduct, x::_JuliaProduct) = _julia_map(_julia_data_argument!, bank, x)
 
 # Keep authored names in the executable driver. Internal fields, Julia keywords
 # and collisions with the driver's own bindings receive stable local names. A
@@ -518,11 +544,11 @@ end
 
 @inline function _julia_results!(buffers::NTuple{N,Any}, values) where N
     values isa Tuple && length(values) == N || throw(DimensionMismatch("Julia transition result arity"))
-    map(_julia_store!,buffers,values)
+    _julia_map(_julia_store!, buffers, values)
 end
 @inline function _julia_results!(buffers::NTuple{N,Any}, values, leaves) where N
     values isa Tuple && length(values) == N || throw(DimensionMismatch("Julia transition result arity"))
-    map((b, v) -> _julia_store!(b, v, leaves), buffers, values)
+    _julia_store_fields!(buffers, values, leaves)
 end
 
 function _julia_publish(p, outputs::Vector{Symbol}, @nospecialize(result), slots, rotations)
