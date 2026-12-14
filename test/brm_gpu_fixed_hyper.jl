@@ -22,7 +22,7 @@ else
             mu ~ 1 + (1 | g)
             effect(mu, Intercept) ~ Normal(1.5, 2)
             sd(:, g) ~ Exponential(1)
-            y ~ Normal(mu, 0.3)
+            y .~ Normal.(mu, 0.3)
         end)
         ad_backend = AutoEnzyme(; mode=Enzyme.Reverse)
         start = brm_start(rk, (;); base=:prior_median)

@@ -57,7 +57,7 @@ function check_hsgp_and_field_cells()
     data = hsgp_fixture_data()
     basis = check_brm_centering("hsgp_basis", @brm data begin
         mu ~ 1 + hsgp(x; k=4)
-        y ~ Normal(mu, 0.2)
+        y .~ Normal.(mu, 0.2)
     end)
     @test length(basis.rows.cells) == 4
     @test all(c -> c.family === :hsgp, basis.rows.cells)
@@ -65,8 +65,8 @@ function check_hsgp_and_field_cells()
     # The reported second form: a value statement combines the formulas.
     value_plan = check_brm_centering("hsgp_value_plan", @brm data begin
         f ~ 0 + hsgp(x; k=4)
-        mu = 0.5 + f
-        y ~ Normal(mu, 0.2)
+        mu = 0.5 .+ f
+        y .~ Normal.(mu, 0.2)
     end)
     @test [c.family for c in value_plan.rows.cells] == fill(:hsgp, 4)
     d = length(coordinate_names(basis.rk.model.layout))
@@ -97,15 +97,15 @@ function check_hsgp_and_field_cells()
     @test_throws r"unsupported centering cell family future" centering_kernels(unknown)
     check_brm_centering("hsgp_anisotropic", @brm data begin
         mu ~ 1 + hsgp(x, x2; k=(3, 2), iso=false)
-        y ~ Normal(mu, 0.2)
+        y .~ Normal.(mu, 0.2)
     end)
     check_brm_centering("hsgp_grouped", @brm data begin
         mu ~ 1 + hsgp(x; k=3, by=g)
-        y ~ Normal(mu, 0.2)
+        y .~ Normal.(mu, 0.2)
     end)
     periodic = check_brm_centering("hsgp_periodic", @brm data begin
         mu ~ 1 + hsgp(t; k=2, cov=:periodic, period=24.0)
-        y ~ Normal(mu, 0.2)
+        y .~ Normal.(mu, 0.2)
     end)
     @test all(c -> c.scale.spectrum === :periodic, periodic.rows.cells)
     check_float32(periodic)
@@ -113,11 +113,11 @@ function check_hsgp_and_field_cells()
         mu ~ 1 + hsgp(x; k=4)
         length_scale(mu, hsgp(x)) = 0.8
         sd(mu, hsgp(x)) ~ Uniform(0.1, 2.0)
-        y ~ Normal(mu, 0.2)
+        y .~ Normal.(mu, 0.2)
     end)
     mixed = @brm data begin
         mu ~ 1 + hsgp(x; k=4) + (1 | g)
-        y ~ Normal(mu, 0.2)
+        y .~ Normal.(mu, 0.2)
     end
     enabled = check_brm_centering("hsgp_mixed", mixed)
     disabled = check_brm_centering("hsgp_disabled", mixed; hsgp=false)
@@ -127,31 +127,31 @@ function check_hsgp_and_field_cells()
         sigma ~ Exponential(1.0)
         mu ~ 1 + x + (1 + x | g)
         sd(:, g) ~ r2d2(mean_R2=0.5, prec_R2=2, concentration=1, reference_scale=sigma)
-        y ~ Normal(mu, sigma)
+        y .~ Normal.(mu, sigma)
     end)
     levels = check_brm_centering("hsgp_levels_predicted", @brm(data, begin
         Omega ~ LKJCholesky(3, 2.0)
         mu ~ 1 + hsgp(x; k=2, by=g, cor=Omega)
         log(sd(hsgp(x))) ~ 1 + (1 | g)
         log(length_scale(hsgp(x))) ~ 1 + (1 | g)
-        y ~ Normal(mu, 0.3)
+        y .~ Normal.(mu, 0.3)
     end); hsgp=false, hsgp_levels=true)
     @test all(c -> c.family === :hsgp && levels.rows.blocks[c.block].kind === :levels,
               levels.rows.cells)
     check_float32(levels; hsgp=false, hsgp_levels=true)
     check_brm_centering("hsgp_levels_known", @brm(data, begin
         mu ~ 1 + hsgp(x, x2; k=(2, 2), by=g, cor=C, iso=false)
-        y ~ Normal(mu, 0.3)
+        y .~ Normal.(mu, 0.3)
     end); hsgp_levels=true)
     check_brm_centering("hsgp_levels_independent", @brm(data, begin
         mu ~ 1 + hsgp(x; k=2, by=g)
         log(sd(hsgp(x))) ~ 1 + (1 | g)
         length_scale(mu, hsgp(x)) = 0.8
-        y ~ Normal(mu, 0.3)
+        y .~ Normal.(mu, 0.3)
     end); hsgp_levels=true)
     walk = check_brm_centering("cdar", @brm(data, begin
         mu ~ 1 + (1 | g) + cdar(step; by=g, cor=C)
-        y ~ Normal(mu, 0.3)
+        y .~ Normal.(mu, 0.3)
     end); fields=true, BRM_CDAR_ROWS...)
     @test any(c -> c.family === :cdar, walk.rows.cells)
     check_float32(walk; fields=true, BRM_CDAR_ROWS...)
@@ -164,19 +164,19 @@ function check_hsgp_and_field_cells()
         from=["a", "b", "c", "a", "d", "e"], to=["b", "c", "d", "c", "h", "f"])
     bym2 = check_brm_centering("car_bym2", @brm(field_data, begin
         mu ~ 1 + car(area; edges=(from, to), type=:bym2)
-        y ~ Normal(mu, 1.0)
+        y .~ Normal.(mu, 1.0)
     end); fields=true)
     @test all(c -> c.family === :car, bym2.rows.cells)
     check_float32(bym2; fields=true)
     icar = check_brm_centering("car_icar", @brm(field_data, begin
         mu ~ 1 + car(area; edges=(from, to), type=:icar)
-        y ~ Normal(mu, 1.0)
+        y .~ Normal.(mu, 1.0)
     end); fields=true)
     @test all(c -> c.family === :car, icar.rows.cells)
     # A variance-scaled ICAR field's cells carry `scale.log_scale_shift`.
     scaled = check_brm_centering("car_icar_scaled", @brm(field_data, begin
         mu ~ 1 + car(area; edges=(from, to), type=:icar, scaled=true)
-        y ~ Normal(mu, 1.0)
+        y .~ Normal.(mu, 1.0)
     end); fields=true)
     @test any(c -> c.family === :car && c.scale.log_scale_shift != 0, scaled.rows.cells)
 end
@@ -262,14 +262,14 @@ end
         mu ~ 1 + t + t2 + (1 + t + t2 | g)
         effect(mu, Intercept) ~ Normal(50, 20)
         sd(:, g) ~ Exponential(5)
-        y ~ Normal(mu, se)
+        y .~ Normal.(mu, se)
     end)
     check_brm_centering("nested_student", @brm df begin
         mu ~ 1 + t + (1 | band) + (1 + t | g)
         effect(mu, Intercept) ~ Normal(50, 20)
         ranef(:, g) ~ TDist(4.0)
         sd(:, g) ~ Exponential(5)
-        y ~ Normal(mu, se)
+        y .~ Normal.(mu, se)
     end)
     check_brm_centering("known", @brm df begin
         mu ~ 1 + t + (1 + t | g)
@@ -277,20 +277,20 @@ end
         sd(mu, g, Intercept) = 5.0
         sd(mu, g, t) = 0.7
         cor(:, g) = [1.0 0.3; 0.3 1.0]
-        y ~ Normal(mu, se)
+        y .~ Normal.(mu, se)
     end)
     check_brm_centering("bounded", @brm df begin
         mu ~ 1 + t + (1 + t || g)
         effect(mu, Intercept) ~ Normal(50, 20)
         sd(mu, g, Intercept) ~ Uniform(0.0, 10.0)
         sd(mu, g, t) ~ truncated(Normal(0.0, 5.0); lower=0.1)
-        y ~ Normal(mu, se)
+        y .~ Normal.(mu, se)
     end)
     check_brm_centering("stratified_factor", @brm df begin
         mu ~ 1 + t + factor(f) + (1 + t | gr(g, by=band))
         effect(mu, Intercept) ~ Normal(50, 20)
         sd(:, g) ~ Exponential(5)
-        y ~ Normal(mu, se)
+        y .~ Normal.(mu, se)
     end)
 end
 
@@ -315,7 +315,7 @@ end
     walk = check_brm_centering("projected_walk", @brm(data, begin
         sigma ~ Exponential(1)
         mu ~ 0 + factor(dtype) + near + lprev + (1 + pos || trip) + rw(year)
-        y ~ Normal(mu, sigma)
+        y .~ Normal.(mu, sigma)
     end); gradient=true)
     cells = walk.rows.cells
     @test [c.family for c in cells[1:3]] == [:rw, :rw, :ranef]
@@ -325,7 +325,7 @@ end
     centred = check_brm_centering("projected_sum_to_zero", @brm(data, begin
         sigma ~ Exponential(1)
         mu ~ 0 + factor(dtype) + near + lprev + (1 + pos || trip) + rw(year; sum_to_zero=true)
-        y ~ Normal(mu, sigma)
+        y .~ Normal.(mu, sigma)
     end); gradient=true)
     @test any(c -> any(a -> a.log_scale != 0, c.location.terms), centred.rows.cells)
     @test !any(c -> c.family === :rw, centred.rows.cells)

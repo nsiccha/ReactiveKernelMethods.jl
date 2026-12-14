@@ -9,6 +9,17 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.67
+
+- BayesianRegressionModels 0.3 is admitted beside 0.2.478 and later. BRM 0.3
+  reads model code outside formulas as plain Julia, so a model with one
+  observation per row is now written `y .~ Normal.(mu, sigma)`. The centring
+  kernels and their calls are unchanged. BRM 0.3.0 needs a ReactiveKernels 0.1
+  release from 0.1.704 on and does not admit ReactiveKernels 0.2.
+- `panel_model` in `examples/panel_export.jl` uses that spelling. Its
+  definition hash therefore differs from the one recorded in the committed
+  `generated/panel`, which stays as it was emitted.
+
 ## 0.1.66
 
 - `nuts_advance_method` runs the leapfrog step of `nuts_advance_kernel`
