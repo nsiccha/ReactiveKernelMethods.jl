@@ -176,7 +176,7 @@ end
     # Fresh draws replace only those slots and cannot alias a destination.
     if !isnothing(prepared)
         ws = prepared.workspace
-        ws.validate(ws, prepared.current, Tuple(entry))
+        ws.validate(ws, prepared.current, resolved_inputs(entry, (;)))
     end
     isnothing(rng) ? entry : merge(entry, s.draw(rng, entry))
 end
@@ -296,7 +296,7 @@ end
 
 @inline function _run_sampler(p::_PreparedSampler, rng, updates)
     entry = _sampler_entry(p.sampler, updates, rng, p)
-    result = p.workspace.driver(p.workspace, p.current, p.oracle!, Tuple(entry))
+    result = p.workspace.driver(p.workspace, p.current, p.oracle!, resolved_inputs(entry, (;)))
     p.previous, p.current = p.current, p.previous
     _sampler_result(p.sampler, result)
 end

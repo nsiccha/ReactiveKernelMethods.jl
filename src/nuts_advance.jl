@@ -141,11 +141,15 @@ The result of [`nuts_advance_kernel`](@ref) from the values of
 `logdensity`, `gradient`, `done`, `n_states`, `depth`, `diverged` and
 `acceptance_rate`. The tree and point share the arrays `transition!` wrote.
 """
-function nuts_advance_result(method::MethodSpec, outputs::Tuple)
-    slots = _advance_slots(_advance_rule(method))
-    r = NamedTuple{(_ADVANCE_OUTPUTS..., slots...)}(outputs)
-    (; tree=NamedTuple{slots}(r), r.position, r.logdensity, r.gradient, done=!r.in_transition,
-        r.n_states, r.depth, r.diverged, r.acceptance_rate)
+nuts_advance_result(method::MethodSpec, outputs::Tuple) = _advance_rule(method) === :blackjax ?
+    _advance_record(Val(:blackjax), outputs) : _advance_record(Val(:dynamichmc), outputs)
+# The rules have different numbers of outputs, so the tuple's type leaves one
+# branch above, and the record's field names and types are known when compiling.
+@generated function _advance_record(::Val{rule}, outputs::Tuple) where rule
+    slots = _advance_slots(rule)
+    n = length(_ADVANCE_OUTPUTS) + length(slots)
+    fieldcount(outputs) == n || return :(throw(ArgumentError($("expected the $n values of nuts_advance_outputs"))))
+    _advance_result(:outputs, slots)
 end
 
 """

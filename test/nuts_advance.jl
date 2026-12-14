@@ -163,6 +163,18 @@ end
     @test_throws ArgumentError nuts_advance_inputs(nuts_segment_method(; value_and_gradient=TARGET, rule, metric))
 end
 
+@testset "the native result has the type its outputs imply, $rule" for rule in (:dynamichmc, :blackjax)
+    a = example(0.01; metric=:diagonal)
+    n, s = native(rule, :diagonal, a), start(a, rule)
+    args = merge(n.prototypes, s.tree, NamedTuple{n.names}(s))
+    out = transition!(n.ws, n.buffers[1], native_oracle!; inputs=map(name -> args[name], nuts_advance_inputs(n.method)))
+    @test @inferred(nuts_advance_result(n.method, out)).tree isa typeof(s.tree)
+    @test_throws ArgumentError nuts_advance_result(n.method, Base.front(out))
+    result(m, out) = (nuts_advance_result(m, out); nothing)
+    bytes(m, out) = (result(m, out); @allocated result(m, out))
+    @test bytes(n.method, out) == 0
+end
+
 # Exercise the binding in a caller with a dynamic transition column per lane.
 module Caller
 using ReactiveKernelMethods: @kernel
