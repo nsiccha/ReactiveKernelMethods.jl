@@ -9,6 +9,15 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.68
+
+- The first `compile_state_transition` and `prepare_julia` of a process no
+  longer compile the builder again for every kernel type of the method. Its
+  code has one compiled copy for all kernels, and a precompile workload stores
+  that copy in the package image. The drivers are the same as before.
+  Both functions still compile a method's own equations and the driver.
+- PrecompileTools is a new dependency.
+
 ## 0.1.67
 
 - BayesianRegressionModels 0.3 is admitted beside 0.2.478 and later. BRM 0.3

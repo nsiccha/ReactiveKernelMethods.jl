@@ -1,7 +1,8 @@
 # Import the producers selected by RK, including the choice between a density
 # call and a joint density/gradient call. The method resolver then schedules
 # these recipes around the ordered writes in the update kernel.
-_field_id(spec, value) = ReactiveKernels.canon_id(spec.graph, value.id)
+_field_id(@nospecialize(spec::ReactiveKernels.KernelSpec), value) =
+    ReactiveKernels.canon_id(getfield(spec, :graph), value.id)
 _port_type(::ReactiveKernels.Value{T}) where {T} = T
 
 function _field_recipe(recipe)
@@ -25,37 +26,49 @@ end
 end
 
 function _field_layout(recipe, args)
-    env = NamedTuple{map(v -> v.name, recipe.inputs)}(args)
+    env = Dict{Symbol,Any}(v.name => a for (v,a) in zip(recipe.inputs, args))
     author = hasproperty(recipe.op, :mod) ? recipe.op.mod : parentmodule(typeof(recipe.op))
     _layout_expr(recipe.source, env, author)
+end
+
+# The layouts of the values one selected RK cut computes, as `_MathLayout`.
+struct _CutLayout <: Function
+    graph::ReactiveKernels.Graph
+    ports::Dict{Symbol,ReactiveKernels.Value}
+    plan::ReactiveKernels.Plan
+    wants::Vector{Symbol}
+    single::Bool
+end
+function (c::_CutLayout)(args)
+    id(v) = ReactiveKernels.canon_id(c.graph, v.id)
+    values = Dict{ReactiveKernels.ValueId,Any}(id(v) => a for (v,a) in zip(c.plan.have, args))
+    for r in c.plan.recipes
+        operands = Any[get(values, id(v), _unknown_layout) for v in r.inputs]
+        all(_layout_known, operands) || continue
+        result = _field_layout(r, operands)
+        _layout_known(result) || continue
+        fields = length(r.outputs) == 1 ? (result,) : result
+        fields isa Tuple && length(fields) == length(r.outputs) || continue
+        for (v, value) in zip(r.outputs, fields)
+            get(c.plan.producer, id(v), nothing) === r && (values[id(v)] = value)
+        end
+    end
+    result = Any[get(values, id(c.ports[n]), _unknown_layout) for n in c.wants]
+    c.single ? only(result) : Tuple(result)
 end
 
 # A callable bound to an RK graph exposes equations just like the enclosing
 # phase point. Propagate layout exemplars through its selected producers
 # without evaluating the callable. An opaque equation can still take a hint.
-function _bound_field_layout!(ctx, dest, deps, kernel::PureKernel)
+Base.@nospecializeinfer function _bound_field_layout!(ctx, dest, deps, @nospecialize(kernel::PureKernel))
     isnothing(ctx.layouts) && return
     haskey(ctx.layouts.values, dest) && return
     wants = kernel.want isa Symbol ? (kernel.want,) : kernel.want
     wants isa Tuple && all(n -> n isa Symbol, wants) || return
-    plan = ReactiveKernels.plan(kernel.spec; have=kernel.have, want=wants)
-    id(v) = _field_id(kernel.spec, v)
-    _layout_rule!(ctx, (dest,), deps) do args
-        values = Dict{ReactiveKernels.ValueId,Any}(id(v) => a for (v,a) in zip(plan.have, args))
-        for r in plan.recipes
-            operands = map(v -> get(values, id(v), _unknown_layout), r.inputs)
-            all(_layout_known, operands) || continue
-            result = _field_layout(r, operands)
-            _layout_known(result) || continue
-            fields = length(r.outputs) == 1 ? (result,) : result
-            fields isa Tuple && length(fields) == length(r.outputs) || continue
-            for (v, value) in zip(r.outputs, fields)
-                get(plan.producer, id(v), nothing) === r && (values[id(v)] = value)
-            end
-        end
-        result = map(n -> get(values, id(kernel.spec.ports[n]), _unknown_layout), wants)
-        kernel.want isa Symbol ? only(result) : result
-    end
+    spec = getfield(kernel, :spec)
+    plan = ReactiveKernels.plan(spec; have=kernel.have, want=wants)
+    _layout_rule!(_CutLayout(getfield(spec,:graph), getfield(spec,:ports), plan,
+        _julia_names(wants), kernel.want isa Symbol), ctx, (dest,), deps)
 end
 
 function _phase_names(spec)
@@ -87,7 +100,7 @@ function _field_call_source(x, params, captures, author)
     Expr(x.head, (_field_call_source(a, params, captures, author) for a in x.args)...)
 end
 
-function _attach_field_call!(ctx, recipe, inputs, dest, bindings)
+function _attach_field_call!(ctx, recipe, inputs, dest, @nospecialize(bindings::NamedTuple))
     rk = ReactiveKernels
     op = recipe.op
     params = rk._recipe_source_names(recipe)
@@ -95,7 +108,8 @@ function _attach_field_call!(ctx, recipe, inputs, dest, bindings)
     rhs = _field_call_source(recipe.source, params, captures, op.mod)
     output = gensym(:result)
     scope = gensym(:scope)
-    arguments = merge(NamedTuple{Tuple(params)}(inputs), NamedTuple{(output,)}((dest,)))
+    arguments = _kernel_arguments(params, inputs)
+    arguments[output] = dest
     env = _KernelScope(ctx, bindings, (;), (;), (;), arguments)
     args = rhs.args[2:end]
     if all(a -> a isa Symbol && a in params, args)
@@ -109,12 +123,14 @@ function _attach_field_call!(ctx, recipe, inputs, dest, bindings)
         NamedTuple{(scope,)}((env,)))
 end
 
-function _attach_kernel!(ctx, spec::ReactiveKernels.KernelSpec, bindings;
-        requested=spec.port_order, names=_phase_names(spec))
-    have = [spec.ports[n] for n in spec.have_names]
-    want = [spec.ports[n] for n in spec.port_order if n in requested]
-    plan = ReactiveKernels.plan(spec.graph; have, want)
-    field(v) = get(names, _field_id(spec,v), v.name)
+function _attach_kernel!(ctx, @nospecialize(spec::ReactiveKernels.KernelSpec), @nospecialize(bindings::NamedTuple);
+        requested=getfield(spec,:port_order), names=_phase_names(spec))
+    graph, ports, order = getfield(spec,:graph), getfield(spec,:ports), getfield(spec,:port_order)
+    have = [ports[n] for n in getfield(spec,:have_names)]
+    want = [ports[n] for n in order if n in requested]
+    plan = ReactiveKernels.plan(graph; have, want)
+    id(v) = ReactiveKernels.canon_id(graph, v.id)
+    field(v) = get(names, id(v), v.name)
     for recipe in plan.recipes
         inputs = map(field, recipe.inputs)
         outputs = map(field, recipe.outputs)
@@ -124,7 +140,7 @@ function _attach_kernel!(ctx, spec::ReactiveKernels.KernelSpec, bindings;
             ReactiveKernels.kernel_sourceop_form(recipe.op) === :portcall
         if portcall
             port = first(inputs)
-            haskey(bindings, port) || throw(ArgumentError("supply a binding for callable field $port"))
+            isdefined(bindings, port) || throw(ArgumentError("supply a binding for callable field $port"))
             _attach_field_call!(ctx, recipe, inputs, dest, bindings)
         else
             kernel = _field_recipe(recipe)
@@ -137,9 +153,9 @@ function _attach_kernel!(ctx, spec::ReactiveKernels.KernelSpec, bindings;
         if joint
             # Store a joint result once. Publish only the fields this recipe
             # owns: another selected producer may return a collateral output.
-            _layout_rule!(identity, ctx, (dest,), outputs)
+            _layout_rule!(_layout_tuple, ctx, (dest,), outputs)
             for (i,v) in enumerate(recipe.outputs)
-                get(plan.producer, _field_id(spec,v), nothing) === recipe || continue
+                get(plan.producer, id(v), nothing) === recipe || continue
                 @kernel projection(x) = begin
                     result = x[i]
                 end
@@ -148,11 +164,11 @@ function _attach_kernel!(ctx, spec::ReactiveKernels.KernelSpec, bindings;
             end
         end
     end
-    for name in spec.port_order
+    for name in order
         name in requested || continue
-        canonical = field(spec.ports[name])
+        canonical = field(ports[name])
         canonical === name && continue
-        haskey(bindings, canonical) && continue
+        isdefined(bindings, canonical) && continue
         _source_recipe(ctx, true, name, PureKernel(_phase_identity; have=(:x,), want=:value), (canonical,))
         _layout_rule!(only, ctx, (name,), (canonical,))
     end

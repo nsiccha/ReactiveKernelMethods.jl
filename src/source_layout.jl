@@ -1,10 +1,13 @@
 # These rules propagate exemplars. They inspect array axes, tuple fields and
 # Julia's inferred scalar result types, without evaluating an authored recipe.
+# A rule takes its operand exemplars as one `Vector{Any}`, and these functions
+# read exemplars as `@nospecialize`: one compiled copy serves every layout.
 struct _LayoutRule
     inputs::Tuple
     outputs::Tuple
     infer::Function
 end
+_layout_tuple(args) = Tuple(args)
 
 struct _SourceLayouts
     values::Dict{Symbol,Any}
@@ -21,17 +24,31 @@ _port_types(p::_SourcePorts) = NamedTuple{p.ports}(map(n -> p.types[n], p.names)
 
 struct _UnknownLayout end
 const _unknown_layout = _UnknownLayout()
-_layout_known(x) = x !== _unknown_layout
-_layout_known(x::Union{Tuple,NamedTuple}) = all(_layout_known, x)
+function _layout_known(@nospecialize(x))
+    x isa Union{Tuple,NamedTuple} || return x !== _unknown_layout
+    for i in 1:nfields(x)
+        _layout_known(getfield(x,i)) || return false
+    end
+    true
+end
 
-_same_layout(a, b) = typeof(a) === typeof(b)
-_same_layout(a::AbstractArray, b::AbstractArray) = eltype(a) === eltype(b) && axes(a) == axes(b)
-_same_layout(a::LinearAlgebra.Cholesky, b::LinearAlgebra.Cholesky) =
-    typeof(a) === typeof(b) && axes(a.factors) == axes(b.factors) && a.uplo == b.uplo
-_same_layout(a::Tuple, b::Tuple) = length(a) == length(b) && all(_same_layout(x,y) for (x,y) in zip(a,b))
-_same_layout(a::NamedTuple, b::NamedTuple) = keys(a) == keys(b) && _same_layout(values(a), values(b))
+function _same_layout(@nospecialize(a), @nospecialize(b))
+    if a isa AbstractArray && b isa AbstractArray
+        return eltype(a) === eltype(b) && axes(a) == axes(b)
+    elseif a isa LinearAlgebra.Cholesky && b isa LinearAlgebra.Cholesky
+        return typeof(a) === typeof(b) && axes(a.factors) == axes(b.factors) && a.uplo == b.uplo
+    elseif (a isa Tuple && b isa Tuple) || (a isa NamedTuple && b isa NamedTuple)
+        nfields(a) == nfields(b) || return false
+        a isa NamedTuple && fieldnames(typeof(a)) != fieldnames(typeof(b)) && return false
+        for i in 1:nfields(a)
+            _same_layout(getfield(a,i), getfield(b,i)) || return false
+        end
+        return true
+    end
+    typeof(a) === typeof(b)
+end
 
-function _record_layout!(s, name, value)
+function _record_layout!(s, name::Symbol, @nospecialize(value))
     layouts = s.layouts.values
     if haskey(layouts, name)
         _same_layout(layouts[name], value) || throw(ArgumentError(
@@ -43,7 +60,7 @@ function _record_layout!(s, name, value)
     true
 end
 
-function _layout_rule!(infer, s, outputs, inputs)
+Base.@nospecializeinfer function _layout_rule!(@nospecialize(infer), s, @nospecialize(outputs::Tuple), @nospecialize(inputs::Tuple))
     isnothing(s.layouts) || push!(s.layouts.rules, _LayoutRule(inputs, outputs, infer))
     nothing
 end
@@ -66,7 +83,7 @@ function _resolve_layouts!(s)
     end
     while !isempty(ready)
         rule = layouts.rules[pop!(ready)]
-        result = rule.infer(map(n -> layouts.values[n], rule.inputs))
+        result = rule.infer(Any[layouts.values[n] for n in rule.inputs])
         result === _unknown_layout && continue
         values = length(rule.outputs) == 1 ? (result,) : result
         values isa Tuple && length(values) == length(rule.outputs) ||
@@ -104,17 +121,9 @@ const _layout_scalar_ops = (:+, :-, :*, :/, :^, :÷, :%, :&, :|, :!, :<, :<=, :>
     :(==), :(!=), :abs, :abs2, :sqrt, :exp, :expm1, :log, :log1p, :min, :max, :clamp,
     :zero, :one, :oftype, :sign, :iszero, :isone, :isodd, :iseven, :isfinite, :isnan,
     :sin, :cos, :tanh, :div, :mod, :ifelse)
-_layout_eltype(x::AbstractArray) = eltype(x)
-_layout_eltype(x) = typeof(x)
-function _numeric_example(f, args, ax=nothing)
-    ts = map(_layout_eltype,args)
-    all(t -> t <: Number, ts) || return _unknown_layout
-    T = Base.promote_op(f, ts...)
-    isconcretetype(T) && isbitstype(T) && T <: Number || return _unknown_layout
-    isnothing(ax) ? zero(T) : _array_example(T,ax,args)
-end
+_layout_eltype(@nospecialize(x)) = x isa AbstractArray ? eltype(x) : typeof(x)
 
-function _product_example(a, b)
+function _product_example(@nospecialize(a), @nospecialize(b))
     a isa AbstractMatrix && b isa Union{AbstractMatrix,AbstractVector} || return _unknown_layout
     axes(a,2) == axes(b,1) || throw(DimensionMismatch("sampler matrix product contracted axes"))
     ax = b isa AbstractVector ? (axes(a,1),) : (axes(a,1), axes(b,2))
@@ -134,7 +143,7 @@ function _layout_pure_scalar(@nospecialize(f), op, ts)
     nothing
 end
 
-function _layout_call(author, op, args, broadcasted)
+function _layout_call(author, op, args::Vector{Any}, broadcasted)
     fn = if isdefined(author, op) && isconst(author, op)
         getglobal(author, op)
     elseif op in (:dot, :cholesky, :logdet, :Symmetric, :transpose, :adjoint, :diag, :norm) && isdefined(LinearAlgebra, op)
@@ -204,12 +213,13 @@ function _layout_call(author, op, args, broadcasted)
         return args[2]
     end
     arrays = filter(a -> a isa AbstractArray, args)
-    ts = map(_layout_eltype, args)
+    ts = Any[_layout_eltype(a) for a in args]
     T = _layout_pure_scalar(fn, op, ts)
     isnothing(T) && return _unknown_layout
     isempty(arrays) && return zero(T)
     if broadcasted
-        return _array_example(T, Base.Broadcast.combine_axes(args...), args)
+        # Every other operand is a number, which has no axes to combine.
+        return _array_example(T, Base.Broadcast.combine_axes(arrays...), args)
     elseif fn === (*) && length(arrays) == 2 && length(args) == 2
         return _product_example(args...)
     elseif fn in ((+),(-)) && length(arrays) == length(args)
@@ -222,7 +232,7 @@ function _layout_call(author, op, args, broadcasted)
     _unknown_layout
 end
 
-function _layout_expr(x, env, author)
+function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
     x isa Number && return x
     x isa QuoteNode && return x.value
     x isa GlobalRef && return getglobal(x.mod, x.name)
@@ -235,7 +245,7 @@ function _layout_expr(x, env, author)
         a = _layout_expr(first(x.args),env,author)
         idx = x.args[2:end]
         if a isa Union{Tuple,NamedTuple} && length(idx) == 1 && only(idx) isa Int
-            return a[only(idx)]
+            return getfield(a, only(idx)::Int)
         elseif a isa AbstractArray && (length(idx) == 1 || length(idx) == ndims(a)) &&
                 all(i -> _layout_expr(i,env,author) isa Integer, idx)
             T = eltype(a)
@@ -245,9 +255,9 @@ function _layout_expr(x, env, author)
     elseif x.head === :. && last(x.args) isa QuoteNode
         a = _layout_expr(first(x.args),env,author)
         key = last(x.args).value
-        return a isa NamedTuple && haskey(a,key) ? a[key] : _unknown_layout
+        return a isa NamedTuple && key in fieldnames(typeof(a)) ? getfield(a, key) : _unknown_layout
     elseif x.head === :tuple
-        return Tuple(_layout_expr(y,env,author) for y in x.args)
+        return Tuple(Any[_layout_expr(y,env,author) for y in x.args])
     end
     dotted = x.head === :. && Meta.isexpr(last(x.args),:tuple)
     (x.head === :call || dotted) || return _unknown_layout
@@ -283,7 +293,7 @@ function _layout_expr(x, env, author)
             end
         end
     end
-    args = Tuple(_layout_expr(a,env,author) for a in operands)
+    args = Any[_layout_expr(a,env,author) for a in operands]
     all(_layout_known,args) || return _unknown_layout
     if startswith(String(f),".")
         f = Symbol(chop(String(f);head=1,tail=0))

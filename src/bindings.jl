@@ -1,3 +1,21 @@
+# The builder is ordinary Julia code that handles values and kernels of as many
+# types as the method has kernels. Compiled once per type, it took a hundred
+# times its own work in a fresh process (snag prepare-julia-re-708d9545), so a
+# builder function takes such a value as `@nospecialize` and never lets its type
+# into another signature: no closure captures it, no tuple or dictionary key
+# holds it (`_JuliaKey`), and `getfield` reads it. Names are walked as vectors
+# (`_julia_names`), because a tuple's type holds its length. The equations
+# `@kernel` emits hold their kernels as constants, so the functions they call
+# are `Base.@nospecializeinfer` as well: inference would repeat itself per kernel.
+Base.@nospecializeinfer function _julia_names(@nospecialize(names::Tuple))
+    n = nfields(names)
+    out = Vector{Symbol}(undef, n)
+    for i in 1:n
+        out[i] = getfield(names, i)::Symbol
+    end
+    out
+end
+
 """
     NativeBinding(f; into! = nothing, prepare_into = nothing, reuse_first = false)
 
@@ -67,9 +85,25 @@ struct PureKernel{S, P}
     have::Tuple
     want
     types
+    # One constructor for every specification and prepared kernel.
+    PureKernel(@nospecialize(spec), @nospecialize(prepared), @nospecialize(have::Tuple), @nospecialize(want),
+            @nospecialize(types)) =
+        new{typeof(spec),typeof(prepared)}(spec, prepared, have, want, types)
 end
-PureKernel(spec; have, want, types=nothing) = PureKernel(spec,
-    prepare(spec; have=have, want=want), Tuple(have), want, types)
+PureKernel(@nospecialize(spec); have, want, types=nothing) = _pure_kernel(spec, Tuple(have), want, types)
+Base.@nospecializeinfer function _pure_kernel(@nospecialize(spec), @nospecialize(have::Tuple), @nospecialize(want), @nospecialize(types))
+    # `prepare(spec; have, want)` of a flat boundary, whose plan has one type
+    # for every specification. Other boundaries take the general method.
+    flat = want isa Symbol ? Symbol[want] : _symbol_names(want)
+    prepared = if isnothing(flat) || isnothing(_symbol_names(have)) || !(spec isa ReactiveKernels.KernelSpec)
+        prepare(spec; have, want)
+    else
+        prepare(ReactiveKernels.plan(spec; have=_julia_names(have), want=flat))
+    end
+    PureKernel(spec, prepared, have, want, types)
+end
+_symbol_names(@nospecialize(names)) =
+    names isa Tuple && all(n -> n isa Symbol, Any[names...]) ? _julia_names(names) : nothing
 invoke_kernel(k::PureKernel, args...) = k.prepared(args...)
 
 """

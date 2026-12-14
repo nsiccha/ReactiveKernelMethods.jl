@@ -17,11 +17,18 @@ const _julia_scalar_functions = ( +, -, *, /, ^, ÷, %, &, |, !, <, <=, >, >=, =
     abs, abs2, sqrt, exp, expm1, log, log1p, min, max, clamp, zero, one, oftype,
     sign, iszero, isone, isodd, iseven, isfinite, isnan, sin, cos, tanh, div, mod, ifelse )
 
-_julia_supported_product(x::Union{Tuple,NamedTuple}) =
-    !isempty(x) && all(v -> v isa _JuliaReal || v isa Array{<:_JuliaReal} || _julia_supported_product(v), x)
-_julia_supported_product(_) = false
+_julia_supported_value(@nospecialize(v)) =
+    v isa _JuliaReal || v isa Array{<:_JuliaReal} || _julia_supported_product(v)
+function _julia_supported_fields(@nospecialize(x::Union{Tuple,NamedTuple}))
+    for i in 1:nfields(x)
+        _julia_supported_value(getfield(x,i)) || return false
+    end
+    true
+end
+_julia_supported_product(@nospecialize(x)) =
+    x isa Union{Tuple,NamedTuple} && nfields(x) > 0 && _julia_supported_fields(x)
 
-function _julia_math_input(name,value)
+function _julia_math_input(@nospecialize(name),@nospecialize(value))
     value isa _JuliaReal && return _JuliaMathTerm(name,typeof(value),nothing,:scalar,false,value)
     value isa Array{<:_JuliaReal} && return _JuliaMathTerm(name,eltype(value),axes(value),:array,false,value)
     _julia_supported_product(value) && return _JuliaMathTerm(name,typeof(value),nothing,:product,false,value)
@@ -34,7 +41,7 @@ function _julia_math_function(x,@nospecialize(k))
     elseif x isa Symbol && isdefined(Base,x)
         return getglobal(Base,x)
     elseif Meta.isexpr(x,:ref,2) && x.args[1] === :__callables__ && x.args[2] isa Int
-        return k.callables[x.args[2]]
+        return getfield(getfield(k,:callables)::Tuple,x.args[2])
     end
     nothing
 end
@@ -68,10 +75,10 @@ function _julia_project_term(base::_JuliaMathTerm, key)
     base.kind === :product || return nothing
     proto = base.prototype
     if key isa Int
-        1 <= key <= length(proto) || return nothing
-        val = proto[key]
+        1 <= key <= nfields(proto) || return nothing
+        val = getfield(proto, key)
         expr = :($(base.expression)[$key])
-    elseif key isa Symbol && proto isa NamedTuple && haskey(proto, key)
+    elseif key isa Symbol && proto isa NamedTuple && key in fieldnames(typeof(proto))
         val = getfield(proto, key)
         expr = :($(base.expression).$key)
     else
@@ -85,7 +92,7 @@ function _julia_math_operation(p,@nospecialize(f),args,broadcasted)
     any(isnothing,args) && return nothing
     if !broadcasted && length(args) == 1 && args[1].kind === :product
         f === Base.first && return _julia_project_term(args[1], 1)
-        f === Base.last && return _julia_project_term(args[1], length(args[1].prototype))
+        f === Base.last && return _julia_project_term(args[1], nfields(args[1].prototype))
     elseif !broadcasted && length(args) == 2 && args[1].kind === :product &&
             (f === Base.getindex || f === Base.getfield) && args[2].expression isa Union{Int,Symbol}
         return _julia_project_term(args[1], args[2].expression)
@@ -136,19 +143,17 @@ function _julia_math_operation(p,@nospecialize(f),args,broadcasted)
     _JuliaMathTerm(dotted,T,ax,:broadcast,!total || any(a -> a.fallible_broadcast,args))
 end
 
-_julia_supported_captures(c::NamedTuple) =
-    all(v -> v isa _JuliaReal || v isa Array{<:_JuliaReal} || _julia_supported_product(v), values(c))
-
 function _julia_unwrap_source(@nospecialize(callable))
     src = if callable isa ReactiveKernels._KernelSource
         callable
     elseif callable isa ReactiveKernels._KernelSplit && callable.call isa ReactiveKernels._KernelSource
-        callable.call
+        getfield(callable, :call)
     else
         return nothing
     end
-    _julia_supported_captures(src.captures) || return nothing
-    ast = RuntimeGeneratedFunctions.get_expression(src.companion)
+    captures = getfield(src, :captures)::NamedTuple
+    _julia_supported_fields(captures) || return nothing
+    ast = RuntimeGeneratedFunctions.get_expression(getfield(src, :companion))
     Meta.isexpr(ast, :(->), 2) || return nothing
     sig, body = ast.args
     params = Meta.isexpr(sig, :tuple) ? sig.args : [sig]
@@ -161,7 +166,7 @@ function _julia_unwrap_source(@nospecialize(callable))
         sym isa Symbol || return nothing
         push!(formals, sym)
     end
-    cap_sym, src.captures, formals, body
+    cap_sym, captures, formals, body
 end
 
 function _julia_is_colon(x, @nospecialize(k))
@@ -173,7 +178,15 @@ function _julia_clean_stmts(args)
     [s for s in args if !(s isa LineNumberNode || Meta.isexpr(s, :meta))]
 end
 
-function _julia_math_term(p,@nospecialize(k),x,env,temporaries,used)
+function _julia_math_terms(p,@nospecialize(k),xs,env,temporaries,used)
+    terms = Union{Nothing,_JuliaMathTerm}[]
+    for x in xs
+        push!(terms, _julia_math_term(p,k,x,env,temporaries,used))
+    end
+    terms
+end
+
+function _julia_math_term(p,@nospecialize(k),@nospecialize(x),env,temporaries,used)
     x isa _JuliaReal && return _julia_math_input(x,x)
     x isa QuoteNode && x.value isa Symbol && return _JuliaMathTerm(x.value,Symbol,nothing,:symbol)
     if x isa GlobalRef && isdefined(x.mod,x.name) && isconst(x.mod,x.name)
@@ -271,7 +284,9 @@ function _julia_math_term(p,@nospecialize(k),x,env,temporaries,used)
             !isnothing(a) && !isnothing(idx) && a.kind === :array && idx.kind === :array || return nothing
             nd = length(a.axes)
             nd >= 1 && length(operands) == nd + 3 && length(idx.axes) == 1 && idx.element <: Integer || return nothing
-            all(c -> _julia_is_colon(c, k), operands[4:end-1]) || return nothing
+            for c in operands[4:end-1]
+                _julia_is_colon(c, k) || return nothing
+            end
             out_ax = (Base.front(a.axes)..., idx.axes[1])
             return _JuliaMathTerm((a.expression, idx.expression), a.element, out_ax, :gather_last)
         end
@@ -287,18 +302,20 @@ function _julia_math_term(p,@nospecialize(k),x,env,temporaries,used)
     if !isnothing(unwrapped)
         cap_sym, cap_val, sub_formals, sub_body = unwrapped
         # Captures must not embed array constants into the driver AST; only scalar/index captures inline.
-        all(v -> v isa _JuliaReal, values(cap_val)) || return nothing
+        for i in 1:nfields(cap_val)
+            getfield(cap_val,i) isa _JuliaReal || return nothing
+        end
         length(sub_formals) == length(operands) || return nothing
-        args = map(a -> _julia_math_term(p,k,a,env,temporaries,used), operands)
+        args = _julia_math_terms(p,k,operands,env,temporaries,used)
         any(a -> isnothing(a) || a.kind in (:materialize, :matmul, :gather_last), args) && return nothing
         sub_env = Dict{Symbol,_JuliaMathTerm}(zip(sub_formals, args))
-        if !isempty(cap_val)
+        if nfields(cap_val) > 0
             sub_env[cap_sym] = _JuliaMathTerm(cap_sym, typeof(cap_val), nothing, :product, false, cap_val)
         end
         return _julia_math_term(p, k, sub_body, sub_env, Set{Symbol}(), Set{Symbol}())
     end
     f isa Function || return nothing
-    args = map(a -> _julia_math_term(p,k,a,env,temporaries,used),operands)
+    args = _julia_math_terms(p,k,operands,env,temporaries,used)
     # A materialized intermediate belongs to the RK workspace. Leaving this
     # cut intact avoids allocating it or changing its evaluation schedule.
     any(a -> !isnothing(a) && a.kind in (:materialize, :matmul, :gather_last),args) && return nothing
@@ -310,10 +327,10 @@ function _julia_math_wrap_lets(let_bindings, expr)
     Expr(:let, Expr(:block, let_bindings...), expr)
 end
 
-function _julia_math(p,@nospecialize(f),inputs,dest)
-    k = f isa ReactiveKernels._KernelSignatureCallable ? f.target : f
+function _julia_math(p,@nospecialize(f),inputs::Vector{Symbol},dest::Symbol)
+    k = f isa ReactiveKernels._KernelSignatureCallable ? getfield(f, :target) : f
     k isa ReactiveKernels.NonAllocatingKernel || return nothing
-    ast = ReactiveKernels.code_expr(k)
+    ast = getfield(k, :ast)::Expr
     Meta.isexpr(ast,:function,2) || return nothing
     signature,body = ast.args
     Meta.isexpr(signature,:tuple) && length(signature.args) == length(inputs)+4 || return nothing
@@ -326,9 +343,9 @@ function _julia_math(p,@nospecialize(f),inputs,dest)
         result, call = statements[1].args
         if result === only(statements[2].args) && Meta.isexpr(call,:call) && call.args[2:end] == formals
             op = _julia_math_function(first(call.args),k)
-            if op in (_svi_scatter_columns_impl, _svi_scatter_slices_impl, _svi_scatter_entries_impl) &&
-                    length(inputs) == 4 && p.prototypes[dest] isa Array
-                slots, rotations = _julia_writes!(p, (dest,), Base.tail(inputs))
+            if (op === _svi_scatter_columns_impl || op === _svi_scatter_slices_impl ||
+                    op === _svi_scatter_entries_impl) && length(inputs) == 4 && p.prototypes[dest] isa Array
+                slots, rotations = _julia_writes!(p, Symbol[dest], inputs[2:end])
                 field = _julia_value(p, dest)
                 call_expr = Expr(:call, :_julia_scatter_last!, only(slots), (_julia_value(p, n) for n in inputs)...)
                 return Expr(:block, :($field = $call_expr), rotations...)
@@ -338,8 +355,8 @@ function _julia_math(p,@nospecialize(f),inputs,dest)
                 if Base.isidentifier(String(name)) && isdefined(mod,name) && isconst(mod,name) && getglobal(mod,name) === op
                     fun = mod === (@__MODULE__) && name ∉ p.used ? name : GlobalRef(mod,name)
                     rhs = Expr(:call,fun,(_julia_value(p,n) for n in inputs)...)
-                    slots,rotations = _julia_writes!(p,(dest,),inputs)
-                    return _julia_publish(p,(dest,),rhs,slots,rotations)
+                    slots,rotations = _julia_writes!(p,Symbol[dest],inputs)
+                    return _julia_publish(p,Symbol[dest],rhs,slots,rotations)
                 end
             end
         end
@@ -398,8 +415,8 @@ function _julia_math(p,@nospecialize(f),inputs,dest)
             if term.kind === :scalar && typeof(output) === term.element
                 return :($field = $(_julia_math_wrap_lets(let_bindings, term.expression)))
             elseif term.kind === :array && output isa Array{term.element} && axes(output) == term.axes
-                slots, rotations = _julia_writes!(p, (dest,), inputs)
-                return _julia_math_wrap_lets(let_bindings, _julia_publish(p, (dest,), term.expression, slots, rotations))
+                slots, rotations = _julia_writes!(p, Symbol[dest], inputs)
+                return _julia_math_wrap_lets(let_bindings, _julia_publish(p, Symbol[dest], term.expression, slots, rotations))
             elseif (term.kind === :materialize || term.kind === :broadcast) && output isa Array{term.element} && axes(output) == term.axes
                 buffer = _julia_bank!(p,dest,false)
                 if term.fallible_broadcast
