@@ -834,19 +834,44 @@ end
 
 # Storage for each bank, chosen from how the finished driver uses it: an
 # output's own bank is its destination when `direct` names it, a bank that only
-# converts an entry argument holds storage only once one needs converting,
-# and every other bank owns an array of its prototype's layout.
-function _julia_bank_storage(p, data, direct)
+# converts an entry argument holds storage only once one needs converting, a
+# data input's bank owns its array (another dataset resizes it), and every
+# other bank takes an array of its prototype's layout that it shares with the
+# banks of names it does not interfere with (`julia_banks.jl`). The driver is
+# the same either way: it reads each bank by its own name.
+function _julia_bank_storage(p, data, direct, sharing::_BankInterference)
+    slots = sort!(collect(keys(p.locals)); by=k -> p.locals[k])
+    storage = Dict{Symbol,Any}()
+    shared = Symbol[]
+    for slot in slots
+        name, spare = p.banks[p.locals[slot]]
+        !spare && haskey(direct, name) && continue
+        proto = p.prototypes[name]
+        storage[slot] = if !(slot in p.written) && !(name in data)
+            _julia_lazy_bank(proto)
+        elseif name in data || name in sharing.pinned
+            _julia_buffer(proto)
+        else
+            push!(shared, slot)
+            nothing
+        end
+    end
+    pool = _BankPool(Dict{Any,Vector{Tuple{Any,Set{Symbol}}}}(), Set{Symbol}(), :_)
+    first_write(slot) = (n = first(p.banks[p.locals[slot]]); (get(sharing.order, n, typemax(Int)), p.locals[slot]))
+    for slot in sort!(shared; by=first_write)
+        pool.name = first(p.banks[p.locals[slot]])
+        pool.conflicts = _bank_conflicts(sharing, pool.name)
+        storage[slot] = _bank_pooled!(pool, p.prototypes[pool.name])
+    end
     names, values, loads = Symbol[], Any[], Expr[]
-    for slot in sort!(collect(keys(p.locals)); by=k -> p.locals[k])
+    for slot in slots
         name, spare = p.banks[p.locals[slot]]
         if !spare && haskey(direct, name)
             push!(loads, :(local $slot = out[$(direct[name])]))
             continue
         end
-        proto = p.prototypes[name]
         push!(names, slot)
-        push!(values, slot in p.written || name in data ? _julia_buffer(proto) : _julia_lazy_bank(proto))
+        push!(values, storage[slot])
         push!(loads, :(local $slot = ws.banks.$slot))
     end
     NamedTuple{Tuple(names)}(Tuple(values)), loads
@@ -953,7 +978,7 @@ function _prepare_julia(program::ResolvedMethod, prototypes::Dict{Symbol,Any}, g
         live_data = [_julia_value(p, n) for n in program.inputs if n in data && n in live_entry]
         push!(input_loads, :(local $(p.data_leaves) = _julia_data_leaves(($(live_data...),))))
     end
-    banks, loadbank = _julia_bank_storage(p, data, direct)
+    banks, loadbank = _julia_bank_storage(p, data, direct, _bank_interference(p.graph, program))
     validator = :(function (ws,out,args)
         length(args) == $(length(program.inputs)) || throw(ArgumentError("Julia transition input arity"))
         length(out) == $(length(results)) || throw(ArgumentError("Julia transition output arity"))
