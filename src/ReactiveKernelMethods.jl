@@ -60,11 +60,12 @@ include("program.jl")
 include("source_layout.jl")
 include("authoring.jl")
 include("resolved_program.jl")
+# Before julia.jl, whose plans keep the value flows it computes.
+include("resolve_liveness.jl")
 # Before julia.jl, whose bank storage takes its interference.
 include("julia_banks.jl")
 include("julia.jl")
 include("resolve_method.jl")
-include("resolve_liveness.jl")
 include("resolved_entry.jl")
 include("resolved_sharing.jl")
 include("resolved_kernel.jl")

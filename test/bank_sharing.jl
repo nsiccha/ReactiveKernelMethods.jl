@@ -114,6 +114,73 @@ end
     end
 end
 
+@kernel flip(a) = begin
+    r = reverse(a)
+end
+const FLIP = PureKernel(flip; have=(:a,), want=:r)
+@testset "an entry input updated from its argument needs no spare" begin
+    # `s = f(s)` reads the caller's argument, which no bank holds, so `s`'s
+    # bank takes the update. Once a write can have reached `s`, an update
+    # stages in the spare. (A pointwise kernel such as `TWICE` updates in place
+    # and needs no spare either way.)
+    double = box(:double, s -> 2s)
+    names = (:s, :n, :i, :flag, :y)
+    s = [1.0, -2.0, 3.0]
+    for kernel in (double, FLIP)
+        straight = R.ResolvedMethod(sources(names...), (:s,), (:s,), sequence(R.ResolvedCall((:s,), kernel, (:s,))))
+        ws = prepare_julia(straight, (; s))
+        @test !haskey(ws.banks, :s_spare)
+        out = (similar(s),)
+        @test transition!(ws, out, nothing, s) == run_resolved(straight, s) == (invoke_kernel(kernel, s),)
+        @test s == [1.0, -2.0, 3.0]
+        kernel === FLIP && @test warmbytes(ws, out, (s,)) == 0
+    end
+    # In a loop the second iteration reads the bank: the spare stays.
+    looped = R.ResolvedMethod(sources(names...), (:s, :n), (:s,), sequence(
+        R.ResolvedRepeat(:n, :i, sequence(R.ResolvedCall((:s,), double, (:s,))), (:s,))))
+    ws = prepare_julia(looped, (; s, n=0, i=0))
+    @test haskey(ws.banks, :s_spare)
+    out = (similar(s),)
+    for n in 0:3
+        @test transition!(ws, out, nothing, s, n) == run_resolved(looped, s, n) == (2.0^n .* s,)
+    end
+    # After a branch that may have written `s`, the next update stages; the
+    # branch's own update reads the argument.
+    branched = R.ResolvedMethod(sources(names...), (:s, :flag), (:s, :y), sequence(
+        R.ResolvedIf(:flag, sequence(R.ResolvedCall((:s,), double, (:s,))), sequence(), (:s,)),
+        R.ResolvedCall((:s,), double, (:s,)), call(:y, SHIFT, :s)))
+    ws = prepare_julia(branched, (; s, flag=true, y=s))
+    @test haskey(ws.banks, :s_spare)
+    out = (similar(s), similar(s))
+    for flag in (true, false)
+        @test transition!(ws, out, nothing, s, flag) == run_resolved(branched, s, flag)
+    end
+    @test s == [1.0, -2.0, 3.0]
+end
+
+# RK's prepared kernel reads its entry argument in its bank's array type.
+@kernel shifted(x::Vector{Float64}) = begin
+    y::Vector{Float64} = x .+ 1
+    return y
+end
+@testset "an argument converted for a kernel keeps apart from the bank its update writes" begin
+    step = PureKernel(shifted; have=(:x,), want=:y)
+    method = R.ResolvedMethod(sources(:x, :y), (:x,), (:x,), sequence(R.ResolvedCall((:x,), step, (:x,))))
+    x = [1.0, 2.0, 5.0]
+    ws = prepare_julia(method, (; x, y=x))
+    @test !haskey(ws.banks, :x_spare)
+    entry = only(b for b in ws.banks if b isa R._LazyBank)
+    out = (similar(x),)
+    reversed = view(x, lastindex(x):-1:firstindex(x))
+    for arg in (x, reversed)
+        # The interpreter's kernel accepts only the declared Vector.
+        @test transition!(ws, out, nothing, arg) == run_resolved(method, collect(arg)) == (arg .+ 1,)
+        @test warmbytes(ws, out, (arg,)) == 0
+    end
+    @test entry.value isa Vector{Float64} && entry.value !== ws.banks.x_buffer
+    @test x == [1.0, 2.0, 5.0]
+end
+
 # Random programs over vectors: calls through inlined arithmetic and through
 # black boxes, copies, branches, counted loops and self-updates. Each defines a
 # name before reading it on every path. The prepared driver must agree with the
