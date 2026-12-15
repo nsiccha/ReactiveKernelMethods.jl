@@ -2,11 +2,13 @@
 
 Usage: python3 -B test/warmuphmc_ode_bundle.py <directory written by test/warmuphmc_ode_bundle.jl>
 
-Loading a bundle switches JAX's 64-bit mode on (its ``method.py`` does), and
-until ReactiveKernels 0.1.367 an emitted Float32 ODE solve returned float64
-there, so the density failed with ``TypeError: cond branches must have equal
-output types``. The Float32 bundle's value and gradient at the start must be
-finite float32 and agree with the Float64 bundle's.
+A Float32 bundle keeps the caller's precision mode, and a Float64 bundle needs
+JAX's 64-bit mode, so this script switches that mode on itself, as a caller
+that loads both does. Until ReactiveKernels 0.1.367 an emitted Float32 ODE
+solve returned float64 in that mode, so the density failed with
+``TypeError: cond branches must have equal output types``. The Float32
+bundle's value and gradient at the start must be finite float32 and agree with
+the Float64 bundle's.
 Put RKM's ``python`` directory on PYTHONPATH.
 """
 import sys
@@ -18,6 +20,9 @@ import json
 from pathlib import Path
 
 import jax
+
+# The caller chooses the precision mode: 64-bit on, before any bundle loads.
+jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp
 import numpy as np
 
@@ -26,7 +31,7 @@ from rkm_bundle import WarmupHMCBundle
 
 def evaluate(directory):
     bundle = WarmupHMCBundle(directory, chains=2, init="start")
-    assert jax.config.jax_enable_x64, "a loaded bundle runs with 64-bit mode on"
+    assert jax.config.jax_enable_x64, "loading a bundle keeps the caller's 64-bit mode on"
     metadata = json.loads((Path(directory) / "export.json").read_text())
     prepared = bundle.prepare(metadata["inputs"])
     position = jnp.asarray(metadata["start"], dtype=bundle.dtype)
@@ -38,7 +43,8 @@ def evaluate(directory):
 
 
 root = Path(sys.argv[1])
-# Float32 first: a float64 export refuses to load before 64-bit mode is on.
+# Float32 first, so only the caller's 64-bit mode is on while it evaluates,
+# not anything a Float64 bundle's method.py sets when it loads.
 value32, gradient32 = evaluate(root / "Float32")
 value64, gradient64 = evaluate(root / "Float64")
 np.testing.assert_allclose(value32, value64, rtol=1e-4, atol=1e-4)
