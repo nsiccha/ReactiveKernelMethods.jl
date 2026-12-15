@@ -1,0 +1,250 @@
+module TestBankSharing
+
+# A prepared Julia method keeps the values of names whose lifetimes do not
+# overlap in one array (`src/julia_banks.jl`; snag prepared-transit-dd609b0c,
+# follow-up 1). Every result must still be the interpreter's.
+using Test, Random
+using ReactiveKernelMethods
+using ReactiveKernels: @kernel
+import ReactiveKernelMethods as R
+
+box(name, f) = BlackBoxKernel(name; native=NativeBinding(f), jax=JAXBinding("fixture", String(name)))
+sequence(xs...) = R.ResolvedSequence(xs...)
+sources(names...) = MethodGraph(Quantity[Quantity(s) for s in names])
+call(out, k, ins...) = R.ResolvedCall((out,), k, ins)
+function warmbytes(ws, out, args::T) where T
+    transition!(ws, out, nothing, args...)
+    @allocated transition!(ws, out, nothing, args...)
+end
+# The distinct arrays a workspace's banks hold.
+arrays(ws) = unique(objectid, [b for b in values(ws.banks) if b isa Array])
+bank(ws, name) = getproperty(ws.banks, Symbol(name, :_buffer))
+
+@kernel shift(a) = begin
+    r = a .+ 1.0
+end
+@kernel twice(a) = begin
+    r = a .* 2.0
+end
+@kernel mix(a, b) = begin
+    r = a .* 0.5 .+ b
+end
+const SHIFT = PureKernel(shift; have=(:a,), want=:r)
+const TWICE = PureKernel(twice; have=(:a,), want=:r)
+const MIX = PureKernel(mix; have=(:a, :b), want=:r)
+
+@testset "names whose values are never needed at once share one array" begin
+    # a = x .+ 1; b = 2a; c = b .+ 1; y = c .* 0.5 .+ x: `a` is dead once `b`
+    # is written and `b` once `c` is, so `c` takes `a`'s array and `y` `b`'s.
+    names = (:x, :a, :b, :c, :y)
+    method = R.ResolvedMethod(sources(names...), (:x,), (:y,), sequence(
+        call(:a, SHIFT, :x), call(:b, TWICE, :a), call(:c, SHIFT, :b), call(:y, MIX, :c, :x)))
+    x = collect(1.0:6.0)
+    ws = prepare_julia(method, (; x, a=x, b=x, c=x, y=x))
+    @test bank(ws, :a) === bank(ws, :c)
+    @test bank(ws, :b) === bank(ws, :y)
+    @test bank(ws, :a) !== bank(ws, :b)
+    @test length(arrays(ws)) == 2
+    out = (similar(x),)
+    @test transition!(ws, out, nothing, x) == run_resolved(method, x) == ((2 .* (x .+ 1) .+ 1) .* 0.5 .+ x,)
+    @test x == collect(1.0:6.0)
+    @test warmbytes(ws, out, (x,)) == 0
+    # A kernel may write its result while it reads its arguments, so a result
+    # never shares with what its own instruction reads.
+    for (instruction, read) in ((2, :a), (3, :b), (4, :c))
+        written = method.body.instructions[instruction].outputs[1]
+        @test bank(ws, written) !== bank(ws, read)
+    end
+end
+
+@testset "a value carried around a loop keeps its array through the body" begin
+    # `s` is read at the top of every iteration and written at its end; `t`
+    # lives only inside; `u` is dead before the loop starts.
+    names = (:x, :n, :i, :u, :s, :t, :y)
+    body = sequence(call(:t, TWICE, :s), call(:s, MIX, :t, :x))
+    method = R.ResolvedMethod(sources(names...), (:x, :n), (:s, :y), sequence(
+        call(:u, SHIFT, :x), call(:s, TWICE, :u),
+        R.ResolvedRepeat(:n, :i, body, (:s,)),
+        call(:y, SHIFT, :s)))
+    x = [0.5, -1.0, 2.0]
+    ws = prepare_julia(method, (; x, n=0, i=0, u=x, s=x, t=x, y=x))
+    @test bank(ws, :s) !== bank(ws, :t)
+    @test bank(ws, :u) !== bank(ws, :s)
+    @test bank(ws, :u) === bank(ws, :t)
+    out = (similar(x), similar(x))
+    for n in 0:3
+        @test transition!(ws, out, nothing, x, n) == run_resolved(method, x, n)
+        @test warmbytes(ws, out, (x, n)) == 0
+    end
+end
+
+@testset "the arms of a branch share what neither needs after it" begin
+    names = (:x, :flag, :p, :r, :q)
+    method = R.ResolvedMethod(sources(names...), (:x, :flag), (:q,), sequence(
+        R.ResolvedIf(:flag, sequence(call(:p, SHIFT, :x), call(:q, TWICE, :p)),
+            sequence(call(:r, TWICE, :x), call(:q, MIX, :r, :x)), (:q,))))
+    x = [1.0, 2.0]
+    ws = prepare_julia(method, (; x, flag=true, p=x, r=x, q=x))
+    @test bank(ws, :p) === bank(ws, :r)
+    @test bank(ws, :q) !== bank(ws, :p)
+    out = (similar(x),)
+    for flag in (true, false)
+        @test transition!(ws, out, nothing, x, flag) == run_resolved(method, x, flag)
+        @test warmbytes(ws, out, (x, flag)) == 0
+    end
+end
+
+@testset "a name updated from itself keeps its spare while it is live" begin
+    # `s = 2s` stages in the spare and swaps; the swapped pair stays `s`'s.
+    names = (:x, :n, :i, :s, :t, :y)
+    method = R.ResolvedMethod(sources(names...), (:x, :n), (:y,), sequence(
+        call(:s, SHIFT, :x),
+        R.ResolvedRepeat(:n, :i, sequence(R.ResolvedCall((:s,), box(:double, s -> 2s), (:s,))), (:s,)),
+        call(:t, SHIFT, :s), call(:y, MIX, :t, :x)))
+    x = [1.0, 3.0]
+    ws = prepare_julia(method, (; x, n=0, i=0, s=x, t=x, y=x))
+    s, spare = bank(ws, :s), ws.banks.s_spare
+    @test s !== spare
+    # `t` is written as `s` is read for the last time; `y` once `s` is dead.
+    @test bank(ws, :t) !== s && bank(ws, :t) !== spare
+    @test bank(ws, :y) === s || bank(ws, :y) === spare
+    out = (similar(x),)
+    for n in 0:3
+        @test transition!(ws, out, nothing, x, n) == run_resolved(method, x, n)
+    end
+end
+
+@kernel flip(a) = begin
+    r = reverse(a)
+end
+const FLIP = PureKernel(flip; have=(:a,), want=:r)
+@testset "an entry input updated from its argument needs no spare" begin
+    # `s = f(s)` reads the caller's argument, which no bank holds, so `s`'s
+    # bank takes the update. Once a write can have reached `s`, an update
+    # stages in the spare. (A pointwise kernel such as `TWICE` updates in place
+    # and needs no spare either way.)
+    double = box(:double, s -> 2s)
+    names = (:s, :n, :i, :flag, :y)
+    s = [1.0, -2.0, 3.0]
+    for kernel in (double, FLIP)
+        straight = R.ResolvedMethod(sources(names...), (:s,), (:s,), sequence(R.ResolvedCall((:s,), kernel, (:s,))))
+        ws = prepare_julia(straight, (; s))
+        @test !haskey(ws.banks, :s_spare)
+        out = (similar(s),)
+        @test transition!(ws, out, nothing, s) == run_resolved(straight, s) == (invoke_kernel(kernel, s),)
+        @test s == [1.0, -2.0, 3.0]
+        kernel === FLIP && @test warmbytes(ws, out, (s,)) == 0
+    end
+    # In a loop the second iteration reads the bank: the spare stays.
+    looped = R.ResolvedMethod(sources(names...), (:s, :n), (:s,), sequence(
+        R.ResolvedRepeat(:n, :i, sequence(R.ResolvedCall((:s,), double, (:s,))), (:s,))))
+    ws = prepare_julia(looped, (; s, n=0, i=0))
+    @test haskey(ws.banks, :s_spare)
+    out = (similar(s),)
+    for n in 0:3
+        @test transition!(ws, out, nothing, s, n) == run_resolved(looped, s, n) == (2.0^n .* s,)
+    end
+    # After a branch that may have written `s`, the next update stages; the
+    # branch's own update reads the argument.
+    branched = R.ResolvedMethod(sources(names...), (:s, :flag), (:s, :y), sequence(
+        R.ResolvedIf(:flag, sequence(R.ResolvedCall((:s,), double, (:s,))), sequence(), (:s,)),
+        R.ResolvedCall((:s,), double, (:s,)), call(:y, SHIFT, :s)))
+    ws = prepare_julia(branched, (; s, flag=true, y=s))
+    @test haskey(ws.banks, :s_spare)
+    out = (similar(s), similar(s))
+    for flag in (true, false)
+        @test transition!(ws, out, nothing, s, flag) == run_resolved(branched, s, flag)
+    end
+    @test s == [1.0, -2.0, 3.0]
+end
+
+# RK's prepared kernel reads its entry argument in its bank's array type.
+@kernel shifted(x::Vector{Float64}) = begin
+    y::Vector{Float64} = x .+ 1
+    return y
+end
+@testset "an argument converted for a kernel keeps apart from the bank its update writes" begin
+    step = PureKernel(shifted; have=(:x,), want=:y)
+    method = R.ResolvedMethod(sources(:x, :y), (:x,), (:x,), sequence(R.ResolvedCall((:x,), step, (:x,))))
+    x = [1.0, 2.0, 5.0]
+    ws = prepare_julia(method, (; x, y=x))
+    @test !haskey(ws.banks, :x_spare)
+    entry = only(b for b in ws.banks if b isa R._LazyBank)
+    out = (similar(x),)
+    reversed = view(x, lastindex(x):-1:firstindex(x))
+    for arg in (x, reversed)
+        # The interpreter's kernel accepts only the declared Vector.
+        @test transition!(ws, out, nothing, arg) == run_resolved(method, collect(arg)) == (arg .+ 1,)
+        @test warmbytes(ws, out, (arg,)) == 0
+    end
+    @test entry.value isa Vector{Float64} && entry.value !== ws.banks.x_buffer
+    @test x == [1.0, 2.0, 5.0]
+end
+
+# Random programs over vectors: calls through inlined arithmetic and through
+# black boxes, copies, branches, counted loops and self-updates. Each defines a
+# name before reading it on every path. The prepared driver must agree with the
+# interpreter on every input.
+const BOX_MIX = box(:boxmix, (a, b) -> a .* 0.25 .- b)
+const BOX_NEG = box(:boxneg, a -> 1.0 .- a)
+function random_program(rng, temporaries=8, depth=2)
+    vectors = Symbol[Symbol(:t, k) for k in 1:temporaries]
+    names = (:x1, :x2, :flag, :n, :i, vectors...)
+    pick(available) = rand(rng, collect(available))
+    function block(available::Set{Symbol}, level, length)
+        instructions = R.ResolvedInstruction[]
+        for _ in 1:length
+            r = rand(rng)
+            out = rand(rng, vectors)
+            if level < depth && r < 0.15
+                yes, ydef = block(copy(available), level + 1, rand(rng, 1:3))
+                no, ndef = block(copy(available), level + 1, rand(rng, 1:3))
+                push!(instructions, R.ResolvedIf(:flag, yes, no, Tuple(union(ydef, ndef))))
+                union!(available, intersect(ydef, ndef))
+            elseif level < depth && r < 0.3
+                body, _ = block(copy(available), level + 1, rand(rng, 1:3))
+                push!(instructions, R.ResolvedRepeat(:n, :i, body, ()))
+            elseif r < 0.45
+                push!(instructions, R.ResolvedPublish((out,), (pick(available),)))
+                push!(available, out)
+            elseif r < 0.55 && out in available
+                push!(instructions, R.ResolvedCall((out,), BOX_NEG, (out,)))
+            else
+                kernel = rand(rng, (SHIFT, TWICE, MIX, BOX_MIX, BOX_NEG))
+                arity = kernel === MIX || kernel === BOX_MIX ? 2 : 1
+                push!(instructions, R.ResolvedCall((out,), kernel, Tuple(pick(available) for _ in 1:arity)))
+                push!(available, out)
+            end
+        end
+        defined = Set{Symbol}(n for n in available if n in vectors)
+        R.ResolvedSequence(instructions), defined
+    end
+    available = Set{Symbol}((:x1, :x2))
+    body, _ = block(available, 0, rand(rng, 4:12))
+    readable = filter(n -> n in vectors, collect(available))
+    outputs = isempty(readable) ? (:x1,) : Tuple(unique(rand(rng, readable, rand(rng, 1:3))))
+    R.ResolvedMethod(sources(names...), (:x1, :x2, :flag, :n), outputs, body)
+end
+
+@testset "random programs agree with the interpreter" begin
+    rng = Xoshiro(20261215)
+    shared = 0
+    for trial in 1:150
+        method = random_program(rng)
+        x1, x2 = randn(rng, 4), randn(rng, 4)
+        protos = (; x1, x2, flag=true, n=0, i=0, (Symbol(:t, k) => x1 for k in 1:8)...)
+        ws = prepare_julia(method, protos)
+        banks = [b for b in values(ws.banks) if b isa Array]
+        shared += length(banks) - length(unique(objectid, banks))
+        for flag in (true, false), n in (0, 1, 3)
+            args = (copy(x1), copy(x2), flag, n)
+            out = map(_ -> similar(x1), method.outputs)
+            @test transition!(ws, out, nothing, args...) == run_resolved(method, args...)
+            @test args[1] == x1 && args[2] == x2
+        end
+    end
+    # The programs exercise sharing, not only the rule's refusals.
+    @test shared > 100
+end
+
+end

@@ -473,6 +473,13 @@ mutable struct _JuliaPlan
     data_leaves::Union{Symbol,Nothing}
     # Banks the driver writes; any other bank only converts an entry argument.
     written::Set{Symbol}
+    # The program's value flows, its entry inputs, the names a write may have
+    # reached at the instruction being emitted, and the entry inputs some
+    # instruction updates in their bank while still reading the argument.
+    flows::IdDict{ResolvedInstruction,_ValueFlow}
+    entry::Set{Symbol}
+    stored::Set{Symbol}
+    unstaged::Set{Symbol}
 end
 
 function _JuliaPlan(graph, prototypes, gradient)
@@ -487,7 +494,7 @@ function _JuliaPlan(graph, prototypes, gradient)
     end
     _JuliaPlan(graph,prototypes,gradient,Tuple{Symbol,Bool}[],Any[],Dict(),Dict(),Set{Symbol}(),Any[],
                names,used,Dict(),Symbol[],Dict(),_julia_fresh!(used,:iteration),_julia_fresh!(used,:count),nothing,
-               Set{Symbol}())
+               Set{Symbol}(),IdDict{ResolvedInstruction,_ValueFlow}(),Set{Symbol}(),Set{Symbol}(),Set{Symbol}())
 end
 
 _julia_value(p,name) = p.fields[name]
@@ -519,9 +526,21 @@ function _julia_example!(p, name::Symbol)
     nothing
 end
 
+# An entry argument a kernel reads converted, in a bank of its own: the name's
+# bank takes an update that still reads the argument (`p.unstaged`).
+function _julia_entry_bank!(p, name::Symbol)
+    entry = Symbol(name, "#entry")
+    p.prototypes[entry] = p.prototypes[name]
+    p.fields[entry] = _julia_fresh!(p.used, Symbol(p.fields[name], :_entry))
+    _julia_bank!(p, entry, false; write=false)
+end
+
 # A name's private bank never escapes as another name's value. This lets a
-# write reuse the bank unless the instruction also reads that name. In that
-# case stage in its spare and rotate after all old RHS values have been read.
+# write reuse the bank unless the instruction also reads that name's value from
+# it. In that case stage in its spare and rotate after all old RHS values have
+# been read. An entry input that no write can have reached is still the
+# caller's argument, which the entry checks keep apart from every bank and
+# destination: the bank takes its update directly.
 function _julia_writes!(p, outputs::Vector{Symbol}, inputs::Vector{Symbol})
     slots = Union{Symbol,Nothing}[]
     rotations = Expr[]
@@ -531,7 +550,10 @@ function _julia_writes!(p, outputs::Vector{Symbol}, inputs::Vector{Symbol})
             continue
         end
         bank = _julia_bank!(p, name, false)
-        if name in inputs
+        if name in inputs && name in p.entry && !(name in p.stored)
+            push!(p.unstaged, name)
+            push!(slots, bank)
+        elseif name in inputs
             spare = _julia_bank!(p, name, true)
             push!(slots, spare)
             push!(rotations, :(($bank, $spare) = ($spare, $bank)))
@@ -564,7 +586,7 @@ function _julia_publish(p, outputs::Vector{Symbol}, @nospecialize(result), slots
     Expr(:block,write,rotations...)
 end
 
-function _julia_code!(p, x::ResolvedPublish)
+function _julia_publish_code!(p, x::ResolvedPublish)
     length(x.destinations) == length(x.sources) || throw(DimensionMismatch("parallel publication"))
     if length(x.sources) == 1
         source = first(x.sources)::Symbol
@@ -701,54 +723,85 @@ function _julia_call!(p, @nospecialize(kernel), outputs::Vector{Symbol}, inputs:
     _julia_publish(p, outputs, result, slots, rotations)
 end
 
-_julia_code!(p, x::ResolvedCall) = _julia_call!(p, x.kernel, _julia_names(x.outputs), _julia_names(x.inputs))
-function _julia_code!(p, x::ResolvedCompute)
+# The code of one instruction. Afterwards its writes may hold their values in
+# their banks (`p.stored`), for the instructions emitted after it.
+function _julia_code!(p, x::ResolvedInstruction)
+    code = _julia_leaf_code!(p, x)
+    union!(p.stored, p.flows[x].writes)
+    code
+end
+_julia_leaf_code!(p, x::ResolvedCall) = _julia_call!(p, x.kernel, _julia_names(x.outputs), _julia_names(x.inputs))
+function _julia_leaf_code!(p, x::ResolvedCompute)
     q = p.graph.quantities[p.graph.index[x.quantity]]
     _julia_call!(p, q.kernel, Symbol[q.name], _julia_names(q.dependencies))
 end
+_julia_leaf_code!(p, x::ResolvedPublish) = _julia_publish_code!(p, x)
+_julia_leaf_code!(p, x::ResolvedConst) = :($(_julia_value(p, x.destination)) = $(x.value))
+_julia_leaf_code!(p, ::ResolvedPlaceholder) = nothing
 _julia_code!(p, x::ResolvedSequence) = Expr(:block, (_julia_code!(p, i) for i in x.instructions)...)
-_julia_code!(p, x::ResolvedConst) = :($(_julia_value(p, x.destination)) = $(x.value))
-_julia_code!(p, ::ResolvedPlaceholder) = nothing
+# One arm's code, emitted from the writes that reach the arm's start; returns
+# the code and the writes that may have reached its end.
+function _julia_arm!(p, x, before::Set{Symbol})
+    p.stored = copy(before)
+    code = _julia_code!(p, x)
+    code, p.stored
+end
 function _julia_code!(p, x::ResolvedIf)
-    Expr(:if, _julia_value(p, x.condition), _julia_code!(p, x.yes), _julia_code!(p, x.no))
+    before = p.stored
+    yes, after_yes = _julia_arm!(p, x.yes, before)
+    no, after_no = _julia_arm!(p, x.no, before)
+    p.stored = union(after_yes, after_no)
+    Expr(:if, _julia_value(p, x.condition), yes, no)
 end
 function _julia_index(p, name, value)
     isnothing(name) ? nothing : :($(_julia_value(p, name)) = $value)
 end
+# A loop body also runs after its own writes (the back edge).
 function _julia_code!(p, x::ResolvedRepeat)
     iteration = p.iteration
+    union!(p.stored, p.flows[x].writes)
+    body = _julia_code!(p, x.body)
     quote
         for $iteration in 1:_repeat_count($(_julia_value(p, x.count)))
             $(_julia_index(p, x.index, iteration))
-            $(_julia_code!(p, x.body))
+            $body
         end
     end
 end
 function _julia_code!(p, x::ResolvedPeelRepeat)
     count,iteration = p.repeat_bound,p.iteration
+    before = p.stored
+    empty, after_empty = _julia_arm!(p, x.empty, before)
+    first_code, _ = _julia_arm!(p, x.first, before)
+    union!(p.stored, p.flows[x.body].writes)
+    body = _julia_code!(p, x.body)
+    finish = _julia_code!(p, x.finish)
+    p.stored = union(p.stored, after_empty)
     quote
         let $count = _repeat_count($(_julia_value(p, x.count)))
             if iszero($count)
-                $(_julia_code!(p, x.empty))
+                $empty
             else
                 $(_julia_index(p, x.index, :(first(1:$count))))
-                $(_julia_code!(p, x.first))
+                $first_code
                 for $iteration in 2:$count
                     $(_julia_index(p, x.index, iteration))
-                    $(_julia_code!(p, x.body))
+                    $body
                 end
-                $(_julia_code!(p, x.finish))
+                $finish
             end
         end
     end
 end
 function _julia_code!(p, x::ResolvedWhile)
+    union!(p.stored, p.flows[x].writes)
     test = _julia_code!(p, x.test)
+    body = _julia_code!(p, x.body)
     quote
         while true
             $test
             $(_julia_value(p, x.condition)) || break
-            $(_julia_code!(p, x.body))
+            $body
         end
     end
 end
@@ -834,19 +887,44 @@ end
 
 # Storage for each bank, chosen from how the finished driver uses it: an
 # output's own bank is its destination when `direct` names it, a bank that only
-# converts an entry argument holds storage only once one needs converting,
-# and every other bank owns an array of its prototype's layout.
-function _julia_bank_storage(p, data, direct)
+# converts an entry argument holds storage only once one needs converting, a
+# data input's bank owns its array (another dataset resizes it), and every
+# other bank takes an array of its prototype's layout that it shares with the
+# banks of names it does not interfere with (`julia_banks.jl`). The driver is
+# the same either way: it reads each bank by its own name.
+function _julia_bank_storage(p, data, direct, sharing::_BankInterference)
+    slots = sort!(collect(keys(p.locals)); by=k -> p.locals[k])
+    storage = Dict{Symbol,Any}()
+    shared = Symbol[]
+    for slot in slots
+        name, spare = p.banks[p.locals[slot]]
+        !spare && haskey(direct, name) && continue
+        proto = p.prototypes[name]
+        storage[slot] = if !(slot in p.written) && !(name in data)
+            _julia_lazy_bank(proto)
+        elseif name in data || name in sharing.pinned
+            _julia_buffer(proto)
+        else
+            push!(shared, slot)
+            nothing
+        end
+    end
+    pool = _BankPool(Dict{Any,Vector{Tuple{Any,Set{Symbol}}}}(), Set{Symbol}(), :_)
+    first_write(slot) = (n = first(p.banks[p.locals[slot]]); (get(sharing.order, n, typemax(Int)), p.locals[slot]))
+    for slot in sort!(shared; by=first_write)
+        pool.name = first(p.banks[p.locals[slot]])
+        pool.conflicts = _bank_conflicts(sharing, pool.name)
+        storage[slot] = _bank_pooled!(pool, p.prototypes[pool.name])
+    end
     names, values, loads = Symbol[], Any[], Expr[]
-    for slot in sort!(collect(keys(p.locals)); by=k -> p.locals[k])
+    for slot in slots
         name, spare = p.banks[p.locals[slot]]
         if !spare && haskey(direct, name)
             push!(loads, :(local $slot = out[$(direct[name])]))
             continue
         end
-        proto = p.prototypes[name]
         push!(names, slot)
-        push!(values, slot in p.written || name in data ? _julia_buffer(proto) : _julia_lazy_bank(proto))
+        push!(values, storage[slot])
         push!(loads, :(local $slot = ws.banks.$slot))
     end
     NamedTuple{Tuple(names)}(Tuple(values)), loads
@@ -892,6 +970,8 @@ function _prepare_julia(program::ResolvedMethod, prototypes::Dict{Symbol,Any}, g
     end
     p = _JuliaPlan(_resolved_storage_graph(program),prototypes,gradient)
     isempty(data) || (p.data_leaves = _julia_fresh!(p.used, :data_leaves))
+    _flow!(p.flows, p.graph, program.body)
+    union!(p.entry, program.inputs)
     body = _julia_code!(p, program.body)
     written = Set{Symbol}()
     _julia_assigned!(written, written, body)
@@ -904,8 +984,7 @@ function _prepare_julia(program::ResolvedMethod, prototypes::Dict{Symbol,Any}, g
     sources = Expr[]
     destinations = Expr[]
     results = Symbol[]
-    entry_flow = _flow!(IdDict{ResolvedInstruction,_ValueFlow}(), p.graph, program.body)
-    live_entry = _live_in(entry_flow, Set{Symbol}(program.outputs))
+    live_entry = _live_in(p.flows[program.body], Set{Symbol}(program.outputs))
     # Explicit locals make a definition in a loop available on its exit.
     visible = Set(_julia_value(p,n) for n in program.inputs if n in live_entry)
     nested = Set{Symbol}()
@@ -923,7 +1002,7 @@ function _prepare_julia(program::ResolvedMethod, prototypes::Dict{Symbol,Any}, g
             if name in data && _julia_has_array(prototypes[name])
                 push!(input_loads, :($value = _julia_data_argument!($(_julia_bank!(p, name, false)), $arg)))
             elseif name in p.kernel_inputs
-                bank = _julia_bank!(p, name, false; write=false)
+                bank = name in p.unstaged ? _julia_entry_bank!(p, name) : _julia_bank!(p, name, false; write=false)
                 push!(input_loads, :($value = _julia_argument!($bank, $arg)))
             else
                 push!(input_loads, :($value = $arg))
@@ -953,7 +1032,7 @@ function _prepare_julia(program::ResolvedMethod, prototypes::Dict{Symbol,Any}, g
         live_data = [_julia_value(p, n) for n in program.inputs if n in data && n in live_entry]
         push!(input_loads, :(local $(p.data_leaves) = _julia_data_leaves(($(live_data...),))))
     end
-    banks, loadbank = _julia_bank_storage(p, data, direct)
+    banks, loadbank = _julia_bank_storage(p, data, direct, _bank_interference(p.graph, program))
     validator = :(function (ws,out,args)
         length(args) == $(length(program.inputs)) || throw(ArgumentError("Julia transition input arity"))
         length(out) == $(length(results)) || throw(ArgumentError("Julia transition output arity"))

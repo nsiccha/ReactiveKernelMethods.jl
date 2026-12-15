@@ -95,6 +95,37 @@ end
     @test_throws ArgumentError transition!(p.workspace, out, nothing, Tuple(r2)...)
 end
 
+# PreWarmupHMC 0.1.35's step updates the store from itself
+# (`KS = online_store_fill(KS, …)`).
+@traceable function store_fill(KS, x, slot)
+    out = copy(KS)
+    out[:, slot] .= x
+    out
+end
+@kernel fill_step!(s) = begin
+    s.q = s.q .* 0.5
+    s.KS = store_fill(s.KS, s.q, s.slot)
+    s.slot = s.slot + 1
+    s.W = s.shifted .* 0.5
+end
+@testset "a step that updates its store from the entry value writes it in its destination" begin
+    d, S, N = 4, 20_000, 6
+    q, KS, W = collect(1.0:d), zeros(d, S), zeros(d, N)
+    s = compile_state_transition(store_state, fill_step!, (; q, KS, slot=1, W); outputs=(:q, :KS, :slot, :W))
+    p = prepare_julia(s)
+    @test !haskey(p.workspace.banks, :KS_spare)
+    r1 = transition!(p)
+    @test r1 == run!(s)
+    @test r1.KS[:, 1] == q .* 0.5
+    r2 = transition!(p; r1...)
+    @test r2 == run!(s; r1...)
+    @test r1.KS === p.current[2] && r2.KS === p.previous[2]
+    @test KS == zeros(d, S)
+    # Entry default, two result buffers: three stores.
+    store = sizeof(KS)
+    @test Base.summarysize(p) < 3.5store
+end
+
 @kernel guard_state(x, limit, check) = begin
     ok = check(x, limit)
 end

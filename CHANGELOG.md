@@ -9,6 +9,22 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.72
+
+- A natively prepared method keeps fewer arrays. Two intermediate values of the
+  same array type and size now share one array when no point of the method
+  needs both, whether the method runs them in sequence, in the arms of a
+  branch or in a loop. Results are the same as before.
+- An entry input that a method updates from its own value, before anything
+  else writes it (`KS = fill_store(KS, x)`), is now computed directly in its
+  workspace array, or in the buffer a prepared sampler returns. Before, it was
+  computed in a second array of its size first.
+- PreWarmupHMC's online step (d = 220, 16 chains, 1,000 kept draws each)
+  held its store of kept draws four times and now holds it three times: the
+  entry example and the two result buffers. Its workspace arrays went from
+  34.2 to 4.9 MiB. Across its entries and their nested methods, the arrays
+  held went from 268.0 to 231.0 MiB.
+
 ## 0.1.71
 
 - A native transition no longer allocates to carry a record of 32 or more
