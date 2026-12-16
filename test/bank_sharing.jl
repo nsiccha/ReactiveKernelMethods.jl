@@ -181,6 +181,100 @@ end
     @test x == [1.0, 2.0, 5.0]
 end
 
+# An empty method can already have a wide live set. Include one big
+# publication, many stores whose values all survive, and a long chain
+# whose values die as soon as the next store has read them.
+function copies(shape, n)
+    v = [Symbol(:v, i) for i in 1:n]
+    inputs = shape in (:entry, :parallel) ? ntuple(i -> Symbol(:x, i), n) : (:x,)
+    outputs = shape === :entry ? inputs : shape === :chain ? (last(v),) : Tuple(v)
+    body = if shape === :entry
+        sequence()
+    elseif shape === :parallel
+        sequence(R.ResolvedPublish(outputs, inputs))
+    else
+        R.ResolvedSequence(R.ResolvedInstruction[R.ResolvedPublish((v[i],),
+            (shape === :chain && i > 1 ? v[i-1] : :x,)) for i in 1:n])
+    end
+    names = shape === :entry ? inputs : (inputs..., v...)
+    method = R.ResolvedMethod(sources(names...), inputs, outputs, body)
+    method, NamedTuple{names}(ntuple(i -> fill(Float64(i), 3), length(names)))
+end
+function entrybytes(ws, out, args)
+    @allocated transition!(ws, out, nothing; inputs=args)
+end
+function prepbytes(method, proto)
+    prepare_julia(method, proto)
+    @allocated prepare_julia(method, proto)
+end
+
+@testset "preparing $shape copies" for shape in (:entry, :parallel, :fanout, :chain)
+    # Eight times as many names. Leave room for dictionary growth and
+    # sorting, but not a table or generated check per pair (64 times).
+    small = prepbytes(copies(shape, 16)...)
+    large = prepbytes(copies(shape, 128)...)
+    @test large < 24small
+    method, proto = copies(shape, 40)
+    ws = prepare_julia(method, proto)
+    @test length(arrays(ws)) == (shape === :entry ? 0 : shape === :chain ? 2 : 40)
+    args = map(n -> proto[n], method.inputs)
+    out = map(n -> similar(proto[n]), method.outputs)
+    @test transition!(ws, out, nothing; inputs=args) == run_resolved(method, args...)
+    @test entrybytes(ws, out, args) == 0
+    if length(out) > 1
+        duplicate = Base.setindex(out, first(out), length(out))
+        @test_throws ArgumentError transition!(ws, duplicate, nothing; inputs=args)
+        aliases = Base.setindex(out, first(args), length(out))
+        @test_throws ArgumentError transition!(ws, aliases, nothing; inputs=args)
+        @test transition!(ws, out, nothing; inputs=args) == run_resolved(method, args...)
+    end
+end
+
+@testset "check overlapping array leaves before writing" begin
+    method = R.ResolvedMethod(sources(:x, :y), (:x, :y), (:x, :y), sequence())
+    x, y = [1., 2.], [3., 4.]
+    ws = prepare_julia(method, (; x, y))
+    parent = zeros(4)
+    left, right, middle = view(parent, 1:2), view(parent, 3:4), view(parent, 2:3)
+    @test_throws ArgumentError transition!(ws, (left, middle), nothing, x, y)
+    @test_throws ArgumentError transition!(ws, (x, right), nothing, middle, y)
+    @test_throws ArgumentError transition!(ws, (left, right), nothing, x, left)
+    @test parent == zeros(4)
+    @test transition!(ws, (left, right), nothing, x, y) == (x, y)
+    @test warmbytes(ws, (left, right), (x, y)) == 0
+    # Inputs can alias one another.
+    @test transition!(ws, (left, right), nothing, x, x) == (x, x)
+    a, b = Float64[], Float64[]
+    emptyws = prepare_julia(method, (; x=a, y=b))
+    if Base.mightalias(a, a)
+        @test_throws ArgumentError transition!(emptyws, (a, a), nothing, b, b)
+    else
+        @test transition!(emptyws, (a, a), nothing, b, b) == (b, b)
+    end
+end
+
+@testset "a value read only at the start of each iteration stays live until the back edge" begin
+    names = (:x, :s, :y, :t, :n, :i, :ok)
+    # The last static read of s comes before the write to t. The next
+    # iteration must see s unchanged, even if it is dead on loop exit.
+    iter = sequence(call(:y, SHIFT, :s), call(:t, TWICE, :x))
+    start = sequence(call(:s, SHIFT, :x), call(:y, SHIFT, :s))
+    test = sequence(call(:ok, box(:less, (<)), :i, :n))
+    step = call(:i, box(:inc, i -> i+1), :i)
+    programs = (sequence(start, R.ResolvedRepeat(:n, :i, iter, (:y,))),
+                sequence(R.ResolvedPeelRepeat(:n, :i, start, iter, (:y,), start, sequence(), (:y,))),
+                sequence(start, R.ResolvedWhile(test, :ok, sequence(iter, step), (:i, :y))))
+    x = [0.5, 2.0]
+    for program in programs
+        method = R.ResolvedMethod(sources(names...), (:x, :n, :i), (:y,), program)
+        ws = prepare_julia(method, (; x, n=0, i=0, ok=true, s=x, y=x, t=x))
+        @test bank(ws, :t) !== bank(ws, :s)
+        for n in (0, 1, 3)
+            @test transition!(ws, (similar(x),), nothing, x, n, 0) == run_resolved(method, x, n, 0)
+        end
+    end
+end
+
 # Random programs over vectors: calls through inlined arithmetic and through
 # black boxes, copies, branches, counted loops and self-updates. Each defines a
 # name before reading it on every path. The prepared driver must agree with the

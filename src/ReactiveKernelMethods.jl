@@ -62,7 +62,7 @@ include("authoring.jl")
 include("resolved_program.jl")
 # Before julia.jl, whose plans keep the value flows it computes.
 include("resolve_liveness.jl")
-# Before julia.jl, whose bank storage takes its interference.
+# The Julia planner assigns storage from each name's lifetime.
 include("julia_banks.jl")
 include("julia.jl")
 include("resolve_method.jl")
