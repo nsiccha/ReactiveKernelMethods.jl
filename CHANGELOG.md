@@ -9,6 +9,28 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.73
+
+- `run_fits(..., resume=True)` continues an interrupted `WarmupHMCBundle`
+  batch. Before, a lane batch that stopped before it finished could only be
+  rerun into a new output. Between rounds, the batch now commits a checkpoint
+  of every lane's state and of the scheduler: which chain each lane runs, the
+  queued chains, the quorum inputs, the chain reports and the trace references.
+  A resume continues from the last commit, and a stop loses only the rounds
+  since then. A batch that runs for hours can therefore run as a series of
+  shorter jobs into one output. On a CPU, the resumed batch writes the same
+  trace blocks and outcomes as an uninterrupted run.
+- The batch manifest keeps the latest checkpoint as `lane_state`, and its
+  `resumed_at_rounds` lists the round each resume continued from. Each commit
+  removes the previous checkpoint block, and the sampling commit removes the
+  last one. The run commits after a round once the time since the last commit
+  is at least 20 times what that commit took. A small state therefore commits
+  after every round, and checkpoints take at most about a twentieth of a run
+  with a large one.
+- An interrupted `ReplicaExchangeBundle` batch still cannot resume. It now
+  refuses with that reason, and a batch manifest that belongs to another run
+  is refused as a restart identity mismatch, as in other batches.
+
 ## 0.1.72
 
 - A natively prepared method keeps fewer arrays. Two intermediate values of the

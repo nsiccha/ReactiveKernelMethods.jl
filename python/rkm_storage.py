@@ -204,6 +204,16 @@ class Store:
         schema, arrays, _ = _schema(carry)
         return dict(block=self.write_arrays(arrays), schema=schema)
 
+    def discard(self, reference):
+        """Remove a standalone block that the committed manifest no longer references.
+
+        Call it only after that commit: a stop before the removal leaves an orphan.
+        """
+        name = reference["file"]
+        if "offset" in reference or name != f"{reference['sha256']}.npz" or Path(name).name != name:
+            raise ValueError("only a standalone block can be discarded")
+        (self.directory / name).unlink(missing_ok=True)
+
     def restore(self, checkpoint, template):
         self.require_raw()
         schema, _, structure = _schema(template)

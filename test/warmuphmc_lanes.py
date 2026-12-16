@@ -5,7 +5,9 @@ Usage: python test/warmuphmc_lanes.py <bundle from test/warmuphmc_bundle.jl> <ne
 
 Eight Gaussian fits with different scales, four chains each, run on 12 lanes:
 every fit must settle its quorum, chains must be refilled onto released lanes,
-and each fit's admitted draws must have the fit's scales.
+and each fit's admitted draws must have the fit's scales. Each batch is then run
+again into `<output>-resumed`, stopped after a third of its rounds and resumed:
+it must reproduce the uninterrupted batch exactly.
 """
 import sys
 
@@ -24,7 +26,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from rkm_bundle import FitJob, WarmupHMCBundle
-from rkm_fits import run_fits
+from rkm_fits import fit_ledger, run_fits
 from rkm_lanes import LaneExecutables
 from rkm_storage import Store
 
@@ -90,6 +92,66 @@ def check_round_storage():
                 store.write_round(blocks[1:])
         assert set(store.directory.iterdir()) == existing
         assert not store.manifest()["complete"]
+
+
+class Stop(Exception):
+    """Stands in for a stop (`kill`, a compute-token deadline) between two commits."""
+
+
+def check_resume(bundle, jobs, output, reference, **options):
+    """Stop the batch of `reference` after a third of its rounds, then resume it.
+
+    The stop comes after a round's traces are written and before the round
+    commits, so the resume must ignore those blocks and run the round again.
+    The resumed batch must reproduce every trace block (content-addressed, so
+    a reference names its bytes), every chain outcome and diagnostic, and the
+    round count, and must leave no lane checkpoint behind.
+    """
+    resumed = Path(f"{output}-resumed")
+    group = next(iter(fit_ledger(output)["attempts"].values()))["group"]
+    store = Store(resumed / group)
+    stop_at = max(1, reference["rounds"] // 3)
+    writes = 0
+    write_round = Store.write_round
+
+    def stopping(self, blocks):
+        nonlocal writes
+        references = write_round(self, blocks)
+        writes += 1
+        if writes == stop_at:
+            raise Stop(f"stopped after {writes} rounds with traces")
+        return references
+
+    with patch.object(Store, "write_round", stopping):
+        with np.testing.assert_raises(Stop):
+            run_fits(bundle, jobs, resumed, segment_draws=bundle.segment_length, **options)
+    attempts = fit_ledger(resumed)["attempts"]
+    assert all(a["status"] == "interrupted" for a in attempts.values()), attempts
+    saved = store.manifest()
+    state = saved["lane_state"]
+    assert 0 < state["rounds"] < reference["rounds"], (state["rounds"], reference["rounds"])
+    # Superseded checkpoints are removed after each commit.
+    assert {p.name for p in store.directory.glob("*.npz")} == {state["checkpoint"]["block"]["file"]}
+    committed = {ref["file"] for refs in state["traces"].values() for ref in refs}
+    assert committed < {p.name for p in store.directory.glob("*.npzpack")}, "no uncommitted round to repeat"
+
+    with np.testing.assert_raises(FileExistsError):
+        run_fits(bundle, jobs, resumed, segment_draws=bundle.segment_length, **options)
+    store.commit({k: v for k, v in saved.items() if k not in ("lane_state", "format")})
+    with np.testing.assert_raises_regex(NotImplementedError, "no lane checkpoint"):
+        run_fits(bundle, jobs, resumed, segment_draws=bundle.segment_length, resume=True, **options)
+    store.commit({k: v for k, v in saved.items() if k != "format"})
+
+    ledger = run_fits(bundle, jobs, resumed, segment_draws=bundle.segment_length, resume=True, **options)
+    final = store.manifest()
+    assert final["resumed_at_rounds"] == [state["rounds"]]
+    assert final["rounds"] == reference["rounds"], (final["rounds"], reference["rounds"])
+    assert "lane_state" not in final and not list(store.directory.glob("*.npz"))
+    for fit_id, fit in reference["fits"].items():
+        assert final["fits"][fit_id] == fit, fit_id
+        assert ledger["attempts"][fit_id] == fit_ledger(output)["attempts"][fit_id], fit_id
+    print(f"stopped after {writes} of {reference['rounds']} rounds, resumed from the commit after round "
+          f"{state['rounds']}: the resumed batch reproduced every trace block and outcome")
 
 
 def check_starts(bundle_dir, job):
@@ -175,6 +237,7 @@ def main(bundle_dir, output):
         assert pooled.shape[1] >= bundle.min_completed * 200
         assert np.all(np.abs(ratio - 1) < 0.25), ratio
     print("all fits settled with admitted draws of the right scale")
+    check_resume(bundle, jobs, output, manifest, batch_size=8, lanes=12)
 
 
 def centring(bundle, output):
@@ -212,6 +275,7 @@ def centring(bundle, output):
               np.round([o["step_size"] for o in started], 3))
     assert updates > 0, "no chain moved its centring"
     print(f"all fits settled; {updates} centring updates ran between rounds")
+    check_resume(bundle, jobs, output, manifest, batch_size=6, lanes=10)
 
 
 if __name__ == "__main__":

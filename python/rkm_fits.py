@@ -192,7 +192,10 @@ def run_fits(bundle, jobs, output, *, batch_size, segment_draws, resume=False, l
     A ``WarmupHMCBundle`` runs each batch's chains on ``lanes`` lanes (default:
     every chain of the batch at once), batched by gradient evaluation: a fit's
     lanes are released as soon as its quorum settles and refilled with queued
-    chains (``rkm_lanes``). Such a run cannot yet resume an interrupted batch.
+    chains (``rkm_lanes``). Between rounds it commits a checkpoint of every
+    lane's state and the scheduler's, so a resume continues an interrupted
+    batch from its last commit exactly; a stop loses the rounds since then.
+    A ``ReplicaExchangeBundle`` batch cannot yet resume once interrupted.
     For GPU replica exchange, ``lanes`` bounds physical concurrency. The group
     manifest's ``lane_plan`` records the chosen width and allocator budget.
     """
@@ -435,12 +438,15 @@ def _run_locked(bundle, jobs, root, batch_size, segment_draws, resume, lanes, fi
                 try:
                     if bundle.kind == "warmuphmc":
                         manifest = _run_group_lanes(bundle, batch, prepared, initials, store,
-                            identity_hash, segment_draws, lanes, group_progress)
+                            identity_hash, segment_draws, lanes, resume, group_progress)
                     else:
                         manifest = _run_group(bundle, batch, prepared, initials, store, identity_hash,
                                               signature, segment_draws, resume, group_progress)
                     manifest.update(sampled=True, rhat_threshold=bundle.settings["rhat_threshold"])
+                    lane_state = manifest.pop("lane_state", None)
                     store.commit(manifest)
+                    if lane_state:
+                        store.discard(lane_state["checkpoint"]["block"])
                 except BaseException as error:
                     for fit_id in ids:
                         attempts[fit_id] = dict(status="interrupted", group=group_id,
@@ -561,28 +567,51 @@ def _run_group(bundle, jobs, prepared, initials, store, identity_hash, signature
     return manifest
 
 
-def _run_group_lanes(bundle, jobs, prepared, initials, store, identity_hash, segment_draws, lanes, progress):
-    """One batch of a warmuphmc bundle on its lanes (``rkm_lanes.run_lanes``)."""
+def _run_group_lanes(bundle, jobs, prepared, initials, store, identity_hash, segment_draws, lanes,
+                     resume, progress):
+    """One batch of a warmuphmc bundle on its lanes (``rkm_lanes.run_lanes``).
+
+    The batch manifest's ``lane_state`` is the scheduler's latest checkpoint,
+    from which a resume continues; the sampled commit drops it.
+    """
     from rkm_lanes import run_lanes
     from rkm_replica import ReplicaExchangeBundle
     ids = [j.fit_id for j in jobs]
-    if (store.directory / "manifest.json").exists():
-        saved = store.manifest()
-        if saved.get("complete") and saved["identity_hash"] == identity_hash and saved["ids"] == ids:
-            return saved
-        raise NotImplementedError("a lane-scheduled batch cannot resume yet; rerun it into a new output")
+    replica = isinstance(bundle, ReplicaExchangeBundle)
+    saved = store.manifest() if (store.directory / "manifest.json").exists() else None
+    if saved and (not resume or saved["identity_hash"] != identity_hash or saved["ids"] != ids):
+        raise ValueError("group restart identity mismatch")
+    if saved and saved.get("complete"):
+        return saved
+    if saved and "lane_state" not in saved:
+        raise NotImplementedError(
+            "this lane batch committed no lane checkpoint to resume from"
+            + (" (replica exchange does not checkpoint its lanes yet)" if replica else "")
+            + "; rerun it into a new output")
     keys = {j.fit_id: jnp.stack([fit_key(j.seed, j.fit_id, c, "method") for c in range(bundle.chains)])
             for j in jobs}
-    manifest = dict(identity_hash=identity_hash, ids=ids, coordinates=bundle.coordinates,
-                    coordinate_frame="model", complete=False, host=platform.node(), lanes=lanes)
-    store.commit(manifest)
+    if saved:
+        resumed = saved.get("resumed_at_rounds", []) + [saved["lane_state"]["rounds"]]
+        manifest = dict(saved, resumed_at_rounds=resumed)
+    else:
+        manifest = dict(identity_hash=identity_hash, ids=ids, coordinates=bundle.coordinates,
+                        coordinate_frame="model", complete=False, host=platform.node(), lanes=lanes)
+        store.commit(manifest)
     with tb.with_progress(progress, description="Warm-up and sampling rounds") as rounds:
         def on_round(n, settled, busy):
             tb.update_progress(rounds, f"round {n}: {int(settled.sum())} of {len(ids)} fits settled, "
                                        f"{int(busy.sum())} lanes busy")
         runner = getattr(bundle, "run_lanes", partial(run_lanes, bundle))
         options = {}
-        if isinstance(bundle, ReplicaExchangeBundle):
+        if not replica:
+            def on_commit(record):
+                previous = manifest.get("lane_state")
+                manifest["lane_state"] = record
+                store.commit(manifest)
+                if previous and previous["checkpoint"]["block"]["file"] != record["checkpoint"]["block"]["file"]:
+                    store.discard(previous["checkpoint"]["block"])
+            options.update(on_commit=on_commit, saved=saved and saved["lane_state"])
+        else:
             def on_plan(plan):
                 manifest["lane_plan"] = plan
                 store.commit(manifest)
