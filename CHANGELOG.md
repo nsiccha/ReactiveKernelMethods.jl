@@ -9,6 +9,16 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.74
+
+- `prepare_julia` tracks one interval per name and reuses arrays after
+  their last use. This avoids recording every pair of values that are live
+  together. Repeated writes to a name reserve its storage between the first
+  and last use, which can leave fewer opportunities to share an array.
+- For ordinary Julia arrays, a transition checks destination storage against
+  a set of storage identifiers. Views and custom arrays retain their own
+  `Base.mightalias` checks.
+
 ## 0.1.73
 
 - `run_fits(..., resume=True)` continues an interrupted `WarmupHMCBundle`

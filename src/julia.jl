@@ -544,16 +544,18 @@ end
 function _julia_writes!(p, outputs::Vector{Symbol}, inputs::Vector{Symbol})
     slots = Union{Symbol,Nothing}[]
     rotations = Expr[]
+    reads = length(outputs) == 1 ? inputs : Set(inputs)
     for name in outputs
         if !_julia_has_array(p.prototypes[name])
             push!(slots, nothing)
             continue
         end
         bank = _julia_bank!(p, name, false)
-        if name in inputs && name in p.entry && !(name in p.stored)
+        self = name in reads
+        if self && name in p.entry && !(name in p.stored)
             push!(p.unstaged, name)
             push!(slots, bank)
-        elseif name in inputs
+        elseif self
             spare = _julia_bank!(p, name, true)
             push!(slots, spare)
             push!(rotations, :(($bank, $spare) = ($spare, $bank)))
@@ -833,6 +835,43 @@ end
     Expr(:block,checks...,Expr(:tuple,results...))
 end
 
+# For Array, mightalias compares a single storage id. Test each destination
+# once against the other destinations, then probe that set for each input.
+# Asking about the array itself preserves Base's treatment of empty arrays
+# (which changed in Julia 1.11). Reuse the set, never the caller's arrays.
+_julia_alias_error() = throw(ArgumentError("Julia transition destinations must be disjoint from inputs and one another"))
+function _julia_disjoint!(seen, destinations::Tuple{Vararg{Array}}, inputs::Tuple{Vararg{Array}})
+    empty!(seen)
+    _julia_map(destinations) do a
+        if Base.mightalias(a, a)
+            id = only(Base.dataids(a))
+            id in seen && _julia_alias_error()
+            push!(seen, id)
+        end
+        nothing
+    end
+    _julia_map(inputs) do a
+        Base.mightalias(a, a) && only(Base.dataids(a)) in seen && _julia_alias_error()
+        nothing
+    end
+    nothing
+end
+
+# Views and custom arrays can specialize mightalias. Keep their exact
+# pairwise test, sharing the walk over the tuple across destinations.
+@generated function _julia_check_before(dest, arrays::Tuple, stop)
+    checks = [:($i < stop && Base.mightalias(dest, arrays[$i]) && _julia_alias_error())
+              for i in 1:fieldcount(arrays)]
+    Expr(:block, checks..., nothing)
+end
+@generated function _julia_disjoint!(seen, destinations::Tuple, inputs::Tuple)
+    checks = [quote
+        _julia_check_before(destinations[$i], inputs, $(fieldcount(inputs)+1))
+        _julia_check_before(destinations[$i], destinations, $i)
+    end for i in 1:fieldcount(destinations)]
+    Expr(:block, checks..., nothing)
+end
+
 # Flatten straight-line regions, preserving the scopes of loops and branches.
 function _julia_compact(x)
     x isa Expr || return x
@@ -875,8 +914,13 @@ function _julia_direct_outputs(program, prototypes, data, @nospecialize(destinat
     isnothing(destinations) && return direct
     length(destinations) == length(program.outputs) ||
         throw(ArgumentError("one example destination is needed per output"))
+    seen, repeated = Set{Symbol}(), Set{Symbol}()
+    for name in program.outputs
+        name in seen && push!(repeated, name)
+        push!(seen, name)
+    end
     for (i, name) in enumerate(program.outputs)
-        count(==(name), program.outputs) == 1 && name ∉ data || continue
+        name ∉ repeated && name ∉ data || continue
         proto = prototypes[name]
         _julia_has_array(proto) && typeof(getfield(destinations, i)) === Base.promote_op(_julia_buffer, typeof(proto)) ||
             continue
@@ -889,10 +933,10 @@ end
 # output's own bank is its destination when `direct` names it, a bank that only
 # converts an entry argument holds storage only once one needs converting, a
 # data input's bank owns its array (another dataset resizes it), and every
-# other bank takes an array of its prototype's layout that it shares with the
-# banks of names it does not interfere with (`julia_banks.jl`). The driver is
+# other bank can take a free array of its prototype's layout after its
+# previous user's last instruction (`julia_banks.jl`). The driver is
 # the same either way: it reads each bank by its own name.
-function _julia_bank_storage(p, data, direct, sharing::_BankInterference)
+function _julia_bank_storage(p, data, direct, spans::_BankSpans)
     slots = sort!(collect(keys(p.locals)); by=k -> p.locals[k])
     storage = Dict{Symbol,Any}()
     shared = Symbol[]
@@ -902,20 +946,14 @@ function _julia_bank_storage(p, data, direct, sharing::_BankInterference)
         proto = p.prototypes[name]
         storage[slot] = if !(slot in p.written) && !(name in data)
             _julia_lazy_bank(proto)
-        elseif name in data || name in sharing.pinned
+        elseif name in data || !haskey(spans, name)
             _julia_buffer(proto)
         else
             push!(shared, slot)
             nothing
         end
     end
-    pool = _BankPool(Dict{Any,Vector{Tuple{Any,Set{Symbol}}}}(), Set{Symbol}(), :_)
-    first_write(slot) = (n = first(p.banks[p.locals[slot]]); (get(sharing.order, n, typemax(Int)), p.locals[slot]))
-    for slot in sort!(shared; by=first_write)
-        pool.name = first(p.banks[p.locals[slot]])
-        pool.conflicts = _bank_conflicts(sharing, pool.name)
-        storage[slot] = _bank_pooled!(pool, p.prototypes[pool.name])
-    end
+    _bank_assign!(storage, shared, p, spans)
     names, values, loads = Symbol[], Any[], Expr[]
     for slot in slots
         name, spare = p.banks[p.locals[slot]]
@@ -960,18 +998,18 @@ function prepare_julia(program::ResolvedMethod, @nospecialize(prototypes::NamedT
     for name in _julia_names(program.cache_flags)
         layouts[name] = false
     end
-    _prepare_julia(program, layouts, gradient, data isa Symbol ? Symbol[data] : collect(Symbol, data), _destinations)
+    _prepare_julia(program, layouts, gradient, data isa Symbol ? Set((data,)) : Set{Symbol}(data), _destinations)
 end
-function _prepare_julia(program::ResolvedMethod, prototypes::Dict{Symbol,Any}, gradient, data::Vector{Symbol},
+function _prepare_julia(program::ResolvedMethod, prototypes::Dict{Symbol,Any}, gradient, data::Set{Symbol},
         @nospecialize(_destinations))
+    p = _JuliaPlan(_resolved_storage_graph(program),prototypes,gradient)
+    union!(p.entry, program.inputs)
     for name in data
-        name in program.inputs || throw(ArgumentError(
+        name in p.entry || throw(ArgumentError(
             "data input $name is not an entry input; declare among $(program.inputs)"))
     end
-    p = _JuliaPlan(_resolved_storage_graph(program),prototypes,gradient)
     isempty(data) || (p.data_leaves = _julia_fresh!(p.used, :data_leaves))
     _flow!(p.flows, p.graph, program.body)
-    union!(p.entry, program.inputs)
     body = _julia_code!(p, program.body)
     written = Set{Symbol}()
     _julia_assigned!(written, written, body)
@@ -1022,18 +1060,20 @@ function _prepare_julia(program::ResolvedMethod, prototypes::Dict{Symbol,Any}, g
         _julia_array_refs!(destinations, prototypes[name], dest)
         push!(results, _julia_value(p,name))
     end
-    for (i, dest) in enumerate(destinations)
-        for other in (sources..., destinations[1:i-1]...)
-            push!(setup, :(Base.mightalias($dest, $other) &&
-                throw(ArgumentError("Julia transition destinations must be disjoint from inputs and one another"))))
+    if length(destinations) == 1
+        for source in sources
+            push!(setup, :(Base.mightalias($(only(destinations)), $source) && _julia_alias_error()))
         end
+    elseif !isempty(destinations)
+        push!(setup, :(_julia_disjoint!(seen, ($(destinations...),), ($(sources...),))))
     end
     if !isempty(data)
         live_data = [_julia_value(p, n) for n in program.inputs if n in data && n in live_entry]
         push!(input_loads, :(local $(p.data_leaves) = _julia_data_leaves(($(live_data...),))))
     end
-    banks, loadbank = _julia_bank_storage(p, data, direct, _bank_interference(p.graph, program))
-    validator = :(function (ws,out,args)
+    spans = _bank_spans(p.flows, program, live_entry, p.entry)
+    banks, loadbank = _julia_bank_storage(p, data, direct, spans)
+    validator = :(function (ws,out,args,seen)
         length(args) == $(length(program.inputs)) || throw(ArgumentError("Julia transition input arity"))
         length(out) == $(length(results)) || throw(ArgumentError("Julia transition output arity"))
         $(setup...)
@@ -1048,7 +1088,9 @@ function _prepare_julia(program::ResolvedMethod, prototypes::Dict{Symbol,Any}, g
             :(_julia_outputs!(ws.outputs,out,($(results...),),$(p.data_leaves))))
     end)
     f = RuntimeGeneratedFunctions.@RuntimeGeneratedFunction(_julia_compact(driver))
-    validate = RuntimeGeneratedFunctions.@RuntimeGeneratedFunction(validator)
+    check = RuntimeGeneratedFunctions.@RuntimeGeneratedFunction(validator)
+    seen = length(destinations) > 1 ? sizehint!(Set{UInt}(), length(destinations)) : nothing
+    validate = (ws, out, args) -> check(ws, out, args, seen)
     inputs = Any[n in data ? _julia_data_layout(prototypes[n]) : _julia_layout(prototypes[n]) for n in program.inputs]
     outputs = Any[_julia_layout(prototypes[n]) for n in program.outputs]
     JuliaWorkspace(f,banks,NamedTuple{Tuple(p.kernel_names)}(Tuple(p.kernels)),
