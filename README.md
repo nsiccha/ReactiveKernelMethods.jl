@@ -721,6 +721,26 @@ retained; this first format does not compact them or migrate across environments
 A resume continues interrupted and pending batches. It skips batches in which
 every fit has reached its final status.
 
+A `WarmupHMCBundle` batch runs on lanes (RKM 0.1.73). Between rounds it commits
+a checkpoint to the batch manifest's `lane_state`. The checkpoint holds every
+lane's state, which chain each lane runs, the queue of chains not yet started,
+the quorum inputs, the chain reports and the trace references written so far.
+A resume continues from it exactly, so a batch that runs for hours can run as
+a series of shorter jobs into the same output. A stop loses the rounds since
+the last commit, and the resume runs them again. A commit replaces the
+previous checkpoint block, and the sampling commit removes the last one. The
+run commits after a round once the time since the last commit is at least 20
+times what that commit took, so checkpoints take at most about a twentieth of
+the run. The 24-patient Float32 Friberg export (112 coordinates, ring halo)
+holds 0.95 MiB per lane. On 16 lanes, its 15 MiB checkpoint took 0.03 to
+0.04 s to write and commit on gordito's disk, so it commits after every GPU
+round of about 6 s. On a CPU, the resumed
+batch writes the same trace blocks and outcomes as an uninterrupted one. On a
+GPU, the lane round compiles without the determinism options above, so later
+rounds match an uninterrupted run only as far as two compilations of that
+round agree. A `ReplicaExchangeBundle` batch cannot yet resume once
+interrupted.
+
 ### Explicit post-consumer trace compaction
 
 RKM 0.1.30 adds `register_fit_consumer` and `compact_fit_traces` in `rkm_fits`.

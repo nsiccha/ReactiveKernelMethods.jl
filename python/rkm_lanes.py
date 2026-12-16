@@ -143,6 +143,13 @@ class LaneExecutables:
 # costs about what one lane does on a GPU.
 BETWEEN = 8
 
+# A checkpoint copies every lane's state to the host and writes it. After a
+# round, the run commits one once the time since the last commit is at least
+# this many times what that commit took, so checkpoints take at most about a
+# twentieth of the run. Small states commit after every round; a stop loses
+# the rounds since the last commit, which a resume then runs again.
+COMMIT_SPACING = 20
+
 
 def _round_blocks(ids, indices, lane_fit, lane_chain, lanes_with, fields, big, verdicts):
     """Yield one sparse round in the per-fit layout, in original chain order."""
@@ -174,11 +181,18 @@ def _round_blocks(ids, indices, lane_fit, lane_chain, lanes_with, fields, big, v
         yield ids[f], block
 
 
-def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, store, on_round=None):
+def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, store, on_round=None,
+              on_commit=None, saved=None):
     """Run every chain of `jobs` (one FitJob each) on at most `lanes` lanes.
 
     `initials[fit_id]` holds per-chain start arrays, `keys[fit_id]` the chains'
     root keys. Returns per-fit traces (block references), outcomes and timing.
+
+    With `on_commit`, the run checkpoints its complete state between rounds:
+    every lane's state, which chain each lane runs, the queue, the quorum
+    inputs and the reports, with the traces written so far. It passes each
+    checkpoint as a JSON-ready record to `on_commit`, which must commit it.
+    `saved`, such a record, continues the run from that round exactly.
     """
     timing = {k: 0.0 for k in ("compile", "initialize", "device", "transfer", "checkpoint")}
     ids = [j.fit_id for j in jobs]
@@ -190,7 +204,8 @@ def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, s
     chain_keys = jnp.stack([keys[i] for i in ids])                                  # (F, C)
     executables = LaneExecutables(bundle, segment_draws)
     evaluations = jnp.asarray(bundle.segment_evaluations)
-    queue = deque((f, c) for f in range(F) for c in range(C))
+    order = [(f, c) for f in range(F) for c in range(C)]
+    queue = deque(order)
     lane_fit, lane_chain = np.zeros(L, np.int32), np.zeros(L, np.int32)
     busy = np.zeros(L, bool)
     started, done = np.zeros((F, C), bool), np.zeros((F, C), bool)
@@ -222,18 +237,61 @@ def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, s
         return executables.start(stacked, states, jnp.asarray(mask), jnp.asarray(lane_fit),
                                  pick(starts), chain_keys[lane_fit, lane_chain])
 
+    rounds = 0
+
+    def scheduler(states):
+        # Everything the next round reads besides the traces and the reports.
+        # The queue is always a suffix of `order`: `assign` only takes from its front.
+        return dict(states=states, lane_fit=lane_fit, lane_chain=lane_chain, busy=busy, started=started,
+                    done=done, summaries=summaries, verdicts=verdicts, settled=settled,
+                    queued=np.int64(len(queue)), rounds=np.int64(rounds))
+
+    commit_cost, committed = 0.0, time.perf_counter()
+
+    def commit(states):
+        nonlocal commit_cost, committed
+        t0 = time.perf_counter()
+        on_commit(dict(checkpoint=store.checkpoint(scheduler(states)), rounds=rounds, traces=traces,
+                       reports=reports, timing=dict(timing)))
+        committed = time.perf_counter()
+        commit_cost = committed - t0
+        timing["checkpoint"] += commit_cost
+
     # Every lane starts with the first fit's first chain as a placeholder state.
     t0 = time.perf_counter()
     template = jax.vmap(lambda k: bundle.template(prepared[ids[0]], segment_draws))(jnp.arange(L))
-    states = assign(template)
-    jax.block_until_ready(states)
-    timing["compile"] += time.perf_counter() - t0
+    if saved is None:
+        states = assign(template)
+        jax.block_until_ready(states)
+        timing["compile"] += time.perf_counter() - t0
+    else:
+        restored = store.restore(saved["checkpoint"], scheduler(template))
+        states = restored.pop("states")
+        host = {name: np.array(v) for name, v in restored.items()}
+        for name, array in (("lane_fit", lane_fit), ("lane_chain", lane_chain), ("busy", busy),
+                            ("started", started), ("done", done), ("summaries", summaries),
+                            ("verdicts", verdicts), ("settled", settled)):
+            array[...] = host[name]
+        queue.clear()
+        queue.extend(order[len(order) - int(host["queued"]):])
+        rounds = int(host["rounds"])
+        if rounds != saved["rounds"]:
+            raise ValueError("lane checkpoint round differs from its record")
+        traces.update(saved["traces"])
+        reports.update(saved["reports"])
+        for f, fit_id in enumerate(ids):
+            for reference in traces[fit_id]:
+                indices[f].append(store.read_arrays(reference))
+        for name in timing:
+            timing[name] += saved["timing"][name]
+        timing["initialize"] += time.perf_counter() - t0
     # The round compiles ahead of the loop, so its minutes of compilation are
     # reported as such rather than inside the first round's device time.
     t0 = time.perf_counter()
     run_round = executables.run.lower(stacked, jnp.asarray(lane_fit), states, evaluations).compile()
     timing["compile"] += time.perf_counter() - t0
-    rounds = 0
+    if on_commit is not None and saved is None:
+        commit(states)
     small = ("trace_count", "trace_epoch", "trace_start", "trace_transition_start", "phase",
              "draw_index", "restarts", "verdict")
     while not np.all(settled):
@@ -298,6 +356,8 @@ def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, s
         if on_round is not None:
             on_round(rounds, settled, busy)
         states = assign(states)
+        if on_commit is not None and time.perf_counter() - committed >= COMMIT_SPACING * commit_cost:
+            commit(states)
     # A chain's verdict can settle after its lane was released: report the final one.
     for f, fit_id in enumerate(ids):
         for c in range(C):
