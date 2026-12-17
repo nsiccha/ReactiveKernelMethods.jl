@@ -322,8 +322,7 @@ was, under the address and undefined-behaviour sanitizers.
 This is the evidence for the driver as it now stands. The model is a
 7-coordinate `@rkppl` toy emitted from PreWarmupHMC 0.1.42 (`dfb5e1ac1`),
 ReactiveKernels 0.1.681 and ReactiveKernelsPPL 0.1.406. Its entries are the
-ones in the toy wasm module built for the SamplerPlayground page (todo
-`1bsfp4s`).
+ones in a browser module built from the same emission.
 
 **Build:**
 
@@ -335,9 +334,9 @@ ones in the toy wasm module built for the SamplerPlayground page (todo
 **Runs.** Four whole runs of 8 chains started from the same record and ran
 to `finished`:
 
-- one with `rkr_online_step`: 40 calls and 893 kept draws;
-- three with `rkr_online_barrier`, the chains in 1, 2 and 8 groups, after
-  one `rkr_online_coordinate` call.
+- one through the driver's `online_step` call: 40 calls and 893 kept draws;
+- three through its barrier, the chains in 1, 2 and 8 groups, after one
+  `online_coordinate` call.
 
 **Results:**
 
@@ -352,14 +351,10 @@ to `finished`:
   else, so the check requires exactly that.
 - Against native Julia, every kept draw has the same chain, round, step count
   and divergence flag. Coordinates differ by at most 8.2e-8.
-- Each run takes about 1 s.
+- Each run takes about 1 s on the Linux x86_64 build host.
 
-The scripts, the run's log and the digests of the library, the emitted C and
-the generated driver are in one KB upload:
-`/home/niko/.local/state/kb-agents/uploads/bd4601b2cbecc3008f1488e5274d1ac7467ebbd91cccf1e438e101adfeab9cfe.txt`.
-They are also in the private work directory
-`~/scratch/kb-agent-artifacts/ReactiveKernelMethods-c-sampler/resumable-c-20261217/toy/`
-on gordito. The emitted C stays private.
+The full run log and the emitted model-specific C are not distributed in this
+repository.
 
 ### Evidence: EpiNow2's R-port model, 10 December 2026
 
