@@ -263,8 +263,9 @@ nested experiment as a production initializer.
    first stage is L-BFGS to the MALA level, adopted for EpiNow2 on
    BatchedNUTS:initialization's decision `17oesxb`, with the entries
    `first_start`, `first_step` and `first_points`. Its warm-up entries are
-   `online_*`, with the grouped `online_group`, `online_absorb` and
-   `online_coordinate` since PreWarmupHMC 0.1.9.
+   `online_*`, with the grouped `online_group` and `online_coordinate`. Since
+   PreWarmupHMC 0.1.42 a group takes and returns its own chains only, and the
+   `online_absorb` of 0.1.9 to 0.1.41 is gone.
 2. This directory emits those entries unchanged, in two forms. Browser
    modules use wasm32 with `wasm_sources` and `runResumable`. An R package
    uses plain C with `resumable_c` (the next section). Data, chain count and
@@ -287,7 +288,7 @@ nested experiment as a production initializer.
 
 ## Resumable plain-C driver (`resumable_c.jl`)
 
-`resumable_c(entries; prefix, aux, barrier)` writes a driver in plain C for
+`resumable_c(entries; prefix, barrier)` writes a driver in plain C for
 several record-ABI entries emitted together. It works from the entries' C
 headers alone. It is the C counterpart of `runResumable`, for a host such as
 an R package's `.Call` that drives a run one call at a time. It returns
@@ -302,13 +303,63 @@ PreWarmupHMC's entries use it twice:
 - `rkr_first` over `first_start`, `first_step` and `first_points`.
   `rkr_first_run(d, rkr_first_first_step, stop, each, ctx, &calls)` steps the
   first stage until `finished`, and `stop` can end it between calls.
-- `rkr_online` over `online_inputs`, `online_start`, `online_group`,
-  `online_absorb` and `online_coordinate`, with
-  `barrier = (; group = :online_group, absorb = :online_absorb, coordinate = :online_coordinate)`.
+- `rkr_online` over `online_inputs`, `online_start`, `online_group` and
+  `online_coordinate` (PreWarmupHMC 0.1.42 or later), with
+  `barrier = (; group = :online_group, coordinate = :online_coordinate, E.groups.per_chain...)`
+  for `E = online_entries(...; groups = true)`.
   `rkr_online_barrier(d, masks, groups, chains)` runs one barrier of a grouped
-  warm-up, all or nothing.
+  warm-up, all or nothing. The driver cuts each group's chains out of the
+  arrays `per_chain` names and writes the returned blocks back to their
+  places.
+
+`resumable_c_check.jl` checks the driver's own logic on hand-written entries:
+a C compiler, no package, about ten seconds. Five groupings of 8 chains equal
+the one-call step at every barrier, and each refusal leaves the record as it
+was, under the address and undefined-behaviour sanitizers.
+
+### Evidence: a toy model on PreWarmupHMC 0.1.42, 17 December 2026
+
+This is the evidence for the driver as it now stands. The model is a
+7-coordinate `@rkppl` toy emitted from PreWarmupHMC 0.1.42 (`dfb5e1ac1`),
+ReactiveKernels 0.1.681 and ReactiveKernelsPPL 0.1.406. Its entries are the
+ones in a browser module built from the same emission.
+
+**Build:**
+
+- `export.py --cbe` turned `online_start`, `online_step`, `online_group` and
+  `online_coordinate` into one C file.
+- gcc compiled that file and the driver into one shared library. The driver
+  was compiled with `-Wall -Wextra -Werror`.
+
+**Runs.** Four whole runs of 8 chains started from the same record and ran
+to `finished`:
+
+- one through the driver's `online_step` call: 40 calls and 893 kept draws;
+- three through its barrier, the chains in 1, 2 and 8 groups, after one
+  `online_coordinate` call.
+
+**Results:**
+
+- Each barrier run makes 40 calls, the same as the step run.
+- Its kept draws and its end state are the step run's, bit for bit.
+- After every call but one, the record agrees with the step run's on every
+  state field and report, bit for bit.
+- The exception is the call that ends learning. There the step returns once
+  in phase 2, while the coordinator moves on to phase 3 within the same call.
+  The next call brings the two back into agreement.
+- Native PreWarmupHMC's step and grouped runs differ at that call and nowhere
+  else, so the check requires exactly that.
+- Against native Julia, every kept draw has the same chain, round, step count
+  and divergence flag. Coordinates differ by at most 8.2e-8.
+- Each run takes about 1 s on the Linux x86_64 build host.
+
+The full run log and the emitted model-specific C are not distributed in this
+repository.
 
 ### Evidence: EpiNow2's R-port model, 10 December 2026
+
+This evidence is of the driver for PreWarmupHMC 0.1.9 (RKM `34f8c84`), whose
+barrier folded a group's outputs in with `online_absorb`.
 
 These are deterministic emission and ABI checks only. No chain ran to its end
 and no fit ran. The full run log and emitted model-specific C bundle are not
