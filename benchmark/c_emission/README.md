@@ -317,6 +317,50 @@ a C compiler, no package, about ten seconds. Five groupings of 8 chains equal
 the one-call step at every barrier, and each refusal leaves the record as it
 was, under the address and undefined-behaviour sanitizers.
 
+### Evidence: a toy model on PreWarmupHMC 0.1.42, 17 December 2026
+
+This is the evidence for the driver as it now stands. The model is a
+7-coordinate `@rkppl` toy emitted from PreWarmupHMC 0.1.42 (`dfb5e1ac1`),
+ReactiveKernels 0.1.681 and ReactiveKernelsPPL 0.1.406. Its entries are the
+ones in the toy wasm module built for the SamplerPlayground page (todo
+`1bsfp4s`).
+
+**Build:**
+
+- `export.py --cbe` turned `online_start`, `online_step`, `online_group` and
+  `online_coordinate` into one C file.
+- gcc compiled that file and the driver into one shared library. The driver
+  was compiled with `-Wall -Wextra -Werror`.
+
+**Runs.** Four whole runs of 8 chains started from the same record and ran
+to `finished`:
+
+- one with `rkr_online_step`: 40 calls and 893 kept draws;
+- three with `rkr_online_barrier`, the chains in 1, 2 and 8 groups, after
+  one `rkr_online_coordinate` call.
+
+**Results:**
+
+- Each barrier run makes 40 calls, the same as the step run.
+- Its kept draws and its end state are the step run's, bit for bit.
+- After every call but one, the record agrees with the step run's on every
+  state field and report, bit for bit.
+- The exception is the call that ends learning. There the step returns once
+  in phase 2, while the coordinator moves on to phase 3 within the same call.
+  The next call brings the two back into agreement.
+- Native PreWarmupHMC's step and grouped runs differ at that call and nowhere
+  else, so the check requires exactly that.
+- Against native Julia, every kept draw has the same chain, round, step count
+  and divergence flag. Coordinates differ by at most 8.2e-8.
+- Each run takes about 1 s.
+
+The scripts, the run's log and the digests of the library, the emitted C and
+the generated driver are in one KB upload:
+`/home/niko/.local/state/kb-agents/uploads/bd4601b2cbecc3008f1488e5274d1ac7467ebbd91cccf1e438e101adfeab9cfe.txt`.
+They are also in the private work directory
+`~/scratch/kb-agent-artifacts/ReactiveKernelMethods-c-sampler/resumable-c-20261217/toy/`
+on gordito. The emitted C stays private.
+
 ### Evidence: EpiNow2's R-port model, 10 December 2026
 
 This evidence is of the driver for PreWarmupHMC 0.1.9 (RKM `34f8c84`), whose
