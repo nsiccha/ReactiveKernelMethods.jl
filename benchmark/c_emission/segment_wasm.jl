@@ -100,7 +100,7 @@ function resumable_module(dir; tools...)
     bundle = wasm_sources(dir, chunk_entries(); inputs=(; values=VALUES, chunk=CHUNK))
     objects = String[]
     for e in bundle.entries
-        push!(objects, wasm_object(bundle.paths[e.name], joinpath(dir, "export-$(e.name)"); tools...).object)
+        append!(objects, wasm_object(bundle.paths[e.name], joinpath(dir, "export-$(e.name)"); tools...).objects)
     end
     push!(objects, wasm_c_object(bundle.paths.bindings_c, joinpath(dir, "bindings.o"); strict=false, tools...))
     (; bundle, wasm=wasm_link(joinpath(dir, "resumable.wasm"), objects; command=false, tools...))
