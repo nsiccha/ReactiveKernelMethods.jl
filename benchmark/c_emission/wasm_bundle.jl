@@ -91,12 +91,14 @@ end
 # Link objects with wasi-libc and the wasm32 builtins, in that order. A
 # `command` module runs `main` through crt1-command.o and imports the WASI
 # functions its host program calls; a library has no entry point, exports what
-# its objects mark with `export_name` and must import nothing.
-function wasm_link(wasm, objects; command::Bool, sysroot, builtins, wasm_ld, node, _...)
+# its objects mark with `export_name` and the C functions named in `exports`,
+# and must import nothing.
+function wasm_link(wasm, objects; command::Bool, exports=String[], sysroot, builtins, wasm_ld, node, _...)
     lib = joinpath(sysroot, "lib", "wasm32-wasip1")
     start = command ? [joinpath(lib, "crt1-command.o")] : String[]
     entry = command ? String[] : ["--no-entry"]
-    run(`$wasm_ld $entry -z stack-size=8388608 -o $wasm $start $objects $(joinpath(lib, "libc.a")) $builtins`)
+    named = ["--export=$e" for e in exports]
+    run(`$wasm_ld $entry $named -z stack-size=8388608 -o $wasm $start $objects $(joinpath(lib, "libc.a")) $builtins`)
     if !command
         imports = wasm_imports(wasm; node)
         isempty(imports) || error("$wasm imports $(join(imports, ", ")); a browser host instantiates it with {}")
@@ -105,7 +107,7 @@ function wasm_link(wasm, objects; command::Bool, sysroot, builtins, wasm_ld, nod
 end
 
 # What a module imports, as `module.name`, from its own import section (Node's WebAssembly.Module.imports).
-function wasm_imports(wasm; node)
+function wasm_imports(wasm; node, _...)
     script = "const m = new WebAssembly.Module(require('fs').readFileSync(process.argv[1]));" *
         "for (const i of WebAssembly.Module.imports(m)) console.log(i.module + '.' + i.name)"
     split(read(`$node --no-warnings -e $script $wasm`, String))

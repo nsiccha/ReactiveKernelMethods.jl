@@ -16,6 +16,11 @@
 #    call's outputs equal the same entries run natively in Julia bit for bit, a
 #    stop request ends the run between calls, and the stopped run resumed from
 #    the outputs it returned ends as the whole run does.
+# 3. Eigen: the low-rank segment, whose metric's matrix-vector products use
+#    Eigen (the wasm target's default backend), is also an entry of step 1. Its
+#    objects linked alone as a library module import nothing; the same source
+#    with Eigen's assertions taken back makes a module that imports WASI's
+#    stdio, which `wasm_link` refuses.
 #
 # Including `test/nuts_segment.jl` runs its native and compiled testsets first,
 # unless a session has loaded it already. The toolchain variables are
@@ -27,6 +32,7 @@ using Test, Random
 using ReactiveKernelMethods
 using ..PortableNUTSSegment: segment, cases, native, case, failures, host_source, compile_and_run,
     tool, required, llvm_clang, llvm_opt, GAUSSIAN, STUDENT,
+    lowrank_segment, lowrank_cases, with_directions, LOWRANK_ENTRY,
     search_method, search_cases, search_native, search_case, search_failures, search_host_source,
     VARIATE_CASES, variate_args, variate_refusals, variates_host_source
 const RKM = ReactiveKernelMethods
@@ -34,6 +40,11 @@ include("cbe_bundle.jl")   # tool, required
 include("wasm_bundle.jl")
 
 # ---------------------------------------------------------------- 1. the entries
+
+# The low-rank segment's metric multiplies by its directions, so its C++ calls Eigen, the wasm target's default
+# matrix-vector backend; the other entries make no matrix-vector product.
+const LOWRANK_EXEMPLAR = with_directions(Xoshiro(1), case(Xoshiro(1), 2, 3, 4), 2)
+lowrank_source(m) = nuts_segment_cpp_source(m; LOWRANK_EXEMPLAR...)
 
 # The segment of one rule and target model; the Student-t target's gradient is static Enzyme's in the emitted code
 # (`test/ad_target.jl`), so its wasm32 object is the one that shows the Enzyme pass works for that target.
@@ -54,6 +65,14 @@ function entry_bundles(root; tools...)
     end
     push!(builds, "segment dynamichmc, AD target" =>
         () -> segment_build(:dynamichmc, root, "segment-dynamichmc-student"; model=STUDENT, tools...))
+    push!(builds, "segment dynamichmc, low-rank metric" => () -> begin
+        m = lowrank_segment(:dynamichmc)
+        all_cases = lowrank_cases(3)
+        expected = map(a -> native(m, a), all_cases)
+        host = host_source(:nuts_segment, all_cases, expected; entry=LOWRANK_ENTRY)
+        wasm_host_bundle(joinpath(root, "segment-dynamichmc-lowrank"), lowrank_source(m),
+            nuts_segment_cpp_header(m; LOWRANK_EXEMPLAR...), host; tools...)
+    end)
     push!(builds, "step-size search" => () -> begin
         m = search_method()
         all_cases = search_cases()
@@ -215,11 +234,52 @@ function driver_checks(root; tools...)
     dir
 end
 
+# ---------------------------------------------------------------- 3. a module that calls Eigen
+
+# The low-rank segment's entry linked alone as a library module that exports it imports nothing: ReactiveKernels
+# 0.2.92's export.py compiles with EIGEN_NO_DEBUG and supplies operator-new.o. The control is the same source with
+# Eigen's assertions taken back (`#undef EIGEN_NO_DEBUG`, as RK's export README says): its failure handler writes to
+# standard error, so that module imports WASI's stdio, and `wasm_link` refuses it.
+function eigen_checks(root; tools...)
+    dir = mkpath(joinpath(root, "eigen"))
+    source = lowrank_source(lowrank_segment(:dynamichmc))
+    write(joinpath(dir, "kernel.cpp"), source)
+    write(joinpath(dir, "asserting.cpp"), "#undef EIGEN_NO_DEBUG\n" * source)
+    kernel = wasm_object(joinpath(dir, "kernel.cpp"), joinpath(dir, "export"); tools...)
+    wasm = wasm_link(joinpath(dir, "lowrank.wasm"), kernel.objects; command=false, exports=["nuts_segment"], tools...)
+    asserting = wasm_object(joinpath(dir, "asserting.cpp"), joinpath(dir, "export-asserting"); tools...)
+    refused = try
+        wasm_link(joinpath(dir, "asserting.wasm"), asserting.objects; command=false, exports=["nuts_segment"], tools...)
+        nothing
+    catch e
+        e
+    end
+    imports = wasm_imports(wasm; tools...)
+    println("Eigen: the low-rank entry's module $(filesize(wasm)) bytes imports $(isempty(imports) ? "nothing" : imports); ",
+        "with Eigen's assertions: ", refused === nothing ? "linked" : sprint(showerror, refused), " -> $dir")
+    @testset "a module that calls Eigen imports nothing" begin
+        @test occursin("Eigen", source)
+        @test isempty(imports)
+        @test "nuts_segment" in wasm_exports(wasm; tools...)
+        @test refused isa ErrorException && occursin("wasi_snapshot_preview1.fd_write", refused.msg)
+    end
+end
+
+# What a module exports, by name (Node's WebAssembly.Module.exports).
+function wasm_exports(wasm; node, _...)
+    script = "const m = new WebAssembly.Module(require('fs').readFileSync(process.argv[1]));" *
+        "for (const e of WebAssembly.Module.exports(m)) console.log(e.name)"
+    split(read(`$node --no-warnings -e $script $wasm`, String))
+end
+
 function main()
     tools, root = wasm_toolchain(), wasm_output_root()
     @testset "wasm32 under Node" begin
         @testset "the browser driver" begin
             driver_checks(root; tools...)
+        end
+        @testset "a module that calls Eigen" begin
+            eigen_checks(root; tools...)
         end
         @testset "portable NUTS entries: $label" for (label, build) in entry_bundles(root; tools...)
             check_wasm_host_bundle(label, build())
