@@ -522,6 +522,37 @@ Before commit `34f8c84` the driver's first call of an entry passed null
 buffers of capacity 0. ReactiveKernels reads those as a size query, so the
 entry returned 0 having written nothing.
 
+## Evidence: wasm32 on the Eigen default at RK 0.2.92, 18 December 2026
+
+`segment_wasm.jl` ran with Julia 1.10.12 on the Linux x86_64 build host, on
+commit `6159400`, in an environment of its own. That environment develops
+this checkout, RK `2bc3ce5b` (0.2.92) and `test/Project.toml`'s Enzyme and
+SpecialFunctions revisions. The toolchain was clang++, opt and wasm-ld 21,
+wasi-sdk 34, Node 26.14.0, libEnzyme `5e01a16f`, and on `RKM_ISYSTEM` an
+Eigen_jll 5.0.1 artifact's `include/eigen3` and Boost's headers.
+`test/nuts_segment.jl`'s testsets passed, and so did 25/25 under Node:
+
+- **Driver:** the module (65,732 bytes) imports nothing. Its 3 calls equal
+  native Julia's, and stopping and resuming work as before.
+- **Entries:** each wasm32 module prints its native C++ build's lines:
+  - DynamicHMC's segment, 661 lines, 441,776 bytes;
+  - BlackJAX's, 661 lines, 437,971 bytes;
+  - the AD target's, 661 lines, 444,150 bytes;
+  - the low-rank DynamicHMC segment, 648 lines, 429,149 bytes;
+  - the step-size search, 128 lines, 206,700 bytes;
+  - the variate generator, 31 lines, 191,734 bytes.
+- **Eigen:** of these, only the low-rank segment calls Eigen. Its source
+  includes `<Eigen/Core>`, and its `kernel.o` needs `operator new`, which
+  `operator-new.o` defines. Its objects, linked alone as a library module
+  that exports `nuts_segment` (162,232 bytes), import nothing.
+- **Control:** the same source with `#undef EIGEN_NO_DEBUG` also needs
+  `__assert_fail`, and its module imports `clock_time_get`, `fd_close`,
+  `fd_seek` and `fd_write` from `wasi_snapshot_preview1`. `wasm_link`
+  refused it.
+
+The run of `7550177` (19/19) built no entry that calls Eigen; `6159400` adds
+the low-rank segment and the control.
+
 ## Running the checks
 
 1. Resolve an environment that develops this checkout with the RK revision
