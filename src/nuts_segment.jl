@@ -362,14 +362,8 @@ function _replay_defaults(graph, T, d)
 end
 
 function _replay_checks(graph, d, n, cached)
-    checks = quote
-        $d = length(position)
-        if $d < 1
-            throw(DimensionMismatch("position must be a nonempty vector"))
-        end
-        if max_depth < 0 || max_depth > $(8sizeof(Int) - 2)
-            throw(ArgumentError("max_depth exceeds the integer tree capacity"))
-        end
+    _nuts_entry_checks(d, cached, quote
+        $(_tree_depth_check())
         if $n < 0
             throw(ArgumentError("n_transitions must be nonnegative"))
         end
@@ -385,15 +379,7 @@ function _replay_checks(graph, d, n, cached)
                 size(variates[3], 2) < $n || size(variates[4], 2) < $n
             throw(DimensionMismatch("a variate tape has too few columns"))
         end
-    end
-    if cached
-        push!(checks.args, quote
-            if length(gradient) != $d
-                throw(DimensionMismatch("gradient must match position"))
-            end
-        end)
-    end
-    checks
+    end)
 end
 
 """
@@ -752,11 +738,7 @@ function _nuts_step_size_search_cpp_spec(method::MethodSpec; cached::Bool=true, 
     values = nuts_step_size_search_prototypes(method; prototypes...)
     search = resolved_kernel(_resolve_step_size_search(method; cached), values; bindings, outputs)
     d = :dimension
-    checks = quote
-        $d = length(position)
-        if $d < 1
-            throw(DimensionMismatch("position must be a nonempty vector"))
-        end
+    checks = _nuts_entry_checks(d, cached, quote
         if length(normals) != $d || length(inverse_mass) != $d
             throw(DimensionMismatch("normals and inverse mass must be vectors of the position's length"))
         end
@@ -767,15 +749,8 @@ function _nuts_step_size_search_cpp_spec(method::MethodSpec; cached::Bool=true, 
         if !(initial_step_size > 0) || !isfinite(initial_step_size)
             throw(ArgumentError("initial_step_size must be positive and finite"))
         end
-    end
-    append!(checks.args, _search_checks(Val(_search_rule(method))).args)
-    if cached
-        push!(checks.args, quote
-            if length(gradient) != $d
-                throw(DimensionMismatch("gradient must match position"))
-            end
-        end)
-    end
+        $(_search_checks(Val(_search_rule(method))))
+    end)
     defaults = Dict{Symbol,Any}(n => n for n in inputs)
     _portable_entry(:nuts_step_size_search, search, inputs, values, defaults, inputs, checks)
 end

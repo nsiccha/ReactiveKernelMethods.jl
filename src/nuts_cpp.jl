@@ -1,3 +1,29 @@
+# The portable entries read the position first and validate the cached
+# gradient last. Keep the entry-specific checks in their original order.
+function _nuts_entry_checks(d, cached, specific)
+    checks = quote
+        $d = length(position)
+        if $d < 1
+            throw(DimensionMismatch("position must be a nonempty vector"))
+        end
+    end
+    append!(checks.args, specific.args)
+    if cached
+        push!(checks.args, quote
+            if length(gradient) != $d
+                throw(DimensionMismatch("gradient must match position"))
+            end
+        end)
+    end
+    checks
+end
+
+_tree_depth_check() = quote
+    if max_depth < 0 || max_depth > $(8sizeof(Int) - 2)
+        throw(ArgumentError("max_depth exceeds the integer tree capacity"))
+    end
+end
+
 # A portable entry for one NUTS transition: the caller passes chain state and
 # controls; every workspace is created inside the call, as jax_nuts_source's
 # pack_inputs does. The transition itself is the resolved method, unchanged.
@@ -26,14 +52,8 @@ function _nuts_cpp_spec(method::MethodSpec; cached::Bool=true, bindings::NamedTu
     isempty(missing_inputs) || throw(ArgumentError("no portable NUTS entry value for $(missing_inputs)"))
     mass_check = metric_type <: AbstractVector ? :(length(inverse_mass) != $d) :
         :(size(inverse_mass, 1) != $d || size(inverse_mass, 2) != $d)
-    checks = quote
-        $d = length(position)
-        if $d < 1
-            throw(DimensionMismatch("position must be a nonempty vector"))
-        end
-        if max_depth < 0 || max_depth > $(8sizeof(Int) - 2)
-            throw(ArgumentError("max_depth exceeds the integer tree capacity"))
-        end
+    checks = _nuts_entry_checks(d, cached, quote
+        $(_tree_depth_check())
         if $mass_check
             throw(DimensionMismatch("inverse mass shape differs from the emitted metric"))
         end
@@ -41,14 +61,7 @@ function _nuts_cpp_spec(method::MethodSpec; cached::Bool=true, bindings::NamedTu
                 length(key[3]) < (1 << max_depth) - 1 || length(key[4]) < max_depth
             throw(DimensionMismatch("injected momentum or draw tape has the wrong shape"))
         end
-    end
-    if cached
-        push!(checks.args, quote
-            if length(gradient) != $d
-                throw(DimensionMismatch("gradient must match position"))
-            end
-        end)
-    end
+    end)
     _portable_entry(:nuts_transition, transition, entry, values, defaults, inputs, checks)
 end
 
