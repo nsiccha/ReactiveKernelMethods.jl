@@ -21,9 +21,9 @@ MODEL in ("panel", "gaussian-panel-deps") && include("panel.jl")
 const MODEL_LOADED = time_ns()
 
 # Dynamic dispatch keeps compilation of the held-out model in the phase that first uses it.
-function measure(@nospecialize(f), @nospecialize(args::Tuple))
+Base.@nospecializeinfer function measure(@nospecialize(f), @nospecialize(args::Tuple))
     compiler = first(Base.cumulative_compile_time_ns())
-    t = @timed Base.invokelatest(f, args...)
+    t = @timed f(args...)
     (t.value, (; seconds=t.time, compile_seconds=(first(Base.cumulative_compile_time_ns())-compiler)/1e9,
         bytes=t.bytes, gc_seconds=t.gctime))
 end
