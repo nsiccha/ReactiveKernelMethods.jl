@@ -16,6 +16,12 @@ end
 @kernel repeated(x, step, f) = begin
     value = f(step, x, x)
 end
+function indexed(column)
+    @kernel state(x, rows, step, f) = begin
+        value = f(x, rows[column], rows[4], rows[5], step)
+    end
+    state
+end
 @kernel aliased(x, step, f) = begin
     position = x
     value = f(position + step)
@@ -92,6 +98,14 @@ end
         @test transition!(native) == (;step=expected)
         @test calls[] == 2
     end
+    # A chart pullback takes several arguments from one tuple. Capture the
+    # first index so dropping the source's captures would also fail here.
+    encode(a,b,c,d,e) = 10000a + 1000b + 100c + 10d + e
+    indexed = compile_state_transition(B.indexed(3), B.keep!,
+        (;x=1.0, rows=(0.0, 0.0, 2.0, 3.0, 4.0), step=5.0);
+        bindings=(f=encode,), outputs=(:step,))
+    @test run!(indexed) == transition!(prepare_julia(indexed)) == (;step=12345.0)
+    @test !isempty(jax_source(indexed))
     # A bound graph infers its output from the computed argument's layout.
     pure = compile_state_transition(B.direct, B.keep!, (;x=0.5, step=8.0);
         bindings=(f=B.square,), outputs=(:step,))
