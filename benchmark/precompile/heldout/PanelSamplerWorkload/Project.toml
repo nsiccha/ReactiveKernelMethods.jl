@@ -22,7 +22,6 @@ WarmupHMC = "60658175-6863-4866-a322-ab51a11c0cfe"
 SpecialFunctions = "276daf66-3868-5448-9aa4-cd146d93841b"
 StatsFuns = "4c63d2b9-4356-54db-8cca-17b64c39e42c"
 CompilerCaching = "9db33cc3-5358-4881-8759-fa4194144afd"
-LMDB = "11f193de-5e89-5f17-923a-7d207d56daf9"
 
 [compat]
 BayesianRegressionModels = "0.3"
@@ -41,7 +40,6 @@ WarmupHMC = "0.3.33"
 SpecialFunctions = "2.9.2"
 StatsFuns = "2.3.1"
 CompilerCaching = "0.6.1"
-LMDB = "3.0.1"
 EnzymeCore = "0.8.29"
 
 [sources.Pathfinder]
@@ -69,10 +67,6 @@ rev = "34ca7f6c7fd3698bd5db1642f9435124ea8996a1"
 [sources.StatsFuns]
 url = "https://github.com/nsiccha/StatsFuns.jl.git"
 rev = "12e056b8a3c84f77bd773361f986d5dad3dcc1ab"
-
-[sources.LMDB]
-url = "https://github.com/nsiccha/LMDB.jl.git"
-rev = "029c338dab880bae326a35415a87c76984a2ed28"
 
 [sources.ReactiveKernels]
 url = "https://github.com/nsiccha/ReactiveKernels.jl.git"
