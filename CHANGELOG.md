@@ -9,6 +9,13 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.75
+
+- `prepare_julia(...; data=(:data,))` accepts read-only arrays of arrays
+  and records in declared data. One preparation can run datasets with
+  different row counts and row lengths. Output buffers must also be
+  disjoint from arrays inside those rows.
+
 ## 0.1.74
 
 - `prepare_julia` tracks one interval per name and reuses arrays after
