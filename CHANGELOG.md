@@ -9,6 +9,13 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.76
+
+- `compile_state_transition` again preserves captured values and argument
+  order when ReactiveKernels splits a bound call such as
+  `f(x, rows[i], rows[4], rows[5], data)`. This fixes a `MethodError`
+  during chart warm-up in PreWarmupHMC.
+
 ## 0.1.75
 
 - `prepare_julia(...; data=(:data,))` accepts read-only arrays of arrays

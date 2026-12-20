@@ -88,6 +88,8 @@ function _field_call_source(x, params, captures, author)
         x in params && return x
         if haskey(captures, x)
             value = captures[x]
+            # Tuple layout inference needs a literal index, as in rows[3].
+            value isa Int && return value
             return value isa Core.Box ?
                 Expr(:call, GlobalRef(Core, :getfield), QuoteNode(value), QuoteNode(:contents)) :
                 QuoteNode(value)
@@ -104,7 +106,8 @@ function _attach_field_call!(ctx, recipe, inputs, dest, @nospecialize(bindings::
     rk = ReactiveKernels
     op = recipe.op
     params = rk._recipe_source_names(recipe)
-    captures = rk._source_captures(op.f)
+    # RK can wrap the whole call in split metadata for its argument expressions.
+    captures = rk._source_captures(rk._source_record(op.f))
     rhs = _field_call_source(recipe.source, params, captures, op.mod)
     output = gensym(:result)
     scope = gensym(:scope)
