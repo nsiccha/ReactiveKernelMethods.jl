@@ -197,4 +197,55 @@ end
     @test !isequal(rAB.lp, run!(sA).lp)
 end
 
+@testset "a model binding reads ragged run-fixed data through a frame" begin
+    E = DataEntryExample
+    a = (; rows=[[1.0], [2.0, 3.0]], blocks=[ones(1, 2)], pairs=[(1, [4.0])])
+    b = (; rows=[Float64[], [5.0, 6.0, 7.0], [8.0]], blocks=[ones(2, 1), ones(1, 3)],
+        pairs=[(2, [9.0, 10.0])])
+    before = deepcopy(b)
+    x, control = [0.25, -1.0], [0.75]
+    function model(x, fc)
+        d = fc.data
+        score = sum(sum, d.rows) + sum(sum, d.blocks) + sum(p -> p[1] * sum(p[2]), d.pairs)
+        (score * fc.control[1], x)
+    end
+    fc = E.frame_control(control, a)
+    sampler = compile_state_transition(E.data_phase, E.data_start!, (; x, control, data=a);
+        bindings=(; model), hints=(; fc, kept=fc, at=model(x, fc), lp=0.0, g=zeros(2)), outputs=(:lp, :g))
+    # Only declared data can borrow arrays with reference-valued elements.
+    @test_throws r"require isbits elements" prepare_julia(sampler)
+    p = prepare_julia(sampler; data=(:data,))
+    for data in (a, b, a)
+        result = transition!(p; data)
+        @test result == run!(sampler; data)
+        @test result.lp == first(model(x, (; control, data)))
+    end
+    @test b == before
+    @test_throws ArgumentError transition!(p; data=merge(b, (; rows=[Float32[1]])))
+    @test_throws ArgumentError transition!(p; data=merge(b, (; rows=reshape(b.rows, 1, :))))
+end
+
+@testset "destinations stay disjoint from arrays inside data" begin
+    x, y = [1., 2.], [3., 4.]
+    data = (; rows=[[5., 6.]], records=[(; pair=(1, [7., 8.]))], views=[view(zeros(2), :)])
+    before = deepcopy(data)
+    borrowed = box(:borrowed, d -> d === data)
+    for outputs in ((:x, :borrowed), (:x, :y, :borrowed))
+        m = R.ResolvedMethod(sources(:data, :x, :y, :borrowed), (:data, :x, :y), outputs,
+            sequence(R.ResolvedCall((:borrowed,), borrowed, (:data,))))
+        ws = prepare_julia(m, (; data=deepcopy(data), x, y, borrowed=false); data=:data)
+        out = map(n -> n == :borrowed ? nothing : zeros(2), outputs)
+        for row in (only(data.rows), only(data.records).pair[2], parent(only(data.views)))
+            # Cover a dense destination as well as a view of the same storage.
+            for dest in (row, view(row, :))
+                @test_throws ArgumentError transition!(ws, Base.setindex(out, dest, 1), nothing, data, x, y)
+            end
+        end
+        @test data == before
+        result = transition!(ws, out, nothing, data, x, y)
+        @test last(result) && result == run_resolved(m, data, x, y)
+        @test warmbytes(ws, out, nothing, (data, x, y)) == 0
+    end
+end
+
 end
