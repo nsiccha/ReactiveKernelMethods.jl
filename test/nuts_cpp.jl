@@ -10,13 +10,7 @@ const RKM = ReactiveKernelMethods
 include("portable_c_host.jl")
 include("ad_target.jl")
 
-# A synthetic anisotropic Gaussian; `control` holds its diagonal precision.
-@kernel cpp_gaussian(position, control) = begin
-    logdensity = -dot(position, control .* position) / 2
-    gradient = -(control .* position)
-end
-const TARGET = PureKernel(cpp_gaussian; have=(:position, :control), want=(:logdensity, :gradient))
-gaussian(q, c) = (-dot(q, c .* q) / 2, -(c .* q))
+include("portable_gaussian.jl")
 
 # The model's own failures, made by changing one argument of a valid case `a`
 # with native outputs `out`: the Student-t's location shorter than the position

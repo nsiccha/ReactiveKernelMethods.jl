@@ -148,6 +148,8 @@ import ReactiveKernelMethods as RKM
     @test !occursin("jax_enable_x64", jax_kernels((; step=pk_step32)))
 
     mktempdir() do dir
+        write(joinpath(dir, "carried_quorum.py"), qsrc32)
+        write(joinpath(dir, "cached_quorum.py"), jax_source(qm32))
         programs = (; precision, foreign_keyword, inline_special, while_program, nested, branch_program, repeat_program, peeled, single,
             replace_slot, bool_count, empty_program, indexed, collision)
         for (name, program) in pairs(programs)

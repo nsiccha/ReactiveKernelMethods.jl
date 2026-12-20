@@ -4,21 +4,7 @@ using ReactiveKernelMethods
 using ReactiveKernelMethods: @kernel
 import ReactiveKernels
 
-ReactiveKernels.@kernel squared(x) = begin
-    result = x * x
-end
-@kernel point(step, target) = begin
-    value = target(step)
-end
-@kernel halve_local!(s; limit) = begin
-    tries = 0
-    while tries < limit
-        s.step /= 2
-        tries += 1
-    end
-    accepted = tries == limit
-    return tries, accepted
-end
+include("portable_output_fixture.jl")
 
 # Node imports the module's meta.mjs, inputs.mjs and layout.mjs as a page does and prints what it read, one
 # `name<TAB>value` line each; strings go as UTF-8 hex so every character is compared.
@@ -79,8 +65,7 @@ console.log(out.join('\n'));
 end
 
 @testset "wasm_sources writes what the outputs mean beside the module" begin
-    s = compile_state_transition(point, halve_local!, (; step=1.0, limit=3);
-        bindings=(; target=squared), outputs=(:accepted, :tries, :step))
+    s = halving_transition()
     entry = ReactiveKernels.cpp_entry(resolved_kernel(s); want=:result, name=:halve)
     chart = packed_layout((; flag=(), d=(3,), beta=(3, 2), m=(2,)))
     trace = packed_layout((:transition, "step size"))

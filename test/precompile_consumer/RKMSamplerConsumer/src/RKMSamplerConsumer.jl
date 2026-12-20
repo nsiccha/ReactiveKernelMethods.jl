@@ -42,9 +42,6 @@ end
 # Keep only types in the image. Each process prepares its own workspace and callback.
 const trained_workspace = Ref{Type}()
 const trained_oracle = Ref{Type}()
-# RK's first preparation defines the generated kernel methods in this package.
-# Train the transition in the next top-level expression, where those methods are visible.
-@compile_workload fixture()
 @compile_workload let data = fixture()
     model = TrainingGaussian()
     bound = RKM.bind_julia_oracle(data.workspace, model)
