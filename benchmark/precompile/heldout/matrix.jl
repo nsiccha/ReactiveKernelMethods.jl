@@ -27,7 +27,7 @@ function check_config(T, rule, metric, record)
         key=UInt64(97), inverse_mass=mass, max_depth=4, logdensity=-dot(q,q)/2, gradient=-q)
     target = GaussianOracle(0)
     bound = RKM.bind_julia_oracle(sampler.workspace, target)
-    result = Base.invokelatest(compare_workspace, sampler, target, bound)
+    result = compare_workspace(sampler, target, bound)
     (; precision=string(T), rule, metric, record, result...)
 end
 

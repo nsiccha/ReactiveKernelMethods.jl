@@ -101,57 +101,14 @@ def _after_round(state):
 
 def _run_batch(states):
     return jax.vmap(lambda s: _after_round(run(s)))(states)
-
-def _check_count(count):
-    if count < 0:
-        raise ValueError('repeat count must be a nonnegative integer')
-
-def _check_quorum(min_completed, chains):
-    if not 1 <= min_completed <= chains:
-        raise ValueError(f'min_completed must lie in 1:{chains}')
-
-def _judge_quorum(carry, settle):
+""")
+    println(out, _JAX_CHECK_COUNT)
+    _emit_quorum_driver(out, """
     summaries = jax.vmap(_read_summary_value)(carry.states)
     verdicts, admitted, active = _kernel_admission(
         summaries, carry.states[0][$verdict], jnp.asarray(settle), carry.thresholds)
     states = (carry.states[0][:$verdict] + (verdicts,) + carry.states[0][$(verdict + 1):], carry.states[1])
-    return carry._replace(states=states, admitted=admitted, active=active, pending=jnp.asarray(False))
-
-def _settle_quorum(carry):
-    done = jnp.logical_or(carry.admitted >= carry.min_completed, ~carry.active)
-    return jax.lax.cond(jnp.logical_and(~carry.finished, done),
-        lambda c: _judge_quorum(c, True)._replace(finished=jnp.asarray(True)), lambda c: c, carry)
-
-def begin_quorum(states, min_completed, thresholds):
-    \"\"\"Judge the initial batch once; settings remain part of the carry.\"\"\"
-    chains = jax.tree.leaves(states)[0].shape[0]
-    jax.debug.callback(_check_quorum, min_completed, chains)
-    carry = QuorumCarry(states, jnp.asarray(0), jnp.asarray(True), jnp.asarray(False),
-                        jnp.asarray(0), jnp.asarray(min_completed), jnp.asarray(thresholds), jnp.asarray(False))
-    return _settle_quorum(_judge_quorum(carry, False))
-
-def round_quorum(carry):
-    \"\"\"Run one round; a pending judgment or finished carry is unchanged.\"\"\"
-    return jax.lax.cond(jnp.logical_or(carry.finished, carry.pending), lambda c: c,
-        lambda c: c._replace(states=_run_batch(c.states), rounds=c.rounds + 1,
-                             pending=jnp.asarray(True)), carry)
-
-def judge_quorum(carry):
-    \"\"\"Judge a pending round exactly once, settling only on completion.\"\"\"
-    return jax.lax.cond(carry.pending,
-        lambda c: _settle_quorum(_judge_quorum(c, False)), lambda c: c, carry)
-
-def advance_quorum(carry, max_rounds):
-    \"\"\"Advance at most max_rounds; zero leaves even a pending carry unchanged.\"\"\"
-    if not jnp.issubdtype(jnp.asarray(max_rounds).dtype, jnp.integer):
-        raise ValueError('max_rounds must be a nonnegative integer')
-    jax.debug.callback(_check_count, max_rounds)
-    target = carry.rounds + max_rounds
-    def unfinished(c):
-        return jnp.logical_and(~c.finished, c.rounds < target)
-    return jax.lax.while_loop(unfinished, lambda c: judge_quorum(round_quorum(c)), carry)
-
-def admit(summaries, verdicts, settle, thresholds):
+"""; accessors="""def admit(summaries, verdicts, settle, thresholds):
     \"\"\"The admission kernel over one fit's chains: (verdicts, admitted, active).\"\"\"
     return _kernel_admission(summaries, verdicts, jnp.asarray(settle), thresholds)
 
@@ -159,16 +116,9 @@ def summary(state):
     \"\"\"One chain's summary row, from its carried state.\"\"\"
     return _read_summary_value(state)
 
-def run_quorum(states, min_completed, thresholds):
-    \"\"\"Run lockstep rounds until completion, with the same carry as bounded execution.\"\"\"
-    carry = begin_quorum(states, min_completed, thresholds)
-    carry = jax.lax.while_loop(lambda c: ~c.finished,
-        lambda c: judge_quorum(round_quorum(c)), carry)
-    return carry.states
 """)
-    names = ["initialize", "run", "READERS", "WRITERS", "QUANTITIES", "run_quorum", "begin_quorum",
-        "advance_quorum", "round_quorum", "judge_quorum", "admit", "summary", "PHASES", "STATUSES",
+    names = ["initialize", "run", "READERS", "WRITERS", "QUANTITIES", _JAX_QUORUM_OPERATIONS...,
+        "admit", "summary", "PHASES", "STATUSES",
         "between", "BETWEEN_WHEN"]
-    _bound_jax_module(String(take!(out)), names; preamble=
-        "QuorumCarry = namedtuple('QuorumCarry', 'states admitted active finished rounds min_completed thresholds pending')\n")
+    _bound_jax_module(String(take!(out)), names; preamble=_JAX_QUORUM_PREAMBLE)
 end

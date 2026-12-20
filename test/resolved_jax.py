@@ -31,6 +31,22 @@ def assert_tree(actual, expected):
         assert a.dtype == b.dtype, (a.dtype, b.dtype)
 
 
+def test_quorum(module):
+    initial = module.initialize(x=jnp.float32([3.5, 1, 0, 0, 0, 1]),
+                                verdict=jnp.zeros(4, dtype=jnp.float32))
+    states = jax.tree.map(lambda value: value[None], initial)
+    thresholds = jnp.float32([np.inf, 1, np.inf])
+    carry = jax.jit(module.begin_quorum)(states, 1, thresholds)
+    assert not carry.finished and not carry.pending and carry.rounds == 0
+    pending = jax.jit(module.round_quorum)(carry)
+    assert pending.pending and pending.rounds == 1
+    assert_tree(jax.jit(module.advance_quorum)(pending, 0), pending)
+    done = jax.jit(module.judge_quorum)(pending)
+    assert done.finished and not done.pending and done.admitted == 1
+    assert_tree(jax.jit(module.advance_quorum)(carry, 1), done)
+    assert_tree(jax.jit(module.run_quorum)(states, 1, thresholds), done.states)
+
+
 def test_while(module, dtype):
     gradient = jax.grad(lambda q: jnp.sum(jnp.sin(q)))
     bound = module.bind(gradient=gradient)
@@ -175,6 +191,8 @@ if __name__ == "__main__":
     test_nested(importlib.import_module("nested"))
     test_repeat(importlib.import_module("repeat_program"))
     test_peeled(importlib.import_module("peeled"))
+    for name in ("carried_quorum", "cached_quorum"):
+        test_quorum(importlib.import_module(name))
     test_indexed(importlib.import_module("indexed"))
     q = jnp.array([1., 2.])
     assert_tree(jax.jit(importlib.import_module("single").transition)(q), ((q, -q),))

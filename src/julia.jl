@@ -210,10 +210,9 @@ _julia_check(::_JuliaProduct, v, d) = throw(ArgumentError("Julia transition tupl
 struct _JuliaDataArray{T,N} end
 _julia_data_layout(x::_DenseCholesky) = _JuliaCholesky(_julia_data_layout(x.factors), x.uplo, x.info)
 _julia_data_layout(@nospecialize(x::_JuliaProduct)) = _julia_map_fields(_julia_data_layout, x)
-function _julia_data_layout(x::AbstractArray{T,N}) where {T,N}
-    _julia_layout(x)
-    _JuliaDataArray{T,N}()
-end
+# The binding reads the elements as supplied. Unlike ordinary workspace
+# arrays, these can hold references, including rows of different lengths.
+_julia_data_layout(::AbstractArray{T,N}) where {T,N} = _JuliaDataArray{T,N}()
 _julia_data_layout(x) = _julia_layout(x)
 function _julia_check(::_JuliaDataArray{T,N}, value, dest) where {T,N}
     value isa AbstractArray{T,N} ||
@@ -835,12 +834,40 @@ end
     Expr(:block,checks...,Expr(:tuple,results...))
 end
 
+_julia_alias_error() = throw(ArgumentError("Julia transition destinations must be disjoint from inputs and one another"))
+
+# A declared data array can itself contain arrays, possibly inside records.
+# Visit those at run time, without specializing the driver on the row count.
+# Dense rows share the destination lookup. A view needs its own mightalias.
+_julia_check_source(seen, destinations, x) = nothing
+_julia_check_source(seen, destinations, x::_DenseCholesky) =
+    _julia_check_source(seen, destinations, x.factors)
+function _julia_check_source(seen, destinations, x::_JuliaProduct)
+    _julia_map(v -> _julia_check_source(seen, destinations, v), x)
+    nothing
+end
+function _julia_check_source(seen, destinations, a::AbstractArray{T}) where T
+    if seen !== nothing && a isa Array
+        Base.mightalias(a, a) && only(Base.dataids(a)) in seen && _julia_alias_error()
+    else
+        _julia_map(destinations) do dest
+            Base.mightalias(dest, a) && _julia_alias_error()
+            nothing
+        end
+    end
+    if !isbitstype(T)
+        for item in a
+            _julia_check_source(seen, destinations, item)
+        end
+    end
+    nothing
+end
+
 # For Array, mightalias compares a single storage id. Test each destination
 # once against the other destinations, then probe that set for each input.
 # Asking about the array itself preserves Base's treatment of empty arrays
 # (which changed in Julia 1.11). Reuse the set, never the caller's arrays.
-_julia_alias_error() = throw(ArgumentError("Julia transition destinations must be disjoint from inputs and one another"))
-function _julia_disjoint!(seen, destinations::Tuple{Vararg{Array}}, inputs::Tuple{Vararg{Array}})
+function _julia_disjoint!(seen, destinations::Tuple{Vararg{Array}}, inputs::Tuple)
     empty!(seen)
     _julia_map(destinations) do a
         if Base.mightalias(a, a)
@@ -850,17 +877,14 @@ function _julia_disjoint!(seen, destinations::Tuple{Vararg{Array}}, inputs::Tupl
         end
         nothing
     end
-    _julia_map(inputs) do a
-        Base.mightalias(a, a) && only(Base.dataids(a)) in seen && _julia_alias_error()
-        nothing
-    end
+    _julia_map(a -> _julia_check_source(seen, destinations, a), inputs)
     nothing
 end
 
 # Views and custom arrays can specialize mightalias. Keep their exact
 # pairwise test, sharing the walk over the tuple across destinations.
 @generated function _julia_check_before(dest, arrays::Tuple, stop)
-    checks = [:($i < stop && Base.mightalias(dest, arrays[$i]) && _julia_alias_error())
+    checks = [:($i < stop && _julia_check_source(nothing, (dest,), arrays[$i]))
               for i in 1:fieldcount(arrays)]
     Expr(:block, checks..., nothing)
 end
@@ -981,7 +1005,9 @@ execution time. Each concurrent caller needs its own preparation.
 the model's data record, as in `jax_source(program; data)`. Their arrays may
 have other axes than their prototypes, so one preparation serves every dataset
 of the model: the entry checks their element types, dimensions and record
-structure, not their axes. The driver borrows these arrays wherever it would
+structure. Data arrays can hold nested arrays or records, including ragged
+rows. All levels are read-only and must be disjoint from output storage.
+The driver borrows these arrays wherever it would
 copy them into its own storage, so a quantity that copies, reads a field of or
 builds a record from them holds the current dataset's arrays, also when the
 record mixes them with per-call values. Kernel bindings receive them as they
@@ -1062,7 +1088,7 @@ function _prepare_julia(program::ResolvedMethod, prototypes::Dict{Symbol,Any}, g
     end
     if length(destinations) == 1
         for source in sources
-            push!(setup, :(Base.mightalias($(only(destinations)), $source) && _julia_alias_error()))
+            push!(setup, :(_julia_check_source(nothing, ($(only(destinations)),), $source)))
         end
     elseif !isempty(destinations)
         push!(setup, :(_julia_disjoint!(seen, ($(destinations...),), ($(sources...),))))

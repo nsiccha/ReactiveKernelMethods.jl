@@ -505,21 +505,7 @@ using ReactiveKernelMethods
 using ReactiveKernelMethods: @kernel
 import ReactiveKernels
 
-ReactiveKernels.@kernel squared(x) = begin
-    result = x * x
-end
-@kernel point(step, target) = begin
-    value = target(step)
-end
-@kernel halve_local!(s; limit) = begin
-    tries = 0
-    while tries < limit
-        s.step /= 2
-        tries += 1
-    end
-    accepted = tries == limit
-    return tries, accepted
-end
+include("portable_output_fixture.jl")
 
 # A C11 caller that names the result fields by the transition's outputs. It
 # compiles only if the record says rk_accepted and rk_tries, not the free
@@ -540,8 +526,7 @@ int main(void) {
 """
 
 @testset "a transition's C++ result is named by its outputs" begin
-    s = compile_state_transition(point, halve_local!, (; step=1.0, limit=3);
-        bindings=(; target=squared), outputs=(:accepted, :tries, :step))
+    s = halving_transition()
     # The exported locals are internal slots of the resolved program.
     @test s.program.outputs[3] == :step && !(:tries in s.program.outputs)
     native = prepare_julia(s)

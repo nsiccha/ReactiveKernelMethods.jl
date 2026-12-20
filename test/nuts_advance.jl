@@ -6,11 +6,7 @@ import JSON
 const RKM = ReactiveKernelMethods
 include("portable_c_host.jl")
 
-@kernel gaussian(position, control) = begin
-    logdensity = -dot(position, control .* position) / 2
-    gradient = -(control .* position)
-end
-const TARGET = PureKernel(gaussian; have=(:position, :control), want=(:logdensity, :gradient))
+include("portable_gaussian.jl")
 
 function example(step_size; D=4, n=16, seed=3, metric=:lowrank, padded=false, threshold=1000.0)
     rng = Xoshiro(seed)

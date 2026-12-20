@@ -12,13 +12,7 @@ const RKM = ReactiveKernelMethods
 include("portable_c_host.jl")
 include("ad_target.jl")
 
-# A synthetic anisotropic Gaussian; `control` holds its diagonal precision.
-@kernel segment_gaussian(position, control) = begin
-    logdensity = -dot(position, control .* position) / 2
-    gradient = -(control .* position)
-end
-const TARGET = PureKernel(segment_gaussian; have=(:position, :control), want=(:logdensity, :gradient))
-gaussian(q, c) = (-dot(q, c .* q) / 2, -(c .* q))
+include("portable_gaussian.jl")
 
 # A target, how a case draws its `control`, and its closed-form value and
 # gradient. The Student-t target's gradient is AD's (`ad_target.jl`).
@@ -382,21 +376,39 @@ end
 
 # Every case, then every failure, which prints its status and whether the
 # call left the output record as it was.
-function search_host_source(cases, expected; failures=(), entry=SEARCH_ENTRY)
+function search_host_source(cases, expected; name=:nuts_step_size_search, failures=(), entry=SEARCH_ENTRY)
     decl, body = String[], IOBuffer()
     for (k, (args, out)) in enumerate(zip(cases, expected))
-        println(body, "static void search_$k(void) {\n  nuts_step_size_search_inputs in;\n  nuts_step_size_search_outputs out;")
+        println(body, "static void search_$k(void) {\n  $(name)_inputs in;\n  $(name)_outputs out;")
         println(body, "  memset(&in, 0, sizeof(in));\n  memset(&out, 0, sizeof(out));")
         foreach(n -> assign!(body, decl, "in.rk_$n", args[n]), entry)
-        println(body, "  int status = nuts_step_size_search(&in, &out);\n  printf(\"search $k status %d\\n\", status);")
+        println(body, "  int status = $name(&in, &out);\n  printf(\"search $k status %d\\n\", status);")
         foreach(n -> emit_print(body, "$k search.$n", "out.rk_result.rk_$n", out[n]), keys(out))
         println(body, "}")
     end
     for (k, f) in enumerate(failures)
-        refusal!(body, decl, :nuts_step_size_search, "refused", k, NamedTuple{entry}(f.args), (;))
+        refusal!(body, decl, name, "refused", k, NamedTuple{entry}(f.args), (;))
     end
     calls = vcat(["search_$k" for k in eachindex(cases)], ["refused_$k" for k in eachindex(failures)])
     host_program(decl, String(take!(body)), calls)
+end
+
+function check_compiled_search(source, header, cases, expected, failures; kwargs...)
+    host = search_host_source(cases, expected; failures, kwargs...)
+    lines = output_lines(compile_and_run(source, header, host))
+    for (k, out) in enumerate(expected)
+        @test lines[("search", "$k")] == "status 0"
+        for n in keys(out)
+            if out[n] isa NamedTuple
+                foreach(f -> @test(parity(lines, k, "search.$n.$f", out[n][f])), keys(out[n]))
+            else
+                @test parity(lines, k, "search.$n", out[n])
+            end
+        end
+    end
+    for k in eachindex(failures)
+        @test lines[("refused", "$k")] == "status 1 unchanged 1"
+    end
 end
 
 @testset "NUTS step-size search, native" begin
@@ -433,20 +445,7 @@ end
     header = nuts_step_size_search_cpp_header(m; exemplar...)
     @test source == nuts_step_size_search_cpp_source(m; search_case(Xoshiro(2), 7; max_iterations=3)...)
     broken = search_failures(all_cases[2])
-    lines = output_lines(compile_and_run(source, header, search_host_source(all_cases, expected; failures=broken)))
-    for (k, (args, out)) in enumerate(zip(all_cases, expected))
-        @test lines[("search", "$k")] == "status 0"
-        for n in keys(out)
-            if out[n] isa NamedTuple
-                foreach(f -> @test(parity(lines, k, "search.$n.$f", out[n][f])), keys(out[n]))
-            else
-                @test parity(lines, k, "search.$n", out[n])
-            end
-        end
-    end
-    for k in eachindex(broken)
-        @test lines[("refused", "$k")] == "status 1 unchanged 1"
-    end
+    check_compiled_search(source, header, all_cases, expected, broken)
 end
 
 # PreWarmupHMC's first-step heuristic, `rule=:prewarmuphmc`, against
@@ -543,23 +542,6 @@ function first_step_failures(a)
         (; step_size_floor=Inf) => ArgumentError)]
 end
 
-function first_step_host_source(name, cases, expected; failures=(), entry=FIRST_STEP_ENTRY)
-    decl, body = String[], IOBuffer()
-    for (k, (args, out)) in enumerate(zip(cases, expected))
-        println(body, "static void search_$k(void) {\n  $(name)_inputs in;\n  $(name)_outputs out;")
-        println(body, "  memset(&in, 0, sizeof(in));\n  memset(&out, 0, sizeof(out));")
-        foreach(n -> assign!(body, decl, "in.rk_$n", args[n]), entry)
-        println(body, "  int status = $name(&in, &out);\n  printf(\"search $k status %d\\n\", status);")
-        foreach(n -> emit_print(body, "$k search.$n", "out.rk_result.rk_$n", out[n]), keys(out))
-        println(body, "}")
-    end
-    for (k, f) in enumerate(failures)
-        refusal!(body, decl, name, "refused", k, NamedTuple{entry}(f.args), (;))
-    end
-    calls = vcat(["search_$k" for k in eachindex(cases)], ["refused_$k" for k in eachindex(failures)])
-    host_program(decl, String(take!(body)), calls)
-end
-
 @testset "NUTS step-size search, PreWarmupHMC's rule, native" begin
     for (m, all_cases, vg) in ((first_step_method(), first_step_cases(), gaussian),
                                (first_step_method(BOUNDED), bounded_cases(), bounded))
@@ -645,21 +627,7 @@ end
         header = nuts_step_size_search_cpp_header(m; name, all_cases[1]...)
         @test source == nuts_step_size_search_cpp_source(m; name, all_cases[end]...)
         broken = first_step_failures(all_cases[2])
-        lines = output_lines(compile_and_run(source, header,
-            first_step_host_source(name, all_cases, expected; failures=broken)))
-        for (k, out) in enumerate(expected)
-            @test lines[("search", "$k")] == "status 0"
-            for n in keys(out)
-                if out[n] isa NamedTuple
-                    foreach(f -> @test(parity(lines, k, "search.$n.$f", out[n][f])), keys(out[n]))
-                else
-                    @test parity(lines, k, "search.$n", out[n])
-                end
-            end
-        end
-        for k in eachindex(broken)
-            @test lines[("refused", "$k")] == "status 1 unchanged 1"
-        end
+        check_compiled_search(source, header, all_cases, expected, broken; name, entry=FIRST_STEP_ENTRY)
     end
 end
 
@@ -1123,19 +1091,7 @@ end
     header = nuts_step_size_search_cpp_header(m; name, all_cases[1]...)
     @test source == nuts_step_size_search_cpp_source(m; name, all_cases[end]...)
     broken = [(; args=merge(all_cases[2], (; metric_variances=ones(4))))]
-    lines = output_lines(compile_and_run(source, header,
-        first_step_host_source(name, all_cases, expected; failures=broken, entry=s.entry)))
-    for (k, out) in enumerate(expected)
-        @test lines[("search", "$k")] == "status 0"
-        for n in keys(out)
-            if out[n] isa NamedTuple
-                foreach(f -> @test(parity(lines, k, "search.$n.$f", out[n][f])), keys(out[n]))
-            else
-                @test parity(lines, k, "search.$n", out[n])
-            end
-        end
-    end
-    @test lines[("refused", "1")] == "status 1 unchanged 1"
+    check_compiled_search(source, header, all_cases, expected, broken; name, entry=s.entry)
 end
 
 # The low-rank segment bound in a closed method, as PreWarmupHMC's entries bind
@@ -1227,7 +1183,7 @@ end
     else
         # Direct JAX emission needs the target's concrete input types.
         # The closed segment above gets them from its enclosing call.
-        target = PureKernel(segment_gaussian; have=(:position, :control), want=(:logdensity, :gradient),
+        target = PureKernel(portable_gaussian; have=(:position, :control), want=(:logdensity, :gradient),
             types=(; position=Vector{Float64}, control=Vector{Float64}))
         lowrank = nuts_step_size_search_method(; value_and_gradient=target, rule=s.rule, metric=:lowrank)
         diagonal = nuts_step_size_search_method(; value_and_gradient=target, rule=s.rule)
