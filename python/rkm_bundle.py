@@ -58,17 +58,24 @@ class _ExportedModel:
 class ExportBundle(_ExportedModel):
     """An RKM export plus explicit sampler settings; no inferred data leaves.
 
-    ``kind`` is ``"centering"`` or ``"fixed_dense"``. The method must be
-    emitted with streaming enabled (fixed_shared_method always streams).
+    The caller chooses ``kind``; there is no default. ``"centering"`` is
+    adaptive centring in fixed windows of ``window_length`` transitions, which
+    is not WarmupHMC's warm-up: a ``kind=:warmuphmc`` export runs as a
+    ``WarmupHMCBundle``. ``"fixed_dense"`` is a fixed dense metric. The method
+    must be emitted with streaming enabled (fixed_shared_method always streams).
     Export metadata supplies ``names``, ``start``, ``indices`` and ``dtype``.
     The public model ``prepare_data`` runs once for each fit on the host.
     """
-    def __init__(self, directory, *, kind="centering", chains=4, draws=1000,
+    def __init__(self, directory, *, kind=None, chains=4, draws=1000,
                  window_length=100, warmup=1000, max_windows=16, min_completed=None,
                  initial_control=0.0, variance_cond_target=2.0, target_acceptance=0.8,
                  max_tree_depth=10, thresholds=(10.0, 0.1, 25.0), rhat_threshold=1.02):
         if kind not in ("centering", "fixed_dense"):
-            raise ValueError("unknown exported method kind")
+            raise ValueError(
+                ("choose" if kind is None else f"unknown exported method kind {kind!r}; choose")
+                + ' kind="centering" (adaptive centring in fixed windows of transitions) or'
+                ' kind="fixed_dense" (a fixed dense metric); for WarmupHMC\'s warm-up,'
+                ' export with kind=:warmuphmc and run a WarmupHMCBundle')
         if chains < 1 or draws < 0 or window_length < 3 or warmup < 3 or max_windows < 1:
             raise ValueError("invalid fit settings")
         if not 0 < target_acceptance < 1 or max_tree_depth < 1:

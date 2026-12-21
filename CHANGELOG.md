@@ -9,6 +9,37 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.77
+
+- **Breaking:** the `@sampler`, `@steps` and `@derived` authoring macros are
+  removed, and `MethodSource`, `method_graph` and `method_prototypes` are no
+  longer exported. Samplers have one authoring route: a `@kernel` state
+  whose fields are the equations, a free `@kernel` update, and
+  `compile_state_transition`. A `@derived` equation becomes a field of the
+  state kernel, and a function argument becomes a `bindings` entry with a
+  shape example in `hints`. `examples/authored_leapfrog.jl` shows the route.
+  Packing several values into one tuple-valued local and unpacking it again
+  (`pair = q, p; x, v = pair`) was lowered only by `@sampler`; in a `@kernel`
+  update, name the values directly. No other repository used the removed
+  names.
+- **Breaking:** `export_brm_method` (`examples/brm_export.jl`) and the Python
+  `ExportBundle` no longer choose `kind` for the caller. Their old default,
+  `:centering` / `"centering"`, runs adaptive centring in fixed windows of
+  `window_length` transitions, which is not WarmupHMC's warm-up. A call
+  without `kind` now raises an error that names the options:
+  `:warmuphmc` (run by `WarmupHMCBundle`), `:centering` or `:fixed_dense`.
+  Add `kind=:centering` (`kind="centering"`) to keep the previous behaviour.
+  The README's shared-fit example now leads with `WarmupHMCBundle`.
+- An interrupted `ReplicaExchangeBundle` batch resumes with `resume=True`.
+  Between calibration rounds and between sampling segments it commits a
+  checkpoint to the batch manifest's `lane_state`, spaced as for other lane
+  batches, and a resume continues from it exactly on the physical lane count
+  the batch started with. Batches started before 0.1.77 committed none and
+  still refuse to resume.
+- The emitter docstrings no longer say to keep generated source private.
+  Emitted sources take the publication scope of the model and data they
+  embed: code from a private model stays private.
+
 ## 0.1.76
 
 - `compile_state_transition` again preserves captured values and argument

@@ -42,7 +42,7 @@ function export_panel(output; emit=true)
     all(isapprox(a, b; atol=5e-7, rtol=0) for (a, b) in zip(fingerprint, expected)) ||
         error("panel data differ from the recovered benchmark")
     rk = RKBRMI(panel_model(data))
-    export_brm_method(output, rk; emit)
+    export_brm_method(output, rk; emit, kind=:centering)
     reference = (;
         benchmark="BRM research/adaptive_centering/rk_panel.jl", benchmark_commit="82ee820c",
         original_script_sha256="49c1384893ecb2d749da49505cb7fcf8cc3c8c3a2183988b01888b38775317ca",

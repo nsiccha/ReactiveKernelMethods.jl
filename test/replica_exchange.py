@@ -21,10 +21,12 @@ import jax.numpy as jnp
 import numpy as np
 
 from rkm_bundle import FitJob
-from rkm_fits import admitted_draws, finalize_fit_diagnostics, run_fits, sample_fits
+from rkm_fits import admitted_draws, finalize_fit_diagnostics, fit_ledger, run_fits, sample_fits
 from rkm_lanes import LaneExecutables
+import rkm_replica
 from rkm_replica import ReplicaExchangeBundle, _sample_segments, _warm_cohorts
 from rkm_replica_memory import replica_lane_plan
+from rkm_storage import Store
 
 MODEL = """
 import jax.numpy as jnp
@@ -210,6 +212,85 @@ def check_failure(gaussian, methods, output):
                     segment_draws=bundle.segment_length, lanes=9, resume=True) == ledger
 
 
+class Stop(Exception):
+    """Stands in for a stop (`kill`, a compute-token deadline) between two commits."""
+
+
+def _stop_after(owner, name, at):
+    """Patch `owner.name` to raise Stop after its `at`-th call has run."""
+    original, calls = getattr(owner, name), 0
+
+    def stopping(self, *args):
+        nonlocal calls
+        result = original(self, *args)
+        calls += 1
+        if calls == at:
+            raise Stop(f"stopped after {calls} calls of {name}")
+        return result
+    return patch.object(owner, name, stopping)
+
+
+def check_resume(gaussian, methods, output):
+    """Stop a replica batch once in calibration and once in sampling, then resume each.
+
+    Each stop comes after a round's work and before its commit, so the resume
+    repeats that round. Commits follow every round here (no spacing), which puts
+    the sampling resume between two segments of one chunk. Each resumed batch
+    must reproduce the uninterrupted one in every trace block (content-addressed,
+    so a reference names its bytes), chain outcome, diagnostic and round count,
+    and leave no checkpoint behind.
+    """
+    fixture = output / "resume"
+    fixture.mkdir(parents=True)
+    for name in ("export.json", "method.py"):
+        shutil.copyfile(gaussian / name, fixture / name)
+    (fixture / "model.py").write_text(MODEL)
+    bundle = ReplicaExchangeBundle(fixture, methods=methods, temperatures=[0, .5, 1], chains=3,
+        min_completed=2, init="start", steps=4, draws=150)
+    assert bundle.draws > 2 * bundle.segment_length
+    jobs = [FitJob(f"fit{i}", {"separation": s}, seed=4100 + i) for i, s in enumerate((1., 2.))]
+    # Three ladders per admission group and per physical chunk: two groups, with
+    # the second fit's temperatures calibrated ahead while the first group runs.
+    options = dict(batch_size=2, segment_draws=bundle.segment_length, lanes=9)
+    rounds, transport = 0, LaneExecutables.transport_pending
+
+    def counting(self, *args):
+        nonlocal rounds
+        rounds += 1
+        return transport(self, *args)
+    with patch.object(LaneExecutables, "transport_pending", counting):
+        ledger = run_fits(bundle, jobs, output / "uninterrupted", **options)
+    group = ledger["attempts"]["fit0"]["group"]
+    reference = Store(output / "uninterrupted" / group).manifest()
+    assert reference["rounds"] > rounds > 2, (reference["rounds"], rounds)
+    stops = dict(calibration=_stop_after(LaneExecutables, "transport_pending", rounds // 2),
+                 sampling=_stop_after(Store, "write_round", 2))
+    for phase, stop in stops.items():
+        resumed = output / f"resumed-{phase}"
+        with patch.object(rkm_replica, "COMMIT_SPACING", 0), stop:
+            with np.testing.assert_raises(Stop):
+                run_fits(bundle, jobs, resumed, **options)
+        assert all(a["status"] == "interrupted" for a in fit_ledger(resumed)["attempts"].values())
+        store = Store(resumed / group)
+        state = store.manifest()["lane_state"]
+        assert 0 < state["rounds"] < reference["rounds"]
+        if phase == "calibration":
+            assert state["sampling"] is None and state["cohort"], state["sampling"]
+        else:
+            assert 0 < state["sampling"]["start"] < bundle.draws, state["sampling"]
+        assert {p.name for p in store.directory.glob("*.npz")} == {state["checkpoint"]["block"]["file"]}
+        final_ledger = run_fits(bundle, jobs, resumed, resume=True, **options)
+        final = store.manifest()
+        assert final["resumed_at_rounds"] == [state["rounds"]]
+        assert final["rounds"] == reference["rounds"], (final["rounds"], reference["rounds"])
+        assert "lane_state" not in final and not list(store.directory.glob("*.npz"))
+        for job in jobs:
+            assert final["fits"][job.fit_id] == reference["fits"][job.fit_id], job.fit_id
+            assert final_ledger["attempts"][job.fit_id] == ledger["attempts"][job.fit_id], job.fit_id
+        print(f"stopped in {phase} after round {state['rounds']} of {reference['rounds']}: "
+              "the resumed batch reproduced every trace block and outcome")
+
+
 def check_centering(export, methods, output):
     bundle = ReplicaExchangeBundle(export, methods=methods, temperatures=[0, .2, 1], chains=3,
         min_completed=3, init="start", steps=6, draws=512)
@@ -242,3 +323,4 @@ if __name__ == "__main__":
         paths = tuple(map(Path, sys.argv[1:]))
         check(*paths)
         check_failure(*paths)
+        check_resume(*paths)

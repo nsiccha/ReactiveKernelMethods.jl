@@ -587,11 +587,16 @@ The emitted Julia method owns all numerical transitions and admission decisions.
 Add this repository's `python/` directory and Treebars' `python/` directory to
 `PYTHONPATH`; the runtime uses JAX, BlackJAX and NumPy, with no Julia dependency.
 
-Export a BRM model with bounded output using the existing helper:
+Export a BRM model with bounded output using the existing helper. Choose
+`kind`; there is no default:
 
 ```julia
 include("examples/brm_export.jl")
-export_brm_method("my-export", rk; streaming=true)
+# WarmupHMC's warm-up, run by a `WarmupHMCBundle`:
+export_brm_method("my-export", rk; kind=:warmuphmc)
+# Adaptive centring in fixed windows of `window_length` transitions, run by an
+# `ExportBundle`. This is not WarmupHMC's warm-up:
+export_brm_method("my-centring-export", rk; kind=:centering, streaming=true)
 # Explicit dense/shared fixed policy, without centring or quorum exclusions:
 export_brm_method("my-fixed-export", rk; kind=:fixed_dense)
 # Float32 for the device, with model quantities a consumer predicts from:
@@ -613,14 +618,25 @@ A changed coordinate layout needs a new bundle, with its own coordinate names.
 ```python
 import jax
 jax.config.update("jax_enable_x64", True)  # before constructing a Float64 bundle
-from rkm_fits import ExportBundle, FitJob, run_fits
+from rkm_bundle import WarmupHMCBundle
+from rkm_fits import FitJob, run_fits
 
-bundle = ExportBundle("my-export", kind="centering", chains=4, draws=1000,
-                      window_length=100, max_windows=16, min_completed=3)
+bundle = WarmupHMCBundle("my-export", chains=4, min_completed=3)
 jobs = [FitJob("trial-001", inputs1, seed=51),
         FitJob("trial-002", inputs2, seed=52)]
-ledger = run_fits(bundle, jobs, "fit-output", batch_size=2, segment_draws=100)
+ledger = run_fits(bundle, jobs, "fit-output", batch_size=2,
+                  segment_draws=bundle.segment_length)
 # After an interruption, repeat the same inputs/settings and add resume=True.
+```
+
+`ExportBundle` runs the `:centering` and `:fixed_dense` exports. It also takes
+no default `kind`:
+
+```python
+from rkm_fits import ExportBundle
+bundle = ExportBundle("my-centring-export", kind="centering", chains=4, draws=1000,
+                      window_length=100, max_windows=16, min_completed=3)
+ledger = run_fits(bundle, jobs, "centring-output", batch_size=2, segment_draws=100)
 ```
 
 To release a GPU allocation before computing chain agreement, split the run
@@ -738,8 +754,9 @@ round of about 6 s. On a CPU, the resumed
 batch writes the same trace blocks and outcomes as an uninterrupted one. On a
 GPU, the lane round compiles without the determinism options above, so later
 rounds match an uninterrupted run only as far as two compilations of that
-round agree. A `ReplicaExchangeBundle` batch cannot yet resume once
-interrupted.
+round agree. A `ReplicaExchangeBundle` batch commits the same way (RKM 0.1.77),
+between calibration rounds and between sampling segments; see
+[replica exchange](#likelihood-replica-exchange-on-lanes).
 
 ### Explicit post-consumer trace compaction
 
@@ -911,6 +928,15 @@ independent cold chains. Each started chain reports tuning work for every
 temperature. A sampled chain also reports local divergences, gradient evaluations,
 swap counts per edge and cold–hot–cold round trips per labelled walker.
 The ladder, sample length, local step count and random-key scheme enter restart identity.
+
+An interrupted replica batch resumes with `resume=True` (RKM 0.1.77). Between
+calibration rounds, and between the sampling segments of a group, it commits a
+checkpoint to the batch manifest's `lane_state`: the calibration lanes and their
+queue, temperatures tuned but not yet sampled, the ladders being sampled, the
+quorum inputs and the reports, with the traces written so far. Commits are spaced
+as for other lane batches. A resume continues on the physical lane count the batch
+started with, and refuses a device that cannot fit it. On a CPU, the resumed batch
+writes the same trace blocks and outcomes as an uninterrupted one.
 
 ## Verification
 

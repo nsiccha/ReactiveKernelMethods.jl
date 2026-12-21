@@ -46,6 +46,17 @@ prepare_brm_method(p::WrongBRMGradient; kwargs...) =
         @test occursin(r"numeric - analytic at steps 0\.01, 0\.001, 0\.0001, 1\.0e-5, 1\.0e-6, 1\.0e-7:\ndirection 1: (-?2\.0, ){5}-?2\.0\n", refusal)
         @test !isfile(joinpath(dir, "export.json"))
     end
+    # No kind is chosen for the caller: the fixed-window centring method is not
+    # WarmupHMC's warm-up (todo 06b9old). The refusal comes before any output.
+    mktempdir() do dir
+        out = joinpath(dir, "export")
+        @test_throws r"choose kind = :warmuphmc \(WarmupHMC's warm-up\), :centering" export_brm_method(
+            out, WrongBRMGradient(); start=[0.0])
+        @test_throws r"unknown method kind :fixed; choose" export_brm_method(
+            out, WrongBRMGradient(); start=[0.0], kind=:fixed)
+        @test !ispath(out)
+        @test_throws r"choose kind" prepare_brm_method(nothing)
+    end
 end
 
 @testset "BRM native density checkpoint" begin
@@ -58,7 +69,7 @@ end
     end
     rk = RKBRMI(model)
     mktempdir() do dir
-        exported = export_brm_method(dir, rk; emit=false)
+        exported = export_brm_method(dir, rk; emit=false, kind=:centering)
         saved = JSON.parsefile(joinpath(dir, "native-check.json"))
         @test saved["check"]["value"] == exported.payload.check.value
         @test Float64.(saved["check"]["gradient"]) == exported.payload.check.gradient
@@ -134,7 +145,7 @@ end
     end)
     for hsgp in (true, false)
         mktempdir() do dir
-            exported = export_brm_method(dir, rk; emit=false, hsgp)
+            exported = export_brm_method(dir, rk; emit=false, kind=:centering, hsgp)
             saved = JSON.parsefile(joinpath(dir, "native-check.json"))
             @test saved["centering_options"]["hsgp"] == hsgp
             @test length(saved["cells"]) == length(exported.kernels.indices) == (hsgp ? 6 : 3)
@@ -155,7 +166,7 @@ end
         y .~ Normal.(mu, 0.3)
     end)
     mktempdir() do dir
-        exported = export_brm_method(dir, rk; emit=false, fields=true)
+        exported = export_brm_method(dir, rk; emit=false, kind=:centering, fields=true)
         saved = JSON.parsefile(joinpath(dir, "native-check.json"))
         options = saved["centering_options"]
         @test options["fields"]

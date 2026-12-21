@@ -24,7 +24,7 @@ export Materialize, Assign, Transition, Sequence, Repeat, While, Choose, MethodS
 export centering_kernels, brm_centering_kernels
 export fixed_shared_method, fixed_state
 export run_reader
-export MethodSource, method_graph, method_prototypes, @steps, @sampler, SamplerTransition, metropolis_hastings, hamiltonian_monte_carlo, riemannian_hmc
+export SamplerTransition, metropolis_hastings, hamiltonian_monte_carlo, riemannian_hmc
 export prepare_julia, transition!, julia_expr, bind_julia_oracle
 export compile_state_transition
 export replica_exchange_pair, write_replica_exchange
@@ -93,7 +93,6 @@ include("warmuphmc_gpu.jl")
 include("minibatch_svi.jl")
 include("sampler_transition.jl")
 include("kernel_transition.jl")
-include("sampler_authoring.jl")
 include("metropolis.jl")
 include("hamiltonian.jl")
 include("replica_exchange.jl")

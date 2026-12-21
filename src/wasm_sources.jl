@@ -130,7 +130,7 @@ Write a browser module of ReactiveKernels `CppEntry`s `entries` to `dir` and ret
   tuples and vectors of any of these (arrays). Pass the values from the code that defines them, so the page
   imports them instead of repeating them.
 
-Keep the generated sources private.
+Emitted sources take the publication scope of the model and data they embed: code from a private model stays private.
 """
 function wasm_sources(dir::AbstractString, entries::AbstractVector; inputs::Union{Nothing,NamedTuple}=nothing,
         meta::Union{Nothing,NamedTuple}=nothing)

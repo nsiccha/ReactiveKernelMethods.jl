@@ -101,6 +101,16 @@ class BundleContract(unittest.TestCase):
                         with self.assertRaises(FileNotFoundError):
                             load()
 
+    def test_export_bundle_requires_a_kind(self):
+        # No kind is chosen for the caller: "centering" runs fixed windows of
+        # transitions, which is not WarmupHMC's warm-up (todo 06b9old). The
+        # refusal comes before the export is read.
+        with TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(ValueError, r'^choose kind="centering" .* run a WarmupHMCBundle$'):
+                ExportBundle(tmp)
+            with self.assertRaisesRegex(ValueError, r"^unknown exported method kind 'warmuphmc'; choose"):
+                ExportBundle(tmp, kind="warmuphmc")
+
 
 if __name__ == "__main__":
     unittest.main()
