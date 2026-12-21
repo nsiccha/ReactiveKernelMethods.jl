@@ -30,6 +30,12 @@ this file. An entry that breaks something a dependant relies on says
   `:warmuphmc` (run by `WarmupHMCBundle`), `:centering` or `:fixed_dense`.
   Add `kind=:centering` (`kind="centering"`) to keep the previous behaviour.
   The README's shared-fit example now leads with `WarmupHMCBundle`.
+- An interrupted `ReplicaExchangeBundle` batch resumes with `resume=True`.
+  Between calibration rounds and between sampling segments it commits a
+  checkpoint to the batch manifest's `lane_state`, spaced as for other lane
+  batches, and a resume continues from it exactly on the physical lane count
+  the batch started with. Batches started before 0.1.77 committed none and
+  still refuse to resume.
 - The emitter docstrings no longer say to keep generated source private.
   Emitted sources take the publication scope of the model and data they
   embed: code from a private model stays private.

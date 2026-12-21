@@ -90,6 +90,29 @@ def _schema(tree):
     return dict(tree=str(structure), leaves=entries), arrays, structure
 
 
+def carry_arrays(carry):
+    """The schema and named host arrays of a carry, for `carry_from_arrays`."""
+    schema, arrays, _ = _schema(carry)
+    return schema, arrays
+
+
+def carry_from_arrays(schema, arrays, template):
+    """Rebuild a carry of `template`'s structure on the device from its named arrays."""
+    expected, _, structure = _schema(template)
+    if schema != expected:
+        raise ValueError("checkpoint carry schema differs from the initialized executable")
+    leaves = []
+    for entry in schema["leaves"]:
+        array = arrays[entry["name"]]
+        if list(array.shape) != entry["shape"] or array.dtype.str != entry["dtype"]:
+            raise ValueError("checkpoint leaf shape or dtype differs from schema")
+        leaf = jax.device_put(array)
+        if entry["prng"] is not None:
+            leaf = jax.random.wrap_key_data(leaf, impl=entry["prng"])
+        leaves.append(leaf)
+    return jax.tree.unflatten(structure, leaves)
+
+
 def _save_arrays(stream, arrays):
     arrays = {key: np.asarray(value) for key, value in arrays.items()}
     for key, array in arrays.items():
@@ -216,22 +239,10 @@ class Store:
 
     def restore(self, checkpoint, template):
         self.require_raw()
-        schema, _, structure = _schema(template)
-        if checkpoint["schema"] != schema:
-            raise ValueError("checkpoint carry schema differs from the initialized executable")
         arrays = self.read_arrays(checkpoint["block"])
-        if set(arrays) != {entry["name"] for entry in schema["leaves"]}:
+        if set(arrays) != {entry["name"] for entry in checkpoint["schema"]["leaves"]}:
             raise ValueError("checkpoint leaf names differ from schema")
-        leaves = []
-        for entry in schema["leaves"]:
-            array = arrays[entry["name"]]
-            if list(array.shape) != entry["shape"] or array.dtype.str != entry["dtype"]:
-                raise ValueError("checkpoint leaf shape or dtype differs from schema")
-            leaf = jax.device_put(array)
-            if entry["prng"] is not None:
-                leaf = jax.random.wrap_key_data(leaf, impl=entry["prng"])
-            leaves.append(leaf)
-        return jax.tree.unflatten(structure, leaves)
+        return carry_from_arrays(checkpoint["schema"], arrays, template)
 
     def commit(self, manifest):
         atomic_json(self.directory / "manifest.json", dict(manifest, format=FORMAT))

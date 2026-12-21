@@ -195,8 +195,10 @@ def run_fits(bundle, jobs, output, *, batch_size, segment_draws, resume=False, l
     chains (``rkm_lanes``). Between rounds it commits a checkpoint of every
     lane's state and the scheduler's, so a resume continues an interrupted
     batch from its last commit exactly; a stop loses the rounds since then.
-    A ``ReplicaExchangeBundle`` batch cannot yet resume once interrupted.
-    For GPU replica exchange, ``lanes`` bounds physical concurrency. The group
+    A ``ReplicaExchangeBundle`` batch commits likewise between calibration
+    rounds and between sampling segments, and resumes on the physical lane
+    count it started with. For GPU replica exchange, ``lanes`` bounds physical
+    concurrency. The group
     manifest's ``lane_plan`` records the chosen width and allocator budget.
     """
     return _fit_call(bundle, jobs, output, batch_size, segment_draws, resume, lanes, finalize=True)
@@ -584,10 +586,9 @@ def _run_group_lanes(bundle, jobs, prepared, initials, store, identity_hash, seg
     if saved and saved.get("complete"):
         return saved
     if saved and "lane_state" not in saved:
+        # Batches from before 0.1.73 (0.1.77 for replica exchange) commit none.
         raise NotImplementedError(
-            "this lane batch committed no lane checkpoint to resume from"
-            + (" (replica exchange does not checkpoint its lanes yet)" if replica else "")
-            + "; rerun it into a new output")
+            "this lane batch committed no lane checkpoint to resume from; rerun it into a new output")
     keys = {j.fit_id: jnp.stack([fit_key(j.seed, j.fit_id, c, "method") for c in range(bundle.chains)])
             for j in jobs}
     if saved:
@@ -602,16 +603,15 @@ def _run_group_lanes(bundle, jobs, prepared, initials, store, identity_hash, seg
             tb.update_progress(rounds, f"round {n}: {int(settled.sum())} of {len(ids)} fits settled, "
                                        f"{int(busy.sum())} lanes busy")
         runner = getattr(bundle, "run_lanes", partial(run_lanes, bundle))
-        options = {}
-        if not replica:
-            def on_commit(record):
-                previous = manifest.get("lane_state")
-                manifest["lane_state"] = record
-                store.commit(manifest)
-                if previous and previous["checkpoint"]["block"]["file"] != record["checkpoint"]["block"]["file"]:
-                    store.discard(previous["checkpoint"]["block"])
-            options.update(on_commit=on_commit, saved=saved and saved["lane_state"])
-        else:
+
+        def on_commit(record):
+            previous = manifest.get("lane_state")
+            manifest["lane_state"] = record
+            store.commit(manifest)
+            if previous and previous["checkpoint"]["block"]["file"] != record["checkpoint"]["block"]["file"]:
+                store.discard(previous["checkpoint"]["block"])
+        options = dict(on_commit=on_commit, saved=saved and saved["lane_state"])
+        if replica:
             def on_plan(plan):
                 manifest["lane_plan"] = plan
                 store.commit(manifest)

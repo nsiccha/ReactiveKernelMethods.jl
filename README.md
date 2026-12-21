@@ -754,8 +754,9 @@ round of about 6 s. On a CPU, the resumed
 batch writes the same trace blocks and outcomes as an uninterrupted one. On a
 GPU, the lane round compiles without the determinism options above, so later
 rounds match an uninterrupted run only as far as two compilations of that
-round agree. A `ReplicaExchangeBundle` batch cannot yet resume once
-interrupted.
+round agree. A `ReplicaExchangeBundle` batch commits the same way (RKM 0.1.77),
+between calibration rounds and between sampling segments; see
+[replica exchange](#likelihood-replica-exchange-on-lanes).
 
 ### Explicit post-consumer trace compaction
 
@@ -927,6 +928,15 @@ independent cold chains. Each started chain reports tuning work for every
 temperature. A sampled chain also reports local divergences, gradient evaluations,
 swap counts per edge and cold–hot–cold round trips per labelled walker.
 The ladder, sample length, local step count and random-key scheme enter restart identity.
+
+An interrupted replica batch resumes with `resume=True` (RKM 0.1.77). Between
+calibration rounds, and between the sampling segments of a group, it commits a
+checkpoint to the batch manifest's `lane_state`: the calibration lanes and their
+queue, temperatures tuned but not yet sampled, the ladders being sampled, the
+quorum inputs and the reports, with the traces written so far. Commits are spaced
+as for other lane batches. A resume continues on the physical lane count the batch
+started with, and refuses a device that cannot fit it. On a CPU, the resumed batch
+writes the same trace blocks and outcomes as an uninterrupted one.
 
 ## Verification
 
