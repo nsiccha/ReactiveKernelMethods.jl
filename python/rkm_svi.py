@@ -374,21 +374,56 @@ def _build(model, method, bound, metadata, coupling, kernels, structured, partia
     return block, global_vg
 
 
-def bind_buckets(step, buckets, kernels):
+def _visit_sites(kernels, layout, state, inputs, globals_, epsilon, eta, gradients):
+    """Apply BRM's visit kernel in the order of the supplied batch indices."""
+    batch, step, scale = inputs
+    mean, log_scale, loading = globals_[:3]
+    draw = kernels.global_draw(mean, log_scale, loading, epsilon, eta)
+    offsets = layout["offsets"]
+
+    def reader(k, state):
+        precision, pull, seen, precision_sum, pull_sum = state
+        i = jnp.maximum(batch[k] - 1, 0)
+        start = offsets[i]
+        stop = jnp.where(batch[k] > 0, offsets[i + 1], start)
+        visited = seen[i]
+
+        def entry(e, values):
+            precision, pull, precision_sum, pull_sum = values
+            slot = layout["slots"][e]
+            p = layout["globals"][slot]
+            # The station derivative includes this reader's centering transform.
+            a, b, da, db = kernels.site_visit(precision[e], pull[e], visited,
+                mean[p], log_scale[p], draw[p], epsilon[p], gradients[p, k], step, scale)
+            return (precision.at[e].set(a), pull.at[e].set(b),
+                    precision_sum.at[slot].add(da), pull_sum.at[slot].add(db))
+
+        precision, pull, precision_sum, pull_sum = jax.lax.fori_loop(
+            start, stop, entry, (precision, pull, precision_sum, pull_sum))
+        seen = seen.at[i].set(visited | (stop > start))
+        return precision, pull, seen, precision_sum, pull_sum
+
+    return jax.lax.fori_loop(0, batch.size, reader, state)
+
+
+def bind_buckets(step, buckets, kernels, *, sites=None):
     """Scan shape-specialized unit updates, reducing their contributions in batch order.
 
     Each bucket is the builder and device values a partial `bind` returned.
     """
     builders = [b[0] for b in buckets]
-    bound = tuple(b[1] for b in buckets)
+    bound = (tuple(b[1] for b in buckets), jax.device_put(sites))
 
     def block(bound, carry, draws, settings, *, history, polish):
-        built = [build(values) for build, values in zip(builders, bound)]
+        buckets, layout = bound
+        built = [build(values) for build, values in zip(builders, buckets)]
         methods = [b[0] for b in built]
         shared = step.bind(global_term=built[0][1]).transition
 
         def one(carry, rows):
-            states, entropy_sum = carry
+            states, entropy_sum, *site_state = carry
+            if layout is not None:
+                rows, site_inputs = rows
             global_old = states[0][0][:7]
             # Each bucket uses the original batch slots. Its other weights are zero.
             weights = sum(row[2] for row in rows)
@@ -420,8 +455,16 @@ def bind_buckets(step, buckets, kernels):
                     records.append(jnp.where(mask[None, :], record[1][0], 0.))
 
             entropy_sum = entropy_sum + jnp.sum(sum(delta_entropy))
-            out = shared(*global_old, epsilon, eta, weights, sum(values), sum(gradients),
-                         entropy_sum, rate, whiten, rank_step, sd_bound, beta1, beta2, clip)
+            gradient = sum(gradients)
+            totals = ()
+            if layout is not None:
+                updated = _visit_sites(kernels, layout, site_state[0], site_inputs,
+                                       global_old, epsilon, eta, gradient)
+                site_state = (updated,)
+                totals = (layout["slot"], *updated[-2:])
+                # Ordinary sites add zero entropy. Only the global gradient changes.
+            out = shared(*global_old, epsilon, eta, weights, sum(values), gradient,
+                         entropy_sum, rate, whiten, rank_step, sd_bound, beta1, beta2, clip, *totals)
             globals_, elbo = tuple(out[:7]), out[7]
             if polish:
                 avg_g = tuple(kernels.running_average(a, x, count)
@@ -443,7 +486,8 @@ def bind_buckets(step, buckets, kernels):
                 # A bucket with no visit reports nothing, so the shared global
                 # factor is tested here, on the state every bucket read.
                 narrow = (kernels.narrow_geometry(global_old[1], global_old[2]), tuple(narrow_units))
-            return (tuple(combined), entropy_sum), (elbo, history_out, finite & jnp.all(jnp.stack(valid)), narrow)
+            return (tuple(combined), entropy_sum, *site_state), (
+                elbo, history_out, finite & jnp.all(jnp.stack(valid)), narrow)
         return jax.lax.scan(one, carry, draws)
 
     return Block(jax.jit(block, static_argnames=("history", "polish"), compiler_options=compiler_options()), bound)

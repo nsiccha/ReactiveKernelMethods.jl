@@ -64,8 +64,8 @@ end
 _svi_device_only(args...) = error("the device SVI method binds its station and global terms in JAX")
 
 function _svi_compile(py, problem, run, c, dir)
-    isnothing(run.sites) && isnothing(problem.field_sweep) && isnothing(problem.previous) ||
-        throw(ArgumentError("device SVI cannot run this site's, field sweep's or streaming prior's update"))
+    isnothing(problem.field_sweep) && isnothing(problem.prior) ||
+        throw(ArgumentError("device SVI cannot run field sweeps or streaming priors"))
     part = problem.partition
     ports = isnothing(problem.centering) ? () : problem.centering.ports
     density = ReactiveKernels.jax_source(part.built, part.bound, part.observations; values=ports,
@@ -87,7 +87,10 @@ function _svi_bind(py, model, raw, owners, problem, run, c, dir)
     runtime = pyimport("rkm_svi")
     data = runtime.prepare(model, raw, owners)
     buckets = _svi_buckets(problem, run.q)
-    partial = length(buckets) > 1
+    # Even a single shape uses the shared global step when there are reader
+    # sites. Their updates need the unweighted gradients in original batch order.
+    sites = !isnothing(problem.sites)
+    partial = length(buckets) > 1 || sites
     methods = Py[]
     shared = nothing
     helpers = nothing
@@ -95,19 +98,23 @@ function _svi_bind(py, model, raw, owners, problem, run, c, dir)
         ids = bucket.ids
         q = partial ? _svi_bucket_q(run.q, ids) : run.q
         structured = _svi_structured(q)
-        method = minibatch_svi_method(problem.kernels; global_term=BlackBoxKernel(:global_term; native),
+        build(; sites=false) = minibatch_svi_method(problem.kernels; global_term=BlackBoxKernel(:global_term; native),
             station_terms=BlackBoxKernel(:station_terms; native), centered, structured, coupled=_svi_coupled(q),
             orthogonal=BRM._brm_svi_unit_curvature_mode(c) === :orthogonal, globals=length(q.μ), rank=size(q.Β,2),
-            unit_dimension=length(first(q.M)), units=length(q.M), batch_size=c.batch_size)
+            unit_dimension=length(first(q.M)), units=length(q.M), batch_size=c.batch_size, sites)
+        method = build()
         program = method.program
         if partial
             locals = Tuple(unique(n for node in method.method.body.instructions for n in node.outputs))
             program = resolve_method(method.method; valid=method.inputs,
                 outputs=(method.outputs..., :unit_value, :unit_global), locals)
-            isnothing(shared) && (shared = load("shared", jax_source(RKM._svi_global_method(method))))
+            if isnothing(shared)
+                global_method = RKM._svi_global_method(sites ? build(; sites=true) : method)
+                shared = load("shared", jax_source(global_method))
+            end
         end
         step = load("step_$i", jax_source(program))
-        helpers = load("helpers_$i", RKM._svi_auxiliary_source(problem.kernels; structured))
+        helpers = load("helpers_$i", RKM._svi_auxiliary_source(problem.kernels; structured, sites))
         metadata = _svi_centering_metadata(problem, ids)
         block = runtime.bind(model, step, raw, owners, py.np.asarray(problem.point),
             py.np.asarray(problem.globals .- 1), py.np.asarray(permutedims(stack(problem.units[ids])) .- 1),
@@ -116,16 +123,28 @@ function _svi_bind(py, model, raw, owners, problem, run, c, dir)
         partial || return block
         push!(methods, block)
     end
-    (; block=runtime.bind_buckets(shared, pytuple(methods), helpers), buckets)
+    layout = sites ? _input(py.np, _svi_site_layout(problem)) : nothing
+    (; block=runtime.bind_buckets(shared, pytuple(methods), helpers; sites=layout), buckets)
 end
 
-function _svi_upload(py, run)
+# Preserve the caller's checkpoint until a successful block is synchronized.
+# Recovery and older checkpoints can both supply unextended moments.
+function _svi_moments(q, a, whiten)
+    n = 2length(q.μ) + length(q.Β)
+    r = whiten ? size(q.Β, 2) : 0
+    length(a.m) == length(a.v) == n + r && return a.m, a.v
+    length(a.m) == length(a.v) == n || throw(DimensionMismatch("invalid global Adam moment lengths"))
+    vcat(a.m, zeros(r)), vcat(a.v, zeros(r))
+end
+
+function _svi_upload(py, run, whiten)
     q, a = run.q, run.adam
+    moment, variance = _svi_moments(q, a, whiten)
     put(x) = py.jax.device_put(py.np.asarray(x))
     structured = _svi_structured(q)
     factors = structured ? (stack(x.factor.ρ for x in q.Λ), stack(x.factor.Β for x in q.Λ)) :
         (stack(q.U), stack(q.Λ))
-    state = map(put, (q.μ, q.ρ, q.Β, a.m, a.v, a.t, a.clipped, stack(q.M), factors...,
+    state = map(put, (q.μ, q.ρ, q.Β, moment, variance, a.t, a.clipped, stack(q.M), factors...,
         run.unit_entropy, run.entropy_sum))
     unit_opt = structured ? map(put, (stack(o.m for o in q.unit_opt), stack(o.v for o in q.unit_opt),
         [o.t for o in q.unit_opt], [o.clipped for o in q.unit_opt])) : ()
@@ -161,6 +180,8 @@ function _svi_download!(py, run, device)
     state, center, coupled, averages, unit_opt = arrays
     host(x) = pyconvert(Array, py.np.asarray(x))
     q, a = run.q, run.adam
+    resize!(a.m, pylen(state[3]))
+    resize!(a.v, pylen(state[4]))
     for (dest, src) in zip((q.μ,q.ρ,q.Β,a.m,a.v), state)
         copyto!(dest, host(src))
     end
@@ -236,8 +257,10 @@ end
 function _svi_records!(run, draws, trace, records)
     for (k, row) in enumerate(draws)
         indices = row.batch.indices
-        run.sampling.visits[indices] .+= 1
-        run.sampling.draws[indices] .+= row.batch.multiplicities
+        for (i, n) in zip(indices, row.batch.multiplicities)
+            run.sampling.visits[i] += 1
+            run.sampling.draws[i] += n
+        end
         run.unit_gradient_calls += row.unit_gradient_calls
         if records !== nothing
             h = run.sampling.stationarity
@@ -293,7 +316,7 @@ function _svi_advance(advance, block, py, problem, run, c)
     if buckets !== nothing
         block = block.block
     end
-    executables = Dict{Tuple{Int,Bool,Bool},Py}()
+    executables = Dict{Tuple{Int,Bool,Bool,Bool},Py}()
     compile_seconds = 0.0
     compute_seconds = 0.0
     draw_seconds = 0.0
@@ -310,6 +333,7 @@ function _svi_advance(advance, block, py, problem, run, c)
                     _svi_download!(py, _svi_bucket_run(run, bucket.ids), values)
                 end
                 run.entropy_sum = pyconvert(Float64, device[1].item())
+                isnothing(run.sites) || _svi_download_sites!(py, run.sites, device[2])
             end
             download_seconds += (time_ns() - t) * 1e-9
             device = nothing
@@ -324,18 +348,23 @@ function _svi_advance(advance, block, py, problem, run, c)
             draws = problem.iteration_draws(run, c, phase, count; rng)
             opts = [problem.iteration_controls(run, c, phase, run.iteration+k) for k in 1:count]
             polish = phase === :polishing
+            whiten = first(opts).whiten
             history = !polish && hasproperty(run.sampling, :stationarity)
             draw_seconds += (time_ns() - t) * 1e-9
             t = time_ns()
             if buckets === nothing
                 xs, settings = _svi_inputs(py, draws, opts, run, problem, c)
-                current = device === nothing ? _svi_upload(py, run) : device
+                current = device === nothing ? _svi_upload(py, run, whiten) : device
             else
                 inputs = [_svi_inputs(py, draws, opts, run, problem, c, bucket) for bucket in buckets]
                 xs, settings = pytuple(first.(inputs)), last(first(inputs))
+                if !isnothing(run.sites)
+                    xs = pytuple((xs, _svi_site_inputs(py, draws, opts, c.batch_size)))
+                end
                 current = if device === nothing
-                    states = [_svi_upload(py, _svi_bucket_run(run, b.ids)) for b in buckets]
-                    pytuple((pytuple(states), py.jax.device_put(py.np.asarray(run.entropy_sum))))
+                    states = [_svi_upload(py, _svi_bucket_run(run, b.ids), whiten) for b in buckets]
+                    sites = isnothing(run.sites) ? () : (_svi_upload_sites(py, run.sites),)
+                    pytuple((pytuple(states), py.jax.device_put(py.np.asarray(run.entropy_sum)), sites...))
                 else
                     device
                 end
@@ -343,7 +372,7 @@ function _svi_advance(advance, block, py, problem, run, c)
             xs, settings = py.jax.device_put(pytuple((xs, settings)))
             py.jax.block_until_ready(pytuple((current, xs, settings)))
             upload_seconds += (time_ns() - t) * 1e-9
-            executable = get!(executables, (count, history, polish)) do
+            executable = get!(executables, (count, history, polish, whiten)) do
                 t = time_ns()
                 fn = block.lower(current, xs, settings; history, polish).compile()
                 compile_seconds += (time_ns() - t) * 1e-9

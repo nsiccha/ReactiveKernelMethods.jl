@@ -16,7 +16,7 @@ Pkg.activate(".local-env")
 Pkg.add([
     PackageSpec(url="https://github.com/nsiccha/LogExpFunctions.jl.git", rev="e6105c2f6238776e6e78883deea2820479eb267b"),
     PackageSpec(url="https://github.com/nsiccha/MutatingFunctions.jl.git", rev="0a288a655832b7cd8fe45907cd5af6c8ba92c743"),
-    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="fbc66da9a453bd4165f08b5c5890e937013fa340"),
+    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="2e81fe84c9d56f1ec72bd7e5aa2a2289da11fc49"),
     PackageSpec(url="https://github.com/nsiccha/SpecialFunctions.jl.git", rev="dogfood"),
     PackageSpec(url="https://github.com/nsiccha/Treebars.jl.git", rev="36a242687ea8c7634c3d89431e7c5b2aba017191"),
     PackageSpec(url="https://github.com/nsiccha/OutputSignatures.jl.git", rev="3bfb4c247fb349e0c209cad5e9af61da9d68a72d"),
@@ -501,10 +501,10 @@ random-effect cells.
 Coordinates that BRM does not adapt pass through unchanged. This does not
 extend the BRM wrapper's coverage to new model families.
 
-BRM 0.2.478 and later and BRM 0.3 are admitted. BRM 0.3 reads model code outside
-formulas as plain Julia: write one observation per row as
-`y .~ Normal.(mu, sigma)`. BRM 0.3.0 needs ReactiveKernels 0.1.704 or a later
-0.1 release, and does not admit ReactiveKernels 0.2.
+The optional integration requires BRM 0.3.122 or later in the 0.3 series.
+BRM 0.3.122 requires ReactiveKernels 0.2.187 or later in the 0.2 series.
+BRM reads model code outside formulas as plain Julia. Write one observation
+per row as `y .~ Normal.(mu, sigma)`.
 
 `brm_centering_kernels(rk; hsgp=true, hsgp_levels=false, fields=false)` forwards
 these switches to BRM's `adaptive_centering_cells`; the values shown are BRM's

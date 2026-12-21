@@ -58,9 +58,13 @@ separate no-op case.
 
 ## 3. Device state and randomness
 
-Shapes are fixed per fit.
-
-- **Globals:** `μ, ρ (D)`, `Β (D, r)`, Adam `m, v (2D + D r)`, `t`.
+- **Globals** hold `μ, ρ (D)`, `Β (D, r)`, Adam moments `m, v` and count `t`.
+  Each moment vector has length `2D + D r` in exploration. The first
+  whitened step adds `r` zero entries if the checkpoint lacks them.
+  BRM projects the mean gradient after the site updates, before clipping.
+  One Adam update covers the original and projected coordinates. BRM then
+  bounds the joint coefficients and maps them back through the original
+  loading matrix. The host retains all entries on sync and resume.
 - **Pilot shapes** (measured by the BRM handler with native BRM 0.2.375, kk = 60,
   n = 3, N = 149 units, B = 32 per batch, global rank 0; every unit is dense
   under the default limit 64, so one bucket per model suffices):
@@ -103,8 +107,16 @@ Shapes are fixed per fit.
   - `epsilon` (D) and `eta` (r);
   - `units` (raw normals for an orthogonal dense design, or a vector for a pair).
 
-  Field sweeps, streaming priors, sparse sites and local reoptimization
-  require the native runner.
+  Field sweeps, streaming priors, collapsed sparse globals and local
+  reoptimization require the native runner.
+
+  Ordinary reader sites use one flat precision and pull array per fit,
+  indexed by the original units' entry offsets. A visit uses the reader's
+  unweighted pair gradient, including its centring derivative. The device
+  processes the supplied indices in order. Work sampling has already merged
+  repeated draws into a single visit. Sites replace the corresponding
+  minibatch gradients and leave the ELBO unchanged. Checkpoints store both
+  arrays, the seen flags and both running totals, preserving their rounding.
 
   The device turns normals into designs with BRM's `unit_design` kernel. Then:
   - **Prefetch:** later chunks are drawn from a copy of the stream, and the
