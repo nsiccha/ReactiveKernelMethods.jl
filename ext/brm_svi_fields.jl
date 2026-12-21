@@ -70,10 +70,10 @@ function _svi_field_limits(fields, buckets, B)
     (; readers, patterns)
 end
 
-function _svi_field_inputs(py, fields, buckets, q, draws, limits)
+function _svi_reader_inputs(buckets, q, draws, limits)
     # BRM has already drawn the union of readers in checkpoint RNG order.
     # Split by factor shape without drawing again, including padding.
-    readers = map(buckets, limits.readers) do bucket, width
+    map(buckets, limits.readers) do bucket, width
         i = first(bucket.ids)
         root = q.Λ[i]
         n = length(q.M[i]) + (root isa BRM._BRMSVIUnitPrecision ? size(root.factor.Β, 2) : 0)
@@ -82,6 +82,7 @@ function _svi_field_inputs(py, fields, buckets, q, draws, limits)
         for (t, draw) in enumerate(draws)
             col = 0
             for (id, x) in zip(draw.field.readers, draw.field.noise)
+                id < 0 && continue
                 local_id = bucket.local_ids[id]
                 iszero(local_id) && continue
                 col += 1
@@ -91,6 +92,10 @@ function _svi_field_inputs(py, fields, buckets, q, draws, limits)
         end
         (; index, noise)
     end
+end
+
+function _svi_field_inputs(py, fields, buckets, q, draws, limits)
+    readers = _svi_reader_inputs(buckets, q, draws, limits)
     patterns = map(fields.fields, limits.patterns) do field, width
         out = fill(length(field.f.pattern_ptr)-1, length(draws), width)
         for (t, draw) in enumerate(draws)

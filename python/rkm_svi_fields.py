@@ -3,16 +3,20 @@ import jax
 import jax.numpy as jnp
 
 
-def _pattern(k, spatial, temporal, geometry):
-    """Solve one active geometry. Slot zero is the child."""
+def _correlation(k, spatial, temporal, geometry):
     east, north, lag, active = (geometry[x] for x in ("east", "north", "lag", "active"))
     def covariance(i, j):
         # BRM takes one-based indices and supplies both length derivatives.
         return k.sweep_correlation(east, north, lag, active, i, j, spatial, temporal)
 
     ids = jnp.arange(1, active.size + 1)
-    cov, ds, dt = jax.vmap(jax.vmap(covariance, (None, 0)), (0, None))(ids, ids)
-    if active.size == 1:
+    return jax.vmap(jax.vmap(covariance, (None, 0)), (0, None))(ids, ids)
+
+
+def _pattern(k, spatial, temporal, geometry):
+    """Solve one active geometry. Slot zero is the child."""
+    cov, ds, dt = _correlation(k, spatial, temporal, geometry)
+    if cov.shape[0] == 1:
         return jnp.zeros(0), jnp.array(1.), jnp.empty((0, 0)), ds, dt, jnp.array(True)
     b, variance, factor, pivot = k.field_system(cov[1:, 1:], cov[1:, 0])
     valid = (pivot == 1.) & (variance > 0.) & jnp.isfinite(variance)
@@ -100,12 +104,14 @@ def piece(k, L, patterns, plan, x):
     return value, grad, total, jnp.sum(pull, axis=0), dL
 
 
+def _length(k, g, h):
+    p = h["place"]
+    return k.field_length(h["known"], h["floor"], jnp.append(g, 0.)[p], p >= 0)
+
+
 def _law(k, f, g, ids):
-    def length(h):
-        p = h["place"]
-        return k.field_length(h["known"], h["floor"], jnp.append(g, 0.)[p], p >= 0)
-    spatial, dx = length(f["spatial"])
-    temporal, dy = length(f["temporal"])
+    spatial, dx = _length(k, g, f["spatial"])
+    temporal, dy = _length(k, g, f["temporal"])
     L, jac = f["known"], None
     if L is None:
         def transform(v):

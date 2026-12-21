@@ -149,8 +149,25 @@ separate no-op case.
   layout while `fields` is empty. Export only the retained events and apply
   the carried Gaussian. The field prior contributes no additional terms.
 
-  Learned field sweeps, collapsed sparse globals and legacy in-place
-  re-optimization require the native runner.
+  With `LearnedCentering(; fields=true)`, BRM supplies an ordered list
+  of visits for each selected unit. The device reads one conditional row
+  per distinct pattern and channel used by the batch. It propagates BRM's
+  spatial and temporal derivatives through the solve and the channel
+  transform. A parent read only for its scale needs just the log standard
+  deviation derivative. Rows read only by neighbours need values alone.
+
+  Each sign and Newton trial uses the same joint draw. The selected unit's
+  term provides the ELBO and shared gradient. Other visits contribute their
+  weighted local and control gradients and a separate Newton objective.
+  Count positive external owners on both signs of each evaluated design,
+  including a rejected trial. Shared owner zero contributes no station calls.
+
+  On a carried window the field map still supplies the observation inputs.
+  Apply the saved Gaussian before that map and keep the field controls fixed.
+  The two field Jacobians cancel. A negative reader names an absent station.
+  Shift its saved draw once and include the slope in the shared gradient.
+  Collapsed sparse globals and legacy in-place re-optimization require
+  the native runner.
 
   Ordinary reader sites use one flat precision and pull array per fit,
   indexed by the original units' entry offsets. A visit uses the reader's
@@ -177,7 +194,9 @@ separate no-op case.
   global families, dense and structured stations, zero-dimensional stations,
   full and partial coupled rows, histories and polishing averages. The field
   tests check padded plans, channel factors and both sets of state scores
-  against BRM's native calculation.
+  against BRM's native calculation. They also compare two-channel sweep
+  derivatives with finite differences and test neighbour objectives on
+  accepted, rejected and skipped Newton trials.
 - `test/brm_gpu_svi.jl` compares native and public CUDA checkpoints at each
   Julia callback after resuming a CPU fit. `test/brm_gpu_fixed_hyper.jl`
   compares the density of each retained draw against native BRM for projected

@@ -64,8 +64,6 @@ end
 _svi_device_only(args...) = error("the device SVI method binds its station and global terms in JAX")
 
 function _svi_compile(py, problem, run, c, dir)
-    isnothing(problem.field_sweep) || throw(ArgumentError(
-        "learned field sweeps require device=:cpu. For packed field draws use LearnedCentering(; fields=false)."))
     part = problem.partition
     ports = isnothing(problem.centering) ? () : problem.centering.ports
     # The field plans replace the joint prior. Export just the retained
@@ -101,7 +99,8 @@ function _svi_bind(py, model, raw, owners, problem, run, c, dir)
     # need one draw of each external reader before any factor is updated.
     sites = !isnothing(problem.sites)
     fields = get(problem, :fields, nothing)
-    partial = length(buckets) > 1 || sites || !isnothing(fields)
+    sweep = get(problem, :field_sweep, nothing)
+    partial = length(buckets) > 1 || sites || !isnothing(fields) || !isnothing(sweep)
     methods = Py[]
     shared = nothing
     helpers = nothing
@@ -114,14 +113,15 @@ function _svi_bind(py, model, raw, owners, problem, run, c, dir)
         reoptimize = copies ? BlackBoxKernel(:reoptimize; native) : nothing
         build(; sites=false) = minibatch_svi_method(problem.kernels; global_term=BlackBoxKernel(:global_term; native),
             station_terms=BlackBoxKernel(:station_terms; native), centered, structured, coupled=_svi_coupled(q),
-            orthogonal, reoptimize, globals=length(q.μ), rank=size(q.Β,2),
+            orthogonal, reoptimize, neighbors=!isnothing(sweep), globals=length(q.μ), rank=size(q.Β,2),
             unit_dimension=length(first(q.M)), units=length(q.M), batch_size=c.batch_size, sites)
         method = build()
         program = method.program
         if partial
             locals = Tuple(unique(n for node in method.method.body.instructions for n in node.outputs))
+            extra = !isnothing(sweep) && copies ? (:trials,) : ()
             program = resolve_method(method.method; valid=method.inputs,
-                outputs=(method.outputs..., :unit_value, :unit_global), locals)
+                outputs=(method.outputs..., extra..., :unit_value, :unit_global), locals)
             if isnothing(shared)
                 global_method = RKM._svi_global_method(sites ? build(; sites=true) : method)
                 shared = load("shared", jax_source(global_method))
@@ -139,12 +139,19 @@ function _svi_bind(py, model, raw, owners, problem, run, c, dir)
     end
     layout = sites ? _input(py.np, _svi_site_layout(problem)) : nothing
     field_data = limits = field_kernels = nothing
-    if !isnothing(fields)
+    if !isnothing(sweep)
+        limits = _svi_sweep_limits(sweep, something(fields, problem.field_geometry), buckets, c.batch_size)
+        field_data = _input(py.np, _svi_sweep_data(sweep, buckets, run.q, limits))
+    elseif !isnothing(fields)
         limits = _svi_field_limits(fields, buckets, c.batch_size)
         field_data = _input(py.np, map(f -> _svi_field_layout(f, buckets), fields.fields))
-        field_kernels = load("field_kernels", RKM.jax_kernels(RKM._svi_field_kernels(problem.kernels)))
     end
-    block = runtime.bind_buckets(shared, pytuple(methods), helpers; sites=layout, fields=field_data, field_kernels)
+    if !isnothing(field_data)
+        kernels = RKM._svi_field_kernels(problem.kernels; sweep=!isnothing(sweep))
+        field_kernels = load("field_kernels", RKM.jax_kernels(kernels))
+    end
+    block = runtime.bind_buckets(shared, pytuple(methods), helpers; sites=layout, fields=field_data,
+        field_kernels, sweep=!isnothing(sweep), authored=!isnothing(fields))
     (; block, buckets, limits)
 end
 
@@ -260,7 +267,8 @@ end
 
 function _svi_inputs(py, draw, opts, run, problem, c, bucket=nothing)
     rows = map(eachindex(draw), draw, opts) do k, row, opt
-        isnothing(row.field) == isnothing(get(problem, :fields, nothing)) ||
+        has_fields = !isnothing(get(problem, :fields, nothing)) || !isnothing(get(problem, :field_sweep, nothing))
+        !isnothing(row.field) == has_fields ||
             throw(ArgumentError("field draw and BRM field layout disagree"))
         opt.reoptimize == 0 || opt.reoptimize_newton ||
             throw(ArgumentError("legacy in-place unit re-optimization requires device=:cpu"))
@@ -277,7 +285,7 @@ function _svi_inputs(py, draw, opts, run, problem, c, bucket=nothing)
     xs, settings
 end
 
-function _svi_records!(run, draws, trace, records)
+function _svi_records!(run, draws, trace, records, trials=nothing)
     for (k, row) in enumerate(draws)
         indices = row.batch.indices
         for (i, n) in zip(indices, row.batch.multiplicities)
@@ -285,6 +293,14 @@ function _svi_records!(run, draws, trace, records)
             run.sampling.draws[i] += n
         end
         run.unit_gradient_calls += row.unit_gradient_calls
+        if !isnothing(trials)
+            for (j,i) in enumerate(indices)
+                others = count(v -> v.o > 0 && v.o != i, row.field.visits[j])
+                calls = others * 2 * size(row.units[j],2) * (1 + trials[k,j])
+                run.sampling.field_neighbor_calls[i] += calls
+                run.unit_gradient_calls += calls
+            end
+        end
         if records !== nothing
             h = run.sampling.stationarity
             globals, units = records
@@ -388,7 +404,10 @@ function _svi_advance(advance, block, py, problem, run, c)
                     xs = pytuple((xs, _svi_site_inputs(py, draws, opts, c.batch_size)))
                 end
                 if !isnothing(limits)
-                    xs = pytuple((xs, _svi_field_inputs(py, problem.fields, buckets, run.q, draws, limits)))
+                    packet = isnothing(problem.field_sweep) ?
+                        _svi_field_inputs(py, problem.fields, buckets, run.q, draws, limits) :
+                        _svi_sweep_inputs(py, problem.field_sweep, buckets, run.q, draws, limits)
+                    xs = pytuple((xs, packet))
                 end
                 current = if device === nothing
                     states = [_svi_upload(py, _svi_bucket_run(run, b.ids), whiten) for b in buckets]
@@ -418,7 +437,9 @@ function _svi_advance(advance, block, py, problem, run, c)
             isnothing(invalid) || error("nonfinite device SVI update at iteration ", run.iteration + invalid,
                 " for stations ", draws[invalid].batch.indices)
             records = history ? Tuple(pyconvert(Array, py.np.asarray(x)) for x in outputs[1]) : nothing
-            _svi_records!(run, draws, trace, records)
+            trials = isnothing(get(problem, :field_sweep, nothing)) ? nothing :
+                pyconvert(Matrix{Int}, py.np.asarray(outputs[4]))
+            _svi_records!(run, draws, trace, records, trials)
             download_seconds += (time_ns() - t) * 1e-9
             run.rng = rng
             device = next
@@ -442,5 +463,6 @@ end
 
 include("brm_svi_buckets.jl")
 include("brm_svi_fields.jl")
+include("brm_svi_sweep.jl")
 
 BRM.brm_svi_device_runner(::Val{:gpu}) = _svi_fit

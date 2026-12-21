@@ -185,19 +185,23 @@ def _carried_density(prior, kernels):
     return density
 
 
-def _newton_copies(kernels, per_station):
+def _newton_copies(kernels, per_station, sweep=False):
     """Keep the original station update. Only its global score can be replaced."""
     def finite(*xs):
         return jnp.all(jnp.stack([jnp.all(jnp.isfinite(x)) for x in xs]))
 
     def reoptimize(g, batch, mask, means, roots, values, local, shared, curvature,
-                   positive, extra, logits=None):
+                   positive, extra, logits=None, *neighbors):
         if logits is None:
             logits = jnp.empty((0, batch.size))
 
+        def average(plus, minus):
+            return (jnp.sum(plus) + jnp.sum(minus)) / (2 * plus.size)
+
         def station(slot):
-            i, active, mean, root, value, grad, score, estimate, normals, x = slot
-            objective = kernels.unit_objective(value, 0., root)
+            j, i, active, mean, root, value, grad, score, estimate, normals, x = slot
+            neighbor = average(*(v[:, j] for v in neighbors)) if sweep else 0.
+            objective = kernels.unit_objective(value, neighbor, root)
             valid = active & finite(value, grad, score, estimate)
 
             def proceed(state):
@@ -210,20 +214,24 @@ def _newton_copies(kernels, per_station):
                 design = kernels.unit_design(normals[k])
                 offset = kernels.unit_offset(L, design)
                 plus, minus = kernels.antithetic_pair(m + delta, offset)
-                vp, (zp, gp, _) = per_station(g, plus, i, x)
-                vm, (zm, gm, _) = per_station(g, minus, i, x)
+                args = (j,) if sweep else ()
+                vp, (zp, gp, _), *neighbors_p = per_station(g, plus, i, x, *args)
+                vm, (zm, gm, _), *neighbors_m = per_station(g, minus, i, x, *args)
                 v, z, h, diff = kernels.design_terms(vp, vm, zp, zm, gp, gm)
                 H = kernels.design_curvature(kernels.whitened_difference(L, diff), design)
-                obj = kernels.unit_objective(v, 0., L)
+                other = average(neighbors_p[0], neighbors_m[0]) if sweep else 0.
+                obj = kernels.unit_objective(v, other, L)
                 accept = kernels.newton_accept(finite(vp, vm, zp, zm, gp, gm), H, z, obj, best)
                 return k + 1, accept, m + delta, L, obj, z, jnp.where(accept, h, gg), H
 
             initial = (0, valid, mean, root, objective, grad, score, estimate)
-            return jax.lax.while_loop(proceed, trial, initial)[6]
+            result = jax.lax.while_loop(proceed, trial, initial)
+            return result[6], result[0]
 
-        return jax.lax.map(station, (batch, mask, means.T, jnp.moveaxis(roots, -1, 0),
+        scores, trials = jax.lax.map(station, (jnp.arange(batch.size), batch, mask, means.T, jnp.moveaxis(roots, -1, 0),
                                      values, local.T, shared.T, jnp.moveaxis(curvature, -1, 0),
-                                     extra, logits.T)).T
+                                     extra, logits.T))
+        return (scores.T, trials) if sweep else scores.T
     return reoptimize
 
 
@@ -256,6 +264,8 @@ def bind(model, method, raw, owners, point, global_indices, unit_indices, metada
 
     def build(bound, field=None):
         return _build(model, method, bound, metadata, coupling, kernels, structured, partial, field)
+    build.centering = lambda b: _centering(model, b["prepared"], b["base"], b["gx"],
+                                            metadata, b["centering"], kernels)
     if partial:
         return build, bound
 
@@ -287,10 +297,12 @@ def _build(model, method, bound, metadata, coupling, kernels, structured, partia
     if carried is not None:
         previous_density = _carried_density(carried, kernels)
 
-    def unit_density(g, z, label, logits):
+    def unit_density(g, z, label, logits, mapped=None):
         i = label - 1
         y, jac = (z, 0.) if metadata is None else transform(g, i, z, logits)
         point = base.at[gx].set(g).at[ux[i]].set(y)
+        if mapped is not None:
+            point = apply_field_map(point, frame.sections, mapped)
         value = model.unit_log_density(point, labels[i], **partition) + jac
         if carried is not None:
             old = y
@@ -302,9 +314,23 @@ def _build(model, method, bound, metadata, coupling, kernels, structured, partia
 
     per_draw = jax.value_and_grad(unit_density, argnums=(1, 0, 3))
 
-    if field is not None:
+    sweep = field is not None and "sweep" in field
+    if sweep:
+        from rkm_svi_sweep import apply_field_map, shared_term, station
+        frame, fk = field["sweep"], field["kernels"]
+        base_global = global_vg
+
+        def global_vg(g):
+            value, gg = base_global(g)
+            part, shared = shared_term(fk, frame, g)
+            return value + part, gg + shared
+
+        def likelihood(point, owner):
+            return model.unit_log_density(point, owner, **partition)
+        per_draw = station(fk, frame, labels, unit_density, likelihood)
+    elif field is not None:
         from rkm_svi_fields import contribution
-        frame, group, fk = field
+        frame, group, fk = field["packed"], field["group"], field["kernels"]
         base_global, base_draw = global_vg, per_draw
 
         def global_vg(g):
@@ -319,22 +345,25 @@ def _build(model, method, bound, metadata, coupling, kernels, structured, partia
             part, gg, gz = contribution(fk, frame, group, label - 1, labels[label - 1], g, z)
             return value + part, (local + gz, shared + gg, control)
 
-    per_station = jax.vmap(per_draw, (None, 1, None, None), out_axes=-1)
+    axes = (None, 1, None, None, None) if sweep else (None, 1, None, None)
+    per_station = jax.vmap(per_draw, axes, out_axes=-1)
 
     def station_terms(g, points, batch, logits=None):
         if logits is None:
             logits = jnp.empty((0, batch.size))
         def station(inputs):
-            z, label, x = inputs
-            return per_station(g, z, label, x)
-        values, (local, shared, control) = jax.lax.map(
-            station, (jnp.moveaxis(points, -1, 0), batch, logits.T))
+            z, label, x, j = inputs
+            return per_station(g, z, label, x, j) if sweep else per_station(g, z, label, x)
+        values, (local, shared, control), *neighbors = jax.lax.map(
+            station, (jnp.moveaxis(points, -1, 0), batch, logits.T, jnp.arange(batch.size)))
         result = tuple(jnp.moveaxis(v, 0, -1) for v in (values, local, shared, control))
+        if sweep and hasattr(kernels, "newton_factor"):
+            return (*result, neighbors[0].T)
         return result[:3] if metadata is None else result
 
     bindings = dict(global_term=global_vg, station_terms=station_terms)
     if hasattr(kernels, "newton_factor"):
-        bindings["reoptimize"] = _newton_copies(kernels, per_station)
+        bindings["reoptimize"] = _newton_copies(kernels, per_station, sweep)
     step = method.bind(**bindings).transition
     unit_ids = jnp.arange(1, units + 1)
 
@@ -410,6 +439,10 @@ def _build(model, method, bound, metadata, coupling, kernels, structured, partia
                        whiten, rank_step, positive, sd_bound, beta1, beta2, clip, unit_trust,
                        mean_trust, *local_slots, *slots, *shift, *extra_normals)
             state, value = tuple(out[:12]), out[12]
+            trials = jnp.zeros_like(batch)
+            if sweep and extra_normals:
+                trials = out[-3]
+                out = (*out[:-3], *out[-2:])
             def scatter(old, new):
                 return old.at[..., dest].set(new, mode="drop")
             pos = 13
@@ -474,6 +507,8 @@ def _build(model, method, bound, metadata, coupling, kernels, structured, partia
                 finite &= jnp.all(jnp.isfinite(coupled[0][:, :, indices]))
                 finite &= jnp.all(jnp.isfinite(coupled[1][:, indices]))
             result = (value, records, finite, narrow, *out[-2:]) if partial else (value, records, finite, narrow)
+            if sweep:
+                result += (trials,)
             return (state, center, coupled, averages, unit_opt), result
         if partial:
             def skipped(carry, row):
@@ -489,7 +524,8 @@ def _build(model, method, bound, metadata, coupling, kernels, structured, partia
                     record = (jnp.zeros(2 * D), jnp.zeros((width, B)))
                 narrow = ((jnp.array(False), jnp.zeros(B, bool))
                           if hasattr(kernels, "narrow_geometry") else ())
-                return carry, (jnp.zeros(()), record, jnp.array(True), narrow, jnp.zeros(B), jnp.zeros((D, B)))
+                result = (jnp.zeros(()), record, jnp.array(True), narrow, jnp.zeros(B), jnp.zeros((D, B)))
+                return carry, result + ((jnp.zeros_like(row[0]),) if sweep else ())
 
             def selected(carry, row):
                 return jax.lax.cond(jnp.any(row[1]), one, skipped, carry, row)
@@ -530,7 +566,8 @@ def _visit_sites(kernels, layout, state, inputs, globals_, epsilon, eta, gradien
     return jax.lax.fori_loop(0, batch.size, reader, state)
 
 
-def bind_buckets(step, buckets, kernels, *, sites=None, fields=None, field_kernels=None):
+def bind_buckets(step, buckets, kernels, *, sites=None, fields=None, field_kernels=None,
+                 sweep=False, authored=True):
     """Scan shape-specialized unit updates, reducing their contributions in batch order.
 
     Each bucket is the builder and device values a partial `bind` returned.
@@ -555,12 +592,28 @@ def bind_buckets(step, buckets, kernels, *, sites=None, fields=None, field_kerne
             whiten, _, sd_bound, beta1, beta2, clip, _, _ = settings
             field_valid = jnp.array(True)
             if fields is not None:
-                from rkm_svi_fields import prepare
                 draw = field_kernels.global_draw(*global_old[:3], epsilon, eta)
-                frame, field_valid, reader = prepare(field_kernels, fields, buckets, states,
-                                                     field_inputs, draw, epsilon, eta)
-            built = [build(values, None if fields is None else (frame, i, field_kernels))
-                     for i, (build, values) in enumerate(zip(builders, buckets))]
+                if sweep:
+                    import rkm_svi_sweep
+                    transforms = [build.centering(b) for build, b in zip(builders, buckets)]
+                    frame, field_valid, reader = rkm_svi_sweep.prepare(
+                        field_kernels, fields, buckets, transforms, states, field_inputs, draw, epsilon, eta, authored)
+                else:
+                    from rkm_svi_fields import prepare
+                    frame, field_valid, reader = prepare(field_kernels, fields, buckets, states,
+                                                         field_inputs, draw, epsilon, eta)
+            def field_for(i):
+                if fields is None:
+                    return None
+                if not sweep:
+                    return dict(packed=frame, group=i, kernels=field_kernels)
+                # The bucket repeats its first real unit at masked slots.
+                # Keep the visits aligned with that choice, even for padding.
+                mask = rows[i][1]
+                src = jnp.where(mask, jnp.arange(mask.size), jnp.argmax(mask))
+                visits = jax.tree.map(lambda x: x[src], frame.visits)
+                return dict(sweep=frame._replace(visits=visits), kernels=field_kernels)
+            built = [build(values, field_for(i)) for i, (build, values) in enumerate(zip(builders, buckets))]
             methods = [b[0] for b in built]
             shared = step.bind(global_term=built[0][1]).transition
             visited = []
@@ -570,11 +623,14 @@ def bind_buckets(step, buckets, kernels, *, sites=None, fields=None, field_kerne
             records = []
             valid = []
             narrow_units = []
+            trials = []
             for method, state, row in zip(methods, states, rows):
                 labels, mask = row[:2]
                 carry_out, result = method(state, jax.tree.map(lambda x: x[None], row), settings,
                                            history=history, polish=polish)
-                _, record, finite, narrow, value, gradient = result
+                _, record, finite, narrow, value, gradient, *counts = result
+                if sweep:
+                    trials.append(jnp.where(mask, counts[0][0], 0))
                 if narrow:
                     narrow_units.append(narrow[1][0])
                 visited.append(carry_out)
@@ -621,8 +677,8 @@ def bind_buckets(step, buckets, kernels, *, sites=None, fields=None, field_kerne
                 narrow = (kernels.narrow_geometry(global_old[1], global_old[2]), tuple(narrow_units))
                 if fields is not None:
                     narrow += (reader,)
-            return (tuple(combined), entropy_sum, *site_state), (
-                elbo, history_out, field_valid & finite & jnp.all(jnp.stack(valid)), narrow)
+            result = (elbo, history_out, field_valid & finite & jnp.all(jnp.stack(valid)), narrow)
+            return (tuple(combined), entropy_sum, *site_state), result + ((sum(trials),) if sweep else ())
         return jax.lax.scan(one, carry, draws)
 
     return Block(jax.jit(block, static_argnames=("history", "polish"), compiler_options=compiler_options()), bound)
