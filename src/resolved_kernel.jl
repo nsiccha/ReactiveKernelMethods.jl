@@ -323,7 +323,7 @@ fields `rk_<input>` in `program.inputs` order and the state in
 A `SamplerTransition` passes its public output names, so a free update's
 exported locals appear as `rk_<output>` as well. [`cpp_header`](@ref) gives
 the matching C declarations. No native callback, RNG or sampler execution is
-used during emission. Keep generated RKM source private.
+used during emission. Emitted sources take the publication scope of the model and data they embed: code from a private model stays private.
 """
 function cpp_source(program::ResolvedMethod, prototypes::NamedTuple;
         bindings::NamedTuple=(;), outputs=program.outputs, output_names=outputs, name=:transition)

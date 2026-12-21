@@ -421,8 +421,8 @@ Emit [`nuts_segment_method`](@ref) through RK's portable C++ record ABI:
 call; shape errors return status 1.
 
 `prototypes` are [`nuts_segment_prototypes`](@ref)'s keywords. They fix types
-only: the emitted bytes do not depend on their values or dimensions. Keep
-generated RKM source private.
+only: the emitted bytes do not depend on their values or dimensions.
+Emitted sources take the publication scope of the model and data they embed: code from a private model stays private.
 """
 function nuts_segment_cpp_source(method::MethodSpec; name=:nuts_segment, kwargs...)
     ReactiveKernels.cpp_source(_nuts_segment_cpp_spec(method; kwargs...); want=:result, runtime=:portable, name)
@@ -791,7 +791,7 @@ setting outside its rule's range (`:dynamichmc`: a nonnegative
 bounds without `0 < min_step_size < max_step_size`, a nonpositive or nonfinite
 `step_size_floor`) return status 1. `prototypes` are
 [`nuts_step_size_search_prototypes`](@ref)'s keywords; they fix types only.
-Keep generated RKM source private.
+Emitted sources take the publication scope of the model and data they embed: code from a private model stays private.
 """
 nuts_step_size_search_cpp_source(method::MethodSpec; name=:nuts_step_size_search, kwargs...) =
     ReactiveKernels.cpp_source(_nuts_step_size_search_cpp_spec(method; kwargs...);

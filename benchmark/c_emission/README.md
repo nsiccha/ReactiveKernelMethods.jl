@@ -283,8 +283,8 @@ nested experiment as a production initializer.
    acceptance remains open.
 5. The evidence reported here covers deterministic synthetic emission and ABI
    checks. It does not establish completed-chain or fitted-model acceptance of
-   the R adapter. Model-specific generated bundles have their own distribution
-   scope and are not included with this package.
+   the R adapter. Model-specific generated bundles take the publication scope
+   of the model and data they embed and are not included with this package.
 
 ## Resumable plain-C driver (`resumable_c.jl`)
 

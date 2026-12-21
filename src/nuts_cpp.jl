@@ -113,7 +113,7 @@ types only: the emitted bytes do not depend on their values or dimensions.
 The method must be closed over RK graphs: a `PureKernel` target, or a
 `bindings` entry for its black box, and `nuts_randomness(:injected_graph)`,
 whose `key` tuple carries the supplied momentum and uniforms. Nothing is drawn
-or evaluated during emission. Keep generated RKM source private.
+or evaluated during emission. Emitted sources take the publication scope of the model and data they embed: code from a private model stays private.
 """
 function nuts_cpp_source(method::MethodSpec; name=:nuts_transition, kwargs...)
     ReactiveKernels.cpp_source(_nuts_cpp_spec(method; kwargs...); want=:result, runtime=:portable, name)
