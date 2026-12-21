@@ -24,10 +24,19 @@ json_rows(x) = x
 brm_row_frame() = hasmethod(adaptive_centering_cells, Tuple{RKBRMI,Any}, (:cdar_coordinates,)) ?
     (; cdar_coordinates=:innovations) : (;)
 
-function prepare_brm_method(rk; streaming=false, kind=:centering,
+# No kind is chosen for the caller: `:centering` runs fixed windows of
+# transitions, which is not WarmupHMC's warm-up.
+function brm_method_kind(kind)
+    kind in (:warmuphmc, :centering, :fixed_dense) && return kind
+    throw(ArgumentError(string(isnothing(kind) ? "choose" : "unknown method kind $(repr(kind)); choose",
+        " kind = :warmuphmc (WarmupHMC's warm-up), :centering (adaptive centring in fixed",
+        " windows of transitions) or :fixed_dense (a fixed dense metric)")))
+end
+
+function prepare_brm_method(rk; streaming=false, kind=nothing,
         float_type::Type{T}=Float64, hsgp=true, hsgp_levels=false, fields=false,
         warmuphmc=(;)) where {T<:AbstractFloat}
-    kind in (:centering, :fixed_dense, :warmuphmc) || throw(ArgumentError("unknown method kind"))
+    brm_method_kind(kind)
     centering_options = (; hsgp, hsgp_levels, fields, brm_row_frame()...)
     backend = AutoEnzyme(; mode=Enzyme.Reverse)
     problem = rk_logdensity_problem(rk; ad_backend=backend)
@@ -191,9 +200,10 @@ function brm_native_checkpoint(rk, prepared, start; settings=brm_checkpoint_sett
        jacobian_error=abs(jacobian - native_jacobian))
 end
 
-function export_brm_method_body(dir, rk, start, emit, progress; streaming=false, kind=:centering,
+function export_brm_method_body(dir, rk, start, emit, progress; streaming=false, kind=nothing,
         float_type::Type{T}=Float64, values=(), hsgp=true, hsgp_levels=false,
         fields=false, warmuphmc=(;), checkpoint=(;)) where {T<:AbstractFloat}
+    brm_method_kind(kind)
     T in (Float32, Float64) || throw(ArgumentError("float_type must be Float32 or Float64"))
     settings = brm_checkpoint_settings(; checkpoint...)
     prepared = with_progress(progress; description="Prepare native target and centering kernels") do _
@@ -270,14 +280,17 @@ function export_brm_warmuphmc(dir, rk, start, emit, progress, prepared, ::Type{T
 end
 
 """
-    export_brm_method(dir, rk; streaming=false, kind=:centering, float_type=Float64, values=())
+    export_brm_method(dir, rk; kind, streaming=false, float_type=Float64, values=())
 
 Write `model.py`, `method.py`, `export.json` and, for centring, `centering.py`
-to `dir`. `kind = :warmuphmc` exports WarmupHMC's warm-up (`warmuphmc_method`)
+to `dir`. The caller chooses `kind`; there is no default. `kind = :warmuphmc`
+exports WarmupHMC's warm-up (`warmuphmc_method`)
 at fixed centring controls, for a model with or without centring cells; its
 `warmuphmc = (; n_draws, segment_length, ...)` settings go to
 `warmuphmc_prototype`, whose halo is online (no halo rows) unless the settings
-ask for `centering=:adapt` or `halo=:ring`. `float_type` sets the precision of the emitted model, kernels and
+ask for `centering=:adapt` or `halo=:ring`. `kind = :centering` exports the
+adaptive centring method, which runs fixed windows of transitions, and
+`kind = :fixed_dense` a fixed dense metric. `float_type` sets the precision of the emitted model, kernels and
 method (`export.json["dtype"]`); the native reference checkpoint stays Float64.
 `checkpoint=(; step=1e-5, atol=1e-4, rtol=1e-4)` sets the central-difference
 step and slope tolerances for the four directional gradient checks. Supply
@@ -289,9 +302,10 @@ steps from 1e-2 to 1e-7, which is what a step and tolerances are chosen from.
 consumer's predictions; they are listed in `export.json["values"]`.
 """
 function export_brm_method(dir, rk; start=brm_start(rk, (;); base=:prior_median),
-        emit=true, progress=:state, streaming=false, kind=:centering,
+        emit=true, progress=:state, streaming=false, kind=nothing,
         float_type=Float64, values=(), hsgp=true, hsgp_levels=false, fields=false,
         warmuphmc=(;), checkpoint=(;))
+    brm_method_kind(kind)
     mkpath(dir)
     snapshot = nothing
     try

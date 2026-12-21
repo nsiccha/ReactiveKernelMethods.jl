@@ -22,6 +22,14 @@ this file. An entry that breaks something a dependant relies on says
   (`pair = q, p; x, v = pair`) was lowered only by `@sampler`; in a `@kernel`
   update, name the values directly. No other repository used the removed
   names.
+- **Breaking:** `export_brm_method` (`examples/brm_export.jl`) and the Python
+  `ExportBundle` no longer choose `kind` for the caller. Their old default,
+  `:centering` / `"centering"`, runs adaptive centring in fixed windows of
+  `window_length` transitions, which is not WarmupHMC's warm-up. A call
+  without `kind` now raises an error that names the options:
+  `:warmuphmc` (run by `WarmupHMCBundle`), `:centering` or `:fixed_dense`.
+  Add `kind=:centering` (`kind="centering"`) to keep the previous behaviour.
+  The README's shared-fit example now leads with `WarmupHMCBundle`.
 - The emitter docstrings no longer say to keep generated source private.
   Emitted sources take the publication scope of the model and data they
   embed: code from a private model stays private.

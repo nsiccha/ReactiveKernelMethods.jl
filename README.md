@@ -587,11 +587,16 @@ The emitted Julia method owns all numerical transitions and admission decisions.
 Add this repository's `python/` directory and Treebars' `python/` directory to
 `PYTHONPATH`; the runtime uses JAX, BlackJAX and NumPy, with no Julia dependency.
 
-Export a BRM model with bounded output using the existing helper:
+Export a BRM model with bounded output using the existing helper. Choose
+`kind`; there is no default:
 
 ```julia
 include("examples/brm_export.jl")
-export_brm_method("my-export", rk; streaming=true)
+# WarmupHMC's warm-up, run by a `WarmupHMCBundle`:
+export_brm_method("my-export", rk; kind=:warmuphmc)
+# Adaptive centring in fixed windows of `window_length` transitions, run by an
+# `ExportBundle`. This is not WarmupHMC's warm-up:
+export_brm_method("my-centring-export", rk; kind=:centering, streaming=true)
 # Explicit dense/shared fixed policy, without centring or quorum exclusions:
 export_brm_method("my-fixed-export", rk; kind=:fixed_dense)
 # Float32 for the device, with model quantities a consumer predicts from:
@@ -613,14 +618,25 @@ A changed coordinate layout needs a new bundle, with its own coordinate names.
 ```python
 import jax
 jax.config.update("jax_enable_x64", True)  # before constructing a Float64 bundle
-from rkm_fits import ExportBundle, FitJob, run_fits
+from rkm_bundle import WarmupHMCBundle
+from rkm_fits import FitJob, run_fits
 
-bundle = ExportBundle("my-export", kind="centering", chains=4, draws=1000,
-                      window_length=100, max_windows=16, min_completed=3)
+bundle = WarmupHMCBundle("my-export", chains=4, min_completed=3)
 jobs = [FitJob("trial-001", inputs1, seed=51),
         FitJob("trial-002", inputs2, seed=52)]
-ledger = run_fits(bundle, jobs, "fit-output", batch_size=2, segment_draws=100)
+ledger = run_fits(bundle, jobs, "fit-output", batch_size=2,
+                  segment_draws=bundle.segment_length)
 # After an interruption, repeat the same inputs/settings and add resume=True.
+```
+
+`ExportBundle` runs the `:centering` and `:fixed_dense` exports. It also takes
+no default `kind`:
+
+```python
+from rkm_fits import ExportBundle
+bundle = ExportBundle("my-centring-export", kind="centering", chains=4, draws=1000,
+                      window_length=100, max_windows=16, min_completed=3)
+ledger = run_fits(bundle, jobs, "centring-output", batch_size=2, segment_draws=100)
 ```
 
 To release a GPU allocation before computing chain agreement, split the run
