@@ -102,9 +102,12 @@ function _svi_bind(py, model, raw, owners, problem, run, c, dir)
         ids = bucket.ids
         q = partial ? _svi_bucket_q(run.q, ids) : run.q
         structured = _svi_structured(q)
+        orthogonal = BRM._brm_svi_unit_curvature_mode(c) === :orthogonal
+        copies = BRM._brm_svi_unit_reoptimize(c) > 0 && orthogonal && BRM._brm_svi_dense_unit(q, 1)
+        reoptimize = copies ? BlackBoxKernel(:reoptimize; native) : nothing
         build(; sites=false) = minibatch_svi_method(problem.kernels; global_term=BlackBoxKernel(:global_term; native),
             station_terms=BlackBoxKernel(:station_terms; native), centered, structured, coupled=_svi_coupled(q),
-            orthogonal=BRM._brm_svi_unit_curvature_mode(c) === :orthogonal, globals=length(q.μ), rank=size(q.Β,2),
+            orthogonal, reoptimize, globals=length(q.μ), rank=size(q.Β,2),
             unit_dimension=length(first(q.M)), units=length(q.M), batch_size=c.batch_size, sites)
         method = build()
         program = method.program
@@ -118,7 +121,7 @@ function _svi_bind(py, model, raw, owners, problem, run, c, dir)
             end
         end
         step = load("step_$i", jax_source(program))
-        helpers = load("helpers_$i", RKM._svi_auxiliary_source(problem.kernels; structured, sites, streaming))
+        helpers = load("helpers_$i", RKM._svi_auxiliary_source(problem.kernels; structured, sites, streaming, copies))
         metadata = _svi_centering_metadata(problem, ids)
         block = runtime.bind(model, step, raw, owners, py.np.asarray(problem.point),
             py.np.asarray(problem.globals .- 1), py.np.asarray(permutedims(stack(problem.units[ids])) .- 1),
@@ -243,12 +246,13 @@ end
 
 function _svi_inputs(py, draw, opts, run, problem, c, bucket=nothing)
     rows = map(eachindex(draw), draw, opts) do k, row, opt
-        opt.reoptimize == 0 && isnothing(row.field) ||
-            throw(ArgumentError("device SVI cannot execute reoptimization or a field draw"))
-        selected = _svi_bucket_draw(row, run.q, bucket, c.batch_size, opt.curvature === :orthogonal)
+        isnothing(row.field) || throw(ArgumentError("device SVI cannot execute a field draw"))
+        opt.reoptimize == 0 || opt.reoptimize_newton ||
+            throw(ArgumentError("legacy in-place unit re-optimization requires device=:cpu"))
+        selected = _svi_bucket_draw(row, run.q, bucket, c.batch_size, opt.curvature === :orthogonal, opt.reoptimize)
         (; selected.batch, selected.mask, selected.weights, row.epsilon, row.eta, selected.normals, opt.lr, opt.β, opt.rank_step, opt.structured_step, opt.structured_rank,
            coupling_rate=hasproperty(run.q, :coupling) ? opt.coupling_scale * run.q.coupling.step : 0.,
-           count=run.iteration+k-run.polish_start)
+           selected.extra..., count=run.iteration+k-run.polish_start)
     end
     xs = pytuple([py.np.asarray(stack(getproperty.(rows, field); dims=1)) for field in keys(first(rows))])
     opt = first(opts)

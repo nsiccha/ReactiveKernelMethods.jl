@@ -195,7 +195,7 @@ const MINIBATCH_SVI_CONTROLS = (:unit_ids, :rate, :unit_rate, :whiten, :rank_ste
 """
     minibatch_svi_method(kernels; global_term, station_terms, globals, rank, unit_dimension,
         units, batch_size, orthogonal=true, structured=false, centered=false, coupled=false,
-        sites=false)
+        sites=false, reoptimize=nothing)
 
 One iteration of BRM's station-minibatched SVI with dense or diagonal-plus-low-rank units, composed from BRM's shared RK kernels
 (`problem.kernels`), as a `ResolvedMethod` whose positional `transition` takes
@@ -228,6 +228,10 @@ conditional mean and returns the local gradient used for its coupling step.
 With `sites=true`, append the global-to-site slot vector (zero for minibatch
 globals) and the precision and pull totals **after** visiting this batch.
 The device runner visits readers in batch order across all station buckets.
+With a `reoptimize` binding for a dense orthogonal bucket, append the extra
+design normals. The binding returns the global derivative from the accepted
+copy. The local update, coupling, control gradients and ELBO keep the original
+station terms.
 
 For `n = 2 * globals + globals * rank` global parameters the global Adam
 moment and variance each have length `n` in exploration and `n + rank` for
@@ -237,8 +241,11 @@ thereafter. The device runner handles the change on upload.
 function minibatch_svi_method(kernels; global_term::BlackBoxKernel, station_terms::BlackBoxKernel,
         globals::Integer, rank::Integer, unit_dimension::Integer, units::Integer, batch_size::Integer,
         centered::Bool=false, coupled::Bool=false, orthogonal::Bool=true, structured::Bool=false,
-        sites::Bool=false)
+        sites::Bool=false, reoptimize::Union{Nothing,BlackBoxKernel}=nothing)
     D, r, d, N, B = globals, rank, unit_dimension, units, batch_size
+    copies = !isnothing(reoptimize)
+    copies && (structured || d == 0 || !orthogonal) &&
+        throw(ArgumentError("unit re-optimization needs a nonempty dense orthogonal design"))
     T, V, M, A, I, VI, VB = Float64, Vector{Float64}, Matrix{Float64}, Array{Float64,3}, Int, Vector{Int}, Vector{Bool}
     k(spec, have; want=:result, types...) = PureKernel(spec; have, want, types=(; types...))
     mapped(kernel, flags...) = MappedKernel(kernel; mapped=flags)
@@ -306,11 +313,24 @@ function minibatch_svi_method(kernels; global_term::BlackBoxKernel, station_term
             (:whiten, :batch_logits, :center_moment, :center_variance, :center_count,
                 :center_x, :center_m, :center_v, :center_t))
     end
-    step!((:unit_value, :unit_local, :unit_global, :half_difference),
+    step!((:unit_value, :unit_local, copies ? :base_global : :unit_global, :half_difference),
         mapped(rk(_svi_design_terms, (:value_plus, :value_minus, :local_plus, :local_minus, :global_plus, :global_minus);
             value_plus=V, value_minus=V, local_plus=M, local_minus=M, global_plus=M, global_minus=M),
             true, true, true, true, true, true),
         (:values_plus, :values_minus, :local_plus, :local_minus, :global_plus, :global_minus))
+    if !structured && d > 0
+        step!((:whitened,), mapped(k(K.whitened_difference, (:root, :difference); root=M, difference=M), true, true),
+            (:batch_root, :half_difference))
+        if orthogonal
+            step!((:curvature,), mapped(k(K.design_curvature, (:whitened, :design); whitened=M, design=M), true, true),
+                (:whitened, :design))
+        end
+    end
+    if copies
+        args = (:g, :batch, :mask, draw_mean, :batch_root, :unit_value, :unit_local,
+            :base_global, :curvature, :positive, :extra_normals)
+        step!((:unit_global,), reoptimize, centered ? (args..., :batch_logits) : args)
+    end
     step!((sites ? :combined : :w,), rk(_svi_batch_globals, (:global_gradient, :weights, :unit_gradients);
         global_gradient=V, weights=V, unit_gradients=M), (:global_gradient, :weights, :unit_global))
     if sites
@@ -419,11 +439,7 @@ function minibatch_svi_method(kernels; global_term::BlackBoxKernel, station_term
         step!((:next_unit_root,), k(_svi_same, (:x,); x=A), (:unit_root,))
         step!((:new_entropy,), rk(_svi_gather_entries, (:a, :index); a=V, index=VI), (:unit_entropy, :batch))
     else
-        step!((:whitened,), mapped(k(K.whitened_difference, (:root, :difference); root=M, difference=M), true, true),
-            (:batch_root, :half_difference))
         if orthogonal
-            step!((:curvature,), mapped(k(K.design_curvature, (:whitened, :design); whitened=M, design=M), true, true),
-                (:whitened, :design))
             step!((:gap, :radius), mapped(k(K.orthogonal_gap, (:curvature, :positive); curvature=M, positive=Bool), true, false),
                 (:curvature, :positive))
             step!((:stack, :unit_step), mapped(k(K.orthogonal_stack, (:root, :gap, :radius, :rate, :trust);
@@ -468,6 +484,7 @@ function minibatch_svi_method(kernels; global_term::BlackBoxKernel, station_term
     centered && (inputs = (inputs..., MINIBATCH_SVI_CENTER_INPUTS...))
     coupled && (inputs = (inputs..., :shift))
     sites && (inputs = (inputs..., MINIBATCH_SVI_SITES...))
+    copies && (inputs = (inputs..., :extra_normals))
     graph = MethodGraph([Quantity(n) for n in unique((inputs..., names...))])
     method = MethodSpec(graph, Sequence(steps...))
     outputs = (:next_mean, :next_log_scale, :next_loading, :next_moment, :next_variance, :next_count,
@@ -493,7 +510,7 @@ end
 
 # The same BRM primitives used for the checkpoint histories and the
 # control-logit gradient through the target's change of coordinates.
-function _svi_auxiliary_source(K; structured=false, sites=false, streaming=false)
+function _svi_auxiliary_source(K; structured=false, sites=false, streaming=false, copies=false)
     T, V, M = Float64, Vector{Float64}, Matrix{Float64}
     specs = (
         center_cell=(_svi_center_cell, (; position=T, control=T, packed=T, location=T, log_scale=T)),
@@ -522,6 +539,19 @@ function _svi_auxiliary_source(K; structured=false, sites=false, streaming=false
             global_draw=(K.global_draw, (; mean=V, log_scale=V, loading=M, epsilon=V, eta=V)),
             site_visit=(K.site_visit, (; precision=T, pull=T, seen=Bool, mean=T, log_scale=T,
                 draw=T, epsilon=T, gradient_sum=T, site_step=T, site_scale=T))))
+    end
+    if copies
+        specs = merge(specs, (;
+            unit_design=(K.unit_design, (; normals=M)),
+            unit_offset=(K.unit_offset, (; root=M, epsilon=M)),
+            antithetic_pair=(K.antithetic_pair, (; mean=V, offset=M)),
+            design_terms=(_svi_design_terms, (; value_plus=V, value_minus=V, local_plus=M, local_minus=M,
+                global_plus=M, global_minus=M)),
+            whitened_difference=(K.whitened_difference, (; root=M, difference=M)),
+            design_curvature=(K.design_curvature, (; whitened=M, design=M)),
+            newton_factor=(K.newton_factor, (; root=M, gradient=V, curvature=M, positive=Bool)),
+            unit_objective=(K.unit_objective, (; value=T, neighbor_value=T, root=M)),
+            newton_accept=(K.newton_accept, (; valid=Bool, curvature=M, gradient=V, objective=T, best=T))))
     end
     if streaming
         specs = merge(specs, (;

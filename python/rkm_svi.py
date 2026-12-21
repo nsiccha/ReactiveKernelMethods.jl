@@ -185,6 +185,48 @@ def _carried_density(prior, kernels):
     return density
 
 
+def _newton_copies(kernels, per_station):
+    """Keep the original station update. Only its global score can be replaced."""
+    def finite(*xs):
+        return jnp.all(jnp.stack([jnp.all(jnp.isfinite(x)) for x in xs]))
+
+    def reoptimize(g, batch, mask, means, roots, values, local, shared, curvature,
+                   positive, extra, logits=None):
+        if logits is None:
+            logits = jnp.empty((0, batch.size))
+
+        def station(slot):
+            i, active, mean, root, value, grad, score, estimate, normals, x = slot
+            objective = kernels.unit_objective(value, 0., root)
+            valid = active & finite(value, grad, score, estimate)
+
+            def proceed(state):
+                k, valid = state[:2]
+                return valid & (k < normals.shape[0])
+
+            def trial(state):
+                k, _, m, U, best, gz, gg, S = state
+                L, delta = kernels.newton_factor(U, gz, S, positive)
+                design = kernels.unit_design(normals[k])
+                offset = kernels.unit_offset(L, design)
+                plus, minus = kernels.antithetic_pair(m + delta, offset)
+                vp, (zp, gp, _) = per_station(g, plus, i, x)
+                vm, (zm, gm, _) = per_station(g, minus, i, x)
+                v, z, h, diff = kernels.design_terms(vp, vm, zp, zm, gp, gm)
+                H = kernels.design_curvature(kernels.whitened_difference(L, diff), design)
+                obj = kernels.unit_objective(v, 0., L)
+                accept = kernels.newton_accept(finite(vp, vm, zp, zm, gp, gm), H, z, obj, best)
+                return k + 1, accept, m + delta, L, obj, z, jnp.where(accept, h, gg), H
+
+            initial = (0, valid, mean, root, objective, grad, score, estimate)
+            return jax.lax.while_loop(proceed, trial, initial)[6]
+
+        return jax.lax.map(station, (batch, mask, means.T, jnp.moveaxis(roots, -1, 0),
+                                     values, local.T, shared.T, jnp.moveaxis(curvature, -1, 0),
+                                     extra, logits.T)).T
+    return reoptimize
+
+
 def prepare(model, raw, owners):
     """The model's prepared data and station partition, placed on the device once."""
     prepared = model.prepare_data(*(raw[k] for k in model.DATA))
@@ -272,7 +314,10 @@ def _build(model, method, bound, metadata, coupling, kernels, structured, partia
         result = tuple(jnp.moveaxis(v, 0, -1) for v in (values, local, shared, control))
         return result[:3] if metadata is None else result
 
-    step = method.bind(global_term=global_vg, station_terms=station_terms).transition
+    bindings = dict(global_term=global_vg, station_terms=station_terms)
+    if hasattr(kernels, "newton_factor"):
+        bindings["reoptimize"] = _newton_copies(kernels, per_station)
+    step = method.bind(**bindings).transition
     unit_ids = jnp.arange(1, units + 1)
 
     baseline_vg = jax.value_and_grad(unit_density, 1)
@@ -316,7 +361,7 @@ def _build(model, method, bound, metadata, coupling, kernels, structured, partia
         def one(carry, row):
             state, center, coupled, averages, unit_opt = carry
             (batch, mask, weights, epsilon, eta, normals, rate, unit_rate, rank_step,
-             structured_rate, structured_rank, coupling_rate, count) = row
+             structured_rate, structured_rank, coupling_rate, *extra_normals, count) = row
             whiten, positive, sd_bound, beta1, beta2, clip, unit_trust, mean_trust = settings
             indices = batch - 1
             dest = jnp.where(mask, indices, units)
@@ -345,7 +390,7 @@ def _build(model, method, bound, metadata, coupling, kernels, structured, partia
                 aux = baseline(state[0], means, batch, logits) if coupling["baseline"] else 0.
             out = step(*state, batch, mask, weights, epsilon, eta, normals, unit_ids, rate, unit_rate,
                        whiten, rank_step, positive, sd_bound, beta1, beta2, clip, unit_trust,
-                       mean_trust, *local_slots, *slots, *shift)
+                       mean_trust, *local_slots, *slots, *shift, *extra_normals)
             state, value = tuple(out[:12]), out[12]
             def scatter(old, new):
                 return old.at[..., dest].set(new, mode="drop")

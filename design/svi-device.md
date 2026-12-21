@@ -118,10 +118,22 @@ separate no-op case.
   - each iteration's `batch` (`indices`, `multiplicities`, `weights`; uniform
     without replacement, or work sampling with merged duplicates);
   - `epsilon` (D) and `eta` (r);
-  - `units` (raw normals for an orthogonal dense design, or a vector for a pair).
+  - `units` (raw normals for an orthogonal dense design, or a vector for a pair)
+  - `reoptimization` (all additional designs for each eligible unit, even
+    when the device rejects an early trial).
+
+  For `unit_reoptimize=k`, the device starts from the coupled mean and
+  precision root of each nonempty dense unit on the orthogonal design.
+  A copy takes up to `k` steps with BRM's `newton_factor`. Each trial uses
+  the next design at the same global draw. BRM's `newton_accept` keeps
+  ties and stops the search at the first failed or worse trial. The last
+  accepted global gradient, including its centring derivative, feeds the
+  global update and reader sites. All local updates, coupling, control
+  gradients and the ELBO use the original evaluation. Masked slots take
+  no trials. Structured and empty units consume no extra designs.
 
   Field draws and sweeps, streaming with `field_states=:units`, collapsed
-  sparse globals and local reoptimization require the native runner.
+  sparse globals and legacy in-place re-optimization require the native runner.
 
   Ordinary reader sites use one flat precision and pull array per fit,
   indexed by the original units' entry offsets. A visit uses the reader's

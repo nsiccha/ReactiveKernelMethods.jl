@@ -194,7 +194,8 @@ end
 # The Gaussian station problem behind the device-runner checks: by default
 # three dense dimensions (including zero) and a structured bucket, with linear
 # coupling. The model labels are one-based in the original fit.
-function station_fixture(; dimensions=[3, 1, 0, 3, 2], unit_dense_limit=2, sites=false, streaming=false)
+function station_fixture(; dimensions=[3, 1, 0, 3, 2], unit_dense_limit=2, sites=false, streaming=false,
+        unit_reoptimize=0)
     N, B, D = length(dimensions), 3, 2
     stops = D .+ cumsum(dimensions)
     units = [collect(last-d+1:last) for (last,d) in zip(stops, dimensions)]
@@ -203,7 +204,7 @@ function station_fixture(; dimensions=[3, 1, 0, 3, 2], unit_dense_limit=2, sites
     t = GaussianStations(collect(1:D), units, plan, [plan], [nothing], [0.3,0.7], touched, nothing)
     c = BRM._brm_svi_controls(N; batch_size=B, max_iterations=100, lr_global=0.02, unit_step=0.1,
         polish_lr=0.01, window=10, patience=2, min_windows=10, polish_windows=5,
-        stationarity=true, unit_curvature=:orthogonal, unit_sampling=:work, sd_bound=1.0)
+        stationarity=true, unit_curvature=:orthogonal, unit_sampling=:work, sd_bound=1.0, unit_reoptimize)
     family = sites ? BRM.MeanFieldGlobal() : BRM.LowRankGlobal(1)
     q = BRM._brm_svi_params(t, [-0.2, 0.3], family; global_scale=0.4,
         unit_scale=0.8, unit_dense_limit, unit_rank=1)
@@ -317,13 +318,51 @@ function check_site_order()
     end
 end
 
+function check_newton_trials()
+    ext = Base.get_extension(RKM, :ReactiveKernelMethodsBRMPythonCallExt)
+    py = ext._jax_runtime()
+    mktempdir() do dir
+        path = joinpath(dir, "trials.py")
+        write(path, RKM._svi_auxiliary_source(BRM._rk_svi_kernels(); copies=true), """
+
+import jax
+import jax.numpy as jnp
+from rkm_svi import _newton_copies
+
+# The first two steps move the mean by one with unit precision.
+# At means 1, 2 and 3 the global pair scores are 2, 4 and 6.
+def station(g, z, i, logits):
+    p = jnp.rint(z[0]).astype(jnp.int32)
+    value = jnp.array([0., -1., 0., -1., 2.])[p]
+    grad = jnp.array([2., 2., 0., 0., -2.])[p]
+    value = jnp.where(i == 2, -1., value)
+    value = jnp.where(i >= 4, jnp.maximum(value, 0.), value)
+    local = jnp.where((i == 6) & (p == 3), jnp.inf, grad)
+    shared = jnp.where(i == 5, jnp.nan, z)
+    return value, (local[None, :], shared, jnp.empty((0, 1)))
+
+def scores(kernels):
+    run = jax.jit(_newton_copies(kernels, station))
+    ids = jnp.arange(1, 7)
+    means = jnp.zeros((1, 6))
+    roots = jnp.ones((1, 1, 6))
+    return run(jnp.zeros(1), ids, ids != 3, means, roots, jnp.zeros(6),
+               means + 1., means - 1., roots, True, jnp.ones((6, 3, 1, 1)))[0]
+""")
+        kernels = py.modules.load_module(path)
+        # Tie then decrease, immediate decrease, padding, all accepted,
+        # invalid first global gradient, invalid second local gradient.
+        @test pyconvert(Vector{Float64}, kernels.scores(kernels).tolist()) == [2., -1., -1., 6., -1., 2.]
+    end
+end
+
 # A single checkpoint advanced through all three phases against native BRM.
 function check_buckets(; expected_buckets=4, fixture...)
     f = station_fixture(; fixture...)
     (; N, t, c, p, ref, run) = f
     sites = !isnothing(p.sites)
     with_station_program(f) do program, ext, py
-        @test length(program.buckets) == expected_buckets
+        @test (program isa NamedTuple ? length(program.buckets) : 1) == expected_buckets
         ext._svi_advance(program, py, p, run, c) do step!, sync!
             for (phase, count) in ((:exploring, 4), (:settling, 4), (:settling, 2), (:polishing, 3))
                 if phase === :polishing
@@ -466,6 +505,12 @@ pyimport("jax").config.update("jax_enable_x64", true)
     end
     @testset "carried and new stations" begin
         check_buckets(; streaming=true, sites=true, dimensions=[3,1,0,3,2,1,2,1,2], expected_buckets=6)
+    end
+    @testset "dense Newton copies" begin
+        check_newton_trials()
+        check_buckets(; unit_reoptimize=1, dimensions=fill(2, 5), expected_buckets=1)
+        check_buckets(; sites=true, streaming=true, unit_reoptimize=3,
+                      dimensions=[3,1,0,3,2,1,2,1,2], expected_buckets=6)
     end
     @testset "narrow geometry stops the device runner" begin
         check_narrow_geometry()

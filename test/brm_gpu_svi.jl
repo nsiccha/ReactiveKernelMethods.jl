@@ -29,26 +29,31 @@ function compare_state(actual, reference)
     end
 end
 
-function sparse_fit(model, promoted, device; stop_after=9)
+function sparse_fit(model, promoted, device; stop_after=9, unit_reoptimize=0)
     # Short windows reach the scale-relative steps before the resume.
-    brm_svi_fit(model; device, global_coordinates=promoted,
+    brm_svi_fit(model; device, global_coordinates=promoted, unit_reoptimize,
         family=BRM.LowRankGlobal(1), unit_sampling=:work, batch_size=3,
         centering=BRM.LearnedCentering(; delay=false), stationarity=false,
         window=2, min_windows=2, patience=1, trend_windows=0, restore_best=false,
         settle_windows=2, polish_windows=16, rng=Xoshiro(42), stop_after, ndraws=0, threads=1)
 end
 
-function check_sparse(model, units)
+function check_sparse(model, units; unit_reoptimize=0)
     # Promote two random intercepts. Each now has just one reader, while
     # the remaining stations retain their local factors.
     promoted = vcat(units[1:2]...)
-    fit(device) = sparse_fit(model, promoted, device)
+    fit(device) = sparse_fit(model, promoted, device; unit_reoptimize)
     cpu, gpu = fit(:cpu), fit(:gpu)
     @test gpu.diagnostics.execution.device === :gpu
     @test gpu.diagnostics.execution.backend === :jax
     @test !isempty(gpu.diagnostics.execution.device_name)
     @test sort(gpu.diagnostics.sparse_globals.coordinates) == sort(promoted)
     reference, checkpoint = brm_svi_optimizer_checkpoint.((cpu, gpu))
+    @test checkpoint.controls.unit_reoptimize == unit_reoptimize
+    if unit_reoptimize > 0
+        @test checkpoint.controls.reoptimize_newton
+        @test checkpoint.run.unit_gradient_calls > 2sum(checkpoint.run.sampling.visits)
+    end
     q, a = checkpoint.run.q, checkpoint.run.adam
     @test length(a.m) == length(a.v) == 2length(q.μ) + length(q.Β) + size(q.Β, 2)
     @test any(checkpoint.run.sites.seen)
@@ -116,6 +121,9 @@ function check()
         if dense_limit == 64
             @testset "GPU reader sites, fit and resume" begin
                 check_sparse(model, prefix.diagnostics.units)
+            end
+            @testset "GPU dense re-optimization, fit and resume" begin
+                check_sparse(model, prefix.diagnostics.units; unit_reoptimize=2)
             end
             @testset "GPU streaming prior with returning and new units" begin
                 check_streaming(prefix, ad_backend)
