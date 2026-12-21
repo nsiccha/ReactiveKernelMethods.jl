@@ -29,8 +29,22 @@ end
         position += increment
     end
 end
+
+# The force follows the position: a kick after the drift sees the new force.
+@kernel forced_point(x, v, target_force) = begin
+    force = target_force(x)
 end
-using .HarmonicExample: harmonic_trajectory
+
+@kernel kick_drift_kick!(point; dt) = begin
+    point.v = point.v .+ (dt / 2) .* point.force
+    point.x = point.x .+ dt .* point.v
+    point.v = point.v .+ (dt / 2) .* point.force
+end
+
+forced_step(target_force, x, v; dt) = compile_state_transition(forced_point, kick_drift_kick!,
+    (; x, v, dt); bindings=(; target_force), hints=(force=x,), outputs=(:x, :v))
+end
+using .HarmonicExample: harmonic_trajectory, forced_step
 
 module LocalOutputExample
 using ReactiveKernelMethods: @kernel
@@ -199,15 +213,7 @@ end
         (; position=2); outputs=:twice)
 end
 
-@sampler (force=x,) function forced_step(target_force, x, v; dt)
-    @derived force = target_force(x)
-    v = @. v + (dt / 2) * force
-    x = @. x + dt * v
-    v = @. v + (dt / 2) * force
-    return x, v
-end
-
-@testset "Mathematical Julia defines a reusable sampler" begin
+@testset "A @kernel state and update define a reusable sampler" begin
     for T in (Float32, Float64)
         q, p = T[0.25,-0.5], T[1,0]
         dt = T(0.125)
@@ -272,52 +278,60 @@ end
     end
 end
 
-@sampler function pair_and_norm(q, p)
-    pair = q, p
-    x, v = pair
-    squared = sum(abs2, x)
+module LayoutExample
+using ReactiveKernelMethods: @kernel
+import LinearAlgebra, LogExpFunctions
+
+@kernel pair_point(q, p) = begin
+    squared = sum(abs2, q)
+end
+@kernel inner!(s) = begin
+    x = s.q
+    v = s.p
     inner = LinearAlgebra.dot(x, v)
-    return x, v, squared, inner
+    return x, v, inner
 end
-
-@sampler function missing_callback_shape(x, model)
-    y = model(x)
-    return y
-end
-
-import LogExpFunctions
-
-@sampler short_inv_step(x) = begin
-    y = inv(x)
-    return y
-end
-
-@sampler function general_layout_step(a, b, q)
+@kernel general_layout!(s; a, b) = begin
     y = LogExpFunctions.logaddexp(a, b)
-    z = zero(q) .+ y
+    z = zero(s.q) .+ y
     return y, z
 end
+@kernel pick!(s; guard) = begin
+    if guard
+        retained = s.q
+    else
+        retained = s.p
+    end
+    return retained
+end
+
+@kernel callback_point(x, model) = begin
+    y = model(x)
+end
+@kernel shift!(s; dx) = begin
+    s.x = s.x .+ dx
+end
+end
+import LogExpFunctions
 
 @testset "Layout inference inspects shapes without evaluating user code" begin
+    A = LayoutExample
     q, p = Float32[1,2], Float32[2,3]
-    s = pair_and_norm(q, p)
+    s = compile_state_transition(A.pair_point, A.inner!, (; q, p); outputs=(:x,:v,:squared,:inner))
     expected = (;x=q, v=p, squared=5f0, inner=8f0)
     @test run!(s) == transition!(prepare_julia(s)) == expected
-    @test s.prototypes.pair == (q,p)
     @test !isempty(jax_source(s))
-    @test_throws ArgumentError missing_callback_shape(q, x -> error("callback was evaluated"))
+    @test q == Float32[1,2] && p == Float32[2,3]
+    # An opaque callback result needs a shape example; the callback is never called to find one.
+    @test_throws ArgumentError compile_state_transition(A.callback_point, A.shift!, (; x=q, dx=1f0);
+        bindings=(; model=x -> error("callback was evaluated")), outputs=:y)
 
-    s_short = short_inv_step(2.0)
-    @test run!(s_short) == transition!(prepare_julia(s_short)) == (; y=0.5)
-    s_gen = general_layout_step(1.0, 2.0, [3.0, 4.0])
+    general = compile_state_transition(A.pair_point, A.general_layout!, (; q=[3.0, 4.0], p=[0.0, 0.0], a=1.0, b=2.0);
+        outputs=(:y,:z))
     lae = LogExpFunctions.logaddexp(1.0, 2.0)
-    @test run!(s_gen).y ≈ lae && run!(s_gen).z ≈ [lae, lae]
-
-    ctx = MethodSource(;inputs=(;q,p=zeros(Float32,3),guard=true))
-    @steps ctx if guard
-        retained = q
-    else
-        retained = p
-    end
-    @test_throws ArgumentError method_prototypes(ctx)
+    @test run!(general).y ≈ lae && run!(general).z ≈ [lae, lae]
+    @test transition!(prepare_julia(general)) == run!(general)
+    # Branches that give one name two layouts are refused.
+    @test_throws ArgumentError compile_state_transition(A.pair_point, A.pick!,
+        (; q, p=zeros(Float32,3), guard=true); outputs=:retained)
 end

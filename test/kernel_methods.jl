@@ -28,19 +28,23 @@ end
     end
 end
 
+@kernel moving(position, momentum) = begin
+    speed = sum(abs2, momentum)
+end
+
+# The keyword `sum` is an input; `sum(...)` still calls Julia's function.
+@kernel drift_and_total!(point; dt, sum) = begin
+    point.position = point.position .+ dt .* point.momentum
+    total = sum(point.position) + sum
+    return total
+end
+
 @testset "RK expression ports preserve the authored operands without shadowing Julia calls" begin
-    ctx = RKM.MethodSource((position=Vector{Float64}, dt=Float64, momentum=Vector{Float64}, sum=Float64))
-    step = RKM.@steps ctx begin
-        position = position .+ dt .* momentum
-        total = sum(position) + sum
-    end
-    drift, reduction = step.instructions
-    @test drift.kernel.have == (:position, :dt, :momentum)
-    @test drift.kernel.want == :updated_position
-    @test reduction.kernel.have == (:position, :input_sum)
-    @test reduction.kernel.want == :total
-    @test RKM.invoke_kernel(drift.kernel,[2.0],0.25,[4.0]) == [3.0]
-    @test RKM.invoke_kernel(reduction.kernel,[2.0,3.0],1.0) == 6.0
+    s = RKM.compile_state_transition(moving, drift_and_total!,
+        (position=[2.0, 3.0], momentum=[4.0, 0.0], dt=0.25, sum=1.0); outputs=(:position, :total))
+    expected = (position=[3.0, 3.0], total=7.0)
+    @test RKM.run!(s) == RKM.transition!(RKM.prepare_julia(s)) == expected
+    @test occursin("OUTPUTS = (\"position\", \"total\",)", RKM.jax_source(s))
 end
 
 @testset "Original field updates compose through captured nested and free methods" begin
