@@ -9,6 +9,14 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.82
+
+- GPU minibatch SVI supports `unit_reoptimize=k` for dense units with
+  `unit_curvature=:orthogonal`. Each copy takes up to `k` Newton steps at
+  the sampled globals. Only the global gradient uses the accepted copy.
+  The local update and ELBO still use the original factor. Resuming a
+  legacy checkpoint with in-place re-optimization still requires the CPU.
+
 ## 0.1.81
 
 - GPU minibatch SVI accepts a previous fit or `brm_svi_checkpoint`

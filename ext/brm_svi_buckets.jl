@@ -137,11 +137,12 @@ function _svi_site_inputs(py, draws, opts, B)
     pytuple(map(py.np.asarray, (batch, getproperty.(opts, :site_step), getproperty.(opts, :site_scale))))
 end
 
-function _svi_bucket_draw(row, q, bucket, B, orthogonal)
+function _svi_bucket_draw(row, q, bucket, B, orthogonal, reoptimize=0)
     indices = row.batch.indices
     slots = min.(1:B, length(indices))
     mask = collect(1:B .<= length(indices))
     if bucket === nothing
+        src = slots
         selected = indices[slots]
         draws = row.units[slots]
     else
@@ -167,5 +168,14 @@ function _svi_bucket_draw(row, q, bucket, B, orthogonal)
     i = bucket === nothing ? first(indices) : first(bucket.ids)
     normals = q.Λ[i] isa BRM._BRMSVIUnitPrecision ? stack(draws) :
         stack(u isa AbstractVector ? reshape(u, length(u), 1) : u for u in draws)
-    (; batch=selected, mask, weights=mask .* row.batch.weights[slots], normals)
+    extra = if reoptimize > 0 && orthogonal && BRM._brm_svi_dense_unit(q, i)
+        # A skipped bucket draws nothing. Reuse an occupied slot for padding.
+        d = length(q.M[i])
+        extra_normals = any(mask) ? stack(k -> stack(row.reoptimization[k]; dims=1), src; dims=1) :
+            zeros(B, reoptimize, d, d)
+        (; extra_normals)
+    else
+        (;)
+    end
+    (; batch=selected, mask, weights=mask .* row.batch.weights[slots], normals, extra)
 end
