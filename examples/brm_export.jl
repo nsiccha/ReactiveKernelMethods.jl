@@ -24,13 +24,12 @@ json_rows(x) = x
 brm_row_frame() = hasmethod(adaptive_centering_cells, Tuple{RKBRMI,Any}, (:cdar_coordinates,)) ?
     (; cdar_coordinates=:innovations) : (;)
 
-# No kind is chosen for the caller: `:centering` runs fixed windows of
-# transitions, which is not WarmupHMC's warm-up.
 function brm_method_kind(kind)
-    kind in (:warmuphmc, :centering, :fixed_dense) && return kind
-    throw(ArgumentError(string(isnothing(kind) ? "choose" : "unknown method kind $(repr(kind)); choose",
-        " kind = :warmuphmc (WarmupHMC's warm-up), :centering (adaptive centring in fixed",
-        " windows of transitions) or :fixed_dense (a fixed dense metric)")))
+    kind in (:warmuphmc, :fixed_dense) && return kind
+    kind === :centering && throw(ArgumentError(
+        "fixed-window centering was retired. Use kind=:warmuphmc with warmuphmc=(; centering=:adapt)"))
+    throw(ArgumentError(string(isnothing(kind) ? "choose" : "unknown method kind $(repr(kind)). Please choose",
+        " kind = :warmuphmc (WarmupHMC's warm-up) or :fixed_dense (shared dense metric)")))
 end
 
 function prepare_brm_method(rk; streaming=false, kind=nothing,
@@ -46,22 +45,11 @@ function prepare_brm_method(rk; streaming=false, kind=nothing,
     # method carry the exported precision.
     native_kernels = centering_kernels(rows)
     kernels = T === Float64 ? native_kernels : centering_kernels(rows; float_type=T)
-    method = if kind === :centering
-        bindings = native_adaptive_nuts(c -> adaptive_centering_problem(rk, problem, backend;
-            centeredness=c, centering_options...))
-        adaptive_centering_method(; kernels.to_model, kernels.from_model,
-            kernels.log_jacobian, kernels.geometry, sampler_init=bindings.init,
-            sampler_step=bindings.step, sampler_tuning=bindings.tuning, streaming, float_type=T)
-    else
-        # The exported dense method binds BlackJAX at runtime. WHMC's native
-        # diagonal adapter does not implement this dense policy.
-        binding(name) = BlackBoxKernel(name;
-            native=NativeBinding((args...) -> throw(ArgumentError("bind a dense-capable native sampler"))),
-            jax=JAXBinding("rkm_blackjax", string(name)))
-        fixed_shared_method(sampler_init=binding(:sampler_init),
-            sampler_step=binding(:sampler_step), sampler_tuning=binding(:sampler_tuning), float_type=T)
-    end
-    (; backend, problem, kernels, native_kernels, method, rows, centering_options)
+    value_and_gradient = BlackBoxKernel(:value_and_gradient;
+        native=NativeBinding((q, control) -> LogDensityProblems.logdensity_and_gradient(problem, q)))
+    prototype = fixed_dense_prototype(T, LogDensityProblems.dimension(problem))
+    method = fixed_dense_method(; value_and_gradient, prototype)
+    (; backend, problem, kernels, native_kernels, method, prototype, rows, centering_options)
 end
 
 # WarmupHMC's warm-up (`warmuphmc_method`) at fixed centring controls. A model
@@ -216,7 +204,7 @@ function export_brm_method_body(dir, rk, start, emit, progress; streaming=false,
     check = brm_native_checkpoint(rk, prepared, start; settings, progress)
     payload = (; start, indices=kernels.indices, dtype=T === Float32 ? "float32" : "float64",
         kind=string(kind), values=String.(collect(values)),
-        streaming=streaming || kind === :fixed_dense,
+        streaming=true, state_spec=warmuphmc_state_spec(method, prepared.prototype),
         names=String.(coordinate_names(rk.model.layout)),
         cells=prepared.rows.cells, centering_options=prepared.centering_options, check)
     # Preserve the native checkpoint even if subsequent emission fails.
@@ -225,16 +213,12 @@ function export_brm_method_body(dir, rk, start, emit, progress; streaming=false,
     end
     if emit
         method_source = with_progress(progress; description="Emit method") do _
-            jax_source(method)
-        end
-        maps_source = with_progress(progress; description="Emit centering kernels") do _
-            jax_kernels((; map=kernels.map, inverse=kernels.from_model, geometry=kernels.geometry))
+            jax_source(method, warmuphmc_carried(method))
         end
         density = with_progress(progress; description="Emit model density") do _
             jax_source(rk.model, rk_bound_plan(rk); values=Tuple(Symbol.(collect(values))), float_type=T)
         end
         write(joinpath(dir, "method.py"), method_source)
-        write(joinpath(dir, "centering.py"), maps_source)
         write(joinpath(dir, "model.py"), string(density))
         payload = merge(payload, (; inputs=rk_bound_data(rk, density)))
         open(joinpath(dir, "export.json"), "w") do io
@@ -288,9 +272,8 @@ exports WarmupHMC's warm-up (`warmuphmc_method`)
 at fixed centring controls, for a model with or without centring cells; its
 `warmuphmc = (; n_draws, segment_length, ...)` settings go to
 `warmuphmc_prototype`, whose halo is online (no halo rows) unless the settings
-ask for `centering=:adapt` or `halo=:ring`. `kind = :centering` exports the
-adaptive centring method, which runs fixed windows of transitions, and
-`kind = :fixed_dense` a fixed dense metric. `float_type` sets the precision of the emitted model, kernels and
+ask for `centering=:adapt` or `halo=:ring`. `kind = :fixed_dense` uses evaluation-stepped
+NUTS with per-chain window adaptation and a shared dense sampling metric. `float_type` sets the precision of the emitted model, kernels and
 method (`export.json["dtype"]`); the native reference checkpoint stays Float64.
 `checkpoint=(; step=1e-5, atol=1e-4, rtol=1e-4)` sets the central-difference
 step and slope tolerances for the four directional gradient checks. Supply

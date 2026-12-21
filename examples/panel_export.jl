@@ -42,7 +42,7 @@ function export_panel(output; emit=true)
     all(isapprox(a, b; atol=5e-7, rtol=0) for (a, b) in zip(fingerprint, expected)) ||
         error("panel data differ from the recovered benchmark")
     rk = RKBRMI(panel_model(data))
-    export_brm_method(output, rk; emit, kind=:centering)
+    export_brm_method(output, rk; emit, kind=:warmuphmc, warmuphmc=(; centering=:adapt, n_draws=400))
     reference = (;
         benchmark="BRM research/adaptive_centering/rk_panel.jl", benchmark_commit="82ee820c",
         original_script_sha256="49c1384893ecb2d749da49505cb7fcf8cc3c8c3a2183988b01888b38775317ca",
@@ -57,8 +57,9 @@ function export_panel(output; emit=true)
             population_mean=0.0, population_scale=1.0),
         native_initialization="Uniform(-2,2) followed by WarmupHMC Pathfinder; initial control 0",
         native_completion="completion_warmup_mcmc, min_completed=3",
-        jax_initialization="Shared BRM prior-median point; independent chain keys 1000seed+i; initial control 0",
-        jax_completion="Per-chain convergence by WarmupHMC's marginal-scale test (at most 16 windows), terminal linear tuning, sampling rounds tested as WarmupHMC; quorum 3 of 4 with WarmupHMC's admission checks",
+        method="WarmupHMCBundle with adaptive centring",
+        historical_jax_initialization="Shared BRM prior-median point, independent chain keys 1000seed+i, initial control 0",
+        historical_jax_completion="Per-chain convergence by WarmupHMC's marginal-scale test (at most 16 windows), terminal linear tuning, sampling rounds tested as WarmupHMC; quorum 3 of 4 with WarmupHMC's admission checks",
         historical=(; brm="0.2.263", warmuphmc="8e1d45a", reactivekernels="2971142",
             plain_rhat=[1.625, 1.719], wrapper_rhat=[1.010, 1.008], wrapper_bulk_ess=[622, 834]),
         current_native=(; brm="0.2.312", warmuphmc="68a6cc2", reactivekernels="c373b09",

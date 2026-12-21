@@ -22,12 +22,10 @@ parser.add_argument("bundles", type=Path)
 parser.add_argument("output", type=Path)
 args = parser.parse_args()
 names = sorted(p.name for p in args.bundles.iterdir() if (p / "export.json").exists())
-assert {"fixed_dense", "centering"} <= set(names), names
+assert {"fixed_dense", "fixed_dense-Float32"} <= set(names), names
 for name in names:  # "<kind>" in Float64 and, where exported, "<kind>-Float32"
     kind = name.split("-")[0]
-    b = ExportBundle(args.bundles / name, kind=kind, chains=2, draws=12, warmup=20,
-        window_length=20, max_windows=2, min_completed=2, variance_cond_target=1000,
-        thresholds=(float("inf"), 1, float("inf")), max_tree_depth=3)
+    b = ExportBundle(args.bundles / name, kind=kind, chains=2, draws=12, warmup=20, max_tree_depth=3)
     inputs = b.metadata["inputs"]
     changed = dict(inputs, y=(np.asarray(inputs["y"]) + 0.1).tolist())
     prepared = b.prepare(inputs)

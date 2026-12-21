@@ -50,10 +50,12 @@ prepare_brm_method(p::WrongBRMGradient; kwargs...) =
     # WarmupHMC's warm-up (todo 06b9old). The refusal comes before any output.
     mktempdir() do dir
         out = joinpath(dir, "export")
-        @test_throws r"choose kind = :warmuphmc \(WarmupHMC's warm-up\), :centering" export_brm_method(
+        @test_throws r"choose kind = :warmuphmc \(WarmupHMC's warm-up\) or :fixed_dense" export_brm_method(
             out, WrongBRMGradient(); start=[0.0])
-        @test_throws r"unknown method kind :fixed; choose" export_brm_method(
+        @test_throws r"unknown method kind :fixed. Please choose" export_brm_method(
             out, WrongBRMGradient(); start=[0.0], kind=:fixed)
+        @test_throws r"kind=:warmuphmc.*centering=:adapt" export_brm_method(
+            out, WrongBRMGradient(); start=[0.0], kind=:centering)
         @test !ispath(out)
         @test_throws r"choose kind" prepare_brm_method(nothing)
     end
@@ -69,7 +71,7 @@ end
     end
     rk = RKBRMI(model)
     mktempdir() do dir
-        exported = export_brm_method(dir, rk; emit=false, kind=:centering)
+        exported = export_brm_method(dir, rk; emit=false, kind=:fixed_dense)
         saved = JSON.parsefile(joinpath(dir, "native-check.json"))
         @test saved["check"]["value"] == exported.payload.check.value
         @test Float64.(saved["check"]["gradient"]) == exported.payload.check.gradient
@@ -93,11 +95,13 @@ end
         @test length(check["directions"]) == 4
     end
     if haskey(ENV, "RKM_BRM_FIT_EXPORT")
-        for kind in (:centering, :fixed_dense)
+        let kind = :fixed_dense
             dir = joinpath(ENV["RKM_BRM_FIT_EXPORT"], string(kind))
             exported = export_brm_method(dir, rk; streaming=true, kind)
             saved = JSON.parsefile(joinpath(dir, "export.json"))
             @test saved["streaming"] && saved["kind"] == string(kind)
+            @test any(x -> x["name"] == "metric_changed", saved["state_spec"])
+            @test !isfile(joinpath(dir, "centering.py"))
             @test occursin("trace_count", read(joinpath(dir, "method.py"), String))
             @test saved["dtype"] == "float64" && isempty(saved["values"])
             # The same model in the consumer's precision, with a named value
@@ -145,7 +149,7 @@ end
     end)
     for hsgp in (true, false)
         mktempdir() do dir
-            exported = export_brm_method(dir, rk; emit=false, kind=:centering, hsgp)
+            exported = export_brm_method(dir, rk; emit=false, kind=:fixed_dense, hsgp)
             saved = JSON.parsefile(joinpath(dir, "native-check.json"))
             @test saved["centering_options"]["hsgp"] == hsgp
             @test length(saved["cells"]) == length(exported.kernels.indices) == (hsgp ? 6 : 3)
@@ -166,7 +170,7 @@ end
         y .~ Normal.(mu, 0.3)
     end)
     mktempdir() do dir
-        exported = export_brm_method(dir, rk; emit=false, kind=:centering, fields=true)
+        exported = export_brm_method(dir, rk; emit=false, kind=:fixed_dense, fields=true)
         saved = JSON.parsefile(joinpath(dir, "native-check.json"))
         options = saved["centering_options"]
         @test options["fields"]
