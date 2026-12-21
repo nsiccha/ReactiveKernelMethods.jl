@@ -6,14 +6,15 @@ import ReactiveKernels
 import BayesianRegressionModels as BRM
 const RKM = ReactiveKernelMethods
 
-struct GaussianStations
+struct GaussianStations{T<:NamedTuple,P}
     globals::Vector{Int}
     units::Vector{Vector{Int}}
-    plan::NamedTuple
-    plans::Vector{NamedTuple}
+    plan::T
+    plans::Vector{T}
     work::Vector{Nothing}
     sd_prior::Vector{Float64}
     touched::Vector{Vector{Int}}
+    prior::P
 end
 
 global_term(g) = (-sum(abs2, g) / 2, -g)
@@ -31,11 +32,15 @@ function station_term(t, i, g, z)
     (-dot(residual, score) / 2, -score, gg)
 end
 BRM._brm_svi_unit_touched(t::GaussianStations, i) = t.touched[i]
-BRM._brm_svi_global_term(::GaussianStations, g) = global_term(g)
+BRM._brm_svi_global_term(t::GaussianStations, g) = isnothing(t.prior) ? global_term(g) :
+    BRM._brm_svi_global_term(t.prior, t, g)
 function BRM._brm_svi_unit_term!(gg, gz, t::GaussianStations, i, g, z, plan, work)
     value, local_gradient, global_gradient = station_term(t, i, g, z)
     gg .= global_gradient
     gz .= local_gradient
+    if !isnothing(t.prior) && t.prior.carried[i]
+        value += BRM._brm_svi_unit_prior!(gg, gz, t.prior, t, i, g, z)
+    end
     value
 end
 function station_terms(t, g, points, batch)
@@ -101,7 +106,7 @@ function check(family, curvature; unit_rank=nothing, dimension=3, sites=false)
     units = [collect(D+(i-1)*d+1:D+i*d) for i in 1:N]
     plan = (; footprints=[vcat(1:D, u) for u in units])
     touched = [sites && i != 2 ? [1] : [1,2] for i in 1:N]
-    t = GaussianStations(collect(1:D), units, plan, [plan], [nothing], [0.3,0.7], touched)
+    t = GaussianStations(collect(1:D), units, plan, [plan], [nothing], [0.3,0.7], touched, nothing)
     c = BRM._brm_svi_controls(N; batch_size=B, max_iterations=100, lr_global=0.02,
         unit_step=0.1, polish_lr=0.01, window=10, patience=2, min_windows=10, polish_windows=5,
         stationarity=false, unit_curvature=curvature, unit_sampling=:work, sd_bound=1.0)
@@ -189,13 +194,13 @@ end
 # The Gaussian station problem behind the device-runner checks: by default
 # three dense dimensions (including zero) and a structured bucket, with linear
 # coupling. The model labels are one-based in the original fit.
-function station_fixture(; dimensions=[3, 1, 0, 3, 2], unit_dense_limit=2, sites=false)
+function station_fixture(; dimensions=[3, 1, 0, 3, 2], unit_dense_limit=2, sites=false, streaming=false)
     N, B, D = length(dimensions), 3, 2
     stops = D .+ cumsum(dimensions)
     units = [collect(last-d+1:last) for (last,d) in zip(stops, dimensions)]
     plan = (; footprints=[vcat(1:D, u) for u in units])
     touched = [sites && i > 2 ? [1] : [1,2] for i in 1:N]
-    t = GaussianStations(collect(1:D), units, plan, [plan], [nothing], [0.3,0.7], touched)
+    t = GaussianStations(collect(1:D), units, plan, [plan], [nothing], [0.3,0.7], touched, nothing)
     c = BRM._brm_svi_controls(N; batch_size=B, max_iterations=100, lr_global=0.02, unit_step=0.1,
         polish_lr=0.01, window=10, patience=2, min_windows=10, polish_windows=5,
         stationarity=true, unit_curvature=:orthogonal, unit_sampling=:work, sd_bound=1.0)
@@ -205,6 +210,19 @@ function station_fixture(; dimensions=[3, 1, 0, 3, 2], unit_dense_limit=2, sites
     q.Β .= 0.12
     for f in q.Λ
         f isa BRM._BRMSVIUnitPrecision && (f.factor.Β .= 0.09)
+    end
+    if streaming
+        # A structured reader and a dense one return. Only the former
+        # carries a conditional shift on a subset of its rows.
+        old = deepcopy((; q.M, q.Λ, q.U))
+        old.M[1] .= 0.17
+        old.M[2] .= -0.24
+        couplings = Vector{Union{Nothing,NamedTuple}}(nothing, N)
+        couplings[1] = (; rows=[1,3], columns=[1], W=reshape([0.3, -0.4], 2, 1), center=[-0.1])
+        controls = Vector{Union{Nothing,Vector{Float64}}}(nothing, N)
+        prior = BRM._BRMSVIStreamingPrior(BRM._brm_svi_global_factor(q), BRM._brm_svi_global_geometry(q),
+            old, BitVector(1:N .<= 2), nothing, controls, couplings)
+        t = GaussianStations(t.globals, units, plan, t.plans, t.work, t.sd_prior, touched, prior)
     end
     _, q = BRM._brm_svi_with_coupling(t, q, BRM.LinearCoupling())
     # Partial rows exercise low-rank block geometry; dense stations use all rows.
@@ -219,6 +237,7 @@ function station_fixture(; dimensions=[3, 1, 0, 3, 2], unit_dense_limit=2, sites
     draws(args...; kwargs...) = BRM._brm_svi_iteration_draws(t, args...; kwargs...)
     p = (; t.globals, t.units, t.sd_prior, t.touched, sites=BRM._brm_svi_device_sites(ref.sites),
         point=zeros(last(stops)), centering=nothing,
+        prior=BRM._brm_svi_device_prior((; field_states=:global), t.prior),
         iteration_draws=draws, iteration_controls=BRM._brm_svi_iteration_controls,
         kernels=BRM._rk_svi_kernels(), global_clip=BRM._BRM_SVI_GLOBAL_CLIP,
         unit_trust=BRM._BRM_SVI_UNIT_TRUST, unit_mean_trust=BRM._BRM_SVI_UNIT_MEAN_TRUST,
@@ -444,6 +463,9 @@ pyimport("jax").config.update("jax_enable_x64", true)
     end
     @testset "mixed station buckets" begin
         check_buckets()
+    end
+    @testset "carried and new stations" begin
+        check_buckets(; streaming=true, sites=true, dimensions=[3,1,0,3,2,1,2,1,2], expected_buckets=6)
     end
     @testset "narrow geometry stops the device runner" begin
         check_narrow_geometry()

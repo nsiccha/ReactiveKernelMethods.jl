@@ -105,14 +105,25 @@ def _centering(model, prepared, base, globals_, spec, values, kernels):
             factors.append(scale if cor is None else scale[:, None] * jnp.asarray(cor))
         return ports, factors
 
-    def transform(g, unit, z, logits):
+    def transform(g, unit, z, logits, *, inverse=False):
         ports, factors = frame(g)
-        c = controls(logits)
+        c = controls(jnp.where(jnp.isnan(logits), 0., logits) if inverse else logits)
         y, jacobian = z, 0.
         for inst, tables in instances:
             pos = tables["positions"][unit]
             cells = tables["cells"][unit]
-            x = c[cells]
+            packed = 0. if "families" in inst else 1.
+            if inverse:
+                # Saved logits are indexed by position. NaN denotes a coordinate
+                # that was already in the model's packed frame in the old window.
+                x = jnp.where(jnp.isnan(logits[pos]), packed, c[pos])
+            else:
+                x = c[cells]
+
+            def cell(position, control, location, log_scale):
+                src, dst = (packed, control) if inverse else (control, packed)
+                return kernels.center_cell(position, src, dst, location, log_scale)
+
             if "families" in inst:
                 choices = [factors[k] for k in inst["families"]]
                 factor = choices[0] if len(choices) == 1 else jnp.stack(choices)[tables["family_index"][unit]]
@@ -121,25 +132,57 @@ def _centering(model, prepared, base, globals_, spec, values, kernels):
                     # Each row reads the earlier packed coordinates of this block.
                     def row(j, carry):
                         prev, jac = carry
-                        mu = loc[j] + jnp.dot(jnp.tril(factor, -1)[j], prev)
-                        v, lj = kernels.center_cell(z[pos[j]], x[j], 0., mu, jnp.log(factor[j, j]))
+                        earlier = z[pos] if inverse else prev
+                        mu = loc[j] + jnp.dot(jnp.tril(factor, -1)[j], earlier)
+                        v, lj = cell(z[pos[j]], x[j], mu, jnp.log(factor[j, j]))
                         return prev.at[j].set(v), jac + lj
                     values, lj = jax.lax.fori_loop(0, len(pos), row, (jnp.zeros_like(x), 0.))
                 else:
-                    values, delta = jax.vmap(kernels.center_cell, (0, 0, None, 0, 0))(
-                        z[pos], x, 0., loc, jnp.log(factor))
+                    values, delta = jax.vmap(cell)(z[pos], x, loc, jnp.log(factor))
                     lj = jnp.sum(delta)
             else:
                 ix = tables["elements"][unit]
                 loc = jnp.atleast_1d(ports[inst["mean"]])[ix]
                 scale = jnp.atleast_1d(ports[inst["scale"]])[ix]
-                values, delta = jax.vmap(kernels.center_cell, (0, 0, None, 0, 0))(
-                    z[pos], x, 1., loc, jnp.log(scale))
+                values, delta = jax.vmap(cell)(z[pos], x, loc, jnp.log(scale))
                 lj = jnp.sum(delta)
             y = y.at[pos].set(values)
             jacobian += lj
         return y, jacobian
     return transform
+
+
+def _carried_density(prior, kernels):
+    """Use BRM's gradients in the old frame. JAX transports them through both frames."""
+    coupling = prior["coupling"]
+
+    def term(i, g, z):
+        delta = z - prior["mean"][i]
+        if coupling is not None:
+            shift = kernels.carried_shift(coupling["weights"][i], g[coupling["columns"][i]],
+                                          coupling["center"][i])
+            delta = delta.at[coupling["rows"][i]].add(-shift)
+        if "precision" in prior:
+            return kernels.streaming_dense(delta, prior["precision"][i], prior["root"][i])
+        scale, loading = prior["log_scale"][i], prior["loading"][i]
+        return kernels.streaming_unit(delta, kernels.structured_precision(scale, loading, delta),
+                                      -kernels.global_logdet(scale, loading) / 2)
+
+    @jax.custom_jvp
+    def density(i, g, z):
+        return term(i, g, z)[0]
+
+    @density.defjvp
+    def tangent(primals, tangents):
+        i, g, z = primals
+        _, dg, dz = tangents
+        value, gradient = term(i, g, z)
+        change = jnp.vdot(gradient, dz)
+        if coupling is not None:
+            shared = kernels.carried_gradient(coupling["weights"][i], gradient[coupling["rows"][i]])
+            change += jnp.vdot(shared, dg[coupling["columns"][i]])
+        return value, change
+    return density
 
 
 def prepare(model, raw, owners):
@@ -152,13 +195,15 @@ def prepare(model, raw, owners):
 
 
 def bind(model, method, raw, owners, point, global_indices, unit_indices, metadata,
-         coupling, kernels, structured=False, labels=None, partial=False, *, data=None):
+         coupling, kernels, structured=False, labels=None, partial=False, *, data=None,
+         frozen=None, carried=None):
     """The compiled block of one station bucket, as a `Block` over its device values.
 
     With `partial`, returns the block's builder and those values for `bind_buckets`.
     """
     prepared, partition = prepare(model, raw, owners) if data is None else data
-    bound = dict(partition=partition, base=jnp.asarray(point), gx=jnp.asarray(global_indices),
+    bound = dict(partition=partition, frozen=frozen, carried=jax.device_put(carried),
+                 base=jnp.asarray(point), gx=jnp.asarray(global_indices),
                  ux=jnp.asarray(unit_indices),
                  labels=jnp.arange(1, len(unit_indices) + 1) if labels is None else jnp.asarray(labels))
     if metadata is not None:
@@ -187,14 +232,31 @@ def _build(model, method, bound, metadata, coupling, kernels, structured, partia
     if coupling is not None:
         rows, columns, trust = bound["rows"], bound["columns"], bound["trust"]
 
-    def global_density(g):
-        return model.global_log_density(base.at[gx].set(g), **partition)
+    frozen, carried = bound["frozen"], bound["carried"]
+    if frozen is None:
+        def global_density(g):
+            return model.global_log_density(base.at[gx].set(g), **partition)
+        global_vg = jax.value_and_grad(global_density)
+    else:
+        def global_vg(g):
+            delta = g - frozen["mean"]
+            action = kernels.factor_precision(frozen["s"], frozen["V"], frozen["lower"], delta)
+            return kernels.streaming_global(delta, action, frozen["logdet_cov"])
+    if carried is not None:
+        previous_density = _carried_density(carried, kernels)
 
     def unit_density(g, z, label, logits):
         i = label - 1
         y, jac = (z, 0.) if metadata is None else transform(g, i, z, logits)
         point = base.at[gx].set(g).at[ux[i]].set(y)
-        return model.unit_log_density(point, labels[i], **partition) + jac
+        value = model.unit_log_density(point, labels[i], **partition) + jac
+        if carried is not None:
+            old = y
+            if metadata is not None and carried["controls"] is not None:
+                old, inverse_jac = transform(g, i, y, carried["controls"][i], inverse=True)
+                value += inverse_jac
+            value += previous_density(i, g, old)
+        return value
 
     per_draw = jax.value_and_grad(unit_density, argnums=(1, 0, 3))
     per_station = jax.vmap(per_draw, (None, 1, None, None), out_axes=-1)
@@ -210,7 +272,6 @@ def _build(model, method, bound, metadata, coupling, kernels, structured, partia
         result = tuple(jnp.moveaxis(v, 0, -1) for v in (values, local, shared, control))
         return result[:3] if metadata is None else result
 
-    global_vg = jax.value_and_grad(global_density)
     step = method.bind(global_term=global_vg, station_terms=station_terms).transition
     unit_ids = jnp.arange(1, units + 1)
 

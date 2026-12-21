@@ -20,7 +20,7 @@ function _svi_buckets(problem, q)
             end)
         end
         width = hasproperty(q, :centering) ? length(q.centering.x[i]) : 0
-        key = (length(q.M[i]), rank, coupling, width, cells)
+        key = (length(q.M[i]), rank, coupling, width, cells, _svi_carried_shape(problem.prior, i))
         group = get!(lookup, key) do
             push!(groups, Int[])
             length(groups)
@@ -32,6 +32,33 @@ function _svi_buckets(problem, q)
         local_ids[ids] .= eachindex(ids)
         (; ids, local_ids)
     end
+end
+
+function _svi_carried_shape(prior, i)
+    (isnothing(prior) || !prior.carried[i]) && return nothing
+    c, f = prior.coupling[i], prior.units.Λ[i]
+    (isnothing(c) ? nothing : size(c.W), !isnothing(prior.controls[i]),
+        f isa BRM._BRMSVIUnitPrecision ? size(f.factor.Β, 2) : nothing)
+end
+
+# The previous window stays frozen over the fit, including a checkpoint resume.
+# BRM has permuted each returning unit into its current coordinate order.
+function _svi_carried(prior, ids)
+    isnothing(_svi_carried_shape(prior, first(ids))) && return nothing
+    u = prior.units
+    rows(fn) = stack(fn, ids; dims=1)
+    factors = if u.Λ[first(ids)] isa BRM._BRMSVIUnitPrecision
+        (; log_scale=rows(i -> u.Λ[i].factor.ρ), loading=rows(i -> u.Λ[i].factor.Β))
+    else
+        (; precision=rows(i -> u.Λ[i]), root=rows(i -> u.U[i]))
+    end
+    c = prior.coupling
+    coupling = if !isnothing(c[first(ids)])
+        (; rows=rows(i -> c[i].rows .- 1), columns=rows(i -> c[i].columns .- 1),
+           weights=rows(i -> c[i].W), center=rows(i -> c[i].center))
+    end
+    controls = isnothing(prior.controls[first(ids)]) ? nothing : rows(i -> prior.controls[i])
+    (; mean=rows(i -> u.M[i]), factors..., coupling, controls)
 end
 
 function _svi_bucket_q(q, ids)

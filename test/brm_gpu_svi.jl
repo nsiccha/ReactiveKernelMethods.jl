@@ -70,24 +70,55 @@ function check_sparse(model, units)
     end
 end
 
-function check()
-    g = repeat(1:5, inner=6)
-    data = (; g, y=repeat([-0.5, 0.4, 0.7, 1.6, 2.0], inner=6) + 0.2randn(Xoshiro(17), 30))
-    rk = RKBRMI(@brm data begin
+function station_model(data)
+    @brm data begin
         mu ~ 1 + (1 | g)
         effect(mu, Intercept) ~ Normal(0, 2)
         sd(:, g) ~ Exponential(1)
         y .~ Normal.(mu, 0.3)
-    end)
+    end
+end
+
+function check_streaming(prefix, ad_backend)
+    prior = brm_svi_checkpoint(prefix)
+    # Units 5 and 2 return in a different order. Unit 6 has no saved factor.
+    @test haskey(prior.units, 5) && haskey(prior.units, 2) && !haskey(prior.units, 6)
+    @test any(isfinite, prior.units[5].centering)
+    data = (; g=repeat([5, 2, 6], inner=4), y=randn(Xoshiro(72), 12))
+    fit(device) = brm_svi_fit(prior, station_model(data); device, ad_backend, subject_group=:g,
+        batch_size=2, rng=Xoshiro(77), stop_after=4, ndraws=0, threads=1)
+    cpu, gpu = fit(:cpu), fit(:gpu)
+    @test gpu.diagnostics.execution.device === :gpu
+    @test length(gpu.diagnostics.units) == 3
+    native, saved = brm_svi_optimizer_checkpoint.((cpu, gpu))
+    @test saved.previous !== nothing
+    compare_state(saved.run, native.run)
+    resume(device, checkpoint) = brm_svi_resume(cpu.diagnostics.model, checkpoint; device,
+        stop_after=2, ndraws=0, threads=1)
+    native, saved = brm_svi_optimizer_checkpoint.((resume(:cpu, native), resume(:gpu, saved)))
+    @test saved.run.iteration == 6
+    compare_state(saved.run, native.run)
+    @test rand(copy(saved.run.rng), UInt64, 64) == rand(copy(native.run.rng), UInt64, 64)
+end
+
+function check()
+    g = repeat(1:5, inner=6)
+    data = (; g, y=repeat([-0.5, 0.4, 0.7, 1.6, 2.0], inner=6) + 0.2randn(Xoshiro(17), 30))
+    rk = RKBRMI(station_model(data))
     ad_backend = AutoEnzyme(; mode=Enzyme.Reverse)
     for dense_limit in (64, 0)
         prefix = brm_svi_fit(rk; device=:cpu, ad_backend, subject_group=:g,
             unit_dense_limit=dense_limit, unit_rank=1, family=BRM.LowRankGlobal(1),
+            # The dense fit carries nontrivial centering into its next window.
+            centering=BRM.LearnedCentering(; delay=(dense_limit != 64)),
             batch_size=3, rng=Xoshiro(42), stop_after=2, ndraws=0, threads=1)
         model = prefix.diagnostics.model
         if dense_limit == 64
             @testset "GPU reader sites, fit and resume" begin
                 check_sparse(model, prefix.diagnostics.units)
+            end
+            @testset "GPU streaming prior with returning and new units" begin
+                check_streaming(prefix, ad_backend)
             end
         end
         checkpoint = brm_svi_optimizer_checkpoint(prefix)

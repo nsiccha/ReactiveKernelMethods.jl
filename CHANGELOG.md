@@ -9,6 +9,14 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.81
+
+- GPU minibatch SVI accepts a previous fit or `brm_svi_checkpoint`
+  for a disjoint window of observations. Returning units use the previous
+  Gaussian factors, including their coupling and centring. New units use
+  their model priors. An optimizer resume keeps the window's prior fixed.
+  Streaming with `field_states=:units` still requires the CPU.
+
 ## 0.1.80
 
 - GPU minibatch SVI supports ordinary sparse reader sites in both
