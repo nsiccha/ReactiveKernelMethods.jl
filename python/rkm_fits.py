@@ -586,7 +586,7 @@ def _run_group_lanes(bundle, jobs, prepared, initials, store, identity_hash, seg
     if saved and saved.get("complete"):
         return saved
     if saved and "lane_state" not in saved:
-        # Batches from before 0.1.73 (0.1.77 for replica exchange) commit none.
+        # Batches from releases before lane checkpoints (later for replica exchange) commit none.
         raise NotImplementedError(
             "this lane batch committed no lane checkpoint to resume from; rerun it into a new output")
     keys = {j.fit_id: jnp.stack([fit_key(j.seed, j.fit_id, c, "method") for c in range(bundle.chains)])
