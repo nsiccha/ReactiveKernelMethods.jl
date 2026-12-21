@@ -9,6 +9,15 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.79
+
+- Build the default `cdar` level frame from BRM 0.3.116’s public
+  `adaptive_centering_frame` in centring kernels and exports. New level
+  bundles follow the native starts. Pass `initial_control` to override
+  them or `cdar_coordinates=:innovations` at export for the older map.
+  Adaptive WarmupHMC fits state controls on the retained halo and compares
+  whole walks between rounds. Existing bundles keep their defaults.
+
 ## 0.1.78
 
 - **Breaking:** Re-export dense fits with `kind=:fixed_dense` and use a

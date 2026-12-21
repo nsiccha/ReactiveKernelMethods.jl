@@ -1,15 +1,17 @@
 # Host preparation of BRM's plain-data rows. No BRM implementation types or
 # internals enter the numerical kernels. Padded axes keep every emitted loop
 # statically bounded, including under reverse-mode JAX differentiation.
-function _centering_arrays(plan, ::Type{T}) where T
+function _centering_arrays(plan, ::Type{T}, extra=NamedTuple[]) where T
     cells, blocks = plan.cells, plan.blocks
     n = length(cells)
-    n > 0 || throw(ArgumentError("the centering plan has no cells"))
+    n > 0 || !isempty(extra) || throw(ArgumentError("the centering plan has no cells"))
     [c.cell for c in cells] == collect(1:n) ||
         throw(ArgumentError("centering cells must be in contiguous control order"))
     length(unique(c.effect for c in cells)) == n ||
         throw(ArgumentError("centering effect coordinates must be unique"))
-    rows = [_centering_row(c, blocks[c.block]) for c in cells]
+    rows = vcat([_centering_row(c, blocks[c.block]) for c in cells], extra)
+    # Extra log scales belong to common terms. They have no pair control.
+    n = length(rows)
     scales = [r.log_scale for r in rows]
     width(field) = max(1, maximum(length(getproperty(s, field)) for s in scales))
     atom_indices(field) = zeros(Int, n, width(field))
@@ -87,15 +89,17 @@ function _centering_arrays(plan, ::Type{T}) where T
     has_spectrum = any(!=(0), spectral.spectrum)
     has_field = any(!=(0), spectral.field)
     has_phi = any(>(0), spectral.phi)
+    has_offset = any(r -> hasproperty(r, :offset), rows)
     has_conditioning = any(>(0), conditioning)
     has_coefficient = any(>(0), coefficient)
     has_terms = any(>(0), tc)
     has_term_logscale = any(>(0), tl)
     has_containers = any(>(0), containers)
     has_walks = any(>(0), wc)
-    data = (; effect=Int[r.effect for r in rows],
-              target=T[r.target for r in rows],
+    data = (; effect=Int[c.effect for c in cells],
+              target=T[r.target for r in rows[1:length(cells)]],
               constant=T[s.constant for s in scales])
+    has_offset && (data = merge(data, (; offset=T[get(r, :offset, 0) for r in rows])))
     has_linear && (data = merge(data, (; li, lw)))
     has_unit && (data = merge(data, (; ui, uw, uv)))
     has_bounded && (data = merge(data, (; bi, bw, blo, bhi)))
@@ -120,7 +124,8 @@ function _centering_arrays(plan, ::Type{T}) where T
        f_mix = has_mixing ? _centering_add_mixing : _centering_noop_scale,
        f_spec = has_spectrum ? _centering_add_spectrum : _centering_noop_scale,
        f_fld = has_field ? _centering_add_field : _centering_noop_scale,
-       f_loc = has_phi ? _centering_field_location : _centering_zero_location,
+       f_loc = has_offset ? (has_phi ? _centering_field_offset : _centering_offset) :
+           (has_phi ? _centering_field_location : _centering_zero_location),
        f_cond = has_conditioning ? _centering_add_conditioning : _centering_noop_cond,
        f_coef = has_coefficient ? _centering_add_coefficient : _centering_noop_loc,
        f_trm = terms_fn,
@@ -234,6 +239,8 @@ end
     value
 end
 
+@traceable _centering_offset(x, m, p) = m.offset[p]
+@traceable _centering_field_offset(x, m, p) = m.offset[p] + _centering_field_location(x, m, p)
 @traceable _centering_zero_location(x, m, p) = zero(eltype(x))
 @traceable _centering_noop_loc(location, x, m, p) = location
 @traceable _centering_noop_cond(location, rest, base, x, y, loc, log_scale, m, p, f_eff) = (location, rest)
@@ -342,7 +349,11 @@ end
     centering_kernels(plan; float_type=Float64)
 
 Prepare native/JAX RK kernels from the plain `(; blocks, cells)` description
-returned by BRM's `adaptive_centering_cells`. Metadata is captured once.
+returned by BRM's `adaptive_centering_cells` or the full `adaptive_centering_frame`.
+In a level frame `indices` and `initial_control` follow the cells then the chain
+states (path, group, step). Pass one c per index, optionally followed by
+one independent phi per state (default 1-c). Geometry at a state gives the
+transition mean plus baseline and the log transition scale. Metadata is captured once.
 Cells of family `:ranef`, `:rw` (a zero-start walk's innovations), `:hsgp`
 (basis and level blocks), `:car` and `:cdar` are built; any other family raises
 an `ArgumentError` naming it. A random-effect location reads BRM 0.2.387's
@@ -353,6 +364,7 @@ and the effect `indices` in control order. Kernels are invoked with
 `invoke_kernel`; their specs remain available for RK composition/emission.
 """
 function centering_kernels(plan; float_type::Type{T}=Float64) where {T<:AbstractFloat}
+    isnothing(get(plan, :fixed, nothing)) || return _cdar_kernels(plan, T)
     p = _centering_arrays(plan, T)
     metadata = p.data
     f_lin, f_unit, f_bnd, f_smp = p.f_lin, p.f_unit, p.f_bnd, p.f_smp

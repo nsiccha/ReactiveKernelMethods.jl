@@ -158,10 +158,75 @@ end
     end
 end
 
+# Compare every chain grid loss to the public WarmupHMC oracle on exactly
+# the same evidence, including the derivative contributed by the next state.
+function check_chain_scores(k, adaptive, d, control)
+    rng = Xoshiro(65)
+    l = k.level
+    n = length(l.effect)
+    p = length(k.indices) - n
+    positions, gradients = 0.3randn(rng, d, 19), randn(rng, d, 19)
+    rows = WarmupHMC.candidate_scoring_losses(adaptive, positions, gradients)
+    chain_rows = filter(row -> hasproperty(row, :chain_number), rows)
+    @test length(chain_rows) == n * 11
+    grid = collect(0.0:0.1:1.0)
+    acc = zeros(n, 8)
+    scores = zeros(11*n, 8)
+    rkm = ReactiveKernelMethods
+    evidence = map(eachcol(positions)) do q
+        model, _ = invoke_kernel(k.map, collect(q), control)
+        loc, ls = invoke_kernel(k.geometry, model)
+        (; model, loc, ls)
+    end
+    for e in evidence
+        acc = rkm._cdar_regress(acc, e.model, e.loc, e.ls, control, l, false)
+    end
+    proposal = rkm._cdar_refit(control, acc)
+    for (e, g) in zip(evidence, eachcol(gradients))
+        scores = rkm._cdar_scores(scores, e.model, g, e.loc, e.ls, control, proposal, grid, l)
+    end
+    losses = reshape(rkm._candidate_losses(scores, 0.0), n, :)
+    selected = rkm._cdar_select_scales(proposal, scores, grid)
+    for row in chain_rows
+        j = findfirst(==(row.index), l.effect)
+        @test proposal[p+n+j] ≈ row.phi atol=1e-12
+        @test losses[j, findfirst(==(row.candidate), grid)] ≈ row.loss atol=1e-11
+        @test selected[p+j] == grid[argmin(losses[j, :])]
+    end
+    # The unchanged coordinate must not dilute the 10% margin.
+    @test rkm._cdar_choice([10.0 9.0 10.1 10.5; 1000 1000 1000 1000]) == 2
+    @test rkm._cdar_choice([10.0 9.2 10.1 10.5; 1000 1000 1000 1000]) == 1
+end
+
+function exercise_transport(out)
+    proto = out.prototype
+    control = proto.control
+    d = length(proto.position)
+    pos = 0.1randn(Xoshiro(73), d)
+    state = warmuphmc_state(out.method, proto; key=UInt64(41), position=pos, inverse_mass=ones(d))
+    X = 0.25randn(Xoshiro(84), size(proto.halo_positions))
+    target = out.target(control)
+    G = reduce(hcat, [last(LogDensityProblems.logdensity_and_gradient(target, collect(q))) for q in eachrow(X)])'
+    assign!(state, :halo_positions, X)
+    assign!(state, :halo_gradients, Matrix(G))
+    assign!(state, :halo_size, size(X, 1))
+    assign!(state, :transport_pending, true)
+    assign!(state, :pending_control, control)
+    ReactiveKernelMethods._between!(state, out.method)
+    @test read!(state, :centering_rejections) == 0
+    @test read!(state, :centering_updates) == 1
+    @test read!(state, :halo_size) == 0
+    @test !read!(state, :transport_pending)
+    @test invoke_kernel(out.native_kernels.to_model,read!(state, :position), read!(state, :control)) ≈
+        invoke_kernel(out.native_kernels.to_model, pos, control)
+    (; pos, X, G, expected=read!(state, :control), position=read!(state, :position),
+        inverse_mass=read!(state, :inverse_mass))
+end
+
 @testset "BRM export rebuilds cdar field cells in the wrapper's frame" begin
     # Under `fields = true` a `cdar` walk adapts. The native checkpoint raises
     # unless the kernels rebuilt from BRM's rows reproduce its wrapper's map,
-    # so from BRM 0.2.580 both must be in the per-innovation frame.
+    # including the fixed rotation and scale shift in a level frame.
     x = collect(range(-1.0, 1.0; length=24))
     data = (; y=sin.(2 .* x), g=repeat(1:3; inner=8), step=repeat(1:8, 3),
             C=[1.0 0.4 0.2; 0.4 1.0 0.3; 0.2 0.3 1.0])
@@ -178,5 +243,35 @@ end
             (isempty(brm_row_frame()) ? nothing : "innovations")
         @test any(c -> c["family"] == "cdar", saved["cells"])
         @test length(saved["cells"]) == length(exported.kernels.indices)
+        if isdefined(BayesianRegressionModels, :adaptive_centering_frame)
+            @test length(exported.rows.chains) == 24
+            @test exported.payload.check.map_max_error < 1e-10
+            for mode in (:fixed, :adapt)
+                emit = mode == :adapt && haskey(ENV, "RKM_BRM_OUTPUT")
+                folder = emit ? joinpath(ENV["RKM_BRM_OUTPUT"], "exports", "walk") : dir
+                out = export_brm_method(folder, rk; emit, kind=:warmuphmc, fields=true,
+                    warmuphmc=(; centering=mode, recording_target=8))
+                check = out.payload.check
+                n = length(out.kernels.indices)
+                @test check.control[1:n] == exported.kernels.initial_control
+                @test length(check.control) == n + (mode == :adapt ? 24 : 0)
+                @test invoke_kernel(out.native_kernels.to_model, check.point, check.control) ≈ out.payload.start
+                if mode == :adapt
+                    control = rand(Xoshiro(91), n + 24)
+                    point = randn(Xoshiro(13), length(check.point))
+                    lj, y = WarmupHMC.reparametrizer(out.target(control))(copy(point))
+                    u, jac = invoke_kernel(out.native_kernels.map, point, control)
+                    @test u ≈ y
+                    @test jac ≈ lj
+                    check_chain_scores(out.native_kernels, out.target(control), length(point), control)
+                    result = exercise_transport(out)
+                    if emit
+                        write(joinpath(folder, "transport.json"), JSON.json(json_rows(result)))
+                    end
+                end
+            end
+            @test isempty(prepare_brm_method(rk; kind=:warmuphmc, fields=true,
+                cdar_coordinates=:innovations).rows.chains)
+        end
     end
 end

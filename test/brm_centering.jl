@@ -9,12 +9,8 @@ import SelectedInversion
 
 const BRM_AD = AutoEnzyme(; mode=Enzyme.Reverse)
 const BRM_OUTPUT = get(ENV, "RKM_BRM_OUTPUT", joinpath(@__DIR__, "generated_brm"))
-# From BRM 0.2.580 the wrapper samples active `cdar` walks in level-path
-# coordinates by default, which cell rows cannot describe. The rows, the RK
-# kernels and the native wrapper are therefore compared in the per-innovation
-# frame, the only frame of earlier releases (which lack the keyword). The
-# check names both positional arguments: the one-argument method Julia
-# generates for the default `unc_names` forwards every keyword.
+# Retain a per-innovation oracle alongside the level-frame tests.
+const BRM_LEVEL_FRAME = isdefined(BayesianRegressionModels, :adaptive_centering_frame)
 const BRM_CDAR_ROWS = hasmethod(adaptive_centering_cells, Tuple{RKBRMI,Any}, (:cdar_coordinates,)) ?
     (; cdar_coordinates=:innovations) : (;)
 
@@ -40,7 +36,7 @@ end
 function check_float32(case; kwargs...)
     d = length(coordinate_names(case.rk.model.layout))
     x = 0.2 .* randn(Xoshiro(5), d)
-    control = rand(Xoshiro(6), length(case.rows.cells))
+    control = rand(Xoshiro(6), length(case.kernels.indices))
     k32 = brm_centering_kernels(case.rk; float_type=Float32, kwargs...)
     y32, j32 = invoke_kernel(k32.map, Float32.(x), Float32.(control))
     y64, j64 = invoke_kernel(case.kernels.map, x, control)
@@ -155,10 +151,44 @@ function check_hsgp_and_field_cells()
     end); fields=true, BRM_CDAR_ROWS...)
     @test any(c -> c.family === :cdar, walk.rows.cells)
     check_float32(walk; fields=true, BRM_CDAR_ROWS...)
-    # BRM 0.2.580 documents that its rows refuse the default level frame,
-    # naming the keyword, rather than describe a map the wrapper does not build.
-    isempty(BRM_CDAR_ROWS) ||
+    if BRM_LEVEL_FRAME
+        level = check_brm_centering("cdar_level", @brm(data, begin
+            mu ~ 1 + x + (1 + x | g) + rw(step) + cdar(step; by=g, cor=C)
+            y .~ Normal.(mu, 0.3)
+        end); fields=true)
+        @test length(level.rows.chains) == 24
+        @test level.kernels.initial_control == [getproperty.(level.rows.cells, :c); ones(24)]
+        @test level.kernels.indices == [getproperty.(level.rows.cells, :effect);
+                                        getproperty.(level.rows.chains, :effect)]
+        check_float32(level; fields=true)
+        # A sampled persistence can round to one while its log complement
+        # is still finite. Zero c must preserve the tiny innovations.
+        walk_path = only(level.rows.fixed.paths)
+        high = zeros(length(coordinate_names(level.rk.model.layout)))
+        high[walk_path.rho.coordinate] = 45
+        high[walk_path.effects] .= 1e-20
+        zero_c = zero(level.kernels.initial_control)
+        y, lj = invoke_kernel(level.kernels.map, high, zero_c)
+        @test all(isfinite, y) && isfinite(lj)
+        @test y[walk_path.effects] == high[walk_path.effects]
+        @test invoke_kernel(level.kernels.from_model, y, zero_c) ≈ high
+        bare = check_brm_centering("cdar_only", @brm(data, begin
+            mu ~ 0 + cdar(step; by=g)
+            sd(mu, cdar(step)) = 0.5
+            y .~ Normal.(mu, 0.3)
+        end); fields=true)
+        @test isempty(bare.rows.cells) && !isempty(bare.rows.chains)
+        @test all(isone, bare.kernels.initial_control)
+        check_brm_centering("cdar_mixture", @brm(data, begin
+            mu ~ 1 + x + (1 + x | g) + cdar(step; by=g)
+            ranef(:, g) ~ TDist(4.0)
+            cor(:, g) = [1.0 0.3; 0.3 1.0]
+            y .~ Normal.(mu, 0.3)
+        end); fields=true)
+    elseif !isempty(BRM_CDAR_ROWS)
+        # Cell-only BRM cannot describe its default level coordinates.
         @test_throws r"cdar_coordinates = :innovations" brm_centering_kernels(walk.rk; fields=true)
+    end
     field_data = (; area=["a", "b", "c", "d", "e", "f", "g", "a", "e"],
         y=[0.3, -0.2, 0.5, 1.1, -0.7, 0.0, 0.4, -0.1, 0.9],
         from=["a", "b", "c", "a", "d", "e"], to=["b", "c", "d", "c", "h", "f"])
@@ -185,13 +215,14 @@ function check_brm_centering(name, brmi; gradient=false,
                              emit=get(ENV, "RKM_BRM_EMIT", "1") == "1", kwargs...)
     println("BRM centering: ", name); flush(stdout)
     rk = RKBRMI(brmi)
-    rows = adaptive_centering_cells(rk; kwargs...)
+    rows = BRM_LEVEL_FRAME ? adaptive_centering_frame(rk; kwargs...) :
+        adaptive_centering_cells(rk; kwargs...)
     kernels = brm_centering_kernels(rk; kwargs...)
     d = length(coordinate_names(rk.model.layout))
     problem = rk_logdensity_problem(rk; ad_backend=BRM_AD)
     rng = Xoshiro(41)
-    n = length(rows.cells)
-    @test_throws DimensionMismatch invoke_kernel(kernels.map, zeros(d), zeros(n + 1))
+    n = length(kernels.indices)
+    @test_throws DimensionMismatch invoke_kernel(kernels.map, zeros(d), zeros(n - 1))
     dir = joinpath(BRM_OUTPUT, name)
     mkpath(dir)
     for trial in 1:2
@@ -206,9 +237,21 @@ function check_brm_centering(name, brmi; gradient=false,
         @test invoke_kernel(kernels.to_model, x, control) == y
         @test invoke_kernel(kernels.log_jacobian, x, control) == jac
         loc, ls = invoke_kernel(kernels.geometry, y)
-        target = [hasproperty(c, :target) ? c.target : rows.blocks[c.block].target for c in rows.cells]
-        @test y[kernels.indices] ≈ target .* loc .+
-            (x[kernels.indices] .- control .* loc) .* exp.((target .- control) .* ls) rtol=1e-12
+        if isnothing(get(rows, :fixed, nothing))
+            target = [hasproperty(c, :target) ? c.target : rows.blocks[c.block].target for c in rows.cells]
+            @test y[kernels.indices] ≈ target .* loc .+
+                (x[kernels.indices] .- control .* loc) .* exp.((target .- control) .* ls) rtol=1e-12
+        else
+            @test length(loc) == length(ls) == n
+            # A change in one state share can move later states.
+            expanded = [control; rand(rng, length(rows.chains))]
+            other, delta = invoke_kernel(kernels.map, x, expanded)
+            fixture_csv(joinpath(dir, "expanded$trial.csv"), expanded)
+            fixture_csv(joinpath(dir, "independent$trial.csv"), other)
+            @test other != y
+            @test delta ≈ jac
+            @test invoke_kernel(kernels.from_model, other, expanded) ≈ x
+        end
         fixture_csv(joinpath(dir, "x$trial.csv"), x)
         fixture_csv(joinpath(dir, "control$trial.csv"), control)
         fixture_csv(joinpath(dir, "model$trial.csv"), y)

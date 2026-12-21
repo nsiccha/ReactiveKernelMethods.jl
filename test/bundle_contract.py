@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT / "python"))
 import jax
 import numpy as np
 
-from rkm_bundle import ExportBundle, WarmupHMCBundle
+from rkm_bundle import ExportBundle, FitJob, WarmupHMCBundle
 from rkm_replica import ReplicaExchangeBundle
 
 jax.config.update("jax_enable_x64", True)
@@ -99,6 +99,32 @@ class BundleContract(unittest.TestCase):
                         (path / "centering.py").unlink()
                         with self.assertRaises(FileNotFoundError):
                             load()
+
+    def test_level_frame_starts_and_overrides(self):
+        for mode in ("fixed", "adapt"):
+            with self.subTest(mode=mode), TemporaryDirectory() as tmp:
+                path = Path(tmp)
+                shares = mode == "adapt"
+                starts = [0.0, 1.0] + ([0.0] if shares else [])
+                metadata = dict(kind="warmuphmc", names=["a", "b"], dtype="float64",
+                    start=[0.6, 0.2], indices=[1, 2], state_spec={}, n_states=1,
+                    initial_control=starts, segment_length=5,
+                    settings=dict(segment_evaluations=3, n_draws=5, centering=mode))
+                (path / "export.json").write_text(json.dumps(metadata))
+                (path / "model.py").write_text(MODEL)
+                (path / "method.py").write_text("QUANTITIES = ('trace_count',)\nSYNC_WHEN = 0\n")
+                (path / "centering.py").write_text(
+                    "def inverse(q, control):\n    return q - control[:2]\n")
+                for c in (None, 0.0, 0.25, 1.0):
+                    wanted = starts if c is None else [c, c] + ([1-c] if shares else [])
+                    bundle = WarmupHMCBundle(path, chains=2, init="start", initial_control=c)
+                    initial = bundle.initial_values(FitJob("start", {}, 5), {})
+                    np.testing.assert_array_equal(initial["control"], [wanted, wanted])
+                    point = np.asarray(metadata["start"]) - np.asarray(wanted[:2])
+                    np.testing.assert_allclose(initial["position"], [point, point])
+                    given = dict(position=np.ones((2, 2)), inverse_mass=np.ones((2, 2)))
+                    direct = bundle.initial_values(FitJob("direct", {}, 5, given), {})
+                    np.testing.assert_array_equal(direct["position"], given["position"])
 
     def test_export_bundle_requires_a_kind(self):
         with TemporaryDirectory() as tmp:

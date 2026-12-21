@@ -456,22 +456,20 @@ trace segments, so the card's memory does not set a batch's lane count.
 `halo=:ring` keeps WarmupHMC's ring, which `centering=:adapt` needs and
 selects by default.
 
-With centring cells, `warmuphmc_prototype(...; centering=:adapt, indices)`
-adapts their controls as WarmupHMC does (`nonlinear_adapt = true`), from every
-good NUTS leaf. A restarting window selects the controls, and a changed control
-moves the halo and the current point into the new frame. The move runs
-between rounds: `run_fits` lanes call the method's `between` step for the
-chains that need it, since the move costs one target evaluation per halo row.
+With adaptive centring, ordinary pairs collect evidence from every good NUTS
+leaf. At a restart the method selects controls and moves the retained halo and
+current point to the selected frame between rounds. Each moved row costs a
+target evaluation. Level walks also run the whole-chain comparisons below.
 
 ## BRM integration
 
-Load BayesianRegressionModels and call `brm_centering_kernels(rk)` on an RKBRMI
-model. This extension consumes BRM's public `adaptive_centering_cells` rows.
+Load BayesianRegressionModels (BRM) and call `brm_centering_kernels(rk)` on an
+RKBRMI model. The extension consumes BRM's public `adaptive_centering_frame`
+from BRM 0.3.116 and `adaptive_centering_cells` on earlier releases.
 `centering_kernels(rows)` prepares the same kernels directly from those rows.
-Both return `indices`, `map`, `to_model`, `log_jacobian`, `from_model`, and
+Both return `indices`, `map`, `to_model`, `log_jacobian`, `from_model` and
 `geometry`. `invoke_kernel(kernels.map, position, control)` returns the
-model-frame point and the log absolute Jacobian; the remaining four kernels plug
-into `adaptive_centering_method`.
+model-frame point and the log absolute Jacobian.
 
 Metadata is captured once; the numerical map, inverse and hierarchical geometry
 are RK kernels. They include correlated, nested, Student-t, known-scale,
@@ -488,8 +486,7 @@ they also include every other cell family an RKBRMI's rows describe:
   given the earlier levels, with bounded or predicted hyperparameters.
 - Areal `car` fields (conditional autoregressive, `:icar` and `:bym2`) and
   `cdar` walks (per-group stationary AR(1) deviations), under `fields = true`.
-  From BRM 0.2.580, `cdar` cells also need `cdar_coordinates = :innovations`
-  (below).
+  The level frame also covers population cells with a sampled prior scale.
 
 From 0.1.19 (BRM 0.2.387 or newer) a random-effect cell's location also reads
 BRM's weighted terms: a factor level, covariates projected on the level's own
@@ -498,8 +495,7 @@ effects of the walk cells it lies on too: a zero-start `rw(...)` walk's
 innovations are cells of their own (`family = :rw`), mapped before the
 random-effect cells.
 
-Coordinates that BRM does not adapt pass through unchanged. This does not
-extend the BRM wrapper's coverage to new model families.
+The kernels follow the model coverage of BRM’s native wrapper.
 
 BRM 0.2.478 and later and BRM 0.3 are admitted. BRM 0.3 reads model code outside
 formulas as plain Julia: write one observation per row as
@@ -507,18 +503,45 @@ formulas as plain Julia: write one observation per row as
 0.1 release, and does not admit ReactiveKernels 0.2.
 
 `brm_centering_kernels(rk; hsgp=true, hsgp_levels=false, fields=false)` forwards
-these switches to BRM's `adaptive_centering_cells`; the values shown are BRM's
-defaults. Pass the same switches to `adaptive_centering_problem`, so the
-kernels and the native wrapper describe the same cells in the same order.
-From BRM 0.2.580 the wrapper samples active `cdar` walks (`fields = true`) in
-level-path coordinates by default. Rows cannot describe that frame, so
-`adaptive_centering_cells` raises for such a model: pass
-`cdar_coordinates = :innovations` to both functions to use the per-innovation
-frame these kernels build. Earlier BRM releases have only that frame and reject
-the keyword. `export_brm_method` in `examples/brm_export.jl` takes the same
-switches and applies them to the kernels, native sampler, checkpoint and saved
-cell inventory together, and from 0.1.63 adds `cdar_coordinates = :innovations`
-itself whenever BRM accepts it. A row family these kernels do not build raises an
+these switches to BRM. Use the same options for `adaptive_centering_problem`.
+`export_brm_method` in `examples/brm_export.jl` applies them to the native
+checkpoint, kernels and exported inventory together.
+
+### Stationary walks in level coordinates
+
+```julia
+k = brm_centering_kernels(rk; fields=true)
+point = invoke_kernel(k.from_model, start, k.initial_control)
+model_point, logjac = invoke_kernel(k.map, point, k.initial_control)
+export_brm_method(dir, rk; kind=:warmuphmc, fields=true,
+                  warmuphmc=(; centering=:adapt))
+```
+
+With active `cdar` walks and BRM 0.3.116 or newer, `fields=true` selects
+BRM’s level frame by default. It shifts sampled walk scales and rotates
+shared effects into a common component and contrasts. The controls and
+`indices` follow BRM’s pair cells, then states in path, group, step order.
+`initial_control` contains one c per index. Each state starts at c=1 and
+phi=0, where c controls the noise scale and phi the share of the conditional
+mean. A longer control vector appends one independent phi per state.
+`geometry` reports the conditional mean including the baseline and the log
+noise scale for each state.
+
+`WarmupHMCBundle` uses the declared starts for these exports. Passing
+`initial_control=x` sets every c to x and starts each phi at 1-x. Fixed
+centring keeps the chosen controls for the fit. Adaptive centring uses the
+retained halo to regress each state on its conditional mean, then scores
+the scale grid using gradients in the new frame. Unlike a streaming
+WarmupHMC leaf sample, this uses the same rows as the metric refit.
+Whole-chain comparisons use up to 32 groups of walks and 500 rows per
+group. They evaluate the target in each trial frame, including the effects
+on parent coordinates. Dense exports still sample in model coordinates.
+
+To select the older per-innovation map explicitly, pass
+`cdar_coordinates=:innovations`. The exporter selects that map on older
+BRM versions, omitting the keyword before BRM 0.2.580. Between 0.2.580 and
+0.3.115 use the keyword on direct kernel and native wrapper calls as well.
+A row family these kernels do not build raises an
 `ArgumentError` naming it. That is the case for an SBBRMI's exact-total and
 sum-to-zero rows (`family = :scalar`), which an RKBRMI never returns.
 
@@ -1019,6 +1042,11 @@ between native Julia and JAX using the same random tapes.
 `RKM_BRM_FIT_EXPORT=/new/bundles` enables streamed BRM exports in
 `test/brm_export.jl`; `test/brm_fits.py /new/bundles /new/results` exercises their
 public prepared-data interface through the same runner.
+
+With BRM 0.3.116 or later, set `RKM_BRM_OUTPUT` to an empty directory for
+`test/brm_centering.jl`, `test/brm_export.jl` and `test/brm_centering.py`.
+Then run `python test/brm_cdar.py "$RKM_BRM_OUTPUT/exports/walk"` to check
+the JAX start, density, gradient and adaptive restart against Julia.
 
 The native tests write the method fixture used by the Python agreement test.
 The fleet's canonical resolver supplies unregistered dependencies. Heavy runs
