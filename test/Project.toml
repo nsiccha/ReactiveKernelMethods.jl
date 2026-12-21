@@ -30,7 +30,7 @@ StatsFuns = "4c63d2b9-4356-54db-8cca-17b64c39e42c"
 CompilerCaching = "9db33cc3-5358-4881-8759-fa4194144afd"
 
 [compat]
-BayesianRegressionModels = "0.3.122"
+BayesianRegressionModels = "0.3.124"
 CategoricalArrays = "1.1.1"
 DifferentiationInterface = "0.7.22"
 Distributions = "0.25.136"
@@ -44,7 +44,7 @@ OutputSignatures = "0.1.7"
 Pathfinder = "0.10.9"
 PythonCall = "0.9.37"
 ReactiveKernels = "0.1.674, 0.2"
-ReactiveKernelsPPL = "0.2.112"
+ReactiveKernelsPPL = "0.2.119"
 ReactiveKernelsDistributionKernels = "0.1.30"
 ReparametrizableDistributions = "0.3.1"
 SelectedInversion = "0.2.2"
@@ -96,19 +96,19 @@ rev = "12e056b8a3c84f77bd773361f986d5dad3dcc1ab"
 
 [sources.ReactiveKernels]
 url = "https://github.com/nsiccha/ReactiveKernels.jl.git"
-rev = "2e81fe84c9d56f1ec72bd7e5aa2a2289da11fc49"
+rev = "8f616d07134c300b902455d1bb008aa2cbbe4d6e"
 
 [sources.BayesianRegressionModels]
 url = "https://github.com/nsiccha/BayesianRegressionModels.jl.git"
-rev = "440bb9cd4805bb37fd000a2356654e00db377159"
+rev = "7e52c0049e4eb66811da7b18ad002bc09d0c2b5c"
 
 [sources.ReactiveKernelsPPL]
 url = "https://github.com/nsiccha/ReactiveKernelsPPL.jl.git"
-rev = "e91e5cc49fa20ae2875beb8da4368660a4fe3c3c"
+rev = "29b49b13c2ada0c06a16d7e5e0b939a1986d093a"
 
 [sources.ReactiveKernelsDistributionKernels]
 url = "https://github.com/nsiccha/ReactiveKernels.jl.git"
-rev = "2e81fe84c9d56f1ec72bd7e5aa2a2289da11fc49"
+rev = "8f616d07134c300b902455d1bb008aa2cbbe4d6e"
 subdir = "packages/ReactiveKernelsDistributionKernels"
 
 [extras]

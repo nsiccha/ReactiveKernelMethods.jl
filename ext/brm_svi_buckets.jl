@@ -20,7 +20,8 @@ function _svi_buckets(problem, q)
             end)
         end
         width = hasproperty(q, :centering) ? length(q.centering.x[i]) : 0
-        key = (length(q.M[i]), rank, coupling, width, cells, _svi_carried_shape(problem.prior, i))
+        key = (length(q.M[i]), rank, coupling, width, cells, _svi_carried_shape(problem.prior, i),
+               _svi_field_shapes(get(problem, :fields, nothing), i))
         group = get!(lookup, key) do
             push!(groups, Int[])
             length(groups)

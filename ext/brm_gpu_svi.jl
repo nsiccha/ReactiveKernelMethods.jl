@@ -64,11 +64,17 @@ end
 _svi_device_only(args...) = error("the device SVI method binds its station and global terms in JAX")
 
 function _svi_compile(py, problem, run, c, dir)
-    isnothing(problem.field_sweep) || throw(ArgumentError("device SVI cannot run field sweeps"))
+    isnothing(problem.field_sweep) || throw(ArgumentError(
+        "learned field sweeps require device=:cpu. For packed field draws use LearnedCentering(; fields=false)."))
     part = problem.partition
     ports = isnothing(problem.centering) ? () : problem.centering.ports
+    # The field plans replace the joint prior. Export just the retained
+    # events so PPL need not translate that prior a second time.
+    packed = !isnothing(problem.fields) || !isnothing(problem.field_geometry)
+    options = packed ? (; partition_only=true) : (;)
     density = ReactiveKernels.jax_source(part.built, part.bound, part.observations; values=ports,
-        part.by, part.partitioned, problem.global_factors, problem.unit_factors, problem.expected_layout)
+        part.by, part.partitioned, problem.global_factors, problem.unit_factors, problem.expected_layout,
+        options...)
     path = joinpath(dir, "model.py")
     write(path, density.source)
     raw = _inputs(py.np, problem.bound_data(density.source))
@@ -91,10 +97,11 @@ function _svi_bind(py, model, raw, owners, problem, run, c, dir)
         py.jax.device_put(_input(py.np, (; mean=prior.global_factor.μ, prior.geometry...)))
     end
     buckets = _svi_buckets(problem, run.q)
-    # Even a single shape uses the shared global step when there are reader
-    # sites. Their updates need the unweighted gradients in original batch order.
+    # Reader sites need unweighted gradients in original batch order. Fields
+    # need one draw of each external reader before any factor is updated.
     sites = !isnothing(problem.sites)
-    partial = length(buckets) > 1 || sites
+    fields = get(problem, :fields, nothing)
+    partial = length(buckets) > 1 || sites || !isnothing(fields)
     methods = Py[]
     shared = nothing
     helpers = nothing
@@ -131,7 +138,14 @@ function _svi_bind(py, model, raw, owners, problem, run, c, dir)
         push!(methods, block)
     end
     layout = sites ? _input(py.np, _svi_site_layout(problem)) : nothing
-    (; block=runtime.bind_buckets(shared, pytuple(methods), helpers; sites=layout), buckets)
+    field_data = limits = field_kernels = nothing
+    if !isnothing(fields)
+        limits = _svi_field_limits(fields, buckets, c.batch_size)
+        field_data = _input(py.np, map(f -> _svi_field_layout(f, buckets), fields.fields))
+        field_kernels = load("field_kernels", RKM.jax_kernels(RKM._svi_field_kernels(problem.kernels)))
+    end
+    block = runtime.bind_buckets(shared, pytuple(methods), helpers; sites=layout, fields=field_data, field_kernels)
+    (; block, buckets, limits)
 end
 
 # Preserve the caller's checkpoint until a successful block is synchronized.
@@ -246,7 +260,8 @@ end
 
 function _svi_inputs(py, draw, opts, run, problem, c, bucket=nothing)
     rows = map(eachindex(draw), draw, opts) do k, row, opt
-        isnothing(row.field) || throw(ArgumentError("device SVI cannot execute a field draw"))
+        isnothing(row.field) == isnothing(get(problem, :fields, nothing)) ||
+            throw(ArgumentError("field draw and BRM field layout disagree"))
         opt.reoptimize == 0 || opt.reoptimize_newton ||
             throw(ArgumentError("legacy in-place unit re-optimization requires device=:cpu"))
         selected = _svi_bucket_draw(row, run.q, bucket, c.batch_size, opt.curvature === :orthogonal, opt.reoptimize)
@@ -289,18 +304,20 @@ end
 # BRM's shared kernels hold the Cholesky form of a diagonal-plus-low-rank
 # factor, which is valid while `narrow_geometry` is false. The block reports
 # that test for the state each update read: the global factor and every
-# structured unit the update stepped. The first update that read a narrow
-# factor stops the fit before any of the block is recorded, so the host keeps
-# its last synchronized state. BRM before 0.2.382 has no such kernel and the
-# block then reports nothing.
+# structured unit the update stepped or read for a field. A narrow factor
+# stops the fit before any of the block is recorded, so the host keeps
+# its last synchronized state.
 function _svi_require_geometry(py, narrow, run, draws, last, bucketed)
     pylen(narrow) == 0 && return nothing
     globals = pyconvert(Vector{Bool}, py.np.asarray(narrow[0]))
     units = bucketed ? [pyconvert(Matrix{Bool}, py.np.asarray(x)) for x in narrow[1]] :
         [pyconvert(Matrix{Bool}, py.np.asarray(narrow[1]))]
+    readers = pylen(narrow) > 2 ? pyconvert(Vector{Int}, py.np.asarray(narrow[2])) : nothing
     for k in 1:last
         factor = if globals[k]
             "the global factor"
+        elseif !isnothing(readers) && readers[k] != 0
+            "the factor of unit $(readers[k])"
         else
             slots = [findfirst(view(flags, k, :)) for flags in units]
             hit = findfirst(!isnothing, slots)
@@ -322,6 +339,7 @@ end
 function _svi_advance(advance, block, py, problem, run, c)
     buckets = block isa NamedTuple ? block.buckets : nothing
     if buckets !== nothing
+        limits = block.limits
         block = block.block
     end
     executables = Dict{Tuple{Int,Bool,Bool,Bool},Py}()
@@ -368,6 +386,9 @@ function _svi_advance(advance, block, py, problem, run, c)
                 xs, settings = pytuple(first.(inputs)), last(first(inputs))
                 if !isnothing(run.sites)
                     xs = pytuple((xs, _svi_site_inputs(py, draws, opts, c.batch_size)))
+                end
+                if !isnothing(limits)
+                    xs = pytuple((xs, _svi_field_inputs(py, problem.fields, buckets, run.q, draws, limits)))
                 end
                 current = if device === nothing
                     states = [_svi_upload(py, _svi_bucket_run(run, b.ids), whiten) for b in buckets]
@@ -420,5 +441,6 @@ function _svi_fit(advance, problem, run, c)
 end
 
 include("brm_svi_buckets.jl")
+include("brm_svi_fields.jl")
 
 BRM.brm_svi_device_runner(::Val{:gpu}) = _svi_fit

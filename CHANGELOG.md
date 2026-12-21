@@ -9,6 +9,15 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.83
+
+- GPU minibatch SVI supports packed `field_states=:units` for
+  `gmrf(...; neighbors=m)` with BayesianRegressionModels 0.3.124,
+  ReactiveKernels 0.2.196 and ReactiveKernelsPPL 0.2.119 or later.
+  Each iteration reuses one draw per neighbouring unit. Shared states
+  stay global. A new observation window on the same support uses the saved
+  Gaussian as its prior. Learned field sweeps still require the CPU.
+
 ## 0.1.82
 
 - GPU minibatch SVI supports `unit_reoptimize=k` for dense units with
