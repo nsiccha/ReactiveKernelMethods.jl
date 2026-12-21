@@ -1,6 +1,6 @@
 """Lane scheduling of chains across fits, for methods batched by gradient evaluation.
 
-A warmuphmc export runs each chain on a lane of a vmapped batch; every round is
+An evaluation-stepped export runs each chain on a lane of a vmapped batch; every round is
 a fixed number of gradient evaluations per lane. After each round the host
 streams the lanes' traces into their fits' blocks, judges every fit's
 completion quorum (chains not yet started count as still running), releases
@@ -15,6 +15,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from rkm_jax import compiler_options
+from rkm_storage import canonical, digest
 from rkm_state import value
 from rkm_trace import PrefixIndex
 
@@ -38,6 +40,16 @@ def _where(mask, new, old):
     return jax.tree.map(pick, new, old)
 
 
+def _scatter(states, rows, moved):
+    """Replace selected lane rows, dropping out-of-range padding."""
+    def put(x, y):
+        if jax.dtypes.issubdtype(x.dtype, jax.dtypes.prng_key):
+            data = jax.random.key_data(x).at[rows].set(jax.random.key_data(y), mode="drop")
+            return jax.random.wrap_key_data(data, impl=jax.random.key_impl(x))
+        return x.at[rows].set(y, mode="drop")
+    return jax.tree.map(put, states, moved)
+
+
 # A round's loops (its evaluations and NUTS's subtree merges) run as CUDA graphs
 # with conditional nodes instead of host-driven loops: without them the host
 # waits on the device at every loop test, and the GPU idled about 60% of a round
@@ -56,12 +68,19 @@ class LaneExecutables:
     def __init__(self, bundle, segment_draws, *, command_buffers=True):
         module, quantities = bundle.module, bundle.module.QUANTITIES
         index = quantities.index
+        deterministic = compiler_options() if bundle.kind == "fixed_dense" else {}
         gather = lambda stacked, fit: jax.tree.map(lambda x: x[fit], stacked)
 
         def fresh(stacked, fit, initial, key):
             prepared = gather(stacked, fit)
             method = bundle.bind(prepared)
             state = bundle.template(prepared, segment_draws)
+            if self.sync_flag is not None:
+                # The resolved entry carries the cached target across leaves.
+                # A refill must evaluate that lane's own start and prepared data.
+                position = initial["model_position"]
+                density, gradient = jax.value_and_grad(bundle.logdensity(prepared))(position, initial["control"])
+                initial = dict(initial, position=position, logdensity=density, gradient=gradient)
             for name, v in initial.items():
                 state = method.WRITERS[index(name)](state, v)
             return method.WRITERS[index("chain_key")](state, key)
@@ -105,27 +124,32 @@ class LaneExecutables:
             def between(stacked, fit, states, take, count):
                 chosen = jax.tree.map(lambda x: x[take], states)
                 moved = jax.vmap(lambda f, s: bundle.bind(gather(stacked, f)).between(s))(fit[take], chosen)
-                keep = jnp.arange(take.shape[0]) < count
-                def put(x, y):
-                    rows = jnp.where(keep, take, x.shape[0])     # out of range: dropped
-                    if jax.dtypes.issubdtype(x.dtype, jax.dtypes.prng_key):
-                        data = jax.random.key_data(x).at[rows].set(jax.random.key_data(y), mode="drop")
-                        return jax.random.wrap_key_data(data, impl=jax.random.key_impl(x))
-                    return x.at[rows].set(y, mode="drop")
-                return jax.tree.map(put, states, moved)
+                rows = jnp.where(jnp.arange(take.shape[0]) < count, take, fit.shape[0])
+                return _scatter(states, rows, moved)
+
+        self.sync_flag = None
+        if getattr(module, "SYNC_WHEN", None) is not None:
+            self.sync_flag = quantities[module.SYNC_WHEN]
+
+            def share(states, rows):
+                group = jax.tree.map(lambda x: x[rows], states)
+                return _scatter(states, rows, module.synchronize(group))
+
+            self.share = jax.jit(share, donate_argnums=0, compiler_options=deterministic)
 
         # Lane states are large (the halo): every operation that returns them
         # updates them in place, so the card never holds two copies.
-        self.start = jax.jit(start, donate_argnums=1)
-        options = COMMAND_BUFFERS if command_buffers and jax.default_backend() == "gpu" else None
+        self.start = jax.jit(start, donate_argnums=1, compiler_options=deterministic)
+        options = dict(deterministic)
+        if command_buffers and jax.default_backend() == "gpu":
+            options.update(COMMAND_BUFFERS)
         self.run = jax.jit(run, donate_argnums=2, compiler_options=options)
-        self.judge = jax.jit(judge, donate_argnums=0)
-        self.admit = jax.jit(admit, static_argnums=2)
+        self.judge = jax.jit(judge, donate_argnums=0, compiler_options=deterministic)
+        self.admit = jax.jit(admit, static_argnums=2, compiler_options=deterministic)
         self.read = jax.jit(read, static_argnums=1)
         self.verdicts = jax.jit(jax.vmap(module.WRITERS[index("verdict")]), donate_argnums=0)
         if self.between_flag is not None:
             self.between = jax.jit(between, donate_argnums=2, compiler_options=options)
-
 
     def transport_pending(self, stacked, fit, states, busy):
         if self.between_flag is None:
@@ -202,8 +226,17 @@ def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, s
     stacked = jax.tree.map(lambda *xs: jnp.stack(xs), *[prepared[i] for i in ids])
     starts = jax.tree.map(lambda *xs: jnp.stack(xs), *[initials[i] for i in ids])   # (F, C, ...)
     chain_keys = jnp.stack([keys[i] for i in ids])                                  # (F, C)
-    executables = LaneExecutables(bundle, segment_draws)
-    evaluations = jnp.asarray(bundle.segment_evaluations)
+    width = bundle.segment_evaluations or segment_draws
+    if bundle.kind == "fixed_dense" and (L < C or width > segment_draws):
+        raise ValueError("fixed_dense needs lanes >= chains and segment_draws >= segment_evaluations")
+    # Keep compiled functions, never data or chain states, across batches.
+    signature = (L, segment_draws, jax.default_backend(), jax.config.jax_enable_x64,
+                 digest(canonical(bundle.identity)), jax.tree.structure(stacked),
+                 tuple((a.shape, a.dtype) for a in jax.tree.leaves(stacked)))
+    if signature not in bundle.executables:
+        bundle.executables[signature] = LaneExecutables(bundle, segment_draws)
+    executables = bundle.executables[signature]
+    evaluations = jnp.asarray(width)
     order = [(f, c) for f in range(F) for c in range(C)]
     queue = deque(order)
     lane_fit, lane_chain = np.zeros(L, np.int32), np.zeros(L, np.int32)
@@ -252,7 +285,7 @@ def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, s
         nonlocal commit_cost, committed
         t0 = time.perf_counter()
         on_commit(dict(checkpoint=store.checkpoint(scheduler(states)), rounds=rounds, traces=traces,
-                       reports=reports, timing=dict(timing)))
+                       reports=reports, timing=dict(timing), compilations=compilations))
         committed = time.perf_counter()
         commit_cost = committed - t0
         timing["checkpoint"] += commit_cost
@@ -288,12 +321,24 @@ def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, s
     # The round compiles ahead of the loop, so its minutes of compilation are
     # reported as such rather than inside the first round's device time.
     t0 = time.perf_counter()
-    run_round = executables.run.lower(stacked, jnp.asarray(lane_fit), states, evaluations).compile()
+    reused = hasattr(executables, "compiled")
+    if not reused:
+        executables.compiled = executables.run.lower(stacked, jnp.asarray(lane_fit), states, evaluations).compile()
+        if executables.sync_flag is not None:
+            # Inspection text is audit evidence. It need not be stable across compilations.
+            representation = executables.compiled.as_text()
+            executables.graph = digest(representation.encode()) if representation else None
+    run_round = executables.compiled
+    compilations = saved.get("compilations", []) if saved else []
+    if executables.sync_flag is not None:
+        compilations = compilations + [dict(graph_sha256=dict(round=executables.graph), reused=reused)]
     timing["compile"] += time.perf_counter() - t0
     if on_commit is not None and saved is None:
         commit(states)
     small = ("trace_count", "trace_epoch", "trace_start", "trace_transition_start", "phase",
              "draw_index", "restarts", "verdict")
+    if executables.sync_flag is not None:
+        small += (executables.sync_flag,)
     while not np.all(settled):
         t0 = time.perf_counter()
         states = jax.block_until_ready(run_round(stacked, jnp.asarray(lane_fit), states, evaluations))
@@ -303,14 +348,31 @@ def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, s
         rounds += 1
         t0 = time.perf_counter()
         fields = {k: np.asarray(v) for k, v in jax.device_get(executables.read(states, small)).items()}
+        if executables.sync_flag is not None:
+            # Siblings can be noncontiguous after refill. Never include a stale
+            # row, an unstarted sibling or a chain belonging to a different fit.
+            groups = {}
+            for lane in np.flatnonzero(busy & fields[executables.sync_flag]):
+                groups.setdefault(lane_fit[lane], []).append(lane)
+            for rows in groups.values():
+                if len(rows) == C:
+                    rows.sort(key=lambda i: lane_chain[i])
+                    states = executables.share(states, jnp.asarray(rows))
+            if any(len(rows) == C for rows in groups.values()):
+                fields["phase"] = np.asarray(executables.read(states, ("phase",))["phase"])
         counts = fields["trace_count"] * busy
         width = int(counts.max(initial=0))
         if width:
             # Only the trace fields of the lanes with draws, cut to the round's width.
             lanes_with = np.flatnonzero(counts)
-            take = jnp.asarray(lanes_with)
-            big = jax.device_get({name: value[take][..., :width] for name, value in executables.read(
-                states, ("draws", "log_densities", "trace_prefix", "trace_divergent")).items()})
+            data = executables.read(states, ("draws", "log_densities", "trace_prefix", "trace_divergent"))
+            # Small dense rounds have many distinct (lanes, width) pairs.
+            # Slice them on the host to avoid compiling a gather for each pair.
+            if executables.sync_flag is not None and sum(x.nbytes for x in data.values()) <= 2**20:
+                big = {k: x[lanes_with, ..., :width] for k, x in jax.device_get(data).items()}
+            else:
+                take = jnp.asarray(lanes_with)
+                big = jax.device_get({k: x[take][..., :width] for k, x in data.items()})
         timing["transfer"] += time.perf_counter() - t0
         if width:
             t0 = time.perf_counter()
@@ -365,7 +427,14 @@ def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, s
                 reports[fit_id][c].update(status="not_started")
             else:
                 reports[fit_id][c].update(_verdict_report(bundle.module, verdicts[f, c]))
-    return dict(traces=traces, outcomes=reports, rounds=rounds, timing=timing, lanes=L)
+                if executables.sync_flag is not None:
+                    reports[fit_id][c]["epochs_recorded"] = sorted(indices[f].chains[c])
+    memory = run_round.memory_analysis()
+    allocation = None if memory is None else dict(argument_bytes=memory.argument_size_in_bytes,
+        output_bytes=memory.output_size_in_bytes, temporary_bytes=memory.temp_size_in_bytes,
+        alias_bytes=memory.alias_size_in_bytes)
+    return dict(traces=traces, outcomes=reports, rounds=rounds, timing=timing, lanes=L,
+                allocation=allocation, reused=reused, compilations=compilations)
 
 
 def _reference(v):

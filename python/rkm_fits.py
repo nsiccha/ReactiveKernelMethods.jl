@@ -21,12 +21,11 @@ import numpy as np
 import treebars as tb
 
 from rkm_bundle import FitJob, ExportBundle
-from rkm_state import chain_report, value
 from rkm_jax import compiler_options as _compiler_options
 from rkm_reader import run_reader
 from rkm_compaction import compact_fit_traces, register_fit_consumer
 from rkm_storage import Store, atomic_json, canonical, digest, file_digest, output_lock
-from rkm_trace import PrefixIndex, retained_trace, trace_block
+from rkm_trace import retained_trace
 from rkm_diagnostics import diagnose_retained
 
 SELECTION_WARNING = (
@@ -74,27 +73,8 @@ def _signature(tree):
                                            for a in leaves])
 
 
-def _stack(trees):
-    return jax.tree.map(lambda *xs: jnp.stack(xs), *trees)
-
-
-def _slice(tree, index):
-    return jax.tree.map(lambda x: x[index], tree)
-
-
-def _jit(function):
-    return jax.jit(function, compiler_options=_compiler_options())
-
-
-def _graph_fingerprint(executable):
-    # JAX exposes this text for inspection, without a stability guarantee.
-    # Keep it as audit evidence, never as an executable or an identity gate.
-    representation = executable.as_text()
-    return None if not representation else digest(representation.encode())
-
-
 def _environment():
-    files = ("rkm_fits.py", "rkm_bundle.py", "rkm_jax.py", "rkm_state.py", "rkm_blackjax.py", "rkm_storage.py", "rkm_trace.py",
+    files = ("rkm_fits.py", "rkm_bundle.py", "rkm_jax.py", "rkm_state.py", "rkm_nuts_random.py", "rkm_storage.py", "rkm_trace.py",
              "rkm_warmuphmc.py", "rkm_lanes.py", "rkm_diagnostics.py", "rkm_compaction.py")
     return dict(python=platform.python_version(),
         packages={n: importlib.metadata.version(n) for n in ("jax", "jaxlib", "numpy", "scipy", "blackjax", "arviz-stats")},
@@ -108,74 +88,8 @@ def _environment():
         prng="threefry2x32", key_scheme="rkm-fit-key-v1", compiler_options=_compiler_options())
 
 
-def _compiled(bundle, segment_draws, data, starts, warm_keys, sample_keys, timing):
-    """Compile initialize/round/judge for these shapes and return the first carry.
-
-    Data, starts and keys are arguments of every executable, and each fit's
-    state template is built from its own prepared data inside the compiled
-    initializer. One compilation therefore serves every batch with the same
-    shapes, and no fit's stored state holds values derived from another fit.
-    """
-    def initialize_one(prepared, initial, warm, sample):
-        method = bundle.bind(prepared)
-        template = bundle.template(prepared, segment_draws)
-        def chain(values, warm_key, sample_key):
-            state = template
-            for name, v in values.items():
-                state = method.WRITERS[method.QUANTITIES.index(name)](state, v)
-            root = "chain_key" if "chain_key" in method.QUANTITIES else "key"
-            state = method.WRITERS[method.QUANTITIES.index(root)](state, warm_key)
-            if "sampling_key" in method.QUANTITIES:
-                state = method.WRITERS[method.QUANTITIES.index("sampling_key")](state, sample_key)
-            return state
-        states = jax.vmap(chain)(initial, warm, sample)
-        return method.begin_quorum(states, bundle.min_completed, jnp.asarray(bundle.thresholds))
-
-    started = time.perf_counter()
-    init = _jit(jax.vmap(initialize_one)).lower(data, starts, warm_keys, sample_keys).compile()
-    timing["compile"] += time.perf_counter() - started
-    started = time.perf_counter()
-    carry = jax.block_until_ready(init(data, starts, warm_keys, sample_keys))
-    timing["initialize"] += time.perf_counter() - started
-
-    def round_one(prepared, c):
-        return bundle.bind(prepared).round_quorum(c)
-
-    def judge_one(prepared, c, endpoints, count):
-        method = bundle.bind(prepared)
-        def publish(c):
-            states = jax.vmap(method.WRITERS[method.QUANTITIES.index("mass_prefix")])(c.states, endpoints)
-            states = jax.vmap(method.WRITERS[method.QUANTITIES.index("mass_prefix_count")])(states, count)
-            return method.judge_quorum(c._replace(states=states))
-        return jax.lax.cond(c.pending, publish, lambda c: c, c)
-
-    started = time.perf_counter()
-    run = _jit(jax.vmap(round_one)).lower(data, carry).compile()
-    endpoints = jnp.zeros((len(starts["step_size"]), bundle.chains, 21), dtype=bundle.dtype)
-    counts = value(bundle.module, carry.states, "draw_index")
-    judge = _jit(jax.vmap(judge_one)).lower(data, carry, endpoints, counts).compile()
-    timing["compile"] += time.perf_counter() - started
-    memory = run.memory_analysis()
-    allocation = None if memory is None else dict(argument_bytes=memory.argument_size_in_bytes,
-        output_bytes=memory.output_size_in_bytes, temporary_bytes=memory.temp_size_in_bytes,
-        alias_bytes=memory.alias_size_in_bytes)
-    graphs = {name: _graph_fingerprint(executable)
-              for name, executable in (("initialize", init), ("round", run), ("judge", judge))}
-    return carry, init, run, judge, allocation, graphs
-
-
-def _outcomes(bundle, states, index):
-    reports = chain_report(bundle.module, states)
-    for chain, report in enumerate(reports):
-        report["warmup_divergences"] = int(value(bundle.module, states, "warmup_divergences")[chain])
-        report["sampling_divergences"] = int(value(bundle.module, states, "sampling_divergences")[chain])
-        report["transitions"] = int(value(bundle.module, states, "transitions")[chain])
-        report["epochs_recorded"] = sorted(index.chains[chain])
-    return reports
-
-
 def run_fits(bundle, jobs, output, *, batch_size, segment_draws, resume=False, lanes=None):
-    """Run all fits with isolated chain quorums and an atomic checkpoint per round.
+    """Run all fits with isolated chain quorums and atomic lane checkpoints.
 
     Resume requires identical sources, inputs, starts, environment and batching.
     Fit order is canonicalized by ID. Key ownership is independent of batching;
@@ -189,7 +103,7 @@ def run_fits(bundle, jobs, output, *, batch_size, segment_draws, resume=False, l
     The root ledger is written when a call starts and when it ends; read it
     with ``fit_ledger`` after a hard stop.
 
-    A ``WarmupHMCBundle`` runs each batch's chains on ``lanes`` lanes (default:
+    Each bundle runs each batch's chains on ``lanes`` lanes (default:
     every chain of the batch at once), batched by gradient evaluation: a fit's
     lanes are released as soon as its quorum settles and refilled with queued
     chains (``rkm_lanes``). Between rounds it commits a checkpoint of every
@@ -197,7 +111,8 @@ def run_fits(bundle, jobs, output, *, batch_size, segment_draws, resume=False, l
     batch from its last commit exactly; a stop loses the rounds since then.
     A ``ReplicaExchangeBundle`` batch commits likewise between calibration
     rounds and between sampling segments, and resumes on the physical lane
-    count it started with. For GPU replica exchange, ``lanes`` bounds physical
+    count it started with. Dense fits need at least one lane per sibling
+    (lanes >= chains) to share tuning. For GPU replica exchange, ``lanes`` bounds physical
     concurrency. The group
     manifest's ``lane_plan`` records the chosen width and allocator budget.
     """
@@ -401,15 +316,13 @@ def _run_locked(bundle, jobs, root, batch_size, segment_draws, resume, lanes, fi
                 attempts[job.fit_id] = dict(status="pending", group=group_id)
     identity = dict(bundle=bundle.identity, environment=_environment(), jobs=identities,
                     batch_size=batch_size, segment_draws=segment_draws, padding=0)
-    if bundle.kind == "warmuphmc":
-        levels = getattr(bundle, "levels", 1)
-        lanes = batch_size * bundle.chains * levels if lanes is None else lanes
-        if not isinstance(lanes, (int, np.integer)) or lanes < levels:
-            raise ValueError(f"lanes must be an integer of at least {levels}")
-        lanes = int(lanes)
-        identity.update(lanes=lanes)
-    elif lanes is not None:
-        raise ValueError("only a warmuphmc bundle schedules chains on lanes")
+    levels = getattr(bundle, "levels", 1)
+    lanes = batch_size * bundle.chains * levels if lanes is None else lanes
+    minimum = bundle.chains if bundle.kind == "fixed_dense" else levels
+    if isinstance(lanes, bool) or not isinstance(lanes, (int, np.integer)) or lanes < minimum:
+        raise ValueError(f"lanes must be an integer of at least {minimum} for {bundle.kind}")
+    lanes = int(lanes)
+    identity.update(lanes=lanes)
     identity_hash = digest(canonical(identity))
     if (root.directory / "manifest.json").exists():
         if not resume:
@@ -438,12 +351,8 @@ def _run_locked(bundle, jobs, root, batch_size, segment_draws, resume, lanes, fi
                 continue
             with tb.with_progress(progress, description=f"Fits {', '.join(ids)}") as group_progress:
                 try:
-                    if bundle.kind == "warmuphmc":
-                        manifest = _run_group_lanes(bundle, batch, prepared, initials, store,
-                            identity_hash, segment_draws, lanes, resume, group_progress)
-                    else:
-                        manifest = _run_group(bundle, batch, prepared, initials, store, identity_hash,
-                                              signature, segment_draws, resume, group_progress)
+                    manifest = _run_group_lanes(bundle, batch, prepared, initials, store,
+                        identity_hash, segment_draws, lanes, resume, group_progress)
                     manifest.update(sampled=True, rhat_threshold=bundle.settings["rhat_threshold"])
                     lane_state = manifest.pop("lane_state", None)
                     store.commit(manifest)
@@ -476,102 +385,9 @@ def _run_locked(bundle, jobs, root, batch_size, segment_draws, resume, lanes, fi
     return root.manifest()
 
 
-def _run_group(bundle, jobs, prepared, initials, store, identity_hash, signature, segment_draws,
-               resume, progress):
-    ids = [j.fit_id for j in jobs]
-    saved = store.manifest() if (store.directory / "manifest.json").exists() else None
-    if saved and (not resume or saved["identity_hash"] != identity_hash or saved["ids"] != ids):
-        raise ValueError("group restart identity mismatch")
-    timing = {k: 0.0 for k in ("compile", "initialize", "device", "transfer", "checkpoint", "diagnostics")}
-    started = time.perf_counter()
-    data = _stack([prepared[i] for i in ids])
-    starts = _stack([initials[i] for i in ids])
-    # Centring carries one continuous method stream through warm-up, sampling
-    # and restarts. The fixed policy has an independent frozen-sampling stream.
-    purpose = "warmup" if bundle.kind == "fixed_dense" else "method"
-    warm = _stack([jnp.stack([fit_key(j.seed, j.fit_id, c, purpose) for c in range(bundle.chains)]) for j in jobs])
-    sample = _stack([jnp.stack([fit_key(j.seed, j.fit_id, c, "sampling") for c in range(bundle.chains)]) for j in jobs])
-    timing["initialize"] += time.perf_counter() - started
-    key = (digest(canonical(bundle.identity)), signature, len(ids), segment_draws)
-    reused = key in bundle.executables
-    with tb.with_progress(progress, description="Initialize" if reused else "Compile and initialize"):
-        if reused:
-            init, run, judge, allocation, graphs = bundle.executables[key]
-            started = time.perf_counter()
-            carry = jax.block_until_ready(init(data, starts, warm, sample))
-            timing["initialize"] += time.perf_counter() - started
-        else:
-            carry, init, run, judge, allocation, graphs = _compiled(
-                bundle, segment_draws, data, starts, warm, sample, timing)
-            bundle.executables[key] = (init, run, judge, allocation, graphs)
-    indices = [PrefixIndex(bundle.chains) for _ in ids]
-    fits = {i: dict(traces=[], outcomes=None, diagnostics=None) for i in ids}
-    if saved:
-        carry = store.restore(saved["checkpoint"], carry)
-        fits = saved["fits"]
-        for i, fit_id in enumerate(ids):
-            for reference in fits[fit_id]["traces"]:
-                indices[i].append(store.read_arrays(reference))
-        for k in timing:
-            timing[k] += saved["timing"][k]
-    manifest = dict(identity_hash=identity_hash, ids=ids, coordinates=bundle.coordinates,
-        coordinate_frame="model", fits=fits, timing=timing, allocation=allocation,
-        compilations=(saved["compilations"] if saved else []) + [dict(graph_sha256=graphs, reused=reused)],
-        complete=False, host=platform.node())
-
-    def commit():
-        started = time.perf_counter()
-        manifest["checkpoint"] = store.checkpoint(carry)
-        timing["checkpoint"] += time.perf_counter() - started
-        started = time.perf_counter()
-        store.commit(manifest)
-        timing["checkpoint"] += time.perf_counter() - started
-
-    if saved:
-        # A stop after the last round may leave no further rounds to commit.
-        manifest["checkpoint"] = saved["checkpoint"]
-    else:
-        commit()
-    with tb.with_progress(progress, description="Warm-up and sampling rounds") as rounds:
-        while not np.all(np.asarray(carry.finished)):
-            was_finished = np.asarray(carry.finished)
-            started = time.perf_counter()
-            pending = jax.block_until_ready(run(data, carry))
-            timing["device"] += time.perf_counter() - started
-            started = time.perf_counter()
-            host = jax.device_get(pending.states)
-            timing["transfer"] += time.perf_counter() - started
-            endpoints = []
-            counts = np.asarray(value(bundle.module, host, "draw_index"))
-            epochs = np.asarray(value(bundle.module, host, "restarts"))
-            for i, fit_id in enumerate(ids):
-                if not was_finished[i]:
-                    block = trace_block(bundle.module, _slice(host, i))
-                    if np.any(block["count"]):
-                        indices[i].append(block)
-                        started = time.perf_counter()
-                        fits[fit_id]["traces"].append(store.write_arrays(block))
-                        timing["checkpoint"] += time.perf_counter() - started
-                endpoints.append(indices[i].endpoints(epochs[i], counts[i], bundle.dtype))
-            started = time.perf_counter()
-            endpoints, counts = jax.device_put(np.stack(endpoints)), jax.device_put(counts)
-            jax.block_until_ready((endpoints, counts))
-            timing["transfer"] += time.perf_counter() - started
-            started = time.perf_counter()
-            carry = jax.block_until_ready(judge(data, pending, endpoints, counts))
-            timing["device"] += time.perf_counter() - started
-            commit()
-            tb.update_progress(rounds, f"round {int(np.max(np.asarray(carry.rounds)))}")
-
-    host = jax.device_get(carry.states)
-    for i, fit_id in enumerate(ids):
-        fits[fit_id]["outcomes"] = _outcomes(bundle, _slice(host, i), indices[i])
-    return manifest
-
-
 def _run_group_lanes(bundle, jobs, prepared, initials, store, identity_hash, segment_draws, lanes,
                      resume, progress):
-    """One batch of a warmuphmc bundle on its lanes (``rkm_lanes.run_lanes``).
+    """One batch on its lanes (``rkm_lanes.run_lanes``).
 
     The batch manifest's ``lane_state`` is the scheduler's latest checkpoint,
     from which a resume continues; the sampled commit drops it.
@@ -589,15 +405,21 @@ def _run_group_lanes(bundle, jobs, prepared, initials, store, identity_hash, seg
         # Batches from releases before lane checkpoints (later for replica exchange) commit none.
         raise NotImplementedError(
             "this lane batch committed no lane checkpoint to resume from; rerun it into a new output")
-    keys = {j.fit_id: jnp.stack([fit_key(j.seed, j.fit_id, c, "method") for c in range(bundle.chains)])
-            for j in jobs}
+    def roots(job, purpose):
+        return jnp.stack([fit_key(job.seed, job.fit_id, c, purpose) for c in range(bundle.chains)])
+    if bundle.kind == "fixed_dense":
+        keys = {j.fit_id: roots(j, "warmup") for j in jobs}
+        initials = {j.fit_id: dict(initials[j.fit_id], sampling_key=roots(j, "sampling")) for j in jobs}
+    else:
+        keys = {j.fit_id: roots(j, "method") for j in jobs}
     if saved:
         resumed = saved.get("resumed_at_rounds", []) + [saved["lane_state"]["rounds"]]
         manifest = dict(saved, resumed_at_rounds=resumed)
     else:
         manifest = dict(identity_hash=identity_hash, ids=ids, coordinates=bundle.coordinates,
                         coordinate_frame="model", complete=False, host=platform.node(), lanes=lanes)
-        store.commit(manifest)
+        if replica:
+            store.commit(manifest)
     with tb.with_progress(progress, description="Warm-up and sampling rounds") as rounds:
         def on_round(n, settled, busy):
             tb.update_progress(rounds, f"round {n}: {int(settled.sum())} of {len(ids)} fits settled, "
@@ -623,5 +445,9 @@ def _run_group_lanes(bundle, jobs, prepared, initials, store, identity_hash, seg
     fits = {i: dict(traces=result["traces"][i], outcomes=result["outcomes"][i], diagnostics=None)
             for i in ids}
     result["timing"]["diagnostics"] = 0.0
+    if "allocation" in result:
+        manifest.update(allocation=result["allocation"], reused=result["reused"])
+        if result.get("compilations"):
+            manifest["compilations"] = result["compilations"]
     manifest.update(fits=fits, timing=result["timing"], rounds=result["rounds"])
     return manifest
