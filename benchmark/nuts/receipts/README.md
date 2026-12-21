@@ -10,9 +10,10 @@ RKM 0.1.10 at `0445abb` ran with ReactiveKernels 0.1.347 (`193c998`),
 BayesianRegressionModels 0.2.344, WarmupHMC 0.3.14, DynamicHMC 3.6.2, AdvancedHMC 0.8.8
 and Enzyme's dogfood line at `b80617b` with libEnzyme `5639cd2f`, on one Julia and BLAS
 thread while the host carried a load of about 40. For each of the seeds 51 to 59,
-WarmupHMC's completion sampler warmed four chains up with a quorum of three and kept
-three. It left out one chain as stuck, in seed 51. Each admitted chain's centering, metric
-and step size were then fixed, and every arm sampled 2,000 draws per chain with the same
+the driver requested four chains with a quorum of three. WarmupHMC's completion sampler
+started all four for seed 51 and excluded chain 3 as stuck. For seeds 52 to 59 it
+started only three. Each seed contributed three admitted chains. With each chain's
+centering, metric and step size fixed, every arm sampled 2,000 draws per chain with the same
 value-and-gradient function. 24 chains ended with a diagonal metric and 3 with WarmupHMC's
 reflected metric, passed as a dense inverse mass matrix. Step sizes were 0.26 to 0.50 and
 the mean centering 0.64 to 0.99. On 54 replayed transitions RKM's native driver and
@@ -41,12 +42,13 @@ coordinates and the log density.
 | Minimum bulk ESS per CPU second | 1.04 [0.95, 1.19] | 1.37 [1.01, 1.51] |
 | Median bulk ESS per CPU second | 1.07 [1.02, 1.16] | 1.42 [1.31, 1.74] |
 
-The gradient alone took 17 to 19 µs of CPU time and allocated 27,296 bytes. The warm-up
-of a seed's three admitted chains, with their 400 retained draws each, took 3.1 CPU
-seconds [2.1, 4.2] and 46,700 gradients [31,100, 67,400]. Reaching a minimum bulk ESS of
-1,000 then took 3.87, 3.88 and 4.12 CPU seconds with RKM, DynamicHMC and AdvancedHMC,
-warm-up included. In a new process, model construction and the first gradient took 214
-seconds, and the first warm-up with the compilation of the three samplers 159 seconds.
+The gradient alone took 17 to 19 µs of CPU time and allocated 27,296 bytes. The full
+completion call took 3.1 CPU seconds [2.1, 4.2] per seed, excluding replay. The three
+admitted chains, with 400 retained draws each, accounted for 46,700 gradients
+[31,100, 67,400]. Including warm-up, reaching a minimum bulk ESS of 1,000 took
+3.87, 3.88 and 4.12 CPU seconds with RKM, DynamicHMC and AdvancedHMC, respectively.
+In a new process, model construction and the first gradient took 214 seconds, and
+the first warm-up with the compilation of the three samplers 159 seconds.
 Pooled posterior means of the arms and of WarmupHMC's own draws differed by at most 3.7
 standard errors over 513 comparisons per pair. [Receipt](inference/panel.json) ·
 [Reproduction instructions](../README.md#inference-with-the-panels-adapted-tuning)
