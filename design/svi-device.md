@@ -51,6 +51,19 @@ and selected station coordinates into the packed model point, applies that
 station's centring transform when active, and differentiates with JAX. Tests
 can bind analytic Gaussian global and station terms to the same method.
 
+For a new observation window, BRM omits the authored factors replaced by
+the previous window's Gaussian. The device reads the frozen global mean
+and geometry once per fit. Returning stations share a bucket only when
+their saved factors and coupling maps have compatible shapes. A new
+station keeps its authored prior.
+
+For each returning station the runner maps the draw to packed coordinates
+for the likelihood, then into the previous window's learned coordinates
+for its Gaussian. Both maps contribute their log Jacobians. BRM's kernels
+provide the conditional mean shift and gradients in that frame. JAX
+propagates those gradients through the two maps. A resume restores this
+same prior even if the current iterate has moved.
+
 Every batch holds at least one unit (BRM validates `batch_size >= 1`, and the
 clip reads `maximum(weights)`). A unit may have no local coordinates or no
 touched globals and still contribute its term; an empty bucket slot is a
@@ -107,8 +120,8 @@ separate no-op case.
   - `epsilon` (D) and `eta` (r);
   - `units` (raw normals for an orthogonal dense design, or a vector for a pair).
 
-  Field sweeps, streaming priors, collapsed sparse globals and local
-  reoptimization require the native runner.
+  Field draws and sweeps, streaming with `field_states=:units`, collapsed
+  sparse globals and local reoptimization require the native runner.
 
   Ordinary reader sites use one flat precision and pull array per fit,
   indexed by the original units' entry offsets. A visit uses the reader's

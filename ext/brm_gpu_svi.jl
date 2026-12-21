@@ -64,8 +64,7 @@ end
 _svi_device_only(args...) = error("the device SVI method binds its station and global terms in JAX")
 
 function _svi_compile(py, problem, run, c, dir)
-    isnothing(problem.field_sweep) && isnothing(problem.prior) ||
-        throw(ArgumentError("device SVI cannot run field sweeps or streaming priors"))
+    isnothing(problem.field_sweep) || throw(ArgumentError("device SVI cannot run field sweeps"))
     part = problem.partition
     ports = isnothing(problem.centering) ? () : problem.centering.ports
     density = ReactiveKernels.jax_source(part.built, part.bound, part.observations; values=ports,
@@ -86,6 +85,11 @@ function _svi_bind(py, model, raw, owners, problem, run, c, dir)
     native = NativeBinding(_svi_device_only)
     runtime = pyimport("rkm_svi")
     data = runtime.prepare(model, raw, owners)
+    prior = problem.prior
+    streaming = !isnothing(prior)
+    frozen = if streaming
+        py.jax.device_put(_input(py.np, (; mean=prior.global_factor.μ, prior.geometry...)))
+    end
     buckets = _svi_buckets(problem, run.q)
     # Even a single shape uses the shared global step when there are reader
     # sites. Their updates need the unweighted gradients in original batch order.
@@ -114,12 +118,12 @@ function _svi_bind(py, model, raw, owners, problem, run, c, dir)
             end
         end
         step = load("step_$i", jax_source(program))
-        helpers = load("helpers_$i", RKM._svi_auxiliary_source(problem.kernels; structured, sites))
+        helpers = load("helpers_$i", RKM._svi_auxiliary_source(problem.kernels; structured, sites, streaming))
         metadata = _svi_centering_metadata(problem, ids)
         block = runtime.bind(model, step, raw, owners, py.np.asarray(problem.point),
             py.np.asarray(problem.globals .- 1), py.np.asarray(permutedims(stack(problem.units[ids])) .- 1),
             _input(py.np, metadata), _input(py.np, _svi_coupling_metadata(q, problem, c)), helpers, structured,
-            py.np.asarray(ids), partial; data)
+            py.np.asarray(ids), partial; data, frozen, carried=_input(py.np, _svi_carried(prior, ids)))
         partial || return block
         push!(methods, block)
     end
