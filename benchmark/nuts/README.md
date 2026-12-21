@@ -71,20 +71,26 @@ python3 benchmark/nuts/summary.py "$bench_project/analytic.json"
 
 ## Inference with the panel's adapted tuning
 
-`inference.jl` measures sampling on the panel with the tuning its normal warm-up produces,
-and reports effective sample sizes beside time. For each seed it runs four independent
-`adaptive_warmup_mcmc` chains on `adaptive_centering_problem(rk, problem, backend)` with
-RNGs `Xoshiro(1000seed + i)` and 400 retained draws. These are the chains WarmupHMC's
-`completion_warmup_mcmc` starts for BRM's `research/adaptive_centering/rk_panel.jl`. The
-driver calls them one by one because the completion sampler adapts copies of the density:
-each chain's adapted centering is read from the wrapper it was given, and its metric,
-step size and last position from its result. WarmupHMC's diagonal metric reaches every
-arm as the diagonal of the inverse mass matrix. Its low-rank and reflected metrics reach
-every arm as the dense inverse mass matrix.
+`inference.jl` reports sampling time and effective sample sizes for the panel. For each
+seed the driver calls WarmupHMC's `completion_warmup_mcmc` and records the whole call
+as warm-up time. By default it requests four independent chains with 400 retained
+draws each and requires at least three to pass the sampler's admission checks
+(`min_completed=3`). The [recorded run](receipts/README.md#inference-on-the-panel-with-its-adapted-tuning)
+met this quorum with three admitted chains per seed.
+
+The completion sampler adapts private copies of the density. To recover the centering,
+the driver replays only the admitted chains, one at a time, outside both the warm-up
+and sampling timers. Each replay calls `adaptive_warmup_mcmc` with a fresh
+`adaptive_centering_problem(rk, base, backend)` wrapper and the same random stream
+(`Xoshiro(1000seed + i)`, where `i` is the original chain index). The driver stops unless the
+replayed draws (`posterior_position`) exactly match the admitted draws. It reads the
+centering from the wrapper and the metric, step size and last position from the replay
+result. Each arm receives the diagonal of the inverse mass matrix for a diagonal
+metric and the dense matrix for a low-rank or reflected metric.
 
 RKM's native NUTS with the DynamicHMC rule, DynamicHMC and AdvancedHMC then each sample
-2,000 draws per chain from that position. They share the chain's fixed-centering density,
-its value-and-gradient function, its inverse mass and its step size. Before the timed
+2,000 draws per admitted chain from that position. They share the chain's fixed-centering
+density, its value-and-gradient function, its inverse mass and its step size. Before the timed
 batches, two transitions per chain are replayed through DynamicHMC and the native driver
 with the same momentum, directions and uniforms, and AdvancedHMC takes one leapfrog step
 from the same phase point. The run stops unless all three visit the same positions.
