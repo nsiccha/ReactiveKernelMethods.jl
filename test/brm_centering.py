@@ -45,13 +45,21 @@ for file in cases:
         np.testing.assert_allclose(inverse(y, control), x, rtol=1e-12, atol=1e-12)
         loc, ls = geometry(y)
         np.testing.assert_allclose(jnp.stack((loc, ls), axis=1), fixture("geometry"), rtol=1e-12, atol=1e-12)
+        level_frame = (file.parent / f"expanded{trial}.csv").exists()
+        if level_frame:
+            expanded = jnp.asarray(fixture("expanded"))
+            full, full_jac = forward(x, expanded)
+            np.testing.assert_allclose(full, fixture("independent"), rtol=1e-12, atol=1e-12)
+            np.testing.assert_allclose(full_jac, lj, rtol=1e-12, atol=1e-12)
+            np.testing.assert_allclose(inverse(full, expanded), x, rtol=1e-12, atol=1e-12)
         # The Julia reference weights each coordinate by the same fixture values.
         weight = 1/np.maximum(1, np.abs(fixture("model")))
         np.testing.assert_allclose(gradient(x, control, weight), fixture("map_gradient"), rtol=1e-5, atol=1e-5)
         # The declared Jacobian also agrees with direct differentiation.
         jac = jax.jit(jax.jacfwd(lambda v: module.map(v, control)[0]))(x)
         sign, logdet = jnp.linalg.slogdet(jac)
-        np.testing.assert_allclose(sign, 1)
+        # Common/contrast reflections can reverse orientation.
+        np.testing.assert_allclose(abs(sign) if level_frame else sign, 1)
         np.testing.assert_allclose(logdet, lj, rtol=1e-11, atol=1e-11)
     print(file.parent.name, "map/inverse/geometry/Jacobian/gradient passed", flush=True)
 print("BRM public-row parity passed on", jax.default_backend(), jax.devices())

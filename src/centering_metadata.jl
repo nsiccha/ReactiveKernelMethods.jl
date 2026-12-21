@@ -17,6 +17,9 @@ end
 
 _centering_row(c, b) = _centering_row(c, b, Val(c.family))
 
+_centering_row(c, b, ::Val{:pop}) =
+    merge(_centering_base(c, b), (; log_scale=c.scale, offset=c.location.constant))
+
 function _centering_row(c, b, ::Val{:ranef})
     c.term >= 1 && length(c.conditioning) == c.term - 1 ||
         throw(ArgumentError("invalid conditioning row for cell $(c.cell)"))

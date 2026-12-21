@@ -199,12 +199,14 @@ class WarmupHMCBundle(_ExportedModel):
     ``FitJob.initial["position"]`` gives Pathfinder its starting points.
     Supply both position and inverse_mass to use them directly, or choose
     ``init="start"`` for a direct start with a default unit metric. Centring
-    controls, when the model has cells, stay at ``initial_control``.
+    controls default to the exported BRM level-frame starts, or zero for
+    cell-only exports. A scalar ``initial_control`` sets every c and starts
+    each chain share at 1-c. Adaptive methods can then change both.
     """
     kind = "warmuphmc"
 
     def __init__(self, directory, *, chains=4, min_completed=None, init="pathfinder",
-                 initial_control=0.0, thresholds=(10.0, 0.1, 25.0), rhat_threshold=1.02):
+                 initial_control=None, thresholds=(10.0, 0.1, 25.0), rhat_threshold=1.02):
         if chains < 1 or init not in ("pathfinder", "pathfinder_from_start", "start"):
             raise ValueError("invalid fit settings")
         self.directory = Path(directory)
@@ -228,6 +230,13 @@ class WarmupHMCBundle(_ExportedModel):
             raise ValueError("the export does not record segment_evaluations; re-export it")
         self.segment_evaluations = int(self.metadata["settings"]["segment_evaluations"])
         self.n_cells = len(self.metadata.get("indices", []))
+        states = self.metadata.get("n_states", 0)
+        shares = states if self.metadata["settings"].get("centering") == "adapt" else 0
+        if initial_control is None:
+            initial_control = self.metadata.get("initial_control", 0.0)
+        elif shares:
+            initial_control = [initial_control] * self.n_cells + [1 - initial_control] * shares
+        self.n_controls = self.n_cells + shares
         self.settings = dict(rhat_threshold=_rhat_threshold(rhat_threshold), kind=self.kind, chains=chains, init=init, initial_control=initial_control,
             min_completed=self.min_completed, method=self.metadata["settings"],
             thresholds=[float(x) if np.isfinite(x) else str(float(x)) for x in self.thresholds])
@@ -249,7 +258,7 @@ class WarmupHMCBundle(_ExportedModel):
     def initial_values(self, job, prepared):
         from rkm_fits import fit_key
         c, d = self.chains, len(self.coordinates)
-        control = np.full((c, self.n_cells), self.settings["initial_control"], dtype=self.dtype)
+        control = np.full((c, self.n_controls), self.settings["initial_control"], dtype=self.dtype)
         given = {}
         for name, value in (job.initial or {}).items():
             if name not in ("position", "inverse_mass"):
@@ -271,6 +280,8 @@ class WarmupHMCBundle(_ExportedModel):
             position = np.asarray(self.metadata["start"], dtype=self.dtype)
             if position.shape != (d,):
                 raise ValueError("exported start must match the coordinate layout")
+            if self.metadata.get("n_states"):
+                position = np.asarray(self.maps.inverse(jnp.asarray(position), jnp.asarray(control[0])))
 
         if direct:
             if position.ndim == 1:
