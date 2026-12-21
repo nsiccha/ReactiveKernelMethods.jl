@@ -17,11 +17,16 @@ thresholds)`, `summary(state)` and `between(state)` (with `BETWEEN_WHEN`, the
 index of its carried flag, or `None`) for a caller that schedules chains of
 several fits on its own lanes, where `QUANTITIES` lists `carried` and
 the summary, and a chain state is `(values, valid)` with every carried value
-valid.
+valid. A synchronized method also exposes synchronize(states) for one
+fit's chains and SYNC_WHEN, the index of the carried readiness flag.
 """
 function jax_source(q::QuorumMethod, carried::Tuple{Vararg{Symbol}}; float_type=_quorum_precision(q))
     graph = q.method.graph
-    q.synchronize === nothing || throw(ArgumentError("a resolved quorum module has no synchronization step"))
+    sync = q.synchronize
+    if sync !== nothing
+        all(in(carried), (q.synchronize_when, sync.inputs..., sync.outputs...)) ||
+            throw(ArgumentError("resolved synchronization needs its condition, inputs and outputs carried"))
+    end
     q.verdict in carried || throw(ArgumentError("the carried state must include the verdict $(q.verdict)"))
     q.summary in carried && throw(ArgumentError("the summary $(q.summary) is computed, not carried"))
     locals = Tuple(x.name for x in graph.quantities if x.kernel === nothing && x.name ∉ carried)
@@ -48,6 +53,19 @@ function jax_source(q::QuorumMethod, carried::Tuple{Vararg{Symbol}}; float_type=
     println(out, q.between === nothing ? "_between = None\n" : "_between = _between_scope(bindings)\n")
     println(out, "BETWEEN_WHEN = ", q.between === nothing ? "None" : findfirst(==(q.between_when), carried) - 1)
     _emit_kernel(out, q.admission, "admission"; float_type)
+    if sync !== nothing
+        _emit_kernel(out, sync.kernel, "share"; float_type)
+        index(n) = findfirst(==(n), carried) - 1
+        println(out, "SYNC_WHEN = ", index(q.synchronize_when))
+        println(out, "def synchronize(states):\n    values, valid = states")
+        args = join(("values[$(index(n))]" for n in sync.inputs), ", ")
+        println(out, "    result = _kernel_share($args)\n    updated = list(values)")
+        for (i, n) in enumerate(sync.outputs)
+            value = length(sync.outputs) == 1 ? "result" : "result[$(i-1)]"
+            println(out, "    updated[$(index(n))] = _like($value, values[$(index(n))])")
+        end
+        println(out, "    return tuple(updated), valid\n")
+    end
     names = [_jax_name(n) for n in carried]
     verdict = findfirst(==(q.verdict), carried) - 1
     println(out, "QUANTITIES = [", join(names, ", "), ", ", _jax_name(q.summary), "]")
@@ -100,8 +118,10 @@ def _after_round(state):
     return jax.lax.cond(state[0][BETWEEN_WHEN], between, lambda s: s, state)
 
 def _run_batch(states):
-    return jax.vmap(lambda s: _after_round(run(s)))(states)
+    states = jax.vmap(lambda s: _after_round(run(s)))(states)
 """)
+    println(out, sync === nothing ? "    return states" :
+        "    return jax.lax.cond(jnp.all(states[0][SYNC_WHEN]), synchronize, lambda s: s, states)")
     println(out, _JAX_CHECK_COUNT)
     _emit_quorum_driver(out, """
     summaries = jax.vmap(_read_summary_value)(carry.states)
@@ -120,5 +140,6 @@ def summary(state):
     names = ["initialize", "run", "READERS", "WRITERS", "QUANTITIES", _JAX_QUORUM_OPERATIONS...,
         "admit", "summary", "PHASES", "STATUSES",
         "between", "BETWEEN_WHEN"]
+    sync === nothing || append!(names, ("synchronize", "SYNC_WHEN"))
     _bound_jax_module(String(take!(out)), names; preamble=_JAX_QUORUM_PREAMBLE)
 end
