@@ -13,24 +13,33 @@ struct GaussianStations
     plans::Vector{NamedTuple}
     work::Vector{Nothing}
     sd_prior::Vector{Float64}
+    touched::Vector{Vector{Int}}
 end
 
 global_term(g) = (-sum(abs2, g) / 2, -g)
-function station_term(i, g, z)
-    isempty(z) && return (i * sum(g), Float64[], fill(Float64(i), length(g)))
-    residual = z .- i / 3 .- sum(g)
+function station_term(t, i, g, z)
+    reads = t.touched[i]
+    total = sum(g[reads])
+    gg = zeros(length(g))
+    if isempty(z)
+        gg[reads] .= i
+        return (i * total, Float64[], gg)
+    end
+    residual = z .- i / 3 .- total
     score = (1 + i / 4) .* residual
-    (-dot(residual, score) / 2, -score, fill(sum(score), length(g)))
+    gg[reads] .= sum(score)
+    (-dot(residual, score) / 2, -score, gg)
 end
+BRM._brm_svi_unit_touched(t::GaussianStations, i) = t.touched[i]
 BRM._brm_svi_global_term(::GaussianStations, g) = global_term(g)
-function BRM._brm_svi_unit_term!(gg, gz, ::GaussianStations, i, g, z, plan, work)
-    value, local_gradient, global_gradient = station_term(i, g, z)
+function BRM._brm_svi_unit_term!(gg, gz, t::GaussianStations, i, g, z, plan, work)
+    value, local_gradient, global_gradient = station_term(t, i, g, z)
     gg .= global_gradient
     gz .= local_gradient
     value
 end
-function station_terms(g, points, batch)
-    terms = [station_term(i, g, points[:,j,k]) for j in axes(points, 2), (k,i) in enumerate(batch)]
+function station_terms(t, g, points, batch)
+    terms = [station_term(t, i, g, points[:,j,k]) for j in axes(points, 2), (k,i) in enumerate(batch)]
     (first.(terms), stack(getindex.(terms, 2)), stack(last.(terms)))
 end
 
@@ -60,9 +69,10 @@ function compile_iteration(built, inputs)
     prepare_julia(built.program, (; values...))
 end
 
-function device_transition(built)
+function device_transition(built, t)
     source = RKM.jax_source(built.program)
     scope = pydict()
+    scope["reads"] = pyimport("numpy").asarray([p in row for p in t.globals, row in t.touched])
     pybuiltins.exec(source, scope)
     pybuiltins.exec("""
 import jax
@@ -70,25 +80,28 @@ import jax.numpy as jnp
 def global_term(g):
     return -jnp.vdot(g, g) / 2, -g
 def station_terms(g, points, batch):
+    touched = jnp.asarray(reads)[:, batch - 1]
+    total = g @ touched
     if points.shape[0] == 0:
-        values = batch[None, :] * jnp.sum(g)
-        return values, points, jnp.broadcast_to(batch, (len(g), *values.shape)).astype(g.dtype)
-    residual = points - batch[None, None, :] / 3 - jnp.sum(g)
+        values = batch[None, :] * total
+        return values, points, (batch * touched)[:, None, :].astype(g.dtype)
+    residual = points - batch[None, None, :] / 3 - total
     score = (1 + batch[None, None, :] / 4) * residual
     values = -jnp.sum(residual * score, axis=0) / 2
-    shared = jnp.broadcast_to(jnp.sum(score, axis=0), (len(g), *values.shape))
+    shared = jnp.sum(score, axis=0) * touched[:, None, :]
     return values, -score, shared
 step = jax.jit(bind(global_term=global_term, station_terms=station_terms).transition)
 """, scope)
     scope["step"]
 end
 
-function check(family, curvature; unit_rank=nothing, dimension=3)
+function check(family, curvature; unit_rank=nothing, dimension=3, sites=false)
     structured = !isnothing(unit_rank)
     N, B, d, D = 5, 3, dimension, 2
     units = [collect(D+(i-1)*d+1:D+i*d) for i in 1:N]
     plan = (; footprints=[vcat(1:D, u) for u in units])
-    t = GaussianStations(collect(1:D), units, plan, [plan], [nothing], [0.3,0.7])
+    touched = [sites && i != 2 ? [1] : [1,2] for i in 1:N]
+    t = GaussianStations(collect(1:D), units, plan, [plan], [nothing], [0.3,0.7], touched)
     c = BRM._brm_svi_controls(N; batch_size=B, max_iterations=100, lr_global=0.02,
         unit_step=0.1, polish_lr=0.01, window=10, patience=2, min_windows=10, polish_windows=5,
         stationarity=false, unit_curvature=curvature, unit_sampling=:work, sd_bound=1.0)
@@ -103,9 +116,11 @@ function check(family, curvature; unit_rank=nothing, dimension=3)
     run = BRM._brm_svi_run(Xoshiro(81), q, c, t)
     built = minibatch_svi_method(BRM._rk_svi_kernels();
         global_term=BlackBoxKernel(:global_term; native=NativeBinding(global_term)),
-        station_terms=BlackBoxKernel(:station_terms; native=NativeBinding(station_terms)),
+        station_terms=BlackBoxKernel(:station_terms; native=NativeBinding((args...) -> station_terms(t, args...))),
+        sites,
         structured, orthogonal=curvature === :orthogonal, globals=D, rank=size(q.Β,2), unit_dimension=d, units=N, batch_size=B)
     compiled = device = nothing
+    previous_width = 0
     np = pyimport("numpy")
     for phase in (:exploring, :exploring, :settling)
         next_rng = copy(run.rng)
@@ -123,13 +138,22 @@ function check(family, curvature; unit_rank=nothing, dimension=3)
         end
         clipped_before = structured ? [o.clipped for o in q.unit_opt[indices[slots]]] : Int[]
         normals = structured ? stack(draw.units[slots]) : stack(u isa AbstractVector ? reshape(u, length(u), 1) : u for u in draw.units[slots])
-        inputs = (; state(run)..., unit_inputs..., batch=indices[slots], mask, weights=mask .* draw.batch.weights[slots],
+        initial = state(run)
+        width = 2D + length(q.Β) + (opt.whiten ? size(q.Β, 2) : 0)
+        for moments in (initial.moment, initial.variance)
+            append!(moments, zeros(width - length(moments)))
+        end
+        inputs = (; initial..., unit_inputs..., batch=indices[slots], mask, weights=mask .* draw.batch.weights[slots],
             draw.epsilon, draw.eta, normals, unit_ids=collect(1:N),
             rate=opt.lr, unit_rate=opt.β, opt.whiten, opt.rank_step, positive=opt.positive_part,
             sd_bound=opt.sd_bound .* t.sd_prior, beta1=run.adam.β1, beta2=run.adam.β2,
             clip_multiplier=BRM._BRM_SVI_GLOBAL_CLIP, unit_trust=BRM._BRM_SVI_UNIT_TRUST,
             mean_trust=BRM._BRM_SVI_UNIT_MEAN_TRUST)
         BRM._brm_svi_numerical_step!(run, t, c, phase)
+        if sites
+            @test run.sites.globals == [2]
+            inputs = (; inputs..., site_slot=run.sites.slot, run.sites.precision_sum, run.sites.pull_sum)
+        end
         @test rand(copy(next_rng), UInt64) == rand(copy(run.rng), UInt64)
         unit_expected = if structured
             selected = q.unit_opt[indices[slots]]
@@ -147,10 +171,13 @@ function check(family, curvature; unit_rank=nothing, dimension=3)
             end
         end
         check_result(run_resolved(built.program, args...))
-        compiled === nothing && (compiled = compile_iteration(built, inputs))
+        if width != previous_width
+            compiled = compile_iteration(built, inputs)
+            previous_width = width
+        end
         destinations = map(x -> x isa AbstractArray ? similar(x) : nothing, expected)
         check_result(transition!(compiled, destinations, nothing, args...))
-        device === nothing && (device = device_transition(built))
+        device === nothing && (device = device_transition(built, t))
         pyresult = device((np.asarray(x) for x in args)...)
         actual = map(zip(pyresult, expected)) do (x, ref)
             ref isa Number ? pyconvert(typeof(ref), x.item()) : pyconvert(typeof(ref), np.asarray(x))
@@ -162,16 +189,18 @@ end
 # The Gaussian station problem behind the device-runner checks: by default
 # three dense dimensions (including zero) and a structured bucket, with linear
 # coupling. The model labels are one-based in the original fit.
-function station_fixture(; dimensions=[3, 1, 0, 3, 2], unit_dense_limit=2)
+function station_fixture(; dimensions=[3, 1, 0, 3, 2], unit_dense_limit=2, sites=false)
     N, B, D = length(dimensions), 3, 2
     stops = D .+ cumsum(dimensions)
     units = [collect(last-d+1:last) for (last,d) in zip(stops, dimensions)]
     plan = (; footprints=[vcat(1:D, u) for u in units])
-    t = GaussianStations(collect(1:D), units, plan, [plan], [nothing], [0.3,0.7])
+    touched = [sites && i > 2 ? [1] : [1,2] for i in 1:N]
+    t = GaussianStations(collect(1:D), units, plan, [plan], [nothing], [0.3,0.7], touched)
     c = BRM._brm_svi_controls(N; batch_size=B, max_iterations=100, lr_global=0.02, unit_step=0.1,
         polish_lr=0.01, window=10, patience=2, min_windows=10, polish_windows=5,
         stationarity=true, unit_curvature=:orthogonal, unit_sampling=:work, sd_bound=1.0)
-    q = BRM._brm_svi_params(t, [-0.2, 0.3], BRM.LowRankGlobal(1); global_scale=0.4,
+    family = sites ? BRM.MeanFieldGlobal() : BRM.LowRankGlobal(1)
+    q = BRM._brm_svi_params(t, [-0.2, 0.3], family; global_scale=0.4,
         unit_scale=0.8, unit_dense_limit, unit_rank=1)
     q.Β .= 0.12
     for f in q.Λ
@@ -184,11 +213,12 @@ function station_fixture(; dimensions=[3, 1, 0, 3, 2], unit_dense_limit=2)
         q.coupling.V[i] = q.coupling.V[i][[1,3], :]
         q.coupling.noise[i] = q.coupling.noise[i][[1,3]]
     end
-    foreach(V -> fill!(V, 0.05), q.coupling.V)
     ref = BRM._brm_svi_run(Xoshiro(123), q, c, t)
+    foreach(V -> fill!(V, 0.05), q.coupling.V)
     run = deepcopy(ref)
     draws(args...; kwargs...) = BRM._brm_svi_iteration_draws(t, args...; kwargs...)
-    p = (; t.globals, t.units, t.sd_prior, point=zeros(last(stops)), centering=nothing,
+    p = (; t.globals, t.units, t.sd_prior, t.touched, sites=BRM._brm_svi_device_sites(ref.sites),
+        point=zeros(last(stops)), centering=nothing,
         iteration_draws=draws, iteration_controls=BRM._brm_svi_iteration_controls,
         kernels=BRM._rk_svi_kernels(), global_clip=BRM._BRM_SVI_GLOBAL_CLIP,
         unit_trust=BRM._BRM_SVI_UNIT_TRUST, unit_mean_trust=BRM._BRM_SVI_UNIT_MEAN_TRUST,
@@ -202,7 +232,7 @@ end
 
 # Bind the Gaussian station model of `f` and pass its device program on.
 function with_station_program(body, f)
-    (; D, owner, p, run, c) = f
+    (; owner, p, run, c) = f
     ext = Base.get_extension(RKM, :ReactiveKernelMethodsBRMPythonCallExt)
     py = ext._jax_runtime()
     mktempdir() do dir
@@ -211,26 +241,72 @@ function with_station_program(body, f)
 import jax.numpy as jnp
 DATA = ()
 def prepare_data(): return {}
-def prepare_partition(prepared, owners): return {"owners": jnp.asarray(owners)}
-def global_log_density(point, **_): return -jnp.vdot(point[:$D], point[:$D]) / 2
-def unit_log_density(point, label, owners):
+def prepare_partition(prepared, data): return {k: jnp.asarray(v) for k, v in data.items()}
+def global_log_density(point, reads, **_):
+    g = point[:reads.shape[0]]
+    return -jnp.vdot(g, g) / 2
+def unit_log_density(point, label, owners, reads):
     mask = owners == label
-    g = jnp.sum(point[:$D])
+    g = point[:reads.shape[0]] @ reads[:, label - 1]
     residual = jnp.where(mask, point - label / 3 - g, 0.)
     return jnp.where(jnp.any(mask), -(1 + label / 4) * jnp.vdot(residual, residual) / 2, label * g)
 """)
-        body(ext._svi_bind(py, py.modules.load_module(path), pydict(), py.np.asarray(owner), p, run, c, dir), ext, py)
+        reads = [j in row for j in p.globals, row in p.touched]
+        data = ext._input(py.np, (; owners=owner, reads))
+        body(ext._svi_bind(py, py.modules.load_module(path), pydict(), data, p, run, c, dir), ext, py)
+    end
+end
+
+function check_site_order()
+    # Explicit repeats (unlike merged work draws), two readers of one
+    # coordinate, two entries in one reader, an empty reader and padding.
+    t = (; globals=1:3, units=1:4, touched=[[1,2,3], [1,3], [1], [1]])
+    ref = BRM._brm_svi_sites(t, 1, fill(0.25, 4))
+    actual = deepcopy(ref)
+    batch = [1, 2, 1, 3]
+    q = (; μ=[0., 1., 0.5], ρ=zeros(3), Β=zeros(3, 0))
+    epsilon = [0., 0.5, -0.3]
+    gradients = [2. 4. 3. 1.; -12. 0. 40. 0.; 10. -2. 3. 0.]
+    terms = [(; gg=gradients[t.touched[i], k]) for (k,i) in enumerate(batch)]
+    BRM._brm_svi_update_sites!(ref, t, q, q.μ + epsilon, epsilon, batch, terms, 0.1, 0.25)
+    ext = Base.get_extension(RKM, :ReactiveKernelMethodsBRMPythonCallExt)
+    py = ext._jax_runtime()
+    problem = (; t.touched, sites=BRM._brm_svi_device_sites(actual))
+    layout = ext._input(py.np, ext._svi_site_layout(problem))
+    arrays(xs...) = pytuple(map(py.np.asarray, xs))
+    # A running sum can differ from a fresh reduction by a rounding error.
+    actual.pull_sum[1] = eps()
+    checkpoint = ext._svi_upload_sites(py, actual)
+    actual.pull_sum[1] = 0.0
+    ext._svi_download_sites!(py, actual, checkpoint)
+    @test actual.pull_sum[1] == eps()
+    actual.pull_sum[1] = 0.0
+    state = ext._svi_upload_sites(py, actual)
+    mktempdir() do dir
+        path = joinpath(dir, "sites.py")
+        write(path, RKM._svi_auxiliary_source(BRM._rk_svi_kernels(); sites=true))
+        kernels = py.modules.load_module(path)
+        visit = py.jax.jit(pyimport("rkm_svi")._visit_sites; static_argnums=0)
+        result = visit(kernels, layout, state,
+            arrays(vcat(batch, 0), 0.1, 0.25), arrays(q.μ, q.ρ, q.Β), py.np.asarray(epsilon),
+            py.np.asarray(Float64[]), py.np.asarray(hcat(gradients, fill(100., 3))))
+        ext._svi_download_sites!(py, actual, result)
+    end
+    @test actual.seen == ref.seen == [true, true, false, false]
+    for field in (:precision, :pull, :precision_sum, :pull_sum)
+        @test getproperty(actual, field) ≈ getproperty(ref, field)
     end
 end
 
 # A single checkpoint advanced through all three phases against native BRM.
-function check_buckets()
-    f = station_fixture()
+function check_buckets(; expected_buckets=4, fixture...)
+    f = station_fixture(; fixture...)
     (; N, t, c, p, ref, run) = f
+    sites = !isnothing(p.sites)
     with_station_program(f) do program, ext, py
-        @test length(program.buckets) == 4
+        @test length(program.buckets) == expected_buckets
         ext._svi_advance(program, py, p, run, c) do step!, sync!
-            for (phase, count) in ((:exploring, 4), (:settling, 2), (:polishing, 3))
+            for (phase, count) in ((:exploring, 4), (:settling, 4), (:settling, 2), (:polishing, 3))
                 if phase === :polishing
                     for r in (run,ref)
                         BRM._brm_svi_start_polishing!(r, r.q, r.iteration)
@@ -241,16 +317,32 @@ function check_buckets()
                 end
                 step!(count, phase)
                 sync!(:state)
+                if sites
+                    @test run.sites.globals == [2]
+                    @test run.sites.seen == ref.sites.seen
+                    for field in (:precision, :pull, :precision_sum, :pull_sum)
+                        @test getproperty(run.sites, field) ≈ getproperty(ref.sites, field)
+                    end
+                    # A second sync must not overwrite edits made on the host.
+                    saved = run.sites.pull_sum[1]
+                    run.sites.pull_sum[1] = 123.0
+                    sync!(:state)
+                    @test run.sites.pull_sum[1] == 123.0
+                    run.sites.pull_sum[1] = saved
+                end
                 @test run.trace ≈ ref.trace
                 @test run.q.μ ≈ ref.q.μ
                 @test run.q.ρ ≈ ref.q.ρ
                 @test run.q.Β ≈ ref.q.Β
                 @test run.adam.m ≈ ref.adam.m
                 @test run.adam.v ≈ ref.adam.v
+                @test run.adam.t == ref.adam.t
+                @test run.adam.clipped == ref.adam.clipped
                 @test run.unit_entropy ≈ ref.unit_entropy
                 @test run.entropy_sum ≈ ref.entropy_sum
                 @test run.sampling.visits == ref.sampling.visits
                 @test run.sampling.draws == ref.sampling.draws
+                @test run.unit_gradient_calls == ref.unit_gradient_calls
                 @test run.averaged_through == ref.averaged_through
                 @test rand(copy(run.rng), UInt64, 64) == rand(copy(ref.rng), UInt64, 64)
                 for i in 1:N
@@ -279,6 +371,10 @@ function check_buckets()
                 end
             end
         end
+    end
+    if sites
+        @test all(run.sites.seen[1:2]) && !any(run.sites.seen[3:end])
+        @test sum(run.sampling.visits) < sum(run.sampling.draws)
     end
 end
 
@@ -333,6 +429,14 @@ end
 
 pyimport("jax").config.update("jax_enable_x64", true)
 @testset "BRM Gaussian station iteration" begin
+    @testset "sparse reader sites" begin
+        check_site_order()
+        check(BRM.MeanFieldGlobal(), :orthogonal; sites=true)
+        check(BRM.LowRankGlobal(1), :orthogonal; sites=true)
+        check(BRM.LowRankGlobal(2), :orthogonal; sites=true)
+        check_buckets(; sites=true, dimensions=[3,1,0,3,2,1,2,1,2])
+        check_buckets(; sites=true, dimensions=fill(1, 9), expected_buckets=1)
+    end
     for family in (BRM.MeanFieldGlobal(), BRM.LowRankGlobal(1)), curvature in (:orthogonal, :pair)
         @testset "$(typeof(family)) $curvature" begin
             check(family, curvature)

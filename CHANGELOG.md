@@ -9,6 +9,20 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.80
+
+- GPU minibatch SVI supports ordinary sparse reader sites in both
+  `brm_svi_fit` and `brm_svi_resume`. Each visited reader refreshes its
+  contribution once per batch entry. Checkpoints retain the accumulated
+  precision and pull across all station shapes. Collapsed sparse globals
+  still require the CPU.
+- Low-rank SVI fits now use BRM's shared mean directions during settling
+  and polishing. Resuming a checkpoint retains all Adam moments.
+- **Breaking:** The optional BayesianRegressionModels integration requires
+  version 0.3.122 or later for its device kernels and prepared site layout.
+  When calling `minibatch_svi_method` directly, extend both global Adam
+  vectors by `rank` zeros on the first whitened step.
+
 ## 0.1.79
 
 - Build the default `cdar` level frame from BRM 0.3.116’s public

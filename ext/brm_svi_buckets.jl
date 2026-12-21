@@ -67,6 +67,49 @@ function _svi_bucket_run(run, ids)
         view(run.averaged_through, ids))
 end
 
+# Reader sites belong to the original units, independent of the grouping by
+# factor shape. A flat array with one interval per unit also covers empty
+# readers without padding every unit to the largest reader's width.
+function _svi_site_layout(problem)
+    sites = problem.sites
+    offsets = cumsum(vcat(0, length.(sites.entries)))
+    slots = [sites.slot[problem.touched[i][e]] - 1
+        for (i, entries) in enumerate(sites.entries) for e in entries]
+    (; offsets, slots, globals=sites.globals .- 1, sites.slot)
+end
+
+function _svi_upload_sites(py, sites)
+    put(x) = py.jax.device_put(py.np.asarray(x))
+    pytuple(map(put, (reduce(vcat, sites.precision), reduce(vcat, sites.pull),
+        collect(sites.seen), sites.precision_sum, sites.pull_sum)))
+end
+
+function _svi_download_sites!(py, sites, state)
+    precision, pull, seen, precision_sum, pull_sum = py.jax.device_get(state)
+    host(x) = pyconvert(Array, py.np.asarray(x))
+    for (rows, src) in ((sites.precision, precision), (sites.pull, pull))
+        flat = host(src)
+        start = 1
+        for row in rows
+            copyto!(row, 1, flat, start, length(row))
+            start += length(row)
+        end
+    end
+    # Keep the incremental sums, including their rounding across checkpoints.
+    copyto!(sites.seen, host(seen))
+    copyto!(sites.precision_sum, host(precision_sum))
+    copyto!(sites.pull_sum, host(pull_sum))
+end
+
+function _svi_site_inputs(py, draws, opts, B)
+    # Zero means padding. Work sampling already combined raw duplicates.
+    batch = zeros(Int, length(draws), B)
+    for (k, row) in enumerate(draws)
+        batch[k, eachindex(row.batch.indices)] = row.batch.indices
+    end
+    pytuple(map(py.np.asarray, (batch, getproperty.(opts, :site_step), getproperty.(opts, :site_scale))))
+end
+
 function _svi_bucket_draw(row, q, bucket, B, orthogonal)
     indices = row.batch.indices
     slots = min.(1:B, length(indices))

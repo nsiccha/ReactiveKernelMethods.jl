@@ -32,4 +32,4 @@ rev = "34ca7f6c7fd3698bd5db1642f9435124ea8996a1"
 
 [sources.ReactiveKernels]
 url = "https://github.com/nsiccha/ReactiveKernels.jl.git"
-rev = "fbc66da9a453bd4165f08b5c5890e937013fa340"
+rev = "2e81fe84c9d56f1ec72bd7e5aa2a2289da11fc49"

@@ -77,6 +77,14 @@ end
 @kernel _svi_batch_globals(global_gradient, weights, unit_gradients) = begin
     result = global_gradient .+ unit_gradients * (weights ./ 2)
 end
+# For a sparse global, retain only the global term here. Its reader sites
+# enter *after* the reparameterized draw and entropy gradients, before Adam.
+@kernel _svi_site_inputs(global_gradient, combined, slot, precision_sum, pull_sum) = begin
+    sparse = slot .> 0
+    index = max.(slot, 1)
+    result = (ifelse.(sparse, global_gradient, combined),
+        ifelse.(sparse, precision_sum[index], 0.0), ifelse.(sparse, pull_sum[index], 0.0))
+end
 @kernel _svi_batch_value(global_value, weights, values) = begin
     result = global_value + sum(weights .* values)
 end
@@ -93,6 +101,19 @@ end
 end
 @kernel _svi_scaled(scale, gradient) = begin
     result = scale .* gradient
+end
+# The moment length fixes the projection width for a compiled phase. It
+# selects no columns in exploration and the pre-step loading in full later.
+@kernel _svi_projection_inputs(gradient, mean, loading, moment) = begin
+    columns = length(moment) - length(gradient)
+    result = (loading[:, 1:columns], gradient[1:length(mean)])
+end
+@kernel _svi_append_projection(scaled, projected) = begin
+    result = vcat(scaled, projected)
+end
+@kernel _svi_split_step(step, scale) = begin
+    n = length(scale)
+    result = (step[1:n], step[n+1:end])
 end
 @kernel _svi_take_step(x, scale, step) = begin
     result = x .+ scale .* step
@@ -167,12 +188,14 @@ const MINIBATCH_SVI_CENTER_OUTPUTS = (:next_logits, :next_center_moment, :next_c
 const MINIBATCH_SVI_STATE = (:mean, :log_scale, :loading, :moment, :variance, :step_count,
     :clipped, :unit_mean, :unit_root, :unit_precision, :unit_entropy, :entropy_sum)
 const MINIBATCH_SVI_DRAWS = (:batch, :mask, :weights, :epsilon, :eta, :normals)
+const MINIBATCH_SVI_SITES = (:site_slot, :precision_sum, :pull_sum)
 const MINIBATCH_SVI_CONTROLS = (:unit_ids, :rate, :unit_rate, :whiten, :rank_step, :positive, :sd_bound,
     :beta1, :beta2, :clip_multiplier, :unit_trust, :mean_trust)
 
 """
     minibatch_svi_method(kernels; global_term, station_terms, globals, rank, unit_dimension,
-        units, batch_size, orthogonal=true, structured=false, centered=false, coupled=false)
+        units, batch_size, orthogonal=true, structured=false, centered=false, coupled=false,
+        sites=false)
 
 One iteration of BRM's station-minibatched SVI with dense or diagonal-plus-low-rank units, composed from BRM's shared RK kernels
 (`problem.kernels`), as a `ResolvedMethod` whose positional `transition` takes
@@ -202,10 +225,19 @@ and the selected units' Adam moments and counts followed by their step and
 rank rates. The extra outputs carry their next moments, counts and clip flags.
 With `coupled=true`, the method takes a shift of each selected station's
 conditional mean and returns the local gradient used for its coupling step.
+With `sites=true`, append the global-to-site slot vector (zero for minibatch
+globals) and the precision and pull totals **after** visiting this batch.
+The device runner visits readers in batch order across all station buckets.
+
+For `n = 2 * globals + globals * rank` global parameters the global Adam
+moment and variance each have length `n` in exploration and `n + rank` for
+whitened steps. Append zeros on the first such step and retain all entries
+thereafter. The device runner handles the change on upload.
 """
 function minibatch_svi_method(kernels; global_term::BlackBoxKernel, station_terms::BlackBoxKernel,
         globals::Integer, rank::Integer, unit_dimension::Integer, units::Integer, batch_size::Integer,
-        centered::Bool=false, coupled::Bool=false, orthogonal::Bool=true, structured::Bool=false)
+        centered::Bool=false, coupled::Bool=false, orthogonal::Bool=true, structured::Bool=false,
+        sites::Bool=false)
     D, r, d, N, B = globals, rank, unit_dimension, units, batch_size
     T, V, M, A, I, VI, VB = Float64, Vector{Float64}, Matrix{Float64}, Array{Float64,3}, Int, Vector{Int}, Vector{Bool}
     k(spec, have; want=:result, types...) = PureKernel(spec; have, want, types=(; types...))
@@ -279,21 +311,49 @@ function minibatch_svi_method(kernels; global_term::BlackBoxKernel, station_term
             value_plus=V, value_minus=V, local_plus=M, local_minus=M, global_plus=M, global_minus=M),
             true, true, true, true, true, true),
         (:values_plus, :values_minus, :local_plus, :local_minus, :global_plus, :global_minus))
-    step!((:w,), rk(_svi_batch_globals, (:global_gradient, :weights, :unit_gradients);
+    step!((sites ? :combined : :w,), rk(_svi_batch_globals, (:global_gradient, :weights, :unit_gradients);
         global_gradient=V, weights=V, unit_gradients=M), (:global_gradient, :weights, :unit_global))
+    if sites
+        step!((:w, :site_precision, :site_pull), k(_svi_site_inputs,
+            (:global_gradient, :combined, :slot, :precision_sum, :pull_sum);
+            global_gradient=V, combined=V, slot=VI, precision_sum=V, pull_sum=V),
+            (:global_gradient, :combined, MINIBATCH_SVI_SITES...))
+    end
     step!((:batch_value,), rk(_svi_batch_value, (:global_value, :weights, :values); global_value=T, weights=V, values=V),
         (:global_value, :weights, :unit_value))
     step!((:entropy_diagonal, :entropy_loading), k(K.global_entropy, (:log_scale, :loading); log_scale=V, loading=M),
         (:log_scale, :loading))
     step!((:scale,), rk(_svi_exp, (:x,); x=V), (:log_scale,))
-    step!((:gradient,), k(K.global_gradient, (:w, :epsilon, :eta, :scale, :entropy_diagonal, :entropy_loading);
+    step!((sites ? :base_gradient : :gradient,), k(K.global_gradient, (:w, :epsilon, :eta, :scale, :entropy_diagonal, :entropy_loading);
         w=V, epsilon=V, eta=V, scale=V, entropy_diagonal=V, entropy_loading=M),
         (:w, :epsilon, :eta, :scale, :entropy_diagonal, :entropy_loading))
+    if sites
+        step!((:grad_mean, :grad_log_scale, :grad_loading), k(_svi_split_globals,
+            (:x, :mean, :loading); x=V, mean=V, loading=M), (:base_gradient, :mean, :loading))
+        step!((:reader_mean, :reader_log_scale), mapped(k(K.site_gradient,
+            (:mean, :log_scale, :precision_sum, :pull_sum, :grad_mean, :grad_log_scale);
+            mean=T, log_scale=T, precision_sum=T, pull_sum=T, grad_mean=T, grad_log_scale=T),
+            true, true, true, true, true, true),
+            (:mean, :log_scale, :site_precision, :site_pull, :grad_mean, :grad_log_scale))
+        step!((:reader_loading,), k(K.site_loading_gradient, (:loading, :precision_sum, :grad_loading);
+            loading=M, precision_sum=V, grad_loading=M), (:loading, :site_precision, :grad_loading))
+        step!((:gradient,), k(_svi_global_vector, (:mean, :log_scale, :loading);
+            mean=V, log_scale=V, loading=M), (:reader_mean, :reader_log_scale, :reader_loading))
+    end
     step!((:clip,), k(K.batch_clip, (:weights, :multiplier); weights=V, multiplier=T), (:weights, :clip_multiplier))
     step!((:mean_scale,), rk(_svi_mean_scale, (:whiten, :log_scale); whiten=Bool, log_scale=V), (:whiten, :log_scale))
     step!((:step_scale,), k(K.global_step_scale, (:log_scale, :loading, :mean_scale, :rank_step);
         log_scale=V, loading=M, mean_scale=V, rank_step=T), (:log_scale, :loading, :mean_scale, :rank_step))
-    step!((:scaled_gradient,), rk(_svi_scaled, (:scale, :gradient); scale=V, gradient=V), (:step_scale, :gradient))
+    step!((r > 0 ? :scaled_parameters : :scaled_gradient,), rk(_svi_scaled, (:scale, :gradient);
+        scale=V, gradient=V), (:step_scale, :gradient))
+    if r > 0
+        step!((:directions, :mean_gradient), k(_svi_projection_inputs, (:gradient, :mean, :loading, :moment);
+            gradient=V, mean=V, loading=M, moment=V), (:gradient, :mean, :loading, :moment))
+        step!((:projected,), k(K.global_mean_projection, (:loading, :mean_gradient);
+            loading=M, mean_gradient=V), (:directions, :mean_gradient))
+        step!((:scaled_gradient,), k(_svi_append_projection, (:scaled, :projected);
+            scaled=V, projected=V), (:scaled_parameters, :projected))
+    end
     step!((:correction1, :correction2, :previous_correction2, :next_count),
         rk(_svi_corrections, (:step_count, :beta1, :beta2); step_count=I, beta1=T, beta2=T),
         (:step_count, :beta1, :beta2))
@@ -304,15 +364,25 @@ function minibatch_svi_method(kernels; global_term::BlackBoxKernel, station_term
     step!((:step_gradient,), rk(_svi_pick_clip, (:step_count, :gradient, :bounded); step_count=I, gradient=V, bounded=V),
         (:step_count, :scaled_gradient, :bounded))
     step!((:zero_step,), rk(_svi_zero, (:x,); x=V), (:step_gradient,))
-    step!((:global_step, :next_moment, :next_variance), k(K.adam,
+    step!((r > 0 ? :joint_step : :global_step, :next_moment, :next_variance), k(K.adam,
         (:x, :moment, :variance, :gradient, :beta1, :beta2, :correction1, :correction2, :rate);
         x=V, moment=V, variance=V, gradient=V, beta1=T, beta2=T, correction1=T, correction2=T, rate=T),
         (:zero_step, :moment, :variance, :step_gradient, :beta1, :beta2, :correction1, :correction2, :rate))
+    if r > 0
+        step!((:global_step, :coefficients), k(_svi_split_step, (:step, :scale); step=V, scale=V),
+            (:joint_step, :step_scale))
+        step!((:displacement,), k(K.global_mean_displacement, (:loading, :coefficients, :rate);
+            loading=M, coefficients=V, rate=T), (:directions, :coefficients, :rate))
+    end
     step!((:global_x,), rk(_svi_global_vector, (:mean, :log_scale, :loading); mean=V, log_scale=V, loading=M),
         (:mean, :log_scale, :loading))
     step!((:next_x,), rk(_svi_take_step, (:x, :scale, :step); x=V, scale=V, step=V), (:global_x, :step_scale, :global_step))
-    step!((:next_mean, :stepped_log_scale, :stepped_loading), rk(_svi_split_globals, (:x, :mean, :loading);
+    step!((r > 0 ? :stepped_mean : :next_mean, :stepped_log_scale, :stepped_loading), rk(_svi_split_globals, (:x, :mean, :loading);
         x=V, mean=V, loading=M), (:next_x, :mean, :loading))
+    if r > 0
+        step!((:next_mean,), k(_svi_shifted_mean, (:mean, :shift); mean=V, shift=V),
+            (:stepped_mean, :displacement))
+    end
     step!((:next_log_scale, :next_loading), k(K.bound_sd, (:log_scale, :loading, :bound);
         log_scale=V, loading=M, bound=V), (:stepped_log_scale, :stepped_loading, :sd_bound))
     if structured
@@ -397,6 +467,7 @@ function minibatch_svi_method(kernels; global_term::BlackBoxKernel, station_term
     structured && (inputs = (inputs..., MINIBATCH_SVI_STRUCTURED_INPUTS...))
     centered && (inputs = (inputs..., MINIBATCH_SVI_CENTER_INPUTS...))
     coupled && (inputs = (inputs..., :shift))
+    sites && (inputs = (inputs..., MINIBATCH_SVI_SITES...))
     graph = MethodGraph([Quantity(n) for n in unique((inputs..., names...))])
     method = MethodSpec(graph, Sequence(steps...))
     outputs = (:next_mean, :next_log_scale, :next_loading, :next_moment, :next_variance, :next_count,
@@ -422,7 +493,7 @@ end
 
 # The same BRM primitives used for the checkpoint histories and the
 # control-logit gradient through the target's change of coordinates.
-function _svi_auxiliary_source(K; structured=false)
+function _svi_auxiliary_source(K; structured=false, sites=false)
     T, V, M = Float64, Vector{Float64}, Matrix{Float64}
     specs = (
         center_cell=(_svi_center_cell, (; position=T, control=T, packed=T, location=T, log_scale=T)),
@@ -446,6 +517,12 @@ function _svi_auxiliary_source(K; structured=false)
             structured_variances=(K.structured_variances, (; log_scale=V, loading=M)),
             structured_metric=(K.structured_metric, (; log_scale=V, loading=M, direction=V))))
     end
+    if sites
+        specs = merge(specs, (;
+            global_draw=(K.global_draw, (; mean=V, log_scale=V, loading=M, epsilon=V, eta=V)),
+            site_visit=(K.site_visit, (; precision=T, pull=T, seen=Bool, mean=T, log_scale=T,
+                draw=T, epsilon=T, gradient_sum=T, site_step=T, site_scale=T))))
+    end
     if haskey(K, :narrow_geometry)
         # BRM 0.2.382 and later: the test for the regime its diagonal-plus-
         # low-rank kernels do not cover, for the global and structured factors.
@@ -463,6 +540,7 @@ function _svi_global_method(built)
     inputs = (:mean, :log_scale, :loading, :moment, :variance, :step_count, :clipped,
         :epsilon, :eta, :weights, :unit_value, :unit_global, :next_entropy_sum,
         :rate, :whiten, :rank_step, :sd_bound, :beta1, :beta2, :clip_multiplier)
+    :site_slot in built.inputs && (inputs = (inputs..., MINIBATCH_SVI_SITES...))
     outputs = (:next_mean, :next_log_scale, :next_loading, :next_moment, :next_variance,
         :next_count, :next_clipped, :trace_value)
     # Each intermediate in minibatch_svi_method has one writer. Walk back

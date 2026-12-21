@@ -29,6 +29,47 @@ function compare_state(actual, reference)
     end
 end
 
+function sparse_fit(model, promoted, device; stop_after=9)
+    # Short windows reach the scale-relative steps before the resume.
+    brm_svi_fit(model; device, global_coordinates=promoted,
+        family=BRM.LowRankGlobal(1), unit_sampling=:work, batch_size=3,
+        centering=BRM.LearnedCentering(; delay=false), stationarity=false,
+        window=2, min_windows=2, patience=1, trend_windows=0, restore_best=false,
+        settle_windows=2, polish_windows=16, rng=Xoshiro(42), stop_after, ndraws=0, threads=1)
+end
+
+function check_sparse(model, units)
+    # Promote two random intercepts. Each now has just one reader, while
+    # the remaining stations retain their local factors.
+    promoted = vcat(units[1:2]...)
+    fit(device) = sparse_fit(model, promoted, device)
+    cpu, gpu = fit(:cpu), fit(:gpu)
+    @test gpu.diagnostics.execution.device === :gpu
+    @test gpu.diagnostics.execution.backend === :jax
+    @test !isempty(gpu.diagnostics.execution.device_name)
+    @test sort(gpu.diagnostics.sparse_globals.coordinates) == sort(promoted)
+    reference, checkpoint = brm_svi_optimizer_checkpoint.((cpu, gpu))
+    q, a = checkpoint.run.q, checkpoint.run.adam
+    @test length(a.m) == length(a.v) == 2length(q.μ) + length(q.Β) + size(q.Β, 2)
+    @test any(checkpoint.run.sites.seen)
+    @test any(!iszero, checkpoint.run.sites.pull_sum)
+    compare_state(checkpoint.run, reference.run)
+    function resume(device, start)
+        saved = []
+        brm_svi_resume(model, start; device, stop_after=3, checkpoint_every=1,
+                       ndraws=0, threads=1) do value
+            push!(saved, value.run)
+        end
+        @test [r.iteration for r in saved] == [10, 11, 12]
+        saved
+    end
+    native, resumed = resume(:cpu, reference), resume(:gpu, checkpoint)
+    for (actual, expected) in zip(resumed, native)
+        compare_state(actual, expected)
+        @test rand(copy(actual.rng), UInt64, 64) == rand(copy(expected.rng), UInt64, 64)
+    end
+end
+
 function check()
     g = repeat(1:5, inner=6)
     data = (; g, y=repeat([-0.5, 0.4, 0.7, 1.6, 2.0], inner=6) + 0.2randn(Xoshiro(17), 30))
@@ -44,6 +85,11 @@ function check()
             unit_dense_limit=dense_limit, unit_rank=1, family=BRM.LowRankGlobal(1),
             batch_size=3, rng=Xoshiro(42), stop_after=2, ndraws=0, threads=1)
         model = prefix.diagnostics.model
+        if dense_limit == 64
+            @testset "GPU reader sites, fit and resume" begin
+                check_sparse(model, prefix.diagnostics.units)
+            end
+        end
         checkpoint = brm_svi_optimizer_checkpoint(prefix)
         @test (first(checkpoint.run.q.unit_opt) === nothing) == (dense_limit == 64)
         function resume(device)
