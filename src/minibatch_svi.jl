@@ -195,7 +195,7 @@ const MINIBATCH_SVI_CONTROLS = (:unit_ids, :rate, :unit_rate, :whiten, :rank_ste
 """
     minibatch_svi_method(kernels; global_term, station_terms, globals, rank, unit_dimension,
         units, batch_size, orthogonal=true, structured=false, centered=false, coupled=false,
-        sites=false, reoptimize=nothing)
+        sites=false, reoptimize=nothing, neighbors=false)
 
 One iteration of BRM's station-minibatched SVI with dense or diagonal-plus-low-rank units, composed from BRM's shared RK kernels
 (`problem.kernels`), as a `ResolvedMethod` whose positional `transition` takes
@@ -231,7 +231,9 @@ The device runner visits readers in batch order across all station buckets.
 With a `reoptimize` binding for a dense orthogonal bucket, append the extra
 design normals. The binding returns the global derivative from the accepted
 copy. The local update, coupling, control gradients and ELBO keep the original
-station terms.
+station terms. With `neighbors=true`, the station binding supplies a
+separate neighbor objective per point for Newton acceptance. The copy
+binding returns the actual number of trials alongside the global score.
 
 For `n = 2 * globals + globals * rank` global parameters the global Adam
 moment and variance each have length `n` in exploration and `n + rank` for
@@ -241,7 +243,7 @@ thereafter. The device runner handles the change on upload.
 function minibatch_svi_method(kernels; global_term::BlackBoxKernel, station_terms::BlackBoxKernel,
         globals::Integer, rank::Integer, unit_dimension::Integer, units::Integer, batch_size::Integer,
         centered::Bool=false, coupled::Bool=false, orthogonal::Bool=true, structured::Bool=false,
-        sites::Bool=false, reoptimize::Union{Nothing,BlackBoxKernel}=nothing)
+        sites::Bool=false, reoptimize::Union{Nothing,BlackBoxKernel}=nothing, neighbors::Bool=false)
     D, r, d, N, B = globals, rank, unit_dimension, units, batch_size
     copies = !isnothing(reoptimize)
     copies && (structured || d == 0 || !orthogonal) &&
@@ -291,7 +293,11 @@ function minibatch_svi_method(kernels; global_term::BlackBoxKernel, station_term
             (:points_plus, (:values_plus, :local_plus, :global_plus), :control_plus),
             (:points_minus, (:values_minus, :local_minus, :global_minus), :control_minus))
         inputs = (:g, points, :batch)
-        step!(centered ? (outputs..., control) : outputs, station_terms,
+        terms = centered ? (outputs..., control) : outputs
+        if copies && neighbors
+            terms = (terms..., points === :points_plus ? :neighbor_plus : :neighbor_minus)
+        end
+        step!(terms, station_terms,
             centered ? (inputs..., :batch_logits) : inputs)
     end
     if centered
@@ -329,7 +335,9 @@ function minibatch_svi_method(kernels; global_term::BlackBoxKernel, station_term
     if copies
         args = (:g, :batch, :mask, draw_mean, :batch_root, :unit_value, :unit_local,
             :base_global, :curvature, :positive, :extra_normals)
-        step!((:unit_global,), reoptimize, centered ? (args..., :batch_logits) : args)
+        centered && (args = (args..., :batch_logits))
+        neighbors && (args = (args..., :neighbor_plus, :neighbor_minus))
+        step!(neighbors ? (:unit_global, :trials) : (:unit_global,), reoptimize, args)
     end
     step!((sites ? :combined : :w,), rk(_svi_batch_globals, (:global_gradient, :weights, :unit_gradients);
         global_gradient=V, weights=V, unit_gradients=M), (:global_gradient, :weights, :unit_global))

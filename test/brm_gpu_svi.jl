@@ -108,14 +108,15 @@ end
 
 # Two co-located stations share the states at times 0 and 1. Their
 # remaining states and those of the other stations are local.
-function field_model(seed=502)
+function field_model(seed=502; omit=nothing)
     rng = Xoshiro(seed)
     site = repeat(1:4; inner=3)
     east = [0., 0., 0.3, 0.7][site]
     north = [0., 0., 0.1, 0.6][site]
     time = [0.,1.,2., 0.,1.,3., 0.,2.,3., 1.,2.,3.]
-    data = (; site, east, north, time, x=randn(rng, 12), y=randn(rng, 12),
-        state=collect(1:12), nb=2)
+    keep = findall(!=(omit), site)
+    data = (; site=site[keep], east=east[keep], north=north[keep], time=time[keep],
+        x=randn(rng, length(keep)), y=randn(rng, length(keep)), state=collect(eachindex(keep)), nb=2)
     @brm data begin
         sigma ~ Exponential(1)
         field ~ 0 + gmrf((east, north), time; neighbors=nb)
@@ -129,21 +130,24 @@ function field_model(seed=502)
     end
 end
 
-function check_fields(ad_backend)
+function check_fields(ad_backend; learned=false)
     m = brm_nlme_model(RKBRMI(field_model()); ad_backend, subject_group=:site, unit_partition=:connected)
     target = BRM._brm_svi_target(m; field_states=:units, separator=:none)
     @test length(only(target.fields.fields).global_states) == 2
     @test any(!isempty, target.fields.blanket)
     # Mix dense Newton copies and structured readers in the same batch.
     fit(device) = brm_svi_fit(m; device, field_states=:units, separator=:none,
-        unit_dense_limit=2, unit_rank=1, unit_reoptimize=1, unit_sampling=:work,
-        centering=BRM.LearnedCentering(; fields=false), coupling=BRM.LinearCoupling(),
+        unit_dense_limit=2, unit_rank=1, unit_reoptimize=learned ? 2 : 1, unit_sampling=:work,
+        centering=BRM.LearnedCentering(; fields=learned, delay=!learned), coupling=BRM.LinearCoupling(),
         batch_size=3, stop_after=3, rng=Xoshiro(7), ndraws=0, threads=1)
     cpu, gpu = fit(:cpu), fit(:gpu)
     @test gpu.diagnostics.execution.device === :gpu
     @test gpu.diagnostics.execution.backend === :jax
     native, saved = brm_svi_optimizer_checkpoint.((cpu, gpu))
     @test saved.identity.field_states === :units
+    if learned
+        @test sum(saved.run.sampling.field_neighbor_calls) > 0
+    end
     @test any(isnothing, saved.run.q.unit_opt) && any(!isnothing, saved.run.q.unit_opt)
     compare_state(saved.run, native.run)
     resume(device, start) = brm_svi_resume(m, start; device, stop_after=2, ndraws=0, threads=1)
@@ -152,14 +156,22 @@ function check_fields(ad_backend)
     compare_state(saved.run, native.run)
     @test rand(copy(saved.run.rng), UInt64, 64) == rand(copy(native.run.rng), UInt64, 64)
 
-    # New observations on the same support. The saved Gaussian replaces the
-    # field law, so there are no new conditional draws or sweep visits.
+    # The Gaussian replaces the field law. Learned observations still read
+    # mapped states, including the saved conditional of an absent owner.
     prior = brm_svi_checkpoint(cpu)
-    window(device) = brm_svi_fit(prior, field_model(503); device, ad_backend, batch_size=3,
+    if learned
+        prior.units[(3,)].coupling.W .= 0.08
+    end
+    window(device) = brm_svi_fit(prior, field_model(503; omit=learned ? 3 : nothing);
+        device, ad_backend, batch_size=3,
         unit_dense_limit=2, unit_rank=1, rng=Xoshiro(8), stop_after=2, ndraws=0, threads=1)
     next_cpu, next_gpu = window(:cpu), window(:gpu)
     @test next_gpu.diagnostics.execution.device === :gpu
-    @test !hasproperty(next_gpu.diagnostics.sampling, :field_neighbor_calls)
+    @test hasproperty(next_gpu.diagnostics.sampling, :field_neighbor_calls) == learned
+    if learned
+        @test (3,) ∉ next_gpu.diagnostics.unit_levels
+        @test brm_svi_checkpoint(next_gpu).units[(3,)].M == prior.units[(3,)].M
+    end
     native, saved = brm_svi_optimizer_checkpoint.((next_cpu, next_gpu))
     @test saved.previous !== nothing && saved.identity.field_states === :units
     compare_state(saved.run, native.run)
@@ -173,6 +185,9 @@ function check()
     ad_backend = AutoEnzyme(; mode=Enzyme.Reverse)
     @testset "GPU packed field draws, fit and resume" begin
         check_fields(ad_backend)
+    end
+    @testset "GPU learned field centering, neighbors and retained owner" begin
+        check_fields(ad_backend; learned=true)
     end
     for dense_limit in (64, 0)
         prefix = brm_svi_fit(rk; device=:cpu, ad_backend, subject_group=:g,

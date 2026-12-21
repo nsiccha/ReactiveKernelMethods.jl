@@ -348,11 +348,28 @@ def scores(kernels):
     roots = jnp.ones((1, 1, 6))
     return run(jnp.zeros(1), ids, ids != 3, means, roots, jnp.zeros(6),
                means + 1., means - 1., roots, True, jnp.ones((6, 3, 1, 1)))[0]
+
+def neighbors(kernels):
+    # The neighbor objective turns each finite trial into a tie. Give
+    # unit 4 a larger initial objective so its first trial must stop.
+    def term(g, z, i, logits, j):
+        v, grads = station(g, z, i, logits)
+        return v, grads, 1.5 - v
+    ids = jnp.arange(1, 7)
+    means = jnp.zeros((1, 6))
+    roots = jnp.ones((1, 1, 6))
+    old = jnp.where(ids[None] == 4, 2., 1.5)
+    run = jax.jit(_newton_copies(kernels, term, sweep=True))
+    return run(jnp.zeros(1), ids, ids != 3, means, roots, jnp.zeros(6),
+               means + 1., means - 1., roots, True, jnp.ones((6, 3, 1, 1)), means, old, old)
 """)
         kernels = py.modules.load_module(path)
         # Tie then decrease, immediate decrease, padding, all accepted,
         # invalid first global gradient, invalid second local gradient.
         @test pyconvert(Vector{Float64}, kernels.scores(kernels).tolist()) == [2., -1., -1., 6., -1., 2.]
+        scores, trials = kernels.neighbors(kernels)
+        @test pyconvert(Vector{Float64}, scores[0].tolist()) == [6., 6., -1., -1., -1., 2.]
+        @test pyconvert(Vector{Int}, trials.tolist()) == [3, 3, 0, 1, 1, 2]
     end
 end
 
@@ -485,6 +502,48 @@ function check_narrow_geometry()
     end
 end
 
+# A two-channel row with a sampled correlation. Read the same pattern as
+# a full row, a scale-only parent and a constant. Check that the selected
+# derivatives agree with perturbations of the native conditional.
+function check_sweep_rows(mod, py, inp)
+    ext = Base.get_extension(RKM, :ReactiveKernelMethodsBRMPythonCallExt)
+    footprint = BRM._brm_vecchia_footprint([0.,1.,0.,1.,2.], [1.,2.,1.,2.,1.],
+        [0.,0.,2.,2.,2.], 2; neighbors=3)
+    counts = diff(footprint.item_ptr)
+    p = argmax(counts)
+    m = footprint.max_items + 1
+    geo = BRM._brm_svi_field_pattern(footprint, p; parents=m)
+    n = counts[p]
+    function native(g)
+        K = [first(BRM._svi_sweep_correlation(geo.east, geo.north, geo.lag, geo.active,
+            i, j, 0.1+exp(g[1]), exp(g[2]))) for i in 1:m+1, j in 1:m+1]
+        b, v, _, _ = BRM._svi_field_pattern_solve(K[2:end,2:end], K[2:end,1])
+        values = BRM._svi_sweep_row(b, v, n, BRM._svi_lkj_constrain(g[3:3], 2), 2)
+        values[end] = log(values[end])
+        values
+    end
+    g = [log(2.6), log(1.4), 0.3]
+    field = (; pattern=[0,0], hyper=[0,1,2], values=nothing,
+        geometry=ext._svi_field_stack([geo]), known=nothing, channels=[1,2],
+        places=[2], spatial=(; known=NaN, floor=0.1, place=0),
+        temporal=(; known=NaN, floor=0., place=1), count=[n], c=[2])
+    plan = (; ids=[0,1,0], parent=zeros(Int,3,2m+1), row=[0,0,2], active=[true,true,false])
+    evaluate = mod.sweep(mod)
+    expected = native(g)
+    slopes = stack([(native(g+d) - native(g-d)) / 2e-5 for d in eachcol(1e-5 .* Matrix(I,3,3))])
+    for (full, scale) in ((true,false), (false,true), (false,false))
+        opts = (; plan..., full=plan.active .& full, scale_only=plan.active .& scale)
+        values, jac, valid = evaluate(inp(field), inp(opts), inp(g))
+        @test pyconvert(Bool, valid.item())
+        v, J = map(x -> pyconvert(Array, py.np.asarray(x)), (values, jac))
+        @test v[1,:] ≈ expected atol=2e-10
+        @test v[2,:] == v[1,:] && J[2,:,:] == J[1,:,:]
+        @test iszero(v[3,:]) && iszero(J[3,:,:])
+        @test J[1,end,:] ≈ (full || scale ? slopes[end,:] : zeros(3)) atol=2e-8
+        @test J[1,1:end-1,:] ≈ (full ? slopes[1:end-1,:] : zeros(2m+1,3)) atol=2e-8
+    end
+end
+
 # Compare padded, compact plans with BRM's full-coordinate scratch, including
 # an owner with no states, a shared state and scores from neighbours' terms.
 function check_field_scores()
@@ -502,10 +561,14 @@ function check_field_scores()
     @test pyconvert(Int, column[1][geometry][width]) == support.geometry.ncoordinates
     mktempdir() do dir
         path = joinpath(dir, "fields.py")
-        write(path, jax_kernels(RKM._svi_field_kernels(BRM._rk_svi_kernels())), """
+        write(path, jax_kernels(RKM._svi_field_kernels(BRM._rk_svi_kernels(); sweep=true)), """
 import jax
 import jax.numpy as jnp
 from rkm_svi_fields import _law, _readers, piece
+
+def sweep(k):
+    from rkm_svi_sweep import _rows
+    return jax.jit(lambda f, plan, g: _rows(k, f, plan, g))
 
 def build(k):
     def evaluate(x, field, g, plan):
@@ -523,6 +586,7 @@ def narrow(k):
     return _readers(k, [b], [(state, (), ())], [row], None, None)[1]
 """)
         mod = py.modules.load_module(path)
+        check_sweep_rows(mod, py, inp)
         evaluate = mod.build(mod)
         for channels in 1:2
             f = BRM._brm_vecchia_footprint([0.,1.,0.,1.,2.], [1.,2.,1.,2.,1.],

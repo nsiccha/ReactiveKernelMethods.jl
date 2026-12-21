@@ -9,6 +9,15 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.84
+
+- GPU minibatch SVI supports `centering=LearnedCentering(; fields=true)`
+  with `field_states=:units`. Neighbouring observations and conditionals
+  contribute to local gradients and Newton acceptance. Checkpoints retain
+  the neighbour counts. A new window keeps the fitted field controls and
+  can read a saved station even if it has no observations in that window.
+  The default `fields=false` keeps field coordinates packed.
+
 ## 0.1.83
 
 - GPU minibatch SVI supports packed `field_states=:units` for

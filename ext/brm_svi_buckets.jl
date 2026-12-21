@@ -1,6 +1,9 @@
 # Factor dimensions, row shapes and centering cell layouts are static within a
 # bucket. Station labels in a model's density always refer to the original fit.
 function _svi_buckets(problem, q)
+    # Learned sweeps use a single input union per iteration. Only the
+    # packed path needs the individual owners' padded plan shapes.
+    packed = isnothing(get(problem, :field_sweep, nothing)) ? get(problem, :fields, nothing) : nothing
     groups = Vector{Vector{Int}}()
     lookup = Dict()
     for i in eachindex(q.M)
@@ -21,7 +24,7 @@ function _svi_buckets(problem, q)
         end
         width = hasproperty(q, :centering) ? length(q.centering.x[i]) : 0
         key = (length(q.M[i]), rank, coupling, width, cells, _svi_carried_shape(problem.prior, i),
-               _svi_field_shapes(get(problem, :fields, nothing), i))
+               _svi_field_shapes(packed, i))
         group = get!(lookup, key) do
             push!(groups, Int[])
             length(groups)
