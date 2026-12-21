@@ -23,6 +23,7 @@ export Materialize, Assign, Transition, Sequence, Repeat, While, Choose, MethodS
        QuorumMethod, QuorumState, quorum_state, advance!, advance_streaming!, CENTERING_PHASES, CENTERING_STATUSES
 export centering_kernels, brm_centering_kernels
 export fixed_shared_method, fixed_state
+export fixed_dense_method, fixed_dense_prototype, fixed_dense_state
 export run_reader
 export SamplerTransition, metropolis_hastings, hamiltonian_monte_carlo, riemannian_hmc
 export prepare_julia, transition!, julia_expr, bind_julia_oracle
@@ -77,6 +78,7 @@ include("resolved_quorum.jl")
 include("adaptive_centering.jl")
 include("streaming.jl")
 include("reader.jl")
+include("window_adaptation.jl")
 include("fixed.jl")
 include("nuts_random.jl")
 include("nuts_kernels.jl")

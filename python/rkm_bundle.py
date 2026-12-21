@@ -8,7 +8,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from rkm_state import centering_state, fixed_state, quorum_thresholds
+from rkm_state import quorum_thresholds
 from rkm_storage import file_digest, digest, canonical
 from rkm_jax import load_module
 
@@ -54,32 +54,49 @@ class _ExportedModel:
         return jax.tree.map(lambda x: np.asarray(x, dtype=self.dtype) if np.asarray(x).dtype.kind == "f"
                             else np.asarray(x), prepared)
 
+    def logdensity(self, prepared):
+        """The sampler-frame log density at fixed controls."""
+        def logdensity(position, control):
+            if self.maps is None:
+                return self.model.log_density(position, **prepared)
+            model_position, jacobian = self.maps.map(position, control)
+            return self.model.log_density(model_position, **prepared) + jacobian
+        return logdensity
+
+    def bind(self, prepared):
+        logdensity = self.logdensity(prepared)
+        def value_and_gradient(position, control):
+            return jax.value_and_grad(logdensity)(position, control)
+        return self.module.bind(value_and_gradient=value_and_gradient)
+
 
 class ExportBundle(_ExportedModel):
-    """An RKM export plus explicit sampler settings; no inferred data leaves.
+    """Dense NUTS with per-chain window adaptation, then frozen shared tuning.
 
-    The caller chooses ``kind``; there is no default. ``"centering"`` is
-    adaptive centring in fixed windows of ``window_length`` transitions, which
-    is not WarmupHMC's warm-up: a ``kind=:warmuphmc`` export runs as a
-    ``WarmupHMCBundle``. ``"fixed_dense"`` is a fixed dense metric. The method
-    must be emitted with streaming enabled (fixed_shared_method always streams).
-    Export metadata supplies ``names``, ``start``, ``indices`` and ``dtype``.
-    The public model ``prepare_data`` runs once for each fit on the host.
+    Supply kind="fixed_dense". A round defaults to segment_draws evaluations,
+    so even one-step trajectories fit in the streaming buffer.
     """
-    def __init__(self, directory, *, kind=None, chains=4, draws=1000,
-                 window_length=100, warmup=1000, max_windows=16, min_completed=None,
-                 initial_control=0.0, variance_cond_target=2.0, target_acceptance=0.8,
-                 max_tree_depth=10, thresholds=(10.0, 0.1, 25.0), rhat_threshold=1.02):
-        if kind not in ("centering", "fixed_dense"):
-            raise ValueError(
-                ("choose" if kind is None else f"unknown exported method kind {kind!r}; choose")
-                + ' kind="centering" (adaptive centring in fixed windows of transitions) or'
-                ' kind="fixed_dense" (a fixed dense metric); for WarmupHMC\'s warm-up,'
-                ' export with kind=:warmuphmc and run a WarmupHMCBundle')
-        if chains < 1 or draws < 0 or window_length < 3 or warmup < 3 or max_windows < 1:
+    def __init__(self, directory, *, kind=None, chains=4, draws=1000, warmup=1000,
+                 target_acceptance=0.8, max_tree_depth=10, segment_evaluations=None,
+                 rhat_threshold=1.02, **legacy):
+        if kind == "centering":
+            raise ValueError("fixed-window centering was retired. Re-export kind=:warmuphmc "
+                             "with centering=:adapt and run a WarmupHMCBundle")
+        if kind != "fixed_dense":
+            raise ValueError(("choose" if kind is None else f"unknown exported method kind {kind!r}. Please choose")
+                             + ' kind="fixed_dense" or export kind=:warmuphmc and run a WarmupHMCBundle')
+        # These options never affected dense tuning or its all-chain policy.
+        unknown = set(legacy) - {"window_length", "max_windows", "min_completed", "initial_control",
+                                 "variance_cond_target", "thresholds"}
+        if unknown:
+            raise TypeError(f"unknown dense fit settings: {sorted(unknown)}")
+        counts = (chains, draws, warmup, max_tree_depth, 1 if segment_evaluations is None else segment_evaluations)
+        if any(isinstance(v, bool) or not isinstance(v, (int, np.integer)) for v in counts):
+            raise ValueError("fit counts must be integers")
+        if chains < 1 or draws < 0 or warmup < 3 or counts[-1] < 1:
             raise ValueError("invalid fit settings")
-        if not 0 < target_acceptance < 1 or max_tree_depth < 1:
-            raise ValueError("invalid BlackJAX settings")
+        if not 0 < target_acceptance < 1 or not 1 <= max_tree_depth <= (62 if jax.config.jax_enable_x64 else 30):
+            raise ValueError("invalid NUTS settings")
         self.directory = Path(directory)
         self.metadata = json.loads((self.directory / "export.json").read_text())
         if self.metadata.get("kind", kind) != kind:
@@ -92,55 +109,31 @@ class ExportBundle(_ExportedModel):
             raise ValueError("export dtype must be float32 or float64")
         if self.dtype == np.dtype("float64") and not jax.config.jax_enable_x64:
             raise ValueError("enable jax_enable_x64 before loading a float64 export")
-        self.kind, self.chains = kind, chains
-        self.settings = dict(rhat_threshold=_rhat_threshold(rhat_threshold), kind=kind, chains=chains, draws=draws, window_length=window_length,
-            warmup=warmup, max_windows=max_windows, initial_control=initial_control,
-            variance_cond_target=variance_cond_target, target_acceptance=target_acceptance,
-            max_tree_depth=max_tree_depth)
-        self.min_completed = chains if kind == "fixed_dense" else (
-            max(1, chains - 1) if min_completed is None else min_completed)
-        if not 1 <= self.min_completed <= chains:
-            raise ValueError("invalid completion quorum")
-        self.thresholds = np.asarray(quorum_thresholds(*thresholds), dtype=self.dtype)
-        self.settings.update(min_completed=self.min_completed,
-                             thresholds=[float(x) if np.isfinite(x) else str(float(x)) for x in self.thresholds])
-        self._load_sources(kind == "centering")
-        if "trace_count" not in self.module.QUANTITIES:
-            raise ValueError("re-export the method with bounded streaming enabled")
-        # The runner's compiled executables for this bundle, by identity, prepared
-        # shapes, batch length and segment length; reused within this process.
+        chains, draws, warmup, max_tree_depth = map(int, counts[:4])
+        target_acceptance = float(self.dtype.type(target_acceptance))
+        if not 0 < target_acceptance < 1:
+            raise ValueError("target_acceptance rounds to a boundary in the export precision")
+        if segment_evaluations is not None:
+            segment_evaluations = int(segment_evaluations)
+        self.kind, self.chains, self.min_completed = kind, chains, chains
+        self.segment_evaluations = segment_evaluations
+        self.settings = dict(rhat_threshold=_rhat_threshold(rhat_threshold), kind=kind, chains=chains,
+            draws=draws, warmup=warmup, target_acceptance=target_acceptance, min_completed=chains,
+            max_tree_depth=max_tree_depth, segment_evaluations=segment_evaluations)
+        self.thresholds = np.asarray(quorum_thresholds(), dtype=self.dtype)
+        self._load_sources(False)
+        if "state_spec" not in self.metadata or not hasattr(self.module, "SYNC_WHEN"):
+            raise ValueError("re-export fixed_dense with evaluation rounds and shared tuning")
         self.executables = {}
-
-    def bind(self, prepared):
-        # BlackJAX initializes a JAX backend on import. Readers and CPU
-        # report finalizers only need the bundle interface.
-        from rkm_blackjax import make_adaptive_nuts
-
-        def factory(control):
-            def logdensity(position):
-                if self.maps is None:
-                    return self.model.log_density(position, **prepared)
-                model_position, jacobian = self.maps.map(position, control)
-                return self.model.log_density(model_position, **prepared) + jacobian
-            return logdensity
-        length = self.settings["warmup" if self.kind == "fixed_dense" else "window_length"]
-        return self.module.bind(**make_adaptive_nuts(factory, window_length=length,
-            target_acceptance_rate=self.settings["target_acceptance"],
-            max_tree_depth=self.settings["max_tree_depth"],
-            is_mass_matrix_diagonal=self.kind != "fixed_dense"))
 
     def initial_values(self, job, prepared=None):
         c, d = self.chains, len(self.coordinates)
         start = np.asarray(self.metadata["start"], dtype=self.dtype)
         if start.shape != (d,):
             raise ValueError("exported start must match the coordinate layout")
-        indices = self.metadata.get("indices", []) if self.kind == "centering" else []
         initial = dict(model_position=np.broadcast_to(start, (c, d)).copy(),
-            control=np.full((c, len(indices)), self.settings["initial_control"], dtype=self.dtype),
-            step_size=np.ones(c, dtype=self.dtype),
-            inverse_mass=np.broadcast_to(np.eye(d, dtype=self.dtype) if self.kind == "fixed_dense"
-                                         else np.ones(d, dtype=self.dtype),
-                                         (c, d, d) if self.kind == "fixed_dense" else (c, d)).copy())
+            control=np.empty((c, 0), dtype=self.dtype), step_size=np.ones(c, dtype=self.dtype),
+            inverse_mass=np.broadcast_to(np.eye(d, dtype=self.dtype), (c, d, d)).copy())
         if job.parent is not None and job.initial is None:
             raise ValueError("a warm-start parent requires explicit mapped initial values")
         if job.parent is not None:
@@ -165,32 +158,32 @@ class ExportBundle(_ExportedModel):
                 initial[name] = array.copy()
         if any(not np.all(np.isfinite(a)) for a in initial.values()):
             raise ValueError("initial values must be finite")
-        if np.any(initial["step_size"] <= 0) or np.any((initial["control"] < 0) | (initial["control"] > 1)):
-            raise ValueError("invalid initial step size or centring control")
+        if np.any(initial["step_size"] <= 0):
+            raise ValueError("invalid initial step size")
         metric = initial["inverse_mass"]
-        if self.kind == "fixed_dense":
-            if not np.allclose(metric, np.swapaxes(metric, -1, -2)):
-                raise ValueError("initial dense metrics must be symmetric")
-            np.linalg.cholesky(metric)
-        elif np.any(metric <= 0):
-            raise ValueError("initial diagonal metrics must be positive")
+        if not np.allclose(metric, np.swapaxes(metric, -1, -2)):
+            raise ValueError("initial dense metrics must be symmetric")
+        np.linalg.cholesky(metric)
         return initial
 
     def template(self, prepared, segment_draws):
-        method = self.bind(prepared)
-        start = np.asarray(self.metadata["start"], dtype=self.dtype)
-        if self.kind == "fixed_dense":
-            return fixed_state(method, key=jax.random.key(0), sampling_key=jax.random.key(1),
-                model_position=start, warmup=self.settings["warmup"], segment_draws=segment_draws,
-                n_draws=self.settings["draws"])
-        if segment_draws != self.settings["window_length"]:
-            raise ValueError("centring segments must equal the method's window_length")
-        indices = self.metadata["indices"]
-        return centering_state(method, key=jax.random.key(0), model_position=start,
-            control=np.full(len(indices), self.settings["initial_control"], dtype=self.dtype),
-            indices=np.asarray(indices, dtype=np.int64), window_length=self.settings["window_length"],
-            n_draws=self.settings["draws"], max_windows=self.settings["max_windows"],
-            variance_cond_target=self.settings["variance_cond_target"])
+        from rkm_warmuphmc import warmuphmc_state
+        d, depth = len(self.coordinates), self.settings["max_tree_depth"]
+        # The export fixes the model dimension. Only depth and stream capacity
+        # resize work arrays when the caller supplies run-time fit settings.
+        shapes = dict(checkpoint_first=(depth, d), checkpoint_sum=(depth, d),
+            warmup_depths=(depth + 1,), sampling_depths=(depth + 1,), draws=(d, segment_draws),
+            log_densities=(segment_draws,), trace_prefix=(segment_draws,), trace_divergent=(segment_draws,))
+        spec = [dict(e, shape=shapes[e["name"]]) if e["name"] in shapes else e
+                for e in self.metadata["state_spec"]]
+        state = warmuphmc_state(self.module, spec, key=jax.random.key(0),
+            position=np.zeros(d, self.dtype), inverse_mass=np.eye(d, dtype=self.dtype), dtype=self.dtype)
+        settings = dict(segment_length=segment_draws, warmup=self.settings["warmup"],
+            n_draws=self.settings["draws"], max_depth=depth,
+            target_acceptance=jnp.asarray(self.settings["target_acceptance"], self.dtype))
+        for name, value in settings.items():
+            state = self.module.WRITERS[self.module.QUANTITIES.index(name)](state, jnp.asarray(value))
+        return state
 
 
 class WarmupHMCBundle(_ExportedModel):
@@ -241,21 +234,6 @@ class WarmupHMCBundle(_ExportedModel):
         self._load_sources(self.n_cells > 0)
         self.executables = {}
         self._starts = jax.jit(self._pathfinder_starts)
-
-    def logdensity(self, prepared):
-        """The sampler-frame log density at fixed controls."""
-        def logdensity(position, control):
-            if self.maps is None:
-                return self.model.log_density(position, **prepared)
-            model_position, jacobian = self.maps.map(position, control)
-            return self.model.log_density(model_position, **prepared) + jacobian
-        return logdensity
-
-    def bind(self, prepared):
-        logdensity = self.logdensity(prepared)
-        def value_and_gradient(position, control):
-            return jax.value_and_grad(logdensity)(position, control)
-        return self.module.bind(value_and_gradient=value_and_gradient)
 
     def _pathfinder_starts(self, prepared, keys, points, control):
         from rkm_warmuphmc import _pathfinder_start

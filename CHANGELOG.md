@@ -9,6 +9,21 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.78
+
+- **Breaking:** Re-export dense fits with `kind=:fixed_dense` and use a
+  fresh output directory. Old whole-transition exports and in-flight checkpoints
+  cannot resume on the new lane scheduler. `ExportBundle` runs the new
+  `fixed_dense_method` in gradient-evaluation rounds. Each chain completes
+  at least `warmup` transitions (default 1,000). Early finishers continue
+  adapting step size until all siblings can share their mean inverse mass
+  and minimum averaged step. Frozen sampling retains every chain. Allow at
+  least `chains` lanes. Seeded trajectories change.
+- **Breaking:** The fixed-window `centering` export has retired. For
+  adaptive centring, export `kind=:warmuphmc` with `warmuphmc=(; centering=:adapt)`
+  and run `WarmupHMCBundle`. The lower-level opaque binding methods remain
+  available for callers that supply their own sampler.
+
 ## 0.1.77
 
 - **Breaking:** the `@sampler`, `@steps` and `@derived` authoring macros are

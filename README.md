@@ -522,9 +522,10 @@ itself whenever BRM accepts it. A row family these kernels do not build raises a
 `ArgumentError` naming it. That is the case for an SBBRMI's exact-total and
 sum-to-zero rows (`family = :scalar`), which an RKBRMI never returns.
 
-`examples/brm_export.jl` exports a model density, its centring kernels and its
-method definition. `examples/brm_sample.py` runs the emitted modules with
-BlackJAX on CUDA. By default it runs the quorum schedule (`--schedule quorum`,
+For the frozen `generated/panel/` example, `examples/brm_sample.py` runs
+the historical fixed-window modules with BlackJAX on CUDA. Use the
+[shared fit runner](#shared-fit-orchestration) for new exports.
+By default it runs the quorum schedule (`--schedule quorum`,
 `--max-windows 16`, `--min-completed` one less than `--chains`) and writes the
 admitted chains' model-frame draws to `draws-<seed>.f64`, the left-out chains'
 whole buffers to `left-out-draws-<seed>.f64`, and every chain's status, windows,
@@ -553,17 +554,15 @@ separate check.
 `examples/panel_export.jl` preserves the recovered four-term panel's exact data
 and priors, asserts its fingerprints, and records both native reference
 environments. Prior parameters are runtime inputs with the benchmark's defaults.
-Its Python driver uses seeds 51 and 52, four chains, 100-step windows,
-400 draws and the quorum schedule (three of four) by default. Initialization
-(a shared prior-median start, not Pathfinder), linear tuning and the centring
-evidence stream differ from the native reference and are recorded with the
-results.
+New panel exports use `kind=:warmuphmc` with `centering=:adapt` and
+400 draws. Load them with `WarmupHMCBundle`. The reference timings and
+diagnostics above belong to the older fixed-window run.
 
 `generated/panel/` contains a frozen export of this exact panel, including its
 native checkpoint and reference metadata. Pass it directly to
 `examples/brm_sample.py` to run without Julia or a new emission.
 
-Before sampling, run `examples/brm_sample.py <export> <new-output> --check-only`
+For that frozen example, run `examples/brm_sample.py generated/panel/ <new-output> --check-only`
 on CUDA to compare the map, inverse, Jacobian, actual density and gradient with
 the native checkpoint.
 Use `examples/brm_diagnostics.jl <sampling-output>` to report all-coordinate rank
@@ -594,9 +593,9 @@ Export a BRM model with bounded output using the existing helper. Choose
 include("examples/brm_export.jl")
 # WarmupHMC's warm-up, run by a `WarmupHMCBundle`:
 export_brm_method("my-export", rk; kind=:warmuphmc)
-# Adaptive centring in fixed windows of `window_length` transitions, run by an
-# `ExportBundle`. This is not WarmupHMC's warm-up:
-export_brm_method("my-centring-export", rk; kind=:centering, streaming=true)
+# Adaptive centring, also run by WarmupHMCBundle
+export_brm_method("my-centring-export", rk; kind=:warmuphmc,
+                  warmuphmc=(; centering=:adapt, n_draws=1000))
 # Explicit dense/shared fixed policy, without centring or quorum exclusions:
 export_brm_method("my-fixed-export", rk; kind=:fixed_dense)
 # Float32 for the device, with model quantities a consumer predicts from:
@@ -629,14 +628,17 @@ ledger = run_fits(bundle, jobs, "fit-output", batch_size=2,
 # After an interruption, repeat the same inputs/settings and add resume=True.
 ```
 
-`ExportBundle` runs the `:centering` and `:fixed_dense` exports. It also takes
-no default `kind`:
+For a small model that needs a shared dense metric, choose `fixed_dense`.
+As of 0.1.78, re-export earlier dense bundles and start in a new output
+directory. The previous `centering` export has retired. Use the adaptive
+`warmuphmc` example above with `WarmupHMCBundle`. Its adaptation and
+admission rules differ from the old fixed-window method.
 
 ```python
 from rkm_fits import ExportBundle
-bundle = ExportBundle("my-centring-export", kind="centering", chains=4, draws=1000,
-                      window_length=100, max_windows=16, min_completed=3)
-ledger = run_fits(bundle, jobs, "centring-output", batch_size=2, segment_draws=100)
+bundle = ExportBundle("my-fixed-export", kind="fixed_dense", chains=4,
+                      warmup=1000, draws=1000, segment_evaluations=100)
+ledger = run_fits(bundle, jobs, "dense-output", batch_size=2, lanes=6, segment_draws=100)
 ```
 
 To release a GPU allocation before computing chain agreement, split the run
@@ -677,14 +679,26 @@ Batches with the same prepared shapes and length share one compilation. The
 bundle keeps it for later `run_fits` calls in the same process, so a study that
 calls the runner repeatedly should reuse one bundle object.
 
-For `kind="fixed_dense"`, set `warmup=1000` (or another explicit length).
-Each chain completes the same BlackJAX window schedule. A pure RK kernel then
-averages inverse mass matrices and takes the minimum step size **within that
-fit**, and all chains sample with that frozen tuning. Dense metrics cost
-quadratic space in coordinate count; select this policy explicitly. Its opaque
-native binding must support dense metrics; RKM's WHMC adapter is diagonal.
-`segment_draws` may be any positive size for the fixed method. For centring it
-must equal `window_length`, because one method round owns a complete window.
+`fixed_dense_method` advances every active chain by one leapfrog evaluation
+at a time using RKM's BlackJAX NUTS rule. A tree can cross a round boundary.
+Its final evaluation also completes the transition, updates warm-up statistics
+or records the draw. Each chain runs the BlackJAX window schedule for at least
+`warmup` transitions (default 1,000). Early finishers continue step-size
+adaptation with their last metric. At the first round boundary when every
+sibling is ready, the fit freezes the arithmetic mean inverse mass and the
+minimum averaged step size. Sampling starts at each chain's last complete
+point, discarding any unfinished extra warm-up tree. All chains contribute
+and retain all requested draws. This changes seeded trajectories.
+
+Dense metrics require quadratic space per lane. Choose `lanes >= chains`
+so that one whole fit can reach the sharing step. Lanes refill between
+rounds while the queue has work. Empty lanes at the end of a batch can
+still cost device time. `segment_evaluations` defaults to `segment_draws`
+and cannot exceed it, so even one-step trees fit in the output buffer.
+Julia callers can construct a `fixed_dense_prototype`, pass it with
+`value_and_gradient` to `fixed_dense_method` and start each
+`fixed_dense_state` with separate `key` and `sampling_key`. The older
+`fixed_shared_method` accepts opaque whole-transition bindings.
 
 Device buffers hold one segment plus sampler/adaptation state. Every sampling
 draw is written without thinning, including partial excluded chains and epochs
@@ -711,33 +725,23 @@ across warm-up, sampling and restarts; the fixed policy has separate warm-up and
 sampling streams. The PRNG implementation is recorded. Changing a compiled
 batch shape can change floating-point results despite identical owned keys.
 
-The runner compiles GPU work with XLA's deterministic-operation mode and
-autotuning disabled, including state initialization. These per-compilation
-options are part of restart identity; no global JAX configuration is changed.
-Deterministic lowering can be slower, and unsupported operations fail compilation.
-The group manifest retains compiled-graph fingerprints for each invocation as
-audit evidence, and whether the batch reused an earlier compilation. JAX does
-not guarantee stable inspection text, so these hashes are not a separate
-identity gate or a portable compiled binary.
-
-BlackJAX transitions and adaptation initialization use a scoped JAX precision
-context matching the position dtype. This keeps Float32 opaque state and
-transitions consistent even when the caller enables x64; the caller's setting
-is restored after each binding call.
+The dense runner requests deterministic GPU operations and disables
+autotuning for initialization and the round. The batch manifest records a
+fingerprint of the compiled round and whether the bundle reused it. JAX
+inspection text can vary across compilations. The fingerprint is for audit
+only. WarmupHMC retains its own GPU compilation settings.
 
 An exact resume checks source hashes, model/input bytes, coordinate layout,
 initial values, settings, dtype, PRNG scheme, runtime/dependency/device context
-and batch configuration. It restores all reactive validity bits, opaque state,
+and batch configuration. It restores reactive validity bits, partial trees, tuning state,
 keys, counters and trace offsets into a freshly initialized schema. Checkpoints
 are numeric array archives read without pickle. Checksummed blocks are fsynced
 before the manifest is atomically replaced; blocks outside that manifest are
 uncommitted and ignored. One writer holds the output directory lock. Corruption
-or identity changes raise and leave an error record. Old checkpoint blocks are
-retained; this first format does not compact them or migrate across environments.
-A resume continues interrupted and pending batches. It skips batches in which
+or identity changes raise and leave an error record. A resume continues interrupted and pending batches. It skips batches in which
 every fit has reached its final status.
 
-A `WarmupHMCBundle` batch runs on lanes (RKM 0.1.73). Between rounds it commits
+Dense and `WarmupHMCBundle` batches run on lanes. Between rounds the runner commits
 a checkpoint to the batch manifest's `lane_state`. The checkpoint holds every
 lane's state, which chain each lane runs, the queue of chains not yet started,
 the quorum inputs, the chain reports and the trace references written so far.
@@ -752,7 +756,7 @@ holds 0.95 MiB per lane. On 16 lanes, its 15 MiB checkpoint took 0.03 to
 0.04 s to write and commit on gordito's disk, so it commits after every GPU
 round of about 6 s. On a CPU, the resumed
 batch writes the same trace blocks and outcomes as an uninterrupted one. On a
-GPU, the lane round compiles without the determinism options above, so later
+GPU, the WarmupHMC lane round compiles without the determinism options above, so later
 rounds match an uninterrupted run only as far as two compilations of that
 round agree. A `ReplicaExchangeBundle` batch commits the same way (RKM 0.1.77),
 between calibration rounds and between sampling segments; see
@@ -832,8 +836,8 @@ Recomputation requires an explicit new output; nothing refits automatically.
 Before a durable consumer checkpoint/release, the existing raw crash recovery
 and resume rules remain unchanged.
 
-By default every chain of a fit starts at the exported start with step size 1,
-the unit metric and `initial_control`. A cold fit may override any of the
+By default each dense chain uses the exported start, unit metric, step size 1
+and an empty control vector. A cold dense fit may override any of the
 per-chain fields `model_position`, `control`, `step_size` and `inverse_mass`
 with `FitJob(initial=...)` and no parent, with the shapes of
 `bundle.initial_values(cold_job)`; fields left out keep their defaults.
@@ -842,7 +846,7 @@ Dispersed starts and a smaller first step size are consumer policy:
 drawing them, which the runner itself never uses. Initial values are part of
 restart identity.
 
-Changed-target starts use `FitJob(initial=..., parent=...)` in a new output,
+Changed-target dense starts use `FitJob(initial=..., parent=...)` in a new output,
 with the same allowed fields.
 The parent records `identity` (the source run's SHA256 identity),
 `source_coordinates`, `coordinate_mapping` (target name → source name),
@@ -959,6 +963,8 @@ julia --startup-file=no --project=test test/orchestration_export.jl
 python3 -B test/streaming_parity.py
 python3 -B test/fit_acceptance.py /new/artifacts --kind fixed_dense --dtype Float64 --extended
 python3 -B test/fit_edges.py /new/edge-artifacts
+julia --startup-file=no --project=test test/fixed_dense_emit.jl /new/dense-replay
+python3 -B test/warmuphmc_jax.py /new/dense-replay
 julia --startup-file=no --project=test test/warmuphmc_emit.jl /new/replay-case
 python3 -B test/warmuphmc_jax.py /new/replay-case
 julia --startup-file=no --project=test test/warmuphmc_emit.jl /new/online-case online
@@ -1004,10 +1010,12 @@ and agree with the Float64 ones; before ReactiveKernels 0.1.367 the Float32
 solve returned float64 there and the density failed. Put `python/` (and
 Treebars' `python/` for the lane test) on `PYTHONPATH`.
 
-Run the fresh-process acceptance for both `fixed_dense` and `centering`, and
-both `Float32` and `Float64`. It compares every checkpoint leaf and trace block
-after warm-up/sampling interruptions, including an uncommitted tail. The fixed
-fixture also checks four-chain shared dense tuning against independent BlackJAX.
+Run the fresh-process dense acceptance in both `Float32` and `Float64`.
+It compares trace blocks and outcomes after warm-up and sampling interruptions
+with queued chains, including an uncommitted tail. `--extended` also compares
+standardized means and covariance matrices with a known Gaussian and the
+old four-chain BlackJAX policy. The replay compares every carried value
+between native Julia and JAX using the same random tapes.
 `RKM_BRM_FIT_EXPORT=/new/bundles` enables streamed BRM exports in
 `test/brm_export.jl`; `test/brm_fits.py /new/bundles /new/results` exercises their
 public prepared-data interface through the same runner.
@@ -1023,7 +1031,7 @@ model raises `ConcurrencyViolationError("setfield!: atomic field cannot be
 written non-atomically")` before any centring kernel runs. The same holds for
 `export_brm_method` on such a model.
 
-Bindings were checked with BlackJAX 1.7.1 and JAX 0.12.0.1. The incremental
+Bindings were checked with BlackJAX 1.7.1 and JAX 0.12.0.1. The lower-level incremental
 BlackJAX adapter uses the public `window_adaptation.base` interface, which
 BlackJAX has deprecated; migrating it requires a replacement incremental API.
 

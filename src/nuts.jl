@@ -204,6 +204,10 @@
 
     begin_transition!() = begin
         momentum0, tree_key = momentum_and_tree(key, point.position, inverse_mass)
+        seed_tree!()
+    end
+
+    seed_tree!() = begin
         point.momentum = momentum0
         energy0 = point.energy
         copy!!(left, point)

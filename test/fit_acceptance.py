@@ -16,6 +16,7 @@ sys.path[:0] = [str(ROOT / "python")]
 import numpy as np
 import treebars as tb
 from rkm_fits import fit_ledger
+from rkm_storage import Store
 
 parser = argparse.ArgumentParser()
 parser.add_argument("output", type=Path)
@@ -61,16 +62,16 @@ def compare(name):
     right_dir, right = manifest(name)
     assert left["complete"] and right["complete"]
     assert len(left["compilations"]) == 1 and len(right["compilations"]) == 2
-    assert all(set(c["graph_sha256"]) == {"initialize", "round", "judge"} and not c["reused"]
-               for c in right["compilations"])
+    assert all(c["graph_sha256"]["round"] and not c["reused"] for c in right["compilations"])
+    assert "lane_state" not in left and "lane_state" not in right
+    assert left["rounds"] == right["rounds"] and len(right["resumed_at_rounds"]) == 1
     assert left["ids"] == right["ids"] and left["fits"] == right["fits"], name
-    assert left["checkpoint"]["schema"] == right["checkpoint"]["schema"], name
-    with np.load(left_dir / left["checkpoint"]["block"]["file"], allow_pickle=False) as a:
-        with np.load(right_dir / right["checkpoint"]["block"]["file"], allow_pickle=False) as b:
-            assert a.files == b.files
-            for leaf in a.files:
-                np.testing.assert_array_equal(a[leaf], b[leaf], err_msg=f"{name}: {leaf}")
+    assert left["lanes"] == right["lanes"] == 5
+    left_store, right_store = Store(left_dir), Store(right_dir)
+    steps = []
     for fit in right["fits"].values():
+        assert len({o["step_size"] for o in fit["outcomes"]}) == 1
+        steps.append(fit["outcomes"][0]["step_size"])
         diagnostics = fit["diagnostics"]
         assert diagnostics["finite"] and diagnostics["status"] in ("ok", "disagree", "unavailable")
         if diagnostics["max_rhat"] is not None:
@@ -78,11 +79,15 @@ def compare(name):
         assert len(fit["outcomes"]) == 4
         epoch_counts = [dict() for _ in range(4)]
         for reference in fit["traces"]:
-            with np.load(right_dir / reference["file"], allow_pickle=False) as block:
-                for c, n in enumerate(block["count"]):
-                    if n:
-                        epoch = int(block["epoch"][c])
-                        epoch_counts[c][epoch] = epoch_counts[c].get(epoch, 0) + int(n)
+            block = right_store.read_arrays(reference)
+            original = left_store.read_arrays(reference)
+            assert block.keys() == original.keys()
+            for field in block:
+                np.testing.assert_array_equal(block[field], original[field], err_msg=field)
+            for c, n in enumerate(block["count"]):
+                if n:
+                    epoch = int(block["epoch"][c])
+                    epoch_counts[c][epoch] = epoch_counts[c].get(epoch, 0) + int(n)
         for c, outcome in enumerate(fit["outcomes"]):
             assert sorted(epoch_counts[c]) == outcome["epochs_recorded"]
             assert epoch_counts[c].get(outcome["restarts"], 0) == outcome["retained_draws"]
@@ -90,6 +95,7 @@ def compare(name):
             assert sum(epoch_counts[c].values()) > 0  # Includes invalidated/excluded epochs.
         if args.kind == "fixed_dense":
             assert all(o["retained_draws"] == 35 and o["status"] == "admitted" for o in fit["outcomes"])
+    assert steps[0] != steps[1], "the two fits must tune independently"
     print("exact restart and all-chain trace match", name, flush=True)
 
 
@@ -98,15 +104,14 @@ def check_pause(name, *, sampling):
     assert not saved["complete"], f"{name}: interruption must precede completion"
     # A hard stop leaves the root ledger pending; its reader reports the partial batch.
     assert all(a["status"] == "interrupted" for a in fit_ledger(args.output / name)["attempts"].values())
-    for fit in saved["fits"].values():
-        counts = np.zeros(4, dtype=np.int64)
-        for reference in fit["traces"]:
-            with np.load(directory / reference["file"], allow_pickle=False) as block:
-                counts += block["count"]
-        if sampling:
-            assert np.all((counts > 0) & (counts < 35)), (name, counts)
-        else:
-            assert np.all(counts == 0), (name, counts)
+    state = saved["lane_state"]
+    assert state["rounds"] > 0
+    counts = np.zeros((2, 4), dtype=np.int64)
+    for i, traces in enumerate(state["traces"].values()):
+        for reference in traces:
+            counts[i] += Store(directory).read_arrays(reference)["count"]
+    assert bool(np.any(counts)) == sampling, (name, counts)
+    assert np.all(counts < 35) and np.any(counts == 0), (name, counts)
 
 
 with tb.with_progress("state", description=f"RKM restart acceptance: {args.kind} {args.dtype}",
@@ -116,7 +121,7 @@ with tb.with_progress("state", description=f"RKM restart acceptance: {args.kind}
     check_pause("warm", sampling=False)
     worker("warm", "--resume", "--reverse")
     compare("warm")
-    worker("sampling", "--stop-round", "3", expected=75)
+    worker("sampling", "--stop-sampling", expected=75)
     check_pause("sampling", sampling=True)
     worker("sampling", "--resume")
     compare("sampling")
@@ -124,17 +129,16 @@ with tb.with_progress("state", description=f"RKM restart acceptance: {args.kind}
     worker("last-round", "--resume")
     compare("last-round")
     if args.extended:
-        worker("tail", "--stop-round", "3", "--before-commit", expected=75)
+        worker("tail", "--stop-sampling", "--before-commit", expected=75)
         worker("tail", "--resume")
         compare("tail")
         if args.kind == "fixed_dense":
-            worker("tuned", "--stop-round", "2", expected=75)
             worker("tuned", script="check_fixed_baseline.py")
         # A changed count cannot silently extend/reinterpret an exact resume.
         worker("whole", "--resume", "--draws", "36", expected=1)
         errors = list((args.output / "whole").glob("error-*.json"))
         assert any("identity mismatch" in json.loads(e.read_text())["message"] for e in errors)
     (args.output / "passed.json").write_text(json.dumps(dict(kind=args.kind, dtype=args.dtype,
-        extended=args.extended, checks="fresh process, all carry leaves, all traces, reordered jobs",
+        extended=args.extended, checks="fresh process, queued lanes, all traces, reordered jobs",
         records=records), indent=2))
 print("Fresh-process acceptance passed", args.kind, args.dtype, flush=True)

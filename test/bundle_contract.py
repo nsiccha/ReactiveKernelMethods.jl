@@ -37,8 +37,7 @@ log_likelihood = log_jacobian = log_prior
 
 class BundleContract(unittest.TestCase):
     def test_export_loading_identity_and_preparation(self):
-        for kind, centered in (("fixed_dense", False), ("centering", True),
-                               ("warmuphmc", False), ("warmuphmc", True)):
+        for kind, centered in (("fixed_dense", False), ("warmuphmc", False), ("warmuphmc", True)):
             for dtype in ("float32", "float64"):
                 with self.subTest(kind=kind, centered=centered, dtype=dtype), TemporaryDirectory() as tmp:
                     path = Path(tmp)
@@ -47,7 +46,7 @@ class BundleContract(unittest.TestCase):
                         segment_length=5, settings=dict(segment_evaluations=3, n_draws=5))
                     (path / "export.json").write_text(json.dumps(metadata))
                     (path / "model.py").write_text(MODEL)
-                    (path / "method.py").write_text("QUANTITIES = ('trace_count',)\n")
+                    (path / "method.py").write_text("QUANTITIES = ('trace_count',)\nSYNC_WHEN = 0\n")
                     if centered:
                         (path / "centering.py").write_text(
                             "def map(q, control):\n    return q, 0\n\ndef inverse(q, control):\n    return q\n")
@@ -102,14 +101,13 @@ class BundleContract(unittest.TestCase):
                             load()
 
     def test_export_bundle_requires_a_kind(self):
-        # No kind is chosen for the caller: "centering" runs fixed windows of
-        # transitions, which is not WarmupHMC's warm-up (todo 06b9old). The
-        # refusal comes before the export is read.
         with TemporaryDirectory() as tmp:
-            with self.assertRaisesRegex(ValueError, r'^choose kind="centering" .* run a WarmupHMCBundle$'):
+            with self.assertRaisesRegex(ValueError, r'^choose kind="fixed_dense" .* run a WarmupHMCBundle$'):
                 ExportBundle(tmp)
-            with self.assertRaisesRegex(ValueError, r"^unknown exported method kind 'warmuphmc'; choose"):
+            with self.assertRaisesRegex(ValueError, r"^unknown exported method kind 'warmuphmc'. Please choose"):
                 ExportBundle(tmp, kind="warmuphmc")
+            with self.assertRaisesRegex(ValueError, "retired.*kind=:warmuphmc.*centering=:adapt.*WarmupHMCBundle"):
+                ExportBundle(tmp, kind="centering")
 
 
 if __name__ == "__main__":

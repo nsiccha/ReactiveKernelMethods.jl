@@ -21,9 +21,9 @@ import jax.numpy as jnp
 import numpy as np
 import treebars as tb
 from rkm_bundle import ExportBundle, FitJob
-from rkm_fits import admitted_draws, run_fits, sample_fits, finalize_fit_diagnostics, fit_key, fit_ledger, fingerprint, _compiled, _stack
+from rkm_fits import admitted_draws, run_fits, sample_fits, finalize_fit_diagnostics, fit_key, fit_ledger, fingerprint
 from rkm_storage import Store, output_lock
-from rkm_blackjax import make_adaptive_nuts
+from rkm_lanes import LaneExecutables
 
 parser = argparse.ArgumentParser()
 parser.add_argument("output", type=Path)
@@ -33,10 +33,9 @@ args.output.mkdir(parents=True, exist_ok=False)
 inputs = dict(shift=np.zeros(3), scale=np.array([1.0, 2.0, 0.5]))
 
 
-def bundle(kind="fixed_dense", draws=5):
-    return ExportBundle(ROOT / "test/generated/orchestration" / f"{kind}-Float64",
-        kind=kind, chains=2, draws=draws, warmup=20, window_length=20,
-        max_windows=2, min_completed=2, variance_cond_target=50, max_tree_depth=3)
+def bundle(draws=5):
+    return ExportBundle(ROOT / "test/generated/orchestration" / "fixed_dense-Float64",
+        kind="fixed_dense", chains=2, draws=draws, warmup=20, max_tree_depth=3)
 
 
 def groups(path):
@@ -60,29 +59,47 @@ with tb.with_progress("state", description="RKM storage and allocation edges") a
                         assert np.asarray(jax.random.key_data(fit_key(91, i, c, p))).tobytes() == keys[i,c,p]
     tb.update_progress(progress, "Independent key domains and batch-order invariance")
 
-    memory = {}
-    for kind in ("fixed_dense", "centering"):
-        allocations = []
-        for draws in (35, 35000):
-            b = bundle(kind, draws)
-            job = FitJob("memory", deepcopy(inputs), 91)
-            prepared = b.prepare(job.inputs)
-            initial = b.initial_values(job)
-            timing = dict(compile=0., initialize=0.)
-            keys_array = jnp.stack([fit_key(job.seed, job.fit_id, c, "warmup") for c in range(b.chains)])
-            carry, _, _, _, allocation, _ = _compiled(b, 20,
-                _stack([prepared]), _stack([initial]), _stack([keys_array]),
-                _stack([keys_array]), timing)
-            shapes = [(list(x.shape), str(x.dtype)) for x in jax.tree.leaves(carry)]
-            allocations.append(dict(draws=draws, allocation=allocation, shapes=shapes, timing=timing))
-        assert allocations[0]["allocation"] == allocations[1]["allocation"], allocations
-        assert allocations[0]["shapes"] == allocations[1]["shapes"], allocations
-        memory[kind] = allocations
-        tb.update_progress(progress, f"{kind}: identical allocation at 35 and 35000 draws")
+    allocations = []
+    for draws in (35, 35000):
+        b = bundle(draws)
+        prepared = b.prepare(inputs)
+        stacked = jax.tree.map(lambda x: jnp.asarray(x)[None], prepared)
+        states = jax.vmap(lambda _: b.template(prepared, 20))(jnp.arange(b.chains))
+        compiled = LaneExecutables(b, 20).run.lower(stacked, jnp.zeros(b.chains, jnp.int32),
+                                                   states, jnp.asarray(20)).compile()
+        info = compiled.memory_analysis()
+        allocation = [info.argument_size_in_bytes, info.output_size_in_bytes,
+                      info.temp_size_in_bytes, info.alias_size_in_bytes]
+        shapes = [(list(x.shape), str(x.dtype)) for x in jax.tree.leaves(states)]
+        allocations.append(dict(draws=draws, allocation=allocation, shapes=shapes))
+    assert allocations[0]["allocation"] == allocations[1]["allocation"], allocations
+    assert allocations[0]["shapes"] == allocations[1]["shapes"], allocations
+    memory = {"fixed_dense": allocations}
+    tb.update_progress(progress, "Dense rounds have identical allocation at 35 and 35000 draws")
     if args.allocation_only:
         (args.output / "passed.json").write_text(json.dumps(dict(memory=memory), indent=2))
         print("Bounded compiled allocation passed on", jax.default_backend(), flush=True)
         sys.exit(0)
+
+    if jax.default_backend() == "cpu":
+        # One callback per vmapped model call. No refills here, so only
+        # initialization and one call per batched evaluation are allowed.
+        probe = ExportBundle(b.directory, kind="fixed_dense", warmup=40, draws=25,
+                             chains=4, max_tree_depth=5, segment_evaluations=23)
+        model_calls = []
+        log_density = probe.model.log_density
+        def counted(position, **prepared):
+            jax.debug.callback(lambda: model_calls.append(1))
+            return log_density(position, **prepared)
+        path = args.output / "evaluations"
+        with patch.object(probe.model, "log_density", counted):
+            run_fits(probe, [FitJob("target", inputs, 7001)], path, batch_size=1, lanes=4, segment_draws=25)
+            jax.effects_barrier()
+        manifest = groups(path)[0].manifest()
+        reports = manifest["fits"]["target"]["outcomes"]
+        assert len(model_calls) == 1 + manifest["rounds"] * probe.segment_evaluations
+        assert all(o["transitions"] >= 65 and o["windows"] == 1 for o in reports)
+        assert any(o["transitions"] > 65 for o in reports)
 
     # Later batches of the same shapes reuse the first batch's executables and
     # match an independent compilation in every stored leaf, valid or not.
@@ -93,19 +110,25 @@ with tb.with_progress("state", description="RKM storage and allocation edges") a
     def committed(path, ids):
         store = next(s for s in groups(path) if s.manifest()["ids"] == ids)
         saved = store.manifest()
-        blocks = [saved["checkpoint"]["block"]] + [t for i in ids for t in saved["fits"][i]["traces"]]
+        blocks = [t for i in ids for t in saved["fits"][i]["traces"]]
         return saved, [store.read_arrays(reference) for reference in blocks]
+
+    with np.testing.assert_raises_regex(ValueError, "at least 2"):
+        run_fits(shared, four, args.output / "too-few", batch_size=2, segment_draws=20, lanes=1)
+    too_wide = ExportBundle(shared.directory, kind="fixed_dense", chains=2, segment_evaluations=21)
+    with np.testing.assert_raises_regex(ValueError, "segment_draws >= segment_evaluations"):
+        run_fits(too_wide, four, args.output / "small-buffer", batch_size=2, segment_draws=20)
 
     path = args.output / "shared-compilation"
     result = run_fits(shared, four, path, batch_size=2, segment_draws=20)
     assert len(shared.executables) == 1
     (first, _), (second, reused_arrays) = committed(path, ["a", "b"]), committed(path, ["c", "d"])
-    assert [m["compilations"] for m in (first, second)] == [
-        [dict(graph_sha256=first["compilations"][0]["graph_sha256"], reused=r)] for r in (False, True)]
-    assert second["timing"]["compile"] == 0 < first["timing"]["compile"]
+    assert not first["reused"] and second["reused"]
+    assert second["compilations"] == [dict(first["compilations"][0], reused=True)]
+    assert first["allocation"] == second["allocation"]
     run_fits(bundle(), four[2:], args.output / "independent-compilation", batch_size=2, segment_draws=20)
     independent, fresh_arrays = committed(args.output / "independent-compilation", ["c", "d"])
-    assert not independent["compilations"][0]["reused"]
+    assert not independent["reused"]
     assert independent["fits"].keys() == second["fits"].keys() and len(fresh_arrays) == len(reused_arrays)
     for fit_id in second["fits"]:
         assert independent["fits"][fit_id]["outcomes"] == second["fits"][fit_id]["outcomes"]
@@ -133,7 +156,7 @@ with tb.with_progress("state", description="RKM storage and allocation edges") a
         Store(staged).commit(dict(sampled, attempts={
             i: dict(status="pending", group=a["group"]) for i, a in sampled["attempts"].items()}))
         assert fit_ledger(staged) == sampled
-        with patch("rkm_fits._run_group", side_effect=AssertionError("sampled batch was rerun")):
+        with patch("rkm_fits._run_group_lanes", side_effect=AssertionError("sampled batch was rerun")):
             assert sample_fits(shared, four, staged, batch_size=2, segment_draws=20, resume=True) == sampled
     with output_lock(staged), np.testing.assert_raises_regex(RuntimeError, "another writer"):
         finalize_fit_diagnostics(staged)
@@ -157,7 +180,7 @@ with tb.with_progress("state", description="RKM storage and allocation edges") a
     assert [partial[i]["status"] for i in "abcd"] == ["complete", "complete", "sampled", "sampled"]
     first_path = staged / partial["a"]["group"] / "manifest.json"
     first_bytes = first_path.read_bytes()
-    with patch("rkm_fits._run_group", side_effect=AssertionError("sampled batch was rerun")):
+    with patch("rkm_fits._run_group_lanes", side_effect=AssertionError("sampled batch was rerun")):
         finished = run_fits(shared, four, staged, batch_size=2, segment_draws=20, resume=True)
     assert first_path.read_bytes() == first_bytes and finished == result
     with patch("rkm_fits.diagnose_retained", side_effect=AssertionError("repeated diagnostics")):
@@ -205,25 +228,16 @@ with tb.with_progress("state", description="RKM storage and allocation edges") a
             assert sum(int(np.sum(store.read_arrays(t)["count"])) for t in fit["traces"]) == 10
     tb.update_progress(progress, "Invalid and nonfinite attempts retained beside a successful fit")
 
-    # The opaque test binding flags every sampling transition as divergent.
-    # Admission remains entirely in the emitted centring method.
-    excluded = bundle("centering", draws=5)
-    excluded.settings["variance_cond_target"] = 1e6
-    def excluded_binding(prepared):
-        def factory(control):
-            def density(q):
-                position, jacobian = excluded.maps.map(q, control)
-                return excluded.model.log_density(position, **prepared) + jacobian
-            return density
-        bindings = make_adaptive_nuts(factory, window_length=20, max_tree_depth=3)
-        step = bindings["sampler_step"]
-        def marked(*args):
-            result = step(*args)
-            return (*result[:-1], jnp.logical_or(result[-1], ~args[3]))
-        return excluded.module.bind(**dict(bindings, sampler_step=marked))
-    excluded.bind = excluded_binding
+    # Inject a rejecting admission rule to exercise the runner's failure
+    # path without changing the production dense all-chain policy.
+    excluded = bundle()
+    admit = excluded.module.admit
+    def reject(summaries, verdicts, settle, thresholds):
+        verdicts, count, active = admit(summaries, verdicts, settle, thresholds)
+        return verdicts.at[:, 0].set(3), jnp.zeros_like(count), active
     path = args.output / "all-excluded"
-    sampled = sample_fits(excluded, jobs[:1], path, batch_size=1, segment_draws=20)
+    with patch.object(excluded.module, "admit", reject):
+        sampled = sample_fits(excluded, jobs[:1], path, batch_size=1, segment_draws=20)
     assert sampled["attempts"]["good"]["status"] == "sampled"
     assert sampled["attempts"]["good"]["quorum"] == {"admitted": 0, "required": 2}
     result = finalize_fit_diagnostics(path)
@@ -231,7 +245,6 @@ with tb.with_progress("state", description="RKM storage and allocation edges") a
     assert attempt["status"] == "quorum_failed" and attempt["quorum"] == sampled["attempts"]["good"]["quorum"]
     with np.testing.assert_raises_regex(ValueError, "admitted 0 of 2 required"):
         admitted_draws(path, "good")
-    assert result["selection_warning"]
     store = groups(path)[0]
     fit = store.manifest()["fits"]["good"]
     assert fit["diagnostics"]["status"] == "unavailable" and not fit["diagnostics"]["admitted_chains"]
@@ -248,7 +261,7 @@ with tb.with_progress("state", description="RKM storage and allocation edges") a
         assert fit_ledger(path) == result
         assert Store(path).manifest() == legacy
         assert finalize_fit_diagnostics(path) == result and Store(path).manifest() == result
-    with patch("rkm_fits._run_group", side_effect=AssertionError("reran a terminal fit")):
+    with patch("rkm_fits._run_group_lanes", side_effect=AssertionError("reran a terminal fit")):
         assert run_fits(excluded, jobs[:1], path, batch_size=1, segment_draws=20, resume=True) == result
 
     # A diagnostic exception remains a visible outcome, without retrying a fit.
@@ -298,7 +311,7 @@ with tb.with_progress("state", description="RKM storage and allocation edges") a
     assert result["attempts"]["bad-parent"]["status"] == "invalid"
     assert result["attempts"]["warm"]["status"] == "complete"
     store = groups(args.output / "changed-target")[0]
-    assert all(o["transitions"] == 25 and o["retained_draws"] == 5
+    assert all(o["transitions"] >= 25 and o["retained_draws"] == 5
                for o in store.manifest()["fits"]["warm"]["outcomes"])
     # A cold fit may override per-chain positions and step sizes without a
     # parent; dispersed starts and a smaller first step are consumer policy.
