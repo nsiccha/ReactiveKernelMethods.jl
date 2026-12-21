@@ -485,8 +485,98 @@ function check_narrow_geometry()
     end
 end
 
+# Compare padded, compact plans with BRM's full-coordinate scratch, including
+# an owner with no states, a shared state and scores from neighbours' terms.
+function check_field_scores()
+    ext = Base.get_extension(RKM, :ReactiveKernelMethodsBRMPythonCallExt)
+    py = ext._jax_runtime()
+    inp(x) = ext._input(py.np, x)
+    mat(y) = pyconvert(Matrix{Float64}, py.np.asarray(y))
+    # prepare_data addresses nested record fields positionally. Two
+    # equal-length records still have to form a vector of objects.
+    support = BRM.brm_gmrf_footprint_support([0., 1.], [1., 0.], [0., 1.], [1, 1], 1)
+    column = inp([support, support])
+    @test pyconvert(Tuple, column.shape) == (2,)
+    geometry = findfirst(==(:geometry), fieldnames(typeof(support))) - 1
+    width = findfirst(==(:ncoordinates), fieldnames(typeof(support.geometry))) - 1
+    @test pyconvert(Int, column[1][geometry][width]) == support.geometry.ncoordinates
+    mktempdir() do dir
+        path = joinpath(dir, "fields.py")
+        write(path, jax_kernels(RKM._svi_field_kernels(BRM._rk_svi_kernels())), """
+import jax
+import jax.numpy as jnp
+from rkm_svi_fields import _law, _readers, piece
+
+def build(k):
+    def evaluate(x, field, g, plan):
+        law, valid = _law(k, field, g, jnp.arange(field["geometry"]["active"].shape[0]))
+        L, jac, multiplier, _, patterns = law
+        value, own, total, lengths, dL = piece(k, L, patterns, plan, x)
+        dlkj = 0. if jac is None else k.field_law_gradient(jac, dL)[0]
+        return value, own, total, lengths * multiplier, dL, dlkj, valid
+    return jax.jit(evaluate)
+
+def narrow(k):
+    b = {"labels": jnp.array([2, 1])}
+    state = (None,) * 7 + (jnp.zeros((1, 2)), jnp.array([[-20., 0.]]), jnp.ones((1, 1, 2)))
+    row = {"index": jnp.array([0, -1]), "noise": jnp.zeros((2, 2))}
+    return _readers(k, [b], [(state, (), ())], [row], None, None)[1]
+""")
+        mod = py.modules.load_module(path)
+        evaluate = mod.build(mod)
+        for channels in 1:2
+            f = BRM._brm_vecchia_footprint([0.,1.,0.,1.,2.], [1.,2.,1.,2.,1.],
+                [0.,0.,2.,2.,2.], channels; neighbors=3)
+            owners = [1,0,2,1,2]
+            plans = BRM._brm_vecchia_local_plans(f, owners, 3)
+            owner = repeat(owners; inner=channels)
+            slot = [count(==(o), owner[1:j]) for (j,o) in enumerate(owner)]
+            factor(v) = BRM._svi_lkj_constrain([v], 2)
+            L = channels == 1 ? ones(1,1) : factor(0.3)
+            x = sin.(1.0:f.ncoordinates)
+            geo = [BRM._brm_svi_field_pattern(f, p; parents=f.max_items+1)
+                for p in 1:(length(f.pattern_ptr)-1)]
+            field = (; geometry=ext._svi_field_stack(geo), known=channels == 1 ? L : nothing,
+                channels=collect(1:channels), places=[2], spatial=(; known=NaN, floor=0.1, place=0),
+                temporal=(; known=NaN, floor=0., place=1))
+            for i in 0:3
+                a = BRM._brm_svi_field_bucket((; f, plans, owner, slot), i;
+                    states=6, parents=f.max_items+1, terms=6)
+                plan = (; state=a.state.-1, parent=a.parent.-1, a.parent_mask,
+                    pattern=a.pattern.-1, a.active, a.owned)
+                data = reshape(x, channels, :)[:,a.ids]
+                value, own, total, lengths, dL, dlkj, valid = evaluate(inp(data), inp(field),
+                    inp([log(2.6), log(1.4), 0.3]), inp(plan))
+                work = BRM._BRMVecchiaLocalWork(f)
+                p = plans[i+1]
+                native = BRM._brm_vecchia_local!(work, p, f, x, 2.7, 1.4, L)
+                @test pyconvert(Bool, valid.item())
+                @test pyconvert(Float64, value.item()) ≈ native.value atol=2e-10
+                @test pyconvert(Vector{Float64}, py.np.asarray(lengths)) ≈
+                    [2.6 * native.spatial_length, 1.4 * native.temporal_length] atol=2e-10
+                @test mat(dL) ≈ native.L atol=2e-10
+                if channels == 2
+                    slope = (factor(0.3+1e-5) - factor(0.3-1e-5)) / 2e-5
+                    @test pyconvert(Float64, dlkj.item()) ≈ dot(native.L, slope) atol=2e-9
+                end
+                @test mat(own)[:,a.state_mask] ≈ reshape(work.gown, channels, :)[:,p.states] atol=2e-10
+                @test mat(total)[:,a.state_mask] ≈ reshape(work.gall, channels, :)[:,p.states] atol=2e-10
+            end
+        end
+        # A structured reader can need QR even when the batch visits only unit 1.
+        reader = pyconvert(Int, mod.narrow(mod).item())
+        @test reader == 2
+        flags = pytuple((py.np.asarray([false]), pytuple(()), py.np.asarray([reader])))
+        @test_throws "the factor of unit 2" ext._svi_require_geometry(py, flags,
+            (; iteration=5), [(; batch=(; indices=[1]))], 1, true)
+    end
+end
+
 pyimport("jax").config.update("jax_enable_x64", true)
 @testset "BRM Gaussian station iteration" begin
+    @testset "packed field scores" begin
+        check_field_scores()
+    end
     @testset "sparse reader sites" begin
         check_site_order()
         check(BRM.MeanFieldGlobal(), :orthogonal; sites=true)

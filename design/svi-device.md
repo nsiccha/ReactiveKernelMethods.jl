@@ -118,7 +118,9 @@ separate no-op case.
   - each iteration's `batch` (`indices`, `multiplicities`, `weights`; uniform
     without replacement, or work sampling with merged duplicates);
   - `epsilon` (D) and `eta` (r);
-  - `units` (raw normals for an orthogonal dense design, or a vector for a pair)
+  - `field` (the ordered union of external readers and their normals for
+    the shared states and selected units, when fields are packed),
+  - `units` (raw normals for an orthogonal dense design, or a vector for a pair),
   - `reoptimization` (all additional designs for each eligible unit, even
     when the device rejects an early trial).
 
@@ -132,8 +134,23 @@ separate no-op case.
   gradients and the ELBO use the original evaluation. Masked slots take
   no trials. Structured and empty units consume no extra designs.
 
-  Field draws and sweeps, streaming with `field_states=:units`, collapsed
-  sparse globals and legacy in-place re-optimization require the native runner.
+  For `field_states=:units`, the JAX export includes only the selected
+  partition events. BRM's Vecchia conditionals replace the joint field prior.
+  The host groups compact plans by padded term, state and pattern counts.
+  For each field the device solves each selected geometry once at the global
+  draw. It draws the readers from their pre-update factors, including linear
+  coupling. Each selected owner substitutes its own design and reuses the
+  other draws for both signs and every Newton trial. Only owned terms enter
+  the ELBO and global derivatives. Local derivatives also include terms
+  in other units that use the selected unit as a parent. Shared states
+  belong to owner zero. No unit needs a copy of the full field.
+
+  In a new window on the fitted support, `field_geometry` preserves the
+  layout while `fields` is empty. Export only the retained events and apply
+  the carried Gaussian. The field prior contributes no additional terms.
+
+  Learned field sweeps, collapsed sparse globals and legacy in-place
+  re-optimization require the native runner.
 
   Ordinary reader sites use one flat precision and pull array per fit,
   indexed by the original units' entry offsets. A visit uses the reader's
@@ -158,7 +175,9 @@ separate no-op case.
 - `test/brm_svi_iteration.jl` feeds the same batches and draws to native BRM,
   the resolved Julia method, compiled Julia and emitted JAX. It covers both
   global families, dense and structured stations, zero-dimensional stations,
-  full and partial coupled rows, histories and polishing averages.
+  full and partial coupled rows, histories and polishing averages. The field
+  tests check padded plans, channel factors and both sets of state scores
+  against BRM's native calculation.
 - `test/brm_gpu_svi.jl` compares native and public CUDA checkpoints at each
   Julia callback after resuming a CPU fit. `test/brm_gpu_fixed_hyper.jl`
   compares the density of each retained draw against native BRM for projected

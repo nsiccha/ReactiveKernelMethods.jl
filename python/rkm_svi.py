@@ -254,8 +254,8 @@ def bind(model, method, raw, owners, point, global_indices, unit_indices, metada
         bound.update(rows=jnp.asarray(coupling["rows"]), columns=jnp.asarray(coupling["columns"]),
                      trust=jnp.asarray(coupling["trust"]))
 
-    def build(bound):
-        return _build(model, method, bound, metadata, coupling, kernels, structured, partial)
+    def build(bound, field=None):
+        return _build(model, method, bound, metadata, coupling, kernels, structured, partial, field)
     if partial:
         return build, bound
 
@@ -264,7 +264,7 @@ def bind(model, method, raw, owners, point, global_indices, unit_indices, metada
     return Block(jax.jit(block, static_argnames=("history", "polish"), compiler_options=compiler_options()), bound)
 
 
-def _build(model, method, bound, metadata, coupling, kernels, structured, partial):
+def _build(model, method, bound, metadata, coupling, kernels, structured, partial, field):
     # Called while a block is traced: `bound` holds that block's arguments, so
     # the densities and updates below read the data as inputs.
     partition, base, gx, ux, labels = (bound[k] for k in ("partition", "base", "gx", "ux", "labels"))
@@ -301,6 +301,24 @@ def _build(model, method, bound, metadata, coupling, kernels, structured, partia
         return value
 
     per_draw = jax.value_and_grad(unit_density, argnums=(1, 0, 3))
+
+    if field is not None:
+        from rkm_svi_fields import contribution
+        frame, group, fk = field
+        base_global, base_draw = global_vg, per_draw
+
+        def global_vg(g):
+            value, gg = base_global(g)
+            part, shared, _ = contribution(fk, frame, None, 0, 0, g, jnp.empty(0))
+            return value + part, gg + shared
+
+        # Packed field coordinates are unchanged by non-field centering.
+        # The baseline below deliberately excludes the noisy field term.
+        def per_draw(g, z, label, logits):
+            value, (local, shared, control) = base_draw(g, z, label, logits)
+            part, gg, gz = contribution(fk, frame, group, label - 1, labels[label - 1], g, z)
+            return value + part, (local + gz, shared + gg, control)
+
     per_station = jax.vmap(per_draw, (None, 1, None, None), out_axes=-1)
 
     def station_terms(g, points, batch, logits=None):
@@ -512,22 +530,21 @@ def _visit_sites(kernels, layout, state, inputs, globals_, epsilon, eta, gradien
     return jax.lax.fori_loop(0, batch.size, reader, state)
 
 
-def bind_buckets(step, buckets, kernels, *, sites=None):
+def bind_buckets(step, buckets, kernels, *, sites=None, fields=None, field_kernels=None):
     """Scan shape-specialized unit updates, reducing their contributions in batch order.
 
     Each bucket is the builder and device values a partial `bind` returned.
     """
     builders = [b[0] for b in buckets]
-    bound = (tuple(b[1] for b in buckets), jax.device_put(sites))
+    bound = (tuple(b[1] for b in buckets), jax.device_put(sites), jax.device_put(fields))
 
     def block(bound, carry, draws, settings, *, history, polish):
-        buckets, layout = bound
-        built = [build(values) for build, values in zip(builders, buckets)]
-        methods = [b[0] for b in built]
-        shared = step.bind(global_term=built[0][1]).transition
+        buckets, layout, fields = bound
 
         def one(carry, rows):
             states, entropy_sum, *site_state = carry
+            if fields is not None:
+                rows, field_inputs = rows
             if layout is not None:
                 rows, site_inputs = rows
             global_old = states[0][0][:7]
@@ -536,6 +553,16 @@ def bind_buckets(step, buckets, kernels, *, sites=None):
             epsilon, eta = rows[0][3:5]
             rate, rank_step, count = rows[0][6], rows[0][8], rows[0][-1]
             whiten, _, sd_bound, beta1, beta2, clip, _, _ = settings
+            field_valid = jnp.array(True)
+            if fields is not None:
+                from rkm_svi_fields import prepare
+                draw = field_kernels.global_draw(*global_old[:3], epsilon, eta)
+                frame, field_valid, reader = prepare(field_kernels, fields, buckets, states,
+                                                     field_inputs, draw, epsilon, eta)
+            built = [build(values, None if fields is None else (frame, i, field_kernels))
+                     for i, (build, values) in enumerate(zip(builders, buckets))]
+            methods = [b[0] for b in built]
+            shared = step.bind(global_term=built[0][1]).transition
             visited = []
             values = []
             gradients = []
@@ -592,8 +619,10 @@ def bind_buckets(step, buckets, kernels, *, sites=None):
                 # A bucket with no visit reports nothing, so the shared global
                 # factor is tested here, on the state every bucket read.
                 narrow = (kernels.narrow_geometry(global_old[1], global_old[2]), tuple(narrow_units))
+                if fields is not None:
+                    narrow += (reader,)
             return (tuple(combined), entropy_sum, *site_state), (
-                elbo, history_out, finite & jnp.all(jnp.stack(valid)), narrow)
+                elbo, history_out, field_valid & finite & jnp.all(jnp.stack(valid)), narrow)
         return jax.lax.scan(one, carry, draws)
 
     return Block(jax.jit(block, static_argnames=("history", "polish"), compiler_options=compiler_options()), bound)
