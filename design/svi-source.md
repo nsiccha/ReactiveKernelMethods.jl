@@ -167,6 +167,17 @@ Every derivative in the three files is first order.
    every other equation of the step, and the text calls them (decision
    `1tnj3nf` of the terms lane, 22 December; the work is todo `18zderv` on
    BRM's queue). RKM's text holds no authored derivative.
+
+   BRM 0.3.146 is that work (read by the terms lane on 22 December, before
+   it landed in BRM): `carried_density(point, coupled, prior)` has the value
+   of the Python step for step and the two slopes of the Python's rule, in
+   reverse mode, which is the only mode the station density is
+   differentiated in. Its `prior` is the arrays of one unit, so the text
+   reads them out per station. BRM sets the shifted rows where the Python
+   adds at them; the two agree while the coupled rows of a unit are
+   distinct, which the host guarantees today (`_svi_carried` pads nothing).
+   `_brm_svi_spectral_slope` is always 1, because the floored scale is
+   `e^F + s`; it is not a term of the text.
 3. **The model is a target.** Its densities enter the method as bindings that
    supply value and gradient, as the target of HMC does. The reverse
    derivative of need A uses that gradient.
@@ -235,7 +246,22 @@ Every derivative in the three files is first order.
    | A write at a vector of indices (`point[entries] = values`, `point[entries] -= shift`) | `_placed` | station-updates |
    | A comprehension inside an update | that lane's own, from its filing of need D | terms |
    | Pure methods of a kernel | that lane's own, from its filing | terms |
+   | A binding that returns a record | that lane's own | fields |
+   | A binding passed on to a pure kernel | that lane's own | fields |
+   | A write to a slice whose right-hand side is computed in the same statement (`mean[:, g] += (value[:, k] .- mean[:, g]) ./ count[g]`) | `_group_means` | fields |
    | A loop over a list of parts that is fixed when the method is built | `ensemble` | svi-source |
+
+   The comprehension is written against today's `MappedKernel`: one call of
+   a kernel mapped over the last axis, with whole values or last-axis slices
+   as inputs. Two things follow for the text. A map over two axes is not a
+   front-end change (`MappedKernel` holds a `PureKernel`), so the stations
+   stay the loop whose slots may run together and only the design points of
+   one station are a comprehension. And the mapped kernel cannot be a
+   derived kernel until ReactiveKernels returns the derivative as a kernel
+   with named results; the station terms wait for that. The loop over a
+   list of parts is written on ReactiveKernelMethods:math-authoring's
+   bundle once it has landed, because the bundle already holds a state
+   inside another state.
 
    Need J (a binding that supplies its own slope) is not ours: the
    declaration is ReactiveKernelMethods:math-authoring's and the derivative
@@ -297,6 +323,17 @@ Every derivative in the three files is first order.
     gradient on the tiny fixture leaves the bits of every state value
     unchanged and reports the term. The branch costs GPU time once per
     iteration; it is measured with that piece.
+15. **The drivers map and compile through one helper.** RKM's drivers map
+    over chains and compile every generated function through
+    `python/rkm_checks.py`, and a test fails on any other `jax.vmap` or
+    `jax.jit` under `python/` (ReactiveKernelMethods:jax-checks, 22
+    December). `rkm_svi.py`, `rkm_svi_fields.py` and `rkm_svi_sweep.py` are
+    its stated exception while this port rewrites them. When the rewritten
+    drivers land, their map and compile sites go through that helper and the
+    three names leave the exception list in `test/jax_checks.py`. The SVI
+    exports stay on `runtime_checks = :raise`. A mapped SVI branch that runs
+    a checked call is named on the port's todo: it is the case the helper
+    exists for.
 
 ## 5. Order
 
@@ -331,4 +368,9 @@ file once it has landed.
   kernel graph and in JAX to 1e-12 (BRM `test/nlme_svi_device_kernels.jl`
   lines 341–371).
 - The hand-written Python of the piece is deleted in the same commit.
+- `test/brm_svi_iteration.jl` needs no GPU. With CPU JAX its 3,428 checks
+  take about 23 minutes of one CPU. With `RKM_SVI_STATE_BITS` naming a file
+  it appends one digest per result (803 lines); the file written on the
+  tree before a piece is the reference for the tree after it. A piece that
+  changes no arithmetic leaves every line equal.
 - One throughput measurement on one GPU.
