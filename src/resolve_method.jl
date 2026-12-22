@@ -9,8 +9,11 @@ struct _PathDependentRead <: Exception
     quantity::Symbol
     join::_ValidityJoin
     supply::Bool               # raised while choosing between two producers
+    certain::Bool              # every path from the join to the read performs it
 end
-_PathDependentRead(quantity, join) = _PathDependentRead(quantity, join, false)
+_PathDependentRead(quantity, join, supply=false) = _PathDependentRead(quantity, join, supply, true)
+# The same read, seen from outside a region that does not always run.
+_sometimes(err::_PathDependentRead) = _PathDependentRead(err.quantity, err.join, err.supply, false)
 
 # A pure field can be recomputed across an otherwise unresolved loop join
 # only if every valid copy must have come from its recipe.
@@ -132,7 +135,11 @@ function _demand!(s, name)
         # authoritative. Demand dependencies only on the stale arm.
         stale = _Schedule(s.resolution, _Facts(s.valid, nothing))
         stale.valid[i] = false
-        _demand!(stale, name)
+        try
+            _demand!(stale, name)
+        catch err
+            err isa _PathDependentRead ? throw(_sometimes(err)) : rethrow()
+        end
         push!(s.code, ResolvedIf(flag, ResolvedSequence(),
             ResolvedSequence(stale.code), ()))
         s.valid .= _join_facts(s.valid, stale.valid, _ValidityJoin("cached read of $name"))
@@ -313,8 +320,8 @@ function _schedule!(s, x::Choose, join)
         _set_facts!(s, _facts(arm))
         return
     end
-    yes = _schedule_block(s.resolution, _given(s, x.condition, true), x.yes, join.site * "/yes")
-    no = _schedule_block(s.resolution, _given(s, x.condition, false), x.no, join.site * "/no")
+    yes = _schedule_block(s.resolution, _given(s, x.condition, true), x.yes, join.site * "/yes", true)
+    no = _schedule_block(s.resolution, _given(s, x.condition, false), x.no, join.site * "/no", true)
     push!(s.code, ResolvedIf(x.condition, ResolvedSequence(yes.code), ResolvedSequence(no.code), ()))
     _set_facts!(s, _join_paths(yes, no, join))
 end
@@ -329,7 +336,7 @@ function _repeat_iteration(g, head, x, site)
         _publish_validity!(entry.valid, g.graph, index)
         _each_case(c -> _publish_validity!(c.valid, g.graph, index), entry)
     end
-    body = _schedule_block(g, entry, x.body, site * "/body")
+    body = _schedule_block(g, entry, x.body, site * "/body", true)
     if x.index !== nothing
         prefix = ResolvedInstruction[]
         _write_cache_flags!(prefix, g, (x.index,))
@@ -364,11 +371,11 @@ end
 function _schedule!(s, x::_SplitRepeat, join)
     loop = x.loop
     _demand!(s, loop.count)
-    empty = _schedule_block(s.resolution, _facts(s), x.empty, join.site * "/empty")
+    empty = _schedule_block(s.resolution, _facts(s), x.empty, join.site * "/empty", true)
     first = _repeat_iteration(s.resolution, _facts(s), loop, join.site * "/first")
     rest = _ValidityJoin(join.site * "/rest")
     body, exit = _repeat_steady(s.resolution, _facts(first), loop, rest)
-    finish = _schedule_block(s.resolution, exit, x.finish, join.site * "/finish")
+    finish = _schedule_block(s.resolution, exit, x.finish, join.site * "/finish", true)
     push!(s.code, ResolvedPeelRepeat(loop.count, loop.index, ResolvedSequence(first.code),
         body, (), ResolvedSequence(empty.code), ResolvedSequence(finish.code), ()))
     _set_facts!(s, _join_paths(empty, finish, join))
@@ -390,7 +397,7 @@ function _schedule!(s, x::While, join)
             _schedule_block(s.resolution, head, x.test, join.site * "/test")
         end
         _demand!(test, x.condition)
-        body = _schedule_block(s.resolution, _given(test, x.condition, true), x.body, join.site * "/body")
+        body = _schedule_block(s.resolution, _given(test, x.condition, true), x.body, join.site * "/body", true)
         wider = _widen(head, body, join)
         if _same_facts(wider, head)
             push!(s.code, ResolvedWhile(ResolvedSequence(test.code), x.condition,
@@ -418,10 +425,53 @@ _control_name(x) = string(nameof(typeof(x)))
 _control_name(::_SplitRepeat) = "Repeat"
 _control_name(::_ResidualWhile) = "While (remaining iterations)"
 
-# Start with one shared continuation. If an instruction actually demands a
-# differing fact, pull just the prefix through that instruction into both
-# arms, or peel a While. Replay is purely symbolic: no binding has been called.
-function _schedule_block(resolution, facts::_Facts, instruction, site)
+# Whether `x` can write `name` or a quantity that `name` is computed from.
+function _disturbs(graph, x, name)
+    written = Int[]
+    _each_write(n -> push!(written, graph.index[n]), x)
+    _each_copy((d, n) -> push!(written, graph.index[d]), x)
+    i = graph.index[name]
+    i in written || i in _dependent_indices(graph, written)
+end
+_each_write(f, x::_SplitRepeat) = foreach(i -> _each_write(f, i), (x.loop, x.empty, x.finish))
+_each_copy(f, x::_SplitRepeat) = foreach(i -> _each_copy(f, i), (x.loop, x.empty, x.finish))
+_each_write(f, x::_ResidualWhile) = _each_write(f, x.loop)
+_each_copy(f, x::_ResidualWhile) = _each_copy(f, x.loop)
+
+# A quantity is current on some paths out of `xs[at]` only, and every path
+# from there reads it before anything it is computed from changes. Compute it
+# where no path gains a computation and nothing has to be copied: once before
+# `xs[at]` if that instruction leaves its inputs alone, else at the end of each
+# path that lacks it. In the terms of lazy code motion the read is anticipated
+# on every path out of the join, so the insertion is safe. The first place is
+# the earliest and merges the two computations into one call site. The second
+# is the latest. Returns whether a place was found.
+function _compute_earlier!(xs, at, pc, graph, name)
+    origin = xs[at]
+    isnothing(graph.quantities[graph.index[name]].kernel) && return false
+    read = Materialize(name)
+    if !_disturbs(graph, origin, name)
+        insert!(xs, at, read)
+    elseif origin isa Choose
+        xs[at] = Choose(origin.condition, Sequence(origin.yes, read), Sequence(origin.no, read))
+    elseif origin isa While && pc == at
+        # Read by the loop's test, which runs on entry and after every body.
+        xs[at] = While(origin.condition, Sequence(origin.body, read), origin.test)
+        insert!(xs, at, read)
+    else
+        return false
+    end
+    true
+end
+
+# Start with one shared continuation. A read of a fact that differs between
+# paths is first answered by computing the quantity earlier. Where that would
+# add a computation to some path, pull just the prefix through the reading
+# instruction into both arms, or peel a While: without a run-time flag only a
+# copy can tell the paths apart. Replay is purely symbolic: no binding has
+# been called. `sometimes` says that this block does not run on every path
+# through the instruction that holds it.
+function _schedule_block(resolution, facts::_Facts, instruction, site, sometimes=false)
     xs = _flatten_sequence!(MethodInstruction[], instruction)
     s = _Schedule(resolution, facts)
     checkpoints = IdDict{_ValidityJoin,_JoinCheckpoint}()
@@ -438,10 +488,12 @@ function _schedule_block(resolution, facts::_Facts, instruction, site)
             _schedule!(s, x, join)
             pc += 1
         catch err
-            err isa _PathDependentRead && haskey(checkpoints, err.join) || rethrow()
+            err isa _PathDependentRead || rethrow()
+            haskey(checkpoints, err.join) || (sometimes ? throw(_sometimes(err)) : rethrow())
             mark = checkpoints[err.join]
             origin = xs[mark.pc]
-            if origin isa Choose
+            if err.certain && !err.supply && _compute_earlier!(xs, mark.pc, pc, resolution.graph, err.quantity)
+            elseif origin isa Choose
                 tail = xs[mark.pc+1:pc]
                 specialized = Choose(origin.condition, Sequence(origin.yes, tail...),
                     Sequence(origin.no, tail...))
