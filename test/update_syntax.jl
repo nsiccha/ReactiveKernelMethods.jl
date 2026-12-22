@@ -199,6 +199,27 @@ end
     end
 end
 
+# ---- kernels whose methods all change nothing ----------------------------
+# A recurrence: each entry adds a share of the entries before it.
+@kernel cascade(x, L) = begin
+    settled() = begin
+        y = zero(x)
+        for j in eachindex(x)
+            row = L[j, :]
+            y[j] = x[j] + dot(row, y)
+        end
+        energy = sum(abs2, y) / 2
+        return energy
+    end
+end
+@kernel springs(stiffness) = begin
+    stretch(a, b) = sum(abs2, a .- b)
+    energy(a, b) = begin
+        value = stiffness * stretch(a, b) / 2
+        return value
+    end
+end
+
 # ---- refused, with the supported way to write it -------------------------
 @kernel endless(a) = begin
     start!(d) = begin
@@ -329,6 +350,8 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         "old_values" => (owned(S.dependent, :old_total!, (; a=[1.0, 2.0], c=5.0, d=[3.0, 4.0]), (:a, :c, :total)), ([6.0, 8.0], 4.0, 14.0), 0),
         "written_field" => (owned(S.dependent, :set_total!, (; a=[1.0, 2.0], c=5.0, d=[3.0, 4.0]), (:a, :total)), ([6.0, 8.0], 10.0), 0),
         "record_value" => (owned(S.moments, :push!, (; a=record, x=3.0), (:a, :sd)), (updated, sqrt(updated.var)), 0),
+        "pure_recurrence" => (owned(S.cascade, :settled, (; x=[1.0, 2.0], L=[0.0 0.0; 0.5 0.0]), (:energy,)), (3.625,), 0),
+        "pure_with_arguments" => (owned(S.springs, :energy, (; stiffness=2.0, a=[1.0, 2.0], b=[3.0, 5.0]), (:value,)), (13.0,), 0),
     ]
     @test calls[] == 0
     @testset "$name" for (name, (s, expected, n)) in cases

@@ -956,8 +956,9 @@ function _kr_routine(def, line, caller; free=false, methods=Set{Symbol}(), pure=
         _kr_defaults(defaults,env,line,caller,false),QuoteNode(unpacked))
 end
 
-"""Capture a reactive state and its update methods, or a free update method.
-Ordinary numerical definitions use the ReactiveKernels @kernel frontend."""
+"""Capture a reactive state and its methods, or a free update method. A method
+named with a final `!` changes the state; one without changes nothing and returns
+its value. A definition without methods uses the ReactiveKernels @kernel frontend."""
 macro kernel(def)
     pure() = esc(Expr(:macrocall,GlobalRef(ReactiveKernels,Symbol("@kernel")),__source__,def))
     _kr_method(def) || return pure()
@@ -969,7 +970,8 @@ macro kernel(def)
     end
     parts = Meta.isexpr(body,:block) ? body.args : Any[body]
     defs = filter(_kr_method,parts)
-    any(x -> endswith(string(first(first(x.args).args)), "!"), defs) || return pure()
+    # A kernel with methods is a state, also when none of them changes it.
+    isempty(defs) && return pure()
     equations = Expr(:block,filter(x -> !_kr_method(x),parts)...)
     methods, pure_methods = _pure_methods(__module__,defs)
     pos, keywords, defaults = _kr_signature(sig.args[2:end],"kernel input")
