@@ -31,6 +31,8 @@ this file. An entry that breaks something a dependant relies on says
   it. This replaces a copy of the program for those paths. A `BlackBoxKernel`
   is never called an additional time.
 - What both arms of a branch compute last is computed once, after the branch.
+  What the instructions before a loop and its body both compute last is
+  computed once, at the start of the loop's test.
 - Fixed: a field that a copy of fields had given the value of another field,
   without copying what its equation reads, could be computed again from its
   own equation and take another value. `resolve_method` keeps the copied

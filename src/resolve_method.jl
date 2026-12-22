@@ -670,7 +670,37 @@ function _schedule_block(resolution, facts::_Facts, instruction, site)
             pc = mark.pc
         end
     end
+    _compute_in_loop_tests!(s.code)
     s
+end
+
+# What the instructions ahead of a loop and its body both compute last is
+# computed once, at the start of the loop's test, where the two ways into the
+# test meet. Computing a quantity earlier places it ahead of a loop and at the
+# end of its body, which is the earliest place; this moves it to the latest,
+# and leaves one call site of two. The test starts in the state both
+# computations ran in, so the values and the calls on every path are the same.
+function _compute_in_loop_tests!(code)
+    k = 2
+    while k <= length(code)
+        loop = code[k]
+        if loop isa ResolvedWhile
+            test, body = copy(loop.test.instructions), copy(loop.body.instructions)
+            moved = 0
+            while k - moved > 1 && !isempty(body) && code[k - moved - 1] isa ResolvedCompute &&
+                    code[k - moved - 1] === last(body)
+                pushfirst!(test, pop!(body))
+                moved += 1
+            end
+            if moved > 0
+                code[k] = ResolvedWhile(ResolvedSequence(test), loop.condition, ResolvedSequence(body), loop.carried)
+                deleteat!(code, (k - moved):(k - 1))
+                k -= moved
+            end
+        end
+        k += 1
+    end
+    code
 end
 
 # Whether every current value of `name` comes from its equation. A copy from a

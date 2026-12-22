@@ -278,8 +278,9 @@ end
 
 @testset "a loop whose test reads a quantity and then writes what it is computed from" begin
     # The test reads `v` on entry and after every body, then steps `x`, which
-    # `v` is computed from. After a body `v` is not current. It is computed at
-    # the end of the body, and the test with its step stands once.
+    # `v` is computed from. After a body `v` is not current. Both ways into the
+    # test need it, so it is computed at one place, the start of the test, and
+    # the test with its step stands once.
     log = []
     graph = MethodGraph([Quantity(:x), Quantity(:n), Quantity(:v, (:x,), traced(log, :v, x -> 2x)),
         Quantity(:go, (:n,), traced(log, :positive, n -> n > 0))])
@@ -290,7 +291,30 @@ end
         program = differential(m, (x=1, n=n), (:x,), log)
         @test count(==(:v), first.(log)) == n + 1
         @test count(s -> s.kernel === :step, resolved_kernel_sites(program)) == 1
-        @test count(i -> i isa R.ResolvedWhile, program.body.instructions) == 1
+        @test count(s -> s.kernel === :v, resolved_kernel_sites(program)) == 1
+        loops = filter(i -> i isa R.ResolvedWhile, program.body.instructions)
+        @test length(loops) == 1
+        @test first(only(loops).test.instructions) === R.ResolvedCompute(:v)
+    end
+end
+
+@testset "a loop that is split computes what its test reads at one place" begin
+    # `t` is current on entry and not after a body, and the test reads it. The
+    # body writes `p`, which is read after the loop, so the first pass is split
+    # off. The passes that remain compute `t` in their test: one call site,
+    # where a computation at the end of the body would stand in both copies.
+    log = []
+    graph = MethodGraph([Quantity(:x), Quantity(:a), Quantity(:more),
+        Quantity(:t, (:a, :x), traced(log, :t, (a, x) -> a > x)),
+        Quantity(:p, (:x,), traced(log, :p, x -> 10x))])
+    body = Sequence(Transition(:x, traced(log, :step, x -> x + 1), (:x,)), Assign(:p, :a))
+    m = MethodSpec(graph, Sequence(While(:more, body, Assign(:more, :t)), Materialize(:p)))
+    for a in (1, 2, 4)
+        program = differential(m, (x=1, a=a, more=true, t=a > 1), (:x, :p), log)
+        @test count(==(:t), first.(log)) == a - 1
+        @test count(==(:p), first.(log)) == (a == 1)
+        @test count(s -> s.kernel === :t, resolved_kernel_sites(program)) == 1
+        @test count(s -> s.kernel === :p, resolved_kernel_sites(program)) == 1
     end
 end
 
