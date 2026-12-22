@@ -191,6 +191,11 @@ ReactiveKernels.@kernel exponential(x, rate) = begin
     value = exp(rate * x)
     slope = rate * value
 end
+# The tangent of a curve at x, read at 1. The curve is a function the kernel is given.
+ReactiveKernels.@kernel tangent(x, rate, curve) = begin
+    r = curve(x, rate)
+    line = r.value + r.slope * (1 - x)
+end
 @kernel traced(x, rate, y) = begin
     by_field!() = begin
         r = curve(x, rate)
@@ -203,11 +208,18 @@ end
     in_expression!() = begin
         y = curve(x, rate).value + 1
     end
-end
-# The tangent of a curve at x, read at 1. The curve is a function the kernel is given.
-ReactiveKernels.@kernel tangent(x, rate, curve) = begin
-    r = curve(x, rate)
-    line = r.value + r.slope * (1 - x)
+    # `tangent` is given the function. Each call has the value of its statement.
+    passed_on!() = begin
+        y = tangent(x, rate, curve)
+    end
+    passed_on_twice!() = begin
+        y = tangent(x, rate, curve)
+        x += 0.5
+        y += tangent(x, rate, curve)
+    end
+    unnamed_argument!() = begin
+        y = tangent(x + 0.5, rate, curve)
+    end
 end
 @kernel touched(x, rate, y) = begin
     t = tangent(x, rate, curve)
@@ -342,6 +354,9 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         # value + slope (1 - x) = (1 + rate (1 - x)) exp(rate x) = 1.75 exp(0.75)
         "results_in_kernel" => (traced(:from_kernel!; state=S.touched), (1.75 * exp(0.75),), 0),
         "results_in_equation" => (traced(:from_equation!; state=S.touched), (1.75 * exp(0.75),), 0),
+        "function_passed_on" => (traced(:passed_on!), (1.75 * exp(0.75),), 0),
+        # at x = 1 the tangent is read where it touches: exp(1.5)
+        "function_passed_on_twice" => (traced(:passed_on_twice!), (1.75 * exp(0.75) + exp(1.5),), 0),
         "old_values" => (owned(S.dependent, :old_total!, (; a=[1.0, 2.0], c=5.0, d=[3.0, 4.0]), (:a, :c, :total)), ([6.0, 8.0], 4.0, 14.0), 0),
         "written_field" => (owned(S.dependent, :set_total!, (; a=[1.0, 2.0], c=5.0, d=[3.0, 4.0]), (:a, :total)), ([6.0, 8.0], 10.0), 0),
         "record_value" => (owned(S.moments, :push!, (; a=record, x=3.0), (:a, :sd)), (updated, sqrt(updated.var)), 0),
@@ -357,6 +372,7 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     end
     @test_throws r"start!.*(recursi|calls itself)" compile_state_transition(S.endless, :step!, (; a=1.0); outputs=(:a,))
     @test_throws r"curve returns the record \(; value, slope\); give it a name of its own" traced(:in_expression!)
+    @test_throws r"tangent is given a function of `bindings`; give its other arguments by name" traced(:unnamed_argument!)
     @test_throws r"missing phase-point input p" free(S.hmc!, (; q, uniform=0.5, stepsize=h, n=3), (:q,))
 
     python = get(ENV, "RK_JAX_PYTHON", "")

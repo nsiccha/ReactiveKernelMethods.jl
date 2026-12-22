@@ -289,6 +289,7 @@ Bind callable fields by name. A bound `PureKernel` can name its results, as
 `want=(; value=:value, slope=:slope)` does: in an update, `r = f(x)` then reads
 `r.value`, and `(; value, slope) = f(x)` names them. An equation `r = f(x)`, of
 the state or of a pure kernel that is given `f`, holds them as a named tuple.
+An update gives `f` to a pure kernel by name: `y = g(x, f)`.
 Supply shape examples in `hints` for opaque
 results, including storage for currently unavailable cached values. Building
 the method never evaluates a target or mutates the inputs.

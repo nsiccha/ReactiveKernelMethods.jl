@@ -662,7 +662,9 @@ function _kr_assign(lhs, rhs, env, line, caller, derived)
         fallback
     else
         lifted = _kr_temp_block(eqs,callees,lhs,result,env,line,caller,derived)
-        test = _kr_call(:_kernel_uses_binding,env,QuoteNode(Tuple(unique(callees))))
+        # A call inside the expression can also be given a bound function, as in `2 * g(x, f)`.
+        given = derived ? Symbol[] : Symbol[a for (_,call) in eqs for a in call.args[2:end] if a isa Symbol]
+        test = _kr_call(:_kernel_uses_binding,env,QuoteNode(Tuple(unique([callees; given]))))
         :($test ? $lifted : $fallback)
     end
     unsupported = Symbol[]
@@ -691,6 +693,46 @@ function _kr_entry_write(lhs,rhs,env,line,caller)
         QuoteNode(Tuple(first.(eqs))),QuoteNode(ntuple(_ -> nothing,length(eqs))))
 end
 
+# `y = g(x, f)` in an update: the pure kernel `g` is given `f`, a function of
+# `bindings`. The equations of `g` become equations of the method, in which the
+# call of `f` is the bound call, and `y` takes the value they have now.
+function _kr_passed_call(fallback,lhs,rhs,env,caller)
+    Meta.isexpr(rhs,:call) && first(rhs.args) isa Symbol || return fallback
+    f,args... = rhs.args
+    names = Tuple(filter(a -> a isa Symbol,args))
+    isempty(names) && return fallback
+    passed = all(_kr_isfield,args) ?
+        _kr_call(:_kernel_passed_call,env,_src_name(_kr_expr(lhs,env,caller)),caller,QuoteNode(f),
+            Expr(:tuple,(_kr_call(:_kernel_operand,env,_kr_member(a,env)) for a in args)...)) :
+        _kr_call(:_kernel_passed_names,QuoteNode(f))
+    :($(_kr_call(:_kernel_uses_binding,env,QuoteNode(names))) ? $passed : $fallback)
+end
+_kernel_passed_names(f) = throw(ArgumentError(
+    "$f is given a function of `bindings`; give its other arguments by name, as in `a = x + 1` and then `$f(a, ...)`"))
+
+Base.@nospecializeinfer function _kernel_passed_call(s, @nospecialize(dest), caller::Module, f::Symbol, @nospecialize(args::Tuple))
+    ctx = s.source
+    spec = isdefined(caller,f) ? getglobal(caller,f) : nothing
+    spec isa ReactiveKernels.KernelSpec || throw(ArgumentError(
+        "$f is given a function of `bindings`, which only a kernel defined with `@kernel` can take"))
+    have, want = Symbol[spec.have_names...], Symbol[spec.want_names...]
+    outputs = _source_names(ctx,dest)
+    nfields(args) == length(have) && all(a -> a isa Symbol,Any[args...]) || throw(ArgumentError(
+        "$f takes the arguments $(Tuple(have)), each a name; the call gives $(nfields(args))"))
+    length(outputs) == length(want) || throw(ArgumentError(
+        "$f returns $(Tuple(want)), but the call assigns $(length(outputs)) name(s)"))
+    names = Dict{ReactiveKernels.ValueId,Symbol}()
+    functions = Pair{Symbol,Any}[]
+    for (port,a) in zip(have,Any[args...])
+        names[_field_id(spec,spec.ports[port])] = a
+        isdefined(s.bindings,a) ? push!(functions,a => getfield(s.bindings,a)) : _source_slot(ctx,a)
+    end
+    stem = _free_slot(ctx,Symbol("#passed",length(ctx.index)+1))
+    results = Symbol[get!(names,_field_id(spec,spec.ports[w]),Symbol(stem,:_,w)) for w in want]
+    _attach_kernel!(ctx,spec,(; functions...); requested=want,names,prefix=stem)
+    _source_copy(ctx,dest,Tuple(results))
+end
+
 function _kr_assign_leaf(lhs,rhs,env,line,caller,derived)
     if !derived && Meta.isexpr(lhs,:ref)
         write = _kr_entry_write(lhs,rhs,env,line,caller)
@@ -700,6 +742,7 @@ function _kr_assign_leaf(lhs,rhs,env,line,caller,derived)
     l = _kr_expr(lhs,env,caller)
     r = _kr_expr(rhs,env,caller)
     fallback = _src_assignment(ctx,l,r,derived,line,caller)
+    derived || (fallback = _kr_passed_call(fallback,lhs,rhs,env,caller))
     if Meta.isexpr(rhs,:call) && first(rhs.args) isa Symbol
         f,args... = rhs.args
         scope = gensym(:callargs)
