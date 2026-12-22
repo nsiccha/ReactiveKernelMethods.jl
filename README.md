@@ -190,7 +190,9 @@ disjoint output destinations supplied by the caller.
 
 `examples/samplers/` has one runnable Julia and JAX script for each of these
 constructors, and `generated/samplers/` holds the Julia driver and JAX module
-each one emits. After a change to an emitter, refresh them with
+each one emits, beside its method and its scheduled program as text
+([below](#read-and-check-a-scheduled-program)). After a change to an emitter
+or to the scheduler, refresh them with
 
 ```sh
 RK_JAX_PYTHON=python3 julia --startup-file=no --project=.local-env examples/emit_samplers.jl
@@ -198,6 +200,86 @@ RK_JAX_PYTHON=python3 julia --startup-file=no --project=.local-env examples/emit
 
 `test/sampler_programs.jl` fails when a tracked program differs from what the
 compiler emits.
+
+## Read and check a scheduled program
+
+`resolve_method` schedules a method: it decides which equation is evaluated
+where, and returns every instruction in the order it runs. The method and the
+scheduled program print as text, and the program can be checked without running
+it. All three functions take a sampler transition such as `step` above, or a
+`MethodSpec` and the `ResolvedMethod` made of it.
+
+```julia
+print(method_text(step))    # the quantities, their equations and the authored instructions
+print(program_text(step))   # the scheduled program
+check_program(step)         # returns `step`, or raises a `ProgramCheckError`
+```
+
+The REPL displays a `MethodSpec` and a `ResolvedMethod` as the same text. The
+scheduled program of `step` begins
+
+```text
+scheduled program: 25 instructions
+  inputs: position, momentum, uniform, step_size, n_steps, inverse_mass, control, logdensity,
+      gradient
+  outputs: position, logdensity, gradient, accepted, log_acceptance, energy_error
+  call sites: velocity 4, energy 2, momentum 4, position 2, value_and_gradient() 2, gradient 2,
+      logdensity 1, energy_error 2, log_acceptance 1, accepted 1
+```
+
+and its leapfrog loop reads
+
+```text
+  repeat n_steps times, the first one apart
+    carried: position, momentum, gradient, #joint10
+    merged: position, logdensity, gradient, energy_error
+    first:  # trip 1, when n_steps > 0
+      update momentum = momentum .+ (step_size / 2) .* gradient
+      compute velocity = inverse_mass .* momentum
+      update position = position .+ step_size .* velocity
+      compute #joint10 = value_and_gradient(position, control)
+      compute gradient = #joint10[2]
+      update momentum = momentum .+ (step_size / 2) .* gradient
+```
+
+The first line counts the instructions; a branch or a loop counts as one, and
+so does each instruction inside it. `call sites` lists every kernel with the
+number of places that call it: `value_and_gradient() 2` is the target, called
+in the first trip of the loop and in the later trips. A kernel with a name of
+its own is written `name()`, and an equation appears under the quantity it
+computes. A scheduled program that is much larger than its method shows in
+these lines.
+
+A local of an update method is printed under its name in the source of that
+method: `accepted` of `hmc!` above, and `z0_energy` for its `z0.energy`. In
+the graph it is `#hmc!_13_accepted`. Where two quantities would read alike, as
+the locals of a method that is called twice do, each keeps its name in the
+graph, and `graph_names=true` prints every quantity under that name. A name
+that starts with `#`, such as `#joint10`, was made by the compiler.
+
+`compute x = ...` evaluates the equation of `x`, `update x = ...` gives `x` a
+new value from a kernel, `copy` copies, and `set` gives a literal value. The
+docstring of `program_text` explains every word of the text.
+
+`check_program` follows every path through the program and runs no kernel. A
+`ProgramCheckError` names the quantity, the place and the instruction of each
+fault, for example `at program[4].first[3]`. The faults are
+
+- a value read where it is not current, or has no value on a path;
+- an output that is not current at the end of every path;
+- a condition or a count tested before it is produced;
+- a name the graph does not have;
+- a `reserve` that takes its layout from a quantity without a value;
+- a cache flag that is true where its quantity is stale.
+
+`check_program(step; readonly=(:control,))` also refuses a write to a listed
+input. `check_program(step; strict=true)` also refuses an instruction that
+computes a quantity from its equation where a path arrives with it already
+current.
+
+`generated/samplers/methods/` and `generated/samplers/programs/` hold both
+texts for every example, and the NUTS leaf step as `nuts_advance.txt`. The
+script that writes them checks each program first.
 
 ## Documentation
 

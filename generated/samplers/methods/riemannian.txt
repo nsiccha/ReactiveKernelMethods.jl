@@ -1,0 +1,427 @@
+method: 187 instructions
+
+quantities
+  stored: position, control, noise, uniform, step_size, n_steps, max_iterations, tolerance,
+      reverse_tolerance, momentum, z0_position, z0_momentum, accepted, reversible,
+      reverse_converged, log_acceptance, reverse_error, holds, #integrate!_46_returned,
+      #integrate!_46_count, #integrate!_46_index, #integrate!_46_more,
+      #generalized_leapfrog!_50_returned, #generalized_leapfrog!_50_half_step,
+      #generalized_leapfrog!_50_q0, #generalized_leapfrog!_50_p0,
+      #generalized_leapfrog!_50_converged, #generalized_leapfrog!_50_count,
+      #generalized_leapfrog!_50_index, #generalized_leapfrog!_50_more, #generalized_leapfrog!_50_p,
+      #generalized_leapfrog!_50_residual, #generalized_leapfrog!_50_result,
+      #generalized_leapfrog!_50_v0, #generalized_leapfrog!_50_count_2,
+      #generalized_leapfrog!_50_index_2, #generalized_leapfrog!_50_more_2,
+      #generalized_leapfrog!_50_q, #integrate!_46_value, #integrate!_46_result,
+      #riemannian_hmc!_24_value, forward_converged, proposal_position, proposal_momentum,
+      #integrate!_88_returned, #integrate!_88_count, #integrate!_88_index, #integrate!_88_more,
+      #generalized_leapfrog!_92_returned, #generalized_leapfrog!_92_half_step,
+      #generalized_leapfrog!_92_q0, #generalized_leapfrog!_92_p0,
+      #generalized_leapfrog!_92_converged, #generalized_leapfrog!_92_count,
+      #generalized_leapfrog!_92_index, #generalized_leapfrog!_92_more, #generalized_leapfrog!_92_p,
+      #generalized_leapfrog!_92_residual, #generalized_leapfrog!_92_result,
+      #generalized_leapfrog!_92_v0, #generalized_leapfrog!_92_count_2,
+      #generalized_leapfrog!_92_index_2, #generalized_leapfrog!_92_more_2,
+      #generalized_leapfrog!_92_q, #integrate!_88_value, #integrate!_88_result, energy_change
+  logdensity = #joint12[1]
+  gradient = #joint12[2]
+  #joint12 = value_and_gradient(position, control)
+  #joint13 = metric_and_jacobian(position, control)
+  metric = #joint13[1]
+  metric_jacobian = #joint13[2]
+  #joint16 = kernel(metric)
+      where kernel(metric) returns (factor, precision, log_volume):
+        lower = rk_cholesky_lower(metric)
+        inverse_factor = lower \ diagm(one.(diag(metric)))
+        factor = oftype.(metric, lower)
+        precision = oftype.(metric, transpose(inverse_factor) * inverse_factor)
+        log_volume = oftype(metric[1, 1], sum(log.(diag(lower))))
+  factor = #joint16[1]
+  precision = #joint16[2]
+  log_volume = #joint16[3]
+  velocity = precision * momentum
+  energy = -logdensity + log_volume + dot(momentum, velocity) / 2
+  dH_dq = kernel(gradient, precision, velocity, metric_jacobian)
+      where kernel(gradient, precision, velocity, metric_jacobian) returns derivative:
+        derivatives = reshape(metric_jacobian, length(velocity) ^ 2, length(velocity))
+        vvT = velocity * transpose(velocity)
+        derivative = (transpose(derivatives) * vec(precision .- vvT)) ./ 2 .- gradient
+  z0_logdensity = z0_#joint12[1]
+  z0_#joint12 = value_and_gradient(z0_position, control)
+  z0_gradient = z0_#joint12[2]
+  z0_metric = z0_#joint13[1]
+  z0_#joint13 = metric_and_jacobian(z0_position, control)
+  z0_metric_jacobian = z0_#joint13[2]
+  z0_factor = z0_#joint16[1]
+  z0_#joint16 = kernel(z0_metric)
+      where kernel(metric) returns (factor, precision, log_volume):
+        lower = rk_cholesky_lower(metric)
+        inverse_factor = lower \ diagm(one.(diag(metric)))
+        factor = oftype.(metric, lower)
+        precision = oftype.(metric, transpose(inverse_factor) * inverse_factor)
+        log_volume = oftype(metric[1, 1], sum(log.(diag(lower))))
+  z0_precision = z0_#joint16[2]
+  z0_log_volume = z0_#joint16[3]
+  z0_velocity = z0_precision * z0_momentum
+  z0_energy = -z0_logdensity + z0_log_volume + dot(z0_momentum, z0_velocity) / 2
+  z0_dH_dq = kernel(z0_gradient, z0_precision, z0_velocity, z0_metric_jacobian)
+      where kernel(gradient, precision, velocity, metric_jacobian) returns derivative:
+        derivatives = reshape(metric_jacobian, length(velocity) ^ 2, length(velocity))
+        vvT = velocity * transpose(velocity)
+        derivative = (transpose(derivatives) * vec(precision .- vvT)) ./ 2 .- gradient
+  #condition1 = isnan(#generalized_leapfrog!_50_residual)
+  #condition2 = isnan(#generalized_leapfrog!_50_residual)
+  proposal_logdensity = proposal_#joint12[1]
+  proposal_#joint12 = value_and_gradient(proposal_position, control)
+  proposal_gradient = proposal_#joint12[2]
+  proposal_metric = proposal_#joint13[1]
+  proposal_#joint13 = metric_and_jacobian(proposal_position, control)
+  proposal_metric_jacobian = proposal_#joint13[2]
+  proposal_factor = proposal_#joint16[1]
+  proposal_#joint16 = kernel(proposal_metric)
+      where kernel(metric) returns (factor, precision, log_volume):
+        lower = rk_cholesky_lower(metric)
+        inverse_factor = lower \ diagm(one.(diag(metric)))
+        factor = oftype.(metric, lower)
+        precision = oftype.(metric, transpose(inverse_factor) * inverse_factor)
+        log_volume = oftype(metric[1, 1], sum(log.(diag(lower))))
+  proposal_precision = proposal_#joint16[2]
+  proposal_log_volume = proposal_#joint16[3]
+  proposal_velocity = proposal_precision * proposal_momentum
+  proposal_energy = -proposal_logdensity + proposal_log_volume + dot(proposal_momentum, proposal_velocity) / 2
+  proposal_dH_dq = kernel(proposal_gradient, proposal_precision, proposal_velocity, proposal_metric_jacobian)
+      where kernel(gradient, precision, velocity, metric_jacobian) returns derivative:
+        derivatives = reshape(metric_jacobian, length(velocity) ^ 2, length(velocity))
+        vvT = velocity * transpose(velocity)
+        derivative = (transpose(derivatives) * vec(precision .- vvT)) ./ 2 .- gradient
+  #condition3 = isnan(#generalized_leapfrog!_92_residual)
+  #condition4 = isnan(#generalized_leapfrog!_92_residual)
+  example values the method supplies: #condition1 = false, #condition2 = false, #condition3 = false,
+      #condition4 = false
+
+body
+  materialize noise  # compute it unless it is current
+  materialize uniform  # compute it unless it is current
+  materialize step_size  # compute it unless it is current
+  materialize n_steps  # compute it unless it is current
+  materialize max_iterations  # compute it unless it is current
+  materialize tolerance  # compute it unless it is current
+  materialize reverse_tolerance  # compute it unless it is current
+  update momentum = factor * noise
+  materialize logdensity  # compute it unless it is current
+  materialize metric  # compute it unless it is current
+  materialize precision  # compute it unless it is current
+  materialize log_volume  # compute it unless it is current
+  materialize velocity  # compute it unless it is current
+  materialize energy  # compute it unless it is current
+  materialize #joint13  # compute it unless it is current
+  materialize #joint16  # compute it unless it is current
+  copy fields in parallel:  # a field with an equation is copied only if it is current
+      z0_position = position
+      z0_momentum = momentum
+      z0_logdensity = logdensity
+      z0_gradient = gradient
+      z0_metric = metric
+      z0_metric_jacobian = metric_jacobian
+      z0_factor = factor
+      z0_precision = precision
+      z0_log_volume = log_volume
+      z0_velocity = velocity
+      z0_energy = energy
+      z0_dH_dq = dH_dq
+      z0_#joint12 = #joint12
+      z0_#joint13 = #joint13
+      z0_#joint16 = #joint16
+  update accepted = false
+  update reversible = false
+  update reverse_converged = false
+  update log_acceptance = oftype(step_size, -Inf)
+  update reverse_error = oftype(step_size, Inf)
+  update holds = isfinite(z0_energy)
+  if holds
+    then:
+      materialize step_size  # compute it unless it is current
+      materialize n_steps  # compute it unless it is current
+      materialize max_iterations  # compute it unless it is current
+      materialize tolerance  # compute it unless it is current
+      set #integrate!_46_returned = false
+      copy #integrate!_46_count = n_steps
+      set #integrate!_46_index = 0
+      while #integrate!_46_more
+        test:  # runs before every test of #integrate!_46_more, the last one too
+          update #integrate!_46_more = #integrate!_46_index < #integrate!_46_count
+          if #integrate!_46_more
+            then:
+              update #integrate!_46_index = #integrate!_46_index + 1
+              materialize step_size  # compute it unless it is current
+              materialize max_iterations  # compute it unless it is current
+              materialize tolerance  # compute it unless it is current
+              set #generalized_leapfrog!_50_returned = false
+              update #generalized_leapfrog!_50_half_step = step_size / 2
+              copy in parallel:
+                  #generalized_leapfrog!_50_q0 = position
+                  #generalized_leapfrog!_50_p0 = momentum
+              set #generalized_leapfrog!_50_converged = false
+              update #generalized_leapfrog!_50_count = max(max_iterations + 1, 0)
+              set #generalized_leapfrog!_50_index = 0
+              while #generalized_leapfrog!_50_more
+                test:  # runs before every test of #generalized_leapfrog!_50_more, the last one too
+                  update #generalized_leapfrog!_50_more = #generalized_leapfrog!_50_index < #generalized_leapfrog!_50_count
+                  if #generalized_leapfrog!_50_more
+                    then:
+                      update #generalized_leapfrog!_50_index = #generalized_leapfrog!_50_index + 1
+                      update #generalized_leapfrog!_50_p = #generalized_leapfrog!_50_p0 .- #generalized_leapfrog!_50_half_step .* dH_dq
+                      update #generalized_leapfrog!_50_residual = maximum(abs.(#generalized_leapfrog!_50_p .- momentum))
+                      if #condition1
+                        then:
+                          set #generalized_leapfrog!_50_result = false
+                          set #generalized_leapfrog!_50_returned = true
+                          set #generalized_leapfrog!_50_more = false
+                        else:
+                          update #generalized_leapfrog!_50_converged = #generalized_leapfrog!_50_residual <= tolerance
+                          if #generalized_leapfrog!_50_converged
+                            then:
+                              set #generalized_leapfrog!_50_more = false
+                            else: (nothing)
+                    else: (nothing)
+                body:
+                  copy momentum = #generalized_leapfrog!_50_p
+              if #generalized_leapfrog!_50_returned
+                then: (nothing)
+                else:
+                  if #generalized_leapfrog!_50_converged
+                    then:
+                      copy #generalized_leapfrog!_50_v0 = velocity
+                      set #generalized_leapfrog!_50_converged = false
+                      update #generalized_leapfrog!_50_count_2 = max(max_iterations + 1, 0)
+                      set #generalized_leapfrog!_50_index_2 = 0
+                      while #generalized_leapfrog!_50_more_2
+                        test:  # runs before every test of #generalized_leapfrog!_50_more_2, the last one too
+                          update #generalized_leapfrog!_50_more_2 = #generalized_leapfrog!_50_index_2 < #generalized_leapfrog!_50_count_2
+                          if #generalized_leapfrog!_50_more_2
+                            then:
+                              update #generalized_leapfrog!_50_index_2 = #generalized_leapfrog!_50_index_2 + 1
+                              update #generalized_leapfrog!_50_q = #generalized_leapfrog!_50_q0 .+ #generalized_leapfrog!_50_half_step .* (#generalized_leapfrog!_50_v0 .+ velocity)
+                              update #generalized_leapfrog!_50_residual = maximum(abs.(#generalized_leapfrog!_50_q .- position))
+                              if #condition2
+                                then:
+                                  set #generalized_leapfrog!_50_result = false
+                                  set #generalized_leapfrog!_50_returned = true
+                                  set #generalized_leapfrog!_50_more_2 = false
+                                else:
+                                  update #generalized_leapfrog!_50_converged = #generalized_leapfrog!_50_residual <= tolerance
+                                  if #generalized_leapfrog!_50_converged
+                                    then:
+                                      set #generalized_leapfrog!_50_more_2 = false
+                                    else: (nothing)
+                            else: (nothing)
+                        body:
+                          copy position = #generalized_leapfrog!_50_q
+                      if #generalized_leapfrog!_50_returned
+                        then: (nothing)
+                        else:
+                          if #generalized_leapfrog!_50_converged
+                            then:
+                              update momentum = momentum .- #generalized_leapfrog!_50_half_step .* dH_dq
+                              update #generalized_leapfrog!_50_result = isfinite(logdensity) & all(isfinite.(momentum))
+                              set #generalized_leapfrog!_50_returned = true
+                            else:
+                              set #generalized_leapfrog!_50_result = false
+                              set #generalized_leapfrog!_50_returned = true
+                    else:
+                      set #generalized_leapfrog!_50_result = false
+                      set #generalized_leapfrog!_50_returned = true
+              copy #integrate!_46_value = #generalized_leapfrog!_50_result
+              if #integrate!_46_value
+                then: (nothing)
+                else:
+                  set #integrate!_46_result = false
+                  set #integrate!_46_returned = true
+                  set #integrate!_46_more = false
+            else: (nothing)
+        body: (nothing)
+      if #integrate!_46_returned
+        then: (nothing)
+        else:
+          set #integrate!_46_result = true
+          set #integrate!_46_returned = true
+      copy #riemannian_hmc!_24_value = #integrate!_46_result
+      copy holds = #riemannian_hmc!_24_value
+    else: (nothing)
+  copy forward_converged = holds
+  if forward_converged
+    then:
+      copy fields in parallel:  # a field with an equation is copied only if it is current
+          proposal_position = position
+          proposal_momentum = momentum
+          proposal_logdensity = logdensity
+          proposal_gradient = gradient
+          proposal_metric = metric
+          proposal_metric_jacobian = metric_jacobian
+          proposal_factor = factor
+          proposal_precision = precision
+          proposal_log_volume = log_volume
+          proposal_velocity = velocity
+          proposal_energy = energy
+          proposal_dH_dq = dH_dq
+          proposal_#joint12 = #joint12
+          proposal_#joint13 = #joint13
+          proposal_#joint16 = #joint16
+      update momentum = (.-)(momentum)
+      materialize step_size  # compute it unless it is current
+      materialize n_steps  # compute it unless it is current
+      materialize max_iterations  # compute it unless it is current
+      materialize tolerance  # compute it unless it is current
+      set #integrate!_88_returned = false
+      copy #integrate!_88_count = n_steps
+      set #integrate!_88_index = 0
+      while #integrate!_88_more
+        test:  # runs before every test of #integrate!_88_more, the last one too
+          update #integrate!_88_more = #integrate!_88_index < #integrate!_88_count
+          if #integrate!_88_more
+            then:
+              update #integrate!_88_index = #integrate!_88_index + 1
+              materialize step_size  # compute it unless it is current
+              materialize max_iterations  # compute it unless it is current
+              materialize tolerance  # compute it unless it is current
+              set #generalized_leapfrog!_92_returned = false
+              update #generalized_leapfrog!_92_half_step = step_size / 2
+              copy in parallel:
+                  #generalized_leapfrog!_92_q0 = position
+                  #generalized_leapfrog!_92_p0 = momentum
+              set #generalized_leapfrog!_92_converged = false
+              update #generalized_leapfrog!_92_count = max(max_iterations + 1, 0)
+              set #generalized_leapfrog!_92_index = 0
+              while #generalized_leapfrog!_92_more
+                test:  # runs before every test of #generalized_leapfrog!_92_more, the last one too
+                  update #generalized_leapfrog!_92_more = #generalized_leapfrog!_92_index < #generalized_leapfrog!_92_count
+                  if #generalized_leapfrog!_92_more
+                    then:
+                      update #generalized_leapfrog!_92_index = #generalized_leapfrog!_92_index + 1
+                      update #generalized_leapfrog!_92_p = #generalized_leapfrog!_92_p0 .- #generalized_leapfrog!_92_half_step .* dH_dq
+                      update #generalized_leapfrog!_92_residual = maximum(abs.(#generalized_leapfrog!_92_p .- momentum))
+                      if #condition3
+                        then:
+                          set #generalized_leapfrog!_92_result = false
+                          set #generalized_leapfrog!_92_returned = true
+                          set #generalized_leapfrog!_92_more = false
+                        else:
+                          update #generalized_leapfrog!_92_converged = #generalized_leapfrog!_92_residual <= tolerance
+                          if #generalized_leapfrog!_92_converged
+                            then:
+                              set #generalized_leapfrog!_92_more = false
+                            else: (nothing)
+                    else: (nothing)
+                body:
+                  copy momentum = #generalized_leapfrog!_92_p
+              if #generalized_leapfrog!_92_returned
+                then: (nothing)
+                else:
+                  if #generalized_leapfrog!_92_converged
+                    then:
+                      copy #generalized_leapfrog!_92_v0 = velocity
+                      set #generalized_leapfrog!_92_converged = false
+                      update #generalized_leapfrog!_92_count_2 = max(max_iterations + 1, 0)
+                      set #generalized_leapfrog!_92_index_2 = 0
+                      while #generalized_leapfrog!_92_more_2
+                        test:  # runs before every test of #generalized_leapfrog!_92_more_2, the last one too
+                          update #generalized_leapfrog!_92_more_2 = #generalized_leapfrog!_92_index_2 < #generalized_leapfrog!_92_count_2
+                          if #generalized_leapfrog!_92_more_2
+                            then:
+                              update #generalized_leapfrog!_92_index_2 = #generalized_leapfrog!_92_index_2 + 1
+                              update #generalized_leapfrog!_92_q = #generalized_leapfrog!_92_q0 .+ #generalized_leapfrog!_92_half_step .* (#generalized_leapfrog!_92_v0 .+ velocity)
+                              update #generalized_leapfrog!_92_residual = maximum(abs.(#generalized_leapfrog!_92_q .- position))
+                              if #condition4
+                                then:
+                                  set #generalized_leapfrog!_92_result = false
+                                  set #generalized_leapfrog!_92_returned = true
+                                  set #generalized_leapfrog!_92_more_2 = false
+                                else:
+                                  update #generalized_leapfrog!_92_converged = #generalized_leapfrog!_92_residual <= tolerance
+                                  if #generalized_leapfrog!_92_converged
+                                    then:
+                                      set #generalized_leapfrog!_92_more_2 = false
+                                    else: (nothing)
+                            else: (nothing)
+                        body:
+                          copy position = #generalized_leapfrog!_92_q
+                      if #generalized_leapfrog!_92_returned
+                        then: (nothing)
+                        else:
+                          if #generalized_leapfrog!_92_converged
+                            then:
+                              update momentum = momentum .- #generalized_leapfrog!_92_half_step .* dH_dq
+                              update #generalized_leapfrog!_92_result = isfinite(logdensity) & all(isfinite.(momentum))
+                              set #generalized_leapfrog!_92_returned = true
+                            else:
+                              set #generalized_leapfrog!_92_result = false
+                              set #generalized_leapfrog!_92_returned = true
+                    else:
+                      set #generalized_leapfrog!_92_result = false
+                      set #generalized_leapfrog!_92_returned = true
+              copy #integrate!_88_value = #generalized_leapfrog!_92_result
+              if #integrate!_88_value
+                then: (nothing)
+                else:
+                  set #integrate!_88_result = false
+                  set #integrate!_88_returned = true
+                  set #integrate!_88_more = false
+            else: (nothing)
+        body: (nothing)
+      if #integrate!_88_returned
+        then: (nothing)
+        else:
+          set #integrate!_88_result = true
+          set #integrate!_88_returned = true
+      copy reverse_converged = #integrate!_88_result
+      if reverse_converged
+        then:
+          update reverse_error = max(maximum(abs.(position .- z0_position)), maximum(abs.(momentum .+ z0_momentum)))
+          update reversible = reverse_error <= reverse_tolerance
+        else: (nothing)
+      if reversible
+        then:
+          update energy_change = z0_energy - proposal_energy
+          update log_acceptance = ifelse(isfinite(energy_change), min(zero(energy_change), energy_change), oftype(energy_change, -Inf))
+          update accepted = log(uniform) < log_acceptance
+        else: (nothing)
+    else: (nothing)
+  if accepted
+    then:
+      materialize proposal_logdensity  # compute it unless it is current
+      materialize proposal_gradient  # compute it unless it is current
+      copy fields in parallel:  # a field with an equation is copied only if it is current
+          position = proposal_position
+          momentum = proposal_momentum
+          logdensity = proposal_logdensity
+          gradient = proposal_gradient
+          metric = proposal_metric
+          metric_jacobian = proposal_metric_jacobian
+          factor = proposal_factor
+          precision = proposal_precision
+          log_volume = proposal_log_volume
+          velocity = proposal_velocity
+          energy = proposal_energy
+          dH_dq = proposal_dH_dq
+          #joint12 = proposal_#joint12
+          #joint13 = proposal_#joint13
+          #joint16 = proposal_#joint16
+    else:
+      materialize z0_logdensity  # compute it unless it is current
+      materialize z0_gradient  # compute it unless it is current
+      copy fields in parallel:  # a field with an equation is copied only if it is current
+          position = z0_position
+          momentum = z0_momentum
+          logdensity = z0_logdensity
+          gradient = z0_gradient
+          metric = z0_metric
+          metric_jacobian = z0_metric_jacobian
+          factor = z0_factor
+          precision = z0_precision
+          log_volume = z0_log_volume
+          velocity = z0_velocity
+          energy = z0_energy
+          dH_dq = z0_dH_dq
+          #joint12 = z0_#joint12
+          #joint13 = z0_#joint13
+          #joint16 = z0_#joint16

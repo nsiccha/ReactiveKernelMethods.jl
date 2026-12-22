@@ -1,0 +1,15 @@
+method: 7 instructions
+
+quantities
+  stored: q, p, dt, steps
+  energy = (dot(q, q) + dot(p, p)) / 2
+
+body
+  materialize dt  # compute it unless it is current
+  materialize steps  # compute it unless it is current
+  repeat steps times
+    body:
+      materialize dt  # compute it unless it is current
+      update p = p .- (*).((/).(dt, 2), q)
+      update q = q .+ (*).(dt, p)
+      update p = p .- (*).((/).(dt, 2), q)
