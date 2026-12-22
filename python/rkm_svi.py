@@ -142,8 +142,15 @@ def _centering(model, prepared, base, globals_, spec, values, kernels):
                     lj = jnp.sum(delta)
             else:
                 ix = tables["elements"][unit]
-                loc = jnp.atleast_1d(ports[inst["mean"]])[ix]
-                scale = jnp.atleast_1d(ports[inst["scale"]])[ix]
+
+                def at_elements(port):
+                    # A mean or scale that is one number is shared by every
+                    # element, so it is read at index 0. An element's index is
+                    # out of range there: JAX clamps such a read and drops its
+                    # derivative in reverse mode.
+                    return jnp.atleast_1d(port)[ix if jnp.ndim(port) else jnp.zeros_like(ix)]
+
+                loc, scale = at_elements(ports[inst["mean"]]), at_elements(ports[inst["scale"]])
                 values, delta = jax.vmap(cell)(z[pos], x, loc, jnp.log(scale))
                 lj = jnp.sum(delta)
             y = y.at[pos].set(values)
