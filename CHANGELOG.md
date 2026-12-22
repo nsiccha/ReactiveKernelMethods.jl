@@ -17,6 +17,9 @@ this file. An entry that breaks something a dependant relies on says
   turned on JAX's 64-bit mode for the whole process.
 - A `Float32` module with an integer cache placeholder no longer turns on
   JAX's 64-bit mode. The integer takes the width JAX is set to.
+- Starting a `Float32` fit in a process without JAX's 64-bit mode no longer
+  warns that an `int64` or `float64` array was truncated. `warmuphmc_state`
+  and `quorum_thresholds` take JAX's default integer and float.
 - Native Julia methods again compute undotted array arithmetic such as
   `q + dt * p` in one loop. ReactiveKernels 0.2 gives each of its steps a
   buffer, which kept such an equation out of the emitted driver.
