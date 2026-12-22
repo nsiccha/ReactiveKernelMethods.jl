@@ -438,6 +438,15 @@ by hand is a named tuple with `map`, `from_model`, `geometry` and `score`;
 one without `score` is refused. A prototype with fixed centring takes the
 frame's map only, `to_model=k.map`.
 
+On the native path a block's score copies the gradient once per scored leaf:
+80 bytes at two coordinates in Float64. A warm native round with a centring
+frame allocates under either score, most of it in the leaf score that every
+adaptive warm-up runs: 583264 to 664320 bytes a round of 64 evaluations with
+every cell scored as a block of one, and 4880 to 5120 bytes more with the
+block's score (one block of two cells, Float64, the first window's six
+rounds). Without a frame the same rounds allocate nothing in four of six and
+29440 bytes in two. `benchmark/centering/round_bytes.jl` measures all three.
+
 ## BRM integration
 
 Load BayesianRegressionModels (BRM) and call `brm_centering_kernels(rk)` on an

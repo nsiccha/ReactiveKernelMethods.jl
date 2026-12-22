@@ -282,7 +282,10 @@ end
 # no later cell is centred on keeps its gradient as it is. `x` is the point as
 # the cells' map reads it: only coordinates no cell rewrites are read here.
 @traceable function _centering_block_gradient(x, gradient, control, log_scale, m,
-        f_lin, f_unit, f_bnd, f_smp, f_mix, f_spec, f_fld)
+        f_lin::F1, f_unit::F2, f_bnd::F3, f_smp::F4, f_mix::F5, f_spec::F6, f_fld::F7) where {F1,F2,F3,F4,F5,F6,F7}
+    # One vector of the position's length per scored leaf on the native path.
+    # The leaf score that reads it allocates about a hundred times as much at
+    # two coordinates (benchmark/centering/round_bytes.jl).
     scored = copy(gradient)
     for p in eachindex(m.effect)
         base = _centering_cell_logscale(x, m, p, f_lin, f_unit, f_bnd, f_smp, f_mix, f_spec, f_fld)
@@ -358,8 +361,8 @@ end
     c * loc + (xp - t * loc) * exp((c - t) * ls)
 
 @traceable function _centering_cell_transform(x, control, m,
-        f_lin, f_unit, f_bnd, f_smp, f_mix, f_spec, f_fld,
-        f_loc, f_cond, f_coef, f_trm, f_cnt, f_wlk, f_eff, f_frm)
+        f_lin::F1, f_unit::F2, f_bnd::F3, f_smp::F4, f_mix::F5, f_spec::F6, f_fld::F7,
+        f_loc, f_cond, f_coef, f_trm, f_cnt, f_wlk, f_eff::F8, f_frm) where {F1,F2,F3,F4,F5,F6,F7,F8}
     length(control) == length(m.effect) ||
         throw(DimensionMismatch("one control per centering cell is required"))
     y = copy(x)
