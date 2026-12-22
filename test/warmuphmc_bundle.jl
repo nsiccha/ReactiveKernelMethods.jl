@@ -1,5 +1,7 @@
 # Write a warmuphmc export for a Gaussian whose per-coordinate scales are each
 # fit's data, for test/warmuphmc_lanes.py. Usage: julia warmuphmc_bundle.jl DIR
+# The fit drivers map these bundles over chains, so their emitted modules are
+# written with `runtime_checks = :checkify`, as `export_brm_method` writes them.
 using ReactiveKernelMethods, JSON
 include(joinpath(@__DIR__, "warmuphmc_targets.jl"))
 
@@ -16,13 +18,14 @@ def log_density(position, scales):
     return -jnp.sum((position / scales) ** 2) / 2
 """
 
-function write_gaussian_bundle(directory; dimension=6, float_type::Type{T}=Float64, settings...) where {T}
+function write_gaussian_bundle(directory; dimension=6, float_type::Type{T}=Float64, runtime_checks=:checkify,
+        settings...) where {T}
     mkpath(directory)
     target = BlackBoxKernel(:value_and_gradient;
         native=NativeBinding((q, control) -> throw(ArgumentError("this export runs in JAX only"))))
     prototype = warmuphmc_prototype(T, dimension; settings...)
     method = warmuphmc_method(; value_and_gradient=target, prototype)
-    write(joinpath(directory, "method.py"), jax_source(method, warmuphmc_carried(method)))
+    write(joinpath(directory, "method.py"), jax_source(method, warmuphmc_carried(method); runtime_checks))
     write(joinpath(directory, "model.py"), GAUSSIAN_MODEL)
     payload = Dict("kind" => "warmuphmc", "names" => ["x$i" for i in 1:dimension],
         "start" => zeros(dimension), "dtype" => T === Float32 ? "float32" : "float64", "indices" => Int[],
@@ -59,7 +62,8 @@ def log_density(position, y, sigma):
     return log_prior(position) + log_likelihood(position, y, sigma)
 """
 
-function write_one_cell_bundle(directory; control=0.0, float_type::Type{T}=Float64, settings...) where {T}
+function write_one_cell_bundle(directory; control=0.0, float_type::Type{T}=Float64, runtime_checks=:checkify,
+        settings...) where {T}
     mkpath(directory)
     k = one_cell_kernels(T)
     target = BlackBoxKernel(:value_and_gradient;
@@ -68,9 +72,9 @@ function write_one_cell_bundle(directory; control=0.0, float_type::Type{T}=Float
         settings...)
     method = warmuphmc_method(; value_and_gradient=target, prototype, to_model=k.map,
         from_model=k.from_model, geometry=k.geometry)
-    write(joinpath(directory, "method.py"), jax_source(method, warmuphmc_carried(method)))
+    write(joinpath(directory, "method.py"), jax_source(method, warmuphmc_carried(method); runtime_checks))
     write(joinpath(directory, "model.py"), ONE_CELL_MODEL)
-    write(joinpath(directory, "centering.py"), jax_kernels((; map=k.map, inverse=k.from_model)))
+    write(joinpath(directory, "centering.py"), jax_kernels((; map=k.map, inverse=k.from_model); runtime_checks))
     payload = Dict("kind" => "warmuphmc", "names" => ["x", "mu", "log_tau"],
         "start" => zeros(3), "dtype" => T === Float32 ? "float32" : "float64", "indices" => [1],
         "segment_length" => prototype.segment_length,

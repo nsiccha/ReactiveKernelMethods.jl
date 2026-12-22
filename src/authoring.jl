@@ -49,7 +49,7 @@ function MethodSource(; inputs::NamedTuple, hints::NamedTuple=(;), quantities=Qu
 end
 function method_graph(s::MethodSource)
     _resolve_layouts!(s)
-    MethodGraph(s.quantities; implicit=s.predicates, s.seconds)
+    MethodGraph(s.quantities; implicit=s.predicates, s.seconds, layouts=method_layouts(s))
 end
 
 function _source_slot(s, n::Symbol)
@@ -202,6 +202,8 @@ end
 # equations. Keep the names of those functions and modules available there.
 function _src_globals!(used, x)
     x isa Expr && !_src_splice(x) || return
+    # A port must not take the name of an anonymous function's argument.
+    x.head === :-> && union!(used, _kr_own_names(first(x.args)))
     if x.head === :call || (x.head === :. && Meta.isexpr(last(x.args), :tuple))
         f = first(x.args)
         while Meta.isexpr(f, :.)
@@ -230,7 +232,8 @@ function _src_port!(used, expression, fallback, prefix)
     name
 end
 
-function _src_operands(x, names, ports, used, caller)
+function _src_operands(x, names, ports, used, caller, own=())
+    x isa Symbol && x in own && return x
     if _src_splice(x) || (x isa Symbol && x ∉ (:Inf,:NaN,:π,:nothing,:missing,Symbol(":")))
         arg = _src_name(x)
         i = findfirst(==(arg), names)
@@ -249,13 +252,16 @@ function _src_operands(x, names, ports, used, caller)
         if callee in (:sum, :prod, :maximum, :minimum, :all, :any) &&
                 length(args) >= 2 && first(args) isa Symbol && isdefined(caller, first(args)) &&
                 getfield(caller, first(args)) isa Function
-            return Expr(:call, callee, first(args), (_src_operands(y,names,ports,used,caller) for y in args[2:end])...)
+            return Expr(:call, callee, first(args), (_src_operands(y,names,ports,used,caller,own) for y in args[2:end])...)
         end
-        return Expr(x.head,callee,(_src_operands(y,names,ports,used,caller) for y in args)...)
+        return Expr(x.head,callee,(_src_operands(y,names,ports,used,caller,own) for y in args)...)
     elseif x.head === :kw
-        return Expr(:kw, first(x.args), _src_operands(last(x.args),names,ports,used,caller))
+        return Expr(:kw, first(x.args), _src_operands(last(x.args),names,ports,used,caller,own))
+    elseif x.head === :->
+        header, body = x.args
+        return Expr(:->, header, _src_operands(body,names,ports,used,caller,(own...,_kr_own_names(header)...)))
     end
-    Expr(x.head,(_src_operands(y,names,ports,used,caller) for y in x.args)...)
+    Expr(x.head,(_src_operands(y,names,ports,used,caller,own) for y in x.args)...)
 end
 
 function _src_math(ctx,dest,rhs,derived,line,caller)

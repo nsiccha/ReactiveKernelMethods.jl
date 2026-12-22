@@ -1,61 +1,28 @@
-@testset "streaming epochs and unchanged quorum outcomes" begin
-    method = example_method(fixture_bindings(); streaming=true)
-    full = example_method(fixture_bindings())
-    for case in QUORUM_CASES
-        expected = [fixture_state(full, k) for k in case.keys]
-        run!(expected, full; min_completed=case.min_completed)
-        carry = quorum_state([fixture_state(method, k) for k in case.keys], method;
-            min_completed=case.min_completed)
-        prefixes = [Dict{Int,Vector{Float64}}() for _ in case.keys]
-        traces = [Dict{Int,Matrix{Float64}}() for _ in case.keys]
-        while !carry.finished
-            for (i, state) in enumerate(carry.states)
-                run!(state, method.method)
-                n, epoch = read!(state, :trace_count), read!(state, :trace_epoch)
-                if n > 0
-                    prefix = get!(prefixes[i], epoch, [0.0])
-                    @test length(prefix) - 1 == read!(state, :trace_start)
-                    append!(prefix, read!(state, :trace_prefix)[1:n])
-                    trace = get(traces[i], epoch, zeros(3, 0))
-                    traces[i][epoch] = hcat(trace, read!(state, :draws)[:, 1:n])
-                end
-                count = read!(state, :draw_index)
-                endpoints = zeros(21)
-                if count > 0
-                    prefix = prefixes[i][read!(state, :restarts)]
-                    size_of_batch = max(1, count ÷ 20)
-                    for b in 0:min(20, count ÷ size_of_batch)
-                        endpoints[b + 1] = prefix[b * size_of_batch + 1]
-                    end
-                end
-                assign!(state, :mass_prefix, endpoints)
-                assign!(state, :mass_prefix_count, count)
-            end
-            carry.rounds += 1
-            ReactiveKernelMethods._settle!(ReactiveKernelMethods._judge!(carry, false))
-        end
-        @test status.(carry.states) == status.(expected)
-        for (i, (actual, wanted)) in enumerate(zip(carry.states, expected))
-            for name in (:key, :phase, :restarts, :draw_index, :sampling_divergences, :control)
-                @test read!(actual, name) == read!(wanted, name)
-            end
-            count = read!(actual, :draw_index)
-            if count > 0
-                @test traces[i][read!(actual, :restarts)] == read!(wanted, :draws)[:, 1:count]
-                @test all(isapprox.(read!(actual, :mass), read!(wanted, :mass); rtol=1e-11, nans=true))
-            end
-        end
-        if case.name == "restart"
-            @test size(traces[2][0], 2) == 10
-            @test size(traces[2][1], 2) == 20
-        end
+# WarmupHMC's log-mass estimate in two passes over the retained draws: the mean
+# log density plus half the log determinant of the diagonal sample covariance,
+# and the standard error of the mean density from at most 20 batch means. The
+# stream's running estimate is compared with it.
+function two_pass_log_mass(draws, densities, count)
+    T = eltype(draws)
+    n = size(draws, 2)
+    log_mass = convert(T, NaN)
+    error = convert(T, NaN)
+    if count > 10
+        k = convert(T, count)
+        mean_density = sum(densities[j] for j in 1:n if j <= count) / k
+        means = [sum(draws[i, j] for j in 1:n if j <= count) / k for i in axes(draws, 1)]
+        squares = [sum((draws[i, j] - means[i])^2 for j in 1:n if j <= count) for i in axes(draws, 1)]
+        log_volume = sum(log.(squares ./ (k - 1))) / 2
+        log_mass = mean_density + log_volume
+        size_of_batch = max(1, div(count, 20))
+        batches = min(20, div(count, size_of_batch))
+        batch_means = [sum(densities[j] for j in 1:n if (j > (b - 1) * size_of_batch) & (j <= b * size_of_batch)) / size_of_batch for b in 1:20]
+        nb = convert(T, batches)
+        mean_batch = sum(batch_means[b] for b in 1:20 if b <= batches) / nb
+        spread = sum((batch_means[b] - mean_batch)^2 for b in 1:20 if b <= batches) / (nb - 1)
+        error = sqrt(spread / nb)
     end
-    small = centering_state(method; key=1, model_position=START, control=[0.4], indices=[1], n_draws=20)
-    large = centering_state(method; key=1, model_position=START, control=[0.4], indices=[1], n_draws=20000)
-    for name in (:draws, :log_densities, :trace_prefix, :sample_moments)
-        @test size(read!(small, name)) == size(read!(large, name))
-    end
-    write(joinpath(@__DIR__, "generated", "streaming_centering.py"), jax_source(method))
+    [log_mass, error]
 end
 
 @testset "streaming mass preserves variable batch boundaries" begin
@@ -80,7 +47,7 @@ end
                 endpoints[b + 1] = prefix[b * size_of_batch + 1]
             end
             actual = ReactiveKernelMethods._stream_log_mass(moments, total, count, endpoints, count)
-            expected = ReactiveKernelMethods._log_mass(draws, density, count)
+            expected = two_pass_log_mass(draws, density, count)
             @test all(isapprox.(actual, expected; atol=T === Float32 ? 2e-5 : 1e-12, nans=true))
             if count > 10
                 @test_throws ArgumentError ReactiveKernelMethods._stream_log_mass(moments, total, count, endpoints, count - 1)

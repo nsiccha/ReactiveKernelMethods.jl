@@ -9,8 +9,80 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
-## 0.1.89
+## 0.1.90
 
+- A state with its own updates can be held inside another state. In the
+  holder's equations `da = dual_averaging(; target=target_acceptance)` holds
+  one under a name, its updates call `fit!(da, acceptance_rate)`, and
+  `da.step` reads a field. An input given where the state is held names a
+  quantity of the holder. Every other input and field is the holder's
+  `<name>_<field>`, such as `da_log_step`. A held state can hold states, and
+  an update of the holder or a free update takes one as a record.
+- **Breaking:** in an update named with `!`, a call of a name ending in `!`
+  is an update call wherever it stands as a statement. Before, the last
+  statement was read as the returned value when Julia defines a function of
+  that name, such as `take!` or `empty!`. To return such a function's value,
+  write `return f!(x)`.
+- The warm-ups are put together from adaptation rules that are each written
+  once: dual averaging, Welford's covariance, Stan's windows and WarmupHMC's
+  halo recorder (`src/adaptation.jl`, `src/window_adaptation.jl`,
+  `leaf_recorder` in `src/warmuphmc.jl`). The constructors, keywords,
+  prototype names and outputs of `fixed_dense_method` and `warmuphmc_method`
+  are unchanged. The temporaries that `warmuphmc_carried` lists beside them
+  have new names, and `window_stop` of the dense warm-up stays 0 until the
+  first slow window ends.
+- An update can draw its own random numbers. It takes a stream,
+  `rng = random_stream(key)`, and calls `rand(rng)`, `rand(rng, Bool)`,
+  `rand(rng, 1:n)`, `rand(rng, length(x))`, `randn(rng)`,
+  `randn(rng, length(x))` or `randexp(rng)`, in the body, in a loop, in a
+  branch or as the default of an argument. Each draw is one equation over
+  ReactiveKernels' counter-based draws, so compiled Julia, JAX and C++ compute
+  it from the same definition: uniform numbers, coins and indices with the same
+  bits, normal and exponential numbers to the last places. `random_stream` and
+  `draws_from` are new exports. The draws are 64-bit.
+- `hamiltonian_monte_carlo` and `metropolis_hastings` take `rng`, a stream.
+  The step then draws its momentum or noise and its uniform inside the method
+  and also returns `rng`, the stream after its draws.
+  `transition!(prepared, generator)` gives such a step one key per call. HMC
+  draws its momentum for a diagonal and for a dense inverse mass. A stream is
+  refused for a `Float32` position.
+- Without `rng` both constructors are unchanged: the same inputs, outputs,
+  seeded draws and emitted programs. Their methods now show the draws,
+  `momentum = kinetic_momentum(z.inverse_mass, randn(rng, length(z.position)))`
+  and `uniform = rand(rng)`, as the defaults of the arguments a caller may
+  supply.
+- An argument that an update stores first and reads nowhere else, as in
+  `z.momentum = momentum`, is no longer copied before the call.
+- **Breaking:** the centring warm-up in windows of a fixed number of
+  transitions is removed, with the opaque sampler bindings it ran.
+  `warmuphmc_method` is the package's centring warm-up, and
+  `fixed_dense_method` its warm-up with a dense metric shared within a fit.
+  What to change:
+  - `adaptive_centering_method` and `centering_state`: use
+    `warmuphmc_prototype(T, dimension; n_cells, centering=:adapt)`,
+    `warmuphmc_method` and `warmuphmc_state`. The target is one
+    `value_and_gradient` binding. The `sampler_init`, `sampler_step` and
+    `sampler_tuning` keywords have no successor.
+  - `fixed_shared_method` and `fixed_state`: use `fixed_dense_prototype`,
+    `fixed_dense_method` and `fixed_dense_state`. A caller that bound three
+    `JAXBinding("rkm_blackjax", …)` kernels binds one `value_and_gradient`
+    instead.
+  - `native_nuts`, `native_adaptive_nuts` and the WarmupHMC extension are
+    removed, and WarmupHMC is no longer a weak dependency. Use
+    `reactive_nuts_method` for a NUTS transition.
+  - Python: `rkm_blackjax` and `rkm_progress` are no longer in `python/`, and
+    `rkm_state` keeps `quorum_thresholds` and `value` only. Run exported
+    bundles with `rkm_fits.run_fits`.
+  - The stored programs `generated/adaptive_centering.py` and
+    `generated/panel/method.py`, and the examples `centering_definition.jl`,
+    `brm_sample.py` and `brm_diagnostics.jl`, are removed. `generated/panel/`
+    keeps the model, the centring map and the native checkpoint, which the
+    NUTS benchmark reads.
+- A call with keywords of an ordinary function works inside an update and in a
+  state's equations, as in `y = f(x; scale, by=2b)`, and so does an anonymous
+  function, as in `map((u, w) -> f(u; w), a, b)`. Its arguments are its own
+  names. Both failed with a syntax error or an unknown quantity before. A
+  function given in `bindings` still takes its arguments by position.
 - `resolve_method` no longer copies the rest of a block into both arms of a
   branch, or peels a loop iteration, wherever a later read finds a quantity
   current on some paths only. Where every path reads the quantity anyway, it
@@ -38,6 +110,73 @@ this file. An entry that breaks something a dependant relies on says
   such a method under `cache_mode=:static` and carries a run-time flag under
   `:auto`. A copy of a whole phase point (`z0 = copy(z)`) brings those inputs
   and is scheduled as before.
+
+## 0.1.88
+
+- Batched JAX fits no longer fail with a false `BoundsError: index outside
+  array axis 1`. Under `jax.vmap`, JAX runs both arms of a `jax.lax.cond` and
+  the finished lanes of a `jax.lax.while_loop` for every chain, and a runtime
+  check that raises through a host callback then raised for a chain that
+  never took the branch. `jax_source` (every method), `jax_kernels` and
+  `jax_nuts_source` take `runtime_checks = :checkify`: ReactiveKernels emits
+  the kernels' checks as `jax.experimental.checkify` checks, every function
+  of a compiled program that the module exports collects its checks, every
+  map the module prints functionalizes them inside the map, and the module
+  says so in `RUNTIME_CHECKS`. The default stays `runtime_checks = :raise`,
+  whose text is unchanged.
+- New `python/rkm_checks.py`, which a `:checkify` module imports:
+  `lanes(one, ...)` in place of `jax.vmap`, `compiled(function, ...)` in
+  place of `jax.jit` (the compiled program returns its failed checks and the
+  call raises them on the host), `collected(function)`, `unchecked` and
+  `Checks.of(module)`, which gives the map and the compilation for a module
+  of either mode. Every fit driver maps and compiles through it.
+- **Breaking** for a caller that maps or compiles a bundle's functions
+  itself: `export_brm_method`, `write_replica_exchange` and the bundle of
+  `WarmupHMCGPU` are written with `runtime_checks = :checkify`. In the
+  caller's own `jax.jit(jax.vmap(f))`, JAX refuses a function that runs a
+  check with `Cannot abstractly evaluate a checkify.check which was not
+  functionalized`. That holds for the functions the modules export and for
+  the bundle's model functions (`bundle.model.log_density` and the others)
+  when they run a check. A function that runs no check compiles and runs as
+  before. The change: map with `bundle.checks.lanes` in place of `jax.vmap`
+  and compile with `bundle.checks.compiled` in place of `jax.jit`, and wrap a
+  function that is compiled without a map in `rkm_checks.collected`
+  (`bundle.checks.compiled(rkm_checks.collected(f))`). Or export with
+  `runtime_checks = :raise`, which `export_brm_method` and
+  `write_replica_exchange` take. A bundle whose emitted modules disagree in
+  mode is refused when it is loaded, with a sentence that names both.
+- In a `:checkify` module a failed check raises checkify's `JaxRuntimeError`,
+  a `ValueError`, also where a direct call of a `:raise` module raises
+  `IndexError`.
+- With `runtime_checks = :checkify` the emitted lockstep operations
+  `run_quorum`, `advance_quorum` and `round_quorum` compile only for a round
+  whose loops run equally long in every chain, because JAX's `checkify`
+  refuses a mapped loop that does not. The fit drivers do not use them.
+- `run_reader(...; checks=bundle.checks)` maps the draws of a `:checkify`
+  bundle's functions with their checks inside the map.
+- Requires ReactiveKernels 0.2.238 or later, the first version with
+  `runtime_checks = :checkify`. `[compat]` is now `ReactiveKernels =
+  "0.2.238"` (it was `"0.1.674, 0.2"`), which drops the 0.1 series.
+  `:checkify` modules need the JAX build ReactiveKernels names for them.
+- Not changed: the SVI bundles are still written with `:raise`.
+
+## 0.1.87
+
+- New environments of this package resolve again. OutputSignatures 0.2.0
+  arrived on 22 December 2026. The pinned ReactiveKernels 0.2.196 accepted
+  only OutputSignatures 0.1, so no fresh environment could be built. The
+  five projects and the README install recipe now pin ReactiveKernels
+  0.2.242, which accepts OutputSignatures 0.2. The test environment admits
+  OutputSignatures 0.2.
+- The root project, `test/logexp` and the README install recipe pin
+  MutatingFunctions 0.1.11 in place of 0.1.6. ReactiveKernels has required
+  MutatingFunctions 0.1.10 or later since 0.2.185, which the old pin
+  excluded.
+- Temporary: the test and held-out panel projects pin
+  ReparametrizableDistributions 0.3.4. BayesianRegressionModels 0.3.124
+  requires the 0.3 series, and the current ReparametrizableDistributions is
+  0.4. Both entries are removed when the pinned BayesianRegressionModels
+  accepts 0.4 (todo `0n6811i`).
 
 ## 0.1.86
 

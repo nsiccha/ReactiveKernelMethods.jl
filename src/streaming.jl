@@ -97,16 +97,6 @@ end
     estimate = _stream_log_mass(moments, density_sum, count, prefix, prefix_count)
 end
 
-@kernel _reset_stream(moments, density_sum) = begin
-    new_moments = zeros(eltype(moments), size(moments, 1), 2)
-    new_sum = zero(density_sum)
-    return new_moments, new_sum
-end
-
-@kernel _increment(count) = begin
-    next = count + 1
-end
-
 function _stream_kernels(::Type{T}) where {T}
     vector, matrix = Vector{T}, Matrix{T}
     kernel = _typed_kernel
@@ -122,17 +112,12 @@ function _stream_kernels(::Type{T}) where {T}
          model_position=vector, logdensity=T, log_jacobian=T, divergent=Bool))
     mass = kernel(_stream_mass, :estimate,
         (moments=matrix, density_sum=T, count=Int, prefix=vector, prefix_count=Int))
-    reset = kernel(_reset_stream, (:new_moments, :new_sum), (moments=matrix, density_sum=T))
-    increment = kernel(_increment, :next, (count=Int,))
-    (; record, record_counts, mass, reset, increment)
+    (; record, record_counts, mass)
 end
 
-const STREAM_SOURCES = (:trace_prefix, :trace_divergent, :trace_count, :trace_epoch,
-    :trace_start, :trace_transition_start, :transitions, :sample_moments, :density_sum,
-    :mass_prefix, :mass_prefix_count)
-
 function _stream_initial(::Type{T}, dimension, capacity) where {T}
-    (; trace_prefix=zeros(T, capacity), trace_divergent=falses(capacity), trace_count=0,
+    # A `Vector{Bool}`, as the record kernel is typed for; `falses` is a `BitVector`.
+    (; trace_prefix=zeros(T, capacity), trace_divergent=fill(false, capacity), trace_count=0,
         trace_epoch=0, trace_start=0, trace_transition_start=0, transitions=0,
         sample_moments=zeros(T, dimension, 2), density_sum=zero(T),
         mass_prefix=zeros(T, 21), mass_prefix_count=0)

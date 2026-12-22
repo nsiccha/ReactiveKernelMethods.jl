@@ -144,7 +144,10 @@ function _julia_unwrap_source(@nospecialize(callable))
     end
     captures = getfield(src, :captures)::NamedTuple
     _julia_supported_fields(captures) || return nothing
-    ast = RuntimeGeneratedFunctions.get_expression(getfield(src, :companion))
+    # A step with an anonymous function keeps no expression. It is called as it is.
+    companion = getfield(src, :companion)
+    isnothing(companion) && return nothing
+    ast = RuntimeGeneratedFunctions.get_expression(companion)
     Meta.isexpr(ast, :(->), 2) || return nothing
     sig, body = ast.args
     params = Meta.isexpr(sig, :tuple) ? sig.args : [sig]

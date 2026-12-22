@@ -123,6 +123,15 @@ function _sampler_vector(position, name, value)
         throw(DimensionMismatch("$name must be a vector matching position"))
 end
 
+# The random inputs of a built-in step: their names, whether it draws them itself
+# when a call supplies none, and which of them are vectors like the position. All
+# three are settled when the sampler is built, so they are part of its type. A
+# prepared step then knows at compile time whether it draws, and allocates
+# nothing to find out.
+struct _RandomInputs{Names,Automatic,Vectors} end
+@generated _count_supplied(::_RandomInputs{Names}, ::NamedTuple{Supplied}) where {Names,Supplied} =
+    count(in(Supplied), Names)
+
 # A built-in step either replays both variates or takes fresh draws.
 # In automatic mode zeros only describe the entry layout.
 function _initial_variates(position::AbstractVector{T}, name, value, uniform) where T
@@ -131,7 +140,7 @@ function _initial_variates(position::AbstractVector{T}, name, value, uniform) wh
     auto || _sampler_vector(position, name, value)
     vector = auto ? zeros(T, length(position)) : Vector{T}(value)
     draws = (; name => vector, uniform=auto ? zero(T) : _sampler_uniform(T(uniform)))
-    draws, (; names=keys(draws), automatic=auto)
+    draws, _RandomInputs{keys(draws),auto,(name,)}()
 end
 
 function _target_cache(position::AbstractVector{T}, cached) where T
@@ -154,15 +163,15 @@ end
 
 _sampler_result(::SamplerTransition{Names}, result) where Names = NamedTuple{Names}(result)
 
-@inline function _sampler_rng(inputs, updates, rng)
-    if isnothing(inputs)
-        isnothing(rng) || throw(ArgumentError("supply random variates explicitly for this sampler"))
-    elseif !isnothing(rng)
-        any(k -> haskey(updates, k), inputs.names) &&
-            throw(ArgumentError("supply either an RNG or its random variates"))
-    elseif inputs.automatic
-        any(k -> haskey(updates, k), inputs.names) || return Random.default_rng()
-        all(k -> haskey(updates, k), inputs.names) ||
+@inline _sampler_rng(::Nothing, updates, rng) = isnothing(rng) ? nothing :
+    throw(ArgumentError("supply random variates explicitly for this sampler"))
+@inline function _sampler_rng(inputs::_RandomInputs{Names,Automatic}, updates, rng) where {Names,Automatic}
+    supplied = _count_supplied(inputs, updates)
+    if !isnothing(rng)
+        supplied == 0 || throw(ArgumentError("supply either an RNG or its random variates"))
+    elseif Automatic
+        supplied == 0 && return Random.default_rng()
+        supplied == length(Names) ||
             throw(ArgumentError("supply all injected random variates together"))
     end
     rng
@@ -170,7 +179,8 @@ end
 
 @inline function _sampler_entry(s, updates, rng, prepared=nothing)
     entry = NamedTuple{keys(s.inputs)}(resolved_inputs(s.inputs, updates))
-    rng = _sampler_rng(s.random_inputs, updates, rng)
+    # A transition whose updates draw takes only its stream's key from the caller's generator (`draws_from`).
+    rng = isnothing(s.random_inputs) && !isnothing(s.draw) ? rng : _sampler_rng(s.random_inputs, updates, rng)
     isnothing(s.random_inputs) || _standard_sampler_inputs(s, entry, updates, isnothing(rng))
     # Validate the layout and buffer disjointness with the variate placeholders.
     # Fresh draws replace only those slots and cannot alias a destination.
@@ -183,10 +193,12 @@ end
 
 # These are contracts of the built-in MCMC transitions. User-authored
 # equations may give the same input names different meanings.
+# A step that draws inside has a stream where the others have a vector of variates.
+_variate_vectors(::Nothing) = ()
+_variate_vectors(::_RandomInputs{Names,Automatic,Vectors}) where {Names,Automatic,Vectors} = Vectors
 function _sampler_vectors(s)
-    isnothing(s.random_inputs) && return ()
-    vector = first(s.random_inputs.names)
-    haskey(s.inputs, :gradient) ? (vector, :gradient) : (vector,)
+    vectors = _variate_vectors(s.random_inputs)
+    !isnothing(s.random_inputs) && haskey(s.inputs, :gradient) ? (vectors..., :gradient) : vectors
 end
 
 function _standard_sampler_inputs(s, entry, updates, replay)
@@ -194,9 +206,9 @@ function _standard_sampler_inputs(s, entry, updates, replay)
     q isa AbstractVector || throw(DimensionMismatch("position must be a vector"))
     haskey(entry, :max_iterations) && isempty(q) &&
         throw(ArgumentError("Riemannian HMC requires a nonempty position"))
-    for name in _sampler_vectors(s)
-        (replay || name === :gradient) && _sampler_vector(q, name, entry[name])
-    end
+    vectors = _variate_vectors(s.random_inputs)
+    replay && !isempty(vectors) && _sampler_vector(q, only(vectors), entry[only(vectors)])
+    haskey(entry, :gradient) && _sampler_vector(q, :gradient, entry.gradient)
     if haskey(entry, :gradient) && xor(haskey(updates, :logdensity), haskey(updates, :gradient))
         throw(ArgumentError("supply cached logdensity and gradient together"))
     end
@@ -311,7 +323,8 @@ function _sampler_precision(inputs)
     Float64
 end
 
-function jax_source(s::SamplerTransition{Names}; float_type=_sampler_precision(s.inputs), data=()) where Names
+function jax_source(s::SamplerTransition{Names}; float_type=_sampler_precision(s.inputs), data=(),
+        runtime_checks=:raise) where Names
     _resolved_jax_module(s.program; float_type, output_names=Names, prototypes=s.prototypes, data,
-        position_vectors=_sampler_vectors(s))
+        position_vectors=_sampler_vectors(s), runtime_checks)
 end

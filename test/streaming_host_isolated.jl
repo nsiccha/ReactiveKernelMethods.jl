@@ -1,6 +1,6 @@
 # Run with Julia's standard library only. This loads the exact host driver,
 # substituting deterministic producers/judging for the RK compiler and sampler.
-# Package integration remains covered separately by streaming_host.jl.
+# The package's methods run the driver in fixed_dense.jl and warmuphmc_rules.jl.
 module IsolatedStreamingHostTests
 using Test
 import Base: read!

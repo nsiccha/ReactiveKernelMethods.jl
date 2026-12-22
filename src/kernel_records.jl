@@ -87,7 +87,23 @@ Base.@nospecializeinfer function _clone_record!(ctx, stem::Symbol, @nospecialize
         to
     end
     foreach(copy!, fields)
-    _map_record(n -> haskey(copies, n) ? copies[n] : names[n], record)
+    # A value that the record holds in several fields is one value in each: the
+    # first field takes the copy with its equation, a later one a slot of its own.
+    placed = Set{Symbol}()
+    function place(x, path)
+        if x isa Symbol
+            haskey(copies, x) || return names[x]
+            x in placed || (push!(placed, x); return copies[x])
+            to = _source_slot(ctx, _free_slot(ctx, path))
+            haskey(ctx.types, x) && (ctx.types[to] = ctx.types[x])
+            _layout_rule!(only, ctx, (to,), (x,))
+            return to
+        end
+        values = Tuple(Any[place(getfield(x, i), Symbol(path, :_, x isa NamedTuple ? fieldname(typeof(x), i) : i))
+            for i in 1:nfields(x)])
+        x isa NamedTuple ? NamedTuple{fieldnames(typeof(x))}(values) : values
+    end
+    place(record, stem)
 end
 
 # The fields to copy, with the unnamed intermediate results behind them. A
@@ -327,6 +343,45 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
     s.records[name] = record
     Sequence()
 end
+# ---- States inside a state -------------------------------------------------
+
+"""
+`name = state(args...; kws...)` in a state's equations, for a state with its
+own updates. The inputs given name quantities of the enclosing state. Every
+other input, and every field the state's equations and updates assign, is the
+instance's own and is held as `name_field`: carried by the enclosing state
+where that declares it, and otherwise an input's default or a local. Updates
+are called on the instance, `fit!(name, x)`, and `name.field` reads a field.
+"""
+Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecialize(state::_KernelState), caller::Module,
+        @nospecialize(args::Tuple), @nospecialize(kws::NamedTuple))
+    ctx = s.source
+    stem = _kernel_ref(s, name)
+    stem isa Symbol && !haskey(s.arguments, name) ||
+        throw(ArgumentError("$name already names a record or an argument here; give the state another name"))
+    inputs = _julia_names(state.inputs)
+    given = _julia_names(fieldnames(typeof(kws)))
+    nfields(args) <= length(inputs) && issubset(given, inputs) && isdisjoint(given, inputs[1:nfields(args)]) ||
+        throw(ArgumentError("$name takes the inputs $(state.inputs) of its state, each at most once"))
+    actual = _kernel_arguments(Tuple(inputs[1:nfields(args)]), args)
+    merge!(actual, _kernel_arguments(Tuple(given), kws))
+    names = Symbol[inputs; _julia_names(state.fields)]
+    record = NamedTuple{Tuple(names)}(Tuple(Any[get(actual, n, Symbol(stem, :_, n)) for n in names]))
+    scope = _KernelScope(ctx, s.bindings, s.constants, record, getfield(state, :methods), Dict{Symbol,Any}(),
+        Dict{Symbol,Any}(), Dict{Symbol,Any}(), s.prologue, s.active)
+    for n in inputs
+        haskey(actual, n) && continue
+        slot = getfield(record, n)::Symbol
+        (_declared(ctx, slot) || isdefined(s.bindings, slot) || isdefined(s.constants, slot)) && continue
+        isdefined(state.defaults, n) || throw(ArgumentError(
+            "$name has no value for its input $n; pass it, give it a default, or carry it as `$slot`"))
+        getfield(state.defaults, n)(scope)
+    end
+    getfield(state, :equations)(scope)
+    s.members[name] = _KernelMember(scope, state, record)
+    Sequence()
+end
+
 function _phase_record(spec, names, bound)
     ports = filter(n -> n ∉ bound, unique([spec.have_names; spec.port_order]))
     NamedTuple{Tuple(ports)}(map(n -> names[_field_id(spec, spec.ports[n])], Tuple(ports)))
@@ -352,6 +407,17 @@ _copies_records(x::Choose) = _copies_records(x.yes) || _copies_records(x.no)
 _copies_records(x::Repeat) = _copies_records(x.body)
 _copies_records(x::While) = _copies_records(x.body) || (!isnothing(x.test) && _copies_records(x.test))
 _copies_records(::MethodInstruction) = false
+
+# `z.momentum = momentum` as the first statement, when the caller's `momentum`
+# is that field: the field has its value already. Nothing is copied and nothing
+# is invalidated. (`z.momentum = z.momentum` in an update is a publication, as before.)
+_kernel_own_value(x::Assign, slot) = x.destination === slot && x.source === slot ? Materialize(slot) : x
+function _kernel_own_value(x::Sequence, slot)
+    isempty(x.instructions) && return x
+    head = _kernel_own_value(first(x.instructions), slot)
+    head === first(x.instructions) ? x : Sequence(MethodInstruction[head; x.instructions[2:end]])
+end
+_kernel_own_value(x::MethodInstruction, slot) = x
 
 _each_write(f, ::Materialize) = nothing
 _each_write(f, x::Union{Assign,SetValue}) = f(x.destination)

@@ -30,12 +30,14 @@ comparison("A complete Euclidean leapfrog step";
     ])
 ```
 
-## The Metropolis decision
+## The draws and the Metropolis decision
+
+A transition starts from a new momentum ``p\sim N(0,M)`` and ends with a uniform number for the acceptance test. Both are arguments of the method with their draw as the default. The momentum is ``M^{1/2}\xi`` for standard normal numbers ``\xi``, which `kinetic_momentum` computes for a diagonal or a dense inverse mass. A caller that supplies `momentum` and `uniform` repeats a step exactly. A caller that passes a stream, `rng = random_stream(key)`, lets the method draw, and compiled Julia and JAX then compute the draws from the same key by the same definition ([Random draws](../draws.md) says how far they agree).
 
 The transition keeps a copy `z0` of the initial phase point, applies the leapfrog step a fixed number of times, and compares the two energies. A rejected proposal copies `z0` back. The copy holds the log density and gradient as well as the position and momentum, so a rejection evaluates nothing.
 
 ```@eval kernels
-code("src/hamiltonian.jl"; from=r"^@kernel hmc!", to=r"^end$", limit=12)
+code("src/hamiltonian.jl"; from=r"^@kernel hmc!", to=r"^end$", limit=13)
 ```
 
 ```@eval kernels

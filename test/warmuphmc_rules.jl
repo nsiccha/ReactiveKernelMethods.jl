@@ -1,4 +1,7 @@
-# The emitted WarmupHMC warm-up against WarmupHMC itself.
+# The rules of WarmupHMC 0.3.14 in the emitted warm-up, against WarmupHMC's own
+# code. WarmupHMC starts from a diagonal metric and runs without reflections
+# (`max_reflections = 0`), on targets where the rules it gained after 0.3.14 do
+# not act. A pass says nothing about those rules.
 #
 # The oracle drives WarmupHMC's own window code (`run_outer_iteration!` and
 # `_finish_outer_iteration!`, WarmupHMC 0.3.14) with this method's NUTS
@@ -6,7 +9,7 @@
 # feeds its leaves to WarmupHMC's halo recorder, with the method's reservoir
 # uniforms. Windows, step sizes, the halo, restarts, the refitted metric and the
 # retained draws must then agree transition by transition.
-module WarmupHMCFaithful
+module WarmupHMCRules
 using Test, Random, LinearAlgebra
 using ReactiveKernelMethods
 import ReactiveKernelMethods as RKM
@@ -61,7 +64,7 @@ function recorded_run(method, state; max_rounds, stop=state -> false)
             push!(rounds, Recorded(read!(state, :key), Matrix(read!(state, :leaf_positions)[rows, :]'),
                 Matrix(read!(state, :leaf_gradients)[rows, :]'), read!(state, :energy_errors)[rows],
                 record_value(state, :position), read!(state, :logdensity), record_value(state, :gradient),
-                n, read!(state, :valid_depth), read!(state, :acceptance_rate), read!(state, :diverged),
+                n, read!(state, :num_joined), read!(state, :acceptance_rate), read!(state, :diverged),
                 read!(state, :step_size)))
         end
         RKM._between!(state, method)
