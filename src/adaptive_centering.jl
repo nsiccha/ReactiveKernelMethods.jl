@@ -401,41 +401,82 @@ end
 
 """
     adaptive_centering_method(; to_model, from_model, log_jacobian, geometry,
-        sampler_init, sampler_step, sampler_tuning)
+        value_and_gradient, prototype, randomness=warmuphmc_randomness())
 
-Construct the online centring warm-up as a [`QuorumMethod`](@ref): one per-chain
-round of `window_length` transitions, run in lockstep over a batch of chains.
+Construct the online centring warm-up as a [`QuorumMethod`](@ref) on the
+emitted NUTS. A round is `segment_evaluations` gradient evaluations of every
+chain: each chain follows its own NUTS tree, one leapfrog step per evaluation,
+starts its next transition as soon as its tree ends, and ends its windows of
+`window_length` transitions on its own.
+
 The pure RK kernels have interfaces `(position, control) -> model_position`,
 `(model_position, control) -> position`, `(position, control) -> log_jacobian`
 and `model_position -> (location, log_scale)`. Geometry is in the model frame
-and lists one entry per adapted cell.
-
-The sampler is opaque:
-`init(key, position, control, window_length, step_size, inverse_mass) -> sampler_state`,
-`step(key, sampler_state, control, adapting, window_end) ->
-(key, sampler_state, position, gradient, logdensity, divergent)` and
-`tuning(sampler_state) -> (step_size, inverse_mass)`. It owns NUTS and its
-linear tuning; each window starts from the step size and metric the previous
-window ended with. Each transition supplies one retained draw to the shared
-centring scorer.
+and lists one entry per adapted cell. `value_and_gradient(position, control) ->
+(logdensity, gradient)` is the target in the sampler's frame, and `prototype`
+is [`adaptive_centering_prototype`](@ref)'s exemplar state, which holds the
+settings. [`centering_state`](@ref) starts a chain.
 
 Each chain moves through its own phases (`CENTERING_PHASES`): centring windows,
 one terminal tuning window, sampling with adaptation frozen, then completed (or
 exhausted, when an adaptive chain spends `max_windows` windows without
-completing). An adaptive chain's window converges when the window's draws fit
-the metric it started with (WarmupHMC's marginal-scale condition below
+completing). While a chain adapts, dual averaging moves its step size after
+every transition, and a window ends with the averaged step size. A centring
+window also ends with the diagonal metric sd(position) / sd(gradient) of its
+draws. An adaptive chain's window converges when the window's draws fit the
+metric it started with (WarmupHMC's marginal-scale condition below
 `variance_cond_target`); a converged chain keeps its controls. As in WarmupHMC,
-every sampling round but the one that reaches `n_draws` is tested against the
-frozen metric too: a failing round restarts warm-up where the chain is, drops
-the retained draws, selects controls from that round's evidence and counts as a
+every sampling window but the one that reaches `n_draws` is tested against the
+frozen metric too: a failing window restarts warm-up where the chain is, drops
+the retained draws, selects controls from that window's evidence and counts as a
 window. A fixed schedule runs exactly `max_windows` windows, selects controls
-at each and never restarts. Model-frame draws are independent of subsequent
-controls. See [`run!`](@ref) for the quorum.
+at each and never restarts. Each transition supplies one draw to the centring
+scorer. Model-frame draws are independent of subsequent controls.
+
+A chain whose controls change continues in the new frame from the next round
+on, and does not evaluate before. See [`run!`](@ref) for the quorum and
+[`advance_streaming!`](@ref) for the draws.
+
+    adaptive_centering_method(; to_model, from_model, log_jacobian, geometry,
+        sampler_init, sampler_step, sampler_tuning, float_type=Float64, streaming=false)
+
+The same rule around an opaque sampler, with rounds of one window of every
+chain in lockstep:
+`init(key, position, control, window_length, step_size, inverse_mass) -> sampler_state`,
+`step(key, sampler_state, control, adapting, window_end) ->
+(key, sampler_state, position, gradient, logdensity, divergent)` and
+`tuning(sampler_state) -> (step_size, inverse_mass)`. The sampler owns NUTS and
+its tuning; each window starts from the step size and metric the previous
+window ended with. Its chains start from `centering_state(method; ...)`.
 """
 function adaptive_centering_method(; to_model::PureKernel, from_model::PureKernel,
-        log_jacobian::PureKernel, geometry::PureKernel, sampler_init::BlackBoxKernel,
-        sampler_step::BlackBoxKernel, sampler_tuning::BlackBoxKernel,
-        float_type::Type{T}=Float64, streaming::Bool=false) where {T<:AbstractFloat}
+        log_jacobian::PureKernel, geometry::PureKernel,
+        value_and_gradient=nothing,
+        prototype::Union{Nothing,NamedTuple}=nothing, randomness=nothing,
+        sampler_init::Union{Nothing,BlackBoxKernel}=nothing,
+        sampler_step::Union{Nothing,BlackBoxKernel}=nothing,
+        sampler_tuning::Union{Nothing,BlackBoxKernel}=nothing,
+        float_type::Union{Nothing,Type{<:AbstractFloat}}=nothing, streaming::Union{Nothing,Bool}=nothing)
+    opaque = (sampler_init, sampler_step, sampler_tuning)
+    if all(isnothing, opaque)
+        (isnothing(value_and_gradient) || isnothing(prototype)) && throw(ArgumentError(
+            "pass value_and_gradient with a prototype, or the three sampler kernels"))
+        isnothing(float_type) && isnothing(streaming) || throw(ArgumentError(
+            "the prototype holds the float type, and the emitted NUTS always streams its draws"))
+        return _centering_nuts_method(; to_model, from_model, log_jacobian, geometry,
+            value_and_gradient, prototype,
+            randomness=isnothing(randomness) ? warmuphmc_randomness() : randomness)
+    end
+    any(isnothing, opaque) && throw(ArgumentError("an opaque sampler needs sampler_init, sampler_step and sampler_tuning"))
+    all(isnothing, (value_and_gradient, prototype, randomness)) || throw(ArgumentError(
+        "pass value_and_gradient with a prototype, or the three sampler kernels, not both"))
+    _opaque_centering_method(; to_model, from_model, log_jacobian, geometry, sampler_init,
+        sampler_step, sampler_tuning, float_type=something(float_type, Float64),
+        streaming=something(streaming, false))
+end
+
+function _opaque_centering_method(; to_model, from_model, log_jacobian, geometry, sampler_init,
+        sampler_step, sampler_tuning, float_type::Type{T}, streaming::Bool) where {T<:AbstractFloat}
     vector, matrix = Vector{T}, Matrix{T}
     kernel(spec, want, types) = PureKernel(spec; have=Tuple(keys(types)), want, types)
     empty = kernel(_empty_accumulator, :accumulator, (control=vector, candidates=vector))
@@ -488,7 +529,7 @@ end
         schedule=:quorum, max_windows=16, window_length=100, n_draws=400,
         variance_cond_target=2.0, step_size=1.0, inverse_mass=ones)
 
-One chain's initial state. `schedule=:quorum` runs centring windows until the
+One chain's initial state for a method around an opaque sampler. `schedule=:quorum` runs centring windows until the
 chain converges, at most `max_windows`; `schedule=:fixed` runs exactly
 `max_windows` windows (zero skips straight to terminal tuning). `step_size` and
 `inverse_mass` are the first window's starting tuning.

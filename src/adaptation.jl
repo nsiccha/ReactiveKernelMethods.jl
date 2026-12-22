@@ -68,3 +68,40 @@ end
         m2 = zero(m2)
     end
 end
+
+# Welford's running means of positions and of their gradients, with the sums of
+# squares about them, coordinate by coordinate. `n` counts the observations in
+# the moments' floating-point type.
+@kernel diagonal_moments(n, mean_q, ssq_q, mean_g, ssq_g; metric) = begin
+    # WarmupHMC's diagonal metric gives a coordinate's position and gradient
+    # the same spread: sd(position) / sd(gradient), a Gaussian coordinate's own
+    # variance. `refit` keeps `metric` where that estimate is not usable.
+    variance = sqrt.(ssq_q ./ ssq_g)
+    refit = ifelse.(isfinite.(variance) .& (variance .> 0), variance, metric)
+    # WarmupHMC's test of `metric` (`_linear_restart_condition` over
+    # `_halo_restart_scales!`): in the frame of `metric` a coordinate has the
+    # scale sqrt(variance / metric), and the condition is the largest scale
+    # over the smallest. A metric that fits gives scales of about one. There is
+    # no condition, written as infinity, before the second observation or when
+    # a scale is not positive and finite.
+    scale = sqrt.(variance ./ metric)
+    usable = isfinite.(scale) .& (scale .> 0)
+    condition = ifelse(all(usable) & (n >= 2), maximum(scale) / minimum(scale), oftype(n, Inf))
+
+    fit!(q, g) = begin
+        n += 1
+        dq = q .- mean_q
+        dg = g .- mean_g
+        mean_q = mean_q .+ dq ./ n
+        mean_g = mean_g .+ dg ./ n
+        ssq_q = ssq_q .+ dq .* (q .- mean_q)
+        ssq_g = ssq_g .+ dg .* (g .- mean_g)
+    end
+    reset!() = begin
+        n = zero(n)
+        mean_q = zero.(mean_q)
+        ssq_q = zero.(ssq_q)
+        mean_g = zero.(mean_g)
+        ssq_g = zero.(ssq_g)
+    end
+end

@@ -132,7 +132,8 @@ const STREAM_SOURCES = (:trace_prefix, :trace_divergent, :trace_count, :trace_ep
     :mass_prefix, :mass_prefix_count)
 
 function _stream_initial(::Type{T}, dimension, capacity) where {T}
-    (; trace_prefix=zeros(T, capacity), trace_divergent=falses(capacity), trace_count=0,
+    # A `Vector{Bool}`, as the record kernel is typed for; `falses` is a `BitVector`.
+    (; trace_prefix=zeros(T, capacity), trace_divergent=fill(false, capacity), trace_count=0,
         trace_epoch=0, trace_start=0, trace_transition_start=0, transitions=0,
         sample_moments=zeros(T, dimension, 2), density_sum=zero(T),
         mass_prefix=zeros(T, 21), mass_prefix_count=0)
