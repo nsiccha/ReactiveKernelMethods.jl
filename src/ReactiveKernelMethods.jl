@@ -105,6 +105,7 @@ include("hamiltonian.jl")
 include("replica_exchange.jl")
 include("riemannian.jl")
 include("svi_coupling.jl")
+include("svi_newton_copies.jl")
 
 """Construct the WarmupHMC native NUTS binding; load WarmupHMC first."""
 function native_nuts end

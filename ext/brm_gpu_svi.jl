@@ -74,6 +74,17 @@ function _svi_coupling_step(q, problem)
         zeta=zeros(size(V, 2)), factor, rate=1.0, trust=scaled ? problem.coupling_trust : problem.unit_mean_trust, scaled)
 end
 
+# The Newton copies of a batch of the bucket, with zeros as the example of every value.
+function _svi_newton_copies(q, problem, c; centered, sweep)
+    D, d, B = length(q.μ), length(first(q.M)), c.batch_size
+    slots(n...) = zeros(n..., B)
+    neighbors = sweep ? (; neighbor_plus=slots(d), neighbor_minus=slots(d)) : (;)
+    RKM.newton_copies(problem.kernels, _svi_device_only; scores=slots(D), g=zeros(D), batch=ones(Int, B),
+        mask=fill(true, B), means=slots(d), roots=slots(d, d), values=slots(), gradients=slots(d),
+        curvatures=slots(d, d), positive=true, normals=zeros(B, BRM._brm_svi_unit_reoptimize(c), d, d),
+        logits=slots(centered ? length(first(q.centering.x)) : 0), neighbors...)
+end
+
 _svi_device_only(args...) = error("the device SVI method binds its station and global terms in JAX")
 
 function _svi_compile(py, problem, run, c, dir)
@@ -141,14 +152,15 @@ function _svi_bind(py, model, raw, owners, problem, run, c, dir)
             end
         end
         step = load("step_$i", jax_source(program))
-        helpers = load("helpers_$i", RKM._svi_auxiliary_source(problem.kernels; structured, sites, streaming, copies))
+        helpers = load("helpers_$i", RKM._svi_auxiliary_source(problem.kernels; structured, sites, streaming))
         coupling_step = _svi_coupled(q) ? load("coupling_$i", jax_source(_svi_coupling_step(q, problem))) : nothing
+        newton = copies ? load("newton_$i", jax_source(_svi_newton_copies(q, problem, c; centered, sweep=!isnothing(sweep)))) : nothing
         metadata = _svi_centering_metadata(problem, ids)
         block = runtime.bind(model, step, raw, owners, py.np.asarray(problem.point),
             py.np.asarray(problem.globals .- 1), py.np.asarray(permutedims(stack(problem.units[ids])) .- 1),
             _input(py.np, metadata), _input(py.np, _svi_coupling_metadata(q, problem, c)), helpers, structured,
             py.np.asarray(ids), partial; data, frozen, carried=_input(py.np, _svi_carried(prior, ids)),
-            coupling_step)
+            coupling_step, newton)
         partial || return block
         push!(methods, block)
     end
