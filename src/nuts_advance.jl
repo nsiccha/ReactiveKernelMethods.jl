@@ -57,7 +57,7 @@ No target or random inputs are needed.
 """
 function nuts_advance_state(position::AbstractVector{T}, max_depth::Integer;
         rule=:dynamichmc) where {T<:AbstractFloat}
-    rule in (:blackjax, :dynamichmc) || throw(ArgumentError("unknown stopping rule $rule"))
+    _nuts_rule(rule)
     1 <= max_depth < 8sizeof(Int) - 1 || throw(ArgumentError("invalid advance depth limit"))
     d = length(position)
     d > 0 || throw(ArgumentError("NUTS requires a nonempty position"))

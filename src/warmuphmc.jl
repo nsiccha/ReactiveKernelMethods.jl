@@ -790,18 +790,66 @@ _warmuphmc_settings(prototype::NamedTuple) = (; (n => getproperty(prototype, n) 
 _whmc_key_hints(key::UInt64) = (; tree_key=key, subtree_key=key, choice_key=key)
 _whmc_key_hints(key::Tuple) = (; tree_key=key, subtree_key=(key[3], 0), choice_key=zero(eltype(key[4])))
 
+# The centring frame of an adaptive warm-up, checked: what `centering_kernels`
+# or `brm_centering_kernels` returns, or a named tuple of the same kernels. A
+# fixed prototype has its map only. `retired` are keywords the method does not
+# take; the four the frame replaced are answered with the new spelling.
+function _warmuphmc_frame(prototype, to_model, centering, retired)
+    for name in keys(retired)
+        name in (:from_model, :geometry, :level, :score) && throw(ArgumentError(
+            "warmuphmc_method no longer takes `$name`. Give the centring frame as one argument: " *
+            "`warmuphmc_method(; value_and_gradient, prototype, centering=k)`, with `k` what " *
+            "`centering_kernels` or `brm_centering_kernels` returns"))
+        throw(ArgumentError("warmuphmc_method has no keyword `$name`"))
+    end
+    if warmuphmc_centering(prototype) !== :adapt
+        isnothing(centering) || throw(ArgumentError(
+            "the prototype's centring is fixed: pass the frame's map as `to_model=k.map`, and no `centering`"))
+        return (; to_model, from_model=nothing, geometry=nothing, score=nothing, level=nothing)
+    end
+    isnothing(centering) && throw(ArgumentError(
+        "the prototype adapts its centring: pass its frame as `centering=k`, with `k` what " *
+        "`centering_kernels` or `brm_centering_kernels` returns"))
+    isnothing(to_model) || throw(ArgumentError(
+        "with `centering=k` the map is the frame's `k.map`: leave `to_model` out"))
+    haskey(centering, :score) || throw(ArgumentError(
+        "the centring frame has no field `score`, its leaf score where a block has more than one " *
+        "cell. Write `score=nothing` if every block has one cell"))
+    for name in (:map, :from_model, :geometry)
+        get(centering, name, nothing) isa PureKernel || throw(ArgumentError(
+            "the centring frame needs the kernel `$name`"))
+    end
+    centering.score isa Union{Nothing,PureKernel} || throw(ArgumentError(
+        "the centring frame's `score` is a kernel or `nothing`"))
+    # A level frame without states adapts its pairs only.
+    level = get(centering, :level, nothing)
+    (; to_model=centering.map, centering.from_model, centering.geometry, centering.score,
+       level=isnothing(level) || isempty(level.effect) ? nothing : level)
+end
+
 """
-    warmuphmc_method(; value_and_gradient, prototype, to_model=nothing, randomness=nuts_randomness())
+    warmuphmc_method(; value_and_gradient, prototype, to_model=nothing, centering=nothing,
+        randomness=warmuphmc_randomness())
 
 The diagonal warm-up of WarmupHMC 0.3.14 as a [`QuorumMethod`](@ref) whose rounds run
 `segment_evaluations` gradient evaluations of every chain in lockstep: each
 chain follows its own NUTS tree, one leapfrog step per evaluation, and starts
 its next transition as soon as its tree ends, with its own windows. `value_and_gradient(position, control) -> (logdensity, gradient)`
 is the sampler-frame target. `prototype` is [`warmuphmc_prototype`](@ref)'s
-exemplar state. With centring cells, `to_model(position, control) ->
-(model_position, log_jacobian)` maps retained draws to the model frame.
-For adaptive centring supply `from_model` and `geometry` too, and for level
-walks pass `level=k.level` from the same kernels. At restarts these walks
+exemplar state.
+
+With centring cells and fixed controls, `to_model(position, control) ->
+(model_position, log_jacobian)` maps retained draws to the model frame: the
+frame's `k.map`. A prototype that adapts its centring takes the whole frame
+instead, `centering=k`, where `k` is what [`centering_kernels`](@ref) or
+`brm_centering_kernels` returns. The method reads `k.map`, `k.from_model`,
+`k.geometry`, `k.score` and, for level walks, `k.level`. `k.score` is the
+frame's own leaf score where a block has more than one cell: it scores a
+cell's candidates with the gradient with respect to the cell's innovation, so
+that no other cell's control enters. Where it is `nothing` every cell is
+scored as a block of one. A frame written by hand is a named tuple of the same
+fields, and one without `score` is refused: write `score=nothing` if every
+block has one cell. At restarts level walks
 use retained halo rows for slope and scale selection and whole-chain checks.
 The NUTS is the reactive NUTS with DynamicHMC's
 stopping rule, observing every leaf for the halo.
@@ -811,8 +859,9 @@ whole-chain check of level walks (0.3.46). The tests compare with WarmupHMC's
 own code from a diagonal start and without reflections.
 """
 function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::NamedTuple,
-        to_model::Union{Nothing,PureKernel}=nothing, from_model::Union{Nothing,PureKernel}=nothing,
-        geometry::Union{Nothing,PureKernel}=nothing, level=nothing, randomness=warmuphmc_randomness())
+        to_model::Union{Nothing,PureKernel}=nothing, centering::Union{Nothing,NamedTuple}=nothing,
+        randomness=warmuphmc_randomness(), retired...)
+    (; to_model, from_model, geometry, score, level) = _warmuphmc_frame(prototype, to_model, centering, retired)
     T = eltype(prototype.position)
     d = length(prototype.position)
     record = haskey(prototype, :leaf_positions)
@@ -820,16 +869,12 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
     mapped = !isnothing(to_model)
     mapped == !isempty(prototype.control) || throw(ArgumentError("supply to_model exactly when there are centring cells"))
     adapt_centering = warmuphmc_centering(prototype) === :adapt
-    adapt_centering == !isnothing(geometry) == !isnothing(from_model) || throw(ArgumentError(
-        "supply geometry and from_model exactly when the prototype adapts its centring"))
     adapt_chains = !isnothing(level)
     score_pairs = adapt_centering && !isempty(prototype.centering_indices)
     ns = adapt_chains ? length(level.effect) : 0
     if adapt_centering
         length(prototype.control) == length(prototype.centering_indices) + 2ns ||
             throw(DimensionMismatch("level states need both c and phi"))
-    elseif adapt_chains
-        throw(ArgumentError("level selection needs adaptive centering"))
     end
     k = _nuts_kernels(T, :diagonal, :dynamichmc)
     stream = _stream_kernels(T)
@@ -845,8 +890,9 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
         summarize, halo_condition=condition, halo_refit=refit, count_depth)
     mapped && (bindings = (; bindings..., to_model))
     if adapt_centering
-        score_observation = rk(adapt_chains ? _cdar_score_pairs : _score_leaf, :updated; acc=Matrix{T}, position=V, gradient=V, control=V,
-            location=V, log_scale=V, indices=Vector{Int}, candidates=V, new_group=T)
+        # A frame in which a block has more than one cell brings its own score.
+        score_observation = isnothing(score) ?
+            _leaf_score_kernel(T, adapt_chains ? _cdar_score_pairs : _score_leaf) : score
         n = length(prototype.control)
         bindings = (; bindings..., model_geometry=geometry, score_observation, from_model,
             select_window=rk(adapt_chains ? _cdar_select_pairs : _select_window, :selected; acc=Matrix{T}, control=V, candidates=V),
@@ -884,7 +930,7 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
     # trial from `left`, the trajectory's left end, which no tree uses meanwhile.
     groups = (; point=_POINT, left=_SEARCH_START, ring=(; position=:halo_positions, gradient=:halo_gradients))
     specs = (_nuts_states(:dynamichmc)..., _whmc_chain)
-    constants = (; record, observe=true, mapped, online_halo, adapt_centering, score_pairs, adapt_chains)
+    constants = (; record, observe=true, zero_turns=false, mapped, online_halo, adapt_centering, score_pairs, adapt_chains)
     phases = (; z=euclidean_phasepoint)
     # A centring update moves the halo between rounds (`transport!`), for the
     # chains whose `transport_pending` is set.

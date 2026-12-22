@@ -11,6 +11,76 @@ this file. An entry that breaks something a dependant relies on says
 
 ## 0.1.90
 
+- NUTS is written once, as a loop over leapfrog steps (`src/nuts.jl`), and
+  every entry is composed from that text: `reactive_nuts_method`,
+  `nuts_segment_method`, the one-leaf entry (`nuts_advance_kernel`,
+  `nuts_advance_method`), `warmuphmc_method` and `fixed_dense_method`. The
+  constructors, keywords, outputs and their order are unchanged. So are the
+  draws for a key and the number of target calls, on the interpreter, compiled
+  Julia, C++ and JAX, with the two exceptions below: a module that records
+  every leaf, and a log density of `+Inf`.
+- The text for the DynamicHMC rule reads of its phase point only the position,
+  momentum, gradient, velocity, energy and log density, so it runs on any
+  phase point, as `hmc!` does. The draw of a new momentum stands beside the
+  phase point as `refresh!`. The states `nuts`, `blackjax_nuts` and
+  `euclidean_refresh` are not exported.
+- A JAX module that records every leaf (`record_leaves=true`) can differ from
+  0.1.89 when it runs under `jax.jit`: by one unit in the last place of a log
+  density at an end of the trajectory, and in the energy error computed from
+  it (up to 256 units in the last place, because that error is a small
+  difference of two energies). Without `jit` the module computes what it
+  computed before.
+- **Breaking:** the tree that `nuts_advance_state` returns has new field
+  names. Its fields follow the names of the sampler's text and change with
+  it. Read them from `keys(nuts_advance_state(position, max_depth; rule))`,
+  which gives them in the order of the tree, and do not write them down.
+  `nuts_advance_state` itself and the arguments of the one-leaf entry, with
+  their order, are unchanged.
+  - Kept, and public from now on: `in_transition`, `n_states`,
+    `num_doublings`, `energy0`, `weight`, `sum_log_accept`, `momentum`, the
+    ends `left_position`, `left_momentum`, `left_logdensity`, `left_gradient`
+    and `right_...` likewise, and the draw `proposal_position`,
+    `proposal_momentum`, `proposal_logdensity`, `proposal_gradient`,
+    `proposal_energy`.
+  - Renamed: `subtree_size` is `half_size`, `leaf_index` is `leaf`,
+    `sub_weight` and `sub_accept` are `half_weight` and `half_accept`, and
+    the five `sub_...` fields of the new half's draw are `candidate_...`.
+  - Under `:dynamichmc`: `valid_depth` is `num_joined`. `momentum_sum`,
+    `old_far`, `old_near`, `first_momentum`, `span_sum` and the rows
+    `checkpoint_first`, `checkpoint_sum`, `checkpoint_last` are gone. In
+    their place stand the trajectory as a run, `path_first`, `path_last`,
+    `path_rho`, `path_v_first`, `path_v_last`, and one waiting run per height,
+    `pending_first`, `pending_last`, `pending_rho`, `pending_v_first`,
+    `pending_v_last`. The tree has 40 fields, before 38.
+  - Under `:blackjax`: `total` and `half_sum` stand in place of
+    `momentum_sum` and `sub_sum`, and the rows `pending_first` and
+    `pending_sum` in place of `checkpoint_first` and `checkpoint_sum`.
+    `valid_depth`, `old_far`, `old_near` and `first_momentum` are gone. The
+    tree has 33 fields, before 37.
+- **Breaking:** `warmuphmc_prototype` no longer holds the rows
+  `checkpoint_first`, `checkpoint_sum` and `checkpoint_last`, and
+  `fixed_dense_prototype` no longer holds `checkpoint_first` and
+  `checkpoint_sum`. The waiting runs are values of the method, `pending_...`
+  as above: `warmuphmc_carried` lists them, and the Python bundle sizes them
+  for the dense warm-up. A caller that sized or filled the old rows drops
+  them.
+- `reactive_nuts_method`, `nuts_segment_method`, `nuts_advance_method`,
+  `nuts_advance_kernel` and `nuts_advance_state` take `rule=:stan`. It makes
+  the three turn tests of `:dynamichmc` and also counts a dot product of
+  exactly zero as a turn, as Stan does. `:dynamichmc` does not count it, as
+  DynamicHMC does not.
+- Under `:dynamichmc` and `:stan` a state whose log density is `+Inf` has no
+  weight and ends its tree as a divergence, as in DynamicHMC. Before, such a
+  state passed with infinite weight. `:blackjax` is unchanged.
+- An update can keep a fixed number of records and address them by a computed
+  index: `pending = Vector{typeof(tree)}(undef, max_depth)`,
+  `pending[height + 1] = tree` and `waiting = pending[height + 1]`. An entry is
+  a number, an array or a named tuple of those. Each field is stored as one
+  array with the entry index as its first axis. An entry takes a value that
+  has no name, as in `rows[i] = i .* v` and
+  `pending[level] = (; value, moment)`.
+- Fixed: `run = (; first=p, last=p)` gave both fields one slot, so a later
+  write of one field changed the other. Each field now has a slot of its own.
 - A state with its own updates can be held inside another state. In the
   holder's equations `da = dual_averaging(; target=target_acceptance)` holds
   one under a name, its updates call `fit!(da, acceptance_rate)`, and
@@ -83,6 +153,70 @@ this file. An entry that breaks something a dependant relies on says
   function, as in `map((u, w) -> f(u; w), a, b)`. Its arguments are its own
   names. Both failed with a syntax error or an unknown quantity before. A
   function given in `bindings` still takes its arguments by position.
+- The centring that adaptive centring chooses can change for a model in which
+  a group has two or more correlated effects, such as a correlated intercept
+  and slope, and for grouped HSGP levels, in a fit exported with
+  `warmuphmc=(; centering=:adapt)`. The sampled distribution is the same. A
+  model whose groups have one effect each, or effects without a correlation,
+  is scored as before.
+  The reason: in such a block, a candidate `t` for cell `k` is now scored with
+  `h_k / s_k^t`, where
+  `h_k = s_k^c_k * g_k + sum over j > k of c_j * C[j,k] * g_j` is the gradient
+  with respect to the cell's innovation, `g` the gradient in the sampled
+  frame, `c` the controls and `C` the block's factor. No other cell's control
+  enters that score, which is BayesianRegressionModels' rule for a block.
+  Before, the score was `g_k * s_k^(c_k - t)`, which moves with the controls
+  of the later cells centred on cell `k`.
+  `centering_kernels` and `brm_centering_kernels` return the block's leaf
+  score as `score` (`nothing` where every block has one cell), and the
+  warm-up reads it from the frame (next entry).
+- **Breaking:** a warm-up that adapts its centring takes the centring frame as
+  one argument, `centering=k`, where `k` is what `centering_kernels` or
+  `brm_centering_kernels` returns. It replaces the keywords `to_model`,
+  `from_model`, `geometry` and `level` of such a warm-up, so that the frame's
+  leaf score cannot be left out. What to change:
+  - before: `warmuphmc_method(; value_and_gradient, prototype, to_model=k.map, from_model=k.from_model, geometry=k.geometry, level=k.level)`
+  - after: `warmuphmc_method(; value_and_gradient, prototype, centering=k)`
+
+  A prototype with fixed centring still takes `to_model=k.map`. A frame
+  written by hand is a named tuple with `map`, `from_model`, `geometry` and
+  `score`; write `score=nothing` if every block has one cell. An old keyword
+  is refused with a message that gives the new spelling.
+
+## 0.1.89
+
+- `method_text(method)` prints a method, and `program_text(program)` prints the
+  scheduled program that `resolve_method` makes of it. The text reads like
+  pseudocode: the quantities with their equations, then every instruction,
+  with branches and loops indented under `then:`, `else:`, `test:` and
+  `body:`. The first line of each gives the number of instructions, and a
+  scheduled program also lists every kernel it calls with the number of
+  places that call it (`call sites: target() 3, energy 2`), so a program that
+  is much larger than its method shows in its first lines. `show` for
+  `text/plain` prints the same text for a `MethodSpec` and a
+  `ResolvedMethod`. Both functions also take a `SamplerTransition`. A local
+  of an update method is printed under its name in the source (`accepted`,
+  and `z0_energy` for `z0.energy`), as emitted code names it, and not under
+  its name in the graph (`#hmc!_13_accepted`). Two quantities that would
+  read alike keep their names in the graph, and `graph_names=true` prints
+  every quantity under that name.
+- `check_program(program)` follows every path through a scheduled program
+  without running a kernel. It returns the program, or raises a
+  `ProgramCheckError` that names the quantity, the place and the instruction
+  of each fault: a value read where it is not current, an output that is not
+  current at the end of every path, a write to an input listed in `readonly`,
+  a condition or a count tested before it is produced, a name the graph does
+  not have, a `reserve` that takes its layout from a quantity without a value,
+  and a cache flag that is true where its quantity is stale. With
+  `strict=true`, computing a quantity that is already current is a fault too.
+- `generated/samplers/methods` and `generated/samplers/programs` hold the
+  method and the scheduled program of every documented sampler example as
+  text, and the NUTS leaf step as `nuts_advance.txt`.
+  `examples/emit_samplers.jl` writes them and checks each program first, and
+  `test/sampler_programs.jl` compares them byte for byte. Known defect: with
+  `strict=true` the checker refuses twelve instructions of the Riemannian
+  sampler, which compute `metric_jacobian` or `dH_dq` where the value is
+  already current. The test records that number.
 
 ## 0.1.88
 

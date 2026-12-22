@@ -1,0 +1,54 @@
+method: 20 instructions
+
+quantities
+  stored: position, momentum, uniform, step_size, n_steps, inverse_mass, control, z0_position,
+      z0_momentum, energy_error, log_acceptance, accepted
+  logdensity = #joint10[1]
+  gradient = #joint10[2]
+  #joint10 = value_and_gradient(position, control)
+  velocity = inverse_mass .* momentum
+  energy = dot(momentum, velocity) / 2 - logdensity
+  z0_logdensity = z0_#joint10[1]
+  z0_#joint10 = value_and_gradient(z0_position, control)
+  z0_gradient = z0_#joint10[2]
+  z0_velocity = inverse_mass .* z0_momentum
+  z0_energy = dot(z0_momentum, z0_velocity) / 2 - z0_logdensity
+
+body
+  materialize uniform  # compute it unless it is current
+  materialize step_size  # compute it unless it is current
+  materialize n_steps  # compute it unless it is current
+  materialize logdensity  # compute it unless it is current
+  materialize gradient  # compute it unless it is current
+  materialize velocity  # compute it unless it is current
+  materialize energy  # compute it unless it is current
+  copy fields in parallel:  # a field with an equation is copied only if it is current
+      z0_position = position
+      z0_momentum = momentum
+      z0_logdensity = logdensity
+      z0_gradient = gradient
+      z0_velocity = velocity
+      z0_energy = energy
+      z0_#joint10 = #joint10
+  repeat n_steps times
+    body:
+      materialize step_size  # compute it unless it is current
+      update momentum = momentum .+ (step_size / 2) .* gradient
+      update position = position .+ step_size .* velocity
+      update momentum = momentum .+ (step_size / 2) .* gradient
+  update energy_error = energy - z0_energy
+  update log_acceptance = ifelse(isfinite(energy_error), min(zero(energy_error), -energy_error), oftype(energy_error, -Inf))
+  update accepted = log(uniform) < log_acceptance
+  if accepted
+    then: (nothing)
+    else:
+      materialize z0_logdensity  # compute it unless it is current
+      materialize z0_gradient  # compute it unless it is current
+      copy fields in parallel:  # a field with an equation is copied only if it is current
+          position = z0_position
+          momentum = z0_momentum
+          logdensity = z0_logdensity
+          gradient = z0_gradient
+          velocity = z0_velocity
+          energy = z0_energy
+          #joint10 = z0_#joint10

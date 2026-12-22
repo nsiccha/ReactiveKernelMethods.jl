@@ -190,7 +190,9 @@ disjoint output destinations supplied by the caller.
 
 `examples/samplers/` has one runnable Julia and JAX script for each of these
 constructors, and `generated/samplers/` holds the Julia driver and JAX module
-each one emits. After a change to an emitter, refresh them with
+each one emits, beside its method and its scheduled program as text
+([below](#read-and-check-a-scheduled-program)). After a change to an emitter
+or to the scheduler, refresh them with
 
 ```sh
 RK_JAX_PYTHON=python3 julia --startup-file=no --project=.local-env examples/emit_samplers.jl
@@ -198,6 +200,86 @@ RK_JAX_PYTHON=python3 julia --startup-file=no --project=.local-env examples/emit
 
 `test/sampler_programs.jl` fails when a tracked program differs from what the
 compiler emits.
+
+## Read and check a scheduled program
+
+`resolve_method` schedules a method: it decides which equation is evaluated
+where, and returns every instruction in the order it runs. The method and the
+scheduled program print as text, and the program can be checked without running
+it. All three functions take a sampler transition such as `step` above, or a
+`MethodSpec` and the `ResolvedMethod` made of it.
+
+```julia
+print(method_text(step))    # the quantities, their equations and the authored instructions
+print(program_text(step))   # the scheduled program
+check_program(step)         # returns `step`, or raises a `ProgramCheckError`
+```
+
+The REPL displays a `MethodSpec` and a `ResolvedMethod` as the same text. The
+scheduled program of `step` begins
+
+```text
+scheduled program: 25 instructions
+  inputs: position, momentum, uniform, step_size, n_steps, inverse_mass, control, logdensity,
+      gradient
+  outputs: position, logdensity, gradient, accepted, log_acceptance, energy_error
+  call sites: velocity 4, energy 2, momentum 4, position 2, value_and_gradient() 2, gradient 2,
+      logdensity 1, energy_error 2, log_acceptance 1, accepted 1
+```
+
+and its leapfrog loop reads
+
+```text
+  repeat n_steps times, the first one apart
+    carried: position, momentum, gradient, #joint10
+    merged: position, logdensity, gradient, energy_error
+    first:  # trip 1, when n_steps > 0
+      update momentum = momentum .+ (step_size / 2) .* gradient
+      compute velocity = inverse_mass .* momentum
+      update position = position .+ step_size .* velocity
+      compute #joint10 = value_and_gradient(position, control)
+      compute gradient = #joint10[2]
+      update momentum = momentum .+ (step_size / 2) .* gradient
+```
+
+The first line counts the instructions; a branch or a loop counts as one, and
+so does each instruction inside it. `call sites` lists every kernel with the
+number of places that call it: `value_and_gradient() 2` is the target, called
+in the first trip of the loop and in the later trips. A kernel with a name of
+its own is written `name()`, and an equation appears under the quantity it
+computes. A scheduled program that is much larger than its method shows in
+these lines.
+
+A local of an update method is printed under its name in the source of that
+method: `accepted` of `hmc!` above, and `z0_energy` for its `z0.energy`. In
+the graph it is `#hmc!_13_accepted`. Where two quantities would read alike, as
+the locals of a method that is called twice do, each keeps its name in the
+graph, and `graph_names=true` prints every quantity under that name. A name
+that starts with `#`, such as `#joint10`, was made by the compiler.
+
+`compute x = ...` evaluates the equation of `x`, `update x = ...` gives `x` a
+new value from a kernel, `copy` copies, and `set` gives a literal value. The
+docstring of `program_text` explains every word of the text.
+
+`check_program` follows every path through the program and runs no kernel. A
+`ProgramCheckError` names the quantity, the place and the instruction of each
+fault, for example `at program[4].first[3]`. The faults are
+
+- a value read where it is not current, or has no value on a path;
+- an output that is not current at the end of every path;
+- a condition or a count tested before it is produced;
+- a name the graph does not have;
+- a `reserve` that takes its layout from a quantity without a value;
+- a cache flag that is true where its quantity is stale.
+
+`check_program(step; readonly=(:control,))` also refuses a write to a listed
+input. `check_program(step; strict=true)` also refuses an instruction that
+computes a quantity from its equation where a path arrives with it already
+current.
+
+`generated/samplers/methods/` and `generated/samplers/programs/` hold both
+texts for every example, and the NUTS leaf step as `nuts_advance.txt`. The
+script that writes them checks each program first.
 
 ## Documentation
 
@@ -389,7 +471,8 @@ trajectory groups separately from observation weights; fewer than three groups
 produce an unavailable (`NaN`) loss. No observations are silently filtered.
 
 The losses match WarmupHMC's `candidate_scoring_losses` on identical weighted
-observations.
+observations. The candidate observations are those of a block with one cell;
+a frame with larger blocks has its own leaf score (see BRM integration).
 
 ## Quorum
 
@@ -450,14 +533,38 @@ leaf. At a restart the method selects controls and moves the retained halo and
 current point to the selected frame between rounds. Each moved row costs a
 target evaluation. Level walks also run the whole-chain comparisons below.
 
+A candidate `t` for a cell is scored with the gradient with respect to the
+cell's innovation, divided by `s^t`. For a block of one cell that gradient is
+`s^c * g`. In a block of more than one cell (correlated random effects,
+grouped HSGP levels) it also carries the later cells centred on the cell,
+`h_k = s_k^c_k * g_k + sum over j > k of c_j * C[j,k] * g_j` with `C` the
+block's factor, so no other cell's control enters a cell's score. This is
+BRM's rule for a block. A frame with such a block brings this score as
+`score`, and a warm-up that adapts its centring takes the whole frame:
+`warmuphmc_method(; value_and_gradient, prototype, centering=k)`, with `k`
+what `centering_kernels` or `brm_centering_kernels` returns. A frame written
+by hand is a named tuple with `map`, `from_model`, `geometry` and `score`;
+one without `score` is refused. A prototype with fixed centring takes the
+frame's map only, `to_model=k.map`.
+
+On the native path a block's score copies the gradient once per scored leaf:
+80 bytes at two coordinates in Float64. A warm native round with a centring
+frame allocates under either score, most of it in the leaf score that every
+adaptive warm-up runs: 583264 to 664320 bytes a round of 64 evaluations with
+every cell scored as a block of one, and 4880 to 5120 bytes more with the
+block's score (one block of two cells, Float64, the first window's six
+rounds). Without a frame the same rounds allocate nothing in four of six and
+29440 bytes in two. `benchmark/centering/round_bytes.jl` measures all three.
+
 ## BRM integration
 
 Load BayesianRegressionModels (BRM) and call `brm_centering_kernels(rk)` on an
 RKBRMI model. The extension consumes BRM's public `adaptive_centering_frame`.
 `centering_kernels(rows)` prepares the same kernels directly from those rows.
-Both return `indices`, `map`, `to_model`, `log_jacobian`, `from_model` and
-`geometry`. `invoke_kernel(kernels.map, position, control)` returns the
-model-frame point and the log absolute Jacobian.
+Both return `indices`, `map`, `to_model`, `log_jacobian`, `from_model`,
+`geometry` and `score`. `invoke_kernel(kernels.map, position, control)` returns
+the model-frame point and the log absolute Jacobian. `score` is the leaf score
+of a frame in which a block has more than one cell, and `nothing` otherwise.
 
 Metadata is captured once; the numerical map, inverse and hierarchical geometry
 are RK kernels. They include correlated, nested, Student-t, known-scale,

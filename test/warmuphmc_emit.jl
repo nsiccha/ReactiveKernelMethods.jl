@@ -27,7 +27,7 @@ function emit_case(directory; seed, scales=Float64[], chains=3, n_draws=60, segm
         k = one_cell_kernels(T)
         proto = warmuphmc_prototype(T, d; common..., n_cells=1, control=T[c0], centering=:adapt, indices=[1])
         method = warmuphmc_method(; value_and_gradient=one_cell_target(OneCellFunnel(y, sigma)), prototype=proto,
-            to_model=k.map, from_model=k.from_model, geometry=k.geometry, randomness=warmuphmc_randomness(:replay))
+            centering=k, randomness=warmuphmc_randomness(:replay))
     else
         proto = warmuphmc_prototype(T, d; common...)
         method = warmuphmc_method(; value_and_gradient=gaussian_target(ScaledGaussian(scales)), prototype=proto,

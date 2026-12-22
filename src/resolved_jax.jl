@@ -259,6 +259,7 @@ end
 # integers that set sizes, loop bounds or branches are static to `jax.jit`.
 function _jax_callee!(e, k::PureKernel, outputs, data=())
     if !isempty(data)
+        _emitter_fallback!(:jax_inline, isempty(outputs) ? :effect : first(outputs))
         source = _pure_jax_source(k; float_type=e.float_type, runtime_checks=e.runtime_checks, data)
         return _jax_helper!(e, outputs; prepare=true) do io, id
             _emit_pure_jax_source(io, source, id; prepare=true)
@@ -270,6 +271,7 @@ function _jax_callee!(e, k::PureKernel, outputs, data=())
         e.enable_x64 |= occursin("jax.config.update(\"jax_enable_x64\", True)", source.text)
         return _JAXCallee("", recipe)
     end
+    _emitter_fallback!(:jax_inline, isempty(outputs) ? :effect : first(outputs))
     _jax_helper!(e, outputs) do io, id
         _emit_pure_jax_source(io, source, id)
     end

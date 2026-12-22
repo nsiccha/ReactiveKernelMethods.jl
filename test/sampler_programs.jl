@@ -11,6 +11,14 @@ include(joinpath(@__DIR__, "..", "examples", "emit_samplers.jl"))
     isempty(stale) || @info "Refresh with `julia --project examples/emit_samplers.jl`" stale
     @test isempty(stale)
 
+    # Known defect: the scheduled program of the Riemannian sampler computes
+    # `metric_jacobian` and `dH_dq` at twelve places where a path arrives with
+    # the value already current. Eleven of them no path needs. Whoever repairs
+    # the scheduler lowers the number; a larger one is a new repeated computation.
+    repeats = [program.name => program.repeats for program in programs if program.repeats > 0]
+    @test repeats == ["riemannian" => 12]
+    @test_broken isempty(repeats)
+
     agree(a, b) = isapprox(a, b; rtol=1e-9, atol=1e-12)
     results = Dict(program.name => program.result for program in programs)
 

@@ -227,6 +227,11 @@ end
     return updated
 end
 
+# A leaf score with the ports a warm-up binds it by.
+_leaf_score_kernel(::Type{T}, @nospecialize(spec)) where {T} = _typed_kernel(spec, :updated;
+    acc=Matrix{T}, position=Vector{T}, gradient=Vector{T}, control=Vector{T}, location=Vector{T},
+    log_scale=Vector{T}, indices=Vector{Int}, candidates=Vector{T}, new_group=T)
+
 @kernel _select_window(acc, control, candidates) = begin
     losses = candidate_losses(acc, zero(eltype(control)))
     selected = _select_cells(losses, control, candidates)

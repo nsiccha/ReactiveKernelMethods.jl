@@ -12,6 +12,8 @@
 # `nuts` stops as DynamicHMC does and `blackjax_nuts` as BlackJAX does, and each
 # gives that implementation's draws from the same random numbers. These kernels
 # change the representation and the execution of both; see THIRD_PARTY_NOTICES.md.
+# With `zero_turns`, `nuts` stops as Stan does: its three tests of a join also
+# count a dot product of exactly zero.
 #
 # `nuts` reads of the phase point z only its position, momentum, gradient,
 # velocity, energy and log density, so it runs on any phase point. The draw of
@@ -26,8 +28,16 @@
     span() = (; first=z.momentum, last=z.momentum, rho=z.momentum, v_first=z.velocity, v_last=z.velocity)
     reversed(a) = (; first=a.last, last=a.first, a.rho, v_first=a.v_last, v_last=a.v_first)
 
-    # Does a run whose momenta sum to rho move against the velocity at either end?
-    turns(u, v, rho) = (dot(u, rho) < 0) | (dot(v, rho) < 0)
+    # Does a run whose momenta sum to rho move against the velocity at either
+    # end? As DynamicHMC stops, a dot product of exactly zero is no turn. As
+    # Stan stops (`rule=:stan`), it is one.
+    turns(u, v, rho) = begin
+        if zero_turns
+            return (dot(u, rho) <= 0) | (dot(v, rho) <= 0)
+        else
+            return (dot(u, rho) < 0) | (dot(v, rho) < 0)
+        end
+    end
 
     # Two neighbouring runs as one, and whether it turns: as a whole, or either
     # run together with the nearest state of the other.
@@ -45,8 +55,10 @@
         leapfrog!(z; step_size=signed_step)
         n_states += 1
         energy_error = energy0 - z.energy
-        # A state that the target cannot evaluate has no weight.
-        energy_error = ifelse(isnan(energy_error), oftype(energy_error, -Inf), energy_error)
+        # A state that the target cannot evaluate has no weight. DynamicHMC
+        # reads every log density that is not finite as -Inf, also one of +Inf.
+        unusable = isnan(energy_error) | (z.logdensity == oftype(z.logdensity, Inf))
+        energy_error = ifelse(unusable, oftype(energy_error, -Inf), energy_error)
         log_accept = min(energy_error, zero(energy_error))
         diverged = energy_error < -divergence_threshold
         if record
@@ -438,7 +450,11 @@ end
     end
 end
 
+const _NUTS_RULES = (:dynamichmc, :stan, :blackjax)
+_nuts_rule(rule) = rule in _NUTS_RULES ? rule : throw(ArgumentError("unknown stopping rule $rule"))
 _nuts_states(rule) = (rule === :blackjax ? blackjax_nuts : nuts, euclidean_refresh)
+# What the text of a rule takes as fixed when a method is built from it.
+_nuts_constants(rule; record, observe) = (; record, observe, zero_turns=rule === :stan)
 
 """
     reactive_nuts_method(; value_and_gradient, rule=:dynamichmc, metric=:diagonal,
@@ -447,15 +463,17 @@ _nuts_states(rule) = (rule === :blackjax ? blackjax_nuts : nuts, euclidean_refre
 Construct one fixed-metric NUTS transition. The target binding takes
 `(position, control)` and returns `(logdensity, gradient)`. With cached
 initial log density and gradient, it runs once per visited leaf.
-Use `:blackjax` or `:dynamichmc` and `:diagonal` or `:dense`.
+`rule` is `:dynamichmc`, `:stan` or `:blackjax`, and `metric` is `:diagonal` or
+`:dense`. `:stan` makes the three turn tests of `:dynamichmc` and also counts
+a dot product of exactly zero as a turn, as Stan does.
 With recording enabled the leaf tape starts at the initial point, followed
 by leapfrog evaluation order. Its valid prefix has `n_states + 1` rows.
 """
 function reactive_nuts_method(; value_and_gradient, rule=:dynamichmc, metric=:diagonal,
         float_type::Type{T}=Float64, randomness=nuts_randomness(), record_leaves=false) where {T<:AbstractFloat}
-    rule in (:blackjax, :dynamichmc) || throw(ArgumentError("unknown stopping rule $rule"))
+    _nuts_rule(rule)
     metric in (:diagonal, :dense) || throw(ArgumentError("unknown metric $metric"))
     kernel_method(_nuts_source(T, metric, record_leaves), _nuts_states(rule), :step!;
         bindings=_nuts_bindings(T, rule, metric, value_and_gradient, randomness),
-        constants=(; record=record_leaves, observe=false), phases=(; z=euclidean_phasepoint))
+        constants=_nuts_constants(rule; record=record_leaves, observe=false), phases=(; z=euclidean_phasepoint))
 end

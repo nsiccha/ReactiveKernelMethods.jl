@@ -79,4 +79,6 @@ one_cell_kernels(::Type{T}=Float64) where {T} = (
     from_model=PureKernel(one_cell_inverse; have=(:model_position, :control), want=:position,
         types=(model_position=Vector{T}, control=Vector{T})),
     geometry=PureKernel(one_cell_geometry; have=(:model_position,), want=(:location, :log_scale),
-        types=(model_position=Vector{T},)))
+        types=(model_position=Vector{T},)),
+    # One cell is a block of one: the warm-up's own leaf score is the right one.
+    score=nothing)
