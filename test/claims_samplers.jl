@@ -32,14 +32,75 @@ include("claims_fixtures.jl")
 const DIMENSIONS = (2, 5)
 
 # Bytes one warm call allocates today, by case. Measured on Julia 1.10.
-const KNOWN_ALLOCATIONS = Dict{String,Int}()
+# A step with fresh draws makes the arrays it draws. The rounds that adapt the
+# centring allocate in the leaf score, some kB for every evaluation.
+const KNOWN_ALLOCATIONS = Dict{String,Int}(
+    "metropolis, d=2, step with fresh draws" => 80,
+    "metropolis, d=5, step with fresh draws" => 96,
+    "hmc, diagonal metric, d=2, step with fresh draws" => 160,
+    "hmc, diagonal metric, d=5, step with fresh draws" => 192,
+    "hmc, dense metric, d=2, step with fresh draws" => 256,
+    "hmc, dense metric, d=5, step with fresh draws" => 448,
+    "riemannian hmc, d=2, accepting step" => 11952,
+    "riemannian hmc, d=2, rejecting step" => 624,
+    "riemannian hmc, d=2, step with fresh draws" => 18080,
+    "riemannian hmc, d=5, accepting step" => 21472,
+    "riemannian hmc, d=5, rejecting step" => 992,
+    "riemannian hmc, d=5, step with fresh draws" => 28736,
+    "warmuphmc window, d=2, 7 rounds" => 320,
+    "warmuphmc window, d=5, 7 rounds" => 384,
+    "warmuphmc window, adaptive centring, d=2, 7 rounds" => 296800,
+    "warmuphmc window, adaptive centring, d=5, 7 rounds" => 332480,
+)
 
 # Cases `prepare_julia` cannot compile today, or whose prepared method throws.
 const KNOWN_UNPREPARED = Set{String}()
 
 # Quantities each emitter passes on whole today, by sampler, at the first of
 # `DIMENSIONS`: `julia` while preparing, `jax` while emitting the module.
-const EMITTER_FALLBACKS = Dict{String,Any}()
+const EMITTER_FALLBACKS = Dict{String,Any}(
+    "metropolis" => (;
+        julia = Symbol[],
+        jax = [Symbol("#metropolis!_7_accepted")]),
+    "hmc, diagonal metric" => (;
+        julia = Symbol[],
+        jax = [Symbol("#hmc!_13_accepted"), :gradient, :logdensity]),
+    "hmc, dense metric" => (;
+        julia = Symbol[],
+        jax = [Symbol("#hmc!_13_accepted"), :gradient, :logdensity]),
+    "riemannian hmc" => (;
+        julia = [Symbol("#generalized_leapfrog!_50_residual"), Symbol("#generalized_leapfrog!_50_result"),
+            Symbol("#generalized_leapfrog!_92_residual"), Symbol("#generalized_leapfrog!_92_result"), Symbol("#joint16"),
+            Symbol("#riemannian_hmc!_24_reverse_error"), :dH_dq],
+        jax = [Symbol("#joint16"), Symbol("#riemannian_hmc!_24_accepted"), :dH_dq, :factor, :gradient, :log_volume,
+            :logdensity, :metric, :metric_jacobian, :precision]),
+    "nuts segment of 4, dynamichmc, diagonal" => (;
+        julia = [:choice_key, :forward, :key, :momentum0, :step_size, :subtree_key, :take],
+        jax = "refused: ArgumentError"),
+    "nuts segment of 4, dynamichmc, lowrank" => (;
+        julia = [:choice_key, :forward, :key, :lowrank_metric, :momentum0, :step_size, :subtree_key, :take, :velocity],
+        jax = "refused: ArgumentError"),
+    "nuts segment of 4, blackjax, diagonal" => (;
+        julia = [:choice_key, :forward, :key, :momentum0, :step_size, :subtree_key, :take],
+        jax = "refused: ArgumentError"),
+    "nuts segment of 4, blackjax, lowrank" => (;
+        julia = [:choice_key, :drift_velocity, :forward, :key, :lowrank_metric, :momentum0, :step_size, :subtree_key,
+            :take, :v_a, :velocity],
+        jax = "refused: ArgumentError"),
+    "warmuphmc window" => (;
+        julia = [:halo_sum_g, :halo_sum_gg, :halo_sum_q, :halo_sum_qq, :inverse_mass, :log_densities, :sample_moments,
+            :sampling_depths, :variance_cond, :warmup_depths],
+        jax = [Symbol("#condition7"), :da_log_step, :da_log_step_bar, :da_mu, :gradient, :half_size, :half_weight,
+            :inverse_mass, :log_densities, :logdensity, :mass, :sampling_depths, :summary, :thin, :variance_cond]),
+    "warmuphmc window, adaptive centring" => (;
+        julia = [:centering_acc, :halo_g_added, :halo_g_dropped, :halo_q_added, :halo_q_dropped, :halo_sum_g,
+            :halo_sum_gg, :halo_sum_q, :halo_sum_qq, :inverse_mass, :leaf_location, :leaf_model, :log_densities,
+            :model_position, :pending_control, :sample_moments, :sampling_depths, :transport_pending, :variance_cond,
+            :warmup_depths],
+        jax = [Symbol("#condition8"), :centering_acc, :da_log_step, :da_log_step_bar, :da_mu, :gradient, :half_size,
+            :half_weight, :halo_slot, :inverse_mass, :leaf_location, :leaf_model, :log_densities, :logdensity, :mass,
+            :moved_position, :pending_control, :row_model, :sampling_depths, :summary, :thin, :variance_cond]),
+)
 
 const MEASURED = Pair{String,Any}[]
 const PASSED_ON = Pair{String,Any}[]
