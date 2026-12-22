@@ -35,6 +35,8 @@ const HOST_JAX = (
     "jax.tree.", "jax.tree_util.", "jax.jit", "jax.vmap", "jnp.asarray", "jnp.stack",
     # keys as stored data
     "jax.random.key", "jax.random.key_data", "jax.random.key_impl", "jax.random.wrap_key_data",
+    # a function's runtime checks returned as a value: the function is defined elsewhere
+    "jax.experimental.checkify", "jax.experimental.checkify.",
 )
 
 # The modules of `python/` that compute with JAX today: what each computes,
@@ -46,6 +48,9 @@ const PYTHON_NUMERICS = Dict(
     "rkm_bundle.py" => (computes="differentiates an exported model's log density to give a method its " *
             "value-and-gradient target",
         names=["jax.value_and_grad"]),
+    "rkm_checks.py" => (computes="reduces the runtime checks an emitted program returns to one flag, failed in " *
+            "any lane or not, for the host to raise on; it computes nothing of a method",
+        names=["jnp.any", "jnp.logical_or"]),
     "rkm_fits.py" => (computes="derives each chain's key by folding the seed, fit, chain and purpose into one key",
         names=["jax.random.fold_in"]),
     "rkm_lanes.py" => (computes="schedules chains on lanes: evaluates a refilled lane's start density and " *
@@ -122,8 +127,9 @@ end
 
 # --- 2. ReactiveKernels private names -------------------------------------------
 
-# Names of ReactiveKernels that are neither exported nor documented, with the
-# number of places `src/` and `ext/` name each.
+# Private names of ReactiveKernels, with the number of places `src/` and `ext/`
+# name each. A name is private when it is not exported and either starts with
+# an underscore, whatever docstring it has, or is not documented.
 const RK_PRIVATE = Dict(
     :_GatherStep => 1, :_KernelSignatureCallable => 1, :_KernelSource => 2, :_KernelSplit => 1,
     :_MatMulStep => 1, :_MaterializeStep => 1, :_jax_identifier => 6, :_jax_param_name => 1,
@@ -144,6 +150,7 @@ const RK_FIELD_READS = Dict(
 )
 
 documented(mod, name) = haskey(Base.Docs.meta(mod), Base.Docs.Binding(mod, name))
+private_name(mod, name) = !Base.isexported(mod, name) && (startswith(String(name), "_") || !documented(mod, name))
 
 # Field names of the struct types a module defines. A closure's captures are not fields.
 function struct_fields(mod::Module)
@@ -172,10 +179,10 @@ end
     named = reduce(vcat, [module_names(trees[file], :ReactiveKernels) for file in sources])
     @test length(named) > 100
     @test all(n -> isdefined(ReactiveKernels, n), named)
-    private = filter(n -> !Base.isexported(ReactiveKernels, n) && !documented(ReactiveKernels, n), named)
+    private = filter(n -> private_name(ReactiveKernels, n), named)
     println("claims_guards: ReactiveKernels private names in src/ and ext/: ", tally(private))
     println("claims_guards: documented but not exported: ", tally(filter(n ->
-        !Base.isexported(ReactiveKernels, n) && documented(ReactiveKernels, n), named)))
+        !Base.isexported(ReactiveKernels, n) && !private_name(ReactiveKernels, n), named)))
     for (name, places) in tally(private)
         @test (name, places) <= (name, get(RK_PRIVATE, name, 0))
     end
