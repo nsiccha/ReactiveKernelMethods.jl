@@ -43,12 +43,14 @@ this file. An entry that breaks something a dependant relies on says
 - `hamiltonian_monte_carlo` and `metropolis_hastings` take `rng`, a stream.
   The step then draws its momentum or noise and its uniform inside the method
   and also returns `rng`, the stream after its draws.
-  `transition!(prepared, generator)` gives such a step one key per call. A
-  stream is refused for a dense inverse mass and for a `Float32` position.
+  `transition!(prepared, generator)` gives such a step one key per call. HMC
+  draws its momentum for a diagonal and for a dense inverse mass. A stream is
+  refused for a `Float32` position.
 - Without `rng` both constructors are unchanged: the same inputs, outputs,
   seeded draws and emitted programs. Their methods now show the draws,
-  `momentum = randn(rng, length(z.position)) ./ sqrt.(z.inverse_mass)` and
-  `uniform = rand(rng)`, as the defaults of the arguments a caller may supply.
+  `momentum = kinetic_momentum(z.inverse_mass, randn(rng, length(z.position)))`
+  and `uniform = rand(rng)`, as the defaults of the arguments a caller may
+  supply.
 - An argument that an update stores first and reads nowhere else, as in
   `z.momentum = momentum`, is no longer copied before the call.
 - **Breaking:** the centring warm-up in windows of a fixed number of
