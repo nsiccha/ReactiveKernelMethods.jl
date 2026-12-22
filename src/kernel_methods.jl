@@ -456,11 +456,60 @@ function (c::_CallableLayout)(args)
     isconcretetype(T) && isbitstype(T) && T <: Number ? zero(T) : _unknown_layout
 end
 
-Base.@nospecializeinfer function _kernel_bound_call(s, derived, @nospecialize(dest), name, @nospecialize(args::Tuple))
+# A kernel in `bindings` that names its results, as `want=(; value=:value, slope=:slope)` does.
+Base.@nospecializeinfer _names_results(@nospecialize(kernel)) = kernel isa PureKernel &&
+    getfield(kernel,:want) isa NamedTuple && all(n -> n isa Symbol,Any[getfield(kernel,:want)...])
+
+# `r = f(x)` in an update, for an `f` that names its results. Every result is a
+# quantity of its own, as every field of a record is, and `r` names the record:
+# `r.value` reads one result, and `(; value, slope) = f(x)` names them. The
+# method holds no named tuple when it runs.
+Base.@nospecializeinfer function _kernel_bound_record(s, @nospecialize(dest), @nospecialize(target), name, actual,
+        @nospecialize(kernel::PureKernel), @nospecialize(args::Tuple))
+    ctx = s.source
+    want = getfield(kernel,:want)
+    fields = _julia_names(fieldnames(typeof(want)))
+    described = "(; $(join(fields, ", ")))"
+    held = target isa _Name ? _kernel_ref(s,target.name) : target
+    slots = if held isa NamedTuple
+        issetequal(_julia_names(fieldnames(typeof(held))),fields) && all(n -> getfield(held,n) isa Symbol,fields) ||
+            throw(ArgumentError("$name returns the record $described, which a record with the fields $(keys(held)) cannot take"))
+        Symbol[getfield(held,n) for n in fields]
+    elseif target isa _Name && held isa Symbol && held !== :self && !_declared(ctx,held)
+        record = NamedTuple{Tuple(fields)}(Tuple(Symbol[_free_slot(ctx,Symbol(held,:_,n)) for n in fields]))
+        (haskey(s.arguments,target.name) ? s.arguments : s.records)[target.name] = record
+        # `hints=(; r=(; slope=x))` gives examples for the fields of `r`.
+        example = isnothing(ctx.layouts) ? nothing : get(ctx.layouts.values,held,nothing)
+        example isa NamedTuple && foreach(n -> isdefined(record,n) && _record_layout!(ctx,getfield(record,n),getfield(example,n)),
+            _julia_names(fieldnames(typeof(example))))
+        Symbol[getfield(record,n) for n in fields]
+    elseif isnothing(target) && dest isa Tuple && nfields(dest) == length(fields)
+        Symbol[_source_names(ctx,dest)...]      # `value, slope = f(x)`: in the order f names them
+    else
+        throw(ArgumentError("$name returns the record $described; give it a name of its own, as in `r = $name(...)`, " *
+            "or name its results, as in `$described = $name(...)`"))
+    end
+    foreach(n -> _source_slot(ctx,n),slots)
+    results = Tuple(slots)
+    if !isnothing(ctx.layouts) && haskey(ctx.layouts.values,actual)
+        # `hints=(; f=(; value=x, slope=y))` is an example of what the function f returns.
+        example = ctx.layouts.values[actual]
+        example isa NamedTuple && issetequal(_julia_names(fieldnames(typeof(example))),fields) || throw(ArgumentError(
+            "the hint for $name describes $(example isa NamedTuple ? keys(example) : typeof(example)), but it returns $described"))
+        foreach((slot,n) -> _record_layout!(ctx,slot,getfield(example,n)),slots,fields)
+    end
+    flat = PureKernel(getfield(kernel,:spec); have=getfield(kernel,:have),want=Tuple(want),types=getfield(kernel,:types))
+    _bound_field_layout!(ctx,results,args,flat)
+    _source_recipe(ctx,false,results,flat,args)
+end
+
+Base.@nospecializeinfer function _kernel_bound_call(s, derived, @nospecialize(dest), name, @nospecialize(args::Tuple),
+        @nospecialize(target=nothing))
     actual = _kernel_ref(s,name)::Symbol
     getfield(s.bindings,actual) isa _KernelRoutine && throw(ArgumentError(
         "$name is an update passed as an argument; name the argument with a final `!`, as in `$(name)!(...)`, to use the value it returns"))
     kernel = _sampler_binding(actual,getfield(s.bindings,actual))
+    !derived && _names_results(kernel) && return _kernel_bound_record(s,dest,target,name,actual,kernel,args)
     if !isnothing(s.source.layouts) && haskey(s.source.layouts.values,actual)
         # `hints=(; f=result)` is an example of what the function f returns.
         example = s.source.layouts.values[actual]
@@ -626,7 +675,7 @@ function _kr_assign_leaf(lhs,rhs,env,line,caller,derived)
             _kr_member(n,scope)
         end
         bound = _kr_call(:_kernel_bound_call,scope,derived,_src_name(_kr_expr(lhs,scope,caller)),
-            QuoteNode(f),Expr(:tuple,operands...))
+            QuoteNode(f),Expr(:tuple,operands...),lhs isa Symbol ? _Name(lhs) : _kr_isfield(lhs) ? _kr_member(lhs,scope) : nothing)
         call = if isempty(temps)
             :(let $scope=$env; $bound; end)
         else

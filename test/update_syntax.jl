@@ -5,6 +5,7 @@ using Test, ReactiveKernelMethods, LinearAlgebra
 module UpdateSyntax
 using ReactiveKernelMethods: @kernel
 using LinearAlgebra
+import ReactiveKernels
 
 @kernel point(q, p, target) = begin
     logdensity, gradient = target(q)
@@ -184,6 +185,25 @@ end
         end
     end
 end
+# A function given in `bindings` can name its results: here `curve`, an
+# exponential with its slope. Each named result is one number of the update.
+ReactiveKernels.@kernel exponential(x, rate) = begin
+    value = exp(rate * x)
+    slope = rate * value
+end
+@kernel traced(x, rate, y) = begin
+    by_field!() = begin
+        r = curve(x, rate)
+        y = r.value + 2 * r.slope
+    end
+    by_name!() = begin
+        (; value, slope) = curve(x, rate)
+        y = value + 2 * slope
+    end
+    in_expression!() = begin
+        y = curve(x, rate).value + 1
+    end
+end
 
 # ---- refused, with the supported way to write it -------------------------
 @kernel endless(a) = begin
@@ -253,6 +273,8 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     updated = (; n=3.0, mu=1.0 + 2.0 / 3.0, var=0.5 + (4.0 - 0.5) / 3.0)
     # Bin 2 receives 1e16, 1, -1e16 and 1 in the first row: their sum is 1 only in this order.
     binned = (; total=zeros(2, 3), bin=[2, 1, 2, 2, 3, 2], value=[1e16 3.0 1.0 -1e16 5.0 1.0; 1.0 5.0 -1e16 1.0 3.0 1e16])
+    curve = PureKernel(S.exponential; have=(:x, :rate), want=(; value=:value, slope=:slope))
+    traced(update) = compile_state_transition(S.traced, update, (; x=0.5, rate=1.5, y=0.0); bindings=(; curve), outputs=(:y,))
     # name => (compiled transition, expected outputs, target calls)
     owned(state, update, inputs, outputs) = compile_state_transition(state, update, inputs; outputs)
     free(update, inputs, outputs; more=(;)) = compile_state_transition(S.point, update, inputs;
@@ -302,6 +324,9 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         "record_value" => (owned(S.moments, :push!, (; a=record, x=3.0), (:a, :sd)), (updated, sqrt(updated.var)), 0),
         "column_sum" => (owned(S.binned, :add_columns!, binned, (:total,)), ([3.0 1.0 5.0; 5.0 0.0 3.0],), 0),
         "column_from_itself" => (owned(S.binned, :reflect_columns!, binned, (:total,)), ([6.0 2.0 10.0; 10.0 0.0 6.0],), 0),
+        # value + 2 slope = (1 + 2 rate) exp(rate x) = 4 exp(0.75)
+        "results_by_field" => (traced(:by_field!), (4 * exp(0.75),), 0),
+        "results_by_name" => (traced(:by_name!), (4 * exp(0.75),), 0),
     ]
     @test calls[] == 0
     @testset "$name" for (name, (s, expected, n)) in cases
@@ -314,6 +339,7 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     end
     @test_throws r"start!.*(recursi|calls itself)" compile_state_transition(S.endless, :step!, (; a=1.0); outputs=(:a,))
     @test_throws r"missing phase-point input p" free(S.hmc!, (; q, uniform=0.5, stepsize=h, n=3), (:q,))
+    @test_throws r"curve returns the record \(; value, slope\); give it a name of its own" traced(:in_expression!)
 
     python = get(ENV, "RK_JAX_PYTHON", "")
     if isempty(python)

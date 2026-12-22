@@ -284,7 +284,9 @@ For a state with its own update methods, select the entry by name. Its fields
 are in scope inside the method. Construction-time Boolean policies can be
 supplied in `constants`.
 
-Bind callable fields by name. Supply shape examples in `hints` for opaque
+Bind callable fields by name. A bound `PureKernel` can name its results, as
+`want=(; value=:value, slope=:slope)` does: in an update, `r = f(x)` then reads
+`r.value`, and `(; value, slope) = f(x)` names them. Supply shape examples in `hints` for opaque
 results, including storage for currently unavailable cached values. Building
 the method never evaluates a target or mutates the inputs.
 For a dense real SPD matrix, a published Cholesky factor is a
