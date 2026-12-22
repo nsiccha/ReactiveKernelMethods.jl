@@ -704,4 +704,72 @@ pyimport("jax").config.update("jax_enable_x64", true)
         end
     end
 end
+
+# An authored Gaussian vector whose mean has one number per element and whose
+# scale is one number for all of them. The device centering of a station must
+# equal BRM's own: the packed point, the log-Jacobian, and the slopes of a
+# function of both in the station's point, in its control logits and in the
+# globals. The device takes the slopes in reverse mode, as its station terms do.
+function check_shared_law_argument()
+    ext = Base.get_extension(RKM, :ReactiveKernelMethodsBRMPythonCallExt)
+    py = ext._jax_runtime()
+    runtime = pyimport("rkm_svi")
+    # Port 1 is the mean and port 2 the scale. Station i owns elements 3i-2:3i.
+    stations = [[BRM._BRMSVICenteringVector(1, 2, [1, 2, 3], collect(3i-2:3i), 1:3)] for i in 1:2]
+    plan = (; ports=[:mu, :sigma], families=(), instances=stations, base=zeros(8))
+    problem = (; globals=[1, 2], centering=plan, expected_layout=(; name_paths=Dict{Symbol,Tuple}()))
+    law_mean(g) = [g[1], g[2], g[1] + g[2], g[1] - g[2], 2g[1], 3g[2]]
+    mean_jacobian = [1.0 0.0; 0.0 1.0; 1.0 1.0; 1.0 -1.0; 2.0 0.0; 0.0 3.0]
+    law_scale(g) = exp(g[2])
+    g, weights = [0.3, -0.4], [1.0, -2.0, 0.5]
+    points = [[0.2, -0.7, 1.1], [-0.5, 0.4, 0.9]]
+    logits = [[0.4, -1.2, 2.0], [-0.3, 0.8, 0.1]]
+    mktempdir() do dir
+        write(joinpath(dir, "law.py"), """
+import jax.numpy as jnp
+def constrain(point):
+    a, b = point[0], point[1]
+    return {"mu": jnp.stack([a, b, a + b, a - b, 2 * a, 3 * b]), "sigma": jnp.exp(b)}
+""")
+        write(joinpath(dir, "helpers.py"), RKM._svi_auxiliary_source(BRM._rk_svi_kernels()))
+        model, helpers = map(n -> py.modules.load_module(joinpath(dir, n * ".py")), ("law", "helpers"))
+        spec = ext._input(py.np, ext._svi_centering_metadata(problem, 1:2))
+        scope = pydict()
+        scope["transform"] = runtime._centering(model, pydict(), py.jax.numpy.zeros(8), py.jax.numpy.arange(2), spec,
+            runtime._centering_values(spec), helpers)
+        scope["weights"] = py.jax.numpy.asarray(weights)
+        pybuiltins.exec("""
+import jax
+import jax.numpy as jnp
+def weighted(g, unit, z, logits):
+    y, jacobian = transform(g, unit, z, logits)
+    return jnp.vdot(weights, y) + jacobian, (y, jacobian)
+slopes = jax.jit(jax.value_and_grad(weighted, argnums=(0, 2, 3), has_aux=True))
+""", scope)
+        for (i, (instances, z, logit)) in enumerate(zip(stations, points, logits))
+            frame = (; values=Any[law_mean(g), law_scale(g)], A=Matrix{Float64}[])
+            c = BRM._brm_svi_control.(logit)
+            y = similar(z)
+            logjac, μ, ℓ = BRM._brm_svi_unit_centering!(y, z, instances, 3, c, frame, g, plan.base)
+            gy, gc = copy(weights), zeros(3)
+            adjoint = BRM._BRMSVICenteringAdjoint(frame, instances, 3)
+            BRM._brm_svi_unit_centering_backward!(gy, gc, adjoint, y, μ, ℓ, instances, c, frame)
+            cot = Any[zeros(6), 0.0]
+            BRM._brm_svi_adjoint_terms!(Matrix{Float64}[], cot, zeros(2), adjoint, 1.0)
+            native = (; point=y, log_jacobian=logjac, point_slope=gy, logit_slope=gc .* c .* (1 .- c),
+                global_slope=mean_jacobian' * cot[1] .+ [0.0, law_scale(g) * cot[2]])
+            (_, (dy, dlj)), (dg, dz, dl) = scope["slopes"](py.np.asarray(g), i - 1, py.np.asarray(z), py.np.asarray(logit))
+            device = (; point=pyconvert(Vector{Float64}, dy), log_jacobian=pyconvert(Float64, pyfloat(dlj)),
+                point_slope=pyconvert(Vector{Float64}, dz), logit_slope=pyconvert(Vector{Float64}, dl),
+                global_slope=pyconvert(Vector{Float64}, dg))
+            for name in keys(native)
+                @test device[name] ≈ native[name] rtol=1e-12
+            end
+            record_bits("shared law argument station $i", device)
+        end
+    end
+end
+@testset "a law argument shared by the elements of a vector" begin
+    check_shared_law_argument()
+end
 end
