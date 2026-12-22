@@ -50,10 +50,19 @@ end
 """
     nuts_advance_state(position, max_depth; rule=:dynamichmc)
 
-Initial opaque tree for [`nuts_advance_kernel`](@ref). Supply this once per
+Initial tree for [`nuts_advance_kernel`](@ref). Supply this once per
 chain, then carry the returned tree even across transitions. Its layout
 depends on the rule, dimension, positive depth limit and floating-point type.
 No target or random inputs are needed.
+
+Under every rule the tree has these fields, and they keep their names:
+`in_transition`, `n_states`, `num_doublings`, `energy0`, `weight`,
+`sum_log_accept`, `momentum`, the ends of the trajectory `left_position`,
+`left_momentum`, `left_logdensity`, `left_gradient` and `right_...` likewise,
+and the draw `proposal_position`, `proposal_momentum`, `proposal_logdensity`,
+`proposal_gradient`, `proposal_energy`. The other fields follow the sampler's
+text and can change with it. Take their names, and the order of all fields,
+from `keys` of the tree.
 """
 function nuts_advance_state(position::AbstractVector{T}, max_depth::Integer;
         rule=:dynamichmc) where {T<:AbstractFloat}

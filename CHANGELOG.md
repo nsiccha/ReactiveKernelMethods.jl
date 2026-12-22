@@ -33,15 +33,16 @@ this file. An entry that breaks something a dependant relies on says
 - **Breaking:** the tree that `nuts_advance_state` returns has new field
   names. Its fields follow the names of the sampler's text and change with
   it. Read them from `keys(nuts_advance_state(position, max_depth; rule))`,
-  which gives them in the order of the tree, and do not write them down.
-  `nuts_advance_state` itself and the arguments of the one-leaf entry, with
-  their order, are unchanged.
-  - Kept, and public from now on: `in_transition`, `n_states`,
-    `num_doublings`, `energy0`, `weight`, `sum_log_accept`, `momentum`, the
-    ends `left_position`, `left_momentum`, `left_logdensity`, `left_gradient`
-    and `right_...` likewise, and the draw `proposal_position`,
-    `proposal_momentum`, `proposal_logdensity`, `proposal_gradient`,
-    `proposal_energy`.
+  which gives them in the order of the tree, and write down only the public
+  ones. `nuts_advance_state` itself and the arguments of the one-leaf entry,
+  with their order, are unchanged.
+  - Kept, and public from now on under every rule: `in_transition`,
+    `n_states`, `num_doublings`, `energy0`, `weight`, `sum_log_accept`,
+    `momentum`, the ends `left_position`, `left_momentum`, `left_logdensity`,
+    `left_gradient` and `right_...` likewise, and the draw
+    `proposal_position`, `proposal_momentum`, `proposal_logdensity`,
+    `proposal_gradient`, `proposal_energy`. A test holds these names and
+    their kinds.
   - Renamed: `subtree_size` is `half_size`, `leaf_index` is `leaf`,
     `sub_weight` and `sub_accept` are `half_weight` and `half_accept`, and
     the five `sub_...` fields of the new half's draw are `candidate_...`.
