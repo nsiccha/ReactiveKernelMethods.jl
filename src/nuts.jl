@@ -1,268 +1,233 @@
-# Reactive formulations of the DynamicHMC and BlackJAX rules. These kernels
-# change their representation and execution; see THIRD_PARTY_NOTICES.md.
-# A doubling grows a subtree from one endpoint and merges its weighted proposal
-# into the trajectory. All endpoint updates use the same phase-point integrator.
-@kernel _nuts_tree(point, left, right, proposal, subtree, trajectory, saved, span,
-                   trees, leaves, key, control, inverse_mass, step_size, max_depth,
-                   divergence_threshold) = begin
-    kinetic = dot(velocity, point.momentum) / 2
-    energy = kinetic - logdensity
-    energy_error = hamiltonian_difference(energy0, energy)
-    leaf_log_accept = min(energy_error, zero(energy_error))
-    leaf_diverged = energy_error < -divergence_threshold
+# The No-U-Turn sampler of Hoffman & Gelman with Betancourt's multinomial
+# proposal, written without recursion, as NumPyro and BlackJAX run it: one
+# leapfrog step at a time.
+#
+# A trajectory doubles until it turns back on itself. Doubling number k adds a
+# new half of 2^k states at one end. The half is a binary tree over its states
+# in the order of integration: a subtree of 2^j states is two neighbouring
+# subtrees of 2^(j-1), joined. `extend!` adds one state and joins every pair of
+# subtrees that the state completes, so one subtree waits per height:
+# `pending[j + 1]` is the one of 2^j states.
+#
+# `nuts` stops as DynamicHMC does and `blackjax_nuts` as BlackJAX does, and each
+# gives that implementation's draws from the same random numbers. These kernels
+# change the representation and the execution of both; see THIRD_PARTY_NOTICES.md.
+#
+# `nuts` reads of the phase point z only its position, momentum, gradient,
+# velocity, energy and log density, so it runs on any phase point. The draw of
+# a new momentum depends on the metric: it is `refresh!`, which stands beside
+# the phase point (`euclidean_refresh`).
+@kernel nuts(z, step_size, max_depth, divergence_threshold) = begin
     signed_step = ifelse(forward, step_size, -step_size)
     expanding = (num_doublings < max_depth) & !diverged & !turning
-    integrating = (leaf_index < subtree_size) & !diverged & !turning
-    first_leaf = leaf_index == 0
-    merge_pending = isodd(bits) & !turning
 
-    # At a join of [a,b] and [c,d], BlackJAX removes half of the endpoint
-    # momenta. DynamicHMC additionally checks [a,c] and [b,d].
-    check_turn!(before, after, height) = begin
-        v_a = kinetic_velocity(inverse_mass, before.first)
-        v_d = kinetic_velocity(inverse_mass, after.last)
-        if blackjax
-            rho = merged_sum .- (before.first .+ after.last) ./ 2
-            span_turn = uturn(v_a, v_d, rho)
-        else
-            span_turn = uturn(v_a, v_d, merged_sum)
-            if height > 0
-                rho = before.total .+ after.first
-                v_c = kinetic_velocity(inverse_mass, after.first)
-                cross_turn = uturn(v_a, v_c, rho)
-                span_turn = span_turn | cross_turn
-                rho = before.last .+ after.total
-                v_b = kinetic_velocity(inverse_mass, before.last)
-                cross_turn = uturn(v_b, v_d, rho)
-                span_turn = span_turn | cross_turn
-            end
-        end
+    # A run of consecutive states: the momentum and the velocity at its two
+    # ends, and the sum of its momenta. The velocities are kept, since only the
+    # phase point knows how a momentum gives one.
+    span() = (; first=z.momentum, last=z.momentum, rho=z.momentum, v_first=z.velocity, v_last=z.velocity)
+    reversed(a) = (; first=a.last, last=a.first, a.rho, v_first=a.v_last, v_last=a.v_first)
+
+    # Does a run whose momenta sum to rho move against the velocity at either end?
+    turns(u, v, rho) = (dot(u, rho) < 0) | (dot(v, rho) < 0)
+
+    # Two neighbouring runs as one, and whether it turns: as a whole, or either
+    # run together with the nearest state of the other.
+    join(a, b) = begin
+        rho = a.rho .+ b.rho
+        uturn = turns(a.v_first, b.v_last, rho) | turns(a.v_first, b.v_first, a.rho .+ b.first) |
+            turns(a.v_last, b.v_last, a.last .+ b.rho)
+        joined = (; a.first, b.last, rho, a.v_first, b.v_last)
+        return joined, uturn
     end
 
-    # Each set bit in the number of preceding leaves denotes a completed
-    # left sibling. Carry this leaf upward until it has no pending sibling.
-    finish_leaf!() = begin
-        span.first = point.momentum
-        if blackjax
-            span_sum = subtree.total
-        else
-            span_sum = point.momentum
-        end
-        bits = leaf_index
-        level = 0
-        while merge_pending
-            saved.first = trees[level + 1].first
-            saved.total = trees[level + 1].total
-            if blackjax
-                merged_sum = (subtree.total .- saved.total) .+ saved.first
-            else
-                saved.last = trees[level + 1].last
-                merged_sum = saved.total .+ span_sum
-            end
-            check_turn!(saved, span, level)
-            span.first, turning = saved.first, span_turn
-            if blackjax
-                span_sum = saved.total
-            else
-                span_sum = merged_sum
-            end
-            bits = div(bits, 2)
-            level += 1
-        end
-        trees[level + 1].first = span.first
-        trees[level + 1].total = span_sum
-        if !blackjax
-            trees[level + 1].last = point.momentum
-        end
-    end
-
-    observe!() = begin
-        leaves[n_states + 1].position = point.position
-        leaves[n_states + 1].gradient = point.gradient
-        leaves[n_states + 1].energy_error = energy_error
-    end
-
-    # One leapfrog step of the current subtree and its proposal and turn bookkeeping.
-    leaf!() = begin
-        _leapfrog!(point; step_size=signed_step)
+    # The next state of the new half, joined with the subtrees it completes.
+    # `leaf` counts the states of the half from zero.
+    extend!(leaf) = begin
+        leapfrog!(z; step_size=signed_step)
         n_states += 1
-        diverged = leaf_diverged
+        energy_error = energy0 - z.energy
+        # A state that the target cannot evaluate has no weight.
+        energy_error = ifelse(isnan(energy_error), oftype(energy_error, -Inf), energy_error)
+        log_accept = min(energy_error, zero(energy_error))
+        diverged = energy_error < -divergence_threshold
         if record
-            leaves[n_states + 1].weight = zero_weight
-            observe!()
+            leaf_weights[n_states + 1] = zero_weight
+            record_state!()
         end
         if observe
             observe_leaf!()
         end
-        if first_leaf
-            copy!!(subtree.proposal, point)
-            subtree.first = point.momentum
-            subtree.log_weight = energy_error
-            subtree.log_accept = leaf_log_accept
-            if blackjax
-                subtree.total = point.momentum
-            end
+        # The half proposes each of its states with probability proportional to
+        # exp(-energy). It holds one of them, and a new state takes its place
+        # with the new state's share of the weight so far. The choice is made at
+        # every state, not once per joined pair: that keeps the draws that
+        # earlier versions gave for a key.
+        if leaf == 0
+            copy!(candidate, z)
+            half_weight = energy_error
+            half_accept = log_accept
         else
-            probability = inv(one(subtree.log_weight) + exp(subtree.log_weight - energy_error))
-            take = choose_leaf(subtree_key, leaf_index, probability)
+            probability = inv(one(half_weight) + exp(half_weight - energy_error))
+            take = choose_leaf(subtree_key, leaf, probability)
             if take
-                copy!!(subtree.proposal, point)
+                copy!(candidate, z)
             end
-            subtree.log_weight = logaddexp(subtree.log_weight, energy_error)
-            subtree.log_accept = logaddexp(subtree.log_accept, leaf_log_accept)
-            if blackjax
-                subtree.total = subtree.total .+ point.momentum
-            end
+            half_weight = logaddexp(half_weight, energy_error)
+            half_accept = logaddexp(half_accept, log_accept)
         end
-        if blackjax
-            finish_leaf!()
-        else
-            if !diverged
-                finish_leaf!()
-            end
-        end
-        leaf_index += 1
-    end
-
-    grow_subtree!() = begin
-        while integrating
-            leaf!()
+        if !diverged
+            join_pending!(leaf)
         end
     end
 
-    reweight_leaves!() = begin
+    # The new state as a subtree of its own, joined with every waiting subtree
+    # that it completes: one join for each trailing one bit of `leaf`. All joins
+    # of a state are here, so that a program for many chains can do them in one
+    # pass over the waiting subtrees without a change elsewhere. The sum of the
+    # momenta goes from height to height, in this order of addition.
+    join_pending!(leaf) = begin
+        tree = span()
+        height = 0
+        while isodd(leaf >> height) & !turning
+            waiting = pending[height + 1]
+            tree, turning = join(waiting, tree)
+            height += 1
+        end
+        pending[height + 1] = tree
+    end
+
+    # With `record`, a tape holds every state in the order of integration, its
+    # energy error and its probability of being the draw.
+    record_state!() = begin
+        leaf_positions[n_states + 1] = z.position
+        leaf_gradients[n_states + 1] = z.gradient
+        energy_errors[n_states + 1] = energy_error
+    end
+    # The new half takes the draw with `probability`. The states before it keep
+    # their shares of the rest, and its own states share `probability` in
+    # proportion to exp(-energy).
+    reweight_tape!() = begin
         stay_probability = -expm1(log_switch)
-        for old_row in 1:subtree_size
-            row_weight = leaves[old_row].weight
+        for old_row in 1:half_size
+            row_weight = leaf_weights[old_row]
             row_weight = row_weight * stay_probability
-            leaves[old_row].weight = row_weight
-            new_row = old_row + subtree_size
-            row_weight = leaves[new_row].energy_error
-            row_weight = ifelse(probability > 0, probability * exp(row_weight - subtree.log_weight),
-                                zero(probability))
-            leaves[new_row].weight = row_weight
+            leaf_weights[old_row] = row_weight
+            new_row = old_row + half_size
+            row_weight = energy_errors[new_row]
+            row_weight = ifelse(probability > 0, probability * exp(row_weight - half_weight), zero(probability))
+            leaf_weights[new_row] = row_weight
         end
-    end
-
-    extend_trajectory!() = begin
-        merged_sum = trajectory.total .+ subtree.total
-        check_turn!(trajectory, subtree, num_doublings)
-        trajectory.total = merged_sum
-        turning = turning | span_turn
-        if forward
-            copy!!(right, point)
-        else
-            copy!!(left, point)
-        end
-    end
-
-    begin_doubling!() = begin
-        forward, subtree_key, choice_key = doubling(tree_key, num_doublings)
-        if forward
-            copy!!(point, right)
-            trajectory.last, trajectory.first = right.momentum, left.momentum
-        else
-            copy!!(point, left)
-            trajectory.last, trajectory.first = left.momentum, right.momentum
-        end
-        # Every leaf of this subtree steps by the same signed step size.
-        signed_step
-        leaf_index = 0
-    end
-
-    finish_doubling!() = begin
-        sum_log_accept = logaddexp(sum_log_accept, subtree.log_accept)
-        valid_subtree = !diverged & !turning
-        if valid_subtree
-            log_switch = min(subtree.log_weight - weight, zero(weight))
-            probability = exp(log_switch)
-            take = choose_doubling(choice_key, probability)
-            if take
-                copy!!(proposal, subtree.proposal)
-            end
-            if record
-                reweight_leaves!()
-            end
-            weight = logaddexp(weight, subtree.log_weight)
-            valid_depth += 1
-            if !blackjax
-                extend_trajectory!()
-            end
-        end
-        if blackjax
-            extend_trajectory!()
-        end
-        num_doublings += 1
-        subtree_size *= 2
-    end
-
-    double!() = begin
-        begin_doubling!()
-        grow_subtree!()
-        finish_doubling!()
     end
 
     begin_transition!() = begin
-        momentum0, tree_key = momentum_and_tree(key, point.position, inverse_mass)
+        refresh!()
         seed_tree!()
     end
 
+    # A trajectory of the one state z.
     seed_tree!() = begin
-        point.momentum = momentum0
-        energy0 = point.energy
-        copy!!(left, point)
-        copy!!(right, point)
-        copy!!(proposal, point)
-        trajectory.total = momentum0
+        momentum0 = z.momentum
+        energy0 = z.energy
+        left = (; z.position, z.momentum, z.logdensity, z.gradient)
+        right = copy(left)
+        proposal = (; z.position, z.momentum, z.logdensity, z.gradient, z.energy)
+        candidate = copy(proposal)
+        path = span()
+        pending = Vector{typeof(path)}(undef, max_depth)    # the subtree that waits at each height
         weight = zero(step_size)
         sum_log_accept = oftype(step_size, -Inf)
         if record
             zero_weight = zero(step_size)
             for old_row in 1:n_states
-                leaves[old_row + 1].weight = zero_weight
+                leaf_weights[old_row + 1] = zero_weight
             end
         end
         n_states = 0
         num_doublings = 0
-        valid_depth = 0
-        subtree_size = 1
+        num_joined = 0
         diverged = false
         turning = false
         if record
             unit_weight = one(step_size)
-            leaves[n_states + 1].weight = unit_weight
+            leaf_weights[n_states + 1] = unit_weight
             energy_error = weight
-            observe!()
+            record_state!()
         end
         if observe
             observe_initial!()
         end
     end
 
-    end_transition!() = begin
-        copy!!(point, proposal)
-        if blackjax
-            depth = num_doublings
+    # The new half starts at one end of the trajectory and doubles its length.
+    begin_doubling!() = begin
+        half_size = 2^num_doublings
+        forward, subtree_key, choice_key = doubling(tree_key, num_doublings)
+        if forward
+            copy!(z, right)
         else
-            depth = valid_depth
+            copy!(z, left)
         end
+        # Every state of this half steps by the same signed step size.
+        signed_step
+        leaf = 0
+    end
+
+    finish_doubling!() = begin
+        sum_log_accept = logaddexp(sum_log_accept, half_accept)
+        if !diverged & !turning
+            # The new half takes the draw with probability min(1, w_new / w_old).
+            log_switch = min(half_weight - weight, zero(weight))
+            probability = exp(log_switch)
+            take = choose_doubling(choice_key, probability)
+            if take
+                copy!(proposal, candidate)
+            end
+            if record
+                reweight_tape!()
+            end
+            weight = logaddexp(weight, half_weight)
+            num_joined += 1
+            half = pending[num_doublings + 1]
+            if forward
+                path, turning = join(path, half)
+                copy!(right, z)
+            else
+                # Seen from its left end, the trajectory runs the other way.
+                path, turning = join(reversed(path), half)
+                path = reversed(path)
+                copy!(left, z)
+            end
+        end
+        num_doublings += 1
+    end
+
+    end_transition!() = begin
+        copy!(z, proposal)
+        depth = num_joined
         acceptance_rate = exp(sum_log_accept) / n_states
     end
 
     step!() = begin
         begin_transition!()
         while expanding
-            double!()
+            begin_doubling!()
+            for leaf in 0:(half_size - 1)
+                extend!(leaf)
+                (diverged | turning) && break
+            end
+            finish_doubling!()
         end
         end_transition!()
     end
 
-    # The same transition one leapfrog step at a time, for lanes that each
+    # The body of that loop, one leapfrog step per call, for lanes that each
     # follow their own tree: after `begin_transition!()` and `begin_doubling!()`,
-    # each call takes one step; `in_transition` turns false when the tree ends.
+    # each call adds one state, and `in_transition` turns false when the
+    # trajectory ends.
     nuts_advance!() = begin
-        leaf!()
-        if !integrating
+        extend!(leaf)
+        leaf += 1
+        if (leaf == half_size) | diverged | turning
             finish_doubling!()
             if expanding
                 begin_doubling!()
@@ -273,6 +238,220 @@
         end
     end
 end
+
+# The same sampler with the stopping rule and the arithmetic of BlackJAX. It
+# differs from `nuts` in four ways. A waiting subtree is kept as its first
+# momentum and the sum of the half up to that state, so the momenta of a joined
+# run are summed as a difference of two running sums. A run turns when it moves
+# against the velocity at an end or across it (`<=`), tested on the sum without
+# half of each end momentum, and only for the run as a whole. A state that
+# diverged still joins, and a half that stopped early still extends the
+# trajectory. The position moves along the gradient of the kinetic energy as
+# BlackJAX sums it (`drift`).
+#
+# This text keeps BlackJAX's arithmetic for the same-key comparison, so it is
+# written for a Euclidean phase point: it reads the metric `z.inverse_mass`.
+@kernel blackjax_nuts(z, step_size, max_depth, divergence_threshold) = begin
+    signed_step = ifelse(forward, step_size, -step_size)
+    expanding = (num_doublings < max_depth) & !diverged & !turning
+
+    # Does the run from the state with momentum p to z, whose momenta sum to rho, turn?
+    turns(p, rho) = begin
+        inner = rho .- (p .+ z.momentum) ./ 2
+        v_a = kinetic_velocity(z.inverse_mass, p)
+        return (dot(v_a, inner) <= 0) | (dot(z.velocity, inner) <= 0)
+    end
+
+    extend!(leaf) = begin
+        z.momentum = z.momentum .+ (signed_step / 2) .* z.gradient
+        drift_velocity = drift(z.inverse_mass, z.momentum)
+        z.position = z.position .+ signed_step .* drift_velocity
+        z.momentum = z.momentum .+ (signed_step / 2) .* z.gradient
+        n_states += 1
+        energy_error = energy0 - z.energy
+        energy_error = ifelse(isnan(energy_error), oftype(energy_error, -Inf), energy_error)
+        log_accept = min(energy_error, zero(energy_error))
+        diverged = energy_error < -divergence_threshold
+        if record
+            leaf_weights[n_states + 1] = zero_weight
+            record_state!()
+        end
+        if observe
+            observe_leaf!()
+        end
+        if leaf == 0
+            copy!(candidate, z)
+            half_weight = energy_error
+            half_accept = log_accept
+            half_sum = z.momentum
+        else
+            probability = inv(one(half_weight) + exp(half_weight - energy_error))
+            take = choose_leaf(subtree_key, leaf, probability)
+            if take
+                copy!(candidate, z)
+            end
+            half_weight = logaddexp(half_weight, energy_error)
+            half_accept = logaddexp(half_accept, log_accept)
+            half_sum = half_sum .+ z.momentum
+        end
+        join_pending!(leaf)
+    end
+
+    # All joins of the new state: one for each trailing one bit of `leaf`. A
+    # waiting subtree is the first momentum of its run and the sum of the half
+    # up to that state, so the momenta of a joined run sum to a difference.
+    join_pending!(leaf) = begin
+        tree = (; first=z.momentum, sum=half_sum)
+        height = 0
+        while isodd(leaf >> height) & !turning
+            waiting = pending[height + 1]
+            rho = (half_sum .- waiting.sum) .+ waiting.first
+            turning = turns(waiting.first, rho)
+            tree = waiting                          # the joined run starts where the waiting one did
+            height += 1
+        end
+        pending[height + 1] = tree
+    end
+
+    record_state!() = begin
+        leaf_positions[n_states + 1] = z.position
+        leaf_gradients[n_states + 1] = z.gradient
+        energy_errors[n_states + 1] = energy_error
+    end
+    reweight_tape!() = begin
+        stay_probability = -expm1(log_switch)
+        for old_row in 1:half_size
+            row_weight = leaf_weights[old_row]
+            row_weight = row_weight * stay_probability
+            leaf_weights[old_row] = row_weight
+            new_row = old_row + half_size
+            row_weight = energy_errors[new_row]
+            row_weight = ifelse(probability > 0, probability * exp(row_weight - half_weight), zero(probability))
+            leaf_weights[new_row] = row_weight
+        end
+    end
+
+    begin_transition!() = begin
+        refresh!()
+        seed_tree!()
+    end
+
+    seed_tree!() = begin
+        momentum0 = z.momentum
+        energy0 = z.energy
+        left = (; z.position, z.momentum, z.logdensity, z.gradient)
+        right = copy(left)
+        proposal = (; z.position, z.momentum, z.logdensity, z.gradient, z.energy)
+        candidate = copy(proposal)
+        total = momentum0                       # the sum of the trajectory's momenta
+        half_sum = momentum0
+        tree = (; first=z.momentum, sum=half_sum)
+        pending = Vector{typeof(tree)}(undef, max_depth)
+        weight = zero(step_size)
+        sum_log_accept = oftype(step_size, -Inf)
+        if record
+            zero_weight = zero(step_size)
+            for old_row in 1:n_states
+                leaf_weights[old_row + 1] = zero_weight
+            end
+        end
+        n_states = 0
+        num_doublings = 0
+        diverged = false
+        turning = false
+        if record
+            unit_weight = one(step_size)
+            leaf_weights[n_states + 1] = unit_weight
+            energy_error = weight
+            record_state!()
+        end
+        if observe
+            observe_initial!()
+        end
+    end
+
+    begin_doubling!() = begin
+        half_size = 2^num_doublings
+        forward, subtree_key, choice_key = doubling(tree_key, num_doublings)
+        if forward
+            copy!(z, right)
+        else
+            copy!(z, left)
+        end
+        signed_step
+        leaf = 0
+    end
+
+    finish_doubling!() = begin
+        sum_log_accept = logaddexp(sum_log_accept, half_accept)
+        if !diverged & !turning
+            log_switch = min(half_weight - weight, zero(weight))
+            probability = exp(log_switch)
+            take = choose_doubling(choice_key, probability)
+            if take
+                copy!(proposal, candidate)
+            end
+            if record
+                reweight_tape!()
+            end
+            weight = logaddexp(weight, half_weight)
+        end
+        total = total .+ half_sum
+        if forward
+            far_turn = turns(left.momentum, total)
+            copy!(right, z)
+        else
+            far_turn = turns(right.momentum, total)
+            copy!(left, z)
+        end
+        turning = turning | far_turn
+        num_doublings += 1
+    end
+
+    end_transition!() = begin
+        copy!(z, proposal)
+        depth = num_doublings
+        acceptance_rate = exp(sum_log_accept) / n_states
+    end
+
+    step!() = begin
+        begin_transition!()
+        while expanding
+            begin_doubling!()
+            for leaf in 0:(half_size - 1)
+                extend!(leaf)
+                (diverged | turning) && break
+            end
+            finish_doubling!()
+        end
+        end_transition!()
+    end
+
+    nuts_advance!() = begin
+        extend!(leaf)
+        leaf += 1
+        if (leaf == half_size) | diverged | turning
+            finish_doubling!()
+            if expanding
+                begin_doubling!()
+            else
+                end_transition!()
+                in_transition = false
+            end
+        end
+    end
+end
+
+# A new momentum for a Euclidean phase point, drawn for its metric from the
+# transition's key, and the key that the rest of the transition draws from.
+@kernel euclidean_refresh(z, key) = begin
+    refresh!() = begin
+        momentum0, tree_key = momentum_and_tree(key, z.position, z.inverse_mass)
+        z.momentum = momentum0
+    end
+end
+
+_nuts_states(rule) = (rule === :blackjax ? blackjax_nuts : nuts, euclidean_refresh)
 
 """
     reactive_nuts_method(; value_and_gradient, rule=:dynamichmc, metric=:diagonal,
@@ -289,12 +468,7 @@ function reactive_nuts_method(; value_and_gradient, rule=:dynamichmc, metric=:di
         float_type::Type{T}=Float64, randomness=nuts_randomness(), record_leaves=false) where {T<:AbstractFloat}
     rule in (:blackjax, :dynamichmc) || throw(ArgumentError("unknown stopping rule $rule"))
     metric in (:diagonal, :dense) || throw(ArgumentError("unknown metric $metric"))
-    k = _nuts_kernels(T, metric, rule)
-    source = _nuts_source(T, rule, metric, record_leaves)
-    bindings = (; target=value_and_gradient, kinetic_velocity=k.velocity,
-        drift=k.drift_velocity, hamiltonian_difference=k.energy_error,
-        uturn=k.turn, k.logaddexp, randomness...)
-    kernel_method(source, (_euclidean_phasepoint, _nuts_tree), :step!; bindings,
-        constants=(; blackjax=rule === :blackjax, record=record_leaves, observe=false),
-        groups=_nuts_fields(rule))
+    kernel_method(_nuts_source(T, metric, record_leaves), _nuts_states(rule), :step!;
+        bindings=_nuts_bindings(T, rule, metric, value_and_gradient, randomness),
+        constants=(; record=record_leaves, observe=false), phases=(; z=euclidean_phasepoint))
 end
