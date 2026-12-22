@@ -12,7 +12,7 @@
 # The term of station i at the globals g and its learned point z is the
 # model's density in the coordinates the optimizer works on:
 #
-#     f_i(g, z) = log p_i(g, y) + log |∂y/∂z|,      y = T(z; g, control(logits)).
+#     f_i(g, z) = log p_i(g, y) + log |∂y/∂z|,      y = T(z; g, c),  c = centering_control(logits).
 #
 # A station with a carried prior adds that prior at the point z′ it had in the
 # previous window, which follows from y at the controls of that window:
@@ -27,10 +27,17 @@
 # can be `nothing`. Tables have the station on the last axis, and indices
 # start at 1.
 #
-# `control` is `centering_control` with its authored slope and
-# `carried_density` the carried prior with BRM's slopes (src/svi_centering.jl,
-# src/svi_carried_prior.jl). `factor_precision`, `streaming_global` and
-# `coupling_baseline` are BRM's kernels.
+# `prior.logits` holds the control logits a station had in the previous
+# window, by cell. A cell that was packed then has the logit of its packed
+# centering, -Inf for 0 and +Inf for 1, so its control is exactly that
+# centering. `prior.coupling.columns` names the globals that the mean of a
+# station's carried prior follows.
+#
+# `centering_control`, `carried_density`, `factor_precision`,
+# `streaming_global` and `coupling_baseline` are BRM's kernels. BRM writes the
+# slopes of the first two by hand: the control's by its value, c (1 − c), which
+# is exactly 0 at a logit of ±Inf, and the carried prior's from its Gaussian.
+# A derivative through them has BRM's numbers.
 
 @kernel _stations(model, centering, prior) = begin
     # The model's joint point at a draw of the globals. The entries of a
@@ -53,7 +60,8 @@
             packed, log_jacobian = point, zero(eltype(point))
         else
             frame = centering_frame(centering, globals, model_values(joint))
-            packed, log_jacobian = recentered(centering, point, control.(logits), frame; station, to_model=true)
+            controls = centering_control.(logits)
+            packed, log_jacobian = recentered(centering, point, controls, frame; station, to_model=true)
         end
         joint[model.station_entries[:, station]] = packed
         # Learned field centering puts the mapped values of the fields in place (src/svi_sweep.jl).
@@ -63,12 +71,13 @@
 
         previous = packed
         if !isnothing(centering) && !isnothing(prior.logits)
-            previous, return_jacobian = recentered(centering, packed, control.(prior.logits[:, station]), frame;
+            previous_controls = centering_control.(prior.logits[:, station])
+            previous, return_jacobian = recentered(centering, packed, previous_controls, frame;
                 station, to_model=false)
             density += return_jacobian
         end
         coupled = isnothing(prior.coupling) ? nothing : globals[prior.coupling.columns[:, station]]
-        density += carried_density(previous, coupled; station)
+        density += carried_density(previous, coupled, prior, station)
         return density
     end
 end
@@ -109,7 +118,7 @@ end
 # `logits[:, k]` its control logits. The last axis of each result is the slot.
 #
 # Where the method is built, the stations are set to run one at a time, which
-# bounds the memory of a step: `maps = (; terms = (; k = :one_at_a_time))`. The
+# bounds the memory of a step: `slots = (; terms = (; k = :one_at_a_time))`. The
 # design points of a station run together.
 @kernel _station_terms(globals, points, batch, logits) = begin
     terms = [_station_term(globals, points[:, j, k], batch[k], logits[:, k])
@@ -131,7 +140,7 @@ end
 end
 
 # The baseline of every selected station at its mean, one station at a time:
-# `maps = (; terms = (; k = :one_at_a_time))`.
+# `slots = (; terms = (; k = :one_at_a_time))`.
 @kernel _station_baselines(globals, means, batch, logits) = begin
     terms = [_station_baseline(globals, means[:, k], batch[k], logits[:, k]) for k in eachindex(batch)]
     baselines = stack(t.baseline for t in terms)

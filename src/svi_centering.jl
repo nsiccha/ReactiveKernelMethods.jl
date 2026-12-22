@@ -11,14 +11,14 @@
 #     T(x) = b μ + (x − a μ) exp((b − a) ℓ),      log |T′(x)| = (b − a) ℓ.
 #
 # The optimizer works on a station's point with every cell at the control it
-# learns, c = control(logit). The model reads packed coordinates, where the
-# model fixes the centering: 0 for the margins of a block of random effects,
-# 1 for the elements of an authored Gaussian vector (a law).
+# learns, c = centering_control(logit), which is BRM's kernel. The model reads
+# packed coordinates, where the model fixes the centering: 0 for the margins of
+# a block of random effects, 1 for the elements of an authored Gaussian vector
+# (a law).
 #
 # A plan describes the cells of the stations of one bucket. Its tables have the
 # station on the last axis. Indices start at 1. `plan.families`, `plan.blocks`
 # and `plan.laws` are lists that are fixed when the method is built.
-# `centering_control` is BRM's kernel.
 
 # One cell, or a vector of cells that do not read each other, moved from its
 # learned centering `control` to its packed centering or back.
@@ -28,17 +28,6 @@
     value = to .* location .+ (x .- from .* location) .* exp.(log_jacobian)
     return value, log_jacobian
 end
-
-# The control of a cell with its slope in the logit, written by its value. A
-# logit of ±Inf fixes a cell at a boundary, and its slope there is exactly 0.
-# The derivative of the formula would be NaN.
-@kernel _control_and_slope(logit) = begin
-    control = centering_control(logit)
-    slope = control * (1 - control)
-    return control, slope
-end
-_control_rule(control_and_slope) =
-    scalar_derivative_rule(control_and_slope; primal=:control, partials=(logit=:slope,), name=:control)
 
 # ---- What the cells read at a draw of the globals --------------------------
 #
