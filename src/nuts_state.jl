@@ -139,7 +139,7 @@ _nuts_target(graph::MethodGraph) = graph.quantities[graph.index[_nuts_joint(grap
 _nuts_metric(graph::MethodGraph) = graph.quantities[graph.index[:velocity]].kernel.types.metric
 
 # The low-rank metric's entry arguments beside `inverse_mass`, and the derived
-# value the sampler reads in its place (`_nuts_groups`).
+# value the phase point reads in its place (`_metric_groups`).
 const _LOWRANK_ENTRY = (:metric_directions, :metric_variances)
 const _LOWRANK_METRIC = :lowrank_metric
 _nuts_metric_entry(metric) = metric === :lowrank ? (:inverse_mass, _LOWRANK_ENTRY...) : (:inverse_mass,)
