@@ -86,7 +86,7 @@ Base.propertynames(s::SamplerTransition, private::Bool=false) = (fieldnames(type
 # native result and `jax_source` do; a free update's exported locals are
 # internal slots of the program, matched to those names by position.
 function _sampler_emission(s::SamplerTransition{Names}; outputs=Names, kwargs...) where Names
-    selected = outputs isa Symbol ? (outputs,) : Tuple(outputs)
+    selected = _name_tuple(outputs)
     slots = map(selected) do n
         i = findfirst(==(n), Names)
         isnothing(i) && throw(ArgumentError("unknown output $n; select among $(Names)"))

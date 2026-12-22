@@ -120,12 +120,10 @@ function _sharing!(x, held, node::ResolvedSequence)
     foreach(n -> _sharing!(x, held, n), node.instructions)
     held
 end
-function _sharing!(x, held, node::ResolvedCompute)
-    q = x.graph.quantities[x.graph.index[node.quantity]]
-    _sharing_call!(x, held, node, q.kernel, q.dependencies, (q.name,))
+function _sharing!(x, held, node::_ResolvedCalling)
+    call = _resolved_call(x.graph, node)
+    _sharing_call!(x, held, node, call.kernel, call.inputs, call.outputs)
 end
-_sharing!(x, held, node::ResolvedCall) =
-    _sharing_call!(x, held, node, node.kernel, node.inputs, node.outputs)
 function _sharing!(x, held, node::ResolvedPublish)
     foreach(n -> _sharing_read!(x, held, n), node.sources)
     _assign!(x, held, node.destinations,
@@ -166,20 +164,16 @@ end
 # make its destination the only holder could cost more than it saves.
 function _resolved_updates(program, graph)
     updated, published = Set{Symbol}(), Set{Symbol}()
-    use(kernel, inputs, outputs) =
-        _updates_array(kernel, inputs, outputs) && push!(updated, first(inputs))
-    visit(node::ResolvedSequence) = foreach(visit, node.instructions)
-    visit(node::ResolvedCompute) = (q = graph.quantities[graph.index[node.quantity]];
-        use(q.kernel, q.dependencies, (q.name,)))
-    visit(node::ResolvedCall) = use(node.kernel, node.inputs, node.outputs)
-    visit(node::ResolvedPublish) = union!(published, node.destinations)
-    visit(node::ResolvedConst) = push!(published, node.destination)
-    visit(node::ResolvedPlaceholder) = nothing
-    visit(node::ResolvedIf) = (visit(node.yes); visit(node.no))
-    visit(node::ResolvedRepeat) = visit(node.body)
-    visit(node::ResolvedPeelRepeat) = foreach(visit, (node.first, node.body, node.finish, node.empty))
-    visit(node::ResolvedWhile) = (visit(node.test); visit(node.body))
-    visit(program.body)
+    _each_instruction(program.body) do node
+        if node isa _ResolvedCalling
+            call = _resolved_call(graph, node)
+            _updates_array(call.kernel, call.inputs, call.outputs) && push!(updated, first(call.inputs))
+        elseif node isa ResolvedPublish
+            union!(published, node.destinations)
+        elseif node isa ResolvedConst
+            push!(published, node.destination)
+        end
+    end
     setdiff(updated, published)
 end
 

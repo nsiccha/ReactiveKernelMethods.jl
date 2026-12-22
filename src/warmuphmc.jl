@@ -780,6 +780,13 @@ or adapts them from WarmupHMC's online leaf evidence (`:adapt`).
 """
 warmuphmc_centering(prototype::NamedTuple) = haskey(prototype, :centering_acc) ? :adapt : :fixed
 
+# A prototype's settings as an exported bundle records them in `export.json`,
+# where `WarmupHMCBundle` reads them (`python/rkm_bundle.py`).
+_warmuphmc_settings(prototype::NamedTuple) = (; (n => getproperty(prototype, n) for n in (:n_draws,
+        :segment_evaluations, :segment_length, :recording_target, :stepsize_adaptation_limit, :target_acceptance,
+        :max_depth, :variance_cond_target, :max_divergent_fraction, :max_windows, :window_budget))...,
+    halo=String(warmuphmc_halo(prototype)), centering=String(warmuphmc_centering(prototype)))
+
 # Layouts of the keys NUTS derives from a transition key.
 _whmc_key_hints(key::UInt64) = (; tree_key=key, subtree_key=key, choice_key=key)
 _whmc_key_hints(key::Tuple) = (; tree_key=key, subtree_key=(key[3], 0), choice_key=zero(eltype(key[4])))
@@ -828,7 +835,7 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
     k = _nuts_kernels(T, :diagonal, :dynamichmc)
     stream = _stream_kernels(T)
     V = Vector{T}
-    rk(spec, want; types...) = PureKernel(spec; have=Tuple(keys(types)), want, types=(; types...))
+    rk = _typed_kernel
     condition = rk(_halo_condition, :condition; n=Int, sum_q=V, sum_qq=V, sum_g=V, sum_gg=V, inverse_mass=V)
     refit = rk(_halo_refit, :refit; n=Int, sum_q=V, sum_qq=V, sum_g=V, sum_gg=V, shift_g=V, inverse_mass=V)
     summarize = rk(_whmc_summary, :summary; phase=Int, step_size=T, divergences=Int, count=Int, estimate=V)
@@ -848,7 +855,7 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
             all_finite=rk(_all_finite, :finite; position=V, gradient=V))
     end
     if adapt_chains
-        bindings = (; bindings..., _cdar_selection_kernels(level, T, rk)...)
+        bindings = (; bindings..., _cdar_selection_kernels(level, T)...)
     end
     z = zero(T)
     hints = (; eval=(z, zeros(T, d)), velocity=zeros(T, d), drift_velocity=zeros(T, d),
@@ -884,7 +891,7 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
         (kernel_method(ctx, specs, :round!; bindings, groups, constants), nothing)
     QuorumMethod(round, _centering_admission(T); summary=:summary, verdict=:verdict,
         phases=WARMUPHMC_PHASES, statuses=CENTERING_STATUSES, prototypes=method_prototypes(ctx),
-        between=isnothing(between) ? nothing : between, between_when=isnothing(between) ? nothing : :transport_pending)
+        between, between_when=isnothing(between) ? nothing : :transport_pending)
 end
 
 """

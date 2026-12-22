@@ -43,10 +43,7 @@ function jax_source(q::QuorumMethod, carried::Tuple{Vararg{Symbol}}; float_type=
     println(out, "import jax\nimport jax.numpy as jnp\n")
     for (name, program) in programs
         println(out, "def $name(bindings):")
-        for line in split(_resolved_jax_body(program; float_type, prototypes=protos), '\n')
-            startswith(line, "from __future__ import ") && continue
-            println(out, "    ", line)
-        end
+        _embed_python(out, _resolved_jax_body(program; float_type, prototypes=protos))
         println(out, "    return SimpleNamespace(transition=transition, INPUTS=INPUTS, OUTPUTS=OUTPUTS)\n")
     end
     println(out, "_round = _round_scope(bindings)\n_summary = _summary_scope(bindings)")

@@ -239,39 +239,36 @@ end
         saved = JSON.parsefile(joinpath(dir, "native-check.json"))
         options = saved["centering_options"]
         @test options["fields"]
-        @test get(options, "cdar_coordinates", nothing) ==
-            (isempty(brm_row_frame()) ? nothing : "innovations")
+        @test !haskey(options, "cdar_coordinates")
         @test any(c -> c["family"] == "cdar", saved["cells"])
         @test length(saved["cells"]) == length(exported.kernels.indices)
-        if isdefined(BayesianRegressionModels, :adaptive_centering_frame)
-            @test length(exported.rows.chains) == 24
-            @test exported.payload.check.map_max_error < 1e-10
-            for mode in (:fixed, :adapt)
-                emit = mode == :adapt && haskey(ENV, "RKM_BRM_OUTPUT")
-                folder = emit ? joinpath(ENV["RKM_BRM_OUTPUT"], "exports", "walk") : dir
-                out = export_brm_method(folder, rk; emit, kind=:warmuphmc, fields=true,
-                    warmuphmc=(; centering=mode, recording_target=8))
-                check = out.payload.check
-                n = length(out.kernels.indices)
-                @test check.control[1:n] == exported.kernels.initial_control
-                @test length(check.control) == n + (mode == :adapt ? 24 : 0)
-                @test invoke_kernel(out.native_kernels.to_model, check.point, check.control) ≈ out.payload.start
-                if mode == :adapt
-                    control = rand(Xoshiro(91), n + 24)
-                    point = randn(Xoshiro(13), length(check.point))
-                    lj, y = WarmupHMC.reparametrizer(out.target(control))(copy(point))
-                    u, jac = invoke_kernel(out.native_kernels.map, point, control)
-                    @test u ≈ y
-                    @test jac ≈ lj
-                    check_chain_scores(out.native_kernels, out.target(control), length(point), control)
-                    result = exercise_transport(out)
-                    if emit
-                        write(joinpath(folder, "transport.json"), JSON.json(json_rows(result)))
-                    end
+        @test length(exported.rows.chains) == 24
+        @test exported.payload.check.map_max_error < 1e-10
+        for mode in (:fixed, :adapt)
+            emit = mode == :adapt && haskey(ENV, "RKM_BRM_OUTPUT")
+            folder = emit ? joinpath(ENV["RKM_BRM_OUTPUT"], "exports", "walk") : dir
+            out = export_brm_method(folder, rk; emit, kind=:warmuphmc, fields=true,
+                warmuphmc=(; centering=mode, recording_target=8))
+            check = out.payload.check
+            n = length(out.kernels.indices)
+            @test check.control[1:n] == exported.kernels.initial_control
+            @test length(check.control) == n + (mode == :adapt ? 24 : 0)
+            @test invoke_kernel(out.native_kernels.to_model, check.point, check.control) ≈ out.payload.start
+            if mode == :adapt
+                control = rand(Xoshiro(91), n + 24)
+                point = randn(Xoshiro(13), length(check.point))
+                lj, y = WarmupHMC.reparametrizer(out.target(control))(copy(point))
+                u, jac = invoke_kernel(out.native_kernels.map, point, control)
+                @test u ≈ y
+                @test jac ≈ lj
+                check_chain_scores(out.native_kernels, out.target(control), length(point), control)
+                result = exercise_transport(out)
+                if emit
+                    write(joinpath(folder, "transport.json"), JSON.json(json_rows(result)))
                 end
             end
-            @test isempty(prepare_brm_method(rk; kind=:warmuphmc, fields=true,
-                cdar_coordinates=:innovations).rows.chains)
         end
+        @test isempty(prepare_brm_method(rk; kind=:warmuphmc, fields=true,
+            cdar_coordinates=:innovations).rows.chains)
     end
 end

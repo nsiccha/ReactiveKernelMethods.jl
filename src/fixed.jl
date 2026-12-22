@@ -165,7 +165,7 @@ The method uses a bounded output buffer and has no admission exclusions.
 function fixed_shared_method(; sampler_init::BlackBoxKernel, sampler_step::BlackBoxKernel,
         sampler_tuning::BlackBoxKernel, float_type::Type{T}=Float64) where {T<:AbstractFloat}
     vector, matrix = Vector{T}, Matrix{T}
-    kernel(spec, want, types) = PureKernel(spec; have=Tuple(keys(types)), want, types)
+    kernel = _typed_kernel
     flag(spec) = kernel(spec, :flag, (phase=Int,))
     stream = _stream_kernels(T)
     length_kernel = kernel(_fixed_length, :count, (phase=Int, warmup_index=Int,
@@ -339,7 +339,7 @@ function fixed_dense_method(; value_and_gradient, prototype, randomness=warmuphm
     T, d = eltype(prototype.position), length(prototype.position)
     k = _nuts_kernels(T, :dense, :blackjax)
     V, M = Vector{T}, Matrix{T}
-    rk(spec, want; types...) = PureKernel(spec; have=Tuple(keys(types)), want, types=(; types...))
+    rk = _typed_kernel
     bindings = (; target=value_and_gradient, kinetic_velocity=k.velocity, drift=k.drift_velocity,
         hamiltonian_difference=k.energy_error, uturn=k.turn, k.logaddexp, randomness...,
         refresh_factor=BlackBoxKernel(:refresh_factor; native=NativeBinding(_refresh_factor),

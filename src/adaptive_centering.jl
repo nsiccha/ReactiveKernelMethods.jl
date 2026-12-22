@@ -459,7 +459,7 @@ function adaptive_centering_method(; to_model::PureKernel, from_model::PureKerne
         sampler_step::BlackBoxKernel, sampler_tuning::BlackBoxKernel,
         float_type::Type{T}=Float64, streaming::Bool=false) where {T<:AbstractFloat}
     vector, matrix = Vector{T}, Matrix{T}
-    kernel(spec, want, types) = PureKernel(spec; have=Tuple(keys(types)), want, types)
+    kernel = _typed_kernel
     empty = kernel(_empty_accumulator, :accumulator, (control=vector, candidates=vector))
     score = kernel(_score_draw, :updated, (acc=matrix, position=vector, gradient=vector, control=vector,
         geometry=Tuple{vector, vector}, indices=Vector{Int}, candidates=vector))

@@ -31,6 +31,21 @@ class FitJob:
 class _ExportedModel:
     """Shared host-side loading and data contract for exported model bundles."""
 
+    def _read_export(self, directory, kinds, mismatch):
+        """Read export.json: the method kind, coordinate names and precision."""
+        self.directory = Path(directory)
+        self.metadata = json.loads((self.directory / "export.json").read_text())
+        if self.metadata.get("kind") not in kinds:
+            raise ValueError(mismatch)
+        self.coordinates = tuple(self.metadata["names"])
+        if not self.coordinates or len(set(self.coordinates)) != len(self.coordinates):
+            raise ValueError("coordinate names must be nonempty and unique")
+        self.dtype = np.dtype(self.metadata.get("dtype", "float64"))
+        if self.dtype not in (np.dtype("float32"), np.dtype("float64")):
+            raise ValueError("export dtype must be float32 or float64")
+        if self.dtype == np.dtype("float64") and not jax.config.jax_enable_x64:
+            raise ValueError("enable jax_enable_x64 before loading a float64 export")
+
     def _load_sources(self, centering):
         names = ["model.py", "method.py", "export.json"]
         if centering:
@@ -97,18 +112,8 @@ class ExportBundle(_ExportedModel):
             raise ValueError("invalid fit settings")
         if not 0 < target_acceptance < 1 or not 1 <= max_tree_depth <= (62 if jax.config.jax_enable_x64 else 30):
             raise ValueError("invalid NUTS settings")
-        self.directory = Path(directory)
-        self.metadata = json.loads((self.directory / "export.json").read_text())
-        if self.metadata.get("kind", kind) != kind:
-            raise ValueError("exported method kind differs from requested kind")
-        self.coordinates = tuple(self.metadata["names"])
-        if not self.coordinates or len(set(self.coordinates)) != len(self.coordinates):
-            raise ValueError("coordinate names must be nonempty and unique")
-        self.dtype = np.dtype(self.metadata.get("dtype", "float64"))
-        if self.dtype not in (np.dtype("float32"), np.dtype("float64")):
-            raise ValueError("export dtype must be float32 or float64")
-        if self.dtype == np.dtype("float64") and not jax.config.jax_enable_x64:
-            raise ValueError("enable jax_enable_x64 before loading a float64 export")
+        # Exports written before the kind was recorded are dense.
+        self._read_export(directory, (None, kind), "exported method kind differs from requested kind")
         chains, draws, warmup, max_tree_depth = map(int, counts[:4])
         target_acceptance = float(self.dtype.type(target_acceptance))
         if not 0 < target_acceptance < 1:
@@ -209,16 +214,7 @@ class WarmupHMCBundle(_ExportedModel):
                  initial_control=None, thresholds=(10.0, 0.1, 25.0), rhat_threshold=1.02):
         if chains < 1 or init not in ("pathfinder", "pathfinder_from_start", "start"):
             raise ValueError("invalid fit settings")
-        self.directory = Path(directory)
-        self.metadata = json.loads((self.directory / "export.json").read_text())
-        if self.metadata.get("kind") != self.kind:
-            raise ValueError("the export is not a warmuphmc method")
-        self.coordinates = tuple(self.metadata["names"])
-        if not self.coordinates or len(set(self.coordinates)) != len(self.coordinates):
-            raise ValueError("coordinate names must be nonempty and unique")
-        self.dtype = np.dtype(self.metadata.get("dtype", "float64"))
-        if self.dtype == np.dtype("float64") and not jax.config.jax_enable_x64:
-            raise ValueError("enable jax_enable_x64 before loading a float64 export")
+        self._read_export(directory, (self.kind,), "the export is not a warmuphmc method")
         self.chains = chains
         self.min_completed = max(1, chains - 1) if min_completed is None else min_completed
         if not 1 <= self.min_completed <= chains:

@@ -40,6 +40,6 @@ function _svi_field_kernels(K; sweep=false)
             carried_shift=(; weights=M, globals=V, center=V)))
     end
     map(NamedTuple{keys(types)}(K), types) do spec, ports
-        PureKernel(spec; have=keys(ports), want=:result, types=ports)
+        _typed_kernel(spec, :result, ports)
     end
 end

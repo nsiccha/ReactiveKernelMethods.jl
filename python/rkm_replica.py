@@ -11,7 +11,8 @@ import numpy as np
 
 from rkm_bundle import WarmupHMCBundle
 from rkm_jax import load_module
-from rkm_lanes import COMMIT_SPACING, LaneExecutables, _WAITING, _reference, _round_blocks, _verdict_report
+from rkm_lanes import (Commits, LaneExecutables, settle_quorums, _WAITING, _reference, _round_blocks,
+                       _verdict_report)
 from rkm_nuts_random import momentum_and_tree
 from rkm_replica_memory import TUNING_FIELDS, replica_lane_plan
 from rkm_storage import carry_arrays, carry_from_arrays, file_digest
@@ -424,17 +425,7 @@ def run_replica_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_
         for name in timing:
             timing[name] += saved["timing"][name]
 
-    commit_cost, committed = 0.0, time.perf_counter()
-
-    def commit(force=False):
-        nonlocal commit_cost, committed
-        if on_commit is None or not (force or time.perf_counter() - committed >= COMMIT_SPACING * commit_cost):
-            return
-        t0 = time.perf_counter()
-        on_commit(checkpoint())
-        committed = time.perf_counter()
-        commit_cost = committed - t0
-        timing["checkpoint"] += commit_cost
+    commit = Commits(on_commit, checkpoint, timing)
 
     def warm_progress(active):
         nonlocal count_rounds
@@ -538,16 +529,6 @@ def run_replica_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_
                 sample_chunk(cohort[rows], part, sampling["chunk"])
             sampling.update(row=sampling["row"] + chunk_size, chunk=None)
 
-    def admit():
-        nonlocal verdicts
-        new, admitted, running = map(np.asarray, warmup.admit(summaries, verdicts, False, bundle.thresholds))
-        verdicts = np.where(settled[:, None, None], verdicts, new)
-        finishing = ~settled & ((admitted >= bundle.min_completed) | ~running)
-        if np.any(finishing):
-            final, _, _ = warmup.admit(summaries, verdicts, True, bundle.thresholds)
-            verdicts = np.where(finishing[:, None, None], np.asarray(final), verdicts)
-            settled[...] |= finishing
-
     if saved is None:
         commit(force=True)
     else:
@@ -555,7 +536,7 @@ def run_replica_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_
         if sampling is not None:
             sample_cohort()
             sampling = None
-            admit()
+            verdicts = settle_quorums(warmup, bundle, summaries, verdicts, settled)
     t0 = time.perf_counter()
     for cohort, tuning in _warm_cohorts(bundle, warmup, ids, prepared, initials, keys, lanes,
                                         segment_draws, settled, warm_progress, capacity=capacity,
@@ -564,7 +545,7 @@ def run_replica_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_
         sampling = dict(cohort=cohort, tuning=tuning, row=0, chunk=None)
         sample_cohort()
         sampling = None
-        admit()
+        verdicts = settle_quorums(warmup, bundle, summaries, verdicts, settled)
         t0 = time.perf_counter()
     for f, i in enumerate(ids):
         for c, report in enumerate(reports[i]):
