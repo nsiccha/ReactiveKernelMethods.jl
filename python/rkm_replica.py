@@ -11,7 +11,7 @@ import numpy as np
 
 from rkm_bundle import WarmupHMCBundle
 from rkm_checks import unchecked
-from rkm_jax import load_module
+from rkm_jax import STREAM_MOMENTS, load_module
 from rkm_lanes import (Commits, LaneExecutables, settle_quorums, _WAITING, _reference, _round_blocks,
                        _verdict_report)
 from rkm_nuts_random import momentum_and_tree
@@ -353,7 +353,7 @@ def run_replica_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_
             raise MemoryError(f"this device fits {plan['physical_lanes']} physical replica lanes; the batch "
                               f"started on {capacity}: resume it on a device with as much memory")
     stats = bundle.checks.compiled(lambda m, total, n, p, eps, div: bundle.kernels.summary(
-        4, eps, div, n, bundle.kernels.mass(m, total, n, p, n)))
+        4, eps, div, n, bundle.kernels.mass(m, total, n, n, p, n)))
     calibration = _Calibration(len(ids), min(capacity, len(ids) * chains * levels))
     # The admission group being sampled: its ladders, their tuning, the first
     # row of the chunk on the lanes and that chunk's state between segments.
@@ -458,7 +458,7 @@ def run_replica_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_
         stages = np.zeros_like(divergences)
         stages[:, -1] = 1
         return dict(start=0, q=jnp.asarray(q), labels=jnp.tile(jnp.arange(levels), (size, 1)),
-                    moments=jnp.zeros((size, q.shape[-1], 2), q.dtype), density_sum=jnp.zeros(size, q.dtype),
+                    moments=jnp.zeros((size, q.shape[-1], STREAM_MOMENTS), q.dtype), density_sum=jnp.zeros(size, q.dtype),
                     attempts=np.zeros((size, levels - 1), int), accepts=np.zeros((size, levels - 1), int),
                     divergences=divergences, trips=np.zeros_like(divergences), stages=stages)
 

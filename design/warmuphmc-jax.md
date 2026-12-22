@@ -140,7 +140,7 @@ B. Centring with WarmupHMC's online leaf scoring (`record_nonlinear!`,
      leaves go to a pending accumulator, merged into the trajectory's when the
      doubling is valid and dropped when it is not. Per-evaluation work stays
      O(cells × 11); the accumulators reuse `_score_leaf`'s 11 × 8 layout.
-     From 0.1.90 a frame with a block of more than one cell scores a leaf
+     From 0.1.91 a frame with a block of more than one cell scores a leaf
      with the block's own gradient (`_centering_block_gradient`), as BRM's
      frame does, so that no other cell's control enters a cell's score.
    - **Selection** (`find_reparametrization!` with a recorder,

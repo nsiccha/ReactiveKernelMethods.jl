@@ -9,7 +9,7 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
-## 0.1.90
+## 0.1.91
 
 - NUTS is written once, as a loop over leapfrog steps (`src/nuts.jl`), and
   every entry is composed from that text: `reactive_nuts_method`,
@@ -25,7 +25,7 @@ this file. An entry that breaks something a dependant relies on says
   as `refresh!`. The states `nuts_trajectory`, `nuts`, `blackjax_nuts` and
   `euclidean_refresh` are not exported.
 - A JAX module that records every leaf (`record_leaves=true`) can differ from
-  0.1.89 when it runs under `jax.jit`: by one unit in the last place of a log
+  0.1.90 when it runs under `jax.jit`: by one unit in the last place of a log
   density at an end of the trajectory, and in the energy error computed from
   it (up to 256 units in the last place, because that error is a small
   difference of two energies). Without `jit` the module computes what it
@@ -126,7 +126,10 @@ this file. An entry that breaks something a dependant relies on says
   and `uniform = rand(rng)`, as the defaults of the arguments a caller may
   supply.
 - An argument that an update stores first and reads nowhere else, as in
-  `z.momentum = momentum`, is no longer copied before the call.
+  `z.momentum = momentum`, is no longer copied before the call. A prepared
+  Metropolis or HMC step on supplied variates allocates nothing per warm call
+  (0.1.90: 64 and 1,344 bytes). With its own draws it allocates the arrays it
+  draws, 80 to 448 bytes in the measured cases.
 - **Breaking:** the centring warm-up in windows of a fixed number of
   transitions is removed, with the opaque sampler bindings it ran.
   `warmuphmc_method` is the package's centring warm-up, and
@@ -144,12 +147,18 @@ this file. An entry that breaks something a dependant relies on says
   - `native_nuts`, `native_adaptive_nuts` and the WarmupHMC extension are
     removed, and WarmupHMC is no longer a weak dependency. Use
     `reactive_nuts_method` for a NUTS transition.
-  - Python: `rkm_blackjax` and `rkm_progress` are no longer in `python/`, and
-    `rkm_state` keeps `quorum_thresholds` and `value` only. Run exported
+  - Python: the modules `rkm_blackjax` (`nuts_step`, `make_nuts`,
+    `make_adaptive_nuts`, `sampler_init`, `sampler_step`, `sampler_tuning`)
+    and `rkm_progress` (`SamplerProgress`) are removed. So are
+    `centering_state`, `fixed_state`, `chain_batch` and `chain_report` of
+    `rkm_state`, which keeps `quorum_thresholds` and `value`. Run exported
     bundles with `rkm_fits.run_fits`.
   - The stored programs `generated/adaptive_centering.py` and
-    `generated/panel/method.py`, and the examples `centering_definition.jl`,
-    `brm_sample.py` and `brm_diagnostics.jl`, are removed. `generated/panel/`
+    `generated/panel/method.py` with its `verification.md`, and the examples
+    `centering_definition.jl`, `brm_sample.py` and `brm_diagnostics.jl`, are
+    removed. To sample the panel, export it with
+    `examples/panel_export.jl <new-output-dir>`, load the directory with
+    `WarmupHMCBundle` and run it with `rkm_fits.run_fits`. `generated/panel/`
     keeps the model, the centring map and the native checkpoint, which the
     NUTS benchmark reads.
 - A call with keywords of an ordinary function works inside an update and in a
@@ -187,7 +196,7 @@ this file. An entry that breaks something a dependant relies on says
   `score`; write `score=nothing` if every block has one cell. An old keyword
   is refused with a message that gives the new spelling.
 
-## 0.1.89
+## 0.1.90
 
 ### Tests that pin what the package claims
 
@@ -365,6 +374,24 @@ this file. An entry that breaks something a dependant relies on says
   emits for `ess_rhat_point` and for a kernel around `psis_log_weights`.
 - `THIRD_PARTY_NOTICES.md` names PreWarmupHMC, NumPyro, arviz-stats, SciPy and
   NumPy, with their licence texts in `LICENSES/`.
+## 0.1.89
+
+- The completion quorum no longer leaves out a chain only because it mixes
+  slowly. Slow mixing biases a chain's estimated log mass low, by more the more
+  coordinates there are: at 1,000 coordinates and 8 effective draws the score
+  of a chain on the right distribution was 89 nats too low, and the chain was
+  left out as `stuck_low_mass`. A finished chain's score now carries
+  WarmupHMC's correction (`_volume_bias`, WarmupHMC 0.3.32), in
+  `warmuphmc_method`, `adaptive_centering_method` and replica exchange.
+  **The set of admitted chains of a fit can change.** The draws of a chain do
+  not.
+- For the correction every chain carries the moments of the first and the last
+  half of its draws, four more numbers per coordinate. An exported module has
+  to be written again for this version's Python files. A fit checkpointed
+  before it is refused on resume with a restart identity mismatch, as after
+  any change of the emitted code.
+- `adaptive_centering_method` without `streaming` no longer fails in native
+  Julia for a chain that keeps 11 to 19 draws.
 
 ## 0.1.88
 
@@ -851,7 +878,6 @@ this file. An entry that breaks something a dependant relies on says
   environments.
 
 ## 0.1.55
-
 
 - `prepare_julia(program, prototypes; data = (...))` and
   `prepare_julia(sampler; data = (...))` name entry inputs that stay the same
