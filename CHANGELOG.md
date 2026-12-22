@@ -11,6 +11,76 @@ this file. An entry that breaks something a dependant relies on says
 
 ## 0.1.90
 
+- NUTS is written once, as a loop over leapfrog steps (`src/nuts.jl`), and
+  every entry is composed from that text: `reactive_nuts_method`,
+  `nuts_segment_method`, the one-leaf entry (`nuts_advance_kernel`,
+  `nuts_advance_method`), `warmuphmc_method` and `fixed_dense_method`. The
+  constructors, keywords, outputs and their order are unchanged. So are the
+  draws for a key and the number of target calls, on the interpreter, compiled
+  Julia, C++ and JAX, with the two exceptions below: a module that records
+  every leaf, and a log density of `+Inf`.
+- The text for the DynamicHMC rule reads of its phase point only the position,
+  momentum, gradient, velocity, energy and log density, so it runs on any
+  phase point, as `hmc!` does. The draw of a new momentum stands beside the
+  phase point as `refresh!`. The states `nuts`, `blackjax_nuts` and
+  `euclidean_refresh` are not exported.
+- A JAX module that records every leaf (`record_leaves=true`) can differ from
+  0.1.89 when it runs under `jax.jit`: by one unit in the last place of a log
+  density at an end of the trajectory, and in the energy error computed from
+  it (up to 256 units in the last place, because that error is a small
+  difference of two energies). Without `jit` the module computes what it
+  computed before.
+- **Breaking:** the tree that `nuts_advance_state` returns has new field
+  names. Its fields follow the names of the sampler's text and change with
+  it. Read them from `keys(nuts_advance_state(position, max_depth; rule))`,
+  which gives them in the order of the tree, and do not write them down.
+  `nuts_advance_state` itself and the arguments of the one-leaf entry, with
+  their order, are unchanged.
+  - Kept, and public from now on: `in_transition`, `n_states`,
+    `num_doublings`, `energy0`, `weight`, `sum_log_accept`, `momentum`, the
+    ends `left_position`, `left_momentum`, `left_logdensity`, `left_gradient`
+    and `right_...` likewise, and the draw `proposal_position`,
+    `proposal_momentum`, `proposal_logdensity`, `proposal_gradient`,
+    `proposal_energy`.
+  - Renamed: `subtree_size` is `half_size`, `leaf_index` is `leaf`,
+    `sub_weight` and `sub_accept` are `half_weight` and `half_accept`, and
+    the five `sub_...` fields of the new half's draw are `candidate_...`.
+  - Under `:dynamichmc`: `valid_depth` is `num_joined`. `momentum_sum`,
+    `old_far`, `old_near`, `first_momentum`, `span_sum` and the rows
+    `checkpoint_first`, `checkpoint_sum`, `checkpoint_last` are gone. In
+    their place stand the trajectory as a run, `path_first`, `path_last`,
+    `path_rho`, `path_v_first`, `path_v_last`, and one waiting run per height,
+    `pending_first`, `pending_last`, `pending_rho`, `pending_v_first`,
+    `pending_v_last`. The tree has 40 fields, before 38.
+  - Under `:blackjax`: `total` and `half_sum` stand in place of
+    `momentum_sum` and `sub_sum`, and the rows `pending_first` and
+    `pending_sum` in place of `checkpoint_first` and `checkpoint_sum`.
+    `valid_depth`, `old_far`, `old_near` and `first_momentum` are gone. The
+    tree has 33 fields, before 37.
+- **Breaking:** `warmuphmc_prototype` no longer holds the rows
+  `checkpoint_first`, `checkpoint_sum` and `checkpoint_last`, and
+  `fixed_dense_prototype` no longer holds `checkpoint_first` and
+  `checkpoint_sum`. The waiting runs are values of the method, `pending_...`
+  as above: `warmuphmc_carried` lists them, and the Python bundle sizes them
+  for the dense warm-up. A caller that sized or filled the old rows drops
+  them.
+- `reactive_nuts_method`, `nuts_segment_method`, `nuts_advance_method`,
+  `nuts_advance_kernel` and `nuts_advance_state` take `rule=:stan`. It makes
+  the three turn tests of `:dynamichmc` and also counts a dot product of
+  exactly zero as a turn, as Stan does. `:dynamichmc` does not count it, as
+  DynamicHMC does not.
+- Under `:dynamichmc` and `:stan` a state whose log density is `+Inf` has no
+  weight and ends its tree as a divergence, as in DynamicHMC. Before, such a
+  state passed with infinite weight. `:blackjax` is unchanged.
+- An update can keep a fixed number of records and address them by a computed
+  index: `pending = Vector{typeof(tree)}(undef, max_depth)`,
+  `pending[height + 1] = tree` and `waiting = pending[height + 1]`. An entry is
+  a number, an array or a named tuple of those. Each field is stored as one
+  array with the entry index as its first axis. An entry takes a value that
+  has no name, as in `rows[i] = i .* v` and
+  `pending[level] = (; value, moment)`.
+- Fixed: `run = (; first=p, last=p)` gave both fields one slot, so a later
+  write of one field changed the other. Each field now has a slot of its own.
 - A state with its own updates can be held inside another state. In the
   holder's equations `da = dual_averaging(; target=target_acceptance)` holds
   one under a name, its updates call `fit!(da, acceptance_rate)`, and
