@@ -1,10 +1,24 @@
 using ReactiveKernelMethods, Test, LinearAlgebra
 import ReactiveKernelMethods as RKM
 
-# The window schedule and the running covariance are states with their own
-# updates. Each is driven here inside a small state, as the warm-up holds them.
+# Dual averaging, the window schedule and the running covariance are states
+# with their own updates. Each is driven here inside a small state, as the
+# warm-ups hold them.
 module DenseWindowPieces
-using ReactiveKernelMethods: @kernel, stan_windows, welford
+using ReactiveKernelMethods: @kernel, dual_averaging, stan_windows, welford
+@kernel step_size_rule(acceptance, target, gamma, t0, kappa) = begin
+    da = dual_averaging(; target, gamma, t0, kappa)
+    step_size = da.step
+    again!() = begin
+        restart!(da, da.average)
+    end
+    adapt!() = begin
+        fit!(da, acceptance)
+    end
+    adapt_used!() = begin
+        fit_used!(da, acceptance)
+    end
+end
 @kernel windows(total, index, stop, count) = begin
     schedule = stan_windows(total, index, stop)
     step!() = begin
@@ -25,6 +39,42 @@ end
         fit!(moments, x)
     end
 end
+end
+
+@testset "dual averaging is written once" begin
+    for T in (Float32, Float64)
+        settings = (; target=T(0.8), gamma=T(0.05), t0=10, kappa=T(0.75))
+        state = (:da_mu, :da_m, :da_hbar, :da_log_step, :da_log_step_bar)
+        start = NamedTuple{state}(RKM._dual_averaging_restart(T(0.3)))
+        build(update) = compile_state_transition(DenseWindowPieces.step_size_rule, update,
+            (; acceptance=T(0.5), settings..., start...); outputs=(state..., :step_size))
+        again, adapt, adapt_used = build(:again!), build(:adapt!), build(:adapt_used!)
+        # `restart!` and `fit!` are the two functions of the NUTS segment's rule.
+        restarted = run!(again; start..., da_log_step_bar=log(T(0.7)))
+        @test values(restarted)[1:5] === RKM._dual_averaging_restart(exp(log(T(0.7))))
+        ours, theirs = start, values(start)
+        for acceptance in T[0.95, 0.2, 0.81, 1.0, 0.0, 0.6]
+            mu, m, hbar, _, log_step_bar = theirs
+            theirs = (mu, RKM._dual_averaging_update(mu, m, hbar, log_step_bar, acceptance, values(settings)...)...)
+            result = run!(adapt; ours..., acceptance)
+            ours = NamedTuple{state}(values(result)[1:5])
+            @test values(ours) === theirs
+            @test result.step_size === exp(theirs[4])
+        end
+        # BlackJAX's update: the first one is iteration one, and the average
+        # takes the step the transition used.
+        ours = start
+        mu, m, hbar, log_step, log_step_bar = values(start)
+        for acceptance in T[0.95, 0.2, 0.81, 1.0, 0.0, 0.6]
+            t = T(m)
+            hbar += (settings.target - acceptance - hbar) / (t + 10)
+            log_step_bar += t^T(-0.75) * (log_step - log_step_bar)
+            log_step = mu - sqrt(t) / T(0.05) * hbar
+            m += 1
+            ours = NamedTuple{state}(values(run!(adapt_used; ours..., acceptance))[1:5])
+            @test values(ours) === (mu, m, hbar, log_step, log_step_bar)
+        end
+    end
 end
 
 @testset "BlackJAX slow windows" begin
