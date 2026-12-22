@@ -94,7 +94,8 @@ def run(directory):
         if np.any(block["count"]):
             index.append(block)
         counts = np.asarray(value_of(module, host, "draw_index"))
-        endpoints = index.endpoints(np.asarray(value_of(module, host, "restarts")), counts, np.float64)
+        # The prefix sums keep the precision of the case, or the state changes type.
+        endpoints = index.endpoints(np.asarray(value_of(module, host, "restarts")), counts, np.dtype(real).type)
         carry = judge(carry, jnp.asarray(endpoints), jnp.asarray(counts))
         rounds += 1
     final = jax.device_get(carry.states)

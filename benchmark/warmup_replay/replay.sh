@@ -14,8 +14,13 @@
 #
 # Then, for two versions:
 #   $RK_JAX_PYTHON benchmark/warmup_replay/compare.py <old output> <new output>
+#
+# The comparison is per backend: native against native, JAX against JAX. The
+# JAX run's distance from the native run of the same version is reported and
+# not judged. In Float64 it stays near 1e-11; in Float32 the two round
+# differently, a chain amplifies it, and one chain may take another path.
 set -u
-[ $# -ge 2 ] || { sed -n '2,16p' "$0"; exit 2; }
+[ $# -ge 2 ] || { sed -n '2,21p' "$0"; exit 2; }
 [ -n "${RK_JAX_PYTHON:-}" ] || { echo "set RK_JAX_PYTHON to a Python with jax" >&2; exit 2; }
 here=$(cd "$(dirname "$0")" && pwd)
 package=$(cd "$1" && pwd)
