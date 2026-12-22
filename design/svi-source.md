@@ -3,7 +3,8 @@
 Working note for moving the numerics of `python/rkm_svi.py`,
 `python/rkm_svi_sweep.py` and `python/rkm_svi_fields.py` into method source in
 `src/`, so that JAX, native Julia and later targets are generated from one
-text. Read at RKM 0.1.85 and ReactiveKernels 0.2.236 (RKM pins 0.2.196). Each
+text. Read at RKM 0.1.85 and ReactiveKernels 0.2.236 (RKM pinned 0.2.196). Since
+22 December the branch is based on the pin of ReactiveKernels 0.2.242. Each
 ported piece updates the tables below.
 
 `design/svi-device.md` describes the interface between BRM and the device
@@ -62,6 +63,35 @@ that contains them. Line numbers are those of RKM 0.1.84 and 0.1.85.
 | 10 | Learned field centering (the neighbour sweep) | all 22 definitions of `rkm_svi_sweep.py`: `_rows` (`channel`, `solve`, `row`, `slopes`, `direction`, `selected`, `entry`), `_joint_point` (`read`), `prepare` (`shift`), `_map`, `apply_field_map`, `_prior`, `_reverse`, `shared_term`, `station` (`other`, `evaluate`, `visit`, `add`) | 1–255 |
 
 Definitions per piece: 3, 7, 1, 6, 3, 8, 4, 12, 24, 22.
+
+### Which hand-written composition each piece replaces
+
+The scan of BRM's inference parts (22 December, its copy 4, "One SVI
+iteration") lists what exists only as hand-written Python, with no Julia
+source that generates it. Each merged increment deletes the Python of its
+rows, so the count of this table goes down with every increment. It stands
+at 13.
+
+| Composition, as the scan names it | Lines | Piece | Lane |
+| --- | --- | --- | --- |
+| Reader-site visits | `rkm_svi.py` 537–566 | 1 | svi-source |
+| The Newton re-optimization loop | 188–235 | 2 | station-updates |
+| The coupling update | 372–405 | 3 (379–405; lines 372–378 are the baseline of piece 8) | station-updates |
+| The polishing averages | 460–475 | 4 | svi-source |
+| The iterate records | 477–494 | 4 | svi-source |
+| The finite check | 495–509 | 4 | svi-source |
+| The schedule across shape classes | 578–682 | 5 | svi-source |
+| Learned centering in the station term | 61–152 | 6 | terms |
+| The streaming carry | 155–185 | 7 | terms |
+| The packed field term | `rkm_svi_fields.py` 6–104 | 9 | fields |
+| The field readers | 135–171 | 9 | fields |
+| The conditional row with derivatives | `rkm_svi_sweep.py` 22–75 | 10 | fields |
+| The learned field map | 78–255 | 10 | fields |
+
+Piece 8 (the station and global terms with their gradients, `rkm_svi.py`
+277–378) has no row: the scan counts it with the iteration itself, which
+exists three times (BRM's native loop, `src/minibatch_svi.jl`, and
+`rkm_svi.py` 407–512 and 569–684, which are pieces 4 and 5).
 
 ## 3. What the source has to say, and what exists
 
@@ -131,8 +161,12 @@ Every derivative in the three files is first order.
    ```
 
    The forward derivatives (need B) are asked for as members of the same
-   family. A kernel with an authored derivative (need C) uses
-   ReactiveKernels' `scalar_derivative_rule` and `derivative_rule` unchanged.
+   family. The two authored derivatives of today's Python (need C: the
+   centering control and the carried prior) are BRM's to write: BRM defines
+   `centering_control` and `carried_density` with their slopes, as it defines
+   every other equation of the step, and the text calls them (decision
+   `1tnj3nf` of the terms lane, 22 December; the work is todo `18zderv` on
+   BRM's queue). RKM's text holds no authored derivative.
 3. **The model is a target.** Its densities enter the method as bindings that
    supply value and gradient, as the target of HMC does. The reverse
    derivative of need A uses that gradient.
@@ -145,7 +179,9 @@ Every derivative in the three files is first order.
    ```
 
    The choice between all cells at once and one cell at a time is given where
-   the method is built, not in the equations.
+   the method is built, not in the equations. How it is spelled there is not
+   settled; the `slots` keyword of `compile_state_transition` that was
+   proposed for it is not used.
 5. **Work on state that exists is a `for` loop over the slots of a batch.**
    Each slot reads and writes its own entries, as BRM's native code writes it.
 
@@ -159,10 +195,14 @@ Every derivative in the three files is first order.
    ```
 
    By default the loop runs one slot after another on every target, which is
-   right for any batch. Where the method is built, the caller can say that the
-   slots of a loop may run together. The generator then emits one gather, the
-   body for all slots at once and one masked write. That statement promises
-   that the selected entries of the batch are distinct. For a sum into
+   right for any batch: a unit that is repeated in a batch sees its own
+   earlier update. That the slots of a loop may run together is a property of
+   the loop, so it is said in the method's text, at the loop, and not where
+   the method is built (ReactiveKernelMethods, 22 December).
+   ReactiveKernelMethods:math-authoring chooses the spelling; until it exists
+   a text says it in a comment at the loop. The generator then emits one
+   gather, the body for all slots at once and one masked write. The statement
+   promises that the selected entries of the batch are distinct. For a sum into
    repeated entries (`total[bin[k]] += value[k]`) it hands the order of the
    additions to the device. A sum over slots is written after the loop, on
    the per-slot results. No helper only moves data: the three scatter helpers
@@ -174,6 +214,28 @@ Every derivative in the three files is first order.
    accumulation of E waits for the generator. Its need is filed with a small
    public reproducer on ReactiveKernelMethods:single-route (lowering) or
    ReactiveKernels:method-emission (generation).
+
+   A need has up to three parts. The front end (the text of a method becomes
+   a scheduled program) is written by the lanes of this port, one construct
+   per commit with its toy as the test on the reference interpreter;
+   ReactiveKernelMethods:math-authoring reviews and merges those commits
+   after its authoring bundle has landed. The hand-over (the scheduled
+   program becomes ReactiveKernels' structured form) is
+   ReactiveKernelMethods:single-route's, with the storage for slices of
+   rank-3 arrays. Generation is ReactiveKernels'.
+
+   | Front-end construct | Toy | Written by |
+   | --- | --- | --- |
+   | A read at a vector of indices (`x[rows]`) | that lane's own | station-updates |
+   | A write at a vector of indices (`point[entries] = values`, `point[entries] -= shift`) | `_placed` | station-updates |
+   | A comprehension inside an update | that lane's own, from its filing of need D | terms |
+   | Pure methods of a kernel | that lane's own, from its filing | terms |
+   | A loop over a list of parts that is fixed when the method is built | `ensemble` | svi-source |
+
+   Need J (a binding that supplies its own slope) is not ours: the
+   declaration is ReactiveKernelMethods:math-authoring's and the derivative
+   through the open call is ReactiveKernels'. The native stub of the SVI
+   terms stays until both exist.
 8. **The source is ordinary array code.** It manages no buffers. Running
    without allocations is an optional preparation on top of it, by
    ReactiveKernels' non-allocating pass (the user, 22 December: "I'd have
@@ -188,6 +250,48 @@ Every derivative in the three files is first order.
    groups (`for group in groups`), as `bind_buckets` does in Python today.
    The text of one group is the text for stations of any size, so a later
    generator that lays out ragged stations itself only removes that loop.
+10. **Everything an iteration does is a step of the method.** The
+    re-optimization loop, the coupling update, the polishing averages, the
+    iterate records and the finiteness flags are steps of the iteration
+    (pieces 2, 3 and 4), not code around it.
+11. **The phase is a value the iteration reads.** Today one program is
+    compiled per block length, `history`, `polish` and `whiten`
+    (`ext/brm_gpu_svi.jl` line 423), so the phase is a switch at build time.
+    In the text the phase is a named value and the parts that depend on it
+    are plain `if`s. A build may fix the value, which gives today's programs
+    and throughput, or leave it an input, which gives one program for all
+    phases. The text is the same in both.
+12. **State has its final shape from the first iteration.** The global Adam
+    moments have length n + r from the start; today they change length once,
+    from n to n + r, and `_svi_moments` in `ext/brm_gpu_svi.jl` pads them.
+    A trace that grows (the ELBO, the list of windows) is kept by the
+    caller; a decision that reads it reads a bounded tail, and that tail is
+    a value of fixed length. The stopping decisions themselves are BRM's
+    driver today and are not in the three Python files, so they are outside
+    the ten pieces; the state of piece 4 leaves room for the tails.
+13. **The batch is an input, in the caller's order.** No text sorts a batch
+    or removes repeats. Units have different numbers of entries (the ranges
+    `offsets` of the reader sites). That a uniform batch is today the
+    `collect` of a `Set{Int}`, so that its order is a hash order, is in
+    BRM's draw of the batch and outside this port.
+14. **A non-finite update is refused before anything changes.** The source
+    states BRM's native rule (`_brm_svi_check_finite`, BRM `src/nlme_svi.jl`
+    lines 1260–1288 at `869b9e32`, called at line 1429): the value and the gradients of
+    the global term and of each station's term are tested before a factor
+    changes. If one is not finite, the iteration changes nothing, the later
+    iterations of the block change nothing, and the result names the term
+    (global or station, value or gradient). Today's device program differs:
+    it performs the update, tests the updated values (`rkm_svi.py` 495–509)
+    and returns one flag per iteration; the host then raises an error and
+    drops the whole block, its iterations before the bad one included
+    (`ext/brm_gpu_svi.jl` lines 435–438), and no test covers it. For a run
+    in which every term is finite the two rules give the same bits. Whether
+    an update can be non-finite when every term is finite is read when piece
+    4 is written; if it can, the test of the updated values stays as a
+    second flag. The test comes with piece 4: an iteration with a non-finite
+    gradient on the tiny fixture leaves the bits of every state value
+    unchanged and reports the term. The branch costs GPU time once per
+    iteration; it is measured with that piece.
 
 ## 5. Order
 
@@ -215,5 +319,11 @@ file once it has landed.
 - Generated JAX against the hand-written module: equal bits, or the
   difference explained. An accumulation at repeated indices is the expected
   case, because the order of a device scatter is not specified.
+- Across targets (the reference interpreter, native Julia, JAX) the
+  comparison is to rounding, 2e-11 in `test/brm_svi_iteration.jl`. Equal
+  bits are asked only between two programs on one target. BRM holds its 99
+  SVI and Vecchia kernel equations equal in the same way: natively, as a
+  kernel graph and in JAX to 1e-12 (BRM `test/nlme_svi_device_kernels.jl`
+  lines 341–371).
 - The hand-written Python of the piece is deleted in the same commit.
 - One throughput measurement on one GPU.
