@@ -19,114 +19,81 @@ end
     derivative = (transpose(derivatives) * vec(precision .- vvT)) ./ 2 .- gradient
 end
 
-@kernel _riemannian_phasepoint(position, momentum, control, value_and_gradient, metric_and_jacobian,
-        factorize_metric) = begin
-    target = value_and_gradient(position, control)
-    logdensity = target[1]
-    gradient = target[2]
-    metric_data = metric_and_jacobian(position, control)
-    metric = metric_data[1]
-    metric_jacobian = metric_data[2]
-    metric_terms = factorize_metric(metric)
-    factor = metric_terms[1]
-    precision = metric_terms[2]
-    log_volume = metric_terms[3]
+# A point of H(q, p) = -logdensity(q) + log det G(q) / 2 + p' G(q)⁻¹ p / 2.
+@kernel riemannian_phasepoint(position, momentum, control, value_and_gradient, metric_and_jacobian,
+        metric_only, factorize, position_derivative) = begin
+    logdensity, gradient = value_and_gradient(position, control)
+    metric, metric_jacobian = metric_and_jacobian(position, control)
+    @recipe metric = metric_only(position, control)
+    factor, precision, log_volume = factorize(metric)
     velocity = precision * momentum
     energy = -logdensity + log_volume + dot(momentum, velocity) / 2
+    dH_dq = position_derivative(gradient, precision, velocity, metric_jacobian)
 end
 
-# Girolami & Calderhead (2011), equations (16)–(18). The first implicit
-# equation holds position fixed; the second holds the half-step momentum fixed.
-@kernel _implicit_leapfrog(point, step_size, max_iterations, tolerance, control;
-        metric_only, metric_and_jacobian, factorize_metric, hamiltonian_derivative) = begin
+# Girolami & Calderhead (2011), equations (16)-(18). Each implicit equation is
+# solved by fixed-point iteration on z. Returns whether both solves converged.
+@kernel generalized_leapfrog!(z; step_size, max_iterations, tolerance) = begin
     half_step = step_size / 2
-    half_velocity = point.precision * half_momentum
-    position_derivative = hamiltonian_derivative(point.gradient, point.precision, half_velocity, point.metric_jacobian)
-    next_momentum = point.momentum .- half_step .* position_derivative
-
-    if separate_metric
-        trial_metric = metric_only(trial.position, control)
-    else
-        trial_data = metric_and_jacobian(trial.position, control)
-        trial_metric = trial_data[1]
+    q0, p0 = z.position, z.momentum
+    # p = p0 - ε/2 ∂H/∂q(q0, p)
+    converged = false
+    for _ in 0:max_iterations
+        p = p0 .- half_step .* z.dH_dq
+        residual = maximum(abs.(p .- z.momentum))
+        isnan(residual) && return false
+        converged = residual <= tolerance
+        converged && break
+        z.momentum = p
     end
-    trial_terms = factorize_metric(trial_metric)
-    trial_precision = trial_terms[2]
-    trial_velocity = trial_precision * half_momentum
-    next_position = point.position .+ half_step .* (half_velocity .+ trial_velocity)
-    momentum_residual = maximum(abs.(next_momentum .- half_momentum))
-    position_residual = maximum(abs.(next_position .- trial.position))
-
-    generalized_leapfrog!() = begin
-        half_momentum = point.momentum
-        iteration = 0
-        while (iteration < max_iterations) & (momentum_residual > tolerance)
-            half_momentum = next_momentum
-            iteration += 1
-        end
-        converged = momentum_residual <= tolerance
-        if converged
-            copy!!(trial, point)
-            iteration = 0
-            while (iteration < max_iterations) & (position_residual > tolerance)
-                trial.position = next_position
-                iteration += 1
-            end
-            converged = position_residual <= tolerance
-            if converged
-                copy!!(point, trial)
-                point.momentum = half_momentum .- half_step .* position_derivative
-                converged = isfinite(point.logdensity) & all(isfinite.(point.momentum))
-            end
-        end
+    converged || return false
+    # q = q0 + ε/2 (∂H/∂p(q0, p) + ∂H/∂p(q, p))
+    v0 = z.velocity
+    converged = false
+    for _ in 0:max_iterations
+        q = q0 .+ half_step .* (v0 .+ z.velocity)
+        residual = maximum(abs.(q .- z.position))
+        isnan(residual) && return false
+        converged = residual <= tolerance
+        converged && break
+        z.position = q
     end
+    converged || return false
+    z.momentum = z.momentum .- half_step .* z.dH_dq
+    return isfinite(z.logdensity) & all(isfinite.(z.momentum))
 end
 
-@kernel _riemannian_state(point, noise, uniform, step_size, n_steps, max_iterations,
-        tolerance, reverse_tolerance) = begin
-    integrate!() = begin
-        step = 0
-        while (step < n_steps) & converged
-            generalized_leapfrog!()
-            step += 1
-        end
+@kernel integrate!(z; step_size, n_steps, max_iterations, tolerance) = begin
+    for _ in 1:n_steps
+        generalized_leapfrog!(z; step_size, max_iterations, tolerance) || return false
     end
+    return true
+end
 
-    step!() = begin
-        point.momentum = point.factor * noise
-        copy!!(initial, point)
-        start_energy = point.energy
-        converged = isfinite(start_energy)
-        integrate!()
-        forward_converged = converged
-        reverse_converged = false
-        reversible = false
-        reverse_error = oftype(step_size, Inf)
-        log_acceptance = oftype(step_size, -Inf)
-        accepted = false
-        if forward_converged
-            copy!!(proposal, point)
-            energy_change = start_energy - point.energy
-            point.momentum = .-point.momentum
-            integrate!()
-            reverse_converged = converged
-            if reverse_converged
-                reverse_error = max(maximum(abs.(point.position .- initial.position)),
-                                    maximum(abs.(point.momentum .+ initial.momentum)))
-                reversible = reverse_error <= reverse_tolerance
-                if reversible
-                    log_acceptance = ifelse(isfinite(energy_change), min(zero(energy_change), energy_change), oftype(energy_change, -Inf))
-                    accepted = log(uniform) < log_acceptance
-                end
-            end
-            if accepted
-                copy!!(point, proposal)
-            end
+@kernel riemannian_hmc!(z; noise, uniform, step_size, n_steps, max_iterations, tolerance, reverse_tolerance) = begin
+    z.momentum = z.factor * noise
+    z0 = copy(z)
+    accepted, reversible, reverse_converged = false, false, false
+    log_acceptance, reverse_error = oftype(step_size, -Inf), oftype(step_size, Inf)
+    forward_converged = isfinite(z0.energy) && integrate!(z; step_size, n_steps, max_iterations, tolerance)
+    if forward_converged
+        proposal = copy(z)
+        # The exact map is an involution up to the sign of the momentum. Check
+        # that integrating back from the proposal recovers the start.
+        z.momentum = .-z.momentum
+        reverse_converged = integrate!(z; step_size, n_steps, max_iterations, tolerance)
+        if reverse_converged
+            reverse_error = max(maximum(abs.(z.position .- z0.position)), maximum(abs.(z.momentum .+ z0.momentum)))
+            reversible = reverse_error <= reverse_tolerance
         end
-        if !accepted
-            copy!!(point, initial)
+        if reversible
+            energy_change = z0.energy - proposal.energy
+            log_acceptance = ifelse(isfinite(energy_change), min(zero(energy_change), energy_change), oftype(energy_change, -Inf))
+            accepted = log(uniform) < log_acceptance
         end
     end
+    accepted ? copy!(z, proposal) : copy!(z, z0)
+    return accepted, log_acceptance, forward_converged, reverse_converged, reverse_error, reversible
 end
 
 """
@@ -173,31 +140,20 @@ function riemannian_hmc(value_and_gradient, metric_and_jacobian;
     cache = _target_cache(q, cached)
     entry = (; position=q, control, draws..., step_size=h, n_steps=Int(n_steps),
         max_iterations=Int(max_iterations), tolerance=tol, reverse_tolerance=revtol, cache...)
-    z, v = zero(T), isnothing(noise) ? draws.noise : zero(q)
-    matrix = zeros(T,d,d)
-    hints = (; target=(z,v), metric_data=(matrix,zeros(T,d,d,d)),
-        metric_terms=(matrix,matrix,z), position_derivative=v)
-    isnothing(metric_only) || (hints = (; hints..., trial_metric=matrix))
+    v, matrix = isnothing(noise) ? draws.noise : zero(q), zeros(T,d,d)
+    hints = (; logdensity=zero(T), gradient=v, metric=matrix, metric_jacobian=zeros(T,d,d,d),
+        factor=matrix, precision=matrix, log_volume=zero(T), dH_dq=v)
     V, M = Vector{T}, Matrix{T}
     target = _sampler_binding(:value_and_gradient, value_and_gradient)
     bindings = (; value_and_gradient=target,
         metric_and_jacobian=_sampler_binding(:metric_and_jacobian, metric_and_jacobian),
-        metric_only=isnothing(metric_only) ? nothing : _sampler_binding(:metric_only, metric_only),
-        factorize_metric=PureKernel(_riemannian_metric_terms; have=(:metric,),
+        factorize=PureKernel(_riemannian_metric_terms; have=(:metric,),
             want=(:factor,:precision,:log_volume), types=(metric=M,)),
-        hamiltonian_derivative=PureKernel(_riemannian_position_derivative;
+        position_derivative=PureKernel(_riemannian_position_derivative;
             have=(:gradient,:precision,:velocity,:metric_jacobian), want=:derivative,
             types=(gradient=V,precision=M,velocity=V,metric_jacobian=Array{T,3})))
-    point = (; _phasepoint_fields()..., precision=:precision, metric_jacobian=:metric_jacobian,
-        metric_data=:metric_data, metric_terms=:metric_terms, factor=:factor, energy=:energy)
-    trial = (; position=:trial_position, metric_terms=:trial_terms)
-    if isnothing(metric_only)
-        trial = (; trial..., metric_data=:trial_data)
-    end
-    groups = (; point, trial, initial=_phasepoint_fields(:start), proposal=_phasepoint_fields(:proposal))
-    states = (_riemannian_phasepoint, _implicit_leapfrog, _riemannian_state)
-    constants = (; separate_metric=!isnothing(metric_only))
+    isnothing(metric_only) || (bindings = (; bindings..., metric_only=_sampler_binding(:metric_only, metric_only)))
     outputs = (:position,:logdensity,:gradient,:momentum,:accepted,:log_acceptance,
         :forward_converged,:reverse_converged,:reverse_error,:reversible)
-    _standard_transition(states, entry, outputs; hints, bindings, constants, groups, target, random_inputs)
+    _standard_transition(riemannian_phasepoint, riemannian_hmc!, entry, outputs; hints, bindings, target, random_inputs)
 end

@@ -1,17 +1,21 @@
+# A chain's position in its own frame and in the frame of the model.
+@kernel replica(position, control, to_model, likelihood) = begin
+    model_position, log_jacobian = to_model(position, control)
+    log_likelihood = likelihood(model_position)
+end
+
 # Both positions represent the same model, but each temperature can have
 # learned a different centring map. Only the model-frame likelihood enters
 # detailed balance. The position crossing the edge enters its new frame.
 @kernel _replica_pair(left, right, left_control, right_control, beta_left, beta_right, uniform) = begin
+    x = replica(left, left_control, to_model, likelihood)
+    y = replica(right, right_control, to_model, likelihood)
+
     exchange!() = begin
-        model_left, jac_left = to_model(left, left_control)
-        model_right, jac_right = to_model(right, right_control)
-        ll_left = likelihood(model_left)
-        ll_right = likelihood(model_right)
-        log_ratio = (beta_right - beta_left) * (ll_left - ll_right)
+        log_ratio = (beta_right - beta_left) * (x.log_likelihood - y.log_likelihood)
         accepted = log(uniform) < min(zero(log_ratio), log_ratio)
         if accepted
-            left = from_model(model_right, left_control)
-            right = from_model(model_left, right_control)
+            left, right = from_model(y.model_position, left_control), from_model(x.model_position, right_control)
         end
     end
 end
@@ -33,8 +37,7 @@ function replica_exchange_pair(likelihood, to_model, from_model; left, right,
     0 <= beta_left < beta_right <= 1 || throw(ArgumentError("need 0 <= beta_left < beta_right <= 1"))
     inputs = (; left, right, left_control, right_control, beta_left=T(beta_left),
               beta_right=T(beta_right), uniform=_sampler_uniform(T(uniform)))
-    hints = (; model_left=left, model_right=right, jac_left=zero(T), jac_right=zero(T),
-             ll_left=zero(T), ll_right=zero(T))
+    hints = (; x_model_position=left, x_log_jacobian=zero(T), x_log_likelihood=zero(T))
     compile_state_transition(_replica_pair, :exchange!, inputs; bindings=(; likelihood, to_model, from_model),
                              hints, outputs=(:left, :right, :accepted, :log_ratio))
 end

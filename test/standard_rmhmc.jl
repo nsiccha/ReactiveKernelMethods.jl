@@ -152,8 +152,9 @@ end
     layout = riemannian_hmc(opaque,opaque; position=zeros(Float32,3),step_size=.1f0,n_steps=2,
         metric_only=opaque,cached=(0f0,zeros(Float32,3)))
     @test size(layout.prototypes.metric_jacobian) == (3,3,3)
-    @test size(layout.prototypes.trial_precision) == (3,3)
-    @test typeof(layout.prototypes.proposal_position) === Vector{Float32}
+    @test size(layout.prototypes.precision) == (3,3)
+    copied = [x for (n,x) in pairs(layout.prototypes) if endswith(string(n),"proposal_position")]
+    @test typeof(only(copied)) === Vector{Float32}
     @test layout.program.inputs == keys(layout.inputs)
 
     # Geometry is evaluated on every trial position. The joint density is

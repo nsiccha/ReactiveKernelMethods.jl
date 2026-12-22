@@ -13,8 +13,7 @@ Run the implicit integrator backward from the proposal with negated momentum. Th
 ```@eval kernels
 comparison("Reverse the trajectory and test acceptance";
     source = [
-        excerpt("src/riemannian.jl";
-            from=r"^\s*reverse_error = max\(", to=r"^\s*accepted = log\(uniform\)"),
+        excerpt("src/riemannian.jl"; from=r"^@kernel riemannian_hmc!", to=r"^end$", limit=30),
         "Complete geometry, implicit integrator and transition" => "src/riemannian.jl",
     ],
     julia = [
@@ -24,12 +23,18 @@ comparison("Reverse the trajectory and test acceptance";
     ],
     jax = [
         excerpt("generated/samplers/jax/riemannian.py";
-            from=r"^\s*def when_reverse_converged\(", to=r"^\s*accepted\w* = .*jnp.log\(uniform\)"),
+            from=r"^\s*def when_reversible\(", to=r"^\s*accepted\w* = _kernel_accepted\(uniform"),
         "Complete generated JAX module" => "generated/samplers/jax/riemannian.py",
     ])
 ```
 
 ## The implicit leapfrog
+
+The phase point states the Hamiltonian and its derivatives once.
+
+```@eval kernels
+code("src/riemannian.jl"; from=r"^@kernel riemannian_phasepoint", to=r"^end$", limit=12)
+```
 
 At fixed position, solve for the half-step momentum. Holding that momentum fixed, solve the trapezoidal position update. Finally evaluate the force at the new phase point to complete the second half-kick.
 
@@ -41,10 +46,10 @@ q_1&=q_0+\tfrac\epsilon2\bigl(\partial_p H(q_0,p_{1/2})+\partial_p H(q_1,p_{1/2}
 ```
 
 ```@eval kernels
-code("src/riemannian.jl"; from=r"^\s*generalized_leapfrog!\(\) = begin", to=r"^    end$", limit=22)
+code("src/riemannian.jl"; from=r"^@kernel generalized_leapfrog!", to=r"^end$", limit=34)
 ```
 
-The generated Julia uses loops over the maximum-coordinate residual. JAX lowers the fixed-point iterations to `lax.while_loop`. A failed solve rejects the proposal. After a successful forward trajectory, the method flips momentum, integrates back, and checks the reconstruction error before allowing Metropolis acceptance.
+Both loops update the phase point in place and stop when the largest coordinate of the residual is within the tolerance. JAX lowers the fixed-point iterations to `lax.while_loop`. A failed solve rejects the proposal. After a successful forward trajectory, the method flips momentum, integrates back, and checks the reconstruction error before allowing Metropolis acceptance.
 
 ## A curved metric in two dimensions
 

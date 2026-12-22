@@ -1,11 +1,11 @@
 ((ws, out, oracle, args)->begin
-        local eval, energy_error
-        local initial_position_buffer = ws.banks.initial_position_buffer
-        local initial_gradient_buffer = ws.banks.initial_gradient_buffer
-        local drift_velocity_buffer = ws.banks.drift_velocity_buffer
+        local joint10, energy_error
+        local velocity_buffer = ws.banks.velocity_buffer
+        local z0_position_buffer = ws.banks.z0_position_buffer
+        local z0_gradient_buffer = ws.banks.z0_gradient_buffer
         local momentum_buffer = ws.banks.momentum_buffer
         local position_buffer = out[1]
-        local eval_buffer = ws.banks.eval_buffer
+        local joint10_buffer = ws.banks.joint10_buffer
         local gradient_buffer = out[3]
         position = args[1]
         momentum = args[2]
@@ -16,39 +16,38 @@
         control = args[7]
         logdensity = args[8]
         gradient = args[9]
-        (initial_position, initial_logdensity, initial_gradient) = (_julia_store!(initial_position_buffer, position), logdensity, _julia_store!(initial_gradient_buffer, gradient))
-        drift_velocity = (drift_velocity_buffer .= inverse_mass .* momentum)
-        energy = dot(momentum, drift_velocity) / 2 - logdensity
-        initial_energy = energy
+        velocity = (velocity_buffer .= inverse_mass .* momentum)
+        energy = dot(momentum, velocity) / 2 - logdensity
+        (z0_position, z0_logdensity, z0_gradient, z0_energy) = (_julia_store!(z0_position_buffer, position), logdensity, _julia_store!(z0_gradient_buffer, gradient), energy)
         let count = _repeat_count(n_steps)
             if iszero(count)
-                energy_error = energy - initial_energy
+                energy_error = energy - z0_energy
             else
                 momentum = (momentum_buffer .= momentum .+ (step_size / 2) .* gradient)
-                drift_velocity = (drift_velocity_buffer .= inverse_mass .* momentum)
-                position = (position_buffer .= position .+ step_size .* drift_velocity)
-                eval = _julia_store!(eval_buffer, ws.kernels.value_and_gradient(position, control))
-                gradient = _julia_store!(gradient_buffer, eval[2])
+                velocity = (velocity_buffer .= inverse_mass .* momentum)
+                position = (position_buffer .= position .+ step_size .* velocity)
+                joint10 = _julia_store!(joint10_buffer, ws.kernels.value_and_gradient(position, control))
+                gradient = _julia_store!(gradient_buffer, joint10[2])
                 momentum = (momentum_buffer .= momentum .+ (step_size / 2) .* gradient)
                 for iteration = 2:count
                     momentum = (momentum_buffer .= momentum .+ (step_size / 2) .* gradient)
-                    drift_velocity = (drift_velocity_buffer .= inverse_mass .* momentum)
-                    position = (position_buffer .= position .+ step_size .* drift_velocity)
-                    eval = _julia_store!(eval_buffer, ws.kernels.value_and_gradient(position, control))
-                    gradient = _julia_store!(gradient_buffer, eval[2])
+                    velocity = (velocity_buffer .= inverse_mass .* momentum)
+                    position = (position_buffer .= position .+ step_size .* velocity)
+                    joint10 = _julia_store!(joint10_buffer, ws.kernels.value_and_gradient(position, control))
+                    gradient = _julia_store!(gradient_buffer, joint10[2])
                     momentum = (momentum_buffer .= momentum .+ (step_size / 2) .* gradient)
                 end
-                drift_velocity = (drift_velocity_buffer .= inverse_mass .* momentum)
-                logdensity = eval[1]
-                energy = dot(momentum, drift_velocity) / 2 - logdensity
-                energy_error = energy - initial_energy
+                velocity = (velocity_buffer .= inverse_mass .* momentum)
+                logdensity = joint10[1]
+                energy = dot(momentum, velocity) / 2 - logdensity
+                energy_error = energy - z0_energy
             end
         end
         log_acceptance = ifelse(isfinite(energy_error), min(zero(energy_error), -energy_error), oftype(energy_error, -Inf))
         accepted = log(uniform) < log_acceptance
         if accepted
         else
-            (position, logdensity, gradient) = (_julia_store!(position_buffer, initial_position), initial_logdensity, _julia_store!(gradient_buffer, initial_gradient))
+            (position, logdensity, gradient) = (_julia_store!(position_buffer, z0_position), z0_logdensity, _julia_store!(gradient_buffer, z0_gradient))
         end
         return _julia_outputs!(ws.outputs, out, (position, logdensity, gradient, accepted, log_acceptance, energy_error))
     end)

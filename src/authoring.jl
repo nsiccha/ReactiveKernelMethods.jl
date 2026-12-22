@@ -12,11 +12,22 @@ mutable struct MethodSource
     groups::NamedTuple
     predicates::Dict{Symbol,Any}
     layouts::Union{Nothing,_SourceLayouts}
+    # Records (kernel_records.jl): the names with an entry value, the writable
+    # fields whose equation only gives their first value, and the quantities
+    # already made for `x.field`, for a whole named tuple and for a phase point.
+    entries::Set{Symbol}
+    roots::Set{Symbol}
+    projections::Dict{Pair{Symbol,Symbol},Symbol}
+    packs::Dict{Any,Symbol}
+    packed::Dict{Any,Symbol}
+    instances::Dict{Any,Any}
+    seconds::Dict{Symbol,Symbol}
 end
 function MethodSource(types; quantities=Quantity[], groups=(;))
     qs = collect(Quantity, quantities)
     MethodSource(Dict{Symbol,Any}(pairs(types)), qs, Dict(q.name=>i for (i,q) in enumerate(qs)),
-        groups, Dict{Symbol,Any}(), nothing)
+        groups, Dict{Symbol,Any}(), nothing, Set{Symbol}(), Set{Symbol}(), Dict{Pair{Symbol,Symbol},Symbol}(),
+        Dict{Any,Symbol}(), Dict{Any,Symbol}(), Dict{Any,Any}(), Dict{Symbol,Symbol}())
 end
 """
     MethodSource(; inputs, hints=(;), quantities=Quantity[], groups=(;))
@@ -28,7 +39,7 @@ function MethodSource(; inputs::NamedTuple, hints::NamedTuple=(;), quantities=Qu
     s = MethodSource((;); quantities,groups)
     s.layouts = _SourceLayouts(Dict{Symbol,Any}(), _LayoutRule[])
     for (n,value) in pairs(inputs)
-        _source_slot(s,n)
+        push!(s.entries, _source_slot(s,n))
         _record_layout!(s,n,value)
     end
     for (n,value) in pairs(hints)
@@ -38,7 +49,7 @@ function MethodSource(; inputs::NamedTuple, hints::NamedTuple=(;), quantities=Qu
 end
 function method_graph(s::MethodSource)
     _resolve_layouts!(s)
-    MethodGraph(s.quantities; implicit=s.predicates)
+    MethodGraph(s.quantities; implicit=s.predicates, s.seconds)
 end
 
 function _source_slot(s, n::Symbol)
@@ -78,6 +89,8 @@ Base.@nospecializeinfer function _source_recipe(s, derived, @nospecialize(dest),
             _slice_example(kernel,args...)
         end
     end
+    parts = derived || length(outputs) == 1 || !(kernel isa PureKernel) ? nothing : _separate_results(s, kernel, outputs, deps)
+    isnothing(parts) || return Sequence(parts...)
     if derived
         name = only(outputs)
         i = s.index[name]
@@ -86,6 +99,32 @@ Base.@nospecializeinfer function _source_recipe(s, derived, @nospecialize(dest),
         return Sequence()
     end
     Transition(outputs,kernel,deps)
+end
+
+# `a, b = f(x), g(y)` as one equation per value, when no equation shares work
+# with another and no assignment changes a value that is read or assigned here.
+Base.@nospecializeinfer function _separate_results(s, @nospecialize(kernel::PureKernel), outputs, deps)
+    have, want = getfield(kernel, :have), getfield(kernel, :want)
+    want isa Tuple && length(want) == length(outputs) && getfield(kernel, :spec) isa ReactiveKernels.KernelSpec || return nothing
+    any(out -> any(n -> n !== out && _kernel_affected(s, n, (out,)), (deps..., outputs...)) || out in deps, outputs) &&
+        return nothing
+    spec, types = getfield(kernel, :spec), getfield(kernel, :types)
+    given = Dict(_field_id(spec, spec.ports[h]) => i for (i, h) in enumerate(have))
+    parts = MethodInstruction[]
+    for (out, w) in zip(outputs, want)
+        id = _field_id(spec, spec.ports[w])
+        producers = [r for r in spec.graph.recipes if any(v -> _field_id(spec, v) == id, r.outputs)]
+        length(producers) == 1 && !haskey(given, id) || return nothing
+        recipe = only(producers)
+        reads = sort!(unique!([get(given, _field_id(spec, v), 0) for v in recipe.inputs]))
+        length(recipe.outputs) == 1 && 0 ∉ reads || return nothing
+        names = Tuple(deps[i] for i in reads)
+        ports = Tuple(have[i] for i in reads)
+        kinds = types isa _SourcePorts ? _SourcePorts(types.types, ports, names) :
+            isnothing(types) ? nothing : NamedTuple{ports}(Tuple(types[p] for p in ports))
+        push!(parts, Transition((out,), _pure_kernel(spec, ports, w, kinds), names))
+    end
+    parts
 end
 
 Base.@nospecializeinfer function _source_ports(s, @nospecialize(ports::Tuple), @nospecialize(names::Tuple))
@@ -129,6 +168,7 @@ Base.@nospecializeinfer function _source_copy(s,@nospecialize(dest),@nospecializ
     if !isnothing(s.layouts)
         for (out,input) in zip(_julia_names(lhs),_julia_names(rhs))
             _layout_rule!(only,s,(out,),(input,))
+            _layout_rule!(only,s,(input,),(out,))
         end
     end
     length(lhs)==1 ? Assign(only(lhs),only(rhs)) : Publish(lhs,rhs)
@@ -153,7 +193,7 @@ function _src_port_hint(x)
     _src_splice(x) && return _src_port_hint(only(x.args))
     Meta.isexpr(x, :call) || return nothing
     op = first(x.args)
-    op === _src_ref(:_kernel_slots) && return _src_port_hint(last(x.args))
+    op in (_src_ref(:_kernel_slots), _src_ref(:_kernel_operand)) && return _src_port_hint(last(x.args))
     op in (_src_ref(:_kernel_field), _src_ref(:_kernel_ref)) || return nothing
     _src_port_hint(last(x.args))
 end

@@ -124,7 +124,9 @@ function _ResolvedJAX(graph, float_type, prototypes=(;); statics=_JAXProducers()
         fixed=_JAXProducers(), aliases=Dict{Symbol, Symbol}())
     used = Set{String}(_JAX_RESERVED)
     push!(used, "jsp")
-    names = Dict(q.name => ReactiveKernels._jax_param_name(used, q.name) for q in graph.quantities)
+    # The names of inputs and state fields win over those of an update's locals.
+    names = Dict(q.name => ReactiveKernels._jax_param_name(used, _local_name(q.name))
+        for q in sort(graph.quantities; by=q -> _local_name(q.name) !== q.name))
     _ResolvedJAX(graph, names, used, IdDict{Any, _JAXCallee}(),
         IOBuffer(), float_type, false, prototypes, statics, IdDict{Any, Dict{Any, Any}}(),
         program, Tuple(data), fixed, aliases, _JAXPrepared[], Dict{Any, String}(), _JAXProducers())
@@ -272,7 +274,7 @@ function _jax_callee!(e, k::PureKernel, outputs, data=())
 end
 
 function _jax_helper!(render, e, outputs; prepare=false)
-    stem = "_kernel_" * (isempty(outputs) ? "effect" : _jax_stem(first(outputs)))
+    stem = "_kernel_" * (isempty(outputs) ? "effect" : _jax_stem(_local_name(first(outputs))))
     id(name) = name[length("_kernel_")+1:end]
     name = _jax_label!(e, stem)
     while "_build"*name in e.used || "_prepare_"*id(name) in e.used
@@ -981,6 +983,7 @@ function _jax_placeholder(e, value)
 end
 
 function _resolved_jax!(e, out, indent, env, x::ResolvedPlaceholder)
+    isnothing(x.like) || return _jax_assign!(e, out, indent, env, (x.destination,), "jnp.zeros_like($(only(_jax_values(env, (x.like,)))))")
     haskey(e.prototypes, x.destination) || throw(ArgumentError(
         "JAX runtime cache storage for $(x.destination) needs prototypes=(name=example, ...); no recipe is evaluated to infer it"))
     _jax_assign!(e, out, indent, env, (x.destination,), _jax_placeholder(e, e.prototypes[x.destination]))

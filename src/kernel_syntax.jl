@@ -1,0 +1,633 @@
+# Ordinary Julia in an update body, rewritten to the few statements that
+# `_kr_block` compiles: assignments, calls of update methods, `if`, `while` and
+# counted loops. The pass moves expressions only. It evaluates nothing, and a
+# body that already uses those statements comes back as it was written.
+#
+# Three private forms carry what Julia's syntax has no head for:
+#   Expr(:kr_call, targets, call)       assign the values a method returns
+#   Expr(:kr_while, test, flag, body)   run `test` before each check of `flag`
+#   Expr(:kr_record, name => value...)  a named tuple; `nothing => r` splats `r`
+
+struct _SyntaxScope
+    caller::Module
+    formals::Set{Symbol}
+    methods::Set{Symbol}          # methods of the enclosing state
+    pure::Set{Symbol}             # those among them that write nothing
+    used::Set{Symbol}             # names the author wrote
+    fresh::Vector{Symbol}         # names this pass added; they are private locals
+    results::Vector{Symbol}       # where `return` leaves its values
+    returned::Base.RefValue{Union{Nothing,Symbol}}
+end
+
+# The flags of the loop around a statement: `more` ends it, `skip` leaves the
+# rest of one iteration.
+struct _SyntaxLoop
+    more::Symbol
+    skip::Symbol
+end
+
+function _syntax_names!(names, x)
+    x isa Symbol && push!(names, x)
+    x isa QuoteNode && x.value isa Symbol && push!(names, x.value)
+    x isa Expr && foreach(a -> _syntax_names!(names, a), x.args)
+    names
+end
+
+function _fresh!(s::_SyntaxScope, stem::Symbol)
+    name, i = stem, 1
+    while name in s.used
+        i += 1
+        name = Symbol(stem, "_", i)
+    end
+    push!(s.used, name)
+    push!(s.fresh, name)
+    name
+end
+
+_refuse(what, instead) = throw(ArgumentError("a kernel update cannot use $what; $instead"))
+
+const _KERNEL_CONSTANTS = (:Inf, :NaN, :π, :nothing, :missing, Symbol(":"))
+_is_dotted_name(x) = (x isa Symbol && x ∉ _KERNEL_CONSTANTS) || (Meta.isexpr(x, :., 2) && x.args[2] isa QuoteNode && _is_dotted_name(x.args[1]))
+_is_literal(x) = x isa Union{Bool,Number}
+_strip_block(x) = Meta.isexpr(x, :block) && count(a -> !(a isa LineNumberNode), x.args) == 1 ?
+    _strip_block(only(filter(a -> !(a isa LineNumberNode), x.args))) : x
+_statements(x) = Meta.isexpr(x, :block) ? copy(x.args) : Any[x]
+_block(xs) = Expr(:block, xs...)
+
+const _COPIES = (:copy!, :copy!!, :copyto!)
+_is_function_name(s, x) = x isa Symbol && x ∉ s.formals && isdefined(s.caller, x) && getglobal(s.caller, x) isa Union{Function,Type}
+
+"""Is `name(...)` a call of an update method, rather than of an ordinary Julia function?"""
+function _is_method(s::_SyntaxScope, name)
+    name isa Symbol || return false
+    name in s.methods && return true
+    name in _COPIES && return false
+    isdefined(s.caller, name) && name ∉ s.formals && return getglobal(s.caller, name) isa _KernelRoutine
+    endswith(String(name), "!")
+end
+_is_method_call(s, x) = Meta.isexpr(x, :call) && _is_method(s, first(x.args))
+_broadcasts_method(s, x) = Meta.isexpr(x, :., 2) && Meta.isexpr(last(x.args), :tuple) && _is_method(s, first(x.args))
+function _calls_method(s, x)
+    x isa Expr || return false
+    x.head === :-> && return false
+    _is_method_call(s, x) || _broadcasts_method(s, x) || any(a -> _calls_method(s, a), x.args)
+end
+_writes_state(s, x) = x isa Expr && x.head !== :-> &&
+    ((_is_method_call(s, x) && first(x.args) ∉ s.pure) || any(a -> _writes_state(s, a), x.args))
+
+# ---- Expressions ---------------------------------------------------------
+
+function _save!(s, out, x, stem=:value)
+    name = _fresh!(s, stem)
+    push!(out, Expr(:(=), name, x))
+    name
+end
+
+# Move the method calls of `x` in front of the statement that uses it, in
+# Julia's order of evaluation.
+function _lift!(s, out, x)
+    _calls_method(s, x) || return x
+    if x.head in (:&&, :||)
+        name = _save!(s, out, _lift!(s, out, x.args[1]), :holds)
+        rest = Any[]
+        push!(rest, Expr(:(=), name, _lift!(s, rest, x.args[2])))
+        push!(out, Expr(:if, x.head === :&& ? name : Expr(:call, :!, name), _block(rest)))
+        return name
+    elseif x.head in (:if, :elseif)
+        length(x.args) == 3 || _refuse("the value of an `if` without `else`", "give both branches a value")
+        name = _fresh!(s, :value)
+        condition = _lift!(s, out, _strip_block(x.args[1]))
+        arms = map(x.args[2:3]) do arm
+            body = Any[]
+            statements = _statements(arm)
+            _lower_statements!(s, body, statements[1:end-1], nothing)
+            push!(body, Expr(:(=), name, _lift!(s, body, statements[end])))
+            _block(body)
+        end
+        push!(out, Expr(:if, condition, arms...))
+        return name
+    elseif _is_method_call(s, x)
+        name = _fresh!(s, :value)
+        push!(out, Expr(:kr_call, (name,), _method_call!(s, out, x)))
+        return name
+    elseif _broadcasts_method(s, x)
+        _refuse("$(first(x.args)).(...)", "call the method in a loop, or broadcast an ordinary Julia function")
+    end
+    args = copy(x.args)
+    operands = x.head in (:call, :.) ? (2:length(args)) : x.head === :comparison ? (1:2:length(args)) : (1:length(args))
+    for i in operands
+        args[i] = _lift!(s, out, args[i])
+        # A later call can overwrite a quantity that Julia has already read.
+        if any(a -> _writes_state(s, a), x.args[i+1:end]) && x.head ∉ (:kw, :parameters) &&
+                !_is_literal(args[i]) && args[i] ∉ s.fresh && !_is_function_name(s, args[i])
+            args[i] = _save!(s, out, args[i])
+        end
+    end
+    Expr(x.head, args...)
+end
+
+# The fields of `(; a, z.b, c=x, r...)`, each with the name of its value.
+_is_record(x) = Meta.isexpr(x, :tuple) && !isempty(x.args) &&
+    (Meta.isexpr(first(x.args), :parameters) || all(a -> Meta.isexpr(a, :(=)), x.args))
+function _record_literal(s, out, x)
+    entries = Meta.isexpr(first(x.args), :parameters) ? first(x.args).args : x.args
+    length(x.args) == 1 || entries === x.args || _refuse("`$x`", "write a named tuple as `(; a, b=x)`")
+    function named(v, stem)
+        _is_copy(v) && return last(v.args)
+        if _is_record(v)
+            name = _fresh!(s, stem)
+            push!(out, Expr(:(=), name, _record_literal(s, out, v)))
+            return name
+        end
+        v = _lift!(s, out, v)
+        _is_dotted_name(v) ? v : _save!(s, out, v, stem)
+    end
+    Expr(:kr_record, map(entries) do e
+        Meta.isexpr(e, :...) && return nothing => named(only(e.args), :record)
+        k, v = e isa Symbol ? (e, e) : Meta.isexpr(e, :., 2) ? (e.args[2].value, e) : e.args
+        k => named(v, k)
+    end...)
+end
+_is_copy(x) = Meta.isexpr(x, :call, 2) && first(x.args) in (:copy, :deepcopy) && _is_dotted_name(last(x.args))
+
+# A method takes names: evaluate every other argument first.
+function _method_call!(s, out, x)
+    function argument(a, stem)
+        a = _lift!(s, out, a)
+        _is_dotted_name(a) && return a
+        Meta.isexpr(a, :tuple) && !isempty(a.args) && all(_is_dotted_name, a.args) && return a
+        if _is_record(a) || _is_copy(a)
+            name = _fresh!(s, stem)
+            _lower_assignment!(s, out, Expr(:(=), name, a))
+            return name
+        end
+        _save!(s, out, a, stem)
+    end
+    positional, keywords = Any[], Any[]
+    for a in x.args[2:end]
+        if Meta.isexpr(a, :parameters) || Meta.isexpr(a, :kw)
+            for kw in (a.head === :kw ? (a,) : a.args)
+                Meta.isexpr(kw, :...) && _refuse("splatted keywords in $(first(x.args))", "name each keyword")
+                k, v = kw isa Symbol ? (kw, kw) : Meta.isexpr(kw, :., 2) ? (kw.args[2].value, kw) : kw.args
+                push!(keywords, Expr(:kw, k, argument(v, k)))
+            end
+        else
+            Meta.isexpr(a, :...) && _refuse("splatted arguments in $(first(x.args))", "name each argument")
+            push!(positional, argument(a, :argument))
+        end
+    end
+    isempty(keywords) ? Expr(:call, first(x.args), positional...) :
+        Expr(:call, first(x.args), Expr(:parameters, keywords...), positional...)
+end
+
+# `map(f, (a, b))` over a literal tuple is the tuple of its calls.
+function _expand_maps(x)
+    x isa Expr || return x
+    args = map(_expand_maps, x.args)
+    if x.head === :call && length(args) == 3 && args[1] === :map && args[2] isa Symbol && Meta.isexpr(args[3], :tuple)
+        return Expr(:tuple, (Expr(:call, args[2], a) for a in args[3].args)...)
+    end
+    Expr(x.head, args...)
+end
+
+# ---- Statements ----------------------------------------------------------
+
+# Where control can go after a statement: on to the next one, or out.
+struct _Exits
+    falls::Bool
+    leaves::Bool       # break, continue or return
+    returns::Bool
+end
+const _FALLS = _Exits(true, false, false)
+_either(a::_Exits, b::_Exits) = _Exits(a.falls | b.falls, a.leaves | b.leaves, a.returns | b.returns)
+
+function _leaves(x)
+    x isa Expr || return false
+    x.head in (:break, :continue, :return) && return true
+    # A `break` or `continue` inside an inner loop stays there; a `return` does not.
+    x.head in (:for, :while) && return _returns(last(x.args))
+    x.head === :-> && return false
+    any(_leaves, x.args)
+end
+function _returns(x)
+    x isa Expr || return false
+    x.head === :return || (x.head !== :-> && any(_returns, x.args))
+end
+
+function _lower_statements!(s, out, xs, loop)
+    exits = _Exits(false, false, false)
+    for (i, x) in enumerate(xs)
+        rest = xs[i+1:end]
+        x = _statement_form(s, x)
+        if x isa Expr && x.head === :if && _leaves(x) && any(r -> !(r isa LineNumberNode), rest)
+            # The rest belongs to the branches that reach it.
+            condition = _lift!(s, out, _strip_block(x.args[1]))
+            arms = Any[x.args[2], length(x.args) == 3 ? x.args[3] : _block(())]
+            if any(_never_falls, arms)
+                lowered = map(arms) do arm
+                    body = Any[]
+                    reach = _never_falls(arm) ? _statements(arm) : vcat(_statements(arm), rest)
+                    body, _lower_statements!(s, body, reach, loop)
+                end
+                push!(out, Expr(:if, condition, (_block(first(a)) for a in lowered)...))
+                return _either(exits, _either(last(lowered[1]), last(lowered[2])))
+            end
+            x = Expr(:if, condition, arms...)
+        end
+        here = _lower_statement!(s, out, x, loop)
+        here.leaves || continue
+        exits = _either(exits, _Exits(false, true, here.returns))
+        here.falls || return exits
+        any(r -> !(r isa LineNumberNode), rest) || return _either(exits, here)
+        left = isnothing(loop) ? _returned!(s) : loop.skip
+        body = Any[]
+        after = _lower_statements!(s, body, rest, loop)
+        push!(out, Expr(:if, Expr(:call, :!, left), _block(body)))
+        return _either(exits, after)
+    end
+    _either(exits, _FALLS)
+end
+
+_never_falls(x) = _never_falls(_statements(x))
+function _never_falls(xs::Vector)
+    any(xs) do x
+        x isa Expr || return false
+        x.head in (:break, :continue, :return) && return true
+        x.head === :block && return _never_falls(x)
+        x.head === :(||) || x.head === :(&&) && return false
+        x.head in (:if, :elseif) && length(x.args) == 3 && _never_falls(x.args[2]) && _never_falls(x.args[3])
+    end
+end
+
+function _returned!(s)
+    isnothing(s.returned[]) && (s.returned[] = _fresh!(s, :returned))
+    s.returned[]
+end
+
+# `a && statement` and `a || statement` are the short forms of `if`.
+function _statement_form(s, x)
+    x isa Expr || return x
+    if x.head in (:&&, :||)
+        condition = x.head === :&& ? x.args[1] : Expr(:call, :!, x.args[1])
+        return Expr(:if, condition, _block((x.args[2],)))
+    elseif x.head === :elseif
+        return Expr(:if, x.args...)
+    elseif x.head === :macrocall && first(x.args) === Symbol("@__dot__")
+        return macroexpand(s.caller, x)
+    end
+    x
+end
+
+function _lower_block(s, xs, loop)
+    out = Any[]
+    exits = _lower_statements!(s, out, _statements(xs), loop)
+    _block(out), exits
+end
+
+function _lower_statement!(s, out, x, loop)
+    (x isa Union{Nothing,Bool,Number} || x === :nothing) && return _FALLS
+    x isa Expr || (push!(out, x); return _FALLS)
+    x = _statement_form(s, x)
+    if x.head === :block
+        return _lower_statements!(s, out, x.args, loop)
+    elseif x.head === :if
+        condition = _lift!(s, out, _strip_block(x.args[1]))
+        lowered = [_lower_block(s, arm, loop) for arm in x.args[2:end]]
+        push!(out, Expr(:if, condition, first.(lowered)...))
+        exits = foldl(_either, last.(lowered))
+        return length(lowered) == 1 ? _either(exits, _FALLS) : exits
+    elseif x.head in (:for, :while)
+        return _lower_loop!(s, out, x, loop)
+    elseif x.head in (:break, :continue)
+        isnothing(loop) && _refuse("`$(x.head)` outside a loop", "use `return` to leave the method")
+        x.head === :break && push!(out, Expr(:(=), loop.more, false))
+        push!(out, Expr(:(=), loop.skip, true))
+        return _Exits(false, true, false)
+    elseif x.head === :return
+        _lower_return!(s, out, x)
+        _leave_by_return!(s, out, loop)
+        return _Exits(false, true, true)
+    elseif x.head === :call
+        push!(out, _method_call!(s, out, x))
+        return _FALLS
+    elseif x.head === :(=) || (x.head === :.= && _calls_method(s, x))
+        _lower_assignment!(s, out, x)
+        return _FALLS
+    elseif haskey(_kr_updates, x.head)
+        lhs, rhs = x.args
+        if _calls_method(s, rhs)
+            _lower_assignment!(s, out, Expr(:(=), lhs, Expr(:call, _kr_updates[x.head], lhs, rhs)))
+        else
+            push!(out, x)
+        end
+        return _FALLS
+    elseif x.head === :local
+        # Every local is private already; a declaration can carry a value.
+        for a in x.args
+            Meta.isexpr(a, :(=)) && _lower_assignment!(s, out, a)
+        end
+        return _FALLS
+    elseif x.head in (:try, :let, :macrocall, :function, :->, :global, :do)
+        what = x.head === :macrocall ? "$(first(x.args))" : "`$(x.head)`"
+        _refuse(what, "write the update with assignments, `if`, `for`, `while` and method calls")
+    end
+    push!(out, _lift!(s, out, x))
+    _FALLS
+end
+
+# An argument that names an update, as in `step!(f, z) = f(z)`, is known only
+# when the method is built.
+_is_statement_call(s, x) = first(x.args) isa Symbol &&
+    (first(x.args) in s.formals || !isdefined(s.caller, first(x.args)))
+
+function _lower_assignment!(s, out, x)
+    lhs, rhs = x.args[1], _expand_maps(x.args[2])
+    if Meta.isexpr(rhs, :(=))       # a = b = value
+        _lower_assignment!(s, out, rhs)
+        rhs = first(rhs.args)
+    end
+    if Meta.isexpr(lhs, :tuple) && length(lhs.args) == 1 && Meta.isexpr(only(lhs.args), :parameters)
+        # (; a, b) = record
+        names = only(lhs.args).args
+        all(n -> n isa Symbol, names) || _refuse("`$lhs` on the left of an assignment", "name each field")
+        record = _lift!(s, out, rhs)
+        _is_dotted_name(record) || (record = _save!(s, out, record, :record))
+        push!(out, Expr(:(=), Expr(:tuple, names...), Expr(:tuple, (Expr(:., record, QuoteNode(n)) for n in names)...)))
+    elseif _is_record(rhs) && _is_dotted_name(lhs)
+        push!(out, Expr(:(=), lhs, _record_literal(s, out, rhs)))
+    elseif _is_method_call(s, rhs)
+        targets = Meta.isexpr(lhs, :tuple) ? Tuple(lhs.args) : (lhs,)
+        call = _method_call!(s, out, rhs)
+        if all(t -> _is_dotted_name(t), targets)
+            push!(out, Expr(:kr_call, targets, call))
+        else                         # an indexed target takes the value in a second step
+            names = map(_ -> _fresh!(s, :value), targets)
+            push!(out, Expr(:kr_call, names, call))
+            foreach((t, n) -> push!(out, Expr(:(=), t, n)), targets, names)
+        end
+    else
+        push!(out, Expr(:(=), lhs, _lift!(s, out, rhs)))
+    end
+end
+
+# ---- Return --------------------------------------------------------------
+
+_return_values(x) = isempty(x.args) || only(x.args) === nothing ? Any[] :
+    Meta.isexpr(only(x.args), :tuple) && !_is_record(only(x.args)) ? only(x.args).args : Any[only(x.args)]
+
+function _lower_return!(s, out, x)
+    values = _return_values(x)
+    length(values) == length(s.results) || throw(ArgumentError(
+        "every `return` of a kernel update must return the same number of values"))
+    isempty(values) && return
+    if length(values) == 1 && (_is_method_call(s, only(values)) || _is_record(only(values)) || _is_copy(only(values)))
+        _lower_assignment!(s, out, Expr(:(=), only(s.results), only(values)))
+        return
+    end
+    lifted = Any[_lift!(s, out, v) for v in values]
+    pairs = [(r, v) for (r, v) in zip(s.results, lifted) if r !== v]
+    isempty(pairs) && return
+    push!(out, length(pairs) == 1 ? Expr(:(=), only(pairs)...) :
+        Expr(:(=), Expr(:tuple, first.(pairs)...), Expr(:tuple, last.(pairs)...)))
+end
+function _leave_by_return!(s, out, loop)
+    push!(out, Expr(:(=), _returned!(s), true))
+    isnothing(loop) || push!(out, Expr(:(=), loop.more, false), Expr(:(=), loop.skip, true))
+end
+
+function _collect_returns!(found, x)
+    x isa Expr || return found
+    x.head === :return && push!(found, _return_values(x))
+    x.head === :-> || foreach(a -> _collect_returns!(found, a), x.args)
+    found
+end
+
+# Julia's value of a method body is its last expression.
+function _implicit_return(s, xs, named_update)
+    i = findlast(x -> !(x isa LineNumberNode), xs)
+    isnothing(i) && return xs
+    x = xs[i]
+    as_return(y) = _block(_implicit_return(s, _statements(y), named_update))
+    if x isa Expr && x.head in (:if, :elseif) && length(x.args) == 3 && !named_update
+        return Any[xs[1:i-1]..., Expr(x.head, x.args[1], as_return(x.args[2]), as_return(x.args[3]))]
+    end
+    value = if _is_dotted_name(x)
+        !named_update
+    elseif x isa Expr
+        x.head in (:tuple, :ref, :comparison, :vect, :.) || (x.head in (:&&, :||) && !_has_statement(s, x)) ||
+            (x.head === :call && first(x.args) ∉ _COPIES &&
+                (!named_update || (!_is_method(s, first(x.args)) && !_is_statement_call(s, x))))
+    else
+        x isa Union{Number,Bool}
+    end
+    value ? Any[xs[1:i-1]..., Expr(:return, x)] : xs
+end
+_has_statement(s, x) = x isa Expr && (x.head in (:return, :break, :continue, :(=)) || haskey(_kr_updates, x.head) ||
+    (x.head === :call && (_is_method(s, first(x.args)) || _is_statement_call(s, x) || first(x.args) in _COPIES)) ||
+    (x.head in (:&&, :||) && any(a -> _has_statement(s, a), x.args)))
+
+# ---- Loops ---------------------------------------------------------------
+
+_plus(x, n::Int) = n == 0 ? x : x isa Integer ? x + n : n > 0 ? Expr(:call, :+, x, n) : Expr(:call, :-, x, -n)
+_nonnegative(x) = x isa Integer ? max(x, 0) : Expr(:call, :max, x, 0)
+
+"""The number of iterations of `range`, and the assignments that begin iteration `k`."""
+function _iteration!(s, out, target, range, k)
+    range = _strip_block(range)
+    named(x, stem) = _is_dotted_name(x) || x isa Integer ? x : _save!(s, out, _lift!(s, out, x), stem)
+    if Meta.isexpr(range, :call) && range.args[1] === :(:) && length(range.args) == 3
+        first_value, last_value = range.args[2:3]
+        if first_value isa Integer
+            n = _plus(_lift!(s, out, last_value), 1 - first_value)
+            # `1:n` counts to the name itself, which must not be negative.
+            n = _is_dotted_name(n) ? n : _nonnegative(n)
+            return n, Any[Expr(:(=), target, _plus(k, first_value - 1))]
+        end
+        low = named(first_value, :low)
+        n = _nonnegative(_plus(Expr(:call, :-, _lift!(s, out, last_value), low), 1))
+        return n, Any[Expr(:(=), target, _plus(Expr(:call, :+, low, k), -1))]
+    elseif Meta.isexpr(range, :call) && range.args[1] === :(:) && length(range.args) == 4
+        low, step = named(range.args[2], :low), named(range.args[3], :stride)
+        high = _lift!(s, out, range.args[4])
+        n = _nonnegative(Expr(:call, :fld, Expr(:call, :+, Expr(:call, :-, high, low), step), step))
+        return n, Any[Expr(:(=), target, Expr(:call, :+, low, Expr(:call, :*, _plus(k, -1), step)))]
+    elseif Meta.isexpr(range, :call, 2) && range.args[1] in (:eachcol, :eachrow, :eachindex, :enumerate)
+        kind = range.args[1]
+        if kind === :enumerate
+            Meta.isexpr(target, :tuple, 2) || _refuse("`$target in $range`", "write `(i, x) in $range`")
+            n, begins = _iteration!(s, out, target.args[2], range.args[2], k)
+            return n, pushfirst!(begins, Expr(:(=), target.args[1], k))
+        end
+        x = named(range.args[2], :collection)
+        kind === :eachindex && return Expr(:call, :length, x), Any[Expr(:(=), target, k)]
+        n = Expr(:call, :size, x, kind === :eachcol ? 2 : 1)
+        slice = kind === :eachcol ? Expr(:ref, x, :(:), k) : Expr(:ref, x, k, :(:))
+        return n, Any[Expr(:(=), target, slice)]
+    elseif Meta.isexpr(range, :call, 3) && range.args[1] === :axes
+        return Expr(:call, :size, named(range.args[2], :collection), range.args[3]), Any[Expr(:(=), target, k)]
+    elseif _is_dotted_name(range)
+        return Expr(:call, :length, range), Any[Expr(:(=), target, Expr(:ref, range, k))]
+    end
+    _refuse("the loop `$target in $range`",
+        "loop over `a:b`, `a:step:b`, `eachindex(v)`, `axes(X, d)`, `eachcol(X)`, `eachrow(X)`, `enumerate(...)` or a vector")
+end
+
+function _lower_loop!(s, out, x, outer)
+    head, body = x.args
+    if x.head === :for && Meta.isexpr(head, :block)
+        # `for i in a, j in b` is a nest. Its `break` would leave both loops.
+        inner = foldr((h, b) -> Expr(:for, h, b), filter(h -> !(h isa LineNumberNode), head.args); init=body)
+        _leaves(body) && _refuse("`break`, `continue` or `return` in a loop over several ranges", "write the loops one inside the other")
+        return _lower_loop!(s, out, inner, outer)
+    end
+    statements = _statements(body)
+    returns = _returns(body)
+    leaves = returns || any(_breaks, statements)
+    # A loop that only skips ahead still counts to its end.
+    function body_block(begins=Any[])
+        any(_leaves, statements) || return first(_lower_block(s, _block(vcat(begins, statements)), nothing))
+        skip = _SyntaxLoop(:_, _fresh!(s, :skip))
+        out = Any[Expr(:(=), skip.skip, false)]
+        _lower_statements!(s, out, vcat(begins, statements), skip)
+        _block(out)
+    end
+    if x.head === :for
+        target, range = head.args
+        simple = target isa Symbol && Meta.isexpr(range, :call, 3) && range.args[1] === :(:) && range.args[2] === 1
+        k = simple && !leaves ? target : _fresh!(s, :index)
+        n, begins = _iteration!(s, out, target, range, k)
+        target === :_ && (begins = Any[])
+        filter!(b -> b.args[1] !== b.args[2], begins)
+        if !leaves
+            n = _is_dotted_name(n) ? n : _save!(s, out, n, :count)
+            push!(out, Expr(:for, Expr(:(=), target === :_ ? :_ : k, Expr(:call, :(:), 1, n)), body_block(begins)))
+            return _FALLS
+        end
+        n = _save!(s, out, n, :count)
+        push!(out, Expr(:(=), k, 0))
+        condition = Expr(:call, :<, k, n)
+        begins = Any[Expr(:(=), k, Expr(:call, :+, k, 1)), begins...]
+    else
+        condition, begins = _strip_block(head), Any[]
+        if !leaves
+            if !_calls_method(s, condition)
+                push!(out, Expr(:while, condition, body_block()))
+            else
+                test = Any[]
+                flag = _fresh!(s, :more)
+                push!(test, Expr(:(=), flag, _lift!(s, test, condition)))
+                push!(out, Expr(:kr_while, _block(test), flag, body_block()))
+            end
+            return _FALLS
+        end
+    end
+    # Everything up to the last statement that can leave the loop is part of
+    # its test, which runs before every iteration and once more on the way out.
+    # What remains then runs only when the loop continues.
+    loop = _SyntaxLoop(_fresh!(s, :more), _fresh!(s, :skip))
+    split = findlast(_leaves, statements)
+    test = Any[]
+    push!(test, Expr(:(=), loop.more, _lift!(s, test, condition)))
+    head_body = Any[Expr(:(=), loop.skip, false)]
+    # `continue` keeps `more` and must still skip the rest of the body.
+    exits = _lower_statements!(s, head_body, vcat(begins, statements[1:split]), loop)
+    push!(test, Expr(:if, loop.more, _block(head_body)))
+    tail = Any[]
+    _lower_statements!(s, tail, statements[split+1:end], nothing)
+    if _continues(statements[1:split])
+        tail = Any[Expr(:if, Expr(:call, :!, loop.skip), _block(tail))]
+    end
+    push!(out, Expr(:kr_while, _block(test), loop.more, _block(tail)))
+    returns || return _FALLS
+    # Hand a `return` on to the loop around this one.
+    isnothing(outer) || push!(out, Expr(:if, _returned!(s),
+        _block((Expr(:(=), outer.more, false), Expr(:(=), outer.skip, true)))))
+    _Exits(true, true, true)
+end
+function _breaks(x)
+    x isa Expr || return false
+    x.head === :break || (x.head ∉ (:for, :while, :->) && any(_breaks, x.args))
+end
+function _continues(x)
+    x isa Vector && return any(_continues, x)
+    x isa Expr || return false
+    x.head === :continue || (x.head ∉ (:for, :while, :->) && any(_continues, x.args))
+end
+
+# ---- Whole methods -------------------------------------------------------
+
+# Drop the assignments of compiler flags that nothing reads.
+function _read_names!(names, x)
+    x isa Symbol && push!(names, x)
+    x isa Expr || return names
+    if x.head === :(=) && x.args[1] isa Symbol
+        _read_names!(names, x.args[2])
+    elseif x.head === :kr_call
+        _read_names!(names, x.args[2])
+    elseif x.head === :kr_record
+        foreach(p -> _read_names!(names, last(p)), x.args)
+    else
+        foreach(a -> _read_names!(names, a), x.args)
+    end
+    names
+end
+function _drop_unread(x, flags)
+    x isa Expr || return x
+    x.head === :block || return Expr(x.head, (_drop_unread(a, flags) for a in x.args)...)
+    kept = Any[_drop_unread(a, flags) for a in x.args
+        if !(Meta.isexpr(a, :(=)) && a.args[1] in flags && a.args[2] isa Bool)]
+    _block(kept)
+end
+
+function _pure_methods(caller, defs)
+    names = Set{Symbol}(first(first(d.args).args) for d in defs)
+    pure = copy(names)
+    writes(x) = x isa Expr && x.head !== :-> && (x.head in (:(=), :.=) || haskey(_kr_updates, x.head) ||
+        (x.head === :call && first(x.args) isa Symbol && first(x.args) ∉ pure &&
+            (first(x.args) in names || endswith(String(first(x.args)), "!"))) || any(writes, x.args))
+    while true
+        impure = [first(first(d.args).args) for d in defs if first(first(d.args).args) in pure && writes(last(d.args))]
+        isempty(impure) && return names, pure
+        setdiff!(pure, impure)
+    end
+end
+
+"""
+    _lower_method(caller, name, formals, body; methods, pure)
+
+Rewrite an update body. Returns the new body, the names it returns, and the
+private names it added.
+"""
+function _lower_method(caller, name, formals, body; methods=Set{Symbol}(), pure=Set{Symbol}())
+    used = _syntax_names!(Set{Symbol}(formals), body)
+    s = _SyntaxScope(caller, Set{Symbol}(formals), methods, pure, used, Symbol[], Symbol[],
+        Ref{Union{Nothing,Symbol}}(nothing))
+    named_update = endswith(String(name), "!")
+    statements = _implicit_return(s, _statements(body), named_update)
+    found = _collect_returns!(Vector{Any}[], _block(statements))
+    if !isempty(found)
+        arity = length(first(found))
+        all(r -> length(r) == arity, found) || throw(ArgumentError("every `return` of $name must return the same number of values"))
+        for i in 1:arity
+            values = unique([r[i] for r in found])
+            v = only(first(values, 1))
+            keep = length(values) == 1 && v isa Symbol && v ∉ s.results
+            push!(s.results, keep ? v : _fresh!(s, :result))
+        end
+    end
+    out = Any[]
+    exits = _lower_statements!(s, out, statements, nothing)
+    if !isempty(s.results) && exits.falls && exits.leaves
+        throw(ArgumentError("$name returns a value on some paths only; end it with `return ...`"))
+    end
+    isnothing(s.returned[]) || pushfirst!(out, Expr(:(=), s.returned[], false))
+    flags = [n for n in s.fresh if n ∉ s.results]
+    lowered = _block(out)
+    while true
+        unread = Set{Symbol}(setdiff(flags, _read_names!(Set{Symbol}(), lowered)))
+        next = _drop_unread(lowered, unread)
+        next == lowered && break
+        lowered = next
+    end
+    lowered, Tuple(s.results), Tuple(s.fresh)
+end

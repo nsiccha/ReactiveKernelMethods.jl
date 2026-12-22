@@ -31,15 +31,40 @@ struct Repeat <: MethodInstruction
 end
 Repeat(count::Symbol, body::MethodInstruction; index=nothing) = Repeat(count, body, index)
 
-"""Run a body while its named Boolean condition is true, reading it before each iteration."""
+"""
+Run a body while its named Boolean condition is true, reading it before each iteration.
+An optional `test` runs before each of these reads, so it runs once more than the body.
+"""
 struct While <: MethodInstruction
     condition::Symbol
     body::MethodInstruction
+    test::Union{Nothing,MethodInstruction}
 end
+While(condition::Symbol, body::MethodInstruction) = While(condition, body, nothing)
 
 struct Publish <: MethodInstruction
     destinations::Tuple{Vararg{Symbol}}
     sources::Tuple{Vararg{Symbol}}
+end
+
+"""
+Copy the fields of a record. A derived field that is current is copied; one
+that is not is left to be computed from the copied sources when it is read.
+A destination without an equation always takes a value.
+"""
+struct CopyFields <: MethodInstruction
+    destinations::Tuple{Vararg{Symbol}}
+    sources::Tuple{Vararg{Symbol}}
+end
+
+"""
+Take a field from its second producer, unless it or the joint result that its
+own equation reads is current. `second` is the quantity that producer computes.
+"""
+struct Supply <: MethodInstruction
+    quantity::Symbol
+    joint::Symbol
+    second::Symbol
 end
 
 struct SetValue <: MethodInstruction
@@ -78,13 +103,18 @@ function _validate(g, x::Repeat)
     x.index === nothing || _require_quantity(g, x.index)
     _validate(g, x.body)
 end
-_validate(g, x::While) = (_require_quantity(g, x.condition); _validate(g, x.body))
-function _validate(g, x::Publish)
+function _validate(g, x::While)
+    _require_quantity(g, x.condition)
+    isnothing(x.test) || _validate(g, x.test)
+    _validate(g, x.body)
+end
+function _validate(g, x::Union{Publish,CopyFields})
     isempty(x.destinations) && throw(ArgumentError("publish requires an output"))
     length(x.destinations) == length(x.sources) || throw(DimensionMismatch("publish outputs"))
     length(unique(x.destinations)) == length(x.destinations) || throw(ArgumentError("duplicate publish output"))
     foreach(n -> _require_quantity(g, n), (x.destinations..., x.sources...))
 end
+_validate(g, x::Supply) = foreach(n -> _require_quantity(g, n), (x.quantity, x.joint, x.second))
 _validate(g, x::SetValue) = _require_quantity(g, x.destination)
 _validate(g, x::Choose) = (_require_quantity(g, x.condition); _validate(g, x.yes); _validate(g, x.no))
 
@@ -114,12 +144,30 @@ function _run!(s, x::Repeat)
     s
 end
 function _run!(s, x::While)
-    while read!(s, x.condition)
+    while true
+        isnothing(x.test) || _run!(s, x.test)
+        read!(s, x.condition) || return s
         _run!(s, x.body)
     end
+end
+function _run!(s, x::CopyFields)
+    index = s.graph.index
+    for (d, n) in zip(x.destinations, x.sources)
+        isnothing(s.graph.quantities[index[d]].kernel) && read!(s, n)
+    end
+    current = [s.valid[index[n]] for n in x.sources]
+    values = Any[s.values[index[n]] for n in x.sources]
+    destinations = [index[d] for d in x.destinations]
+    _publish_validity!(s.valid, s.graph, destinations)
+    s.valid[destinations] = current
+    s.values[destinations] = values
     s
 end
 _run!(s, x::Publish) = (assign!(s, x.destinations, map(n -> read!(s, n), x.sources)); s)
+function _run!(s, x::Supply)
+    isvalid(s, x.quantity) || isvalid(s, x.joint) || assign!(s, x.quantity, read!(s, x.second))
+    s
+end
 _run!(s, x::SetValue) = (assign!(s, x.destination, x.value); s)
 _run!(s, x::Choose) = _run!(s, read!(s, x.condition) ? x.yes : x.no)
 

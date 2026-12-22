@@ -101,6 +101,12 @@ end
 @kernel private_local!(s) = begin
     tries = 3
 end
+@kernel early_return!(s; limit) = begin
+    doubled, large = s.step, s.step > limit
+    large && return doubled, large
+    doubled = 2 * s.step
+    return doubled, large
+end
 end
 
 @testset "Free updates explicitly return final local values" begin
@@ -149,8 +155,8 @@ end
         calls[] = 0
     end
     # Refusals implement the explicit named-return contract chosen in design
-    # 1xp66a3: locals need an export; fields must be declared; returns are final
-    # and name distinct values rather than expressions or receiver fields.
+    # 1xp66a3: a local is an output only if the update returns it by name, and
+    # fields must be declared.
     @test_throws r"private.*terminal `return tries`" compile_state_transition(A.point,A.private_keyword!,
         (;step=1.0,tries=0);bindings,outputs=(:step,:tries))
     # Private bookkeeping is still valid when it is not selected.
@@ -164,15 +170,13 @@ end
         (;step=1.0,tries=0);bindings,outputs=:step)
     @test_throws r"distinct names" compile_state_transition(A.point,A.halve_local!,
         (;step=1.0,limit=3);bindings,outputs=(:tries,:tries))
-    for code in (:(@kernel bad!(s) = begin x=1; return x,x end),
-                 :(@kernel bad!(s) = begin x=1; return x+1 end),
-                 :(@kernel bad!(s) = begin x=1; return s.step end))
-        @test_throws r"distinct named" macroexpand(LocalOutputExample,code)
-    end
-    @test_throws r"returned names must be local" macroexpand(LocalOutputExample,
+    @test_throws r"returns typo, which is not one of its local values" macroexpand(LocalOutputExample,
         :(@kernel bad!(s) = begin x=1; return typo end))
-    @test_throws r"only a terminal return" macroexpand(LocalOutputExample,
-        :(@kernel bad!(s) = begin x=1; if x>0; return x; end; return x end))
+    # A return can come early and give an expression; both arms return the same names.
+    for (step,limit,expected) in ((8.0,3,(8.0,true)), (1.0,3,(2.0,false)))
+        early = compile_state_transition(A.point,A.early_return!, (;step,limit);bindings,outputs=(:doubled,:large))
+        @test values(run!(early)) == values(transition!(prepare_julia(early))) == expected
+    end
 end
 
 @testset "The selected joint RK producer supplies both fields across writes" begin

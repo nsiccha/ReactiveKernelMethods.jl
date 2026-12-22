@@ -1,0 +1,703 @@
+# Records: phase points and named tuples held by a state or a local.
+#
+# A record is a (possibly nested) `NamedTuple` of quantity names. It exists
+# only while a method is built: every field is one flat quantity. Copying a
+# phase point gives the copy the same equations over its own sources, so a
+# derived field that is current travels with the copy and any other is computed
+# from the copied sources when it is read.
+
+# A name on the left of an assignment, which can come to stand for a record.
+struct _Name
+    name::Symbol
+end
+
+_holds_record(@nospecialize(x)) = x isa NamedTuple || (x isa Tuple && any(_holds_record, x))
+_record_slots(@nospecialize(x)) = unique!(_record_slots!(Symbol[], x))
+function _record_slots!(out, @nospecialize(x))
+    x isa Symbol && return push!(out, x)
+    for i in 1:nfields(x)
+        _record_slots!(out, getfield(x, i))
+    end
+    out
+end
+Base.@nospecializeinfer function _map_record(@nospecialize(f), @nospecialize(x))
+    x isa Symbol && return f(x)
+    values = Tuple(Any[_map_record(f, getfield(x, i)) for i in 1:nfields(x)])
+    x isa NamedTuple ? NamedTuple{fieldnames(typeof(x))}(values) : values
+end
+
+_quantity(ctx, n::Symbol) = ctx.quantities[ctx.index[n]]
+_declared(ctx, n::Symbol) = haskey(ctx.index, n)
+# The name an update gave its local, whose slot is `#update!_12_name`. Emitted
+# code shows it, with a number if another quantity has the same name.
+function _local_name(slot)
+    m = match(r"^#[^#!]+!_\d+_(.+)$", String(slot))
+    isnothing(m) ? slot : Symbol(m[1])
+end
+
+function _free_slot(ctx, name::Symbol)
+    while _declared(ctx, name)
+        name = Symbol(name, :_)
+    end
+    name
+end
+
+# The writable sources of a record: its fields without an equation, and those
+# whose equation only says where the initial value comes from.
+_is_root(ctx, n) = isnothing(_quantity(ctx, n).kernel) || n in ctx.roots
+
+"""Declare quantities with the equations of `record` over sources of their own."""
+Base.@nospecializeinfer function _clone_record!(ctx, stem::Symbol, @nospecialize(record))
+    fields = filter(n -> _declared(ctx, n), _record_slots(record))
+    within = Set{Symbol}(fields)
+    # An equation moves to the copy if the copy holds everything it depends on.
+    grounded = Dict{Symbol,Bool}()
+    function is_grounded(n)
+        haskey(grounded, n) && return grounded[n]
+        grounded[n] = _is_root(ctx, n) ? n in within : all(is_grounded, _quantity(ctx, n).dependencies)
+    end
+    inside = Dict{Symbol,Bool}()
+    function reaches(n)
+        haskey(inside, n) && return inside[n]
+        inside[n] = n in within || (!_is_root(ctx, n) && any(reaches, _quantity(ctx, n).dependencies))
+    end
+    copies, names = Dict{Symbol,Symbol}(), Dict{Symbol,Symbol}()
+    function label!(x, path)
+        x isa Symbol && return get!(names, x, path)
+        for i in 1:nfields(x)
+            label!(getfield(x, i), Symbol(path, :_, x isa NamedTuple ? fieldname(typeof(x), i) : i))
+        end
+    end
+    label!(record, stem)
+    added = Pair{Symbol,Quantity}[]
+    function copy!(n)
+        haskey(copies, n) && return copies[n]
+        q = _quantity(ctx, n)
+        to = copies[n] = _free_slot(ctx, get(names, n, Symbol(stem, :_, n)))
+        _source_slot(ctx, to)
+        haskey(ctx.types, n) && (ctx.types[to] = ctx.types[n])
+        _layout_rule!(only, ctx, (to,), (n,))
+        if !_is_root(ctx, n) && is_grounded(n)
+            dependencies = map(d -> reaches(d) ? copy!(d) : d, q.dependencies)
+            ctx.quantities[ctx.index[to]] = Quantity(to, dependencies, q.kernel)
+        end
+        if haskey(ctx.seconds, n) && !isnothing(_quantity(ctx, to).kernel) && is_grounded(ctx.seconds[n])
+            ctx.seconds[to] = copy!(ctx.seconds[n])
+        end
+        to
+    end
+    foreach(copy!, fields)
+    _map_record(n -> haskey(copies, n) ? copies[n] : names[n], record)
+end
+
+# The fields to copy, with the unnamed intermediate results behind them. A
+# field whose two equations differ is copied by value.
+function _record_lanes(ctx, outputs, inputs)
+    lanes, forced = Pair{Symbol,Symbol}[], Symbol[]
+    pairs = Dict{Symbol,Symbol}()
+    for (d, n) in zip(outputs, inputs)
+        _declared(ctx, n) && _declared(ctx, d) && d !== n || continue
+        get(pairs, d, n) === n || throw(ArgumentError("a record copy writes $d twice"))
+        haskey(pairs, d) || push!(lanes, d => n)
+        pairs[d] = n
+    end
+    function same_equation(d, n)
+        d === n && return true
+        get(pairs, d, nothing) === n && return true
+        a, b = _quantity(ctx, d), _quantity(ctx, n)
+        !_is_root(ctx, d) && !_is_root(ctx, n) && a.kernel === b.kernel || return false
+        all(splat(same_equation), zip(a.dependencies, b.dependencies)) || return false
+        haskey(pairs, d) || push!(lanes, d => n)
+        pairs[d] = n
+        true
+    end
+    for (d, n) in copy(lanes)
+        a, b = _quantity(ctx, d), _quantity(ctx, n)
+        isnothing(a.kernel) && continue
+        !_is_root(ctx, d) && a.kernel === b.kernel &&
+            all(splat(same_equation), zip(a.dependencies, b.dependencies)) || push!(forced, n)
+    end
+    lanes, forced
+end
+
+function _copy_lanes(ctx, outputs, inputs, forced=Symbol[])
+    lanes, differing = _record_lanes(ctx, outputs, inputs)
+    isempty(lanes) && return Sequence()
+    Sequence(Materialize.(unique!([forced; differing]))...,
+        CopyFields(Tuple(first.(lanes)), Tuple(last.(lanes))))
+end
+Base.@nospecializeinfer function _kernel_copy_record(s, @nospecialize(dest), @nospecialize(src))
+    _holds_record(dest) || _holds_record(src) || return _kernel_copy(s, dest, src)
+    outputs, inputs = Symbol[], Symbol[]
+    _kernel_copy_fields!(outputs, inputs, dest, src)
+    _copy_lanes(s.source, outputs, inputs)
+end
+
+# Assign records and ordinary values together, from the values held before.
+Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple), @nospecialize(values::Tuple))
+    nfields(targets) == nfields(values) ||
+        throw(ArgumentError("cannot assign $(nfields(values)) values to $(nfields(targets)) names"))
+    outputs, inputs, forced = Symbol[], Symbol[], Symbol[]
+    records = false
+    for i in 1:nfields(targets)
+        target, value = getfield(targets, i), getfield(values, i)
+        dest = target isa _Name ? _kernel_ref(s, target.name) : target
+        if _holds_record(value)
+            records = true
+            if dest isa Symbol
+                target isa _Name && dest !== :self ||
+                    throw(ArgumentError("cannot store a record in the field $dest, which holds one value"))
+                # The state's equations read an input as it was declared.
+                dest in s.source.entries && throw(ArgumentError(
+                    "cannot assign a record to the input $dest here; assign its fields, or a named tuple `(; ...)`"))
+                dest = _clone_record!(s.source, dest, value)
+                bound = haskey(s.arguments, target.name) ? s.arguments : s.records
+                bound[target.name] = dest
+            end
+            _kernel_copy_fields!(outputs, inputs, dest, value)
+        elseif dest isa Symbol && value isa Symbol && value !== :self
+            push!(outputs, _source_slot(s.source, dest))
+            push!(inputs, _source_slot(s.source, value))
+            push!(forced, value)
+        else
+            throw(ArgumentError("cannot assign one value to a record; assign its fields, or a record with the same fields"))
+        end
+    end
+    if !records
+        length(outputs) == 1 && only(outputs) === only(inputs) && return Sequence()
+        return _source_copy(s.source, Tuple(outputs), Tuple(inputs))
+    end
+    _copy_lanes(s.source, outputs, inputs, forced)
+end
+
+# `(; a, b=x, r...)`: the fields are copied, as the values of a named tuple are.
+Base.@nospecializeinfer function _kernel_literal!(s, target, @nospecialize(entries::Tuple))
+    names, values = Symbol[], Any[]
+    for i in 1:nfields(entries)
+        entry = getfield(entries, i)
+        name, value = first(entry), last(entry)
+        if isnothing(name)
+            value = _kernel_unpack(s, value)
+            for j in 1:nfields(value)
+                _set_field!(names, values, fieldname(typeof(value), j), getfield(value, j))
+            end
+        else
+            _set_field!(names, values, name, value)
+        end
+    end
+    _kernel_store!(s, (target,), (NamedTuple{Tuple(names)}(Tuple(values)),))
+end
+function _set_field!(names, values, name, @nospecialize(value))
+    i = findfirst(==(name), names)
+    isnothing(i) ? (push!(names, name); push!(values, value)) : (values[i] = value)
+end
+
+# ---- Named tuples as single values ---------------------------------------
+
+# An equation over the given ports, built when the method is.
+function _record_equation(ctx, ports::Vector{Symbol}, value, names::Tuple)
+    definition = Expr(:(=), Expr(:call, :record, ports...), Expr(:block, Expr(:(=), :value, value)))
+    spec = ReactiveKernels._kernel_eval_definition(@__MODULE__, definition)
+    _pure_kernel(spec, Tuple(ports), :value, _source_ports(ctx, Tuple(ports), names))
+end
+
+"""The quantity `x.field` of a quantity that holds a named tuple."""
+function _project!(ctx, x::Symbol, field::Symbol)
+    get!(ctx.projections, x => field) do
+        T = get(ctx.types, x, Any)
+        T <: NamedTuple && T !== Union{} && !Base.isabstracttype(T) && field ∉ fieldnames(T) && throw(ArgumentError(
+            "$x has no field $field; available fields: $(fieldnames(T))"))
+        isconcretetype(T) && !(T <: NamedTuple) &&
+            throw(ArgumentError("no reactive fields declared for $x (accessed .$field)"))
+        _source_slot(ctx, x)
+        name = _source_slot(ctx, _free_slot(ctx, Symbol(x, :_, field)))
+        value = Expr(:., :x, QuoteNode(field))
+        ctx.quantities[ctx.index[name]] = Quantity(name, (x,), _record_equation(ctx, [:x], value, (x,)))
+        T <: NamedTuple && isconcretetype(T) && (ctx.types[name] = fieldtype(T, field))
+        _layout_rule!(_MathLayout([:x], Any[value], @__MODULE__), ctx, (name,), (x,))
+        name
+    end
+end
+
+"""Hold the named tuple in `x` as a record whose fields can be written."""
+function _unpack!(ctx, x::Symbol)
+    T = get(ctx.types, x, Any)
+    T <: NamedTuple && isconcretetype(T) || return x
+    record = NamedTuple{fieldnames(T)}(map(fieldnames(T)) do field
+        name = _project!(ctx, x, field)
+        push!(ctx.roots, name)
+        _unpack!(ctx, name)
+    end)
+    ctx.packed[record] = x
+    record
+end
+Base.@nospecializeinfer function _kernel_unpack(s, @nospecialize(x))
+    x isa Symbol || return x
+    record = _unpack!(s.source, x)
+    record isa Symbol && throw(ArgumentError("$x is not a named tuple whose fields are known here"))
+    record
+end
+
+"""One quantity with the value of a record, for an ordinary function that takes it whole."""
+Base.@nospecializeinfer function _pack!(ctx, @nospecialize(record))
+    record isa Symbol && return record
+    get!(ctx.packs, record) do
+        slots = filter(n -> _declared(ctx, n), _record_slots(record))
+        ports = Symbol[Symbol(:field_, i) for i in eachindex(slots)]
+        port = Dict(zip(slots, ports))
+        function build(x)
+            x isa Symbol && return port[x]
+            fields = Any[(x isa NamedTuple ? fieldname(typeof(x), i) : i) => getfield(x, i) for i in 1:nfields(x)]
+            filter!(f -> !(last(f) isa Symbol) || haskey(port, last(f)), fields)
+            x isa NamedTuple ? Expr(:tuple, Expr(:parameters, (Expr(:kw, k, build(v)) for (k, v) in fields)...)) :
+                Expr(:tuple, (build(v) for (_, v) in fields)...)
+        end
+        value = build(record)
+        name = _source_slot(ctx, _free_slot(ctx, Symbol("#record", length(ctx.index) + 1)))
+        ctx.quantities[ctx.index[name]] = Quantity(name, Tuple(slots), _record_equation(ctx, ports, value, Tuple(slots)))
+        _layout_rule!(_MathLayout(ports, Any[value], @__MODULE__), ctx, (name,), Tuple(slots))
+        name
+    end
+end
+Base.@nospecializeinfer _kernel_operand(s, @nospecialize(x)) = x isa NamedTuple ? _pack!(s.source, x) : _kernel_slots(x)
+
+# ---- Phase points inside a state -----------------------------------------
+
+@kernel _phase_identity(x) = begin
+    value = x
+end
+
+"""`name = spec(args...; kws...)` in a state: a phase point with its own sources."""
+Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecialize(spec), caller::Module,
+        @nospecialize(args::Tuple), @nospecialize(kws::NamedTuple))
+    ctx = s.source
+    have = spec.have_names
+    nfields(args) + nfields(kws) == length(have) && all(k -> k in have, keys(kws)) ||
+        throw(ArgumentError("$name needs the inputs $(Tuple(have)) of its phase point"))
+    actual = Dict{Symbol,Any}(k => getfield(kws, k) for k in keys(kws))
+    for (port, value) in zip(filter(n -> !haskey(actual, n), have), args)
+        actual[port] = value
+    end
+    bindings, sources, callables = Pair{Symbol,Any}[], Symbol[], Any[]
+    for port in have
+        value = actual[port]
+        if value isa Symbol && isdefined(s.bindings, value)
+            push!(callables, port => getfield(s.bindings, value))
+            push!(bindings, last(callables))
+        elseif value isa Symbol && !_declared(ctx, value) && isdefined(caller, value)
+            push!(callables, port => getglobal(caller, value))
+            push!(bindings, port => _sampler_binding(port, last(last(callables))))
+        else
+            push!(sources, port)
+        end
+    end
+    key = (spec, callables)
+    template = get(ctx.instances, key, nothing)
+    record = if isnothing(template)
+        ids = Dict{ReactiveKernels.ValueId,Symbol}()
+        for (id, port) in _phase_names(spec)
+            ids[id] = _free_slot(ctx, Symbol(name, :_, port))
+        end
+        for port in sources
+            _source_slot(ctx, ids[_field_id(spec, spec.ports[port])])
+        end
+        slot(port) = ids[_field_id(spec, spec.ports[port])]
+        _attach_kernel!(ctx, spec, (; (slot(port) => f for (port, f) in bindings)...); names=ids, prefix=name)
+        ctx.instances[key] = _phase_record(spec, ids, first.(bindings))
+    else
+        _clone_record!(ctx, name, template)
+    end
+    # `hints=(; init=(; gradient=q))` gives examples for the fields of `init`.
+    example = isnothing(ctx.layouts) ? nothing : get(ctx.layouts.values, name, nothing)
+    if example isa NamedTuple
+        for (field, value) in pairs(example)
+            isdefined(record, field) || throw(ArgumentError("the hint for $name has no field $field to describe; fields: $(keys(record))"))
+            _record_layout!(ctx, getfield(record, field), value)
+        end
+    end
+    for port in sources
+        slot = getfield(record, port)
+        value = _pack!(ctx, actual[port])
+        _source_slot(ctx, value)
+        ctx.quantities[ctx.index[slot]] = Quantity(slot, (value,),
+            _pure_kernel(_phase_identity, (:x,), :value, _source_ports(ctx, (:x,), (value,))))
+        push!(ctx.roots, slot)
+        _layout_rule!(only, ctx, (slot,), (value,))
+    end
+    s.records[name] = record
+    Sequence()
+end
+function _phase_record(spec, names, bound)
+    ports = filter(n -> n ∉ bound, unique([spec.have_names; spec.port_order]))
+    NamedTuple{Tuple(ports)}(map(n -> names[_field_id(spec, spec.ports[n])], Tuple(ports)))
+end
+
+# In a state's equations, `b = a` names the same phase point again, while
+# `b = copy(a)` is a phase point that starts each step as a copy of `a`.
+Base.@nospecializeinfer function _kernel_declare!(@nospecialize(fallback), s, name::Symbol, copied::Bool, @nospecialize(value))
+    _holds_record(value) || return fallback()
+    if copied
+        push!(s.prologue, _kernel_store!(s, (_Name(name),), (value,)))
+    else
+        s.records[name] = value
+    end
+    Sequence()
+end
+
+# ---- One slot for copies that always agree -------------------------------
+
+_copies_records(x::CopyFields) = true
+_copies_records(x::Sequence) = any(_copies_records, x.instructions)
+_copies_records(x::Choose) = _copies_records(x.yes) || _copies_records(x.no)
+_copies_records(x::Repeat) = _copies_records(x.body)
+_copies_records(x::While) = _copies_records(x.body) || (!isnothing(x.test) && _copies_records(x.test))
+_copies_records(::MethodInstruction) = false
+
+_each_write(f, ::Materialize) = nothing
+_each_write(f, x::Union{Assign,SetValue}) = f(x.destination)
+_each_write(f, x::Transition) = foreach(f, x.outputs)
+_each_write(f, x::Publish) = foreach(f, x.destinations)
+_each_write(f, ::CopyFields) = nothing
+_each_write(f, x::Supply) = f(x.quantity)
+_each_write(f, x::Sequence) = foreach(i -> _each_write(f, i), x.instructions)
+_each_write(f, x::Choose) = (_each_write(f, x.yes); _each_write(f, x.no))
+_each_write(f, x::Repeat) = (isnothing(x.index) || f(x.index); _each_write(f, x.body))
+_each_write(f, x::While) = (isnothing(x.test) || _each_write(f, x.test); _each_write(f, x.body))
+_each_copy(f, x::CopyFields) = foreach(f, x.destinations, x.sources)
+_each_copy(f, x::Sequence) = foreach(i -> _each_copy(f, i), x.instructions)
+_each_copy(f, x::Choose) = (_each_copy(f, x.yes); _each_copy(f, x.no))
+_each_copy(f, x::Repeat) = _each_copy(f, x.body)
+_each_copy(f, x::While) = (isnothing(x.test) || _each_copy(f, x.test); _each_copy(f, x.body))
+_each_copy(f, ::MethodInstruction) = nothing
+
+_rename(r, x::Materialize) = Materialize(r(x.quantity))
+_rename(r, x::Assign) = Assign(r(x.destination), r(x.source))
+_rename(r, x::Transition) = Transition(map(r, x.outputs), x.kernel, map(r, x.inputs))
+_rename(r, x::Publish) = Publish(map(r, x.destinations), map(r, x.sources))
+_rename(r, x::Supply) = Supply(r(x.quantity), r(x.joint), r(x.second))
+_rename(r, x::SetValue) = SetValue(r(x.destination), x.value)
+_rename(r, x::Sequence) = Sequence(MethodInstruction[_rename(r, i) for i in x.instructions])
+_rename(r, x::Choose) = Choose(r(x.condition), _rename(r, x.yes), _rename(r, x.no))
+_rename(r, x::Repeat) = Repeat(r(x.count), _rename(r, x.body), isnothing(x.index) ? nothing : r(x.index))
+_rename(r, x::While) = While(r(x.condition), _rename(r, x.body), isnothing(x.test) ? nothing : _rename(r, x.test))
+function _rename(r, x::CopyFields)
+    lanes = unique([r(d) => r(n) for (d, n) in zip(x.destinations, x.sources) if r(d) !== r(n)])
+    isempty(lanes) ? Sequence() : CopyFields(Tuple(first.(lanes)), Tuple(last.(lanes)))
+end
+
+# A field that no update writes, such as the inverse mass, has one value in a
+# phase point and all its copies: keep one quantity. Start from the largest
+# classes of quantities that could agree, and take apart each class that does
+# not, until the rest are consistent. Sources agree if only one of them has a
+# value of its own; equations agree if their operands do.
+_is_identity(kernel) = kernel isa PureKernel && kernel.spec === _phase_identity
+function _merge_copies!(ctx, bodies::Vector)
+    isnothing(ctx.layouts) && return bodies, identity
+    any(_copies_records, bodies) || !isempty(ctx.roots) || return bodies, identity
+    separate, copies = Set{Symbol}(), Pair{Symbol,Symbol}[]
+    for body in bodies
+        _each_write(n -> push!(separate, n), body)
+        _each_copy((d, n) -> push!(copies, d => n), body)
+    end
+    # The equation of a root says what it starts from. The other named tuples
+    # and phase points built from unwritten roots are the values they came from.
+    starts = [n => only(_quantity(ctx, n).dependencies) for n in ctx.roots if !isnothing(_quantity(ctx, n).kernel)]
+    identities = filter(p -> _is_identity(_quantity(ctx, first(p)).kernel), starts)
+    packs = [name => ctx.packed[record] for (record, name) in ctx.packs if haskey(ctx.packed, record)]
+    is_pack = Set(first.(packs))
+    projected = Set(setdiff(first.(starts), first.(identities)))
+    parent = Dict{Symbol,Symbol}()
+    find(n) = (p = get(parent, n, n); p === n ? n : (parent[n] = find(p)))
+    is_origin(n) = n in ctx.entries || n in projected
+    is_source(n) = n in is_pack || _is_root(ctx, n)
+    function agree(names)
+        any(is_source, names) && return all(is_source, names) && count(is_origin, names) <= 1
+        head = _quantity(ctx, first(names))
+        all(names) do n
+            q = _quantity(ctx, n)
+            q.kernel === head.kernel && map(find, q.dependencies) == map(find, head.dependencies)
+        end
+    end
+    classes = Dict{Symbol,Vector{Symbol}}()
+    while true
+        count = length(separate)
+        for (n, from) in Iterators.flatten((copies, starts))
+            from in separate && push!(separate, n)
+        end
+        for (name, whole) in packs
+            whole in separate || any(in(separate), _quantity(ctx, name).dependencies) && push!(separate, name)
+        end
+        empty!(parent)
+        for (a, b) in Iterators.flatten((copies, identities, packs))
+            a in separate || b in separate || (parent[find(a)] = find(b))
+        end
+        empty!(classes)
+        for q in ctx.quantities
+            push!(get!(Vector{Symbol}, classes, find(q.name)), q.name)
+        end
+        for names in values(classes)
+            length(names) == 1 || agree(names) || union!(separate, names)
+        end
+        length(separate) == count && break
+    end
+    keep = Dict{Symbol,Symbol}()
+    for names in values(classes)
+        i = findfirst(is_origin, names)
+        for n in names
+            keep[n] = names[something(i, 1)]
+        end
+    end
+    kept(n) = get(keep, n, n)
+    all(kept(q.name) === q.name for q in ctx.quantities) && return bodies, identity
+    quantities = [Quantity(q.name, map(kept, q.dependencies), q.kernel) for q in ctx.quantities if kept(q.name) === q.name]
+    append!(empty!(ctx.quantities), quantities)
+    empty!(ctx.index)
+    for (i, q) in enumerate(ctx.quantities)
+        ctx.index[q.name] = i
+    end
+    seconds = Dict(n => kept(second) for (n, second) in ctx.seconds if kept(n) === n)
+    merge!(empty!(ctx.seconds), seconds)
+    MethodInstruction[_rename(kept, body) for body in bodies], kept
+end
+
+# ---- Evaluate a field before the copy that will need it ------------------
+
+# A copy leaves a field that is not current to be computed later, from the
+# copied sources. If the original computes it anyway, or every path reads one
+# of the two while its value still holds, compute it before the copy, so that
+# both have it. `_before_copies` inserts exactly those reads.
+struct _Demands
+    graph::MethodGraph
+    fixed::Set{Symbol}                    # equations that a value can replace
+    behind::Dict{Symbol,Set{Symbol}}      # what a read of a stale field evaluates
+    after::Dict{Symbol,Set{Symbol}}       # what a write makes stale
+end
+function _demanded(d::_Demands, n)
+    get!(d.behind, n) do
+        q = d.graph.quantities[d.graph.index[n]]
+        out = Set{Symbol}((n,))
+        isnothing(q.kernel) || n in d.fixed || foreach(m -> union!(out, _demanded(d, m)), q.dependencies)
+        out
+    end
+end
+_stale_after(d::_Demands, n) = get!(() -> Set{Symbol}(invalidated_by(d.graph, n)), d.after, n)
+
+# `true`: every path has read one of `held`. `false`: some path has lost them.
+# Otherwise: the names that still hold the value on every path without a read.
+const _Held = Union{Bool,Set{Symbol}}
+_reads(d, held, names) = any(n -> !isdisjoint(_demanded(d, n), held), names)
+function _after_writes(d, held, names)
+    left = Set{Symbol}(h for h in held if h ∉ names && !any(n -> h in _stale_after(d, n), names))
+    isempty(left) ? false : left
+end
+_meet(a::_Held, b::_Held) = a === false || b === false ? false : a === true ? b : b === true ? a :
+    (both = intersect(a, b); isempty(both) ? false : both)
+_step(d, x::Materialize, held) = _reads(d, held, (x.quantity,)) ? true : held
+_step(d, x::Assign, held) = _reads(d, held, (x.source,)) ? true : _after_writes(d, held, (x.destination,))
+_step(d, x::Supply, held) = held
+_step(d, x::SetValue, held) = _after_writes(d, held, (x.destination,))
+_step(d, x::Transition, held) = _reads(d, held, x.inputs) ? true : _after_writes(d, held, x.outputs)
+_step(d, x::Publish, held) = _reads(d, held, x.sources) ? true : _after_writes(d, held, x.destinations)
+function _step(d, x::CopyFields, held)
+    forced = [n for (m, n) in zip(x.destinations, x.sources) if isnothing(d.graph.quantities[d.graph.index[m]].kernel)]
+    _reads(d, held, forced) && return true
+    left = _after_writes(d, held, x.destinations)
+    gained = Set{Symbol}(m for (m, n) in zip(x.destinations, x.sources) if n in held)
+    isempty(gained) ? left : left === false ? gained : union!(left, gained)
+end
+function _step(d, x::Sequence, held)
+    for i in x.instructions
+        held = _step(d, i, held)
+        held isa Bool && return held
+    end
+    held
+end
+function _step(d, x::Choose, held)
+    _reads(d, held, (x.condition,)) && return true
+    _meet(_step(d, x.yes, held), _step(d, x.no, held))
+end
+function _step(d, x::Repeat, held)
+    _reads(d, held, (x.count,)) && return true
+    while true
+        start = isnothing(x.index) ? held : _after_writes(d, held, (x.index,))
+        next = _meet(held, start === false ? false : _step(d, x.body, start))
+        (next isa Bool || next == held) && return next
+        held = next
+    end
+end
+function _step(d, x::While, held)
+    while true
+        tested = isnothing(x.test) ? held : _step(d, x.test, held)
+        tested isa Bool && return tested
+        _reads(d, tested, (x.condition,)) && return true
+        next = _meet(held, _step(d, x.body, tested))
+        next isa Bool && return next === true ? tested : false
+        next == held && return tested
+        held = next
+    end
+end
+
+# Whether some path reads the copied value while it holds.
+_may(d, x::MethodInstruction, held) = _step(d, x, held) === true
+function _may(d, x::Sequence, held)
+    for i in x.instructions
+        _may(d, i, held) && return true
+        held = _possible(d, i, held)
+        isempty(held) && return false
+    end
+    false
+end
+_may(d, x::Choose, held) = _reads(d, held, (x.condition,)) || _may(d, x.yes, held) || _may(d, x.no, held)
+_may(d, x::Repeat, held) = _reads(d, held, (x.count,)) || _may(d, x.body, _possible(d, x, held))
+function _may(d, x::While, held)
+    held = _possible(d, x, held)
+    (!isnothing(x.test) && _may(d, x.test, held)) || _reads(d, held, (x.condition,)) || _may(d, x.body, held)
+end
+# The names that hold the value on some path.
+function _possible(d, x::MethodInstruction, held)
+    next = _step(d, x, held)
+    next === true ? held : next === false ? Set{Symbol}() : next
+end
+_possible(d, x::Sequence, held) = foldl((h, i) -> isempty(h) ? h : _possible(d, i, h), x.instructions; init=held)
+_possible(d, x::Choose, held) = union(_possible(d, x.yes, held), _possible(d, x.no, held))
+function _possible(d, x::Union{Repeat,While}, held)
+    while true
+        next = union(held, _possible(d, x.body, held))
+        x isa While && !isnothing(x.test) && union!(next, _possible(d, x.test, next))
+        next == held && return held
+        held = next
+    end
+end
+
+# `rest(held)` is what the instructions after `x` do with a value, for `_step`,
+# and `later(held)` the same for `_may`.
+function _before_copies(d, x::CopyFields, rest, later)
+    early = Symbol[]
+    for (m, n) in zip(x.destinations, x.sources)
+        isnothing(d.graph.quantities[d.graph.index[n]].kernel) && continue
+        held = Set{Symbol}((m, n))
+        rest(held) === true && later(Set{Symbol}((m,))) && push!(early, n)
+    end
+    isempty(early) ? x : Sequence(Materialize.(early)..., x)
+end
+function _before_copies(d, x::Sequence, rest, later)
+    out = MethodInstruction[]
+    for (i, instruction) in enumerate(x.instructions)
+        tail = Sequence(x.instructions[i+1:end])
+        push!(out, _before_copies(d, instruction,
+            held -> (next = _step(d, tail, held); next isa Bool ? next : rest(next)),
+            held -> _may(d, tail, held) || later(_possible(d, tail, held))))
+    end
+    Sequence(out)
+end
+_before_copies(d, x::Choose, rest, later) =
+    Choose(x.condition, _before_copies(d, x.yes, rest, later), _before_copies(d, x.no, rest, later))
+# After one iteration comes another, or what follows the loop.
+function _around(d, x, rest, later)
+    again(held) = (next = _step(d, x, held); next isa Bool ? next : rest(next))
+    again, held -> _may(d, x, held) || later(_possible(d, x, held))
+end
+function _before_copies(d, x::Repeat, rest, later)
+    _copies_records(x) || return x
+    Repeat(x.count, _before_copies(d, x.body, _around(d, x, rest, later)...), x.index)
+end
+function _before_copies(d, x::While, rest, later)
+    _copies_records(x) || return x
+    again, after = _around(d, x, rest, later)
+    body = _before_copies(d, x.body, again, after)
+    isnothing(x.test) && return While(x.condition, body)
+    tested(held) = _reads(d, held, (x.condition,)) ? true :
+        (next = _step(d, x.body, held); _meet(rest(held) , next isa Bool ? next : again(next)))
+    test = _before_copies(d, x.test, tested,
+        held -> _reads(d, held, (x.condition,)) || later(held) || _may(d, x.body, held) || after(_possible(d, x.body, held)))
+    While(x.condition, body, test)
+end
+_before_copies(d, x::MethodInstruction, rest, later) = x
+
+# A field that the caller supplies or an update writes may hold that value
+# without its equation. So may the field of a copy.
+function _Demands(method::MethodSpec, inputs)
+    fixed = Set{Symbol}(inputs)
+    _each_write(n -> push!(fixed, n), method.body)
+    copies = Pair{Symbol,Symbol}[]
+    _each_copy((d, n) -> push!(copies, d => n), method.body)
+    count = 0
+    while count != length(fixed)
+        count = length(fixed)
+        foreach(((d, n),) -> n in fixed && push!(fixed, d), copies)
+    end
+    _Demands(method.graph, fixed, Dict{Symbol,Set{Symbol}}(), Dict{Symbol,Set{Symbol}}())
+end
+
+function _before_copies(method::MethodSpec, inputs, outputs)
+    _copies_records(method.body) || return method
+    graph = method.graph
+    d = _Demands(method, inputs)
+    body = _before_copies(d, method.body, held -> _reads(d, held, outputs), held -> _reads(d, held, outputs))
+    MethodSpec(graph, body)
+end
+
+# ---- Choose between two producers of a field -----------------------------
+
+# A read of a stale field evaluates the joint result by default, because its
+# other parts come with it. If a path from here overwrites the inputs before
+# any of those parts is read, as at a trial position of an implicit solver,
+# the field alone is enough: take it from its second producer.
+function _choose_producers(method::MethodSpec, inputs, outputs)
+    graph = method.graph
+    isempty(graph.seconds) && return method
+    d = _Demands(method, inputs)
+    fields = map(sort!(collect(graph.seconds); by=p -> graph.index[first(p)])) do (n, second)
+        joint = only(dependencies(graph, n))
+        parts = Set{Symbol}(graph.quantities[i].name for i in graph.dependents[graph.index[joint]])
+        (; n, joint, second, parts=delete!(parts, n))
+    end
+    filter!(f -> f.n ∉ d.fixed, fields)
+    # What to supply before `x`, which continues with `rest`.
+    function supplies(x, names, rest)
+        MethodInstruction[Supply(f.n, f.joint, f.second) for f in fields
+            if any(n -> f.n in _demanded(d, n), names) &&
+                (next = _step(d, x, copy(f.parts)); next isa Set ? rest(next) : next) === false]
+    end
+    # Unlike a copy, a value that is still held at the end is not lost.
+    finish(held) = _reads(d, held, outputs) ? true : held
+    body = _supply(d, method.body, finish, supplies)
+    MethodSpec(graph, body)
+end
+_then(d, x, rest) = held -> (next = _step(d, x, held); next isa Bool ? next : rest(next))
+_read_names(x::Materialize) = (x.quantity,)
+_read_names(x::Assign) = (x.source,)
+_read_names(x::Transition) = x.inputs
+_read_names(x::Publish) = x.sources
+_read_names(x::Choose) = (x.condition,)
+_read_names(x::Repeat) = (x.count,)
+_read_names(::MethodInstruction) = ()
+function _supply(d, x::MethodInstruction, rest, supplies)
+    before = supplies(x, _read_names(x), rest)
+    isempty(before) ? x : Sequence(before..., x)
+end
+function _supply(d, x::Sequence, rest, supplies)
+    Sequence(MethodInstruction[_supply(d, step, _then(d, Sequence(x.instructions[i+1:end]), rest), supplies)
+        for (i, step) in enumerate(x.instructions)])
+end
+function _supply(d, x::Choose, rest, supplies)
+    before = supplies(x, _read_names(x), rest)
+    choice = Choose(x.condition, _supply(d, x.yes, rest, supplies), _supply(d, x.no, rest, supplies))
+    isempty(before) ? choice : Sequence(before..., choice)
+end
+function _supply(d, x::Repeat, rest, supplies)
+    before = supplies(x, _read_names(x), rest)
+    loop = Repeat(x.count, _supply(d, x.body, _then(d, x, rest), supplies), x.index)
+    isempty(before) ? loop : Sequence(before..., loop)
+end
+function _supply(d, x::While, rest, supplies)
+    again = _then(d, x, rest)
+    leave_or_run = Choose(x.condition, x.body, Sequence())
+    # After the condition: out of the loop, or the body and then the loop again.
+    decided(held) = _reads(d, held, (x.condition,)) ? true :
+        (next = _step(d, x.body, held); _meet(rest(held), next isa Bool ? next : again(next)))
+    before = supplies(leave_or_run, (x.condition,), rest)
+    test = isnothing(x.test) ? Sequence() : _supply(d, x.test, decided, supplies)
+    isempty(before) || (test = Sequence(test, before...))
+    While(x.condition, _supply(d, x.body, again, supplies), isnothing(x.test) && isempty(before) ? nothing : test)
+end

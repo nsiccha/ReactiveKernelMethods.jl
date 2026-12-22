@@ -13,7 +13,7 @@ _value_flow(g, x::ResolvedCompute, _) = _ValueFlow(dependencies(g, x.quantity), 
 _value_flow(g, x::ResolvedCall, _) = _ValueFlow(x.inputs, x.outputs)
 _value_flow(g, x::ResolvedPublish, _) = _ValueFlow(x.sources, x.destinations)
 _value_flow(g, x::ResolvedConst, _) = _ValueFlow((), (x.destination,))
-_value_flow(g, x::ResolvedPlaceholder, _) = _ValueFlow((), (x.destination,))
+_value_flow(g, x::ResolvedPlaceholder, _) = _ValueFlow(isnothing(x.like) ? () : (x.like,), (x.destination,))
 
 function _append_flow!(flow, part)
     union!(flow.uses, setdiff(part.uses, flow.defines))
@@ -73,7 +73,7 @@ end
 function _is_dead_literal_compute(g, x::ResolvedCompute, live)
     x.quantity in live && return false
     q = g.quantities[g.index[x.quantity]]
-    q.kernel isa PureKernel && isempty(q.dependencies) || return false
+    q.kernel isa PureKernel || return false
     recipes = q.kernel.spec.graph.recipes
     length(recipes) == 1 && only(recipes).source isa Union{Bool,Number}
 end

@@ -21,10 +21,6 @@ function _field_recipe(recipe)
     PureKernel(spec; have, want=length(want) == 1 ? only(want) : want)
 end
 
-@kernel _phase_identity(x) = begin
-    value = x
-end
-
 function _field_layout(recipe, args)
     env = Dict{Symbol,Any}(v.name => a for (v,a) in zip(recipe.inputs, args))
     author = hasproperty(recipe.op, :mod) ? recipe.op.mod : parentmodule(typeof(recipe.op))
@@ -62,13 +58,15 @@ end
 # without evaluating the callable. An opaque equation can still take a hint.
 Base.@nospecializeinfer function _bound_field_layout!(ctx, dest, deps, @nospecialize(kernel::PureKernel))
     isnothing(ctx.layouts) && return
-    haskey(ctx.layouts.values, dest) && return
+    outputs = _source_names(ctx, dest)
+    all(n -> haskey(ctx.layouts.values, n), outputs) && return
     wants = kernel.want isa Symbol ? (kernel.want,) : kernel.want
+    dest isa Symbol || length(outputs) == length(wants) || return
     wants isa Tuple && all(n -> n isa Symbol, wants) || return
     spec = getfield(kernel, :spec)
     plan = ReactiveKernels.plan(spec; have=kernel.have, want=wants)
     _layout_rule!(_CutLayout(getfield(spec,:graph), getfield(spec,:ports), plan,
-        _julia_names(wants), kernel.want isa Symbol), ctx, (dest,), deps)
+        _julia_names(wants), kernel.want isa Symbol), ctx, outputs, deps)
 end
 
 function _phase_names(spec)
@@ -126,14 +124,33 @@ function _attach_field_call!(ctx, recipe, inputs, dest, @nospecialize(bindings::
         NamedTuple{(scope,)}((env,)))
 end
 
+# The `i`th value of a joint result. With a literal index, both emitters write
+# `x[i]` in place.
+const _TUPLE_PARTS = Any[]
+for i in 1:8
+    @eval let
+        @kernel part(x) = begin
+            result = x[$i]
+        end
+        push!(_TUPLE_PARTS, part)
+    end
+end
+function _tuple_part(i)
+    i <= length(_TUPLE_PARTS) && return PureKernel(_TUPLE_PARTS[i]; have=(:x,), want=:result)
+    @kernel part(x) = begin
+        result = x[i]
+    end
+    PureKernel(part; have=(:x,), want=:result)
+end
+
 function _attach_kernel!(ctx, @nospecialize(spec::ReactiveKernels.KernelSpec), @nospecialize(bindings::NamedTuple);
-        requested=getfield(spec,:port_order), names=_phase_names(spec))
+        requested=getfield(spec,:port_order), names=_phase_names(spec), prefix=nothing, absent=Symbol[])
     graph, ports, order = getfield(spec,:graph), getfield(spec,:ports), getfield(spec,:port_order)
-    have = [ports[n] for n in getfield(spec,:have_names)]
+    have = [ports[n] for n in getfield(spec,:have_names) if n ∉ absent]
     want = [ports[n] for n in order if n in requested]
     plan = ReactiveKernels.plan(graph; have, want)
     id(v) = ReactiveKernels.canon_id(graph, v.id)
-    field(v) = get(names, id(v), v.name)
+    field(v) = get(names, id(v), isnothing(prefix) ? v.name : Symbol(prefix, :_, v.name))
     for recipe in plan.recipes
         inputs = map(field, recipe.inputs)
         outputs = map(field, recipe.outputs)
@@ -159,14 +176,35 @@ function _attach_kernel!(ctx, @nospecialize(spec::ReactiveKernels.KernelSpec), @
             _layout_rule!(_layout_tuple, ctx, (dest,), outputs)
             for (i,v) in enumerate(recipe.outputs)
                 get(plan.producer, id(v), nothing) === recipe || continue
-                @kernel projection(x) = begin
-                    result = x[i]
-                end
-                _source_recipe(ctx, true, field(v), PureKernel(projection; have=(:x,), want=:result), (dest,))
+                _source_recipe(ctx, true, field(v), _tuple_part(i), (dest,))
                 _layout_rule!(xs -> only(xs)[i], ctx, (field(v),), (dest,))
             end
         end
     end
+    # An `@recipe` declares a second producer of a field. The plan reads the
+    # field from a joint result; a read that needs no other part of it can take
+    # the second producer instead (`_choose_producers`).
+    for recipe in graph.recipes
+        (length(recipe.outputs) != 1 || any(r -> r === recipe, plan.recipes)) && continue
+        v = only(recipe.outputs)
+        producer = get(plan.producer, id(v), nothing)
+        (isnothing(producer) || producer === recipe || length(producer.outputs) == 1) && continue
+        inputs = map(field, recipe.inputs)
+        any(in(absent), inputs) && continue
+        portcall = applicable(ReactiveKernels.kernel_sourceop_form, recipe.op) &&
+            ReactiveKernels.kernel_sourceop_form(recipe.op) === :portcall
+        all(n -> _declared(ctx, n), portcall ? Base.tail(Tuple(inputs)) : inputs) || continue
+        portcall && !isdefined(bindings, first(inputs)) && continue
+        second = _free_slot(ctx, Symbol("#second_", field(v)))
+        if portcall
+            _attach_field_call!(ctx, recipe, inputs, second, bindings)
+        else
+            _source_recipe(ctx, true, second, _field_recipe(recipe), Tuple(inputs))
+        end
+        _layout_rule!(only, ctx, (second,), (field(v),))
+        ctx.seconds[field(v)] = second
+    end
+    isnothing(prefix) || return
     for name in order
         name in requested || continue
         canonical = field(ports[name])
@@ -186,9 +224,11 @@ _read_fields!(out, x::Assign) = push!(out, x.source)
 _read_fields!(out, x::Publish) = union!(out, x.sources)
 _read_fields!(out, x::Transition) = union!(out, x.inputs)
 _read_fields!(out, ::SetValue) = nothing
+_read_fields!(out, ::Union{CopyFields,Supply}) = nothing
 _read_fields!(out, x::Sequence) = foreach(i -> _read_fields!(out,i), x.instructions)
 function _read_fields!(out, x::Union{Repeat,While})
     push!(out, x isa Repeat ? x.count : x.condition)
+    x isa While && !isnothing(x.test) && _read_fields!(out, x.test)
     _read_fields!(out, x.body)
 end
 function _read_fields!(out, x::Choose)
@@ -206,7 +246,16 @@ function _requested_fields(update!, fields, inputs, groups, bindings, outputs)
     for quantity in method.graph.quantities
         union!(requested, quantity.dependencies)
     end
-    requested
+    # A field read from a copy is a field of the original.
+    copies = Pair{Symbol,Symbol}[]
+    _each_copy((d, n) -> push!(copies, d => n), method.body)
+    while true
+        count = length(requested)
+        for (d, n) in copies
+            d in requested && push!(requested, n)
+        end
+        length(requested) == count && return requested
+    end
 end
 
 """
@@ -244,18 +293,52 @@ For a dense real SPD matrix, a published Cholesky factor is a
 """
 function compile_state_transition(state::ReactiveKernels.KernelSpec, update!::_KernelRoutine,
         inputs::NamedTuple; outputs=Tuple(state.want_names), bindings=(;), hints=(;), cache_mode=:auto)
+    selected = outputs isa Symbol ? (outputs,) : Tuple(outputs)
+    method, prototypes, slots = _update_method(state, update!, inputs, selected; bindings, hints)
+    _sampler_transition(method, prototypes, keys(inputs), slots; names=selected, cache_mode)
+end
+
+# The inputs that only an alternative (`@recipe`) producer reads. Without
+# them, the phase point has its other producer.
+function _alternative_inputs(spec)
+    graph = getfield(spec, :graph)
+    id(v) = ReactiveKernels.canon_id(graph, v.id)
+    alternative(r) = all(r.outputs) do v
+        any(o -> o !== r && any(w -> id(w) == id(v), o.outputs), graph.recipes)
+    end
+    filter(spec.have_names) do n
+        input = _field_id(spec, spec.ports[n])
+        readers = [r for r in graph.recipes if any(v -> id(v) == input, r.inputs)]
+        !isempty(readers) && all(alternative, readers)
+    end
+end
+
+# A phase-point input without a value must be written before it is read.
+function _check_supplied(ctx, body, missed, inputs, outputs)
+    isempty(missed) && return
+    method = MethodSpec(MethodGraph(ctx.quantities; implicit=ctx.predicates, ctx.seconds), body)
+    d = _Demands(method, inputs)
+    for n in missed
+        held = Set{Symbol}((n,))
+        _may(d, body, held) || _reads(d, _possible(d, body, held), outputs) || continue
+        throw(ArgumentError("missing phase-point input $n; the update reads it before writing it"))
+    end
+end
+
+# The method of an update on one phase point, with its exemplars and the
+# quantities that hold the selected outputs.
+function _update_method(state, update!, inputs, selected; bindings, hints)
     isempty(update!.positional) && throw(ArgumentError("the first update argument must be the phase point"))
     isempty(intersect(keys(inputs),keys(bindings))) || throw(ArgumentError("bind callable fields separately from numeric inputs"))
-    for name in state.have_names
-        haskey(inputs,name) || haskey(bindings,name) || throw(ArgumentError("missing phase-point input $name"))
-    end
+    absent = filter(n -> !haskey(inputs,n) && !haskey(bindings,n), collect(Symbol,state.have_names))
+    missed = setdiff(absent, _alternative_inputs(state))
     for name in (Base.tail(update!.positional)..., update!.keywords...)
-        haskey(inputs,name) || throw(ArgumentError("missing update argument $name"))
+        haskey(inputs,name) || haskey(bindings,name) || haskey(update!.defaults,name) ||
+            throw(ArgumentError("missing update argument $name"))
     end
     names = _phase_names(state)
     fields = (; (n => names[_field_id(state,state.ports[n])] for n in state.port_order)...)
     group = NamedTuple{(first(update!.positional),)}((fields,))
-    selected = outputs isa Symbol ? (outputs,) : Tuple(outputs)
     all(n -> n isa Symbol,selected) && allunique(selected) ||
         throw(ArgumentError("outputs must select distinct names"))
     arguments = (Base.tail(update!.positional)..., update!.keywords...)
@@ -270,15 +353,21 @@ function compile_state_transition(state::ReactiveKernels.KernelSpec, update!::_K
     kernels = (; (name => _sampler_binding(name,f) for (name,f) in pairs(bindings))...)
     requested = _requested_fields(update!, fields, inputs, group, kernels, filter(n -> n ∉ update!.returns,selected))
     ctx = MethodSource(; inputs, hints)
-    _attach_kernel!(ctx, state, kernels; requested, names)
-    method, results = _kernel_entry(ctx, update!; bindings=kernels, groups=group)
-    slots = map(n -> get(results,n,n), selected)
-    _sampler_transition(method, method_prototypes(ctx), keys(inputs), slots; names=selected, cache_mode)
+    _attach_kernel!(ctx, state, kernels; requested, names, absent=setdiff(absent, missed))
+    fields_read = filter(n -> n ∉ update!.returns && haskey(fields, n), selected)
+    method, results = _kernel_entry(ctx, update!; bindings=kernels, groups=group,
+        check=body -> _check_supplied(ctx, body, missed, keys(inputs), map(n -> fields[n], fields_read)))
+    method, method_prototypes(ctx), map(n -> get(results,n,n), selected)
 end
 
 function compile_state_transition(state::_KernelState, update::Symbol, inputs::NamedTuple;
         outputs, bindings=(;), hints=(;), constants=(;), cache_mode=:auto)
-    available = union(keys(inputs),keys(bindings),keys(constants))
+    phases = NamedTuple{filter(n -> inputs[n] isa ReactiveKernels.KernelSpec,keys(inputs))}(inputs)
+    inputs = Base.structdiff(inputs,phases)
+    for (name,spec) in pairs(phases), n in spec.have_names
+        haskey(inputs,n) || haskey(bindings,n) || throw(ArgumentError("missing input $n of the phase point $name"))
+    end
+    available = union(keys(inputs),keys(bindings),keys(constants),keys(state.defaults),keys(phases))
     for n in state.inputs
         n in available || throw(ArgumentError("missing state input $n"))
     end
@@ -289,7 +378,9 @@ function compile_state_transition(state::_KernelState, update::Symbol, inputs::N
     isempty(intersect(keys(bindings),keys(constants))) || throw(ArgumentError("a name has both a binding and a constant"))
     ctx = MethodSource(; inputs, hints)
     kernels = (; (name => _sampler_binding(name,f) for (name,f) in pairs(bindings))...)
-    method = kernel_method(ctx, state, update; bindings=kernels, constants)
+    (body,), records = _kernel_bodies(ctx, (state,), (update,), kernels, constants, (;); phases)
+    method = MethodSpec(method_graph(ctx), body)
     selected = outputs isa Symbol ? (outputs,) : Tuple(outputs)
-    _sampler_transition(method, method_prototypes(ctx), keys(inputs), selected; cache_mode)
+    slots = map(n -> get(records,n,n), selected)
+    _sampler_transition(method, method_prototypes(ctx), keys(inputs), slots; names=selected, cache_mode)
 end

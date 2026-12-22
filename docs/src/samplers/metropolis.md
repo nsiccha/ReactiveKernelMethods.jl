@@ -8,25 +8,24 @@ A symmetric random walk proposes ``q'=q+s\xi``. The change in log density gives 
 
 ## From proposal to acceptance
 
-Add scaled noise to the current position and evaluate the log density at the candidate. The log Hastings correction is zero for this symmetric proposal. Clamp the log ratio at zero, then compare it with the log of the uniform draw. A successful proposal publishes its position and cached log density together.
+Add scaled noise to the current position and evaluate the log density at the proposal. The log Hastings correction is zero for this symmetric proposal. Clamp the log ratio at zero, then compare it with the log of the uniform draw. An accepted proposal `y` is copied to the chain's point `x`, with its log density.
 
 ```@eval kernels
 comparison("Evaluate and accept a random-walk proposal";
     source = [
-        excerpt("src/metropolis.jl"; from=r"^\s*candidate = position", to=r"^\s*log_hastings = zero"),
-        excerpt("src/metropolis.jl"; from=r"^\s*proposed_logdensity = density"),
-        excerpt("src/metropolis.jl"; from=r"^\s*if supported$", to=r"^\s*accepted = log\(uniform\)"),
+        excerpt("src/metropolis.jl"; from=r"^@kernel random_walk", to=r"^end$"),
+        excerpt("src/metropolis.jl"; from=r"^@kernel metropolis!", to=r"^end$", limit=12),
         "Complete Metropolis–Hastings method and constructor" => "src/metropolis.jl",
     ],
     julia = [
         excerpt("generated/samplers/julia/metropolis.jl";
-            from=r"^\s*candidate = ", to=r"^\s*accepted = log\(uniform\)"),
+            from=r"^\s*y_position = ", to=r"^\s*accepted = log\(uniform\)"),
         "Complete generated Julia transition" => "generated/samplers/julia/metropolis.jl",
     ],
     jax = [
         excerpt("generated/samplers/jax/metropolis.py";
             from=r"^\s*position_array = jnp.asarray\(position\)",
-            to=r"^\s*accepted\w* = .*jnp.log\(uniform\)"),
+            to=r"^\s*accepted = _kernel_accepted\(uniform"),
         "Complete generated JAX module" => "generated/samplers/jax/metropolis.py",
     ])
 ```

@@ -19,53 +19,52 @@ def bind(**bindings):
             raise ValueError('momentum must be a vector matching position')
         if jnp.ndim(position) != 1 or jnp.shape(gradient) != jnp.shape(position):
             raise ValueError('gradient must be a vector matching position')
-        (initial_position, initial_logdensity, initial_gradient) = (position, logdensity, gradient)
         inverse_mass_array = jnp.asarray(inverse_mass)
         momentum_array = jnp.asarray(momentum)
-        drift_velocity = inverse_mass_array * momentum_array
-        energy = jnp.asarray(jnp.vdot(momentum_array, drift_velocity) / 2 - logdensity, dtype=jnp.float64)
-        initial_energy = energy
+        velocity = inverse_mass_array * momentum_array
+        energy = jnp.asarray(jnp.vdot(momentum_array, velocity) / 2 - logdensity, dtype=jnp.float64)
+        (z0_position, z0_logdensity, z0_gradient, z0_energy) = (position, logdensity, gradient, energy)
         count_n_steps = _repeat_count(n_steps)
         def with_n_steps():
             gradient_array = jnp.asarray(gradient)
             momentum_2 = momentum_array + step_size / 2 * gradient_array
-            drift_velocity_2 = inverse_mass_array * momentum_2
+            velocity_2 = inverse_mass_array * momentum_2
             position_array = jnp.asarray(position)
-            position_2 = position_array + step_size * drift_velocity_2
-            eval = callbacks.value_and_gradient(position_2, control)
-            gradient_2 = _kernel_gradient(_record_input(eval, ((0, None), (1, None))))
+            position_2 = position_array + step_size * velocity_2
+            joint10 = callbacks.value_and_gradient(position_2, control)
+            gradient_2 = _kernel_gradient(_record_input(joint10, ((0, None), (1, None))))
             gradient_2_array = jnp.asarray(gradient_2)
             momentum_2 = momentum_2 + step_size / 2 * gradient_2_array
             def repeat_n_steps(iteration, carry):
-                (position, momentum, gradient, eval) = carry
+                (position, momentum, gradient, joint10) = carry
                 momentum_array_2 = jnp.asarray(momentum)
                 gradient_array_2 = jnp.asarray(gradient)
                 momentum = momentum_array_2 + step_size / 2 * gradient_array_2
-                drift_velocity_3 = inverse_mass_array * momentum
+                velocity_3 = inverse_mass_array * momentum
                 position_array_2 = jnp.asarray(position)
-                position = position_array_2 + step_size * drift_velocity_3
-                eval = callbacks.value_and_gradient(position, control)
-                gradient = _kernel_gradient(_record_input(eval, ((0, None), (1, None))))
+                position = position_array_2 + step_size * velocity_3
+                joint10 = callbacks.value_and_gradient(position, control)
+                gradient = _kernel_gradient(_record_input(joint10, ((0, None), (1, None))))
                 gradient_array_3 = jnp.asarray(gradient)
                 momentum = momentum + step_size / 2 * gradient_array_3
-                return (position, momentum, gradient, eval)
-            (position_2, momentum_2, gradient_2, eval) = jax.lax.fori_loop(jnp.ones_like(count_n_steps), count_n_steps, repeat_n_steps, (position_2, momentum_2, gradient_2, eval))
+                return (position, momentum, gradient, joint10)
+            (position_2, momentum_2, gradient_2, joint10) = jax.lax.fori_loop(jnp.ones_like(count_n_steps), count_n_steps, repeat_n_steps, (position_2, momentum_2, gradient_2, joint10))
             momentum_2_array = jnp.asarray(momentum_2)
-            drift_velocity_2 = inverse_mass_array * momentum_2_array
-            logdensity_2 = _kernel_logdensity(_record_input(eval, ((0, None), (1, None))))
-            energy_2 = jnp.asarray(jnp.vdot(momentum_2_array, drift_velocity_2) / 2 - logdensity_2, dtype=jnp.float64)
-            energy_error = jnp.asarray(energy_2 - initial_energy, dtype=jnp.float64)
+            velocity_2 = inverse_mass_array * momentum_2_array
+            logdensity_2 = _kernel_logdensity(_record_input(joint10, ((0, None), (1, None))))
+            energy_2 = jnp.asarray(jnp.vdot(momentum_2_array, velocity_2) / 2 - logdensity_2, dtype=jnp.float64)
+            energy_error = jnp.asarray(energy_2 - z0_energy, dtype=jnp.float64)
             return (position_2, logdensity_2, gradient_2, energy_error)
         def without_n_steps():
-            energy_error = jnp.asarray(energy - initial_energy, dtype=jnp.float64)
+            energy_error = jnp.asarray(energy - z0_energy, dtype=jnp.float64)
             return (position, logdensity, gradient, energy_error)
         (position, logdensity, gradient, energy_error) = jax.lax.cond(count_n_steps > 0, with_n_steps, without_n_steps)
         log_acceptance = jnp.asarray(jnp.where(jnp.isfinite(energy_error), jnp.minimum(jnp.zeros_like(energy_error), -energy_error), -jnp.inf), dtype=jnp.float64)
-        accepted = jnp.asarray(jnp.log(uniform) < log_acceptance, dtype=jnp.bool_)
+        accepted = _kernel_accepted(uniform, log_acceptance)
         def when_accepted():
             return (position, logdensity, gradient)
         def unless_accepted():
-            (position_3, logdensity_3, gradient_3) = (initial_position, initial_logdensity, initial_gradient)
+            (position_3, logdensity_3, gradient_3) = (z0_position, z0_logdensity, z0_gradient)
             return (position_3, logdensity_3, gradient_3)
         (position, logdensity, gradient) = jax.lax.cond(_boolean(accepted), when_accepted, unless_accepted)
         return (position, logdensity, gradient, accepted, log_acceptance, energy_error)
@@ -129,11 +128,11 @@ def bind(**bindings):
         jax.config.update("jax_enable_x64", True)
 
 
-        def kernel(eval: Any) -> jax.Array:
-            """Compute `gradient` from the inputs."""
-            eval = (eval[0], jnp.asarray(eval[1]))
-            gradient = eval[1]
-            return jnp.asarray(gradient)
+        def kernel(x: Any) -> jax.Array:
+            """Compute `result` from the inputs."""
+            x = (x[0], jnp.asarray(x[1]))
+            result = x[1]
+            return jnp.asarray(result)
 
         return kernel
 
@@ -152,15 +151,64 @@ def bind(**bindings):
         jax.config.update("jax_enable_x64", True)
 
 
-        def kernel(eval: Any) -> jax.Array:
-            """Compute `logdensity` from the inputs."""
-            eval = (eval[0], jnp.asarray(eval[1]))
-            logdensity = eval[0]
-            return jnp.asarray(logdensity, dtype=jnp.float64)
+        def kernel(x: Any) -> jax.Array:
+            """Compute `result` from the inputs."""
+            x = (x[0], jnp.asarray(x[1]))
+            result = x[0]
+            return jnp.asarray(result, dtype=jnp.float64)
 
         return kernel
 
     _kernel_logdensity = _build_kernel_logdensity()
+
+    def _build_kernel_accepted():
+        """Generated by ReactiveKernels.jax_source; do not edit."""
+        import numpy as np
+        import scipy.special as ssp
+        from typing import Any
+
+        import jax
+        import jax.numpy as jnp
+        import jax.scipy.linalg
+        import jax.scipy.special as jsp
+        from jax.typing import ArrayLike
+
+        jax.config.update("jax_enable_x64", True)
+
+
+        def _rk_check(valid: ArrayLike, message: str) -> None:
+            # ReactiveKernels._runtime_check: raises when the program runs on values
+            # that fail the check.
+            def check(v):
+                import numpy as np
+                if not np.all(v):
+                    raise ValueError(message)
+            # A plate checks all active lanes together. Re-entering checked
+            # batches outer vmap axes too; an empty axis executes no checks.
+            @jax.custom_batching.custom_vmap
+            def checked(v):
+                # Keep a successful check on the device, including inside scans.
+                jax.lax.cond(jnp.all(v), lambda: None, lambda: jax.debug.callback(check, v))
+                return ()
+            @checked.def_vmap
+            def checked_batch(axis_size, in_batched, v):
+                if axis_size:
+                    checked(jnp.all(v))
+                return (), ()
+            # Indexed reads may batch this call: every lane shares its failure guard.
+            checked_batch._rk_checks_all_lanes = True
+            checked(valid)
+
+
+        def kernel(uniform: ArrayLike, log_acceptance: ArrayLike) -> jax.Array:
+            """Compute `accepted` from the inputs."""
+            _rk_check(jnp.all(jnp.logical_not(uniform < 0)), "DomainError: log of a negative real value")
+            accepted = jnp.log(uniform) < log_acceptance
+            return jnp.asarray(accepted, dtype=jnp.bool_)
+
+        return kernel
+
+    _kernel_accepted = _build_kernel_accepted()
 
 
     return SimpleNamespace(transition=transition, INPUTS=INPUTS, OUTPUTS=OUTPUTS)

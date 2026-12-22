@@ -1,32 +1,27 @@
-@kernel _metropolis_state(position, noise, scale, uniform, control; density, proposal, support) = begin
+@kernel density_point(position, control, density) = begin
     logdensity = density(position, control)
-    if random_walk
-        candidate = position .+ scale .* noise
-        log_hastings = zero(scale)
-    else
-        proposal_result = proposal(position, noise, scale, control)
-        candidate = proposal_result[1]
-        log_hastings = proposal_result[2]
-    end
-    if guarded
-        supported = support(candidate, control)
-    else
-        supported = true
-    end
-    proposed_logdensity = density(candidate, control)
+end
 
-    step!() = begin
-        accepted = false
-        log_acceptance = oftype(scale, -Inf)
-        if supported
-            log_ratio = proposed_logdensity - logdensity + log_hastings
-            log_acceptance = ifelse(isnan(log_ratio), oftype(log_ratio, -Inf), min(zero(log_ratio), log_ratio))
-            accepted = log(uniform) < log_acceptance
-            if accepted
-                position, logdensity = candidate, proposed_logdensity
-            end
-        end
+# A proposal returns y and log q(x | y) - log q(y | x).
+@kernel random_walk(x, noise, scale, control) = begin
+    y = x .+ scale .* noise
+    log_hastings = zero(scale)
+end
+@kernel everywhere(x, control) = begin
+    supported = true
+end
+
+@kernel metropolis!(x; noise, scale, uniform, propose, in_support) = begin
+    y = copy(x)
+    y.position, log_hastings = propose(x.position, noise, scale, x.control)
+    accepted, log_acceptance = false, oftype(scale, -Inf)
+    if in_support(y.position, y.control)
+        log_ratio = y.logdensity - x.logdensity + log_hastings
+        log_acceptance = ifelse(isnan(log_ratio), oftype(log_ratio, -Inf), min(zero(log_ratio), log_ratio))
+        accepted = log(uniform) < log_acceptance
     end
+    accepted && copy!(x, y)
+    return accepted, log_acceptance
 end
 
 """
@@ -54,17 +49,12 @@ function metropolis_hastings(logdensity; position::AbstractVector{T}, noise=noth
     step = T(scale)
     isfinite(step) && step >= 0 || throw(ArgumentError("proposal scale must be finite and nonnegative"))
     q = Vector{T}(position)
-    z = zero(T)
     entry = (; position=q, draws..., scale=step, control)
     isnothing(cached_logdensity) || (entry = (; entry..., logdensity=T(cached_logdensity)))
-    # Only foreign call results need shape contracts.
-    hints = (; logdensity=z, proposed_logdensity=z)
-    isnothing(proposal) || (hints = (; hints..., proposal_result=(q,z)))
-    isnothing(in_support) || (hints = (; hints..., supported=false))
     bindings = (; density=_sampler_binding(:logdensity, logdensity),
-        proposal=isnothing(proposal) ? nothing : _sampler_binding(:proposal, proposal),
-        support=isnothing(in_support) ? nothing : _sampler_binding(:in_support, in_support))
-    constants = (; random_walk=isnothing(proposal), guarded=!isnothing(in_support))
+        propose=_sampler_binding(:proposal, something(proposal, random_walk)),
+        in_support=_sampler_binding(:in_support, something(in_support, everywhere)))
     outputs = (:position, :logdensity, :accepted, :log_acceptance)
-    _standard_transition(_metropolis_state, entry, outputs; hints, bindings, constants, random_inputs)
+    _standard_transition(density_point, metropolis!, entry, outputs;
+        hints=(; logdensity=zero(T), propose=(q, zero(T))), bindings, random_inputs)
 end

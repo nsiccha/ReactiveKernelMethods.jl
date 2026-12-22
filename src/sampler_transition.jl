@@ -98,7 +98,7 @@ resolved_kernel(s::SamplerTransition; kwargs...) = resolved_kernel(s.program,s.p
 cpp_source(s::SamplerTransition; kwargs...) = cpp_source(s.program,s.prototypes; _sampler_emission(s; kwargs...)...)
 cpp_header(s::SamplerTransition; kwargs...) = cpp_header(s.program,s.prototypes; _sampler_emission(s; kwargs...)...)
 
-_sampler_binding(name, @nospecialize(f::_MethodKernel)) = f
+_sampler_binding(name, @nospecialize(f::Union{_MethodKernel,_KernelRoutine})) = f
 function _sampler_binding(name, spec::ReactiveKernels.KernelSpec)
     outputs = Tuple(spec.want_names)
     want = length(outputs) == 1 ? only(outputs) : outputs
@@ -108,8 +108,10 @@ _sampler_binding(name, f) = BlackBoxKernel(name; native=NativeBinding(f))
 
 function _sampler_transition(method, prototypes::NamedTuple, inputs, outputs; gradient=nothing, draw=nothing,
         random_inputs=nothing, names=outputs, cache_mode=:static)
+    method = _choose_producers(_before_copies(method, inputs, outputs), inputs, outputs)
     locals = Tuple(q.name for q in method.graph.quantities if isnothing(q.kernel) && q.name ∉ inputs)
-    program = resolve_method(method; valid=inputs, outputs, locals, cache_mode)
+    arrays = Set{Symbol}(n for (n, x) in pairs(prototypes) if x isa AbstractArray)
+    program = resolve_method(method; valid=inputs, outputs, locals, cache_mode, arrays)
     entry = NamedTuple{inputs}(prototypes)
     exemplars = _compact_exemplars(prototypes, entry)
     SamplerTransition{names,typeof(exemplars),typeof(entry),typeof(outputs),typeof(draw),typeof(random_inputs)}(
@@ -143,13 +145,11 @@ end
 _noise_draw(::Type{T}) where T = (rng, entry) ->
     (; noise=randn(rng, T, length(entry.position)), uniform=rand(rng, T))
 
-function _standard_transition(states, entry, outputs; hints, bindings, random_inputs,
-        constants=(;), groups=(;), target=nothing, draw=_noise_draw(eltype(entry.position)))
-    ctx = MethodSource(; inputs=entry, hints)
-    method = kernel_method(ctx, states, :step!; bindings, constants, groups)
+function _standard_transition(phasepoint, update!, entry, outputs; hints, bindings, random_inputs,
+        target=nothing, draw=_noise_draw(eltype(entry.position)))
+    method, prototypes, slots = _update_method(phasepoint, update!, entry, outputs; bindings, hints)
     gradient = target isa BlackBoxKernel ? target.name : nothing
-    _sampler_transition(method, method_prototypes(ctx), keys(entry), outputs;
-        gradient, draw, random_inputs)
+    _sampler_transition(method, prototypes, keys(entry), slots; names=outputs, gradient, draw, random_inputs)
 end
 
 _sampler_result(::SamplerTransition{Names}, result) where Names = NamedTuple{Names}(result)
