@@ -91,106 +91,139 @@ end
     summary = _whmc_summary_value(phase, step_size, divergences, count, estimate)
 end
 
-@kernel _whmc_chain(point, halo, left, key, chain_key, control, inverse_mass, step_size) = begin
+# WarmupHMC's halo recorder (`record!` with `LimitedRecorder2`): one good leaf
+# drawn uniformly from each block of `thin` leaf visits. `pick` says whether the
+# leaf being visited is its block's draw. The running sums of the recorded
+# positions and gradients follow every change, and they restart whenever the
+# recorder is emptied.
+@kernel leaf_recorder(size, slot, inner, triggered, written, shift_q, sum_q, sum_qq, shift_g, sum_g, sum_gg;
+        point, rows, thin, capacity, pick, online) = begin
+    q = shifted_sums(shift_q, sum_q, sum_qq)
+    g = shifted_sums(shift_g, sum_g, sum_gg)
+
+    visit!(good) = begin
+        write = good & !triggered
+        if online
+            keep_block!(write)
+        else
+            keep_row!(write)
+        end
+    end
+    # Online, the recorder keeps no rows: the block's current pick joins the
+    # running sums when its block closes.
+    keep_block!(write) = begin
+        if write
+            block_q = point.position
+            block_g = point.gradient
+            written = true
+            triggered = pick
+        end
+        inner += 1
+        if inner == thin
+            if written
+                if size == 0
+                    start!(q, block_q)
+                    start!(g, block_g)
+                end
+                add!(q, block_q)
+                add!(g, block_g)
+                size += 1
+            end
+            inner = 0
+            triggered = false
+            written = false
+        end
+    end
+    # With rows, the pick takes the row at `slot` in a ring of `capacity` rows,
+    # in place of the row an earlier block left there.
+    keep_row!(write) = begin
+        replaces = write & (slot <= size)
+        old_position = rows[slot].position
+        old_gradient = rows[slot].gradient
+        if write & (size == 0)
+            start!(q, point.position)
+            start!(g, point.gradient)
+        end
+        replace!(q, point.position, write, old_position, replaces)
+        replace!(g, point.gradient, write, old_gradient, replaces)
+        # The row itself is stored by `store!`, outside every branch: under
+        # `vmap` a branch's outputs are selected whole, and the ring is large.
+        pending = write
+        pending_slot = slot
+        pending_q = point.position
+        pending_g = point.gradient
+        if write
+            written = true
+            size = max(size, slot)
+            triggered = pick
+        end
+        inner += 1
+        if inner == thin
+            if written
+                slot = 1 + mod(slot, capacity)
+            end
+            inner = 0
+            triggered = false
+            written = false
+        end
+    end
+    store!() = begin
+        if !online
+            stored_position = rows[pending_slot].position
+            stored_gradient = rows[pending_slot].gradient
+            kept_position = ifelse.(pending, pending_q, stored_position)
+            kept_gradient = ifelse.(pending, pending_g, stored_gradient)
+            rows[pending_slot].position = kept_position
+            rows[pending_slot].gradient = kept_gradient
+            pending = false
+        end
+    end
+
+    # Forget the recorded leaves.
+    empty!() = begin
+        size = 0
+        empty!(q)
+        empty!(g)
+    end
+    # Forget them and begin with a new block at the first row.
+    restart!() = begin
+        slot = 1
+        inner = 0
+        triggered = false
+        written = false
+        empty!()
+    end
+end
+
+@kernel _whmc_chain(point, ring, left, key, chain_key, control, inverse_mass, step_size) = begin
     active = phase <= 3
     retains = (epoch_transitions + 1) > stepsize_adaptation_limit
     starting = !in_transition & !(retains & ((restarts != trace_epoch) | (trace_count >= segment_length)))
     searching = (phase == 2) & !crossed & (search_iterations < max_search_iterations)
     mass = stream_mass(sample_moments, density_sum, draw_index, mass_prefix, mass_prefix_count)
     summary = summarize(phase, step_size, sampling_divergences, draw_index, mass)
+    # Stan's dual averaging of the step size, as DynamicHMC and WarmupHMC run it
+    # (`fit!`): a restart is iteration one, and the average takes the step each
+    # update proposes. BlackJAX's warm-up in `fixed.jl` differs in both (`fit_used!`).
+    da = dual_averaging(; target=target_acceptance)
+    # The halo: the leaves the metric is fitted to.
+    halo = leaf_recorder(; point, rows=ring, thin, capacity=recording_target, pick=pick_halo_leaf,
+        online=online_halo)
     # The keyed draw is a derived quantity. Only its decision needs to survive
     # a leaf visit, and the comparison uses the chain's floating-point type.
     halo_draw = halo_uniform(key, n_states)
-    pick_halo_leaf = oftype(step_size, halo_draw) <= one(step_size) / (thin - halo_inner)
-
-    # WarmupHMC's halo recorder (`record!` with `LimitedRecorder2`): one good
-    # leaf drawn uniformly per block of `thin` leaf visits, into a ring of
-    # `recording_target` rows. Running sums, shifted by the first column the
-    # ring took after it was emptied, follow every write.
-    halo_visit!(good) = begin
-        write = good & !halo_triggered
-        if online_halo
-            online_visit!(write)
-        else
-            ring_visit!(write)
-        end
-    end
-    # The online halo keeps no rows: the block's current pick is added to the
-    # running sums when its block closes, and the sums cover the current
-    # window (they restart at every window end and at a restart).
-    online_visit!(write) = begin
-        if write
-            halo_block_q = point.position
-            halo_block_g = point.gradient
-            halo_written = true
-            halo_triggered = pick_halo_leaf
-        end
-        halo_inner += 1
-        if halo_inner == thin
-            if halo_written
-                if halo_size == 0
-                    halo_shift_q = halo_block_q
-                    halo_shift_g = halo_block_g
-                end
-                add_q = halo_block_q .- halo_shift_q
-                add_g = halo_block_g .- halo_shift_g
-                halo_sum_q = halo_sum_q .+ add_q
-                halo_sum_qq = halo_sum_qq .+ add_q .* add_q
-                halo_sum_g = halo_sum_g .+ add_g
-                halo_sum_gg = halo_sum_gg .+ add_g .* add_g
-                halo_size += 1
-            end
-            halo_inner = 0
-            halo_triggered = false
-            halo_written = false
-        end
-    end
-    ring_visit!(write) = begin
-        slot = halo_slot
-        occupied = slot <= halo_size
-        old_position = halo[slot].position
-        old_gradient = halo[slot].gradient
-        if write & (halo_size == 0)
-            halo_shift_q = point.position
-            halo_shift_g = point.gradient
-        end
-        add_q = ifelse.(write, point.position .- halo_shift_q, zero(halo_shift_q))
-        add_g = ifelse.(write, point.gradient .- halo_shift_g, zero(halo_shift_g))
-        drop_q = ifelse.(write & occupied, old_position .- halo_shift_q, zero(halo_shift_q))
-        drop_g = ifelse.(write & occupied, old_gradient .- halo_shift_g, zero(halo_shift_g))
-        halo_sum_q = halo_sum_q .+ add_q .- drop_q
-        halo_sum_qq = halo_sum_qq .+ add_q .* add_q .- drop_q .* drop_q
-        halo_sum_g = halo_sum_g .+ add_g .- drop_g
-        halo_sum_gg = halo_sum_gg .+ add_g .* add_g .- drop_g .* drop_g
-        # The row itself is stored by `store_halo!`, outside every branch: under
-        # `vmap` a branch's outputs are selected whole, and the ring is large.
-        halo_pending = write
-        halo_pending_slot = slot
-        halo_pending_q = point.position
-        halo_pending_g = point.gradient
-        if write
-            halo_written = true
-            halo_size = max(halo_size, slot)
-            halo_triggered = pick_halo_leaf
-        end
-        halo_inner += 1
-        if halo_inner == thin
-            if halo_written
-                halo_slot = 1 + mod(halo_slot, recording_target)
-            end
-            halo_inner = 0
-            halo_triggered = false
-            halo_written = false
-        end
-    end
+    pick_halo_leaf = oftype(step_size, halo_draw) <= one(step_size) / (thin - halo.inner)
+    # The halo's sums in a new centring frame, while its rows are moved there.
+    moved_q = shifted_sums(moved_shift_q, moved_sum_q, moved_sum_qq)
+    moved_g = shifted_sums(moved_shift_g, moved_sum_g, moved_sum_gg)
 
     observe_initial!() = begin
         leaf_good = false
-        halo_visit!(leaf_good)
+        visit!(halo, leaf_good)
     end
     observe_leaf!() = begin
         leaf_good = energy_error > good_leaf_threshold
-        halo_visit!(leaf_good)
+        visit!(halo, leaf_good)
         if score_pairs
             score_leaf!(leaf_good)
         end
@@ -242,7 +275,7 @@ end
         copy!!(point, left)
         step_size = search_step
         initial_step = search_step
-        da_mu, da_m, da_hbar, da_log_step, da_log_step_bar = dual_restart(search_step)
+        restart!(da, search_step)
         phase = ifelse(crossed, 1, 5)
     end
 
@@ -282,9 +315,9 @@ end
         sample_moments = zero(sample_moments)
         density_sum = zero(density_sum)
         phase = 1
-        final_step = exp(da_log_step_bar)
-        da_mu, da_m, da_hbar, da_log_step, da_log_step_bar = dual_restart(final_step)
-        step_size = exp(da_log_step)
+        final_step = da.average
+        restart!(da, final_step)
+        step_size = da.step
         epoch_transitions = 0
         if adapt_centering
             select_centering!()
@@ -295,13 +328,9 @@ end
     # Refit the diagonal metric from the halo and empty it (`_select_transformation!`
     # and `reset!(recording_lpdf)`), after any centring update moved the halo.
     finish_restart!() = begin
-        inverse_mass = halo_refit(halo_size, halo_sum_q, halo_sum_qq, halo_sum_g, halo_sum_gg,
-            halo_shift_g, inverse_mass)
-        halo_slot = 1
-        halo_inner = 0
-        halo_triggered = false
-        halo_written = false
-        empty_halo!()
+        inverse_mass = halo_refit(halo.size, halo.sum_q, halo.sum_qq, halo.sum_g, halo.sum_gg,
+            halo.shift_g, inverse_mass)
+        restart!(halo)
     end
     # WarmupHMC's centring selection at a restart (`find_reparametrization!`
     # with the online recorder): each cell's first minimal finite loss once
@@ -318,7 +347,7 @@ end
         end
         transport_pending = controls_changed(pending_control, control)
         if adapt_chains
-            transport_pending = transport_pending | (halo_size > 2)
+            transport_pending = transport_pending | (halo.size > 2)
         end
         if !transport_pending
             finish_restart!()
@@ -333,7 +362,7 @@ end
     # moved row, point, density or gradient keeps the previous controls.
     transport!() = begin
         if adapt_chains
-            if halo_size > 2
+            if halo.size > 2
                 select_chains!()
             end
         end
@@ -349,17 +378,17 @@ end
     # O(states) scratch, independent of the number of retained rows.
     select_chains!() = begin
         chain_regression, chain_scores, trial_terms, chain_groups = empty_chain(control, point.position)
-        for row in 1:halo_size
-            row_position = halo[row].position
+        for row in 1:halo.size
+            row_position = ring[row].position
             row_model, row_jacobian = to_model(row_position, control)
             leaf_location, leaf_log_scale = model_geometry(row_model)
             chain_regression = regress_chain(chain_regression, row_model, leaf_location,
                 leaf_log_scale, control, false)
         end
         pending_control = fit_chain(pending_control, chain_regression)
-        for row in 1:halo_size
-            row_position = halo[row].position
-            row_gradient = halo[row].gradient
+        for row in 1:halo.size
+            row_position = ring[row].position
+            row_gradient = ring[row].gradient
             row_model, row_jacobian = to_model(row_position, control)
             leaf_location, leaf_log_scale = model_geometry(row_model)
             chain_scores = score_chain(chain_scores, row_model, row_gradient, leaf_location,
@@ -367,10 +396,10 @@ end
         end
         pending_control = fit_scales(pending_control, chain_scores, centering_candidates)
         chain_regression = zero(chain_regression)
-        trial_count = min(halo_size, 500)
+        trial_count = min(halo.size, 500)
         for sample in 1:trial_count
-            row_index = 1 + div((sample - 1) * (halo_size - 1) + div(trial_count - 1, 2), trial_count - 1)
-            row_position = halo[row_index].position
+            row_index = 1 + div((sample - 1) * (halo.size - 1) + div(trial_count - 1, 2), trial_count - 1)
+            row_position = ring[row_index].position
             row_model, row_jacobian = to_model(row_position, control)
             leaf_location, leaf_log_scale = model_geometry(row_model)
             chain_regression = regress_chain(chain_regression, row_model, leaf_location,
@@ -386,8 +415,8 @@ end
                 trial_control = chain_trial(pending_control, refit_control, group, trial)
                 trial_moments = empty_trial(point.position)
                 for sample in 1:trial_count
-                    row_index = 1 + div((sample - 1) * (halo_size - 1) + div(trial_count - 1, 2), trial_count - 1)
-                    row_position = halo[row_index].position
+                    row_index = 1 + div((sample - 1) * (halo.size - 1) + div(trial_count - 1, 2), trial_count - 1)
+                    row_position = ring[row_index].position
                     row_model, row_jacobian = to_model(row_position, control)
                     moved_position = from_model(row_model, trial_control)
                     moved_value, moved_gradient = target(moved_position, trial_control)
@@ -402,26 +431,20 @@ end
 
     move_rows!() = begin
         moved_finite = true
-        moved_sum_q = zero(halo_sum_q)
-        moved_sum_qq = zero(halo_sum_qq)
-        moved_sum_g = zero(halo_sum_g)
-        moved_sum_gg = zero(halo_sum_gg)
-        for row in 1:halo_size
-            row_position = halo[row].position
+        empty!(moved_q)
+        empty!(moved_g)
+        for row in 1:halo.size
+            row_position = ring[row].position
             row_model, row_jacobian = to_model(row_position, control)
             moved_position = from_model(row_model, pending_control)
             moved_value, moved_gradient = target(moved_position, pending_control)
             moved_finite = moved_finite & all_finite(moved_position, moved_gradient)
             if row == 1
-                moved_shift_q = moved_position
-                moved_shift_g = moved_gradient
+                start!(moved_q, moved_position)
+                start!(moved_g, moved_gradient)
             end
-            moved_q = moved_position .- moved_shift_q
-            moved_g = moved_gradient .- moved_shift_g
-            moved_sum_q = moved_sum_q .+ moved_q
-            moved_sum_qq = moved_sum_qq .+ moved_q .* moved_q
-            moved_sum_g = moved_sum_g .+ moved_g
-            moved_sum_gg = moved_sum_gg .+ moved_g .* moved_g
+            add!(moved_q, moved_position)
+            add!(moved_g, moved_gradient)
         end
         current_model, current_jacobian = to_model(point.position, control)
         moved_point = from_model(current_model, pending_control)
@@ -430,25 +453,17 @@ end
         if moved_finite & point_finite
             control = pending_control
             point.position = moved_point
-            halo_shift_q = moved_shift_q
-            halo_shift_g = moved_shift_g
-            halo_sum_q = moved_sum_q
-            halo_sum_qq = moved_sum_qq
-            halo_sum_g = moved_sum_g
-            halo_sum_gg = moved_sum_gg
+            halo.shift_q = moved_shift_q
+            halo.shift_g = moved_shift_g
+            halo.sum_q = moved_sum_q
+            halo.sum_qq = moved_sum_qq
+            halo.sum_g = moved_sum_g
+            halo.sum_gg = moved_sum_gg
             centering_updates += 1
         else
             centering_rejections += 1
         end
     end
-    empty_halo!() = begin
-        halo_size = 0
-        halo_sum_q = zero(halo_sum_q)
-        halo_sum_qq = zero(halo_sum_qq)
-        halo_sum_g = zero(halo_sum_g)
-        halo_sum_gg = zero(halo_sum_gg)
-    end
-
     finish_window!() = begin
         finished = false
         if draw_index >= n_draws
@@ -469,8 +484,9 @@ end
             if restart
                 restart_epoch!()
             end
+            # Online, the halo's sums cover one window.
             if online_halo
-                empty_halo!()
+                empty!(halo)
             end
             window_index += 1
             window_evaluations = 0
@@ -495,17 +511,16 @@ end
             warmup_depths = count_depth(warmup_depths, depth)
         end
         if epoch_transitions < stepsize_adaptation_limit
-            da_m, da_hbar, da_log_step, da_log_step_bar = dual_average(da_mu, da_m, da_hbar,
-                da_log_step_bar, acceptance_rate, target_acceptance, da_gamma, da_t0, da_kappa)
-            step_size = exp(da_log_step)
+            fit!(da, acceptance_rate)
+            step_size = da.step
         elseif epoch_transitions == stepsize_adaptation_limit
-            step_size = exp(da_log_step_bar)
+            step_size = da.average
         else
             record_draw!()
         end
         if window_evaluations >= window_budget
-            variance_cond = halo_condition(halo_size, halo_sum_q, halo_sum_qq, halo_sum_g,
-                halo_sum_gg, inverse_mass)
+            variance_cond = halo_condition(halo.size, halo.sum_q, halo.sum_qq, halo.sum_g,
+                halo.sum_gg, inverse_mass)
             restart = variance_cond >= variance_cond_target
         end
         if (draw_index >= n_draws) | (window_evaluations >= window_budget)
@@ -540,21 +555,6 @@ end
         end
     end
 
-    store_halo!() = begin
-        if !online_halo
-            store_ring!()
-        end
-    end
-    store_ring!() = begin
-        stored_position = halo[halo_pending_slot].position
-        stored_gradient = halo[halo_pending_slot].gradient
-        kept_position = ifelse.(halo_pending, halo_pending_q, stored_position)
-        kept_gradient = ifelse.(halo_pending, halo_pending_g, stored_gradient)
-        halo[halo_pending_slot].position = kept_position
-        halo[halo_pending_slot].gradient = kept_gradient
-        halo_pending = false
-    end
-
     round!() = begin
         trace_count = 0
         trace_epoch = restarts
@@ -573,7 +573,7 @@ end
                     evaluation!()
                 end
             end
-            store_halo!()
+            store!(halo)
             store_draw!()
         end
     end
@@ -833,13 +833,10 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
     refit = rk(_halo_refit, :refit; n=Int, sum_q=V, sum_qq=V, sum_g=V, sum_gg=V, shift_g=V, inverse_mass=V)
     summarize = rk(_whmc_summary, :summary; phase=Int, step_size=T, divergences=Int, count=Int, estimate=V)
     count_depth = rk(_count_at, :counted; counts=Vector{Int}, depth=Int)
-    dual_restart = rk(_dual_averaging_restarted, (:mu, :m, :hbar, :log_step, :log_step_bar); step_size=T)
-    dual_average = rk(_dual_averaging_adapted, (:next_m, :next_hbar, :next_log_step, :next_log_step_bar);
-        mu=T, m=Int, hbar=T, log_step_bar=T, acceptance_rate=T, target=T, gamma=T, t0=Int, kappa=T)
     bindings = (; target=value_and_gradient, kinetic_velocity=k.velocity, drift=k.drift_velocity,
         hamiltonian_difference=k.energy_error, uturn=k.turn, k.logaddexp, randomness...,
         record_counts=stream.record_counts, stream_mass=stream.mass,
-        summarize, halo_condition=condition, halo_refit=refit, count_depth, dual_restart, dual_average)
+        summarize, halo_condition=condition, halo_refit=refit, count_depth)
     mapped && (bindings = (; bindings..., to_model))
     if adapt_centering
         score_observation = rk(adapt_chains ? _cdar_score_pairs : _score_leaf, :updated; acc=Matrix{T}, position=V, gradient=V, control=V,
@@ -857,9 +854,10 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
     hints = (; eval=(z, zeros(T, d)), velocity=zeros(T, d), drift_velocity=zeros(T, d),
         momentum0=zeros(T, d), _whmc_key_hints(prototype.key)..., mass=zeros(T, 2), summary=zeros(T, 6),
         model_position=zeros(T, d), model_jacobian=z, forward=false, signed_step=z,
-        add_q=zeros(T, d), add_g=zeros(T, d), drop_q=zeros(T, d), drop_g=zeros(T, d),
-        kept_position=zeros(T, d), kept_gradient=zeros(T, d), stored_position=zeros(T, d),
-        stored_gradient=zeros(T, d), stored_column=zeros(T, d), kept_column=zeros(T, d),
+        halo_q_delta=zeros(T, d), halo_g_delta=zeros(T, d), halo_q_added=zeros(T, d), halo_g_added=zeros(T, d),
+        halo_q_dropped=zeros(T, d), halo_g_dropped=zeros(T, d),
+        halo_kept_position=zeros(T, d), halo_kept_gradient=zeros(T, d), halo_stored_position=zeros(T, d),
+        halo_stored_gradient=zeros(T, d), stored_column=zeros(T, d), kept_column=zeros(T, d),
         (record ? (; unit_weight=z, zero_weight=z, stay_probability=z, row_weight=z, old_row=0, new_row=0) : (;))...,
         (adapt_chains ? (; chain_regression=zeros(T, ns, 8), chain_scores=zeros(T, ns*11, 8),
             trial_terms=zeros(T, d, 4), trial_moments=zeros(T, d, 5), row_gradient=zeros(T, d),
@@ -870,13 +868,13 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
             leaf_log_scale=zeros(T, length(prototype.control)-ns), leaf_group=z,
             row_position=zeros(T, d), row_model=zeros(T, d), row_jacobian=z,
             moved_position=zeros(T, d), moved_value=z, moved_gradient=zeros(T, d),
-            moved_shift_q=zeros(T, d), moved_shift_g=zeros(T, d), moved_q=zeros(T, d),
-            moved_g=zeros(T, d), moved_sum_q=zeros(T, d), moved_sum_qq=zeros(T, d),
+            moved_shift_q=zeros(T, d), moved_shift_g=zeros(T, d), moved_q_delta=zeros(T, d),
+            moved_g_delta=zeros(T, d), moved_sum_q=zeros(T, d), moved_sum_qq=zeros(T, d),
             moved_sum_g=zeros(T, d), moved_sum_gg=zeros(T, d), moved_finite=false,
             current_model=zeros(T, d), current_jacobian=z, moved_point=zeros(T, d),
             point_value=z, point_gradient=zeros(T, d), point_finite=false) : (;))...)
     ctx = MethodSource(; inputs=prototype, hints)
-    groups = (; _nuts_fields(:dynamichmc)..., halo=(; position=:halo_positions, gradient=:halo_gradients))
+    groups = (; _nuts_fields(:dynamichmc)..., ring=(; position=:halo_positions, gradient=:halo_gradients))
     specs = (_euclidean_phasepoint, _nuts_tree, _whmc_chain)
     constants = (; blackjax=false, record, observe=true, mapped, online_halo, adapt_centering, score_pairs, adapt_chains)
     # A centring update moves the halo between rounds (`transport!`), for the

@@ -216,10 +216,11 @@ end
 @kernel _dense_chain(point, key, chain_key, sampling_key, inverse_mass, step_size) = begin
     active = (phase == 1) | ((phase == 3) & (trace_count < segment_length))
     summary = summarize(phase, step_size, sampling_divergences, draw_index, position)
-
-    restart_step!() = begin
-        da_mu, da_m, da_hbar, da_log_step, da_log_step_bar = dual_restart(step_size)
-    end
+    # BlackJAX's window adaptation: dual averaging of the step size at every
+    # warm-up transition, and a dense metric from each slow window's positions.
+    da = dual_averaging(; target=target_acceptance)
+    schedule = stan_windows(warmup, warmup_index, window_stop)
+    covariance = welford(samples, center, m2; eye=identity_matrix)
 
     adapt!() = begin
         warmup_index += 1
@@ -227,22 +228,18 @@ end
         if diverged
             warmup_divergences += 1
         end
-        da_hbar, da_log_step, da_log_step_bar = adapt_step(da_mu, da_m, da_hbar,
-            da_log_step, da_log_step_bar, acceptance_rate, target_acceptance)
-        da_m += 1
-        step_size = exp(da_log_step)
-        average_step = exp(da_log_step_bar)
-        slow, refit, window_stop, terminal = schedule(warmup, warmup_index, window_stop)
-        if slow
-            samples, center, m2 = moments(samples, center, m2, position)
-            if refit
-                inverse_mass, window_stop = covariance(samples, m2, identity_matrix, window_stop, terminal)
+        fit_used!(da, acceptance_rate)
+        step_size = da.step
+        average_step = da.average
+        if schedule.slow
+            fit!(covariance, position)
+            if schedule.refit
+                inverse_mass = covariance.regularized
                 metric_changed = true
-                samples = 0
-                center = zero(center)
-                m2 = zero(m2)
+                next!(schedule, covariance.n)
+                reset!(covariance)
                 step_size = average_step
-                restart_step!()
+                restart!(da, step_size)
             end
         end
         # A round can end partway through an extra tree. Freeze only at a
@@ -293,7 +290,7 @@ end
         trace_transition_start = transitions
         if evaluations == 0
             initial_step = step_size
-            restart_step!()
+            restart!(da, step_size)
         end
         for _ in 1:segment_evaluations
             momentum_factor = refresh_factor(inverse_mass, momentum_factor, metric_changed)
@@ -347,14 +344,14 @@ function fixed_dense_method(; value_and_gradient, prototype, randomness=warmuphm
         hamiltonian_difference=k.energy_error, uturn=k.turn, k.logaddexp, randomness...,
         refresh_factor=BlackBoxKernel(:refresh_factor; native=NativeBinding(_refresh_factor),
             jax=JAXBinding("rkm_nuts_random", "refresh_factor")),
-        _window_kernels(T)..., record_sample=_stream_kernels(T).record,
+        record_sample=_stream_kernels(T).record,
         count_depth=rk(_count_at, :counted; counts=Vector{Int}, depth=Int),
         summarize=rk(_fixed_summary, :summary; phase=Int, step_size=T, divergences=Int,
             count=Int, model_position=V))
     z = zero(T)
     hints = (; eval=(z, zeros(T,d)), velocity=zeros(T,d), drift_velocity=zeros(T,d),
         noise=zeros(T,d), momentum0=zeros(T,d), _whmc_key_hints(prototype.key)..., summary=zeros(T,6),
-        forward=false, signed_step=z, slow=false, refit=false, terminal=0)
+        forward=false, signed_step=z)
     ctx = MethodSource(; inputs=prototype, hints)
     round = kernel_method(ctx, (_euclidean_phasepoint, _nuts_tree, _dense_chain), :round!;
         bindings, groups=_nuts_fields(:blackjax), constants=(; blackjax=true, record=false, observe=false))

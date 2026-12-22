@@ -336,9 +336,12 @@ function _lower_statement!(s, out, x, loop)
 end
 
 # An argument that names an update, as in `step!(f, z) = f(z)`, is known only
-# when the method is built.
+# when the method is built. So is the update of a state held under a name, as
+# in `empty!(window)`: a name ending in `!` is an update wherever it stands as
+# a statement, whatever Julia function shares the name.
 _is_statement_call(s, x) = first(x.args) isa Symbol &&
-    (first(x.args) in s.formals || !isdefined(s.caller, first(x.args)))
+    (first(x.args) in s.formals || !isdefined(s.caller, first(x.args)) ||
+        (first(x.args) ∉ _COPIES && endswith(String(first(x.args)), "!")))
 
 function _lower_assignment!(s, out, x)
     lhs, rhs = x.args[1], _expand_maps(x.args[2])

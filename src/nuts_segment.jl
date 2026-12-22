@@ -28,9 +28,11 @@ end
     take = key[1][key[3] + leaf, key[2]] < probability
 end
 
-# Stan's dual averaging of the log step size as WarmupHMC runs it, written once
-# for `warmuphmc_method` and the segment's rule: the state a restart at
-# `step_size` sets (`m` counts from 1), and one adapting transition's update.
+# The segment's step-size rule is a ReactiveKernels kernel over one record,
+# which cannot hold a state. So it takes dual averaging as two functions: the
+# state a restart at `step_size` sets, and one adapting transition's update.
+# They are the updates `restart!` and `fit!` of `dual_averaging` in
+# `adaptation.jl`, and `test/fixed_dense.jl` holds them equal bit for bit.
 @traceable _dual_averaging_restart(step_size) =
     (log(oftype(step_size, 10)) + log(step_size), 1, zero(step_size), log(step_size), zero(step_size))
 @traceable function _dual_averaging_update(mu, m, hbar, log_step_bar, acceptance_rate, target, gamma, t0, kappa)
@@ -39,21 +41,6 @@ end
     log_step = mu - sqrt(oftype(next_hbar, next_m)) / gamma * next_hbar
     (next_m, next_hbar, log_step,
      log_step_bar + oftype(next_hbar, next_m)^(-kappa) * (log_step - log_step_bar))
-end
-@kernel _dual_averaging_restarted(step_size) = begin
-    restart = _dual_averaging_restart(step_size)
-    mu = restart[1]
-    m = restart[2]
-    hbar = restart[3]
-    log_step = restart[4]
-    log_step_bar = restart[5]
-end
-@kernel _dual_averaging_adapted(mu, m, hbar, log_step_bar, acceptance_rate, target, gamma, t0, kappa) = begin
-    updated = _dual_averaging_update(mu, m, hbar, log_step_bar, acceptance_rate, target, gamma, t0, kappa)
-    next_m = updated[1]
-    next_hbar = updated[2]
-    next_log_step = updated[3]
-    next_log_step_bar = updated[4]
 end
 
 # The segment's rule: while the state's `adapting` flag holds, every transition

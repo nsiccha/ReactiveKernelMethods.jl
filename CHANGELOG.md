@@ -9,6 +9,29 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.86
+
+- A state with its own updates can be held inside another state. In the
+  holder's equations `da = dual_averaging(; target=target_acceptance)` holds
+  one under a name, its updates call `fit!(da, acceptance_rate)`, and
+  `da.step` reads a field. An input given where the state is held names a
+  quantity of the holder. Every other input and field is the holder's
+  `<name>_<field>`, such as `da_log_step`. A held state can hold states, and
+  an update of the holder or a free update takes one as a record.
+- **Breaking:** in an update named with `!`, a call of a name ending in `!`
+  is an update call wherever it stands as a statement. Before, the last
+  statement was read as the returned value when Julia defines a function of
+  that name, such as `take!` or `empty!`. To return such a function's value,
+  write `return f!(x)`.
+- The warm-ups are put together from adaptation rules that are each written
+  once: dual averaging, Welford's covariance, Stan's windows and WarmupHMC's
+  halo recorder (`src/adaptation.jl`, `src/window_adaptation.jl`,
+  `leaf_recorder` in `src/warmuphmc.jl`). The constructors, keywords,
+  prototype names and outputs of `fixed_dense_method` and `warmuphmc_method`
+  are unchanged. The temporaries that `warmuphmc_carried` lists beside them
+  have new names, and `window_stop` of the dense warm-up stays 0 until the
+  first slow window ends.
+
 ## 0.1.85
 
 - The states and updates of a sampler can hold phase points and named tuples.
