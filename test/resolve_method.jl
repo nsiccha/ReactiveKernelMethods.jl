@@ -259,6 +259,41 @@ end
     end
 end
 
+@testset "a copy of fields hands the open question of its source to its destination" begin
+    # `a` is current on one path out of the branch only, and on that path alone
+    # the copy gives `a2` its value. `a2` itself was current on both paths into
+    # the join, so computing it earlier answers nothing: the scheduler asked
+    # again without end. What follows the branch is copied into its arms.
+    log = []
+    k = traced(log, :k, y -> y + 1)
+    g = MethodGraph([Quantity(:y), Quantity(:y2), Quantity(:c), Quantity(:a, (:y,), k), Quantity(:a2, (:y2,), k)])
+    m = MethodSpec(g, Sequence(Materialize(:a2), Choose(:c, Materialize(:a), Sequence()), Materialize(:a2),
+        R.CopyFields((:y2, :a2), (:y, :a)), Materialize(:a2)))
+    for c in (false, true)
+        program = differential(m, (y=1, y2=10, c=c), (:a2, :y2), log)
+        @test length(log) == 2
+        @test only(i for i in program.body.instructions if i isa R.ResolvedIf).condition === :c
+    end
+end
+
+@testset "a loop whose test reads a quantity and then writes what it is computed from" begin
+    # The test reads `v` on entry and after every body, then steps `x`, which
+    # `v` is computed from. After a body `v` is not current. It is computed at
+    # the end of the body, and the test with its step stands once.
+    log = []
+    graph = MethodGraph([Quantity(:x), Quantity(:n), Quantity(:v, (:x,), traced(log, :v, x -> 2x)),
+        Quantity(:go, (:n,), traced(log, :positive, n -> n > 0))])
+    test = Sequence(Materialize(:v), Transition(:x, traced(log, :step, (x, v) -> x + v), (:x, :v)))
+    loop = While(:go, Transition(:n, traced(log, :decrement, n -> n - 1), (:n,)), test)
+    m = MethodSpec(graph, Sequence(Materialize(:v), loop))
+    for n in (0, 1, 3)
+        program = differential(m, (x=1, n=n), (:x,), log)
+        @test count(==(:v), first.(log)) == n + 1
+        @test count(s -> s.kernel === :step, resolved_kernel_sites(program)) == 1
+        @test count(i -> i isa R.ResolvedWhile, program.body.instructions) == 1
+    end
+end
+
 @testset "random small reactive programs" begin
     rng = Xoshiro(0x726573)
     log = []

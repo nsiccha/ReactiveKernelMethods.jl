@@ -1,8 +1,13 @@
 # A differing fact records the control-flow join that produced it. It exists
 # only during resolution. Static schedules contain no runtime validity flags.
+# The join records, by index, the quantities whose facts differed on the paths
+# it merged. A copy of fields gives its destination the fact of its source,
+# which can be this join without the destination having differed here.
 mutable struct _ValidityJoin
     site::String
+    differed::BitSet
 end
+_ValidityJoin(site) = _ValidityJoin(site, BitSet())
 const _ValidityFact = Union{Bool,_ValidityJoin}
 
 struct _PathDependentRead <: Exception
@@ -259,8 +264,13 @@ function _schedule!(s, x::CopyFields, _)
     s.valid[to] = facts
 end
 
-_join_facts(left, right, join) =
-    _ValidityFact[a === b ? a : join for (a, b) in zip(left, right)]
+function _join_facts(left, right, join)
+    facts = Vector{_ValidityFact}(undef, length(left))
+    for (i, (a, b)) in enumerate(zip(left, right))
+        a === b ? (facts[i] = a) : (push!(join.differed, i); facts[i] = join)
+    end
+    facts
+end
 
 # The `i`th output of a kernel, if its equation is `true` or `false`.
 _literal_bool(kernel, i) = nothing
@@ -415,6 +425,13 @@ function _schedule!(s, x::While, join)
     end
 end
 
+# The instructions in `x`, counted with those inside its branches and loops.
+_instruction_count(::MethodInstruction) = 1
+_instruction_count(x::Sequence) = sum(_instruction_count, x.instructions; init=0)
+_instruction_count(x::Choose) = 1 + _instruction_count(x.yes) + _instruction_count(x.no)
+_instruction_count(x::Repeat) = 1 + _instruction_count(x.body)
+_instruction_count(x::While) = 1 + _instruction_count(x.body) + (isnothing(x.test) ? 0 : _instruction_count(x.test))
+
 _flatten_sequence!(xs, x::MethodInstruction) = push!(xs, x)
 function _flatten_sequence!(xs, x::Sequence)
     foreach(i -> _flatten_sequence!(xs, i), x.instructions)
@@ -431,6 +448,8 @@ _control_name(x) = string(nameof(typeof(x)))
 _control_name(::_SplitRepeat) = "Repeat"
 _control_name(::_ResidualWhile) = "While (remaining iterations)"
 
+_instruction_count(x::_SplitRepeat) = sum(_instruction_count, (x.loop, x.empty, x.finish))
+_instruction_count(x::_ResidualWhile) = _instruction_count(x.loop)
 _each_write(f, x::_SplitRepeat) = foreach(i -> _each_write(f, i), (x.loop, x.empty, x.finish))
 _each_write(f, x::_ResidualWhile) = _each_write(f, x.loop)
 
@@ -530,6 +549,13 @@ _first_use(graph, x::_ResidualWhile, name, watched) = _first_use(graph, x.loop, 
 # call site. The second is the latest. Only this block is examined: a read
 # that follows the block does not count. Returns whether a place was found.
 #
+# The caller asks only for a quantity whose facts differed on the paths that
+# `xs[at]` merges. Every place settles that: the quantity is then current
+# before an instruction that leaves it alone, at the end of both arms, or
+# before a loop and at the end of its body, so on every path into the join.
+# The question therefore does not return for this quantity and this
+# instruction, and the rule is asked at most once for each quantity there.
+#
 # The read that raised the question counts too, if `xs[pc]` made it itself
 # (`direct`) and not an instruction inside it: then every path performs it,
 # as the first thing `xs[pc]` does after a loop's test. It may be a read of a
@@ -551,7 +577,8 @@ function _compute_earlier!(xs, at, pc, direct, graph, name)
         head = _head_use(graph, origin, name, watched)
         head === :passes && direct && pc == at && (head = :reads)
         head === :reads || (head === :passes && after === :reads && use(origin.body) !== :stops) || return false
-        _stops(graph, origin.body, watched) &&
+        # A test can write what the quantity is computed from after reading it.
+        _stops(graph, Sequence(test(origin), origin.body), watched) &&
             (xs[at] = While(origin.condition, Sequence(origin.body, read), origin.test))
         insert!(xs, at, read)
     elseif after !== :reads
@@ -574,10 +601,21 @@ end
 # copy can tell the paths apart, and a flag at each read was measured to give
 # more call sites than the copies. Replay is purely symbolic: no binding has
 # been called.
+#
+# The read can name a quantity that did not differ at the join: a copy of
+# fields gives its destination the fact of its source. Computing the
+# destination earlier would leave that question open and be asked again
+# without end, so only the other answers apply to it.
+#
+# Each answer settles its question, and a copy leaves less of the block to
+# schedule, so the replays end. As a guard against a defect in that argument
+# their number is limited far above what a schedule needs: no block of 375
+# recorded and 9000 random methods was replayed more than 11 times.
 function _schedule_block(resolution, facts::_Facts, instruction, site)
     xs = _flatten_sequence!(MethodInstruction[], instruction)
     s = _Schedule(resolution, facts)
     checkpoints = IdDict{_ValidityJoin,_JoinCheckpoint}()
+    replays, limit = 0, (1 + length(resolution.graph.quantities)) * (8 + _instruction_count(instruction))
     pc = 1
     while pc <= length(xs)
         x = xs[pc]
@@ -596,7 +634,12 @@ function _schedule_block(resolution, facts::_Facts, instruction, site)
             mark = checkpoints[err.join]
             origin = xs[mark.pc]
             repeatable = resolution.repeatable
+            (replays += 1) > limit &&
+                error("resolve_method: the schedule of $site did not settle in $limit attempts. The last read it " *
+                    "could not place is of $(err.quantity), current on some paths only after $(err.join.site). " *
+                    "This is a defect of the scheduler: please report the method.")
             if !isnothing(repeatable) && !err.supply &&
+                    resolution.graph.index[err.quantity] in err.join.differed &&
                     _compute_earlier!(xs, mark.pc, pc, err.direct, resolution.graph, err.quantity)
             elseif !isnothing(repeatable) && !err.supply && err.quantity in repeatable
                 push!(resolution.recomputable, err.quantity)

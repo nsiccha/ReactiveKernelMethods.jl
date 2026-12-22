@@ -9,6 +9,36 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.91
+
+- `resolve_method` no longer copies the rest of a block into both arms of a
+  branch, or peels a loop iteration, wherever a later read finds a quantity
+  current on some paths only. Where every path reads the quantity anyway, it
+  is computed earlier: once before the branch or loop if that leaves its
+  inputs alone, else at the end of the arm or loop body that lacks it. `k`
+  branches that each compute one term of a sum read after them give `k + 1`
+  instructions (before: 5, 14, 34, 78, 174, 382 for `k` from 1 to 6). The
+  Riemannian sampler's program has 240 instructions and 5 black-box call
+  sites where it had 470 and 9. Values are unchanged, and on every path each
+  black-box kernel is called with the same arguments and as often as before.
+- **The order of kernel calls in a scheduled program can differ from the
+  order in which `run!` makes them**, because a quantity can now be computed
+  before an update that does not touch what it is computed from. A binding
+  with side effects, such as one that logs its calls or draws from a shared
+  generator, could notice.
+- A pure field whose value always comes from its equation can be computed
+  again where it is already current, when only some of the later paths read
+  it. This replaces a copy of the program for those paths. A `BlackBoxKernel`
+  is never called an additional time.
+- What both arms of a branch compute last is computed once, after the branch.
+- Fixed: a field that a copy of fields had given the value of another field,
+  without copying what its equation reads, could be computed again from its
+  own equation and take another value. `resolve_method` keeps the copied
+  value: where no copy of the program can tell the paths apart it refuses
+  such a method under `cache_mode=:static` and carries a run-time flag under
+  `:auto`. A copy of a whole phase point (`z0 = copy(z)`) brings those inputs
+  and is scheduled as before.
+
 ## 0.1.90
 
 - A state with its own updates can be held inside another state. In the
@@ -83,33 +113,6 @@ this file. An entry that breaks something a dependant relies on says
   function, as in `map((u, w) -> f(u; w), a, b)`. Its arguments are its own
   names. Both failed with a syntax error or an unknown quantity before. A
   function given in `bindings` still takes its arguments by position.
-- `resolve_method` no longer copies the rest of a block into both arms of a
-  branch, or peels a loop iteration, wherever a later read finds a quantity
-  current on some paths only. Where every path reads the quantity anyway, it
-  is computed earlier: once before the branch or loop if that leaves its
-  inputs alone, else at the end of the arm or loop body that lacks it. `k`
-  branches that each compute one term of a sum read after them give `k + 1`
-  instructions (before: 5, 14, 34, 78, 174, 382 for `k` from 1 to 6). The
-  Riemannian sampler's program has 240 instructions and 5 black-box call
-  sites where it had 470 and 9. Values are unchanged, and on every path each
-  black-box kernel is called with the same arguments and as often as before.
-- **The order of kernel calls in a scheduled program can differ from the
-  order in which `run!` makes them**, because a quantity can now be computed
-  before an update that does not touch what it is computed from. A binding
-  with side effects, such as one that logs its calls or draws from a shared
-  generator, could notice.
-- A pure field whose value always comes from its equation can be computed
-  again where it is already current, when only some of the later paths read
-  it. This replaces a copy of the program for those paths. A `BlackBoxKernel`
-  is never called an additional time.
-- What both arms of a branch compute last is computed once, after the branch.
-- Fixed: a field that a copy of fields had given the value of another field,
-  without copying what its equation reads, could be computed again from its
-  own equation and take another value. `resolve_method` keeps the copied
-  value: where no copy of the program can tell the paths apart it refuses
-  such a method under `cache_mode=:static` and carries a run-time flag under
-  `:auto`. A copy of a whole phase point (`z0 = copy(z)`) brings those inputs
-  and is scheduled as before.
 
 ## 0.1.88
 
