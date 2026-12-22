@@ -211,3 +211,62 @@ function centering_primitives(::Type{T}=Float64) where {T<:AbstractFloat}
             types=(losses=matrix, candidates=vector, current=vector)),
     )
 end
+
+# What a warm-up binds: one leaf's score, a window's choice of controls, and
+# the window's evidence about the metric.
+
+# One observation (a NUTS leaf) of every cell and candidate, with unit weight;
+# `new_group` is one for a trajectory's first scored leaf and zero after it,
+# as WarmupHMC's `record_nonlinear!` counts groups per trajectory.
+@kernel _score_leaf(acc, position, gradient, control, location, log_scale, indices, candidates,
+        new_group) = begin
+    candidate_q, candidate_g, log_jacobians = _candidate_frames(position, gradient, control,
+        location, log_scale, indices, candidates)
+    weights = ones(eltype(control), length(candidate_q))
+    updated = moment_update(acc, candidate_q, candidate_g, log_jacobians, weights, new_group)
+    return updated
+end
+
+@kernel _select_window(acc, control, candidates) = begin
+    losses = candidate_losses(acc, zero(eltype(control)))
+    selected = _select_cells(losses, control, candidates)
+end
+
+# One window's evidence about the metric: for every coordinate, the running
+# moments of the sampler-frame positions and gradients the window has seen.
+#
+#     n                number of observations
+#     mean_q, mean_g   means of position and gradient
+#     ssq_q, ssq_g     sums of squares about those means
+#
+# A matrix stores one field per column, in the order n, mean_q, ssq_q, mean_g,
+# ssq_g. Only `_window_fields` and `_window_matrix` know the columns.
+@kernel _empty_window(model_position) = begin
+    moments = zeros(eltype(model_position), length(model_position), 5)
+end
+@traceable _window_fields(moments) = (; n=moments[:, 1], mean_q=moments[:, 2], ssq_q=moments[:, 3],
+    mean_g=moments[:, 4], ssq_g=moments[:, 5])
+@traceable function _window_matrix(moments, w)
+    result = copy(moments)
+    result[:, 1] = w.n
+    result[:, 2] = w.mean_q
+    result[:, 3] = w.ssq_q
+    result[:, 4] = w.mean_g
+    result[:, 5] = w.ssq_g
+    result
+end
+# Welford's update with one position and its gradient.
+@traceable function _window_moments(moments, position, gradient)
+    w = _window_fields(moments)
+    n = w.n .+ 1
+    dq = position .- w.mean_q
+    dg = gradient .- w.mean_g
+    mean_q = w.mean_q .+ dq ./ n
+    mean_g = w.mean_g .+ dg ./ n
+    updated = (; n, mean_q, ssq_q=w.ssq_q .+ dq .* (position .- mean_q),
+        mean_g, ssq_g=w.ssq_g .+ dg .* (gradient .- mean_g))
+    _window_matrix(moments, updated)
+end
+@kernel _update_window(moments, position, gradient) = begin
+    updated = _window_moments(moments, position, gradient)
+end

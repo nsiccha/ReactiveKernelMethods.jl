@@ -61,16 +61,6 @@ def main(directory):
             g = jnp.stack([-z + r * jnp.exp(log_tau) / sigma ** 2, -mu + r / sigma ** 2,
                            -log_tau + r * jnp.exp(log_tau) * z / sigma ** 2])
             return value - c * log_tau, jnp.stack([g[0] * s, g[1] - c * s * g[0], g[2] - c * z * g[0] - c])
-    elif case.get("model") == "cells":
-        # Any number of partially centred cells (test/centering_emit.jl): the
-        # sampler holds (v, mu, s) and the model frame is standard normal.
-        def value_and_gradient(q, control):
-            n = control.shape[0]
-            mu, s = q[n:2 * n], q[2 * n:]
-            a = jnp.exp(-control * s)
-            z = (q[:n] - control * mu) * a
-            value = -(jnp.sum(z * z) + jnp.sum(mu * mu) + jnp.sum(s * s)) / 2 - jnp.sum(control * s)
-            return value, jnp.concatenate([-z * a, -mu + control * z * a, -s + control * z * z - control])
     else:
         scales = jnp.asarray(case["scales"])
 

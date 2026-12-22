@@ -19,11 +19,8 @@ export Quantity, MethodGraph, MethodState, read!, assign!, isvalid,
        moment_update, moment_merge, candidate_losses, select_controls
 export Materialize, Assign, Transition, Sequence, Repeat, While, Choose, MethodSpec,
        Publish, SetValue, run!, jax_source, jax_kernels, centering_primitives,
-       native_nuts, native_adaptive_nuts, adaptive_centering_method, adaptive_centering_prototype,
-       centering_state,
        QuorumMethod, QuorumState, quorum_state, advance!, advance_streaming!, CENTERING_PHASES, CENTERING_STATUSES
 export centering_kernels, brm_centering_kernels
-export fixed_shared_method, fixed_state
 export fixed_dense_method, fixed_dense_prototype, fixed_dense_state
 export run_reader
 export SamplerTransition, metropolis_hastings, hamiltonian_monte_carlo, riemannian_hmc
@@ -80,14 +77,12 @@ include("jax.jl")
 include("resolved_jax.jl")
 include("mapped.jl")
 include("resolved_quorum.jl")
-include("adaptive_centering.jl")
 include("cdar_selection.jl")
 include("streaming.jl")
 include("reader.jl")
 include("adaptation.jl")
 include("window_adaptation.jl")
 include("fixed.jl")
-include("centering_chain.jl")
 include("nuts_random.jl")
 include("nuts_kernels.jl")
 include("leapfrog.jl")
@@ -110,9 +105,6 @@ include("hamiltonian.jl")
 include("replica_exchange.jl")
 include("riemannian.jl")
 
-"""Construct the WarmupHMC native NUTS binding; load WarmupHMC first."""
-function native_nuts end
-function native_adaptive_nuts end
 function brm_centering_kernels end
 
 include("precompile.jl")
