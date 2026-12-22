@@ -27,6 +27,9 @@ function _StatefulJAXEmitter(graph)
     _StatefulJAXEmitter(graph, fields, Any[], String[], Set{String}(), copy(used))
 end
 
+# A name for a function of one block, unused so far in the module.
+_block_name(e,stem) = ReactiveKernels._jax_identifier(e.used_blocks,stem)
+
 function _state_kernel!(e,kernel,hint)
     i = findfirst(k -> k === kernel, e.kernels)
     isnothing(i) || return e.kernel_names[i]
@@ -76,7 +79,7 @@ function _state_body!(e,out,indent,x::Sequence)
     foreach(child -> _state_body!(e,out,indent,child),x.instructions)
 end
 function _state_block!(e,out,indent,stem,body)
-    name = ReactiveKernels._jax_identifier(e.used_blocks,stem)
+    name = _block_name(e,stem)
     println(out,indent,"def $name(state):")
     _state_body!(e,out,indent * "    ",body)
     println(out,indent,"    return state")
@@ -84,7 +87,7 @@ function _state_block!(e,out,indent,stem,body)
 end
 function _state_body!(e,out,indent,x::Repeat)
     count = e.fields[x.count]
-    body = ReactiveKernels._jax_identifier(e.used_blocks,"advance_" * count)
+    body = _block_name(e,"advance_" * count)
     _state_read(e,out,indent,x.count)
     println(out,indent,"if not jnp.issubdtype(jnp.asarray($count).dtype, jnp.integer):")
     println(out,indent,"    raise ValueError('repeat count must be a nonnegative integer')")
@@ -109,7 +112,7 @@ function _state_body!(e,out,indent,x::CopyFields)
 end
 function _state_body!(e,out,indent,x::Supply)
     second = e.fields[x.second]
-    supply = ReactiveKernels._jax_identifier(e.used_blocks,"supply_" * e.fields[x.quantity])
+    supply = _block_name(e,"supply_" * e.fields[x.quantity])
     println(out,indent,"def $supply(state):")
     _state_read(e,out,indent * "    ",x.second)
     _state_write(e,out,indent * "    ",x.quantity,second)
@@ -121,7 +124,7 @@ end
 function _state_body!(e,out,indent,x::While)
     cond = e.fields[x.condition]
     test = isnothing(x.test) ? nothing : _state_block!(e,out,indent,"test_" * cond,x.test)
-    body = ReactiveKernels._jax_identifier(e.used_blocks,"while_" * cond)
+    body = _block_name(e,"while_" * cond)
     println(out,indent,"def $body(carry):")
     println(out,indent,"    state, _ = carry")
     _state_body!(e,out,indent * "    ",x.body)

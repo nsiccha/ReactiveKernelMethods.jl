@@ -126,7 +126,7 @@ end
 # an underscore, whatever docstring it has, or is not documented.
 const RK_PRIVATE = Dict(
     :_GatherStep => 1, :_KernelSignatureCallable => 1, :_KernelSource => 2, :_KernelSplit => 1,
-    :_MatMulStep => 1, :_MaterializeStep => 1, :_jax_identifier => 6, :_jax_param_name => 1,
+    :_MatMulStep => 1, :_MaterializeStep => 1, :_jax_identifier => 4, :_jax_param_name => 1,
     :_kernel_eval_construction => 1, :_kernel_eval_definition => 1, :_native_mul => 1,
     :_recipe_source_names => 4, :_source_captures => 1, :_source_record => 1, :_stable_generated_name => 1,
     :kernel_sourceop_form => 4,
