@@ -169,8 +169,10 @@ _field_factor_tangent(field_lkj) =
             used[a, k] && mapped[k]) for a in parents, k in rows]
         scaled, weighted = [t[1] for t in sent], [t[2] for t in sent]
         to_raw, to_control = [t[3] for t in sent], [t[4] for t in sent]
-        controls = [sweep_control(y_gradient[k], raw[k], location[k], c[k], D[k], section.logsd[k],
-            mine[k] && authored && share) for k in rows]
+        # The Jacobian of an authored map counts once, in the focal term.
+        counted = [float(mine[k] && authored && share) for k in rows]
+        controls = [sweep_control(y_gradient[k], raw[k], location[k], c[k], D[k], section.logsd[k], counted[k])
+                    for k in rows]
         control, scale_bar = [t[1] for t in controls], [t[2] for t in controls]
 
         raw_gradient = D .* y_gradient
@@ -313,8 +315,8 @@ end
             end
             pull_back!(sweep, gradient; y_gradient=weight .* y_gradient, raw, location, focus, share=false)
         end
-        _, share = sweep_objective(density, weight, false, visits.active[t])
-        neighbour += share
+        _, weighted = sweep_objective(density, weight, false, visits.active[t])
+        neighbour += weighted
     end
     return value, gradient, neighbour
 end
