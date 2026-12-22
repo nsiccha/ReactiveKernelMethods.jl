@@ -278,7 +278,16 @@ function _kernel_bodies(ctx, @nospecialize(states::Tuple), @nospecialize(entries
     env = _KernelScope(ctx, bindings, constants, groups, members, Dict{Symbol,Any}())
     for (name, spec) in pairs(phases)
         names = _phase_names(spec)
-        _attach_kernel!(ctx, spec, bindings; names)
+        requested = copy(spec.port_order)
+        # An input that `groups` gives another name reads that quantity.
+        for port in spec.have_names
+            slot = _kernel_ref(env, port)
+            if slot isa Symbol && slot !== port
+                names[_field_id(spec, spec.ports[port])] = slot
+                filter!(!=(port), requested)
+            end
+        end
+        _attach_kernel!(ctx, spec, bindings; names, requested)
         env.records[name] = _phase_record(spec, names, _julia_names(fieldnames(typeof(bindings))))
     end
     for i in 1:nfields(states)
