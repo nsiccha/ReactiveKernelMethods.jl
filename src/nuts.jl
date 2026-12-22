@@ -14,14 +14,125 @@
 # change the representation and the execution of both; see THIRD_PARTY_NOTICES.md.
 # With `zero_turns`, `nuts` stops as Stan does: its three tests of a join also
 # count a dot product of exactly zero.
-#
+
+# What the two rules below have in common: the loop over doublings, the choice
+# of the draw and the tape. A rule adds what it keeps of a trajectory and when
+# that turns: `seed_tree!`, `extend!`, `finish_doubling!` and `end_transition!`.
+@kernel nuts_trajectory(z, step_size, max_depth, divergence_threshold) = begin
+    expanding = (num_doublings < max_depth) & !diverged & !turning
+
+    step!() = begin
+        begin_transition!()
+        while expanding
+            begin_doubling!()
+            for leaf in 0:(half_size - 1)
+                extend!(leaf)
+                (diverged | turning) && break
+            end
+            finish_doubling!()
+        end
+        end_transition!()
+    end
+
+    # The body of that loop, one leapfrog step per call, for lanes that each
+    # follow their own tree: after `begin_transition!()` and `begin_doubling!()`,
+    # each call adds one state, and `in_transition` turns false when the
+    # trajectory ends.
+    nuts_advance!() = begin
+        extend!(leaf)
+        leaf += 1
+        if (leaf == half_size) | diverged | turning
+            finish_doubling!()
+            if expanding
+                begin_doubling!()
+            else
+                end_transition!()
+                in_transition = false
+            end
+        end
+    end
+
+    begin_transition!() = begin
+        refresh!()
+        seed_tree!()
+    end
+
+    # A trajectory of one state: both ends, the draw and the new half's draw are z.
+    seed_ends!() = begin
+        momentum0 = z.momentum
+        energy0 = z.energy
+        left = (; z.position, z.momentum, z.logdensity, z.gradient)
+        right = copy(left)
+        proposal = (; z.position, z.momentum, z.logdensity, z.gradient, z.energy)
+        candidate = copy(proposal)
+    end
+
+    # The new half starts at one end of the trajectory and doubles its length.
+    begin_doubling!() = begin
+        half_size = 2^num_doublings
+        forward, subtree_key, choice_key = doubling(tree_key, num_doublings)
+        signed_step = ifelse(forward, step_size, -step_size)
+        if forward
+            copy!(z, right)
+        else
+            copy!(z, left)
+        end
+        leaf = 0
+    end
+
+    # What the state z counts for: its share of the acceptance rate, whether it
+    # diverged, and its row of the tape.
+    weigh_state!() = begin
+        log_accept = min(energy_error, zero(energy_error))
+        diverged = energy_error < -divergence_threshold
+        if record
+            leaf_weights[n_states + 1] = zero_weight
+            record_state!()
+        end
+        if observe
+            observe_leaf!()
+        end
+    end
+
+    # The new half takes the draw with probability min(1, w_new / w_old).
+    accept_half!() = begin
+        log_switch = min(half_weight - weight, zero(weight))
+        probability = exp(log_switch)
+        take = choose_doubling(choice_key, probability)
+        if take
+            copy!(proposal, candidate)
+        end
+        if record
+            reweight_tape!()
+        end
+        weight = logaddexp(weight, half_weight)
+    end
+
+    # With `record`, a tape holds every state in the order of integration, its
+    # energy error and its probability of being the draw.
+    record_state!() = begin
+        leaf_positions[n_states + 1] = z.position
+        leaf_gradients[n_states + 1] = z.gradient
+        energy_errors[n_states + 1] = energy_error
+    end
+    # The new half takes the draw with `probability`. The states before it keep
+    # their shares of the rest, and its own states share `probability` in
+    # proportion to exp(-energy).
+    reweight_tape!() = begin
+        stay_probability = -expm1(log_switch)
+        for old_row in 1:half_size
+            leaf_weights[old_row] = leaf_weights[old_row] * stay_probability
+            new_row = old_row + half_size
+            leaf_weights[new_row] = ifelse(probability > 0, probability * exp(energy_errors[new_row] - half_weight), zero(probability))
+        end
+    end
+end
+
 # `nuts` reads of the phase point z only its position, momentum, gradient,
 # velocity, energy and log density, so it runs on any phase point. The draw of
 # a new momentum depends on the metric: it is `refresh!`, which stands beside
 # the phase point (`euclidean_refresh`).
 @kernel nuts(z, step_size, max_depth, divergence_threshold) = begin
-    expanding = (num_doublings < max_depth) & !diverged & !turning
-
     # A run of consecutive states: the momentum and the velocity at its two
     # ends, and the sum of its momenta. The velocities are kept, since only the
     # phase point knows how a momentum gives one.
@@ -59,15 +170,7 @@
         # reads every log density that is not finite as -Inf, also one of +Inf.
         unusable = isnan(energy_error) | (z.logdensity == oftype(z.logdensity, Inf))
         energy_error = ifelse(unusable, oftype(energy_error, -Inf), energy_error)
-        log_accept = min(energy_error, zero(energy_error))
-        diverged = energy_error < -divergence_threshold
-        if record
-            leaf_weights[n_states + 1] = zero_weight
-            record_state!()
-        end
-        if observe
-            observe_leaf!()
-        end
+        weigh_state!()
         # The half proposes each of its states with probability proportional to
         # exp(-energy). It holds one of them, and a new state takes its place
         # with the new state's share of the weight so far. The choice is made at
@@ -107,38 +210,9 @@
         pending[height + 1] = tree
     end
 
-    # With `record`, a tape holds every state in the order of integration, its
-    # energy error and its probability of being the draw.
-    record_state!() = begin
-        leaf_positions[n_states + 1] = z.position
-        leaf_gradients[n_states + 1] = z.gradient
-        energy_errors[n_states + 1] = energy_error
-    end
-    # The new half takes the draw with `probability`. The states before it keep
-    # their shares of the rest, and its own states share `probability` in
-    # proportion to exp(-energy).
-    reweight_tape!() = begin
-        stay_probability = -expm1(log_switch)
-        for old_row in 1:half_size
-            leaf_weights[old_row] = leaf_weights[old_row] * stay_probability
-            new_row = old_row + half_size
-            leaf_weights[new_row] = ifelse(probability > 0, probability * exp(energy_errors[new_row] - half_weight), zero(probability))
-        end
-    end
-
-    begin_transition!() = begin
-        refresh!()
-        seed_tree!()
-    end
-
     # A trajectory of the one state z.
     seed_tree!() = begin
-        momentum0 = z.momentum
-        energy0 = z.energy
-        left = (; z.position, z.momentum, z.logdensity, z.gradient)
-        right = copy(left)
-        proposal = (; z.position, z.momentum, z.logdensity, z.gradient, z.energy)
-        candidate = copy(proposal)
+        seed_ends!()
         path = span()
         pending = Vector{typeof(path)}(undef, max_depth)    # the subtree that waits at each height
         weight = zero(step_size)
@@ -164,33 +238,10 @@
         end
     end
 
-    # The new half starts at one end of the trajectory and doubles its length.
-    begin_doubling!() = begin
-        half_size = 2^num_doublings
-        forward, subtree_key, choice_key = doubling(tree_key, num_doublings)
-        signed_step = ifelse(forward, step_size, -step_size)
-        if forward
-            copy!(z, right)
-        else
-            copy!(z, left)
-        end
-        leaf = 0
-    end
-
     finish_doubling!() = begin
         sum_log_accept = logaddexp(sum_log_accept, half_accept)
         if !diverged & !turning
-            # The new half takes the draw with probability min(1, w_new / w_old).
-            log_switch = min(half_weight - weight, zero(weight))
-            probability = exp(log_switch)
-            take = choose_doubling(choice_key, probability)
-            if take
-                copy!(proposal, candidate)
-            end
-            if record
-                reweight_tape!()
-            end
-            weight = logaddexp(weight, half_weight)
+            accept_half!()
             num_joined += 1
             half = pending[num_doublings + 1]
             if forward
@@ -211,37 +262,6 @@
         depth = num_joined
         acceptance_rate = exp(sum_log_accept) / n_states
     end
-
-    step!() = begin
-        begin_transition!()
-        while expanding
-            begin_doubling!()
-            for leaf in 0:(half_size - 1)
-                extend!(leaf)
-                (diverged | turning) && break
-            end
-            finish_doubling!()
-        end
-        end_transition!()
-    end
-
-    # The body of that loop, one leapfrog step per call, for lanes that each
-    # follow their own tree: after `begin_transition!()` and `begin_doubling!()`,
-    # each call adds one state, and `in_transition` turns false when the
-    # trajectory ends.
-    nuts_advance!() = begin
-        extend!(leaf)
-        leaf += 1
-        if (leaf == half_size) | diverged | turning
-            finish_doubling!()
-            if expanding
-                begin_doubling!()
-            else
-                end_transition!()
-                in_transition = false
-            end
-        end
-    end
 end
 
 # The same sampler with the stopping rule and the arithmetic of BlackJAX. It
@@ -257,8 +277,6 @@ end
 # This text keeps BlackJAX's arithmetic for the same-key comparison, so it is
 # written for a Euclidean phase point: it reads the metric `z.inverse_mass`.
 @kernel blackjax_nuts(z, step_size, max_depth, divergence_threshold) = begin
-    expanding = (num_doublings < max_depth) & !diverged & !turning
-
     # Does the run from the state with momentum p to z, whose momenta sum to rho, turn?
     turns(p, rho) = begin
         inner = rho .- (p .+ z.momentum) ./ 2
@@ -274,15 +292,7 @@ end
         n_states += 1
         energy_error = energy0 - z.energy
         energy_error = ifelse(isnan(energy_error), oftype(energy_error, -Inf), energy_error)
-        log_accept = min(energy_error, zero(energy_error))
-        diverged = energy_error < -divergence_threshold
-        if record
-            leaf_weights[n_states + 1] = zero_weight
-            record_state!()
-        end
-        if observe
-            observe_leaf!()
-        end
+        weigh_state!()
         if leaf == 0
             copy!(candidate, z)
             half_weight = energy_error
@@ -317,32 +327,8 @@ end
         pending[height + 1] = tree
     end
 
-    record_state!() = begin
-        leaf_positions[n_states + 1] = z.position
-        leaf_gradients[n_states + 1] = z.gradient
-        energy_errors[n_states + 1] = energy_error
-    end
-    reweight_tape!() = begin
-        stay_probability = -expm1(log_switch)
-        for old_row in 1:half_size
-            leaf_weights[old_row] = leaf_weights[old_row] * stay_probability
-            new_row = old_row + half_size
-            leaf_weights[new_row] = ifelse(probability > 0, probability * exp(energy_errors[new_row] - half_weight), zero(probability))
-        end
-    end
-
-    begin_transition!() = begin
-        refresh!()
-        seed_tree!()
-    end
-
     seed_tree!() = begin
-        momentum0 = z.momentum
-        energy0 = z.energy
-        left = (; z.position, z.momentum, z.logdensity, z.gradient)
-        right = copy(left)
-        proposal = (; z.position, z.momentum, z.logdensity, z.gradient, z.energy)
-        candidate = copy(proposal)
+        seed_ends!()
         total = momentum0                       # the sum of the trajectory's momenta
         half_sum = momentum0
         tree = (; first=z.momentum, sum=half_sum)
@@ -369,31 +355,10 @@ end
         end
     end
 
-    begin_doubling!() = begin
-        half_size = 2^num_doublings
-        forward, subtree_key, choice_key = doubling(tree_key, num_doublings)
-        signed_step = ifelse(forward, step_size, -step_size)
-        if forward
-            copy!(z, right)
-        else
-            copy!(z, left)
-        end
-        leaf = 0
-    end
-
     finish_doubling!() = begin
         sum_log_accept = logaddexp(sum_log_accept, half_accept)
         if !diverged & !turning
-            log_switch = min(half_weight - weight, zero(weight))
-            probability = exp(log_switch)
-            take = choose_doubling(choice_key, probability)
-            if take
-                copy!(proposal, candidate)
-            end
-            if record
-                reweight_tape!()
-            end
-            weight = logaddexp(weight, half_weight)
+            accept_half!()
         end
         total = total .+ half_sum
         if forward
@@ -412,33 +377,6 @@ end
         depth = num_doublings
         acceptance_rate = exp(sum_log_accept) / n_states
     end
-
-    step!() = begin
-        begin_transition!()
-        while expanding
-            begin_doubling!()
-            for leaf in 0:(half_size - 1)
-                extend!(leaf)
-                (diverged | turning) && break
-            end
-            finish_doubling!()
-        end
-        end_transition!()
-    end
-
-    nuts_advance!() = begin
-        extend!(leaf)
-        leaf += 1
-        if (leaf == half_size) | diverged | turning
-            finish_doubling!()
-            if expanding
-                begin_doubling!()
-            else
-                end_transition!()
-                in_transition = false
-            end
-        end
-    end
 end
 
 # A new momentum for a Euclidean phase point, drawn for its metric from the
@@ -452,7 +390,7 @@ end
 
 const _NUTS_RULES = (:dynamichmc, :stan, :blackjax)
 _nuts_rule(rule) = rule in _NUTS_RULES ? rule : throw(ArgumentError("unknown stopping rule $rule"))
-_nuts_states(rule) = (rule === :blackjax ? blackjax_nuts : nuts, euclidean_refresh)
+_nuts_states(rule) = (nuts_trajectory, rule === :blackjax ? blackjax_nuts : nuts, euclidean_refresh)
 # What the text of a rule takes as fixed when a method is built from it.
 _nuts_constants(rule; record, observe) = (; record, observe, zero_turns=rule === :stan)
 
