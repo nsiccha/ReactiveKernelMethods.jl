@@ -9,7 +9,7 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
-## Unreleased
+## 0.1.88
 
 - Batched JAX fits no longer fail with a false `BoundsError: index outside
   array axis 1`. Under `jax.vmap`, JAX runs both arms of a `jax.lax.cond` and
@@ -28,13 +28,21 @@ this file. An entry that breaks something a dependant relies on says
   call raises them on the host), `collected(function)`, `unchecked` and
   `Checks.of(module)`, which gives the map and the compilation for a module
   of either mode. Every fit driver maps and compiles through it.
-- **Breaking** for a caller that compiles these exports with its own
-  `jax.jit`: `export_brm_method`, `write_replica_exchange` and the bundle of
-  `WarmupHMCGPU` are written with `runtime_checks = :checkify`. Compile their
-  functions with `bundle.checks.compiled` and map them with
-  `bundle.checks.lanes`, or pass `runtime_checks = :raise` to the first two.
-  A bundle whose emitted modules disagree in mode is refused when it is
-  loaded, with a sentence that names both.
+- **Breaking** for a caller that maps or compiles a bundle's functions
+  itself: `export_brm_method`, `write_replica_exchange` and the bundle of
+  `WarmupHMCGPU` are written with `runtime_checks = :checkify`. In the
+  caller's own `jax.jit(jax.vmap(f))`, JAX refuses a function that runs a
+  check with `Cannot abstractly evaluate a checkify.check which was not
+  functionalized`. That holds for the functions the modules export and for
+  the bundle's model functions (`bundle.model.log_density` and the others)
+  when they run a check. A function that runs no check compiles and runs as
+  before. The change: map with `bundle.checks.lanes` in place of `jax.vmap`
+  and compile with `bundle.checks.compiled` in place of `jax.jit`, and wrap a
+  function that is compiled without a map in `rkm_checks.collected`
+  (`bundle.checks.compiled(rkm_checks.collected(f))`). Or export with
+  `runtime_checks = :raise`, which `export_brm_method` and
+  `write_replica_exchange` take. A bundle whose emitted modules disagree in
+  mode is refused when it is loaded, with a sentence that names both.
 - In a `:checkify` module a failed check raises checkify's `JaxRuntimeError`,
   a `ValueError`, also where a direct call of a `:raise` module raises
   `IndexError`.
@@ -44,8 +52,10 @@ this file. An entry that breaks something a dependant relies on says
   refuses a mapped loop that does not. The fit drivers do not use them.
 - `run_reader(...; checks=bundle.checks)` maps the draws of a `:checkify`
   bundle's functions with their checks inside the map.
-- Requires ReactiveKernels 0.2.238 or later (the compat floor is raised), and
-  for `:checkify` modules the JAX build ReactiveKernels names for them.
+- Requires ReactiveKernels 0.2.238 or later, the first version with
+  `runtime_checks = :checkify`. `[compat]` is now `ReactiveKernels =
+  "0.2.238"` (it was `"0.1.674, 0.2"`), which drops the 0.1 series.
+  `:checkify` modules need the JAX build ReactiveKernels names for them.
 - Not changed: the SVI bundles are still written with `:raise`.
 
 ## 0.1.87

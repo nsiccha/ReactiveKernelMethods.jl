@@ -135,9 +135,10 @@ step = compiled(lanes(module.transition))  # in place of jax.jit(jax.vmap(module
 A failed check is then a `jax.experimental.checkify` check, which belongs to
 the chain that ran it, and the call raises it on the host as checkify's
 `JaxRuntimeError`. That is a `ValueError`, also where a direct call of a
-default module raises `IndexError`. Plain `jax.jit` refuses such a module
-with JAX's `Cannot abstractly evaluate a checkify.check`. `jax_source`,
-`jax_kernels` and `jax_nuts_source` take the keyword; the default is `:raise`.
+default module raises `IndexError`. Plain `jax.jit` of a function that runs
+a check is refused by JAX with `Cannot abstractly evaluate a checkify.check`;
+a function that runs none compiles as before. `jax_source`, `jax_kernels` and
+`jax_nuts_source` take the keyword; the default is `:raise`.
 
 For a state that owns its update methods, define those methods inside its
 `@kernel` and select the entry by name, for example
@@ -656,9 +657,12 @@ The fit drivers map a bundle over chains, so `export_brm_method` and
 `write_replica_exchange` write their modules with `runtime_checks = :checkify`.
 `method.py` says so in `RUNTIME_CHECKS` (absent for `:raise`), the drivers map
 and compile accordingly, and a bundle whose modules disagree is refused when
-it is loaded. To compile a function of a bundle yourself, use
-`bundle.checks.compiled` and `bundle.checks.lanes`, or export with
-`runtime_checks = :raise`.
+it is loaded. To map or compile a function of a bundle yourself (its model
+density, for example), use `bundle.checks.lanes` in place of `jax.vmap` and
+`bundle.checks.compiled` in place of `jax.jit`, and wrap a function you
+compile without a map in `rkm_checks.collected`; or export with
+`runtime_checks = :raise`. Your own `jax.jit(jax.vmap(f))` still compiles a
+function that runs no check.
 The BRM helper exports Float64 unless `float_type=Float32` is passed, which sets
 the precision of the emitted model, centring kernels and method; its native
 reference checkpoint always runs in Float64. `values` names model quantities

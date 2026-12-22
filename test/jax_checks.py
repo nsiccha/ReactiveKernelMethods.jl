@@ -188,6 +188,22 @@ def test_emitted(directory):
     pick = checks.compiled(checks.lanes(kernels.pick))
     equal(pick(x, inside), [2., 6.])
     raises(lambda: pick(x, outside), checkify.JaxRuntimeError, BOUNDS)
+    # A caller's own jax.jit(jax.vmap(f)) around a function of a :checkify
+    # module. JAX refuses a function that runs a check, whether this package
+    # collected it (`pick`) or ReactiveKernels alone did (`_kernel_1`, the form
+    # of a bundle's model density). A function that runs no check compiles and
+    # runs as it did before, `collected` or not.
+    own = lambda function: jax.jit(jax.vmap(function))
+    raises(lambda: own(kernels.pick)(x, inside), ValueError, "not functionalized")
+    raises(lambda: own(kernels._kernel_1)(x, inside), ValueError, "not functionalized")
+    equal(own(kernels.double)(y), [1., .5])
+    equal(own(kernels._kernel_2)(y), [1., .5])
+    # Compiled without a map, such a function is wrapped in `collected`:
+    # `compiled` raises what was collected, it does not collect.
+    raises(lambda: checks.compiled(kernels._kernel_1)(x[0], 2), ValueError, "not functionalized")
+    density = checks.compiled(collected(kernels._kernel_1))
+    equal(density(x[0], 2), 2.)
+    raises(lambda: density(x[0], 7), checkify.JaxRuntimeError, BOUNDS)
     columns = checks.compiled(slices.transition)
     equal(columns(x.T, inside)[0], [2., 6.])
     raises(lambda: columns(x.T, outside), checkify.JaxRuntimeError, BOUNDS)
@@ -201,7 +217,9 @@ OWN_SITES = {
     # The helper.
     "rkm_checks.py": None,
     # The SVI bundles are exported with the default runtime_checks = :raise,
-    # for which jax.vmap and jax.jit are the map and the compilation.
+    # for which jax.vmap and jax.jit are the map and the compilation. The todo
+    # ReactiveKernelMethods:svi-source/todos/2026-12-22T15-46-29-940-1fi4hmg
+    # (the SVI drivers' rewrite) removes this exception.
     "rkm_svi.py": None, "rkm_svi_fields.py": None, "rkm_svi_sweep.py": None,
     # `_take_lanes` gathers rows of arrays; no emitted function runs in it.
     "rkm_replica.py": Counter(jit=1),

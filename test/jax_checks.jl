@@ -7,6 +7,11 @@ using ReactiveKernels: @kernel
     y = x[i]
 end
 
+# Nothing to check here.
+@kernel checked_double(s) = begin
+    y = 2 * s
+end
+
 @testset "runtime checks of emitted JAX programs" begin
     pick = PureKernel(checked_pick; have=(:x, :i), want=:y, types=(x=Vector{Float64}, i=Int))
     graph = MethodGraph([Quantity(:x), Quantity(:i), Quantity(:use), Quantity(:y)])
@@ -25,10 +30,12 @@ end
     @test occursin("transition=rkm_checks.collected(transition)", checked)
     @test_throws ArgumentError jax_source(program; prototypes, runtime_checks=:nan)
 
-    kernels = (; pick)
+    double = PureKernel(checked_double; have=(:s,), want=:y, types=(s=Float64,))
+    kernels = (; pick, double)
     @test jax_kernels(kernels; runtime_checks=:raise) == jax_kernels(kernels)
     @test !occursin("rkm_checks", jax_kernels(kernels))
     @test occursin("pick = rkm_checks.collected(_kernel_1)", jax_kernels(kernels; runtime_checks=:checkify))
+    @test occursin("double = rkm_checks.collected(_kernel_2)", jax_kernels(kernels; runtime_checks=:checkify))
     @test_throws ArgumentError jax_kernels(kernels; runtime_checks=:nan)
 
     # A mapped kernel's map functionalizes the slices' checks inside the map.
