@@ -58,6 +58,7 @@ struct _Check
     reported::Set{Tuple{Symbol,Union{Nothing,Symbol},String}}
     dependents::Dict{Symbol,Vector{Symbol}}
     limit::Int
+    strict::Bool
 end
 
 Base.@nospecializeinfer function _problem!(check, rule, quantity, at, @nospecialize(step), message)
@@ -304,6 +305,10 @@ Base.@nospecializeinfer function _flow!(check, cases::Vector{_CheckCase}, @nospe
             if kind === :compute
                 # Computing from the equation makes no other quantity stale (`read!`).
                 name = only(call.outputs)
+                # `read!` computes only what is not current. Computing it again
+                # replaces a value that was assigned, or runs the kernel for nothing.
+                check.strict && name in c.current && _problem!(check, :computes_current, name, at, step,
+                    "computes `$name` from its equation on a path where it is already current: an assigned value would be replaced, and otherwise the kernel runs for nothing")
                 push!(c.current, name)
                 push!(c.held, name)
                 delete!(c.reserved, name)
@@ -425,13 +430,13 @@ Base.@nospecializeinfer function _flow!(check, cases::Vector{_CheckCase}, @nospe
     throw(ArgumentError("the checker has no rule for a step of kind $kind"))
 end
 
-function _program_problems(program; readonly=(), limit::Integer=4096)
+function _program_problems(program; readonly=(), limit::Integer=4096, strict::Bool=false)
     graph = _program_graph(program)
     flags = Dict{Symbol,Symbol}(_program_flags(program))
     body = _program_body(program)
     check = _Check(graph, flags, Dict{Symbol,Symbol}(guarded => flag for (flag, guarded) in flags),
         Set{Symbol}(readonly), _tested_names(body), _CheckProblem[],
-        Set{Tuple{Symbol,Union{Nothing,Symbol},String}}(), Dict{Symbol,Vector{Symbol}}(), Int(limit))
+        Set{Tuple{Symbol,Union{Nothing,Symbol},String}}(), Dict{Symbol,Vector{Symbol}}(), Int(limit), strict)
     inputs, outputs = _program_inputs(program), _program_outputs(program)
     for (names, role) in ((inputs, "input"), (outputs, "output"), (collect(check.readonly), "read-only input"))
         for name in names
@@ -461,8 +466,8 @@ function _program_problems(program; readonly=(), limit::Integer=4096)
 end
 
 """
-    check_program(program::ResolvedMethod; readonly=(), limit=4096) -> program
-    check_program(transition::SamplerTransition; readonly=(), limit=4096) -> transition
+    check_program(program::ResolvedMethod; readonly=(), strict=false, limit=4096) -> program
+    check_program(transition::SamplerTransition; readonly=(), strict=false, limit=4096) -> transition
 
 Check a scheduled program and return it, or raise a [`ProgramCheckError`](@ref)
 that lists every fault with the quantity, the place and the printed form of the
@@ -489,17 +494,24 @@ A path is followed with the values it fixes for Booleans (`set`, a `copy` of a
 fixed one, an equation that is `true` or `false`, and the test just taken), so
 a branch that such a value decides is taken one way only.
 
+With `strict=true` it is also a fault to compute a quantity from its equation
+on a path where it is current: that replaces a value that was assigned to it,
+or runs the kernel for nothing. Do not use it for a method that assigns a
+quantity to itself (`Assign(:x, :x)`): the scheduler leaves that copy out and
+keeps its effect, so the program does not say why what depends on `x` is
+computed again.
+
 `limit` bounds how many groups of paths, which differ in such a value or in
 what is current, the checker follows at one instruction. Past it the check
 stops with an `ArgumentError` that names the instruction; it never passes a
 program it has not followed to the end.
 """
-function check_program(program::ResolvedMethod; readonly=(), limit::Integer=4096)
-    problems = _program_problems(program; readonly, limit)
+function check_program(program::ResolvedMethod; readonly=(), strict::Bool=false, limit::Integer=4096)
+    problems = _program_problems(program; readonly, strict, limit)
     isempty(problems) || throw(ProgramCheckError(problems))
     program
 end
-function check_program(transition::SamplerTransition; readonly=(), limit::Integer=4096)
-    check_program(getfield(transition, :program); readonly, limit)
+function check_program(transition::SamplerTransition; readonly=(), strict::Bool=false, limit::Integer=4096)
+    check_program(getfield(transition, :program); readonly, strict, limit)
     transition
 end

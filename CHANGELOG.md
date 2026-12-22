@@ -88,7 +88,8 @@ this file. An entry that breaks something a dependant relies on says
   current at the end of every path, a write to an input listed in `readonly`,
   a condition or a count tested before it is produced, a name the graph does
   not have, a `reserve` that takes its layout from a quantity without a value,
-  and a cache flag that is true where its quantity is stale.
+  and a cache flag that is true where its quantity is stale. With
+  `strict=true`, computing a quantity that is already current is a fault too.
 
 ## 0.1.86
 

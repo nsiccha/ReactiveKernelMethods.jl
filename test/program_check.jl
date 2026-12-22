@@ -134,6 +134,16 @@ include("program_form_fixture.jl")
         @test :merged_not_written in rules(broken)
     end
 
+    @testset "strict: a quantity that is current is computed again" begin
+        @test check_program(program_form_fixture(); strict=true) isa R.ResolvedMethod
+        twice = program_form_fixture(order=(:reserve, :start, :double, :double, :repeat, :peel, :while, :if))
+        @test check_program(twice) === twice
+        found = only(problems(twice; strict=true))
+        @test (found.rule, found.quantity, found.at) == (:computes_current, :double, "program[4]")
+        @test found.instruction == "compute double = twice(x)"
+        @test_throws ProgramCheckError check_program(twice; strict=true)
+    end
+
     @testset "what the scheduler makes of a method, with run-time cache flags" begin
         kernel = program_form_kernel
         graph = MethodGraph([Quantity(:x), Quantity(:n), Quantity(:i), Quantity(:change),
@@ -148,6 +158,7 @@ include("program_form_fixture.jl")
         flags = Dict(quantity => flag for (flag, quantity) in R._program_flags(program))
         @test haskey(flags, :b)
         @test check_program(program) === program
+        @test check_program(program; strict=true) === program
         @test run_resolved(program, 1.0, 2, 0, true) == (8.0,)
         @test run_resolved(program, 1.0, 2, 0, false) == (4.0,)
         text = program_text(program)
@@ -169,6 +180,17 @@ include("program_form_fixture.jl")
         found = problems(forgetful)
         @test any(q -> q.rule === :flag_without_value && q.quantity === :b, found)
         @test_throws ProgramCheckError check_program(forgetful)
+        # Leave the flag of `b` false where `b` is computed: the next trip
+        # computes it again, and the result is still right. The plain check
+        # sees only that the branch no longer writes what it merges; the
+        # strict check names the repeated computation.
+        unmarked = R.ResolvedMethod(program.graph, program.inputs, program.outputs,
+            program_form_without(program.body) do step, guards
+                :n in guards && step isa R.ResolvedConst && step.destination === flags[:b] && step.value === true
+            end, program.cache_flags)
+        @test run_resolved(unmarked, 1.0, 2, 0, false) == (4.0,)
+        @test rules(unmarked) == [:merged_not_written]
+        @test any(q -> q.rule === :computes_current && q.quantity === :b, problems(unmarked; strict=true))
         # A method that needs no flag, and the same fault without one.
         plain = resolve_method(MethodSpec(graph, Sequence(Choose(:change, SetValue(:x, 3.0), Materialize(:b)), Materialize(:b)));
             valid=inputs, outputs=(:b,), cache_mode=:auto)
@@ -179,6 +201,19 @@ include("program_form_fixture.jl")
         found = only(problems(stale))
         @test (found.rule, found.quantity, found.at) == (:output_unavailable, :b, "the end of the program")
         @test occursin("stale", found.message)
+    end
+
+    @testset "a method that assigns a quantity to itself" begin
+        kernel = program_form_kernel
+        graph = MethodGraph([Quantity(:x), Quantity(:n), Quantity(:i),
+            Quantity(:a, (:x,), kernel(:a, x -> x + 1))])
+        # The scheduler leaves `copy x = x` out and keeps its effect: `a` is
+        # computed on every trip, and the program does not say why.
+        method = MethodSpec(graph, Repeat(:n, Sequence(Assign(:x, :x), Materialize(:a)); index=:i))
+        program = resolve_method(method; valid=(:x, :n, :i), outputs=(:a,), cache_mode=:auto)
+        @test !occursin("copy x = x", program_text(program))
+        @test check_program(program) === program
+        @test any(q -> q.rule === :computes_current && q.quantity === :a, problems(program; strict=true))
     end
 
     @testset "what the scheduler makes of forty random methods" begin
@@ -192,7 +227,11 @@ include("program_form_fixture.jl")
             kind = rand(rng, 1:(depth > 0 ? 6 : 3))
             kind == 1 && return SetValue(rand(rng, names), Float64(rand(rng, -4:4)))
             kind == 2 && return Materialize(rand(rng, names))
-            kind == 3 && return Assign(rand(rng, names), rand(rng, names))
+            if kind == 3
+                # Never a quantity to itself: see the test above.
+                to = rand(rng, names)
+                return Assign(to, rand(rng, filter(!=(to), names)))
+            end
             kind == 4 && return Choose(:change, instruction(depth - 1), instruction(depth - 1))
             kind == 5 && return Repeat(:n, instruction(depth - 1); index=:i)
             Sequence(instruction(depth - 1), instruction(depth - 1))
@@ -203,7 +242,7 @@ include("program_form_fixture.jl")
             program = resolve_method(method; valid=(:x, :n, :i, :change, :b), outputs=(:a, :b), cache_mode=:auto)
             scheduled += 1
             flagged += !isempty(program.cache_flags)
-            found = problems(program)
+            found = problems(program; strict=true)
             isempty(found) || push!(refused, string(method_text(method), "\n", sprint(showerror, ProgramCheckError(found))))
             # The text is complete: it names every instruction the program holds.
             @test count(==('\n'), program_text(program; quantities=false)) >= program_form_count(program.body)
