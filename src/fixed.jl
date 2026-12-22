@@ -131,6 +131,7 @@ end
             end
             noise, tree_key = momentum_and_tree(key, point.position, unit_mass)
             momentum0 = kinetic_velocity(momentum_factor, noise)
+            point.momentum = momentum0
             seed_tree!()
             begin_doubling!()
             in_transition = true
@@ -187,8 +188,7 @@ function fixed_dense_prototype(::Type{T}, d; warmup=1000, n_draws=1000, segment_
         initial_step=one(T), average_step=one(T), inverse_mass=I, identity_matrix=copy(I),
         momentum_factor=zeros(T, d, d), metric_changed=true, unit_mass=ones(T, d),
         model_position=zeros(T, d), model_density=zero(T), model_gradient=zeros(T, d),
-        max_depth=D, divergence_threshold=T(1000), checkpoint_first=zeros(T, D, d),
-        checkpoint_sum=zeros(T, D, d), phase=1, ready=false, in_transition=false,
+        max_depth=D, divergence_threshold=T(1000), phase=1, ready=false, in_transition=false,
         segment_evaluations=Int(segment_evaluations), segment_length=S, warmup=Int(warmup),
         warmup_index=0, window_index=0, window_stop=0, samples=0, center=zeros(T, d), m2=zeros(T, d, d),
         target_acceptance=T(target_acceptance), da_mu=zero(T), da_m=1, da_hbar=zero(T),
@@ -220,12 +220,14 @@ function fixed_dense_method(; value_and_gradient, prototype, randomness=warmuphm
         summarize=rk(_fixed_summary, :summary; phase=Int, step_size=T, divergences=Int,
             count=Int, model_position=V))
     z = zero(T)
-    hints = (; eval=(z, zeros(T,d)), velocity=zeros(T,d), drift_velocity=zeros(T,d),
+    hints = (; momentum=zeros(T,d), logdensity=z, gradient=zeros(T,d), velocity=zeros(T,d),
+        drift_velocity=zeros(T,d), v_a=zeros(T,d),
         noise=zeros(T,d), momentum0=zeros(T,d), _whmc_key_hints(prototype.key)..., summary=zeros(T,6),
         forward=false, signed_step=z)
     ctx = MethodSource(; inputs=prototype, hints)
-    round = kernel_method(ctx, (_euclidean_phasepoint, _nuts_tree, _dense_chain), :round!;
-        bindings, groups=_nuts_fields(:blackjax), constants=(; blackjax=true, record=false, observe=false))
+    round = kernel_method(ctx, (_nuts_states(:blackjax)..., _dense_chain), :round!;
+        bindings, groups=(; point=_POINT), constants=(; record=false, observe=false),
+        phases=(; z=euclidean_phasepoint))
     share = rk(_freeze_dense, (:steps, :masses, :phases, :cleared, :stopped, :changed, :positions, :densities, :gradients);
         averages=V, metrics=Array{T,3}, draws=Vector{Int}, positions=M, densities=V, gradients=M)
     sync = Transition((:step_size, :inverse_mass, :phase, :ready, :in_transition, :metric_changed,

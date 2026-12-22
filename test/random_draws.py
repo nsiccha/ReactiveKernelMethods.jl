@@ -25,6 +25,7 @@ sys.path.insert(0, directory)
 TOLERANCE = 1e-12
 POSITION = np.linspace(-.5, .75, D)
 INVERSE_MASS = np.linspace(.5, 2., D)
+DENSE_INVERSE_MASS = np.diag(INVERSE_MASS) + .125 * (np.eye(D, k=1) + np.eye(D, k=-1))
 
 
 def target(q, control):
@@ -53,11 +54,11 @@ def close(a, b, what=""):
     np.testing.assert_allclose(a, b, rtol=TOLERANCE, atol=TOLERANCE, err_msg=what)
 
 
-def check_hmc(cases):
-    today = importlib.import_module("hmc_today")
+def check_hmc(cases, today="hmc_today", names=("hmc", "hmc_body"), inverse_mass=INVERSE_MASS):
+    today = importlib.import_module(today)
     old = jax.jit(today.bind(value_and_gradient=target).transition)
-    shared = dict(position=POSITION, step_size=.125, n_steps=3, inverse_mass=INVERSE_MASS, control=())
-    for name in ("hmc", "hmc_body"):
+    shared = dict(position=POSITION, step_size=.125, n_steps=3, inverse_mass=inverse_mass, control=())
+    for name in names:
         module = importlib.import_module(name)
         assert "rng" in module.INPUTS and "momentum" not in module.INPUTS, module.INPUTS
         new = jax.jit(module.bind(value_and_gradient=target).transition)
@@ -177,14 +178,15 @@ def check_draws(d, n_keys, n_items):
 
 if __name__ == "__main__":
     check_draws(int(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5]))
-    steps, loops, addresses, kept = [], [], [], []
+    steps, dense, loops, addresses, kept = [], [], [], [], []
     with open(f"{directory}/julia_results.txt") as file:
         for line in file:
             kind, *fields = line.split()
-            if kind == "hmc":
+            if kind in ("hmc", "dense"):
                 numbers = np.array(fields[2:], float)
-                steps.append((int(fields[0]), fields[1] == "true", numbers[0], numbers[1],
-                              numbers[2:2 + D], numbers[2 + D:2 + 2 * D]))
+                (steps if kind == "hmc" else dense).append(
+                    (int(fields[0]), fields[1] == "true", numbers[0], numbers[1],
+                     numbers[2:2 + D], numbers[2 + D:2 + 2 * D]))
             elif kind == "address":
                 addresses.append((int(fields[0]), int(fields[1]), int(fields[2]), fields[3] == "true", float(fields[4])))
             elif kind == "kept":
@@ -194,6 +196,8 @@ if __name__ == "__main__":
                 loops.append((int(key), float(x), int(tries), int(counter), float(walked), float(scale),
                               int(walk_counter)))
     check_hmc(steps)
+    # A matrix as inverse mass: the step factors it and solves for the momentum.
+    check_hmc(dense, "hmc_dense_today", ("hmc_dense",), DENSE_INVERSE_MASS)
     check_metropolis(steps)
     check_loops(loops)
     check_addressed(addresses)

@@ -223,7 +223,8 @@ end
 
 function export_brm_method_body(dir, rk, start, emit, progress; streaming=false, kind=nothing,
         float_type::Type{T}=Float64, values=(), hsgp=true, hsgp_levels=false,
-        fields=false, cdar_coordinates=nothing, warmuphmc=(;), checkpoint=(;)) where {T<:AbstractFloat}
+        fields=false, cdar_coordinates=nothing, warmuphmc=(;), checkpoint=(;),
+        runtime_checks=:checkify) where {T<:AbstractFloat}
     brm_method_kind(kind)
     T in (Float32, Float64) || throw(ArgumentError("float_type must be Float32 or Float64"))
     settings = brm_checkpoint_settings(; checkpoint...)
@@ -248,14 +249,15 @@ function export_brm_method_body(dir, rk, start, emit, progress; streaming=false,
     end
     if emit
         method_source = with_progress(progress; description="Emit method") do _
-            jax_source(method, warmuphmc_carried(method))
+            jax_source(method, warmuphmc_carried(method); runtime_checks)
         end
         density = with_progress(progress; description="Emit model density") do _
-            jax_source(rk.model, rk_bound_plan(rk); values=Tuple(Symbol.(collect(values))), float_type=T)
+            jax_source(rk.model, rk_bound_plan(rk); values=Tuple(Symbol.(collect(values))), float_type=T,
+                runtime_checks)
         end
         write(joinpath(dir, "method.py"), method_source)
         adaptive && !isempty(kernels.indices) && write(joinpath(dir, "centering.py"),
-            jax_kernels((; prepared.map_kernels.map, inverse=prepared.map_kernels.from_model)))
+            jax_kernels((; prepared.map_kernels.map, inverse=prepared.map_kernels.from_model); runtime_checks))
         write(joinpath(dir, "model.py"), string(density))
         payload = merge(payload, (; inputs=rk_bound_data(rk, density)))
         open(joinpath(dir, "export.json"), "w") do io
@@ -266,7 +268,7 @@ function export_brm_method_body(dir, rk, start, emit, progress; streaming=false,
 end
 
 """
-    export_brm_method(dir, rk; kind, streaming=false, float_type=Float64, values=())
+    export_brm_method(dir, rk; kind, streaming=false, float_type=Float64, values=(), runtime_checks=:checkify)
 
 Write `model.py`, `method.py`, `export.json` and, for centring, `centering.py`
 to `dir`. The caller chooses `kind`; there is no default. `kind = :warmuphmc`
@@ -287,11 +289,16 @@ check reports both slopes of every direction and, for each, the difference at
 steps from 1e-2 to 1e-7, which is what a step and tolerances are chosen from.
 `values` names model quantities the module's `constrain` also returns, for a
 consumer's predictions; they are listed in `export.json["values"]`.
+`runtime_checks = :checkify` writes the three modules for the fit drivers,
+which map them over chains (`python/rkm_checks.py`): a failed runtime check
+is then a `jax.experimental.checkify` check, and plain `jax.jit` of a
+function of the bundle is refused. Pass `runtime_checks = :raise` to compile
+the modules with your own `jax.jit`.
 """
 function export_brm_method(dir, rk; start=brm_start(rk, (;); base=:prior_median),
         emit=true, progress=:state, streaming=false, kind=nothing,
         float_type=Float64, values=(), hsgp=true, hsgp_levels=false, fields=false, cdar_coordinates=nothing,
-        warmuphmc=(;), checkpoint=(;))
+        warmuphmc=(;), checkpoint=(;), runtime_checks=:checkify)
     brm_method_kind(kind)
     mkpath(dir)
     snapshot = nothing
@@ -299,7 +306,7 @@ function export_brm_method(dir, rk; start=brm_start(rk, (;); base=:prior_median)
         with_progress(progress; description="BRM centering export") do root
             snapshot = snapshot_progress(root, get(ENV, "KB_PROGRESS_FILE", joinpath(dir, "export.progress")))
             export_brm_method_body(dir, rk, start, emit, root; streaming, kind, float_type, values,
-                hsgp, hsgp_levels, fields, cdar_coordinates, warmuphmc, checkpoint)
+                hsgp, hsgp_levels, fields, cdar_coordinates, warmuphmc, checkpoint, runtime_checks)
         end
     finally
         snapshot === nothing || close(snapshot)

@@ -8,6 +8,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from rkm_checks import Checks
 from rkm_state import quorum_thresholds
 from rkm_storage import file_digest, digest, canonical
 from rkm_jax import load_module
@@ -54,6 +55,11 @@ class _ExportedModel:
         self.model = load_module(self.directory / "model.py")
         self.module = load_module(self.directory / "method.py")
         self.maps = load_module(self.directory / "centering.py") if centering else None
+        # The method says how the bundle's programs report a failed runtime
+        # check; every driver maps and compiles them through `checks`.
+        self.checks = Checks.of(self.module, "method.py")
+        if centering:
+            self.checks.require(self.maps, "centering.py")
 
     @property
     def identity(self):
@@ -176,7 +182,7 @@ class ExportBundle(_ExportedModel):
         d, depth = len(self.coordinates), self.settings["max_tree_depth"]
         # The export fixes the model dimension. Only depth and stream capacity
         # resize work arrays when the caller supplies run-time fit settings.
-        shapes = dict(checkpoint_first=(depth, d), checkpoint_sum=(depth, d),
+        shapes = dict(pending_first=(depth, d), pending_sum=(depth, d),
             warmup_depths=(depth + 1,), sampling_depths=(depth + 1,), draws=(d, segment_draws),
             log_densities=(segment_draws,), trace_prefix=(segment_draws,), trace_divergent=(segment_draws,))
         spec = [dict(e, shape=shapes[e["name"]]) if e["name"] in shapes else e
@@ -238,7 +244,7 @@ class WarmupHMCBundle(_ExportedModel):
             thresholds=[float(x) if np.isfinite(x) else str(float(x)) for x in self.thresholds])
         self._load_sources(self.n_cells > 0)
         self.executables = {}
-        self._starts = jax.jit(self._pathfinder_starts)
+        self._starts = self.checks.compiled(self._pathfinder_starts)
 
     def _pathfinder_starts(self, prepared, keys, points, control):
         from rkm_warmuphmc import _pathfinder_start
@@ -249,7 +255,7 @@ class WarmupHMCBundle(_ExportedModel):
         # One shared point (d,) and control give one deterministic L-BFGS path.
         # Per-chain points (chains, d) map that path too.
         axis = 0 if points is not None and points.ndim == 2 else None
-        return jax.vmap(one, in_axes=(0, axis))(keys, points)
+        return self.checks.lanes(one, in_axes=(0, axis))(keys, points)
 
     def initial_values(self, job, prepared):
         from rkm_fits import fit_key

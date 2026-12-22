@@ -15,11 +15,11 @@ using Pkg
 Pkg.activate(".local-env")
 Pkg.add([
     PackageSpec(url="https://github.com/nsiccha/LogExpFunctions.jl.git", rev="e6105c2f6238776e6e78883deea2820479eb267b"),
-    PackageSpec(url="https://github.com/nsiccha/MutatingFunctions.jl.git", rev="0a288a655832b7cd8fe45907cd5af6c8ba92c743"),
-    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="2e81fe84c9d56f1ec72bd7e5aa2a2289da11fc49"),
+    PackageSpec(url="https://github.com/nsiccha/MutatingFunctions.jl.git", rev="31ea1909c532e862aa33282159eb37fec378ee9e"),
+    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="540f2f5480588f2c5fc93d566059f3c89d2d6291"),
     PackageSpec(url="https://github.com/nsiccha/SpecialFunctions.jl.git", rev="dogfood"),
     PackageSpec(url="https://github.com/nsiccha/Treebars.jl.git", rev="36a242687ea8c7634c3d89431e7c5b2aba017191"),
-    PackageSpec(url="https://github.com/nsiccha/OutputSignatures.jl.git", rev="3bfb4c247fb349e0c209cad5e9af61da9d68a72d"),
+    PackageSpec(url="https://github.com/nsiccha/OutputSignatures.jl.git", rev="3c8788e3aaed0a7b2ad2c73181e5af6bbb4e0b3b"),
 ])
 Pkg.develop(path=".")
 using ReactiveKernelMethods
@@ -116,6 +116,29 @@ and `OUTPUTS` give the positional order. A numeric function captured by
 ReactiveKernels can be emitted with the method. For an external model, supply
 a callable and a result shape example, then bind its JAX implementation by
 name before JIT compilation. Sampler construction never calls the model.
+
+A module's runtime checks (an index outside an array, the logarithm of a
+negative number) raise through a host callback, and `jax.jit(transition)`
+compiles the function. Under your own `jax.vmap`, JAX runs both arms of a
+`jax.lax.cond` and the finished lanes of a `jax.lax.while_loop` for every
+chain, so such a check can raise for a chain that never took the branch. To
+map a module over chains, emit it with `runtime_checks = :checkify` and use
+`python/rkm_checks.py`, which the module imports (put this repository's
+`python/` directory on `PYTHONPATH`):
+
+```python
+from rkm_checks import compiled, lanes
+
+step = compiled(lanes(module.transition))  # in place of jax.jit(jax.vmap(module.transition))
+```
+
+A failed check is then a `jax.experimental.checkify` check, which belongs to
+the chain that ran it, and the call raises it on the host as checkify's
+`JaxRuntimeError`. That is a `ValueError`, also where a direct call of a
+default module raises `IndexError`. Plain `jax.jit` of a function that runs
+a check is refused by JAX with `Cannot abstractly evaluate a checkify.check`;
+a function that runs none compiles as before. `jax_source`, `jax_kernels` and
+`jax_nuts_source` take the keyword; the default is `:raise`.
 
 For a state that owns its update methods, define those methods inside its
 `@kernel` and select the entry by name, for example
@@ -392,6 +415,10 @@ thresholds)`, one `jax.lax.while_loop` over `jax.vmap` rounds;
 `quorum_thresholds` in `python/rkm_state.py` builds the thresholds. Under
 `vmap` a finished or left-out chain's lane still computes (and discards) its
 round until the loop stops, so each round costs as much as the slowest lane's.
+With `runtime_checks = :checkify`, `run_quorum`, `advance_quorum` and
+`round_quorum` compile only for a round whose loops run equally long in every
+chain: JAX's `checkify` refuses a mapped loop that does not. The fit drivers
+schedule chains on their own lanes and have no such limit.
 
 ## WarmupHMC warm-up
 
@@ -483,8 +510,8 @@ random-effect cells.
 
 The kernels follow the model coverage of BRM’s native wrapper.
 
-The optional integration requires BRM 0.3.122 or later in the 0.3 series.
-BRM 0.3.122 requires ReactiveKernels 0.2.187 or later in the 0.2 series.
+The optional integration requires BRM 0.3.124 or later in the 0.3 series.
+BRM 0.3.124 requires ReactiveKernels 0.2.196 or later in the 0.2 series.
 BRM reads model code outside formulas as plain Julia. Write one observation
 per row as `y .~ Normal.(mu, sigma)`.
 
@@ -574,6 +601,16 @@ Each export contains `model.py`, `method.py`, `export.json` and, for centring,
 `centering.py`. Metadata names each unconstrained model-frame coordinate,
 the initial point, centring indices and precision. Custom models can emit the
 same contract through RK; `test/orchestration_export.jl` is a small example.
+The fit drivers map a bundle over chains, so `export_brm_method` and
+`write_replica_exchange` write their modules with `runtime_checks = :checkify`.
+`method.py` says so in `RUNTIME_CHECKS` (absent for `:raise`), the drivers map
+and compile accordingly, and a bundle whose modules disagree is refused when
+it is loaded. To map or compile a function of a bundle yourself (its model
+density, for example), use `bundle.checks.lanes` in place of `jax.vmap` and
+`bundle.checks.compiled` in place of `jax.jit`, and wrap a function you
+compile without a map in `rkm_checks.collected`; or export with
+`runtime_checks = :raise`. Your own `jax.jit(jax.vmap(f))` still compiles a
+function that runs no check.
 The BRM helper exports Float64 unless `float_type=Float32` is passed, which sets
 the precision of the emitted model, centring kernels and method; its native
 reference checkpoint always runs in Float64. `values` names model quantities

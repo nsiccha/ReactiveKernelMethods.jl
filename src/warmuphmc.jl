@@ -249,7 +249,7 @@ end
     # log acceptance ratio crosses `log_acceptance_threshold`.
     trial_step!(trial) = begin
         copy!!(point, left)
-        _leapfrog!(point; step_size=trial)
+        leapfrog!(point; step_size=trial)
         acceptance_ratio = hamiltonian_difference(search_energy, energy)
     end
     search_stepsize!() = begin
@@ -739,8 +739,7 @@ function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, 
         centering_recorded=false, transport_pending=false, pending_control=copy(inputs.control),
         centering_updates=0, centering_rejections=0) : (;)
     (; control=inputs.control, inverse_mass=inputs.inverse_mass, key, chain_key, step_size=one(T),
-       max_depth=D, divergence_threshold=T(1000), position=inputs.position, checkpoint_first=zeros(T, D, d), checkpoint_sum=zeros(T, D, d),
-       checkpoint_last=zeros(T, D, d),
+       max_depth=D, divergence_threshold=T(1000), position=inputs.position,
        phase=2, segment_evaluations=Int(segment_evaluations), segment_length=S, in_transition=false,
        warmup_depths=zeros(Int, D + 1), sampling_depths=zeros(Int, D + 1), n_draws=Int(n_draws), stepsize_adaptation_limit=Int(stepsize_adaptation_limit),
        recording_target=R, variance_cond_target=T(variance_cond_target),
@@ -904,14 +903,14 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
         bindings = (; bindings..., _cdar_selection_kernels(level, T)...)
     end
     z = zero(T)
-    hints = (; eval=(z, zeros(T, d)), velocity=zeros(T, d), drift_velocity=zeros(T, d),
+    hints = (; momentum=zeros(T, d), logdensity=z, gradient=zeros(T, d), velocity=zeros(T, d),
         momentum0=zeros(T, d), _whmc_key_hints(prototype.key)..., mass=zeros(T, 2), summary=zeros(T, 6),
         model_position=zeros(T, d), model_jacobian=z, forward=false, signed_step=z,
         halo_q_delta=zeros(T, d), halo_g_delta=zeros(T, d), halo_q_added=zeros(T, d), halo_g_added=zeros(T, d),
         halo_q_dropped=zeros(T, d), halo_g_dropped=zeros(T, d),
         halo_kept_position=zeros(T, d), halo_kept_gradient=zeros(T, d), halo_stored_position=zeros(T, d),
         halo_stored_gradient=zeros(T, d), stored_column=zeros(T, d), kept_column=zeros(T, d),
-        (record ? (; unit_weight=z, zero_weight=z, stay_probability=z, row_weight=z, old_row=0, new_row=0) : (;))...,
+        (record ? (; zero_weight=z, stay_probability=z, old_row=0, new_row=0) : (;))...,
         (adapt_chains ? (; chain_regression=zeros(T, ns, 8), chain_scores=zeros(T, ns*11, 8),
             trial_terms=zeros(T, d, 4), trial_moments=zeros(T, d, 5), row_gradient=zeros(T, d),
             refit_control=zero(prototype.control), trial_control=zero(prototype.control),
@@ -927,14 +926,17 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
             current_model=zeros(T, d), current_jacobian=z, moved_point=zeros(T, d),
             point_value=z, point_gradient=zeros(T, d), point_finite=false) : (;))...)
     ctx = MethodSource(; inputs=prototype, hints)
-    groups = (; _nuts_fields(:dynamichmc)..., ring=(; position=:halo_positions, gradient=:halo_gradients))
-    specs = (_euclidean_phasepoint, _nuts_tree, _whmc_chain)
-    constants = (; blackjax=false, record, observe=true, mapped, online_halo, adapt_centering, score_pairs, adapt_chains)
+    # The chain names the phase point `point`. Its step-size search starts every
+    # trial from `left`, the trajectory's left end, which no tree uses meanwhile.
+    groups = (; point=_POINT, left=_SEARCH_START, ring=(; position=:halo_positions, gradient=:halo_gradients))
+    specs = (_nuts_states(:dynamichmc)..., _whmc_chain)
+    constants = (; record, observe=true, mapped, online_halo, adapt_centering, score_pairs, adapt_chains)
+    phases = (; z=euclidean_phasepoint)
     # A centring update moves the halo between rounds (`transport!`), for the
     # chains whose `transport_pending` is set.
     round, between = adapt_centering ?
-        kernel_method(ctx, specs, (:round!, :transport!); bindings, groups, constants) :
-        (kernel_method(ctx, specs, :round!; bindings, groups, constants), nothing)
+        kernel_method(ctx, specs, (:round!, :transport!); bindings, groups, constants, phases) :
+        (kernel_method(ctx, specs, :round!; bindings, groups, constants, phases), nothing)
     QuorumMethod(round, _centering_admission(T); summary=:summary, verdict=:verdict,
         phases=WARMUPHMC_PHASES, statuses=CENTERING_STATUSES, prototypes=method_prototypes(ctx),
         between, between_when=isnothing(between) ? nothing : :transport_pending)

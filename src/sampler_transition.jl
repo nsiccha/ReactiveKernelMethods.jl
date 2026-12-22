@@ -323,7 +323,8 @@ function _sampler_precision(inputs)
     Float64
 end
 
-function jax_source(s::SamplerTransition{Names}; float_type=_sampler_precision(s.inputs), data=()) where Names
+function jax_source(s::SamplerTransition{Names}; float_type=_sampler_precision(s.inputs), data=(),
+        runtime_checks=:raise) where Names
     _resolved_jax_module(s.program; float_type, output_names=Names, prototypes=s.prototypes, data,
-        position_vectors=_sampler_vectors(s))
+        position_vectors=_sampler_vectors(s), runtime_checks)
 end

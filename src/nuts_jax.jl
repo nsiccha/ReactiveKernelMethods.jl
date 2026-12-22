@@ -1,28 +1,35 @@
+# The Python forms of the values that the entry makes (`_nuts_starts`).
+_jax_axis(n) = n === :dimension ? "d" : n === :max_depth ? "depth" : n === :tape ? "1 << max_depth" : string(n)
+_jax_start(name::Symbol) = String(name)
+_jax_start(x::Bool) = "flag"
+_jax_start(x::Integer) = "counter"
+_jax_start(x::AbstractFloat) = "zero"
+_jax_start(x::Tuple) = "(" * join(map(_jax_start, x), ", ") * (length(x) == 1 ? ",)" : ")")
+_jax_start(x::_KeyStart) = x.role === :tree ? "key" : x.role === :leaves ? "leaf_key" : "doubling_key"
+function _jax_start(x::_Zeros)
+    dtype = x.eltype === Bool ? "bool" : x.eltype <: Integer ? "counter.dtype" : "position.dtype"
+    "jnp.zeros((" * join(map(_jax_axis, x.dims), ", ") * ",), dtype=" * dtype * ")"
+end
+
 """
-    jax_nuts_source(method)
+    jax_nuts_source(method; runtime_checks = :raise)
 
 Emit a cached NUTS transition and a Python `pack_inputs` function for it.
 Call `rkm_nuts.bind_nuts(module, value_and_gradient=..., max_depth=...)`
 to bind a joint target and get a JIT-compatible step. The position dimension
 and static depth determine the workspace shape when JAX traces that step.
+`runtime_checks` is `:raise` or `:checkify` (see `jax_source(::ResolvedMethod)`).
 """
-function jax_nuts_source(method::MethodSpec)
+function jax_nuts_source(method::MethodSpec; runtime_checks=:raise)
     graph = method.graph
     valid = nuts_inputs(method)
     program = resolve_method(method; valid, outputs=nuts_outputs(method))
-    metric_type = graph.quantities[graph.index[:velocity]].kernel.types.metric
+    metric_type = _nuts_metric(graph)
     T = eltype(metric_type)
-    target = graph.quantities[graph.index[:eval]].kernel
-    defaults = _nuts_workspace_defaults(graph; scalar="zero", count="counter", flag="flag",
-        vector="vector", checkpoint="checkpoint", tape_matrix="tape_matrix", tape_vector="tape_vector")
-    for name in (:position, :logdensity, :gradient, :control, :inverse_mass, :key,
-                 :step_size, :divergence_threshold, :max_depth)
-        defaults[name] = String(name)
-    end
-    merge!(defaults, Dict(:tree_key => "key", :subtree_key => "subtree_key", :choice_key => "choice_key"))
+    target = _nuts_target(graph)
 
     out = IOBuffer()
-    write(out, jax_source(program; float_type=T))
+    write(out, jax_source(program; float_type=T, runtime_checks))
     println(out, "\nimport jax.numpy as jnp")
     println(out, "TARGET_BINDING = ", target isa BlackBoxKernel ? repr(String(target.name)) : "None")
     println(out, "POSITION_DTYPE = jnp.", lowercase(string(T)))
@@ -42,9 +49,8 @@ def pack_inputs(key, position, logdensity, gradient, step_size, inverse_mass, co
     zero = jnp.zeros((), dtype=position.dtype)
     counter = jnp.asarray(0)
     flag = jnp.asarray(False)
-    vector = jnp.zeros_like(position)
     # JAX traces the read in the leaf loop even when no doubling is allowed.
-    checkpoint = jnp.zeros((max(1, max_depth), d), dtype=position.dtype)
+    depth = max(1, max_depth)
     step_size = jnp.asarray(step_size, dtype=position.dtype)
     inverse_mass = jnp.asarray(inverse_mass, dtype=position.dtype)
     logdensity = jnp.asarray(logdensity, dtype=position.dtype)
@@ -58,17 +64,13 @@ def pack_inputs(key, position, logdensity, gradient, step_size, inverse_mass, co
         if max_depth == 0:
             # Empty tapes are valid here. Supply exemplars to the traced loop body.
             key = (momentum, jnp.zeros((1,), dtype=bool), zero[None], zero[None])
-        subtree_key = (key[2], jnp.ones_like(counter))
-        choice_key = zero
+        leaf_key = (key[2], jnp.ones_like(counter))
+        doubling_key = zero
     else:
-        subtree_key = choice_key = key""")
-    if haskey(graph.index, :leaf_weights)
-        println(out, "    tape_matrix = jnp.zeros((1 << max_depth, d), dtype=position.dtype)")
-        println(out, "    tape_vector = jnp.zeros((1 << max_depth,), dtype=position.dtype)")
-    end
-    println(out, "    return (")
-    for name in valid
-        println(out, "        ", defaults[name], ",  # ", name)
+        leaf_key = doubling_key = key
+    return (""")
+    for (name, start) in _nuts_starts(graph, valid)
+        println(out, "        ", _jax_start(start), ",  # ", name)
     end
     println(out, "    )")
     _python_source(out)

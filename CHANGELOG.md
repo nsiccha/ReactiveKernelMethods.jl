@@ -9,7 +9,7 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
-## 0.1.88
+## 0.1.90
 
 - A state with its own updates can be held inside another state. In the
   holder's equations `da = dual_averaging(; target=target_acceptance)` holds
@@ -43,12 +43,14 @@ this file. An entry that breaks something a dependant relies on says
 - `hamiltonian_monte_carlo` and `metropolis_hastings` take `rng`, a stream.
   The step then draws its momentum or noise and its uniform inside the method
   and also returns `rng`, the stream after its draws.
-  `transition!(prepared, generator)` gives such a step one key per call. A
-  stream is refused for a dense inverse mass and for a `Float32` position.
+  `transition!(prepared, generator)` gives such a step one key per call. HMC
+  draws its momentum for a diagonal and for a dense inverse mass. A stream is
+  refused for a `Float32` position.
 - Without `rng` both constructors are unchanged: the same inputs, outputs,
   seeded draws and emitted programs. Their methods now show the draws,
-  `momentum = randn(rng, length(z.position)) ./ sqrt.(z.inverse_mass)` and
-  `uniform = rand(rng)`, as the defaults of the arguments a caller may supply.
+  `momentum = kinetic_momentum(z.inverse_mass, randn(rng, length(z.position)))`
+  and `uniform = rand(rng)`, as the defaults of the arguments a caller may
+  supply.
 - An argument that an update stores first and reads nowhere else, as in
   `z.momentum = momentum`, is no longer copied before the call.
 - **Breaking:** the centring warm-up in windows of a fixed number of
@@ -110,6 +112,73 @@ this file. An entry that breaks something a dependant relies on says
   written by hand is a named tuple with `map`, `from_model`, `geometry` and
   `score`; write `score=nothing` if every block has one cell. An old keyword
   is refused with a message that gives the new spelling.
+
+## 0.1.88
+
+- Batched JAX fits no longer fail with a false `BoundsError: index outside
+  array axis 1`. Under `jax.vmap`, JAX runs both arms of a `jax.lax.cond` and
+  the finished lanes of a `jax.lax.while_loop` for every chain, and a runtime
+  check that raises through a host callback then raised for a chain that
+  never took the branch. `jax_source` (every method), `jax_kernels` and
+  `jax_nuts_source` take `runtime_checks = :checkify`: ReactiveKernels emits
+  the kernels' checks as `jax.experimental.checkify` checks, every function
+  of a compiled program that the module exports collects its checks, every
+  map the module prints functionalizes them inside the map, and the module
+  says so in `RUNTIME_CHECKS`. The default stays `runtime_checks = :raise`,
+  whose text is unchanged.
+- New `python/rkm_checks.py`, which a `:checkify` module imports:
+  `lanes(one, ...)` in place of `jax.vmap`, `compiled(function, ...)` in
+  place of `jax.jit` (the compiled program returns its failed checks and the
+  call raises them on the host), `collected(function)`, `unchecked` and
+  `Checks.of(module)`, which gives the map and the compilation for a module
+  of either mode. Every fit driver maps and compiles through it.
+- **Breaking** for a caller that maps or compiles a bundle's functions
+  itself: `export_brm_method`, `write_replica_exchange` and the bundle of
+  `WarmupHMCGPU` are written with `runtime_checks = :checkify`. In the
+  caller's own `jax.jit(jax.vmap(f))`, JAX refuses a function that runs a
+  check with `Cannot abstractly evaluate a checkify.check which was not
+  functionalized`. That holds for the functions the modules export and for
+  the bundle's model functions (`bundle.model.log_density` and the others)
+  when they run a check. A function that runs no check compiles and runs as
+  before. The change: map with `bundle.checks.lanes` in place of `jax.vmap`
+  and compile with `bundle.checks.compiled` in place of `jax.jit`, and wrap a
+  function that is compiled without a map in `rkm_checks.collected`
+  (`bundle.checks.compiled(rkm_checks.collected(f))`). Or export with
+  `runtime_checks = :raise`, which `export_brm_method` and
+  `write_replica_exchange` take. A bundle whose emitted modules disagree in
+  mode is refused when it is loaded, with a sentence that names both.
+- In a `:checkify` module a failed check raises checkify's `JaxRuntimeError`,
+  a `ValueError`, also where a direct call of a `:raise` module raises
+  `IndexError`.
+- With `runtime_checks = :checkify` the emitted lockstep operations
+  `run_quorum`, `advance_quorum` and `round_quorum` compile only for a round
+  whose loops run equally long in every chain, because JAX's `checkify`
+  refuses a mapped loop that does not. The fit drivers do not use them.
+- `run_reader(...; checks=bundle.checks)` maps the draws of a `:checkify`
+  bundle's functions with their checks inside the map.
+- Requires ReactiveKernels 0.2.238 or later, the first version with
+  `runtime_checks = :checkify`. `[compat]` is now `ReactiveKernels =
+  "0.2.238"` (it was `"0.1.674, 0.2"`), which drops the 0.1 series.
+  `:checkify` modules need the JAX build ReactiveKernels names for them.
+- Not changed: the SVI bundles are still written with `:raise`.
+
+## 0.1.87
+
+- New environments of this package resolve again. OutputSignatures 0.2.0
+  arrived on 22 December 2026. The pinned ReactiveKernels 0.2.196 accepted
+  only OutputSignatures 0.1, so no fresh environment could be built. The
+  five projects and the README install recipe now pin ReactiveKernels
+  0.2.242, which accepts OutputSignatures 0.2. The test environment admits
+  OutputSignatures 0.2.
+- The root project, `test/logexp` and the README install recipe pin
+  MutatingFunctions 0.1.11 in place of 0.1.6. ReactiveKernels has required
+  MutatingFunctions 0.1.10 or later since 0.2.185, which the old pin
+  excluded.
+- Temporary: the test and held-out panel projects pin
+  ReparametrizableDistributions 0.3.4. BayesianRegressionModels 0.3.124
+  requires the 0.3 series, and the current ReparametrizableDistributions is
+  0.4. Both entries are removed when the pinned BayesianRegressionModels
+  accepts 0.4 (todo `0n6811i`).
 
 ## 0.1.86
 

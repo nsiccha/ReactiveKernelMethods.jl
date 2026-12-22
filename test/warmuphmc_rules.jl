@@ -64,7 +64,7 @@ function recorded_run(method, state; max_rounds, stop=state -> false)
             push!(rounds, Recorded(read!(state, :key), Matrix(read!(state, :leaf_positions)[rows, :]'),
                 Matrix(read!(state, :leaf_gradients)[rows, :]'), read!(state, :energy_errors)[rows],
                 record_value(state, :position), read!(state, :logdensity), record_value(state, :gradient),
-                n, read!(state, :valid_depth), read!(state, :acceptance_rate), read!(state, :diverged),
+                n, read!(state, :num_joined), read!(state, :acceptance_rate), read!(state, :diverged),
                 read!(state, :step_size)))
         end
         RKM._between!(state, method)

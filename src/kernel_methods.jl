@@ -83,6 +83,10 @@ end
 _kernel_field(s, x::Symbol, field::Symbol) = x === :self ? field : _project!(s.source, x, field)
 # A private local, while collecting what an update can write.
 _kernel_field(s, ::Tuple{}, field::Symbol) = ()
+# The same field while collecting what an update can write. That pass declares
+# nothing: a name that will hold a record later has no fields yet.
+_kernel_peek(s, x::Symbol, field::Symbol) = x === :self ? field : get(s.source.projections, x => field, ())
+Base.@nospecializeinfer _kernel_peek(s, @nospecialize(x), field::Symbol) = _kernel_field(s, x, field)
 Base.@nospecializeinfer function _kernel_item(s, @nospecialize(x), i::Int)
     x === () && return ()
     x isa Union{Tuple,NamedTuple} || throw(ArgumentError(
@@ -331,10 +335,12 @@ Base.@nospecializeinfer _kernel_invoke(s, @nospecialize(f::Union{_KernelRoutine,
 `@kernel`. Functions shared among backends are supplied in `bindings`.
 Boolean `constants` choose construction-time branches. Optional `groups`
 map structured fields or individual inputs onto existing quantities.
+Optional `phases` name the phase points that the states take as records, as
+in `phases=(; z=euclidean_phasepoint)`.
 The same input names apply to imported equations and state updates."""
 function kernel_method(ctx, states::Tuple, entries::Tuple;
-        bindings=(;), constants=(;), groups=(;))
-    bodies, _ = _kernel_bodies(ctx, states, entries, bindings, constants, groups)
+        bindings=(;), constants=(;), groups=(;), phases=(;))
+    bodies, _ = _kernel_bodies(ctx, states, entries, bindings, constants, groups; phases)
     graph = method_graph(ctx)
     NamedTuple{entries}(Tuple(MethodSpec[MethodSpec(graph,body) for body in bodies]))
 end
@@ -353,7 +359,16 @@ function _kernel_bodies(ctx, @nospecialize(states::Tuple), @nospecialize(entries
     env = _KernelScope(ctx, bindings, constants, groups, members, Dict{Symbol,Any}())
     for (name, spec) in pairs(phases)
         names = _phase_names(spec)
-        _attach_kernel!(ctx, spec, bindings; names)
+        requested = copy(spec.port_order)
+        # An input that `groups` gives another name reads that quantity.
+        for port in spec.have_names
+            slot = _kernel_ref(env, port)
+            if slot isa Symbol && slot !== port
+                names[_field_id(spec, spec.ports[port])] = slot
+                filter!(!=(port), requested)
+            end
+        end
+        _attach_kernel!(ctx, spec, bindings; names, requested)
         env.records[name] = _phase_record(spec, names, _julia_names(fieldnames(typeof(bindings))))
     end
     for i in 1:nfields(states)
@@ -390,9 +405,9 @@ function _kernel_bodies(ctx, @nospecialize(states::Tuple), @nospecialize(entries
     end
     isempty(env.prologue) || map!(body -> Sequence(env.prologue..., body), bodies, bodies)
     # A record of the state is returned as one named tuple.
-    outputs = Dict{Symbol,Any}(n => _pack!(ctx, record) for (n, record) in env.records)
+    outputs = Dict{Symbol,Any}(n => _pack!(ctx, record) for (n, record) in env.records if !(record isa _KernelBank))
     bodies, rename = _merge_copies!(ctx, bodies)
-    bodies, Dict{Symbol,Any}(n => rename(slot) for (n, slot) in outputs)
+    bodies, Dict{Symbol,Any}(n => rename(slot) for (n, slot) in outputs), _kernel_storage(env, rename)
 end
 # A named tuple whose fields an update can write is held as a record.
 function _unpack_arguments!(s, @nospecialize(names::Tuple))
@@ -422,12 +437,13 @@ function _kernel_entry(ctx, f::_KernelRoutine; bindings=(;), constants=(;), grou
     end
     body, results = _kernel_expand(env, f, args, NamedTuple{keywords}(map(n -> _kernel_ref(env,n), keywords)))
     for (n, record) in env.records
-        get!(results, n, record)
+        record isa _KernelBank || get!(results, n, record)
     end
     results = Dict{Symbol,Any}(n => _pack!(ctx, x) for (n, x) in results)
     (body,), rename = _merge_copies!(ctx, MethodInstruction[body])
     check(body)
-    MethodSpec(method_graph(ctx), body), Dict{Symbol,Any}(n => rename(slot) for (n, slot) in results)
+    MethodSpec(method_graph(ctx), body), Dict{Symbol,Any}(n => rename(slot) for (n, slot) in results),
+        _kernel_storage(env, rename)
 end
 kernel_method(ctx, f::_KernelRoutine; kwargs...) = first(_kernel_entry(ctx,f;kwargs...))
 
@@ -435,16 +451,16 @@ _kr_call(n, args...) = Expr(:call, GlobalRef(@__MODULE__, n), args...)
 _kr_code(x) = Expr(:$, x)
 _kr_scope_field(env, field) = Expr(:., env, QuoteNode(field))
 
-function _kr_member(x, env)
+function _kr_member(x, env; peek=false)
     x isa Symbol && return _kr_call(:_kernel_ref, env, QuoteNode(x))
     if Meta.isexpr(x, :., 2) && x.args[2] isa QuoteNode
-        return _kr_call(:_kernel_field, env, _kr_member(x.args[1],env), x.args[2])
+        return _kr_call(peek ? :_kernel_peek : :_kernel_field, env, _kr_member(x.args[1],env; peek), x.args[2])
     end
     if Meta.isexpr(x, :ref, 2) && x.args[2] isa Int
-        return _kr_call(:_kernel_item, env, _kr_member(x.args[1],env), x.args[2])
+        return _kr_call(:_kernel_item, env, _kr_member(x.args[1],env; peek), x.args[2])
     end
     if Meta.isexpr(x, :tuple)
-        return Expr(:tuple, (_kr_member(a,env) for a in x.args)...)
+        return Expr(:tuple, (_kr_member(a,env; peek) for a in x.args)...)
     end
     throw(ArgumentError("expected a reactive field or method argument, got $x"))
 end
@@ -757,9 +773,9 @@ end
 # Looked up when the method is built, so updates can be defined in any order.
 _kernel_outer(caller::Module,name::Symbol) = isdefined(caller,name) ? getglobal(caller,name) : nothing
 _kr_outer(name,caller) = _kr_call(:_kernel_outer,caller,QuoteNode(name))
-function _kr_argument(x,env,caller)
+function _kr_argument(x,env,caller; peek=false)
     x isa Symbol && return _kr_call(:_kernel_argument,env,QuoteNode(x),_kr_outer(x,caller))
-    _kr_member(x,env)
+    _kr_member(x,env; peek)
 end
 function _kr_invoke(x,env,caller; writes=nothing, targets=nothing)
     name = first(x.args)
@@ -770,14 +786,15 @@ function _kr_invoke(x,env,caller; writes=nothing, targets=nothing)
     end
     name isa Symbol || throw(ArgumentError("expected a named stateful method, got $name"))
     args, kws = Any[], Any[]
+    peek = !isnothing(writes)       # collecting what the call can write declares nothing
     for a in x.args[2:end]
         if Meta.isexpr(a,:parameters)
             for kw in a.args
                 k,v = kw isa Symbol ? (kw,kw) : kw.args
-                push!(kws,Expr(:kw,k,_kr_argument(v,env,caller)))
+                push!(kws,Expr(:kw,k,_kr_argument(v,env,caller; peek)))
             end
         else
-            push!(args,_kr_argument(a,env,caller))
+            push!(args,_kr_argument(a,env,caller; peek))
         end
     end
     receiver = findfirst(a -> !Meta.isexpr(a,:parameters),x.args[2:end])
@@ -884,11 +901,15 @@ function _kr_block(x, env, line, caller, derived)
         end
         return length(items) == 1 ? only(items) : _kr_call(:Sequence,items...)
     elseif x.head === :(=) || x.head === :(.=)
-        whole = _kr_names_assignment(x.args...,env,line,caller,derived)
-        isnothing(whole) || return whole
-        instance = derived ? _kr_instance(x.args...,env,line,caller) : nothing
-        isnothing(instance) || return instance
-        return _kr_assign(x.args...,env,line,caller,derived)
+        function plain()
+            whole = _kr_names_assignment(x.args...,env,line,caller,derived)
+            isnothing(whole) || return whole
+            instance = derived ? _kr_instance(x.args...,env,line,caller) : nothing
+            isnothing(instance) || return instance
+            _kr_assign(x.args...,env,line,caller,derived)
+        end
+        return x.head === :(=) && !derived ? _kr_bank_assignment(x.args...,env,plain,
+            (name,value,scope) -> _kr_assign_leaf(name,value,scope,line,caller,false)) : plain()
     elseif x.head === :kr_call
         targets, call = x.args
         return _kr_invoke(call,env,caller; targets)

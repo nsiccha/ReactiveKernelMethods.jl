@@ -15,6 +15,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from rkm_checks import unchecked
 from rkm_jax import compiler_options
 from rkm_storage import canonical, digest
 from rkm_state import value
@@ -67,6 +68,7 @@ class LaneExecutables:
 
     def __init__(self, bundle, segment_draws, *, command_buffers=True):
         module, quantities = bundle.module, bundle.module.QUANTITIES
+        lanes, compiled = bundle.checks.lanes, bundle.checks.compiled
         index = quantities.index
         deterministic = compiler_options() if bundle.kind == "fixed_dense" else {}
         gather = lambda stacked, fit: jax.tree.map(lambda x: x[fit], stacked)
@@ -86,7 +88,7 @@ class LaneExecutables:
             return method.WRITERS[index("chain_key")](state, key)
 
         def start(stacked, states, mask, fit, initial, key):
-            new = jax.vmap(fresh, in_axes=(None, 0, 0, 0))(stacked, fit, initial, key)
+            new = lanes(fresh, in_axes=(None, 0, 0, 0))(stacked, fit, initial, key)
             return _where(mask, new, states)
 
         # Every lane runs the same number of evaluations per round. The count is
@@ -99,20 +101,20 @@ class LaneExecutables:
                 old = module.READERS[evaluations_at](s)[1]
                 s = module.WRITERS[evaluations_at](s, evaluations.astype(old.dtype))
                 return bundle.bind(gather(stacked, f)).run(s)
-            return jax.vmap(one)(fit, states)
+            return lanes(one)(fit, states)
 
         def judge(states, endpoints, counts):
             def one(s, e, c):
                 s = module.WRITERS[index("mass_prefix")](s, e)
                 s = module.WRITERS[index("mass_prefix_count")](s, c)
                 return s, module.summary(s)
-            return jax.vmap(one)(states, endpoints, counts)
+            return lanes(one)(states, endpoints, counts)
 
         def admit(summaries, verdicts, settle, thresholds):
-            return jax.vmap(lambda s, v: module.admit(s, v, settle, thresholds))(summaries, verdicts)
+            return lanes(lambda s, v: module.admit(s, v, settle, thresholds))(summaries, verdicts)
 
         def read(states, names):
-            return {n: jax.vmap(lambda s: module.READERS[index(n)](s)[1])(states) for n in names}
+            return {n: lanes(lambda s: module.READERS[index(n)](s)[1])(states) for n in names}
 
         # The method's between-rounds step (the warm-up's centring transport),
         # for the lanes whose flag is set: `take` names BETWEEN lanes (repeats
@@ -123,7 +125,7 @@ class LaneExecutables:
 
             def between(stacked, fit, states, take, count):
                 chosen = jax.tree.map(lambda x: x[take], states)
-                moved = jax.vmap(lambda f, s: bundle.bind(gather(stacked, f)).between(s))(fit[take], chosen)
+                moved = lanes(lambda f, s: bundle.bind(gather(stacked, f)).between(s))(fit[take], chosen)
                 rows = jnp.where(jnp.arange(take.shape[0]) < count, take, fit.shape[0])
                 return _scatter(states, rows, moved)
 
@@ -135,21 +137,21 @@ class LaneExecutables:
                 group = jax.tree.map(lambda x: x[rows], states)
                 return _scatter(states, rows, module.synchronize(group))
 
-            self.share = jax.jit(share, donate_argnums=0, compiler_options=deterministic)
+            self.share = compiled(share, donate_argnums=0, compiler_options=deterministic)
 
         # Lane states are large (the halo): every operation that returns them
         # updates them in place, so the card never holds two copies.
-        self.start = jax.jit(start, donate_argnums=1, compiler_options=deterministic)
+        self.start = compiled(start, donate_argnums=1, compiler_options=deterministic)
         options = dict(deterministic)
         if command_buffers and jax.default_backend() == "gpu":
             options.update(COMMAND_BUFFERS)
-        self.run = jax.jit(run, donate_argnums=2, compiler_options=options)
-        self.judge = jax.jit(judge, donate_argnums=0, compiler_options=deterministic)
-        self.admit = jax.jit(admit, static_argnums=2, compiler_options=deterministic)
-        self.read = jax.jit(read, static_argnums=1)
-        self.verdicts = jax.jit(jax.vmap(module.WRITERS[index("verdict")]), donate_argnums=0)
+        self.run = compiled(run, donate_argnums=2, compiler_options=options)
+        self.judge = compiled(judge, donate_argnums=0, compiler_options=deterministic)
+        self.admit = compiled(admit, static_argnums=2, compiler_options=deterministic)
+        self.read = compiled(read, static_argnums=1)
+        self.verdicts = compiled(lanes(module.WRITERS[index("verdict")]), donate_argnums=0)
         if self.between_flag is not None:
-            self.between = jax.jit(between, donate_argnums=2, compiler_options=options)
+            self.between = compiled(between, donate_argnums=2, compiler_options=options)
 
     def transport_pending(self, stacked, fit, states, busy):
         if self.between_flag is None:
@@ -326,7 +328,7 @@ def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, s
 
     # Every lane starts with the first fit's first chain as a placeholder state.
     t0 = time.perf_counter()
-    template = jax.vmap(lambda k: bundle.template(prepared[ids[0]], segment_draws))(jnp.arange(L))
+    template = unchecked(lambda k: bundle.template(prepared[ids[0]], segment_draws))(jnp.arange(L))
     if saved is None:
         states = assign(template)
         jax.block_until_ready(states)
