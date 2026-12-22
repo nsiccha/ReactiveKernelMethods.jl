@@ -558,21 +558,14 @@ function _resolve_storage(graph, invocation, facts, valid, outputs, cache_mode, 
     (; storage, body, flags, fixed)
 end
 
-_each_publish(f, x::ResolvedPublish) = f(x)
-_each_publish(f, x::ResolvedSequence) = foreach(y -> _each_publish(f, y), x.instructions)
-_each_publish(f, x::ResolvedIf) = foreach(y -> _each_publish(f, y), (x.yes, x.no))
-_each_publish(f, x::ResolvedRepeat) = _each_publish(f, x.body)
-_each_publish(f, x::ResolvedPeelRepeat) = foreach(y -> _each_publish(f, y), (x.first, x.body, x.empty, x.finish))
-_each_publish(f, x::ResolvedWhile) = foreach(y -> _each_publish(f, y), (x.test, x.body))
-_each_publish(f, ::ResolvedInstruction) = nothing
-
 # Quantities copied to one another share a layout. A placeholder takes the
 # layout of such a quantity, once that one is set and before its own first use.
 # Also returns the arrays that have none, whose layout is the example's.
 function _reserve_layouts(flows, body, names, valid, arrays)
     same = Dict{Symbol,Set{Symbol}}()
     group(n) = get!(() -> Set((n,)), same, n)
-    _each_publish(body) do x
+    _each_instruction(body) do x
+        x isa ResolvedPublish || return
         for (a, b) in zip(x.destinations, x.sources)
             joined = union!(group(a), group(b))
             foreach(n -> same[n] = joined, joined)

@@ -9,10 +9,6 @@ import SelectedInversion
 
 const BRM_AD = AutoEnzyme(; mode=Enzyme.Reverse)
 const BRM_OUTPUT = get(ENV, "RKM_BRM_OUTPUT", joinpath(@__DIR__, "generated_brm"))
-# Retain a per-innovation oracle alongside the level-frame tests.
-const BRM_LEVEL_FRAME = isdefined(BayesianRegressionModels, :adaptive_centering_frame)
-const BRM_CDAR_ROWS = hasmethod(adaptive_centering_cells, Tuple{RKBRMI,Any}, (:cdar_coordinates,)) ?
-    (; cdar_coordinates=:innovations) : (;)
 
 # A numeric fixture format: one CSV per vector or matrix, plus the raw bound
 # data stored by the JSON exporter below. No model-data preparation is copied.
@@ -145,50 +141,46 @@ function check_hsgp_and_field_cells()
         length_scale(mu, hsgp(x)) = 0.8
         y .~ Normal.(mu, 0.3)
     end); hsgp_levels=true)
+    # A per-innovation oracle alongside the level-frame tests.
     walk = check_brm_centering("cdar", @brm(data, begin
         mu ~ 1 + (1 | g) + cdar(step; by=g, cor=C)
         y .~ Normal.(mu, 0.3)
-    end); fields=true, BRM_CDAR_ROWS...)
+    end); fields=true, cdar_coordinates=:innovations)
     @test any(c -> c.family === :cdar, walk.rows.cells)
-    check_float32(walk; fields=true, BRM_CDAR_ROWS...)
-    if BRM_LEVEL_FRAME
-        level = check_brm_centering("cdar_level", @brm(data, begin
-            mu ~ 1 + x + (1 + x | g) + rw(step) + cdar(step; by=g, cor=C)
-            y .~ Normal.(mu, 0.3)
-        end); fields=true)
-        @test length(level.rows.chains) == 24
-        @test level.kernels.initial_control == [getproperty.(level.rows.cells, :c); ones(24)]
-        @test level.kernels.indices == [getproperty.(level.rows.cells, :effect);
-                                        getproperty.(level.rows.chains, :effect)]
-        check_float32(level; fields=true)
-        # A sampled persistence can round to one while its log complement
-        # is still finite. Zero c must preserve the tiny innovations.
-        walk_path = only(level.rows.fixed.paths)
-        high = zeros(length(coordinate_names(level.rk.model.layout)))
-        high[walk_path.rho.coordinate] = 45
-        high[walk_path.effects] .= 1e-20
-        zero_c = zero(level.kernels.initial_control)
-        y, lj = invoke_kernel(level.kernels.map, high, zero_c)
-        @test all(isfinite, y) && isfinite(lj)
-        @test y[walk_path.effects] == high[walk_path.effects]
-        @test invoke_kernel(level.kernels.from_model, y, zero_c) ≈ high
-        bare = check_brm_centering("cdar_only", @brm(data, begin
-            mu ~ 0 + cdar(step; by=g)
-            sd(mu, cdar(step)) = 0.5
-            y .~ Normal.(mu, 0.3)
-        end); fields=true)
-        @test isempty(bare.rows.cells) && !isempty(bare.rows.chains)
-        @test all(isone, bare.kernels.initial_control)
-        check_brm_centering("cdar_mixture", @brm(data, begin
-            mu ~ 1 + x + (1 + x | g) + cdar(step; by=g)
-            ranef(:, g) ~ TDist(4.0)
-            cor(:, g) = [1.0 0.3; 0.3 1.0]
-            y .~ Normal.(mu, 0.3)
-        end); fields=true)
-    elseif !isempty(BRM_CDAR_ROWS)
-        # Cell-only BRM cannot describe its default level coordinates.
-        @test_throws r"cdar_coordinates = :innovations" brm_centering_kernels(walk.rk; fields=true)
-    end
+    check_float32(walk; fields=true, cdar_coordinates=:innovations)
+    level = check_brm_centering("cdar_level", @brm(data, begin
+        mu ~ 1 + x + (1 + x | g) + rw(step) + cdar(step; by=g, cor=C)
+        y .~ Normal.(mu, 0.3)
+    end); fields=true)
+    @test length(level.rows.chains) == 24
+    @test level.kernels.initial_control == [getproperty.(level.rows.cells, :c); ones(24)]
+    @test level.kernels.indices == [getproperty.(level.rows.cells, :effect);
+                                    getproperty.(level.rows.chains, :effect)]
+    check_float32(level; fields=true)
+    # A sampled persistence can round to one while its log complement
+    # is still finite. Zero c must preserve the tiny innovations.
+    walk_path = only(level.rows.fixed.paths)
+    high = zeros(length(coordinate_names(level.rk.model.layout)))
+    high[walk_path.rho.coordinate] = 45
+    high[walk_path.effects] .= 1e-20
+    zero_c = zero(level.kernels.initial_control)
+    y, lj = invoke_kernel(level.kernels.map, high, zero_c)
+    @test all(isfinite, y) && isfinite(lj)
+    @test y[walk_path.effects] == high[walk_path.effects]
+    @test invoke_kernel(level.kernels.from_model, y, zero_c) ≈ high
+    bare = check_brm_centering("cdar_only", @brm(data, begin
+        mu ~ 0 + cdar(step; by=g)
+        sd(mu, cdar(step)) = 0.5
+        y .~ Normal.(mu, 0.3)
+    end); fields=true)
+    @test isempty(bare.rows.cells) && !isempty(bare.rows.chains)
+    @test all(isone, bare.kernels.initial_control)
+    check_brm_centering("cdar_mixture", @brm(data, begin
+        mu ~ 1 + x + (1 + x | g) + cdar(step; by=g)
+        ranef(:, g) ~ TDist(4.0)
+        cor(:, g) = [1.0 0.3; 0.3 1.0]
+        y .~ Normal.(mu, 0.3)
+    end); fields=true)
     field_data = (; area=["a", "b", "c", "d", "e", "f", "g", "a", "e"],
         y=[0.3, -0.2, 0.5, 1.1, -0.7, 0.0, 0.4, -0.1, 0.9],
         from=["a", "b", "c", "a", "d", "e"], to=["b", "c", "d", "c", "h", "f"])
@@ -215,8 +207,7 @@ function check_brm_centering(name, brmi; gradient=false,
                              emit=get(ENV, "RKM_BRM_EMIT", "1") == "1", kwargs...)
     println("BRM centering: ", name); flush(stdout)
     rk = RKBRMI(brmi)
-    rows = BRM_LEVEL_FRAME ? adaptive_centering_frame(rk; kwargs...) :
-        adaptive_centering_cells(rk; kwargs...)
+    rows = adaptive_centering_frame(rk; kwargs...)
     kernels = brm_centering_kernels(rk; kwargs...)
     d = length(coordinate_names(rk.model.layout))
     problem = rk_logdensity_problem(rk; ad_backend=BRM_AD)

@@ -520,6 +520,16 @@ end
 @kernel inline_undotted_step(q, dt, p) = begin
     q2 = q + dt * p
 end
+@kernel inline_undotted_chain(q, dt, p) = begin
+    q2 = (q + p - dt * p) / dt
+end
+@kernel inline_undotted_shared(q, dt, p) = begin
+    move = dt * p
+    q2 = (q + move) - move / dt
+end
+@kernel inline_undotted_dense(q, M, p) = begin
+    q2 = q + M * p
+end
 @kernel inline_dense_vel(M, p) = begin
     v = M * p
 end
@@ -556,7 +566,19 @@ end
     @test transition!(ws_undot, (qdest,), nothing, q, 0.25, p) == (q .+ 0.25 .* p,)
     @test warmbytes(ws_undot, (qdest,), nothing, (q, 0.25, p)) == 0
 
+    ws_chain = prepare_julia(single_method(PureKernel(inline_undotted_chain; have=(:q,:dt,:p), want=:q2), (:q,:dt,:p), (:q2,)), (q=q,dt=0.25,p=p,q2=q))
+    @test isempty(ws_chain.kernels) && length(ws_chain.banks) == 1
+    @test transition!(ws_chain, (qdest,), nothing, q, 0.25, p) == ((q + p - 0.25 * p) / 0.25,)
+    @test warmbytes(ws_chain, (qdest,), nothing, (q, 0.25, p)) == 0
+    # A buffer read twice, or one that a matrix product fills, stays ReactiveKernels' own.
+    ws_shared = prepare_julia(single_method(PureKernel(inline_undotted_shared; have=(:q,:dt,:p), want=:q2), (:q,:dt,:p), (:q2,)), (q=q,dt=0.25,p=p,q2=q))
+    @test length(ws_shared.kernels) == 1
+    @test transition!(ws_shared, (qdest,), nothing, q, 0.25, p) == ((q + 0.25 * p) - 0.25 * p / 0.25,)
+
     M = [2.0 0.5 0.0; 0.5 1.5 -0.25; 0.0 -0.25 3.0]
+    ws_dense = prepare_julia(single_method(PureKernel(inline_undotted_dense; have=(:q,:M,:p), want=:q2), (:q,:M,:p), (:q2,)), (q=q,M=M,p=p,q2=q))
+    @test length(ws_dense.kernels) == 1
+    @test transition!(ws_dense, (qdest,), nothing, q, M, p) == (q + M * p,)
     ws_mul = prepare_julia(single_method(PureKernel(inline_dense_vel; have=(:M,:p), want=:v), (:M,:p), (:v,)), (M=M,p=p,v=p))
     @test isempty(ws_mul.kernels)
     vdest = similar(p)

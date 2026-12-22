@@ -175,6 +175,45 @@ BETWEEN = 8
 COMMIT_SPACING = 20
 
 
+class Commits:
+    """A run's checkpoints, spaced by what each one cost (`COMMIT_SPACING`).
+
+    `record(*args)` builds a checkpoint's record and `on_commit` commits it;
+    `timing["checkpoint"]` adds up both. Without `on_commit` there are none.
+    """
+
+    def __init__(self, on_commit, record, timing):
+        self.on_commit, self.record, self.timing = on_commit, record, timing
+        self.cost, self.at = 0.0, time.perf_counter()
+
+    def __call__(self, *args, force=False):
+        start = time.perf_counter()
+        if self.on_commit is None or not (force or start - self.at >= COMMIT_SPACING * self.cost):
+            return
+        self.on_commit(self.record(*args))
+        self.at = time.perf_counter()
+        self.cost = self.at - start
+        self.timing["checkpoint"] += self.cost
+
+
+def settle_quorums(executables, bundle, summaries, verdicts, settled):
+    """Judge the unsettled fits on their chains' summaries; return the verdicts.
+
+    A fit settles, in `settled`, once enough of its chains are admitted or none
+    is still running. Its verdicts are then final.
+    """
+    def admit(verdicts, settle):
+        return [np.asarray(x) for x in jax.device_get(executables.admit(
+            jnp.asarray(summaries), jnp.asarray(verdicts), settle, jnp.asarray(bundle.thresholds)))]
+    new, admitted, active = admit(verdicts, False)
+    verdicts = np.where(settled[:, None, None], verdicts, new)
+    finishing = ~settled & ((admitted >= bundle.min_completed) | ~active)
+    if np.any(finishing):
+        verdicts = np.where(finishing[:, None, None], admit(verdicts, True)[0], verdicts)
+        settled |= finishing
+    return verdicts
+
+
 def _round_blocks(ids, indices, lane_fit, lane_chain, lanes_with, fields, big, verdicts):
     """Yield one sparse round in the per-fit layout, in original chain order."""
     by_fit = {}
@@ -279,16 +318,11 @@ def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, s
                     done=done, summaries=summaries, verdicts=verdicts, settled=settled,
                     queued=np.int64(len(queue)), rounds=np.int64(rounds))
 
-    commit_cost, committed = 0.0, time.perf_counter()
+    def checkpoint(states):
+        return dict(checkpoint=store.checkpoint(scheduler(states)), rounds=rounds, traces=traces,
+                    reports=reports, timing=dict(timing), compilations=compilations)
 
-    def commit(states):
-        nonlocal commit_cost, committed
-        t0 = time.perf_counter()
-        on_commit(dict(checkpoint=store.checkpoint(scheduler(states)), rounds=rounds, traces=traces,
-                       reports=reports, timing=dict(timing), compilations=compilations))
-        committed = time.perf_counter()
-        commit_cost = committed - t0
-        timing["checkpoint"] += commit_cost
+    commit = Commits(on_commit, checkpoint, timing)
 
     # Every lane starts with the first fit's first chain as a placeholder state.
     t0 = time.perf_counter()
@@ -333,8 +367,8 @@ def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, s
     if executables.sync_flag is not None:
         compilations = compilations + [dict(graph_sha256=dict(round=executables.graph), reused=reused)]
     timing["compile"] += time.perf_counter() - t0
-    if on_commit is not None and saved is None:
-        commit(states)
+    if saved is None:
+        commit(states, force=True)
     small = ("trace_count", "trace_epoch", "trace_start", "trace_transition_start", "phase",
              "draw_index", "restarts", "verdict")
     if executables.sync_flag is not None:
@@ -393,15 +427,7 @@ def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, s
         rows = np.asarray(jax.device_get(rows))
         for l in np.flatnonzero(busy):
             summaries[lane_fit[l], lane_chain[l]] = rows[l]
-        new, admitted, active = (np.asarray(x) for x in jax.device_get(
-            executables.admit(jnp.asarray(summaries), jnp.asarray(verdicts), False, jnp.asarray(bundle.thresholds))))
-        verdicts = np.where(settled[:, None, None], verdicts, new)
-        finishing = ~settled & ((admitted >= bundle.min_completed) | ~active)
-        if np.any(finishing):
-            final, _, _ = (np.asarray(x) for x in jax.device_get(
-                executables.admit(jnp.asarray(summaries), jnp.asarray(verdicts), True, jnp.asarray(bundle.thresholds))))
-            verdicts = np.where(finishing[:, None, None], final, verdicts)
-            settled |= finishing
+        verdicts = settle_quorums(executables, bundle, summaries, verdicts, settled)
         lane_verdicts = verdicts[lane_fit, lane_chain]
         states = executables.verdicts(states, jnp.asarray(lane_verdicts))
         timing["device"] += time.perf_counter() - t0
@@ -418,8 +444,7 @@ def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, s
         if on_round is not None:
             on_round(rounds, settled, busy)
         states = assign(states)
-        if on_commit is not None and time.perf_counter() - committed >= COMMIT_SPACING * commit_cost:
-            commit(states)
+        commit(states)
     # A chain's verdict can settle after its lane was released: report the final one.
     for f, fit_id in enumerate(ids):
         for c in range(C):

@@ -9,6 +9,26 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.86
+
+- `jax_source(method::MethodSpec)` takes `float_type` and by default emits the
+  precision its kernels' types declare, as `jax_source(::QuorumMethod)` and
+  `jax_kernels` do. A `Float32` method was emitted as a `Float64` module that
+  turned on JAX's 64-bit mode for the whole process.
+- A `Float32` module with an integer cache placeholder no longer turns on
+  JAX's 64-bit mode. The integer takes the width JAX is set to.
+- Starting a `Float32` fit in a process without JAX's 64-bit mode no longer
+  warns that an `int64` or `float64` array was truncated. `warmuphmc_state`
+  and `quorum_thresholds` take JAX's default integer and float.
+- Native Julia methods again compute undotted array arithmetic such as
+  `q + dt * p` in one loop. ReactiveKernels 0.2 gives each of its steps a
+  buffer, which kept such an equation out of the emitted driver.
+- `WarmupHMCBundle` refuses an export whose `dtype` is neither `float32` nor
+  `float64`, as `ExportBundle` does.
+- `brm_centering_kernels` and `examples/brm_export.jl` no longer carry
+  branches for BayesianRegressionModels before 0.3.116. The package has
+  required 0.3.124 since 0.1.83.
+
 ## 0.1.85
 
 - The states and updates of a sampler can hold phase points and named tuples.

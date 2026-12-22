@@ -63,7 +63,7 @@ _nuts_metric_type(::Type{T}, ::Val{M}) where {T,M} = throw(ArgumentError("unknow
 function _nuts_kernels(::Type{T}, metric, rule) where {T}
     V = Vector{T}
     K = _nuts_metric_type(T, metric)
-    rk(spec, want; types...) = PureKernel(spec; have=Tuple(keys(types)), want, types=(; types...))
+    rk = _typed_kernel
     velocity = metric === :diagonal ? _nuts_diagonal_velocity :
         metric === :lowrank ? _nuts_lowrank_velocity : _nuts_dense_velocity
     drift = metric === :dense && rule === :blackjax ? _nuts_dense_kinetic_gradient : velocity
