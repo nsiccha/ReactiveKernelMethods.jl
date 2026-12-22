@@ -126,6 +126,20 @@ class BundleContract(unittest.TestCase):
                     direct = bundle.initial_values(FitJob("direct", {}, 5, given), {})
                     np.testing.assert_array_equal(direct["position"], given["position"])
 
+    def test_malformed_exports_are_refused_alike(self):
+        cases = ((dict(kind="other"), "kind differs|not a warmuphmc method"),
+                 (dict(names=[]), "nonempty and unique"), (dict(names=["a", "a"]), "nonempty and unique"),
+                 (dict(dtype="float16"), "float32 or float64"), (dict(dtype="int32"), "float32 or float64"))
+        for kind, bundle in (("fixed_dense", ExportBundle), ("warmuphmc", WarmupHMCBundle)):
+            for change, message in cases:
+                with self.subTest(kind=kind, change=change), TemporaryDirectory() as tmp:
+                    metadata = dict(kind=kind, names=["a", "b"], dtype="float64", start=[0, 0], state_spec={},
+                        segment_length=5, settings=dict(segment_evaluations=3, n_draws=5))
+                    (Path(tmp) / "export.json").write_text(json.dumps(dict(metadata, **change)))
+                    options = dict(kind=kind) if bundle is ExportBundle else {}
+                    with self.assertRaisesRegex(ValueError, message):
+                        bundle(tmp, **options)
+
     def test_export_bundle_requires_a_kind(self):
         with TemporaryDirectory() as tmp:
             with self.assertRaisesRegex(ValueError, r'^choose kind="fixed_dense" .* run a WarmupHMCBundle$'):
