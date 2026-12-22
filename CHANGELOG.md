@@ -75,11 +75,16 @@ this file. An entry that breaks something a dependant relies on says
   state passed with infinite weight. `:blackjax` is unchanged.
 - An update can keep a fixed number of records and address them by a computed
   index: `pending = Vector{typeof(tree)}(undef, max_depth)`,
-  `pending[height + 1] = tree` and `waiting = pending[height + 1]`. An entry is
+  `pending[height + 1] = tree` and `waiting = pending[height + 1]`. The index is
+  any expression for one entry, such as `rows[n - i]`; `end`, `begin` and `:`
+  are refused. An entry is
   a number, an array or a named tuple of those. Each field is stored as one
   array with the entry index as its first axis. An entry takes a value that
   has no name, as in `rows[i] = i .* v` and
   `pending[level] = (; value, moment)`.
+- `jax_source(method)`, the module that keeps a flag beside every value, emits
+  a method that copies records, leaves a loop early or takes a field from a
+  second producer. It refused those since 0.1.85.
 - Fixed: `run = (; first=p, last=p)` gave both fields one slot, so a later
   write of one field changed the other. Each field now has a slot of its own.
 - A state with its own updates can be held inside another state. In the

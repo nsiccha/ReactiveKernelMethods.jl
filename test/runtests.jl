@@ -57,6 +57,7 @@ include("claims_guards.jl")
 include("claims_samplers.jl")
 include("sampler_forms.jl")
 include("diagnostics.jl")
+include("direct_jax.jl")
 if haskey(ENV, "RKM_PYTHON_TESTS")
     include("python_imports.jl")
 end

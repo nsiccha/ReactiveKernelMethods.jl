@@ -273,7 +273,7 @@ function nuts_row()
         logdensity, gradient)
     prototypes = reactive_nuts_prototypes(method; entry...)
     program = resolve_method(method; valid=nuts_inputs(method), outputs=nuts_outputs(method))
-    row = program_cells(program, prototypes; jax=() -> (jax_nuts_source(method); jax_source(program)),
+    row = program_cells(program, prototypes; jax=() -> (jax_nuts_source(method); jax_source(program; prototypes)),
         cpp=() -> nuts_cpp_source(method; entry...))
     row.cells[:evaluation] = evaluation_cell()
     row
