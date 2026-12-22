@@ -4,6 +4,7 @@ import jax
 import jax.numpy as jnp
 
 from rkm_checks import Checks
+from rkm_jax import STREAM_MOMENTS
 
 
 def centering_state(method, *, key, model_position, control, indices,
@@ -55,7 +56,7 @@ def centering_state(method, *, key, model_position, control, indices,
     stream = dict(
         trace_prefix=jnp.zeros(capacity, dtype=dtype), trace_divergent=jnp.zeros(capacity, dtype=bool),
         trace_count=0, trace_epoch=0, trace_start=0, trace_transition_start=0, transitions=0,
-        sample_moments=jnp.zeros((len(model_position), 2), dtype=dtype),
+        sample_moments=jnp.zeros((len(model_position), STREAM_MOMENTS), dtype=dtype),
         density_sum=jnp.asarray(0, dtype=dtype), mass_prefix=jnp.zeros(21, dtype=dtype),
         mass_prefix_count=0) if streaming else {}
     return method.initialize(
@@ -118,7 +119,7 @@ def fixed_state(method, *, key, sampling_key, model_position, warmup=1000,
         trace_prefix=jnp.zeros(segment_draws, dtype=dtype),
         trace_divergent=jnp.zeros(segment_draws, dtype=bool), trace_count=0, trace_epoch=0,
         trace_start=0, trace_transition_start=0, transitions=0,
-        sample_moments=jnp.zeros((dimension, 2), dtype=dtype),
+        sample_moments=jnp.zeros((dimension, STREAM_MOMENTS), dtype=dtype),
         density_sum=jnp.asarray(0, dtype=dtype), mass_prefix=jnp.zeros(21, dtype=dtype),
         mass_prefix_count=0)
 

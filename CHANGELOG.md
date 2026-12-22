@@ -9,6 +9,25 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.89
+
+- The completion quorum no longer leaves out a chain only because it mixes
+  slowly. Slow mixing biases a chain's estimated log mass low, by more the more
+  coordinates there are: at 1,000 coordinates and 8 effective draws the score
+  of a chain on the right distribution was 89 nats too low, and the chain was
+  left out as `stuck_low_mass`. A finished chain's score now carries
+  WarmupHMC's correction (`_volume_bias`, WarmupHMC 0.3.32), in
+  `warmuphmc_method`, `adaptive_centering_method` and replica exchange.
+  **The set of admitted chains of a fit can change.** The draws of a chain do
+  not.
+- For the correction every chain carries the moments of the first and the last
+  half of its draws, four more numbers per coordinate. An exported module has
+  to be written again for this version's Python files. A fit checkpointed
+  before it is refused on resume with a restart identity mismatch, as after
+  any change of the emitted code.
+- `adaptive_centering_method` without `streaming` no longer fails in native
+  Julia for a chain that keeps 11 to 19 draws.
+
 ## 0.1.88
 
 - Batched JAX fits no longer fail with a false `BoundsError: index outside
@@ -494,7 +513,6 @@ this file. An entry that breaks something a dependant relies on says
   environments.
 
 ## 0.1.55
-
 
 - `prepare_julia(program, prototypes; data = (...))` and
   `prepare_julia(sampler; data = (...))` name entry inputs that stay the same

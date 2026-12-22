@@ -7,6 +7,9 @@ import jax
 
 from rkm_storage import file_digest
 
+# Columns of a chain's running moments, as `_STREAM_MOMENTS` in src/streaming.jl.
+STREAM_MOMENTS = 6
+
 
 def load_module(path):
     path = Path(path)

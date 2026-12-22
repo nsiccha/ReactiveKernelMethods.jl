@@ -63,7 +63,7 @@ end
         draws = T[sin(i * 0.4 + j) + j for j in 1:3, i in 1:1001]
         density = T[cos(i * 0.17) - i / 10000 for i in 1:1001]
         for count in (0, 10, 11, 19, 20, 21, 39, 40, 41, 100, 101, 113, 1001)
-            moments = zeros(T, 3, 2)
+            moments = zeros(T, 3, ReactiveKernelMethods._STREAM_MOMENTS)
             total = zero(T)
             prefix = T[0]
             # Exercise the authored update on a one-column output buffer.
@@ -79,11 +79,16 @@ end
             for b in 0:min(20, count ÷ size_of_batch)
                 endpoints[b + 1] = prefix[b * size_of_batch + 1]
             end
-            actual = ReactiveKernelMethods._stream_log_mass(moments, total, count, endpoints, count)
-            expected = ReactiveKernelMethods._log_mass(draws, density, count)
+            actual = ReactiveKernelMethods._stream_log_mass(moments, total, count, count, endpoints, count)
+            expected = ReactiveKernelMethods._log_mass(draws[:, 1:count], density[1:count], count)
+            # A chain that still samples is not corrected: its last half is incomplete.
+            partial = ReactiveKernelMethods._stream_log_mass(moments, total, count, count + 1, endpoints, count)
+            uncorrected = ReactiveKernelMethods._log_mass(hcat(draws, draws), vcat(density, density), count)
+            @test all(isapprox.(partial, uncorrected; atol=T === Float32 ? 2e-5 : 1e-12, nans=true))
+            @test count <= 10 || actual[1] != partial[1]
             @test all(isapprox.(actual, expected; atol=T === Float32 ? 2e-5 : 1e-12, nans=true))
             if count > 10
-                @test_throws ArgumentError ReactiveKernelMethods._stream_log_mass(moments, total, count, endpoints, count - 1)
+                @test_throws ArgumentError ReactiveKernelMethods._stream_log_mass(moments, total, count, count, endpoints, count - 1)
                 # Check both sides of each admission boundary, outside the
                 # rounding band of the online versus two-pass summaries.
                 margin = T === Float32 ? T(2e-4) : T(1e-11)
