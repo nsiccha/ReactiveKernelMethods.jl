@@ -160,6 +160,39 @@ end
     @test after.block.mean_q[cell2] ≈ before.block.mean_q[cell2]
     # The rule for a block of one cell does move with cell 2's control.
     @test !isapprox(after.alone[cell1], before.alone[cell1]; rtol=0.1)
+    # An exported fit runs the block's score in JAX: the emitted score fills
+    # the accumulator as the native one does.
+    python = get(ENV, "RK_JAX_PYTHON", "")
+    if isempty(python)
+        @test_skip "set RK_JAX_PYTHON to run the emitted block score"
+    else
+        c = [0.4, 0.3]
+        x = [c .* [0.0, C * z[1]] .+ s .^ c .* z; raw]
+        g = [transpose(A(c)) \ h; 0.7]
+        native = invoke_kernel(k.score, zeros(2n, 8), x, g, c, after.location, after.log_scale,
+            k.indices, candidates, 1.0)
+        mktempdir() do dir
+            write(joinpath(dir, "block_score.py"), jax_kernels((; score=k.score)))
+            check = """
+                import sys, importlib.util
+                sys.dont_write_bytecode = True
+                import jax
+                jax.config.update("jax_enable_x64", True)
+                import numpy as np
+                spec = importlib.util.spec_from_file_location("block_score", sys.argv[1])
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+                emitted = jax.jit(module.score)(np.zeros(($(2n), 8)), np.array($x), np.array($g),
+                    np.array($c), np.array($(after.location)), np.array($(after.log_scale)),
+                    np.array($(k.indices)), np.array($candidates), 1.0)
+                native = np.array($(vec(permutedims(native)))).reshape($(2n), 8)
+                np.testing.assert_allclose(emitted, native, rtol=1e-12, atol=1e-12)
+                assert np.abs(native).sum() > 0
+                """
+            command = `$python -B -c $check $(joinpath(dir, "block_score.py"))`
+            @test success(pipeline(command; stdout, stderr))
+        end
+    end
 end
 
 # The block's gradient on rows written by hand: cell 2 is centred on cell 1,
