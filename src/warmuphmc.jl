@@ -95,7 +95,7 @@ end
     retains = (epoch_transitions + 1) > stepsize_adaptation_limit
     starting = !in_transition & !(retains & ((restarts != trace_epoch) | (trace_count >= segment_length)))
     searching = (phase == 2) & !crossed & (search_iterations < max_search_iterations)
-    mass = stream_mass(sample_moments, density_sum, draw_index, mass_prefix, mass_prefix_count)
+    mass = stream_mass(sample_moments, density_sum, draw_index, n_draws, mass_prefix, mass_prefix_count)
     summary = summarize(phase, step_size, sampling_divergences, draw_index, mass)
     # The keyed draw is a derived quantity. Only its decision needs to survive
     # a leaf visit, and the comparison uses the chain's floating-point type.

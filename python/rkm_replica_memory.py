@@ -4,7 +4,7 @@ import math
 import jax
 import numpy as np
 
-from rkm_jax import allocation_error, allocator_budget
+from rkm_jax import STREAM_MOMENTS, allocation_error, allocator_budget
 from rkm_lanes import BETWEEN
 
 
@@ -63,7 +63,7 @@ def _stage_bytes(bundle, warmup, sample, state, data, initial, key, width, segme
     prod = _batched(initial, ladders, levels)
     labels = _batched(index, ladders, levels)
     epsilon = jax.ShapeDtypeStruct(labels.shape, bundle.dtype)
-    moments = jax.ShapeDtypeStruct((ladders, len(bundle.coordinates), 2), bundle.dtype)
+    moments = jax.ShapeDtypeStruct((ladders, len(bundle.coordinates), STREAM_MOMENTS), bundle.dtype)
     sums = jax.ShapeDtypeStruct((ladders,), bundle.dtype)
     args = (_batched(data, ladders), prod["position"], prod["control"], prod["inverse_mass"],
             epsilon, _batched(key, ladders), labels, moments, sums, index)

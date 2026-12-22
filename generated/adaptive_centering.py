@@ -1615,80 +1615,117 @@ def bind(**bindings):
             return value
 
 
-        def _log_mass(draws: ArrayLike, densities: ArrayLike, count: ArrayLike) -> jax.Array:
-            """Compute `_log_mass` from its authored source."""
-            n = draws.shape[1]
-            log_mass = jnp.nan
-            error = jnp.nan
-            def then_arm():
-                k = jnp.asarray(count, dtype=jnp.float64)
+        def _squares_between(draws: ArrayLike, first: ArrayLike, last: ArrayLike, active: ArrayLike) -> jax.Array:
+            """Compute `_squares_between` from its authored source."""
+            k = jnp.asarray(last - first + 1, dtype=jnp.float64)
+            means = jax.vmap(lambda i: jnp.sum(jax.vmap(lambda j: jnp.where((j >= first) & (j <= last), (draws[i - 1, j - 1] if draws.size != 0 else _rk_empty_access(jnp.zeros((), dtype=draws.dtype), jnp.logical_not(active), "BoundsError: attempt to access an empty axis of Matrix{Float64}")), 0.0))(jnp.arange(1, draws.shape[1] + 1)) if 1 <= draws.shape[1] else jnp.zeros((0,), dtype=jnp.float64)) / k)(jnp.arange(1, draws.shape[0] + 1)) if 1 <= draws.shape[0] else jnp.zeros((0,), dtype=jnp.float64)
+            def element_2(i_2):
                 def element(j):
-                    def then_arm():
-                        if not (densities.shape[0] == 0 or ((1) >= 1 and (n) <= densities.shape[0])): _rk_check(jnp.logical_or((densities.shape[0] == 0 or ((j >= 1) & (j <= densities.shape[0]))), jnp.logical_not(jnp.logical_and(count > 10, j <= count))), "BoundsError: index outside array axis 1")
-                        return (densities[j - 1] if densities.size != 0 else _rk_empty_access(jnp.zeros((), dtype=densities.dtype), jnp.logical_not(jnp.logical_and(count > 10, j <= count)), "BoundsError: attempt to access an empty axis of Vector{Float64}"))
-                    branch = jax.lax.cond(j <= count, then_arm, lambda: 0.0)
-                    return (branch, j <= count)
-                values, kept = jax.vmap(element)(jnp.arange(1, n + 1)) if 1 <= n else (jnp.zeros((0,), dtype=jnp.float64), jnp.zeros((0,), dtype=jnp.bool_))
-                mean_density = jnp.sum(jnp.where(kept, values, 0.0)) / k
-                def means_element(i):
-                    def element_2(j_2):
-                        def then_arm():
-                            if not (draws.shape[1] == 0 or ((1) >= 1 and (n) <= draws.shape[1])): _rk_check(jnp.logical_or((draws.shape[1] == 0 or ((j_2 >= 1) & (j_2 <= draws.shape[1]))), jnp.logical_not(jnp.logical_and(count > 10, j_2 <= count))), "BoundsError: index outside array axis 2")
-                            return (draws[i - 1, j_2 - 1] if draws.size != 0 else _rk_empty_access(jnp.zeros((), dtype=draws.dtype), jnp.logical_not(jnp.logical_and(count > 10, j_2 <= count)), "BoundsError: attempt to access an empty axis of Matrix{Float64}"))
-                        branch = jax.lax.cond(j_2 <= count, then_arm, lambda: 0.0)
-                        return (branch, j_2 <= count)
-                    values_2, kept_2 = jax.vmap(element_2)(jnp.arange(1, n + 1)) if 1 <= n else (jnp.zeros((0,), dtype=jnp.float64), jnp.zeros((0,), dtype=jnp.bool_))
-                    return jnp.sum(jnp.where(kept_2, values_2, 0.0)) / k
-                means = jax.vmap(means_element)(jnp.arange(1, draws.shape[0] + 1)) if 1 <= draws.shape[0] else jnp.zeros((0,), dtype=jnp.float64)
-                def squares_element(i_2):
-                    def element_2(j_2):
-                        def then_arm():
-                            if not (draws.shape[1] == 0 or ((1) >= 1 and (n) <= draws.shape[1])): _rk_check(jnp.logical_or((draws.shape[1] == 0 or ((j_2 >= 1) & (j_2 <= draws.shape[1]))), jnp.logical_not(jnp.logical_and(count > 10, j_2 <= count))), "BoundsError: index outside array axis 2")
-                            if not (means.shape[0] == 0 or ((1) >= 1 and (draws.shape[0]) <= means.shape[0])): _rk_check(jnp.logical_or((means.shape[0] == 0 or ((i_2 >= 1) & (i_2 <= means.shape[0]))), jnp.logical_not(jnp.logical_and(count > 10, j_2 <= count))), "BoundsError: index outside array axis 1")
-                            return ((draws[i_2 - 1, j_2 - 1] if draws.size != 0 else _rk_empty_access(jnp.zeros((), dtype=draws.dtype), jnp.logical_not(jnp.logical_and(count > 10, j_2 <= count)), "BoundsError: attempt to access an empty axis of Matrix{Float64}")) - (means[i_2 - 1] if means.size != 0 else _rk_empty_access(jnp.zeros((), dtype=means.dtype), jnp.logical_not(jnp.logical_and(count > 10, j_2 <= count)), "BoundsError: attempt to access an empty axis of Vector{Float64}"))) * ((draws[i_2 - 1, j_2 - 1] if draws.size != 0 else _rk_empty_access(jnp.zeros((), dtype=draws.dtype), jnp.logical_not(jnp.logical_and(count > 10, j_2 <= count)), "BoundsError: attempt to access an empty axis of Matrix{Float64}")) - (means[i_2 - 1] if means.size != 0 else _rk_empty_access(jnp.zeros((), dtype=means.dtype), jnp.logical_not(jnp.logical_and(count > 10, j_2 <= count)), "BoundsError: attempt to access an empty axis of Vector{Float64}")))
-                        branch = jax.lax.cond(j_2 <= count, then_arm, lambda: 0.0)
-                        return (branch, j_2 <= count)
-                    values_2, kept_2 = jax.vmap(element_2)(jnp.arange(1, n + 1)) if 1 <= n else (jnp.zeros((0,), dtype=jnp.float64), jnp.zeros((0,), dtype=jnp.bool_))
-                    return jnp.sum(jnp.where(kept_2, values_2, 0.0))
-                squares = jax.vmap(squares_element)(jnp.arange(1, draws.shape[0] + 1)) if 1 <= draws.shape[0] else jnp.zeros((0,), dtype=jnp.float64)
-                _rk_check(jnp.logical_or(jnp.all(jnp.logical_not((squares / (k - 1)) < 0)), jnp.logical_not(count > 10)), "DomainError: log of a negative real value")
-                log_volume = jnp.sum(jnp.log(squares / (k - 1))) / 2
-                log_mass_2 = mean_density + log_volume
-                size_of_batch = jnp.maximum(1, jax.lax.div(jnp.asarray(count, dtype=jnp.int64), jnp.asarray(20, dtype=jnp.int64)))
-                _rk_check(jnp.logical_or(jnp.all(((size_of_batch != 0) & ((count != -9223372036854775808) | (size_of_batch != -1)))), jnp.logical_not(count > 10)), "DivideError: integer division error")
-                batches = jnp.minimum(20, jax.lax.div(jnp.asarray(count, dtype=jnp.int64), jnp.asarray(size_of_batch, dtype=jnp.int64)))
+                    if not (means.shape[0] == 0 or ((1) >= 1 and (draws.shape[0]) <= means.shape[0])): _rk_check(jnp.logical_or((means.shape[0] == 0 or ((i_2 >= 1) & (i_2 <= means.shape[0]))), jnp.logical_not(active)), "BoundsError: index outside array axis 1")
+                    return jnp.where((j >= first) & (j <= last), ((draws[i_2 - 1, j - 1] if draws.size != 0 else _rk_empty_access(jnp.zeros((), dtype=draws.dtype), jnp.logical_not(active), "BoundsError: attempt to access an empty axis of Matrix{Float64}")) - (means[i_2 - 1] if means.size != 0 else _rk_empty_access(jnp.zeros((), dtype=means.dtype), jnp.logical_not(active), "BoundsError: attempt to access an empty axis of Vector{Float64}"))) * ((draws[i_2 - 1, j - 1] if draws.size != 0 else _rk_empty_access(jnp.zeros((), dtype=draws.dtype), jnp.logical_not(active), "BoundsError: attempt to access an empty axis of Matrix{Float64}")) - (means[i_2 - 1] if means.size != 0 else _rk_empty_access(jnp.zeros((), dtype=means.dtype), jnp.logical_not(active), "BoundsError: attempt to access an empty axis of Vector{Float64}"))), 0.0)
+                return jnp.sum(jax.vmap(element)(jnp.arange(1, draws.shape[1] + 1)) if 1 <= draws.shape[1] else jnp.zeros((0,), dtype=jnp.float64))
+            return jax.vmap(element_2)(jnp.arange(1, draws.shape[0] + 1)) if 1 <= draws.shape[0] else jnp.zeros((0,), dtype=jnp.float64)
+
+
+        def _squares_between_2(draws: ArrayLike, first: ArrayLike, last: ArrayLike, active: ArrayLike) -> jax.Array:
+            """Compute `_squares_between` from its authored source."""
+            k = np.asarray(last - first + 1, dtype=np.float64)
+            means = jax.vmap(lambda i: jnp.sum(jax.vmap(lambda j: jnp.where((j >= first) & (j <= last), (draws[i - 1, j - 1] if draws.size != 0 else _rk_empty_access(jnp.zeros((), dtype=draws.dtype), jnp.logical_not(active), "BoundsError: attempt to access an empty axis of Matrix{Float64}")), 0.0))(jnp.arange(1, draws.shape[1] + 1)) if 1 <= draws.shape[1] else jnp.zeros((0,), dtype=jnp.float64)) / k)(jnp.arange(1, draws.shape[0] + 1)) if 1 <= draws.shape[0] else jnp.zeros((0,), dtype=jnp.float64)
+            def element_2(i_2):
+                def element(j):
+                    if not (means.shape[0] == 0 or ((1) >= 1 and (draws.shape[0]) <= means.shape[0])): _rk_check(jnp.logical_or((means.shape[0] == 0 or ((i_2 >= 1) & (i_2 <= means.shape[0]))), jnp.logical_not(active)), "BoundsError: index outside array axis 1")
+                    return jnp.where((j >= first) & (j <= last), ((draws[i_2 - 1, j - 1] if draws.size != 0 else _rk_empty_access(jnp.zeros((), dtype=draws.dtype), jnp.logical_not(active), "BoundsError: attempt to access an empty axis of Matrix{Float64}")) - (means[i_2 - 1] if means.size != 0 else _rk_empty_access(jnp.zeros((), dtype=means.dtype), jnp.logical_not(active), "BoundsError: attempt to access an empty axis of Vector{Float64}"))) * ((draws[i_2 - 1, j - 1] if draws.size != 0 else _rk_empty_access(jnp.zeros((), dtype=draws.dtype), jnp.logical_not(active), "BoundsError: attempt to access an empty axis of Matrix{Float64}")) - (means[i_2 - 1] if means.size != 0 else _rk_empty_access(jnp.zeros((), dtype=means.dtype), jnp.logical_not(active), "BoundsError: attempt to access an empty axis of Vector{Float64}"))), 0.0)
+                return jnp.sum(jax.vmap(element)(jnp.arange(1, draws.shape[1] + 1)) if 1 <= draws.shape[1] else jnp.zeros((0,), dtype=jnp.float64))
+            return jax.vmap(element_2)(jnp.arange(1, draws.shape[0] + 1)) if 1 <= draws.shape[0] else jnp.zeros((0,), dtype=jnp.float64)
+
+
+        def _volume_bias(squares: ArrayLike, first_half: ArrayLike, last_half: ArrayLike, count: ArrayLike, active: ArrayLike) -> jax.Array:
+            """Compute `_volume_bias` from its authored source."""
+            tuple_ = (jnp.asarray(count, dtype=jnp.float64), jnp.asarray(jax.lax.div(jnp.asarray(count, dtype=jnp.int64), jnp.asarray(2, dtype=jnp.int64)), dtype=jnp.float64))
+            n = tuple_[0]
+            m = tuple_[1]
+            _rk_check(jnp.logical_or(jnp.all(jnp.logical_not((squares / (n - 1)) < 0)), jnp.logical_not(active)), "DomainError: log of a negative real value")
+            _rk_check(jnp.logical_or(jnp.all(jnp.logical_not((first_half / (m - 1)) < 0)), jnp.logical_not(active)), "DomainError: log of a negative real value")
+            _rk_check(jnp.logical_or(jnp.all(jnp.logical_not((last_half / (m - 1)) < 0)), jnp.logical_not(active)), "DomainError: log of a negative real value")
+            growth = jnp.log(squares / (n - 1)) - (jnp.log(first_half / (m - 1)) + jnp.log(last_half / (m - 1))) / 2
+            if not np.all(np.logical_not(np.asarray(2, dtype=np.float64) < 0)):
+                _rk_check(jnp.logical_not(active), "DomainError: log of a negative real value")
+            return jnp.sum(jnp.minimum(growth, np.log(np.asarray(2, dtype=np.float64)))) / 2
+
+
+        def _log_mass_estimate(squares: ArrayLike, first_half: ArrayLike, last_half: ArrayLike, density_sum: ArrayLike, count: ArrayLike, limit: ArrayLike, prefix: ArrayLike, active: ArrayLike) -> jax.Array:
+            """Compute `_log_mass_estimate` from its authored source."""
+            tuple_ = (jnp.nan, jnp.nan)
+            mass = tuple_[0]
+            error = tuple_[1]
+            def then_arm_2():
+                k = jnp.asarray(count, dtype=jnp.float64)
+                def element(i):
+                    _rk_check(jnp.logical_or(jnp.all(jnp.logical_not(((squares[i - 1] if squares.size != 0 else _rk_empty_access(jnp.zeros((), dtype=squares.dtype), jnp.logical_not(jnp.logical_and(active, count > 10)), "BoundsError: attempt to access an empty axis of Vector{Float64}")) / (k - 1)) < 0)), jnp.logical_not(jnp.logical_and(active, count > 10))), "DomainError: log of a negative real value")
+                    return jnp.log((squares[i - 1] if squares.size != 0 else _rk_empty_access(jnp.zeros((), dtype=squares.dtype), jnp.logical_not(jnp.logical_and(active, count > 10)), "BoundsError: attempt to access an empty axis of Vector{Float64}")) / (k - 1))
+                mass_2 = density_sum / k + jnp.sum(jax.vmap(element)(jnp.arange(1, squares.shape[0] + 1)) if 1 <= squares.shape[0] else jnp.zeros((0,), dtype=jnp.float64)) / 2
+                def then_arm():
+                    volume_bias = _volume_bias(squares, first_half, last_half, count, jnp.logical_and(jnp.logical_and(active, count > 10), count == limit))
+                    mass_3 = mass_2 + volume_bias
+                    return (None, jnp.asarray(mass_3, dtype=jnp.float64))
+                branch = jax.lax.cond(count == limit, then_arm, lambda: (None, jnp.asarray(mass_2, dtype=jnp.float64)))
+                batch_size = jnp.maximum(1, jax.lax.div(jnp.asarray(count, dtype=jnp.int64), jnp.asarray(20, dtype=jnp.int64)))
+                _rk_check(jnp.logical_or(jnp.all(((batch_size != 0) & ((count != -9223372036854775808) | (batch_size != -1)))), jnp.logical_not(jnp.logical_and(active, count > 10))), "DivideError: integer division error")
+                batches = jnp.minimum(20, jax.lax.div(jnp.asarray(count, dtype=jnp.int64), jnp.asarray(batch_size, dtype=jnp.int64)))
                 def batch_means_element(b):
-                    def element_2(j_2):
-                        def then_arm():
-                            if not (densities.shape[0] == 0 or ((1) >= 1 and (n) <= densities.shape[0])): _rk_check(jnp.logical_or((densities.shape[0] == 0 or ((j_2 >= 1) & (j_2 <= densities.shape[0]))), jnp.logical_not(jnp.logical_and(count > 10, (j_2 > (b - 1) * size_of_batch) & (j_2 <= b * size_of_batch)))), "BoundsError: index outside array axis 1")
-                            return (densities[j_2 - 1] if densities.size != 0 else _rk_empty_access(jnp.zeros((), dtype=densities.dtype), jnp.logical_not(jnp.logical_and(count > 10, (j_2 > (b - 1) * size_of_batch) & (j_2 <= b * size_of_batch))), "BoundsError: attempt to access an empty axis of Vector{Float64}"))
-                        branch = jax.lax.cond((j_2 > (b - 1) * size_of_batch) & (j_2 <= b * size_of_batch), then_arm, lambda: 0.0)
-                        return (branch, (j_2 > (b - 1) * size_of_batch) & (j_2 <= b * size_of_batch))
-                    values_2, kept_2 = jax.vmap(element_2)(jnp.arange(1, n + 1)) if 1 <= n else (jnp.zeros((0,), dtype=jnp.float64), jnp.zeros((0,), dtype=jnp.bool_))
-                    return jnp.sum(jnp.where(kept_2, values_2, 0.0)) / size_of_batch
+                    if not (prefix.shape[0] == 0 or ((2) >= 1 and (21) <= prefix.shape[0])): _rk_check(jnp.logical_or((prefix.shape[0] == 0 or (((b + 1) >= 1) & ((b + 1) <= prefix.shape[0]))), jnp.logical_not(jnp.logical_and(active, count > 10))), "BoundsError: index outside array axis 1")
+                    if not (prefix.shape[0] == 0 or ((1) >= 1 and (20) <= prefix.shape[0])): _rk_check(jnp.logical_or((prefix.shape[0] == 0 or ((b >= 1) & (b <= prefix.shape[0]))), jnp.logical_not(jnp.logical_and(active, count > 10))), "BoundsError: index outside array axis 1")
+                    return ((prefix[b + 1 - 1] if prefix.size != 0 else _rk_empty_access(jnp.zeros((), dtype=prefix.dtype), jnp.logical_not(jnp.logical_and(active, count > 10)), "BoundsError: attempt to access an empty axis of Vector{Float64}")) - (prefix[b - 1] if prefix.size != 0 else _rk_empty_access(jnp.zeros((), dtype=prefix.dtype), jnp.logical_not(jnp.logical_and(active, count > 10)), "BoundsError: attempt to access an empty axis of Vector{Float64}"))) / batch_size
                 batch_means = jax.vmap(batch_means_element)(jnp.arange(1, 21))
                 nb = jnp.asarray(batches, dtype=jnp.float64)
                 def element_2(b_2):
-                    def then_arm():
-                        if not (batch_means.shape[0] == 0 or ((1) >= 1 and (20) <= batch_means.shape[0])): _rk_check(jnp.logical_or((batch_means.shape[0] == 0 or ((b_2 >= 1) & (b_2 <= batch_means.shape[0]))), jnp.logical_not(jnp.logical_and(count > 10, b_2 <= batches))), "BoundsError: index outside array axis 1")
-                        return (batch_means[b_2 - 1] if batch_means.size != 0 else _rk_empty_access(jnp.zeros((), dtype=batch_means.dtype), jnp.logical_not(jnp.logical_and(count > 10, b_2 <= batches)), "BoundsError: attempt to access an empty axis of Vector{Float64}"))
-                    branch = jax.lax.cond(b_2 <= batches, then_arm, lambda: 0.0)
-                    return (branch, b_2 <= batches)
-                values_2, kept_2 = jax.vmap(element_2)(jnp.arange(1, 21))
-                mean_batch = jnp.sum(jnp.where(kept_2, values_2, 0.0)) / nb
+                    def then_arm_2():
+                        if not (batch_means.shape[0] == 0 or ((1) >= 1 and (20) <= batch_means.shape[0])): _rk_check(jnp.logical_or((batch_means.shape[0] == 0 or ((b_2 >= 1) & (b_2 <= batch_means.shape[0]))), jnp.logical_not(jnp.logical_and(jnp.logical_and(active, count > 10), b_2 <= batches))), "BoundsError: index outside array axis 1")
+                        return (batch_means[b_2 - 1] if batch_means.size != 0 else _rk_empty_access(jnp.zeros((), dtype=batch_means.dtype), jnp.logical_not(jnp.logical_and(jnp.logical_and(active, count > 10), b_2 <= batches)), "BoundsError: attempt to access an empty axis of Vector{Float64}"))
+                    branch_2 = jax.lax.cond(b_2 <= batches, then_arm_2, lambda: 0.0)
+                    return (branch_2, b_2 <= batches)
+                values, kept = jax.vmap(element_2)(jnp.arange(1, 21))
+                mean_batch = jnp.sum(jnp.where(kept, values, 0.0)) / nb
                 def element_3(b_3):
-                    def then_arm():
-                        if not (batch_means.shape[0] == 0 or ((1) >= 1 and (20) <= batch_means.shape[0])): _rk_check(jnp.logical_or((batch_means.shape[0] == 0 or ((b_3 >= 1) & (b_3 <= batch_means.shape[0]))), jnp.logical_not(jnp.logical_and(count > 10, b_3 <= batches))), "BoundsError: index outside array axis 1")
-                        return ((batch_means[b_3 - 1] if batch_means.size != 0 else _rk_empty_access(jnp.zeros((), dtype=batch_means.dtype), jnp.logical_not(jnp.logical_and(count > 10, b_3 <= batches)), "BoundsError: attempt to access an empty axis of Vector{Float64}")) - mean_batch) * ((batch_means[b_3 - 1] if batch_means.size != 0 else _rk_empty_access(jnp.zeros((), dtype=batch_means.dtype), jnp.logical_not(jnp.logical_and(count > 10, b_3 <= batches)), "BoundsError: attempt to access an empty axis of Vector{Float64}")) - mean_batch)
-                    branch = jax.lax.cond(b_3 <= batches, then_arm, lambda: 0.0)
-                    return (branch, b_3 <= batches)
-                values_3, kept_3 = jax.vmap(element_3)(jnp.arange(1, 21))
-                spread = jnp.sum(jnp.where(kept_3, values_3, 0.0)) / (nb - 1)
-                _rk_check(jnp.logical_or(jnp.all(jnp.logical_not((spread / nb) < 0)), jnp.logical_not(count > 10)), "DomainError: sqrt of a negative real value")
+                    def then_arm_2():
+                        if not (batch_means.shape[0] == 0 or ((1) >= 1 and (20) <= batch_means.shape[0])): _rk_check(jnp.logical_or((batch_means.shape[0] == 0 or ((b_3 >= 1) & (b_3 <= batch_means.shape[0]))), jnp.logical_not(jnp.logical_and(jnp.logical_and(active, count > 10), b_3 <= batches))), "BoundsError: index outside array axis 1")
+                        return ((batch_means[b_3 - 1] if batch_means.size != 0 else _rk_empty_access(jnp.zeros((), dtype=batch_means.dtype), jnp.logical_not(jnp.logical_and(jnp.logical_and(active, count > 10), b_3 <= batches)), "BoundsError: attempt to access an empty axis of Vector{Float64}")) - mean_batch) * ((batch_means[b_3 - 1] if batch_means.size != 0 else _rk_empty_access(jnp.zeros((), dtype=batch_means.dtype), jnp.logical_not(jnp.logical_and(jnp.logical_and(active, count > 10), b_3 <= batches)), "BoundsError: attempt to access an empty axis of Vector{Float64}")) - mean_batch)
+                    branch_2 = jax.lax.cond(b_3 <= batches, then_arm_2, lambda: 0.0)
+                    return (branch_2, b_3 <= batches)
+                values_2, kept_2 = jax.vmap(element_3)(jnp.arange(1, 21))
+                spread = jnp.sum(jnp.where(kept_2, values_2, 0.0)) / (nb - 1)
+                _rk_check(jnp.logical_or(jnp.all(jnp.logical_not((spread / nb) < 0)), jnp.logical_not(jnp.logical_and(active, count > 10))), "DomainError: sqrt of a negative real value")
                 error_2 = jnp.sqrt(spread / nb)
-                return (None, jnp.asarray(error_2, dtype=jnp.float64), jnp.asarray(log_mass_2, dtype=jnp.float64))
-            branch = jax.lax.cond(count > 10, then_arm, lambda: (None, jnp.asarray(error, dtype=jnp.float64), jnp.asarray(log_mass, dtype=jnp.float64)))
-            return jnp.stack([branch[2], branch[1]])
+                return (None, jnp.asarray(error_2, dtype=jnp.float64), jnp.asarray(branch[1], dtype=jnp.float64))
+            branch_2 = jax.lax.cond(count > 10, then_arm_2, lambda: (None, jnp.asarray(error, dtype=jnp.float64), jnp.asarray(mass, dtype=jnp.float64)))
+            return jnp.stack([branch_2[2], branch_2[1]])
+
+
+        def _log_mass(draws: ArrayLike, densities: ArrayLike, count: ArrayLike) -> jax.Array:
+            """Compute `_log_mass` from its authored source."""
+            n = draws.shape[1]
+            estimate = jnp.stack([jnp.nan, jnp.nan])
+            def then_arm():
+                half = (abs(n) // abs(2) * (1 if (n >= 0) == (2 >= 0) else -1))
+                batch_size = jnp.maximum(1, jax.lax.div(jnp.asarray(count, dtype=jnp.int64), jnp.asarray(20, dtype=jnp.int64)))
+                def prefix_element(b):
+                    def element(j):
+                        if not (densities.shape[0] == 0 or ((1) >= 1 and (n) <= densities.shape[0])): _rk_check(jnp.logical_or((densities.shape[0] == 0 or ((j >= 1) & (j <= densities.shape[0]))), jnp.logical_not(count > 10)), "BoundsError: index outside array axis 1")
+                        return jnp.where(j <= b * batch_size, (densities[j - 1] if densities.size != 0 else _rk_empty_access(jnp.zeros((), dtype=densities.dtype), jnp.logical_not(count > 10), "BoundsError: attempt to access an empty axis of Vector{Float64}")), 0.0)
+                    return jnp.sum(jax.vmap(element)(jnp.arange(1, n + 1)) if 1 <= n else jnp.zeros((0,), dtype=jnp.float64))
+                prefix = jax.vmap(prefix_element)(jnp.arange(0, 21))
+                def element(j):
+                    if not (densities.shape[0] == 0 or ((1) >= 1 and (n) <= densities.shape[0])): _rk_check(jnp.logical_or((densities.shape[0] == 0 or ((j >= 1) & (j <= densities.shape[0]))), jnp.logical_not(count > 10)), "BoundsError: index outside array axis 1")
+                    return jnp.where(j <= count, (densities[j - 1] if densities.size != 0 else _rk_empty_access(jnp.zeros((), dtype=densities.dtype), jnp.logical_not(count > 10), "BoundsError: attempt to access an empty axis of Vector{Float64}")), 0.0)
+                density_sum = jnp.sum(jax.vmap(element)(jnp.arange(1, n + 1)) if 1 <= n else jnp.zeros((0,), dtype=jnp.float64))
+                squares_between = _squares_between(draws, 1, count, count > 10)
+                squares_between_2 = _squares_between_2(draws, 1, half, count > 10)
+                squares_between_2_2 = _squares_between_2(draws, n - half + 1, n, count > 10)
+                log_mass_estimate = _log_mass_estimate(squares_between, squares_between_2, squares_between_2_2, density_sum, count, n, prefix, count > 10)
+                estimate_2 = log_mass_estimate
+                return (None, estimate_2)
+            branch = jax.lax.cond(count > 10, then_arm, lambda: (None, estimate))
+            return branch[1]
 
 
         def kernel(draws: ArrayLike, densities: ArrayLike, count: ArrayLike) -> jax.Array:

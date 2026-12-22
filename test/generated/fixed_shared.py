@@ -206,6 +206,13 @@ def bind(**bindings):
             return value
 
 
+        def _stream_welford(mean: ArrayLike, squares: ArrayLike, column: ArrayLike, n: ArrayLike, active: ArrayLike) -> tuple:
+            """Compute `_stream_welford` from its authored source."""
+            delta = column - mean
+            next_mean = mean + delta / n
+            return ((next_mean, squares + delta * (column - next_mean)),)
+
+
         def _stream_counted(densities: ArrayLike, prefixes: ArrayLike, divergent_flags: ArrayLike, used: ArrayLike, count: ArrayLike, limit: ArrayLike, divergences: ArrayLike, moments: ArrayLike, density_sum: ArrayLike, column: ArrayLike, density: ArrayLike, divergent: ArrayLike) -> tuple:
             """Compute `_stream_counted` from its authored source."""
             next_densities = densities
@@ -218,26 +225,49 @@ def bind(**bindings):
             next_count = tuple__2[1]
             next_divergences = tuple__2[2]
             next_sum = density_sum
-            def then_arm():
+            def then_arm_3():
                 next_used_2 = used + 1
                 next_count_2 = count + 1
                 next_divergences_2 = divergences + jnp.asarray(divergent, dtype=jnp.int64)
                 next_sum_2 = density_sum + density
-                delta = column - (moments[:, 0] if moments.shape[1] != 0 else _rk_empty_access(jnp.zeros((moments.shape[0], 1,), dtype=moments.dtype)[:, 0], jnp.logical_not(count < limit), "BoundsError: attempt to access an empty axis of Matrix{Float64}"))
-                mean = (moments[:, 0] if moments.shape[1] != 0 else _rk_empty_access(jnp.zeros((moments.shape[0], 1,), dtype=moments.dtype)[:, 0], jnp.logical_not(count < limit), "BoundsError: attempt to access an empty axis of Matrix{Float64}")) + delta / next_count_2
-                next_moments_2 = (next_moments.at[:, 0].set(mean) if next_moments.shape[1] != 0 else _rk_empty_access(next_moments, jnp.logical_not(count < limit), "BoundsError: attempt to access an empty axis of Matrix{Float64}"))
                 if not (moments.shape[1] == 0 or ((2) >= 1 and (2) <= moments.shape[1])): _rk_check(jnp.logical_or((moments.shape[1] == 0 or ((2 >= 1) & (2 <= moments.shape[1]))), jnp.logical_not(count < limit)), "BoundsError: index outside array axis 2")
+                stream_welford = _stream_welford((moments[:, 0] if moments.shape[1] != 0 else _rk_empty_access(jnp.zeros((moments.shape[0], 1,), dtype=moments.dtype)[:, 0], jnp.logical_not(count < limit), "BoundsError: attempt to access an empty axis of Matrix{Float64}")), (moments[:, 1] if moments.shape[1] != 0 else _rk_empty_access(jnp.zeros((moments.shape[0], 1,), dtype=moments.dtype)[:, 0], jnp.logical_not(count < limit), "BoundsError: attempt to access an empty axis of Matrix{Float64}")), column, next_count_2, count < limit)
+                whole = stream_welford[0]
+                next_moments_2 = (next_moments.at[:, 0].set(whole[0]) if next_moments.shape[1] != 0 else _rk_empty_access(next_moments, jnp.logical_not(count < limit), "BoundsError: attempt to access an empty axis of Matrix{Float64}"))
                 if not (next_moments_2.shape[1] == 0 or ((2) >= 1 and (2) <= next_moments_2.shape[1])): _rk_check(jnp.logical_or((next_moments_2.shape[1] == 0 or ((2 >= 1) & (2 <= next_moments_2.shape[1]))), jnp.logical_not(count < limit)), "BoundsError: index outside array axis 2")
-                next_moments_3 = (next_moments_2.at[:, 1].set((moments[:, 1] if moments.shape[1] != 0 else _rk_empty_access(jnp.zeros((moments.shape[0], 1,), dtype=moments.dtype)[:, 0], jnp.logical_not(count < limit), "BoundsError: attempt to access an empty axis of Matrix{Float64}")) + delta * (column - mean)) if next_moments_2.shape[1] != 0 else _rk_empty_access(next_moments_2, jnp.logical_not(count < limit), "BoundsError: attempt to access an empty axis of Matrix{Float64}"))
+                next_moments_3 = (next_moments_2.at[:, 1].set(whole[1]) if next_moments_2.shape[1] != 0 else _rk_empty_access(next_moments_2, jnp.logical_not(count < limit), "BoundsError: attempt to access an empty axis of Matrix{Float64}"))
+                half = jax.lax.div(jnp.asarray(limit, dtype=jnp.int64), jnp.asarray(2, dtype=jnp.int64))
+                def then_arm():
+                    if not (moments.shape[1] == 0 or ((3) >= 1 and (3) <= moments.shape[1])): _rk_check(jnp.logical_or((moments.shape[1] == 0 or ((3 >= 1) & (3 <= moments.shape[1]))), jnp.logical_not(jnp.logical_and(count < limit, next_count_2 <= half))), "BoundsError: index outside array axis 2")
+                    if not (moments.shape[1] == 0 or ((4) >= 1 and (4) <= moments.shape[1])): _rk_check(jnp.logical_or((moments.shape[1] == 0 or ((4 >= 1) & (4 <= moments.shape[1]))), jnp.logical_not(jnp.logical_and(count < limit, next_count_2 <= half))), "BoundsError: index outside array axis 2")
+                    stream_welford_2 = _stream_welford((moments[:, 2] if moments.shape[1] != 0 else _rk_empty_access(jnp.zeros((moments.shape[0], 1,), dtype=moments.dtype)[:, 0], jnp.logical_not(jnp.logical_and(count < limit, next_count_2 <= half)), "BoundsError: attempt to access an empty axis of Matrix{Float64}")), (moments[:, 3] if moments.shape[1] != 0 else _rk_empty_access(jnp.zeros((moments.shape[0], 1,), dtype=moments.dtype)[:, 0], jnp.logical_not(jnp.logical_and(count < limit, next_count_2 <= half)), "BoundsError: attempt to access an empty axis of Matrix{Float64}")), column, next_count_2, jnp.logical_and(count < limit, next_count_2 <= half))
+                    first_half = stream_welford_2[0]
+                    if not (next_moments_3.shape[1] == 0 or ((3) >= 1 and (3) <= next_moments_3.shape[1])): _rk_check(jnp.logical_or((next_moments_3.shape[1] == 0 or ((3 >= 1) & (3 <= next_moments_3.shape[1]))), jnp.logical_not(jnp.logical_and(count < limit, next_count_2 <= half))), "BoundsError: index outside array axis 2")
+                    next_moments_4 = (next_moments_3.at[:, 2].set(first_half[0]) if next_moments_3.shape[1] != 0 else _rk_empty_access(next_moments_3, jnp.logical_not(jnp.logical_and(count < limit, next_count_2 <= half)), "BoundsError: attempt to access an empty axis of Matrix{Float64}"))
+                    if not (next_moments_4.shape[1] == 0 or ((4) >= 1 and (4) <= next_moments_4.shape[1])): _rk_check(jnp.logical_or((next_moments_4.shape[1] == 0 or ((4 >= 1) & (4 <= next_moments_4.shape[1]))), jnp.logical_not(jnp.logical_and(count < limit, next_count_2 <= half))), "BoundsError: index outside array axis 2")
+                    next_moments_5 = (next_moments_4.at[:, 3].set(first_half[1]) if next_moments_4.shape[1] != 0 else _rk_empty_access(next_moments_4, jnp.logical_not(jnp.logical_and(count < limit, next_count_2 <= half)), "BoundsError: attempt to access an empty axis of Matrix{Float64}"))
+                    return (None, next_moments_5)
+                branch = jax.lax.cond(next_count_2 <= half, then_arm, lambda: (None, next_moments_3))
+                def then_arm_2():
+                    if not (moments.shape[1] == 0 or ((5) >= 1 and (5) <= moments.shape[1])): _rk_check(jnp.logical_or((moments.shape[1] == 0 or ((5 >= 1) & (5 <= moments.shape[1]))), jnp.logical_not(jnp.logical_and(count < limit, next_count_2 > limit - half))), "BoundsError: index outside array axis 2")
+                    if not (moments.shape[1] == 0 or ((6) >= 1 and (6) <= moments.shape[1])): _rk_check(jnp.logical_or((moments.shape[1] == 0 or ((6 >= 1) & (6 <= moments.shape[1]))), jnp.logical_not(jnp.logical_and(count < limit, next_count_2 > limit - half))), "BoundsError: index outside array axis 2")
+                    stream_welford_3 = _stream_welford((moments[:, 4] if moments.shape[1] != 0 else _rk_empty_access(jnp.zeros((moments.shape[0], 1,), dtype=moments.dtype)[:, 0], jnp.logical_not(jnp.logical_and(count < limit, next_count_2 > limit - half)), "BoundsError: attempt to access an empty axis of Matrix{Float64}")), (moments[:, 5] if moments.shape[1] != 0 else _rk_empty_access(jnp.zeros((moments.shape[0], 1,), dtype=moments.dtype)[:, 0], jnp.logical_not(jnp.logical_and(count < limit, next_count_2 > limit - half)), "BoundsError: attempt to access an empty axis of Matrix{Float64}")), column, next_count_2 - (limit - half), jnp.logical_and(count < limit, next_count_2 > limit - half))
+                    last_half = stream_welford_3[0]
+                    if not (branch[1].shape[1] == 0 or ((5) >= 1 and (5) <= branch[1].shape[1])): _rk_check(jnp.logical_or((branch[1].shape[1] == 0 or ((5 >= 1) & (5 <= branch[1].shape[1]))), jnp.logical_not(jnp.logical_and(count < limit, next_count_2 > limit - half))), "BoundsError: index outside array axis 2")
+                    next_moments_6 = (branch[1].at[:, 4].set(last_half[0]) if branch[1].shape[1] != 0 else _rk_empty_access(branch[1], jnp.logical_not(jnp.logical_and(count < limit, next_count_2 > limit - half)), "BoundsError: attempt to access an empty axis of Matrix{Float64}"))
+                    if not (next_moments_6.shape[1] == 0 or ((6) >= 1 and (6) <= next_moments_6.shape[1])): _rk_check(jnp.logical_or((next_moments_6.shape[1] == 0 or ((6 >= 1) & (6 <= next_moments_6.shape[1]))), jnp.logical_not(jnp.logical_and(count < limit, next_count_2 > limit - half))), "BoundsError: index outside array axis 2")
+                    next_moments_7 = (next_moments_6.at[:, 5].set(last_half[1]) if next_moments_6.shape[1] != 0 else _rk_empty_access(next_moments_6, jnp.logical_not(jnp.logical_and(count < limit, next_count_2 > limit - half)), "BoundsError: attempt to access an empty axis of Matrix{Float64}"))
+                    return (None, next_moments_7)
+                branch_2 = jax.lax.cond(next_count_2 > limit - half, then_arm_2, lambda: (None, branch[1]))
                 _rk_check(jnp.logical_or((next_densities.shape[0] == 0 or ((next_used_2 >= 1) & (next_used_2 <= next_densities.shape[0]))), jnp.logical_not(count < limit)), "BoundsError: index outside array axis 1")
                 next_densities_2 = (next_densities.at[next_used_2 - 1].set(density) if next_densities.size != 0 else _rk_empty_access(next_densities, jnp.logical_not(count < limit), "BoundsError: attempt to access an empty axis of Vector{Float64}"))
                 _rk_check(jnp.logical_or((next_prefixes.shape[0] == 0 or ((next_used_2 >= 1) & (next_used_2 <= next_prefixes.shape[0]))), jnp.logical_not(count < limit)), "BoundsError: index outside array axis 1")
                 next_prefixes_2 = (next_prefixes.at[next_used_2 - 1].set(next_sum_2) if next_prefixes.size != 0 else _rk_empty_access(next_prefixes, jnp.logical_not(count < limit), "BoundsError: attempt to access an empty axis of Vector{Float64}"))
                 _rk_check(jnp.logical_or((next_flags.shape[0] == 0 or ((next_used_2 >= 1) & (next_used_2 <= next_flags.shape[0]))), jnp.logical_not(count < limit)), "BoundsError: index outside array axis 1")
                 next_flags_2 = (next_flags.at[next_used_2 - 1].set(divergent) if next_flags.size != 0 else _rk_empty_access(next_flags, jnp.logical_not(count < limit), "BoundsError: attempt to access an empty axis of Vector{Bool}"))
-                return (None, jnp.asarray(next_count_2, dtype=jnp.int64), next_densities_2, jnp.asarray(next_divergences_2, dtype=jnp.int64), next_flags_2, next_moments_3, next_prefixes_2, jnp.asarray(next_sum_2, dtype=jnp.float64), jnp.asarray(next_used_2, dtype=jnp.int64))
-            branch = jax.lax.cond(count < limit, then_arm, lambda: (None, jnp.asarray(next_count, dtype=jnp.int64), next_densities, jnp.asarray(next_divergences, dtype=jnp.int64), next_flags, next_moments, next_prefixes, jnp.asarray(next_sum, dtype=jnp.float64), jnp.asarray(next_used, dtype=jnp.int64)))
-            return ((branch[2], branch[6], branch[4], branch[8], branch[1], branch[3], branch[5], branch[7]),)
+                return (None, jnp.asarray(next_count_2, dtype=jnp.int64), next_densities_2, jnp.asarray(next_divergences_2, dtype=jnp.int64), next_flags_2, branch_2[1], next_prefixes_2, jnp.asarray(next_sum_2, dtype=jnp.float64), jnp.asarray(next_used_2, dtype=jnp.int64))
+            branch_3 = jax.lax.cond(count < limit, then_arm_3, lambda: (None, jnp.asarray(next_count, dtype=jnp.int64), next_densities, jnp.asarray(next_divergences, dtype=jnp.int64), next_flags, next_moments, next_prefixes, jnp.asarray(next_sum, dtype=jnp.float64), jnp.asarray(next_used, dtype=jnp.int64)))
+            return ((branch_3[2], branch_3[6], branch_3[4], branch_3[8], branch_3[1], branch_3[3], branch_3[5], branch_3[7]),)
 
 
         def _stream_retained(draws: ArrayLike, densities: ArrayLike, prefixes: ArrayLike, divergent_flags: ArrayLike, used: ArrayLike, count: ArrayLike, limit: ArrayLike, divergences: ArrayLike, moments: ArrayLike, density_sum: ArrayLike, column: ArrayLike, density: ArrayLike, divergent: ArrayLike) -> tuple:
