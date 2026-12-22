@@ -131,6 +131,12 @@ end
 
 const _DenseCholesky = LinearAlgebra.Cholesky{T,Matrix{T}} where {T<:Union{Float32,Float64}}
 
+# One name or several, as a tuple.
+_name_tuple(x) = x isa Symbol ? (x,) : Tuple(x)
+
+# The module an RK recipe's source names resolve in.
+_recipe_module(recipe) = hasproperty(recipe.op, :mod) ? recipe.op.mod : parentmodule(typeof(recipe.op))
+
 # RK retains a module-qualified call in a source closure. Resolve only a
 # direct qualified callee with exactly the declared positional operands.
 function _direct_operator(recipe)

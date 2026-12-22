@@ -460,9 +460,8 @@ end
 function _jax_same_static_kernel(a::PureKernel, b::PureKernel)
     a.spec isa ReactiveKernels.KernelSpec && b.spec isa ReactiveKernels.KernelSpec || return false
     a.have == b.have && a.want == b.want && isequal(a.types, b.types) || return false
-    wants(k) = k.want isa Symbol ? (k.want,) : Tuple(k.want)
-    pa = ReactiveKernels.plan(a.spec; have=a.have, want=wants(a))
-    pb = ReactiveKernels.plan(b.spec; have=b.have, want=wants(b))
+    pa = ReactiveKernels.plan(a.spec; have=a.have, want=_name_tuple(a.want))
+    pb = ReactiveKernels.plan(b.spec; have=b.have, want=_name_tuple(b.want))
     length(pa.recipes) == length(pb.recipes) || return false
     ida(v) = ReactiveKernels.canon_id(pa.graph, v.id)
     idb(v) = ReactiveKernels.canon_id(pb.graph, v.id)
@@ -474,18 +473,15 @@ function _jax_same_static_kernel(a::PureKernel, b::PureKernel)
     for (r, s) in zip(pa.recipes, pb.recipes)
         (r.effectful || s.effectful) && return false
         length(r.inputs) == length(s.inputs) && length(r.outputs) == length(s.outputs) || return false
-        r.source == s.source && _jax_recipe_module(r) === _jax_recipe_module(s) || return false
+        r.source == s.source && _recipe_module(r) === _recipe_module(s) || return false
         ReactiveKernels._recipe_source_names(r) == ReactiveKernels._recipe_source_names(s) || return false
         all(((v, w),) -> get(same, ida(v), nothing) == idb(w), zip(r.inputs, s.inputs)) || return false
         for (v, w) in zip(r.outputs, s.outputs)
             get!(same, ida(v), idb(w)) == idb(w) || return false
         end
     end
-    all(p -> get(same, ida(a.spec.ports[p]), nothing) == idb(b.spec.ports[p]), wants(a))
+    all(p -> get(same, ida(a.spec.ports[p]), nothing) == idb(b.spec.ports[p]), _name_tuple(a.want))
 end
-
-# The module a recipe's source names resolve in.
-_jax_recipe_module(r) = hasproperty(r.op, :mod) ? r.op.mod : parentmodule(typeof(r.op))
 
 # Every write of each quantity: its pure call and arguments, its integer
 # literal, the quantity it copies, or `nothing` for any other write. Returns
@@ -565,7 +561,7 @@ function _jax_literal_kernel(literal::Int)
 end
 
 function _jax_static_kernel(kernel::PureKernel, kinds)
-    wants = kernel.want isa Symbol ? (kernel.want,) : Tuple(kernel.want)
+    wants = _name_tuple(kernel.want)
     p = ReactiveKernels.plan(kernel.spec; have=kernel.have, want=wants)
     id(v) = ReactiveKernels.canon_id(p.graph, v.id)
     # By port, not by `p.have`, which keeps one of the ports that alias a value.
@@ -579,7 +575,7 @@ function _jax_static_kernel(kernel::PureKernel, kinds)
         r.effectful && return false
         names = ReactiveKernels._recipe_source_names(r)
         env = Dict{Symbol, Symbol}(n => get(known, id(v), :data) for (n, v) in zip(names, r.inputs))
-        _jax_static_expr(r.source, env, _jax_recipe_module(r)) || return false
+        _jax_static_expr(r.source, env, _recipe_module(r)) || return false
         foreach(v -> known[id(v)] = :static, r.outputs)
     end
     true
@@ -664,7 +660,7 @@ function _jax_fused_kernel(e, x::ResolvedCall; producer=q -> _jax_producer(e, q)
     function include!(kernel, inputs, results)
         kernel.spec isa ReactiveKernels.KernelSpec && length(kernel.have) == length(inputs) || return false
         k = length(specs) + 1
-        wants = kernel.want isa Symbol ? (kernel.want,) : Tuple(kernel.want)
+        wants = _name_tuple(kernel.want)
         length(wants) == length(results) || return false
         names = Dict{Symbol, Symbol}()
         foreach((p, q) -> names[p] = reader!(k, kernel, p, q), kernel.have, inputs)
@@ -685,8 +681,7 @@ function _jax_fused_kernel(e, x::ResolvedCall; producer=q -> _jax_producer(e, q)
         end
         true
     end
-    wants = x.kernel.want isa Symbol ? (x.kernel.want,) : Tuple(x.kernel.want)
-    results = ntuple(j -> Symbol("_fused_result_", j), length(wants))
+    results = ntuple(j -> Symbol("_fused_result_", j), length(_name_tuple(x.kernel.want)))
     spec = try
         include!(x.kernel, x.inputs, results) || return nothing
         ReactiveKernels.compose(specs...)

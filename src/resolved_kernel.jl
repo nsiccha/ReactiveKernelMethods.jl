@@ -274,8 +274,7 @@ function resolved_kernel(program::ResolvedMethod, prototypes::NamedTuple;
         bindings::NamedTuple=(;), outputs=program.outputs, output_names=outputs)
     graph = _resolved_storage_graph(program)
     prototypes = merge((; program.graph.implicit...), (; (n => false for n in program.cache_flags)...), prototypes)
-    outputs = outputs isa Symbol ? (outputs,) : Tuple(outputs)
-    output_names = output_names isa Symbol ? (output_names,) : Tuple(output_names)
+    outputs, output_names = _name_tuple(outputs), _name_tuple(output_names)
     isempty(outputs) && throw(ArgumentError("resolved_kernel needs at least one output"))
     all(n -> n in program.outputs, outputs) || throw(ArgumentError(
         "select only outputs present in the resolved method"))
