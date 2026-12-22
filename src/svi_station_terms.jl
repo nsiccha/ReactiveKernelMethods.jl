@@ -35,9 +35,27 @@
 #
 # `centering_control`, `carried_density`, `factor_precision`,
 # `streaming_global` and `coupling_baseline` are BRM's kernels. BRM writes the
-# slopes of the first two by hand: the control's by its value, c (1 − c), which
-# is exactly 0 at a logit of ±Inf, and the carried prior's from its Gaussian.
-# A derivative through them has BRM's numbers.
+# slopes of the first two by hand (BayesianRegressionModels 0.3.146): the
+# control's by its value, c (1 − c), which is exactly 0 at a logit of ±Inf, and
+# the carried prior's in its point and in the coupled globals from its
+# Gaussian, for reverse mode. A derivative through them has BRM's numbers.
+
+# The arrays of one station's carried prior, as BRM's
+# `carried_density(point, coupled, prior)` takes them. A dense precision fills
+# `precision` and `root`, a structured one `log_scale` and `loading`; the other
+# two are `nothing`, and so is `coupling` without coupled globals.
+@kernel _carried_unit(prior, station) = begin
+    dense = isnothing(prior.log_scale)
+    coupling = isnothing(prior.coupling) ? nothing :
+        (; rows=prior.coupling.rows[:, station], weights=prior.coupling.weights[:, :, station],
+           center=prior.coupling.center[:, station])
+    unit = (; mean=prior.mean[:, station], coupling,
+        precision=dense ? prior.precision[:, :, station] : nothing,
+        root=dense ? prior.root[:, :, station] : nothing,
+        log_scale=dense ? nothing : prior.log_scale[:, station],
+        loading=dense ? nothing : prior.loading[:, :, station])
+    return unit
+end
 
 @kernel _stations(model, centering, prior) = begin
     # The model's joint point at a draw of the globals. The entries of a
@@ -77,7 +95,7 @@
             density += return_jacobian
         end
         coupled = isnothing(prior.coupling) ? nothing : globals[prior.coupling.columns[:, station]]
-        density += carried_density(previous, coupled, prior, station)
+        density += carried_density(previous, coupled, _carried_unit(prior, station))
         return density
     end
 end
