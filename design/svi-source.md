@@ -100,7 +100,9 @@ Every derivative in the three files is first order.
    - Where a BRM kernel returns several numbers without names, RKM names them
      once, where it wraps the kernel. No text reads a result by position.
    - The last axis of an array is the slot of a batch or the station. Indices
-     start at 1, and 0 means none (a padding slot, no parent).
+     start at 1, and 0 means none (a padding slot, no owner). A list that BRM
+     pads with a valid index and a mask is passed on as BRM builds it: the
+     text reads through the masked slot and adds nothing there.
    - A method is short enough to read as its steps. A long computation is
      split into named pure kernels along its mathematical parts.
    - Tables that are fixed when the method is built (a centering plan, the
