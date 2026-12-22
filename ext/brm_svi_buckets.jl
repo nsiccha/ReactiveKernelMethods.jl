@@ -110,7 +110,7 @@ function _svi_site_layout(problem)
 end
 
 function _svi_upload_sites(py, sites)
-    put(x) = py.jax.device_put(py.np.asarray(x))
+    put(x) = _svi_put(py, x)
     pytuple(map(put, (reduce(vcat, sites.precision), reduce(vcat, sites.pull),
         collect(sites.seen), sites.precision_sum, sites.pull_sum)))
 end

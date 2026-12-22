@@ -165,10 +165,15 @@ function _svi_moments(q, a, whiten)
     vcat(a.m, zeros(r)), vcat(a.v, zeros(r))
 end
 
+# The device state never shares memory with the host's arrays. A GPU copies
+# on transfer; CPU JAX may keep the buffer it is given, and the host writes
+# into its own arrays when it synchronizes a block.
+_svi_put(py, x) = py.jax.device_put(py.np.array(x))
+
 function _svi_upload(py, run, whiten)
     q, a = run.q, run.adam
     moment, variance = _svi_moments(q, a, whiten)
-    put(x) = py.jax.device_put(py.np.asarray(x))
+    put(x) = _svi_put(py, x)
     structured = _svi_structured(q)
     factors = structured ? (stack(x.factor.ρ for x in q.Λ), stack(x.factor.Β for x in q.Λ)) :
         (stack(q.U), stack(q.Λ))
@@ -412,7 +417,7 @@ function _svi_advance(advance, block, py, problem, run, c)
                 current = if device === nothing
                     states = [_svi_upload(py, _svi_bucket_run(run, b.ids), whiten) for b in buckets]
                     sites = isnothing(run.sites) ? () : (_svi_upload_sites(py, run.sites),)
-                    pytuple((pytuple(states), py.jax.device_put(py.np.asarray(run.entropy_sum)), sites...))
+                    pytuple((pytuple(states), _svi_put(py, run.entropy_sum), sites...))
                 else
                     device
                 end
