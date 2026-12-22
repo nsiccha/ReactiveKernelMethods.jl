@@ -229,7 +229,7 @@ end
                 tree = (; value, moment)
                 height += 1
             end
-            pending[height + 1] = tree
+            pending[height + 1] = (; value, moment)     # an entry given as it is computed
         end
     end
     # One field of an entry.
@@ -244,10 +244,8 @@ end
         rows = Vector{typeof(v)}(undef, heights)
         scales = Vector{typeof(a)}(undef, heights)
         for i in 1:heights
-            row = i .* v
-            rows[i] = row
-            scale = i * a
-            scales[i] = scale
+            rows[i] = i .* v
+            scales[i] = i * a
         end
         folded = zero(a) .* v
         weight = zero(a)
@@ -257,12 +255,6 @@ end
             scale = scales[back + 1]
             folded = folded ./ 2 .+ row
             weight = weight / 2 + scale
-        end
-    end
-    unnamed!() = begin
-        rows = Vector{typeof(v)}(undef, heights)
-        for i in 1:heights
-            rows[i] = i .* v
         end
     end
 end
@@ -501,7 +493,6 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     end
     @test_throws r"start!.*(recursi|calls itself)" compile_state_transition(S.endless, :step!, (; a=1.0); outputs=(:a,))
     @test P.tree(xs, q).value != P.tree(reverse(xs), q).value
-    @test_throws r"bank rows takes a named value" owned(S.banked, :unnamed!, bank, (:a,))
     @test_throws r"bank kept must hold values" compile_state_transition(S.banked_points, :keep!, (; phase..., n=2);
         bindings, hints, outputs=(:q,))
     @test_throws r"missing phase-point input p" free(S.hmc!, (; q, uniform=0.5, stepsize=h, n=3), (:q,))

@@ -875,7 +875,8 @@ function _kr_block(x, env, line, caller, derived)
             isnothing(instance) || return instance
             _kr_assign(x.args...,env,line,caller,derived)
         end
-        return x.head === :(=) && !derived ? _kr_bank_assignment(x.args...,env,plain) : plain()
+        return x.head === :(=) && !derived ? _kr_bank_assignment(x.args...,env,plain,
+            (name,value,scope) -> _kr_assign_leaf(name,value,scope,line,caller,false)) : plain()
     elseif x.head === :kr_call
         targets, call = x.args
         return _kr_invoke(call,env,caller; targets)

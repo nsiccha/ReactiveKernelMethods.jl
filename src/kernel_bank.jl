@@ -138,8 +138,9 @@ function _kr_bank_entry(x)
     x.args[1], i.args[2], 0
 end
 
-# `plain` builds the assignment as it is without a bank.
-function _kr_bank_assignment(lhs, rhs, env, plain)
+# `plain` builds the assignment as it is without a bank, and `assign(name,
+# value, scope)` the assignment of an expression to a temporary.
+function _kr_bank_assignment(lhs, rhs, env, plain, assign)
     declared = lhs isa Symbol ? _kr_bank_declaration(rhs) : nothing
     if !isnothing(declared)
         like, n = declared
@@ -149,11 +150,18 @@ function _kr_bank_assignment(lhs, rhs, env, plain)
     entry = _kr_bank_entry(lhs)
     if !isnothing(entry)
         bank, level, origin = entry
-        store = _is_dotted_name(rhs) ?
-            _kr_call(:_kernel_bank_store!, env, QuoteNode(bank), _kr_call(:_kernel_slots, _kr_member(level, env)),
-                origin, _kr_member(rhs, env)) :
-            :(throw(ArgumentError($("an entry of the bank $bank takes a named value; write `entry = ...` and then `$lhs = entry`"))))
-        return :($(_kr_call(:_kernel_is_bank, env, QuoteNode(bank))) ? $store : $(plain()))
+        store(scope, value) = _kr_call(:_kernel_bank_store!, scope, QuoteNode(bank),
+            _kr_call(:_kernel_slots, _kr_member(level, scope)), origin, _kr_member(value, scope))
+        # An entry takes its value from a quantity. Name a value that is not one
+        # yet, as in `rows[i] = i .* v`.
+        stored = if _is_dotted_name(rhs)
+            store(env, rhs)
+        else
+            scope, value = gensym(:entry), gensym(:value)
+            _kr_call(:_kernel_temps, Expr(:->, scope, _kr_call(:Sequence, assign(value, rhs, scope), store(scope, value))),
+                env, QuoteNode((value,)), QuoteNode((nothing,)))
+        end
+        return :($(_kr_call(:_kernel_is_bank, env, QuoteNode(bank))) ? $stored : $(plain()))
     end
     entry = lhs isa Symbol ? _kr_bank_entry(rhs) : nothing
     if !isnothing(entry)
