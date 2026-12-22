@@ -6,7 +6,8 @@
 # array that the sampler keeps has the size of an entry, so an axis of 5
 # follows the position and an axis of 7 the depth. The prototypes, the JAX
 # packing and the portable entries size the same values for other entries.
-const _NUTS_EXAMPLE = (; dimension=5, max_depth=7)
+# A low-rank metric has 2 directions at the example and a segment 3 transitions.
+const _NUTS_EXAMPLE = (; dimension=5, max_depth=7, directions=2, transitions=3)
 
 # Values that only the bound functions read: the key and what the randomness
 # makes of it, and the target's control. They have no layout of their own.
@@ -23,18 +24,39 @@ _nuts_tape(::Type{T}, rows, d) where {T} = (; leaf_positions=zeros(T, rows, d), 
 function _nuts_source(::Type{T}, metric, record; inputs=(;), hints=(;)) where {T}
     d, depth = _NUTS_EXAMPLE
     q = zeros(T, d)
-    mass = metric === :dense ? Matrix{T}(LinearAlgebra.I, d, d) : ones(T, d)
     tape = record ? _nuts_tape(T, 1 << depth, d) : (;)
-    entry = (; key=nothing, position=q, inverse_mass=mass, control=nothing, step_size=one(T),
-        max_depth=depth, divergence_threshold=one(T), tape...)
-    results = (; momentum=q, logdensity=zero(T), gradient=q, velocity=q, drift_velocity=q, v_a=q,
-        momentum0=q, tree_key=nothing, subtree_key=nothing, choice_key=nothing, forward=false, take=false)
-    source = MethodSource(; inputs=merge(entry, inputs), hints=merge(results, hints))
+    entry = (; step_size=one(T), max_depth=depth, divergence_threshold=one(T), tape...)
+    results = (; drift_velocity=q, v_a=q, momentum0=q, tree_key=nothing, subtree_key=nothing, choice_key=nothing,
+        forward=false, take=false)
+    source = _phase_source(T, metric; before=(; key=nothing), inputs=merge(entry, inputs), hints=merge(results, hints))
     for name in _NUTS_OPAQUE
         source.types[name] = Any
     end
     source
 end
+
+# The source of a method on the Euclidean phase point of a metric: its entry
+# at the example and examples for what the target and the metric return. The
+# low-rank metric's value is derived from its three entry arguments, and the
+# phase point reads it where the other metrics read `inverse_mass`
+# (`_metric_groups`).
+function _phase_source(::Type{T}, metric; before=(;), inputs=(;), hints=(;)) where {T}
+    d, k = _NUTS_EXAMPLE.dimension, _NUTS_EXAMPLE.directions
+    q = zeros(T, d)
+    mass = metric === :dense ? Matrix{T}(LinearAlgebra.I, d, d) : ones(T, d)
+    lowrank = metric === :lowrank ? (; metric_directions=zeros(T, d, k), metric_variances=ones(T, k)) : (;)
+    entry = (; position=q, inverse_mass=mass, lowrank..., control=nothing)
+    results = (; momentum=q, logdensity=zero(T), gradient=q, velocity=q)
+    source = MethodSource(; inputs=merge(before, entry, inputs), hints=merge(results, hints))
+    source.types[:control] = Any
+    if metric === :lowrank
+        parts = _nuts_metric_entry(metric)
+        _source_recipe(source, true, _LOWRANK_METRIC, PureKernel(_nuts_lowrank_metric; have=parts, want=:metric), parts)
+        _layout_rule!(_layout_tuple, source, (_LOWRANK_METRIC,), parts)
+    end
+    source
+end
+_metric_groups(metric) = metric === :lowrank ? (; inverse_mass=_LOWRANK_METRIC) : (;)
 
 function _nuts_bindings(::Type{T}, rule, metric, value_and_gradient, randomness) where {T}
     k = _nuts_kernels(T, metric, rule)
