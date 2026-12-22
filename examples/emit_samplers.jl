@@ -32,9 +32,10 @@ end
 
 # The method and the scheduled program as a person reads them (`method_text`,
 # `program_text`), from a sampler transition or from a method and its program.
-# A program that `check_program` refuses is not printed.
-printed(transition) = printed(transition.method, transition.program)
-printed(method, program) =
+# A program that `check_program` refuses is not printed. The documentation build
+# includes this file beside its own `printed`, hence the longer name.
+printed_forms(transition) = printed_forms(transition.method, transition.program)
+printed_forms(method, program) =
     (; method=method_text(method) * "\n", program=program_text(check_program(program)) * "\n")
 
 # A warm-up schedule decision is one pure kernel. Compile it as the smallest
@@ -50,7 +51,7 @@ function decision_program(name, kernel, inputs, output, expected)
     result = only(transition!(workspace, (destination,), nothing; inputs=Tuple(inputs)))
     result == expected || error("$name returned $result, expected $expected")
     (; name, julia=julia_program(workspace), jax=jax_source(program),
-        result=NamedTuple{(output,)}((result,)), printed(method, program)...)
+        result=NamedTuple{(output,)}((result,)), printed_forms(method, program)...)
 end
 
 """
@@ -67,18 +68,18 @@ function sampler_programs()
     harmonic = Base.invokelatest(trajectory.harmonic_trajectory, [0.25, -0.5], [1.0, 0.0], 0.1, 4)
     native = prepare_julia(harmonic)
     programs = Any[(name="harmonic_trajectory", julia=julia_program(native),
-        jax=jax_source(harmonic), result=transition!(native), printed(harmonic)...)]
+        jax=jax_source(harmonic), result=transition!(native), printed_forms(harmonic)...)]
 
     for name in ("metropolis", "hmc", "riemannian")
         example = sampler_example(joinpath(SAMPLER_EXAMPLES, name * ".jl"))
         push!(programs, (; name, julia=julia_program(example.native),
-            jax=jax_source(example.sampler), result=example.result, printed(example.sampler)...))
+            jax=jax_source(example.sampler), result=example.result, printed_forms(example.sampler)...))
     end
 
     nuts = sampler_example(joinpath(SAMPLER_EXAMPLES, "nuts.jl"))
     push!(programs, (name="nuts", julia=julia_program(nuts.native),
         jax=jax_nuts_source(nuts.method),
-        result=merge(nuts.result, (; target_calls=nuts.calls[])), printed(nuts.method, nuts.program)...))
+        result=merge(nuts.result, (; target_calls=nuts.calls[])), printed_forms(nuts.method, nuts.program)...))
 
     push!(programs, decision_program("fixed_length", RKM._fixed_length,
         (phase=1, warmup_index=8, window_length=10, draw_index=0, n_draws=24, segment_length=5),
@@ -90,7 +91,7 @@ function sampler_programs()
     # One leapfrog step of NUTS per call, for the same target.
     leaf = nuts_advance_method(; value_and_gradient=nuts.target)
     push!(programs, (name="nuts_advance", julia=nothing, jax=nothing, result=nothing,
-        printed(leaf, resolve_method(leaf; valid=nuts_advance_inputs(leaf), outputs=nuts_advance_outputs(leaf)))...))
+        printed_forms(leaf, resolve_method(leaf; valid=nuts_advance_inputs(leaf), outputs=nuts_advance_outputs(leaf)))...))
     programs
 end
 
