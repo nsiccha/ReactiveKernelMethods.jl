@@ -75,6 +75,20 @@ this file. An entry that breaks something a dependant relies on says
   requires the 0.3 series, and the current ReparametrizableDistributions is
   0.4. Both entries are removed when the pinned BayesianRegressionModels
   accepts 0.4 (todo `0n6811i`).
+- `method_text(method)` prints a method, and `program_text(program)` prints the
+  scheduled program that `resolve_method` makes of it. The text reads like
+  pseudocode: the quantities with their equations, then every instruction,
+  with branches and loops indented under `then:`, `else:`, `test:` and
+  `body:`. `show` for `text/plain` prints the same text for a `MethodSpec`
+  and a `ResolvedMethod`. Both functions also take a `SamplerTransition`.
+- `check_program(program)` follows every path through a scheduled program
+  without running a kernel. It returns the program, or raises a
+  `ProgramCheckError` that names the quantity, the place and the instruction
+  of each fault: a value read where it is not current, an output that is not
+  current at the end of every path, a write to an input listed in `readonly`,
+  a condition or a count tested before it is produced, a name the graph does
+  not have, a `reserve` that takes its layout from a quantity without a value,
+  and a cache flag that is true where its quantity is stale.
 
 ## 0.1.86
 
