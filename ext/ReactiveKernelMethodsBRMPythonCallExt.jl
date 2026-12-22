@@ -177,19 +177,14 @@ function _sample(s::WarmupHMCGPU, problem, rng, dir, output)
        outcomes=pyconvert(String, py.json.dumps(result["outcomes"])), seed)
 end
 
-# Older supported BRM releases can still load the centering integration.
-if isdefined(BRM, :brm_fixed_hyper_sample)
-    function BRM.brm_fixed_hyper_sample(::Val{:gpu}, s::WarmupHMCGPU, problem, rng)
-        mktempdir() do dir
-            s.output === nothing && return _sample(s, problem, rng, dir, joinpath(dir, "fit"))
-            mkpath(s.output)
-            _sample(s, problem, rng, dir, s.output)
-        end
+function BRM.brm_fixed_hyper_sample(::Val{:gpu}, s::WarmupHMCGPU, problem, rng)
+    mktempdir() do dir
+        s.output === nothing && return _sample(s, problem, rng, dir, joinpath(dir, "fit"))
+        mkpath(s.output)
+        _sample(s, problem, rng, dir, s.output)
     end
 end
 
-if isdefined(BRM, :brm_svi_device_runner)
-    include("brm_gpu_svi.jl")
-end
+include("brm_gpu_svi.jl")
 
 end

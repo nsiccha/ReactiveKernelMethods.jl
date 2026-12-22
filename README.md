@@ -464,8 +464,7 @@ target evaluation. Level walks also run the whole-chain comparisons below.
 ## BRM integration
 
 Load BayesianRegressionModels (BRM) and call `brm_centering_kernels(rk)` on an
-RKBRMI model. The extension consumes BRM's public `adaptive_centering_frame`
-from BRM 0.3.116 and `adaptive_centering_cells` on earlier releases.
+RKBRMI model. The extension consumes BRM's public `adaptive_centering_frame`.
 `centering_kernels(rows)` prepares the same kernels directly from those rows.
 Both return `indices`, `map`, `to_model`, `log_jacobian`, `from_model` and
 `geometry`. `invoke_kernel(kernels.map, position, control)` returns the
@@ -517,7 +516,7 @@ export_brm_method(dir, rk; kind=:warmuphmc, fields=true,
                   warmuphmc=(; centering=:adapt))
 ```
 
-With active `cdar` walks and BRM 0.3.116 or newer, `fields=true` selects
+With active `cdar` walks, `fields=true` selects
 BRM’s level frame by default. It shifts sampled walk scales and rotates
 shared effects into a common component and contrasts. The controls and
 `indices` follow BRM’s pair cells, then states in path, group, step order.
@@ -537,10 +536,8 @@ Whole-chain comparisons use up to 32 groups of walks and 500 rows per
 group. They evaluate the target in each trial frame, including the effects
 on parent coordinates. Dense exports still sample in model coordinates.
 
-To select the older per-innovation map explicitly, pass
-`cdar_coordinates=:innovations`. The exporter selects that map on older
-BRM versions, omitting the keyword before BRM 0.2.580. Between 0.2.580 and
-0.3.115 use the keyword on direct kernel and native wrapper calls as well.
+To select the older per-innovation map, pass
+`cdar_coordinates=:innovations`.
 A row family these kernels do not build raises an
 `ArgumentError` naming it. That is the case for an SBBRMI's exact-total and
 sum-to-zero rows (`family = :scalar`), which an RKBRMI never returns.
@@ -1043,7 +1040,7 @@ between native Julia and JAX using the same random tapes.
 `test/brm_export.jl`; `test/brm_fits.py /new/bundles /new/results` exercises their
 public prepared-data interface through the same runner.
 
-With BRM 0.3.116 or later, set `RKM_BRM_OUTPUT` to an empty directory for
+Set `RKM_BRM_OUTPUT` to an empty directory for
 `test/brm_centering.jl`, `test/brm_export.jl` and `test/brm_centering.py`.
 Then run `python test/brm_cdar.py "$RKM_BRM_OUTPUT/exports/walk"` to check
 the JAX start, density, gradient and adaptive restart against Julia.

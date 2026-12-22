@@ -14,16 +14,6 @@ json_rows(x::Symbol) = String(x)
 json_rows(x::AbstractFloat) = isfinite(x) ? x : isnan(x) ? "nan" : x > 0 ? "inf" : "-inf"
 json_rows(x) = x
 
-# Cell-only BRM versions expose at most the per-innovation frame. The
-# two-argument method matters because the default-argument shim accepts
-# every keyword. Use the same options for the metadata and the native map.
-function brm_row_frame(cdar_coordinates=nothing)
-    !isnothing(cdar_coordinates) && return (; cdar_coordinates)
-    isdefined(BayesianRegressionModels, :adaptive_centering_frame) && return (;)
-    hasmethod(adaptive_centering_cells, Tuple{RKBRMI,Any}, (:cdar_coordinates,)) ?
-        (; cdar_coordinates=:innovations) : (;)
-end
-
 brm_states(rows) = get(rows, :chains, ())
 brm_cells(rows) = isempty(brm_states(rows)) ? rows.cells : vcat(rows.cells, rows.chains)
 
@@ -39,11 +29,12 @@ function prepare_brm_method(rk; streaming=false, kind=nothing,
         float_type::Type{T}=Float64, hsgp=true, hsgp_levels=false, fields=false, cdar_coordinates=nothing,
         warmuphmc=(;)) where {T<:AbstractFloat}
     brm_method_kind(kind)
-    centering_options = (; hsgp, hsgp_levels, fields, brm_row_frame(cdar_coordinates)...)
+    # The metadata and the native map take the same options.
+    centering_options = (; hsgp, hsgp_levels, fields,
+        (isnothing(cdar_coordinates) ? (;) : (; cdar_coordinates))...)
     backend = AutoEnzyme(; mode=Enzyme.Reverse)
     problem = rk_logdensity_problem(rk; ad_backend=backend)
-    rows = isdefined(BayesianRegressionModels, :adaptive_centering_frame) ?
-        adaptive_centering_frame(rk; centering_options...) : adaptive_centering_cells(rk; centering_options...)
+    rows = adaptive_centering_frame(rk; centering_options...)
     kind === :warmuphmc && return prepare_brm_warmuphmc(rk, problem, backend, rows, centering_options, T; warmuphmc...)
     # The native reference checkpoint always runs in Float64. `kernels` and the
     # method carry the exported precision.
@@ -280,7 +271,7 @@ end
 Write `model.py`, `method.py`, `export.json` and, for centring, `centering.py`
 to `dir`. The caller chooses `kind`; there is no default. `kind = :warmuphmc`
 exports WarmupHMC's warm-up (`warmuphmc_method`). Active `cdar` walks
-(`fields=true`) use BRM 0.3.116's level frame and starting controls unless
+(`fields=true`) use BRM's level frame and starting controls unless
 `cdar_coordinates=:innovations` is requested. The method starts
 at fixed centring controls, for a model with or without centring cells; its
 `warmuphmc = (; n_draws, segment_length, ...)` settings go to
