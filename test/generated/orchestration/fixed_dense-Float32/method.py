@@ -14,8 +14,8 @@ def bind(**bindings):
         import jax.numpy as jnp
         from jax.experimental import checkify
 
-        INPUTS = ("key", "chain_key", "sampling_key", "control", "position", "step_size", "initial_step", "average_step", "inverse_mass", "identity_matrix", "momentum_factor", "metric_changed", "unit_mass", "model_position", "model_density", "model_gradient", "max_depth", "divergence_threshold", "checkpoint_first", "checkpoint_sum", "phase", "ready", "in_transition", "segment_evaluations", "segment_length", "warmup", "warmup_index", "window_index", "window_stop", "samples", "center", "m2", "target_acceptance", "da_mu", "da_m", "da_hbar", "da_log_step", "da_log_step_bar", "n_draws", "evaluations", "warmup_depths", "sampling_depths", "restarts", "gate_restarts", "warmup_divergences", "sampling_divergences", "draw_index", "draws", "log_densities", "zero_jacobian", "trace_prefix", "trace_divergent", "trace_count", "trace_epoch", "trace_start", "trace_transition_start", "transitions", "sample_moments", "density_sum", "mass_prefix", "mass_prefix_count", "verdict", "momentum", "energy0", "forward", "num_doublings", "diverged", "turning", "leaf_index", "subtree_size", "bits", "#call_91_1", "#call_92_1", "noise", "tree_key", "momentum0", "left_position", "left_momentum", "left_logdensity", "left_gradient", "right_position", "right_momentum", "right_logdensity", "right_gradient", "proposal_position", "proposal_momentum", "proposal_logdensity", "proposal_gradient", "proposal_energy", "momentum_sum", "weight", "sum_log_accept", "n_states", "valid_depth", "subtree_key", "choice_key", "old_near", "old_far", "sub_position", "sub_momentum", "sub_logdensity", "sub_gradient", "sub_energy", "first_momentum", "sub_weight", "sub_accept", "sub_sum", "probability", "take", "span_first", "span_sum", "level", "saved_first", "saved_sum", "merged_sum", "v_a", "v_d", "rho", "span_turn", "valid_subtree", "log_switch", "depth", "acceptance_rate", "slow", "refit", "terminal", "logdensity", "gradient",)
-        OUTPUTS = ("key", "chain_key", "sampling_key", "control", "position", "step_size", "initial_step", "average_step", "inverse_mass", "identity_matrix", "momentum_factor", "metric_changed", "unit_mass", "model_position", "model_density", "model_gradient", "max_depth", "divergence_threshold", "checkpoint_first", "checkpoint_sum", "phase", "ready", "in_transition", "segment_evaluations", "segment_length", "warmup", "warmup_index", "window_index", "window_stop", "samples", "center", "m2", "target_acceptance", "da_mu", "da_m", "da_hbar", "da_log_step", "da_log_step_bar", "n_draws", "evaluations", "warmup_depths", "sampling_depths", "restarts", "gate_restarts", "warmup_divergences", "sampling_divergences", "draw_index", "draws", "log_densities", "zero_jacobian", "trace_prefix", "trace_divergent", "trace_count", "trace_epoch", "trace_start", "trace_transition_start", "transitions", "sample_moments", "density_sum", "mass_prefix", "mass_prefix_count", "verdict", "momentum", "energy0", "forward", "num_doublings", "diverged", "turning", "leaf_index", "subtree_size", "bits", "#call_91_1", "#call_92_1", "noise", "tree_key", "momentum0", "left_position", "left_momentum", "left_logdensity", "left_gradient", "right_position", "right_momentum", "right_logdensity", "right_gradient", "proposal_position", "proposal_momentum", "proposal_logdensity", "proposal_gradient", "proposal_energy", "momentum_sum", "weight", "sum_log_accept", "n_states", "valid_depth", "subtree_key", "choice_key", "old_near", "old_far", "sub_position", "sub_momentum", "sub_logdensity", "sub_gradient", "sub_energy", "first_momentum", "sub_weight", "sub_accept", "sub_sum", "probability", "take", "span_first", "span_sum", "level", "saved_first", "saved_sum", "merged_sum", "v_a", "v_d", "rho", "span_turn", "valid_subtree", "log_switch", "depth", "acceptance_rate", "slow", "refit", "terminal", "logdensity", "gradient",)
+        INPUTS = ("key", "chain_key", "sampling_key", "control", "position", "step_size", "initial_step", "average_step", "inverse_mass", "identity_matrix", "momentum_factor", "metric_changed", "unit_mass", "model_position", "model_density", "model_gradient", "max_depth", "divergence_threshold", "checkpoint_first", "checkpoint_sum", "phase", "ready", "in_transition", "segment_evaluations", "segment_length", "warmup", "warmup_index", "window_index", "window_stop", "samples", "center", "m2", "target_acceptance", "da_mu", "da_m", "da_hbar", "da_log_step", "da_log_step_bar", "n_draws", "evaluations", "warmup_depths", "sampling_depths", "restarts", "gate_restarts", "warmup_divergences", "sampling_divergences", "draw_index", "draws", "log_densities", "zero_jacobian", "trace_prefix", "trace_divergent", "trace_count", "trace_epoch", "trace_start", "trace_transition_start", "transitions", "sample_moments", "density_sum", "mass_prefix", "mass_prefix_count", "verdict", "momentum", "energy0", "forward", "num_doublings", "diverged", "turning", "leaf_index", "subtree_size", "bits", "#call_104_1", "#call_105_1", "noise", "tree_key", "momentum0", "left_position", "left_momentum", "left_logdensity", "left_gradient", "right_position", "right_momentum", "right_logdensity", "right_gradient", "proposal_position", "proposal_momentum", "proposal_logdensity", "proposal_gradient", "proposal_energy", "momentum_sum", "weight", "sum_log_accept", "n_states", "valid_depth", "subtree_key", "choice_key", "old_near", "old_far", "sub_position", "sub_momentum", "sub_logdensity", "sub_gradient", "sub_energy", "first_momentum", "sub_weight", "sub_accept", "sub_sum", "probability", "take", "span_first", "span_sum", "level", "saved_first", "saved_sum", "merged_sum", "v_a", "v_d", "rho", "span_turn", "valid_subtree", "log_switch", "depth", "acceptance_rate", "da_t", "covariance_delta", "logdensity", "gradient",)
+        OUTPUTS = ("key", "chain_key", "sampling_key", "control", "position", "step_size", "initial_step", "average_step", "inverse_mass", "identity_matrix", "momentum_factor", "metric_changed", "unit_mass", "model_position", "model_density", "model_gradient", "max_depth", "divergence_threshold", "checkpoint_first", "checkpoint_sum", "phase", "ready", "in_transition", "segment_evaluations", "segment_length", "warmup", "warmup_index", "window_index", "window_stop", "samples", "center", "m2", "target_acceptance", "da_mu", "da_m", "da_hbar", "da_log_step", "da_log_step_bar", "n_draws", "evaluations", "warmup_depths", "sampling_depths", "restarts", "gate_restarts", "warmup_divergences", "sampling_divergences", "draw_index", "draws", "log_densities", "zero_jacobian", "trace_prefix", "trace_divergent", "trace_count", "trace_epoch", "trace_start", "trace_transition_start", "transitions", "sample_moments", "density_sum", "mass_prefix", "mass_prefix_count", "verdict", "momentum", "energy0", "forward", "num_doublings", "diverged", "turning", "leaf_index", "subtree_size", "bits", "#call_104_1", "#call_105_1", "noise", "tree_key", "momentum0", "left_position", "left_momentum", "left_logdensity", "left_gradient", "right_position", "right_momentum", "right_logdensity", "right_gradient", "proposal_position", "proposal_momentum", "proposal_logdensity", "proposal_gradient", "proposal_energy", "momentum_sum", "weight", "sum_log_accept", "n_states", "valid_depth", "subtree_key", "choice_key", "old_near", "old_far", "sub_position", "sub_momentum", "sub_logdensity", "sub_gradient", "sub_energy", "first_momentum", "sub_weight", "sub_accept", "sub_sum", "probability", "take", "span_first", "span_sum", "level", "saved_first", "saved_sum", "merged_sum", "v_a", "v_d", "rho", "span_turn", "valid_subtree", "log_switch", "depth", "acceptance_rate", "da_t", "covariance_delta", "logdensity", "gradient",)
 
         def transition(
             key, chain_key, sampling_key, control, position, step_size, initial_step,
@@ -29,7 +29,7 @@ def bind(**bindings):
             log_densities, zero_jacobian, trace_prefix, trace_divergent, trace_count, trace_epoch,
             trace_start, trace_transition_start, transitions, sample_moments, density_sum,
             mass_prefix, mass_prefix_count, verdict, momentum, energy0, forward, num_doublings,
-            diverged, turning, leaf_index, subtree_size, bits, call_91_1, call_92_1, noise,
+            diverged, turning, leaf_index, subtree_size, bits, call_104_1, call_105_1, noise,
             tree_key, momentum0, left_position, left_momentum, left_logdensity, left_gradient,
             right_position, right_momentum, right_logdensity, right_gradient, proposal_position,
             proposal_momentum, proposal_logdensity, proposal_gradient, proposal_energy,
@@ -37,7 +37,7 @@ def bind(**bindings):
             old_near, old_far, sub_position, sub_momentum, sub_logdensity, sub_gradient,
             sub_energy, first_momentum, sub_weight, sub_accept, sub_sum, probability, take,
             span_first, span_sum, level, saved_first, saved_sum, merged_sum, v_a, v_d, rho,
-            span_turn, valid_subtree, log_switch, depth, acceptance_rate, slow, refit, terminal,
+            span_turn, valid_subtree, log_switch, depth, acceptance_rate, da_t, covariance_delta,
             logdensity, gradient,
         ):
             trace_count = _scalar_like(0, trace_count)
@@ -46,7 +46,11 @@ def bind(**bindings):
             condition1 = jnp.asarray(evaluations == 0, dtype=jnp.bool_)
             def when_condition1():
                 initial_step_2 = step_size
-                (da_mu_2, da_m_2, da_hbar_2, da_log_step_2, da_log_step_bar_2) = _outputs(_kernel_da_mu(step_size), 5)
+                da_mu_2 = _kernel_da_mu(step_size)
+                da_m_2 = _scalar_like(1, da_m)
+                da_hbar_2 = _kernel_da_hbar(step_size)
+                da_log_step_2 = _kernel_da_log_step(step_size)
+                da_log_step_bar_2 = _kernel_da_log_step_bar(step_size)
                 return (initial_step_2, da_mu_2, da_m_2, da_hbar_2, da_log_step_2, da_log_step_bar_2)
             def unless_condition1():
                 return (initial_step, da_mu, da_m, da_hbar, da_log_step, da_log_step_bar)
@@ -62,7 +66,7 @@ def bind(**bindings):
                     warmup_divergences, sampling_divergences, draw_index, draws, log_densities,
                     trace_prefix, trace_divergent, trace_count, transitions, sample_moments,
                     density_sum, logdensity, gradient, momentum, energy0, forward, num_doublings,
-                    diverged, turning, leaf_index, subtree_size, bits, call_91_1, call_92_1,
+                    diverged, turning, leaf_index, subtree_size, bits, call_104_1, call_105_1,
                     noise, tree_key, momentum0, left_position, left_momentum, left_logdensity,
                     left_gradient, right_position, right_momentum, right_logdensity,
                     right_gradient, proposal_position, proposal_momentum, proposal_logdensity,
@@ -71,8 +75,8 @@ def bind(**bindings):
                     sub_position, sub_momentum, sub_logdensity, sub_gradient, sub_energy,
                     first_momentum, sub_weight, sub_accept, sub_sum, probability, take,
                     span_first, span_sum, level, saved_first, saved_sum, merged_sum, v_a, v_d,
-                    rho, span_turn, valid_subtree, log_switch, depth, acceptance_rate, slow,
-                    refit, terminal,
+                    rho, span_turn, valid_subtree, log_switch, depth, acceptance_rate, da_t,
+                    covariance_delta,
                 ) = carry
                 momentum_factor = callbacks.refresh_factor(inverse_mass, momentum_factor, metric_changed)
                 metric_changed = _scalar_like(False, metric_changed)
@@ -81,8 +85,8 @@ def bind(**bindings):
                     def when_in_transition():
                         return (
                             key, position, in_transition, gradient, momentum, energy0, forward,
-                            num_doublings, turning, leaf_index, subtree_size, call_91_1,
-                            call_92_1, noise, tree_key, momentum0, left_position, left_momentum,
+                            num_doublings, turning, leaf_index, subtree_size, call_104_1,
+                            call_105_1, noise, tree_key, momentum0, left_position, left_momentum,
                             left_logdensity, left_gradient, right_position, right_momentum,
                             right_logdensity, right_gradient, proposal_position,
                             proposal_momentum, proposal_logdensity, proposal_gradient,
@@ -92,14 +96,14 @@ def bind(**bindings):
                     def unless_in_transition():
                         condition2 = jnp.asarray(phase == 1, dtype=jnp.bool_)
                         def when_condition2():
-                            call_91_1_2 = _kernel__call_91_1(warmup_index)
-                            key_2 = callbacks.transition_key(chain_key, call_91_1_2)
-                            return (key_2, call_91_1_2, call_92_1)
+                            call_104_1_2 = _kernel__call_104_1(warmup_index)
+                            key_2 = callbacks.transition_key(chain_key, call_104_1_2)
+                            return (key_2, call_104_1_2, call_105_1)
                         def unless_condition2():
-                            call_92_1_2 = _kernel__call_92_1(draw_index)
-                            key_3 = callbacks.transition_key(sampling_key, call_92_1_2)
-                            return (key_3, call_91_1, call_92_1_2)
-                        (key_4, call_91_1_3, call_92_1_3) = jax.lax.cond(_boolean(condition2), when_condition2, unless_condition2)
+                            call_105_1_2 = _kernel__call_105_1(draw_index)
+                            key_3 = callbacks.transition_key(sampling_key, call_105_1_2)
+                            return (key_3, call_104_1, call_105_1_2)
+                        (key_4, call_104_1_3, call_105_1_3) = jax.lax.cond(_boolean(condition2), when_condition2, unless_condition2)
                         (noise_2, tree_key_2) = _outputs(callbacks.momentum_and_tree(key_4, position, unit_mass), 2)
                         momentum0_2 = _kernel_momentum0(momentum_factor, noise_2)
                         momentum_2 = momentum0_2
@@ -137,7 +141,7 @@ def bind(**bindings):
                         return (
                             key_4, position_4, in_transition_2, gradient_4, momentum_2, energy0_2,
                             forward_2, num_doublings_2, turning_2, leaf_index_2, subtree_size_2,
-                            call_91_1_3, call_92_1_3, noise_2, tree_key_2, momentum0_2,
+                            call_104_1_3, call_105_1_3, noise_2, tree_key_2, momentum0_2,
                             left_position_2, left_momentum_2, left_logdensity_2, left_gradient_2,
                             right_position_2, right_momentum_2, right_logdensity_2,
                             right_gradient_2, proposal_position_2, proposal_momentum_2,
@@ -148,7 +152,7 @@ def bind(**bindings):
                     (
                         key_5, position_5, in_transition_3, gradient_5, momentum_5, energy0_3,
                         forward_3, num_doublings_3, turning_3, leaf_index_3, subtree_size_3,
-                        call_91_1_4, call_92_1_4, noise_3, tree_key_3, momentum0_3,
+                        call_104_1_4, call_105_1_4, noise_3, tree_key_3, momentum0_3,
                         left_position_3, left_momentum_3, left_logdensity_3, left_gradient_3,
                         right_position_3, right_momentum_3, right_logdensity_3, right_gradient_3,
                         proposal_position_3, proposal_momentum_3, proposal_logdensity_3,
@@ -439,7 +443,7 @@ def bind(**bindings):
                             da_log_step, da_log_step_bar, warmup_depths, sampling_depths,
                             warmup_divergences, sampling_divergences, draw_index, draws,
                             log_densities, trace_prefix, trace_divergent, trace_count,
-                            transitions, sample_moments, density_sum, slow, refit, terminal,
+                            transitions, sample_moments, density_sum, da_t, covariance_delta,
                         )
                     def unless_in_transition_2():
                         transitions_2 = _kernel_transitions(transitions)
@@ -453,56 +457,76 @@ def bind(**bindings):
                             def unless_diverged():
                                 return (warmup_divergences,)
                             (warmup_divergences_3,) = jax.lax.cond(_boolean(diverged_2), when_diverged, unless_diverged)
-                            (da_hbar_3, da_log_step_3, da_log_step_bar_3) = _outputs(_kernel_da_hbar(
-                                da_mu, da_m, da_hbar, da_log_step, da_log_step_bar,
-                                acceptance_rate_4, target_acceptance,
-                            ), 3)
+                            da_t_2 = _kernel_da_t(da_hbar, da_m)
+                            da_t0 = _kernel_da_t0()
+                            da_hbar_3 = _kernel_da_hbar_2(da_hbar, target_acceptance, acceptance_rate_4, da_t_2)
+                            da_kappa = _kernel_da_kappa(target_acceptance)
+                            da_log_step_bar_3 = _kernel_da_log_step_bar_2(da_log_step_bar, da_t_2, da_kappa, da_log_step)
+                            da_gamma = _kernel_da_gamma(target_acceptance)
+                            da_log_step_3 = _kernel_da_log_step_2(da_mu, da_t_2, da_gamma, da_hbar_3)
                             da_m_3 = _kernel_da_m(da_m)
-                            step_size_2 = _kernel_step_size(da_log_step_3)
-                            average_step_2 = _kernel_average_step(da_log_step_bar_3)
-                            (slow_2, refit_2, window_stop_2, terminal_2) = _outputs(_kernel_slow(warmup, warmup_index_2, window_stop), 4)
-                            def when_slow():
-                                (samples_2, center_2, m2_2) = _outputs(_kernel_samples(samples, center, m2, position_5), 3)
-                                def when_refit():
-                                    (inverse_mass_2, window_stop_3) = _outputs(_kernel_inverse_mass(samples_2, m2_2, identity_matrix, window_stop_2, terminal_2), 2)
+                            da_step = _kernel_da_step(da_log_step_3)
+                            step_size_2 = da_step
+                            da_average = _kernel_da_average(da_log_step_bar_3)
+                            average_step_2 = da_average
+                            schedule_initial = _kernel_schedule_initial(warmup)
+                            schedule_terminal = _kernel_schedule_terminal(warmup)
+                            schedule_slow = jnp.asarray((warmup >= 20) & (warmup_index_2 > schedule_initial) & (warmup_index_2 <= schedule_terminal), dtype=jnp.bool_)
+                            def when_schedule_slow():
+                                samples_2 = _kernel_samples(samples)
+                                covariance_delta_2 = _kernel_covariance_delta(position_5, center)
+                                center_2 = _kernel_center(center, covariance_delta_2, samples_2)
+                                m2_2 = _kernel_m2(m2, position_5, center_2, covariance_delta_2)
+                                schedule_first_stop = _kernel_schedule_first_stop(warmup, schedule_terminal, schedule_initial)
+                                schedule_boundary = _kernel_schedule_boundary(window_stop, schedule_first_stop)
+                                schedule_refit = jnp.asarray(schedule_slow & (warmup_index_2 == schedule_boundary), dtype=jnp.bool_)
+                                def when_schedule_refit():
+                                    covariance_weight = _kernel_covariance_weight(m2_2, samples_2)
+                                    covariance_regularized = _kernel_covariance_regularized(covariance_weight, m2_2, identity_matrix)
+                                    inverse_mass_2 = covariance_regularized
                                     metric_changed_2 = _scalar_like(True, metric_changed)
+                                    window_stop_2 = _kernel_window_stop(samples_2, schedule_terminal, schedule_boundary)
                                     samples_3 = _scalar_like(0, samples_2)
-                                    center_3 = _kernel_center(center_2)
-                                    m2_3 = _kernel_m2(m2_2)
+                                    center_3 = _kernel_center_2(center_2)
+                                    m2_3 = _kernel_m2_2(m2_2)
                                     step_size_3 = average_step_2
-                                    (da_mu_3, da_m_4, da_hbar_4, da_log_step_4, da_log_step_bar_4) = _outputs(_kernel_da_mu(step_size_3), 5)
+                                    da_mu_3 = _kernel_da_mu_2(step_size_3)
+                                    da_m_4 = _scalar_like(1, da_m_3)
+                                    da_hbar_4 = _kernel_da_hbar_3(step_size_3)
+                                    da_log_step_4 = _kernel_da_log_step_3(step_size_3)
+                                    da_log_step_bar_4 = _kernel_da_log_step_bar_3(step_size_3)
                                     return (
                                         step_size_3, inverse_mass_2, metric_changed_2,
-                                        window_stop_3, samples_3, center_3, m2_3, da_mu_3, da_m_4,
+                                        window_stop_2, samples_3, center_3, m2_3, da_mu_3, da_m_4,
                                         da_hbar_4, da_log_step_4, da_log_step_bar_4,
                                     )
-                                def unless_refit():
+                                def unless_schedule_refit():
                                     return (
-                                        step_size_2, inverse_mass, metric_changed, window_stop_2,
+                                        step_size_2, inverse_mass, metric_changed, window_stop,
                                         samples_2, center_2, m2_2, da_mu, da_m_3, da_hbar_3,
                                         da_log_step_3, da_log_step_bar_3,
                                     )
                                 (
-                                    step_size_4, inverse_mass_3, metric_changed_3, window_stop_4,
+                                    step_size_4, inverse_mass_3, metric_changed_3, window_stop_3,
                                     samples_2, center_2, m2_2, da_mu_4, da_m_5, da_hbar_5,
                                     da_log_step_5, da_log_step_bar_5,
-                                ) = jax.lax.cond(_boolean(refit_2), when_refit, unless_refit)
+                                ) = jax.lax.cond(_boolean(schedule_refit), when_schedule_refit, unless_schedule_refit)
                                 return (
-                                    step_size_4, inverse_mass_3, metric_changed_3, window_stop_4,
+                                    step_size_4, inverse_mass_3, metric_changed_3, window_stop_3,
                                     samples_2, center_2, m2_2, da_mu_4, da_m_5, da_hbar_5,
-                                    da_log_step_5, da_log_step_bar_5,
+                                    da_log_step_5, da_log_step_bar_5, covariance_delta_2,
                                 )
-                            def unless_slow():
+                            def unless_schedule_slow():
                                 return (
-                                    step_size_2, inverse_mass, metric_changed, window_stop_2,
+                                    step_size_2, inverse_mass, metric_changed, window_stop,
                                     samples, center, m2, da_mu, da_m_3, da_hbar_3, da_log_step_3,
-                                    da_log_step_bar_3,
+                                    da_log_step_bar_3, covariance_delta,
                                 )
                             (
-                                step_size_2, inverse_mass_4, metric_changed_4, window_stop_2,
+                                step_size_2, inverse_mass_4, metric_changed_4, window_stop_4,
                                 samples_4, center_4, m2_4, da_mu_5, da_m_3, da_hbar_3,
-                                da_log_step_3, da_log_step_bar_3,
-                            ) = jax.lax.cond(_boolean(slow_2), when_slow, unless_slow)
+                                da_log_step_3, da_log_step_bar_3, covariance_delta_3,
+                            ) = jax.lax.cond(_boolean(schedule_slow), when_schedule_slow, unless_schedule_slow)
                             condition4 = jnp.asarray(warmup_index_2 >= warmup, dtype=jnp.bool_)
                             def when_condition4():
                                 ready_2 = _scalar_like(True, ready)
@@ -524,12 +548,12 @@ def bind(**bindings):
                             return (
                                 step_size_2, average_step_2, inverse_mass_4, metric_changed_4,
                                 model_position_3, model_density_3, model_gradient_3, phase,
-                                ready_3, warmup_index_2, window_index_3, window_stop_2, samples_4,
+                                ready_3, warmup_index_2, window_index_3, window_stop_4, samples_4,
                                 center_4, m2_4, da_mu_5, da_m_3, da_hbar_3, da_log_step_3,
                                 da_log_step_bar_3, warmup_depths_2, sampling_depths,
                                 warmup_divergences_3, sampling_divergences, draw_index, draws,
                                 log_densities, trace_prefix, trace_divergent, trace_count,
-                                sample_moments, density_sum, slow_2, refit_2, terminal_2,
+                                sample_moments, density_sum, da_t_2, covariance_delta_3,
                             )
                         def unless_condition3():
                             sampling_depths_2 = _kernel_warmup_depths(sampling_depths, depth_4)
@@ -557,7 +581,7 @@ def bind(**bindings):
                                 sampling_depths_2, warmup_divergences, sampling_divergences_2,
                                 draw_index_2, draws_2, log_densities_2, trace_prefix_2,
                                 trace_divergent_2, trace_count_2, sample_moments_2, density_sum_2,
-                                slow, refit, terminal,
+                                da_t, covariance_delta,
                             )
                         (
                             step_size_5, average_step_3, inverse_mass_5, metric_changed_5,
@@ -567,7 +591,7 @@ def bind(**bindings):
                             warmup_depths_3, sampling_depths_3, warmup_divergences_4,
                             sampling_divergences_3, draw_index_3, draws_3, log_densities_3,
                             trace_prefix_3, trace_divergent_3, trace_count_3, sample_moments_3,
-                            density_sum_3, slow_3, refit_3, terminal_3,
+                            density_sum_3, da_t_3, covariance_delta_4,
                         ) = jax.lax.cond(_boolean(condition3), when_condition3, unless_condition3)
                         return (
                             step_size_5, average_step_3, inverse_mass_5, metric_changed_5,
@@ -577,7 +601,7 @@ def bind(**bindings):
                             warmup_depths_3, sampling_depths_3, warmup_divergences_4,
                             sampling_divergences_3, draw_index_3, draws_3, log_densities_3,
                             trace_prefix_3, trace_divergent_3, trace_count_3, transitions_2,
-                            sample_moments_3, density_sum_3, slow_3, refit_3, terminal_3,
+                            sample_moments_3, density_sum_3, da_t_3, covariance_delta_4,
                         )
                     (
                         step_size_6, average_step_4, inverse_mass_6, metric_changed_6,
@@ -587,7 +611,7 @@ def bind(**bindings):
                         warmup_depths_4, sampling_depths_4, warmup_divergences_5,
                         sampling_divergences_4, draw_index_4, draws_4, log_densities_4,
                         trace_prefix_4, trace_divergent_4, trace_count_4, transitions_3,
-                        sample_moments_4, density_sum_4, slow_4, refit_4, terminal_4,
+                        sample_moments_4, density_sum_4, da_t_4, covariance_delta_5,
                     ) = jax.lax.cond(_boolean(in_transition_3), when_in_transition_2, unless_in_transition_2)
                     return (
                         key_5, position_5, step_size_6, average_step_4, inverse_mass_6,
@@ -600,7 +624,7 @@ def bind(**bindings):
                         trace_prefix_4, trace_divergent_4, trace_count_4, transitions_3,
                         sample_moments_4, density_sum_4, logdensity_2, gradient_5, momentum_5,
                         energy0_3, forward_3, num_doublings_3, diverged_2, turning_3,
-                        leaf_index_3, subtree_size_3, bits_2, call_91_1_4, call_92_1_4, noise_3,
+                        leaf_index_3, subtree_size_3, bits_2, call_104_1_4, call_105_1_4, noise_3,
                         tree_key_3, momentum0_3, left_position_3, left_momentum_3,
                         left_logdensity_3, left_gradient_3, right_position_3, right_momentum_3,
                         right_logdensity_3, right_gradient_3, proposal_position_3,
@@ -611,8 +635,8 @@ def bind(**bindings):
                         sub_energy_5, first_momentum_3, sub_weight_4, sub_accept_4, sub_sum_4,
                         probability_3, take_3, span_first_2, span_sum_2, level_2, saved_first_2,
                         saved_sum_2, merged_sum_2, v_a_2, v_d_2, rho_2, span_turn_2,
-                        valid_subtree_3, log_switch_4, depth_4, acceptance_rate_4, slow_4,
-                        refit_4, terminal_4,
+                        valid_subtree_3, log_switch_4, depth_4, acceptance_rate_4, da_t_4,
+                        covariance_delta_5,
                     )
                 def unless_active():
                     return (
@@ -625,7 +649,7 @@ def bind(**bindings):
                         log_densities, trace_prefix, trace_divergent, trace_count, transitions,
                         sample_moments, density_sum, logdensity, gradient, momentum, energy0,
                         forward, num_doublings, diverged, turning, leaf_index, subtree_size, bits,
-                        call_91_1, call_92_1, noise, tree_key, momentum0, left_position,
+                        call_104_1, call_105_1, noise, tree_key, momentum0, left_position,
                         left_momentum, left_logdensity, left_gradient, right_position,
                         right_momentum, right_logdensity, right_gradient, proposal_position,
                         proposal_momentum, proposal_logdensity, proposal_gradient,
@@ -634,7 +658,7 @@ def bind(**bindings):
                         sub_momentum, sub_logdensity, sub_gradient, sub_energy, first_momentum,
                         sub_weight, sub_accept, sub_sum, probability, take, span_first, span_sum,
                         level, saved_first, saved_sum, merged_sum, v_a, v_d, rho, span_turn,
-                        valid_subtree, log_switch, depth, acceptance_rate, slow, refit, terminal,
+                        valid_subtree, log_switch, depth, acceptance_rate, da_t, covariance_delta,
                     )
                 (
                     key, position, step_size, average_step, inverse_mass, metric_changed,
@@ -645,7 +669,7 @@ def bind(**bindings):
                     warmup_divergences, sampling_divergences, draw_index, draws, log_densities,
                     trace_prefix, trace_divergent, trace_count, transitions, sample_moments,
                     density_sum, logdensity, gradient, momentum, energy0, forward, num_doublings,
-                    diverged, turning, leaf_index, subtree_size, bits, call_91_1, call_92_1,
+                    diverged, turning, leaf_index, subtree_size, bits, call_104_1, call_105_1,
                     noise, tree_key, momentum0, left_position, left_momentum, left_logdensity,
                     left_gradient, right_position, right_momentum, right_logdensity,
                     right_gradient, proposal_position, proposal_momentum, proposal_logdensity,
@@ -654,8 +678,8 @@ def bind(**bindings):
                     sub_position, sub_momentum, sub_logdensity, sub_gradient, sub_energy,
                     first_momentum, sub_weight, sub_accept, sub_sum, probability, take,
                     span_first, span_sum, level, saved_first, saved_sum, merged_sum, v_a, v_d,
-                    rho, span_turn, valid_subtree, log_switch, depth, acceptance_rate, slow,
-                    refit, terminal,
+                    rho, span_turn, valid_subtree, log_switch, depth, acceptance_rate, da_t,
+                    covariance_delta,
                 ) = jax.lax.cond(_boolean(active), when_active, unless_active)
                 return (
                     key, position, step_size, average_step, inverse_mass, momentum_factor,
@@ -666,7 +690,7 @@ def bind(**bindings):
                     warmup_divergences, sampling_divergences, draw_index, draws, log_densities,
                     trace_prefix, trace_divergent, trace_count, transitions, sample_moments,
                     density_sum, logdensity, gradient, momentum, energy0, forward, num_doublings,
-                    diverged, turning, leaf_index, subtree_size, bits, call_91_1, call_92_1,
+                    diverged, turning, leaf_index, subtree_size, bits, call_104_1, call_105_1,
                     noise, tree_key, momentum0, left_position, left_momentum, left_logdensity,
                     left_gradient, right_position, right_momentum, right_logdensity,
                     right_gradient, proposal_position, proposal_momentum, proposal_logdensity,
@@ -675,8 +699,8 @@ def bind(**bindings):
                     sub_position, sub_momentum, sub_logdensity, sub_gradient, sub_energy,
                     first_momentum, sub_weight, sub_accept, sub_sum, probability, take,
                     span_first, span_sum, level, saved_first, saved_sum, merged_sum, v_a, v_d,
-                    rho, span_turn, valid_subtree, log_switch, depth, acceptance_rate, slow,
-                    refit, terminal,
+                    rho, span_turn, valid_subtree, log_switch, depth, acceptance_rate, da_t,
+                    covariance_delta,
                 )
             (
                 key, position, step_size, average_step, inverse_mass, momentum_factor,
@@ -687,7 +711,7 @@ def bind(**bindings):
                 sampling_divergences, draw_index, draws, log_densities, trace_prefix,
                 trace_divergent, trace_count, transitions, sample_moments, density_sum,
                 logdensity, gradient, momentum, energy0, forward, num_doublings, diverged,
-                turning, leaf_index, subtree_size, bits, call_91_1, call_92_1, noise, tree_key,
+                turning, leaf_index, subtree_size, bits, call_104_1, call_105_1, noise, tree_key,
                 momentum0, left_position, left_momentum, left_logdensity, left_gradient,
                 right_position, right_momentum, right_logdensity, right_gradient,
                 proposal_position, proposal_momentum, proposal_logdensity, proposal_gradient,
@@ -696,7 +720,7 @@ def bind(**bindings):
                 sub_logdensity, sub_gradient, sub_energy, first_momentum, sub_weight, sub_accept,
                 sub_sum, probability, take, span_first, span_sum, level, saved_first, saved_sum,
                 merged_sum, v_a, v_d, rho, span_turn, valid_subtree, log_switch, depth,
-                acceptance_rate, slow, refit, terminal,
+                acceptance_rate, da_t, covariance_delta,
             ) = jax.lax.fori_loop(jnp.zeros_like(count_segment_evaluations), count_segment_evaluations, repeat_segment_evaluations, (
                 key, position, step_size, average_step, inverse_mass, momentum_factor,
                 metric_changed, model_position, model_density, model_gradient, checkpoint_first,
@@ -706,7 +730,7 @@ def bind(**bindings):
                 sampling_divergences, draw_index, draws, log_densities, trace_prefix,
                 trace_divergent, trace_count, transitions, sample_moments, density_sum,
                 logdensity, gradient, momentum, energy0, forward, num_doublings, diverged,
-                turning, leaf_index, subtree_size, bits, call_91_1, call_92_1, noise, tree_key,
+                turning, leaf_index, subtree_size, bits, call_104_1, call_105_1, noise, tree_key,
                 momentum0, left_position, left_momentum, left_logdensity, left_gradient,
                 right_position, right_momentum, right_logdensity, right_gradient,
                 proposal_position, proposal_momentum, proposal_logdensity, proposal_gradient,
@@ -715,7 +739,7 @@ def bind(**bindings):
                 sub_logdensity, sub_gradient, sub_energy, first_momentum, sub_weight, sub_accept,
                 sub_sum, probability, take, span_first, span_sum, level, saved_first, saved_sum,
                 merged_sum, v_a, v_d, rho, span_turn, valid_subtree, log_switch, depth,
-                acceptance_rate, slow, refit, terminal,
+                acceptance_rate, da_t, covariance_delta,
             ))
             return (
                 key, chain_key, sampling_key, control, position, step_size, initial_step,
@@ -730,7 +754,7 @@ def bind(**bindings):
                 trace_prefix, trace_divergent, trace_count, trace_epoch, trace_start,
                 trace_transition_start, transitions, sample_moments, density_sum, mass_prefix,
                 mass_prefix_count, verdict, momentum, energy0, forward, num_doublings, diverged,
-                turning, leaf_index, subtree_size, bits, call_91_1, call_92_1, noise, tree_key,
+                turning, leaf_index, subtree_size, bits, call_104_1, call_105_1, noise, tree_key,
                 momentum0, left_position, left_momentum, left_logdensity, left_gradient,
                 right_position, right_momentum, right_logdensity, right_gradient,
                 proposal_position, proposal_momentum, proposal_logdensity, proposal_gradient,
@@ -739,7 +763,7 @@ def bind(**bindings):
                 sub_logdensity, sub_gradient, sub_energy, first_momentum, sub_weight, sub_accept,
                 sub_sum, probability, take, span_first, span_sum, level, saved_first, saved_sum,
                 merged_sum, v_a, v_d, rho, span_turn, valid_subtree, log_switch, depth,
-                acceptance_rate, slow, refit, terminal, logdensity, gradient,
+                acceptance_rate, da_t, covariance_delta, logdensity, gradient,
             )
 
         def _outputs(value, n):
@@ -795,31 +819,137 @@ def bind(**bindings):
             from jax.typing import ArrayLike
 
 
-            def _dual_averaging_restart(step_size: ArrayLike) -> tuple:
-                """Compute `_dual_averaging_restart` from its authored source."""
-                return ((np.float32(np.log(np.float32(np.asarray(10, dtype=np.float32)))) + jnp.log(step_size), 1, jnp.zeros_like(step_size), jnp.log(step_size), jnp.zeros_like(step_size)),)
+            def _rk_check(valid: ArrayLike, message: str) -> None:
+                # ReactiveKernels._runtime_check: raises when the program runs on values
+                # that fail the check.
+                def check(v):
+                    import numpy as np
+                    if not np.all(v):
+                        raise ValueError(message)
+                # A plate checks all active lanes together. Re-entering checked
+                # batches outer vmap axes too; an empty axis executes no checks.
+                @jax.custom_batching.custom_vmap
+                def checked(v):
+                    # Keep a successful check on the device, including inside scans.
+                    jax.lax.cond(jnp.all(v), lambda: None, lambda: jax.debug.callback(check, v))
+                    return ()
+                @checked.def_vmap
+                def checked_batch(axis_size, in_batched, v):
+                    if axis_size:
+                        checked(jnp.all(v))
+                    return (), ()
+                # Indexed reads may batch this call: every lane shares its failure guard.
+                checked_batch._rk_checks_all_lanes = True
+                checked(valid)
 
 
-            def kernel(step_size: ArrayLike) -> tuple:
-                """Compute `mu`, `m`, `hbar`, `log_step`, `log_step_bar` from the inputs, as a tuple."""
+            def kernel(step_size: ArrayLike) -> jax.Array:
+                """Compute `mu` from the inputs."""
                 step_size = jnp.asarray(step_size, dtype=jnp.float32)
-                dual_averaging_restart = _dual_averaging_restart(step_size)
-                restart = dual_averaging_restart[0]
-                mu = restart[0]
-                m = restart[1]
-                hbar = restart[2]
-                log_step = restart[3]
-                log_step_bar = restart[4]
-                return (jnp.asarray(mu, dtype=jnp.float32), jnp.asarray(m, dtype=int), jnp.asarray(hbar, dtype=jnp.float32), jnp.asarray(log_step, dtype=jnp.float32), jnp.asarray(log_step_bar, dtype=jnp.float32))
+                if not np.all(np.logical_not(np.float32(np.asarray(10, dtype=np.float32)) < 0)):
+                    raise ValueError("DomainError: log of a negative real value")
+                _rk_check(jnp.all(jnp.logical_not(step_size < 0)), "DomainError: log of a negative real value")
+                mu = np.float32(np.log(np.float32(np.asarray(10, dtype=np.float32)))) + jnp.log(step_size)
+                return jnp.asarray(mu, dtype=jnp.float32)
 
             return kernel
 
         _kernel_da_mu = _build_kernel_da_mu()
 
+        def _build_kernel_da_hbar():
+            """Generated by ReactiveKernels.jax_source; do not edit."""
+            from typing import Any
+
+            import jax
+            import jax.numpy as jnp
+            import jax.scipy.linalg
+            import jax.scipy.special as jsp
+            from jax.typing import ArrayLike
+
+
+            def kernel(step_size: ArrayLike) -> jax.Array:
+                """Compute `hbar` from the inputs."""
+                step_size = jnp.asarray(step_size, dtype=jnp.float32)
+                hbar = jnp.zeros_like(step_size)
+                return jnp.asarray(hbar, dtype=jnp.float32)
+
+            return kernel
+
+        _kernel_da_hbar = _build_kernel_da_hbar()
+
+        def _build_kernel_da_log_step():
+            """Generated by ReactiveKernels.jax_source; do not edit."""
+            import numpy as np
+            import scipy.special as ssp
+            from typing import Any
+
+            import jax
+            import jax.numpy as jnp
+            import jax.scipy.linalg
+            import jax.scipy.special as jsp
+            from jax.typing import ArrayLike
+
+
+            def _rk_check(valid: ArrayLike, message: str) -> None:
+                # ReactiveKernels._runtime_check: raises when the program runs on values
+                # that fail the check.
+                def check(v):
+                    import numpy as np
+                    if not np.all(v):
+                        raise ValueError(message)
+                # A plate checks all active lanes together. Re-entering checked
+                # batches outer vmap axes too; an empty axis executes no checks.
+                @jax.custom_batching.custom_vmap
+                def checked(v):
+                    # Keep a successful check on the device, including inside scans.
+                    jax.lax.cond(jnp.all(v), lambda: None, lambda: jax.debug.callback(check, v))
+                    return ()
+                @checked.def_vmap
+                def checked_batch(axis_size, in_batched, v):
+                    if axis_size:
+                        checked(jnp.all(v))
+                    return (), ()
+                # Indexed reads may batch this call: every lane shares its failure guard.
+                checked_batch._rk_checks_all_lanes = True
+                checked(valid)
+
+
+            def kernel(step_size: ArrayLike) -> jax.Array:
+                """Compute `log_step` from the inputs."""
+                step_size = jnp.asarray(step_size, dtype=jnp.float32)
+                _rk_check(jnp.all(jnp.logical_not(step_size < 0)), "DomainError: log of a negative real value")
+                log_step = jnp.log(step_size)
+                return jnp.asarray(log_step, dtype=jnp.float32)
+
+            return kernel
+
+        _kernel_da_log_step = _build_kernel_da_log_step()
+
+        def _build_kernel_da_log_step_bar():
+            """Generated by ReactiveKernels.jax_source; do not edit."""
+            from typing import Any
+
+            import jax
+            import jax.numpy as jnp
+            import jax.scipy.linalg
+            import jax.scipy.special as jsp
+            from jax.typing import ArrayLike
+
+
+            def kernel(step_size: ArrayLike) -> jax.Array:
+                """Compute `log_step_bar` from the inputs."""
+                step_size = jnp.asarray(step_size, dtype=jnp.float32)
+                log_step_bar = jnp.zeros_like(step_size)
+                return jnp.asarray(log_step_bar, dtype=jnp.float32)
+
+            return kernel
+
+        _kernel_da_log_step_bar = _build_kernel_da_log_step_bar()
+
         from rkm_nuts_random import refresh_factor as default_refresh_factor
         callbacks.refresh_factor = bindings.get("refresh_factor", default_refresh_factor)
 
-        def _build_kernel__call_91_1():
+        def _build_kernel__call_104_1():
             """Generated by ReactiveKernels.jax_source; do not edit."""
             from typing import Any
 
@@ -837,12 +967,12 @@ def bind(**bindings):
 
             return kernel
 
-        _kernel__call_91_1 = _build_kernel__call_91_1()
+        _kernel__call_104_1 = _build_kernel__call_104_1()
 
         from rkm_warmuphmc import transition_key as default_transition_key
         callbacks.transition_key = bindings.get("transition_key", default_transition_key)
 
-        def _build_kernel__call_92_1():
+        def _build_kernel__call_105_1():
             """Generated by ReactiveKernels.jax_source; do not edit."""
             from typing import Any
 
@@ -860,7 +990,7 @@ def bind(**bindings):
 
             return kernel
 
-        _kernel__call_92_1 = _build_kernel__call_92_1()
+        _kernel__call_105_1 = _build_kernel__call_105_1()
 
         from rkm_nuts_random import momentum_and_tree as default_momentum_and_tree
         callbacks.momentum_and_tree = bindings.get("momentum_and_tree", default_momentum_and_tree)
@@ -1705,6 +1835,8 @@ def bind(**bindings):
 
         def _build_kernel_warmup_depths():
             """Generated by ReactiveKernels.jax_source; do not edit."""
+            import numpy as np
+            import scipy.special as ssp
             from typing import Any
 
             import jax
@@ -1714,9 +1846,35 @@ def bind(**bindings):
             from jax.typing import ArrayLike
 
 
+            def _rk_check(valid: ArrayLike, message: str) -> None:
+                # ReactiveKernels._runtime_check: raises when the program runs on values
+                # that fail the check.
+                def check(v):
+                    import numpy as np
+                    if not np.all(v):
+                        raise ValueError(message)
+                # A plate checks all active lanes together. Re-entering checked
+                # batches outer vmap axes too; an empty axis executes no checks.
+                @jax.custom_batching.custom_vmap
+                def checked(v):
+                    # Keep a successful check on the device, including inside scans.
+                    jax.lax.cond(jnp.all(v), lambda: None, lambda: jax.debug.callback(check, v))
+                    return ()
+                @checked.def_vmap
+                def checked_batch(axis_size, in_batched, v):
+                    if axis_size:
+                        checked(jnp.all(v))
+                    return (), ()
+                # Indexed reads may batch this call: every lane shares its failure guard.
+                checked_batch._rk_checks_all_lanes = True
+                checked(valid)
+
+
             def _count_at_value(counts: ArrayLike, depth: ArrayLike) -> jax.Array:
                 """Compute `_count_at_value` from its authored source."""
                 result = counts
+                _rk_check((((depth + 1) >= 1) & ((depth + 1) <= counts.shape[0])), "BoundsError: index outside array axis 1")
+                _rk_check((((depth + 1) >= 1) & ((depth + 1) <= result.shape[0])), "BoundsError: index outside array axis 1")
                 result_2 = result.at[depth + 1 - 1].set(counts[depth + 1 - 1] + 1)
                 return result_2
 
@@ -1752,7 +1910,96 @@ def bind(**bindings):
 
         _kernel_warmup_divergences = _build_kernel_warmup_divergences()
 
-        def _build_kernel_da_hbar():
+        def _build_kernel_da_t():
+            """Generated by ReactiveKernels.jax_source; do not edit."""
+            from typing import Any
+
+            import jax
+            import jax.numpy as jnp
+            import jax.scipy.linalg
+            import jax.scipy.special as jsp
+            from jax.typing import ArrayLike
+
+
+            def kernel(hbar: ArrayLike, m: ArrayLike) -> jax.Array:
+                """Compute `t` from the inputs."""
+                hbar = jnp.asarray(hbar, dtype=jnp.float32)
+                t = jnp.asarray(m, dtype=jnp.float32)
+                return jnp.asarray(t, dtype=jnp.float32)
+
+            return kernel
+
+        _kernel_da_t = _build_kernel_da_t()
+
+        def _build_kernel_da_t0():
+            """Generated by ReactiveKernels.jax_source; do not edit."""
+            from typing import Any
+
+            import jax
+            import jax.numpy as jnp
+            import jax.scipy.linalg
+            import jax.scipy.special as jsp
+            from jax.typing import ArrayLike
+
+
+            def kernel() -> jax.Array:
+                """Compute `t0` from the inputs."""
+                t0 = 10
+                return jnp.asarray(t0, dtype=int)
+
+            return kernel
+
+        _kernel_da_t0 = _build_kernel_da_t0()
+
+        def _build_kernel_da_hbar_2():
+            """Generated by ReactiveKernels.jax_source; do not edit."""
+            from typing import Any
+
+            import jax
+            import jax.numpy as jnp
+            import jax.scipy.linalg
+            import jax.scipy.special as jsp
+            from jax.typing import ArrayLike
+
+
+            def kernel(da_hbar: ArrayLike, target_acceptance: ArrayLike, acceptance_rate: ArrayLike, da_t: ArrayLike) -> jax.Array:
+                """Compute `_fused_result_1` from the inputs."""
+                da_hbar = jnp.asarray(da_hbar, dtype=jnp.float32)
+                target_acceptance = jnp.asarray(target_acceptance, dtype=jnp.float32)
+                acceptance_rate = jnp.asarray(acceptance_rate, dtype=jnp.float32)
+                da_t = jnp.asarray(da_t, dtype=jnp.float32)
+                da_t0 = 10
+                fused_result_1 = da_hbar + (target_acceptance - acceptance_rate - da_hbar) / (da_t + da_t0)
+                return jnp.asarray(fused_result_1, dtype=jnp.float32)
+
+            return kernel
+
+        _kernel_da_hbar_2 = _build_kernel_da_hbar_2()
+
+        def _build_kernel_da_kappa():
+            """Generated by ReactiveKernels.jax_source; do not edit."""
+            import numpy as np
+            import scipy.special as ssp
+            from typing import Any
+
+            import jax
+            import jax.numpy as jnp
+            import jax.scipy.linalg
+            import jax.scipy.special as jsp
+            from jax.typing import ArrayLike
+
+
+            def kernel(target: ArrayLike) -> jax.Array:
+                """Compute `kappa` from the inputs."""
+                target = jnp.asarray(target, dtype=jnp.float32)
+                kappa = np.float32(np.asarray(0.75, dtype=np.float32))
+                return jnp.asarray(kappa, dtype=jnp.float32)
+
+            return kernel
+
+        _kernel_da_kappa = _build_kernel_da_kappa()
+
+        def _build_kernel_da_log_step_bar_2():
             """Generated by ReactiveKernels.jax_source; do not edit."""
             import numpy as np
             import scipy.special as ssp
@@ -1789,139 +2036,21 @@ def bind(**bindings):
                 checked(valid)
 
 
-            def kernel(mu: ArrayLike, m: ArrayLike, hbar: ArrayLike, log_step: ArrayLike, log_step_bar: ArrayLike, acceptance: ArrayLike, target: ArrayLike) -> tuple:
-                """Compute `error`, `next_log`, `average` from the inputs, as a tuple."""
-                mu = jnp.asarray(mu, dtype=jnp.float32)
-                hbar = jnp.asarray(hbar, dtype=jnp.float32)
-                log_step = jnp.asarray(log_step, dtype=jnp.float32)
+            def kernel(log_step_bar: ArrayLike, t: ArrayLike, kappa: ArrayLike, log_step: ArrayLike) -> jax.Array:
+                """Compute `updated_log_step_bar` from the inputs."""
                 log_step_bar = jnp.asarray(log_step_bar, dtype=jnp.float32)
-                acceptance = jnp.asarray(acceptance, dtype=jnp.float32)
-                target = jnp.asarray(target, dtype=jnp.float32)
-                t = jnp.asarray(m, dtype=jnp.float32)
-                error = hbar + (target - acceptance - hbar) / (t + 10)
-                _rk_check(jnp.all(jnp.logical_not(t < 0)), "DomainError: sqrt of a negative real value")
-                next_log = mu - jnp.sqrt(t) / np.float32(np.asarray(0.05, dtype=np.float32)) * error
-                average = log_step_bar + t ** np.float32(np.asarray(-0.75, dtype=np.float32)) * (log_step - log_step_bar)
-                return (jnp.asarray(error, dtype=jnp.float32), jnp.asarray(next_log, dtype=jnp.float32), jnp.asarray(average, dtype=jnp.float32))
+                t = jnp.asarray(t, dtype=jnp.float32)
+                kappa = jnp.asarray(kappa, dtype=jnp.float32)
+                log_step = jnp.asarray(log_step, dtype=jnp.float32)
+                _rk_check(jnp.all(jnp.logical_not((t < 0) & (jnp.isfinite((-kappa)) & (jnp.trunc((-kappa)) != (-kappa))))), "DomainError: negative base with a fractional power")
+                updated_log_step_bar = log_step_bar + t ** (-kappa) * (log_step - log_step_bar)
+                return jnp.asarray(updated_log_step_bar, dtype=jnp.float32)
 
             return kernel
 
-        _kernel_da_hbar = _build_kernel_da_hbar()
+        _kernel_da_log_step_bar_2 = _build_kernel_da_log_step_bar_2()
 
-        def _build_kernel_da_m():
-            """Generated by ReactiveKernels.jax_source; do not edit."""
-            from typing import Any
-
-            import jax
-            import jax.numpy as jnp
-            import jax.scipy.linalg
-            import jax.scipy.special as jsp
-            from jax.typing import ArrayLike
-
-
-            def kernel(da_m: ArrayLike) -> jax.Array:
-                """Compute `updated_da_m` from the inputs."""
-                updated_da_m = da_m + 1
-                return jnp.asarray(updated_da_m, dtype=int)
-
-            return kernel
-
-        _kernel_da_m = _build_kernel_da_m()
-
-        def _build_kernel_step_size():
-            """Generated by ReactiveKernels.jax_source; do not edit."""
-            from typing import Any
-
-            import jax
-            import jax.numpy as jnp
-            import jax.scipy.linalg
-            import jax.scipy.special as jsp
-            from jax.typing import ArrayLike
-
-
-            def kernel(da_log_step: ArrayLike) -> jax.Array:
-                """Compute `step_size` from the inputs."""
-                da_log_step = jnp.asarray(da_log_step, dtype=jnp.float32)
-                step_size = jnp.exp(da_log_step)
-                return jnp.asarray(step_size, dtype=jnp.float32)
-
-            return kernel
-
-        _kernel_step_size = _build_kernel_step_size()
-
-        def _build_kernel_average_step():
-            """Generated by ReactiveKernels.jax_source; do not edit."""
-            from typing import Any
-
-            import jax
-            import jax.numpy as jnp
-            import jax.scipy.linalg
-            import jax.scipy.special as jsp
-            from jax.typing import ArrayLike
-
-
-            def kernel(da_log_step_bar: ArrayLike) -> jax.Array:
-                """Compute `average_step` from the inputs."""
-                da_log_step_bar = jnp.asarray(da_log_step_bar, dtype=jnp.float32)
-                average_step = jnp.exp(da_log_step_bar)
-                return jnp.asarray(average_step, dtype=jnp.float32)
-
-            return kernel
-
-        _kernel_average_step = _build_kernel_average_step()
-
-        def _build_kernel_slow():
-            """Generated by ReactiveKernels.jax_source; do not edit."""
-            from typing import Any
-
-            import jax
-            import jax.numpy as jnp
-            import jax.scipy.linalg
-            import jax.scipy.special as jsp
-            from jax.typing import ArrayLike
-
-
-            def kernel(total: ArrayLike, index: ArrayLike, stop: ArrayLike) -> tuple:
-                """Compute `slow`, `refit`, `boundary`, `terminal` from the inputs, as a tuple."""
-                initial = jnp.where(total < 150, jax.lax.div(jnp.asarray(15 * total, dtype=int), jnp.asarray(100, dtype=int)), 75)
-                terminal = total - jnp.where(total < 150, jax.lax.div(jnp.asarray(total, dtype=int), jnp.asarray(10, dtype=int)), 50)
-                slow = (total >= 20) & (index > initial) & (index <= terminal)
-                first_stop = jnp.where((total >= 150) & (terminal - initial >= 3 * 25), initial + 25, terminal)
-                boundary = jnp.where(stop == 0, first_stop, stop)
-                refit = slow & (index == boundary)
-                return (jnp.asarray(slow, dtype=jnp.bool_), jnp.asarray(refit, dtype=jnp.bool_), jnp.asarray(boundary, dtype=int), jnp.asarray(terminal, dtype=int))
-
-            return kernel
-
-        _kernel_slow = _build_kernel_slow()
-
-        def _build_kernel_samples():
-            """Generated by ReactiveKernels.jax_source; do not edit."""
-            from typing import Any
-
-            import jax
-            import jax.numpy as jnp
-            import jax.scipy.linalg
-            import jax.scipy.special as jsp
-            from jax.typing import ArrayLike
-
-
-            def kernel(n: ArrayLike, mean: ArrayLike, m2: ArrayLike, position: ArrayLike) -> tuple:
-                """Compute `count`, `center`, `updated` from the inputs, as a tuple."""
-                mean = jnp.asarray(mean, dtype=jnp.float32)
-                m2 = jnp.asarray(m2, dtype=jnp.float32)
-                position = jnp.asarray(position, dtype=jnp.float32)
-                count = n + 1
-                delta = position - mean
-                center = mean + delta / count
-                updated = m2 + jnp.outer(position - center, delta)
-                return (jnp.asarray(count, dtype=int), jnp.asarray(center, dtype=jnp.float32), jnp.asarray(updated, dtype=jnp.float32))
-
-            return kernel
-
-        _kernel_samples = _build_kernel_samples()
-
-        def _build_kernel_inverse_mass():
+        def _build_kernel_da_gamma():
             """Generated by ReactiveKernels.jax_source; do not edit."""
             import numpy as np
             import scipy.special as ssp
@@ -1934,18 +2063,210 @@ def bind(**bindings):
             from jax.typing import ArrayLike
 
 
-            def kernel(n: ArrayLike, m2: ArrayLike, identity_matrix: ArrayLike, boundary: ArrayLike, terminal: ArrayLike) -> tuple:
-                """Compute `metric`, `next_stop` from the inputs, as a tuple."""
-                m2 = jnp.asarray(m2, dtype=jnp.float32)
-                identity_matrix = jnp.asarray(identity_matrix, dtype=jnp.float32)
-                weight = jnp.asarray(n, dtype=jnp.float32)
-                metric = weight / ((weight + 5) * (weight - 1)) * m2 + np.float32(np.asarray(0.005, dtype=np.float32)) / (weight + 5) * identity_matrix
-                next_stop = jnp.where(6 * n <= terminal - boundary, boundary + 2 * n, terminal)
-                return (jnp.asarray(metric, dtype=jnp.float32), jnp.asarray(next_stop, dtype=int))
+            def kernel(target: ArrayLike) -> jax.Array:
+                """Compute `gamma` from the inputs."""
+                target = jnp.asarray(target, dtype=jnp.float32)
+                gamma = np.float32(np.asarray(0.05, dtype=np.float32))
+                return jnp.asarray(gamma, dtype=jnp.float32)
 
             return kernel
 
-        _kernel_inverse_mass = _build_kernel_inverse_mass()
+        _kernel_da_gamma = _build_kernel_da_gamma()
+
+        def _build_kernel_da_log_step_2():
+            """Generated by ReactiveKernels.jax_source; do not edit."""
+            import numpy as np
+            import scipy.special as ssp
+            from typing import Any
+
+            import jax
+            import jax.numpy as jnp
+            import jax.scipy.linalg
+            import jax.scipy.special as jsp
+            from jax.typing import ArrayLike
+
+
+            def _rk_check(valid: ArrayLike, message: str) -> None:
+                # ReactiveKernels._runtime_check: raises when the program runs on values
+                # that fail the check.
+                def check(v):
+                    import numpy as np
+                    if not np.all(v):
+                        raise ValueError(message)
+                # A plate checks all active lanes together. Re-entering checked
+                # batches outer vmap axes too; an empty axis executes no checks.
+                @jax.custom_batching.custom_vmap
+                def checked(v):
+                    # Keep a successful check on the device, including inside scans.
+                    jax.lax.cond(jnp.all(v), lambda: None, lambda: jax.debug.callback(check, v))
+                    return ()
+                @checked.def_vmap
+                def checked_batch(axis_size, in_batched, v):
+                    if axis_size:
+                        checked(jnp.all(v))
+                    return (), ()
+                # Indexed reads may batch this call: every lane shares its failure guard.
+                checked_batch._rk_checks_all_lanes = True
+                checked(valid)
+
+
+            def kernel(mu: ArrayLike, t: ArrayLike, gamma: ArrayLike, hbar: ArrayLike) -> jax.Array:
+                """Compute `log_step` from the inputs."""
+                mu = jnp.asarray(mu, dtype=jnp.float32)
+                t = jnp.asarray(t, dtype=jnp.float32)
+                gamma = jnp.asarray(gamma, dtype=jnp.float32)
+                hbar = jnp.asarray(hbar, dtype=jnp.float32)
+                _rk_check(jnp.all(jnp.logical_not(t < 0)), "DomainError: sqrt of a negative real value")
+                log_step = mu - jnp.sqrt(t) / gamma * hbar
+                return jnp.asarray(log_step, dtype=jnp.float32)
+
+            return kernel
+
+        _kernel_da_log_step_2 = _build_kernel_da_log_step_2()
+
+        def _build_kernel_da_m():
+            """Generated by ReactiveKernels.jax_source; do not edit."""
+            from typing import Any
+
+            import jax
+            import jax.numpy as jnp
+            import jax.scipy.linalg
+            import jax.scipy.special as jsp
+            from jax.typing import ArrayLike
+
+
+            def kernel(m: ArrayLike) -> jax.Array:
+                """Compute `updated_m` from the inputs."""
+                updated_m = m + 1
+                return jnp.asarray(updated_m, dtype=int)
+
+            return kernel
+
+        _kernel_da_m = _build_kernel_da_m()
+
+        def _build_kernel_da_step():
+            """Generated by ReactiveKernels.jax_source; do not edit."""
+            from typing import Any
+
+            import jax
+            import jax.numpy as jnp
+            import jax.scipy.linalg
+            import jax.scipy.special as jsp
+            from jax.typing import ArrayLike
+
+
+            def kernel(log_step: ArrayLike) -> jax.Array:
+                """Compute `step` from the inputs."""
+                log_step = jnp.asarray(log_step, dtype=jnp.float32)
+                step = jnp.exp(log_step)
+                return jnp.asarray(step, dtype=jnp.float32)
+
+            return kernel
+
+        _kernel_da_step = _build_kernel_da_step()
+
+        def _build_kernel_da_average():
+            """Generated by ReactiveKernels.jax_source; do not edit."""
+            from typing import Any
+
+            import jax
+            import jax.numpy as jnp
+            import jax.scipy.linalg
+            import jax.scipy.special as jsp
+            from jax.typing import ArrayLike
+
+
+            def kernel(log_step_bar: ArrayLike) -> jax.Array:
+                """Compute `average` from the inputs."""
+                log_step_bar = jnp.asarray(log_step_bar, dtype=jnp.float32)
+                average = jnp.exp(log_step_bar)
+                return jnp.asarray(average, dtype=jnp.float32)
+
+            return kernel
+
+        _kernel_da_average = _build_kernel_da_average()
+
+        def _build_kernel_schedule_initial():
+            """Generated by ReactiveKernels.jax_source; do not edit."""
+            from typing import Any
+
+            import jax
+            import jax.numpy as jnp
+            import jax.scipy.linalg
+            import jax.scipy.special as jsp
+            from jax.typing import ArrayLike
+
+
+            def kernel(total: ArrayLike) -> jax.Array:
+                """Compute `initial` from the inputs."""
+                initial = jnp.where(total < 150, jax.lax.div(jnp.asarray(15 * total, dtype=int), jnp.asarray(100, dtype=int)), 75)
+                return jnp.asarray(initial, dtype=int)
+
+            return kernel
+
+        _kernel_schedule_initial = _build_kernel_schedule_initial()
+
+        def _build_kernel_schedule_terminal():
+            """Generated by ReactiveKernels.jax_source; do not edit."""
+            from typing import Any
+
+            import jax
+            import jax.numpy as jnp
+            import jax.scipy.linalg
+            import jax.scipy.special as jsp
+            from jax.typing import ArrayLike
+
+
+            def kernel(total: ArrayLike) -> jax.Array:
+                """Compute `terminal` from the inputs."""
+                terminal = total - jnp.where(total < 150, jax.lax.div(jnp.asarray(total, dtype=int), jnp.asarray(10, dtype=int)), 50)
+                return jnp.asarray(terminal, dtype=int)
+
+            return kernel
+
+        _kernel_schedule_terminal = _build_kernel_schedule_terminal()
+
+        def _build_kernel_samples():
+            """Generated by ReactiveKernels.jax_source; do not edit."""
+            from typing import Any
+
+            import jax
+            import jax.numpy as jnp
+            import jax.scipy.linalg
+            import jax.scipy.special as jsp
+            from jax.typing import ArrayLike
+
+
+            def kernel(n: ArrayLike) -> jax.Array:
+                """Compute `updated_n` from the inputs."""
+                updated_n = n + 1
+                return jnp.asarray(updated_n, dtype=int)
+
+            return kernel
+
+        _kernel_samples = _build_kernel_samples()
+
+        def _build_kernel_covariance_delta():
+            """Generated by ReactiveKernels.jax_source; do not edit."""
+            from typing import Any
+
+            import jax
+            import jax.numpy as jnp
+            import jax.scipy.linalg
+            import jax.scipy.special as jsp
+            from jax.typing import ArrayLike
+
+
+            def kernel(x: ArrayLike, mean: ArrayLike) -> jax.Array:
+                """Compute `delta` from the inputs."""
+                x = jnp.asarray(x, dtype=jnp.float32)
+                mean = jnp.asarray(mean, dtype=jnp.float32)
+                delta = x - mean
+                return jnp.asarray(delta, dtype=jnp.float32)
+
+            return kernel
+
+        _kernel_covariance_delta = _build_kernel_covariance_delta()
 
         def _build_kernel_center():
             """Generated by ReactiveKernels.jax_source; do not edit."""
@@ -1958,17 +2279,197 @@ def bind(**bindings):
             from jax.typing import ArrayLike
 
 
-            def kernel(center: ArrayLike) -> jax.Array:
-                """Compute `updated_center` from the inputs."""
-                center = jnp.asarray(center, dtype=jnp.float32)
-                updated_center = jnp.zeros_like(center)
-                return jnp.asarray(updated_center, dtype=jnp.float32)
+            def kernel(mean: ArrayLike, delta: ArrayLike, n: ArrayLike) -> jax.Array:
+                """Compute `updated_mean` from the inputs."""
+                mean = jnp.asarray(mean, dtype=jnp.float32)
+                delta = jnp.asarray(delta, dtype=jnp.float32)
+                updated_mean = mean + delta / n
+                return jnp.asarray(updated_mean, dtype=jnp.float32)
 
             return kernel
 
         _kernel_center = _build_kernel_center()
 
         def _build_kernel_m2():
+            """Generated by ReactiveKernels.jax_source; do not edit."""
+            from typing import Any
+
+            import jax
+            import jax.numpy as jnp
+            import jax.scipy.linalg
+            import jax.scipy.special as jsp
+            from jax.typing import ArrayLike
+
+
+            def kernel(m2: ArrayLike, x: ArrayLike, mean: ArrayLike, delta: ArrayLike) -> jax.Array:
+                """Compute `updated_m2` from the inputs."""
+                m2 = jnp.asarray(m2, dtype=jnp.float32)
+                x = jnp.asarray(x, dtype=jnp.float32)
+                mean = jnp.asarray(mean, dtype=jnp.float32)
+                delta = jnp.asarray(delta, dtype=jnp.float32)
+                updated_m2 = m2 + jnp.outer(x - mean, delta)
+                return jnp.asarray(updated_m2, dtype=jnp.float32)
+
+            return kernel
+
+        _kernel_m2 = _build_kernel_m2()
+
+        def _build_kernel_schedule_first_stop():
+            """Generated by ReactiveKernels.jax_source; do not edit."""
+            from typing import Any
+
+            import jax
+            import jax.numpy as jnp
+            import jax.scipy.linalg
+            import jax.scipy.special as jsp
+            from jax.typing import ArrayLike
+
+
+            def kernel(total: ArrayLike, terminal: ArrayLike, initial: ArrayLike) -> jax.Array:
+                """Compute `first_stop` from the inputs."""
+                first_stop = jnp.where((total >= 150) & (terminal - initial >= 3 * 25), initial + 25, terminal)
+                return jnp.asarray(first_stop, dtype=int)
+
+            return kernel
+
+        _kernel_schedule_first_stop = _build_kernel_schedule_first_stop()
+
+        def _build_kernel_schedule_boundary():
+            """Generated by ReactiveKernels.jax_source; do not edit."""
+            from typing import Any
+
+            import jax
+            import jax.numpy as jnp
+            import jax.scipy.linalg
+            import jax.scipy.special as jsp
+            from jax.typing import ArrayLike
+
+
+            def kernel(stop: ArrayLike, first_stop: ArrayLike) -> jax.Array:
+                """Compute `boundary` from the inputs."""
+                boundary = jnp.where(stop == 0, first_stop, stop)
+                return jnp.asarray(boundary, dtype=int)
+
+            return kernel
+
+        _kernel_schedule_boundary = _build_kernel_schedule_boundary()
+
+        def _build_kernel_covariance_weight():
+            """Generated by ReactiveKernels.jax_source; do not edit."""
+            import numpy as np
+            import scipy.special as ssp
+            from typing import Any
+
+            import jax
+            import jax.numpy as jnp
+            import jax.scipy.linalg
+            import jax.scipy.special as jsp
+            from jax.typing import ArrayLike
+
+
+            def _rk_check(valid: ArrayLike, message: str) -> None:
+                # ReactiveKernels._runtime_check: raises when the program runs on values
+                # that fail the check.
+                def check(v):
+                    import numpy as np
+                    if not np.all(v):
+                        raise ValueError(message)
+                # A plate checks all active lanes together. Re-entering checked
+                # batches outer vmap axes too; an empty axis executes no checks.
+                @jax.custom_batching.custom_vmap
+                def checked(v):
+                    # Keep a successful check on the device, including inside scans.
+                    jax.lax.cond(jnp.all(v), lambda: None, lambda: jax.debug.callback(check, v))
+                    return ()
+                @checked.def_vmap
+                def checked_batch(axis_size, in_batched, v):
+                    if axis_size:
+                        checked(jnp.all(v))
+                    return (), ()
+                # Indexed reads may batch this call: every lane shares its failure guard.
+                checked_batch._rk_checks_all_lanes = True
+                checked(valid)
+
+
+            def kernel(m2: ArrayLike, n: ArrayLike) -> jax.Array:
+                """Compute `weight` from the inputs."""
+                m2 = jnp.asarray(m2, dtype=jnp.float32)
+                if not ((1) >= 1 and (1) <= m2.shape[0]): _rk_check(((1 >= 1) & (1 <= m2.shape[0])), "BoundsError: index outside array axis 1")
+                if not ((1) >= 1 and (1) <= m2.shape[1]): _rk_check(((1 >= 1) & (1 <= m2.shape[1])), "BoundsError: index outside array axis 2")
+                weight = jnp.asarray(n, dtype=jnp.float32)
+                return jnp.asarray(weight, dtype=jnp.float32)
+
+            return kernel
+
+        _kernel_covariance_weight = _build_kernel_covariance_weight()
+
+        def _build_kernel_covariance_regularized():
+            """Generated by ReactiveKernels.jax_source; do not edit."""
+            import numpy as np
+            import scipy.special as ssp
+            from typing import Any
+
+            import jax
+            import jax.numpy as jnp
+            import jax.scipy.linalg
+            import jax.scipy.special as jsp
+            from jax.typing import ArrayLike
+
+
+            def kernel(weight: ArrayLike, m2: ArrayLike, eye: ArrayLike) -> jax.Array:
+                """Compute `regularized` from the inputs."""
+                weight = jnp.asarray(weight, dtype=jnp.float32)
+                m2 = jnp.asarray(m2, dtype=jnp.float32)
+                eye = jnp.asarray(eye, dtype=jnp.float32)
+                regularized = weight / ((weight + 5) * (weight - 1)) * m2 + np.float32(np.asarray(0.005, dtype=np.float32)) / (weight + 5) * eye
+                return jnp.asarray(regularized, dtype=jnp.float32)
+
+            return kernel
+
+        _kernel_covariance_regularized = _build_kernel_covariance_regularized()
+
+        def _build_kernel_window_stop():
+            """Generated by ReactiveKernels.jax_source; do not edit."""
+            from typing import Any
+
+            import jax
+            import jax.numpy as jnp
+            import jax.scipy.linalg
+            import jax.scipy.special as jsp
+            from jax.typing import ArrayLike
+
+
+            def kernel(n: ArrayLike, terminal: ArrayLike, boundary: ArrayLike) -> jax.Array:
+                """Compute `stop` from the inputs."""
+                stop = jnp.where(6 * n <= terminal - boundary, boundary + 2 * n, terminal)
+                return jnp.asarray(stop, dtype=int)
+
+            return kernel
+
+        _kernel_window_stop = _build_kernel_window_stop()
+
+        def _build_kernel_center_2():
+            """Generated by ReactiveKernels.jax_source; do not edit."""
+            from typing import Any
+
+            import jax
+            import jax.numpy as jnp
+            import jax.scipy.linalg
+            import jax.scipy.special as jsp
+            from jax.typing import ArrayLike
+
+
+            def kernel(mean: ArrayLike) -> jax.Array:
+                """Compute `updated_mean` from the inputs."""
+                mean = jnp.asarray(mean, dtype=jnp.float32)
+                updated_mean = jnp.zeros_like(mean)
+                return jnp.asarray(updated_mean, dtype=jnp.float32)
+
+            return kernel
+
+        _kernel_center_2 = _build_kernel_center_2()
+
+        def _build_kernel_m2_2():
             """Generated by ReactiveKernels.jax_source; do not edit."""
             from typing import Any
 
@@ -1987,7 +2488,147 @@ def bind(**bindings):
 
             return kernel
 
-        _kernel_m2 = _build_kernel_m2()
+        _kernel_m2_2 = _build_kernel_m2_2()
+
+        def _build_kernel_da_mu_2():
+            """Generated by ReactiveKernels.jax_source; do not edit."""
+            import numpy as np
+            import scipy.special as ssp
+            from typing import Any
+
+            import jax
+            import jax.numpy as jnp
+            import jax.scipy.linalg
+            import jax.scipy.special as jsp
+            from jax.typing import ArrayLike
+
+
+            def _rk_check(valid: ArrayLike, message: str) -> None:
+                # ReactiveKernels._runtime_check: raises when the program runs on values
+                # that fail the check.
+                def check(v):
+                    import numpy as np
+                    if not np.all(v):
+                        raise ValueError(message)
+                # A plate checks all active lanes together. Re-entering checked
+                # batches outer vmap axes too; an empty axis executes no checks.
+                @jax.custom_batching.custom_vmap
+                def checked(v):
+                    # Keep a successful check on the device, including inside scans.
+                    jax.lax.cond(jnp.all(v), lambda: None, lambda: jax.debug.callback(check, v))
+                    return ()
+                @checked.def_vmap
+                def checked_batch(axis_size, in_batched, v):
+                    if axis_size:
+                        checked(jnp.all(v))
+                    return (), ()
+                # Indexed reads may batch this call: every lane shares its failure guard.
+                checked_batch._rk_checks_all_lanes = True
+                checked(valid)
+
+
+            def kernel(step_size: ArrayLike) -> jax.Array:
+                """Compute `mu` from the inputs."""
+                step_size = jnp.asarray(step_size, dtype=jnp.float32)
+                if not np.all(np.logical_not(np.float32(np.asarray(10, dtype=np.float32)) < 0)):
+                    raise ValueError("DomainError: log of a negative real value")
+                _rk_check(jnp.all(jnp.logical_not(step_size < 0)), "DomainError: log of a negative real value")
+                mu = np.float32(np.log(np.float32(np.asarray(10, dtype=np.float32)))) + jnp.log(step_size)
+                return jnp.asarray(mu, dtype=jnp.float32)
+
+            return kernel
+
+        _kernel_da_mu_2 = _build_kernel_da_mu_2()
+
+        def _build_kernel_da_hbar_3():
+            """Generated by ReactiveKernels.jax_source; do not edit."""
+            from typing import Any
+
+            import jax
+            import jax.numpy as jnp
+            import jax.scipy.linalg
+            import jax.scipy.special as jsp
+            from jax.typing import ArrayLike
+
+
+            def kernel(step_size: ArrayLike) -> jax.Array:
+                """Compute `hbar` from the inputs."""
+                step_size = jnp.asarray(step_size, dtype=jnp.float32)
+                hbar = jnp.zeros_like(step_size)
+                return jnp.asarray(hbar, dtype=jnp.float32)
+
+            return kernel
+
+        _kernel_da_hbar_3 = _build_kernel_da_hbar_3()
+
+        def _build_kernel_da_log_step_3():
+            """Generated by ReactiveKernels.jax_source; do not edit."""
+            import numpy as np
+            import scipy.special as ssp
+            from typing import Any
+
+            import jax
+            import jax.numpy as jnp
+            import jax.scipy.linalg
+            import jax.scipy.special as jsp
+            from jax.typing import ArrayLike
+
+
+            def _rk_check(valid: ArrayLike, message: str) -> None:
+                # ReactiveKernels._runtime_check: raises when the program runs on values
+                # that fail the check.
+                def check(v):
+                    import numpy as np
+                    if not np.all(v):
+                        raise ValueError(message)
+                # A plate checks all active lanes together. Re-entering checked
+                # batches outer vmap axes too; an empty axis executes no checks.
+                @jax.custom_batching.custom_vmap
+                def checked(v):
+                    # Keep a successful check on the device, including inside scans.
+                    jax.lax.cond(jnp.all(v), lambda: None, lambda: jax.debug.callback(check, v))
+                    return ()
+                @checked.def_vmap
+                def checked_batch(axis_size, in_batched, v):
+                    if axis_size:
+                        checked(jnp.all(v))
+                    return (), ()
+                # Indexed reads may batch this call: every lane shares its failure guard.
+                checked_batch._rk_checks_all_lanes = True
+                checked(valid)
+
+
+            def kernel(step_size: ArrayLike) -> jax.Array:
+                """Compute `log_step` from the inputs."""
+                step_size = jnp.asarray(step_size, dtype=jnp.float32)
+                _rk_check(jnp.all(jnp.logical_not(step_size < 0)), "DomainError: log of a negative real value")
+                log_step = jnp.log(step_size)
+                return jnp.asarray(log_step, dtype=jnp.float32)
+
+            return kernel
+
+        _kernel_da_log_step_3 = _build_kernel_da_log_step_3()
+
+        def _build_kernel_da_log_step_bar_3():
+            """Generated by ReactiveKernels.jax_source; do not edit."""
+            from typing import Any
+
+            import jax
+            import jax.numpy as jnp
+            import jax.scipy.linalg
+            import jax.scipy.special as jsp
+            from jax.typing import ArrayLike
+
+
+            def kernel(step_size: ArrayLike) -> jax.Array:
+                """Compute `log_step_bar` from the inputs."""
+                step_size = jnp.asarray(step_size, dtype=jnp.float32)
+                log_step_bar = jnp.zeros_like(step_size)
+                return jnp.asarray(log_step_bar, dtype=jnp.float32)
+
+            return kernel
+
+        _kernel_da_log_step_bar_3 = _build_kernel_da_log_step_bar_3()
 
         def _build_kernel_draws():
             """Generated by ReactiveKernels.jax_source; do not edit."""
@@ -2054,9 +2695,14 @@ def bind(**bindings):
                     delta = column - (moments[:, 0] if moments.shape[1] != 0 else _rk_empty_access(jnp.zeros((moments.shape[0], 1,), dtype=moments.dtype)[:, 0], jnp.logical_not(count < limit), "BoundsError: attempt to access an empty axis of Matrix{Float32}"))
                     mean = (moments[:, 0] if moments.shape[1] != 0 else _rk_empty_access(jnp.zeros((moments.shape[0], 1,), dtype=moments.dtype)[:, 0], jnp.logical_not(count < limit), "BoundsError: attempt to access an empty axis of Matrix{Float32}")) + delta / next_count_2
                     next_moments_2 = (next_moments.at[:, 0].set(mean) if next_moments.shape[1] != 0 else _rk_empty_access(next_moments, jnp.logical_not(count < limit), "BoundsError: attempt to access an empty axis of Matrix{Float32}"))
+                    if not (moments.shape[1] == 0 or ((2) >= 1 and (2) <= moments.shape[1])): _rk_check(jnp.logical_or((moments.shape[1] == 0 or ((2 >= 1) & (2 <= moments.shape[1]))), jnp.logical_not(count < limit)), "BoundsError: index outside array axis 2")
+                    if not (next_moments_2.shape[1] == 0 or ((2) >= 1 and (2) <= next_moments_2.shape[1])): _rk_check(jnp.logical_or((next_moments_2.shape[1] == 0 or ((2 >= 1) & (2 <= next_moments_2.shape[1]))), jnp.logical_not(count < limit)), "BoundsError: index outside array axis 2")
                     next_moments_3 = (next_moments_2.at[:, 1].set((moments[:, 1] if moments.shape[1] != 0 else _rk_empty_access(jnp.zeros((moments.shape[0], 1,), dtype=moments.dtype)[:, 0], jnp.logical_not(count < limit), "BoundsError: attempt to access an empty axis of Matrix{Float32}")) + delta * (column - mean)) if next_moments_2.shape[1] != 0 else _rk_empty_access(next_moments_2, jnp.logical_not(count < limit), "BoundsError: attempt to access an empty axis of Matrix{Float32}"))
+                    _rk_check(jnp.logical_or((next_densities.shape[0] == 0 or ((next_used_2 >= 1) & (next_used_2 <= next_densities.shape[0]))), jnp.logical_not(count < limit)), "BoundsError: index outside array axis 1")
                     next_densities_2 = (next_densities.at[next_used_2 - 1].set(density) if next_densities.size != 0 else _rk_empty_access(next_densities, jnp.logical_not(count < limit), "BoundsError: attempt to access an empty axis of Vector{Float32}"))
+                    _rk_check(jnp.logical_or((next_prefixes.shape[0] == 0 or ((next_used_2 >= 1) & (next_used_2 <= next_prefixes.shape[0]))), jnp.logical_not(count < limit)), "BoundsError: index outside array axis 1")
                     next_prefixes_2 = (next_prefixes.at[next_used_2 - 1].set(next_sum_2) if next_prefixes.size != 0 else _rk_empty_access(next_prefixes, jnp.logical_not(count < limit), "BoundsError: attempt to access an empty axis of Vector{Float32}"))
+                    _rk_check(jnp.logical_or((next_flags.shape[0] == 0 or ((next_used_2 >= 1) & (next_used_2 <= next_flags.shape[0]))), jnp.logical_not(count < limit)), "BoundsError: index outside array axis 1")
                     next_flags_2 = (next_flags.at[next_used_2 - 1].set(divergent) if next_flags.size != 0 else _rk_empty_access(next_flags, jnp.logical_not(count < limit), "BoundsError: attempt to access an empty axis of Vector{Bool}"))
                     return (None, jnp.asarray(next_count_2, dtype=int), next_densities_2, jnp.asarray(next_divergences_2, dtype=int), next_flags_2, next_moments_3, next_prefixes_2, jnp.asarray(next_sum_2, dtype=jnp.float32), jnp.asarray(next_used_2, dtype=int))
                 branch = jax.lax.cond(count < limit, then_arm, lambda: (None, jnp.asarray(next_count, dtype=int), next_densities, jnp.asarray(next_divergences, dtype=int), next_flags, next_moments, next_prefixes, jnp.asarray(next_sum, dtype=jnp.float32), jnp.asarray(next_used, dtype=int)))
@@ -2069,6 +2715,7 @@ def bind(**bindings):
                 counted = stream_counted[0]
                 next_draws = draws
                 def then_arm():
+                    _rk_check(jnp.logical_or((next_draws.shape[1] == 0 or ((counted[3] >= 1) & (counted[3] <= next_draws.shape[1]))), jnp.logical_not(count < limit)), "BoundsError: index outside array axis 2")
                     next_draws_2 = (next_draws.at[:, counted[3] - 1].set(column) if next_draws.shape[1] != 0 else _rk_empty_access(next_draws, jnp.logical_not(count < limit), "BoundsError: attempt to access an empty axis of Matrix{Float32}"))
                     return (None, next_draws_2)
                 branch = jax.lax.cond(count < limit, then_arm, lambda: (None, next_draws))
@@ -2111,7 +2758,7 @@ def bind(**bindings):
         import jax.numpy as jnp
         from jax.experimental import checkify
 
-        INPUTS = ("key", "chain_key", "sampling_key", "control", "position", "step_size", "initial_step", "average_step", "inverse_mass", "identity_matrix", "momentum_factor", "metric_changed", "unit_mass", "model_position", "model_density", "model_gradient", "max_depth", "divergence_threshold", "checkpoint_first", "checkpoint_sum", "phase", "ready", "in_transition", "segment_evaluations", "segment_length", "warmup", "warmup_index", "window_index", "window_stop", "samples", "center", "m2", "target_acceptance", "da_mu", "da_m", "da_hbar", "da_log_step", "da_log_step_bar", "n_draws", "evaluations", "warmup_depths", "sampling_depths", "restarts", "gate_restarts", "warmup_divergences", "sampling_divergences", "draw_index", "draws", "log_densities", "zero_jacobian", "trace_prefix", "trace_divergent", "trace_count", "trace_epoch", "trace_start", "trace_transition_start", "transitions", "sample_moments", "density_sum", "mass_prefix", "mass_prefix_count", "verdict", "momentum", "energy0", "forward", "num_doublings", "diverged", "turning", "leaf_index", "subtree_size", "bits", "#call_91_1", "#call_92_1", "noise", "tree_key", "momentum0", "left_position", "left_momentum", "left_logdensity", "left_gradient", "right_position", "right_momentum", "right_logdensity", "right_gradient", "proposal_position", "proposal_momentum", "proposal_logdensity", "proposal_gradient", "proposal_energy", "momentum_sum", "weight", "sum_log_accept", "n_states", "valid_depth", "subtree_key", "choice_key", "old_near", "old_far", "sub_position", "sub_momentum", "sub_logdensity", "sub_gradient", "sub_energy", "first_momentum", "sub_weight", "sub_accept", "sub_sum", "probability", "take", "span_first", "span_sum", "level", "saved_first", "saved_sum", "merged_sum", "v_a", "v_d", "rho", "span_turn", "valid_subtree", "log_switch", "depth", "acceptance_rate", "slow", "refit", "terminal", "logdensity", "gradient",)
+        INPUTS = ("key", "chain_key", "sampling_key", "control", "position", "step_size", "initial_step", "average_step", "inverse_mass", "identity_matrix", "momentum_factor", "metric_changed", "unit_mass", "model_position", "model_density", "model_gradient", "max_depth", "divergence_threshold", "checkpoint_first", "checkpoint_sum", "phase", "ready", "in_transition", "segment_evaluations", "segment_length", "warmup", "warmup_index", "window_index", "window_stop", "samples", "center", "m2", "target_acceptance", "da_mu", "da_m", "da_hbar", "da_log_step", "da_log_step_bar", "n_draws", "evaluations", "warmup_depths", "sampling_depths", "restarts", "gate_restarts", "warmup_divergences", "sampling_divergences", "draw_index", "draws", "log_densities", "zero_jacobian", "trace_prefix", "trace_divergent", "trace_count", "trace_epoch", "trace_start", "trace_transition_start", "transitions", "sample_moments", "density_sum", "mass_prefix", "mass_prefix_count", "verdict", "momentum", "energy0", "forward", "num_doublings", "diverged", "turning", "leaf_index", "subtree_size", "bits", "#call_104_1", "#call_105_1", "noise", "tree_key", "momentum0", "left_position", "left_momentum", "left_logdensity", "left_gradient", "right_position", "right_momentum", "right_logdensity", "right_gradient", "proposal_position", "proposal_momentum", "proposal_logdensity", "proposal_gradient", "proposal_energy", "momentum_sum", "weight", "sum_log_accept", "n_states", "valid_depth", "subtree_key", "choice_key", "old_near", "old_far", "sub_position", "sub_momentum", "sub_logdensity", "sub_gradient", "sub_energy", "first_momentum", "sub_weight", "sub_accept", "sub_sum", "probability", "take", "span_first", "span_sum", "level", "saved_first", "saved_sum", "merged_sum", "v_a", "v_d", "rho", "span_turn", "valid_subtree", "log_switch", "depth", "acceptance_rate", "da_t", "covariance_delta", "logdensity", "gradient",)
         OUTPUTS = ("summary",)
 
         def transition(
@@ -2126,7 +2773,7 @@ def bind(**bindings):
             log_densities, zero_jacobian, trace_prefix, trace_divergent, trace_count, trace_epoch,
             trace_start, trace_transition_start, transitions, sample_moments, density_sum,
             mass_prefix, mass_prefix_count, verdict, momentum, energy0, forward, num_doublings,
-            diverged, turning, leaf_index, subtree_size, bits, call_91_1, call_92_1, noise,
+            diverged, turning, leaf_index, subtree_size, bits, call_104_1, call_105_1, noise,
             tree_key, momentum0, left_position, left_momentum, left_logdensity, left_gradient,
             right_position, right_momentum, right_logdensity, right_gradient, proposal_position,
             proposal_momentum, proposal_logdensity, proposal_gradient, proposal_energy,
@@ -2134,7 +2781,7 @@ def bind(**bindings):
             old_near, old_far, sub_position, sub_momentum, sub_logdensity, sub_gradient,
             sub_energy, first_momentum, sub_weight, sub_accept, sub_sum, probability, take,
             span_first, span_sum, level, saved_first, saved_sum, merged_sum, v_a, v_d, rho,
-            span_turn, valid_subtree, log_switch, depth, acceptance_rate, slow, refit, terminal,
+            span_turn, valid_subtree, log_switch, depth, acceptance_rate, da_t, covariance_delta,
             logdensity, gradient,
         ):
             summary = _kernel_summary(phase, step_size, sampling_divergences, draw_index, position)
@@ -2192,6 +2839,30 @@ def bind(**bindings):
             from jax.typing import ArrayLike
 
 
+            def _rk_check(valid: ArrayLike, message: str) -> None:
+                # ReactiveKernels._runtime_check: raises when the program runs on values
+                # that fail the check.
+                def check(v):
+                    import numpy as np
+                    if not np.all(v):
+                        raise ValueError(message)
+                # A plate checks all active lanes together. Re-entering checked
+                # batches outer vmap axes too; an empty axis executes no checks.
+                @jax.custom_batching.custom_vmap
+                def checked(v):
+                    # Keep a successful check on the device, including inside scans.
+                    jax.lax.cond(jnp.all(v), lambda: None, lambda: jax.debug.callback(check, v))
+                    return ()
+                @checked.def_vmap
+                def checked_batch(axis_size, in_batched, v):
+                    if axis_size:
+                        checked(jnp.all(v))
+                    return (), ()
+                # Indexed reads may batch this call: every lane shares its failure guard.
+                checked_batch._rk_checks_all_lanes = True
+                checked(valid)
+
+
             def _summarize(phase: ArrayLike, step_size: ArrayLike, divergences: ArrayLike, count: ArrayLike, estimate: ArrayLike) -> jax.Array:
                 """Compute `_summarize` from its authored source."""
                 keeps = 0.0
@@ -2211,6 +2882,8 @@ def bind(**bindings):
                     fraction_2 = jnp.asarray(divergences, dtype=jnp.float32) / jnp.asarray(count, dtype=jnp.float32)
                     return (None, jnp.asarray(fraction_2, dtype=jnp.float32))
                 branch_4 = jax.lax.cond(count > 0, then_arm_4, lambda: (None, jnp.asarray(fraction, dtype=jnp.float32)))
+                if not ((1) >= 1 and (1) <= estimate.shape[0]): _rk_check(((1 >= 1) & (1 <= estimate.shape[0])), "BoundsError: index outside array axis 1")
+                if not ((2) >= 1 and (2) <= estimate.shape[0]): _rk_check(((2 >= 1) & (2 <= estimate.shape[0])), "BoundsError: index outside array axis 1")
                 return jnp.stack([jnp.asarray(phase, dtype=jnp.float32), step_size, branch_4[1], estimate[0], estimate[1], branch_3[1]])
 
 
@@ -2288,7 +2961,9 @@ def bind(**bindings):
             active = tuple_[1]
             def loop_body(c, carry):
                 (active_2, admitted_2, result_2) = carry
+                if not ((1) >= 1 and (1) <= summaries.shape[1]): _rk_check(((1 >= 1) & (1 <= summaries.shape[1])), "BoundsError: index outside array axis 2")
                 def then_arm():
+                    if not (result_2.shape[0] == 0 or ((1) >= 1 and (summaries.shape[0]) <= result_2.shape[0])): _rk_check(jnp.logical_or((result_2.shape[0] == 0 or ((c >= 1) & (c <= result_2.shape[0]))), jnp.logical_not(summaries[c - 1, 0] == 4)), "BoundsError: index outside array axis 1")
                     result_3 = (result_2.at[c - 1, 0].set(np.float32(np.asarray(2, dtype=np.float32))) if result_2.size != 0 else _rk_empty_access(result_2, jnp.logical_not(summaries[c - 1, 0] == 4), "BoundsError: attempt to access an empty axis of Matrix{Float32}"))
                     admitted_3 = admitted_2 + 1
                     return (None, jnp.asarray(active_2, dtype=jnp.bool_), jnp.asarray(admitted_3, dtype=int), result_3)
@@ -2320,6 +2995,8 @@ def bind(**bindings):
 
     def _build_kernel_share():
         """Generated by ReactiveKernels.jax_source; do not edit."""
+        import numpy as np
+        import scipy.special as ssp
         from typing import Any
 
         import jax
@@ -2327,6 +3004,30 @@ def bind(**bindings):
         import jax.scipy.linalg
         import jax.scipy.special as jsp
         from jax.typing import ArrayLike
+
+
+        def _rk_check(valid: ArrayLike, message: str) -> None:
+            # ReactiveKernels._runtime_check: raises when the program runs on values
+            # that fail the check.
+            def check(v):
+                import numpy as np
+                if not np.all(v):
+                    raise ValueError(message)
+            # A plate checks all active lanes together. Re-entering checked
+            # batches outer vmap axes too; an empty axis executes no checks.
+            @jax.custom_batching.custom_vmap
+            def checked(v):
+                # Keep a successful check on the device, including inside scans.
+                jax.lax.cond(jnp.all(v), lambda: None, lambda: jax.debug.callback(check, v))
+                return ()
+            @checked.def_vmap
+            def checked_batch(axis_size, in_batched, v):
+                if axis_size:
+                    checked(jnp.all(v))
+                return (), ()
+            # Indexed reads may batch this call: every lane shares its failure guard.
+            checked_batch._rk_checks_all_lanes = True
+            checked(valid)
 
 
         def _shared_tuning(steps: ArrayLike, metrics: ArrayLike, draws: ArrayLike) -> tuple:
@@ -2346,6 +3047,9 @@ def bind(**bindings):
                     loop_carry = jax.lax.fori_loop(1, metrics.shape[0] + 1, loop_body_3, carry_init) if 1 <= metrics.shape[0] else carry_init
                     def loop_body_4(c_2, carry_4):
                         (shared_metrics_4,) = carry_4
+                        if not ((1) >= 1 and (metrics.shape[0]) <= shared_metrics_4.shape[0]): _rk_check(((c_2 >= 1) & (c_2 <= shared_metrics_4.shape[0])), "BoundsError: index outside array axis 1")
+                        if not ((1) >= 1 and (metrics.shape[1]) <= shared_metrics_4.shape[1]): _rk_check(((i >= 1) & (i <= shared_metrics_4.shape[1])), "BoundsError: index outside array axis 2")
+                        if not ((1) >= 1 and (metrics.shape[2]) <= shared_metrics_4.shape[2]): _rk_check(((j >= 1) & (j <= shared_metrics_4.shape[2])), "BoundsError: index outside array axis 3")
                         shared_metrics_5 = shared_metrics_4.at[c_2 - 1, i - 1, j - 1].set(loop_carry[0] / metrics.shape[0])
                         return (shared_metrics_5,)
                     carry_init_2 = (shared_metrics_3,)
@@ -2394,12 +3098,12 @@ def bind(**bindings):
         updated[22] = _like(result[4], values[22])
         updated[11] = _like(result[5], values[11])
         updated[4] = _like(result[6], values[4])
-        updated[126] = _like(result[7], values[126])
-        updated[127] = _like(result[8], values[127])
+        updated[125] = _like(result[7], values[125])
+        updated[126] = _like(result[8], values[126])
         return tuple(updated), valid
 
-    QUANTITIES = ["key", "chain_key", "sampling_key", "control", "position", "step_size", "initial_step", "average_step", "inverse_mass", "identity_matrix", "momentum_factor", "metric_changed", "unit_mass", "model_position", "model_density", "model_gradient", "max_depth", "divergence_threshold", "checkpoint_first", "checkpoint_sum", "phase", "ready", "in_transition", "segment_evaluations", "segment_length", "warmup", "warmup_index", "window_index", "window_stop", "samples", "center", "m2", "target_acceptance", "da_mu", "da_m", "da_hbar", "da_log_step", "da_log_step_bar", "n_draws", "evaluations", "warmup_depths", "sampling_depths", "restarts", "gate_restarts", "warmup_divergences", "sampling_divergences", "draw_index", "draws", "log_densities", "zero_jacobian", "trace_prefix", "trace_divergent", "trace_count", "trace_epoch", "trace_start", "trace_transition_start", "transitions", "sample_moments", "density_sum", "mass_prefix", "mass_prefix_count", "verdict", "momentum", "energy0", "forward", "num_doublings", "diverged", "turning", "leaf_index", "subtree_size", "bits", "#call_91_1", "#call_92_1", "noise", "tree_key", "momentum0", "left_position", "left_momentum", "left_logdensity", "left_gradient", "right_position", "right_momentum", "right_logdensity", "right_gradient", "proposal_position", "proposal_momentum", "proposal_logdensity", "proposal_gradient", "proposal_energy", "momentum_sum", "weight", "sum_log_accept", "n_states", "valid_depth", "subtree_key", "choice_key", "old_near", "old_far", "sub_position", "sub_momentum", "sub_logdensity", "sub_gradient", "sub_energy", "first_momentum", "sub_weight", "sub_accept", "sub_sum", "probability", "take", "span_first", "span_sum", "level", "saved_first", "saved_sum", "merged_sum", "v_a", "v_d", "rho", "span_turn", "valid_subtree", "log_switch", "depth", "acceptance_rate", "slow", "refit", "terminal", "logdensity", "gradient", "summary"]
-    _CARRIED = 128
+    QUANTITIES = ["key", "chain_key", "sampling_key", "control", "position", "step_size", "initial_step", "average_step", "inverse_mass", "identity_matrix", "momentum_factor", "metric_changed", "unit_mass", "model_position", "model_density", "model_gradient", "max_depth", "divergence_threshold", "checkpoint_first", "checkpoint_sum", "phase", "ready", "in_transition", "segment_evaluations", "segment_length", "warmup", "warmup_index", "window_index", "window_stop", "samples", "center", "m2", "target_acceptance", "da_mu", "da_m", "da_hbar", "da_log_step", "da_log_step_bar", "n_draws", "evaluations", "warmup_depths", "sampling_depths", "restarts", "gate_restarts", "warmup_divergences", "sampling_divergences", "draw_index", "draws", "log_densities", "zero_jacobian", "trace_prefix", "trace_divergent", "trace_count", "trace_epoch", "trace_start", "trace_transition_start", "transitions", "sample_moments", "density_sum", "mass_prefix", "mass_prefix_count", "verdict", "momentum", "energy0", "forward", "num_doublings", "diverged", "turning", "leaf_index", "subtree_size", "bits", "#call_104_1", "#call_105_1", "noise", "tree_key", "momentum0", "left_position", "left_momentum", "left_logdensity", "left_gradient", "right_position", "right_momentum", "right_logdensity", "right_gradient", "proposal_position", "proposal_momentum", "proposal_logdensity", "proposal_gradient", "proposal_energy", "momentum_sum", "weight", "sum_log_accept", "n_states", "valid_depth", "subtree_key", "choice_key", "old_near", "old_far", "sub_position", "sub_momentum", "sub_logdensity", "sub_gradient", "sub_energy", "first_momentum", "sub_weight", "sub_accept", "sub_sum", "probability", "take", "span_first", "span_sum", "level", "saved_first", "saved_sum", "merged_sum", "v_a", "v_d", "rho", "span_turn", "valid_subtree", "log_switch", "depth", "acceptance_rate", "da_t", "covariance_delta", "logdensity", "gradient", "summary"]
+    _CARRIED = 127
     PHASES = ["warming", "terminal", "sampling", "completed", "exhausted"]
     STATUSES = ["running", "awaiting_reference", "admitted", "stuck_divergence", "stuck_stepsize", "stuck_low_mass", "unconverged", "unfinished"]
 
