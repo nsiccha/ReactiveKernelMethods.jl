@@ -31,9 +31,12 @@ include("claims_fixtures.jl")
 
 const DIMENSIONS = (2, 5)
 
-# Bytes one warm call allocates today, by case. Measured on Julia 1.10.
-# A step with fresh draws makes the arrays it draws. The rounds that adapt the
-# centring allocate in the leaf score, some kB for every evaluation.
+# Bytes one warm call allocates today, by case. Measured on Julia 1.10.12 with
+# ReactiveKernels 0.2.242 (22 December 2026). The NUTS segment allocates
+# nothing in all eight cases and has no entry, and neither has a Metropolis or
+# HMC step whose draws are given. A step with fresh draws makes the arrays it
+# draws. The rounds that adapt the centring allocate in the leaf score, some kB
+# for every evaluation. A window's number is the sum over its rounds.
 const KNOWN_ALLOCATIONS = Dict{String,Int}(
     "metropolis, d=2, step with fresh draws" => 80,
     "metropolis, d=5, step with fresh draws" => 96,
@@ -54,10 +57,16 @@ const KNOWN_ALLOCATIONS = Dict{String,Int}(
 )
 
 # Cases `prepare_julia` cannot compile today, or whose prepared method throws.
+# None: every case prepares and runs.
 const KNOWN_UNPREPARED = Set{String}()
 
 # Quantities each emitter passes on whole today, by sampler, at the first of
 # `DIMENSIONS`: `julia` while preparing, `jax` while emitting the module.
+# A name that starts with `#` is a local of an update method and carries the
+# position of its instruction, so it changes when the method's text moves it.
+# `jax_source` refuses the segment's program: it asks for the type of the
+# input `variates`. The package's JAX form of a segment is one ReactiveKernels
+# kernel, `nuts_segment_kernel`, which this emitter does not write.
 const EMITTER_FALLBACKS = Dict{String,Any}(
     "metropolis" => (;
         julia = Symbol[],

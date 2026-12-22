@@ -35,7 +35,12 @@ cell yet: the row or the column needs a variable that was not set.
 
 The targets: Metropolis, HMC, the replica exchange pair and NUTS take theirs
 as ReactiveKernels kernels, so every form can contain it. NUTS takes its
-variates as an input, so that Julia and JAX run the same transition.
+variates as an input, so that Julia and JAX run the same transition. Julia,
+C++ and the one kernel read them with graph kernels
+(`nuts_randomness(:injected_graph)`). JAX reads them with the package's Python
+functions (`:injected`) and takes the target kernel with its input types
+declared: `jax_source` refuses a kernel input whose type is not declared, the
+graph kernels' `key` included.
 Riemannian HMC and the SVI iteration call Julia functions, bound again in JAX.
 The warm-up's target is a Julia function, given as a ReactiveKernels kernel to
 C++ and to the one kernel; its random draws stay Julia functions. It is a
@@ -48,18 +53,16 @@ and the computed values the package asks to be carried. One round is one step.
 | HMC | matches | generated | matches | generated | built | no entry | matches | no entry |
 | Riemannian HMC | matches | generated | matches | refused [1] | refused [1] | no entry | matches | no entry |
 | replica exchange pair | matches | generated | matches | generated | built | no entry | matches | no entry |
-| NUTS | matches | refused [2] | no source | generated | built | no entry | no source | matches |
-| WarmupHMC warm-up | matches | generated | not tried [3] | refused [4] | refused [4] | matches | not tried [3] | no entry |
-| SVI iteration | matches | generated | matches | refused [5] | refused [5] | no entry | matches | no entry |
+| NUTS | matches | generated | matches | generated | built | no entry | matches | matches |
+| WarmupHMC warm-up | matches | generated | not tried [2] | refused [3] | refused [3] | matches | not tried [2] | no entry |
+| SVI iteration | matches | generated | matches | refused [4] | refused [4] | no entry | matches | no entry |
 
 ## Notes
 
 [1] ArgumentError: resolved_kernel needs an RK graph binding for metric_and_jacobian; native/JAX callables cannot be emitted
 
-[2] ArgumentError: jax_source: the HAVE value `key` has type `Any`; pass a concrete type with `types`
+[2] this file does not run a quorum module in JAX
 
-[3] this file does not run a quorum module in JAX
+[3] ArgumentError: resolved_kernel needs an RK graph binding for transition_key; native/JAX callables cannot be emitted
 
-[4] ArgumentError: resolved_kernel needs an RK graph binding for transition_key; native/JAX callables cannot be emitted
-
-[5] ArgumentError: resolved_kernel needs an RK graph binding for global_term; native/JAX callables cannot be emitted
+[4] ArgumentError: resolved_kernel needs an RK graph binding for global_term; native/JAX callables cannot be emitted
