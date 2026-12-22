@@ -593,11 +593,22 @@ function _lower_loop!(s, out, x, outer)
             return _FALLS
         end
     end
-    # Everything up to the last statement that can leave the loop is part of
-    # its test, which runs before every iteration and once more on the way out.
-    # What remains then runs only when the loop continues.
     loop = _SyntaxLoop(_fresh!(s, :more), _fresh!(s, :skip))
     split = findlast(_leaves, statements)
+    # A counted loop that can end only with the last statement of an iteration
+    # knows at the start of each one whether another follows, unless it is left.
+    # The body then stands in the loop itself, not under a condition: JAX copies
+    # all that a condition reads once per chain, also data that chains share.
+    if x.head === :for && all(s -> s isa LineNumberNode, statements[split+1:end])
+        push!(out, Expr(:(=), loop.more, condition))
+        round = Any[first(begins), Expr(:(=), loop.more, condition), Expr(:(=), loop.skip, false)]
+        _lower_statements!(s, round, vcat(begins[2:end], statements), loop)
+        push!(out, Expr(:while, loop.more, _block(round)))
+        return _after_loop!(s, out, outer, returns)
+    end
+    # Otherwise everything up to the last statement that can leave the loop is
+    # part of its test, which runs before every iteration and once more on the
+    # way out. What remains then runs only when the loop continues.
     test = Any[]
     push!(test, Expr(:(=), loop.more, _lift!(s, test, condition)))
     head_body = Any[Expr(:(=), loop.skip, false)]
@@ -610,8 +621,11 @@ function _lower_loop!(s, out, x, outer)
         tail = Any[Expr(:if, Expr(:call, :!, loop.skip), _block(tail))]
     end
     push!(out, Expr(:kr_while, _block(test), loop.more, _block(tail)))
+    _after_loop!(s, out, outer, returns)
+end
+# Hand a `return` on to the loop around this one.
+function _after_loop!(s, out, outer, returns)
     returns || return _FALLS
-    # Hand a `return` on to the loop around this one.
     isnothing(outer) || push!(out, Expr(:if, _returned!(s),
         _block((Expr(:(=), outer.more, false), Expr(:(=), outer.skip, true)))))
     _Exits(true, true, true)

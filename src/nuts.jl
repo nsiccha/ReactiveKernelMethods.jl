@@ -128,9 +128,9 @@
     end
 end
 
-# `nuts` reads of the phase point z only its position, momentum, gradient,
-# energy, log density and the constant metric `z.inverse_mass`, with which the
-# momentum at an end of a run gives the velocity there. The draw of a new
+# `nuts` reads of the phase point z only its position, momentum, velocity,
+# gradient, energy, log density and the constant metric `z.inverse_mass`, with
+# which the momentum at an end of a run gives the velocity there. The draw of a new
 # momentum also depends on the metric: it is `refresh!`, which stands beside
 # the phase point (`euclidean_refresh`).
 @kernel nuts(z, step_size, max_depth, divergence_threshold) = begin
@@ -139,6 +139,10 @@ end
     span() = (; first=z.momentum, last=z.momentum, rho=z.momentum)
     reversed(a) = (; first=a.last, last=a.first, a.rho)
 
+    # A run with the velocities at its ends, which a join needs. A run that
+    # waits is kept without them.
+    moving(a) = (; a.first, a.last, a.rho, v_first=velocity_of(a.first), v_last=velocity_of(a.last))
+    kept(a) = (; a.first, a.last, a.rho)
     velocity_of(p) = kinetic_velocity(z.inverse_mass, p)
 
     # Does a run whose momenta sum to rho move against the velocity u or v at
@@ -156,11 +160,9 @@ end
     # run together with the nearest state of the other.
     join(a, b) = begin
         rho = a.rho .+ b.rho
-        a_first, a_last = velocity_of(a.first), velocity_of(a.last)
-        b_first, b_last = velocity_of(b.first), velocity_of(b.last)
-        uturn = turns(a_first, b_last, rho) | turns(a_first, b_first, a.rho .+ b.first) |
-            turns(a_last, b_last, a.last .+ b.rho)
-        joined = (; a.first, b.last, rho)
+        uturn = turns(a.v_first, b.v_last, rho) | turns(a.v_first, b.v_first, a.rho .+ b.first) |
+            turns(a.v_last, b.v_last, a.last .+ b.rho)
+        joined = (; a.first, b.last, rho, a.v_first, b.v_last)
         return joined, uturn
     end
 
@@ -204,14 +206,14 @@ end
     # pass over the waiting subtrees without a change elsewhere. The sum of the
     # momenta goes from height to height, in this order of addition.
     join_pending!(leaf) = begin
-        tree = span()
+        tree = (; first=z.momentum, last=z.momentum, rho=z.momentum, v_first=z.velocity, v_last=z.velocity)
         height = 0
         while isodd(leaf >> height) & !turning
             waiting = pending[height + 1]
-            tree, turning = join(waiting, tree)
+            tree, turning = join(moving(waiting), tree)
             height += 1
         end
-        pending[height + 1] = tree
+        pending[height + 1] = kept(tree)
     end
 
     # A trajectory of the one state z.
@@ -249,12 +251,13 @@ end
             num_joined += 1
             half = pending[num_doublings + 1]
             if forward
-                path, turning = join(path, half)
+                joined, turning = join(moving(path), moving(half))
+                path = kept(joined)
                 copy!(right, z)
             else
                 # Seen from its left end, the trajectory runs the other way.
-                path, turning = join(reversed(path), half)
-                path = reversed(path)
+                joined, turning = join(moving(reversed(path)), moving(half))
+                path = reversed(joined)
                 copy!(left, z)
             end
         end

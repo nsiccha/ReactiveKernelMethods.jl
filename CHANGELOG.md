@@ -20,8 +20,8 @@ this file. An entry that breaks something a dependant relies on says
   Julia, C++ and JAX, with the two exceptions below: a module that records
   every leaf, and a log density of `+Inf`.
 - The text for the DynamicHMC rule reads of its phase point only the position,
-  momentum, gradient, energy, log density and metric. The metric is constant
-  during a transition. The draw of a new momentum stands beside the phase point
+  momentum, velocity, gradient, energy, log density and metric. The metric is
+  constant during a transition. The draw of a new momentum stands beside the phase point
   as `refresh!`. The states `nuts_trajectory`, `nuts`, `blackjax_nuts` and
   `euclidean_refresh` are not exported.
 - A JAX module that records every leaf (`record_leaves=true`) can differ from

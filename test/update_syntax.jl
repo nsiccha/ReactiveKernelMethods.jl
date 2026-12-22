@@ -71,6 +71,20 @@ end
             a > 3 && break
         end
     end
+    stop_between!() = begin
+        for i in 1:n
+            a += i
+            a > 4 && break
+            a += 10
+        end
+    end
+    skip_and_stop!() = begin
+        for i in 1:n
+            isodd(i) && continue
+            a += i
+            a > 5 && break
+        end
+    end
     skip!() = begin
         for i in 1:n
             isodd(i) && continue
@@ -488,6 +502,10 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         "early_return_taken" => (owned(S.flow, :leave!, (; flow..., go=false), (:a,)), (0.0,), 0),
         "break" => (owned(S.flow, :stop!, flow, (:a,)), (4.0,), 0),
         "break_unused" => (owned(S.flow, :stop!, (; flow..., n=2), (:a,)), (2.0,), 0),
+        "break_no_round" => (owned(S.flow, :stop!, (; flow..., n=0), (:a,)), (0.0,), 0),
+        "break_between" => (owned(S.flow, :stop_between!, flow, (:a,)), (13.0,), 0),
+        "break_between_at_once" => (owned(S.flow, :stop_between!, (; flow..., a=4.0), (:a,)), (5.0,), 0),
+        "continue_and_break" => (owned(S.flow, :skip_and_stop!, (; flow..., n=9), (:a,)), (6.0,), 0),
         "continue" => (owned(S.flow, :skip!, (; flow..., n=5), (:a,)), (6.0,), 0),
         "return_in_loop" => (owned(S.flow, :leave_loop!, flow, (:a,)), (6.0,), 0),
         "return_after_loop" => (owned(S.flow, :leave_loop!, (; flow..., n=2), (:a,)), (-3.0,), 0),
@@ -576,6 +594,8 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
                 println(io, ")")
             end
             @test success(pipeline(`$python $(joinpath(@__DIR__, "update_syntax.py")) $dir`; stdout, stderr))
+            # A loop whose last statement may leave it does its work in the loop itself.
+            @test !occursin("when_more", read(joinpath(dir, "case_break.py"), String))
         end
     end
 end
