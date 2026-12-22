@@ -177,6 +177,46 @@ function _julia_math_terms(p,@nospecialize(k),xs,env,temporaries,used)
     terms
 end
 
+# One step of RK's native program: `__cache_apply__(cache, operation, arguments...)`
+# computes the operation into a buffer of its own.
+function _julia_math_step(p,@nospecialize(k),operands,env,temporaries,used)
+    length(operands) >= 3 || return nothing
+    cache, table, arguments... = operands
+    Meta.isexpr(cache,:ref,2) && cache.args[1] === :__caches__ || return nothing
+    operation = _julia_math_function(table,k)
+    if operation isa ReactiveKernels._MaterializeStep
+        length(arguments) == 1 || return nothing
+        return _julia_math_materialized(_julia_math_term(p,k,only(arguments),env,temporaries,used))
+    elseif operation isa ReactiveKernels._MatMulStep
+        length(arguments) == 2 || return nothing
+        a, b = _julia_math_terms(p,k,arguments,env,temporaries,used)
+        !isnothing(a) && !isnothing(b) && a.kind === :array && b.kind === :array || return nothing
+        length(a.axes) == 2 && length(b.axes) in (1, 2) && a.axes[2] == b.axes[1] || return nothing
+        a.element === b.element && a.element <: Union{Float32,Float64} || return nothing
+        out_ax = length(b.axes) == 1 ? (a.axes[1],) : (a.axes[1], b.axes[2])
+        return _JuliaMathTerm((a.expression, b.expression), a.element, out_ax, :matmul)
+    elseif operation isa ReactiveKernels._GatherStep
+        length(arguments) >= 2 || return nothing
+        a = _julia_math_term(p,k,first(arguments),env,temporaries,used)
+        idx = _julia_math_term(p,k,last(arguments),env,temporaries,used)
+        !isnothing(a) && !isnothing(idx) && a.kind === :array && idx.kind === :array || return nothing
+        length(arguments) == length(a.axes) + 1 && length(idx.axes) == 1 && idx.element <: Integer || return nothing
+        all(c -> _julia_is_colon(c, k), arguments[2:end-1]) || return nothing
+        out_ax = (Base.front(a.axes)..., idx.axes[1])
+        return _JuliaMathTerm((a.expression, idx.expression), a.element, out_ax, :gather_last)
+    elseif operation isa Function
+        # Undotted array arithmetic has one buffer per call: `q + dt * p` adds
+        # the buffered `dt * p` to `q`.
+        args = _julia_math_terms(p,k,arguments,env,temporaries,used)
+        return _julia_math_materialized(_julia_math_fused(p,operation,args,false))
+    end
+    nothing
+end
+
+_julia_math_materialized(::Nothing) = nothing
+_julia_math_materialized(term::_JuliaMathTerm) = term.kind === :broadcast ?
+    _JuliaMathTerm(term.expression,term.element,term.axes,:materialize,term.fallible_broadcast) : nothing
+
 function _julia_math_term(p,@nospecialize(k),@nospecialize(x),env,temporaries,used)
     x isa _JuliaReal && return _julia_math_input(x,x)
     x isa QuoteNode && x.value isa Symbol && return _JuliaMathTerm(x.value,Symbol,nothing,:symbol)
@@ -244,45 +284,7 @@ function _julia_math_term(p,@nospecialize(k),@nospecialize(x),env,temporaries,us
     end
     Meta.isexpr(x,:call) || return nothing
     op, operands... = x.args
-    if op === :__cache_apply__
-        if length(operands) == 3
-            cache, table, value = operands
-            Meta.isexpr(cache,:ref,2) && cache.args[1] === :__caches__ || return nothing
-            marker = _julia_math_function(table,k)
-            marker isa ReactiveKernels._MaterializeStep || return nothing
-            term = _julia_math_term(p,k,value,env,temporaries,used)
-            !isnothing(term) && term.kind === :broadcast || return nothing
-            return _JuliaMathTerm(term.expression,term.element,term.axes,:materialize,term.fallible_broadcast)
-        elseif length(operands) == 4
-            cache, table, lhs, rhs = operands
-            Meta.isexpr(cache,:ref,2) && cache.args[1] === :__caches__ || return nothing
-            marker = _julia_math_function(table,k)
-            marker isa ReactiveKernels._MatMulStep || return nothing
-            a = _julia_math_term(p,k,lhs,env,temporaries,used)
-            b = _julia_math_term(p,k,rhs,env,temporaries,used)
-            !isnothing(a) && !isnothing(b) && a.kind === :array && b.kind === :array || return nothing
-            length(a.axes) == 2 && length(b.axes) in (1, 2) && a.axes[2] == b.axes[1] || return nothing
-            a.element === b.element && a.element <: Union{Float32,Float64} || return nothing
-            out_ax = length(b.axes) == 1 ? (a.axes[1],) : (a.axes[1], b.axes[2])
-            return _JuliaMathTerm((a.expression, b.expression), a.element, out_ax, :matmul)
-        elseif length(operands) >= 4
-            cache, table, src_arg = operands[1], operands[2], operands[3]
-            Meta.isexpr(cache,:ref,2) && cache.args[1] === :__caches__ || return nothing
-            marker = _julia_math_function(table,k)
-            marker isa ReactiveKernels._GatherStep || return nothing
-            a = _julia_math_term(p,k,src_arg,env,temporaries,used)
-            idx = _julia_math_term(p,k,operands[end],env,temporaries,used)
-            !isnothing(a) && !isnothing(idx) && a.kind === :array && idx.kind === :array || return nothing
-            nd = length(a.axes)
-            nd >= 1 && length(operands) == nd + 3 && length(idx.axes) == 1 && idx.element <: Integer || return nothing
-            for c in operands[4:end-1]
-                _julia_is_colon(c, k) || return nothing
-            end
-            out_ax = (Base.front(a.axes)..., idx.axes[1])
-            return _JuliaMathTerm((a.expression, idx.expression), a.element, out_ax, :gather_last)
-        end
-        return nothing
-    end
+    op === :__cache_apply__ && return _julia_math_step(p,k,operands,env,temporaries,used)
     f = _julia_math_function(op,k)
     broadcasted = f === Base.Broadcast.broadcasted
     if broadcasted
@@ -307,9 +309,16 @@ function _julia_math_term(p,@nospecialize(k),@nospecialize(x),env,temporaries,us
     end
     f isa Function || return nothing
     args = _julia_math_terms(p,k,operands,env,temporaries,used)
-    # A materialized intermediate belongs to the RK workspace. Leaving this
-    # cut intact avoids allocating it or changing its evaluation schedule.
-    any(a -> !isnothing(a) && a.kind in (:materialize, :matmul, :gather_last),args) && return nothing
+    _julia_math_fused(p,f,args,broadcasted)
+end
+
+# An operation on terms, some of which RK buffers. Arithmetic over equal axes
+# reads each cell of a buffered broadcast once, at the cell's own index, so one
+# loop computes both. Any other buffer belongs to the RK workspace: leaving that
+# cut intact avoids allocating it or changing its evaluation schedule.
+function _julia_math_fused(p,@nospecialize(f),args,broadcasted)
+    held = f in (+, -, *, /) ? (:matmul, :gather_last) : (:materialize, :matmul, :gather_last)
+    any(a -> !isnothing(a) && a.kind in held,args) && return nothing
     _julia_math_operation(p,f,args,broadcasted)
 end
 

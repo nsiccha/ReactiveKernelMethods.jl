@@ -17,6 +17,9 @@ this file. An entry that breaks something a dependant relies on says
   turned on JAX's 64-bit mode for the whole process.
 - A `Float32` module with an integer cache placeholder no longer turns on
   JAX's 64-bit mode. The integer takes the width JAX is set to.
+- Native Julia methods again compute undotted array arithmetic such as
+  `q + dt * p` in one loop. ReactiveKernels 0.2 gives each of its steps a
+  buffer, which kept such an equation out of the emitted driver.
 - `WarmupHMCBundle` refuses an export whose `dtype` is neither `float32` nor
   `float64`, as `ExportBundle` does.
 - `brm_centering_kernels` and `examples/brm_export.jl` no longer carry
