@@ -1,12 +1,13 @@
 """
-    jax_nuts_source(method)
+    jax_nuts_source(method; runtime_checks = :raise)
 
 Emit a cached NUTS transition and a Python `pack_inputs` function for it.
 Call `rkm_nuts.bind_nuts(module, value_and_gradient=..., max_depth=...)`
 to bind a joint target and get a JIT-compatible step. The position dimension
 and static depth determine the workspace shape when JAX traces that step.
+`runtime_checks` is `:raise` or `:checkify` (see `jax_source(::ResolvedMethod)`).
 """
-function jax_nuts_source(method::MethodSpec)
+function jax_nuts_source(method::MethodSpec; runtime_checks=:raise)
     graph = method.graph
     valid = nuts_inputs(method)
     program = resolve_method(method; valid, outputs=nuts_outputs(method))
@@ -22,7 +23,7 @@ function jax_nuts_source(method::MethodSpec)
     merge!(defaults, Dict(:tree_key => "key", :subtree_key => "subtree_key", :choice_key => "choice_key"))
 
     out = IOBuffer()
-    write(out, jax_source(program; float_type=T))
+    write(out, jax_source(program; float_type=T, runtime_checks))
     println(out, "\nimport jax.numpy as jnp")
     println(out, "TARGET_BINDING = ", target isa BlackBoxKernel ? repr(String(target.name)) : "None")
     println(out, "POSITION_DTYPE = jnp.", lowercase(string(T)))
