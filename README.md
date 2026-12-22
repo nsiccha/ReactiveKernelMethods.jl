@@ -431,8 +431,12 @@ grouped HSGP levels) it also carries the later cells centred on the cell,
 `h_k = s_k^c_k * g_k + sum over j > k of c_j * C[j,k] * g_j` with `C` the
 block's factor, so no other cell's control enters a cell's score. This is
 BRM's rule for a block. A frame with such a block brings this score as
-`score`: pass `score=k.score` to `warmuphmc_method`, as `export_brm_method`
-does.
+`score`, and a warm-up that adapts its centring takes the whole frame:
+`warmuphmc_method(; value_and_gradient, prototype, centering=k)`, with `k`
+what `centering_kernels` or `brm_centering_kernels` returns. A frame written
+by hand is a named tuple with `map`, `from_model`, `geometry` and `score`;
+one without `score` is refused. A prototype with fixed centring takes the
+frame's map only, `to_model=k.map`.
 
 ## BRM integration
 

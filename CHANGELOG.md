@@ -96,10 +96,20 @@ this file. An entry that breaks something a dependant relies on says
   Before, the score was `g_k * s_k^(c_k - t)`, which moves with the controls
   of the later cells centred on cell `k`.
   `centering_kernels` and `brm_centering_kernels` return the block's leaf
-  score as `score` (`nothing` where every block has one cell),
-  `warmuphmc_method` takes it as `score`, and `export_brm_method` passes it.
-  A caller that builds `warmuphmc_method` from these kernels by hand passes
-  `score=k.score`; without it every cell is scored as a block of one.
+  score as `score` (`nothing` where every block has one cell), and the
+  warm-up reads it from the frame (next entry).
+- **Breaking:** a warm-up that adapts its centring takes the centring frame as
+  one argument, `centering=k`, where `k` is what `centering_kernels` or
+  `brm_centering_kernels` returns. It replaces the keywords `to_model`,
+  `from_model`, `geometry` and `level` of such a warm-up, so that the frame's
+  leaf score cannot be left out. What to change:
+  - before: `warmuphmc_method(; value_and_gradient, prototype, to_model=k.map, from_model=k.from_model, geometry=k.geometry, level=k.level)`
+  - after: `warmuphmc_method(; value_and_gradient, prototype, centering=k)`
+
+  A prototype with fixed centring still takes `to_model=k.map`. A frame
+  written by hand is a named tuple with `map`, `from_model`, `geometry` and
+  `score`; write `score=nothing` if every block has one cell. An old keyword
+  is refused with a message that gives the new spelling.
 
 ## 0.1.86
 

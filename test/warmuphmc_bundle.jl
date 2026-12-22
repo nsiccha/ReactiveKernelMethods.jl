@@ -66,8 +66,7 @@ function write_one_cell_bundle(directory; control=0.0, float_type::Type{T}=Float
         native=NativeBinding((q, control) -> throw(ArgumentError("this export runs in JAX only"))))
     prototype = warmuphmc_prototype(T, 3; n_cells=1, control=T[control], centering=:adapt, indices=[1],
         settings...)
-    method = warmuphmc_method(; value_and_gradient=target, prototype, to_model=k.map,
-        from_model=k.from_model, geometry=k.geometry)
+    method = warmuphmc_method(; value_and_gradient=target, prototype, centering=k)
     write(joinpath(directory, "method.py"), jax_source(method, warmuphmc_carried(method)))
     write(joinpath(directory, "model.py"), ONE_CELL_MODEL)
     write(joinpath(directory, "centering.py"), jax_kernels((; map=k.map, inverse=k.from_model)))

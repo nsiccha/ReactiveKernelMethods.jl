@@ -98,11 +98,10 @@ function prepare_brm_warmuphmc(rk, problem, backend, rows, centering_options, ::
     control = collect(T, get(settings, :control, start))
     prototype = warmuphmc_prototype(T, d; n_cells, settings..., control,
         (adapt && n_cells > 0 ? (; indices=kernels.indices, n_states) : (;))...)
+    # A prototype that adapts its centring takes the whole frame; a fixed one its map.
     method = warmuphmc_method(; value_and_gradient, prototype,
-        to_model=n_cells == 0 ? nothing : kernels.map,
-        from_model=adapt ? kernels.from_model : nothing, geometry=adapt ? kernels.geometry : nothing,
-        score=adapt ? kernels.score : nothing,
-        level=adapt && n_states > 0 ? kernels.level : nothing)
+        to_model=adapt || n_cells == 0 ? nothing : kernels.map,
+        centering=adapt ? kernels : nothing)
     (; backend, problem, kernels=(; indices=n_cells == 0 ? Int[] : kernels.indices),
        map_kernels=kernels, native_kernels=native, method, prototype, rows, centering_options, target)
 end

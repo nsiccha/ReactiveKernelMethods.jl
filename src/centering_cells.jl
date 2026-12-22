@@ -403,11 +403,11 @@ weighted `terms` and the walk cells in `walks`.
 Returns `map(position, control) -> (model_position, log_jacobian)`,
 `to_model`, `log_jacobian`, `from_model`, `geometry(model_position) -> (location, log_scale)`,
 `score`, and the effect `indices` in control order. `score` is the leaf score
-of a frame in which a block has more than one cell, for
-`warmuphmc_method(; score)`: it scores a cell's candidates with the gradient
-with respect to the cell's innovation, which no other cell's control enters.
-It is `nothing` where every block has one cell, and the warm-up's own score is
-the right one. Kernels are invoked with
+of a frame in which a block has more than one cell: it scores a cell's
+candidates with the gradient with respect to the cell's innovation, which no
+other cell's control enters. It is `nothing` where every block has one cell,
+and the warm-up's own score is the right one. An adaptive warm-up takes the
+whole result, `warmuphmc_method(; centering=k)`. Kernels are invoked with
 `invoke_kernel`; their specs remain available for RK composition/emission.
 """
 function centering_kernels(plan; float_type::Type{T}=Float64) where {T<:AbstractFloat}
