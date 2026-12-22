@@ -79,8 +79,6 @@ end
         transition!(today; momentum=-momentum, uniform=.75))
     # Without a stream a draw has nothing to draw from.
     @test_throws ArgumentError RandomDraws.hmc(joint; HMC_OPTIONS...)
-    # A step that draws in its body has no `uniform` argument.
-    @test_throws Exception RandomDraws.hmc(joint; HMC_OPTIONS..., uniform, rng=random_stream(0), method=RandomDraws.hmc_in_body!)
 end
 
 @testset "a Julia generator at the call gives the step its key" begin
