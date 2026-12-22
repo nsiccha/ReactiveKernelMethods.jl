@@ -9,6 +9,185 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.90
+
+### Tests that pin what the package claims
+
+- No public name changes in this group. `test/claims_samplers.jl` measures the
+  warm allocations of the prepared, buffer-writing form (`prepare_julia`) of
+  the native samplers at dimensions 2 and 5: Metropolis, HMC with a diagonal
+  and a dense metric, Riemannian HMC, the NUTS segment under both rules with a
+  diagonal and a low-rank metric, and one WarmupHMC window. A case that
+  allocates is recorded with its bytes per warm call, its zero assertion is
+  `@test_broken`, and the test fails when the bytes grow. No other form of a
+  sampler is claimed to be allocation-free. Measured on Julia 1.10.12 with
+  ReactiveKernels 0.2.242:
+
+  | Prepared form | Bytes per warm call |
+  | --- | --- |
+  | NUTS segment of 4 transitions, all eight cases | 0 |
+  | Metropolis, a step on supplied variates | 64 |
+  | Metropolis, a step with fresh draws | 144 (d=2), 160 (d=5) |
+  | HMC, a step on supplied variates, either metric | 1,344 |
+  | HMC, a step with fresh draws | 2,304 to 2,592 |
+  | Riemannian HMC, an accepting step | 12,144 (d=2), 21,664 (d=5) |
+  | Riemannian HMC, a rejecting step | 816 (d=2), 1,184 (d=5) |
+  | Riemannian HMC, a step with fresh draws | 18,240 (d=2), 28,896 (d=5) |
+  | WarmupHMC, the 7 rounds of a chain's first window together | 320 (d=2), 384 (d=5) |
+
+  Every case prepares and runs.
+- The same file records, by sampler, which quantities the Julia and the JAX
+  emitter pass on whole instead of writing them as arithmetic, and fails when
+  a sampler adds one. The recorder is `src/emitter_fallbacks.jl`, used by
+  tests only; emitted text is unchanged. Recorded today:
+  - Metropolis and HMC: none in Julia. In JAX the accept flag, and for HMC
+    the target's value and gradient, which are a Julia function in this test.
+  - Riemannian HMC: 7 in Julia, 10 in JAX.
+  - NUTS segment: 7 in Julia with a diagonal metric, 12 or 14 with a low-rank
+    metric. `jax_source` refuses the segment's program, because it asks for
+    the type of the input `variates`; the package's JAX form of a segment is
+    one ReactiveKernels kernel, `nuts_segment_kernel`.
+  - One WarmupHMC round: 12 in Julia, 12 in JAX.
+- `test/claims_guards.jl` holds two guards read from the sources, each with
+  the exceptions of today recorded, and fails when a list grows:
+  - A module in `python/` that computes with JAX is generated or recorded,
+    with what it computes. Thirteen modules are recorded. The new
+    `python/rkm_checks.py` is one of them: it reduces the runtime checks to
+    one failed-or-not flag with `jnp.any` and `jnp.logical_or`. Its
+    `jax.experimental.checkify` names count as host names, like `jax.jit`
+    and `jax.vmap`: they return a function's checks as a value and compute
+    nothing.
+  - `src/` and `ext/` name 16 private ReactiveKernels bindings at 28 places
+    and read ReactiveKernels structs with a literal `getfield` at 17. A name
+    that starts with an underscore is private whatever docstring it has.
+- `test/sampler_forms.jl` tries nine samplers in eight forms on tiny problems
+  and compares the result with the table `generated/sampler_forms.md`: runs
+  and matches the reference, or refused with the error. A cell that changes
+  in either direction fails until the table is written again. Today:
+  - The prepared Julia form of all nine matches the interpreter, and all
+    nine have a JAX source.
+  - The JAX module runs and matches, alone and under `jax.vmap`, for
+    Metropolis, HMC, Riemannian HMC, the replica exchange pair, NUTS and the
+    SVI iteration. The file does not run the modules of the three quorum
+    methods (the WarmupHMC warm-up, adaptive centering, fixed shared).
+  - C++ source and the one ReactiveKernels kernel exist for Metropolis, HMC,
+    the replica exchange pair and NUTS. They are refused for the five whose
+    method calls an opaque function: Riemannian HMC's metric, the warm-up's
+    random draws, the two centering examples' sampler and the SVI terms.
+  - NUTS emits to JAX from the method that reads its variates with the
+    package's Python functions (`nuts_randomness(:injected)`) and a target
+    kernel with declared input types. `jax_source` refuses the method whose
+    variates are read by graph kernels (`:injected_graph`), which C++ takes.
+  - The SVI row needs `RKM_GPU_TESTS`, because BRM builds it; no GPU is
+    used. Without the variable the row keeps its recorded cells.
+- `benchmark/c_emission/README.md` names the two first-stage entries
+  PreWarmupHMC has, `first_start` and `first_step`. It had listed a third,
+  `first_points`, which no revision of PreWarmupHMC defines.
+
+### The printed form of a method and of its scheduled program, and a checker
+
+- `method_text(method)` prints a method, and `program_text(program)` prints the
+  scheduled program that `resolve_method` makes of it. The text reads like
+  pseudocode: the quantities with their equations, then every instruction,
+  with branches and loops indented under `then:`, `else:`, `test:` and
+  `body:`. The first line of each gives the number of instructions, and a
+  scheduled program also lists every kernel it calls with the number of
+  places that call it (`call sites: target() 3, energy 2`), so a program that
+  is much larger than its method shows in its first lines. `show` for
+  `text/plain` prints the same text for a `MethodSpec` and a
+  `ResolvedMethod`. Both functions also take a `SamplerTransition`. A local
+  of an update method is printed under its name in the source (`accepted`,
+  and `z0_energy` for `z0.energy`), as emitted code names it, and not under
+  its name in the graph (`#hmc!_13_accepted`). Two quantities that would
+  read alike keep their names in the graph, and `graph_names=true` prints
+  every quantity under that name.
+- `check_program(program)` follows every path through a scheduled program
+  without running a kernel. It returns the program, or raises a
+  `ProgramCheckError` that names the quantity, the place and the instruction
+  of each fault: a value read where it is not current, an output that is not
+  current at the end of every path, a write to an input listed in `readonly`,
+  a condition or a count tested before it is produced, a name the graph does
+  not have, a `reserve` that takes its layout from a quantity without a value,
+  and a cache flag that is true where its quantity is stale. With
+  `strict=true`, computing a quantity that is already current is a fault too.
+- `generated/samplers/methods` and `generated/samplers/programs` hold the
+  method and the scheduled program of every documented sampler example as
+  text, and the NUTS leaf step as `nuts_advance.txt`.
+  `examples/emit_samplers.jl` writes them and checks each program first, and
+  `test/sampler_programs.jl` compares them byte for byte. Known defect: with
+  `strict=true` the checker refuses twelve instructions of the Riemannian
+  sampler, which compute `metric_jacobian` or `dH_dq` where the value is
+  already current. The test records that number.
+- `docs/kernel_pages.jl` keeps an example's result only where the program
+  has one. The NUTS leaf step is only printed and has no result, and the
+  documentation could not be built with it.
+
+### ESS, R-hat and PSIS
+
+- New public API: bulk and tail effective sample size (ESS), rank-normalized
+  split R-hat and Pareto-smoothed importance sampling (PSIS), as ReactiveKernels
+  `@traceable` functions that run in Julia and emit to JAX, portable C++ and
+  WebAssembly. Nothing existing changes. Six names are exported:
+  - `coordinate_ess_rhat(V, m, n)`: bulk ESS, tail ESS and R-hat of one
+    coordinate of `m` chains of `n` draws; one chain alone is allowed.
+  - `worst_ess_rhat(draws, counted, n)`: the smallest bulk ESS, the smallest
+    tail ESS and the largest R-hat over the coordinates of saved draws, and
+    whether every value read is finite. `draws` is any `AbstractMatrix`,
+    `counted` marks the chains that count and `n` is a run-time number.
+  - `effective_sample_size(Z, m, n)` and `split_rhat(Z, m, n)`: the two
+    estimators the first two are built on, of the values as they are given.
+  - `psis_log_weights(lr, n)`: the smoothed, normalized log weights and the
+    Pareto shape.
+  - `kish_effective_size(lw, n)`: Kish's effective sample size of normalized
+    log weights.
+- The estimators are numpyro 0.22's `effective_sample_size` and
+  `split_gelman_rubin`, and arviz-stats 1.3's `psislw`. The ESS is taken on
+  unsplit chains: estimators that split each chain in two first (Stan's,
+  ArviZ's, MCMCDiagnosticTools' by default) give other numbers for the same
+  draws.
+- The functions come from PreWarmupHMC, at its commit `b5d14f1`, with their
+  arithmetic unchanged, so that it can use these instead of its own:
+
+  | PreWarmupHMC | ReactiveKernelMethods | Exported |
+  | --- | --- | --- |
+  | `online_coordinate_diagnostics` | `coordinate_ess_rhat` | yes |
+  | `online_ess_rhat` | `worst_ess_rhat` | yes |
+  | `online_chain_ess` | `effective_sample_size` | yes |
+  | `online_split_rhat` | `split_rhat` | yes |
+  | `online_psis` | `psis_log_weights` | yes |
+  | `online_kish` | `kish_effective_size` | yes |
+  | `online_sort_order` | `heap_sortperm` | no |
+  | `online_average_ranks` | `average_ranks` | no |
+  | `online_rank_scores` | `rank_normal_scores` | no |
+  | `online_normal_quantile` | `normal_quantile` | no |
+  | `online_linear_quantile` | `linear_quantile` | no |
+  | `online_chain_variances` | `chain_variances` | no |
+  | `online_mean_autocovariance` | `chain_autocovariance` | no |
+  | `online_autocovariances` | `chain_autocovariances` | no |
+  | `online_psis_tail` | `psis_tail_length` | no |
+  | `online_gpdfit` | `generalized_pareto_fit` | no |
+  | `online_daily_normalized` | `normalized_log_weights` | no |
+  | `online_ess_point` (kernel) | `ess_rhat_point` | no, and not public yet |
+
+  A name that is not exported is documented and reached as
+  `ReactiveKernelMethods.<name>`. The arguments keep their order and meaning.
+  The first argument of `worst_ess_rhat`, and the kernel's input of the same
+  name, is `draws` where PreWarmupHMC has `KS`; the kernel's outputs are
+  `ess_bulk`, `ess_tail`, `rhat` and `finite` as before. The kernel's public
+  name is decided with the method that wraps it.
+- The hand-written heap sort moved as it is, as `heap_sortperm`: traced JAX has
+  no stable `sortperm` yet. Tied values come in no particular order. Ranks,
+  quantiles, ESS and R-hat do not depend on that order; PSIS depends on it only
+  in which of several equal ratios receives which smoothed weight. The function
+  is replaced when ReactiveKernels translates a stable `sortperm` to JAX.
+- `test/diagnostics.jl` holds the functions to recorded outputs of numpyro
+  (nine cases, `test/diagnostics_reference.jl`) and arviz-stats (three cases,
+  `test/psis_reference.jl`), ESS and R-hat within 1e-9 and PSIS within 1e-12:
+  natively, and as the JAX, C++ and wasm32 programs ReactiveKernels 0.2.242
+  emits for `ess_rhat_point` and for a kernel around `psis_log_weights`.
+- `THIRD_PARTY_NOTICES.md` names PreWarmupHMC, NumPyro, arviz-stats, SciPy and
+  NumPy, with their licence texts in `LICENSES/`.
+
 ## 0.1.89
 
 - The completion quorum no longer leaves out a chain only because it mixes

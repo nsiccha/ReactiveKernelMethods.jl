@@ -1,0 +1,205 @@
+module ClaimsGuards
+
+# Two guards read from the sources. Each starts from the exceptions recorded
+# on the day it was written and fails when that list grows. An entry that no
+# longer applies is printed, not failed, so a branch that removes exceptions
+# passes; delete the entry when you see the line. A third guard, on what the
+# emitters pass on whole, is in `claims_samplers.jl`, which prepares the
+# samplers anyway.
+#
+# 1. `python/` holds host code. A module there that computes with JAX is
+#    either generated or on the recorded list.
+# 2. `src/` and `ext/` use ReactiveKernels through its exported and documented
+#    names, except for the recorded private names and field reads.
+using Test
+import ReactiveKernels
+import ReactiveKernelMethods as RKM
+include("claims_scan.jl")
+
+const ROOT = pkgdir(RKM)
+shrinks(what, entries) = isempty(entries) || println("claims_guards: ", what, " can shrink by ", entries)
+
+# --- 1. Numerics in python/ ---------------------------------------------------
+
+# JAX names that move, describe, batch or compile values computed elsewhere.
+# An entry ending in a period covers every name below it.
+const HOST_JAX = (
+    # configuration, devices and synchronization
+    "jax.__version__", "jax.config.", "jax.default_backend", "jax.default_device", "jax.devices",
+    "jax.device_put", "jax.device_get", "jax.block_until_ready", "jax.copy_to_host_async",
+    "jax.effects_barrier", "jax.debug.callback", "jax.enable_x64",
+    # types, shapes and errors
+    "jax.Array", "jax.ShapeDtypeStruct", "jax.eval_shape", "jax.dtypes.", "jax.errors.",
+    "jnp.float64", "jnp.int32", "jnp.int64", "jnp.int_", "jnp.bool_", "jnp.result_type",
+    # containers, and compiling or batching a function defined elsewhere
+    "jax.tree.", "jax.tree_util.", "jax.jit", "jax.vmap", "jnp.asarray", "jnp.stack",
+    # keys as stored data
+    "jax.random.key", "jax.random.key_data", "jax.random.key_impl", "jax.random.wrap_key_data",
+    # a function's runtime checks returned as a value: the function is defined elsewhere
+    "jax.experimental.checkify", "jax.experimental.checkify.",
+)
+
+# The modules of `python/` that compute with JAX today: what each computes,
+# and every JAX name outside `HOST_JAX` it uses.
+const PYTHON_NUMERICS = Dict(
+    "rkm_blackjax.py" => (computes="binds BlackJAX's NUTS step and window adaptation: splits the key per step " *
+            "and applies the tuning update at a window's end",
+        names=["jax.lax.cond", "jax.random.split"]),
+    "rkm_bundle.py" => (computes="differentiates an exported model's log density to give a method its " *
+            "value-and-gradient target",
+        names=["jax.value_and_grad"]),
+    "rkm_checks.py" => (computes="reduces the runtime checks an emitted program returns to one flag, failed in " *
+            "any lane or not, for the host to raise on; it computes nothing of a method",
+        names=["jnp.any", "jnp.logical_or"]),
+    "rkm_fits.py" => (computes="derives each chain's key by folding the seed, fit, chain and purpose into one key",
+        names=["jax.random.fold_in"]),
+    "rkm_lanes.py" => (computes="schedules chains on lanes: evaluates a refilled lane's start density and " *
+            "gradient, and merges lane states under masks and padded row indices",
+        names=["jax.value_and_grad", "jnp.arange", "jnp.where"]),
+    "rkm_nuts.py" => (computes="turns a scalar log density into a value-and-gradient target with one pullback",
+        names=["jax.lax.optimization_barrier", "jax.lax.platform_dependent", "jax.vjp", "jnp.ones_like"]),
+    "rkm_nuts_random.py" => (computes="draws a NUTS transition's variates: the momentum (for a dense metric " *
+            "through a Cholesky factor it caches between metric updates), doubling directions and proposal choices",
+        names=["jax.custom_batching.custom_vmap", "jax.lax.Precision.HIGHEST", "jax.lax.cond",
+            "jax.random.bernoulli", "jax.random.fold_in", "jax.random.normal", "jax.random.split",
+            "jax.scipy.linalg.cholesky", "jax.scipy.linalg.solve_triangular", "jnp.any", "jnp.broadcast_to",
+            "jnp.dot", "jnp.eye", "jnp.sqrt", "jnp.where"]),
+    "rkm_replica.py" => (computes="runs replica exchange: one HMC step per temperature on a fresh target " *
+            "evaluation, even-odd pair swaps with label and visit bookkeeping, and the cold chain's running moments",
+        names=["jax.lax.cond", "jax.lax.scan", "jax.random.fold_in", "jax.random.split", "jax.random.uniform",
+            "jax.value_and_grad", "jnp.arange", "jnp.isfinite", "jnp.minimum", "jnp.tile", "jnp.where",
+            "jnp.zeros", "jnp.zeros_like"]),
+    "rkm_state.py" => (computes="builds the first state of the adaptive-centring and fixed methods: zeros for " *
+            "every running statistic and trace",
+        names=["jnp.empty", "jnp.zeros", "jnp.zeros_like"]),
+    "rkm_svi.py" => (computes="BRM's SVI optimizer around the emitted kernels: centring transforms with their " *
+            "tangents, the carried density terms, Newton re-optimization of unit copies, the loading update " *
+            "and the optimizer's loop",
+        names=["jax.custom_jvp", "jax.lax.cond", "jax.lax.fori_loop", "jax.lax.map", "jax.lax.scan",
+            "jax.lax.while_loop", "jax.value_and_grad", "jnp.all", "jnp.any", "jnp.arange", "jnp.argmax",
+            "jnp.array", "jnp.atleast_1d", "jnp.concatenate", "jnp.dot", "jnp.empty", "jnp.full_like",
+            "jnp.isfinite", "jnp.isnan", "jnp.ix_", "jnp.linalg.cholesky", "jnp.log", "jnp.maximum",
+            "jnp.moveaxis", "jnp.pad", "jnp.reshape", "jnp.sum", "jnp.tril", "jnp.vdot", "jnp.where",
+            "jnp.zeros", "jnp.zeros_like"]),
+    "rkm_svi_fields.py" => (computes="Vecchia field conditionals for SVI: correlation matrices from an emitted " *
+            "kernel, one solve per active geometry, whitening, and the pullback to the length scales",
+        names=["jax.jacfwd", "jax.lax.cond", "jax.lax.map", "jax.lax.scan", "jnp.all", "jnp.append",
+            "jnp.arange", "jnp.array", "jnp.concatenate", "jnp.diag", "jnp.dot", "jnp.empty", "jnp.eye",
+            "jnp.isfinite", "jnp.log", "jnp.max", "jnp.maximum", "jnp.moveaxis", "jnp.searchsorted",
+            "jnp.sum", "jnp.tril", "jnp.where", "jnp.zeros", "jnp.zeros_like"]),
+    "rkm_svi_sweep.py" => (computes="learned Vecchia field centring for SVI: per-row solves with their " *
+            "derivatives, the joint point of all readers, the field map and its reverse sweep",
+        names=["jax.jvp", "jax.lax.cond", "jax.lax.dynamic_slice_in_dim", "jax.lax.map", "jax.lax.scan",
+            "jax.linearize", "jax.value_and_grad", "jnp.all", "jnp.append", "jnp.arange", "jnp.array",
+            "jnp.concatenate", "jnp.empty", "jnp.eye", "jnp.isfinite", "jnp.sum", "jnp.where", "jnp.zeros",
+            "jnp.zeros_like"]),
+    "rkm_warmuphmc.py" => (computes="the warm-up's keys, halo uniforms and start: per-transition key folds, " *
+            "the Pathfinder start with its redraw loop and covariance diagonal, and the momentum of a replayed tape",
+        names=["jax.lax.cond", "jax.lax.while_loop", "jax.random.fold_in", "jax.random.normal",
+            "jax.random.split", "jax.random.uniform", "jax.value_and_grad", "jnp.all", "jnp.any", "jnp.full",
+            "jnp.isfinite", "jnp.logical_and", "jnp.ones", "jnp.sqrt", "jnp.sum", "jnp.where", "jnp.zeros"]),
+)
+
+@testset "python/ computes with JAX only in the recorded modules" begin
+    # The scan sees a use and ignores comments, strings and attributes of other objects.
+    @test jax_vocabulary("""
+        import jax
+        import jax.numpy as jnp
+        from jax.scipy.linalg import cholesky
+        '''jax.lax.scan in a docstring'''
+        x = jnp.sum(y)  # jnp.dot in a comment
+        z = "jax.lax.cond in a string"
+        w = jax.vmap(lambda a: cholesky(a))(self.jax.fake(x))
+        """) == ["jax.scipy.linalg.cholesky", "jax.vmap", "jnp.sum"]
+    directory = joinpath(ROOT, "python")
+    modules = filter(endswith(".py"), readdir(directory))
+    @test length(modules) >= length(PYTHON_NUMERICS)
+    for file in modules
+        text = read(joinpath(directory, file), String)
+        python_generated(text) && continue
+        computed = computed_with(jax_vocabulary(text), HOST_JAX)
+        recorded = haskey(PYTHON_NUMERICS, file) ? PYTHON_NUMERICS[file].names : String[]
+        @test (file, setdiff(computed, recorded)) == (file, String[])
+        shrinks("PYTHON_NUMERICS[\"$file\"]", setdiff(recorded, computed))
+    end
+    shrinks("PYTHON_NUMERICS", setdiff(keys(PYTHON_NUMERICS), modules))
+end
+
+# --- 2. ReactiveKernels private names -------------------------------------------
+
+# Private names of ReactiveKernels, with the number of places `src/` and `ext/`
+# name each. A name is private when it is not exported and either starts with
+# an underscore, whatever docstring it has, or is not documented.
+const RK_PRIVATE = Dict(
+    :_GatherStep => 1, :_KernelSignatureCallable => 1, :_KernelSource => 2, :_KernelSplit => 1,
+    :_MatMulStep => 1, :_MaterializeStep => 1, :_jax_identifier => 6, :_jax_param_name => 1,
+    :_kernel_eval_construction => 1, :_kernel_eval_definition => 1, :_native_mul => 1,
+    :_recipe_source_names => 4, :_source_captures => 1, :_source_record => 1, :_stable_generated_name => 1,
+    :kernel_sourceop_form => 4,
+)
+
+# `getfield(x, :field)` reads of ReactiveKernels structs, by file.
+const RK_FIELD_READS = Dict(
+    # PreparedKernel
+    "src/julia.jl" => [:plan => 1, :rebinding => 1],
+    # NonAllocatingKernel (ast, callables), _KernelSplit (call), _KernelSource
+    # (captures, companion), _KernelSignatureCallable (target)
+    "src/julia_math.jl" => [:ast => 1, :call => 1, :callables => 1, :captures => 1, :companion => 1, :target => 1],
+    # KernelSpec
+    "src/kernel_transition.jl" => [:graph => 4, :have_names => 1, :port_order => 2, :ports => 2],
+)
+
+documented(mod, name) = haskey(Base.Docs.meta(mod), Base.Docs.Binding(mod, name))
+private_name(mod, name) = !Base.isexported(mod, name) && (startswith(String(name), "_") || !documented(mod, name))
+
+# Field names of the struct types a module defines. A closure's captures are not fields.
+function struct_fields(mod::Module)
+    fields = Set{Symbol}()
+    for name in names(mod; all=true)
+        startswith(String(name), "#") && continue
+        isdefined(mod, name) || continue
+        T = getglobal(mod, name)
+        T isa Type || continue
+        U = Base.unwrap_unionall(T)
+        U isa DataType && parentmodule(U) === mod && isstructtype(U) && union!(fields, fieldnames(U))
+    end
+    fields
+end
+
+@testset "src/ and ext/ name no private ReactiveKernels binding beyond the recorded ones" begin
+    @test module_names(Meta.parseall("""
+        import Other as O
+        f(x) = (m = Other; m._hidden(Other.shown(x), O._other))
+        using Other: _imported, visible as renamed
+        """), :Other) == [:_hidden, :shown, :_other, :_imported, :visible]
+    @test literal_getfields(Meta.parseall("f(x, i) = (getfield(x, :a), getfield(getfield(x, :b), i))")) == [:a, :b]
+
+    sources = julia_sources(ROOT, ("src", "ext"))
+    trees = Dict(file => parse_julia(joinpath(ROOT, file)) for file in sources)
+    named = reduce(vcat, [module_names(trees[file], :ReactiveKernels) for file in sources])
+    @test length(named) > 100
+    @test all(n -> isdefined(ReactiveKernels, n), named)
+    private = filter(n -> private_name(ReactiveKernels, n), named)
+    println("claims_guards: ReactiveKernels private names in src/ and ext/: ", tally(private))
+    println("claims_guards: documented but not exported: ", tally(filter(n ->
+        !Base.isexported(ReactiveKernels, n) && !private_name(ReactiveKernels, n), named)))
+    for (name, places) in tally(private)
+        @test (name, places) <= (name, get(RK_PRIVATE, name, 0))
+    end
+    shrinks("RK_PRIVATE", [n => c for (n, c) in RK_PRIVATE if count(==(n), private) < c])
+
+    # Every recorded field, and every field only ReactiveKernels' structs have.
+    recorded_fields = Set(first(p) for reads in values(RK_FIELD_READS) for p in reads)
+    watched = union(setdiff(struct_fields(ReactiveKernels), struct_fields(RKM)), recorded_fields)
+    @test issubset(recorded_fields, struct_fields(ReactiveKernels))
+    for file in sources
+        reads = filter(in(watched), literal_getfields(trees[file]))
+        recorded = Dict(get(RK_FIELD_READS, file, Pair{Symbol,Int}[]))
+        for (field, places) in tally(reads)
+            @test (file, field, places) <= (file, field, get(recorded, field, 0))
+        end
+        shrinks("RK_FIELD_READS[\"$file\"]", [f => c for (f, c) in recorded if count(==(f), reads) < c])
+    end
+end
+
+end

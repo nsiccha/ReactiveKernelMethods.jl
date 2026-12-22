@@ -1,0 +1,11 @@
+scheduled program: 1 instruction
+  inputs: selected, control, phase, adaptive
+  outputs: next
+  call sites: next 1
+
+quantities
+  stored: selected, control, phase, adaptive
+  next = _choose_control(selected, control, phase, adaptive)
+
+program
+  compute next = _choose_control(selected, control, phase, adaptive)

@@ -261,8 +261,8 @@ nested experiment as a production initializer.
 1. The initialization and warm-up are PreWarmupHMC's
    (BatchedNUTS:initialization:package), consumed here, never ported. Its
    first stage is L-BFGS to the MALA level, adopted for EpiNow2 on
-   BatchedNUTS:initialization's decision `17oesxb`, with the entries
-   `first_start`, `first_step` and `first_points`. Its warm-up entries are
+   BatchedNUTS:initialization's decision `17oesxb`, with the two entries
+   `first_start` and `first_step`. Its warm-up entries are
    `online_*`, with the grouped `online_group` and `online_coordinate`. Since
    PreWarmupHMC 0.1.42 a group takes and returns its own chains only, and the
    `online_absorb` of 0.1.9 to 0.1.41 is gone.
@@ -300,7 +300,7 @@ failure and the functions.
 
 PreWarmupHMC's entries use it twice:
 
-- `rkr_first` over `first_start`, `first_step` and `first_points`.
+- `rkr_first` over `first_start` and `first_step`.
   `rkr_first_run(d, rkr_first_first_step, stop, each, ctx, &calls)` steps the
   first stage until `finished`, and `stop` can end it between calls.
 - `rkr_online` over `online_inputs`, `online_start`, `online_group` and
@@ -359,7 +359,10 @@ repository.
 ### Evidence: EpiNow2's R-port model, 10 December 2026
 
 This evidence is of the driver for PreWarmupHMC 0.1.9 (RKM `34f8c84`), whose
-barrier folded a group's outputs in with `online_absorb`.
+barrier folded a group's outputs in with `online_absorb`. The bundle of that
+day had a third first-stage entry, `first_points`, which is measured below.
+Neither PreWarmupHMC nor this repository defines an entry of that name, then
+or now: the first stage's entries are `first_start` and `first_step`.
 
 These are deterministic emission and ABI checks only. No chain ran to its end
 and no fit ran. The full run log and emitted model-specific C bundle are not

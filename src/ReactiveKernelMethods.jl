@@ -30,6 +30,7 @@ export prepare_julia, transition!, julia_expr, bind_julia_oracle
 export compile_state_transition
 export replica_exchange_pair, write_replica_exchange
 export resolve_method, run_resolved, resolved_inputs, resolved_kernel_sites
+export method_text, program_text, check_program, ProgramCheckError
 export resolved_kernel, cpp_source, cpp_header
 export nuts_transition_kernel, nuts_segment_kernel, nuts_step_size_search_kernel
 export reactive_nuts_method, reactive_nuts_state, reactive_nuts_prototypes,
@@ -48,12 +49,17 @@ export WarmupHMCGPU, minibatch_svi_method, MINIBATCH_SVI_STATE, MINIBATCH_SVI_DR
 export warmuphmc_method, warmuphmc_prototype, warmuphmc_state, warmuphmc_state_spec, warmuphmc_carried,
        warmuphmc_randomness, warmuphmc_replay_tapes, warmuphmc_halo, warmuphmc_centering,
        WARMUPHMC_PHASES, WARMUPHMC_DEFAULTS
+export effective_sample_size, split_rhat, coordinate_ess_rhat, worst_ess_rhat, psis_log_weights,
+       kish_effective_size
 
+include("emitter_fallbacks.jl")
 include("bindings.jl")
 include("indexed.jl")
 include("state.jl")
 include("kernel_syntax.jl")
 include("kernel_methods.jl")
+include("diagnostics.jl")
+include("psis.jl")
 include("centering.jl")
 include("centering_metadata.jl")
 include("centering_spectra.jl")
@@ -104,6 +110,9 @@ include("metropolis.jl")
 include("hamiltonian.jl")
 include("replica_exchange.jl")
 include("riemannian.jl")
+include("program_steps.jl")
+include("program_text.jl")
+include("program_check.jl")
 
 """Construct the WarmupHMC native NUTS binding; load WarmupHMC first."""
 function native_nuts end
