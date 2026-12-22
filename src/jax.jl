@@ -393,14 +393,29 @@ const _JAX_COPY_FIELDS = """def _copy_fields(state, destinations, sources, stale
 const _JAX_QUORUM_PREAMBLE = "QuorumCarry = namedtuple('QuorumCarry', 'states admitted active finished rounds min_completed thresholds pending')\n"
 const _JAX_QUORUM_OPERATIONS = ("run_quorum", "begin_quorum", "advance_quorum", "round_quorum", "judge_quorum")
 
+# The graph without the derived values that have no name in the text and that
+# nothing reads. A record given to a helper is packed as one value, but the
+# helper mostly takes its fields, and the type of the whole record need not be
+# known. A named value stays: a caller may read it.
+function _without_unread_values(method::MethodSpec)
+    graph = method.graph
+    read = Set{Symbol}(Iterators.flatten((keys(graph.implicit), keys(graph.seconds), values(graph.seconds))))
+    _read_fields!(read, method.body)
+    _each_copy((d, n) -> push!(read, d, n), method.body)
+    foreach(q -> union!(read, q.dependencies), graph.quantities)
+    unread(q) = !isnothing(q.kernel) && first(String(q.name)) == '#' && q.name ∉ read
+    any(unread, graph.quantities) || return graph
+    MethodGraph(filter(!unread, graph.quantities); graph.implicit, graph.seconds, graph.layouts)
+end
+
 function _jax_module(method::MethodSpec, quorum; float_type, runtime_checks=:raise)
     vmap = _jax_map(runtime_checks)
-    e = _StatefulJAXEmitter(method.graph)
+    e = _StatefulJAXEmitter(_without_unread_values(method))
     run = IOBuffer()
     println(run, "def run(state):")
     _state_body!(e,run,"    ",method.body)
     println(run, "    return state\n")
-    for q in method.graph.quantities
+    for q in e.graph.quantities
         q.kernel === nothing || _state_kernel!(e,q.kernel,q.name)
     end
     admission = quorum === nothing ? nothing : _state_kernel!(e,quorum.admission,:admission)
