@@ -28,9 +28,11 @@ end
     take = key[1][key[3] + leaf, key[2]] < probability
 end
 
-# Stan's dual averaging of the log step size as WarmupHMC runs it, written once
-# for `warmuphmc_method` and the segment's rule: the state a restart at
-# `step_size` sets (`m` counts from 1), and one adapting transition's update.
+# The segment's step-size rule is a ReactiveKernels kernel over one record,
+# which cannot hold a state. So it takes dual averaging as two functions: the
+# state a restart at `step_size` sets, and one adapting transition's update.
+# They are the updates `restart!` and `fit!` of `dual_averaging` in
+# `adaptation.jl`, and `test/fixed_dense.jl` holds them equal bit for bit.
 @traceable _dual_averaging_restart(step_size) =
     (log(oftype(step_size, 10)) + log(step_size), 1, zero(step_size), log(step_size), zero(step_size))
 @traceable function _dual_averaging_update(mu, m, hbar, log_step_bar, acceptance_rate, target, gamma, t0, kappa)
@@ -39,21 +41,6 @@ end
     log_step = mu - sqrt(oftype(next_hbar, next_m)) / gamma * next_hbar
     (next_m, next_hbar, log_step,
      log_step_bar + oftype(next_hbar, next_m)^(-kappa) * (log_step - log_step_bar))
-end
-@kernel _dual_averaging_restarted(step_size) = begin
-    restart = _dual_averaging_restart(step_size)
-    mu = restart[1]
-    m = restart[2]
-    hbar = restart[3]
-    log_step = restart[4]
-    log_step_bar = restart[5]
-end
-@kernel _dual_averaging_adapted(mu, m, hbar, log_step_bar, acceptance_rate, target, gamma, t0, kappa) = begin
-    updated = _dual_averaging_update(mu, m, hbar, log_step_bar, acceptance_rate, target, gamma, t0, kappa)
-    next_m = updated[1]
-    next_hbar = updated[2]
-    next_log_step = updated[3]
-    next_log_step_bar = updated[4]
 end
 
 # The segment's rule: while the state's `adapting` flag holds, every transition
@@ -338,7 +325,7 @@ function _nuts_segment_cpp_spec(method::MethodSpec; cached::Bool=true, bindings:
     values = nuts_segment_prototypes(method; prototypes...)
     segment = resolved_kernel(program, values; bindings, outputs)
     T = eltype(values.position)
-    entry = filter(n -> cached || !(n in (:logdensity, :gradient)), _segment_entry(_nuts_metric_of(graph)))
+    entry = _cached_entry(_segment_entry(_nuts_metric_of(graph)), cached)
     d, n = :dimension, :n_transitions
     defaults = _replay_defaults(graph, T, d)
     merge!(defaults, Dict(
@@ -346,9 +333,6 @@ function _nuts_segment_cpp_spec(method::MethodSpec; cached::Bool=true, bindings:
         :logdensities => :(zeros($T, $n)),
         :acceptance_rates => :(zeros($T, $n)), :depths => :(zeros(Int, $n)),
         :gradient_counts => :(zeros(Int, $n)), :divergences => :(zeros(Bool, $n))))
-    foreach(name -> defaults[name] = name, entry)
-    missing_inputs = filter(name -> !haskey(defaults, name), collect(inputs))
-    isempty(missing_inputs) || throw(ArgumentError("no portable segment entry value for $(missing_inputs)"))
     checks = _replay_checks(graph, d, n, cached)
     _portable_entry(:nuts_segment, segment, entry, values, defaults, inputs, checks)
 end
@@ -425,7 +409,7 @@ only: the emitted bytes do not depend on their values or dimensions.
 Emitted sources take the publication scope of the model and data they embed: code from a private model stays private.
 """
 function nuts_segment_cpp_source(method::MethodSpec; name=:nuts_segment, kwargs...)
-    ReactiveKernels.cpp_source(_nuts_segment_cpp_spec(method; kwargs...); want=:result, runtime=:portable, name)
+    _portable_cpp_source(_nuts_segment_cpp_spec(method; kwargs...), name)
 end
 
 """
@@ -434,7 +418,7 @@ end
 The C declarations for [`nuts_segment_cpp_source`](@ref) with the same arguments.
 """
 function nuts_segment_cpp_header(method::MethodSpec; name=:nuts_segment, kwargs...)
-    ReactiveKernels.cpp_header(_nuts_segment_cpp_spec(method; kwargs...); want=:result, runtime=:portable, name)
+    _portable_cpp_header(_nuts_segment_cpp_spec(method; kwargs...), name)
 end
 
 # The initial step-size search: DynamicHMC's `find_initial_stepsize(
@@ -603,8 +587,7 @@ Ordered arguments to resolve_method for a search: `normals`, `position`, then
 These are the entry's arguments. The method's other sources are its
 workspace, [`nuts_step_size_search_locals`](@ref).
 """
-nuts_step_size_search_inputs(method::MethodSpec; cached=true) =
-    filter(n -> cached || !(n in (:logdensity, :gradient)), _search_entry(method))
+nuts_step_size_search_inputs(method::MethodSpec; cached=true) = _cached_entry(_search_entry(method), cached)
 
 """
     nuts_step_size_search_locals(method)
@@ -751,8 +734,7 @@ function _nuts_step_size_search_cpp_spec(method::MethodSpec; cached::Bool=true, 
         end
         $(_search_checks(Val(_search_rule(method))))
     end)
-    defaults = Dict{Symbol,Any}(n => n for n in inputs)
-    _portable_entry(:nuts_step_size_search, search, inputs, values, defaults, inputs, checks)
+    _portable_entry(:nuts_step_size_search, search, inputs, values, Dict{Symbol,Any}(), inputs, checks)
 end
 
 """
@@ -794,8 +776,7 @@ bounds without `0 < min_step_size < max_step_size`, a nonpositive or nonfinite
 Emitted sources take the publication scope of the model and data they embed: code from a private model stays private.
 """
 nuts_step_size_search_cpp_source(method::MethodSpec; name=:nuts_step_size_search, kwargs...) =
-    ReactiveKernels.cpp_source(_nuts_step_size_search_cpp_spec(method; kwargs...);
-        want=:result, runtime=:portable, name)
+    _portable_cpp_source(_nuts_step_size_search_cpp_spec(method; kwargs...), name)
 
 """
     nuts_step_size_search_cpp_header(method; cached=true, name=:nuts_step_size_search,
@@ -804,8 +785,7 @@ nuts_step_size_search_cpp_source(method::MethodSpec; name=:nuts_step_size_search
 The C declarations for [`nuts_step_size_search_cpp_source`](@ref) with the same arguments.
 """
 nuts_step_size_search_cpp_header(method::MethodSpec; name=:nuts_step_size_search, kwargs...) =
-    ReactiveKernels.cpp_header(_nuts_step_size_search_cpp_spec(method; kwargs...);
-        want=:result, runtime=:portable, name)
+    _portable_cpp_header(_nuts_step_size_search_cpp_spec(method; kwargs...), name)
 
 # ---------------------------------------------------------------- the variates from a seed
 
@@ -927,13 +907,11 @@ result record `rk_result` (column-major, caller-owned buffers). A negative count
 limit outside 0 to 62 is status 1; a buffer too small for the tapes is
 status 6.
 """
-nuts_variates_cpp_source(; name=:nuts_variates) =
-    ReactiveKernels.cpp_source(_nuts_variates; want=:result, runtime=:portable, name)
+nuts_variates_cpp_source(; name=:nuts_variates) = _portable_cpp_source(_nuts_variates, name)
 
 """
     nuts_variates_cpp_header(; name=:nuts_variates)
 
 The C declarations for [`nuts_variates_cpp_source`](@ref).
 """
-nuts_variates_cpp_header(; name=:nuts_variates) =
-    ReactiveKernels.cpp_header(_nuts_variates; want=:result, runtime=:portable, name)
+nuts_variates_cpp_header(; name=:nuts_variates) = _portable_cpp_header(_nuts_variates, name)

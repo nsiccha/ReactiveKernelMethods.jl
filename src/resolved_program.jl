@@ -99,6 +99,34 @@ function _resolved_storage_graph(program::ResolvedMethod)
         implicit=program.graph.implicit)
 end
 
+# The call an instruction makes. A `ResolvedCompute` calls its quantity's
+# declared recipe on that quantity's dependencies.
+const _ResolvedCalling = Union{ResolvedCompute,ResolvedCall}
+_resolved_call(graph, x::ResolvedCall) = x
+function _resolved_call(graph, x::ResolvedCompute)
+    q = graph.quantities[graph.index[x.quantity]]
+    ResolvedCall((q.name,), q.kernel, q.dependencies)
+end
+
+# The regions of a control-flow instruction in program order, and the quantity
+# that chooses between them or counts them.
+_regions(::ResolvedInstruction) = ()
+_regions(x::ResolvedIf) = (:if_true => x.yes, :if_false => x.no)
+_regions(x::ResolvedWhile) = (:while_test => x.test, :while_body => x.body)
+_regions(x::ResolvedRepeat) = (:repeat => x.body,)
+_regions(x::ResolvedPeelRepeat) = (:first => x.first, :body => x.body, :finish => x.finish, :empty => x.empty)
+_region_guard(x::Union{ResolvedIf,ResolvedWhile}) = x.condition
+_region_guard(x::Union{ResolvedRepeat,ResolvedPeelRepeat}) = x.count
+
+# Visit every instruction under `x` in program order, each before its regions.
+# This is for facts that hold whatever runs. An analysis that follows values
+# through branches and loops has its own rule for each kind of instruction.
+_each_instruction(f, x::ResolvedSequence) = foreach(i -> _each_instruction(f, i), x.instructions)
+function _each_instruction(f, x::ResolvedInstruction)
+    f(x)
+    foreach(((_, body),) -> _each_instruction(f, body), _regions(x))
+end
+
 """
     resolved_kernel_sites(program)
 
@@ -111,24 +139,13 @@ function resolved_kernel_sites(program::ResolvedMethod)
     sites = NamedTuple{(:kernel, :regions),Tuple{Symbol,Tuple}}[]
     function visit(sequence, path)
         for node in sequence.instructions
-            if node isa Union{ResolvedCompute,ResolvedCall}
-                k = node isa ResolvedCall ? node.kernel :
-                    program.graph.quantities[program.graph.index[node.quantity]].kernel
+            if node isa _ResolvedCalling
+                k = _resolved_call(program.graph, node).kernel
                 k isa BlackBoxKernel && push!(sites, (; kernel=k.name, regions=path))
-            elseif node isa ResolvedIf
-                visit(node.yes, (path..., :if_true => node.condition))
-                visit(node.no, (path..., :if_false => node.condition))
-            elseif node isa ResolvedWhile
-                visit(node.test, (path..., :while_test => node.condition))
-                visit(node.body, (path..., :while_body => node.condition))
-            elseif node isa ResolvedRepeat
-                visit(node.body, (path..., :repeat => node.count))
-            elseif node isa ResolvedPeelRepeat
-                for field in (:first, :body, :finish, :empty)
-                    visit(getproperty(node, field), (path..., field => node.count))
-                end
             elseif node isa ResolvedSequence
                 visit(node, path)
+            else
+                foreach(((kind, body),) -> visit(body, (path..., kind => _region_guard(node))), _regions(node))
             end
         end
     end
@@ -169,17 +186,10 @@ function _execute_resolved!(values, graph, node::ResolvedSequence)
     end
 end
 
-function _execute_resolved!(values, graph, node::ResolvedCompute)
-    index = graph.index[node.quantity]
-    quantity = graph.quantities[index]
-    args = _resolved_values(values, graph, quantity.dependencies)
-    values[index] = invoke_kernel(quantity.kernel, args...)
-end
-
-function _execute_resolved!(values, graph, node::ResolvedCall)
-    args = _resolved_values(values, graph, node.inputs)
-    result = invoke_kernel(node.kernel, args...)
-    _store_resolved!(values, graph, node.outputs, length(node.outputs) == 1 ? (result,) : result)
+function _execute_resolved!(values, graph, node::_ResolvedCalling)
+    call = _resolved_call(graph, node)
+    result = invoke_kernel(call.kernel, _resolved_values(values, graph, call.inputs)...)
+    _store_resolved!(values, graph, call.outputs, length(call.outputs) == 1 ? (result,) : result)
 end
 
 function _execute_resolved!(values, graph, node::ResolvedPublish)

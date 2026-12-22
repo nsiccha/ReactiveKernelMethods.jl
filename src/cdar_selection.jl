@@ -163,7 +163,8 @@ end
 end
 
 # At most 32 consecutive groups of complete paths, 500 evenly spaced rows.
-function _cdar_selection_kernels(l, T, rk)
+function _cdar_selection_kernels(l, T)
+    rk = _typed_kernel
     n = length(l.first_state)
     ng = min(n, 32)
     groups = Int[cld(g * ng, n) for g in l.group]

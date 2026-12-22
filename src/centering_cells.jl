@@ -396,11 +396,16 @@ function centering_kernels(plan; float_type::Type{T}=Float64) where {T<:Abstract
         log_scale = transformed[4]
         return location, log_scale
     end
-    types = (; position=Vector{T}, model_position=Vector{T}, control=Vector{T})
-    (; indices=copy(metadata.effect),
-       map=PureKernel(map_spec; have=(:position, :control), want=(:model_position, :log_jacobian), types),
-       to_model=PureKernel(map_spec; have=(:position, :control), want=:model_position, types),
-       log_jacobian=PureKernel(map_spec; have=(:position, :control), want=:log_jacobian, types),
-       from_model=PureKernel(inverse_spec; have=(:model_position, :control), want=:position, types),
-       geometry=PureKernel(geometry_spec; have=(:model_position,), want=(:location, :log_scale), types))
+    (; indices=copy(metadata.effect), _centering_frame_kernels(T, map_spec, inverse_spec, geometry_spec)...)
+end
+
+# The kernels of one centring frame, as the quorum methods and exports take them.
+function _centering_frame_kernels(::Type{T}, @nospecialize(map_spec), @nospecialize(inverse_spec),
+        @nospecialize(geometry_spec)) where {T}
+    V = Vector{T}
+    (; map=_typed_kernel(map_spec, (:model_position, :log_jacobian); position=V, control=V),
+       to_model=_typed_kernel(map_spec, :model_position; position=V, control=V),
+       log_jacobian=_typed_kernel(map_spec, :log_jacobian; position=V, control=V),
+       from_model=_typed_kernel(inverse_spec, :position; model_position=V, control=V),
+       geometry=_typed_kernel(geometry_spec, (:location, :log_scale); model_position=V))
 end

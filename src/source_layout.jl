@@ -117,10 +117,6 @@ function _array_example(T, ax, args)
     similar(Array{T}, ax)
 end
 
-const _layout_scalar_ops = (:+, :-, :*, :/, :^, :÷, :%, :&, :|, :!, :<, :<=, :>, :>=,
-    :(==), :(!=), :abs, :abs2, :sqrt, :exp, :expm1, :log, :log1p, :min, :max, :clamp,
-    :zero, :one, :oftype, :sign, :iszero, :isone, :isodd, :iseven, :isfinite, :isnan,
-    :sin, :cos, :tanh, :div, :mod, :ifelse)
 _layout_eltype(@nospecialize(x)) = x isa AbstractArray ? eltype(x) : typeof(x)
 
 function _product_example(@nospecialize(a), @nospecialize(b))
@@ -132,15 +128,10 @@ function _product_example(@nospecialize(a), @nospecialize(b))
     _array_example(eltype(T),ax,(a,b))
 end
 
-function _layout_pure_scalar(@nospecialize(f), op, ts)
+function _layout_pure_scalar(@nospecialize(f), ts)
     all(t -> t <: Number, ts) || return nothing
-    T = Base.promote_op(f, ts...)
-    isconcretetype(T) && isbitstype(T) && T <: Number || return nothing
-    eff = Base.infer_effects(f, Tuple{ts...})
-    if op in _layout_scalar_ops || (Core.Compiler.is_effect_free(eff) && Core.Compiler.is_consistent(eff))
-        return T
-    end
-    nothing
+    T, _ = _pure_scalar(f, ts)
+    !isnothing(T) && isbitstype(T) && T <: Number ? T : nothing
 end
 
 function _layout_call(author, op, args::Vector{Any}, broadcasted)
@@ -154,6 +145,14 @@ function _layout_call(author, op, args::Vector{Any}, broadcasted)
         return _unknown_layout
     end
     fn isa Function || fn isa Type || return _unknown_layout
+    if !broadcasted && length(args) == 2 && all(a -> a isa Integer, args)
+        # ReactiveKernels' counter-based draws: one value for a key and a counter.
+        fn in (ReactiveKernels.random_uniform, ReactiveKernels.random_normal) && return 0.0
+        fn === ReactiveKernels.random_bool && return false
+        fn === ReactiveKernels.random_fold && return zero(Int64)
+    end
+    !broadcasted && fn === ReactiveKernels.random_index && length(args) == 3 && all(a -> a isa Integer, args) &&
+        return zero(Int64)
     if !broadcasted && fn === LinearAlgebra.cholesky && length(args) == 1
         a = only(args)
         mat = a isa LinearAlgebra.Symmetric ? parent(a) : a
@@ -214,7 +213,7 @@ function _layout_call(author, op, args::Vector{Any}, broadcasted)
     end
     arrays = filter(a -> a isa AbstractArray, args)
     ts = Any[_layout_eltype(a) for a in args]
-    T = _layout_pure_scalar(fn, op, ts)
+    T = _layout_pure_scalar(fn, ts)
     isnothing(T) && return _unknown_layout
     isempty(arrays) && return zero(T)
     if broadcasted
@@ -297,6 +296,14 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
                 return isconcretetype(T) && isbitstype(T) && T <: Number ? zero(T) : _unknown_layout
             end
         end
+    end
+    if !dotted && f in (:random_normals, :random_uniforms) && length(operands) == 3 &&
+            isdefined(scope, f) && getglobal(scope, f) === getglobal(ReactiveKernels, f)
+        # A vector of draws has the length of the quantity it is drawn for.
+        n = last(operands)
+        Meta.isexpr(n, :call, 2) && first(n.args) === :length || return _unknown_layout
+        like = _layout_expr(last(n.args),env,author)
+        return like isa AbstractArray ? _array_example(Float64, (Base.OneTo(length(like)),), (like,)) : _unknown_layout
     end
     args = Any[_layout_expr(a,env,author) for a in operands]
     all(_layout_known,args) || return _unknown_layout

@@ -1,4 +1,7 @@
-# The emitted WarmupHMC warm-up against WarmupHMC itself.
+# The rules of WarmupHMC 0.3.14 in the emitted warm-up, against WarmupHMC's own
+# code. WarmupHMC starts from a diagonal metric and runs without reflections
+# (`max_reflections = 0`), on targets where the rules it gained after 0.3.14 do
+# not act. A pass says nothing about those rules.
 #
 # The oracle drives WarmupHMC's own window code (`run_outer_iteration!` and
 # `_finish_outer_iteration!`, WarmupHMC 0.3.14) with this method's NUTS
@@ -6,7 +9,7 @@
 # feeds its leaves to WarmupHMC's halo recorder, with the method's reservoir
 # uniforms. Windows, step sizes, the halo, restarts, the refitted metric and the
 # retained draws must then agree transition by transition.
-module WarmupHMCFaithful
+module WarmupHMCRules
 using Test, Random, LinearAlgebra
 using ReactiveKernelMethods
 import ReactiveKernelMethods as RKM

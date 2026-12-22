@@ -23,7 +23,7 @@ import numpy as np
 from rkm_bundle import FitJob
 from rkm_fits import admitted_draws, finalize_fit_diagnostics, fit_ledger, run_fits, sample_fits
 from rkm_lanes import LaneExecutables
-import rkm_replica
+import rkm_lanes
 from rkm_replica import ReplicaExchangeBundle, _sample_segments, _warm_cohorts
 from rkm_replica_memory import replica_lane_plan
 from rkm_storage import Store
@@ -267,7 +267,7 @@ def check_resume(gaussian, methods, output):
                  sampling=_stop_after(Store, "write_round", 2))
     for phase, stop in stops.items():
         resumed = output / f"resumed-{phase}"
-        with patch.object(rkm_replica, "COMMIT_SPACING", 0), stop:
+        with patch.object(rkm_lanes, "COMMIT_SPACING", 0), stop:
             with np.testing.assert_raises(Stop):
                 run_fits(bundle, jobs, resumed, **options)
         assert all(a["status"] == "interrupted" for a in fit_ledger(resumed)["attempts"].values())

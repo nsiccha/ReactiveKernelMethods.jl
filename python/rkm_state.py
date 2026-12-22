@@ -87,7 +87,7 @@ def quorum_thresholds(stuck_stepsize_ratio=10.0, max_admitted_divergent_fraction
     if not max_admitted_log_mass_gap >= 0:
         raise ValueError("max_admitted_log_mass_gap must be nonnegative (inf switches it off)")
     return jnp.asarray([stuck_stepsize_ratio, max_admitted_divergent_fraction,
-                        max_admitted_log_mass_gap], dtype=jnp.float64)
+                        max_admitted_log_mass_gap], dtype=float)
 
 
 def fixed_state(method, *, key, sampling_key, model_position, warmup=1000,

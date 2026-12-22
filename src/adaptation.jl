@@ -105,3 +105,29 @@ end
         ssq_g = zero.(ssq_g)
     end
 end
+
+# The other running moments of the warm-ups: the sum of the values a recorder
+# holds and of their squares, coordinate by coordinate. Unlike Welford's, these
+# can give a value back. Both sums are of the values less `shift`, the first
+# value taken, so that they do not cancel when every value is far from zero.
+@kernel shifted_sums(shift, total, squares) = begin
+    start!(x) = begin
+        shift = x
+    end
+    add!(x) = begin
+        delta = x .- shift
+        total = total .+ delta
+        squares = squares .+ delta .* delta
+    end
+    # Take `x` in where `adds` holds, and `old` out where `drops` holds.
+    replace!(x, adds, old, drops) = begin
+        added = ifelse.(adds, x .- shift, zero(shift))
+        dropped = ifelse.(drops, old .- shift, zero(shift))
+        total = total .+ added .- dropped
+        squares = squares .+ added .* added .- dropped .* dropped
+    end
+    empty!() = begin
+        total = zero(total)
+        squares = zero(squares)
+    end
+end

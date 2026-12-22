@@ -478,7 +478,7 @@ end
 function _opaque_centering_method(; to_model, from_model, log_jacobian, geometry, sampler_init,
         sampler_step, sampler_tuning, float_type::Type{T}, streaming::Bool) where {T<:AbstractFloat}
     vector, matrix = Vector{T}, Matrix{T}
-    kernel(spec, want, types) = PureKernel(spec; have=Tuple(keys(types)), want, types)
+    kernel = _typed_kernel
     empty = kernel(_empty_accumulator, :accumulator, (control=vector, candidates=vector))
     score = kernel(_score_draw, :updated, (acc=matrix, position=vector, gradient=vector, control=vector,
         geometry=Tuple{vector, vector}, indices=Vector{Int}, candidates=vector))

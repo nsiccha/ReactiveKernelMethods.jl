@@ -23,8 +23,7 @@ end
 
 function _field_layout(recipe, args)
     env = Dict{Symbol,Any}(v.name => a for (v,a) in zip(recipe.inputs, args))
-    author = hasproperty(recipe.op, :mod) ? recipe.op.mod : parentmodule(typeof(recipe.op))
-    _layout_expr(recipe.source, env, author)
+    _layout_expr(recipe.source, env, _recipe_module(recipe))
 end
 
 # The layouts of the values one selected RK cut computes, as `_MathLayout`.
@@ -240,7 +239,7 @@ end
 function _requested_fields(update!, fields, inputs, groups, bindings, outputs)
     probe = MethodSource(map(typeof,inputs))
     foreach(name -> _source_slot(probe,name), (values(fields)..., keys(inputs)...))
-    method = kernel_method(probe, update!; groups, bindings)
+    method = kernel_method(probe, update!; groups, bindings, supplied=keys(inputs))
     requested = Set{Symbol}(outputs)
     _read_fields!(requested, method.body)
     for quantity in method.graph.quantities
@@ -293,7 +292,7 @@ For a dense real SPD matrix, a published Cholesky factor is a
 """
 function compile_state_transition(state::ReactiveKernels.KernelSpec, update!::_KernelRoutine,
         inputs::NamedTuple; outputs=Tuple(state.want_names), bindings=(;), hints=(;), cache_mode=:auto)
-    selected = outputs isa Symbol ? (outputs,) : Tuple(outputs)
+    selected = _name_tuple(outputs)
     method, prototypes, slots = _update_method(state, update!, inputs, selected; bindings, hints)
     _sampler_transition(method, prototypes, keys(inputs), slots; names=selected, cache_mode)
 end
@@ -355,7 +354,7 @@ function _update_method(state, update!, inputs, selected; bindings, hints)
     ctx = MethodSource(; inputs, hints)
     _attach_kernel!(ctx, state, kernels; requested, names, absent=setdiff(absent, missed))
     fields_read = filter(n -> n ∉ update!.returns && haskey(fields, n), selected)
-    method, results = _kernel_entry(ctx, update!; bindings=kernels, groups=group,
+    method, results = _kernel_entry(ctx, update!; bindings=kernels, groups=group, supplied=keys(inputs),
         check=body -> _check_supplied(ctx, body, missed, keys(inputs), map(n -> fields[n], fields_read)))
     method, method_prototypes(ctx), map(n -> get(results,n,n), selected)
 end
@@ -380,7 +379,7 @@ function compile_state_transition(state::_KernelState, update::Symbol, inputs::N
     kernels = (; (name => _sampler_binding(name,f) for (name,f) in pairs(bindings))...)
     (body,), records = _kernel_bodies(ctx, (state,), (update,), kernels, constants, (;); phases)
     method = MethodSpec(method_graph(ctx), body)
-    selected = outputs isa Symbol ? (outputs,) : Tuple(outputs)
+    selected = _name_tuple(outputs)
     slots = map(n -> get(records,n,n), selected)
     _sampler_transition(method, method_prototypes(ctx), keys(inputs), slots; names=selected, cache_mode)
 end
