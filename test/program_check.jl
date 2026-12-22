@@ -245,7 +245,7 @@ include("program_form_fixture.jl")
             found = problems(program; strict=true)
             isempty(found) || push!(refused, string(method_text(method), "\n", sprint(showerror, ProgramCheckError(found))))
             # The text is complete: it names every instruction the program holds.
-            @test count(==('\n'), program_text(program; quantities=false)) >= program_form_count(program.body)
+            @test count(==('\n'), program_text(program; quantities=false)) >= R._program_size(program).instructions
         end
         @test scheduled == 40 && flagged > 0
         @test isempty(refused)

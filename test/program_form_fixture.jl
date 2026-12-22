@@ -71,13 +71,4 @@ if !@isdefined(program_form_fixture)
             inner(x.body, x.condition), x.carried)
         x
     end
-
-    """How many instructions a scheduled instruction holds, itself included; a sequence counts as none."""
-    function program_form_count(x)
-        R = ReactiveKernelMethods
-        kind = R._step_kind(x)
-        kind === :sequence && return sum(program_form_count, R._step_steps(x); init=0)
-        kind in (:if, :repeat, :peel_repeat, :while) || return 1
-        1 + sum(program_form_count ∘ last, R._step_regions(x); init=0)
-    end
 end

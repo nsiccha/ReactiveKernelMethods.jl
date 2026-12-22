@@ -356,14 +356,67 @@ Base.@nospecializeinfer function _step_lines!(lines, graph, @nospecialize(step),
     lines
 end
 
+# --- size ------------------------------------------------------------------------
+
+_count_text(n, word) = string(n, " ", word, n == 1 ? "" : "s")
+
+# The name a call is counted under: a kernel with a name of its own under that
+# name, written as a call, and any other kernel under what the call computes.
+function _site_label(call::_StepCall)
+    kernel = call.kernel
+    kernel isa BlackBoxKernel ? string(getfield(kernel, :name), "()") : _names_text(call.outputs)
+end
+
+# The number of instructions a step holds, itself included. A branch or a loop
+# is one instruction, each instruction in its regions is one, and a sequence is
+# none. Every call is also counted under its kernel in `sites`, and a kernel is
+# added to `order` where the program first calls it.
+Base.@nospecializeinfer function _count_steps!(sites, order, graph, @nospecialize(step))
+    kind = _step_kind(step)
+    if kind === :sequence
+        return sum(s -> _count_steps!(sites, order, graph, s), _step_steps(step); init=0)
+    elseif kind === :compute || kind === :call
+        label = _site_label(_step_call(graph, step))
+        haskey(sites, label) || push!(order, label)
+        sites[label] = get(sites, label, 0) + 1
+        return 1
+    elseif kind in (:copy, :set, :reserve)
+        return 1
+    elseif kind in (:if, :repeat, :peel_repeat, :while)
+        return 1 + sum(region -> _count_steps!(sites, order, graph, last(region)), _step_regions(step); init=0)
+    end
+    throw(ArgumentError("the printed form has no rule for counting a step of kind $kind"))
+end
+
+# How large a scheduled program is: the number of its instructions, and each
+# kernel it calls with the number of places that call it, in the order of the
+# first call of each.
+function _program_size(program)
+    sites, order = Dict{String,Int}(), String[]
+    instructions = _count_steps!(sites, order, _program_graph(program), _program_body(program))
+    (; instructions, sites=Pair{String,Int}[label => sites[label] for label in order])
+end
+
+# The number of instructions of a method, counted as those of a scheduled program are.
+Base.@nospecializeinfer function _method_size(@nospecialize(x))
+    x isa Sequence && return sum(_method_size, x.instructions; init=0)
+    x isa Union{Materialize,Assign,Transition,Publish,CopyFields,Supply,SetValue} && return 1
+    x isa Repeat && return 1 + _method_size(x.body)
+    x isa While && return 1 + (isnothing(x.test) ? 0 : _method_size(x.test)) + _method_size(x.body)
+    x isa Choose && return 1 + _method_size(x.yes) + _method_size(x.no)
+    throw(ArgumentError("a method holds an instruction of type $(typeof(x)), which the printed form does not know"))
+end
+
 function _program_lines(program; quantities=true)
     graph = _program_graph(program)
     flags = _program_flags(program)
-    lines = String["scheduled program"]
+    counted = _program_size(program)
+    lines = String["scheduled program: " * _count_text(counted.instructions, "instruction")]
     _list_lines!(lines, "  ", "inputs:", _program_inputs(program))
     _list_lines!(lines, "  ", "outputs:", _program_outputs(program))
     isempty(flags) || _list_lines!(lines, "  ", "cache flags:",
         String[string(flag, " (true while ", guarded, " is current)") for (flag, guarded) in flags])
+    _list_lines!(lines, "  ", "call sites:", String[string(label, " ", n) for (label, n) in counted.sites])
     if quantities
         push!(lines, "")
         _quantity_lines!(lines, _program_method_graph(program))
@@ -424,7 +477,7 @@ Base.@nospecializeinfer function _method_lines!(lines, graph, @nospecialize(x), 
 end
 
 function _method_lines(method::MethodSpec)
-    lines = String["method", ""]
+    lines = String["method: " * _count_text(_method_size(method.body), "instruction"), ""]
     _quantity_lines!(lines, method.graph)
     push!(lines, "", "body")
     before = length(lines)
@@ -439,7 +492,9 @@ end
     method_text(method::MethodSpec) -> String
     method_text(transition::SamplerTransition) -> String
 
-The method as text: its quantities with their equations, then its body. A
+The method as text: its quantities with their equations, then its body. The
+first line gives the number of instructions of the body, counted as
+[`program_text`](@ref) counts those of a scheduled program. A
 stored quantity has no equation and holds the value last given to it. Every
 other quantity is computed from its equation when it is read and is not current.
 `update` and `copy` give quantities new values, after which every quantity that
@@ -456,6 +511,13 @@ method_text(method::MethodSpec) = join(_method_lines(method), '\n')
 
 The scheduled program as text: what it is given and what it returns, the
 quantities with their equations, then every instruction in the order it runs.
+
+The first line gives the number of instructions. A branch or a loop counts as
+one, and so does every instruction in its regions. `call sites` lists every
+kernel the program calls with the number of places that call it, in the order
+of the first call of each: a kernel with a name of its own as `name()`, and any
+other kernel under the quantities its call computes. A program that computes
+one quantity at many places shows it there.
 
 - `compute x = ...` evaluates the equation of `x` from its dependencies.
 - `update x = ...` gives `x` a new value from a kernel. Its arguments are all read first.

@@ -1,6 +1,5 @@
 using Test
 using ReactiveKernelMethods
-using ReactiveKernelMethods: @kernel
 
 include("program_form_fixture.jl")
 
@@ -12,9 +11,10 @@ include("program_form_fixture.jl")
         @test run_resolved(program, 1, 2, true) == (3, 8, 4)
         @test run_resolved(program, 1, 0, false) == (0, 1, 1)
         expected = """
-            scheduled program
+            scheduled program: 15 instructions
               inputs: x, n, go
               outputs: total, x, spare
+              call sites: twice() 4, add() 2, below() 1
 
             quantities
               stored: x, n, i, go, total, spare
@@ -68,6 +68,32 @@ include("program_form_fixture.jl")
         end
         visit(program.body)
         @test kinds == Set(R._STEP_KINDS)
+        # The first line and `call sites` count what the text shows.
+        @test R._program_size(program) == (; instructions=15, sites=["twice()" => 4, "add()" => 2, "below()" => 1])
+    end
+
+    @testset "a kernel without a name is counted under what its call computes" begin
+        twice = program_form_kernel(:twice, x -> 2x)
+        graph = MethodGraph([Quantity(:bank), Quantity(:i), Quantity(:row), Quantity(:y, (:row,), twice)])
+        slice = R.ResolvedCall((:row,), R._ReadSlice{1}(1), (:bank, :i))
+        program = R.ResolvedMethod(graph, (:bank, :i), (:row, :y),
+            R.ResolvedSequence(slice, R.ResolvedCompute(:y), slice, R.ResolvedCompute(:y)))
+        @test R._program_size(program) == (; instructions=4, sites=["row" => 2, "twice()" => 2])
+        @test startswith(program_text(program), """
+            scheduled program: 4 instructions
+              inputs: bank, i
+              outputs: row, y
+              call sites: row 2, twice() 2
+            """)
+        idle = R.ResolvedMethod(graph, (:bank, :i), (:row,), R.ResolvedSequence())
+        @test startswith(program_text(idle), """
+            scheduled program: 0 instructions
+              inputs: bank, i
+              outputs: row
+              call sites: (none)
+            """)
+        single = R.ResolvedMethod(graph, (:bank, :i), (:row,), R.ResolvedSequence(slice))
+        @test startswith(program_text(single), "scheduled program: 1 instruction\n")
     end
 
     @testset "an instruction or kernel the printed form does not know is an error" begin
@@ -77,6 +103,7 @@ include("program_form_fixture.jl")
         @test_throws "do not know" program_text(strange)
         @test_throws "do not know" check_program(strange)
         @test_throws "does not know" R._method_lines!(String[], program.graph, ProgramFormUnknownInstruction(), 1)
+        @test_throws "does not know" R._method_size(ProgramFormUnknownInstruction())
         @test_throws "does not know a kernel" R._call_lines([:y], :not_a_kernel, [:x])
     end
 
@@ -98,7 +125,7 @@ include("program_form_fixture.jl")
             Choose(:go, Sequence(), Sequence(SetValue(:n, 0))),
         )
         expected = """
-            method
+            method: 15 instructions
 
             quantities
               stored: x, y, n, i, go
@@ -131,7 +158,7 @@ include("program_form_fixture.jl")
         @test method_text(method) == expected
         @test sprint(show, MIME"text/plain"(), method) == expected
         @test method_text(MethodSpec(graph, Sequence())) == """
-            method
+            method: 0 instructions
 
             quantities
               stored: x, y, n, i, go
@@ -140,5 +167,48 @@ include("program_form_fixture.jl")
 
             body
               (nothing)"""
+    end
+
+    # A known defect of the scheduler, recorded with its numbers of today so
+    # that nobody makes it worse unnoticed, and so that its repair has to change
+    # them. A branch that leaves a quantity current on one arm only makes
+    # `resolve_method` copy the rest of the block into both arms. A branch in
+    # that rest is copied with it and then split again, so `k` such branches in
+    # a row give a program that doubles with every branch. Each path through it
+    # computes every quantity once: the program is correct, and far larger than
+    # its method.
+    @testset "known defect: a scheduled program doubles with every branch of its method" begin
+        function branches_in_a_row(k)
+            conditions, values = [Symbol(:c, j) for j in 1:k], [Symbol(:a, j) for j in 1:k]
+            graph = MethodGraph([Quantity(:x); Quantity.(conditions);
+                [Quantity(values[j], (:x,), program_form_kernel(Symbol(:f, j), x -> x + j)) for j in 1:k];
+                Quantity(:b, Tuple(values), program_form_kernel(:sum, +))])
+            method = MethodSpec(graph, Sequence(
+                [Choose(conditions[j], Materialize(values[j]), Sequence()) for j in 1:k]..., Materialize(:b)))
+            method, resolve_method(method; valid=(:x, conditions...), outputs=(:b,))
+        end
+        cases = [branches_in_a_row(k) for k in 1:6]
+        sizes = [R._program_size(program) for (_, program) in cases]
+        @test [R._method_size(method.body) for (method, _) in cases] == [3, 5, 7, 9, 11, 13]
+        # Today. The last kernel, `sum`, is called at 2^k places.
+        @test [counted.instructions for counted in sizes] == [5, 14, 34, 78, 174, 382]
+        @test [last(last(counted.sites)) for counted in sizes] == [2, 4, 8, 16, 32, 64]
+        @test sizes[3].sites == ["f1()" => 5, "f2()" => 6, "f3()" => 8, "sum()" => 8]
+        # What the method needs: a few instructions for each branch.
+        @test_broken all(sizes[k].instructions <= 5k for k in 1:6)
+        # Both first lines show it.
+        @test startswith(method_text(first(cases[2])), "method: 5 instructions\n")
+        @test startswith(program_text(last(cases[2])), """
+            scheduled program: 14 instructions
+              inputs: x, c1, c2
+              outputs: b
+              call sites: f1() 3, f2() 4, sum() 4
+            """)
+        # Every one of these programs is correct on every path.
+        for (k, (_, program)) in enumerate(cases)
+            @test check_program(program; strict=true) === program
+            @test all(run_resolved(program, 1.0, chosen...) == (k + sum(1:k),)
+                for chosen in Iterators.product(ntuple(_ -> (false, true), k)...))
+        end
     end
 end

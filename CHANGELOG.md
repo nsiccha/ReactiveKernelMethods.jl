@@ -79,8 +79,12 @@ this file. An entry that breaks something a dependant relies on says
   scheduled program that `resolve_method` makes of it. The text reads like
   pseudocode: the quantities with their equations, then every instruction,
   with branches and loops indented under `then:`, `else:`, `test:` and
-  `body:`. `show` for `text/plain` prints the same text for a `MethodSpec`
-  and a `ResolvedMethod`. Both functions also take a `SamplerTransition`.
+  `body:`. The first line of each gives the number of instructions, and a
+  scheduled program also lists every kernel it calls with the number of
+  places that call it (`call sites: target() 3, energy 2`), so a program that
+  is much larger than its method shows in its first lines. `show` for
+  `text/plain` prints the same text for a `MethodSpec` and a
+  `ResolvedMethod`. Both functions also take a `SamplerTransition`.
 - `check_program(program)` follows every path through a scheduled program
   without running a kernel. It returns the program, or raises a
   `ProgramCheckError` that names the quantity, the place and the instruction
