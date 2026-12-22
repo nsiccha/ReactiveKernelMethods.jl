@@ -1,7 +1,9 @@
-# The shipped HMC and NUTS transitions as resolved programs, and the two ways
-# from a resolved program to native Julia that this directory compares:
-# RKM's own emitter (`prepare_julia`) and the single route (`resolved_kernel`,
-# then a ReactiveKernels generator). Synthetic targets and inputs only.
+# The shipped samplers (Metropolis, HMC, Riemannian HMC, replica exchange and
+# one NUTS transition) as resolved programs, and the two ways from a resolved
+# program to native Julia that this directory compares: RKM's own emitter
+# (`prepare_julia`) and the single route (`resolved_kernel`, then a
+# ReactiveKernels generator). Synthetic targets and inputs only. Every callable
+# a sampler takes is a kernel here, so each route can read it.
 using ReactiveKernelMethods, LinearAlgebra, Random, Printf
 using ReactiveKernelMethods: @kernel
 import ReactiveKernels
@@ -30,6 +32,46 @@ count_gradient(x) = (GRADIENT_CALLS[] += 1; x)
     gradient = count_gradient(-(control .* position))
 end
 const COUNTED = PureKernel(counted_target; have=(:position, :control), want=(:logdensity, :gradient))
+target_kernel(counted) = counted ? COUNTED : TARGET
+
+# The log density alone, for Metropolis.
+@kernel gaussian_density(position, control) = begin
+    logdensity = -dot(position, control .* position) / 2
+end
+@kernel counted_density(position, control) = begin
+    logdensity = count_value(-dot(position, control .* position) / 2)
+end
+density_kernel(counted) = PureKernel(counted ? counted_density : gaussian_density;
+    have=(:position, :control), want=:logdensity)
+
+# A position-dependent metric for Riemannian HMC, G = diag(control) + q q',
+# with its Jacobian dG[i, j, k] = (i == k) q[j] + (j == k) q[i].
+@kernel rank_one_metric(position, control) = begin
+    metric = diagm(control) .+ position * transpose(position)
+    metric_jacobian = [(i == k) * position[j] + (j == k) * position[i]
+        for i in eachindex(position), j in eachindex(position), k in eachindex(position)]
+end
+const METRIC = PureKernel(rank_one_metric; have=(:position, :control), want=(:metric, :metric_jacobian))
+
+# Replica exchange: each chain samples in its own scaled frame, and the
+# likelihood is evaluated in the frame of the model.
+@kernel scaled_to_model(position, control) = begin
+    model_position = position .* exp.(control)
+    log_jacobian = sum(control)
+end
+@kernel scaled_from_model(model_position, control) = begin
+    position = model_position .* exp.(.-control)
+end
+@kernel well_likelihood(model_position) = begin
+    log_likelihood = -(dot(model_position, model_position) / length(model_position) - 4)^2
+end
+@kernel counted_likelihood(model_position) = begin
+    log_likelihood = count_value(-(dot(model_position, model_position) / length(model_position) - 4)^2)
+end
+const TO_MODEL = PureKernel(scaled_to_model; have=(:position, :control), want=(:model_position, :log_jacobian))
+const FROM_MODEL = PureKernel(scaled_from_model; have=(:model_position, :control), want=:position)
+likelihood_kernel(counted) = PureKernel(counted ? counted_likelihood : well_likelihood;
+    have=(:model_position,), want=:log_likelihood)
 
 # One case: a resolved program, exemplars of every quantity, the program's
 # output slots with their public names, and `entry(seed)`, fresh entry values
@@ -52,15 +94,63 @@ function hmc_draw(seed, d)
        logdensity, gradient)
 end
 
-function hmc_case(d; n_steps=16, target=TARGET)
+# A compiled transition as a case. `draw(seed)` gives fresh values for some of
+# its entry inputs; the others keep the values it was built with.
+function sampler_case(name, d, s::SamplerTransition, draw)
+    template = s.inputs
+    issubset(keys(draw(0)), keys(template)) || error("$name entry values are $(keys(template)), not $(keys(draw(0)))")
+    entry(seed) = Tuple(merge(template, draw(seed)))
+    Case(name, d, s.program, s.prototypes, s.outputs, public_names(s), entry), s
+end
+
+function hmc_case(d; n_steps=16, counted=false)
     a = hmc_draw(0, d)
-    s = hamiltonian_monte_carlo(target; position=a.position, momentum=a.momentum, uniform=a.uniform,
+    s = hamiltonian_monte_carlo(target_kernel(counted); position=a.position, momentum=a.momentum, uniform=a.uniform,
         step_size=0.2, n_steps, inverse_mass=a.inverse_mass, control=a.control,
         cached=(a.logdensity, a.gradient))
-    template = s.inputs
-    issubset(keys(a), keys(template)) || error("HMC entry values are $(keys(template)), not $(keys(a))")
-    entry(seed) = Tuple(merge(template, hmc_draw(seed, d)))
-    Case("hmc", d, s.program, s.prototypes, s.outputs, public_names(s), entry), s
+    sampler_case("hmc", d, s, seed -> hmc_draw(seed, d))
+end
+
+function metropolis_draw(seed, d)
+    rng = Xoshiro(seed)
+    position, control = randn(rng, d), 0.5 .+ rand(rng, d)
+    (; position, noise=randn(rng, d), uniform=rand(rng), control, logdensity=first(gaussian(position, control)))
+end
+
+function metropolis_case(d; counted=false)
+    a = metropolis_draw(0, d)
+    s = metropolis_hastings(density_kernel(counted); position=a.position, noise=a.noise, uniform=a.uniform,
+        scale=0.5 / sqrt(d), control=a.control, cached_logdensity=a.logdensity)
+    sampler_case("metropolis", d, s, seed -> metropolis_draw(seed, d))
+end
+
+# Every fifth input takes a step so long that the implicit solves do not
+# converge, so the comparison also sees the path that rejects without a proposal.
+function riemannian_draw(seed, d)
+    rng = Xoshiro(seed)
+    position, control = randn(rng, d) ./ 2, 0.5 .+ rand(rng, d)
+    logdensity, gradient = gaussian(position, control)
+    (; position, noise=randn(rng, d), uniform=rand(rng), control, logdensity, gradient,
+       step_size=seed % 5 == 4 ? 2.0 : 0.05)
+end
+
+function riemannian_case(d; n_steps=3, counted=false)
+    a = riemannian_draw(0, d)
+    s = riemannian_hmc(target_kernel(counted), METRIC; position=a.position, noise=a.noise, uniform=a.uniform,
+        step_size=0.05, n_steps, control=a.control, cached=(a.logdensity, a.gradient))
+    sampler_case("riemannian", d, s, seed -> riemannian_draw(seed, d))
+end
+
+function replica_draw(seed, d)
+    rng = Xoshiro(seed)
+    (; left=2 .* randn(rng, d), right=2 .* randn(rng, d), left_control=randn(rng, d) ./ 4,
+       right_control=randn(rng, d) ./ 4, uniform=rand(rng))
+end
+
+function replica_case(d; counted=false)
+    a = replica_draw(0, d)
+    s = replica_exchange_pair(likelihood_kernel(counted), TO_MODEL, FROM_MODEL; a..., beta_left=0.25, beta_right=1.0)
+    sampler_case("replica", d, s, seed -> replica_draw(seed, d))
 end
 public_names(::SamplerTransition{Names}) where Names = Names
 
@@ -77,8 +167,8 @@ function nuts_entry(seed, d, max_depth)
        max_depth, divergence_threshold=1000.0)
 end
 
-function nuts_case(d; max_depth=6, target=TARGET)
-    method = nuts_method(target)
+function nuts_case(d; max_depth=6, counted=false)
+    method = nuts_method(target_kernel(counted))
     inputs, outputs = nuts_inputs(method), nuts_outputs(method)
     program = resolve_method(method; valid=inputs, outputs)
     values(seed) = reactive_nuts_prototypes(method; nuts_entry(seed, d, max_depth)...)

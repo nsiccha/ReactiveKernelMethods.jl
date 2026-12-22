@@ -121,7 +121,7 @@ function measure!(rows, build, d, case, label, routes; count=false)
     # Target evaluations, on the same program with the counting target.
     counts = Dict{String,Any}()
     if count
-        counted = first(build(d; target=COUNTED))
+        counted = first(build(d; counted=true))
         counters = Pair{String,Any}["interpreter" => (args -> run_resolved(counted.program, args...))]
         append!(counters, routes_of(counted, "$label, counting", Dict{Symbol,Any}()))
         for (name, route) in counters
@@ -147,7 +147,9 @@ end
 
 calls(c) = c === nothing ? "" : "$(c.value) / $(c.gradient)"
 
-function form_commit()
+# The commit the structured form was read from: of the checkout that holds it,
+# or ENV["RK_PROCEDURES_COMMIT"] for a copy outside one.
+form_commit() = get(ENV, "RK_PROCEDURES_COMMIT") do
     try
         readchomp(`git -C $(dirname(PROCEDURES)) log -1 --format=%h\ %s`)
     catch

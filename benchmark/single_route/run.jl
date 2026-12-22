@@ -4,7 +4,9 @@
 # sites of each scheduled program, whether a form prepared at one size accepts
 # another, then the emitted sources (`emit.jl`). A part that throws is printed
 # and the others still run. ENV["RK_PROCEDURES"] adds the structured form, as
-# `native.jl` describes.
+# `native.jl` describes. ENV["SINGLE_ROUTE_CASES"] (comma-separated, default
+# all of `hmc,nuts,metropolis,riemannian,replica`) and ENV["SINGLE_ROUTE_PARTS"]
+# (default `native,statistics,sizes,emit`) select what runs.
 const OUT = abspath(ARGS[1])
 const ROOT = length(ARGS) > 1 ? abspath(ARGS[2]) : @__DIR__
 mkpath(OUT)
@@ -30,11 +32,20 @@ include(joinpath(Main.ROOT, "native.jl"))
 end
 println("== loaded native.jl (", round(time() - t0; digits=1), " s)"); flush(stdout)
 
-report("native hmc") do
-    Native.main(joinpath(OUT, "native_hmc"), [10, 100]; cases=(Native.hmc_case,))
-end
-report("native nuts") do
-    Native.main(joinpath(OUT, "native_nuts"), [10, 100]; cases=(Native.nuts_case,))
+# Each case with the two dimensions it runs at. The Jacobian of the Riemannian
+# metric has d^3 entries, so that case stays small.
+const CASES = ["hmc" => (Native.hmc_case, [10, 100]), "nuts" => (Native.nuts_case, [10, 100]),
+    "metropolis" => (Native.metropolis_case, [10, 100]), "riemannian" => (Native.riemannian_case, [10, 30]),
+    "replica" => (Native.replica_case, [10, 100])]
+selection(variable, all) = (chosen = split(get(ENV, variable, join(all, ",")), ",");
+    issubset(chosen, all) || error("$variable is $chosen; choose among $all"); chosen)
+const SELECTED = filter(c -> first(c) in selection("SINGLE_ROUTE_CASES", first.(CASES)), CASES)
+const PARTS = selection("SINGLE_ROUTE_PARTS", ["native", "statistics", "sizes", "emit"])
+
+"native" in PARTS && for (name, (build, dimensions)) in SELECTED
+    report("native $name") do
+        Native.main(joinpath(OUT, "native_$name"), dimensions; cases=(build,))
+    end
 end
 
 # Instructions by kind and call sites per kernel of a scheduled program.
@@ -53,9 +64,9 @@ function statistics(program)
         black_box_sites=length(RKM.resolved_kernel_sites(program)))
 end
 
-report("program statistics") do
+"statistics" in PARTS && report("program statistics") do
     open(joinpath(OUT, "statistics.txt"), "w") do io
-        for (name, build) in ("hmc" => Native.hmc_case, "nuts" => Native.nuts_case), d in (10, 100)
+        for (name, (build, dimensions)) in SELECTED, d in dimensions
             s = statistics(first(build(d)).program)
             line = "$name d=$d: $(s.instructions) instructions $(s.kinds); call sites $(s.sites); black-box sites $(s.black_box_sites)"
             println(io, line); println(line)
@@ -63,11 +74,11 @@ report("program statistics") do
     end
 end
 
-# Does a form prepared at d = 10 accept entry values of d = 100?
-report("size dependence of prepared forms") do
+# Does a form prepared at the smaller dimension accept entry values of the larger?
+"sizes" in PARTS && report("size dependence of prepared forms") do
     open(joinpath(OUT, "sizes.txt"), "w") do io
-        for (name, build) in ("hmc" => Native.hmc_case, "nuts" => Native.nuts_case)
-            small, large = first(build(10)), first(build(100))
+        for (name, (build, (d_small, d_large))) in SELECTED
+            small, large = first(build(d_small)), first(build(d_large))
             want = Native.snapshot(Native.run_resolved(large.program, large.entry(1)...))
             spec = Native.single_kernel(small)
             forms = Pair{String,Any}[
@@ -79,23 +90,25 @@ report("size dependence of prepared forms") do
                     route = make()
                     got = Native.snapshot(Base.invokelatest(route, large.entry(1)))
                     bad = Native.differing(large.names, got, want)
-                    isempty(bad) ? "accepts d=100, same bits" : "accepts d=100, differs in $(join(bad, ","))"
+                    isempty(bad) ? "accepts d=$d_large, same bits" : "accepts d=$d_large, differs in $(join(bad, ","))"
                 catch err
-                    "refuses d=100: " * first(sprint(showerror, err), 300)
+                    "refuses d=$d_large: " * first(sprint(showerror, err), 300)
                 end
-                line = "$name, prepared at d=10, $label: $outcome"
+                line = "$name, prepared at d=$d_small, $label: $outcome"
                 println(io, line); println(line)
             end
         end
     end
 end
 
-println("== loading emit.jl"); flush(stdout)
-module Emit
-include(joinpath(Main.ROOT, "emit.jl"))
-end
-report("emit") do
-    failed = Emit.main(joinpath(OUT, "emit"), [10, 100])
-    println("emit failures: ", isempty(failed) ? "none" : join(failed, ", "))
+if "emit" in PARTS
+    println("== loading emit.jl"); flush(stdout)
+    @eval module Emit
+    include(joinpath(Main.ROOT, "emit.jl"))
+    end
+    report("emit") do
+        failed = Emit.main(joinpath(OUT, "emit"), [10, 100])
+        println("emit failures: ", isempty(failed) ? "none" : join(failed, ", "))
+    end
 end
 println("== finished"); flush(stdout)
