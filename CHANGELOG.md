@@ -9,7 +9,43 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
-## Unreleased
+## 0.1.89
+
+### Tests that pin what the package claims
+
+- No public name changes in this group. `test/claims_samplers.jl` measures the
+  warm allocations of the prepared, buffer-writing form (`prepare_julia`) of
+  every native sampler at dimensions 2 and 5: Metropolis, HMC with a diagonal
+  and a dense metric, Riemannian HMC, the NUTS segment under both rules with a
+  diagonal and a low-rank metric, the leaf advance, the step-size search and
+  one WarmupHMC window. A case that allocates is recorded with its bytes per
+  warm call, and the test fails when the bytes grow. No other form of a
+  sampler is claimed to be allocation-free.
+- The same file records, by sampler, which quantities the Julia and the JAX
+  emitter pass on whole instead of writing them as arithmetic. The recorder
+  is `src/emitter_fallbacks.jl`, used by tests only; emitted text is
+  unchanged.
+- `test/claims_guards.jl` holds two guards read from the sources, each with
+  the exceptions of today recorded, and fails when a list grows:
+  - A module in `python/` that computes with JAX is generated or recorded,
+    with what it computes. Thirteen modules are recorded. The new
+    `python/rkm_checks.py` is one of them: it reduces the runtime checks to
+    one failed-or-not flag with `jnp.any` and `jnp.logical_or`. Its
+    `jax.experimental.checkify` names count as host names, like `jax.jit`
+    and `jax.vmap`: they return a function's checks as a value and compute
+    nothing.
+  - `src/` and `ext/` name 16 private ReactiveKernels bindings at 28 places
+    and read ReactiveKernels structs with a literal `getfield` at 17. A name
+    that starts with an underscore is private whatever docstring it has.
+- `test/sampler_forms.jl` tries nine samplers in eight forms on tiny problems
+  and compares the result with the table `generated/sampler_forms.md`: runs
+  and matches the reference, or refused with the error. A cell that changes
+  in either direction fails until the table is written again.
+- `benchmark/c_emission/README.md` names the two first-stage entries
+  PreWarmupHMC has, `first_start` and `first_step`. It had listed a third,
+  `first_points`, which no revision of PreWarmupHMC defines.
+
+### The printed form of a method and of its scheduled program, and a checker
 
 - `method_text(method)` prints a method, and `program_text(program)` prints the
   scheduled program that `resolve_method` makes of it. The text reads like
@@ -43,6 +79,72 @@ this file. An entry that breaks something a dependant relies on says
   `strict=true` the checker refuses twelve instructions of the Riemannian
   sampler, which compute `metric_jacobian` or `dH_dq` where the value is
   already current. The test records that number.
+
+### ESS, R-hat and PSIS
+
+- New public API: bulk and tail effective sample size (ESS), rank-normalized
+  split R-hat and Pareto-smoothed importance sampling (PSIS), as ReactiveKernels
+  `@traceable` functions that run in Julia and emit to JAX, portable C++ and
+  WebAssembly. Nothing existing changes. Six names are exported:
+  - `coordinate_ess_rhat(V, m, n)`: bulk ESS, tail ESS and R-hat of one
+    coordinate of `m` chains of `n` draws; one chain alone is allowed.
+  - `worst_ess_rhat(draws, counted, n)`: the smallest bulk ESS, the smallest
+    tail ESS and the largest R-hat over the coordinates of saved draws, and
+    whether every value read is finite. `draws` is any `AbstractMatrix`,
+    `counted` marks the chains that count and `n` is a run-time number.
+  - `effective_sample_size(Z, m, n)` and `split_rhat(Z, m, n)`: the two
+    estimators the first two are built on, of the values as they are given.
+  - `psis_log_weights(lr, n)`: the smoothed, normalized log weights and the
+    Pareto shape.
+  - `kish_effective_size(lw, n)`: Kish's effective sample size of normalized
+    log weights.
+- The estimators are numpyro 0.22's `effective_sample_size` and
+  `split_gelman_rubin`, and arviz-stats 1.3's `psislw`. The ESS is taken on
+  unsplit chains: estimators that split each chain in two first (Stan's,
+  ArviZ's, MCMCDiagnosticTools' by default) give other numbers for the same
+  draws.
+- The functions come from PreWarmupHMC, at its commit `b5d14f1`, with their
+  arithmetic unchanged, so that it can use these instead of its own:
+
+  | PreWarmupHMC | ReactiveKernelMethods | Exported |
+  | --- | --- | --- |
+  | `online_coordinate_diagnostics` | `coordinate_ess_rhat` | yes |
+  | `online_ess_rhat` | `worst_ess_rhat` | yes |
+  | `online_chain_ess` | `effective_sample_size` | yes |
+  | `online_split_rhat` | `split_rhat` | yes |
+  | `online_psis` | `psis_log_weights` | yes |
+  | `online_kish` | `kish_effective_size` | yes |
+  | `online_sort_order` | `heap_sortperm` | no |
+  | `online_average_ranks` | `average_ranks` | no |
+  | `online_rank_scores` | `rank_normal_scores` | no |
+  | `online_normal_quantile` | `normal_quantile` | no |
+  | `online_linear_quantile` | `linear_quantile` | no |
+  | `online_chain_variances` | `chain_variances` | no |
+  | `online_mean_autocovariance` | `chain_autocovariance` | no |
+  | `online_autocovariances` | `chain_autocovariances` | no |
+  | `online_psis_tail` | `psis_tail_length` | no |
+  | `online_gpdfit` | `generalized_pareto_fit` | no |
+  | `online_daily_normalized` | `normalized_log_weights` | no |
+  | `online_ess_point` (kernel) | `ess_rhat_point` | no, and not public yet |
+
+  A name that is not exported is documented and reached as
+  `ReactiveKernelMethods.<name>`. The arguments keep their order and meaning.
+  The first argument of `worst_ess_rhat`, and the kernel's input of the same
+  name, is `draws` where PreWarmupHMC has `KS`; the kernel's outputs are
+  `ess_bulk`, `ess_tail`, `rhat` and `finite` as before. The kernel's public
+  name is decided with the method that wraps it.
+- The hand-written heap sort moved as it is, as `heap_sortperm`: traced JAX has
+  no stable `sortperm` yet. Tied values come in no particular order. Ranks,
+  quantiles, ESS and R-hat do not depend on that order; PSIS depends on it only
+  in which of several equal ratios receives which smoothed weight. The function
+  is replaced when ReactiveKernels translates a stable `sortperm` to JAX.
+- `test/diagnostics.jl` holds the functions to recorded outputs of numpyro
+  (nine cases, `test/diagnostics_reference.jl`) and arviz-stats (three cases,
+  `test/psis_reference.jl`), ESS and R-hat within 1e-9 and PSIS within 1e-12:
+  natively, and as the JAX, C++ and wasm32 programs ReactiveKernels 0.2.242
+  emits for `ess_rhat_point` and for a kernel around `psis_log_weights`.
+- `THIRD_PARTY_NOTICES.md` names PreWarmupHMC, NumPyro, arviz-stats, SciPy and
+  NumPy, with their licence texts in `LICENSES/`.
 
 ## 0.1.88
 
