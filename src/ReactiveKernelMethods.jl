@@ -48,12 +48,16 @@ export WarmupHMCGPU, minibatch_svi_method, MINIBATCH_SVI_STATE, MINIBATCH_SVI_DR
 export warmuphmc_method, warmuphmc_prototype, warmuphmc_state, warmuphmc_state_spec, warmuphmc_carried,
        warmuphmc_randomness, warmuphmc_replay_tapes, warmuphmc_halo, warmuphmc_centering,
        WARMUPHMC_PHASES, WARMUPHMC_DEFAULTS
+export effective_sample_size, split_rhat, coordinate_ess_rhat, worst_ess_rhat, psis_log_weights,
+       kish_effective_size
 
 include("bindings.jl")
 include("indexed.jl")
 include("state.jl")
 include("kernel_syntax.jl")
 include("kernel_methods.jl")
+include("diagnostics.jl")
+include("psis.jl")
 include("centering.jl")
 include("centering_metadata.jl")
 include("centering_spectra.jl")

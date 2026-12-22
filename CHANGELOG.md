@@ -9,6 +9,74 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## Unreleased: ESS, R-hat and PSIS
+
+The version number is set when this lands.
+
+- New public API: bulk and tail effective sample size (ESS), rank-normalized
+  split R-hat and Pareto-smoothed importance sampling (PSIS), as ReactiveKernels
+  `@traceable` functions that run in Julia and emit to JAX, portable C++ and
+  WebAssembly. Nothing existing changes. Six names are exported:
+  - `coordinate_ess_rhat(V, m, n)`: bulk ESS, tail ESS and R-hat of one
+    coordinate of `m` chains of `n` draws; one chain alone is allowed.
+  - `worst_ess_rhat(draws, counted, n)`: the smallest bulk ESS, the smallest
+    tail ESS and the largest R-hat over the coordinates of saved draws, and
+    whether every value read is finite. `draws` is any `AbstractMatrix`,
+    `counted` marks the chains that count and `n` is a run-time number.
+  - `effective_sample_size(Z, m, n)` and `split_rhat(Z, m, n)`: the two
+    estimators the first two are built on, of the values as they are given.
+  - `psis_log_weights(lr, n)`: the smoothed, normalized log weights and the
+    Pareto shape.
+  - `kish_effective_size(lw, n)`: Kish's effective sample size of normalized
+    log weights.
+- The estimators are numpyro 0.22's `effective_sample_size` and
+  `split_gelman_rubin`, and arviz-stats 1.3's `psislw`. The ESS is taken on
+  unsplit chains: estimators that split each chain in two first (Stan's,
+  ArviZ's, MCMCDiagnosticTools' by default) give other numbers for the same
+  draws.
+- The functions come from PreWarmupHMC, at its commit `b5d14f1`, with their
+  arithmetic unchanged, so that it can use these instead of its own:
+
+  | PreWarmupHMC | ReactiveKernelMethods | Exported |
+  | --- | --- | --- |
+  | `online_coordinate_diagnostics` | `coordinate_ess_rhat` | yes |
+  | `online_ess_rhat` | `worst_ess_rhat` | yes |
+  | `online_chain_ess` | `effective_sample_size` | yes |
+  | `online_split_rhat` | `split_rhat` | yes |
+  | `online_psis` | `psis_log_weights` | yes |
+  | `online_kish` | `kish_effective_size` | yes |
+  | `online_sort_order` | `heap_sortperm` | no |
+  | `online_average_ranks` | `average_ranks` | no |
+  | `online_rank_scores` | `rank_normal_scores` | no |
+  | `online_normal_quantile` | `normal_quantile` | no |
+  | `online_linear_quantile` | `linear_quantile` | no |
+  | `online_chain_variances` | `chain_variances` | no |
+  | `online_mean_autocovariance` | `chain_autocovariance` | no |
+  | `online_autocovariances` | `chain_autocovariances` | no |
+  | `online_psis_tail` | `psis_tail_length` | no |
+  | `online_gpdfit` | `generalized_pareto_fit` | no |
+  | `online_daily_normalized` | `normalized_log_weights` | no |
+  | `online_ess_point` (kernel) | `ess_rhat_point` | no, and not public yet |
+
+  A name that is not exported is documented and reached as
+  `ReactiveKernelMethods.<name>`. The arguments keep their order and meaning.
+  The first argument of `worst_ess_rhat`, and the kernel's input of the same
+  name, is `draws` where PreWarmupHMC has `KS`; the kernel's outputs are
+  `ess_bulk`, `ess_tail`, `rhat` and `finite` as before. The kernel's public
+  name is decided with the method that wraps it.
+- The hand-written heap sort moved as it is, as `heap_sortperm`: traced JAX has
+  no stable `sortperm` yet. Tied values come in no particular order. Ranks,
+  quantiles, ESS and R-hat do not depend on that order; PSIS depends on it only
+  in which of several equal ratios receives which smoothed weight. The function
+  is replaced when ReactiveKernels translates a stable `sortperm` to JAX.
+- `test/diagnostics.jl` holds the functions to recorded outputs of numpyro
+  (nine cases, `test/diagnostics_reference.jl`) and arviz-stats (three cases,
+  `test/psis_reference.jl`), ESS and R-hat within 1e-9 and PSIS within 1e-12:
+  natively, and as the JAX, C++ and wasm32 programs ReactiveKernels 0.2.242
+  emits for `ess_rhat_point` and for a kernel around `psis_log_weights`.
+- `THIRD_PARTY_NOTICES.md` names PreWarmupHMC, NumPyro, arviz-stats, SciPy and
+  NumPy, with their licence texts in `LICENSES/`.
+
 ## 0.1.88
 
 - Batched JAX fits no longer fail with a false `BoundsError: index outside
