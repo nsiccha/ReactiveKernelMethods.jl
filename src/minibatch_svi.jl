@@ -251,45 +251,42 @@ function minibatch_svi_method(kernels; global_term::BlackBoxKernel, station_term
     copies && (structured || d == 0 || !orthogonal) &&
         throw(ArgumentError("unit re-optimization needs a nonempty dense orthogonal design"))
     T, V, M, A, I, VI, VB = Float64, Vector{Float64}, Matrix{Float64}, Array{Float64,3}, Int, Vector{Int}, Vector{Bool}
-    k(spec, have; want=:result, types...) = PureKernel(spec; have, want, types=(; types...))
+    k(spec; types...) = _typed_kernel(spec, :result; types...)
     mapped(kernel, flags...) = MappedKernel(kernel; mapped=flags)
-    rk(spec, have; types...) = k(spec, have; types...)
     K = kernels
     steps = Any[]
     names = Symbol[]
     step!(outputs, kernel, inputs) = (push!(steps, Transition(outputs, kernel, inputs)); append!(names, outputs))
 
-    step!((:g,), k(K.global_draw, (:mean, :log_scale, :loading, :epsilon, :eta);
-        mean=V, log_scale=V, loading=M, epsilon=V, eta=V), (:mean, :log_scale, :loading, :epsilon, :eta))
+    step!((:g,), k(K.global_draw; mean=V, log_scale=V, loading=M, epsilon=V, eta=V), (:mean, :log_scale, :loading, :epsilon, :eta))
     step!((:global_value, :global_gradient), global_term, (:g,))
-    step!((:batch_mean,), rk(_svi_gather_columns, (:a, :index); a=M, index=VI), (:unit_mean, :batch))
+    step!((:batch_mean,), k(_svi_gather_columns; a=M, index=VI), (:unit_mean, :batch))
     if structured
-        step!((:batch_log_scale,), rk(_svi_gather_columns, (:a, :index); a=M, index=VI), (:unit_log_scale, :batch))
-        step!((:batch_loading,), rk(_svi_gather_slices, (:a, :index); a=A, index=VI), (:unit_loading, :batch))
-        step!((:local_epsilon, :local_eta), mapped(k(_svi_split_noise, (:noise, :mean); noise=V, mean=V),
+        step!((:batch_log_scale,), k(_svi_gather_columns; a=M, index=VI), (:unit_log_scale, :batch))
+        step!((:batch_loading,), k(_svi_gather_slices; a=A, index=VI), (:unit_loading, :batch))
+        step!((:local_epsilon, :local_eta), mapped(k(_svi_split_noise; noise=V, mean=V),
             true, true), (:normals, :batch_mean))
-        step!((:local_offset,), mapped(k(K.structured_offset, (:log_scale, :loading, :epsilon, :eta);
-            log_scale=V, loading=M, epsilon=V, eta=V), true, true, true, true),
+        step!((:local_offset,), mapped(k(K.structured_offset; log_scale=V, loading=M, epsilon=V, eta=V), true, true, true, true),
             (:batch_log_scale, :batch_loading, :local_epsilon, :local_eta))
-        step!((:offsets,), mapped(k(_svi_column, (:x,); x=V), true), (:local_offset,))
+        step!((:offsets,), mapped(k(_svi_column; x=V), true), (:local_offset,))
     elseif d == 0
-        step!((:offsets,), k(_svi_same, (:x,); x=A), (:normals,))
+        step!((:offsets,), k(_svi_same; x=A), (:normals,))
     else
-        step!((:batch_root,), rk(_svi_gather_slices, (:a, :index); a=A, index=VI), (:unit_root, :batch))
+        step!((:batch_root,), k(_svi_gather_slices; a=A, index=VI), (:unit_root, :batch))
         design = :normals
         if orthogonal
-            step!((:design,), mapped(k(K.unit_design, (:normals,); normals=M), true), (:normals,))
+            step!((:design,), mapped(k(K.unit_design; normals=M), true), (:normals,))
             design = :design
         end
-        step!((:offsets,), mapped(k(K.unit_offset, (:root, :epsilon); root=M, epsilon=M), true, true),
+        step!((:offsets,), mapped(k(K.unit_offset; root=M, epsilon=M), true, true),
             (:batch_root, design))
     end
     draw_mean = :batch_mean
     if coupled
-        step!((:shifted_mean,), k(_svi_shifted_mean, (:mean, :shift); mean=M, shift=M), (:batch_mean, :shift))
+        step!((:shifted_mean,), k(_svi_shifted_mean; mean=M, shift=M), (:batch_mean, :shift))
         draw_mean = :shifted_mean
     end
-    step!((:points_plus, :points_minus), mapped(k(K.antithetic_pair, (:mean, :offset); mean=V, offset=M), true, true),
+    step!((:points_plus, :points_minus), mapped(k(K.antithetic_pair; mean=V, offset=M), true, true),
         (draw_mean, :offsets))
     for (points, outputs, control) in (
             (:points_plus, (:values_plus, :local_plus, :global_plus), :control_plus),
@@ -303,34 +300,29 @@ function minibatch_svi_method(kernels; global_term::BlackBoxKernel, station_term
             centered ? (inputs..., :batch_logits) : inputs)
     end
     if centered
-        step!((:center_gradient,), mapped(k(_svi_center_gradient, (:plus, :minus); plus=M, minus=M),
+        step!((:center_gradient,), mapped(k(_svi_center_gradient; plus=M, minus=M),
             true, true), (:control_plus, :control_minus))
         step!((:center_b1, :center_b2, :center_t),
-            mapped(k(_svi_control_corrections, (:count, :beta1, :beta2); count=I, beta1=T, beta2=T),
+            mapped(k(_svi_control_corrections; count=I, beta1=T, beta2=T),
                 true, false, false), (:center_count, :beta1, :beta2))
-        step!((:center_x, :center_m, :center_v), mapped(k(K.adam,
-            (:x, :moment, :variance, :gradient, :beta1, :beta2, :correction1, :correction2, :rate);
-            x=V, moment=V, variance=V, gradient=V, beta1=T, beta2=T, correction1=T, correction2=T, rate=T),
+        step!((:center_x, :center_m, :center_v), mapped(k(K.adam; x=V, moment=V, variance=V, gradient=V, beta1=T, beta2=T, correction1=T, correction2=T, rate=T),
             true, true, true, true, false, false, true, true, true),
             (:batch_logits, :center_moment, :center_variance, :center_gradient, :beta1, :beta2,
             :center_b1, :center_b2, :center_rate))
-        step!(MINIBATCH_SVI_CENTER_OUTPUTS, mapped(k(_svi_center_step,
-            (:whiten, :logits, :moment, :variance, :count, :x, :m, :v, :t);
-            whiten=Bool, logits=V, moment=V, variance=V, count=I, x=V, m=V, v=V, t=I),
+        step!(MINIBATCH_SVI_CENTER_OUTPUTS, mapped(k(_svi_center_step; whiten=Bool, logits=V, moment=V, variance=V, count=I, x=V, m=V, v=V, t=I),
             false, true, true, true, true, true, true, true, true),
             (:whiten, :batch_logits, :center_moment, :center_variance, :center_count,
                 :center_x, :center_m, :center_v, :center_t))
     end
     step!((:unit_value, :unit_local, copies ? :base_global : :unit_global, :half_difference),
-        mapped(rk(_svi_design_terms, (:value_plus, :value_minus, :local_plus, :local_minus, :global_plus, :global_minus);
-            value_plus=V, value_minus=V, local_plus=M, local_minus=M, global_plus=M, global_minus=M),
+        mapped(k(_svi_design_terms; value_plus=V, value_minus=V, local_plus=M, local_minus=M, global_plus=M, global_minus=M),
             true, true, true, true, true, true),
         (:values_plus, :values_minus, :local_plus, :local_minus, :global_plus, :global_minus))
     if !structured && d > 0
-        step!((:whitened,), mapped(k(K.whitened_difference, (:root, :difference); root=M, difference=M), true, true),
+        step!((:whitened,), mapped(k(K.whitened_difference; root=M, difference=M), true, true),
             (:batch_root, :half_difference))
         if orthogonal
-            step!((:curvature,), mapped(k(K.design_curvature, (:whitened, :design); whitened=M, design=M), true, true),
+            step!((:curvature,), mapped(k(K.design_curvature; whitened=M, design=M), true, true),
                 (:whitened, :design))
         end
     end
@@ -341,150 +333,118 @@ function minibatch_svi_method(kernels; global_term::BlackBoxKernel, station_term
         neighbors && (args = (args..., :neighbor_plus, :neighbor_minus))
         step!(neighbors ? (:unit_global, :trials) : (:unit_global,), reoptimize, args)
     end
-    step!((sites ? :combined : :w,), rk(_svi_batch_globals, (:global_gradient, :weights, :unit_gradients);
-        global_gradient=V, weights=V, unit_gradients=M), (:global_gradient, :weights, :unit_global))
+    step!((sites ? :combined : :w,), k(_svi_batch_globals; global_gradient=V, weights=V, unit_gradients=M), (:global_gradient, :weights, :unit_global))
     if sites
-        step!((:w, :site_precision, :site_pull), k(_svi_site_inputs,
-            (:global_gradient, :combined, :slot, :precision_sum, :pull_sum);
-            global_gradient=V, combined=V, slot=VI, precision_sum=V, pull_sum=V),
+        step!((:w, :site_precision, :site_pull), k(_svi_site_inputs; global_gradient=V, combined=V, slot=VI, precision_sum=V, pull_sum=V),
             (:global_gradient, :combined, MINIBATCH_SVI_SITES...))
     end
-    step!((:batch_value,), rk(_svi_batch_value, (:global_value, :weights, :values); global_value=T, weights=V, values=V),
+    step!((:batch_value,), k(_svi_batch_value; global_value=T, weights=V, values=V),
         (:global_value, :weights, :unit_value))
-    step!((:entropy_diagonal, :entropy_loading), k(K.global_entropy, (:log_scale, :loading); log_scale=V, loading=M),
+    step!((:entropy_diagonal, :entropy_loading), k(K.global_entropy; log_scale=V, loading=M),
         (:log_scale, :loading))
-    step!((:scale,), rk(_svi_exp, (:x,); x=V), (:log_scale,))
-    step!((sites ? :base_gradient : :gradient,), k(K.global_gradient, (:w, :epsilon, :eta, :scale, :entropy_diagonal, :entropy_loading);
-        w=V, epsilon=V, eta=V, scale=V, entropy_diagonal=V, entropy_loading=M),
+    step!((:scale,), k(_svi_exp; x=V), (:log_scale,))
+    step!((sites ? :base_gradient : :gradient,), k(K.global_gradient; w=V, epsilon=V, eta=V, scale=V, entropy_diagonal=V, entropy_loading=M),
         (:w, :epsilon, :eta, :scale, :entropy_diagonal, :entropy_loading))
     if sites
-        step!((:grad_mean, :grad_log_scale, :grad_loading), k(_svi_split_globals,
-            (:x, :mean, :loading); x=V, mean=V, loading=M), (:base_gradient, :mean, :loading))
-        step!((:reader_mean, :reader_log_scale), mapped(k(K.site_gradient,
-            (:mean, :log_scale, :precision_sum, :pull_sum, :grad_mean, :grad_log_scale);
-            mean=T, log_scale=T, precision_sum=T, pull_sum=T, grad_mean=T, grad_log_scale=T),
+        step!((:grad_mean, :grad_log_scale, :grad_loading), k(_svi_split_globals; x=V, mean=V, loading=M), (:base_gradient, :mean, :loading))
+        step!((:reader_mean, :reader_log_scale), mapped(k(K.site_gradient; mean=T, log_scale=T, precision_sum=T, pull_sum=T, grad_mean=T, grad_log_scale=T),
             true, true, true, true, true, true),
             (:mean, :log_scale, :site_precision, :site_pull, :grad_mean, :grad_log_scale))
-        step!((:reader_loading,), k(K.site_loading_gradient, (:loading, :precision_sum, :grad_loading);
-            loading=M, precision_sum=V, grad_loading=M), (:loading, :site_precision, :grad_loading))
-        step!((:gradient,), k(_svi_global_vector, (:mean, :log_scale, :loading);
-            mean=V, log_scale=V, loading=M), (:reader_mean, :reader_log_scale, :reader_loading))
+        step!((:reader_loading,), k(K.site_loading_gradient; loading=M, precision_sum=V, grad_loading=M), (:loading, :site_precision, :grad_loading))
+        step!((:gradient,), k(_svi_global_vector; mean=V, log_scale=V, loading=M), (:reader_mean, :reader_log_scale, :reader_loading))
     end
-    step!((:clip,), k(K.batch_clip, (:weights, :multiplier); weights=V, multiplier=T), (:weights, :clip_multiplier))
-    step!((:mean_scale,), rk(_svi_mean_scale, (:whiten, :log_scale); whiten=Bool, log_scale=V), (:whiten, :log_scale))
-    step!((:step_scale,), k(K.global_step_scale, (:log_scale, :loading, :mean_scale, :rank_step);
-        log_scale=V, loading=M, mean_scale=V, rank_step=T), (:log_scale, :loading, :mean_scale, :rank_step))
-    step!((r > 0 ? :scaled_parameters : :scaled_gradient,), rk(_svi_scaled, (:scale, :gradient);
-        scale=V, gradient=V), (:step_scale, :gradient))
+    step!((:clip,), k(K.batch_clip; weights=V, multiplier=T), (:weights, :clip_multiplier))
+    step!((:mean_scale,), k(_svi_mean_scale; whiten=Bool, log_scale=V), (:whiten, :log_scale))
+    step!((:step_scale,), k(K.global_step_scale; log_scale=V, loading=M, mean_scale=V, rank_step=T), (:log_scale, :loading, :mean_scale, :rank_step))
+    step!((r > 0 ? :scaled_parameters : :scaled_gradient,), k(_svi_scaled; scale=V, gradient=V), (:step_scale, :gradient))
     if r > 0
-        step!((:directions, :mean_gradient), k(_svi_projection_inputs, (:gradient, :mean, :loading, :moment);
-            gradient=V, mean=V, loading=M, moment=V), (:gradient, :mean, :loading, :moment))
-        step!((:projected,), k(K.global_mean_projection, (:loading, :mean_gradient);
-            loading=M, mean_gradient=V), (:directions, :mean_gradient))
-        step!((:scaled_gradient,), k(_svi_append_projection, (:scaled, :projected);
-            scaled=V, projected=V), (:scaled_parameters, :projected))
+        step!((:directions, :mean_gradient), k(_svi_projection_inputs; gradient=V, mean=V, loading=M, moment=V), (:gradient, :mean, :loading, :moment))
+        step!((:projected,), k(K.global_mean_projection; loading=M, mean_gradient=V), (:directions, :mean_gradient))
+        step!((:scaled_gradient,), k(_svi_append_projection; scaled=V, projected=V), (:scaled_parameters, :projected))
     end
     step!((:correction1, :correction2, :previous_correction2, :next_count),
-        rk(_svi_corrections, (:step_count, :beta1, :beta2); step_count=I, beta1=T, beta2=T),
+        k(_svi_corrections; step_count=I, beta1=T, beta2=T),
         (:step_count, :beta1, :beta2))
-    step!((:bounded,), k(K.clip_gradient, (:gradient, :variance, :correction, :clip);
-        gradient=V, variance=V, correction=T, clip=T), (:scaled_gradient, :variance, :previous_correction2, :clip))
-    step!((:next_clipped,), rk(_svi_clip_count, (:clipped, :step_count, :gradient, :bounded);
-        clipped=I, step_count=I, gradient=V, bounded=V), (:clipped, :step_count, :scaled_gradient, :bounded))
-    step!((:step_gradient,), rk(_svi_pick_clip, (:step_count, :gradient, :bounded); step_count=I, gradient=V, bounded=V),
+    step!((:bounded,), k(K.clip_gradient; gradient=V, variance=V, correction=T, clip=T), (:scaled_gradient, :variance, :previous_correction2, :clip))
+    step!((:next_clipped,), k(_svi_clip_count; clipped=I, step_count=I, gradient=V, bounded=V), (:clipped, :step_count, :scaled_gradient, :bounded))
+    step!((:step_gradient,), k(_svi_pick_clip; step_count=I, gradient=V, bounded=V),
         (:step_count, :scaled_gradient, :bounded))
-    step!((:zero_step,), rk(_svi_zero, (:x,); x=V), (:step_gradient,))
-    step!((r > 0 ? :joint_step : :global_step, :next_moment, :next_variance), k(K.adam,
-        (:x, :moment, :variance, :gradient, :beta1, :beta2, :correction1, :correction2, :rate);
-        x=V, moment=V, variance=V, gradient=V, beta1=T, beta2=T, correction1=T, correction2=T, rate=T),
+    step!((:zero_step,), k(_svi_zero; x=V), (:step_gradient,))
+    step!((r > 0 ? :joint_step : :global_step, :next_moment, :next_variance), k(K.adam; x=V, moment=V, variance=V, gradient=V, beta1=T, beta2=T, correction1=T, correction2=T, rate=T),
         (:zero_step, :moment, :variance, :step_gradient, :beta1, :beta2, :correction1, :correction2, :rate))
     if r > 0
-        step!((:global_step, :coefficients), k(_svi_split_step, (:step, :scale); step=V, scale=V),
+        step!((:global_step, :coefficients), k(_svi_split_step; step=V, scale=V),
             (:joint_step, :step_scale))
-        step!((:displacement,), k(K.global_mean_displacement, (:loading, :coefficients, :rate);
-            loading=M, coefficients=V, rate=T), (:directions, :coefficients, :rate))
+        step!((:displacement,), k(K.global_mean_displacement; loading=M, coefficients=V, rate=T), (:directions, :coefficients, :rate))
     end
-    step!((:global_x,), rk(_svi_global_vector, (:mean, :log_scale, :loading); mean=V, log_scale=V, loading=M),
+    step!((:global_x,), k(_svi_global_vector; mean=V, log_scale=V, loading=M),
         (:mean, :log_scale, :loading))
-    step!((:next_x,), rk(_svi_take_step, (:x, :scale, :step); x=V, scale=V, step=V), (:global_x, :step_scale, :global_step))
-    step!((r > 0 ? :stepped_mean : :next_mean, :stepped_log_scale, :stepped_loading), rk(_svi_split_globals, (:x, :mean, :loading);
-        x=V, mean=V, loading=M), (:next_x, :mean, :loading))
+    step!((:next_x,), k(_svi_take_step; x=V, scale=V, step=V), (:global_x, :step_scale, :global_step))
+    step!((r > 0 ? :stepped_mean : :next_mean, :stepped_log_scale, :stepped_loading), k(_svi_split_globals; x=V, mean=V, loading=M), (:next_x, :mean, :loading))
     if r > 0
-        step!((:next_mean,), k(_svi_shifted_mean, (:mean, :shift); mean=V, shift=V),
+        step!((:next_mean,), k(_svi_shifted_mean; mean=V, shift=V),
             (:stepped_mean, :displacement))
     end
-    step!((:next_log_scale, :next_loading), k(K.bound_sd, (:log_scale, :loading, :bound);
-        log_scale=V, loading=M, bound=V), (:stepped_log_scale, :stepped_loading, :sd_bound))
+    step!((:next_log_scale, :next_loading), k(K.bound_sd; log_scale=V, loading=M, bound=V), (:stepped_log_scale, :stepped_loading, :sd_bound))
     if structured
-        step!((:difference,), mapped(k(_svi_vec, (:x,); x=M), true), (:half_difference,))
-        step!((:local_gradient,), mapped(k(K.structured_gradient,
-            (:log_scale, :loading, :mean_gradient, :difference, :epsilon, :eta);
-            log_scale=V, loading=M, mean_gradient=V, difference=V, epsilon=V, eta=V),
+        step!((:difference,), mapped(k(_svi_vec; x=M), true), (:half_difference,))
+        step!((:local_gradient,), mapped(k(K.structured_gradient; log_scale=V, loading=M, mean_gradient=V, difference=V, epsilon=V, eta=V),
             true, true, true, true, true, true),
             (:batch_log_scale, :batch_loading, :unit_local, :difference, :local_epsilon, :local_eta))
-        step!((:local_x,), mapped(k(_svi_global_vector, (:mean, :log_scale, :loading);
-            mean=V, log_scale=V, loading=M), true, true, true), (:batch_mean, :batch_log_scale, :batch_loading))
-        step!((:proposed, MINIBATCH_SVI_STRUCTURED_OUTPUTS...), mapped(k(K.structured_adam,
-            (:log_scale, :loading, :x, :gradient, :moment, :variance, :count, :beta1, :beta2, :rate, :rank_step, :clip);
-            log_scale=V, loading=M, x=V, gradient=V, moment=V, variance=V, count=I, beta1=T, beta2=T, rate=T,
+        step!((:local_x,), mapped(k(_svi_global_vector; mean=V, log_scale=V, loading=M), true, true, true), (:batch_mean, :batch_log_scale, :batch_loading))
+        step!((:proposed, MINIBATCH_SVI_STRUCTURED_OUTPUTS...), mapped(k(K.structured_adam; log_scale=V, loading=M, x=V, gradient=V, moment=V, variance=V, count=I, beta1=T, beta2=T, rate=T,
             rank_step=T, clip=T), true, true, true, true, true, true, true, false, false, false, false, false),
             (:batch_log_scale, :batch_loading, :local_x, :local_gradient, :unit_moment, :unit_variance,
              :unit_count, :beta1, :beta2, :structured_rate, :structured_rank, :clip_multiplier))
-        step!((:next_local_x,), mapped(k(K.structured_trust, (:log_scale, :loading, :old, :proposed);
-            log_scale=V, loading=M, old=V, proposed=V), true, true, true, true),
+        step!((:next_local_x,), mapped(k(K.structured_trust; log_scale=V, loading=M, old=V, proposed=V), true, true, true, true),
             (:batch_log_scale, :batch_loading, :local_x, :proposed))
-        step!((:next_batch_mean, :next_batch_log_scale, :next_batch_loading), mapped(k(_svi_split_globals,
-            (:x, :mean, :loading); x=V, mean=V, loading=M), true, true, true), (:next_local_x, :batch_mean, :batch_loading))
-        step!((:next_unit_log_scale,), rk(_svi_scatter_columns, (:a, :index, :mask, :values); a=M, index=VI, mask=VB, values=M),
+        step!((:next_batch_mean, :next_batch_log_scale, :next_batch_loading), mapped(k(_svi_split_globals; x=V, mean=V, loading=M), true, true, true), (:next_local_x, :batch_mean, :batch_loading))
+        step!((:next_unit_log_scale,), k(_svi_scatter_columns; a=M, index=VI, mask=VB, values=M),
             (:unit_log_scale, :batch, :mask, :next_batch_log_scale))
-        step!((:next_unit_loading,), rk(_svi_scatter_slices, (:a, :index, :mask, :values); a=A, index=VI, mask=VB, values=A),
+        step!((:next_unit_loading,), k(_svi_scatter_slices; a=A, index=VI, mask=VB, values=A),
             (:unit_loading, :batch, :mask, :next_batch_loading))
-        step!((:unit_logdet,), mapped(k(K.global_logdet, (:log_scale, :loading); log_scale=V, loading=M),
+        step!((:unit_logdet,), mapped(k(K.global_logdet; log_scale=V, loading=M),
             true, true), (:next_batch_log_scale, :next_batch_loading))
-        step!((:new_entropy,), mapped(k(_svi_half, (:x,); x=T), true), (:unit_logdet,))
+        step!((:new_entropy,), mapped(k(_svi_half; x=T), true), (:unit_logdet,))
     elseif d == 0
         # A promoted unit's observation term still contributes to the globals.
-        step!((:next_batch_mean,), k(_svi_same, (:x,); x=M), (:batch_mean,))
-        step!((:next_unit_precision,), k(_svi_same, (:x,); x=A), (:unit_precision,))
-        step!((:next_unit_root,), k(_svi_same, (:x,); x=A), (:unit_root,))
-        step!((:new_entropy,), rk(_svi_gather_entries, (:a, :index); a=V, index=VI), (:unit_entropy, :batch))
+        step!((:next_batch_mean,), k(_svi_same; x=M), (:batch_mean,))
+        step!((:next_unit_precision,), k(_svi_same; x=A), (:unit_precision,))
+        step!((:next_unit_root,), k(_svi_same; x=A), (:unit_root,))
+        step!((:new_entropy,), k(_svi_gather_entries; a=V, index=VI), (:unit_entropy, :batch))
     else
         if orthogonal
-            step!((:gap, :radius), mapped(k(K.orthogonal_gap, (:curvature, :positive); curvature=M, positive=Bool), true, false),
+            step!((:gap, :radius), mapped(k(K.orthogonal_gap; curvature=M, positive=Bool), true, false),
                 (:curvature, :positive))
-            step!((:stack, :unit_step), mapped(k(K.orthogonal_stack, (:root, :gap, :radius, :rate, :trust);
-                root=M, gap=M, radius=T, rate=T, trust=T), true, true, true, false, false),
+            step!((:stack, :unit_step), mapped(k(K.orthogonal_stack; root=M, gap=M, radius=T, rate=T, trust=T), true, true, true, false, false),
                 (:batch_root, :gap, :radius, :unit_rate, :unit_trust))
         else
-            as_vectors = mapped(k(_svi_vec, (:x,); x=M), true)
+            as_vectors = mapped(k(_svi_vec; x=M), true)
             step!((:difference,), as_vectors, (:whitened,))
             step!((:pair_noise,), as_vectors, (:normals,))
-            step!((:lambda, :axis), mapped(k(K.curvature_axis, (:w, :epsilon); w=V, epsilon=V), true, true),
+            step!((:lambda, :axis), mapped(k(K.curvature_axis; w=V, epsilon=V), true, true),
                 (:difference, :pair_noise))
-            step!((:batch_precision,), rk(_svi_gather_slices, (:a, :index); a=A, index=VI),
+            step!((:batch_precision,), k(_svi_gather_slices; a=A, index=VI),
                 (:unit_precision, :batch))
-            step!((:stack, :unit_step), mapped(k(K.pair_stack, (:root, :precision, :lambda, :axis, :rate, :trust);
-                root=M, precision=M, lambda=T, axis=V, rate=T, trust=T), true, true, true, true, false, false),
+            step!((:stack, :unit_step), mapped(k(K.pair_stack; root=M, precision=M, lambda=T, axis=V, rate=T, trust=T), true, true, true, true, false, false),
                 (:batch_root, :batch_precision, :lambda, :axis, :unit_rate, :unit_trust))
         end
-        step!((:next_batch_mean, :next_batch_precision, :next_batch_root), mapped(k(K.dense_update,
-            (:mean, :old_root, :stack, :gradient, :rate, :trust); mean=V, old_root=M, stack=M, gradient=V, rate=T, trust=T),
+        step!((:next_batch_mean, :next_batch_precision, :next_batch_root), mapped(k(K.dense_update; mean=V, old_root=M, stack=M, gradient=V, rate=T, trust=T),
             true, true, true, true, true, false), (:batch_mean, :batch_root, :stack, :unit_local, :unit_step, :mean_trust))
-        step!((:next_unit_precision,), rk(_svi_scatter_slices, (:a, :index, :mask, :values); a=A, index=VI, mask=VB, values=A),
+        step!((:next_unit_precision,), k(_svi_scatter_slices; a=A, index=VI, mask=VB, values=A),
             (:unit_precision, :batch, :mask, :next_batch_precision))
-        step!((:next_unit_root,), rk(_svi_scatter_slices, (:a, :index, :mask, :values); a=A, index=VI, mask=VB, values=A),
+        step!((:next_unit_root,), k(_svi_scatter_slices; a=A, index=VI, mask=VB, values=A),
             (:unit_root, :batch, :mask, :next_batch_root))
-        step!((:new_entropy,), mapped(k(K.unit_entropy, (:root,); root=M), true), (:next_batch_root,))
+        step!((:new_entropy,), mapped(k(K.unit_entropy; root=M), true), (:next_batch_root,))
     end
-    step!((:next_unit_mean,), rk(_svi_scatter_columns, (:a, :index, :mask, :values); a=M, index=VI, mask=VB, values=M),
+    step!((:next_unit_mean,), k(_svi_scatter_columns; a=M, index=VI, mask=VB, values=M),
         (:unit_mean, :batch, :mask, :next_batch_mean))
-    step!((:old_entropy,), rk(_svi_gather_entries, (:a, :index); a=V, index=VI), (:unit_entropy, :batch))
-    step!((:next_entropy_sum,), rk(_svi_entropy_sum, (:entropy_sum, :old_entropy, :new_entropy, :mask);
-        entropy_sum=T, old_entropy=V, new_entropy=V, mask=VB), (:entropy_sum, :old_entropy, :new_entropy, :mask))
-    step!((:next_unit_entropy,), rk(_svi_scatter_entries, (:a, :index, :mask, :values); a=V, index=VI, mask=VB, values=V),
+    step!((:old_entropy,), k(_svi_gather_entries; a=V, index=VI), (:unit_entropy, :batch))
+    step!((:next_entropy_sum,), k(_svi_entropy_sum; entropy_sum=T, old_entropy=V, new_entropy=V, mask=VB), (:entropy_sum, :old_entropy, :new_entropy, :mask))
+    step!((:next_unit_entropy,), k(_svi_scatter_entries; a=V, index=VI, mask=VB, values=V),
         (:unit_entropy, :batch, :mask, :new_entropy))
-    step!((:logdet,), k(K.global_logdet, (:log_scale, :loading); log_scale=V, loading=M), (:next_log_scale, :next_loading))
-    step!((:trace_value,), rk(_svi_trace_value, (:value, :entropy_sum, :logdet); value=T, entropy_sum=T, logdet=T),
+    step!((:logdet,), k(K.global_logdet; log_scale=V, loading=M), (:next_log_scale, :next_loading))
+    step!((:trace_value,), k(_svi_trace_value; value=T, entropy_sum=T, logdet=T),
         (:batch_value, :next_entropy_sum, :logdet))
 
     factors = structured ? (:unit_log_scale, :unit_loading) : (:unit_root, :unit_precision)
@@ -580,7 +540,7 @@ function _svi_auxiliary_source(K; structured=false, sites=false, streaming=false
         specs = merge(specs, (; narrow_geometry=(K.narrow_geometry, (; log_scale=V, loading=M))))
     end
     kernels = map(specs) do (spec, types)
-        PureKernel(spec; have=keys(types), want=:result, types)
+        _typed_kernel(spec, :result, types)
     end
     jax_kernels(kernels)
 end

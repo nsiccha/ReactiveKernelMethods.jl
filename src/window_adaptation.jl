@@ -42,7 +42,7 @@ end
 
 function _window_kernels(::Type{T}) where {T}
     V, M = Vector{T}, Matrix{T}
-    rk(spec, want; types...) = PureKernel(spec; have=Tuple(keys(types)), want, types=(; types...))
+    rk = _typed_kernel
     (; schedule=rk(_window_schedule, (:slow, :refit, :boundary, :terminal); total=Int, index=Int, stop=Int),
        moments=rk(_dense_window_moments, (:count, :center, :updated); n=Int, mean=V, m2=M, position=V),
        covariance=rk(_window_metric, (:metric, :next_stop); n=Int, m2=M, identity_matrix=M, boundary=Int, terminal=Int),

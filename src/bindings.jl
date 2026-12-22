@@ -102,6 +102,10 @@ Base.@nospecializeinfer function _pure_kernel(@nospecialize(spec), @nospecialize
     end
     PureKernel(spec, prepared, have, want, types)
 end
+# A kernel whose `types` name its ports, in order.
+_typed_kernel(@nospecialize(spec), @nospecialize(want), @nospecialize(types::NamedTuple)) =
+    PureKernel(spec; have=keys(types), want, types)
+_typed_kernel(@nospecialize(spec), @nospecialize(want); types...) = _typed_kernel(spec, want, (; types...))
 _symbol_names(@nospecialize(names)) =
     names isa Tuple && all(n -> n isa Symbol, Any[names...]) ? _julia_names(names) : nothing
 invoke_kernel(k::PureKernel, args...) = k.prepared(args...)
