@@ -274,7 +274,7 @@ end
     medians
 end
 
-# WarmupHMC's completion admission (`_admit!`, `_judge_against_siblings!`),
+# The completion admission of WarmupHMC 0.3.14 (`_admit!`, `_judge_against_siblings!`),
 # with every waiting chain judged against the statuses at the start of the pass.
 # Summary columns: phase, step size, divergent fraction, log mass, its standard
 # error, keeps draws. Verdict columns: status, reference step size, reference log

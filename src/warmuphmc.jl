@@ -1,8 +1,9 @@
-# WarmupHMC's adaptive warm-up (WarmupHMC 0.3.14, `adaptive_warmup_mcmc`) as one
+# The adaptive warm-up of WarmupHMC 0.3.14 (`adaptive_warmup_mcmc`) as one
 # reactive state composed with the reactive NUTS tree. The metric is WarmupHMC's
-# `:diagonal` candidate, and centring controls stay as given (WarmupHMC with
-# `nonlinear_adapt = false`). design/warmuphmc-jax.md maps every step to its
-# WarmupHMC and DynamicHMC source.
+# `:diagonal` candidate, without reflections or a low-rank factor. Centring
+# controls stay as given or adapt. Rules that WarmupHMC changed or added after
+# 0.3.14 are not here, except the whole-chain check of level walks (0.3.46).
+# design/warmuphmc-jax.md maps every step to its WarmupHMC and DynamicHMC source.
 
 # Phase codes of one chain; the quorum's admission reads codes 4 and 5.
 const WARMUPHMC_PHASES = ("warming", "initializing", "sampling", "completed", "exhausted")
@@ -786,7 +787,7 @@ _whmc_key_hints(key::Tuple) = (; tree_key=key, subtree_key=(key[3], 0), choice_k
 """
     warmuphmc_method(; value_and_gradient, prototype, to_model=nothing, randomness=nuts_randomness())
 
-WarmupHMC's adaptive warm-up as a [`QuorumMethod`](@ref) whose rounds run
+The diagonal warm-up of WarmupHMC 0.3.14 as a [`QuorumMethod`](@ref) whose rounds run
 `segment_evaluations` gradient evaluations of every chain in lockstep: each
 chain follows its own NUTS tree, one leapfrog step per evaluation, and starts
 its next transition as soon as its tree ends, with its own windows. `value_and_gradient(position, control) -> (logdensity, gradient)`
@@ -798,6 +799,10 @@ walks pass `level=k.level` from the same kernels. At restarts these walks
 use retained halo rows for slope and scale selection and whole-chain checks.
 The NUTS is the reactive NUTS with DynamicHMC's
 stopping rule, observing every leaf for the halo.
+
+Rules that WarmupHMC changed or added after 0.3.14 are not included, except the
+whole-chain check of level walks (0.3.46). The tests compare with WarmupHMC's
+own code from a diagonal start and without reflections.
 """
 function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::NamedTuple,
         to_model::Union{Nothing,PureKernel}=nothing, from_model::Union{Nothing,PureKernel}=nothing,
