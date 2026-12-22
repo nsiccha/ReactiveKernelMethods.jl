@@ -299,7 +299,8 @@ _python(x::NamedTuple) = "($(join(map(_python, values(x)), ","))$(isempty(x) ? "
         @test_skip "set RK_JAX_PYTHON to run these updates under JAX"
     else
         mktempdir() do dir
-            flat(x::NamedTuple) = values(x)
+            # jax.tree_util orders the leaves of a record by field name.
+            flat(x::NamedTuple) = Tuple(x[k] for k in sort!(collect(keys(x))))
             flat(x) = (x,)
             open(joinpath(dir, "cases.py"), "w") do io
                 println(io, "import numpy as np\nCASES = (")
