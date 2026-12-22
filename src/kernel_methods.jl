@@ -251,18 +251,21 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
     if !isempty(read_first) && length(prelude) > drawn
         # The defaults run before the first statement. No default reads these
         # arguments, so one whose field a default writes is held after all.
-        writes = Set{Symbol}()
+        early = Set{Symbol}()
         for step in @view prelude[drawn + 1:end]
-            _each_write(n -> push!(writes, n), step)
-            _each_copy((n, _) -> push!(writes, n), step)
+            _each_write(n -> push!(early, n), step)
+            _each_copy((n, _) -> push!(early, n), step)
         end
         for (name, slot, at) in read_first
-            _kernel_affected(s.source, slot, writes) || continue
+            _kernel_affected(s.source, slot, early) || continue
             prelude[at] = _kernel_hold(s, prefix, name, slot)
             scope.arguments[name] = prelude[at].destination
         end
     end
     body = _kernel_active(() -> f.build(scope), s, f)
+    for (name, slot, _) in read_first
+        scope.arguments[name] === slot && (body = _kernel_own_value(body, slot))
+    end
     results = Dict{Symbol,Any}(n => _kernel_ref(scope,n) for n in _julia_names(f.returns))
     all(!=(:self), values(results)) ||
         throw(ArgumentError("$(f.name) must return named local values or value arguments, not a state receiver"))

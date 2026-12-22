@@ -90,8 +90,8 @@ Each draw is one equation of the method, over ReactiveKernels' counter-based dra
 
 ## Limits
 
-- The draws are 64-bit. A method that draws cannot be emitted as a 32-bit JAX module yet, and the built-in samplers refuse a stream for a `Float32` position.
-- JAX computes a vector of `n` draws in a loop of `n` steps. A batch of chains runs that loop once for all of them.
+- The draws are 64-bit numbers, and the built-in samplers refuse a stream for a `Float32` position. ReactiveKernels can emit the draws in a 32-bit JAX module from version 0.2.243; the samplers do not use that yet.
+- With ReactiveKernels before 0.2.244, JAX computes a vector of `n` draws in a loop of `n` steps, and a batch of chains runs that loop once for all of them. From 0.2.244 it is one vector operation with the same numbers.
 - `hamiltonian_monte_carlo` draws the momentum for a diagonal inverse mass. For a matrix, supply `momentum` and `uniform`.
 
 ```@eval kernels

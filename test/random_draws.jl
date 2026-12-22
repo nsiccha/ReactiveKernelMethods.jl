@@ -143,6 +143,56 @@ end
     end
 end
 
+# ---- An argument that the first statement stores ---------------------------
+
+@kernel pair(a, b) = begin
+    total = sum(a) + sum(b)
+end
+# Only the first statement reads `a`, before anything is written: no copy of it is held.
+@kernel store_first!(s; a, shift) = begin
+    s.a = a
+    s.b = s.a .+ shift
+end
+# `a` is read after its field was written: the update sees the value of the call.
+@kernel read_later!(s; a, shift) = begin
+    s.a = s.a .+ shift
+    s.b = a
+end
+
+@kernel tally(n) = begin
+    twice = 2n
+end
+# The default draws before the first statement, so `before` is held here.
+@kernel note!(s; rng, before, coin = rand(rng, Bool)) = begin
+    s.n = before
+    return coin
+end
+@kernel note_counter!(s; rng) = begin
+    coin = note!(s; rng, before = rng.counter)
+    return coin
+end
+
+@testset "an argument is held across a call only when it is read after a write" begin
+    entry = (; a=[1., 2.], b=[0., 0.], shift=.5)
+    stored = compile_state_transition(pair, store_first!, entry; outputs=(:a, :b))
+    later = compile_state_transition(pair, read_later!, entry; outputs=(:a, :b))
+    held(step) = occursin("arg_a", string(julia_expr(prepare_julia(step))))
+    for (step, expected) in ((stored, (; a=[1., 2.], b=[1.5, 2.5])), (later, (; a=[1.5, 2.5], b=[1., 2.])))
+        @test run!(step) == expected
+        @test transition!(prepare_julia(step)) == expected
+    end
+    @test !held(stored)
+    @test held(later)
+    # The stream's counter at the call, not after the default's draw.
+    noted = compile_state_transition(tally, note_counter!, (; n=0, rng=random_stream(0)); outputs=(:n, :coin, :rng))
+    @test occursin("arg_before", string(julia_expr(prepare_julia(noted))))
+    for key in KEYS
+        expected = (; n=4, coin=random_bool(key, 4), rng=random_stream(key, 5))
+        @test run!(noted; rng=random_stream(key, 4)) == expected
+        @test transition!(prepare_julia(noted); rng=random_stream(key, 4)) == expected
+    end
+end
+
 # ---- Draws in loops and branches ------------------------------------------
 
 function truncated_reference(key, counter, low, high, limit, start)
