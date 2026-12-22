@@ -74,13 +74,13 @@
 end
 
 # The derivatives of the terms. Each names the density and the inputs it is
-# differentiated in.
+# differentiated in. The baseline of the coupling update takes the slope in
+# the point alone (`active=:point`), and a model with learned field centering
+# adds `:mapped`.
 _global_density_slope(global_density) =
     ad_value_and_gradient_kernel(global_density, AutoEnzyme(); active=:globals, want=:density)
-_station_density_slope(station_density) =
-    ad_value_and_gradient_kernel(station_density, AutoEnzyme(); active=(:point, :globals, :logits), want=:density)
-_station_point_slope(station_density) =
-    ad_value_and_gradient_kernel(station_density, AutoEnzyme(); active=:point, want=:density)
+_station_density_slope(station_density; active=(:point, :globals, :logits)) =
+    ad_value_and_gradient_kernel(station_density, AutoEnzyme(); active, want=:density)
 
 # ---- The global term -------------------------------------------------------
 #
@@ -122,8 +122,9 @@ end
 
 # ---- The baseline of the coupling update -----------------------------------
 
-# The slope of a station's term in its point. A term that is not finite counts
-# as zero.
+# The slope of a station's term in its point (`station_point_slope`, the
+# derivative above with `active=:point`). A term that is not finite counts as
+# zero.
 @kernel _station_baseline(globals, point, station, logits) = begin
     value, slope = station_point_slope(globals, point, station, logits)
     baseline = coupling_baseline(value, slope)
