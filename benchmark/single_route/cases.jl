@@ -7,6 +7,7 @@ using ReactiveKernelMethods: @kernel
 import ReactiveKernels
 
 const RKM = ReactiveKernelMethods
+const ResolvedMethod = RKM.ResolvedMethod
 const RK = ReactiveKernels
 
 # A synthetic anisotropic Gaussian; `control` holds its diagonal precision.
