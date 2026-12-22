@@ -23,7 +23,12 @@ struct _Resolution
     cache_flags::Union{Nothing,Dict{Symbol,Symbol}}
     joint_only::Set{Symbol}    # fields whose second producer cannot be scheduled
     nested::Set{Symbol}        # values to read inside the branch that sets them
+    # Pure fields to compute again at a read that not every path performs, in
+    # place of a copy of what follows. Empty unless the schedule asks for it.
+    repeatable::Set{Symbol}
 end
+_Resolution(graph, recomputable, cache_flags, joint_only, nested) =
+    _Resolution(graph, recomputable, cache_flags, joint_only, nested, Set{Symbol}())
 
 # The facts on one group of paths to a point, with the values its Boolean
 # locals have there. A method that leaves a loop or a method early sets such a
@@ -449,6 +454,8 @@ _each_copy(f, x::_ResidualWhile) = _each_copy(f, x.loop)
 function _compute_earlier!(xs, at, pc, graph, name)
     origin = xs[at]
     isnothing(graph.quantities[graph.index[name]].kernel) && return false
+    # A copied field takes the fact of its original, after its inputs were written.
+    _disturbs(graph, Sequence(xs[at+1:pc-1]), name) && return false
     read = Materialize(name)
     if !_disturbs(graph, origin, name)
         insert!(xs, at, read)
@@ -466,9 +473,11 @@ end
 
 # Start with one shared continuation. A read of a fact that differs between
 # paths is first answered by computing the quantity earlier. Where that would
-# add a computation to some path, pull just the prefix through the reading
+# add a computation to some path, a repeatable pure field is computed again at
+# the read. For any other quantity pull just the prefix through the reading
 # instruction into both arms, or peel a While: without a run-time flag only a
-# copy can tell the paths apart. Replay is purely symbolic: no binding has
+# copy can tell the paths apart, and a flag at each read was measured to give
+# more call sites than the copies. Replay is purely symbolic: no binding has
 # been called. `sometimes` says that this block does not run on every path
 # through the instruction that holds it.
 function _schedule_block(resolution, facts::_Facts, instruction, site, sometimes=false)
@@ -493,6 +502,8 @@ function _schedule_block(resolution, facts::_Facts, instruction, site, sometimes
             mark = checkpoints[err.join]
             origin = xs[mark.pc]
             if err.certain && !err.supply && _compute_earlier!(xs, mark.pc, pc, resolution.graph, err.quantity)
+            elseif !err.supply && err.quantity in resolution.repeatable
+                push!(resolution.recomputable, err.quantity)
             elseif origin isa Choose
                 tail = xs[mark.pc+1:pc]
                 specialized = Choose(origin.condition, Sequence(origin.yes, tail...),
@@ -542,7 +553,8 @@ function _follows_equation(graph, invocation, supplied, name)
 end
 
 function _resolve_cached_invocation(resolution, invocation, facts, supplied)
-    dynamic = _Resolution(resolution.graph, resolution.recomputable, Dict{Symbol,Symbol}(), resolution.joint_only, resolution.nested)
+    dynamic = _Resolution(resolution.graph, resolution.recomputable, Dict{Symbol,Symbol}(), resolution.joint_only,
+        resolution.nested, resolution.repeatable)
     # Discover every needed flag in one pass. Replay so writes that precede a
     # flag's discovery also maintain it. A copied field takes its flag from the
     # original, which can need another pass. No pass runs kernels; no
@@ -559,8 +571,14 @@ function _resolve_cached_invocation(resolution, invocation, facts, supplied)
     schedule, Tuple(last.(flags))
 end
 
-function _resolve_invocation(graph, invocation, facts, supplied, cache_mode, nested=Set{Symbol}())
-    resolution = _Resolution(graph, Set{Symbol}(), nothing, Set{Symbol}(), nested)
+function _resolve_invocation(graph, invocation, facts, supplied, cache_mode, nested=Set{Symbol}(), repeat=false)
+    repeatable = Set{Symbol}()
+    if repeat
+        for q in graph.quantities
+            q.kernel isa PureKernel && _follows_equation(graph, invocation, supplied, q.name) && push!(repeatable, q.name)
+        end
+    end
+    resolution = _Resolution(graph, Set{Symbol}(), nothing, Set{Symbol}(), nested, repeatable)
     while true
         try
             schedule = _schedule_block(resolution, facts, invocation, "method")
@@ -594,8 +612,8 @@ end
 
 # The storage graph and body of a schedule, with a placeholder for each value
 # that a branch or loop carries before the value exists.
-function _resolve_storage(graph, invocation, facts, valid, outputs, cache_mode, arrays, nested=Set{Symbol}())
-    schedule, flags = _resolve_invocation(graph, invocation, facts, Set(valid), cache_mode, nested)
+function _resolve_storage(graph, invocation, facts, valid, outputs, cache_mode, arrays, nested=Set{Symbol}(), repeat=false)
+    schedule, flags = _resolve_invocation(graph, invocation, facts, Set(valid), cache_mode, nested, repeat)
     body = ResolvedSequence(schedule.code)
     storage = _resolved_storage_graph(ResolvedMethod(graph, valid, outputs, body, flags))
     fixed = Symbol[]
@@ -705,6 +723,13 @@ for one takes the size of another array, so that emitted JAX accepts any size.
 """
 function resolve_method(method::MethodSpec; valid::Tuple{Vararg{Symbol}}, outputs::Tuple{Vararg{Symbol}}, locals=(), cache_mode=:static, arrays=())
     cache_mode in (:static, :auto) || throw(ArgumentError("cache_mode must be :static or :auto"))
+    _resolve_method(method, valid, outputs, locals, cache_mode, arrays, false)
+end
+
+# `repeat` lets a pure field be computed again at a read that not every path
+# performs, on the paths where it is current too. It is off: whether a schedule
+# may do that is the user's decision.
+function _resolve_method(method, valid, outputs, locals, cache_mode, arrays, repeat)
     graph = method.graph
     foreach(n -> _require_quantity(graph, n), valid)
     foreach(n -> _require_quantity(graph, n), outputs)
@@ -725,10 +750,10 @@ function resolve_method(method::MethodSpec; valid::Tuple{Vararg{Symbol}}, output
     facts = _Facts(valid_at_entry, _leaves_early(method.body) || _copies_records(method.body) ?
         [_PathCase(Dict{Symbol,Bool}(), copy(valid_at_entry))] : nothing)
     invocation = Sequence(method.body, Materialize.(outputs)...)
-    found = _resolve_storage(graph, invocation, facts, valid, outputs, cache_mode, arrays)
+    found = _resolve_storage(graph, invocation, facts, valid, outputs, cache_mode, arrays, Set{Symbol}(), repeat)
     if isempty(found.flags)
         found = _nest_reads(found) do nested
-            _resolve_storage(graph, invocation, facts, valid, outputs, :static, arrays, nested)
+            _resolve_storage(graph, invocation, facts, valid, outputs, :static, arrays, nested, repeat)
         end
     end
     body = _resolve_liveness(found.storage, found.body, outputs)
