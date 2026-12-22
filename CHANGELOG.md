@@ -81,17 +81,20 @@ this file. An entry that breaks something a dependant relies on says
   function, as in `map((u, w) -> f(u; w), a, b)`. Its arguments are its own
   names. Both failed with a syntax error or an unknown quantity before. A
   function given in `bindings` still takes its arguments by position.
-- With adaptive centring, the centring chosen for a block with more than one
-  cell can change: correlated random effects and grouped HSGP levels, in fits
-  exported with `warmuphmc=(; centering=:adapt)`. A candidate `t` for cell `k`
-  is now scored with `h_k / s_k^t`, where
+- The centring that adaptive centring chooses can change for a model in which
+  a group has two or more correlated effects, such as a correlated intercept
+  and slope, and for grouped HSGP levels, in a fit exported with
+  `warmuphmc=(; centering=:adapt)`. The sampled distribution is the same. A
+  model whose groups have one effect each, or effects without a correlation,
+  is scored as before.
+  The reason: in such a block, a candidate `t` for cell `k` is now scored with
+  `h_k / s_k^t`, where
   `h_k = s_k^c_k * g_k + sum over j > k of c_j * C[j,k] * g_j` is the gradient
   with respect to the cell's innovation, `g` the gradient in the sampled
   frame, `c` the controls and `C` the block's factor. No other cell's control
   enters that score, which is BayesianRegressionModels' rule for a block.
   Before, the score was `g_k * s_k^(c_k - t)`, which moves with the controls
-  of the later cells centred on cell `k`. The sampled distribution is the
-  same, and a frame whose blocks have one cell each is scored as before.
+  of the later cells centred on cell `k`.
   `centering_kernels` and `brm_centering_kernels` return the block's leaf
   score as `score` (`nothing` where every block has one cell),
   `warmuphmc_method` takes it as `score`, and `export_brm_method` passes it.

@@ -162,6 +162,28 @@ end
     @test !isapprox(after.alone[cell1], before.alone[cell1]; rtol=0.1)
 end
 
+# The block's gradient on rows written by hand: cell 2 is centred on cell 1,
+# with log scale `base` before its correlation `r` with cell 1.
+@testset "a block's gradient where a scale leaves the float range" begin
+    keep = ReactiveKernelMethods._centering_noop_scale
+    block(x, g, c, log_scale, m) = ReactiveKernelMethods._centering_block_gradient(x, g, c, log_scale, m,
+        keep, keep, keep, keep, keep, keep, keep)
+    rows(T, base, r) = (; effect=[1, 2], constant=T[0, base], conditioning=[0; 1;;], ci=[0; 0;;],
+        cv=T[0; r;;])
+    # Without a correlation the later cell adds exactly nothing, at any scale.
+    g = [3.0, 4.0]
+    @test block(zeros(2), g, [1.0, 1.0], [-800.0, 0.0], rows(Float64, 0.0, 0.0)) == g
+    # A floored scale in single precision: s_1^c_1 = e^-90 and C = e^-150 / 2
+    # are both below the smallest Float32, and C / s_1^c_1 = e^-60 / 2 is not.
+    T = Float32
+    @test exp(T(-150)) == 0 && isinf(exp(T(90)))
+    scored = block(zeros(T, 2), T[3, 4], T[0.6, 1], T[-150, -150], rows(T, -150, 0.5))
+    @test scored == T[3, 4]
+    # At ordinary scales it is h_1 / s_1^c_1 = g_1 + c_2 * C * g_2 / s_1^c_1.
+    @test block(zeros(2), g, [0.5, 1.0], log.([2.0, 3.0]), rows(Float64, log(hypot(0.5, 3.0)),
+        0.5 / hypot(0.5, 3.0)))[1] ≈ 3 + 0.5 * 4 / sqrt(2)
+end
+
 @testset "centering_kernels O(K) ILR simplex and atom specialization" begin
     empty_loc = (; coefficient=0, terms=NamedTuple[], containers=Int[], walks=NamedTuple[])
     lin_scale = (; constant=0.0, linear=[(; coordinate=2, weight=1.0)],

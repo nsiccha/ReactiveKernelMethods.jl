@@ -292,9 +292,14 @@ end
             if q > 0
                 coordinate = m.ci[p, j]
                 r = coordinate > 0 ? tanh(x[coordinate]) : m.cv[p, j]
-                C = exp(base) * r * sqrt(rest)
+                # C[p,q] / s_q^c_q under one exponential: each scale may leave
+                # the float range where their ratio does not, as at a floored
+                # scale in single precision. Without a correlation the later
+                # cell adds exactly nothing.
+                weight = r == 0 ? zero(eltype(x)) :
+                    r * sqrt(rest) * exp(base - control[q] * log_scale[q])
                 rest *= 1 - r * r
-                scored[m.effect[q]] += control[p] * C * gradient[m.effect[p]] * exp(-control[q] * log_scale[q])
+                scored[m.effect[q]] += control[p] * weight * gradient[m.effect[p]]
             end
         end
     end
