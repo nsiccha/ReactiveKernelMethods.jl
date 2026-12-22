@@ -111,6 +111,12 @@ Every derivative in the three files is first order.
    accumulation of E waits for the generator. Its need is filed with a small
    public reproducer on ReactiveKernelMethods:single-route (lowering) or
    ReactiveKernels:method-emission (generation).
+8. **The source is ordinary array code.** It manages no buffers. Running
+   without allocations is an optional preparation on top of it, by
+   ReactiveKernels' non-allocating pass (the user, 22 December: "I'd have
+   thought that the allocation freeness comes as a separate, optional path,
+   using rks nonallocating version/pass? Isn't that fully optional?"). Step 7
+   measures that preparation; it changes no equation.
 
 ## 5. Order
 
@@ -124,6 +130,10 @@ Every derivative in the three files is first order.
 | 5 | Packed fields (9) | B, D, accumulation (E) |
 | 6 | Learned field centering (10) | A with four inputs, B, D, accumulation (E) |
 | 7 | Native Julia from the same text, with its warm allocations | J natively, Enzyme through the generated code |
+
+Steps 1 and 2 leave `src/minibatch_svi.jl` alone. Step 3 rewrites it and
+starts from the change of ReactiveKernelMethods:refactor.burn-20261222 to that
+file once it has landed.
 
 ## 6. Checks for each piece
 
