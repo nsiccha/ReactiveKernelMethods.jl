@@ -336,6 +336,7 @@ function check_site_order()
             py.np.asarray(Float64[]), py.np.asarray(hcat(gradients, fill(100., 3))))
         ext._svi_download_sites!(py, actual, result)
     end
+    record_bits("site order", (; actual.precision, actual.pull, seen=collect(actual.seen), actual.precision_sum, actual.pull_sum))
     @test actual.seen == ref.seen == [true, true, false, false]
     for field in (:precision, :pull, :precision_sum, :pull_sum)
         @test getproperty(actual, field) ≈ getproperty(ref, field)
