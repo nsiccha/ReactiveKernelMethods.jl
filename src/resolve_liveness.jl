@@ -9,8 +9,7 @@ end
 _ValueFlow(uses, defines) = _ValueFlow(Set{Symbol}(uses), Set{Symbol}(defines), Set{Symbol}(defines))
 _live_in(flow, live_out) = union(flow.uses, setdiff(live_out, flow.defines))
 
-_value_flow(g, x::ResolvedCompute, _) = _ValueFlow(dependencies(g, x.quantity), (x.quantity,))
-_value_flow(g, x::ResolvedCall, _) = _ValueFlow(x.inputs, x.outputs)
+_value_flow(g, x::_ResolvedCalling, _) = (call = _resolved_call(g, x); _ValueFlow(call.inputs, call.outputs))
 _value_flow(g, x::ResolvedPublish, _) = _ValueFlow(x.sources, x.destinations)
 _value_flow(g, x::ResolvedConst, _) = _ValueFlow((), (x.destination,))
 _value_flow(g, x::ResolvedPlaceholder, _) = _ValueFlow(isnothing(x.like) ? () : (x.like,), (x.destination,))

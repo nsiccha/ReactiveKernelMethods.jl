@@ -260,31 +260,32 @@ end
     return new_draws, new_densities, new_index, new_divergences
 end
 
-# WarmupHMC's log-mass estimate (`_log_mass_estimate`): the mean model-frame log
-# density of the retained draws plus sum(log sd) over their coordinates, with
-# no estimate at ten draws or fewer. Its standard error here is from batch means
-# (at most 20 batches), where WarmupHMC divides the log density's sd by its ESS.
+# Every coordinate's sum of squared deviations over the draws `first:last`.
+@traceable function _squares_between(draws, first, last)
+    T = eltype(draws)
+    k = convert(T, last - first + 1)
+    means = [sum(ifelse((j >= first) & (j <= last), draws[i, j], zero(T)) for j in axes(draws, 2)) / k
+             for i in axes(draws, 1)]
+    [sum(ifelse((j >= first) & (j <= last), (draws[i, j] - means[i])^2, zero(T)) for j in axes(draws, 2))
+     for i in axes(draws, 1)]
+end
+
+# The log-mass estimate of a chain that stores its draws: what a streaming chain
+# keeps running, computed at once.
 @traceable function _log_mass(draws, densities, count)
     T = eltype(draws)
     n = size(draws, 2)
-    log_mass = convert(T, NaN)
-    error = convert(T, NaN)
+    estimate = [convert(T, NaN), convert(T, NaN)]
+    # A chain may store no draws at all.
     if count > 10
-        k = convert(T, count)
-        mean_density = sum(densities[j] for j in 1:n if j <= count) / k
-        means = [sum(draws[i, j] for j in 1:n if j <= count) / k for i in axes(draws, 1)]
-        squares = [sum((draws[i, j] - means[i])^2 for j in 1:n if j <= count) for i in axes(draws, 1)]
-        log_volume = sum(log.(squares ./ (k - 1))) / 2
-        log_mass = mean_density + log_volume
-        size_of_batch = max(1, div(count, 20))
-        batches = min(20, div(count, size_of_batch))
-        batch_means = [sum(densities[j] for j in 1:n if (j > (b - 1) * size_of_batch) & (j <= b * size_of_batch)) / size_of_batch for b in 1:20]
-        nb = convert(T, batches)
-        mean_batch = sum(batch_means[b] for b in 1:20 if b <= batches) / nb
-        spread = sum((batch_means[b] - mean_batch)^2 for b in 1:20 if b <= batches) / (nb - 1)
-        error = sqrt(spread / nb)
+        half = div(n, 2)
+        batch_size = max(1, div(count, 20))
+        prefix = [sum(ifelse(j <= b * batch_size, densities[j], zero(T)) for j in 1:n) for b in 0:20]
+        density_sum = sum(ifelse(j <= count, densities[j], zero(T)) for j in 1:n)
+        estimate = _log_mass_estimate(_squares_between(draws, 1, count), _squares_between(draws, 1, half),
+            _squares_between(draws, n - half + 1, n), density_sum, count, n, prefix)
     end
-    [log_mass, error]
+    estimate
 end
 @kernel _mass_estimate(draws, densities, count) = begin
     estimate = _log_mass(draws, densities, count)
@@ -340,7 +341,7 @@ end
     fresh_moments = empty_window(model_position)
     updated_window_moments = update_window(window_moments, position, gradient)
     if streaming
-        mass = stream_mass(sample_moments, density_sum, draw_index, mass_prefix, mass_prefix_count)
+        mass = stream_mass(sample_moments, density_sum, draw_index, n_draws, mass_prefix, mass_prefix_count)
     else
         mass = estimate_mass(draws, log_densities, draw_index)
     end
@@ -459,7 +460,7 @@ function adaptive_centering_method(; to_model::PureKernel, from_model::PureKerne
         sampler_step::BlackBoxKernel, sampler_tuning::BlackBoxKernel,
         float_type::Type{T}=Float64, streaming::Bool=false) where {T<:AbstractFloat}
     vector, matrix = Vector{T}, Matrix{T}
-    kernel(spec, want, types) = PureKernel(spec; have=Tuple(keys(types)), want, types)
+    kernel = _typed_kernel
     empty = kernel(_empty_accumulator, :accumulator, (control=vector, candidates=vector))
     score = kernel(_score_draw, :updated, (acc=matrix, position=vector, gradient=vector, control=vector,
         geometry=Tuple{vector, vector}, indices=Vector{Int}, candidates=vector))

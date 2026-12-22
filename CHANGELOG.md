@@ -9,7 +9,75 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
-## Unreleased
+## 0.1.89
+
+- The completion quorum no longer leaves out a chain only because it mixes
+  slowly. Slow mixing biases a chain's estimated log mass low, by more the more
+  coordinates there are: at 1,000 coordinates and 8 effective draws the score
+  of a chain on the right distribution was 89 nats too low, and the chain was
+  left out as `stuck_low_mass`. A finished chain's score now carries
+  WarmupHMC's correction (`_volume_bias`, WarmupHMC 0.3.32), in
+  `warmuphmc_method`, `adaptive_centering_method` and replica exchange.
+  **The set of admitted chains of a fit can change.** The draws of a chain do
+  not.
+- For the correction every chain carries the moments of the first and the last
+  half of its draws, four more numbers per coordinate. An exported module has
+  to be written again for this version's Python files. A fit checkpointed
+  before it is refused on resume with a restart identity mismatch, as after
+  any change of the emitted code.
+- `adaptive_centering_method` without `streaming` no longer fails in native
+  Julia for a chain that keeps 11 to 19 draws.
+
+## 0.1.88
+
+- Batched JAX fits no longer fail with a false `BoundsError: index outside
+  array axis 1`. Under `jax.vmap`, JAX runs both arms of a `jax.lax.cond` and
+  the finished lanes of a `jax.lax.while_loop` for every chain, and a runtime
+  check that raises through a host callback then raised for a chain that
+  never took the branch. `jax_source` (every method), `jax_kernels` and
+  `jax_nuts_source` take `runtime_checks = :checkify`: ReactiveKernels emits
+  the kernels' checks as `jax.experimental.checkify` checks, every function
+  of a compiled program that the module exports collects its checks, every
+  map the module prints functionalizes them inside the map, and the module
+  says so in `RUNTIME_CHECKS`. The default stays `runtime_checks = :raise`,
+  whose text is unchanged.
+- New `python/rkm_checks.py`, which a `:checkify` module imports:
+  `lanes(one, ...)` in place of `jax.vmap`, `compiled(function, ...)` in
+  place of `jax.jit` (the compiled program returns its failed checks and the
+  call raises them on the host), `collected(function)`, `unchecked` and
+  `Checks.of(module)`, which gives the map and the compilation for a module
+  of either mode. Every fit driver maps and compiles through it.
+- **Breaking** for a caller that maps or compiles a bundle's functions
+  itself: `export_brm_method`, `write_replica_exchange` and the bundle of
+  `WarmupHMCGPU` are written with `runtime_checks = :checkify`. In the
+  caller's own `jax.jit(jax.vmap(f))`, JAX refuses a function that runs a
+  check with `Cannot abstractly evaluate a checkify.check which was not
+  functionalized`. That holds for the functions the modules export and for
+  the bundle's model functions (`bundle.model.log_density` and the others)
+  when they run a check. A function that runs no check compiles and runs as
+  before. The change: map with `bundle.checks.lanes` in place of `jax.vmap`
+  and compile with `bundle.checks.compiled` in place of `jax.jit`, and wrap a
+  function that is compiled without a map in `rkm_checks.collected`
+  (`bundle.checks.compiled(rkm_checks.collected(f))`). Or export with
+  `runtime_checks = :raise`, which `export_brm_method` and
+  `write_replica_exchange` take. A bundle whose emitted modules disagree in
+  mode is refused when it is loaded, with a sentence that names both.
+- In a `:checkify` module a failed check raises checkify's `JaxRuntimeError`,
+  a `ValueError`, also where a direct call of a `:raise` module raises
+  `IndexError`.
+- With `runtime_checks = :checkify` the emitted lockstep operations
+  `run_quorum`, `advance_quorum` and `round_quorum` compile only for a round
+  whose loops run equally long in every chain, because JAX's `checkify`
+  refuses a mapped loop that does not. The fit drivers do not use them.
+- `run_reader(...; checks=bundle.checks)` maps the draws of a `:checkify`
+  bundle's functions with their checks inside the map.
+- Requires ReactiveKernels 0.2.238 or later, the first version with
+  `runtime_checks = :checkify`. `[compat]` is now `ReactiveKernels =
+  "0.2.238"` (it was `"0.1.674, 0.2"`), which drops the 0.1 series.
+  `:checkify` modules need the JAX build ReactiveKernels names for them.
+- Not changed: the SVI bundles are still written with `:raise`.
+
+## 0.1.87
 
 - New environments of this package resolve again. OutputSignatures 0.2.0
   arrived on 22 December 2026. The pinned ReactiveKernels 0.2.196 accepted
@@ -26,6 +94,26 @@ this file. An entry that breaks something a dependant relies on says
   requires the 0.3 series, and the current ReparametrizableDistributions is
   0.4. Both entries are removed when the pinned BayesianRegressionModels
   accepts 0.4 (todo `0n6811i`).
+
+## 0.1.86
+
+- `jax_source(method::MethodSpec)` takes `float_type` and by default emits the
+  precision its kernels' types declare, as `jax_source(::QuorumMethod)` and
+  `jax_kernels` do. A `Float32` method was emitted as a `Float64` module that
+  turned on JAX's 64-bit mode for the whole process.
+- A `Float32` module with an integer cache placeholder no longer turns on
+  JAX's 64-bit mode. The integer takes the width JAX is set to.
+- Starting a `Float32` fit in a process without JAX's 64-bit mode no longer
+  warns that an `int64` or `float64` array was truncated. `warmuphmc_state`
+  and `quorum_thresholds` take JAX's default integer and float.
+- Native Julia methods again compute undotted array arithmetic such as
+  `q + dt * p` in one loop. ReactiveKernels 0.2 gives each of its steps a
+  buffer, which kept such an equation out of the emitted driver.
+- `WarmupHMCBundle` refuses an export whose `dtype` is neither `float32` nor
+  `float64`, as `ExportBundle` does.
+- `brm_centering_kernels` and `examples/brm_export.jl` no longer carry
+  branches for BayesianRegressionModels before 0.3.116. The package has
+  required 0.3.124 since 0.1.83.
 
 ## 0.1.85
 
@@ -425,7 +513,6 @@ this file. An entry that breaks something a dependant relies on says
   environments.
 
 ## 0.1.55
-
 
 - `prepare_julia(program, prototypes; data = (...))` and
   `prepare_julia(sampler; data = (...))` name entry inputs that stay the same

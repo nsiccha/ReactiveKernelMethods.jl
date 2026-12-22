@@ -84,9 +84,10 @@ function _emit_kernel(out, k::MappedKernel, id; rk_options...)
     _emit_kernel(out, k.kernel, "$(id)_slice"; rk_options...)
     axes = join((m ? "-1" : "None" for m in k.mapped), ", ")
     length(k.mapped) == 1 && (axes *= ",")
-    println(out, "_kernel_$id = jax.vmap(_kernel_$(id)_slice, in_axes=($axes), out_axes=-1)\n")
+    vmap = _jax_map(get(rk_options, :runtime_checks, :raise))
+    println(out, "_kernel_$id = $vmap(_kernel_$(id)_slice, in_axes=($axes), out_axes=-1)\n")
 end
 
 _jax_callee!(e, k::MappedKernel, outputs) = _jax_helper!(e, outputs) do io, id
-    _emit_kernel(io, k, id; float_type=e.float_type)
+    _emit_kernel(io, k, id; float_type=e.float_type, runtime_checks=e.runtime_checks)
 end

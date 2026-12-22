@@ -15,6 +15,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from rkm_checks import unchecked
 from rkm_jax import compiler_options
 from rkm_storage import canonical, digest
 from rkm_state import value
@@ -67,6 +68,7 @@ class LaneExecutables:
 
     def __init__(self, bundle, segment_draws, *, command_buffers=True):
         module, quantities = bundle.module, bundle.module.QUANTITIES
+        lanes, compiled = bundle.checks.lanes, bundle.checks.compiled
         index = quantities.index
         deterministic = compiler_options() if bundle.kind == "fixed_dense" else {}
         gather = lambda stacked, fit: jax.tree.map(lambda x: x[fit], stacked)
@@ -86,7 +88,7 @@ class LaneExecutables:
             return method.WRITERS[index("chain_key")](state, key)
 
         def start(stacked, states, mask, fit, initial, key):
-            new = jax.vmap(fresh, in_axes=(None, 0, 0, 0))(stacked, fit, initial, key)
+            new = lanes(fresh, in_axes=(None, 0, 0, 0))(stacked, fit, initial, key)
             return _where(mask, new, states)
 
         # Every lane runs the same number of evaluations per round. The count is
@@ -99,20 +101,20 @@ class LaneExecutables:
                 old = module.READERS[evaluations_at](s)[1]
                 s = module.WRITERS[evaluations_at](s, evaluations.astype(old.dtype))
                 return bundle.bind(gather(stacked, f)).run(s)
-            return jax.vmap(one)(fit, states)
+            return lanes(one)(fit, states)
 
         def judge(states, endpoints, counts):
             def one(s, e, c):
                 s = module.WRITERS[index("mass_prefix")](s, e)
                 s = module.WRITERS[index("mass_prefix_count")](s, c)
                 return s, module.summary(s)
-            return jax.vmap(one)(states, endpoints, counts)
+            return lanes(one)(states, endpoints, counts)
 
         def admit(summaries, verdicts, settle, thresholds):
-            return jax.vmap(lambda s, v: module.admit(s, v, settle, thresholds))(summaries, verdicts)
+            return lanes(lambda s, v: module.admit(s, v, settle, thresholds))(summaries, verdicts)
 
         def read(states, names):
-            return {n: jax.vmap(lambda s: module.READERS[index(n)](s)[1])(states) for n in names}
+            return {n: lanes(lambda s: module.READERS[index(n)](s)[1])(states) for n in names}
 
         # The method's between-rounds step (the warm-up's centring transport),
         # for the lanes whose flag is set: `take` names BETWEEN lanes (repeats
@@ -123,7 +125,7 @@ class LaneExecutables:
 
             def between(stacked, fit, states, take, count):
                 chosen = jax.tree.map(lambda x: x[take], states)
-                moved = jax.vmap(lambda f, s: bundle.bind(gather(stacked, f)).between(s))(fit[take], chosen)
+                moved = lanes(lambda f, s: bundle.bind(gather(stacked, f)).between(s))(fit[take], chosen)
                 rows = jnp.where(jnp.arange(take.shape[0]) < count, take, fit.shape[0])
                 return _scatter(states, rows, moved)
 
@@ -135,21 +137,21 @@ class LaneExecutables:
                 group = jax.tree.map(lambda x: x[rows], states)
                 return _scatter(states, rows, module.synchronize(group))
 
-            self.share = jax.jit(share, donate_argnums=0, compiler_options=deterministic)
+            self.share = compiled(share, donate_argnums=0, compiler_options=deterministic)
 
         # Lane states are large (the halo): every operation that returns them
         # updates them in place, so the card never holds two copies.
-        self.start = jax.jit(start, donate_argnums=1, compiler_options=deterministic)
+        self.start = compiled(start, donate_argnums=1, compiler_options=deterministic)
         options = dict(deterministic)
         if command_buffers and jax.default_backend() == "gpu":
             options.update(COMMAND_BUFFERS)
-        self.run = jax.jit(run, donate_argnums=2, compiler_options=options)
-        self.judge = jax.jit(judge, donate_argnums=0, compiler_options=deterministic)
-        self.admit = jax.jit(admit, static_argnums=2, compiler_options=deterministic)
-        self.read = jax.jit(read, static_argnums=1)
-        self.verdicts = jax.jit(jax.vmap(module.WRITERS[index("verdict")]), donate_argnums=0)
+        self.run = compiled(run, donate_argnums=2, compiler_options=options)
+        self.judge = compiled(judge, donate_argnums=0, compiler_options=deterministic)
+        self.admit = compiled(admit, static_argnums=2, compiler_options=deterministic)
+        self.read = compiled(read, static_argnums=1)
+        self.verdicts = compiled(lanes(module.WRITERS[index("verdict")]), donate_argnums=0)
         if self.between_flag is not None:
-            self.between = jax.jit(between, donate_argnums=2, compiler_options=options)
+            self.between = compiled(between, donate_argnums=2, compiler_options=options)
 
     def transport_pending(self, stacked, fit, states, busy):
         if self.between_flag is None:
@@ -173,6 +175,45 @@ BETWEEN = 8
 # twentieth of the run. Small states commit after every round; a stop loses
 # the rounds since the last commit, which a resume then runs again.
 COMMIT_SPACING = 20
+
+
+class Commits:
+    """A run's checkpoints, spaced by what each one cost (`COMMIT_SPACING`).
+
+    `record(*args)` builds a checkpoint's record and `on_commit` commits it;
+    `timing["checkpoint"]` adds up both. Without `on_commit` there are none.
+    """
+
+    def __init__(self, on_commit, record, timing):
+        self.on_commit, self.record, self.timing = on_commit, record, timing
+        self.cost, self.at = 0.0, time.perf_counter()
+
+    def __call__(self, *args, force=False):
+        start = time.perf_counter()
+        if self.on_commit is None or not (force or start - self.at >= COMMIT_SPACING * self.cost):
+            return
+        self.on_commit(self.record(*args))
+        self.at = time.perf_counter()
+        self.cost = self.at - start
+        self.timing["checkpoint"] += self.cost
+
+
+def settle_quorums(executables, bundle, summaries, verdicts, settled):
+    """Judge the unsettled fits on their chains' summaries; return the verdicts.
+
+    A fit settles, in `settled`, once enough of its chains are admitted or none
+    is still running. Its verdicts are then final.
+    """
+    def admit(verdicts, settle):
+        return [np.asarray(x) for x in jax.device_get(executables.admit(
+            jnp.asarray(summaries), jnp.asarray(verdicts), settle, jnp.asarray(bundle.thresholds)))]
+    new, admitted, active = admit(verdicts, False)
+    verdicts = np.where(settled[:, None, None], verdicts, new)
+    finishing = ~settled & ((admitted >= bundle.min_completed) | ~active)
+    if np.any(finishing):
+        verdicts = np.where(finishing[:, None, None], admit(verdicts, True)[0], verdicts)
+        settled |= finishing
+    return verdicts
 
 
 def _round_blocks(ids, indices, lane_fit, lane_chain, lanes_with, fields, big, verdicts):
@@ -279,20 +320,15 @@ def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, s
                     done=done, summaries=summaries, verdicts=verdicts, settled=settled,
                     queued=np.int64(len(queue)), rounds=np.int64(rounds))
 
-    commit_cost, committed = 0.0, time.perf_counter()
+    def checkpoint(states):
+        return dict(checkpoint=store.checkpoint(scheduler(states)), rounds=rounds, traces=traces,
+                    reports=reports, timing=dict(timing), compilations=compilations)
 
-    def commit(states):
-        nonlocal commit_cost, committed
-        t0 = time.perf_counter()
-        on_commit(dict(checkpoint=store.checkpoint(scheduler(states)), rounds=rounds, traces=traces,
-                       reports=reports, timing=dict(timing), compilations=compilations))
-        committed = time.perf_counter()
-        commit_cost = committed - t0
-        timing["checkpoint"] += commit_cost
+    commit = Commits(on_commit, checkpoint, timing)
 
     # Every lane starts with the first fit's first chain as a placeholder state.
     t0 = time.perf_counter()
-    template = jax.vmap(lambda k: bundle.template(prepared[ids[0]], segment_draws))(jnp.arange(L))
+    template = unchecked(lambda k: bundle.template(prepared[ids[0]], segment_draws))(jnp.arange(L))
     if saved is None:
         states = assign(template)
         jax.block_until_ready(states)
@@ -333,8 +369,8 @@ def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, s
     if executables.sync_flag is not None:
         compilations = compilations + [dict(graph_sha256=dict(round=executables.graph), reused=reused)]
     timing["compile"] += time.perf_counter() - t0
-    if on_commit is not None and saved is None:
-        commit(states)
+    if saved is None:
+        commit(states, force=True)
     small = ("trace_count", "trace_epoch", "trace_start", "trace_transition_start", "phase",
              "draw_index", "restarts", "verdict")
     if executables.sync_flag is not None:
@@ -393,15 +429,7 @@ def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, s
         rows = np.asarray(jax.device_get(rows))
         for l in np.flatnonzero(busy):
             summaries[lane_fit[l], lane_chain[l]] = rows[l]
-        new, admitted, active = (np.asarray(x) for x in jax.device_get(
-            executables.admit(jnp.asarray(summaries), jnp.asarray(verdicts), False, jnp.asarray(bundle.thresholds))))
-        verdicts = np.where(settled[:, None, None], verdicts, new)
-        finishing = ~settled & ((admitted >= bundle.min_completed) | ~active)
-        if np.any(finishing):
-            final, _, _ = (np.asarray(x) for x in jax.device_get(
-                executables.admit(jnp.asarray(summaries), jnp.asarray(verdicts), True, jnp.asarray(bundle.thresholds))))
-            verdicts = np.where(finishing[:, None, None], final, verdicts)
-            settled |= finishing
+        verdicts = settle_quorums(executables, bundle, summaries, verdicts, settled)
         lane_verdicts = verdicts[lane_fit, lane_chain]
         states = executables.verdicts(states, jnp.asarray(lane_verdicts))
         timing["device"] += time.perf_counter() - t0
@@ -418,8 +446,7 @@ def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, s
         if on_round is not None:
             on_round(rounds, settled, busy)
         states = assign(states)
-        if on_commit is not None and time.perf_counter() - committed >= COMMIT_SPACING * commit_cost:
-            commit(states)
+        commit(states)
     # A chain's verdict can settle after its lane was released: report the final one.
     for f, fit_id in enumerate(ids):
         for c in range(C):

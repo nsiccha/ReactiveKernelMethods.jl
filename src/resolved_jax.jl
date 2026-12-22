@@ -96,6 +96,8 @@ mutable struct _ResolvedJAX
     callees::IdDict{Any, _JAXCallee}
     helpers::IOBuffer
     float_type::DataType
+    # How the kernels report a failed runtime check (`_jax_checkify`).
+    runtime_checks::Symbol
     enable_x64::Bool
     prototypes::NamedTuple
     # The integers JAX knows while it traces, each with its one producing call
@@ -121,14 +123,14 @@ end
 const _JAXProducers = Dict{Symbol, Tuple{PureKernel, Tuple{Vararg{Symbol}}}}
 
 function _ResolvedJAX(graph, float_type, prototypes=(;); statics=_JAXProducers(), program=nothing, data=(),
-        fixed=_JAXProducers(), aliases=Dict{Symbol, Symbol}())
+        fixed=_JAXProducers(), aliases=Dict{Symbol, Symbol}(), runtime_checks=:raise)
     used = Set{String}(_JAX_RESERVED)
     push!(used, "jsp")
     # The names of inputs and state fields win over those of an update's locals.
     names = Dict(q.name => ReactiveKernels._jax_param_name(used, _local_name(q.name))
         for q in sort(graph.quantities; by=q -> _local_name(q.name) !== q.name))
     _ResolvedJAX(graph, names, used, IdDict{Any, _JAXCallee}(),
-        IOBuffer(), float_type, false, prototypes, statics, IdDict{Any, Dict{Any, Any}}(),
+        IOBuffer(), float_type, runtime_checks, false, prototypes, statics, IdDict{Any, Dict{Any, Any}}(),
         program, Tuple(data), fixed, aliases, _JAXPrepared[], Dict{Any, String}(), _JAXProducers())
 end
 function _jax_value!(e, scope, q; local_input=false)
@@ -257,12 +259,12 @@ end
 # integers that set sizes, loop bounds or branches are static to `jax.jit`.
 function _jax_callee!(e, k::PureKernel, outputs, data=())
     if !isempty(data)
-        source = _pure_jax_source(k; float_type=e.float_type, data)
+        source = _pure_jax_source(k; float_type=e.float_type, runtime_checks=e.runtime_checks, data)
         return _jax_helper!(e, outputs; prepare=true) do io, id
             _emit_pure_jax_source(io, source, id; prepare=true)
         end
     end
-    source = _pure_jax_source(k; float_type=e.float_type)
+    source = _pure_jax_source(k; float_type=e.float_type, runtime_checks=e.runtime_checks)
     recipe = _jax_inline(source)
     if !isnothing(recipe)
         e.enable_x64 |= occursin("jax.config.update(\"jax_enable_x64\", True)", source.text)
@@ -345,10 +347,8 @@ function _resolved_jax!(e, out, indent, env, x::ResolvedSequence)
         _resolved_jax!(e, out, indent, env, child)
     end
 end
-function _resolved_jax!(e, out, indent, env, x::ResolvedCompute)
-    q = e.graph.quantities[e.graph.index[x.quantity]]
-    _resolved_jax!(e, out, indent, env, ResolvedCall((q.name,), q.kernel, q.dependencies))
-end
+_resolved_jax!(e, out, indent, env, x::ResolvedCompute) =
+    _resolved_jax!(e, out, indent, env, _resolved_call(e.graph, x))
 # An integer the program computes from array sizes is known while JAX traces:
 # a quantity keeps one layout (`_record_layout!`), so an array's size cannot
 # change. RK traces a kernel's scalar argument as data, however, and refuses
@@ -369,7 +369,6 @@ end
 # as prepared data, which RK makes static to `jax.jit`.
 function _jax_static_integers(program::ResolvedMethod, graph, prototypes,
         writes=_jax_program_writes(program, graph), data=())
-    isnothing(writes) && return _JAXProducers()
     statics = Dict{Symbol, Any}()
     for name in keys(writes)
         _jax_static!(statics, writes, prototypes, program.inputs, name, data)
@@ -377,11 +376,13 @@ function _jax_static_integers(program::ResolvedMethod, graph, prototypes,
     _JAXProducers(n => s for (n, s) in statics if s isa Tuple)
 end
 
-# Every write of each quantity (`_jax_writes!`), or `nothing` when the program
-# has an instruction whose writes are not known.
+# Every write of each quantity in the program (`_jax_written`).
 function _jax_program_writes(program::ResolvedMethod, graph)
     writes = Dict{Symbol, Vector{Any}}()
-    _jax_writes!(writes, graph, program.body) ? writes : nothing
+    _each_instruction(program.body) do x
+        foreach(((name, how),) -> push!(get!(Vector{Any}, writes, name), how), _jax_written(graph, x))
+    end
+    writes
 end
 
 # A quantity is run-fixed when it is an entry input declared data, or it is not
@@ -391,7 +392,7 @@ end
 # reads the declared inputs it is computed from as prepared data, computes it
 # in `prepare_data` where it can, and knows its integers while JAX traces.
 function _jax_run_fixed(program::ResolvedMethod, writes, data)
-    (isempty(data) || isnothing(writes)) && return _JAXProducers()
+    isempty(data) && return _JAXProducers()
     found = Dict{Symbol, Any}()
     for name in keys(writes)
         _jax_fixed!(found, writes, program.inputs, data, name)
@@ -404,7 +405,7 @@ end
 # as the input's prepared data.
 function _jax_data_aliases(writes, data)
     aliases = Dict{Symbol, Symbol}()
-    (isempty(data) || isnothing(writes)) && return aliases
+    isempty(data) && return aliases
     function source(name, seen)
         name in data && return name
         name in seen && return nothing
@@ -460,9 +461,8 @@ end
 function _jax_same_static_kernel(a::PureKernel, b::PureKernel)
     a.spec isa ReactiveKernels.KernelSpec && b.spec isa ReactiveKernels.KernelSpec || return false
     a.have == b.have && a.want == b.want && isequal(a.types, b.types) || return false
-    wants(k) = k.want isa Symbol ? (k.want,) : Tuple(k.want)
-    pa = ReactiveKernels.plan(a.spec; have=a.have, want=wants(a))
-    pb = ReactiveKernels.plan(b.spec; have=b.have, want=wants(b))
+    pa = ReactiveKernels.plan(a.spec; have=a.have, want=_name_tuple(a.want))
+    pb = ReactiveKernels.plan(b.spec; have=b.have, want=_name_tuple(b.want))
     length(pa.recipes) == length(pb.recipes) || return false
     ida(v) = ReactiveKernels.canon_id(pa.graph, v.id)
     idb(v) = ReactiveKernels.canon_id(pb.graph, v.id)
@@ -474,54 +474,35 @@ function _jax_same_static_kernel(a::PureKernel, b::PureKernel)
     for (r, s) in zip(pa.recipes, pb.recipes)
         (r.effectful || s.effectful) && return false
         length(r.inputs) == length(s.inputs) && length(r.outputs) == length(s.outputs) || return false
-        r.source == s.source && _jax_recipe_module(r) === _jax_recipe_module(s) || return false
+        r.source == s.source && _recipe_module(r) === _recipe_module(s) || return false
         ReactiveKernels._recipe_source_names(r) == ReactiveKernels._recipe_source_names(s) || return false
         all(((v, w),) -> get(same, ida(v), nothing) == idb(w), zip(r.inputs, s.inputs)) || return false
         for (v, w) in zip(r.outputs, s.outputs)
             get!(same, ida(v), idb(w)) == idb(w) || return false
         end
     end
-    all(p -> get(same, ida(a.spec.ports[p]), nothing) == idb(b.spec.ports[p]), wants(a))
+    all(p -> get(same, ida(a.spec.ports[p]), nothing) == idb(b.spec.ports[p]), _name_tuple(a.want))
 end
 
-# The module a recipe's source names resolve in.
-_jax_recipe_module(r) = hasproperty(r.op, :mod) ? r.op.mod : parentmodule(typeof(r.op))
-
-# Every write of each quantity: its pure call and arguments, its integer
-# literal, the quantity it copies, or `nothing` for any other write. Returns
-# false for an instruction it does not know, so that no quantity is taken for
-# static on an incomplete account of its writes.
+# What an instruction itself writes, not its regions: each quantity with its
+# pure call and arguments, its integer literal, the quantity it copies, or
+# `nothing` for any other write.
 struct _JAXIntLiteral
     value::Int
 end
 struct _JAXAlias
     source::Symbol
 end
-_jax_write!(writes, name, how) = (push!(get!(Vector{Any}, writes, name), how); true)
-_jax_writes!(writes, graph, x::ResolvedInstruction) = false
-_jax_writes!(writes, graph, x::ResolvedSequence) = all(i -> _jax_writes!(writes, graph, i), x.instructions)
-function _jax_writes!(writes, graph, x::ResolvedCall)
-    how = length(x.outputs) == 1 ? (x.kernel, x.inputs) : nothing
-    all(o -> _jax_write!(writes, o, how), x.outputs)
+function _jax_written(graph, x::_ResolvedCalling)
+    call = _resolved_call(graph, x)
+    how = length(call.outputs) == 1 ? (call.kernel, call.inputs) : nothing
+    map(o -> o => how, call.outputs)
 end
-function _jax_writes!(writes, graph, x::ResolvedCompute)
-    q = graph.quantities[graph.index[x.quantity]]
-    _jax_write!(writes, q.name, (q.kernel, q.dependencies))
-end
-_jax_writes!(writes, graph, x::ResolvedPublish) =
-    all(((d, s),) -> _jax_write!(writes, d, _JAXAlias(s)), zip(x.destinations, x.sources))
-_jax_writes!(writes, graph, x::ResolvedConst) =
-    _jax_write!(writes, x.destination, x.value isa Int ? _JAXIntLiteral(x.value) : nothing)
-_jax_writes!(writes, graph, x::ResolvedPlaceholder) = _jax_write!(writes, x.destination, nothing)
-_jax_writes!(writes, graph, x::ResolvedIf) = _jax_writes!(writes, graph, x.yes) && _jax_writes!(writes, graph, x.no)
-_jax_writes!(writes, graph, x::ResolvedWhile) = _jax_writes!(writes, graph, x.test) && _jax_writes!(writes, graph, x.body)
-function _jax_writes!(writes, graph, x::ResolvedRepeat)
-    (isnothing(x.index) || _jax_write!(writes, x.index, nothing)) && _jax_writes!(writes, graph, x.body)
-end
-function _jax_writes!(writes, graph, x::ResolvedPeelRepeat)
-    (isnothing(x.index) || _jax_write!(writes, x.index, nothing)) &&
-        all(b -> _jax_writes!(writes, graph, b), (x.first, x.body, x.empty, x.finish))
-end
+_jax_written(graph, x::ResolvedPublish) = map((d, s) -> d => _JAXAlias(s), x.destinations, x.sources)
+_jax_written(graph, x::ResolvedConst) = (x.destination => (x.value isa Int ? _JAXIntLiteral(x.value) : nothing),)
+_jax_written(graph, x::ResolvedPlaceholder) = (x.destination => nothing,)
+_jax_written(graph, x::Union{ResolvedRepeat, ResolvedPeelRepeat}) = isnothing(x.index) ? () : (x.index => nothing,)
+_jax_written(graph, x::Union{ResolvedIf, ResolvedWhile}) = ()
 
 function _jax_static!(statics, writes, prototypes, inputs, name, data=())
     haskey(statics, name) && return statics[name]
@@ -565,7 +546,7 @@ function _jax_literal_kernel(literal::Int)
 end
 
 function _jax_static_kernel(kernel::PureKernel, kinds)
-    wants = kernel.want isa Symbol ? (kernel.want,) : Tuple(kernel.want)
+    wants = _name_tuple(kernel.want)
     p = ReactiveKernels.plan(kernel.spec; have=kernel.have, want=wants)
     id(v) = ReactiveKernels.canon_id(p.graph, v.id)
     # By port, not by `p.have`, which keeps one of the ports that alias a value.
@@ -579,7 +560,7 @@ function _jax_static_kernel(kernel::PureKernel, kinds)
         r.effectful && return false
         names = ReactiveKernels._recipe_source_names(r)
         env = Dict{Symbol, Symbol}(n => get(known, id(v), :data) for (n, v) in zip(names, r.inputs))
-        _jax_static_expr(r.source, env, _jax_recipe_module(r)) || return false
+        _jax_static_expr(r.source, env, _recipe_module(r)) || return false
         foreach(v -> known[id(v)] = :static, r.outputs)
     end
     true
@@ -664,7 +645,7 @@ function _jax_fused_kernel(e, x::ResolvedCall; producer=q -> _jax_producer(e, q)
     function include!(kernel, inputs, results)
         kernel.spec isa ReactiveKernels.KernelSpec && length(kernel.have) == length(inputs) || return false
         k = length(specs) + 1
-        wants = kernel.want isa Symbol ? (kernel.want,) : Tuple(kernel.want)
+        wants = _name_tuple(kernel.want)
         length(wants) == length(results) || return false
         names = Dict{Symbol, Symbol}()
         foreach((p, q) -> names[p] = reader!(k, kernel, p, q), kernel.have, inputs)
@@ -685,8 +666,7 @@ function _jax_fused_kernel(e, x::ResolvedCall; producer=q -> _jax_producer(e, q)
         end
         true
     end
-    wants = x.kernel.want isa Symbol ? (x.kernel.want,) : Tuple(x.kernel.want)
-    results = ntuple(j -> Symbol("_fused_result_", j), length(wants))
+    results = ntuple(j -> Symbol("_fused_result_", j), length(_name_tuple(x.kernel.want)))
     spec = try
         include!(x.kernel, x.inputs, results) || return nothing
         ReactiveKernels.compose(specs...)
@@ -758,7 +738,15 @@ end
 function _jax_sources(e, names)
     isnothing(e.program) && return Set{Symbol}(names)
     reads = Dict{Symbol, Set{Symbol}}()
-    _jax_reads!(reads, e.graph, e.program.body)
+    record!(output, inputs) = union!(get!(Set{Symbol}, reads, output), inputs)
+    _each_instruction(e.program.body) do x
+        if x isa _ResolvedCalling
+            call = _resolved_call(e.graph, x)
+            foreach(o -> record!(o, call.inputs), call.outputs)
+        elseif x isa ResolvedPublish
+            foreach((d, s) -> record!(d, (s,)), x.destinations, x.sources)
+        end
+    end
     seen = Set{Symbol}()
     pending = collect(Symbol, names)
     while !isempty(pending)
@@ -769,19 +757,6 @@ function _jax_sources(e, names)
     end
     seen
 end
-_jax_read!(reads, outputs, inputs) = foreach(o -> union!(get!(Set{Symbol}, reads, o), inputs), outputs)
-_jax_reads!(reads, graph, x::ResolvedInstruction) = nothing
-_jax_reads!(reads, graph, x::ResolvedSequence) = foreach(i -> _jax_reads!(reads, graph, i), x.instructions)
-_jax_reads!(reads, graph, x::ResolvedCall) = _jax_read!(reads, x.outputs, x.inputs)
-function _jax_reads!(reads, graph, x::ResolvedCompute)
-    q = graph.quantities[graph.index[x.quantity]]
-    _jax_read!(reads, (q.name,), q.dependencies)
-end
-_jax_reads!(reads, graph, x::ResolvedPublish) = foreach((d, s) -> _jax_read!(reads, (d,), (s,)), x.destinations, x.sources)
-_jax_reads!(reads, graph, x::ResolvedIf) = (_jax_reads!(reads, graph, x.yes); _jax_reads!(reads, graph, x.no))
-_jax_reads!(reads, graph, x::ResolvedWhile) = (_jax_reads!(reads, graph, x.test); _jax_reads!(reads, graph, x.body))
-_jax_reads!(reads, graph, x::ResolvedRepeat) = _jax_reads!(reads, graph, x.body)
-_jax_reads!(reads, graph, x::ResolvedPeelRepeat) = foreach(b -> _jax_reads!(reads, graph, b), (x.first, x.body, x.empty, x.finish))
 
 # A mixed record is not run-fixed. Retain the pure call that built it and
 # the values that call read, rather than treating the entire record as data.
@@ -971,15 +946,18 @@ function _jax_placeholder(e, value)
     T = value isa AbstractArray ? eltype(value) : typeof(value)
     T <: AbstractFloat && (T = e.float_type)
     dtype = if T === Bool
-        "bool_"
+        "jnp.bool_"
+    elseif T === Int64 && e.float_type === Float32
+        # As in RK's Float32 modules, JAX's x64 setting decides an Int's width.
+        "int"
     elseif T <: Union{Signed,Unsigned,AbstractFloat} && isbitstype(T)
-        lowercase(string(T))
+        sizeof(T) == 8 && (e.enable_x64 = true)
+        "jnp." * lowercase(string(T))
     else
         throw(ArgumentError("unsupported JAX cache placeholder type $T"))
     end
-    sizeof(T) == 8 && (e.enable_x64 = true)
     shape = value isa AbstractArray ? _jax_pack(string.(size(value))) : "()"
-    "jnp.zeros($shape, dtype=jnp.$dtype)"
+    "jnp.zeros($shape, dtype=$dtype)"
 end
 
 function _resolved_jax!(e, out, indent, env, x::ResolvedPlaceholder)
@@ -1161,7 +1139,7 @@ function _resolved_jax!(e, out, indent, env, x::ResolvedWhile)
 end
 
 """
-    jax_source(program::ResolvedMethod; float_type=Float64, prototypes=(;), data=())
+    jax_source(program::ResolvedMethod; float_type=Float64, prototypes=(;), data=(), runtime_checks=:raise)
 
 Emit an executable Python module whose transition inputs and returned tuple
 follow the ordered public names in `INPUTS` and `OUTPUTS`. Local assignments
@@ -1187,15 +1165,30 @@ consumer needing their fixed sizes composes that constructor through RK.
 Nested records, local copies and equivalent constructors on both arms of an
 `if` retain the data, with state arguments captured at construction. Sizes
 depending on changing state remain dynamic and are refused.
-"""
-jax_source(program::ResolvedMethod; float_type=Float64, prototypes=(;), data=()) =
-    _resolved_jax_module(program; float_type, prototypes, data)
 
-function _resolved_jax_module(program::ResolvedMethod; data=(), kwargs...)
+`runtime_checks` says how a failed runtime check of a kernel is reported.
+With the default `:raise` it raises through a host callback, as a
+ReactiveKernels module does by default, and `jax.jit(module.transition)`
+compiles the transition. Under your own `jax.vmap`, JAX runs both arms of a
+`jax.lax.cond` and the finished lanes of a `jax.lax.while_loop` for every
+lane, and such a callback then raises for a lane that never took the branch.
+With `:checkify` a failed check is a `jax.experimental.checkify` check
+instead: ReactiveKernels emits the kernels so, every function the module
+exports collects its checks, and the module says so in `RUNTIME_CHECKS`. Map
+such a module over chains with `rkm_checks.lanes` and compile with
+`rkm_checks.compiled` (`python/rkm_checks.py`, which the module imports):
+plain `jax.jit` refuses it. A failed check then raises checkify's
+`JaxRuntimeError`, a `ValueError`, also where a direct call of a `:raise`
+module raises `IndexError`.
+"""
+jax_source(program::ResolvedMethod; float_type=Float64, prototypes=(;), data=(), runtime_checks=:raise) =
+    _resolved_jax_module(program; float_type, prototypes, data, runtime_checks)
+
+function _resolved_jax_module(program::ResolvedMethod; data=(), runtime_checks=:raise, kwargs...)
     data = _jax_data_inputs(program, data)
     names = ["transition", "INPUTS", "OUTPUTS"]
     isempty(data) || append!(names, ["prepare_data", "DATA"])
-    _bound_jax_module(_resolved_jax_body(program; data, kwargs...), names)
+    _bound_jax_module(_resolved_jax_body(program; data, runtime_checks, kwargs...), names; runtime_checks)
 end
 
 # The entry inputs `data` declares run-fixed, in the program's input order.
@@ -1232,13 +1225,14 @@ end
 # The module body of a resolved program, before `bind` wraps it; a resolved
 # quorum module composes two of them.
 function _resolved_jax_body(program::ResolvedMethod; float_type=Float64, output_names=program.outputs, prototypes=(;),
-        data=(), position_vectors=())
+        data=(), position_vectors=(), runtime_checks=:raise)
+    _jax_checkify(runtime_checks)
     data = _jax_data_inputs(program, data)
     graph = _resolved_storage_graph(program)
     writes = _jax_program_writes(program, graph)
     e = _ResolvedJAX(graph, float_type, prototypes;
         statics=_jax_static_integers(program, graph, prototypes, writes, data), program, data,
-        fixed=_jax_run_fixed(program, writes, data), aliases=_jax_data_aliases(writes, data))
+        fixed=_jax_run_fixed(program, writes, data), aliases=_jax_data_aliases(writes, data), runtime_checks)
     python(names) = map(n -> e.names[n], names)
     positional = Tuple(n for n in program.inputs if !(n in data))
     env = _JAXScope(Dict{Symbol, String}(zip(program.inputs, python(program.inputs))), Set(program.inputs),

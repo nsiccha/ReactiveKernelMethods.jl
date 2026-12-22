@@ -117,6 +117,29 @@ ReactiveKernels can be emitted with the method. For an external model, supply
 a callable and a result shape example, then bind its JAX implementation by
 name before JIT compilation. Sampler construction never calls the model.
 
+A module's runtime checks (an index outside an array, the logarithm of a
+negative number) raise through a host callback, and `jax.jit(transition)`
+compiles the function. Under your own `jax.vmap`, JAX runs both arms of a
+`jax.lax.cond` and the finished lanes of a `jax.lax.while_loop` for every
+chain, so such a check can raise for a chain that never took the branch. To
+map a module over chains, emit it with `runtime_checks = :checkify` and use
+`python/rkm_checks.py`, which the module imports (put this repository's
+`python/` directory on `PYTHONPATH`):
+
+```python
+from rkm_checks import compiled, lanes
+
+step = compiled(lanes(module.transition))  # in place of jax.jit(jax.vmap(module.transition))
+```
+
+A failed check is then a `jax.experimental.checkify` check, which belongs to
+the chain that ran it, and the call raises it on the host as checkify's
+`JaxRuntimeError`. That is a `ValueError`, also where a direct call of a
+default module raises `IndexError`. Plain `jax.jit` of a function that runs
+a check is refused by JAX with `Cannot abstractly evaluate a checkify.check`;
+a function that runs none compiles as before. `jax_source`, `jax_kernels` and
+`jax_nuts_source` take the keyword; the default is `:raise`.
+
 For a state that owns its update methods, define those methods inside its
 `@kernel` and select the entry by name, for example
 `compile_state_transition(state, :step!, inputs; outputs)`. Update methods
@@ -400,7 +423,8 @@ are admitted or none is active, then settles the rest. Admission is WarmupHMC's
 completion quorum (`completion_warmup_mcmc`), with its defaults: at most 10 %
 of the retained draws divergent; a step size at least a tenth of the median of
 the siblings that keep draws; and an estimated log mass (mean model-frame log
-density plus the sum of log coordinate standard deviations) not more than
+density plus the sum of log coordinate standard deviations, corrected for slow
+mixing as WarmupHMC's is since 0.3.32) not more than
 25 nats and 4 combined standard errors below the best sibling's. Statuses are
 `CENTERING_STATUSES`: `admitted`, `stuck_divergence`, `stuck_stepsize`,
 `stuck_low_mass`, `unconverged` (budget spent), `unfinished` (still running at
@@ -413,6 +437,10 @@ the log density's ESS. The admission kernel is linear in the number of chains.
 thresholds)`, one `jax.lax.while_loop` over `jax.vmap` rounds. Under `vmap` a
 finished or left-out chain's lane still computes (and discards) transitions
 until the loop stops, so each transition costs as much as the slowest lane's.
+With `runtime_checks = :checkify`, `run_quorum`, `advance_quorum` and
+`round_quorum` compile only for a round whose loops run equally long in every
+chain: JAX's `checkify` refuses a mapped loop that does not. The fit drivers
+schedule chains on their own lanes and have no such limit.
 
 `centering_state` builds one chain's native inputs (`schedule=:quorum`, or
 `schedule=:fixed` for exactly `max_windows` windows, every chain kept when run
@@ -464,8 +492,7 @@ target evaluation. Level walks also run the whole-chain comparisons below.
 ## BRM integration
 
 Load BayesianRegressionModels (BRM) and call `brm_centering_kernels(rk)` on an
-RKBRMI model. The extension consumes BRM's public `adaptive_centering_frame`
-from BRM 0.3.116 and `adaptive_centering_cells` on earlier releases.
+RKBRMI model. The extension consumes BRM's public `adaptive_centering_frame`.
 `centering_kernels(rows)` prepares the same kernels directly from those rows.
 Both return `indices`, `map`, `to_model`, `log_jacobian`, `from_model` and
 `geometry`. `invoke_kernel(kernels.map, position, control)` returns the
@@ -517,7 +544,7 @@ export_brm_method(dir, rk; kind=:warmuphmc, fields=true,
                   warmuphmc=(; centering=:adapt))
 ```
 
-With active `cdar` walks and BRM 0.3.116 or newer, `fields=true` selects
+With active `cdar` walks, `fields=true` selects
 BRM’s level frame by default. It shifts sampled walk scales and rotates
 shared effects into a common component and contrasts. The controls and
 `indices` follow BRM’s pair cells, then states in path, group, step order.
@@ -537,10 +564,8 @@ Whole-chain comparisons use up to 32 groups of walks and 500 rows per
 group. They evaluate the target in each trial frame, including the effects
 on parent coordinates. Dense exports still sample in model coordinates.
 
-To select the older per-innovation map explicitly, pass
-`cdar_coordinates=:innovations`. The exporter selects that map on older
-BRM versions, omitting the keyword before BRM 0.2.580. Between 0.2.580 and
-0.3.115 use the keyword on direct kernel and native wrapper calls as well.
+To select the older per-innovation map, pass
+`cdar_coordinates=:innovations`.
 A row family these kernels do not build raises an
 `ArgumentError` naming it. That is the case for an SBBRMI's exact-total and
 sum-to-zero rows (`family = :scalar`), which an RKBRMI never returns.
@@ -629,6 +654,16 @@ Each export contains `model.py`, `method.py`, `export.json` and, for centring,
 `centering.py`. Metadata names each unconstrained model-frame coordinate,
 the initial point, centring indices and precision. Custom models can emit the
 same contract through RK; `test/orchestration_export.jl` is a small example.
+The fit drivers map a bundle over chains, so `export_brm_method` and
+`write_replica_exchange` write their modules with `runtime_checks = :checkify`.
+`method.py` says so in `RUNTIME_CHECKS` (absent for `:raise`), the drivers map
+and compile accordingly, and a bundle whose modules disagree is refused when
+it is loaded. To map or compile a function of a bundle yourself (its model
+density, for example), use `bundle.checks.lanes` in place of `jax.vmap` and
+`bundle.checks.compiled` in place of `jax.jit`, and wrap a function you
+compile without a map in `rkm_checks.collected`; or export with
+`runtime_checks = :raise`. Your own `jax.jit(jax.vmap(f))` still compiles a
+function that runs no check.
 The BRM helper exports Float64 unless `float_type=Float32` is passed, which sets
 the precision of the emitted model, centring kernels and method; its native
 reference checkpoint always runs in Float64. `values` names model quantities
@@ -1043,7 +1078,7 @@ between native Julia and JAX using the same random tapes.
 `test/brm_export.jl`; `test/brm_fits.py /new/bundles /new/results` exercises their
 public prepared-data interface through the same runner.
 
-With BRM 0.3.116 or later, set `RKM_BRM_OUTPUT` to an empty directory for
+Set `RKM_BRM_OUTPUT` to an empty directory for
 `test/brm_centering.jl`, `test/brm_export.jl` and `test/brm_centering.py`.
 Then run `python test/brm_cdar.py "$RKM_BRM_OUTPUT/exports/walk"` to check
 the JAX start, density, gradient and adaptive restart against Julia.

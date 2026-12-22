@@ -3,6 +3,9 @@ import numpy as np
 import jax
 import jax.numpy as jnp
 
+from rkm_checks import Checks
+from rkm_jax import STREAM_MOMENTS
+
 
 def centering_state(method, *, key, model_position, control, indices,
                     candidates=None, schedule="quorum", max_windows=None,
@@ -53,7 +56,7 @@ def centering_state(method, *, key, model_position, control, indices,
     stream = dict(
         trace_prefix=jnp.zeros(capacity, dtype=dtype), trace_divergent=jnp.zeros(capacity, dtype=bool),
         trace_count=0, trace_epoch=0, trace_start=0, trace_transition_start=0, transitions=0,
-        sample_moments=jnp.zeros((len(model_position), 2), dtype=dtype),
+        sample_moments=jnp.zeros((len(model_position), STREAM_MOMENTS), dtype=dtype),
         density_sum=jnp.asarray(0, dtype=dtype), mass_prefix=jnp.zeros(21, dtype=dtype),
         mass_prefix_count=0) if streaming else {}
     return method.initialize(
@@ -87,7 +90,7 @@ def quorum_thresholds(stuck_stepsize_ratio=10.0, max_admitted_divergent_fraction
     if not max_admitted_log_mass_gap >= 0:
         raise ValueError("max_admitted_log_mass_gap must be nonnegative (inf switches it off)")
     return jnp.asarray([stuck_stepsize_ratio, max_admitted_divergent_fraction,
-                        max_admitted_log_mass_gap], dtype=jnp.float64)
+                        max_admitted_log_mass_gap], dtype=float)
 
 
 def fixed_state(method, *, key, sampling_key, model_position, warmup=1000,
@@ -116,7 +119,7 @@ def fixed_state(method, *, key, sampling_key, model_position, warmup=1000,
         trace_prefix=jnp.zeros(segment_draws, dtype=dtype),
         trace_divergent=jnp.zeros(segment_draws, dtype=bool), trace_count=0, trace_epoch=0,
         trace_start=0, trace_transition_start=0, transitions=0,
-        sample_moments=jnp.zeros((dimension, 2), dtype=dtype),
+        sample_moments=jnp.zeros((dimension, STREAM_MOMENTS), dtype=dtype),
         density_sum=jnp.asarray(0, dtype=dtype), mass_prefix=jnp.zeros(21, dtype=dtype),
         mass_prefix_count=0)
 
@@ -124,7 +127,7 @@ def fixed_state(method, *, key, sampling_key, model_position, warmup=1000,
 def chain_batch(method, template, keys):
     """A batch of chains that share ``template`` and differ in their keys."""
     writer = method.WRITERS[method.QUANTITIES.index("key")]
-    return jax.vmap(lambda key: writer(template, key))(keys)
+    return Checks.of(method).lanes(lambda key: writer(template, key))(keys)
 
 
 def value(method, state, name):

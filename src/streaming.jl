@@ -1,6 +1,21 @@
 # Bounded sampling output. The host persists each round before reusing the
 # buffers, and supplies density prefix endpoints for the current batch means.
 # Prefix accumulation, moments and the log-mass calculation remain RK kernels.
+
+# The columns of a chain's running moments: mean and sum of squared deviations
+# of every coordinate over all retained draws, over the first and over the last
+# half of the `limit` draws a chain keeps. An odd middle draw is in neither half.
+const _STREAM_MOMENTS = 6
+
+# Welford's update of a mean and a sum of squared deviations with their `n`-th
+# column. Whole columns: a loop over coordinates would emit a JAX loop of `d`
+# iterations at every recorded draw.
+@traceable function _stream_welford(mean, squares, column, n)
+    delta = column .- mean
+    next_mean = mean .+ delta ./ n
+    return next_mean, squares .+ delta .* (column .- next_mean)
+end
+
 # One retained draw's bookkeeping, without its column: densities, prefixes,
 # divergence flags, counts and moments.
 @traceable function _stream_counted(densities, prefixes, divergent_flags, used, count, limit,
@@ -15,12 +30,20 @@
         next_count = count + 1
         next_divergences = divergences + divergent
         next_sum = density_sum + density
-        # Whole columns: a loop over coordinates would emit a JAX loop of
-        # `d` iterations at every recorded draw.
-        delta = column .- moments[:, 1]
-        mean = moments[:, 1] .+ delta ./ next_count
-        next_moments[:, 1] = mean
-        next_moments[:, 2] = moments[:, 2] .+ delta .* (column .- mean)
+        whole = _stream_welford(moments[:, 1], moments[:, 2], column, next_count)
+        next_moments[:, 1] = whole[1]
+        next_moments[:, 2] = whole[2]
+        half = div(limit, 2)
+        if next_count <= half
+            first_half = _stream_welford(moments[:, 3], moments[:, 4], column, next_count)
+            next_moments[:, 3] = first_half[1]
+            next_moments[:, 4] = first_half[2]
+        end
+        if next_count > limit - half
+            last_half = _stream_welford(moments[:, 5], moments[:, 6], column, next_count - (limit - half))
+            next_moments[:, 5] = last_half[1]
+            next_moments[:, 6] = last_half[2]
+        end
         next_densities[next_used] = density
         next_prefixes[next_used] = next_sum
         next_flags[next_used] = divergent
@@ -75,13 +98,36 @@ end
         new_moments, new_sum
 end
 
-@traceable function _stream_log_mass(moments, density_sum, count, prefix, prefix_count)
-    T = eltype(moments)
+# How far slow mixing biases the log volume low (WarmupHMC's `_volume_bias`):
+# half the growth of every coordinate's log variance from the halves of the
+# draws to all of them, capped at a random walk's growth, log 2. The bias falls
+# as 1 / n, so this growth estimates what is still missing from all the draws.
+# `squares` holds every coordinate's sum of squared deviations over all `count`
+# draws, `first_half` and `last_half` over the `count ÷ 2` at either end.
+@traceable function _volume_bias(squares, first_half, last_half, count)
+    T = eltype(squares)
+    n, m = convert(T, count), convert(T, div(count, 2))
+    growth = log.(squares ./ (n - 1)) .-
+        (log.(first_half ./ (m - 1)) .+ log.(last_half ./ (m - 1))) ./ 2
+    sum(min.(growth, log(convert(T, 2)))) / 2
+end
+
+# WarmupHMC's log-mass estimate: the mean model-frame log density of the
+# retained draws plus the sum of their coordinates' log standard deviations,
+# corrected for slow mixing once the chain has all its `limit` draws. A chain
+# still sampling has no complete last half. Its uncorrected score errs low, so
+# it leaves no sibling out by mistake. There is no estimate at ten draws or
+# fewer. The standard error is from at most 20 batch means of the log density:
+# `prefix[b + 1]` is its sum over the first `b` batches.
+@traceable function _log_mass_estimate(squares, first_half, last_half, density_sum, count, limit, prefix)
+    T = eltype(squares)
     mass, error = convert(T, NaN), convert(T, NaN)
     if count > 10
-        count == prefix_count || throw(ArgumentError("publish current density prefix endpoints before judging"))
         k = convert(T, count)
-        mass = density_sum / k + sum(log(moments[i, 2] / (k - 1)) for i in axes(moments, 1)) / 2
+        mass = density_sum / k + sum(log(squares[i] / (k - 1)) for i in eachindex(squares)) / 2
+        if count == limit
+            mass = mass + _volume_bias(squares, first_half, last_half, count)
+        end
         batch_size = max(1, div(count, 20))
         batches = min(20, div(count, batch_size))
         batch_means = [(prefix[b + 1] - prefix[b]) / batch_size for b in 1:20]
@@ -93,12 +139,20 @@ end
     [mass, error]
 end
 
-@kernel _stream_mass(moments, density_sum, count, prefix, prefix_count) = begin
-    estimate = _stream_log_mass(moments, density_sum, count, prefix, prefix_count)
+# The estimate from a streaming chain's running moments and density prefixes.
+@traceable function _stream_log_mass(moments, density_sum, count, limit, prefix, prefix_count)
+    if count > 10
+        count == prefix_count || throw(ArgumentError("publish current density prefix endpoints before judging"))
+    end
+    _log_mass_estimate(moments[:, 2], moments[:, 4], moments[:, 6], density_sum, count, limit, prefix)
+end
+
+@kernel _stream_mass(moments, density_sum, count, limit, prefix, prefix_count) = begin
+    estimate = _stream_log_mass(moments, density_sum, count, limit, prefix, prefix_count)
 end
 
 @kernel _reset_stream(moments, density_sum) = begin
-    new_moments = zeros(eltype(moments), size(moments, 1), 2)
+    new_moments = zero(moments)
     new_sum = zero(density_sum)
     return new_moments, new_sum
 end
@@ -109,7 +163,7 @@ end
 
 function _stream_kernels(::Type{T}) where {T}
     vector, matrix = Vector{T}, Matrix{T}
-    kernel(spec, want, types) = PureKernel(spec; have=Tuple(keys(types)), want, types)
+    kernel = _typed_kernel
     record = kernel(_stream_draw, (:new_draws, :new_densities, :new_prefixes, :new_flags,
         :new_used, :new_count, :new_divergences, :new_moments, :new_sum),
         (draws=matrix, densities=vector, prefixes=vector, flags=Vector{Bool}, used=Int,
@@ -121,7 +175,7 @@ function _stream_kernels(::Type{T}) where {T}
          count=Int, limit=Int, divergences=Int, moments=matrix, density_sum=T,
          model_position=vector, logdensity=T, log_jacobian=T, divergent=Bool))
     mass = kernel(_stream_mass, :estimate,
-        (moments=matrix, density_sum=T, count=Int, prefix=vector, prefix_count=Int))
+        (moments=matrix, density_sum=T, count=Int, limit=Int, prefix=vector, prefix_count=Int))
     reset = kernel(_reset_stream, (:new_moments, :new_sum), (moments=matrix, density_sum=T))
     increment = kernel(_increment, :next, (count=Int,))
     (; record, record_counts, mass, reset, increment)
@@ -134,7 +188,7 @@ const STREAM_SOURCES = (:trace_prefix, :trace_divergent, :trace_count, :trace_ep
 function _stream_initial(::Type{T}, dimension, capacity) where {T}
     (; trace_prefix=zeros(T, capacity), trace_divergent=falses(capacity), trace_count=0,
         trace_epoch=0, trace_start=0, trace_transition_start=0, transitions=0,
-        sample_moments=zeros(T, dimension, 2), density_sum=zero(T),
+        sample_moments=zeros(T, dimension, _STREAM_MOMENTS), density_sum=zero(T),
         mass_prefix=zeros(T, 21), mass_prefix_count=0)
 end
 

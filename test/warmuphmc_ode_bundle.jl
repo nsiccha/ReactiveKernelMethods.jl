@@ -35,9 +35,7 @@ function write_ode_bundle(directory; float_type::Type{T}=Float32, settings...) w
         "start" => fill(0.1, dimension), "dtype" => T === Float32 ? "float32" : "float64", "indices" => Int[],
         "inputs" => Dict(String(name) => getproperty(data, Symbol(name)) for name in inputs),
         "segment_length" => prototype.segment_length,
-        "settings" => merge(Dict{String,Any}(String(k) => getproperty(prototype, k) for k in (:n_draws,
-            :segment_evaluations, :segment_length, :recording_target, :stepsize_adaptation_limit,
-            :max_depth, :window_budget)), Dict("halo" => String(warmuphmc_halo(prototype)))),
+        "settings" => ReactiveKernelMethods._warmuphmc_settings(prototype),
         "state_spec" => warmuphmc_state_spec(method, prototype))
     open(io -> JSON.print(io, payload), joinpath(directory, "export.json"), "w")
     directory
