@@ -1,4 +1,4 @@
-method: 20 instructions
+method: 22 instructions
 
 quantities
   stored: position, momentum, uniform, step_size, n_steps, inverse_mass, control, z0_position,
@@ -15,9 +15,11 @@ quantities
   z0_energy = dot(z0_momentum, z0_velocity) / 2 - z0_logdensity
 
 body
-  materialize uniform  # compute it unless it is current
   materialize step_size  # compute it unless it is current
   materialize n_steps  # compute it unless it is current
+  materialize momentum  # compute it unless it is current
+  materialize uniform  # compute it unless it is current
+  materialize momentum  # compute it unless it is current
   materialize logdensity  # compute it unless it is current
   materialize gradient  # compute it unless it is current
   materialize velocity  # compute it unless it is current
