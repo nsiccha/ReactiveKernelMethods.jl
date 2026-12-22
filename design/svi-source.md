@@ -96,14 +96,54 @@ Every derivative in the three files is first order.
    hand-derived kernels (`_reverse`, `_prior`, `piece`), the source composes
    the same kernels. This keeps every number the same. Neither form is
    replaced by the other in this work.
+
+   The spelling is ReactiveKernels' own: a derived kernel built next to the
+   kernel it differentiates, and called in the method like any kernel. With
+   several active inputs the slope is a record with one field per input.
+
+   ```julia
+   spring_slope = ad_value_and_gradient_kernel(spring, AutoEnzyme(); active=(:a, :b, :s), want=:energy)
+   # in a method:
+   energy, slope = spring_slope(a, b, s)      # slope.a, slope.b, slope.s
+   ```
+
+   The forward derivatives (need B) are asked for as members of the same
+   family. A kernel with an authored derivative (need C) uses
+   ReactiveKernels' `scalar_derivative_rule` and `derivative_rule` unchanged.
 3. **The model is a target.** Its densities enter the method as bindings that
    supply value and gradient, as the target of HMC does. The reverse
    derivative of need A uses that gradient.
-4. **Maps are written as maps.** The choice between all cells at once and one
-   cell at a time is given where the method is built, not in the equations.
-5. **Scatter is written as indexed assignment** in a loop. The generator emits
-   one device operation when the writes commute. The three helpers and the
-   special case in `src/julia_math.jl` are removed with it.
+4. **A pure map is a comprehension** over the slices of an axis. It makes new
+   values, so its cells are independent by construction.
+
+   ```julia
+   terms = [projection(X[:, j, k], W[:, k]) for j in axes(X, 2), k in axes(X, 3)]
+   values = [t.value for t in terms]
+   ```
+
+   The choice between all cells at once and one cell at a time is given where
+   the method is built, not in the equations.
+5. **Work on state that exists is a `for` loop over the slots of a batch.**
+   Each slot reads and writes its own entries, as BRM's native code writes it.
+
+   ```julia
+   for k in eachindex(group)
+       selected[k] || continue
+       g = group[k]
+       count[g] += 1
+       mean[:, g] += (value[:, k] .- mean[:, g]) ./ count[g]
+   end
+   ```
+
+   By default the loop runs one slot after another on every target, which is
+   right for any batch. Where the method is built, the caller can say that the
+   slots of a loop may run together. The generator then emits one gather, the
+   body for all slots at once and one masked write. That statement promises
+   that the selected entries of the batch are distinct. For a sum into
+   repeated entries (`total[bin[k]] += value[k]`) it hands the order of the
+   additions to the device. A sum over slots is written after the loop, on
+   the per-slot results. No helper only moves data: the three scatter helpers
+   and the special case in `src/julia_math.jl` are removed with this.
 6. **`src/minibatch_svi.jl` joins the same text.** A ported piece that meets
    one of its `step!` entries rewrites that entry as an equation in the
    same increment, with a same-bits check.
