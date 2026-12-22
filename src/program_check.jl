@@ -34,9 +34,10 @@ function Base.showerror(io::IO, err::ProgramCheckError)
     end
 end
 
-# The paths that agree on all of this: the Booleans whose values they fix, the
-# quantities that are current, those that hold a value at all (current or
-# stale), and those with a reserved layout and no value yet.
+# The paths that agree on the Booleans whose values they fix and on the
+# quantities that are current. `held` (a value at all, current or stale) and
+# `reserved` (a layout and no value yet) only word the report of a fault, so
+# paths that differ in them alone are followed as one.
 struct _CheckCase
     known::Dict{Symbol,Bool}
     current::Set{Symbol}
@@ -44,13 +45,14 @@ struct _CheckCase
     reserved::Set{Symbol}
 end
 Base.copy(c::_CheckCase) = _CheckCase(copy(c.known), copy(c.current), copy(c.held), copy(c.reserved))
-_case_key(c::_CheckCase) = (c.known, c.current, c.held, c.reserved)
+_case_key(c::_CheckCase) = (c.known, c.current)
 
 struct _Check
     graph::MethodGraph
     flags::Dict{Symbol,Symbol}       # cache flag => the quantity it guards
     flag_of::Dict{Symbol,Symbol}     # quantity => its cache flag
     readonly::Set{Symbol}
+    tested::Set{Symbol}              # the Booleans whose value can decide a branch
     problems::Vector{_CheckProblem}
     reported::Set{Tuple{Symbol,Union{Nothing,Symbol},String}}
     dependents::Dict{Symbol,Vector{Symbol}}
@@ -70,6 +72,35 @@ Base.@nospecializeinfer function _problem!(check, rule, quantity, at, @nospecial
     end
     push!(check.problems, (; rule, quantity, at, instruction=String(instruction), message))
     nothing
+end
+
+# A path fixes the value of a Boolean only if some branch can come to test it.
+_know!(check, c::_CheckCase, name, value::Bool) = (name in check.tested && (c.known[name] = value); nothing)
+
+# The conditions the program tests, and every quantity a copy can bring into one.
+Base.@nospecializeinfer function _tested_names(@nospecialize(body))
+    tested, copies = Set{Symbol}(), Tuple{Symbol,Symbol}[]
+    function visit(@nospecialize(step))
+        kind = _step_kind(step)
+        if kind === :sequence
+            foreach(visit, _step_steps(step))
+        elseif kind === :copy
+            moved = _step_copy(step)
+            append!(copies, zip(moved.destinations, moved.sources))
+        elseif kind in (:if, :repeat, :peel_repeat, :while)
+            kind in (:if, :while) && push!(tested, _step_guard(step))
+            foreach(region -> visit(last(region)), _step_regions(step))
+        end
+    end
+    visit(body)
+    grew = true
+    while grew
+        grew = false
+        for (destination, source) in copies
+            destination in tested && source ∉ tested && (push!(tested, source); grew = true)
+        end
+    end
+    tested
 end
 
 function _stale_after(check, name)
@@ -278,7 +309,7 @@ Base.@nospecializeinfer function _flow!(check, cases::Vector{_CheckCase}, @nospe
                 _write!(check, c, call.outputs)
             end
             for (name, value) in zip(call.outputs, literal)
-                isnothing(value) || (c.known[name] = value)
+                isnothing(value) || _know!(check, c, name, value)
             end
         end
         return cases
@@ -300,7 +331,7 @@ Base.@nospecializeinfer function _flow!(check, cases::Vector{_CheckCase}, @nospe
             _write!(check, c, moved.destinations)
             for (k, destination) in enumerate(moved.destinations)
                 current[k] || delete!(c.current, destination)
-                isnothing(values[k]) || (c.known[destination] = values[k])
+                isnothing(values[k]) || _know!(check, c, destination, values[k])
             end
         end
         return cases
@@ -308,7 +339,7 @@ Base.@nospecializeinfer function _flow!(check, cases::Vector{_CheckCase}, @nospe
         set = _step_set(step)
         for c in cases
             _write!(check, c, (set.destination,))
-            set.value isa Bool && (c.known[set.destination] = set.value)
+            set.value isa Bool && _know!(check, c, set.destination, set.value)
         end
         return cases
     elseif kind === :reserve
@@ -394,9 +425,10 @@ end
 function _program_problems(program; readonly=(), limit::Integer=4096)
     graph = _program_graph(program)
     flags = Dict{Symbol,Symbol}(_program_flags(program))
+    body = _program_body(program)
     check = _Check(graph, flags, Dict{Symbol,Symbol}(guarded => flag for (flag, guarded) in flags),
-        Set{Symbol}(readonly), _CheckProblem[], Set{Tuple{Symbol,Union{Nothing,Symbol},String}}(),
-        Dict{Symbol,Vector{Symbol}}(), Int(limit))
+        Set{Symbol}(readonly), _tested_names(body), _CheckProblem[],
+        Set{Tuple{Symbol,Union{Nothing,Symbol},String}}(), Dict{Symbol,Vector{Symbol}}(), Int(limit))
     inputs, outputs = _program_inputs(program), _program_outputs(program)
     for (names, role) in ((inputs, "input"), (outputs, "output"), (collect(check.readonly), "read-only input"))
         for name in names
@@ -411,7 +443,6 @@ function _program_problems(program; readonly=(), limit::Integer=4096)
         name in inputs || _problem!(check, :readonly_not_input, name, "program", nothing,
             "`$name` is declared read-only and is not an input")
     end
-    body = _program_body(program)
     _check_names!(check, body, "program")
     # A name the graph does not have has no dependents to follow, and a step of
     # the wrong shape has no reads and writes to follow.

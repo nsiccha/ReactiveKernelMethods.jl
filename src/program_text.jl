@@ -29,13 +29,15 @@ end
 # --- authored expressions ------------------------------------------------------
 
 # A copy of an authored expression for printing: no line nodes, a function, a
-# type or a module by its name, a name bound in Base by that name alone, and
-# any other embedded object by its type in angle brackets. A closure or a
-# generated module has a name with a counter in it, which is not printed.
+# type or a module by its name, a name its module exports (or Base does) by
+# that name alone, and any other embedded object by its type in angle brackets.
+# A closure or a generated module has a name with a counter in it, which is
+# not printed.
 _text_expr(x::Union{Symbol,Number,AbstractString,AbstractChar,Nothing,Missing,LineNumberNode}) = x
 _text_expr(x::QuoteNode) = x.value isa Symbol ? x : _text_object(x.value)
 function _text_expr(x::GlobalRef)
     name = x.name
+    Base.isexported(x.mod, name) && return name
     Base.isexported(Base, name) && isdefined(Base, name) && isdefined(x.mod, name) &&
         getglobal(x.mod, name) === getglobal(Base, name) && return name
     owner = String(nameof(x.mod))
@@ -77,7 +79,7 @@ end
 function _expr_text(@nospecialize(ex))
     text = sprint(print, ex; context=:limit => false)
     text = join((strip(line) for line in split(text, '\n') if !isempty(strip(line))), "; ")
-    replace(text, r"var\"([^\"\\]*)\"" => s"\1")
+    replace(text, r"var\"([^\"\\]*)\"" => s"\1", "@__dot__ " => "@. ")
 end
 
 _text_symbols!(seen, @nospecialize(x)) = seen
