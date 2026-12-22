@@ -374,6 +374,7 @@ this file. An entry that breaks something a dependant relies on says
   emits for `ess_rhat_point` and for a kernel around `psis_log_weights`.
 - `THIRD_PARTY_NOTICES.md` names PreWarmupHMC, NumPyro, arviz-stats, SciPy and
   NumPy, with their licence texts in `LICENSES/`.
+
 ## 0.1.89
 
 - The completion quorum no longer leaves out a chain only because it mixes
