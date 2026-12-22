@@ -153,6 +153,17 @@ end
     set_entry!() = begin
         a[2] = a[1] + b[1]
     end
+    # Two fields that start from one value are two values, and a method can
+    # take the fields of a named tuple that the calling method makes.
+    add(u, v) = u .+ v
+    ends_from!(start) = begin
+        run = (; first=start, last=start)
+        run = (; run.first, last=b)
+        total = add(run.first, run.last)
+    end
+    ends!() = begin
+        ends_from!(a)
+    end
 end
 # `total` follows from `a`: both values below are those held before the line.
 @kernel dependent(a, c, d) = begin
@@ -170,6 +181,88 @@ end
         n = a.n + 1
         d = x - a.mu
         a = (; n, mu=a.mu + d / n, var=a.var + (d * d - a.var) / n)
+    end
+end
+
+# ---- banks ---------------------------------------------------------------
+# A fixed number of values, addressed by an index that the update computes.
+@kernel banked(a, x, v, depth, heights) = begin
+    # x[1], ..., x[2^depth] combined as a balanced binary tree, one entry at a
+    # time: at each height one partial result waits for its neighbour. Halving
+    # the left operand makes the result depend on the shape of the tree.
+    tree!() = begin
+        value = x[1]
+        moment = value .* v
+        tree = (; value, moment)
+        pending = Vector{typeof(tree)}(undef, heights)
+        for leaf in 0:(2^depth - 1)
+            value = x[leaf + 1]
+            moment = value .* v
+            tree = (; value, moment)
+            level = 1
+            rest = leaf
+            while isodd(rest)
+                left = pending[level]
+                value = left.value / 2 + tree.value
+                moment = left.moment ./ 2 .+ tree.moment
+                tree = (; value, moment)
+                level += 1
+                rest = div(rest, 2)
+            end
+            pending[level] = tree
+        end
+    end
+    # The same with heights counted from zero, read off the bits of the index.
+    tree_from_zero!() = begin
+        value = x[1]
+        moment = value .* v
+        tree = (; value, moment)
+        pending = Vector{typeof(tree)}(undef, heights)
+        for leaf in 0:(2^depth - 1)
+            value = x[leaf + 1]
+            moment = value .* v
+            tree = (; value, moment)
+            height = 0
+            while isodd(leaf >> height)
+                left = pending[height + 1]
+                value = left.value / 2 + tree.value
+                moment = left.moment ./ 2 .+ tree.moment
+                tree = (; value, moment)
+                height += 1
+            end
+            pending[height + 1] = (; value, moment)     # an entry given as it is computed
+        end
+    end
+    # One field of an entry.
+    field!() = begin
+        tree!()
+        level = depth + 1
+        root_value = pending[level].value
+        root_moment = pending[level].moment
+    end
+    # Entries of one value each: the rows of a matrix and the entries of a vector.
+    backwards!() = begin
+        rows = Vector{typeof(v)}(undef, heights)
+        scales = Vector{typeof(a)}(undef, heights)
+        for i in 1:heights
+            rows[i] = i .* v
+            scales[i] = i * a
+        end
+        folded = zero(a) .* v
+        weight = zero(a)
+        for j in 1:heights
+            back = heights - j
+            row = rows[back + 1]
+            scale = scales[back + 1]
+            folded = folded ./ 2 .+ row
+            weight = weight / 2 + scale
+        end
+    end
+end
+@kernel banked_points(q, p, target, n) = begin
+    init = point(q, p, target)
+    keep!() = begin
+        kept = Vector{typeof(init)}(undef, n)
     end
 end
 
@@ -306,6 +399,19 @@ function hmc(q, p, u, h, n)
     accepted = log(u) < energy(q, p) - energy(x, v)
     accepted ? (x, v, energy(x, v), true) : (q, p, energy(q, p), false)
 end
+function tree(x, v)
+    length(x) == 1 && return (; value=x[1], moment=x[1] .* v)
+    half = length(x) ÷ 2
+    left, right = tree(x[1:half], v), tree(x[half+1:end], v)
+    (; value=left.value / 2 + right.value, moment=left.moment ./ 2 .+ right.moment)
+end
+function backwards(a, v, n)
+    folded, weight = zero(a) .* v, zero(a)
+    for i in n:-1:1
+        folded, weight = folded ./ 2 .+ i .* v, weight / 2 + i * a
+    end
+    folded, weight
+end
 function midpoint(q0, p0, h, n)
     q, p = q0, p0
     for _ in 1:n
@@ -344,6 +450,8 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     record = (; n=2.0, mu=1.0, var=0.5)
     tallies = (; count=1.0, amount=4.0, whole_n=1.0, whole_total=2.0)
     updated = (; n=3.0, mu=1.0 + 2.0 / 3.0, var=0.5 + (4.0 - 0.5) / 3.0)
+    xs = [0.5, -1.25, 2.0, 0.125, 3.0, -0.75, 1.5, 0.25]
+    bank = (; a=0.75, x=xs, v=q, depth=3, heights=4)
     # name => (compiled transition, expected outputs, target calls)
     owned(state, update, inputs, outputs) = compile_state_transition(state, update, inputs; outputs)
     free(update, inputs, outputs; more=(;)) = compile_state_transition(S.point, update, inputs;
@@ -388,9 +496,15 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         "swap" => (owned(S.swapped, :swap!, (; a=[1.0, 2.0], b=[3.0, 4.0]), (:a, :b)), ([3.0, 4.0], [1.0, 2.0]), 0),
         "swap_entries" => (owned(S.swapped, :bank_swap!, (; a=[1.0, 2.0], b=[3.0, 4.0]), (:a,)), ([2.0, 1.0],), 0),
         "set_entry" => (owned(S.swapped, :set_entry!, (; a=[1.0, 2.0], b=[3.0, 4.0]), (:a,)), ([1.0, 4.0],), 0),
+        "same_value_twice" => (owned(S.swapped, :ends!, (; a=[1.0, 2.0], b=[3.0, 4.0]), (:total,)), ([4.0, 6.0],), 0),
         "old_values" => (owned(S.dependent, :old_total!, (; a=[1.0, 2.0], c=5.0, d=[3.0, 4.0]), (:a, :c, :total)), ([6.0, 8.0], 4.0, 14.0), 0),
         "written_field" => (owned(S.dependent, :set_total!, (; a=[1.0, 2.0], c=5.0, d=[3.0, 4.0]), (:a, :total)), ([6.0, 8.0], 10.0), 0),
         "record_value" => (owned(S.moments, :push!, (; a=record, x=3.0), (:a, :sd)), (updated, sqrt(updated.var)), 0),
+        "bank_records" => (owned(S.banked, :tree!, bank, (:tree,)), (P.tree(xs, q),), 0),
+        "bank_one_entry" => (owned(S.banked, :tree!, (; bank..., depth=0), (:tree,)), (P.tree(xs[1:1], q),), 0),
+        "bank_from_zero" => (owned(S.banked, :tree_from_zero!, bank, (:tree,)), (P.tree(xs, q),), 0),
+        "bank_values" => (owned(S.banked, :backwards!, bank, (:folded, :weight)), P.backwards(0.75, q, 4), 0),
+        "bank_field" => (owned(S.banked, :field!, bank, (:root_value, :root_moment)), Tuple(P.tree(xs, q)), 0),
         "member_update" => (owned(S.two_tallies, :see!, (; tallies..., x=3.0),
             (:whole_n, :whole_total, :count, :amount, :spread)), (2.0, 8.0, 2.0, 16.0, -4.0), 0),
         "member_update_skipped" => (owned(S.two_tallies, :see!, (; tallies..., x=0.5),
@@ -422,6 +536,9 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         @test all(map(isapprox_record, result isa NamedTuple ? values(result) : (result,), expected))
     end
     @test_throws r"start!.*(recursi|calls itself)" compile_state_transition(S.endless, :step!, (; a=1.0); outputs=(:a,))
+    @test P.tree(xs, q).value != P.tree(reverse(xs), q).value
+    @test_throws r"bank kept must hold values" compile_state_transition(S.banked_points, :keep!, (; phase..., n=2);
+        bindings, hints, outputs=(:q,))
     @test_throws r"missing phase-point input p" free(S.hmc!, (; q, uniform=0.5, stepsize=h, n=3), (:q,))
     @test_throws r"`held` has no update `forget!`" compile_state_transition(S.wrong_update, :go!,
         (; x=1.0, held_n=1.0, held_total=1.0); outputs=(:held_n,))

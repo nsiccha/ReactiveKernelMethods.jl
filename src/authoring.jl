@@ -49,7 +49,7 @@ function MethodSource(; inputs::NamedTuple, hints::NamedTuple=(;), quantities=Qu
 end
 function method_graph(s::MethodSource)
     _resolve_layouts!(s)
-    MethodGraph(s.quantities; implicit=s.predicates, s.seconds)
+    MethodGraph(s.quantities; implicit=s.predicates, s.seconds, layouts=method_layouts(s))
 end
 
 function _source_slot(s, n::Symbol)

@@ -20,9 +20,13 @@ struct MethodGraph
     order::Vector{Int}
     implicit::Dict{Symbol,Any}
     seconds::Dict{Symbol,Symbol}      # a field => what its second producer computes
+    # The layout of each value that is not an entry, at the example a source
+    # with example inputs was built at (`method_layouts`).
+    layouts::Union{Nothing,Dict{Symbol,Any}}
 end
 
-function MethodGraph(quantities::AbstractVector{Quantity}; implicit=Dict{Symbol,Any}(), seconds=Dict{Symbol,Symbol}())
+function MethodGraph(quantities::AbstractVector{Quantity}; implicit=Dict{Symbol,Any}(), seconds=Dict{Symbol,Symbol}(),
+        layouts=nothing)
     qs = copy(quantities)
     index = Dict(q.name => i for (i, q) in enumerate(qs))
     length(index) == length(qs) || throw(ArgumentError("quantity names must be unique"))
@@ -47,7 +51,7 @@ function MethodGraph(quantities::AbstractVector{Quantity}; implicit=Dict{Symbol,
         cursor += 1
     end
     length(order) == length(qs) || throw(ArgumentError("method dependencies contain a cycle"))
-    MethodGraph(qs, index, dependents, order, implicit, seconds)
+    MethodGraph(qs, index, dependents, order, implicit, seconds, layouts)
 end
 
 dependencies(graph::MethodGraph, name::Symbol) = graph.quantities[graph.index[name]].dependencies
