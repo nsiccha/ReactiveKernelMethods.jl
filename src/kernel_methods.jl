@@ -325,10 +325,15 @@ kernel_method(ctx, states::Tuple, name::Symbol; kwargs...) =
     only(kernel_method(ctx, states, (name,); kwargs...))
 kernel_method(ctx, s::_KernelState, entries; kwargs...) = kernel_method(ctx, (s,), entries; kwargs...)
 
-function _kernel_entry(ctx, f::_KernelRoutine; bindings=(;), constants=(;), groups=(;), check=Returns(nothing))
+function _kernel_entry(ctx, f::_KernelRoutine; bindings=(;), constants=(;), groups=(;), check=Returns(nothing),
+        supplied=nothing)
     env = _KernelScope(ctx, bindings, constants, groups, (;), Dict{Symbol,Any}())
     _unpack_arguments!(env, f.unpacked)
-    given(n) = !isdefined(f.defaults, n) || _declared(ctx, n) || isdefined(bindings, n) || isdefined(groups, n)
+    # An argument with a default is omitted when its caller gives it no value. A
+    # field of the state with the same name does not supply it: `supplied` names
+    # the entry's values.
+    has_value(n) = isnothing(supplied) ? _declared(ctx, n) : n in supplied
+    given(n) = !isdefined(f.defaults, n) || has_value(n) || isdefined(bindings, n) || isdefined(groups, n)
     positional = f.positional[1:something(findlast(given, f.positional), 0)]
     keywords = filter(given, f.keywords)
     args = map(positional) do n
@@ -664,7 +669,9 @@ function _kr_invoke(x,env,caller; writes=nothing, targets=nothing)
             push!(args,_kr_argument(a,env,caller))
         end
     end
-    callee = _kr_call(:_kernel_callee,env,QuoteNode(name),_kr_outer(name,caller))
+    # A draw is the update its generator has for it (random_draws.jl).
+    callee = name in values(_DRAW_METHODS) ? _kr_call(:_kernel_draw,env,QuoteNode(name),first(args)) :
+        _kr_call(:_kernel_callee,env,QuoteNode(name),_kr_outer(name,caller))
     actuals = (callee, Expr(:tuple,args...), Expr(:tuple,Expr(:parameters,kws...)))
     isnothing(writes) || return _kr_call(:_kernel_writes!,writes,env,actuals...)
     isnothing(targets) ? _kr_call(:_kernel_invoke,env,actuals...) :
@@ -892,6 +899,8 @@ function _written_records!(names, x, candidates)
         end
     elseif x.head === :kr_call
         foreach(t -> Meta.isexpr(t,:.,2) && note(t),first(x.args))
+    elseif x.head === :call && length(x.args) >= 2 && (first(x.args) in values(_DRAW_METHODS) || first(x.args) in _DRAW_FUNCTIONS)
+        note(x.args[2])              # a draw advances its generator
     elseif x.head === :call && first(x.args) isa Symbol && (first(x.args) in _COPIES || endswith(String(first(x.args)),"!"))
         for a in x.args[2:end], v in (Meta.isexpr(a,:parameters) ? a.args : (a,))
             note(Meta.isexpr(v,:kw) ? last(v.args) : v)
@@ -936,24 +945,45 @@ function _kr_routine(def, line, caller; free=false, methods=Set{Symbol}(), pure=
     sig, body = def.args
     name = first(sig.args)
     pos, kw, defaults = _kr_signature(sig.args[2:end],"kernel argument")
+    reserved = collect(_syntax_names!(Set{Symbol}(),body))
     body, returns, added = _lower_method(caller,name,[pos;kw],body; methods,pure)
     env, writes = gensym.((:scope,:writes))
     locals = Symbol[]
     _kernel_locals!(locals, body)
     # A state's method assigns the state's fields; only its own temporaries are private.
     free || filter!(in(added),locals)
+    # A default is an assignment the update makes when its caller omits the
+    # argument. It can call updates and draw, as in `uniform = rand(rng)`.
+    append!(reserved,added)
+    defaults = map(defaults) do (n,x)
+        # `rng = nothing`: the caller may leave the argument out, and it then has no value.
+        x === :nothing && return n => nothing
+        block, _, fresh = _lower_method(caller,name,[pos;kw],Expr(:block,Expr(:(=),n,x)); methods,pure,reserved)
+        append!(reserved,fresh)
+        append!(locals,fresh)
+        n => block
+    end
+    assigned = filter(d -> !isnothing(last(d)),defaults)
+    effects = Any[_kr_effects(body,env,writes,caller)]
+    for (n,block) in assigned      # an omitted argument stands for no field: `()`
+        push!(effects,:($(_kr_call(:_kernel_ref,env,QuoteNode(n))) === () && $(_kr_effects(block,env,writes,caller))))
+    end
     if free
         for n in returns
             n in locals || n in pos || n in kw ||
                 throw(ArgumentError("$name returns $n, which is not one of its local values or arguments"))
         end
     end
-    unpacked = Tuple(_written_records!(Set{Symbol}(),body,free ? [pos[2:end];kw] : Symbol[]))
+    unpacked = Set{Symbol}()
+    foreach(x -> _written_records!(unpacked,x,free ? [pos[2:end];kw] : Symbol[]),Any[body;last.(assigned)])
+    unpacked = Tuple(unpacked)
     _kr_call(:_KernelRoutine,QuoteNode(name),QuoteNode(Tuple(pos)),QuoteNode(Tuple(kw)),QuoteNode(Tuple(unique(locals))),
         QuoteNode(returns),
         Expr(:->,env,_kr_block(body,env,line,caller,false)),
-        Expr(:->,Expr(:tuple,env,writes),_kr_effects(body,env,writes,caller)),
-        _kr_defaults(defaults,env,line,caller,false),QuoteNode(unpacked))
+        Expr(:->,Expr(:tuple,env,writes),Expr(:block,effects...)),
+        Expr(:tuple,Expr(:parameters,(Expr(:kw,n,Expr(:->,env,
+                isnothing(block) ? _kr_call(:Sequence) : _kr_block(block,env,line,caller,false)))
+            for (n,block) in defaults)...)),QuoteNode(unpacked))
 end
 
 """Capture a reactive state and its update methods, or a free update method.

@@ -170,7 +170,8 @@ end
 
 @inline function _sampler_entry(s, updates, rng, prepared=nothing)
     entry = NamedTuple{keys(s.inputs)}(resolved_inputs(s.inputs, updates))
-    rng = _sampler_rng(s.random_inputs, updates, rng)
+    # A transition whose updates draw takes only its stream's key from the caller's generator (`draws_from`).
+    rng = isnothing(s.random_inputs) && !isnothing(s.draw) ? rng : _sampler_rng(s.random_inputs, updates, rng)
     isnothing(s.random_inputs) || _standard_sampler_inputs(s, entry, updates, isnothing(rng))
     # Validate the layout and buffer disjointness with the variate placeholders.
     # Fresh draws replace only those slots and cannot alias a destination.
