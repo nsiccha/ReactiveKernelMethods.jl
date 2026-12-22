@@ -61,6 +61,19 @@ function _svi_coupling_metadata(q, problem, c)
        trust=scaled ? problem.coupling_trust : problem.unit_mean_trust)
 end
 
+# The update of one station's coupling, from the first station of the bucket
+# as the example of every value.
+function _svi_coupling_step(q, problem)
+    h = q.coupling
+    scaled = hasproperty(h, :noise)
+    V, Λ = first(h.V), first(q.Λ)
+    factor = _svi_structured(q) ? (; log_scale=Λ.factor.ρ, low_rank=Λ.factor.Β) :
+        (; root=Matrix(first(q.U)), precision=Matrix(Λ))
+    RKM.station_coupling_step(problem.kernels; loading=V, noise=scaled ? first(h.noise) : zeros(size(V, 1)),
+        updates=scaled ? first(h.updates) : 0, rows=Int.(first(h.rows)), gradient=zero(first(q.M)),
+        zeta=zeros(size(V, 2)), factor, rate=1.0, trust=scaled ? problem.coupling_trust : problem.unit_mean_trust, scaled)
+end
+
 _svi_device_only(args...) = error("the device SVI method binds its station and global terms in JAX")
 
 function _svi_compile(py, problem, run, c, dir)
@@ -129,11 +142,13 @@ function _svi_bind(py, model, raw, owners, problem, run, c, dir)
         end
         step = load("step_$i", jax_source(program))
         helpers = load("helpers_$i", RKM._svi_auxiliary_source(problem.kernels; structured, sites, streaming, copies))
+        coupling_step = _svi_coupled(q) ? load("coupling_$i", jax_source(_svi_coupling_step(q, problem))) : nothing
         metadata = _svi_centering_metadata(problem, ids)
         block = runtime.bind(model, step, raw, owners, py.np.asarray(problem.point),
             py.np.asarray(problem.globals .- 1), py.np.asarray(permutedims(stack(problem.units[ids])) .- 1),
             _input(py.np, metadata), _input(py.np, _svi_coupling_metadata(q, problem, c)), helpers, structured,
-            py.np.asarray(ids), partial; data, frozen, carried=_input(py.np, _svi_carried(prior, ids)))
+            py.np.asarray(ids), partial; data, frozen, carried=_input(py.np, _svi_carried(prior, ids)),
+            coupling_step)
         partial || return block
         push!(methods, block)
     end

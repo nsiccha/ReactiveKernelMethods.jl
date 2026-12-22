@@ -246,10 +246,12 @@ def prepare(model, raw, owners):
 
 def bind(model, method, raw, owners, point, global_indices, unit_indices, metadata,
          coupling, kernels, structured=False, labels=None, partial=False, *, data=None,
-         frozen=None, carried=None):
+         frozen=None, carried=None, coupling_step=None):
     """The compiled block of one station bucket, as a `Block` over its device values.
 
     With `partial`, returns the block's builder and those values for `bind_buckets`.
+    `coupling_step` is the generated module of one station's coupling update
+    (`station_coupling_step`).
     """
     prepared, partition = prepare(model, raw, owners) if data is None else data
     bound = dict(partition=partition, frozen=frozen, carried=jax.device_put(carried),
@@ -263,7 +265,8 @@ def bind(model, method, raw, owners, point, global_indices, unit_indices, metada
                      trust=jnp.asarray(coupling["trust"]))
 
     def build(bound, field=None):
-        return _build(model, method, bound, metadata, coupling, kernels, structured, partial, field)
+        return _build(model, method, bound, metadata, coupling, kernels, structured, partial, field,
+                      coupling_step)
     build.centering = lambda b: _centering(model, b["prepared"], b["base"], b["gx"],
                                             metadata, b["centering"], kernels)
     if partial:
@@ -274,7 +277,8 @@ def bind(model, method, raw, owners, point, global_indices, unit_indices, metada
     return Block(jax.jit(block, static_argnames=("history", "polish"), compiler_options=compiler_options()), bound)
 
 
-def _build(model, method, bound, metadata, coupling, kernels, structured, partial, field):
+def _build(model, method, bound, metadata, coupling, kernels, structured, partial, field,
+           coupling_step):
     # Called while a block is traced: `bound` holds that block's arguments, so
     # the densities and updates below read the data as inputs.
     partition, base, gx, ux, labels = (bound[k] for k in ("partition", "base", "gx", "ux", "labels"))
@@ -376,33 +380,12 @@ def _build(model, method, bound, metadata, coupling, kernels, structured, partia
             return kernels.coupling_baseline(value, gradient)
         return jax.lax.map(evaluate, (means.T, batch, logits.T)).T
 
-    def update_loading(V, old_noise, updates, grad, zeta, first_factor, second_factor, rows, rate):
-        # BRM uses the factor from before the natural-gradient update.
-        g = grad[rows]
-        if structured:
-            log_scale = first_factor[rows]
-            loading = second_factor[rows]
-            direction = kernels.structured_direction(log_scale, loading, g)
-        else:
-            root, precision = first_factor, second_factor
-            if rows.size != precision.shape[0]:
-                precision = precision[jnp.ix_(rows, rows)]
-                root = jnp.linalg.cholesky(precision.T, symmetrize_input=False)
-            direction = kernels.coupling_direction(root, g)
-        if coupling["scaled"]:
-            variance = (kernels.structured_variances(log_scale, loading) if structured
-                        else kernels.coupling_variances(root))
-            scale, noise, count = kernels.coupling_row_update(old_noise, updates, direction, variance)
-            scaled = scale * direction
-            metric = (kernels.structured_metric(log_scale, loading, scaled) if structured
-                      else kernels.coupling_metric(precision, scaled))
-            metric = jnp.where(jnp.all(scale == 1), jnp.vdot(g, direction), metric)
-        else:
-            scaled, metric, noise, count = direction, jnp.vdot(g, direction), old_noise, updates
-        next_V = kernels.coupling_step(V, scaled, zeta, metric, rate, trust)
-        active = (rate > 0) & jnp.any(zeta != 0)
-        return tuple(jnp.where(active, new, old)
-                     for new, old in zip((next_V, noise, count), (V, old_noise, updates)))
+    if coupling is not None:
+        # One station's update, for the stations of a batch together. The
+        # generated update takes Julia's row indices and the factor as one record.
+        update_loading = jax.vmap(coupling_step.bind().transition,
+                                  (-1, -1, 0, 0, -1, 0, -1, None, None), out_axes=-1)
+        factor_fields = ("log_scale", "low_rank") if structured else ("root", "precision")
 
     def block(carry, draws, settings, *, history, polish):
         def one(carry, row):
@@ -453,9 +436,9 @@ def _build(model, method, bound, metadata, coupling, kernels, structured, partia
             if metadata is not None:
                 center = tuple(map(scatter, center[:4], out[pos:pos+4])) + (center[-1],)
             if coupling is not None:
-                update = jax.vmap(update_loading, (-1, -1, 0, -1, 0, -1, -1, 0, None), out_axes=-1)
-                next_coupled = update(V, noise, updates, out[-3 if partial else -1] - aux, zeta, first_factor, second_factor,
-                                      unit_rows, coupling_rate)
+                factor = dict(zip(factor_fields, (first_factor, second_factor)))
+                next_coupled = update_loading(V, noise, updates, unit_rows + 1, out[-3 if partial else -1] - aux, zeta,
+                                              factor, coupling_rate, trust)
                 coupled = tuple(map(scatter, coupled, next_coupled))
             if polish:
                 avg_g, avg_mean, avg_factors, through, avg_V = averages
