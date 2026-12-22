@@ -2,6 +2,7 @@
 # the example definitions that other test files include too.
 module CenteringChainTests
 using ReactiveKernelMethods, Test, Random
+using ReactiveKernels: @kernel, prepare
 import ReactiveKernelMethods as RKM
 import LogDensityProblems
 include("../examples/centering_definition.jl")
@@ -263,6 +264,115 @@ end
     @test_throws ArgumentError adaptive_centering_method(; example_kernels()..., value_and_gradient=triangular_target())
     @test_throws ArgumentError adaptive_centering_method(; example_kernels()..., prototype,
         value_and_gradient=triangular_target(), sampler_init=replay_bindings([], [], 1).init)
+end
+
+# The triangular example's density, with its gradient written into `gradient`:
+# the operations of examples/triangular_gaussian.jl.
+function triangular!(gradient, v, control)
+    c = control[1]
+    a = exp(-c * v[3])
+    z = (v[1] - c * v[2]) * a
+    gradient[1] = -z * a
+    gradient[2] = -v[2] + c * z * a
+    gradient[3] = -v[3] + c * z^2 - c
+    -(z^2 + v[2]^2 + v[3]^2) / 2 - c * v[3]
+end
+prepared_round!(workspace, buffers, inputs) = (transition!(workspace, buffers, triangular!; inputs); nothing)
+# Bytes of a round whose buffers and branches the same round has used before.
+warm_bytes(workspace, buffers, inputs) = (prepared_round!(workspace, buffers, inputs);
+    prepared_round!(workspace, buffers, inputs); @allocated prepared_round!(workspace, buffers, inputs))
+# Bytes that two bound kernels take today, on Julia 1.10. Each forwards to a
+# function that returns new arrays, which the driver calls and copies into its
+# buffers: `select_controls` at the end of a window that selects, and the
+# stream's `_stream_draw` at every kept draw, which `fixed_dense_method` binds
+# too. The test keeps them from growing and fails when one reaches zero.
+const KNOWN_BYTES = Dict("selecting window end" => 3296, "kept draw" => 2256)
+
+@testset "the prepared round: the interpreted round's bits, in buffers it has written before" begin
+    # A fixed schedule selects controls at the end of every centring window.
+    prototype = adaptive_centering_prototype(Float64, 3; indices=[1], control=CONTROL, schedule=:fixed,
+        max_windows=2, window_length=20, n_draws=40, segment_evaluations=64, segment_length=32, max_tree_depth=5)
+    method = chain_method(prototype)
+    carried = warmuphmc_carried(method)
+    program = resolve_method(method.method; valid=carried, outputs=carried)
+    state = chain_state(method, prototype, 7)
+    # The interpreted state leaves a local of the tree as a view of its
+    # checkpoint rows; the prepared round takes arrays.
+    values() = map(n -> (v = read!(state, n); v isa SubArray ? collect(v) : v), program.inputs)
+    prototypes = merge(method.prototypes, NamedTuple{carried}(values()))
+    workspace = prepare_julia(program, prototypes; gradient=:value_and_gradient)
+    buffers = map(n -> prototypes[n] isa AbstractArray ? similar(prototypes[n]) : nothing, program.outputs)
+    # The largest warm bytes by what a round did: per round, or per kept draw.
+    bytes = Dict("warm-up" => 0, "selecting window end" => 0, "kept draw" => 0)
+    rounds = Dict("warm-up" => 0, "selecting window end" => 0, "kept draw" => 0)
+    while read!(state, :phase) <= 3
+        inputs = values()
+        measured = warm_bytes(workspace, buffers, inputs)
+        out = transition!(workspace, buffers, triangular!; inputs)
+        windows = read!(state, :window_index)
+        run!(state, method.method)
+        @test [n for (n, v) in zip(program.outputs, out) if !isequal(v, read!(state, n))] == Symbol[]
+        kept = read!(state, :trace_count)
+        kind = kept > 0 ? "kept draw" : read!(state, :window_index) > windows ? "selecting window end" : "warm-up"
+        bytes[kind] = max(bytes[kind], kept > 0 ? cld(measured, kept) : measured)
+        rounds[kind] += 1
+        read!(state, :reframe_pending) && RKM._between!(state, method)
+        sum(Base.values(rounds)) < 200 || error("the chain did not finish")
+    end
+    @test read!(state, :phase) == 4
+    @test all(>(0), Base.values(rounds))
+    println("prepared round, largest warm bytes: ", bytes, " over rounds ", rounds)
+    # A round that neither selects controls nor keeps a draw allocates nothing.
+    @test bytes["warm-up"] == 0
+    for kind in keys(KNOWN_BYTES)
+        @test_broken bytes[kind] == 0
+        v"1.10" <= VERSION < v"1.11" && @test bytes[kind] <= KNOWN_BYTES[kind]
+    end
+end
+
+# The triangular target as a kernel, and a chain's keys read from a tape: with
+# them a round holds no call that only Julia or only JAX can make.
+@kernel triangular_density(position, control) = begin
+    c = control[1]
+    a = exp(-c * position[3])
+    z = (position[1] - c * position[2]) * a
+    logdensity = -(z^2 + position[2]^2 + position[3]^2) / 2 - c * position[3]
+    gradient = [-z * a, -position[2] + c * z * a, -position[3] + c * z^2 - c]
+end
+@kernel tape_key(chain_key, transitions) = begin
+    key = (chain_key[1][transitions + 1, :], chain_key[2][transitions + 1, :], chain_key[3][transitions + 1, :],
+        chain_key[4][transitions + 1, :])
+end
+
+@testset "a round lowers to one ReactiveKernels kernel with the schedule's bits" begin
+    T = Float64
+    tapes = warmuphmc_replay_tapes(Xoshiro(7), T, 3, 200; max_tree_depth=4)[1:4]
+    prototype = adaptive_centering_prototype(T, 3; indices=[1], control=T[0.5],
+        key=map(tape -> tape[1, :], tapes), chain_key=tapes, max_tree_depth=4, schedule=:fixed,
+        max_windows=2, window_length=8, n_draws=10, segment_evaluations=40, segment_length=6)
+    method = adaptive_centering_method(; example_kernels(T)...,
+        value_and_gradient=PureKernel(triangular_density; have=(:position, :control), want=(:logdensity, :gradient)),
+        prototype, randomness=(; nuts_randomness(:injected_graph)...,
+            transition_key=PureKernel(tape_key; have=(:chain_key, :transitions), want=:key)))
+    carried = warmuphmc_carried(method)
+    program = resolve_method(method.method; valid=carried, outputs=carried)
+    @test isempty(RKM.resolved_kernel_sites(program))
+    state = centering_state(method, prototype; key=tapes, position=T[0.3, -0.2, 0.1])
+    prototypes = merge(method.prototypes, NamedTuple{carried}(map(n -> read!(state, n), carried)))
+    lowered = prepare(resolved_kernel(program, prototypes); want=:result)
+    moved = 0
+    for _ in 1:6
+        arguments = map(n -> read!(state, n), program.inputs)
+        # A local of the tree may be left as a view of its checkpoint rows.
+        out = lowered(map(a -> a isa SubArray ? collect(a) : deepcopy(a), arguments)...)
+        run!(state, method.method)
+        @test keys(out) == carried
+        @test [n for (n, v) in zip(carried, out) if !isequal(v, read!(state, n))] == Symbol[]
+        read!(state, :reframe_pending) && (moved += 1; RKM._between!(state, method))
+    end
+    println("lowered round: phase ", read!(state, :phase), ", transitions ", read!(state, :transitions),
+        ", windows ", read!(state, :window_index), ", frame changes ", moved)
+    @test read!(state, :window_index) == 2
 end
 
 end # module CenteringChainTests
