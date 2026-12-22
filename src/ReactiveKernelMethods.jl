@@ -49,6 +49,7 @@ export warmuphmc_method, warmuphmc_prototype, warmuphmc_state, warmuphmc_state_s
        warmuphmc_randomness, warmuphmc_replay_tapes, warmuphmc_halo, warmuphmc_centering,
        WARMUPHMC_PHASES, WARMUPHMC_DEFAULTS
 
+include("emitter_fallbacks.jl")
 include("bindings.jl")
 include("indexed.jl")
 include("state.jl")
