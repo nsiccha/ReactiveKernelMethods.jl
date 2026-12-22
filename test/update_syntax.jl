@@ -220,6 +220,42 @@ end
     end
 end
 
+# ---- a kernel at every slice of an axis ----------------------------------
+@kernel projection(x, w) = begin
+    reach = dot(w, x)
+    value = reach^2 / 2
+    slope = reach .* w
+end
+# Every column of X moves down the slope of its own value.
+@kernel descent(X, w) = begin
+    step!(; rate) = begin
+        terms = [projection(X[:, j], w) for j in axes(X, 2)]
+        values = [t.value for t in terms]
+        X = X .- rate .* stack(t.slope for t in terms)
+        return values
+    end
+    # The kernel of the cell is given where the method is built.
+    given!(cell; rate) = begin
+        terms = [cell(X[:, j], w) for j in axes(X, 2)]
+        X = X .- rate .* stack(t.slope for t in terms)
+    end
+    misread!() = begin
+        terms = [projection(X[:, j], w) for j in axes(X, 2)]
+        X = [t.slope for t in terms]
+    end
+end
+# One number a cell, from the entries of a vector and a value all cells share.
+@kernel weighed(x, w) = begin
+    value = x * sum(w)
+end
+@kernel ledger(v, w) = begin
+    total() = begin
+        terms = [weighed(v[j], w .+ 2) for j in eachindex(v)]
+        result = sum(stack(t.value for t in terms))
+        return result
+    end
+end
+
 # ---- refused, with the supported way to write it -------------------------
 @kernel endless(a) = begin
     start!(d) = begin
@@ -286,6 +322,7 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     mid = P.midpoint(q, p, h, 4)
     record = (; n=2.0, mu=1.0, var=0.5)
     updated = (; n=3.0, mu=1.0 + 2.0 / 3.0, var=0.5 + (4.0 - 0.5) / 3.0)
+    columns, descended = (; X=[1.0 2.0 4.0; 4.0 5.0 5.0], w=[1.0, -1.0]), [2.5 3.5 4.5; 2.5 3.5 4.5]
     # name => (compiled transition, expected outputs, target calls)
     owned(state, update, inputs, outputs) = compile_state_transition(state, update, inputs; outputs)
     free(update, inputs, outputs; more=(;)) = compile_state_transition(S.point, update, inputs;
@@ -352,6 +389,10 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         "record_value" => (owned(S.moments, :push!, (; a=record, x=3.0), (:a, :sd)), (updated, sqrt(updated.var)), 0),
         "pure_recurrence" => (owned(S.cascade, :settled, (; x=[1.0, 2.0], L=[0.0 0.0; 0.5 0.0]), (:energy,)), (3.625,), 0),
         "pure_with_arguments" => (owned(S.springs, :energy, (; stiffness=2.0, a=[1.0, 2.0], b=[3.0, 5.0]), (:value,)), (13.0,), 0),
+        "mapped_kernel" => (owned(S.descent, :step!, (; columns..., rate=0.5), (:X, :values)), (descended, [4.5, 4.5, 0.5]), 0),
+        "mapped_given_kernel" => (compile_state_transition(S.descent, :given!, (; columns..., rate=0.5);
+            bindings=(; cell=S.projection), outputs=(:X,)), (descended,), 0),
+        "mapped_numbers" => (owned(S.ledger, :total, (; v=[1.0, 2.0, 3.0], w=[1.0, -1.0]), (:result,)), (24.0,), 0),
     ]
     @test calls[] == 0
     @testset "$name" for (name, (s, expected, n)) in cases
@@ -367,6 +408,13 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     @test_throws DimensionMismatch run!(owned(S.placed, :place!, (; point=[1.0, 2.0, 3.0, 4.0], entries=[4, 2],
         values=[10.0, 20.0, 30.0], shift=[1.0, 0.5]), (:point,)))
     @test_throws r"missing phase-point input p" free(S.hmc!, (; q, uniform=0.5, stepsize=h, n=3), (:q,))
+    @test_throws r"collects one number from every cell.*write `stack\(t\.slope" owned(S.descent, :misread!, columns, (:X,))
+    @test_throws r"more than one axis" macroexpand(S, :(@kernel grid(X, w) = begin
+        step!() = begin
+            terms = [projection(X[:, j], w[k]) for j in axes(X, 2), k in eachindex(w)]
+            return [t.value for t in terms]
+        end
+    end))
 
     python = get(ENV, "RK_JAX_PYTHON", "")
     if isempty(python)
