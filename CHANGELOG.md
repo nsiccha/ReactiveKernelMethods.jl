@@ -22,8 +22,8 @@ this file. An entry that breaks something a dependant relies on says
 - The text for the DynamicHMC rule reads of its phase point only the position,
   momentum, gradient, velocity, energy and log density, so it runs on any
   phase point, as `hmc!` does. The draw of a new momentum stands beside the
-  phase point as `refresh!`. The states `nuts`, `blackjax_nuts` and
-  `euclidean_refresh` are not exported.
+  phase point as `refresh!`. The states `nuts_trajectory`,
+  `nuts`, `blackjax_nuts` and `euclidean_refresh` are not exported.
 - A JAX module that records every leaf (`record_leaves=true`) can differ from
   0.1.89 when it runs under `jax.jit`: by one unit in the last place of a log
   density at an end of the trajectory, and in the energy error computed from

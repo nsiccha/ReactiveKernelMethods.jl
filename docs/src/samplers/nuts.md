@@ -15,7 +15,7 @@ Doubling number `k` adds a new half of `2^k` states at one end of the trajectory
 code("src/nuts.jl"; from=r"^\s*step!\(\) = begin", to=r"^    end$", limit=11)
 ```
 
-`src/nuts.jl` holds this text twice. The state `nuts` stops as DynamicHMC does. It reads of the phase point `z` only the position, momentum, gradient, velocity, energy and log density, so it runs on any phase point, as `hmc!` does. The draw of a new momentum depends on the metric and stands beside the phase point as `refresh!`. The state `blackjax_nuts` keeps the stopping rule and the arithmetic of BlackJAX and reads the Euclidean metric. Neither name is exported. `reactive_nuts_method` composes the transition from them, and `rule` selects the text.
+`src/nuts.jl` writes this loop, the choice of the draw and the tape once, in `nuts_trajectory`. A stopping rule adds what it keeps of a trajectory and when that turns. The state `nuts` stops as DynamicHMC does. It reads of the phase point `z` only the position, momentum, gradient, velocity, energy and log density, so it runs on any phase point, as `hmc!` does. The draw of a new momentum depends on the metric and stands beside the phase point as `refresh!`. The state `blackjax_nuts` keeps the stopping rule and the arithmetic of BlackJAX and reads the Euclidean metric. None of these names is exported. `reactive_nuts_method` composes the transition from them, and `rule` selects the stopping rule.
 
 ## Join the subtrees a state completes
 
