@@ -541,43 +541,12 @@ def _build(model, method, bound, metadata, coupling, kernels, structured, partia
     return block, global_vg
 
 
-def _visit_sites(kernels, layout, state, inputs, globals_, epsilon, eta, gradients):
-    """Apply BRM's visit kernel in the order of the supplied batch indices."""
-    batch, step, scale = inputs
-    mean, log_scale, loading = globals_[:3]
-    draw = kernels.global_draw(mean, log_scale, loading, epsilon, eta)
-    offsets = layout["offsets"]
-
-    def reader(k, state):
-        precision, pull, seen, precision_sum, pull_sum = state
-        i = jnp.maximum(batch[k] - 1, 0)
-        start = offsets[i]
-        stop = jnp.where(batch[k] > 0, offsets[i + 1], start)
-        visited = seen[i]
-
-        def entry(e, values):
-            precision, pull, precision_sum, pull_sum = values
-            slot = layout["slots"][e]
-            p = layout["globals"][slot]
-            # The station derivative includes this reader's centering transform.
-            a, b, da, db = kernels.site_visit(precision[e], pull[e], visited,
-                mean[p], log_scale[p], draw[p], epsilon[p], gradients[p, k], step, scale)
-            return (precision.at[e].set(a), pull.at[e].set(b),
-                    precision_sum.at[slot].add(da), pull_sum.at[slot].add(db))
-
-        precision, pull, precision_sum, pull_sum = jax.lax.fori_loop(
-            start, stop, entry, (precision, pull, precision_sum, pull_sum))
-        seen = seen.at[i].set(visited | (stop > start))
-        return precision, pull, seen, precision_sum, pull_sum
-
-    return jax.lax.fori_loop(0, batch.size, reader, state)
-
-
-def bind_buckets(step, buckets, kernels, *, sites=None, fields=None, field_kernels=None,
+def bind_buckets(step, buckets, kernels, *, sites=None, visit=None, fields=None, field_kernels=None,
                  sweep=False, authored=True):
     """Scan shape-specialized unit updates, reducing their contributions in batch order.
 
     Each bucket is the builder and device values a partial `bind` returned.
+    `visit` is the generated module of the reader sites' visit.
     """
     builders = [b[0] for b in buckets]
     bound = (tuple(b[1] for b in buckets), jax.device_put(sites), jax.device_put(fields))
@@ -654,8 +623,14 @@ def bind_buckets(step, buckets, kernels, *, sites=None, fields=None, field_kerne
             gradient = sum(gradients)
             totals = ()
             if layout is not None:
-                updated = _visit_sites(kernels, layout, site_state[0], site_inputs,
-                                       global_old, epsilon, eta, gradient)
+                batch, site_step, site_scale = site_inputs
+                mean, log_scale, loading = global_old[:3]
+                # The station derivative includes each reader's centering transform.
+                visit_inputs = dict(layout, batch=batch, mean=mean, log_scale=log_scale,
+                                    draw=kernels.global_draw(mean, log_scale, loading, epsilon, eta),
+                                    epsilon=epsilon, gradient=gradient, step=site_step, scale=site_scale,
+                                    **dict(zip(visit.OUTPUTS, site_state[0])))
+                updated = visit.transition(*(visit_inputs[name] for name in visit.INPUTS))
                 site_state = (updated,)
                 totals = (layout["slot"], *updated[-2:])
                 # Ordinary sites add zero entropy. Only the global gradient changes.

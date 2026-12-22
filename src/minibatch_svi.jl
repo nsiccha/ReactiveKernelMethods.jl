@@ -544,9 +544,7 @@ function _svi_auxiliary_source(K; structured=false, sites=false, streaming=false
     end
     if sites
         specs = merge(specs, (;
-            global_draw=(K.global_draw, (; mean=V, log_scale=V, loading=M, epsilon=V, eta=V)),
-            site_visit=(K.site_visit, (; precision=T, pull=T, seen=Bool, mean=T, log_scale=T,
-                draw=T, epsilon=T, gradient_sum=T, site_step=T, site_scale=T))))
+            global_draw=(K.global_draw, (; mean=V, log_scale=V, loading=M, epsilon=V, eta=V))))
     end
     if copies
         specs = merge(specs, (;

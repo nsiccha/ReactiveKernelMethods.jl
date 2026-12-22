@@ -138,6 +138,7 @@ function _svi_bind(py, model, raw, owners, problem, run, c, dir)
         push!(methods, block)
     end
     layout = sites ? _input(py.np, _svi_site_layout(problem)) : nothing
+    visit = sites ? load("sites", jax_source(_svi_site_visits(problem, run.q, c.batch_size))) : nothing
     field_data = limits = field_kernels = nothing
     if !isnothing(sweep)
         limits = _svi_sweep_limits(sweep, something(fields, problem.field_geometry), buckets, c.batch_size)
@@ -150,7 +151,7 @@ function _svi_bind(py, model, raw, owners, problem, run, c, dir)
         kernels = RKM._svi_field_kernels(problem.kernels; sweep=!isnothing(sweep))
         field_kernels = load("field_kernels", RKM.jax_kernels(kernels))
     end
-    block = runtime.bind_buckets(shared, pytuple(methods), helpers; sites=layout, fields=field_data,
+    block = runtime.bind_buckets(shared, pytuple(methods), helpers; sites=layout, visit, fields=field_data,
         field_kernels, sweep=!isnothing(sweep), authored=!isnothing(fields))
     (; block, buckets, limits)
 end

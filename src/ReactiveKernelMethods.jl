@@ -103,6 +103,7 @@ include("kernel_transition.jl")
 include("metropolis.jl")
 include("hamiltonian.jl")
 include("replica_exchange.jl")
+include("svi_sites.jl")
 include("riemannian.jl")
 
 """Construct the WarmupHMC native NUTS binding; load WarmupHMC first."""

@@ -104,9 +104,21 @@ end
 function _svi_site_layout(problem)
     sites = problem.sites
     offsets = cumsum(vcat(0, length.(sites.entries)))
-    slots = [sites.slot[problem.touched[i][e]] - 1
+    coordinate = Int[sites.slot[problem.touched[i][e]]
         for (i, entries) in enumerate(sites.entries) for e in entries]
-    (; offsets, slots, globals=sites.globals .- 1, sites.slot)
+    (; offsets, coordinate, position=sites.globals, sites.slot)
+end
+
+# The visit of a batch of `B` slots to its reader sites, from RKM's source.
+# Only the shapes and types of these examples matter.
+function _svi_site_visits(problem, q, B)
+    layout = _svi_site_layout(problem)
+    T, D = eltype(q.μ), length(q.μ)
+    entries, coordinates = length(layout.coordinate), length(layout.position)
+    RKM.reader_site_visits(problem.kernels.site_visit; precision=zeros(T, entries), pull=zeros(T, entries),
+        seen=fill(false, length(layout.offsets) - 1), precision_sum=zeros(T, coordinates),
+        pull_sum=zeros(T, coordinates), layout.offsets, layout.coordinate, layout.position, batch=zeros(Int, B),
+        mean=q.μ, log_scale=q.ρ, draw=q.μ, epsilon=q.μ, gradient=zeros(T, D, B), step=zero(T), scale=zero(T))
 end
 
 function _svi_upload_sites(py, sites)

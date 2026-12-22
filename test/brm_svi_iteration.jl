@@ -315,9 +315,22 @@ function check_site_order()
     BRM._brm_svi_update_sites!(ref, t, q, q.μ + epsilon, epsilon, batch, terms, 0.1, 0.25)
     ext = Base.get_extension(RKM, :ReactiveKernelMethodsBRMPythonCallExt)
     py = ext._jax_runtime()
-    problem = (; t.touched, sites=BRM._brm_svi_device_sites(actual))
-    layout = ext._input(py.np, ext._svi_site_layout(problem))
-    arrays(xs...) = pytuple(map(py.np.asarray, xs))
+    problem = (; t.touched, sites=BRM._brm_svi_device_sites(actual), kernels=BRM._rk_svi_kernels())
+    layout = ext._svi_site_layout(problem)
+    # The fifth batch slot is padding. Its gradient column must not be read.
+    visits = ext._svi_site_visits(problem, q, length(batch) + 1)
+    inputs = (; layout.offsets, layout.coordinate, layout.position, batch=vcat(batch, 0), mean=q.μ, log_scale=q.ρ,
+        draw=q.μ + epsilon, epsilon, gradient=hcat(gradients, fill(100., 3)), step=0.1, scale=0.25)
+    flat(sites) = (; precision=reduce(vcat, sites.precision), pull=reduce(vcat, sites.pull),
+        seen=collect(sites.seen), sites.precision_sum, sites.pull_sum)
+    expected = flat(ref)
+    check_result(result) = foreach(keys(expected)) do name
+        @testset "$name" begin
+            @test getproperty(result, name) ≈ getproperty(expected, name) atol=2e-11 rtol=2e-11
+        end
+    end
+    check_result(run!(visits; flat(actual)..., inputs...))
+    check_result(transition!(prepare_julia(visits); flat(actual)..., inputs...))
     # A running sum can differ from a fresh reduction by a rounding error.
     actual.pull_sum[1] = eps()
     checkpoint = ext._svi_upload_sites(py, actual)
@@ -325,22 +338,18 @@ function check_site_order()
     ext._svi_download_sites!(py, actual, checkpoint)
     @test actual.pull_sum[1] == eps()
     actual.pull_sum[1] = 0.0
-    state = ext._svi_upload_sites(py, actual)
+    uploaded = ext._svi_upload_sites(py, actual)
     mktempdir() do dir
         path = joinpath(dir, "sites.py")
-        write(path, RKM._svi_auxiliary_source(BRM._rk_svi_kernels(); sites=true))
-        kernels = py.modules.load_module(path)
-        visit = py.jax.jit(pyimport("rkm_svi")._visit_sites; static_argnums=0)
-        result = visit(kernels, layout, state,
-            arrays(vcat(batch, 0), 0.1, 0.25), arrays(q.μ, q.ρ, q.Β), py.np.asarray(epsilon),
-            py.np.asarray(Float64[]), py.np.asarray(hcat(gradients, fill(100., 3))))
+        write(path, jax_source(visits))
+        visit = py.modules.load_module(path)
+        values = merge(NamedTuple{keys(expected)}(Tuple(uploaded)), map(py.np.asarray, inputs))
+        result = py.jax.jit(visit.transition)((values[Symbol(pyconvert(String, name))] for name in visit.INPUTS)...)
         ext._svi_download_sites!(py, actual, result)
     end
     record_bits("site order", (; actual.precision, actual.pull, seen=collect(actual.seen), actual.precision_sum, actual.pull_sum))
     @test actual.seen == ref.seen == [true, true, false, false]
-    for field in (:precision, :pull, :precision_sum, :pull_sum)
-        @test getproperty(actual, field) ≈ getproperty(ref, field)
-    end
+    check_result(flat(actual))
 end
 
 function check_newton_trials()

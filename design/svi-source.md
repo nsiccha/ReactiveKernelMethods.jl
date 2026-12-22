@@ -69,12 +69,13 @@ Definitions per piece: 3, 7, 1, 6, 3, 8, 4, 12, 24, 22.
 The scan of BRM's inference parts (22 December, its copy 4, "One SVI
 iteration") lists what exists only as hand-written Python, with no Julia
 source that generates it. Each merged increment deletes the Python of its
-rows, so the count of this table goes down with every increment. It stands
-at 13.
+rows, so the count of this table goes down with every increment. It stood
+at 13 and stands at 12: the reader-site visits are generated from
+`src/svi_sites.jl`.
 
 | Composition, as the scan names it | Lines | Piece | Lane |
 | --- | --- | --- | --- |
-| Reader-site visits | `rkm_svi.py` 537–566 | 1 | svi-source |
+| Reader-site visits (deleted; `src/svi_sites.jl`) | `rkm_svi.py` 537–566 | 1 | svi-source |
 | The Newton re-optimization loop | 188–235 | 2 | station-updates |
 | The coupling update | 372–405 | 3 (379–405; lines 372–378 are the baseline of piece 8) | station-updates |
 | The polishing averages | 460–475 | 4 | svi-source |
