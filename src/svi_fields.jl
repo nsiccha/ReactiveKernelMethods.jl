@@ -36,8 +36,8 @@ end
 _field_factor_jacobian(field_lkj) =
     ad_value_and_jacobian_kernel(field_lkj, AutoEnzyme(); active=:segment, want=:result)
 
-# One field. The two gradients are sums over the terms added so far.
-@kernel _packed_field(field, global_gradient, point_gradient,
+# One field.
+@kernel _packed_field(field,
         field_length, field_lkj_jacobian, field_law_gradient, sweep_correlation, field_system, field_solve,
         field_residual, field_score, field_parent, field_density, field_normalizer,
         field_cross_bar, field_matrix_bar, field_channel_bar) = begin
@@ -84,9 +84,9 @@ _field_factor_jacobian(field_lkj) =
 
     # The conditionals of `plan`, the plan of `owner`, at the owner's `point`.
     # Returns the value of the owner's own conditionals. Adds their gradient in
-    # the global coordinates, and the gradient of the whole density in the
-    # owner's own states.
-    add_term!(; law, plan, owner, globals, point, readers) = begin
+    # the global coordinates to `gradient.globals`, and the gradient of the
+    # whole density in the owner's own states to `gradient.point`.
+    add_term!(gradient; law, plan, owner, globals, point, readers) = begin
         L = law.factor
         states, terms, parents = eachindex(plan.owner), eachindex(plan.state), axes(plan.parent, 1)
 
@@ -179,14 +179,14 @@ _field_factor_jacobian(field_lkj) =
         value = sum(density) + field_normalizer(owned, channels, sum(log.(diag(L))))
 
         # Back to x = L z: L⁻ᵀ of both gradients, by back substitution.
-        gradient, whole = zeros(channels, length(states)), zeros(channels, length(states))
+        own_gradient, whole = zeros(channels, length(states)), zeros(channels, length(states))
         for c in channels:-1:1
             g, h = own[c, :], own[c, :] .+ other[c, :]
             for k in c+1:channels
-                g = [field_residual(g[j], L[k, c], gradient[k, j], true) for j in states]
+                g = [field_residual(g[j], L[k, c], own_gradient[k, j], true) for j in states]
                 h = [field_residual(h[j], L[k, c], whole[k, j], true) for j in states]
             end
-            gradient[c, :] = g ./ L[c, c]
+            own_gradient[c, :] = g ./ L[c, c]
             whole[c, :] = h ./ L[c, c]
         end
 
@@ -194,7 +194,7 @@ _field_factor_jacobian(field_lkj) =
         # on its diagonal.
         factor_bar = zeros(channels, channels)
         for j in states
-            factor_bar = [field_channel_bar(factor_bar[c, k], gradient[c, j], z[k, j])
+            factor_bar = [field_channel_bar(factor_bar[c, k], own_gradient[c, j], z[k, j])
                           for c in 1:channels, k in 1:channels]
         end
         factor_bar = tril(factor_bar) - Diagonal(owned ./ diag(L))
@@ -202,19 +202,19 @@ _field_factor_jacobian(field_lkj) =
         for j in states, c in 1:channels
             plan.state_mask[j] || continue
             if plan.owner[j] == 0
-                global_gradient[plan.slot[c, j]] += gradient[c, j]
+                gradient.globals[plan.slot[c, j]] += own_gradient[c, j]
             elseif plan.owner[j] == owner
-                point_gradient[plan.slot[c, j]] += whole[c, j]
+                gradient.point[plan.slot[c, j]] += whole[c, j]
             end
         end
         if field.spatial.place > 0
-            global_gradient[field.spatial.place] += sum(spatial_bar) * law.spatial_slope
+            gradient.globals[field.spatial.place] += sum(spatial_bar) * law.spatial_slope
         end
         if field.temporal.place > 0
-            global_gradient[field.temporal.place] += sum(temporal_bar) * law.temporal_slope
+            gradient.globals[field.temporal.place] += sum(temporal_bar) * law.temporal_slope
         end
         if !isnothing(law.jacobian)
-            global_gradient[field.places] += field_law_gradient(law.jacobian, factor_bar)
+            gradient.globals[field.places] += field_law_gradient(law.jacobian, factor_bar)
         end
         return value
     end
@@ -277,12 +277,12 @@ end
 end
 
 # The terms of one owner in every field: their value, with their gradients
-# added by each field. An owner without conditionals in a field has no plan.
-@kernel add_packed_fields!(fields; laws, plans, owner, globals, point, readers) = begin
+# added to `gradient`. An owner without conditionals in a field has no plan.
+@kernel add_packed_fields!(gradient, fields; laws, plans, owner, globals, point, readers) = begin
     value = zero(eltype(globals))
     for (field, law, plan) in zip(fields, laws, plans)
         isnothing(plan) && continue
-        value += add_term!(field; law, plan, owner, globals, point, readers)
+        value += add_term!(field, gradient; law, plan, owner, globals, point, readers)
     end
     return value
 end
