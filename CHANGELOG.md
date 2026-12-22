@@ -189,6 +189,42 @@ this file. An entry that breaks something a dependant relies on says
 
 ## 0.1.89
 
+### Tests that pin what the package claims
+
+- No public name changes in this group. `test/claims_samplers.jl` measures the
+  warm allocations of the prepared, buffer-writing form (`prepare_julia`) of
+  every native sampler at dimensions 2 and 5: Metropolis, HMC with a diagonal
+  and a dense metric, Riemannian HMC, the NUTS segment under both rules with a
+  diagonal and a low-rank metric, the leaf advance, the step-size search and
+  one WarmupHMC window. A case that allocates is recorded with its bytes per
+  warm call, and the test fails when the bytes grow. No other form of a
+  sampler is claimed to be allocation-free.
+- The same file records, by sampler, which quantities the Julia and the JAX
+  emitter pass on whole instead of writing them as arithmetic. The recorder
+  is `src/emitter_fallbacks.jl`, used by tests only; emitted text is
+  unchanged.
+- `test/claims_guards.jl` holds two guards read from the sources, each with
+  the exceptions of today recorded, and fails when a list grows:
+  - A module in `python/` that computes with JAX is generated or recorded,
+    with what it computes. Thirteen modules are recorded. The new
+    `python/rkm_checks.py` is one of them: it reduces the runtime checks to
+    one failed-or-not flag with `jnp.any` and `jnp.logical_or`. Its
+    `jax.experimental.checkify` names count as host names, like `jax.jit`
+    and `jax.vmap`: they return a function's checks as a value and compute
+    nothing.
+  - `src/` and `ext/` name 16 private ReactiveKernels bindings at 28 places
+    and read ReactiveKernels structs with a literal `getfield` at 17. A name
+    that starts with an underscore is private whatever docstring it has.
+- `test/sampler_forms.jl` tries nine samplers in eight forms on tiny problems
+  and compares the result with the table `generated/sampler_forms.md`: runs
+  and matches the reference, or refused with the error. A cell that changes
+  in either direction fails until the table is written again.
+- `benchmark/c_emission/README.md` names the two first-stage entries
+  PreWarmupHMC has, `first_start` and `first_step`. It had listed a third,
+  `first_points`, which no revision of PreWarmupHMC defines.
+
+### The printed form of a method and of its scheduled program, and a checker
+
 - `method_text(method)` prints a method, and `program_text(program)` prints the
   scheduled program that `resolve_method` makes of it. The text reads like
   pseudocode: the quantities with their equations, then every instruction,
@@ -221,6 +257,9 @@ this file. An entry that breaks something a dependant relies on says
   `strict=true` the checker refuses twelve instructions of the Riemannian
   sampler, which compute `metric_jacobian` or `dH_dq` where the value is
   already current. The test records that number.
+
+### ESS, R-hat and PSIS
+
 - New public API: bulk and tail effective sample size (ESS), rank-normalized
   split R-hat and Pareto-smoothed importance sampling (PSIS), as ReactiveKernels
   `@traceable` functions that run in Julia and emit to JAX, portable C++ and
