@@ -152,6 +152,18 @@ end
         a[2] = a[1] + b[1]
     end
 end
+# `x[rows]` with a vector of indices reads those entries, rows or columns.
+@kernel restricted(value, picked, tail) = begin
+    evaluate!(; x, A, rows) = begin
+        v = x[rows]
+        B = A[rows, rows]
+        value = dot(v, B * v)
+        picked = A[rows, :]
+        shifted = rows .+ 1
+        w = x[shifted]
+        tail = sum(w) + A[2, 1]
+    end
+end
 # `total` follows from `a`: both values below are those held before the line.
 @kernel dependent(a, c, d) = begin
     total = sum(a)
@@ -281,6 +293,10 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         "swap" => (owned(S.swapped, :swap!, (; a=[1.0, 2.0], b=[3.0, 4.0]), (:a, :b)), ([3.0, 4.0], [1.0, 2.0]), 0),
         "swap_entries" => (owned(S.swapped, :bank_swap!, (; a=[1.0, 2.0], b=[3.0, 4.0]), (:a,)), ([2.0, 1.0],), 0),
         "set_entry" => (owned(S.swapped, :set_entry!, (; a=[1.0, 2.0], b=[3.0, 4.0]), (:a,)), ([1.0, 4.0],), 0),
+        # Rows 1 and 3 of x = 1:4 and of the 4 by 4 matrix that holds 1:16 by column.
+        "index_vector" => (owned(S.restricted, :evaluate!, (; value=0.0, picked=zeros(2, 4), tail=0.0, x=[1.0, 2.0, 3.0, 4.0],
+            A=reshape(collect(1.0:16.0), 4, 4), rows=[1, 3]), (:value, :picked, :tail)),
+            (136.0, [1.0 5.0 9.0 13.0; 3.0 7.0 11.0 15.0], 8.0), 0),
         "old_values" => (owned(S.dependent, :old_total!, (; a=[1.0, 2.0], c=5.0, d=[3.0, 4.0]), (:a, :c, :total)), ([6.0, 8.0], 4.0, 14.0), 0),
         "written_field" => (owned(S.dependent, :set_total!, (; a=[1.0, 2.0], c=5.0, d=[3.0, 4.0]), (:a, :total)), ([6.0, 8.0], 10.0), 0),
         "record_value" => (owned(S.moments, :push!, (; a=record, x=3.0), (:a, :sd)), (updated, sqrt(updated.var)), 0),

@@ -308,7 +308,7 @@ function _src_assignment(ctx,lhs,rhs,derived,line,caller)
     if !isnothing(selection)
         d,o,array,i=selection
         kernel = Expr(:call,Expr(:curly,_src_ref(:_ReadSlice),d),o)
-        return _src_call(:_source_recipe,ctx,derived,dest,kernel,Expr(:tuple,_src_name(array),_src_name(i)))
+        return _src_call(:_source_read,ctx,derived,dest,kernel,Expr(:tuple,_src_name(array),_src_name(i)),length(rhs.args)-1)
     end
     callee = Meta.isexpr(rhs,:call) ? first(rhs.args) : nothing
     qualified = Meta.isexpr(callee,:.,2)
@@ -331,6 +331,22 @@ function _src_assignment(ctx,lhs,rhs,derived,line,caller)
         rhs isa Union{Bool,Int,Float64} && return _src_call(:_source_literal,ctx,dest,rhs)
     end
     _src_math(ctx,dest,rhs,derived,line,caller)
+end
+
+# `x[i]` reads one slice of `x`. With a vector of indices, as in `x[rows]` or
+# `A[rows, :]`, the read is an ordinary array expression, which ReactiveKernels
+# compiles for every target. `rank` is the number of indices as written.
+Base.@nospecializeinfer function _source_read(s, derived, @nospecialize(dest), kernel::_ReadSlice{D},
+        @nospecialize(operands::Tuple), rank::Int) where D
+    array, index = operands
+    at = kernel.origin == 1 && array isa Symbol && index isa Symbol ? _layout_so_far(s, index) : nothing
+    if at isa AbstractVector{<:Integer} && !(at isa AbstractVector{Bool})
+        ports = [:x, :i]
+        value = Expr(:ref, :x, (k == D ? :i : :(:) for k in 1:rank)...)
+        _layout_rule!(_MathLayout(ports, Any[value], @__MODULE__), s, _source_names(s, dest), operands)
+        return _source_recipe(s, derived, dest, _record_equation(s, ports, value, operands), operands)
+    end
+    _source_recipe(s, derived, dest, kernel, operands)
 end
 
 function _source_literal(s,n,value)

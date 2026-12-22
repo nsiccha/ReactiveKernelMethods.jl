@@ -103,6 +103,41 @@ function _resolve_layouts!(s)
     nothing
 end
 
+# The layout of `name` as far as the equations written so far give it, or
+# `nothing`. A read `x[i]` asks, before all layouts are resolved, whether `i`
+# is one index or a vector of them (`_source_read`). Nothing is recorded.
+function _layout_so_far(s, name::Symbol)
+    layouts = s.layouts
+    isnothing(layouts) && return nothing
+    haskey(layouts.values, name) && return layouts.values[name]
+    # The rules that `name` can follow from, then the layouts they give.
+    rules, pending, seen = _LayoutRule[], [name], Set{Symbol}()
+    while !isempty(pending)
+        n = pop!(pending)
+        (haskey(layouts.values, n) || n in seen) && continue
+        push!(seen, n)
+        for rule in layouts.rules
+            n in rule.outputs && !(rule in rules) || continue
+            push!(rules, rule)
+            append!(pending, rule.inputs)
+        end
+    end
+    found = copy(layouts.values)
+    while !haskey(found, name)
+        k = findfirst(rule -> all(n -> haskey(found, n), rule.inputs), rules)
+        isnothing(k) && return nothing
+        rule = popat!(rules, k)
+        result = rule.infer(Any[found[n] for n in rule.inputs])
+        result === _unknown_layout && continue
+        values = length(rule.outputs) == 1 ? (result,) : result
+        values isa Tuple && length(values) == length(rule.outputs) || continue
+        for (n, value) in zip(rule.outputs, values)
+            _layout_known(value) && get!(found, n, value)
+        end
+    end
+    found[name]
+end
+
 """Return the fixed-shape exemplars of an input-based method source in graph order."""
 function method_prototypes(s)
     isnothing(s.layouts) && throw(ArgumentError("method_prototypes requires MethodSource(; inputs, hints)"))
@@ -246,10 +281,23 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
         idx = x.args[2:end]
         if a isa Union{Tuple,NamedTuple} && length(idx) == 1 && only(idx) isa Int
             return getfield(a, only(idx)::Int)
-        elseif a isa AbstractArray && (length(idx) == 1 || length(idx) == ndims(a)) &&
-                all(i -> _layout_expr(i,env,author) isa Integer, idx)
+        elseif a isa AbstractArray && (length(idx) == 1 || length(idx) == ndims(a))
             T = eltype(a)
-            return isbitstype(T) && T <: Number ? zero(T) : _unknown_layout
+            isbitstype(T) && T <: Number || return _unknown_layout
+            # One index drops its axis, a vector of indices brings its own,
+            # and a colon keeps the array's.
+            kept = Any[]
+            for (d, i) in enumerate(idx)
+                at = i === Symbol(":") ? Colon() : _layout_expr(i,env,author)
+                if at isa Colon
+                    push!(kept, length(idx) == 1 ? Base.OneTo(length(a)) : axes(a, d))
+                elseif at isa AbstractVector{<:Integer} && !(at isa AbstractVector{Bool})
+                    push!(kept, axes(at, 1))
+                elseif !(at isa Integer)
+                    return _unknown_layout
+                end
+            end
+            return isempty(kept) ? zero(T) : _array_example(T, Tuple(kept), ())
         end
         return _unknown_layout
     elseif x.head === :. && last(x.args) isa QuoteNode
