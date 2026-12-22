@@ -581,7 +581,8 @@ are admitted or none is active, then settles the rest. Admission is WarmupHMC's
 completion quorum (`completion_warmup_mcmc`), with its defaults: at most 10 %
 of the retained draws divergent; a step size at least a tenth of the median of
 the siblings that keep draws; and an estimated log mass (mean model-frame log
-density plus the sum of log coordinate standard deviations) not more than
+density plus the sum of log coordinate standard deviations, corrected for slow
+mixing as WarmupHMC's is since 0.3.32) not more than
 25 nats and 4 combined standard errors below the best sibling's. Statuses are
 `CENTERING_STATUSES`: `admitted`, `stuck_divergence`, `stuck_stepsize`,
 `stuck_low_mass`, `unconverged` (budget spent), `unfinished` (still running at
