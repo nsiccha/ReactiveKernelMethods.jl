@@ -226,6 +226,7 @@ end
 module PortableRecordStorage
 using Test
 using ReactiveKernelMethods
+import ReactiveKernels
 using ReactiveKernels: @kernel, prepare
 const RKM = ReactiveKernelMethods
 
@@ -300,6 +301,9 @@ int main(void) {
     @test bank == [1.0 2 3; 4 5 6]
     @test_throws ArgumentError f(bank, 2, 2.0)
     @test_throws BoundsError run_resolved(p, bank, 2, 2.0)
+    # A device runs one step per pass of a loop, so a row is read and written
+    # as one slice: the JAX module of this kernel has no loop.
+    @test !occursin("_loop", string(ReactiveKernels.jax_source(resolved_kernel(p, proto); want=:result)))
     source = cpp_source(p, proto; name=:storage)
     @test source == cpp_source(p, (; bank=ones(7, 4), level=3, scale=9.0, row=ones(4), total=1.0); name=:storage)
     cc, cxx = Sys.which("cc"), something(Sys.which("clang++-21"), Sys.which("c++"))

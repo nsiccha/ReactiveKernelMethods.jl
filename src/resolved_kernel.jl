@@ -97,6 +97,8 @@ _resolved_call_expr(e, k::MappedKernel, inputs) = throw(ArgumentError(
 # Indexed storage selects one whole slice of a vector or matrix. The emitted
 # code checks the origin-relative index explicitly (status 1 when out of range),
 # then copies through call-owned storage, so no borrowed input is written.
+# A row or column is read and written as one slice, never entry by entry: a
+# generator for a device would otherwise emit one device step per entry.
 function _resolved_storage(e, k::_IndexedStorage{D}, array, index) where D
     haskey(e.prototypes, array) || throw(ArgumentError(
         "indexed storage on $array needs a prototype; its rank and element type are not inferred"))
@@ -112,22 +114,14 @@ function _resolved_storage(e, k::_IndexedStorage{D}, array, index) where D
             throw(ArgumentError("indexed storage index is out of range"))
         end
     end
-    (; a, j, check, rank, other=3 - D, T=eltype(prototype))
+    (; a, j, check, rank, other=3 - D)
 end
-_resolved_entry(D, a, j, m) = D == 1 ? :($a[$j, $m]) : :($a[$m, $j])
+# Slice `j` of the vector or matrix `a` along dimension D.
+_resolved_slice(D, a, j, rank) = rank == 1 ? :($a[$j]) : D == 1 ? :($a[$j, :]) : :($a[:, $j])
 
 function _resolved_call_expr(e, k::_ReadSlice{D}, inputs) where D
     s = _resolved_storage(e, k, inputs...)
-    s.rank == 1 && return Expr(:block, s.check, :($(s.a)[$(s.j)]))
-    slice, m = _resolved_temp!(e), _resolved_temp!(e)
-    quote
-        $(s.check)
-        $slice = zeros($(s.T), size($(s.a), $(s.other)))
-        for $m in 1:size($(s.a), $(s.other))
-            $slice[$m] = $(_resolved_entry(D, s.a, s.j, m))
-        end
-        $slice
-    end
+    Expr(:block, s.check, _resolved_slice(D, s.a, s.j, s.rank))
 end
 
 # Replace one slice after checking its index and length. The write goes into the
@@ -142,14 +136,7 @@ function _resolved_replace(e, k::_ReplaceSlice{D}, inputs; inplace) where D
         throw(DimensionMismatch("replacement slice axes"))
     end))
     inplace || push!(code.args, :($out = copy($(s.a))))
-    if s.rank == 1
-        push!(code.args, :($out[$(s.j)] = $v))
-    else
-        m = _resolved_temp!(e)
-        push!(code.args, :(for $m in 1:size($(s.a), $(s.other))
-            $(_resolved_entry(D, out, s.j, m)) = $v[$m]
-        end))
-    end
+    push!(code.args, Expr(:(=), _resolved_slice(D, out, s.j, s.rank), v))
     inplace || push!(code.args, out)
     code
 end
