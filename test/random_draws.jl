@@ -5,7 +5,7 @@ module TestRandomDraws
 using Test, Random, LinearAlgebra, ReactiveKernelMethods
 using ReactiveKernelMethods: @kernel
 using ReactiveKernels: prepare, random_normals, random_uniforms, random_normal, random_uniform, random_bool, random_fold,
-    random_index
+    random_index, rk_cholesky_lower
 
 include(joinpath(@__DIR__, "..", "examples", "random_draws.jl"))
 using .RandomDraws: RandomDraws
@@ -28,6 +28,8 @@ const KEYS = (7, 831)
 const POSITION = collect(range(-.5, .75; length=D))
 const INVERSE_MASS = collect(range(.5, 2.; length=D))
 const HMC_OPTIONS = (; position=POSITION, step_size=.125, n_steps=3, inverse_mass=INVERSE_MASS)
+# A matrix as inverse mass: symmetric, and positive definite because its diagonal dominates.
+const DENSE_INVERSE_MASS = Matrix(SymTridiagonal(INVERSE_MASS, fill(.125, D - 1)))
 
 same(names, a, b) = all(n -> getproperty(a, n) == getproperty(b, n), names)
 
@@ -36,6 +38,8 @@ function stream_draws(key)
     noise = random_normals(key, 0, D)
     (; noise, momentum=noise ./ sqrt.(INVERSE_MASS), uniform=random_uniform(key, D))
 end
+# The momentum of standard normal numbers for the matrix M⁻¹ = L L': L'⁻¹ ξ.
+dense_momentum(noise) = transpose(rk_cholesky_lower(DENSE_INVERSE_MASS)) \ noise
 
 @testset "HMC from a stream is today's step on the same draws" begin
     today = hamiltonian_monte_carlo(joint; HMC_OPTIONS..., momentum=zeros(D), uniform=.5)
@@ -56,6 +60,28 @@ end
             end
         end
     end
+end
+
+@testset "HMC from a stream draws its momentum for a matrix as inverse mass" begin
+    options = (; HMC_OPTIONS..., inverse_mass=DENSE_INVERSE_MASS)
+    today = hamiltonian_monte_carlo(joint; options..., momentum=zeros(D), uniform=.5)
+    new = hamiltonian_monte_carlo(joint; options..., rng=random_stream(0))
+    @test keys(run!(new)) == (HMC_OUTPUTS..., :rng)
+    reference, prepared = prepare_julia(today), prepare_julia(new)
+    for key in KEYS
+        draws = stream_draws(key)
+        expected = transition!(reference; momentum=dense_momentum(draws.noise), uniform=draws.uniform)
+        for actual in (run!(new; rng=random_stream(key)), transition!(prepared; rng=random_stream(key)))
+            @test same(HMC_OUTPUTS, actual, expected)
+            @test actual.rng == random_stream(key, D + 1)
+        end
+    end
+    # L'⁻¹ ξ has the covariance L'⁻¹ L⁻¹ = (L L')⁻¹, the mass matrix.
+    root = reduce(hcat, dense_momentum.(eachcol(Matrix(1.0I, D, D))))
+    @test root * root' ≈ inv(DENSE_INVERSE_MASS)
+    # A Julia generator at the call gives this step one key, as for a diagonal mass.
+    a, b = transition!(prepared, Xoshiro(5)), transition!(prepared, Xoshiro(5))
+    @test same((HMC_OUTPUTS..., :rng), a, b)
 end
 
 @testset "Metropolis from a stream is today's step on the same draws" begin
@@ -80,9 +106,7 @@ end
     @test_throws ArgumentError metropolis_hastings(density; position=POSITION, rng=stream, noise=zeros(D), uniform=.5)
     # A Julia generator belongs to the call, not to the constructor.
     @test_throws ArgumentError hamiltonian_monte_carlo(joint; HMC_OPTIONS..., rng=Xoshiro(1))
-    # What a stream does not draw yet: a momentum for a matrix, and 32-bit numbers.
-    @test_throws ArgumentError hamiltonian_monte_carlo(joint; HMC_OPTIONS..., rng=stream,
-        inverse_mass=Matrix(Diagonal(INVERSE_MASS)))
+    # What a stream does not draw yet: 32-bit numbers.
     @test_throws ArgumentError hamiltonian_monte_carlo(joint; HMC_OPTIONS..., rng=stream, position=Float32.(POSITION))
     @test_throws ArgumentError metropolis_hastings(density; position=Float32.(POSITION), rng=stream)
     # A step built on a stream takes its stream at the call, and not the draws.
@@ -372,7 +396,10 @@ end
             walk = metropolis_hastings(density; position=POSITION, scale=.5, noise=zeros(D), uniform=.5)
             new = hamiltonian_monte_carlo(joint; HMC_OPTIONS..., rng=random_stream(0))
             body = RandomDraws.hmc_in_body(joint; HMC_OPTIONS..., rng=random_stream(0))
-            sources = (; hmc_today=today, mh_today=walk, hmc=new, hmc_body=body,
+            dense = (; HMC_OPTIONS..., inverse_mass=DENSE_INVERSE_MASS)
+            dense_new = hamiltonian_monte_carlo(joint; dense..., rng=random_stream(0))
+            sources = (; hmc_today=today, mh_today=walk, hmc=new, hmc_body=body, hmc_dense=dense_new,
+                hmc_dense_today=hamiltonian_monte_carlo(joint; dense..., momentum=zeros(D), uniform=.5),
                 mh=metropolis_hastings(density; position=POSITION, scale=.5, rng=random_stream(0)),
                 loop=truncated(random_stream(0)), coins=coins(random_stream(0)), addressed=addressed(random_stream(0)),
                 kept=kept(random_stream(0)))
@@ -385,6 +412,12 @@ end
                 out, draws = transition!(prepared; rng=random_stream(key)), stream_draws(key)
                 push!(cases, join(("hmc", key, out.accepted, out.energy_error, draws.uniform,
                     out.position..., draws.momentum...), ' '))
+            end
+            prepared = prepare_julia(dense_new)
+            for key in (KEYS..., -3)
+                out, draws = transition!(prepared; rng=random_stream(key)), stream_draws(key)
+                push!(cases, join(("dense", key, out.accepted, out.energy_error, draws.uniform,
+                    out.position..., dense_momentum(draws.noise)...), ' '))
             end
             for key in LOOP_KEYS
                 a, b = truncated_reference(key, 3, -.25, .5, 40, 0.), coin_reference(key, 3, 5, 0.)
