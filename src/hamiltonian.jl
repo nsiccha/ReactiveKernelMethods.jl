@@ -24,6 +24,18 @@ end
     return accepted, log_acceptance, energy_error
 end
 
+# The momentum p ~ N(0, inverse_mass^-1) and the uniform of the acceptance test.
+# This stands outside the constructor: a function in there that assigns
+# `momentum` would assign the constructor's argument of that name, which all
+# chains of the sampler share.
+_momentum_draw(::Type{T}) where T = function (rng, entry)
+    standard_normal = randn(rng, T, length(entry.position))
+    A = entry.inverse_mass
+    momentum = A isa AbstractVector ? standard_normal ./ sqrt.(A) :
+        LinearAlgebra.cholesky(LinearAlgebra.Symmetric(A)).U \ standard_normal
+    (; momentum, uniform=rand(rng, T))
+end
+
 """
     hamiltonian_monte_carlo(value_and_gradient; position, momentum, uniform,
                             step_size, n_steps, inverse_mass=ones(...), control=(),
@@ -61,14 +73,7 @@ function hamiltonian_monte_carlo(value_and_gradient; position::AbstractVector{T}
     hints = (; logdensity=zero(T), gradient=q, velocity=q)
     target = _sampler_binding(:value_and_gradient, value_and_gradient)
     kinetic_velocity = _sampler_binding(:velocity, diagonal ? _nuts_diagonal_velocity : _nuts_dense_velocity)
-    function draw(rng, entry)
-        standard_normal = randn(rng, T, length(entry.position))
-        A = entry.inverse_mass
-        momentum = A isa AbstractVector ? standard_normal ./ sqrt.(A) :
-            LinearAlgebra.cholesky(LinearAlgebra.Symmetric(A)).U \ standard_normal
-        (; momentum, uniform=rand(rng,T))
-    end
     outputs = (:position, :logdensity, :gradient, :accepted, :log_acceptance, :energy_error)
     _standard_transition(euclidean_phasepoint, hmc!, entry, outputs;
-        hints, bindings=(; target, kinetic_velocity), target, draw, random_inputs)
+        hints, bindings=(; target, kinetic_velocity), target, draw=_momentum_draw(T), random_inputs)
 end

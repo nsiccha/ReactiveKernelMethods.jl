@@ -123,6 +123,14 @@ function _sampler_vector(position, name, value)
         throw(DimensionMismatch("$name must be a vector matching position"))
 end
 
+# The random variates a built-in step takes: their names, and whether it draws
+# them itself when a call supplies none. Both are settled when the sampler is
+# built, so they are part of its type. A prepared step then knows at compile
+# time whether it draws, and allocates nothing to find out.
+struct _RandomInputs{Names,Automatic} end
+@generated _count_supplied(::_RandomInputs{Names}, ::NamedTuple{Supplied}) where {Names,Supplied} =
+    count(in(Supplied), Names)
+
 # A built-in step either replays both variates or takes fresh draws.
 # In automatic mode zeros only describe the entry layout.
 function _initial_variates(position::AbstractVector{T}, name, value, uniform) where T
@@ -131,7 +139,7 @@ function _initial_variates(position::AbstractVector{T}, name, value, uniform) wh
     auto || _sampler_vector(position, name, value)
     vector = auto ? zeros(T, length(position)) : Vector{T}(value)
     draws = (; name => vector, uniform=auto ? zero(T) : _sampler_uniform(T(uniform)))
-    draws, (; names=keys(draws), automatic=auto)
+    draws, _RandomInputs{keys(draws),auto}()
 end
 
 function _target_cache(position::AbstractVector{T}, cached) where T
@@ -154,15 +162,15 @@ end
 
 _sampler_result(::SamplerTransition{Names}, result) where Names = NamedTuple{Names}(result)
 
-@inline function _sampler_rng(inputs, updates, rng)
-    if isnothing(inputs)
-        isnothing(rng) || throw(ArgumentError("supply random variates explicitly for this sampler"))
-    elseif !isnothing(rng)
-        any(k -> haskey(updates, k), inputs.names) &&
-            throw(ArgumentError("supply either an RNG or its random variates"))
-    elseif inputs.automatic
-        any(k -> haskey(updates, k), inputs.names) || return Random.default_rng()
-        all(k -> haskey(updates, k), inputs.names) ||
+@inline _sampler_rng(::Nothing, updates, rng) = isnothing(rng) ? nothing :
+    throw(ArgumentError("supply random variates explicitly for this sampler"))
+@inline function _sampler_rng(inputs::_RandomInputs{Names,Automatic}, updates, rng) where {Names,Automatic}
+    supplied = _count_supplied(inputs, updates)
+    if !isnothing(rng)
+        supplied == 0 || throw(ArgumentError("supply either an RNG or its random variates"))
+    elseif Automatic
+        supplied == 0 && return Random.default_rng()
+        supplied == length(Names) ||
             throw(ArgumentError("supply all injected random variates together"))
     end
     rng
@@ -183,20 +191,19 @@ end
 
 # These are contracts of the built-in MCMC transitions. User-authored
 # equations may give the same input names different meanings.
-function _sampler_vectors(s)
-    isnothing(s.random_inputs) && return ()
-    vector = first(s.random_inputs.names)
-    haskey(s.inputs, :gradient) ? (vector, :gradient) : (vector,)
-end
+_sampler_vectors(s) = _sampler_vectors(s, s.random_inputs)
+_sampler_vectors(s, ::Nothing) = ()
+_sampler_vectors(s, ::_RandomInputs{Names}) where Names =
+    haskey(s.inputs, :gradient) ? (first(Names), :gradient) : (first(Names),)
 
 function _standard_sampler_inputs(s, entry, updates, replay)
     q = entry.position
     q isa AbstractVector || throw(DimensionMismatch("position must be a vector"))
     haskey(entry, :max_iterations) && isempty(q) &&
         throw(ArgumentError("Riemannian HMC requires a nonempty position"))
-    for name in _sampler_vectors(s)
-        (replay || name === :gradient) && _sampler_vector(q, name, entry[name])
-    end
+    vector = first(_sampler_vectors(s))
+    replay && _sampler_vector(q, vector, entry[vector])
+    haskey(entry, :gradient) && _sampler_vector(q, :gradient, entry.gradient)
     if haskey(entry, :gradient) && xor(haskey(updates, :logdensity), haskey(updates, :gradient))
         throw(ArgumentError("supply cached logdensity and gradient together"))
     end

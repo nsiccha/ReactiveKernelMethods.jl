@@ -5,6 +5,7 @@ module TestPreparedStorage
 # omitted entry inputs, and each array result only in the prepared sampler's
 # two alternating result buffers.
 using Test, ReactiveKernelMethods
+import Random
 using ReactiveKernelMethods: @kernel
 using ReactiveKernels: @traceable
 import ReactiveKernels
@@ -67,6 +68,28 @@ end
     hinted = only(v for (k, v) in pairs(examples) if v isa Tuple)
     @test hinted[1] isa Matrix{Float64} && size(hinted[1]) == (d, S) && hinted[2] isa Int
     @test :prototypes in propertynames(s)
+end
+
+# The whole call, not only the generated step: the entry decides from types
+# whether it draws, so receiving and checking the inputs allocates nothing.
+steps(f::F, args::Vararg{Any,N}) where {F,N} = (n -> for _ in 1:n; f(args...); end)
+function bytes_per_step(f::F) where F
+    f(2)
+    ((@allocated f(200)) - (@allocated f(100))) / 100
+end
+@testset "a warm call of a built-in sampler allocates only what it draws ($T)" for T in (Float64, Float32)
+    target(q, control) = (-sum(abs2, q) / 2, -q)
+    oracle!(g, q, control) = (g .= .-q; -sum(abs2, q) / 2)
+    q, momentum, mass, rng = T[0.3, -0.2, 0.1], T[0.5, 0.1, -0.4], T[1, 2, 3], Random.Xoshiro(1)
+    p = prepare_julia(hamiltonian_monte_carlo(target; position=q, step_size=T(0.1), n_steps=3,
+        inverse_mass=mass); oracle!)
+    replay(p, momentum, uniform) = transition!(p; momentum, uniform)
+    # A drawn momentum is a vector of normals, and that vector scaled by the mass.
+    draws(rng, mass) = randn(rng, eltype(mass), length(mass)) ./ sqrt.(mass)
+    drawn = bytes_per_step(steps(draws, rng, mass))
+    @test bytes_per_step(steps(replay, p, momentum, T(0.4))) == 0
+    @test bytes_per_step(steps(transition!, p, rng)) <= drawn
+    @test bytes_per_step(steps(transition!, p)) <= drawn
 end
 
 # The step's own functions copy the store, so it allocates by design; the
