@@ -258,6 +258,21 @@ end
             weight = weight / 2 + scale
         end
     end
+    # An index is any expression for one entry.
+    indexed!() = begin
+        rows = Vector{typeof(v)}(undef, heights)
+        scales = Vector{typeof(a)}(undef, heights)
+        for i in 1:heights
+            rows[heights + 1 - i] = i .* v
+            scales[1 + div(2i, 2) - 1] = i * a
+        end
+        row = rows[2depth - 4]
+        scale = scales[3]
+    end
+    last!() = begin
+        rows = Vector{typeof(v)}(undef, heights)
+        rows[end] = v
+    end
 end
 @kernel banked_points(q, p, target, n) = begin
     init = point(q, p, target)
@@ -504,6 +519,7 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         "bank_one_entry" => (owned(S.banked, :tree!, (; bank..., depth=0), (:tree,)), (P.tree(xs[1:1], q),), 0),
         "bank_from_zero" => (owned(S.banked, :tree_from_zero!, bank, (:tree,)), (P.tree(xs, q),), 0),
         "bank_values" => (owned(S.banked, :backwards!, bank, (:folded, :weight)), P.backwards(0.75, q, 4), 0),
+        "bank_indexed" => (owned(S.banked, :indexed!, bank, (:row, :scale)), (3 .* q, 2.25), 0),
         "bank_field" => (owned(S.banked, :field!, bank, (:root_value, :root_moment)), Tuple(P.tree(xs, q)), 0),
         "member_update" => (owned(S.two_tallies, :see!, (; tallies..., x=3.0),
             (:whole_n, :whole_total, :count, :amount, :spread)), (2.0, 8.0, 2.0, 16.0, -4.0), 0),
@@ -539,6 +555,7 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     @test P.tree(xs, q).value != P.tree(reverse(xs), q).value
     @test_throws r"bank kept must hold values" compile_state_transition(S.banked_points, :keep!, (; phase..., n=2);
         bindings, hints, outputs=(:q,))
+    @test_throws r"rows\[end\]: a bank has no `end`" owned(S.banked, :last!, bank, (:v,))
     @test_throws r"missing phase-point input p" free(S.hmc!, (; q, uniform=0.5, stepsize=h, n=3), (:q,))
     @test_throws r"`held` has no update `forget!`" compile_state_transition(S.wrong_update, :go!,
         (; x=1.0, held_n=1.0, held_total=1.0); outputs=(:held_n,))

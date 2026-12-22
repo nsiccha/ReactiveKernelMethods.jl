@@ -5,6 +5,7 @@
 #     pending[level + 1] = b
 #     a = pending[level + 1]
 #
+# The index is an expression for one entry, counted from one.
 # `b` can be a number, an array or a named tuple of those. Every field of the
 # entries is one array with the entry index as its first axis, so an entry of
 # vectors is a row of a matrix. The number of entries is fixed when the method
@@ -129,13 +130,32 @@ function _kr_bank_declaration(x)
     like.args[2], x.args[3]
 end
 
-# `bank[i]` or `bank[i + 1]`: the bank, the index and where it counts from.
+# `bank[i]` or `bank[i + 1]`: the bank, the index and where it counts from. Any
+# other index has no quantity yet, and `nothing` stands for where it counts from.
 function _kr_bank_entry(x)
     Meta.isexpr(x, :ref, 2) && x.args[1] isa Symbol || return nothing
     i = x.args[2]
-    i isa Symbol && return x.args[1], i, 1
-    Meta.isexpr(i, :call, 3) && i.args[1] === :+ && i.args[2] isa Symbol && i.args[3] === 1 || return nothing
+    i isa Symbol && !_kr_is_open_index(i) && return x.args[1], i, 1
+    Meta.isexpr(i, :call, 3) && i.args[1] === :+ && i.args[2] isa Symbol && i.args[3] === 1 &&
+        !_kr_is_open_index(i) || return x.args[1], i, nothing
     x.args[1], i.args[2], 0
+end
+# Does the index need the length of what it indexes, as `end` and `:` do?
+# (`rows[order[end]]` asks for the length of `order`.)
+_kr_is_open_index(i) = i in (:end, :begin, :(:)) ||
+    i isa Expr && (i.head === :ref ? _kr_is_open_index(i.args[1]) : any(_kr_is_open_index, i.args))
+_kernel_open_index(bank::Symbol, @nospecialize(index)) = throw(ArgumentError(
+    "$bank[$index]: a bank has no `end`, `begin` or `:`; index it with an expression for one entry, " *
+    "such as `$bank[i]`, `$bank[i + 1]` or `$bank[n - i]`"))
+
+# `f(scope, level, origin)` for an index: an index that is no quantity yet is
+# computed first and named, as in `rows[n - i] = v`.
+function _kr_bank_level(f, bank, index, origin, env, assign)
+    isnothing(origin) || return f(env, index, origin)
+    _kr_is_open_index(index) && return _kr_call(:_kernel_open_index, QuoteNode(bank), QuoteNode(index))
+    scope, level = gensym(:entry), gensym(:index)
+    _kr_call(:_kernel_temps, Expr(:->, scope, _kr_call(:Sequence, assign(level, index, scope), f(scope, level, 1))),
+        env, QuoteNode((level,)), QuoteNode((nothing,)))
 end
 
 # `plain` builds the assignment as it is without a bank, and `assign(name,
@@ -149,25 +169,26 @@ function _kr_bank_assignment(lhs, rhs, env, plain, assign)
     end
     entry = _kr_bank_entry(lhs)
     if !isnothing(entry)
-        bank, level, origin = entry
-        store(scope, value) = _kr_call(:_kernel_bank_store!, scope, QuoteNode(bank),
-            _kr_call(:_kernel_slots, _kr_member(level, scope)), origin, _kr_member(value, scope))
-        # An entry takes its value from a quantity. Name a value that is not one
-        # yet, as in `rows[i] = i .* v`.
-        stored = if _is_dotted_name(rhs)
-            store(env, rhs)
-        else
+        bank, index, origin = entry
+        stored = _kr_bank_level(bank, index, origin, env, assign) do outer, level, origin
+            store(scope, value) = _kr_call(:_kernel_bank_store!, scope, QuoteNode(bank),
+                _kr_call(:_kernel_slots, _kr_member(level, scope)), origin, _kr_member(value, scope))
+            # An entry takes its value from a quantity. Name a value that is not one
+            # yet, as in `rows[i] = i .* v`.
+            _is_dotted_name(rhs) && return store(outer, rhs)
             scope, value = gensym(:entry), gensym(:value)
             _kr_call(:_kernel_temps, Expr(:->, scope, _kr_call(:Sequence, assign(value, rhs, scope), store(scope, value))),
-                env, QuoteNode((value,)), QuoteNode((nothing,)))
+                outer, QuoteNode((value,)), QuoteNode((nothing,)))
         end
         return :($(_kr_call(:_kernel_is_bank, env, QuoteNode(bank))) ? $stored : $(plain()))
     end
     entry = lhs isa Symbol ? _kr_bank_entry(rhs) : nothing
     if !isnothing(entry)
-        bank, level, origin = entry
-        load = _kr_call(:_kernel_bank_load!, env, QuoteNode(lhs), QuoteNode(bank),
-            _kr_call(:_kernel_slots, _kr_member(level, env)), origin)
+        bank, index, origin = entry
+        load = _kr_bank_level(bank, index, origin, env, assign) do scope, level, origin
+            _kr_call(:_kernel_bank_load!, scope, QuoteNode(lhs), QuoteNode(bank),
+                _kr_call(:_kernel_slots, _kr_member(level, scope)), origin)
+        end
         return :($(_kr_call(:_kernel_is_bank, env, QuoteNode(bank))) ? $load : $(plain()))
     end
     plain()
