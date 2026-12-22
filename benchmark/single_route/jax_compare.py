@@ -16,6 +16,8 @@ import jax
 import numpy as np
 
 jax.config.update("jax_enable_x64", True)
+# RKM's NUTS module imports the package's replay bindings for supplied variates.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "python"))
 
 
 def load(path):
@@ -30,16 +32,28 @@ def ordered(result, names):
     return tuple(result[n] for n in names) if isinstance(result, dict) else tuple(result)
 
 
-def entry(function, names, values, static):
-    """`function` with the run-fixed integers closed over and every other input traced."""
+def entry(module, name, names, values, static):
+    """The module's function with the run-fixed integers closed over and every other input traced.
+
+    The traced arguments are in the order of `names`. A module that lists its
+    own `INPUTS` and `OUTPUTS` takes each argument, and returns each result,
+    under its name.
+    """
+    function = getattr(module, name)
     traced = [i for i, n in enumerate(names) if n not in static]
     fixed = [int(v) if n in static else None for n, v in zip(names, values)]
+    own = getattr(module, "INPUTS", None)
+    if own is not None and set(own) != set(names):
+        raise ValueError(f"the module takes {sorted(set(own) ^ set(names))} differently from the entry values")
+    order = None if own is None else [names.index(n) for n in own]
+    outputs = getattr(module, "OUTPUTS", None)
 
     def call(*args):
         full = list(fixed)
         for i, v in zip(traced, args):
             full[i] = v
-        return function(*full)
+        result = function(*(full if order is None else [full[i] for i in order]))
+        return result if outputs is None or isinstance(result, dict) else dict(zip(outputs, result, strict=True))
 
     return jax.jit(call), traced
 
@@ -88,7 +102,7 @@ def main(directory, case, dimensions):
                 rows.append((case, d, label, "module was not emitted", "", "", "", ""))
                 continue
             try:
-                routes[label] = entry(getattr(load(path), name), data.INPUTS, data.CASES[0]["inputs"], data.STATIC)
+                routes[label] = entry(load(path), name, data.INPUTS, data.CASES[0]["inputs"], data.STATIC)
             except Exception as error:  # report the refusal; the other route still runs
                 rows.append((case, d, label, f"import failed: {type(error).__name__}: {error}"[:300], "", "", "", ""))
         results, compile_seconds, failed = {}, {}, set()

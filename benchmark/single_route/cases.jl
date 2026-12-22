@@ -157,6 +157,13 @@ public_names(::SamplerTransition{Names}) where Names = Names
 nuts_method(target; randomness=:injected_graph) = reactive_nuts_method(; value_and_gradient=target,
     rule=:dynamichmc, metric=:diagonal, randomness=nuts_randomness(randomness))
 
+# RKM's JAX emitter reads a child kernel's input types from the kernel, and it
+# takes supplied variates through the replay bindings (`:injected`), not through
+# the kernels of `:injected_graph`. The same transition for that emitter:
+const TYPED_TARGET = PureKernel(gaussian_target; have=(:position, :control), want=(:logdensity, :gradient),
+    types=(position=Vector{Float64}, control=Vector{Float64}))
+rkm_jax_nuts() = jax_nuts_source(nuts_method(TYPED_TARGET; randomness=:injected))
+
 # Entry values of one NUTS transition with supplied variates.
 function nuts_entry(seed, d, max_depth)
     rng = Xoshiro(seed)
