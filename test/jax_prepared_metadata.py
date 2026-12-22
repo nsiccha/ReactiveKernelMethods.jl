@@ -4,9 +4,9 @@ jax.lax.cond (RK 0.1.667). `prepare_data` returns only data the transition
 still reads, so `jax.jit(transition)(*inputs, **prepared)` takes no raw
 labels as arguments."""
 import sys, importlib
+sys.dont_write_bytecode = True
 import jax
 import numpy as np
-sys.dont_write_bytecode = True
 jax.config.update('jax_enable_x64', True)
 sys.path.insert(0, sys.argv[1])
 cases = 0

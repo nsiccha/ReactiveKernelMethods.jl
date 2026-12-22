@@ -2,9 +2,11 @@
 
 Usage: python test/quorum_settling.py
 """
+import sys
 from types import SimpleNamespace
 import unittest
 
+sys.dont_write_bytecode = True
 import numpy as np
 
 from rkm_lanes import Commits, settle_quorums
