@@ -456,6 +456,82 @@ dead arrays. Peak memory of one call therefore grows with the tree depth, by
 longer with the number of visited leaves. Each leaf still makes 34 to 40
 short-lived allocations.
 
+## Convergence diagnostics and PSIS
+
+Bulk and tail effective sample size (ESS), rank-normalized split R-hat and
+Pareto-smoothed importance sampling (PSIS) are functions of the package: one
+source that runs in Julia and that ReactiveKernels emits to JAX, portable C++
+and WebAssembly. ESS and R-hat follow numpyro 0.22's `effective_sample_size`
+and `split_gelman_rubin`; PSIS follows arviz-stats 1.3's `psislw`.
+`test/diagnostics.jl` holds them to those libraries' recorded outputs, ESS and
+R-hat within 1e-9 and PSIS within 1e-12, natively and on each target.
+
+```julia
+using ReactiveKernelMethods
+
+# One coordinate: m chains of n draws, chain by chain in one vector.
+bulk, tail, rhat = coordinate_ess_rhat(v, m, n)
+
+# Every coordinate of saved draws: a coordinate a row, the chains side by
+# side, `size(draws, 2) ÷ length(counted)` columns a chain.
+counted = [true, true, false, true]                     # the chains that count
+bulk, tail, rhat, finite = worst_ess_rhat(draws, counted, n)   # their first n draws
+
+# The smoothed, normalized log weights of n log importance ratios, and the
+# Pareto shape.
+log_weights, k = psis_log_weights(log_ratios, n)
+effective = kish_effective_size(log_weights, n)
+```
+
+- `worst_ess_rhat` returns the smallest bulk ESS, the smallest tail ESS and the
+  largest R-hat over the coordinates. It reads only the first `n` draws of the
+  chains that count, one entry at a time, so `draws` can be any
+  `AbstractMatrix`, such as a lazy view over a longer history, and the working
+  memory is that of one coordinate.
+- A value that is not finite is reported as `finite == false` and not judged.
+  Which chains count, how short a chain may be and what a non-finite value
+  means are the caller's rules.
+- An array holds its values in its first `n` entries, and `n` is a run-time
+  number. Array sizes never depend on it, so one compiled JAX program serves
+  every `n`.
+- The estimators are numpyro's, and other libraries' give other numbers for
+  the same draws. `effective_sample_size(Z, m, n)` is taken on unsplit chains,
+  where Stan, ArviZ and MCMCDiagnosticTools split each chain in two first.
+  `split_rhat(Z, m, n)` leaves out the middle draw of an odd length. Both take
+  the values as they are given; `coordinate_ess_rhat` passes them the normal
+  scores of the ranks. A constant coordinate gives NaN.
+- Six names are exported: `coordinate_ess_rhat`, `worst_ess_rhat`,
+  `effective_sample_size`, `split_rhat`, `psis_log_weights` and
+  `kish_effective_size`. Each is a ReactiveKernels `@traceable` function, so a
+  `@kernel` of your own calls it and emits with it:
+
+  ```julia
+  using ReactiveKernels: @kernel
+
+  @kernel smoothed(lr, n) = begin
+      log_weights, shape = psis_log_weights(lr, n)
+  end
+  jax_source(smoothed; have=(:lr, :n), functions=(; psis=(:log_weights, :shape)),
+      types=(; lr=Vector{Float64}, n=Int64))
+  ```
+
+- Their parts are documented and not exported; reach them as
+  `ReactiveKernelMethods.<name>`: `heap_sortperm`, `average_ranks`,
+  `rank_normal_scores`, `normal_quantile` (Wichura's AS 241),
+  `linear_quantile`, `chain_variances`, `chain_autocovariance`,
+  `chain_autocovariances`, and for PSIS `psis_tail_length`,
+  `generalized_pareto_fit` and `normalized_log_weights`.
+
+`heap_sortperm` is a heap sort written out, with ties in no particular order,
+because traced JAX has no stable `sortperm` yet. Ranks, quantiles, ESS and
+R-hat do not depend on that order. PSIS depends on it only in which of
+several equal ratios receives which smoothed weight. The function is replaced
+when ReactiveKernels translates a stable `sortperm` to JAX.
+
+The functions were moved from PreWarmupHMC with their arithmetic unchanged;
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) names the projects they
+follow.
+
 ## Centring primitives
 
 `centering_primitives()` provides prepared kernels for the map, inverse,
