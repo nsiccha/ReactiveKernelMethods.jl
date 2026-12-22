@@ -9,11 +9,9 @@ struct _PathDependentRead <: Exception
     quantity::Symbol
     join::_ValidityJoin
     supply::Bool               # raised while choosing between two producers
-    certain::Bool              # every path from the join to the read performs it
+    direct::Bool               # raised by an instruction of the block that catches it, not inside one
 end
 _PathDependentRead(quantity, join, supply=false) = _PathDependentRead(quantity, join, supply, true)
-# The same read, seen from outside a region that does not always run.
-_sometimes(err::_PathDependentRead) = _PathDependentRead(err.quantity, err.join, err.supply, false)
 
 # A pure field can be recomputed across an otherwise unresolved loop join
 # only if every valid copy must have come from its recipe.
@@ -24,11 +22,10 @@ struct _Resolution
     joint_only::Set{Symbol}    # fields whose second producer cannot be scheduled
     nested::Set{Symbol}        # values to read inside the branch that sets them
     # Pure fields to compute again at a read that not every path performs, in
-    # place of a copy of what follows. Empty unless the schedule asks for it.
-    repeatable::Set{Symbol}
+    # place of a copy of what follows. `nothing` schedules with copies alone:
+    # no field is computed again there, and no quantity is computed earlier.
+    repeatable::Union{Nothing,Set{Symbol}}
 end
-_Resolution(graph, recomputable, cache_flags, joint_only, nested) =
-    _Resolution(graph, recomputable, cache_flags, joint_only, nested, Set{Symbol}())
 
 # The facts on one group of paths to a point, with the values its Boolean
 # locals have there. A method that leaves a loop or a method early sets such a
@@ -140,11 +137,7 @@ function _demand!(s, name)
         # authoritative. Demand dependencies only on the stale arm.
         stale = _Schedule(s.resolution, _Facts(s.valid, nothing))
         stale.valid[i] = false
-        try
-            _demand!(stale, name)
-        catch err
-            err isa _PathDependentRead ? throw(_sometimes(err)) : rethrow()
-        end
+        _demand!(stale, name)
         push!(s.code, ResolvedIf(flag, ResolvedSequence(),
             ResolvedSequence(stale.code), ()))
         s.valid .= _join_facts(s.valid, stale.valid, _ValidityJoin("cached read of $name"))
@@ -325,10 +318,18 @@ function _schedule!(s, x::Choose, join)
         _set_facts!(s, _facts(arm))
         return
     end
-    yes = _schedule_block(s.resolution, _given(s, x.condition, true), x.yes, join.site * "/yes", true)
-    no = _schedule_block(s.resolution, _given(s, x.condition, false), x.no, join.site * "/no", true)
+    yes = _schedule_block(s.resolution, _given(s, x.condition, true), x.yes, join.site * "/yes")
+    no = _schedule_block(s.resolution, _given(s, x.condition, false), x.no, join.site * "/no")
+    # What both arms compute last is computed once, after the branch.
+    after = ResolvedInstruction[]
+    while !isempty(yes.code) && !isempty(no.code) && last(yes.code) isa ResolvedCompute &&
+            last(yes.code) === last(no.code)
+        pushfirst!(after, pop!(yes.code))
+        pop!(no.code)
+    end
     push!(s.code, ResolvedIf(x.condition, ResolvedSequence(yes.code), ResolvedSequence(no.code), ()))
     _set_facts!(s, _join_paths(yes, no, join))
+    append!(s.code, after)
 end
 
 # Widen just the facts that differ at the loop head. Facts that are overwritten
@@ -341,7 +342,7 @@ function _repeat_iteration(g, head, x, site)
         _publish_validity!(entry.valid, g.graph, index)
         _each_case(c -> _publish_validity!(c.valid, g.graph, index), entry)
     end
-    body = _schedule_block(g, entry, x.body, site * "/body", true)
+    body = _schedule_block(g, entry, x.body, site * "/body")
     if x.index !== nothing
         prefix = ResolvedInstruction[]
         _write_cache_flags!(prefix, g, (x.index,))
@@ -376,11 +377,11 @@ end
 function _schedule!(s, x::_SplitRepeat, join)
     loop = x.loop
     _demand!(s, loop.count)
-    empty = _schedule_block(s.resolution, _facts(s), x.empty, join.site * "/empty", true)
+    empty = _schedule_block(s.resolution, _facts(s), x.empty, join.site * "/empty")
     first = _repeat_iteration(s.resolution, _facts(s), loop, join.site * "/first")
     rest = _ValidityJoin(join.site * "/rest")
     body, exit = _repeat_steady(s.resolution, _facts(first), loop, rest)
-    finish = _schedule_block(s.resolution, exit, x.finish, join.site * "/finish", true)
+    finish = _schedule_block(s.resolution, exit, x.finish, join.site * "/finish")
     push!(s.code, ResolvedPeelRepeat(loop.count, loop.index, ResolvedSequence(first.code),
         body, (), ResolvedSequence(empty.code), ResolvedSequence(finish.code), ()))
     _set_facts!(s, _join_paths(empty, finish, join))
@@ -402,7 +403,7 @@ function _schedule!(s, x::While, join)
             _schedule_block(s.resolution, head, x.test, join.site * "/test")
         end
         _demand!(test, x.condition)
-        body = _schedule_block(s.resolution, _given(test, x.condition, true), x.body, join.site * "/body", true)
+        body = _schedule_block(s.resolution, _given(test, x.condition, true), x.body, join.site * "/body")
         wider = _widen(head, body, join)
         if _same_facts(wider, head)
             push!(s.code, ResolvedWhile(ResolvedSequence(test.code), x.condition,
@@ -430,41 +431,135 @@ _control_name(x) = string(nameof(typeof(x)))
 _control_name(::_SplitRepeat) = "Repeat"
 _control_name(::_ResidualWhile) = "While (remaining iterations)"
 
-# Whether `x` can write `name` or a quantity that `name` is computed from.
-function _disturbs(graph, x, name)
-    written = Int[]
-    _each_write(n -> push!(written, graph.index[n]), x)
-    _each_copy((d, n) -> push!(written, graph.index[d]), x)
-    i = graph.index[name]
-    i in written || i in _dependent_indices(graph, written)
-end
 _each_write(f, x::_SplitRepeat) = foreach(i -> _each_write(f, i), (x.loop, x.empty, x.finish))
-_each_copy(f, x::_SplitRepeat) = foreach(i -> _each_copy(f, i), (x.loop, x.empty, x.finish))
 _each_write(f, x::_ResidualWhile) = _each_write(f, x.loop)
-_each_copy(f, x::_ResidualWhile) = _each_copy(f, x.loop)
 
-# A quantity is current on some paths out of `xs[at]` only, and every path
-# from there reads it before anything it is computed from changes. Compute it
-# where no path gains a computation and nothing has to be copied: once before
-# `xs[at]` if that instruction leaves its inputs alone, else at the end of each
-# path that lacks it. In the terms of lazy code motion the read is anticipated
-# on every path out of the join, so the insertion is safe. The first place is
-# the earliest and merges the two computations into one call site. The second
-# is the latest. Returns whether a place was found.
-function _compute_earlier!(xs, at, pc, graph, name)
-    origin = xs[at]
+# The instructions in `x` whose effect depends on whether a quantity is current.
+_each_observer(f, x::Union{CopyFields,Supply}) = f(x)
+_each_observer(f, x::Sequence) = foreach(i -> _each_observer(f, i), x.instructions)
+_each_observer(f, x::Choose) = (_each_observer(f, x.yes); _each_observer(f, x.no))
+_each_observer(f, x::Repeat) = _each_observer(f, x.body)
+_each_observer(f, x::While) = (isnothing(x.test) || _each_observer(f, x.test); _each_observer(f, x.body))
+_each_observer(f, x::_SplitRepeat) = foreach(i -> _each_observer(f, i), (x.loop, x.empty, x.finish))
+_each_observer(f, x::_ResidualWhile) = _each_observer(f, x.loop)
+_each_observer(f, ::MethodInstruction) = nothing
+
+# `name` and every quantity it is computed from.
+function _inputs(graph, name)
+    found, pending = Set{Symbol}(), [name]
+    while !isempty(pending)
+        n = pop!(pending)
+        n in found && continue
+        push!(found, n)
+        append!(pending, graph.quantities[graph.index[n]].dependencies)
+    end
+    found
+end
+
+# Whether an instruction in `x` writes one of `watched`, or acts differently
+# once one of them is current: a copy of fields leaves a field that is not
+# current to its equation, and a second producer supplies only what is not.
+function _stops(graph, x, watched)
+    found = false
+    _each_write(n -> found |= n in watched, x)
+    _each_observer(x) do o
+        found |= o isa Supply ? o.joint in watched :
+            any(((d, n),) -> d in watched || (n in watched && !_is_local(graph, d)), zip(o.destinations, o.sources))
+    end
+    found
+end
+
+# What happens first to `name` on the paths through `x`. `:reads`: every path
+# reads it before anything else. `:stops`: on some path an instruction first
+# writes one of `watched` (the quantity and all it is computed from) or acts on
+# whether one of them is current. `:passes`: neither. A read of a quantity
+# computed from `name` does not count: it reads `name` only if it is not current.
+_first_use(graph, x::Materialize, name, watched) = x.quantity === name ? :reads : :passes
+_first_use(graph, x::MethodInstruction, name, watched) =
+    _reads_first(graph, x, name) ? :reads : _stops(graph, x, watched) ? :stops : :passes
+_reads_first(graph, x::Assign, name) = x.source === name
+_reads_first(graph, x::Publish, name) = name in x.sources
+_reads_first(graph, x::Transition, name) = name in x.inputs
+_reads_first(graph, x::CopyFields, name) =
+    any(((d, n),) -> n === name && _is_local(graph, d), zip(x.destinations, x.sources))
+_reads_first(graph, x::Union{SetValue,Supply}, name) = false
+function _first_use(graph, x::Sequence, name, watched)
+    for i in x.instructions
+        use = _first_use(graph, i, name, watched)
+        use === :passes || return use
+    end
+    :passes
+end
+_either_use(a, b) = a === :stops || b === :stops ? :stops : a === :reads && b === :reads ? :reads : :passes
+function _first_use(graph, x::Choose, name, watched)
+    x.condition === name && return :reads
+    _either_use(_first_use(graph, x.yes, name, watched), _first_use(graph, x.no, name, watched))
+end
+# A loop's test and the read of its condition: on entry and after every body.
+function _head_use(graph, x::While, name, watched)
+    use = isnothing(x.test) ? :passes : _first_use(graph, x.test, name, watched)
+    use === :passes && x.condition === name ? :reads : use
+end
+function _first_use(graph, x::While, name, watched)
+    use = _head_use(graph, x, name, watched)
+    use === :passes || return use
+    _first_use(graph, x.body, name, watched) === :stops ? :stops : :passes
+end
+function _first_use(graph, x::Repeat, name, watched)
+    x.count === name && return :reads
+    !isnothing(x.index) && x.index in watched && return :stops
+    _first_use(graph, x.body, name, watched) === :stops ? :stops : :passes
+end
+function _first_use(graph, x::_SplitRepeat, name, watched)
+    loop = x.loop
+    loop.count === name && return :reads
+    !isnothing(loop.index) && loop.index in watched && return :stops
+    body = _first_use(graph, loop.body, name, watched)
+    _either_use(_first_use(graph, x.empty, name, watched),
+        body === :passes ? _first_use(graph, x.finish, name, watched) : body)
+end
+_first_use(graph, x::_ResidualWhile, name, watched) = _first_use(graph, x.loop, name, watched)
+
+# A quantity is current on some paths out of `xs[at]` only. If every path from
+# there reads it before an instruction writes what it is computed from or acts
+# on whether it is current, compute it where no path gains a computation and
+# nothing has to be copied: once before `xs[at]` if that instruction leaves it
+# alone, else at the end of each path that lacks it. In the terms of lazy code
+# motion the quantity is anticipated at the join, so the insertion is safe.
+# The first place is the earliest and merges the two computations into one
+# call site. The second is the latest. Only this block is examined: a read
+# that follows the block does not count. Returns whether a place was found.
+#
+# The read that raised the question counts too, if `xs[pc]` made it itself
+# (`direct`) and not an instruction inside it: then every path performs it,
+# as the first thing `xs[pc]` does after a loop's test. It may be a read of a
+# quantity computed from `name`, which the text alone does not show to read
+# `name`.
+function _compute_earlier!(xs, at, pc, direct, graph, name)
     isnothing(graph.quantities[graph.index[name]].kernel) && return false
-    # A copied field takes the fact of its original, after its inputs were written.
-    _disturbs(graph, Sequence(xs[at+1:pc-1]), name) && return false
-    read = Materialize(name)
-    if !_disturbs(graph, origin, name)
+    origin, read = xs[at], Materialize(name)
+    watched = _inputs(graph, name)
+    use(x) = _first_use(graph, x, name, watched)
+    test(x) = x isa _ResidualWhile ? test(x.loop) : x isa While && !isnothing(x.test) ? x.test : Sequence()
+    after = use(Sequence(xs[at+1:end]))
+    after === :reads || !direct || pc == at ||
+        _stops(graph, Sequence(xs[at+1:pc-1]..., test(xs[pc])), watched) || (after = :reads)
+    if origin isa While
+        # The paths differ at the head of the loop: on entry, and after a body.
+        # From there a path leaves the loop, or runs the body and is at the
+        # head again.
+        head = _head_use(graph, origin, name, watched)
+        head === :passes && direct && pc == at && (head = :reads)
+        head === :reads || (head === :passes && after === :reads && use(origin.body) !== :stops) || return false
+        _stops(graph, origin.body, watched) &&
+            (xs[at] = While(origin.condition, Sequence(origin.body, read), origin.test))
+        insert!(xs, at, read)
+    elseif after !== :reads
+        return false
+    elseif !_stops(graph, origin, watched)
         insert!(xs, at, read)
     elseif origin isa Choose
         xs[at] = Choose(origin.condition, Sequence(origin.yes, read), Sequence(origin.no, read))
-    elseif origin isa While && pc == at
-        # Read by the loop's test, which runs on entry and after every body.
-        xs[at] = While(origin.condition, Sequence(origin.body, read), origin.test)
-        insert!(xs, at, read)
     else
         return false
     end
@@ -478,9 +573,8 @@ end
 # instruction into both arms, or peel a While: without a run-time flag only a
 # copy can tell the paths apart, and a flag at each read was measured to give
 # more call sites than the copies. Replay is purely symbolic: no binding has
-# been called. `sometimes` says that this block does not run on every path
-# through the instruction that holds it.
-function _schedule_block(resolution, facts::_Facts, instruction, site, sometimes=false)
+# been called.
+function _schedule_block(resolution, facts::_Facts, instruction, site)
     xs = _flatten_sequence!(MethodInstruction[], instruction)
     s = _Schedule(resolution, facts)
     checkpoints = IdDict{_ValidityJoin,_JoinCheckpoint}()
@@ -498,11 +592,13 @@ function _schedule_block(resolution, facts::_Facts, instruction, site, sometimes
             pc += 1
         catch err
             err isa _PathDependentRead || rethrow()
-            haskey(checkpoints, err.join) || (sometimes ? throw(_sometimes(err)) : rethrow())
+            haskey(checkpoints, err.join) || throw(_PathDependentRead(err.quantity, err.join, err.supply, false))
             mark = checkpoints[err.join]
             origin = xs[mark.pc]
-            if err.certain && !err.supply && _compute_earlier!(xs, mark.pc, pc, resolution.graph, err.quantity)
-            elseif !err.supply && err.quantity in resolution.repeatable
+            repeatable = resolution.repeatable
+            if !isnothing(repeatable) && !err.supply &&
+                    _compute_earlier!(xs, mark.pc, pc, err.direct, resolution.graph, err.quantity)
+            elseif !isnothing(repeatable) && !err.supply && err.quantity in repeatable
                 push!(resolution.recomputable, err.quantity)
             elseif origin isa Choose
                 tail = xs[mark.pc+1:pc]
@@ -535,19 +631,27 @@ function _schedule_block(resolution, facts::_Facts, instruction, site, sometimes
 end
 
 # Whether every current value of `name` comes from its equation. A copy from a
-# field with the same equation, over sources copied with it, does too.
+# field with the same equation does too, if the same instruction copies what
+# the equation reads: then the copied value is the one the equation gives.
 function _follows_equation(graph, invocation, supplied, name)
     pending, seen = [name], Set{Symbol}()
-    equation(n) = graph.quantities[graph.index[n]].kernel
-    copies, written = Pair{Symbol,Symbol}[], Set{Symbol}()
-    _each_copy((d, n) -> push!(copies, d => n), invocation)
+    quantity(n) = graph.quantities[graph.index[n]]
+    copies, written = CopyFields[], Set{Symbol}()
+    _each_observer(x -> x isa CopyFields && push!(copies, x), invocation)
     _each_write(n -> push!(written, n), invocation)
     while !isempty(pending)
         n = pop!(pending)
         n in seen && continue
         push!(seen, n)
-        (n in supplied || n in written || equation(n) !== equation(name)) && return false
-        append!(pending, (from for (d, from) in copies if d === n))
+        (n in supplied || n in written) && return false
+        for copy in copies, (d, from) in zip(copy.destinations, copy.sources)
+            d === n || continue
+            quantity(from).kernel === quantity(n).kernel || return false
+            pairs = zip(copy.destinations, copy.sources)
+            all(((a, b),) -> a === b || (a, b) in pairs, zip(quantity(n).dependencies, quantity(from).dependencies)) ||
+                return false
+            push!(pending, from)
+        end
     end
     true
 end
@@ -571,49 +675,61 @@ function _resolve_cached_invocation(resolution, invocation, facts, supplied)
     schedule, Tuple(last.(flags))
 end
 
-function _resolve_invocation(graph, invocation, facts, supplied, cache_mode, nested=Set{Symbol}(), repeat=false)
-    repeatable = Set{Symbol}()
-    if repeat
-        for q in graph.quantities
-            q.kernel isa PureKernel && _follows_equation(graph, invocation, supplied, q.name) && push!(repeatable, q.name)
-        end
-    end
-    resolution = _Resolution(graph, Set{Symbol}(), nothing, Set{Symbol}(), nested, repeatable)
+# The schedule without run-time flags, or the read that it cannot place.
+function _resolve_static(resolution, invocation, facts, supplied)
+    graph = resolution.graph
     while true
         try
-            schedule = _schedule_block(resolution, facts, invocation, "method")
-            return schedule, ()
+            return _schedule_block(resolution, facts, invocation, "method")
         catch err
             err isa _PathDependentRead || rethrow()
             n = err.quantity
-            if err.supply
-                push!(resolution.joint_only, n)
-                continue
-            end
             # Try the ordinary exact schedule first. A remaining loop join can
             # still materialize pure arithmetic on demand. Each dependency goes
             # through the same validity check, preserving opaque call counts.
-            if n ∉ resolution.recomputable && graph.quantities[graph.index[n]].kernel isa PureKernel &&
+            if err.supply
+                push!(resolution.joint_only, n)
+            elseif n ∉ resolution.recomputable && graph.quantities[graph.index[n]].kernel isa PureKernel &&
                     _follows_equation(graph, invocation, supplied, n)
                 push!(resolution.recomputable, n)
-            elseif cache_mode === :auto && !isnothing(graph.quantities[graph.index[n]].kernel)
-                try
-                    return _resolve_cached_invocation(resolution, invocation, facts, supplied)
-                catch remaining
-                    remaining isa _PathDependentRead || rethrow()
-                    throw(ArgumentError("validity of $(remaining.quantity) depends on the incoming path at $(remaining.join.site)"))
-                end
             else
-                throw(ArgumentError("validity of $n depends on the incoming path at $(err.join.site)"))
+                return err
             end
         end
     end
 end
 
+function _resolve_invocation(graph, invocation, facts, supplied, cache_mode, nested=Set{Symbol}())
+    # The pure fields that may be computed again where they are current: those
+    # whose value is always the one their equation gives.
+    repeatable = Set{Symbol}(q.name for q in graph.quantities
+        if q.kernel isa PureKernel && _follows_equation(graph, invocation, supplied, q.name))
+    resolution = _Resolution(graph, Set{Symbol}(), nothing, Set{Symbol}(), nested, repeatable)
+    found = _resolve_static(resolution, invocation, facts, supplied)
+    if found isa _PathDependentRead
+        # A join inside a branch whose condition is known is out of reach of
+        # the block that reads after it, and the rules that avoid copies can
+        # leave a read there that copies alone would not. Schedule with copies
+        # alone before giving up: no method is refused that they can schedule.
+        resolution = _Resolution(graph, Set{Symbol}(), nothing, Set{Symbol}(), nested, nothing)
+        found = _resolve_static(resolution, invocation, facts, supplied)
+    end
+    found isa _PathDependentRead || return found, ()
+    if cache_mode === :auto && !isnothing(graph.quantities[graph.index[found.quantity]].kernel)
+        try
+            return _resolve_cached_invocation(resolution, invocation, facts, supplied)
+        catch remaining
+            remaining isa _PathDependentRead || rethrow()
+            throw(ArgumentError("validity of $(remaining.quantity) depends on the incoming path at $(remaining.join.site)"))
+        end
+    end
+    throw(ArgumentError("validity of $(found.quantity) depends on the incoming path at $(found.join.site)"))
+end
+
 # The storage graph and body of a schedule, with a placeholder for each value
 # that a branch or loop carries before the value exists.
-function _resolve_storage(graph, invocation, facts, valid, outputs, cache_mode, arrays, nested=Set{Symbol}(), repeat=false)
-    schedule, flags = _resolve_invocation(graph, invocation, facts, Set(valid), cache_mode, nested, repeat)
+function _resolve_storage(graph, invocation, facts, valid, outputs, cache_mode, arrays, nested=Set{Symbol}())
+    schedule, flags = _resolve_invocation(graph, invocation, facts, Set(valid), cache_mode, nested)
     body = ResolvedSequence(schedule.code)
     storage = _resolved_storage_graph(ResolvedMethod(graph, valid, outputs, body, flags))
     fixed = Symbol[]
@@ -710,7 +826,17 @@ Schedule one invocation for the ordered tuple of exact stored entry values
 assigned before its first read can be listed in `locals`. Every other source
 requires an entry value. A supplied derived value is authoritative until invalidated. No
 kernel runs during resolution. Pass the corresponding values to
-[`run_resolved`](@ref). A loop that cannot be scheduled statically raises an
+[`run_resolved`](@ref).
+
+On every path the program calls each black-box kernel with the arguments, and
+as often, as [`run!`](@ref) does on the method. The order of the calls can
+differ: a quantity that every path reads is computed before the branch or loop
+after which only some paths have it, or at the end of the paths that lack it.
+A pure field may be computed again where it is current, at a read that not
+every path performs; its value is the same. The alternative to both is a copy
+of what follows the branch.
+
+A loop that cannot be scheduled statically raises an
 `ArgumentError` naming the demand and the loop in the default `:static` mode.
 With `cache_mode=:auto`, try the same static schedule first, then carry
 selective runtime cache checks for unresolved derived reads. Supplied and
@@ -723,13 +849,6 @@ for one takes the size of another array, so that emitted JAX accepts any size.
 """
 function resolve_method(method::MethodSpec; valid::Tuple{Vararg{Symbol}}, outputs::Tuple{Vararg{Symbol}}, locals=(), cache_mode=:static, arrays=())
     cache_mode in (:static, :auto) || throw(ArgumentError("cache_mode must be :static or :auto"))
-    _resolve_method(method, valid, outputs, locals, cache_mode, arrays, false)
-end
-
-# `repeat` lets a pure field be computed again at a read that not every path
-# performs, on the paths where it is current too. It is off: whether a schedule
-# may do that is the user's decision.
-function _resolve_method(method, valid, outputs, locals, cache_mode, arrays, repeat)
     graph = method.graph
     foreach(n -> _require_quantity(graph, n), valid)
     foreach(n -> _require_quantity(graph, n), outputs)
@@ -750,10 +869,10 @@ function _resolve_method(method, valid, outputs, locals, cache_mode, arrays, rep
     facts = _Facts(valid_at_entry, _leaves_early(method.body) || _copies_records(method.body) ?
         [_PathCase(Dict{Symbol,Bool}(), copy(valid_at_entry))] : nothing)
     invocation = Sequence(method.body, Materialize.(outputs)...)
-    found = _resolve_storage(graph, invocation, facts, valid, outputs, cache_mode, arrays, Set{Symbol}(), repeat)
+    found = _resolve_storage(graph, invocation, facts, valid, outputs, cache_mode, arrays)
     if isempty(found.flags)
         found = _nest_reads(found) do nested
-            _resolve_storage(graph, invocation, facts, valid, outputs, :static, arrays, nested, repeat)
+            _resolve_storage(graph, invocation, facts, valid, outputs, :static, arrays, nested)
         end
     end
     body = _resolve_liveness(found.storage, found.body, outputs)

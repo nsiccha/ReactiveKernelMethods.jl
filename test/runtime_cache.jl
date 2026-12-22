@@ -130,6 +130,10 @@ end
     end
 end
 
+# The calls of a run with their arguments, without their order: a scheduled
+# program makes the calls of the method in an order of its own.
+unordered(log) = sort!(map(repr, log))
+
 function compare(s, log; updates...)
     empty!(log)
     expected = run!(s; updates...)
@@ -137,15 +141,15 @@ function compare(s, log; updates...)
     args = values(merge(s.inputs, (; updates...)))
     empty!(log)
     @test R._sampler_result(s,run_resolved(s.program, args...)) == expected
-    @test log == calls
+    @test unordered(log) == unordered(calls)
     empty!(log)
     prepared = prepare_julia(s)
     @test isempty(log)
     @test transition!(prepared; updates...) == expected
-    @test log == calls
+    @test unordered(log) == unordered(calls)
     empty!(log)
     @test transition!(prepared; updates...) == expected
-    @test log == calls
+    @test unordered(log) == unordered(calls)
     expected, calls
 end
 
@@ -210,19 +214,19 @@ function differential(m, inputs, outputs, log; native=false)
     calls = copy(log)
     empty!(log)
     @test isequal(run_resolved(p, values(inputs)...), expected)
-    @test log == calls
+    @test unordered(log) == unordered(calls)
     if native
         prototypes = merge((a=0.0, b=0.0, go=true), inputs)
         empty!(log)
         ws = prepare_julia(p, prototypes)
         @test isempty(log)
         @test transition!(ws, map(_ -> nothing, outputs), nothing, values(inputs)...) == expected
-        @test log == calls
+        @test unordered(log) == unordered(calls)
     end
     p
 end
 
-@testset "cache overrides, nested loops, index writes and ordered calls" begin
+@testset "cache overrides, nested loops, index writes and calls" begin
     log = []
     traced(name, f) = BlackBoxKernel(name; native=NativeBinding((args...) -> begin
         push!(log, (name,args)); f(args...)
@@ -256,8 +260,17 @@ end
         joint_graph = MethodGraph([Quantity(:x),Quantity(:n),Quantity(:change),
             Quantity(:pair,(:x,),joint),
             Quantity(:go,(:n,),PureKernel(positive; have=(:n,),want=:result))])
-        joint_method = MethodSpec(joint_graph, While(:go, Sequence(
+        # Read first in every body and after the loop, the joint result needs
+        # no flag: it is computed before the loop, and where a body changes `x`.
+        ahead = MethodSpec(joint_graph, While(:go, Sequence(
             Materialize(:pair),Choose(:change,SetValue(:x,3.0),Sequence()),dec)))
+        @test isempty(resolve_method(ahead; valid=(:x,:n,:change), outputs=(:pair,), cache_mode=:auto).cache_flags)
+        for n in (0,1,4), change in (false,true)
+            differential(ahead,(; x=1.0,n,change),(:pair,),log)
+        end
+        # Read in one arm of the body only, it is current after some bodies.
+        joint_method = MethodSpec(joint_graph, While(:go, Sequence(
+            Choose(:change,SetValue(:x,3.0),Materialize(:pair)),dec)))
         prototypes = (x=1.0,n=4,change=false,pair=(0.0,zeros(2)),go=false)
         pair_program = resolve_method(joint_method; valid=(:x,:n,:change), outputs=(:pair,), cache_mode=:auto)
         @test !isempty(pair_program.cache_flags)

@@ -12,8 +12,13 @@ function traced(log, name, f)
     end)
 end
 
+# The calls of a run with their arguments, without their order.
+unordered_calls(log) = sort!(map(repr, log))
+
 # Construct the exact signature in one publication, including a valid child
-# whose parent is invalid. Compare call order and arguments as well as values.
+# whose parent is invalid. A scheduled program makes the calls of the method
+# with the same arguments, in an order of its own: compare values, and the
+# calls as a collection.
 function differential(m, inputs, outputs, log)
     names, args = keys(inputs), values(inputs)
     empty!(log)
@@ -26,24 +31,28 @@ function differential(m, inputs, outputs, log)
     trace = copy(log)
     empty!(log)
     @test isequal(run_resolved(program, args...), expected)
-    @test isequal(log, trace)
+    @test unordered_calls(log) == unordered_calls(trace)
     program
 end
 
-@testset "ordered reads, entry overrides and guarded effects" begin
+@testset "reads on every path, entry overrides and guarded effects" begin
     log = []
     g = MethodGraph([Quantity(:x), Quantity(:guard), Quantity(:guard2), Quantity(:draw),
         Quantity(:a, (:x,), traced(log, :a, x -> x + 1)),
         Quantity(:b, (:a,), traced(log, :b, x -> 2x)),
         Quantity(:root, (:x,), traced(log, :sqrt, sqrt)),
-        Quantity(:memo, (), traced(log, :memo, () -> length(log)))])
-    take = traced(log, :draw, () -> length(log))
-    for first in (false, true), last in (false, true)
-        inputs = (b=99, x=-1, guard=first, draw=0, guard2=last)
+        Quantity(:memo, (), traced(log, :memo, () -> 7))])
+    take = traced(log, :draw, () -> 3)
+    for early in (false, true), late in (false, true)
+        inputs = (b=99, x=-1, guard=early, draw=0, guard2=late)
         m = MethodSpec(g, Sequence(Choose(:guard, Materialize(:memo), Sequence()),
             Transition(:draw, take, ()), Choose(:guard2, Materialize(:memo), Sequence())))
-        differential(m, inputs, (:draw, :memo, :b, :a, :b), log)
-        @test [n for (n, _) in log][1:2] == (first ? [:memo, :draw] : [:draw, :memo])
+        p = differential(m, inputs, (:draw, :memo, :b, :a, :b), log)
+        @test count(==(:memo), first.(log)) == 1 && count(==(:draw), first.(log)) == 1
+        # The outputs read `memo` on every path. It is computed once, ahead of
+        # the branches, and neither branch nor a copy of the draw remains.
+        @test !any(i -> i isa R.ResolvedIf, p.body.instructions)
+        @test [s.kernel for s in resolved_kernel_sites(p)] == [:memo, :draw, :a]
     end
     m = MethodSpec(g, Sequence(Choose(:guard, Materialize(:root), Sequence()),
         Choose(:guard2, Materialize(:root), Sequence())))
@@ -162,6 +171,91 @@ end
             continue
         end
         @test result == 91
+    end
+end
+
+@testset "a quantity that every path reads is computed once, ahead of the branches" begin
+    # Each of `k` branches computes one term of a sum on one arm only, and the
+    # sum is read after them. Every path computes every term, so each has one
+    # place in the program. A copy of all that follows in both arms of every
+    # branch held 5, 14, 34, 78, 174, 382 instructions for `k` up to 6.
+    for k in 1:12
+        log = []
+        conditions, terms = [Symbol(:c, j) for j in 1:k], [Symbol(:a, j) for j in 1:k]
+        g = MethodGraph([Quantity(:x), Quantity.(conditions)...,
+            (Quantity(a, (:x,), traced(log, a, x -> x + j)) for (j, a) in enumerate(terms))...,
+            Quantity(:b, terms, traced(log, :sum, +))])
+        m = MethodSpec(g, Sequence((Choose(c, Materialize(a), Sequence()) for (c, a) in zip(conditions, terms))...,
+            Materialize(:b)))
+        local program
+        for bits in (k <= 6 ? (0:2^k-1) : (0, 2^k - 1, 0x555 % 2^k))
+            taken = [isodd(bits >> (j - 1)) for j in 1:k]
+            program = differential(m, (; x=1, zip(conditions, taken)...), (:b,), log)
+            @test length(log) == k + 1
+        end
+        instructions = Ref(0)
+        R._each_instruction(_ -> instructions[] += 1, program.body)
+        @test instructions[] == k + 1
+        @test length(resolved_kernel_sites(program)) == k + 1
+    end
+end
+
+@testset "a copy of fields sees which fields are current" begin
+    # Every path reads `t` at the end, and computing `t` computes `a`. Ahead
+    # of the copy, on the path that lacks them, `a` would be current there and
+    # copied to `a2`, which the method leaves to its own equation on that path.
+    log = []
+    plus = traced(log, :a, x -> x + 1)
+    g = MethodGraph([Quantity(:x), Quantity(:x2), Quantity(:c), Quantity(:a, (:x,), plus),
+        Quantity(:a2, (:x2,), plus), Quantity(:t, (:a,), traced(log, :t, a -> 2a))])
+    m = MethodSpec(g, Sequence(Choose(:c, Sequence(), Materialize(:t)), R.CopyFields((:a2,), (:a,)), Materialize(:t)))
+    for c in (false, true)
+        differential(m, (x=1, x2=10, c=c), (:a2, :t), log)
+    end
+end
+
+@testset "a pure field is computed again in place of a copy of the loop" begin
+    log = []
+    pure = PureKernel(double_value; have=(:x,), want=:result)
+    graph = MethodGraph([Quantity(:x), Quantity(:n), Quantity(:v, (:x,), pure),
+        Quantity(:go, (:n,), traced(log, :positive, n -> n > 0))])
+    loop = While(:go, Sequence(Materialize(:v), Transition(:x, traced(log, :step, (x, v) -> x + v), (:x, :v)),
+        Transition(:n, traced(log, :decrement, n -> n - 1), (:n,))))
+    m = MethodSpec(graph, Sequence(Materialize(:v), loop))
+    for n in (0, 1, 3)
+        program = differential(m, (x=1, n=n), (:x,), log)
+        # `v` is current on entry and not after a body, and nothing reads it
+        # after the loop. The body computes it; the loop and its step stand once.
+        @test count(s -> s.kernel === :step, resolved_kernel_sites(program)) == 1
+        @test count(i -> i isa R.ResolvedWhile, program.body.instructions) == 1
+    end
+end
+
+@testset "a field copied without what its equation reads keeps the copied value" begin
+    # `p2` takes the value of `p`, computed from `x`, while its own equation
+    # reads `x2`. Whether `p` is current depends on a join that no copy of the
+    # program can split, and computing `p2` again there would give another value.
+    log = []
+    pure = PureKernel(double_value; have=(:x,), want=:result)
+    graph = MethodGraph([Quantity(:x), Quantity(:x2), Quantity(:s), Quantity(:n),
+        Quantity(:p, (:x,), pure), Quantity(:p2, (:x2,), pure)])
+    loops = Repeat(:n, Repeat(:n, Materialize(:p)))
+    inputs(n) = (x=1, x2=10, s=0, n=n)
+    alone = MethodSpec(graph, Sequence(loops, R.CopyFields((:p2,), (:p,)), Assign(:s, :p2)))
+    @test_throws ArgumentError resolve_method(alone; valid=keys(inputs(0)), outputs=(:s,))
+    flagged = resolve_method(alone; valid=keys(inputs(0)), outputs=(:s,), cache_mode=:auto)
+    @test !isempty(flagged.cache_flags)
+    for n in (0, 1, 2)
+        state = MethodState(graph, Any[nothing for _ in graph.quantities], falses(length(graph.quantities)))
+        assign!(state, keys(inputs(n)), values(inputs(n)))
+        run!(state, alone)
+        @test read!(state, :s) == (n == 0 ? 20 : 2)
+        @test run_resolved(flagged, values(inputs(n))...) == (read!(state, :s),)
+    end
+    # Copied with what its equation reads, the copy is the value of the equation.
+    whole = MethodSpec(graph, Sequence(loops, R.CopyFields((:x2, :p2), (:x, :p)), Assign(:s, :p2)))
+    for n in (0, 1, 2)
+        differential(whole, inputs(n), (:s,), log)
     end
 end
 
