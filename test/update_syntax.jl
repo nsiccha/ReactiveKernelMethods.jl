@@ -1,6 +1,7 @@
 # Ordinary Julia in updates, and records in states. Every case states its
 # expected value, and runs on the interpreter, as native Julia and under JAX.
 using Test, ReactiveKernelMethods, LinearAlgebra
+import ReactiveKernels
 
 module UpdateSyntax
 using ReactiveKernelMethods: @kernel
@@ -272,6 +273,67 @@ end
     end
 end
 
+# ---- states inside a state ------------------------------------------------
+# A state written once (`tally`) is held under a name. Its own fields are the
+# holder's `<name>_<field>`; an input given where it is held names a quantity
+# of the holder. Its updates are called on it, and its fields are read with a dot.
+@kernel tally(n, total; scale=2.0) = begin
+    mean = total / n
+    fit!(x) = begin
+        n += 1
+        total += scale * x
+    end
+    empty!() = begin
+        n = zero(n)
+        total = zero(total)
+    end
+    refit!(x) = begin
+        empty!()
+        fit!(x)
+    end
+end
+# A free update takes a held state as a record.
+@kernel bump!(t, x) = begin
+    t.total += x
+end
+@kernel two_tallies(count, amount, x) = begin
+    whole = tally()
+    large = tally(count, amount; scale=x)
+    spread = whole.mean - large.mean
+    see!() = begin
+        fit!(whole, x)
+        if x > 1
+            fit!(large, whole.mean)
+        end
+    end
+    # `empty!` invalidates the mean that `refit!` was called with.
+    again!() = begin
+        refit!(whole, whole.mean)
+    end
+    raise!() = begin
+        bump!(whole, x)
+    end
+end
+@kernel holder(x) = begin
+    inside = tally()
+    take!() = begin
+        fit!(inside, x)
+    end
+end
+@kernel holder_of_holder(x) = begin
+    held = holder(x)
+    deep!() = begin
+        take!(held)
+        take!(held)
+    end
+end
+@kernel wrong_update(x) = begin
+    held = tally()
+    go!() = begin
+        forget!(held, x)
+    end
+end
+
 # ---- refused, with the supported way to write it -------------------------
 @kernel endless(a) = begin
     start!(d) = begin
@@ -332,6 +394,9 @@ _python(x::AbstractFloat) = "np.float64($(repr(Float64(x))))"
 _python(x::AbstractVector) = "np.array([$(join(map(_python, x), ","))])"
 _python(x::AbstractMatrix) = "np.array([$(join(map(_python, eachrow(x)), ","))])"
 _python(x::NamedTuple) = "($(join(map(_python, values(x)), ","))$(isempty(x) ? "" : ","))"
+# Emitted JAX returns a tuple of outputs, with a record as a dictionary.
+_python_output(x) = _python(x)
+_python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k, v) in pairs(x)), ", "))}"
 
 @testset "Updates and states take ordinary Julia" begin
     S, P = UpdateSyntax, UpdateSyntaxPlain
@@ -347,6 +412,7 @@ _python(x::NamedTuple) = "($(join(map(_python, values(x)), ","))$(isempty(x) ? "
     moved, stayed = P.hmc(q, p, 0.5, h, 3), (q, p, P.energy(q, p), false)
     mid = P.midpoint(q, p, h, 4)
     record = (; n=2.0, mu=1.0, var=0.5)
+    tallies = (; count=1.0, amount=4.0, whole_n=1.0, whole_total=2.0)
     updated = (; n=3.0, mu=1.0 + 2.0 / 3.0, var=0.5 + (4.0 - 0.5) / 3.0)
     xs = [0.5, -1.25, 2.0, 0.125, 3.0, -0.75, 1.5, 0.25]
     bank = (; a=0.75, x=xs, v=q, depth=3, heights=4)
@@ -403,6 +469,17 @@ _python(x::NamedTuple) = "($(join(map(_python, values(x)), ","))$(isempty(x) ? "
         "bank_from_zero" => (owned(S.banked, :tree_from_zero!, bank, (:tree,)), (P.tree(xs, q),), 0),
         "bank_values" => (owned(S.banked, :backwards!, bank, (:folded, :weight)), P.backwards(0.75, q, 4), 0),
         "bank_field" => (owned(S.banked, :field!, bank, (:root_value, :root_moment)), Tuple(P.tree(xs, q)), 0),
+        "member_update" => (owned(S.two_tallies, :see!, (; tallies..., x=3.0),
+            (:whole_n, :whole_total, :count, :amount, :spread)), (2.0, 8.0, 2.0, 16.0, -4.0), 0),
+        "member_update_skipped" => (owned(S.two_tallies, :see!, (; tallies..., x=0.5),
+            (:whole_n, :whole_total, :count, :amount, :spread)), (2.0, 3.0, 1.0, 4.0, -2.5), 0),
+        "member_argument_held" => (owned(S.two_tallies, :again!, (; tallies..., x=3.0), (:whole_n, :whole_total)), (1.0, 4.0), 0),
+        "member_given_default" => (owned(S.two_tallies, :again!, (; tallies..., x=3.0, whole_scale=3.0),
+            (:whole_n, :whole_total)), (1.0, 6.0), 0),
+        "member_as_argument" => (owned(S.two_tallies, :raise!, (; tallies..., x=3.0), (:whole_n, :whole_total, :spread)),
+            (1.0, 5.0, 1.0), 0),
+        "member_of_member" => (owned(S.holder_of_holder, :deep!, (; x=3.0, held_inside_n=0.0, held_inside_total=1.0),
+            (:held_inside_n, :held_inside_total)), (2.0, 13.0), 0),
     ]
     @test calls[] == 0
     @testset "$name" for (name, (s, expected, n)) in cases
@@ -413,27 +490,36 @@ _python(x::NamedTuple) = "($(join(map(_python, values(x)), ","))$(isempty(x) ? "
         @test all(map(isapprox_record, values(transition!(native)), expected))
         @test calls[] == 2n
     end
+    # A state held inside a state is expanded before the method is scheduled,
+    # so the scheduled program holds its updates as ordinary instructions and
+    # one ReactiveKernels kernel runs them.
+    @testset "$name as one kernel" for (name, (s, expected, _)) in cases
+        startswith(name, "member_") || continue
+        kernel = ReactiveKernels.prepare(resolved_kernel(s); want=:result)
+        result = kernel((s.inputs[n] for n in s.program.inputs)...)
+        @test all(map(isapprox_record, result isa NamedTuple ? values(result) : (result,), expected))
+    end
     @test_throws r"start!.*(recursi|calls itself)" compile_state_transition(S.endless, :step!, (; a=1.0); outputs=(:a,))
     @test P.tree(xs, q).value != P.tree(reverse(xs), q).value
     @test_throws r"bank rows takes a named value" owned(S.banked, :unnamed!, bank, (:a,))
     @test_throws r"bank kept must hold values" compile_state_transition(S.banked_points, :keep!, (; phase..., n=2);
         bindings, hints, outputs=(:q,))
     @test_throws r"missing phase-point input p" free(S.hmc!, (; q, uniform=0.5, stepsize=h, n=3), (:q,))
+    @test_throws r"`held` has no update `forget!`" compile_state_transition(S.wrong_update, :go!,
+        (; x=1.0, held_n=1.0, held_total=1.0); outputs=(:held_n,))
+    @test_throws r"no value for its input n" compile_state_transition(S.holder, :take!, (; x=1.0, inside_total=1.0);
+        outputs=(:inside_total,))
 
     python = get(ENV, "RK_JAX_PYTHON", "")
     if isempty(python)
         @test_skip "set RK_JAX_PYTHON to run these updates under JAX"
     else
         mktempdir() do dir
-            # A record comes back from JAX as a dictionary, whose leaves are in the order of its keys.
-            flat(x::NamedTuple) = map(k -> x[k], Tuple(sort!(collect(keys(x)))))
-            flat(x) = (x,)
             open(joinpath(dir, "cases.py"), "w") do io
                 println(io, "import numpy as np\nCASES = (")
                 for (name, (s, expected, _)) in cases
                     write(joinpath(dir, "case_$name.py"), jax_source(s))
-                    leaves = Tuple(Iterators.flatten(map(flat, expected)))
-                    println(io, "    (\"$name\", ", _python(s.inputs), ", ", _python(NamedTuple{ntuple(i -> Symbol(i), length(leaves))}(leaves)), "),")
+                    println(io, "    (\"$name\", ", _python(s.inputs), ", (", map(x -> _python_output(x) * ", ", expected)..., ")),")
                 end
                 println(io, ")")
             end

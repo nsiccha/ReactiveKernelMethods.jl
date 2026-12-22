@@ -102,6 +102,10 @@ Base.@nospecializeinfer function _pure_kernel(@nospecialize(spec), @nospecialize
     end
     PureKernel(spec, prepared, have, want, types)
 end
+# A kernel whose `types` name its ports, in order.
+_typed_kernel(@nospecialize(spec), @nospecialize(want), @nospecialize(types::NamedTuple)) =
+    PureKernel(spec; have=keys(types), want, types)
+_typed_kernel(@nospecialize(spec), @nospecialize(want); types...) = _typed_kernel(spec, want, (; types...))
 _symbol_names(@nospecialize(names)) =
     names isa Tuple && all(n -> n isa Symbol, Any[names...]) ? _julia_names(names) : nothing
 invoke_kernel(k::PureKernel, args...) = k.prepared(args...)
@@ -130,6 +134,29 @@ struct MappedKernel{K<:PureKernel}
 end
 
 const _DenseCholesky = LinearAlgebra.Cholesky{T,Matrix{T}} where {T<:Union{Float32,Float64}}
+
+# Base's scalar functions that layout derivation and native emission take as
+# pure on numbers, whatever inference proves of them.
+const _SCALAR_FUNCTIONS = ( +, -, *, /, ^, ÷, %, &, |, !, <, <=, >, >=, ==, !=,
+    abs, abs2, sqrt, exp, expm1, log, log1p, min, max, clamp, zero, one, oftype,
+    sign, iszero, isone, isodd, iseven, isfinite, isnan, sin, cos, tanh, div, mod, ifelse )
+
+# The concrete result type of a pure call on scalars of types `ts`, `nothing`
+# for any other call, and whether the call is proven not to throw.
+function _pure_scalar(@nospecialize(f), ts)
+    T = Base.promote_op(f, ts...)
+    isconcretetype(T) || return nothing, false
+    effects = Base.infer_effects(f, Tuple{ts...})
+    pure = any(g -> g === f, _SCALAR_FUNCTIONS) ||
+        (Core.Compiler.is_effect_free(effects) && Core.Compiler.is_consistent(effects))
+    pure ? (T, Core.Compiler.is_nothrow(effects)) : (nothing, false)
+end
+
+# One name or several, as a tuple.
+_name_tuple(x) = x isa Symbol ? (x,) : Tuple(x)
+
+# The module an RK recipe's source names resolve in.
+_recipe_module(recipe) = hasproperty(recipe.op, :mod) ? recipe.op.mod : parentmodule(typeof(recipe.op))
 
 # RK retains a module-qualified call in a source closure. Resolve only a
 # direct qualified callee with exactly the declared positional operands.

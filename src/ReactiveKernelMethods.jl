@@ -26,6 +26,7 @@ export fixed_shared_method, fixed_state
 export fixed_dense_method, fixed_dense_prototype, fixed_dense_state
 export run_reader
 export SamplerTransition, metropolis_hastings, hamiltonian_monte_carlo, riemannian_hmc
+export random_stream, draws_from
 export prepare_julia, transition!, julia_expr, bind_julia_oracle
 export compile_state_transition
 export replica_exchange_pair, write_replica_exchange
@@ -83,6 +84,7 @@ include("adaptive_centering.jl")
 include("cdar_selection.jl")
 include("streaming.jl")
 include("reader.jl")
+include("adaptation.jl")
 include("window_adaptation.jl")
 include("fixed.jl")
 include("nuts_random.jl")
@@ -102,6 +104,7 @@ include("minibatch_svi.jl")
 include("field_kernels.jl")
 include("sampler_transition.jl")
 include("kernel_transition.jl")
+include("random_draws.jl")
 include("metropolis.jl")
 include("hamiltonian.jl")
 include("replica_exchange.jl")

@@ -9,6 +9,69 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.88
+
+- A state with its own updates can be held inside another state. In the
+  holder's equations `da = dual_averaging(; target=target_acceptance)` holds
+  one under a name, its updates call `fit!(da, acceptance_rate)`, and
+  `da.step` reads a field. An input given where the state is held names a
+  quantity of the holder. Every other input and field is the holder's
+  `<name>_<field>`, such as `da_log_step`. A held state can hold states, and
+  an update of the holder or a free update takes one as a record.
+- **Breaking:** in an update named with `!`, a call of a name ending in `!`
+  is an update call wherever it stands as a statement. Before, the last
+  statement was read as the returned value when Julia defines a function of
+  that name, such as `take!` or `empty!`. To return such a function's value,
+  write `return f!(x)`.
+- The warm-ups are put together from adaptation rules that are each written
+  once: dual averaging, Welford's covariance, Stan's windows and WarmupHMC's
+  halo recorder (`src/adaptation.jl`, `src/window_adaptation.jl`,
+  `leaf_recorder` in `src/warmuphmc.jl`). The constructors, keywords,
+  prototype names and outputs of `fixed_dense_method` and `warmuphmc_method`
+  are unchanged. The temporaries that `warmuphmc_carried` lists beside them
+  have new names, and `window_stop` of the dense warm-up stays 0 until the
+  first slow window ends.
+- An update can draw its own random numbers. It takes a stream,
+  `rng = random_stream(key)`, and calls `rand(rng)`, `rand(rng, Bool)`,
+  `rand(rng, 1:n)`, `rand(rng, length(x))`, `randn(rng)`,
+  `randn(rng, length(x))` or `randexp(rng)`, in the body, in a loop, in a
+  branch or as the default of an argument. Each draw is one equation over
+  ReactiveKernels' counter-based draws, so compiled Julia, JAX and C++ compute
+  it from the same definition: uniform numbers, coins and indices with the same
+  bits, normal and exponential numbers to the last places. `random_stream` and
+  `draws_from` are new exports. The draws are 64-bit.
+- `hamiltonian_monte_carlo` and `metropolis_hastings` take `rng`, a stream.
+  The step then draws its momentum or noise and its uniform inside the method
+  and also returns `rng`, the stream after its draws.
+  `transition!(prepared, generator)` gives such a step one key per call. A
+  stream is refused for a dense inverse mass and for a `Float32` position.
+- Without `rng` both constructors are unchanged: the same inputs, outputs,
+  seeded draws and emitted programs. Their methods now show the draws,
+  `momentum = randn(rng, length(z.position)) ./ sqrt.(z.inverse_mass)` and
+  `uniform = rand(rng)`, as the defaults of the arguments a caller may supply.
+- An argument that an update stores first and reads nowhere else, as in
+  `z.momentum = momentum`, is no longer copied before the call.
+
+## 0.1.86
+
+- `jax_source(method::MethodSpec)` takes `float_type` and by default emits the
+  precision its kernels' types declare, as `jax_source(::QuorumMethod)` and
+  `jax_kernels` do. A `Float32` method was emitted as a `Float64` module that
+  turned on JAX's 64-bit mode for the whole process.
+- A `Float32` module with an integer cache placeholder no longer turns on
+  JAX's 64-bit mode. The integer takes the width JAX is set to.
+- Starting a `Float32` fit in a process without JAX's 64-bit mode no longer
+  warns that an `int64` or `float64` array was truncated. `warmuphmc_state`
+  and `quorum_thresholds` take JAX's default integer and float.
+- Native Julia methods again compute undotted array arithmetic such as
+  `q + dt * p` in one loop. ReactiveKernels 0.2 gives each of its steps a
+  buffer, which kept such an equation out of the emitted driver.
+- `WarmupHMCBundle` refuses an export whose `dtype` is neither `float32` nor
+  `float64`, as `ExportBundle` does.
+- `brm_centering_kernels` and `examples/brm_export.jl` no longer carry
+  branches for BayesianRegressionModels before 0.3.116. The package has
+  required 0.3.124 since 0.1.83.
+
 ## 0.1.85
 
 - The states and updates of a sampler can hold phase points and named tuples.

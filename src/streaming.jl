@@ -109,7 +109,7 @@ end
 
 function _stream_kernels(::Type{T}) where {T}
     vector, matrix = Vector{T}, Matrix{T}
-    kernel(spec, want, types) = PureKernel(spec; have=Tuple(keys(types)), want, types)
+    kernel = _typed_kernel
     record = kernel(_stream_draw, (:new_draws, :new_densities, :new_prefixes, :new_flags,
         :new_used, :new_count, :new_divergences, :new_moments, :new_sum),
         (draws=matrix, densities=vector, prefixes=vector, flags=Vector{Bool}, used=Int,

@@ -69,7 +69,7 @@ step-size state, so its windows end at its own transitions.
 - **Large arrays are written outside every branch.** Under `vmap` a branch's
   outputs are selected whole, so a halo row or a retained draw's column is
   recorded as pending inside its branch and stored once per evaluation at the
-  round's top level (`store_halo!`, `store_draw!`). Kernels compute whole
+  round's top level (`store!(halo)`, `store_draw!`). Kernels compute whole
   vectors: a loop over coordinates emits a JAX loop of `d` iterations, and
   every branch runs at every evaluation.
 - **The round's loops stay on the device.** The lane runner passes the

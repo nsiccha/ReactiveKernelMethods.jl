@@ -57,10 +57,72 @@ _block(xs) = Expr(:block, xs...)
 const _COPIES = (:copy!, :copy!!, :copyto!)
 _is_function_name(s, x) = x isa Symbol && x ∉ s.formals && isdefined(s.caller, x) && getglobal(s.caller, x) isa Union{Function,Type}
 
+# ---- Draws ---------------------------------------------------------------
+
+# `rand(rng)`, `randn(rng, length(x))` and `randexp(rng)` take a value from the
+# generator `rng` and advance it, so each is a call of an update on `rng`. The
+# pass gives the call the name of that update. What the update does depends on
+# what `rng` is, and is chosen when the method is built (random_draws.jl).
+const _DRAW_FUNCTIONS = (:rand, :randn, :randexp)
+const _DRAW_METHODS = (uniform=Symbol("rand(rng)"), bool=Symbol("rand(rng, Bool)"),
+    uniforms=Symbol("rand(rng, length(x))"), normal=Symbol("randn(rng)"),
+    normals=Symbol("randn(rng, length(x))"), exponential=Symbol("randexp(rng)"), index=Symbol("rand(rng, 1:n)"))
+const _DRAW_FORMS = "`rand(rng)`, `rand(rng, Bool)`, `rand(rng, 1:n)`, `rand(rng, length(x))`, `randn(rng)`, " *
+    "`randn(rng, length(x))` or `randexp(rng)`"
+
+# The first argument of a draw names its generator: an argument or a local of
+# the update. `rand(Float64)` and `rand(values)` of a global draw from Julia's
+# own generator and stay ordinary calls.
+function _is_generator_name(s, g)
+    _is_dotted_name(g) || return false
+    while g isa Expr
+        g = first(g.args)
+    end
+    g in s.formals || !isdefined(s.caller, g)
+end
+
+function _draw_call(s, x)
+    f, g, shape... = x.args
+    type = nothing
+    if !isempty(shape) && first(shape) isa Symbol && first(shape) ∉ s.formals && isdefined(s.caller, first(shape)) &&
+            getglobal(s.caller, first(shape)) isa Type
+        type, shape = getglobal(s.caller, first(shape)), shape[2:end]
+    end
+    unsupported() = _refuse("`$x`", "draw with $_DRAW_FORMS")
+    kind = if isempty(shape)
+        type === Bool && f === :rand ? :bool :
+            type in (nothing, Float64) ? (f === :rand ? :uniform : f === :randn ? :normal : :exponential) : unsupported()
+    elseif length(shape) == 1 && isnothing(type) && f === :rand && Meta.isexpr(only(shape), :call, 3) &&
+            first(only(shape).args) === :(:) && only(shape).args[2] === 1
+        # A uniform index in 1:n. The count is a value of the step and may differ from call to call.
+        shape = Any[last(only(shape).args)]
+        :index
+    elseif length(shape) == 1 && type in (nothing, Float64) && f !== :randexp
+        # The length is that of a quantity, which every backend knows when it compiles.
+        n = only(shape)
+        Meta.isexpr(n, :call, 2) && first(n.args) === :length && _is_dotted_name(last(n.args)) || unsupported()
+        shape = Any[last(n.args)]
+        f === :rand ? :uniforms : :normals
+    else
+        unsupported()
+    end
+    Expr(:call, getfield(_DRAW_METHODS, kind), g, shape...)
+end
+
+function _mark_draws(s, x)
+    x isa Expr || return x
+    x.head === :-> && return x
+    x = Expr(x.head, (_mark_draws(s, a) for a in x.args)...)
+    x.head === :call && first(x.args) in _DRAW_FUNCTIONS && length(x.args) >= 2 &&
+        !Meta.isexpr(x.args[2], :parameters) && _is_generator_name(s, x.args[2]) || return x
+    _draw_call(s, x)
+end
+
 """Is `name(...)` a call of an update method, rather than of an ordinary Julia function?"""
 function _is_method(s::_SyntaxScope, name)
     name isa Symbol || return false
     name in s.methods && return true
+    name in values(_DRAW_METHODS) && return true
     name in _COPIES && return false
     isdefined(s.caller, name) && name ∉ s.formals && return getglobal(s.caller, name) isa _KernelRoutine
     endswith(String(name), "!")
@@ -107,7 +169,9 @@ function _lift!(s, out, x)
         push!(out, Expr(:if, condition, arms...))
         return name
     elseif _is_method_call(s, x)
-        name = _fresh!(s, :value)
+        # A local takes its layout from a quantity of the same name, so a draw's
+        # result is not named `value`, which states often call a field.
+        name = _fresh!(s, first(x.args) in values(_DRAW_METHODS) ? :draw : :value)
         push!(out, Expr(:kr_call, (name,), _method_call!(s, out, x)))
         return name
     elseif _broadcasts_method(s, x)
@@ -336,9 +400,12 @@ function _lower_statement!(s, out, x, loop)
 end
 
 # An argument that names an update, as in `step!(f, z) = f(z)`, is known only
-# when the method is built.
+# when the method is built. So is the update of a state held under a name, as
+# in `empty!(window)`: a name ending in `!` is an update wherever it stands as
+# a statement, whatever Julia function shares the name.
 _is_statement_call(s, x) = first(x.args) isa Symbol &&
-    (first(x.args) in s.formals || !isdefined(s.caller, first(x.args)))
+    (first(x.args) in s.formals || !isdefined(s.caller, first(x.args)) ||
+        (first(x.args) ∉ _COPIES && endswith(String(first(x.args)), "!")))
 
 function _lower_assignment!(s, out, x)
     lhs, rhs = x.args[1], _expand_maps(x.args[2])
@@ -582,9 +649,11 @@ end
 function _pure_methods(caller, defs)
     names = Set{Symbol}(first(first(d.args).args) for d in defs)
     pure = copy(names)
+    # A draw advances its generator.
     writes(x) = x isa Expr && x.head !== :-> && (x.head in (:(=), :.=) || haskey(_kr_updates, x.head) ||
         (x.head === :call && first(x.args) isa Symbol && first(x.args) ∉ pure &&
-            (first(x.args) in names || endswith(String(first(x.args)), "!"))) || any(writes, x.args))
+            (first(x.args) in names || endswith(String(first(x.args)), "!") ||
+                (first(x.args) in _DRAW_FUNCTIONS && length(x.args) >= 2))) || any(writes, x.args))
     while true
         impure = [first(first(d.args).args) for d in defs if first(first(d.args).args) in pure && writes(last(d.args))]
         isempty(impure) && return names, pure
@@ -596,12 +665,14 @@ end
     _lower_method(caller, name, formals, body; methods, pure)
 
 Rewrite an update body. Returns the new body, the names it returns, and the
-private names it added.
+private names it added. `reserved` holds names the pass must not add again:
+those of the same update's other parts, such as the defaults of its arguments.
 """
-function _lower_method(caller, name, formals, body; methods=Set{Symbol}(), pure=Set{Symbol}())
-    used = _syntax_names!(Set{Symbol}(formals), body)
+function _lower_method(caller, name, formals, body; methods=Set{Symbol}(), pure=Set{Symbol}(), reserved=Symbol[])
+    used = union!(_syntax_names!(Set{Symbol}(formals), body), reserved)
     s = _SyntaxScope(caller, Set{Symbol}(formals), methods, pure, used, Symbol[], Symbol[],
         Ref{Union{Nothing,Symbol}}(nothing))
+    body = _mark_draws(s, body)
     named_update = endswith(String(name), "!")
     statements = _implicit_return(s, _statements(body), named_update)
     found = _collect_returns!(Vector{Any}[], _block(statements))

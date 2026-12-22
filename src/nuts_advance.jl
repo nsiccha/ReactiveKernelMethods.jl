@@ -210,7 +210,6 @@ function nuts_advance_kernel(; value_and_gradient, rule=:dynamichmc, metric=:dia
     entry = (:tree, :variates, :transition, :position, :logdensity, :gradient, :step_size,
         _nuts_metric_entry(metric)..., :control, :max_depth, :divergence_threshold)
     defaults = _replay_defaults(graph, T, :dimension)
-    foreach(n -> defaults[n] = n, entry)
     for (i, n) in enumerate(slots)
         defaults[n] = :(tree[$i])
     end

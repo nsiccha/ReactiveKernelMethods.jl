@@ -146,7 +146,7 @@ def warmuphmc_state(module, spec, *, key, position, inverse_mass, control=None, 
         if kind == "key":
             values[name] = key
             continue
-        dt = {"bool": jnp.bool_, "int": jnp.int_, "float": dtype}[kind]
+        dt = {"bool": bool, "int": int, "float": dtype}[kind]
         if "shape" not in entry:
             value = _float(entry["value"]) if kind == "float" else entry["value"]
             values[name] = jnp.asarray(value, dtype=dt)

@@ -343,6 +343,45 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
     s.records[name] = record
     Sequence()
 end
+# ---- States inside a state -------------------------------------------------
+
+"""
+`name = state(args...; kws...)` in a state's equations, for a state with its
+own updates. The inputs given name quantities of the enclosing state. Every
+other input, and every field the state's equations and updates assign, is the
+instance's own and is held as `name_field`: carried by the enclosing state
+where that declares it, and otherwise an input's default or a local. Updates
+are called on the instance, `fit!(name, x)`, and `name.field` reads a field.
+"""
+Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecialize(state::_KernelState), caller::Module,
+        @nospecialize(args::Tuple), @nospecialize(kws::NamedTuple))
+    ctx = s.source
+    stem = _kernel_ref(s, name)
+    stem isa Symbol && !haskey(s.arguments, name) ||
+        throw(ArgumentError("$name already names a record or an argument here; give the state another name"))
+    inputs = _julia_names(state.inputs)
+    given = _julia_names(fieldnames(typeof(kws)))
+    nfields(args) <= length(inputs) && issubset(given, inputs) && isdisjoint(given, inputs[1:nfields(args)]) ||
+        throw(ArgumentError("$name takes the inputs $(state.inputs) of its state, each at most once"))
+    actual = _kernel_arguments(Tuple(inputs[1:nfields(args)]), args)
+    merge!(actual, _kernel_arguments(Tuple(given), kws))
+    names = Symbol[inputs; _julia_names(state.fields)]
+    record = NamedTuple{Tuple(names)}(Tuple(Any[get(actual, n, Symbol(stem, :_, n)) for n in names]))
+    scope = _KernelScope(ctx, s.bindings, s.constants, record, getfield(state, :methods), Dict{Symbol,Any}(),
+        Dict{Symbol,Any}(), Dict{Symbol,Any}(), s.prologue, s.active)
+    for n in inputs
+        haskey(actual, n) && continue
+        slot = getfield(record, n)::Symbol
+        (_declared(ctx, slot) || isdefined(s.bindings, slot) || isdefined(s.constants, slot)) && continue
+        isdefined(state.defaults, n) || throw(ArgumentError(
+            "$name has no value for its input $n; pass it, give it a default, or carry it as `$slot`"))
+        getfield(state.defaults, n)(scope)
+    end
+    getfield(state, :equations)(scope)
+    s.members[name] = _KernelMember(scope, state, record)
+    Sequence()
+end
+
 function _phase_record(spec, names, bound)
     ports = filter(n -> n ∉ bound, unique([spec.have_names; spec.port_order]))
     NamedTuple{Tuple(ports)}(map(n -> names[_field_id(spec, spec.ports[n])], Tuple(ports)))
