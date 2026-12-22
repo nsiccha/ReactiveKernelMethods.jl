@@ -165,9 +165,6 @@ Base.@nospecializeinfer function _source_copy(s,@nospecialize(dest),@nospecializ
         end
         throw(DimensionMismatch("method tuple assignment"))
     end
-    # A name assigned to itself keeps its value. `z.momentum = momentum` is this
-    # when the caller's `momentum` is that field.
-    length(lhs) == 1 && only(lhs) === only(rhs) && return Materialize(only(lhs))
     if !isnothing(s.layouts)
         for (out,input) in zip(_julia_names(lhs),_julia_names(rhs))
             _layout_rule!(only,s,(out,),(input,))

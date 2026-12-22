@@ -237,6 +237,9 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
         end
     end
     body = _kernel_active(() -> f.build(scope), s, f)
+    for (name, slot, _) in read_first
+        scope.arguments[name] === slot && (body = _kernel_own_value(body, slot))
+    end
     results = Dict{Symbol,Any}(n => _kernel_ref(scope,n) for n in _julia_names(f.returns))
     all(!=(:self), values(results)) ||
         throw(ArgumentError("$(f.name) must return named local values or value arguments, not a state receiver"))
