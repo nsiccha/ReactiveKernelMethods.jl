@@ -157,6 +157,14 @@ Every derivative in the three files is first order.
    thought that the allocation freeness comes as a separate, optional path,
    using rks nonallocating version/pass? Isn't that fully optional?"). Step 7
    measures that preparation; it changes no equation.
+9. **Structure that is fixed when the method is built is an ordinary loop**
+   over a list: the terms of a prior, the factors of a field, the groups of
+   stations. The build unrolls it. The stations are grouped by the size of
+   their coordinates because a device wants arrays of one shape; each group
+   is a part with state of its own shape, and the iteration loops over the
+   groups (`for group in groups`), as `bind_buckets` does in Python today.
+   The text of one group is the text for stations of any size, so a later
+   generator that lays out ragged stations itself only removes that loop.
 
 ## 5. Order
 
@@ -164,8 +172,8 @@ Every derivative in the three files is first order.
 | --- | --- | --- |
 | 0 | Throughput of the shipped program on one GPU, on a synthetic public model | none |
 | 1 | Reader sites (1) | none: sequential loops and single-entry writes |
-| 2 | Coupling update (3), Newton copies (2) | none for 3; for 2 a loop over stations in place of a map |
-| 3 | The iteration (4) and the buckets (5), with the rewrite of `src/minibatch_svi.jl` | H; generic scatter (E) |
+| 2 | Coupling update (3), Newton copies (2) | for 3 a read at a vector of indices (`x[rows]`), a front-end change; for 2 a loop over stations in place of a map |
+| 3 | The iteration (4) and the buckets (5), with the rewrite of `src/minibatch_svi.jl` | A, D; slot loops that run together (E); H with parts that are state |
 | 4 | Centering (6), carried prior (7), station and global terms (8) | A, C, D, J |
 | 5 | Packed fields (9) | B, D, accumulation (E) |
 | 6 | Learned field centering (10) | A with four inputs, B, D, accumulation (E) |
