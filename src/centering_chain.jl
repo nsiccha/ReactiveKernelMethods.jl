@@ -2,23 +2,20 @@
 # leapfrog step per evaluation, and its own windows: no chain waits for another
 # chain's transition or window.
 
-# The centring evidence of a chain that scores one point per trajectory or
-# several: for every cell (row) and candidate (column), the running means of
-# position and gradient in that candidate's frame, the sums of squares about
-# them and the sum of the products of both deviations. `n` counts the
-# observations and `groups` the trajectories that added one, both in the
+# The centring evidence of a chain that scores one point per transition: for
+# every cell (row) and candidate (column), the running means of position and
+# gradient in that candidate's frame, the sums of squares about them and the
+# sum of the products of both deviations. `n` counts the observations, in the
 # moments' floating-point type.
-@kernel candidate_moments(n, groups, mean_q, mean_g, ssq_q, ssq_g, comoment) = begin
+@kernel candidate_moments(n, mean_q, mean_g, ssq_q, ssq_g, comoment) = begin
     # A candidate's loss is the correlation of position and gradient in its
     # frame, which is -1 where the frame makes the cell Gaussian. A candidate
-    # has a loss once more than two trajectories have added to it.
-    loss = ifelse.(groups > 2, comoment ./ sqrt.(ssq_q .* ssq_g), oftype(groups, NaN))
+    # has a loss from its third observation on.
+    loss = ifelse.(n > 2, comoment ./ sqrt.(ssq_q .* ssq_g), oftype(n, NaN))
 
     # Welford's update with one observation of every cell and candidate.
-    # `new_group` is one for a trajectory's first observation and zero after it.
-    fit!(q, g, new_group) = begin
+    fit!(q, g) = begin
         n += 1
-        groups += new_group
         share = 1 / n
         dq = q .- mean_q
         dg = g .- mean_g
@@ -30,7 +27,6 @@
     end
     reset!() = begin
         n = zero(n)
-        groups = zero(groups)
         mean_q = zero.(mean_q)
         mean_g = zero.(mean_g)
         ssq_q = zero.(ssq_q)
@@ -133,7 +129,7 @@ end
             step_size = da.step
         end
         if scoring
-            fit!(scores, candidate_q, candidate_g, 1)
+            fit!(scores, candidate_q, candidate_g)
             fit!(spread, point.position, point.gradient)
         end
         if sampling
@@ -302,7 +298,7 @@ function adaptive_centering_prototype(::Type{T}, dimension::Integer; indices, co
        window_length=Int(window_length), n_draws=Int(n_draws), max_windows=Int(max_windows), adaptive,
        variance_cond_target=T(variance_cond_target), target_acceptance=T(target_acceptance),
        da_mu=zero(T), da_m=1, da_hbar=zero(T), da_log_step=zero(T), da_log_step_bar=zero(T),
-       scores_n=zero(T), scores_groups=zero(T), scores_mean_q=zeros(T, n, K), scores_mean_g=zeros(T, n, K),
+       scores_n=zero(T), scores_mean_q=zeros(T, n, K), scores_mean_g=zeros(T, n, K),
        scores_ssq_q=zeros(T, n, K), scores_ssq_g=zeros(T, n, K), scores_comoment=zeros(T, n, K),
        spread_n=zero(T), spread_mean_q=zeros(T, d), spread_ssq_q=zeros(T, d),
        spread_mean_g=zeros(T, d), spread_ssq_g=zeros(T, d),

@@ -11,11 +11,11 @@ include("../examples/triangular_gaussian.jl")
 # updates. Each is driven here inside a small state, as the chain holds them.
 module CenteringPieces
 using ReactiveKernelMethods: @kernel, candidate_moments, diagonal_moments
-@kernel scorer(n, groups, mean_q, mean_g, ssq_q, ssq_g, comoment, q, g) = begin
-    scores = candidate_moments(n, groups, mean_q, mean_g, ssq_q, ssq_g, comoment)
+@kernel scorer(n, mean_q, mean_g, ssq_q, ssq_g, comoment, q, g) = begin
+    scores = candidate_moments(n, mean_q, mean_g, ssq_q, ssq_g, comoment)
     loss = scores.loss
     take!() = begin
-        fit!(scores, q, g, 1)
+        fit!(scores, q, g)
     end
 end
 @kernel window(n, mean_q, ssq_q, mean_g, ssq_g, q, g, metric) = begin
@@ -36,7 +36,7 @@ same(a, b) = size(a) == size(b) && all(map(same, a, b))
     for T in (Float32, Float64)
         rng = Xoshiro(11)
         m = 6
-        fields = (; n=zero(T), groups=zero(T), mean_q=zeros(T, m), mean_g=zeros(T, m),
+        fields = (; n=zero(T), mean_q=zeros(T, m), mean_g=zeros(T, m),
             ssq_q=zeros(T, m), ssq_g=zeros(T, m), comoment=zeros(T, m))
         scorer = compile_state_transition(CenteringPieces.scorer, :take!,
             (; fields..., q=zeros(T, m), g=zeros(T, m)); outputs=(keys(fields)..., :loss))
@@ -47,7 +47,8 @@ same(a, b) = size(a) == size(b) && all(map(same, a, b))
             fields = NamedTuple{keys(fields)}(Tuple(result)[1:end-1])
             acc = RKM._moment_update(acc, q, g, zeros(T, m), ones(T, m), one(T))
             old = RKM._candidate_moments(acc)
-            @test all(x -> x == fields.n, old.weight) && all(x -> x == fields.groups, old.groups)
+            # Every observation has weight one and is a trajectory's only one.
+            @test all(x -> x == fields.n, old.weight) && all(x -> x == fields.n, old.groups)
             for name in (:mean_q, :mean_g, :ssq_q, :ssq_g, :comoment)
                 @test same(getfield(fields, name), getfield(old, name))
             end
