@@ -15,23 +15,16 @@ end
 # as WarmupHMC's `record_nonlinear!` counts groups per trajectory.
 @kernel _score_leaf(acc, position, gradient, control, location, log_scale, indices, candidates,
         new_group) = begin
-    q = repeat(position[indices]; outer=length(candidates))
-    g = repeat(gradient[indices]; outer=length(candidates))
-    c = repeat(control; outer=length(candidates))
-    t = repeat(candidates; inner=length(control))
-    cell_location = repeat(location; outer=length(candidates))
-    cell_log_scale = repeat(log_scale; outer=length(candidates))
-    candidate_q, candidate_g, log_jacobians = candidate_observations(q, g, c, t, cell_location,
-        cell_log_scale)
-    weights = ones(eltype(control), length(q))
+    candidate_q, candidate_g, log_jacobians = _candidate_frames(position, gradient, control,
+        location, log_scale, indices, candidates)
+    weights = ones(eltype(control), length(candidate_q))
     updated = moment_update(acc, candidate_q, candidate_g, log_jacobians, weights, new_group)
     return updated
 end
 
 @kernel _select_window(acc, control, candidates) = begin
     losses = candidate_losses(acc, zero(eltype(control)))
-    by_cell = reshape(losses, length(control), length(candidates))
-    selected = select_controls(by_cell, candidates, control)
+    selected = _select_cells(losses, control, candidates)
 end
 
 @traceable function _record_column(buffer, column, index)
@@ -58,52 +51,54 @@ end
 @kernel _record_value(buffer, value, index) = begin
     recorded = _record_entry(buffer, value, index)
 end
-@kernel _at_window_end(step_index, window_length) = begin
-    at_end = step_index == window_length
-end
 @kernel _count_divergent(count, divergent) = begin
     updated_count = count + divergent
 end
 
 # Phase codes of one chain. The emitted module exports the same labels.
 const CENTERING_PHASES = ("warming", "terminal", "sampling", "completed", "exhausted")
+# `fixed_shared_method` binds these two tests; the centring rule states its own.
 @kernel _is_warming(phase) = begin
     flag = phase == 1
-end
-@kernel _is_terminal(phase) = begin
-    flag = phase == 2
 end
 @kernel _is_sampling(phase) = begin
     flag = phase == 3
 end
-@kernel _is_active(phase) = begin
-    flag = phase <= 3
-end
-@kernel _is_adapting(phase) = begin
-    flag = phase <= 2
-end
 
-# Welford moments of one window's sampler-frame positions and gradients.
-# Columns: count, mean position, centred position sum of squares, mean
-# gradient, centred gradient sum of squares.
+# One window's evidence about the metric: for every coordinate, the running
+# moments of the sampler-frame positions and gradients the window has seen.
+#
+#     n                number of observations
+#     mean_q, mean_g   means of position and gradient
+#     ssq_q, ssq_g     sums of squares about those means
+#
+# A matrix stores one field per column, in the order n, mean_q, ssq_q, mean_g,
+# ssq_g. Only `_window_fields` and `_window_matrix` know the columns.
 @kernel _empty_window(model_position) = begin
     moments = zeros(eltype(model_position), length(model_position), 5)
 end
-@traceable function _window_moments(moments, position, gradient)
+@traceable _window_fields(moments) = (; n=moments[:, 1], mean_q=moments[:, 2], ssq_q=moments[:, 3],
+    mean_g=moments[:, 4], ssq_g=moments[:, 5])
+@traceable function _window_matrix(moments, w)
     result = copy(moments)
-    for i in eachindex(position)
-        n = moments[i, 1] + 1
-        dq = position[i] - moments[i, 2]
-        dg = gradient[i] - moments[i, 4]
-        mean_q = moments[i, 2] + dq / n
-        mean_g = moments[i, 4] + dg / n
-        result[i, 1] = n
-        result[i, 2] = mean_q
-        result[i, 3] = moments[i, 3] + dq * (position[i] - mean_q)
-        result[i, 4] = mean_g
-        result[i, 5] = moments[i, 5] + dg * (gradient[i] - mean_g)
-    end
+    result[:, 1] = w.n
+    result[:, 2] = w.mean_q
+    result[:, 3] = w.ssq_q
+    result[:, 4] = w.mean_g
+    result[:, 5] = w.ssq_g
     result
+end
+# Welford's update with one position and its gradient.
+@traceable function _window_moments(moments, position, gradient)
+    w = _window_fields(moments)
+    n = w.n .+ 1
+    dq = position .- w.mean_q
+    dg = gradient .- w.mean_g
+    mean_q = w.mean_q .+ dq ./ n
+    mean_g = w.mean_g .+ dg ./ n
+    updated = (; n, mean_q, ssq_q=w.ssq_q .+ dq .* (position .- mean_q),
+        mean_g, ssq_g=w.ssq_g .+ dg .* (gradient .- mean_g))
+    _window_matrix(moments, updated)
 end
 @kernel _update_window(moments, position, gradient) = begin
     updated = _window_moments(moments, position, gradient)
@@ -113,32 +108,16 @@ end
 # `_halo_restart_scales!`): in the frame of the metric the window started with,
 # each coordinate's scale is sqrt(sd(q) / sd(g)); the condition is the ratio of
 # the largest to the smallest. A metric that fits gives scales of about one.
+# There is no condition, written as infinity, before the second observation
+# or when a scale is not positive and finite.
 @traceable function _scale_condition(moments, inverse_mass)
     T = eltype(moments)
-    lo = convert(T, Inf)
-    hi = zero(T)
-    bad = zero(T)
-    for i in eachindex(inverse_mass)
-        scale = sqrt(sqrt(moments[i, 3] / moments[i, 5]) / inverse_mass[i])
-        if isfinite(scale)
-            if scale > 0
-                lo = min(lo, scale)
-                hi = max(hi, scale)
-            else
-                bad = one(T)
-            end
-        else
-            bad = one(T)
-        end
-    end
-    condition = hi / lo
-    if moments[1, 1] < 2
-        bad = one(T)
-    end
-    if bad > 0
-        condition = convert(T, Inf)
-    end
-    condition
+    w = _window_fields(moments)
+    scale = sqrt.(sqrt.(w.ssq_q ./ w.ssq_g) ./ inverse_mass)
+    usable = isfinite.(scale) .& (scale .> 0)
+    smallest = minimum(ifelse.(usable, scale, convert(T, Inf)))
+    largest = maximum(ifelse.(usable, scale, zero(T)))
+    ifelse(all(usable) & (w.n[1] >= 2), largest / smallest, convert(T, Inf))
 end
 @kernel _window_condition(moments, inverse_mass) = begin
     condition = _scale_condition(moments, inverse_mass)
@@ -229,10 +208,6 @@ end
     no_divergences = 0
     return next_phase, next_index, next_history, next_restarts, no_draws, no_divergences
 end
-@kernel _is_scoring(phase) = begin
-    flag = (phase == 1) | (phase == 3)
-end
-
 @traceable function _record_retained(draws, densities, index, divergences, column, density, divergent)
     result = copy(draws)
     next_densities = copy(densities)
@@ -318,12 +293,15 @@ end
         condition_history, draw_index, window_index, step_index, phase, position, gradient,
         logdensity, divergent, warmup_divergences, sampling_divergences, step_size, inverse_mass,
         window_condition, restart, restarts, verdict) = begin
-    warming = is_warming(phase)
-    terminal = is_terminal(phase)
-    sampling = is_sampling(phase)
-    active = is_active(phase)
-    adapting = is_adapting(phase)
-    scoring = is_scoring(phase)
+    # A chain warms up over centring windows (1), tunes one terminal window (2),
+    # samples (3), and ends completed (4) or exhausted (5).
+    warming = phase == 1
+    terminal = phase == 2
+    sampling = phase == 3
+    active = phase <= 3
+    adapting = phase <= 2
+    # A window scores candidates and the metric on draws of one fixed kernel.
+    scoring = warming | sampling
     initial_position = from_model(model_position, control)
     sampler_state = sampler_init(key, initial_position, control, window_length, step_size, inverse_mass)
     tuned = sampler_tuning(sampler_state)
@@ -335,7 +313,7 @@ end
     updated_accumulator = score(accumulator, position, gradient, control, geometry, indices, candidates)
     selected_control = select(accumulator, control, candidates)
     next_control = choose_control(selected_control, control, phase, adaptive)
-    window_end = at_end(step_index, window_length)
+    window_end = step_index == window_length
     window_moments = empty_window(model_position)
     fresh_moments = empty_window(model_position)
     updated_window_moments = update_window(window_moments, position, gradient)
@@ -465,9 +443,7 @@ function adaptive_centering_method(; to_model::PureKernel, from_model::PureKerne
         geometry=Tuple{vector, vector}, indices=Vector{Int}, candidates=vector))
     select = kernel(_select_window, :selected, (acc=matrix, control=vector, candidates=vector))
     record = kernel(_record, :recorded, (buffer=matrix, column=vector, index=Int))
-    at_end = kernel(_at_window_end, :at_end, (step_index=Int, window_length=Int))
     count_divergent = kernel(_count_divergent, :updated_count, (count=Int, divergent=Bool))
-    flag(spec) = kernel(spec, :flag, (phase=Int,))
     empty_window = kernel(_empty_window, :moments, (model_position=vector,))
     update_window = kernel(_update_window, :updated, (moments=matrix, position=vector, gradient=vector))
     condition = kernel(_window_condition, :condition, (moments=matrix, inverse_mass=vector))
@@ -490,18 +466,18 @@ function adaptive_centering_method(; to_model::PureKernel, from_model::PureKerne
         divergences=Int, count=Int, estimate=vector))
     bindings = (; sampler_init, sampler_step, sampler_tuning, to_model, from_model, log_jacobian,
         model_geometry=geometry, empty_accumulator=empty, score, select, choose_control=next_control,
-        at_end, empty_window, update_window, summarize, count_divergent, scale_condition=condition,
+        empty_window, update_window, summarize, count_divergent, scale_condition=condition,
         warm_decision, sampling_decision, terminal_decision, sampling_condition, restart_record,
-        record_control=record, record_draw, estimate_mass=mass,
-        is_warming=flag(_is_warming), is_terminal=flag(_is_terminal), is_sampling=flag(_is_sampling),
-        is_active=flag(_is_active), is_adapting=flag(_is_adapting), is_scoring=flag(_is_scoring))
+        record_control=record, record_draw, estimate_mass=mass)
     fields = _adaptive_warmup.inputs
     if streaming
         bindings = (; bindings..., stream_mass=stream.mass, increment=stream.increment,
             record_stream=stream.record, reset_stream=stream.reset)
         fields = (fields..., STREAM_SOURCES...)
     end
-    ctx = MethodSource((;); quantities=Quantity.(fields))
+    # The types of what the state's own equations read.
+    types = (; phase=Int, warming=Bool, sampling=Bool, step_index=Int, window_length=Int)
+    ctx = MethodSource(types; quantities=Quantity.(fields))
     round = kernel_method(ctx, _adaptive_warmup, :advance!; bindings, constants=(; streaming))
     QuorumMethod(round, _centering_admission(T);
         summary=:summary, verdict=:verdict, phases=CENTERING_PHASES, statuses=CENTERING_STATUSES)
