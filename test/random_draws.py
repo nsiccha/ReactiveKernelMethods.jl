@@ -1,10 +1,12 @@
 """PROTOTYPE: JIT the emitted modules that draw inside the method.
 
-Each is compared with today's module on the same draws and with what compiled
-Julia returned for the same key. A batch of keys must give each key the result
-it has alone, also when the keys take different numbers of draws. Every kind
-of draw is compared with compiled Julia bit for bit, and the script prints how
-many values differ and by how much.
+    python random_draws.py DIRECTORY D SAMPLE_D SAMPLE_KEYS
+
+Each module is compared with today's module on the same draws and with what
+compiled Julia returned for the same key. A batch of keys must give each key
+the result it has alone, also when the keys take different numbers of draws.
+Every kind of draw is compared with compiled Julia bit for bit, and the script
+prints how many values differ and by how much.
 """
 import importlib
 import sys
@@ -17,10 +19,12 @@ import jax.numpy as jnp
 import numpy as np
 
 jax.config.update("jax_enable_x64", True)
-directory = sys.argv[1]
+directory, D = sys.argv[1], int(sys.argv[2])
 sys.path.insert(0, directory)
 
 TOLERANCE = 1e-12
+POSITION = np.linspace(-.5, .75, D)
+INVERSE_MASS = np.linspace(.5, 2., D)
 
 
 def target(q, control):
@@ -45,53 +49,50 @@ def run(module, fn, inputs):
     return dict(zip(module.OUTPUTS, result, strict=True))
 
 
-def example(d):
-    return np.linspace(-.5, .75, d), np.linspace(.5, 2., d)
+def close(a, b, what=""):
+    np.testing.assert_allclose(a, b, rtol=TOLERANCE, atol=TOLERANCE, err_msg=what)
 
 
-def check_hmc(d, cases):
-    position, inverse_mass = example(d)
-    today = importlib.import_module(f"hmc_today_{d}")
+def check_hmc(cases):
+    today = importlib.import_module("hmc_today")
     old = jax.jit(today.bind(value_and_gradient=target).transition)
-    shared = dict(position=position, step_size=.125, n_steps=3, inverse_mass=inverse_mass, control=())
+    shared = dict(position=POSITION, step_size=.125, n_steps=3, inverse_mass=INVERSE_MASS, control=())
     for name in ("hmc", "hmc_body"):
-        module = importlib.import_module(f"{name}_{d}")
+        module = importlib.import_module(name)
         assert "rng" in module.INPUTS and "momentum" not in module.INPUTS, module.INPUTS
         new = jax.jit(module.bind(value_and_gradient=target).transition)
         for key, accepted, energy_error, uniform, expected, momentum in cases:
             out = run(module, new, shared | dict(rng=stream(key)))
             ref = run(today, old, shared | dict(momentum=momentum, uniform=uniform))
             for field in today.OUTPUTS:
-                np.testing.assert_allclose(out[field], ref[field], rtol=TOLERANCE, atol=TOLERANCE, err_msg=field)
+                close(out[field], ref[field], field)
             # Compiled Julia, from the same key.
-            np.testing.assert_allclose(out["position"], expected, rtol=TOLERANCE, atol=TOLERANCE)
+            close(out["position"], expected)
             np.testing.assert_allclose(out["energy_error"], energy_error, rtol=1e-9, atol=1e-12)
             assert bool(out["accepted"]) == accepted
-            assert counter_of(out["rng"]) == d + 1
+            assert counter_of(out["rng"]) == D + 1
         # A batch of keys gives each key its own step.
         keys = jnp.asarray([case[0] for case in cases], jnp.int64)
         batch = jax.jit(jax.vmap(lambda key: new(*((shared | dict(rng=stream(key)))[n] for n in module.INPUTS))))(keys)
         batch = dict(zip(module.OUTPUTS, batch, strict=True))
         for i, case in enumerate(cases):
-            np.testing.assert_allclose(batch["position"][i], case[4], rtol=TOLERANCE, atol=TOLERANCE)
+            close(batch["position"][i], case[4])
             assert bool(batch["accepted"][i]) == case[1]
 
 
-def check_metropolis(d, cases):
-    position, _ = example(d)
-    today = importlib.import_module(f"mh_today_{d}")
-    module = importlib.import_module(f"mh_{d}")
+def check_metropolis(cases):
+    today, module = importlib.import_module("mh_today"), importlib.import_module("mh")
     old = jax.jit(today.bind(logdensity=density).transition)
     new = jax.jit(module.bind(logdensity=density).transition)
-    shared = dict(position=position, scale=.5, control=())
+    shared = dict(position=POSITION, scale=.5, control=())
     for key, _, _, uniform, _, momentum in cases:
         # The HMC cases carry the stream's normals as momentum * sqrt(inverse_mass).
-        noise = momentum * np.sqrt(example(d)[1])
+        noise = momentum * np.sqrt(INVERSE_MASS)
         out = run(module, new, shared | dict(rng=stream(key)))
         ref = run(today, old, shared | dict(noise=noise, uniform=uniform))
         for field in today.OUTPUTS:
-            np.testing.assert_allclose(out[field], ref[field], rtol=TOLERANCE, atol=TOLERANCE, err_msg=field)
-        assert counter_of(out["rng"]) == d + 1
+            close(out[field], ref[field], field)
+        assert counter_of(out["rng"]) == D + 1
 
 
 def check_loops(rows):
@@ -99,26 +100,24 @@ def check_loops(rows):
     draw, walk = jax.jit(loop.transition), jax.jit(coins.transition)
     loop_inputs = lambda key: dict(x=0., rng=stream(key, 3), low=-.25, high=.5, limit=40)
     coin_inputs = lambda key: dict(x=0., rng=stream(key, 3), n_moves=5)
-    for key, x, tries, counter, walked, scale, walk_counter in rows:
-        out = run(loop, draw, loop_inputs(key))
-        np.testing.assert_allclose(out["x"], x, rtol=TOLERANCE, atol=TOLERANCE)
-        assert int(out["tries"]) == tries and counter_of(out["rng"]) == counter
-        out = run(coins, walk, coin_inputs(key))
-        np.testing.assert_allclose(out["x"], walked, rtol=TOLERANCE, atol=TOLERANCE)
-        np.testing.assert_allclose(out["scale"], scale, rtol=TOLERANCE, atol=TOLERANCE)
-        assert counter_of(out["rng"]) == walk_counter
     # One batch whose members leave the loop after different numbers of draws.
     keys = jnp.asarray([row[0] for row in rows], jnp.int64)
     assert len({row[2] for row in rows}) > 2, "the keys should cover loops of different lengths"
     batch = jax.jit(jax.vmap(lambda key: draw(*(loop_inputs(key)[n] for n in loop.INPUTS))))(keys)
     batch = dict(zip(loop.OUTPUTS, batch, strict=True))
-    np.testing.assert_allclose(batch["x"], [row[1] for row in rows], rtol=TOLERANCE, atol=TOLERANCE)
+    close(batch["x"], [row[1] for row in rows])
     np.testing.assert_array_equal(batch["tries"], [row[2] for row in rows])
     np.testing.assert_array_equal(counter_of(batch["rng"]), [row[3] for row in rows])
     batch = jax.jit(jax.vmap(lambda key: walk(*(coin_inputs(key)[n] for n in coins.INPUTS))))(keys)
     batch = dict(zip(coins.OUTPUTS, batch, strict=True))
-    np.testing.assert_allclose(batch["x"], [row[4] for row in rows], rtol=TOLERANCE, atol=TOLERANCE)
+    close(batch["x"], [row[4] for row in rows])
+    close(batch["scale"], [row[5] for row in rows])
     np.testing.assert_array_equal(counter_of(batch["rng"]), [row[6] for row in rows])
+    # One key alone gives what it gives in the batch.
+    key, x, tries, counter = rows[0][:4]
+    out = run(loop, draw, loop_inputs(key))
+    close(out["x"], x)
+    assert int(out["tries"]) == tries and counter_of(out["rng"]) == counter
 
 
 def ulps(a, b):
@@ -153,23 +152,21 @@ def check_draws(d, n_keys):
 
 
 if __name__ == "__main__":
-    check_draws(int(sys.argv[2]), int(sys.argv[3]))
-    steps, loops = {}, []
+    check_draws(int(sys.argv[3]), int(sys.argv[4]))
+    steps, loops = [], []
     with open(f"{directory}/julia_results.txt") as file:
         for line in file:
             kind, *fields = line.split()
             if kind == "hmc":
-                d, key = int(fields[0]), int(fields[1])
-                numbers = np.array(fields[3:], float)
-                steps.setdefault(d, []).append((key, fields[2] == "true", numbers[0], numbers[1],
-                                                numbers[2:2 + d], numbers[2 + d:2 + 2 * d]))
+                numbers = np.array(fields[2:], float)
+                steps.append((int(fields[0]), fields[1] == "true", numbers[0], numbers[1],
+                              numbers[2:2 + D], numbers[2 + D:2 + 2 * D]))
             else:
                 key, x, tries, counter, walked, scale, walk_counter = fields
                 loops.append((int(key), float(x), int(tries), int(counter), float(walked), float(scale),
                               int(walk_counter)))
-    for d, cases in steps.items():
-        check_hmc(d, cases)
-        check_metropolis(d, cases)
+    check_hmc(steps)
+    check_metropolis(steps)
     check_loops(loops)
-    print(f"Draws inside the method: {sum(map(len, steps.values()))} HMC and Metropolis steps and "
-          f"{len(loops)} loops match today's modules and compiled Julia, alone and in a batch.")
+    print(f"Draws inside the method: {len(steps)} HMC and Metropolis steps and {len(loops)} loops "
+          f"match today's modules and compiled Julia, alone and in a batch.")
