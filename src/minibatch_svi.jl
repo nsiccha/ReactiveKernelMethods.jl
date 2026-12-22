@@ -46,6 +46,8 @@ end
     end
     result
 end
+_julia_scatters_last(::Union{typeof(_svi_scatter_columns_impl),typeof(_svi_scatter_slices_impl),
+    typeof(_svi_scatter_entries_impl)}) = true
 
 @kernel _svi_scatter_columns(a, index, mask, values) = begin
     result = _svi_scatter_columns_impl(a, index, mask, values)

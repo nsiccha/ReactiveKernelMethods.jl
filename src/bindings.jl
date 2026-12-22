@@ -131,6 +131,23 @@ end
 
 const _DenseCholesky = LinearAlgebra.Cholesky{T,Matrix{T}} where {T<:Union{Float32,Float64}}
 
+# Base's scalar functions that layout derivation and native emission take as
+# pure on numbers, whatever inference proves of them.
+const _SCALAR_FUNCTIONS = ( +, -, *, /, ^, ÷, %, &, |, !, <, <=, >, >=, ==, !=,
+    abs, abs2, sqrt, exp, expm1, log, log1p, min, max, clamp, zero, one, oftype,
+    sign, iszero, isone, isodd, iseven, isfinite, isnan, sin, cos, tanh, div, mod, ifelse )
+
+# The concrete result type of a pure call on scalars of types `ts`, `nothing`
+# for any other call, and whether the call is proven not to throw.
+function _pure_scalar(@nospecialize(f), ts)
+    T = Base.promote_op(f, ts...)
+    isconcretetype(T) || return nothing, false
+    effects = Base.infer_effects(f, Tuple{ts...})
+    pure = any(g -> g === f, _SCALAR_FUNCTIONS) ||
+        (Core.Compiler.is_effect_free(effects) && Core.Compiler.is_consistent(effects))
+    pure ? (T, Core.Compiler.is_nothrow(effects)) : (nothing, false)
+end
+
 # One name or several, as a tuple.
 _name_tuple(x) = x isa Symbol ? (x,) : Tuple(x)
 

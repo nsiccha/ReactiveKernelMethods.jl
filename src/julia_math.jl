@@ -13,9 +13,6 @@ _JuliaMathTerm(expr,element,axes,kind) = _JuliaMathTerm(expr,element,axes,kind,f
 _JuliaMathTerm(expr,element,axes,kind,fallible) = _JuliaMathTerm(expr,element,axes,kind,fallible,nothing)
 
 const _JuliaReal = Union{Bool,Int8,Int16,Int32,Int64,UInt8,UInt16,UInt32,UInt64,Float16,Float32,Float64}
-const _julia_scalar_functions = ( +, -, *, /, ^, ÷, %, &, |, !, <, <=, >, >=, ==, !=,
-    abs, abs2, sqrt, exp, expm1, log, log1p, min, max, clamp, zero, one, oftype,
-    sign, iszero, isone, isodd, iseven, isfinite, isnan, sin, cos, tanh, div, mod, ifelse )
 
 _julia_supported_value(@nospecialize(v)) =
     v isa _JuliaReal || v isa Array{<:_JuliaReal} || _julia_supported_product(v)
@@ -61,14 +58,8 @@ end
 
 function _julia_pure_scalar(@nospecialize(f), ts)
     all(t -> t <: _JuliaReal, ts) || return nothing, false
-    T = Base.promote_op(f, ts...)
-    isconcretetype(T) && T <: _JuliaReal || return nothing, false
-    eff = Base.infer_effects(f, Tuple{ts...})
-    if any(op -> op === f, _julia_scalar_functions) ||
-            (Core.Compiler.is_effect_free(eff) && Core.Compiler.is_consistent(eff))
-        return T, Core.Compiler.is_nothrow(eff)
-    end
-    nothing, false
+    T, nothrow = _pure_scalar(f, ts)
+    !isnothing(T) && T <: _JuliaReal ? (T, nothrow) : (nothing, false)
 end
 
 function _julia_project_term(base::_JuliaMathTerm, key)
@@ -339,6 +330,22 @@ function _julia_math_wrap_lets(let_bindings, expr)
     Expr(:let, Expr(:block, let_bindings...), expr)
 end
 
+# Whether `f(a, index, mask, values)` is a masked scatter along the last axis,
+# which `_julia_scatter_last!` performs in place. Its definition declares it.
+_julia_scatters_last(@nospecialize(f)) = false
+
+# Store `rhs(bank)`, an expression filling `bank`, in `dest`. A staged fill can
+# fail partway or read `dest`, so it writes the spare and the banks then swap.
+function _julia_math_fill!(p, dest, staged, let_bindings, @nospecialize(rhs))
+    field, buffer = _julia_value(p, dest), _julia_bank!(p, dest, false)
+    staged || return :($field = $(_julia_math_wrap_lets(let_bindings, rhs(buffer))))
+    spare = _julia_bank!(p, dest, true)
+    _julia_math_wrap_lets(let_bindings, quote
+        $field = $(rhs(spare))
+        ($buffer, $spare) = ($spare, $buffer)
+    end)
+end
+
 function _julia_math(p,@nospecialize(f),inputs::Vector{Symbol},dest::Symbol)
     k = f isa ReactiveKernels._KernelSignatureCallable ? getfield(f, :target) : f
     k isa ReactiveKernels.NonAllocatingKernel || return nothing
@@ -355,8 +362,7 @@ function _julia_math(p,@nospecialize(f),inputs::Vector{Symbol},dest::Symbol)
         result, call = statements[1].args
         if result === only(statements[2].args) && Meta.isexpr(call,:call) && call.args[2:end] == formals
             op = _julia_math_function(first(call.args),k)
-            if (op === _svi_scatter_columns_impl || op === _svi_scatter_slices_impl ||
-                    op === _svi_scatter_entries_impl) && length(inputs) == 4 && p.prototypes[dest] isa Array
+            if _julia_scatters_last(op) && length(inputs) == 4 && p.prototypes[dest] isa Array
                 slots, rotations = _julia_writes!(p, Symbol[dest], inputs[2:end])
                 field = _julia_value(p, dest)
                 call_expr = Expr(:call, :_julia_scatter_last!, only(slots), (_julia_value(p, n) for n in inputs)...)
@@ -432,39 +438,18 @@ function _julia_math(p,@nospecialize(f),inputs::Vector{Symbol},dest::Symbol)
                 slots, rotations = _julia_writes!(p, Symbol[dest], inputs)
                 return _julia_math_wrap_lets(let_bindings, _julia_publish(p, Symbol[dest], term.expression, slots, rotations))
             elseif (term.kind === :materialize || term.kind === :broadcast) && output isa Array{term.element} && axes(output) == term.axes
-                buffer = _julia_bank!(p,dest,false)
-                if term.fallible_broadcast
-                    spare = _julia_bank!(p,dest,true)
-                    return _julia_math_wrap_lets(let_bindings, quote
-                        $field = ($spare .= $(term.expression))
-                        ($buffer,$spare) = ($spare,$buffer)
-                    end)
-                end
-                return :($field = $(_julia_math_wrap_lets(let_bindings, :($buffer .= $(term.expression)))))
+                return _julia_math_fill!(p, dest, term.fallible_broadcast, let_bindings,
+                    bank -> :($bank .= $(term.expression)))
             elseif term.kind === :matmul && output isa Array{term.element} && axes(output) == term.axes
                 a_expr, b_expr = term.expression
                 # LinearAlgebra.mul! works on StridedArray; ensure inputs are dense Vector/Matrix if SubArray might be non-strided, or use _julia_example!
                 foreach(n -> p.prototypes[n] isa AbstractArray && _julia_example!(p, n), inputs)
-                buffer = _julia_bank!(p, dest, false)
-                if dest in inputs
-                    spare = _julia_bank!(p, dest, true)
-                    return _julia_math_wrap_lets(let_bindings, quote
-                        $field = LinearAlgebra.mul!($spare, $a_expr, $b_expr)
-                        ($buffer, $spare) = ($spare, $buffer)
-                    end)
-                end
-                return :($field = $(_julia_math_wrap_lets(let_bindings, :(LinearAlgebra.mul!($buffer, $a_expr, $b_expr)))))
+                return _julia_math_fill!(p, dest, dest in inputs, let_bindings,
+                    bank -> :(LinearAlgebra.mul!($bank, $a_expr, $b_expr)))
             elseif term.kind === :gather_last && output isa Array{term.element} && axes(output) == term.axes
                 a_expr, idx_expr = term.expression
-                buffer = _julia_bank!(p, dest, false)
-                if dest in inputs
-                    spare = _julia_bank!(p, dest, true)
-                    return _julia_math_wrap_lets(let_bindings, quote
-                        $field = _julia_gather_last!($spare, $a_expr, $idx_expr)
-                        ($buffer, $spare) = ($spare, $buffer)
-                    end)
-                end
-                return :($field = $(_julia_math_wrap_lets(let_bindings, :(_julia_gather_last!($buffer, $a_expr, $idx_expr)))))
+                return _julia_math_fill!(p, dest, dest in inputs, let_bindings,
+                    bank -> :(_julia_gather_last!($bank, $a_expr, $idx_expr)))
             end
             return nothing
         else
