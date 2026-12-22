@@ -112,6 +112,21 @@ end
     end
 end
 
+@testset "each transition of a chain can have a stream of its own" begin
+    seed, n = 5, 4
+    reference = prepare_julia(hamiltonian_monte_carlo(joint; HMC_OPTIONS..., momentum=zeros(D), uniform=.5))
+    position = copy(POSITION)
+    for t in 1:n
+        # Transition t draws from the key that the seed and t give.
+        key = random_fold(seed, t)
+        @test random_stream(seed, t, 0) == random_stream(key)
+        draws = stream_draws(key)
+        position = copy(transition!(reference; position, momentum=draws.momentum, uniform=draws.uniform).position)
+    end
+    @test position != POSITION
+    @test RandomDraws.hmc_chain(joint, POSITION, seed, n; Base.tail(HMC_OPTIONS)...) == position
+end
+
 @testset "a Julia generator at the call gives the step its key" begin
     for step in (hamiltonian_monte_carlo(joint; HMC_OPTIONS..., rng=random_stream(0)),
             RandomDraws.hmc_in_body(joint; HMC_OPTIONS..., rng=random_stream(0)))
@@ -183,22 +198,8 @@ end
 
 # ---- Draws by purpose and position ---------------------------------------
 
-# A draw that must not move when another draw is skipped or added names its
-# place: a stream of its own for a purpose and an index, and a position in it.
-# "Leaf choice, doubling 3, leaf 5" is draw 5 of the stream (2, 3), where 2 is
-# the number this method gives the purpose "leaf choice". These are
-# ReactiveKernels' functions on the stream's key, written as ordinary calls.
-# NUTS derives its draws this way today (`src/nuts_segment.jl`).
-@kernel addressed!(s; rng, doubling, leaf) = begin
-    directions = random_fold(rng.key, 1)                        # purpose 1: the direction of each doubling
-    choices = random_fold(random_fold(rng.key, 2), doubling)    # purpose 2: the leaf choices of this doubling
-    forward = random_bool(directions, doubling)
-    uniform = random_uniform(choices, leaf)
-    s.x = s.value + uniform
-    return forward, uniform
-end
-
-addressed(rng) = compile_state_transition(RandomDraws.number, addressed!,
+# `tree_draws!` names each draw by its purpose and its position.
+addressed(rng) = compile_state_transition(RandomDraws.number, RandomDraws.tree_draws!,
     (; x=0., rng, doubling=0, leaf=0); outputs=(:x, :forward, :uniform))
 function addressed_reference(key, doubling, leaf)
     uniform = random_uniform(random_fold(random_fold(key, 2), doubling), leaf)
@@ -219,20 +220,8 @@ end
 
 # ---- A drawn index chooses what is written --------------------------------
 
-# Reservoir sampling: item number `seen` of a sequence takes the place of a
-# kept one with probability length(kept) / seen.
-@kernel reservoir(kept) = begin
-    total = sum(kept)
-end
-@kernel keep!(s; rng, item, seen) = begin
-    slot = rand(rng, 1:seen)
-    if slot <= length(s.kept)
-        s.kept[slot] = item
-    end
-    return slot
-end
-
-kept(rng) = compile_state_transition(reservoir, keep!, (; kept=zeros(D), rng, item=1., seen=1);
+# `keep!` is one step of reservoir sampling.
+kept(rng) = compile_state_transition(RandomDraws.reservoir, RandomDraws.keep!, (; kept=zeros(D), rng, item=1., seen=1);
     outputs=(:kept, :slot, :rng))
 function kept_reference(key, items)
     values, slots = zeros(D), Int[]

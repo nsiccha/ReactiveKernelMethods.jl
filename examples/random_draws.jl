@@ -3,11 +3,13 @@
 # The package's HMC and Metropolis steps have their draws as the defaults of
 # the arguments a caller may supply (`src/hamiltonian.jl`, `src/metropolis.jl`).
 # This file shows the other places a draw can stand: in the body, in a loop and
-# in a branch.
+# in a branch. It also shows a draw named by its purpose and position, a drawn
+# index, and a chain that gives each transition a stream of its own.
 module RandomDraws
 
 using ReactiveKernelMethods
 using ReactiveKernelMethods: @kernel, euclidean_phasepoint, leapfrog!
+using ReactiveKernels: random_fold, random_uniform, random_bool
 
 # ---- Draws in the body ---------------------------------------------------
 #
@@ -60,6 +62,61 @@ end
         s.x = s.value + ifelse(rand(rng, Bool), scale, -scale)
     end
     return scale
+end
+
+# ---- Draws by purpose and position ----------------------------------------
+#
+# A draw that must not move when another draw is skipped or added names its
+# place: a stream of its own for a purpose and an index, and a position in it.
+# "Leaf choice, doubling 3, leaf 5" is draw 5 of the stream (2, 3), where 2 is
+# the number this update gives the purpose "leaf choice". These are
+# ReactiveKernels' functions on the stream's key, written as ordinary calls;
+# the stream's counter plays no part.
+
+@kernel tree_draws!(s; rng, doubling, leaf) = begin
+    directions = random_fold(rng.key, 1)                        # purpose 1: the direction of each doubling
+    choices = random_fold(random_fold(rng.key, 2), doubling)    # purpose 2: the leaf choices of this doubling
+    forward = random_bool(directions, doubling)
+    uniform = random_uniform(choices, leaf)
+    s.x = s.value + uniform
+    return forward, uniform
+end
+
+# ---- A drawn index --------------------------------------------------------
+#
+# Reservoir sampling: item number `seen` of a sequence takes the place of a
+# kept one with probability length(kept) / seen. The index that is drawn
+# chooses the entry that is written.
+
+@kernel reservoir(kept) = begin
+    total = sum(kept)
+end
+
+@kernel keep!(s; rng, item, seen) = begin
+    slot = rand(rng, 1:seen)
+    if slot <= length(s.kept)
+        s.kept[slot] = item
+    end
+    return slot
+end
+
+# ---- A chain ----------------------------------------------------------------
+
+"""
+    hmc_chain(value_and_gradient, position, seed, n; step_size, n_steps, options...)
+
+The position after `n` HMC transitions that draw inside the method. Transition
+`t` of the chain `seed` has the stream `random_stream(seed, t, 0)`, so the chain
+is the same whatever calls it is split into and wherever it stands in a batch.
+"""
+function hmc_chain(value_and_gradient, position, seed, n; options...)
+    step = hamiltonian_monte_carlo(value_and_gradient; position, options..., rng=random_stream(seed, 1, 0))
+    prepared = prepare_julia(step)
+    out = transition!(prepared)
+    for t in 2:n
+        out = transition!(prepared; position=out.position, rng=random_stream(seed, t, 0))
+    end
+    copy(out.position)
 end
 
 # ---- A transition -------------------------------------------------------

@@ -30,6 +30,8 @@ comparison("Evaluate and accept a random-walk proposal";
     ])
 ```
 
+The noise and the uniform number are arguments of the method with their draw as the default. Supply both to repeat a step, or pass a stream, `rng = random_stream(key)`, and the method draws them ([Random draws](../draws.md)).
+
 The constructor selects the random-walk equations when you omit `proposal`. For an asymmetric proposal, supply a function returning both the candidate and the log Hastings correction. An optional `in_support` guards evaluation of the candidate density, so a model can reject an out-of-domain point before calling its target.
 
 ## A two-dimensional proposal

@@ -9,6 +9,29 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.86
+
+- An update can draw its own random numbers. It takes a stream,
+  `rng = random_stream(key)`, and calls `rand(rng)`, `rand(rng, Bool)`,
+  `rand(rng, 1:n)`, `rand(rng, length(x))`, `randn(rng)`,
+  `randn(rng, length(x))` or `randexp(rng)`, in the body, in a loop, in a
+  branch or as the default of an argument. Each draw is one equation over
+  ReactiveKernels' counter-based draws, so compiled Julia, JAX and C++ compute
+  it from the same definition: uniform numbers, coins and indices with the same
+  bits, normal and exponential numbers to the last places. `random_stream` and
+  `draws_from` are new exports. The draws are 64-bit.
+- `hamiltonian_monte_carlo` and `metropolis_hastings` take `rng`, a stream.
+  The step then draws its momentum or noise and its uniform inside the method
+  and also returns `rng`, the stream after its draws.
+  `transition!(prepared, generator)` gives such a step one key per call. A
+  stream is refused for a dense inverse mass and for a `Float32` position.
+- Without `rng` both constructors are unchanged: the same inputs, outputs,
+  seeded draws and emitted programs. Their methods now show the draws,
+  `momentum = randn(rng, length(z.position)) ./ sqrt.(z.inverse_mass)` and
+  `uniform = rand(rng)`, as the defaults of the arguments a caller may supply.
+- An argument that an update stores first and reads nowhere else, as in
+  `z.momentum = momentum`, is no longer copied before the call.
+
 ## 0.1.85
 
 - The states and updates of a sampler can hold phase points and named tuples.
