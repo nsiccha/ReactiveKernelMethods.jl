@@ -733,7 +733,7 @@ function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, 
     # The online halo stores no rows; its one-row ring is never read.
     rows = halo === :ring ? R : 1
     online = halo === :online ? (; halo_block_q=vec(), halo_block_g=vec()) : (;)
-    # WarmupHMC's candidate grid, 0.0:0.1:1.0, per cell; moments as `_score_draw`'s.
+    # WarmupHMC's candidate grid, 0.0:0.1:1.0, per cell; moments as `_score_leaf`'s.
     adapt = centering === :adapt ? (; centering_acc=zeros(T, (n_cells - n_states) * 11, 8),
         centering_candidates=T.(collect(0.0:0.1:1.0)), centering_indices=Int.(collect(indices)[1:n_cells-n_states]),
         centering_recorded=false, transport_pending=false, pending_control=copy(inputs.control),

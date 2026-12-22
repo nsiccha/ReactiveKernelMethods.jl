@@ -29,21 +29,6 @@ julia_program(workspace) = sprint() do io
     println(io)
 end
 
-# A warm-up schedule decision is one pure kernel. Compile it as the smallest
-# program that materializes its output.
-function decision_program(name, kernel, inputs, output, expected)
-    names = keys(inputs)
-    pure = PureKernel(kernel; have=names, want=output, types=map(typeof, inputs))
-    graph = MethodGraph([Quantity.(names)..., Quantity(output, names, pure)])
-    program = resolve_method(MethodSpec(graph, Materialize(output)); valid=names, outputs=(output,))
-    workspace = prepare_julia(program, merge(inputs, NamedTuple{(output,)}((expected,))))
-    destination = expected isa AbstractArray ? similar(expected) : nothing
-    result = only(transition!(workspace, (destination,), nothing; inputs=Tuple(inputs)))
-    result == expected || error("$name returned $result, expected $expected")
-    (; name, julia=julia_program(workspace), jax=jax_source(program),
-        result=NamedTuple{(output,)}((result,)))
-end
-
 """
     sampler_programs()
 
@@ -69,12 +54,6 @@ function sampler_programs()
         jax=jax_nuts_source(nuts.method),
         result=merge(nuts.result, (; target_calls=nuts.calls[]))))
 
-    push!(programs, decision_program("fixed_length", RKM._fixed_length,
-        (phase=1, warmup_index=8, window_length=10, draw_index=0, n_draws=24, segment_length=5),
-        :count, 2))
-    push!(programs, decision_program("next_control", RKM._next_control,
-        (selected=[0.75, 0.25], control=[0.0, 1.0], phase=2, adaptive=true),
-        :next, [0.0, 1.0]))
     programs
 end
 

@@ -51,6 +51,31 @@ this file. An entry that breaks something a dependant relies on says
   `uniform = rand(rng)`, as the defaults of the arguments a caller may supply.
 - An argument that an update stores first and reads nowhere else, as in
   `z.momentum = momentum`, is no longer copied before the call.
+- **Breaking:** the centring warm-up in windows of a fixed number of
+  transitions is removed, with the opaque sampler bindings it ran.
+  `warmuphmc_method` is the package's centring warm-up, and
+  `fixed_dense_method` its warm-up with a dense metric shared within a fit.
+  What to change:
+  - `adaptive_centering_method` and `centering_state`: use
+    `warmuphmc_prototype(T, dimension; n_cells, centering=:adapt)`,
+    `warmuphmc_method` and `warmuphmc_state`. The target is one
+    `value_and_gradient` binding. The `sampler_init`, `sampler_step` and
+    `sampler_tuning` keywords have no successor.
+  - `fixed_shared_method` and `fixed_state`: use `fixed_dense_prototype`,
+    `fixed_dense_method` and `fixed_dense_state`. A caller that bound three
+    `JAXBinding("rkm_blackjax", …)` kernels binds one `value_and_gradient`
+    instead.
+  - `native_nuts`, `native_adaptive_nuts` and the WarmupHMC extension are
+    removed, and WarmupHMC is no longer a weak dependency. Use
+    `reactive_nuts_method` for a NUTS transition.
+  - Python: `rkm_blackjax` and `rkm_progress` are no longer in `python/`, and
+    `rkm_state` keeps `quorum_thresholds` and `value` only. Run exported
+    bundles with `rkm_fits.run_fits`.
+  - The stored programs `generated/adaptive_centering.py` and
+    `generated/panel/method.py`, and the examples `centering_definition.jl`,
+    `brm_sample.py` and `brm_diagnostics.jl`, are removed. `generated/panel/`
+    keeps the model, the centring map and the native checkpoint, which the
+    NUTS benchmark reads.
 - A call with keywords of an ordinary function works inside an update and in a
   state's equations, as in `y = f(x; scale, by=2b)`, and so does an anonymous
   function, as in `map((u, w) -> f(u; w), a, b)`. Its arguments are its own
