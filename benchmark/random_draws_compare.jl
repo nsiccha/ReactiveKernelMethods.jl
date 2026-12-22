@@ -13,12 +13,21 @@
 # - `stream ...` lines exist only where the package can draw inside an update.
 #   Each must repeat the `today` line of the same sampler, dimension and key.
 #   The script checks this itself and fails otherwise.
-# - `time ...` lines are nanoseconds and bytes for one transition (the fastest
-#   of 7 runs, one thread), on a standard normal target whose gradient costs
-#   about as little as a draw, so the draws weigh as much as they can:
-#   `today` is the shipped constructor with Julia's own generator drawing
-#   outside the step, `supplied` is that step fed the stream's numbers drawn
-#   outside, `stream` draws inside the update.
+# - `time julia SAMPLER D KIND NANOSECONDS BYTES` lines are for one transition
+#   (the fastest of 7 runs, one thread), on a standard normal target whose
+#   gradient costs about as little as a draw, so the draws weigh as much as
+#   they can. `hmc1` and `hmc10` take 1 and 10 leapfrog steps. The kinds:
+#   `today`  the shipped constructor with Julia's generator at the call,
+#            `transition!(prepared, rng)`;
+#   `host`   the shipped step with its draws supplied by name, drawn outside
+#            by Julia's generator into a buffer that is reused;
+#   `replay` the example's step, which has the draws as defaults, with its
+#            draws supplied by name as for `host`: the same program as
+#            `stream` without the draws;
+#   `stream` the example's step drawing inside the update.
+#   `replay` and `stream` exist only where the package can draw inside.
+#   `time julia normal D KIND ...` is one standard normal: `julia` by
+#   `randn!`, `stream` by ReactiveKernels' `random_normal(key, counter)`.
 #
 # With RK_JAX_PYTHON set it also times the emitted JAX modules on the CPU
 # (`time jax ...` lines, written by benchmark/random_draws.py).
@@ -33,7 +42,8 @@ realpath(pkgdir(ReactiveKernelMethods)) == PACKAGE ||
 
 const EXAMPLE = joinpath(PACKAGE, "examples", "random_draws.jl")
 const DRAWS_INSIDE = isdefined(ReactiveKernelMethods, :random_stream) && isfile(EXAMPLE)
-DRAWS_INSIDE && include(EXAMPLE)
+# The example's module (its file ends with the module), where the package has it.
+const Draws = DRAWS_INSIDE ? include(EXAMPLE) : nothing
 const random_stream = DRAWS_INSIDE ? ReactiveKernelMethods.random_stream : nothing
 
 density(q, _) = -dot(q, q) / 2
@@ -56,8 +66,8 @@ function results(io, d)
     println(io, "program hmc ", d, ' ', bytes2hex(sha256(jax_source(hmc))))
     println(io, "program metropolis ", d, ' ', bytes2hex(sha256(jax_source(walk))))
     hmc, walk = prepare_julia(hmc), prepare_julia(walk)
-    inside = DRAWS_INSIDE ? (prepare_julia(Main.RandomDraws.hmc(joint; options..., rng=random_stream(0))),
-        prepare_julia(Main.RandomDraws.metropolis(density; position, scale=.5, rng=random_stream(0)))) : nothing
+    inside = DRAWS_INSIDE ? (prepare_julia(Draws.hmc(joint; options..., rng=random_stream(0))),
+        prepare_julia(Draws.metropolis(density; position, scale=.5, rng=random_stream(0)))) : nothing
     for key in KEYS
         noise, uniform = RK.random_normals(key, 0, d), RK.random_uniform(key, d)
         today = (record(transition!(hmc; momentum=noise ./ sqrt.(inverse_mass), uniform), HMC),
@@ -81,12 +91,13 @@ function chain_today!(prepared, rng, position, n)
     end
     out.position[1]
 end
-function chain_supplied!(prepared, name, position, n)
-    d = length(position)
-    out = transition!(prepared; position, name => RK.random_normals(1, 0, d), uniform=RK.random_uniform(1, d))
-    for key in 2:n
-        out = transition!(prepared; position=out.position, name => RK.random_normals(key, 0, d),
-            uniform=RK.random_uniform(key, d))
+# The shipped step with its draws drawn outside by Julia's generator.
+feed_noise(prepared, position, normals, uniform) = transition!(prepared; position, noise=normals, uniform)
+feed_momentum(prepared, position, normals, uniform) = transition!(prepared; position, momentum=normals, uniform)
+function chain_host!(prepared, feed::F, rng, buffer, position, n) where F
+    out = feed(prepared, position, randn!(rng, buffer), rand(rng))
+    for _ in 2:n
+        out = feed(prepared, out.position, randn!(rng, buffer), rand(rng))
     end
     out.position[1]
 end
@@ -106,26 +117,34 @@ function per_transition(run, n; repeats=7)
 end
 timed(io, sampler, d, kind, measured) = @printf(io, "time julia %s %d %s %.0f %.0f\n", sampler, d, kind, measured...)
 
+stream_normals(key, d) = (total = 0.; for i in 0:d - 1; total += RK.random_normal(key, i); end; total)
+
 function timings(io, d)
     position = collect(range(-.5, .75; length=d))
     n = max(200, 200_000 ÷ d)
     x, rng = zeros(d), Xoshiro(1)
     fills = max(10, 1_000_000 ÷ d)
     timed(io, "normal", d, "julia", per_transition(m -> (for _ in 1:m; randn!(rng, x); end; x[1]), fills) ./ (d, 1))
-    timed(io, "normal", d, "stream", per_transition(m -> sum(key -> RK.random_normals(key, 0, d)[1], 1:m), fills) ./ (d, 1))
-    for (sampler, variate, build, inside) in (
-            ("metropolis", :noise, (; supplied...) -> metropolis_hastings(density; position, scale=.5, supplied...),
-                () -> Main.RandomDraws.metropolis(density; position, scale=.5, rng=random_stream(0))),
-            ("hmc1", :momentum, (; supplied...) -> hamiltonian_monte_carlo(joint; position, step_size=.125, n_steps=1, supplied...),
-                () -> Main.RandomDraws.hmc(joint; position, step_size=.125, n_steps=1, rng=random_stream(0))),
-            ("hmc10", :momentum, (; supplied...) -> hamiltonian_monte_carlo(joint; position, step_size=.125, n_steps=10, supplied...),
-                () -> Main.RandomDraws.hmc(joint; position, step_size=.125, n_steps=10, rng=random_stream(0))))
-        today = prepare_julia(build())
-        supplied = prepare_julia(build(; variate => zero(position), uniform=.5))
+    timed(io, "normal", d, "stream", per_transition(m -> sum(key -> stream_normals(key, d), 1:m), fills) ./ (d, 1))
+    # The inverse mass is one, so the momentum is the standard normal draw itself.
+    for (sampler, feed, variate, shipped, example) in (
+            ("metropolis", feed_noise, :noise,
+                (; draws...) -> metropolis_hastings(density; position, scale=.5, draws...),
+                (; draws...) -> Draws.metropolis(density; position, scale=.5, draws...)),
+            ("hmc1", feed_momentum, :momentum,
+                (; draws...) -> hamiltonian_monte_carlo(joint; position, step_size=.125, n_steps=1, draws...),
+                (; draws...) -> Draws.hmc(joint; position, step_size=.125, n_steps=1, draws...)),
+            ("hmc10", feed_momentum, :momentum,
+                (; draws...) -> hamiltonian_monte_carlo(joint; position, step_size=.125, n_steps=10, draws...),
+                (; draws...) -> Draws.hmc(joint; position, step_size=.125, n_steps=10, draws...)))
+        supplied = (; variate => zero(position), uniform=.5)
+        today, host = prepare_julia(shipped()), prepare_julia(shipped(; supplied...))
+        buffer = zero(position)
         timed(io, sampler, d, "today", per_transition(m -> chain_today!(today, Xoshiro(1), position, m), n))
-        timed(io, sampler, d, "supplied", per_transition(m -> chain_supplied!(supplied, variate, position, m), n))
+        timed(io, sampler, d, "host", per_transition(m -> chain_host!(host, feed, Xoshiro(1), buffer, position, m), n))
         DRAWS_INSIDE || continue
-        stream = prepare_julia(inside())
+        replay, stream = prepare_julia(example(; supplied...)), prepare_julia(example(; rng=random_stream(0)))
+        timed(io, sampler, d, "replay", per_transition(m -> chain_host!(replay, feed, Xoshiro(1), buffer, position, m), n))
         timed(io, sampler, d, "stream", per_transition(m -> chain_stream!(stream, position, m), n))
     end
 end
@@ -138,9 +157,9 @@ function jax_modules(dir, d)
     write(joinpath(dir, "mh_today_$d.py"),
         jax_source(metropolis_hastings(density; position, scale=.5, noise=zeros(d), uniform=.5)))
     DRAWS_INSIDE || return
-    write(joinpath(dir, "hmc_stream_$d.py"), jax_source(Main.RandomDraws.hmc(joint; options..., rng=random_stream(0))))
+    write(joinpath(dir, "hmc_stream_$d.py"), jax_source(Draws.hmc(joint; options..., rng=random_stream(0))))
     write(joinpath(dir, "mh_stream_$d.py"),
-        jax_source(Main.RandomDraws.metropolis(density; position, scale=.5, rng=random_stream(0))))
+        jax_source(Draws.metropolis(density; position, scale=.5, rng=random_stream(0))))
 end
 
 open(OUT, "w") do io
