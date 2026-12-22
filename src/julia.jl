@@ -671,6 +671,7 @@ function _julia_call!(p, @nospecialize(kernel), outputs::Vector{Symbol}, inputs:
         isnothing(math) || return math
     end
     if !isnothing(prepared)
+        _emitter_fallback!(:julia_math, isempty(outputs) ? :effect : first(outputs))
         foreach(n -> _julia_example!(p, n), inputs)
     end
     slots, rotations = _julia_writes!(p, outputs, reuse ? inputs[2:end] : inputs)

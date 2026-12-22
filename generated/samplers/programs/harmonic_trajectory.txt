@@ -1,0 +1,17 @@
+scheduled program: 5 instructions
+  inputs: q, p, dt, steps
+  outputs: q, p, energy
+  call sites: p 2, q 1, energy 1
+
+quantities
+  stored: q, p, dt, steps
+  energy = (dot(q, q) + dot(p, p)) / 2
+
+program
+  repeat steps times
+    carried: q, p
+    body:
+      update p = p .- (*).((/).(dt, 2), q)
+      update q = q .+ (*).(dt, p)
+      update p = p .- (*).((/).(dt, 2), q)
+  compute energy = (dot(q, q) + dot(p, p)) / 2
