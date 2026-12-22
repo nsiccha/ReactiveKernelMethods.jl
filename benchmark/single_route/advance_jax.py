@@ -29,9 +29,13 @@ def load(path):
     return module
 
 
-def as_tuple(value):
-    """A result record as the tuple a ReactiveKernels module takes for a record input."""
-    return tuple(as_tuple(v) for v in value.values()) if isinstance(value, dict) else value
+def as_tuple(value, fields):
+    """A result record as the tuple a ReactiveKernels module takes for a record input.
+
+    The module returns a record as a dictionary in its own key order, so the
+    fields are taken by name in the order of the input.
+    """
+    return tuple(value[k] for k in fields) if isinstance(value, dict) else value
 
 
 def stepper(function, names, values, chains):
@@ -52,7 +56,7 @@ def stepper(function, names, values, chains):
     return jax.jit(call), [names[i] for i in traced], start
 
 
-def run(function, names, args, outputs, rounds):
+def run(function, names, args, outputs, rounds, records):
     """Per-round seconds and the shared outputs of every round."""
     seconds, shared = [], []
     for _ in range(rounds):
@@ -61,7 +65,7 @@ def run(function, names, args, outputs, rounds):
         seconds.append(time.perf_counter() - start)
         result = result if isinstance(result, dict) else dict(zip(outputs, result))
         shared.append({k: np.asarray(result[k]) for k in SHARED if k in result})
-        args = [as_tuple(result[n]) if n in result else a for n, a in zip(names, args)]
+        args = [as_tuple(result[n], records.get(n)) if n in result else a for n, a in zip(names, args)]
     return seconds, shared
 
 
@@ -90,7 +94,7 @@ def main(directory, chains, rounds, dimensions):
                 first = time.perf_counter()
                 jax.block_until_ready(function(*start))
                 first = time.perf_counter() - first
-                seconds, shared[label] = run(function, traced, start, outputs, rounds)
+                seconds, shared[label] = run(function, traced, start, outputs, rounds, {"tree": data.TREE})
                 rows.append([d, label, f"{first:.2f}", f"{min(seconds) * 1e3:.3f}",
                              f"{statistics.median(seconds) * 1e3:.3f}", f"{max(seconds) * 1e3:.3f}"])
             except Exception as error:
