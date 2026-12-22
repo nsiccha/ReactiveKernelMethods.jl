@@ -136,13 +136,15 @@ end
     # With rows, the pick takes the row at `slot` in a ring of `capacity` rows,
     # in place of the row an earlier block left there.
     keep_row!(write) = begin
-        occupied = slot <= size
+        replaces = write & (slot <= size)
+        old_position = rows[slot].position
+        old_gradient = rows[slot].gradient
         if write & (size == 0)
             start!(q, point.position)
             start!(g, point.gradient)
         end
-        replace!(q, point.position, write, rows[slot].position, write & occupied)
-        replace!(g, point.gradient, write, rows[slot].gradient, write & occupied)
+        replace!(q, point.position, write, old_position, replaces)
+        replace!(g, point.gradient, write, old_gradient, replaces)
         # The row itself is stored by `store!`, outside every branch: under
         # `vmap` a branch's outputs are selected whole, and the ring is large.
         pending = write
@@ -312,7 +314,8 @@ end
         sample_moments = zero(sample_moments)
         density_sum = zero(density_sum)
         phase = 1
-        restart!(da, da.average)
+        final_step = da.average
+        restart!(da, final_step)
         step_size = da.step
         epoch_transitions = 0
         if adapt_centering
