@@ -24,8 +24,9 @@ for name, inputs, expected in CASES:
     try:
         module = importlib.import_module(f"case_{name}")
         transition = module.bind(target=target).transition
-        actual = jax.tree_util.tree_leaves(jax.jit(transition)(*inputs))
-        assert len(actual) == len(expected), (len(actual), len(expected))
+        actual, returned = jax.tree_util.tree_flatten(jax.jit(transition)(*inputs))
+        expected, wanted = jax.tree_util.tree_flatten(expected)
+        assert returned == wanted, f"returned {returned}, expected {wanted}"
         for a, e in zip(actual, expected, strict=True):
             np.testing.assert_allclose(a, e, rtol=1e-13, atol=1e-13)
     except Exception as error:

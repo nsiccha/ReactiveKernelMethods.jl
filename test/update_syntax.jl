@@ -218,6 +218,9 @@ _python(x::AbstractFloat) = "np.float64($(repr(Float64(x))))"
 _python(x::AbstractVector) = "np.array([$(join(map(_python, x), ","))])"
 _python(x::AbstractMatrix) = "np.array([$(join(map(_python, eachrow(x)), ","))])"
 _python(x::NamedTuple) = "($(join(map(_python, values(x)), ","))$(isempty(x) ? "" : ","))"
+# Emitted JAX returns a tuple of outputs, with a record as a dictionary.
+_python_output(x) = _python(x)
+_python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k, v) in pairs(x)), ", "))}"
 
 @testset "Updates and states take ordinary Julia" begin
     S, P = UpdateSyntax, UpdateSyntaxPlain
@@ -299,14 +302,11 @@ _python(x::NamedTuple) = "($(join(map(_python, values(x)), ","))$(isempty(x) ? "
         @test_skip "set RK_JAX_PYTHON to run these updates under JAX"
     else
         mktempdir() do dir
-            flat(x::NamedTuple) = values(x)
-            flat(x) = (x,)
             open(joinpath(dir, "cases.py"), "w") do io
                 println(io, "import numpy as np\nCASES = (")
                 for (name, (s, expected, _)) in cases
                     write(joinpath(dir, "case_$name.py"), jax_source(s))
-                    leaves = Tuple(Iterators.flatten(map(flat, expected)))
-                    println(io, "    (\"$name\", ", _python(s.inputs), ", ", _python(NamedTuple{ntuple(i -> Symbol(i), length(leaves))}(leaves)), "),")
+                    println(io, "    (\"$name\", ", _python(s.inputs), ", (", map(x -> _python_output(x) * ", ", expected)..., ")),")
                 end
                 println(io, ")")
             end
