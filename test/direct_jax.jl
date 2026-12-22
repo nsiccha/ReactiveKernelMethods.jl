@@ -3,11 +3,12 @@ module DirectJAX
 using Test, Random, LinearAlgebra, ReactiveKernelMethods
 using ReactiveKernels: @kernel
 
-@kernel direct_target(position, control) = begin
+@kernel direct_target(position::Vector{Float64}, control::Vector{Float64}) = begin
     logdensity = -dot(position, control .* position) / 2
     gradient = -(control .* position)
 end
-const TARGET = PureKernel(direct_target; have=(:position, :control), want=(:logdensity, :gradient))
+const TARGET = PureKernel(direct_target; have=(:position, :control), want=(:logdensity, :gradient),
+    types=(position=Vector{Float64}, control=Vector{Float64}))
 
 literal(x::Union{Bool,Integer}) = x isa Bool ? (x ? "True" : "False") : string(x)
 literal(x::AbstractFloat) = isfinite(x) ? repr(Float64(x)) : "float('$(isnan(x) ? "nan" : x > 0 ? "inf" : "-inf")')"

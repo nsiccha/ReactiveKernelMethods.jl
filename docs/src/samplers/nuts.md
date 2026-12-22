@@ -15,7 +15,7 @@ Doubling number `k` adds a new half of `2^k` states at one end of the trajectory
 code("src/nuts.jl"; from=r"^\s*step!\(\) = begin", to=r"^    end$", limit=11)
 ```
 
-`src/nuts.jl` writes this loop, the choice of the draw and the tape once, in `nuts_trajectory`. A stopping rule adds what it keeps of a trajectory and when that turns. The state `nuts` stops as DynamicHMC does. It reads of the phase point `z` only the position, momentum, gradient, velocity, energy and log density, so it runs on any phase point, as `hmc!` does. The draw of a new momentum depends on the metric and stands beside the phase point as `refresh!`. The state `blackjax_nuts` keeps the stopping rule and the arithmetic of BlackJAX and reads the Euclidean metric. None of these names is exported. `reactive_nuts_method` composes the transition from them, and `rule` selects the stopping rule.
+`src/nuts.jl` writes this loop, the choice of the draw and the tape once, in `nuts_trajectory`. A stopping rule adds what it keeps of a trajectory and when that turns. The state `nuts` stops as DynamicHMC does. It reads of the phase point `z` only the position, momentum, gradient, energy, log density and metric. The metric is constant during a transition. The draw of a new momentum stands beside the phase point as `refresh!`. The state `blackjax_nuts` keeps the stopping rule and the arithmetic of BlackJAX and reads the Euclidean metric. None of these names is exported. `reactive_nuts_method` composes the transition from them, and `rule` selects the stopping rule.
 
 ## Join the subtrees a state completes
 
@@ -25,7 +25,7 @@ The new half is a binary tree over its states in the order of integration. A sub
 code("src/nuts.jl"; from=r"^\s*join_pending!\(leaf\) = begin", to=r"^    end$")
 ```
 
-A run of states is a record: the momentum and the velocity at its two ends, and the sum of its momenta. `pending` holds one record per height. The compiler stores it as one array per field with one row per height. The method can also record one row per leaf when `record_leaves=true`.
+A run of states is a record: the momenta at its two ends and the sum of all its momenta. The velocity at an end follows from the momentum there, so a run does not keep it. `pending` holds one record per height. The compiler stores it as one array per field with one row per height. The method can also record one row per leaf when `record_leaves=true`.
 
 The tests keep the doubling recursion as ordinary Julia, and the compiled loop must give its draws.
 

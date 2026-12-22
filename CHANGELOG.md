@@ -20,10 +20,10 @@ this file. An entry that breaks something a dependant relies on says
   Julia, C++ and JAX, with the two exceptions below: a module that records
   every leaf, and a log density of `+Inf`.
 - The text for the DynamicHMC rule reads of its phase point only the position,
-  momentum, gradient, velocity, energy and log density, so it runs on any
-  phase point, as `hmc!` does. The draw of a new momentum stands beside the
-  phase point as `refresh!`. The states `nuts_trajectory`,
-  `nuts`, `blackjax_nuts` and `euclidean_refresh` are not exported.
+  momentum, gradient, energy, log density and metric. The metric is constant
+  during a transition. The draw of a new momentum stands beside the phase point
+  as `refresh!`. The states `nuts_trajectory`, `nuts`, `blackjax_nuts` and
+  `euclidean_refresh` are not exported.
 - A JAX module that records every leaf (`record_leaves=true`) can differ from
   0.1.89 when it runs under `jax.jit`: by one unit in the last place of a log
   density at an end of the trajectory, and in the energy error computed from
@@ -50,9 +50,8 @@ this file. An entry that breaks something a dependant relies on says
     `old_far`, `old_near`, `first_momentum`, `span_sum` and the rows
     `checkpoint_first`, `checkpoint_sum`, `checkpoint_last` are gone. In
     their place stand the trajectory as a run, `path_first`, `path_last`,
-    `path_rho`, `path_v_first`, `path_v_last`, and one waiting run per height,
-    `pending_first`, `pending_last`, `pending_rho`, `pending_v_first`,
-    `pending_v_last`. The tree has 40 fields, before 38.
+    `path_rho`, and one waiting run per height, `pending_first`,
+    `pending_last`, `pending_rho`. The tree has 36 fields, before 38.
   - Under `:blackjax`: `total` and `half_sum` stand in place of
     `momentum_sum` and `sub_sum`, and the rows `pending_first` and
     `pending_sum` in place of `checkpoint_first` and `checkpoint_sum`.
@@ -77,10 +76,9 @@ this file. An entry that breaks something a dependant relies on says
   index: `pending = Vector{typeof(tree)}(undef, max_depth)`,
   `pending[height + 1] = tree` and `waiting = pending[height + 1]`. The index is
   any expression for one entry, such as `rows[n - i]`; `end`, `begin` and `:`
-  are refused. An entry is
-  a number, an array or a named tuple of those. Each field is stored as one
-  array with the entry index as its first axis. An entry takes a value that
-  has no name, as in `rows[i] = i .* v` and
+  are refused. An entry is a number, an array or a named tuple of those. Each
+  field is stored as one array with the entry index as its first axis. An entry
+  takes a value that has no name, as in `rows[i] = i .* v` and
   `pending[level] = (; value, moment)`.
 - `jax_source(method)`, the module that keeps a flag beside every value, emits
   a method that copies records, leaves a loop early or takes a field from a

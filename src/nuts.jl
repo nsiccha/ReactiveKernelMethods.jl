@@ -129,19 +129,21 @@
 end
 
 # `nuts` reads of the phase point z only its position, momentum, gradient,
-# velocity, energy and log density, so it runs on any phase point. The draw of
-# a new momentum depends on the metric: it is `refresh!`, which stands beside
+# energy, log density and the constant metric `z.inverse_mass`, with which the
+# momentum at an end of a run gives the velocity there. The draw of a new
+# momentum also depends on the metric: it is `refresh!`, which stands beside
 # the phase point (`euclidean_refresh`).
 @kernel nuts(z, step_size, max_depth, divergence_threshold) = begin
-    # A run of consecutive states: the momentum and the velocity at its two
-    # ends, and the sum of its momenta. The velocities are kept, since only the
-    # phase point knows how a momentum gives one.
-    span() = (; first=z.momentum, last=z.momentum, rho=z.momentum, v_first=z.velocity, v_last=z.velocity)
-    reversed(a) = (; first=a.last, last=a.first, a.rho, v_first=a.v_last, v_last=a.v_first)
+    # A run of consecutive states: the momenta at its two ends and their sum
+    # over the run.
+    span() = (; first=z.momentum, last=z.momentum, rho=z.momentum)
+    reversed(a) = (; first=a.last, last=a.first, a.rho)
 
-    # Does a run whose momenta sum to rho move against the velocity at either
-    # end? As DynamicHMC stops, a dot product of exactly zero is no turn. As
-    # Stan stops (`rule=:stan`), it is one.
+    velocity_of(p) = kinetic_velocity(z.inverse_mass, p)
+
+    # Does a run whose momenta sum to rho move against the velocity u or v at
+    # either end? As DynamicHMC stops, a dot product of exactly zero is no
+    # turn. As Stan stops (`rule=:stan`), it is one.
     turns(u, v, rho) = begin
         if zero_turns
             return (dot(u, rho) <= 0) | (dot(v, rho) <= 0)
@@ -154,9 +156,11 @@ end
     # run together with the nearest state of the other.
     join(a, b) = begin
         rho = a.rho .+ b.rho
-        uturn = turns(a.v_first, b.v_last, rho) | turns(a.v_first, b.v_first, a.rho .+ b.first) |
-            turns(a.v_last, b.v_last, a.last .+ b.rho)
-        joined = (; a.first, b.last, rho, a.v_first, b.v_last)
+        a_first, a_last = velocity_of(a.first), velocity_of(a.last)
+        b_first, b_last = velocity_of(b.first), velocity_of(b.last)
+        uturn = turns(a_first, b_last, rho) | turns(a_first, b_first, a.rho .+ b.first) |
+            turns(a_last, b_last, a.last .+ b.rho)
+        joined = (; a.first, b.last, rho)
         return joined, uturn
     end
 

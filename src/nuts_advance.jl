@@ -25,7 +25,7 @@ end
 function _advance_slots(rule)
     point = (:position, :momentum, :logdensity, :gradient)
     kept(stem, fields) = map(n -> Symbol(stem, :_, n), fields)
-    run = rule === :blackjax ? (:first, :sum) : (:first, :last, :rho, :v_first, :v_last)
+    run = rule === :blackjax ? (:first, :sum) : (:first, :last, :rho)
     (:in_transition, :n_states, :num_doublings, :half_size, :leaf, :energy0, :weight, :sum_log_accept,
         :half_weight, :half_accept, :momentum,
         kept(:left, point)..., kept(:right, point)...,

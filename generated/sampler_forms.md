@@ -49,8 +49,8 @@ and the computed values the package asks to be carried. One round is one step.
 | Riemannian HMC | matches | generated | matches | refused [1] | refused [1] | no entry | matches | no entry |
 | replica exchange pair | matches | generated | matches | generated | built | no entry | matches | no entry |
 | NUTS | matches | refused [2] | no source | generated | built | no entry | no source | matches |
-| WarmupHMC warm-up | matches | refused; resolved round generated [3] | not tried [4] | refused [5] | refused [5] | matches | not tried [4] | no entry |
-| SVI iteration | matches | generated | matches | refused [6] | refused [6] | no entry | matches | no entry |
+| WarmupHMC warm-up | matches | generated | not tried [3] | refused [4] | refused [4] | matches | not tried [3] | no entry |
+| SVI iteration | matches | generated | matches | refused [5] | refused [5] | no entry | matches | no entry |
 
 ## Notes
 
@@ -58,10 +58,8 @@ and the computed values the package asks to be carried. One round is one step.
 
 [2] ArgumentError: jax_source: the HAVE value `key` has type `Any`; pass a concrete type with `types`
 
-[3] JAXEmissionError: a method that copies records is emitted from its resolved schedule; use jax_source on the compiled transition
+[3] this file does not run a quorum module in JAX
 
-[4] this file does not run a quorum module in JAX
+[4] ArgumentError: resolved_kernel needs an RK graph binding for transition_key; native/JAX callables cannot be emitted
 
-[5] ArgumentError: resolved_kernel needs an RK graph binding for transition_key; native/JAX callables cannot be emitted
-
-[6] ArgumentError: resolved_kernel needs an RK graph binding for global_term; native/JAX callables cannot be emitted
+[5] ArgumentError: resolved_kernel needs an RK graph binding for global_term; native/JAX callables cannot be emitted
