@@ -262,6 +262,13 @@ end
     hidden!() = begin
         y = map(x -> x * scale, y)
     end
+    # Results that no input has the shape of.
+    new_values!() = begin
+        tripled = shifted.(y; scale=3.0)
+        products = map((u, w) -> weighted(u; scale, w), y, tripled)
+        total = sum(u -> u^2, products)
+        x = total + shifted(x; scale)
+    end
     bound!() = begin
         x = given(x; scale)
     end
@@ -443,7 +450,8 @@ end
     inputs = (; x=3.0, y=[1.0, 2.0], scale=2.0, by=0.5)
     build(name, out; kw...) = compile_state_transition(UpdateSyntax.keyword_calls, name, inputs; outputs=(out,), kw...)
     @testset "$name" for (name, out, expected) in ((:from_equation!, :x, 6.0), (:short!, :x, 6.0), (:long!, :x, 12.5),
-            (:inside!, :x, 10.0), (:field!, :x, 6.5), (:mapped!, :y, [2.0, 8.0]), (:hidden!, :y, [2.0, 4.0]))
+            (:inside!, :x, 10.0), (:field!, :x, 6.5), (:mapped!, :y, [2.0, 8.0]), (:hidden!, :y, [2.0, 4.0]),
+            (:new_values!, :x, 36.0 + 576.0 + 6.0))
         s = build(name, out)
         @test only(values(run!(s))) == expected
         @test only(values(transition!(prepare_julia(s)))) == expected
