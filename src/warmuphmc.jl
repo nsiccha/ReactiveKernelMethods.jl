@@ -779,6 +779,13 @@ or adapts them from WarmupHMC's online leaf evidence (`:adapt`).
 """
 warmuphmc_centering(prototype::NamedTuple) = haskey(prototype, :centering_acc) ? :adapt : :fixed
 
+# A prototype's settings as an exported bundle records them in `export.json`,
+# where `WarmupHMCBundle` reads them (`python/rkm_bundle.py`).
+_warmuphmc_settings(prototype::NamedTuple) = (; (n => getproperty(prototype, n) for n in (:n_draws,
+        :segment_evaluations, :segment_length, :recording_target, :stepsize_adaptation_limit, :target_acceptance,
+        :max_depth, :variance_cond_target, :max_divergent_fraction, :max_windows, :window_budget))...,
+    halo=String(warmuphmc_halo(prototype)), centering=String(warmuphmc_centering(prototype)))
+
 # Layouts of the keys NUTS derives from a transition key.
 _whmc_key_hints(key::UInt64) = (; tree_key=key, subtree_key=key, choice_key=key)
 _whmc_key_hints(key::Tuple) = (; tree_key=key, subtree_key=(key[3], 0), choice_key=zero(eltype(key[4])))

@@ -132,14 +132,10 @@ function _write_bundle(dir, s::WarmupHMCGPU, problem, py)
     density = ReactiveKernels.jax_source(rk.model, BRM.rk_bound_plan(rk); float_type=T)
     write(joinpath(dir, "model.py"), _projected_model(string(density), T))
     write(joinpath(dir, "method.py"), jax_source(method, warmuphmc_carried(method)))
-    names = (:n_draws, :segment_evaluations, :segment_length, :recording_target,
-        :stepsize_adaptation_limit, :target_acceptance, :max_depth, :variance_cond_target,
-        :max_divergent_fraction, :max_windows, :window_budget)
-    settings = (; (n => getproperty(prototype, n) for n in names)...,
-        halo=String(RKM.warmuphmc_halo(prototype)), centering="fixed")
     metadata = (; kind="warmuphmc", names=String.(problem.names), indices=Int[],
         dtype=T === Float32 ? "float32" : "float64", segment_length=prototype.segment_length,
-        settings, start=collect(problem.position), state_spec=warmuphmc_state_spec(method, prototype))
+        settings=RKM._warmuphmc_settings(prototype), start=collect(problem.position),
+        state_spec=warmuphmc_state_spec(method, prototype))
     write(joinpath(dir, "export.json"), pyconvert(String, py.json.dumps(_py(metadata))))
     data = BRM.rk_bound_data(rk, density)
     any(in(keys(data)), _PROJECTION_INPUTS) && throw(ArgumentError(

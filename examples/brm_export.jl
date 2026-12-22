@@ -239,16 +239,18 @@ function export_brm_method_body(dir, rk, start, emit, progress; streaming=false,
     prepared = with_progress(progress; description="Prepare native target and centering kernels") do _
         prepare_brm_method(rk; streaming, kind, float_type=T, hsgp, hsgp_levels, fields, cdar_coordinates, warmuphmc)
     end
-    if kind === :warmuphmc
-        return export_brm_warmuphmc(dir, rk, start, emit, progress, prepared, T, values; checkpoint=settings)
-    end
-    (; method, kernels, problem) = prepared
-    check = brm_native_checkpoint(rk, prepared, start; settings, progress)
-    payload = (; start, indices=kernels.indices, dtype=T === Float32 ? "float32" : "float64",
-        kind=string(kind), values=String.(collect(values)),
-        streaming=true, state_spec=warmuphmc_state_spec(method, prepared.prototype),
-        names=String.(coordinate_names(rk.model.layout)),
-        cells=brm_cells(prepared.rows), centering_options=prepared.centering_options, check)
+    (; method, prototype, kernels, rows) = prepared
+    adaptive = kind === :warmuphmc
+    check = adaptive ? brm_warmuphmc_checkpoint(prepared, start; settings, progress) :
+        brm_native_checkpoint(rk, prepared, start; settings, progress)
+    states = brm_states(rows)
+    own = !adaptive ? (;) : (; prototype.segment_length,
+        settings=ReactiveKernelMethods._warmuphmc_settings(prototype),
+        (isempty(states) ? (;) : (; initial_control=prototype.control, n_states=length(states)))...)
+    payload = (; start, kernels.indices, dtype=T === Float32 ? "float32" : "float64", kind=String(kind),
+        values=String.(collect(values)), streaming=true, names=String.(coordinate_names(rk.model.layout)),
+        cells=brm_cells(rows), prepared.centering_options, own...,
+        state_spec=warmuphmc_state_spec(method, prototype), check)
     # Preserve the native checkpoint even if subsequent emission fails.
     open(joinpath(dir, "native-check.json"), "w") do io
         JSON.print(io, json_rows(payload))
@@ -261,42 +263,8 @@ function export_brm_method_body(dir, rk, start, emit, progress; streaming=false,
             jax_source(rk.model, rk_bound_plan(rk); values=Tuple(Symbol.(collect(values))), float_type=T)
         end
         write(joinpath(dir, "method.py"), method_source)
-        write(joinpath(dir, "model.py"), string(density))
-        payload = merge(payload, (; inputs=rk_bound_data(rk, density)))
-        open(joinpath(dir, "export.json"), "w") do io
-            JSON.print(io, json_rows(payload))
-        end
-    end
-    (; prepared..., payload)
-end
-
-function export_brm_warmuphmc(dir, rk, start, emit, progress, prepared, ::Type{T}, values;
-        checkpoint=brm_checkpoint_settings()) where {T}
-    (; method, prototype, rows) = prepared
-    check = brm_warmuphmc_checkpoint(prepared, start; settings=checkpoint, progress)
-    settings = (; (n => getproperty(prototype, n) for n in (:n_draws, :segment_evaluations,
-        :segment_length, :recording_target, :stepsize_adaptation_limit, :target_acceptance,
-        :max_depth, :variance_cond_target, :max_divergent_fraction, :max_windows,
-        :window_budget))..., halo=String(warmuphmc_halo(prototype)),
-        centering=String(warmuphmc_centering(prototype)))
-    payload = (; start, indices=prepared.kernels.indices, dtype=T === Float32 ? "float32" : "float64",
-        kind="warmuphmc", values=String.(collect(values)), streaming=true,
-        names=String.(coordinate_names(rk.model.layout)), cells=brm_cells(rows),
-        (isempty(brm_states(rows)) ? (;) : (; initial_control=prototype.control, n_states=length(rows.chains)))...,
-        centering_options=prepared.centering_options, segment_length=prototype.segment_length,
-        settings, state_spec=warmuphmc_state_spec(method, prototype), check)
-    open(joinpath(dir, "native-check.json"), "w") do io
-        JSON.print(io, json_rows(payload))
-    end
-    if emit
-        method_source = with_progress(progress; description="Emit method") do _
-            jax_source(method, warmuphmc_carried(method))
-        end
-        density = with_progress(progress; description="Emit model density") do _
-            jax_source(rk.model, rk_bound_plan(rk); values=Tuple(Symbol.(collect(values))), float_type=T)
-        end
-        write(joinpath(dir, "method.py"), method_source)
-        isempty(prepared.kernels.indices) || write(joinpath(dir, "centering.py"), jax_kernels((; map=prepared.map_kernels.map, inverse=prepared.map_kernels.from_model)))
+        adaptive && !isempty(kernels.indices) && write(joinpath(dir, "centering.py"),
+            jax_kernels((; prepared.map_kernels.map, inverse=prepared.map_kernels.from_model)))
         write(joinpath(dir, "model.py"), string(density))
         payload = merge(payload, (; inputs=rk_bound_data(rk, density)))
         open(joinpath(dir, "export.json"), "w") do io
