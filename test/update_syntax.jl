@@ -170,6 +170,20 @@ end
         a = (; n, mu=a.mu + d / n, var=a.var + (d * d - a.var) / n)
     end
 end
+# One column of totals per bin. Each column of a batch goes to the bin it
+# names, in order, and several columns can name the same bin.
+@kernel binned(total, bin, value) = begin
+    add_columns!() = begin
+        for k in eachindex(bin)
+            total[:, bin[k]] += value[:, k]
+        end
+    end
+    reflect_columns!() = begin
+        for k in eachindex(bin)
+            total[:, bin[k]] = 2 .* value[:, k] .- total[:, bin[k]]
+        end
+    end
+end
 
 # ---- refused, with the supported way to write it -------------------------
 @kernel endless(a) = begin
@@ -237,6 +251,8 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     mid = P.midpoint(q, p, h, 4)
     record = (; n=2.0, mu=1.0, var=0.5)
     updated = (; n=3.0, mu=1.0 + 2.0 / 3.0, var=0.5 + (4.0 - 0.5) / 3.0)
+    # Bin 2 receives 1e16, 1, -1e16 and 1 in the first row: their sum is 1 only in this order.
+    binned = (; total=zeros(2, 3), bin=[2, 1, 2, 2, 3, 2], value=[1e16 3.0 1.0 -1e16 5.0 1.0; 1.0 5.0 -1e16 1.0 3.0 1e16])
     # name => (compiled transition, expected outputs, target calls)
     owned(state, update, inputs, outputs) = compile_state_transition(state, update, inputs; outputs)
     free(update, inputs, outputs; more=(;)) = compile_state_transition(S.point, update, inputs;
@@ -284,6 +300,8 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         "old_values" => (owned(S.dependent, :old_total!, (; a=[1.0, 2.0], c=5.0, d=[3.0, 4.0]), (:a, :c, :total)), ([6.0, 8.0], 4.0, 14.0), 0),
         "written_field" => (owned(S.dependent, :set_total!, (; a=[1.0, 2.0], c=5.0, d=[3.0, 4.0]), (:a, :total)), ([6.0, 8.0], 10.0), 0),
         "record_value" => (owned(S.moments, :push!, (; a=record, x=3.0), (:a, :sd)), (updated, sqrt(updated.var)), 0),
+        "column_sum" => (owned(S.binned, :add_columns!, binned, (:total,)), ([3.0 1.0 5.0; 5.0 0.0 3.0],), 0),
+        "column_from_itself" => (owned(S.binned, :reflect_columns!, binned, (:total,)), ([6.0 2.0 10.0; 10.0 0.0 6.0],), 0),
     ]
     @test calls[] == 0
     @testset "$name" for (name, (s, expected, n)) in cases

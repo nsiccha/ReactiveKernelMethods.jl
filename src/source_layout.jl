@@ -250,6 +250,10 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
                 all(i -> _layout_expr(i,env,author) isa Integer, idx)
             T = eltype(a)
             return isbitstype(T) && T <: Number ? zero(T) : _unknown_layout
+        elseif a isa AbstractArray && length(idx) == ndims(a) &&
+                all(i -> i === :(:) || _layout_expr(i,env,author) isa Integer, idx)
+            # A slice keeps the axes its colons select: `X[:, k]` is a column of `X`.
+            return _array_example(eltype(a), Tuple(axes(a,d) for d in 1:ndims(a) if idx[d] === :(:)), ())
         end
         return _unknown_layout
     elseif x.head === :. && last(x.args) isa QuoteNode
