@@ -64,6 +64,10 @@ end
 _kernel_field(s, x::Symbol, field::Symbol) = x === :self ? field : _project!(s.source, x, field)
 # A private local, while collecting what an update can write.
 _kernel_field(s, ::Tuple{}, field::Symbol) = ()
+# The same field while collecting what an update can write. That pass declares
+# nothing: a name that will hold a record later has no fields yet.
+_kernel_peek(s, x::Symbol, field::Symbol) = x === :self ? field : get(s.source.projections, x => field, ())
+Base.@nospecializeinfer _kernel_peek(s, @nospecialize(x), field::Symbol) = _kernel_field(s, x, field)
 Base.@nospecializeinfer function _kernel_item(s, @nospecialize(x), i::Int)
     x === () && return ()
     x isa Union{Tuple,NamedTuple} || throw(ArgumentError(
@@ -352,16 +356,16 @@ _kr_call(n, args...) = Expr(:call, GlobalRef(@__MODULE__, n), args...)
 _kr_code(x) = Expr(:$, x)
 _kr_scope_field(env, field) = Expr(:., env, QuoteNode(field))
 
-function _kr_member(x, env)
+function _kr_member(x, env; peek=false)
     x isa Symbol && return _kr_call(:_kernel_ref, env, QuoteNode(x))
     if Meta.isexpr(x, :., 2) && x.args[2] isa QuoteNode
-        return _kr_call(:_kernel_field, env, _kr_member(x.args[1],env), x.args[2])
+        return _kr_call(peek ? :_kernel_peek : :_kernel_field, env, _kr_member(x.args[1],env; peek), x.args[2])
     end
     if Meta.isexpr(x, :ref, 2) && x.args[2] isa Int
-        return _kr_call(:_kernel_item, env, _kr_member(x.args[1],env), x.args[2])
+        return _kr_call(:_kernel_item, env, _kr_member(x.args[1],env; peek), x.args[2])
     end
     if Meta.isexpr(x, :tuple)
-        return Expr(:tuple, (_kr_member(a,env) for a in x.args)...)
+        return Expr(:tuple, (_kr_member(a,env; peek) for a in x.args)...)
     end
     throw(ArgumentError("expected a reactive field or method argument, got $x"))
 end
@@ -644,9 +648,9 @@ end
 # Looked up when the method is built, so updates can be defined in any order.
 _kernel_outer(caller::Module,name::Symbol) = isdefined(caller,name) ? getglobal(caller,name) : nothing
 _kr_outer(name,caller) = _kr_call(:_kernel_outer,caller,QuoteNode(name))
-function _kr_argument(x,env,caller)
+function _kr_argument(x,env,caller; peek=false)
     x isa Symbol && return _kr_call(:_kernel_argument,env,QuoteNode(x),_kr_outer(x,caller))
-    _kr_member(x,env)
+    _kr_member(x,env; peek)
 end
 function _kr_invoke(x,env,caller; writes=nothing, targets=nothing)
     name = first(x.args)
@@ -657,14 +661,15 @@ function _kr_invoke(x,env,caller; writes=nothing, targets=nothing)
     end
     name isa Symbol || throw(ArgumentError("expected a named stateful method, got $name"))
     args, kws = Any[], Any[]
+    peek = !isnothing(writes)       # collecting what the call can write declares nothing
     for a in x.args[2:end]
         if Meta.isexpr(a,:parameters)
             for kw in a.args
                 k,v = kw isa Symbol ? (kw,kw) : kw.args
-                push!(kws,Expr(:kw,k,_kr_argument(v,env,caller)))
+                push!(kws,Expr(:kw,k,_kr_argument(v,env,caller; peek)))
             end
         else
-            push!(args,_kr_argument(a,env,caller))
+            push!(args,_kr_argument(a,env,caller; peek))
         end
     end
     callee = _kr_call(:_kernel_callee,env,QuoteNode(name),_kr_outer(name,caller))

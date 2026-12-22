@@ -114,7 +114,12 @@ function agreement(f, d, step_size, max_depth, n; divergence_threshold=1000.0)
         inverse_mass, step_size, max_depth, divergence_threshold, control=())
     native = prepare_julia(resolve_method(method; valid=inputs, outputs), entry(UInt64(1)); gradient=:eval)
     compiled_calls, reference_calls = Ref(0), Ref(0)
-    oracle!(gradient, q, control) = (compiled_calls[] += 1; value, slope = f(q); gradient .= slope; value)
+    function oracle!(gradient, q, control)
+        compiled_calls[] += 1
+        value, slope = f(q)
+        gradient .= slope
+        value
+    end
     counted(q) = (reference_calls[] += 1; f(q))
     same = divergent = stopped_early = 0
     for t in 1:n

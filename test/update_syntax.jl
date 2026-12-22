@@ -151,6 +151,17 @@ end
     set_entry!() = begin
         a[2] = a[1] + b[1]
     end
+    # Two fields that start from one value are two values, and a method can
+    # take the fields of a named tuple that the calling method makes.
+    add(u, v) = u .+ v
+    ends_from!(start) = begin
+        run = (; first=start, last=start)
+        run = (; run.first, last=b)
+        total = add(run.first, run.last)
+    end
+    ends!() = begin
+        ends_from!(a)
+    end
 end
 # `total` follows from `a`: both values below are those held before the line.
 @kernel dependent(a, c, d) = begin
@@ -383,6 +394,7 @@ _python(x::NamedTuple) = "($(join(map(_python, values(x)), ","))$(isempty(x) ? "
         "swap" => (owned(S.swapped, :swap!, (; a=[1.0, 2.0], b=[3.0, 4.0]), (:a, :b)), ([3.0, 4.0], [1.0, 2.0]), 0),
         "swap_entries" => (owned(S.swapped, :bank_swap!, (; a=[1.0, 2.0], b=[3.0, 4.0]), (:a,)), ([2.0, 1.0],), 0),
         "set_entry" => (owned(S.swapped, :set_entry!, (; a=[1.0, 2.0], b=[3.0, 4.0]), (:a,)), ([1.0, 4.0],), 0),
+        "same_value_twice" => (owned(S.swapped, :ends!, (; a=[1.0, 2.0], b=[3.0, 4.0]), (:total,)), ([4.0, 6.0],), 0),
         "old_values" => (owned(S.dependent, :old_total!, (; a=[1.0, 2.0], c=5.0, d=[3.0, 4.0]), (:a, :c, :total)), ([6.0, 8.0], 4.0, 14.0), 0),
         "written_field" => (owned(S.dependent, :set_total!, (; a=[1.0, 2.0], c=5.0, d=[3.0, 4.0]), (:a, :total)), ([6.0, 8.0], 10.0), 0),
         "record_value" => (owned(S.moments, :push!, (; a=record, x=3.0), (:a, :sd)), (updated, sqrt(updated.var)), 0),
@@ -413,7 +425,8 @@ _python(x::NamedTuple) = "($(join(map(_python, values(x)), ","))$(isempty(x) ? "
         @test_skip "set RK_JAX_PYTHON to run these updates under JAX"
     else
         mktempdir() do dir
-            flat(x::NamedTuple) = values(x)
+            # A record comes back from JAX as a dictionary, whose leaves are in the order of its keys.
+            flat(x::NamedTuple) = map(k -> x[k], Tuple(sort!(collect(keys(x)))))
             flat(x) = (x,)
             open(joinpath(dir, "cases.py"), "w") do io
                 println(io, "import numpy as np\nCASES = (")

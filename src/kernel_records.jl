@@ -87,7 +87,23 @@ Base.@nospecializeinfer function _clone_record!(ctx, stem::Symbol, @nospecialize
         to
     end
     foreach(copy!, fields)
-    _map_record(n -> haskey(copies, n) ? copies[n] : names[n], record)
+    # A value that the record holds in several fields is one value in each: the
+    # first field takes the copy with its equation, a later one a slot of its own.
+    placed = Set{Symbol}()
+    function place(x, path)
+        if x isa Symbol
+            haskey(copies, x) || return names[x]
+            x in placed || (push!(placed, x); return copies[x])
+            to = _source_slot(ctx, _free_slot(ctx, path))
+            haskey(ctx.types, x) && (ctx.types[to] = ctx.types[x])
+            _layout_rule!(only, ctx, (to,), (x,))
+            return to
+        end
+        values = Tuple(Any[place(getfield(x, i), Symbol(path, :_, x isa NamedTuple ? fieldname(typeof(x), i) : i))
+            for i in 1:nfields(x)])
+        x isa NamedTuple ? NamedTuple{fieldnames(typeof(x))}(values) : values
+    end
+    place(record, stem)
 end
 
 # The fields to copy, with the unnamed intermediate results behind them. A
