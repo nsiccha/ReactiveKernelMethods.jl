@@ -171,6 +171,96 @@ end
     end
 end
 
+# ---- banks ---------------------------------------------------------------
+# A fixed number of values, addressed by an index that the update computes.
+@kernel banked(a, x, v, depth, heights) = begin
+    # x[1], ..., x[2^depth] combined as a balanced binary tree, one entry at a
+    # time: at each height one partial result waits for its neighbour. Halving
+    # the left operand makes the result depend on the shape of the tree.
+    tree!() = begin
+        value = x[1]
+        moment = value .* v
+        tree = (; value, moment)
+        pending = Vector{typeof(tree)}(undef, heights)
+        for leaf in 0:(2^depth - 1)
+            value = x[leaf + 1]
+            moment = value .* v
+            tree = (; value, moment)
+            level = 1
+            rest = leaf
+            while isodd(rest)
+                left = pending[level]
+                value = left.value / 2 + tree.value
+                moment = left.moment ./ 2 .+ tree.moment
+                tree = (; value, moment)
+                level += 1
+                rest = div(rest, 2)
+            end
+            pending[level] = tree
+        end
+    end
+    # The same with heights counted from zero, read off the bits of the index.
+    tree_from_zero!() = begin
+        value = x[1]
+        moment = value .* v
+        tree = (; value, moment)
+        pending = Vector{typeof(tree)}(undef, heights)
+        for leaf in 0:(2^depth - 1)
+            value = x[leaf + 1]
+            moment = value .* v
+            tree = (; value, moment)
+            height = 0
+            while isodd(leaf >> height)
+                left = pending[height + 1]
+                value = left.value / 2 + tree.value
+                moment = left.moment ./ 2 .+ tree.moment
+                tree = (; value, moment)
+                height += 1
+            end
+            pending[height + 1] = tree
+        end
+    end
+    # One field of an entry.
+    field!() = begin
+        tree!()
+        level = depth + 1
+        root_value = pending[level].value
+        root_moment = pending[level].moment
+    end
+    # Entries of one value each: the rows of a matrix and the entries of a vector.
+    backwards!() = begin
+        rows = Vector{typeof(v)}(undef, heights)
+        scales = Vector{typeof(a)}(undef, heights)
+        for i in 1:heights
+            row = i .* v
+            rows[i] = row
+            scale = i * a
+            scales[i] = scale
+        end
+        folded = zero(a) .* v
+        weight = zero(a)
+        for j in 1:heights
+            back = heights - j
+            row = rows[back + 1]
+            scale = scales[back + 1]
+            folded = folded ./ 2 .+ row
+            weight = weight / 2 + scale
+        end
+    end
+    unnamed!() = begin
+        rows = Vector{typeof(v)}(undef, heights)
+        for i in 1:heights
+            rows[i] = i .* v
+        end
+    end
+end
+@kernel banked_points(q, p, target, n) = begin
+    init = point(q, p, target)
+    keep!() = begin
+        kept = Vector{typeof(init)}(undef, n)
+    end
+end
+
 # ---- refused, with the supported way to write it -------------------------
 @kernel endless(a) = begin
     start!(d) = begin
@@ -199,6 +289,19 @@ function hmc(q, p, u, h, n)
     x, v = trajectory(q, p, h, n)
     accepted = log(u) < energy(q, p) - energy(x, v)
     accepted ? (x, v, energy(x, v), true) : (q, p, energy(q, p), false)
+end
+function tree(x, v)
+    length(x) == 1 && return (; value=x[1], moment=x[1] .* v)
+    half = length(x) ÷ 2
+    left, right = tree(x[1:half], v), tree(x[half+1:end], v)
+    (; value=left.value / 2 + right.value, moment=left.moment ./ 2 .+ right.moment)
+end
+function backwards(a, v, n)
+    folded, weight = zero(a) .* v, zero(a)
+    for i in n:-1:1
+        folded, weight = folded ./ 2 .+ i .* v, weight / 2 + i * a
+    end
+    folded, weight
 end
 function midpoint(q0, p0, h, n)
     q, p = q0, p0
@@ -234,6 +337,8 @@ _python(x::NamedTuple) = "($(join(map(_python, values(x)), ","))$(isempty(x) ? "
     mid = P.midpoint(q, p, h, 4)
     record = (; n=2.0, mu=1.0, var=0.5)
     updated = (; n=3.0, mu=1.0 + 2.0 / 3.0, var=0.5 + (4.0 - 0.5) / 3.0)
+    xs = [0.5, -1.25, 2.0, 0.125, 3.0, -0.75, 1.5, 0.25]
+    bank = (; a=0.75, x=xs, v=q, depth=3, heights=4)
     # name => (compiled transition, expected outputs, target calls)
     owned(state, update, inputs, outputs) = compile_state_transition(state, update, inputs; outputs)
     free(update, inputs, outputs; more=(;)) = compile_state_transition(S.point, update, inputs;
@@ -281,6 +386,11 @@ _python(x::NamedTuple) = "($(join(map(_python, values(x)), ","))$(isempty(x) ? "
         "old_values" => (owned(S.dependent, :old_total!, (; a=[1.0, 2.0], c=5.0, d=[3.0, 4.0]), (:a, :c, :total)), ([6.0, 8.0], 4.0, 14.0), 0),
         "written_field" => (owned(S.dependent, :set_total!, (; a=[1.0, 2.0], c=5.0, d=[3.0, 4.0]), (:a, :total)), ([6.0, 8.0], 10.0), 0),
         "record_value" => (owned(S.moments, :push!, (; a=record, x=3.0), (:a, :sd)), (updated, sqrt(updated.var)), 0),
+        "bank_records" => (owned(S.banked, :tree!, bank, (:tree,)), (P.tree(xs, q),), 0),
+        "bank_one_entry" => (owned(S.banked, :tree!, (; bank..., depth=0), (:tree,)), (P.tree(xs[1:1], q),), 0),
+        "bank_from_zero" => (owned(S.banked, :tree_from_zero!, bank, (:tree,)), (P.tree(xs, q),), 0),
+        "bank_values" => (owned(S.banked, :backwards!, bank, (:folded, :weight)), P.backwards(0.75, q, 4), 0),
+        "bank_field" => (owned(S.banked, :field!, bank, (:root_value, :root_moment)), Tuple(P.tree(xs, q)), 0),
     ]
     @test calls[] == 0
     @testset "$name" for (name, (s, expected, n)) in cases
@@ -292,6 +402,10 @@ _python(x::NamedTuple) = "($(join(map(_python, values(x)), ","))$(isempty(x) ? "
         @test calls[] == 2n
     end
     @test_throws r"start!.*(recursi|calls itself)" compile_state_transition(S.endless, :step!, (; a=1.0); outputs=(:a,))
+    @test P.tree(xs, q).value != P.tree(reverse(xs), q).value
+    @test_throws r"bank rows takes a named value" owned(S.banked, :unnamed!, bank, (:a,))
+    @test_throws r"bank kept must hold values" compile_state_transition(S.banked_points, :keep!, (; phase..., n=2);
+        bindings, hints, outputs=(:q,))
     @test_throws r"missing phase-point input p" free(S.hmc!, (; q, uniform=0.5, stepsize=h, n=3), (:q,))
 
     python = get(ENV, "RK_JAX_PYTHON", "")

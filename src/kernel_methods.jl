@@ -250,10 +250,12 @@ Base.@nospecializeinfer _kernel_invoke(s, @nospecialize(f::_KernelRoutine), @nos
 `@kernel`. Functions shared among backends are supplied in `bindings`.
 Boolean `constants` choose construction-time branches. Optional `groups`
 map structured fields or individual inputs onto existing quantities.
+Optional `phases` name the phase points that the states take as records, as
+in `phases=(; z=euclidean_phasepoint)`.
 The same input names apply to imported equations and state updates."""
 function kernel_method(ctx, states::Tuple, entries::Tuple;
-        bindings=(;), constants=(;), groups=(;))
-    bodies, _ = _kernel_bodies(ctx, states, entries, bindings, constants, groups)
+        bindings=(;), constants=(;), groups=(;), phases=(;))
+    bodies, _ = _kernel_bodies(ctx, states, entries, bindings, constants, groups; phases)
     graph = method_graph(ctx)
     NamedTuple{entries}(Tuple(MethodSpec[MethodSpec(graph,body) for body in bodies]))
 end
@@ -309,9 +311,9 @@ function _kernel_bodies(ctx, @nospecialize(states::Tuple), @nospecialize(entries
     end
     isempty(env.prologue) || map!(body -> Sequence(env.prologue..., body), bodies, bodies)
     # A record of the state is returned as one named tuple.
-    outputs = Dict{Symbol,Any}(n => _pack!(ctx, record) for (n, record) in env.records)
+    outputs = Dict{Symbol,Any}(n => _pack!(ctx, record) for (n, record) in env.records if !(record isa _KernelBank))
     bodies, rename = _merge_copies!(ctx, bodies)
-    bodies, Dict{Symbol,Any}(n => rename(slot) for (n, slot) in outputs)
+    bodies, Dict{Symbol,Any}(n => rename(slot) for (n, slot) in outputs), _kernel_storage(env, rename)
 end
 # A named tuple whose fields an update can write is held as a record.
 function _unpack_arguments!(s, @nospecialize(names::Tuple))
@@ -336,12 +338,13 @@ function _kernel_entry(ctx, f::_KernelRoutine; bindings=(;), constants=(;), grou
     end
     body, results = _kernel_expand(env, f, args, NamedTuple{keywords}(map(n -> _kernel_ref(env,n), keywords)))
     for (n, record) in env.records
-        get!(results, n, record)
+        record isa _KernelBank || get!(results, n, record)
     end
     results = Dict{Symbol,Any}(n => _pack!(ctx, x) for (n, x) in results)
     (body,), rename = _merge_copies!(ctx, MethodInstruction[body])
     check(body)
-    MethodSpec(method_graph(ctx), body), Dict{Symbol,Any}(n => rename(slot) for (n, slot) in results)
+    MethodSpec(method_graph(ctx), body), Dict{Symbol,Any}(n => rename(slot) for (n, slot) in results),
+        _kernel_storage(env, rename)
 end
 kernel_method(ctx, f::_KernelRoutine; kwargs...) = first(_kernel_entry(ctx,f;kwargs...))
 
@@ -762,11 +765,14 @@ function _kr_block(x, env, line, caller, derived)
         end
         return length(items) == 1 ? only(items) : _kr_call(:Sequence,items...)
     elseif x.head === :(=) || x.head === :(.=)
-        whole = _kr_names_assignment(x.args...,env,line,caller,derived)
-        isnothing(whole) || return whole
-        instance = derived ? _kr_instance(x.args...,env,line,caller) : nothing
-        isnothing(instance) || return instance
-        return _kr_assign(x.args...,env,line,caller,derived)
+        function plain()
+            whole = _kr_names_assignment(x.args...,env,line,caller,derived)
+            isnothing(whole) || return whole
+            instance = derived ? _kr_instance(x.args...,env,line,caller) : nothing
+            isnothing(instance) || return instance
+            _kr_assign(x.args...,env,line,caller,derived)
+        end
+        return x.head === :(=) && !derived ? _kr_bank_assignment(x.args...,env,plain) : plain()
     elseif x.head === :kr_call
         targets, call = x.args
         return _kr_invoke(call,env,caller; targets)

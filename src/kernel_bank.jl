@@ -1,0 +1,187 @@
+# A bank: a fixed number of values of one shape, addressed by an index that
+# the update computes.
+#
+#     pending = Vector{typeof(b)}(undef, max_depth)    # one entry per level
+#     pending[level + 1] = b
+#     a = pending[level + 1]
+#
+# `b` can be a number, an array or a named tuple of those. Every field of the
+# entries is one array with the entry index as its first axis, so an entry of
+# vectors is a row of a matrix. The number of entries is fixed when the method
+# is built: it is the value of `max_depth` in the example inputs.
+struct _KernelBank
+    slots::Any      # the array of each field, in the shape of an entry
+    like::Any       # the fields of the entry it was declared with
+end
+
+_kernel_is_bank(s, name::Symbol) = _kernel_ref(s, name) isa _KernelBank
+
+function _bind_name!(s, name::Symbol, @nospecialize(value))
+    (haskey(s.arguments, name) ? s.arguments : s.records)[name] = value
+end
+
+# The storage for entries like `like`. `capacity` is a quantity or an integer.
+Base.@nospecializeinfer function _kernel_bank!(s, name::Symbol, @nospecialize(like), capacity)
+    ctx = s.source
+    stem = _kernel_ref(s, name)
+    if stem isa _KernelBank
+        # A method that is called at two places declares its bank at both.
+        stem.like == like || throw(ArgumentError("the bank $name is declared twice, with different entries"))
+        return stem
+    end
+    stem isa Symbol && stem !== :self ||
+        throw(ArgumentError("$name already names a record, so it cannot also be a bank"))
+    function declare(field::Symbol, slot::Symbol)
+        _declared(ctx, field) && _is_root(ctx, field) || throw(ArgumentError(
+            "an entry of the bank $name must hold values; $field is computed from other fields, " *
+            "so store a named tuple of the values to keep, such as `(; z.position, z.momentum)`"))
+        slot = _source_slot(ctx, _free_slot(ctx, slot))
+        if isnothing(ctx.layouts)
+            T = get(ctx.types, field, Any)
+            T isa Type && isconcretetype(T) && (ctx.types[slot] = T <: AbstractArray ? Array{eltype(T),ndims(T) + 1} : Vector{T})
+        else
+            sized = capacity isa Symbol ? (field, capacity) : (field,)
+            _layout_rule!(ctx, (slot,), sized) do args
+                n = capacity isa Symbol ? args[2] : capacity
+                n isa Integer || throw(ArgumentError("the number of entries of the bank $name must be an integer"))
+                x, n = args[1], max(Int(n), 1)
+                x isa AbstractArray && return zeros(eltype(x), n, size(x)...)
+                x isa Number && isbits(x) || throw(ArgumentError(
+                    "an entry of the bank $name must hold numbers and arrays; $field is a $(typeof(x))"))
+                zeros(typeof(x), n)
+            end
+        end
+        slot
+    end
+    function slots(@nospecialize(x), path::Symbol)
+        x isa Symbol && return declare(x, path)
+        values = Tuple(Any[slots(getfield(x, i), Symbol(path, :_, x isa NamedTuple ? fieldname(typeof(x), i) : i))
+            for i in 1:nfields(x)])
+        x isa NamedTuple ? NamedTuple{fieldnames(typeof(x))}(values) : values
+    end
+    _bind_name!(s, name, _KernelBank(slots(like, stem), like))
+end
+
+# `name = Vector{typeof(like)}(undef, capacity)`.
+Base.@nospecializeinfer function _kernel_bank_declare!(s, name::Symbol, @nospecialize(like), capacity)
+    capacity isa Union{Symbol,Integer} || throw(ArgumentError(
+        "the number of entries of the bank $name must be a name or an integer"))
+    _kernel_bank!(s, name, like, capacity)
+    Sequence()
+end
+
+Base.@nospecializeinfer function _kernel_bank_transfers!(@nospecialize(f), out, name, @nospecialize(bank), @nospecialize(value))
+    if bank isa Symbol && value isa Symbol
+        push!(out, f(bank, value))
+    elseif bank isa Symbol || value isa Symbol || nfields(bank) != nfields(value) ||
+            (bank isa NamedTuple) != (value isa NamedTuple) ||
+            (bank isa NamedTuple && fieldnames(typeof(bank)) != fieldnames(typeof(value)))
+        throw(ArgumentError("every entry of the bank $name must have the fields it was declared with"))
+    else
+        for i in 1:nfields(bank)
+            _kernel_bank_transfers!(f, out, name, getfield(bank, i), getfield(value, i))
+        end
+    end
+    out
+end
+
+function _kernel_bank_of(s, name::Symbol)
+    bank = _kernel_ref(s, name)
+    bank isa _KernelBank || throw(ArgumentError(
+        "$name is not a bank here; declare it first, as in `$name = Vector{typeof(x)}(undef, n)`"))
+    bank
+end
+
+# `target = name[level]`, or `name[level + 1]` with `origin = 0`.
+Base.@nospecializeinfer function _kernel_bank_load!(s, target::Symbol, name::Symbol, level::Symbol, origin::Int)
+    ctx = s.source
+    bank = _kernel_bank_of(s, name)
+    dest = _kernel_ref(s, target)
+    if dest isa Symbol && _holds_record(bank.like)
+        dest === :self && throw(ArgumentError("cannot assign an entry of $name to the state"))
+        dest in ctx.entries && throw(ArgumentError("cannot assign an entry of $name to the input $dest"))
+        dest = _bind_name!(s, target, _clone_record!(ctx, dest, bank.like))
+    end
+    Sequence(_kernel_bank_transfers!(MethodInstruction[], name, bank.slots, dest) do from, to
+        _declared(ctx, to) && !_is_root(ctx, to) && throw(ArgumentError(
+            "cannot assign an entry of $name to $target: its field $to is computed from other fields"))
+        _source_recipe(ctx, false, _source_slot(ctx, to), _ReadSlice{1}(origin), (from, level))
+    end...)
+end
+
+# `name[level] = value`.
+Base.@nospecializeinfer function _kernel_bank_store!(s, name::Symbol, level::Symbol, origin::Int, @nospecialize(value))
+    ctx = s.source
+    bank = _kernel_bank_of(s, name)
+    Sequence(_kernel_bank_transfers!(MethodInstruction[], name, bank.slots, value) do to, from
+        _source_recipe(ctx, false, to, _ReplaceSlice{1}(origin), (to, level, from))
+    end...)
+end
+
+# ---- The three statements, where `_kr_block` meets them ------------------
+
+function _kr_bank_declaration(x)
+    Meta.isexpr(x, :call, 3) && x.args[2] === :undef || return nothing
+    T = x.args[1]
+    Meta.isexpr(T, :curly, 2) && T.args[1] === :Vector || return nothing
+    like = T.args[2]
+    Meta.isexpr(like, :call, 2) && like.args[1] === :typeof && _is_dotted_name(like.args[2]) || return nothing
+    like.args[2], x.args[3]
+end
+
+# `bank[i]` or `bank[i + 1]`: the bank, the index and where it counts from.
+function _kr_bank_entry(x)
+    Meta.isexpr(x, :ref, 2) && x.args[1] isa Symbol || return nothing
+    i = x.args[2]
+    i isa Symbol && return x.args[1], i, 1
+    Meta.isexpr(i, :call, 3) && i.args[1] === :+ && i.args[2] isa Symbol && i.args[3] === 1 || return nothing
+    x.args[1], i.args[2], 0
+end
+
+# `plain` builds the assignment as it is without a bank.
+function _kr_bank_assignment(lhs, rhs, env, plain)
+    declared = lhs isa Symbol ? _kr_bank_declaration(rhs) : nothing
+    if !isnothing(declared)
+        like, n = declared
+        capacity = n isa Integer ? n : _kr_call(:_kernel_slots, _kr_member(n, env))
+        return _kr_call(:_kernel_bank_declare!, env, QuoteNode(lhs), _kr_member(like, env), capacity)
+    end
+    entry = _kr_bank_entry(lhs)
+    if !isnothing(entry)
+        bank, level, origin = entry
+        store = _is_dotted_name(rhs) ?
+            _kr_call(:_kernel_bank_store!, env, QuoteNode(bank), _kr_call(:_kernel_slots, _kr_member(level, env)),
+                origin, _kr_member(rhs, env)) :
+            :(throw(ArgumentError($("an entry of the bank $bank takes a named value; write `entry = ...` and then `$lhs = entry`"))))
+        return :($(_kr_call(:_kernel_is_bank, env, QuoteNode(bank))) ? $store : $(plain()))
+    end
+    entry = lhs isa Symbol ? _kr_bank_entry(rhs) : nothing
+    if !isnothing(entry)
+        bank, level, origin = entry
+        load = _kr_call(:_kernel_bank_load!, env, QuoteNode(lhs), QuoteNode(bank),
+            _kr_call(:_kernel_slots, _kr_member(level, env)), origin)
+        return :($(_kr_call(:_kernel_is_bank, env, QuoteNode(bank))) ? $load : $(plain()))
+    end
+    plain()
+end
+
+# A write of an entry writes the bank's arrays.
+_kernel_write!(writes, bank::_KernelBank) = _kernel_write!(writes, bank.slots)
+
+# The arrays of the banks that a scope declared, by the banks' names. The
+# declaration allocates nothing: these arrays are values of the method like
+# any other, and a caller gives them at entry.
+function _kernel_storage(s, rename=identity)
+    slots = Symbol[]
+    add!(x::Symbol) = push!(slots, rename(x))
+    add!(@nospecialize(x)) = foreach(add!, x)
+    for name in sort!(Symbol[n for (n, x) in s.records if x isa _KernelBank])
+        add!(s.records[name].slots)
+    end
+    slots
+end
+# The entry of a compiled transition: its inputs, then the storage it declares.
+_entry_with_storage(inputs, storage) = (inputs..., (n for n in storage if n ∉ inputs)...)
+
+# `bank[i].field` is entry i of that field's array (`_kr_bank`).
+_kernel_field(s, bank::_KernelBank, field::Symbol) = _kernel_field(s, bank.slots, field)

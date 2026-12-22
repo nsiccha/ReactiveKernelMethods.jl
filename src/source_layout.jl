@@ -110,6 +110,18 @@ function method_prototypes(s)
     (; (q.name => s.layouts.values[q.name] for q in s.quantities)...)
 end
 
+# The layout of every value of an input-based source that is not an entry
+# input, with the element type and size of an array in place of the array. A
+# method built at a small example keeps them on its graph, for a caller that
+# sizes the same values for other entry values.
+function method_layouts(s)
+    isnothing(s.layouts) && return nothing
+    _resolve_layouts!(s)
+    shared = Base.IdSet{Any}()
+    Dict{Symbol,Any}(q.name => _compact_exemplar(s.layouts.values[q.name], shared)
+        for q in s.quantities if q.name ∉ s.entries)
+end
+
 function _array_example(T, ax, args)
     for a in args
         a isa AbstractArray && eltype(a) === T && axes(a) == ax && return a
