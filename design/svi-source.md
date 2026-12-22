@@ -70,14 +70,15 @@ The scan of BRM's inference parts (22 December, its copy 4, "One SVI
 iteration") lists what exists only as hand-written Python, with no Julia
 source that generates it. Each merged increment deletes the Python of its
 rows, so the count of this table goes down with every increment. It stood
-at 13 and stands at 12: the reader-site visits are generated from
-`src/svi_sites.jl`.
+at 13 and stands at 10: the reader-site visits, the Newton re-optimization
+loop and the coupling update are generated from `src/svi_sites.jl`,
+`src/svi_newton_copies.jl` and `src/svi_coupling.jl`.
 
 | Composition, as the scan names it | Lines | Piece | Lane |
 | --- | --- | --- | --- |
 | Reader-site visits (deleted; `src/svi_sites.jl`) | `rkm_svi.py` 537–566 | 1 | svi-source |
-| The Newton re-optimization loop | 188–235 | 2 | station-updates |
-| The coupling update | 372–405 | 3 (379–405; lines 372–378 are the baseline of piece 8) | station-updates |
+| The Newton re-optimization loop (deleted; `src/svi_newton_copies.jl`) | 188–235 | 2 | station-updates |
+| The coupling update (deleted; `src/svi_coupling.jl`) | 372–405 | 3 (379–405; lines 372–378 are the baseline of piece 8) | station-updates |
 | The polishing averages | 460–475 | 4 | svi-source |
 | The iterate records | 477–494 | 4 | svi-source |
 | The finite check | 495–509 | 4 | svi-source |
@@ -251,6 +252,27 @@ Every derivative in the three files is first order.
    | A binding passed on to a pure kernel | that lane's own | fields |
    | A write to a slice whose right-hand side is computed in the same statement (`mean[:, g] += (value[:, k] .- mean[:, g]) ./ count[g]`) | `_group_means` | fields |
    | A loop over a list of parts that is fixed when the method is built | `ensemble` | svi-source |
+   | A state built inside an update and stepped by a called update (`c = cell(x, w); double!(c); total = c.scaled`) | `single` | svi-source |
+
+   Written by 22 December, each with its toy in `test/update_syntax.jl`: the
+   read and the write at a vector of indices (station-updates), the
+   comprehension and the first half of the pure methods (terms), the three
+   constructs of the fields lane. They were written on one base in three
+   lanes. Applied one after another they meet in two places. In
+   `_layout_expr` of `src/source_layout.jl` the read at a vector of indices
+   and the slice write both give the layout of an indexed read; the first
+   covers the second (a colon keeps its axis, an integer drops it, a vector
+   of indices brings its own). In `test/update_syntax.jl` the toys are added
+   at the same places and all stay. The series is put on
+   ReactiveKernelMethods:math-authoring's bundle in the order
+   station-updates, terms, fields once the bundle has landed, and the test
+   file runs once on the whole series.
+
+   The last row is what the split form of the Newton copies needs: one
+   station's copy as a state of its own, built in the loop and stepped by a
+   called update. Today a state built inside an update gets no layout. Until
+   it does, the copies are one loop with the `while` in its body
+   (`src/svi_newton_copies.jl`).
 
    The comprehension is written against today's `MappedKernel`: one call of
    a kernel mapped over the last axis, with whole values or last-axis slices
