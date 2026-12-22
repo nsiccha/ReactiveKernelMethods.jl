@@ -944,15 +944,18 @@ function _jax_placeholder(e, value)
     T = value isa AbstractArray ? eltype(value) : typeof(value)
     T <: AbstractFloat && (T = e.float_type)
     dtype = if T === Bool
-        "bool_"
+        "jnp.bool_"
+    elseif T === Int64 && e.float_type === Float32
+        # As in RK's Float32 modules, JAX's x64 setting decides an Int's width.
+        "int"
     elseif T <: Union{Signed,Unsigned,AbstractFloat} && isbitstype(T)
-        lowercase(string(T))
+        sizeof(T) == 8 && (e.enable_x64 = true)
+        "jnp." * lowercase(string(T))
     else
         throw(ArgumentError("unsupported JAX cache placeholder type $T"))
     end
-    sizeof(T) == 8 && (e.enable_x64 = true)
     shape = value isa AbstractArray ? _jax_pack(string.(size(value))) : "()"
-    "jnp.zeros($shape, dtype=jnp.$dtype)"
+    "jnp.zeros($shape, dtype=$dtype)"
 end
 
 function _resolved_jax!(e, out, indent, env, x::ResolvedPlaceholder)
