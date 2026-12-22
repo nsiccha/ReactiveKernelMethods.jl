@@ -352,20 +352,53 @@ function check_site_order()
     check_result(flat(actual))
 end
 
+# The toy station of `check_newton_trials`, at the single column of `z`.
+# The first two steps move the mean by one with unit precision.
+# At means 1, 2 and 3 the global pair scores are 2, 4 and 6.
+function newton_trial_terms(g, z, i, logits)
+    p = round(Int, z[1, 1]) + 1
+    value = (0., -1., 0., -1., 2.)[p]
+    i == 2 && (value = -1.)
+    i >= 4 && (value = max(value, 0.))
+    gradient = i == 6 && p == 4 ? Inf : (2., 2., 0., 0., -2.)[p]
+    [value], fill(gradient, 1, 1), i == 5 ? fill(NaN, 1, 1) : copy(z)
+end
+# The neighbor objective turns each finite trial into a tie.
+function newton_trial_neighbors(g, z, i, logits, j)
+    value, gradients... = newton_trial_terms(g, z, i, logits)
+    value, gradients..., 1.5 .- value
+end
+
 function check_newton_trials()
     ext = Base.get_extension(RKM, :ReactiveKernelMethodsBRMPythonCallExt)
     py = ext._jax_runtime()
+    ids = collect(1:6)
+    means, roots = zeros(1, 6), ones(1, 1, 6)
+    inputs = (; scores=means .- 1, g=zeros(1), batch=ids, mask=ids .!= 3, means, roots, values=zeros(6),
+        gradients=means .+ 1, curvatures=roots, positive=true, normals=ones(6, 3, 1, 1), logits=zeros(0, 6))
+    # Give unit 4 a larger initial objective so its first trial must stop.
+    old = [i == 4 ? 2. : 1.5 for _ in 1:1, i in ids]
+    plain = RKM.newton_copies(BRM._rk_svi_kernels(), newton_trial_terms; inputs...)
+    around = RKM.newton_copies(BRM._rk_svi_kernels(), newton_trial_neighbors; inputs..., neighbor_plus=old, neighbor_minus=old)
+    # Tie then decrease, immediate decrease, padding, all accepted,
+    # invalid first global gradient, invalid second local gradient.
+    expected = [2., -1., -1., 6., -1., 2.]
+    expected_around, expected_trials = [6., 6., -1., -1., -1., 2.], [3, 3, 0, 1, 1, 2]
+    for run in (run!, s -> transition!(prepare_julia(s)))
+        @test vec(only(values(run(plain)))) == expected
+        scores, trials = values(run(around))
+        @test vec(scores) == expected_around
+        @test trials == expected_trials
+    end
     mktempdir() do dir
+        write(joinpath(dir, "plain.py"), jax_source(plain))
+        write(joinpath(dir, "around.py"), jax_source(around))
         path = joinpath(dir, "trials.py")
-        write(path, RKM._svi_auxiliary_source(BRM._rk_svi_kernels(); copies=true), """
-
+        write(path, """
 import jax
 import jax.numpy as jnp
-from rkm_svi import _newton_copies
 
-# The first two steps move the mean by one with unit precision.
-# At means 1, 2 and 3 the global pair scores are 2, 4 and 6.
-def station(g, z, i, logits):
+def station(g, z, i, logits, *slot):
     p = jnp.rint(z[0]).astype(jnp.int32)
     value = jnp.array([0., -1., 0., -1., 2.])[p]
     grad = jnp.array([2., 2., 0., 0., -2.])[p]
@@ -373,37 +406,26 @@ def station(g, z, i, logits):
     value = jnp.where(i >= 4, jnp.maximum(value, 0.), value)
     local = jnp.where((i == 6) & (p == 3), jnp.inf, grad)
     shared = jnp.where(i == 5, jnp.nan, z)
-    return value, (local[None, :], shared, jnp.empty((0, 1)))
+    return (value, local[None, :], shared) + ((1.5 - value,) if slot else ())
 
-def scores(kernels):
-    run = jax.jit(_newton_copies(kernels, station))
+def run(module, *neighbors):
     ids = jnp.arange(1, 7)
     means = jnp.zeros((1, 6))
     roots = jnp.ones((1, 1, 6))
-    return run(jnp.zeros(1), ids, ids != 3, means, roots, jnp.zeros(6),
-               means + 1., means - 1., roots, True, jnp.ones((6, 3, 1, 1)))[0]
+    copies = jax.jit(module.bind(station_terms=station).transition)
+    return copies(means - 1., jnp.zeros(1), ids, ids != 3, means, roots, jnp.zeros(6), means + 1.,
+                  roots, True, jnp.ones((6, 3, 1, 1)), jnp.zeros((0, 6)), *neighbors)
 
-def neighbors(kernels):
-    # The neighbor objective turns each finite trial into a tie. Give
-    # unit 4 a larger initial objective so its first trial must stop.
-    def term(g, z, i, logits, j):
-        v, grads = station(g, z, i, logits)
-        return v, grads, 1.5 - v
-    ids = jnp.arange(1, 7)
-    means = jnp.zeros((1, 6))
-    roots = jnp.ones((1, 1, 6))
-    old = jnp.where(ids[None] == 4, 2., 1.5)
-    run = jax.jit(_newton_copies(kernels, term, sweep=True))
-    return run(jnp.zeros(1), ids, ids != 3, means, roots, jnp.zeros(6),
-               means + 1., means - 1., roots, True, jnp.ones((6, 3, 1, 1)), means, old, old)
+def neighbors(module):
+    old = jnp.where(jnp.arange(1, 7)[None] == 4, 2., 1.5)
+    return run(module, old, old)
 """)
-        kernels = py.modules.load_module(path)
-        # Tie then decrease, immediate decrease, padding, all accepted,
-        # invalid first global gradient, invalid second local gradient.
-        @test pyconvert(Vector{Float64}, kernels.scores(kernels).tolist()) == [2., -1., -1., 6., -1., 2.]
-        scores, trials = kernels.neighbors(kernels)
-        @test pyconvert(Vector{Float64}, scores[0].tolist()) == [6., 6., -1., -1., -1., 2.]
-        @test pyconvert(Vector{Int}, trials.tolist()) == [3, 3, 0, 1, 1, 2]
+        trials = py.modules.load_module(path)
+        scores, = trials.run(py.modules.load_module(joinpath(dir, "plain.py")))
+        @test pyconvert(Vector{Float64}, scores[0].tolist()) == expected
+        scores, steps = trials.neighbors(py.modules.load_module(joinpath(dir, "around.py")))
+        @test pyconvert(Vector{Float64}, scores[0].tolist()) == expected_around
+        @test pyconvert(Vector{Int}, steps.tolist()) == expected_trials
     end
 end
 

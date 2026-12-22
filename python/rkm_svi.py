@@ -192,56 +192,6 @@ def _carried_density(prior, kernels):
     return density
 
 
-def _newton_copies(kernels, per_station, sweep=False):
-    """Keep the original station update. Only its global score can be replaced."""
-    def finite(*xs):
-        return jnp.all(jnp.stack([jnp.all(jnp.isfinite(x)) for x in xs]))
-
-    def reoptimize(g, batch, mask, means, roots, values, local, shared, curvature,
-                   positive, extra, logits=None, *neighbors):
-        if logits is None:
-            logits = jnp.empty((0, batch.size))
-
-        def average(plus, minus):
-            return (jnp.sum(plus) + jnp.sum(minus)) / (2 * plus.size)
-
-        def station(slot):
-            j, i, active, mean, root, value, grad, score, estimate, normals, x = slot
-            neighbor = average(*(v[:, j] for v in neighbors)) if sweep else 0.
-            objective = kernels.unit_objective(value, neighbor, root)
-            valid = active & finite(value, grad, score, estimate)
-
-            def proceed(state):
-                k, valid = state[:2]
-                return valid & (k < normals.shape[0])
-
-            def trial(state):
-                k, _, m, U, best, gz, gg, S = state
-                L, delta = kernels.newton_factor(U, gz, S, positive)
-                design = kernels.unit_design(normals[k])
-                offset = kernels.unit_offset(L, design)
-                plus, minus = kernels.antithetic_pair(m + delta, offset)
-                args = (j,) if sweep else ()
-                vp, (zp, gp, _), *neighbors_p = per_station(g, plus, i, x, *args)
-                vm, (zm, gm, _), *neighbors_m = per_station(g, minus, i, x, *args)
-                v, z, h, diff = kernels.design_terms(vp, vm, zp, zm, gp, gm)
-                H = kernels.design_curvature(kernels.whitened_difference(L, diff), design)
-                other = average(neighbors_p[0], neighbors_m[0]) if sweep else 0.
-                obj = kernels.unit_objective(v, other, L)
-                accept = kernels.newton_accept(finite(vp, vm, zp, zm, gp, gm), H, z, obj, best)
-                return k + 1, accept, m + delta, L, obj, z, jnp.where(accept, h, gg), H
-
-            initial = (0, valid, mean, root, objective, grad, score, estimate)
-            result = jax.lax.while_loop(proceed, trial, initial)
-            return result[6], result[0]
-
-        scores, trials = jax.lax.map(station, (jnp.arange(batch.size), batch, mask, means.T, jnp.moveaxis(roots, -1, 0),
-                                     values, local.T, shared.T, jnp.moveaxis(curvature, -1, 0),
-                                     extra, logits.T))
-        return (scores.T, trials) if sweep else scores.T
-    return reoptimize
-
-
 def prepare(model, raw, owners):
     """The model's prepared data and station partition, placed on the device once."""
     prepared = model.prepare_data(*(raw[k] for k in model.DATA))
@@ -253,10 +203,12 @@ def prepare(model, raw, owners):
 
 def bind(model, method, raw, owners, point, global_indices, unit_indices, metadata,
          coupling, kernels, structured=False, labels=None, partial=False, *, data=None,
-         frozen=None, carried=None):
+         frozen=None, carried=None, coupling_step=None, newton=None):
     """The compiled block of one station bucket, as a `Block` over its device values.
 
     With `partial`, returns the block's builder and those values for `bind_buckets`.
+    `coupling_step` and `newton` are the generated modules of one station's coupling
+    update (`station_coupling_step`) and of a batch's Newton copies (`newton_copies`).
     """
     prepared, partition = prepare(model, raw, owners) if data is None else data
     bound = dict(partition=partition, frozen=frozen, carried=jax.device_put(carried),
@@ -270,7 +222,8 @@ def bind(model, method, raw, owners, point, global_indices, unit_indices, metada
                      trust=jnp.asarray(coupling["trust"]))
 
     def build(bound, field=None):
-        return _build(model, method, bound, metadata, coupling, kernels, structured, partial, field)
+        return _build(model, method, bound, metadata, coupling, kernels, structured, partial, field,
+                      coupling_step, newton)
     build.centering = lambda b: _centering(model, b["prepared"], b["base"], b["gx"],
                                             metadata, b["centering"], kernels)
     if partial:
@@ -281,7 +234,8 @@ def bind(model, method, raw, owners, point, global_indices, unit_indices, metada
     return Block(jax.jit(block, static_argnames=("history", "polish"), compiler_options=compiler_options()), bound)
 
 
-def _build(model, method, bound, metadata, coupling, kernels, structured, partial, field):
+def _build(model, method, bound, metadata, coupling, kernels, structured, partial, field,
+           coupling_step, newton):
     # Called while a block is traced: `bound` holds that block's arguments, so
     # the densities and updates below read the data as inputs.
     partition, base, gx, ux, labels = (bound[k] for k in ("partition", "base", "gx", "ux", "labels"))
@@ -364,13 +318,26 @@ def _build(model, method, bound, metadata, coupling, kernels, structured, partia
         values, (local, shared, control), *neighbors = jax.lax.map(
             station, (jnp.moveaxis(points, -1, 0), batch, logits.T, jnp.arange(batch.size)))
         result = tuple(jnp.moveaxis(v, 0, -1) for v in (values, local, shared, control))
-        if sweep and hasattr(kernels, "newton_factor"):
+        if sweep and newton is not None:
             return (*result, neighbors[0].T)
         return result[:3] if metadata is None else result
 
     bindings = dict(global_term=global_vg, station_terms=station_terms)
-    if hasattr(kernels, "newton_factor"):
-        bindings["reoptimize"] = _newton_copies(kernels, per_station, sweep)
+    if newton is not None:
+        # The generated copies count slots from one and take a station's terms unnested.
+        def copy_terms(g, points, label, logits, *slot):
+            value, (local, shared, _), *neighbors = per_station(g, points, label, logits, *(j - 1 for j in slot))
+            return (value, local, shared, *neighbors)
+        copies = newton.bind(station_terms=copy_terms).transition
+
+        def reoptimize(g, batch, mask, means, roots, values, local, shared, curvature,
+                       positive, extra, logits=None, *neighbors):
+            if logits is None:
+                logits = jnp.empty((0, batch.size))
+            result = copies(shared, g, batch, mask, means, roots, values, local, curvature,
+                            positive, extra, logits, *neighbors)
+            return result if sweep else result[0]
+        bindings["reoptimize"] = reoptimize
     step = method.bind(**bindings).transition
     unit_ids = jnp.arange(1, units + 1)
 
@@ -383,33 +350,12 @@ def _build(model, method, bound, metadata, coupling, kernels, structured, partia
             return kernels.coupling_baseline(value, gradient)
         return jax.lax.map(evaluate, (means.T, batch, logits.T)).T
 
-    def update_loading(V, old_noise, updates, grad, zeta, first_factor, second_factor, rows, rate):
-        # BRM uses the factor from before the natural-gradient update.
-        g = grad[rows]
-        if structured:
-            log_scale = first_factor[rows]
-            loading = second_factor[rows]
-            direction = kernels.structured_direction(log_scale, loading, g)
-        else:
-            root, precision = first_factor, second_factor
-            if rows.size != precision.shape[0]:
-                precision = precision[jnp.ix_(rows, rows)]
-                root = jnp.linalg.cholesky(precision.T, symmetrize_input=False)
-            direction = kernels.coupling_direction(root, g)
-        if coupling["scaled"]:
-            variance = (kernels.structured_variances(log_scale, loading) if structured
-                        else kernels.coupling_variances(root))
-            scale, noise, count = kernels.coupling_row_update(old_noise, updates, direction, variance)
-            scaled = scale * direction
-            metric = (kernels.structured_metric(log_scale, loading, scaled) if structured
-                      else kernels.coupling_metric(precision, scaled))
-            metric = jnp.where(jnp.all(scale == 1), jnp.vdot(g, direction), metric)
-        else:
-            scaled, metric, noise, count = direction, jnp.vdot(g, direction), old_noise, updates
-        next_V = kernels.coupling_step(V, scaled, zeta, metric, rate, trust)
-        active = (rate > 0) & jnp.any(zeta != 0)
-        return tuple(jnp.where(active, new, old)
-                     for new, old in zip((next_V, noise, count), (V, old_noise, updates)))
+    if coupling is not None:
+        # One station's update, for the stations of a batch together. The
+        # generated update takes Julia's row indices and the factor as one record.
+        update_loading = jax.vmap(coupling_step.bind().transition,
+                                  (-1, -1, 0, 0, -1, 0, -1, None, None), out_axes=-1)
+        factor_fields = ("log_scale", "low_rank") if structured else ("root", "precision")
 
     def block(carry, draws, settings, *, history, polish):
         def one(carry, row):
@@ -460,9 +406,9 @@ def _build(model, method, bound, metadata, coupling, kernels, structured, partia
             if metadata is not None:
                 center = tuple(map(scatter, center[:4], out[pos:pos+4])) + (center[-1],)
             if coupling is not None:
-                update = jax.vmap(update_loading, (-1, -1, 0, -1, 0, -1, -1, 0, None), out_axes=-1)
-                next_coupled = update(V, noise, updates, out[-3 if partial else -1] - aux, zeta, first_factor, second_factor,
-                                      unit_rows, coupling_rate)
+                factor = dict(zip(factor_fields, (first_factor, second_factor)))
+                next_coupled = update_loading(V, noise, updates, unit_rows + 1, out[-3 if partial else -1] - aux, zeta,
+                                              factor, coupling_rate, trust)
                 coupled = tuple(map(scatter, coupled, next_coupled))
             if polish:
                 avg_g, avg_mean, avg_factors, through, avg_V = averages
