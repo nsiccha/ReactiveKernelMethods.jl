@@ -169,6 +169,23 @@ include("program_form_fixture.jl")
               (nothing)"""
     end
 
+    @testset "a copy too long for one line has one pair on each line" begin
+        long = [Symbol("a_quantity_with_a_long_name_", j) for j in 1:4]
+        kept = [Symbol("its_saved_copy_", j) for j in 1:4]
+        graph = MethodGraph(Quantity.([long; kept]))
+        pairs = join(("      $(kept[j]) = $(long[j])" for j in 1:4), "\n")
+        program = R.ResolvedMethod(graph, Tuple(long), Tuple(kept),
+            R.ResolvedSequence(R.ResolvedPublish(Tuple(kept), Tuple(long))))
+        @test endswith(program_text(program), "program\n  copy in parallel:\n" * pairs)
+        method = MethodSpec(graph, Sequence(Publish(Tuple(kept), Tuple(long)), R.CopyFields(Tuple(kept), Tuple(long))))
+        @test endswith(method_text(method), "body\n  copy in parallel:\n" * pairs *
+            "\n  copy fields in parallel:  # a field with an equation is copied only if it is current\n" * pairs)
+        # One name is one line whatever its length, and a short copy stays on one line.
+        @test endswith(program_text(R.ResolvedMethod(graph, Tuple(long), (kept[1],),
+            R.ResolvedSequence(R.ResolvedPublish((kept[1],), (long[1],))))), "  copy $(kept[1]) = $(long[1])")
+        @test all(length(line) <= 100 for line in split(program_text(program), '\n'))
+    end
+
     # A known defect of the scheduler, recorded with its numbers of today so
     # that nobody makes it worse unnoticed, and so that its repair has to change
     # them. A branch that leaves a quantity current on one arm only makes

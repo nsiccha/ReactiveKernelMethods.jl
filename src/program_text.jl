@@ -244,6 +244,20 @@ function _statement_lines!(lines, pad, verb, text)
     lines
 end
 
+# A copy on one line when that line is short, else one pair on each line. Both
+# forms read every source before they write a destination.
+function _copy_lines!(lines, pad, verb, destinations, sources, note="")
+    line = string(pad, verb, " ", _names_text(destinations), " = ", _names_text(sources))
+    if length(destinations) == 1 || length(line) <= _TEXT_WIDTH
+        return push!(lines, line * note)
+    end
+    push!(lines, string(pad, verb, " in parallel:", note))
+    for (destination, source) in zip(destinations, sources)
+        push!(lines, string(pad, "    ", destination, " = ", source))
+    end
+    lines
+end
+
 # --- quantities ------------------------------------------------------------------
 
 # A literal as Julia writes it, and any other value by its type.
@@ -350,6 +364,9 @@ Base.@nospecializeinfer function _step_lines!(lines, graph, @nospecialize(step),
                 _step_lines!(lines, graph, body, depth + 2)
             end
         end
+    elseif kind === :copy
+        moved = _step_copy(step)
+        _copy_lines!(lines, pad, "copy", moved.destinations, moved.sources)
     else
         push!(lines, pad * _step_label(graph, step))
     end
@@ -451,10 +468,10 @@ Base.@nospecializeinfer function _method_lines!(lines, graph, @nospecialize(x), 
     elseif x isa Transition
         _statement_lines!(lines, pad, "update", _call_lines(_julia_names(x.outputs), x.kernel, _julia_names(x.inputs)))
     elseif x isa Publish
-        push!(lines, string(pad, "copy ", _names_text(x.destinations), " = ", _names_text(x.sources)))
+        _copy_lines!(lines, pad, "copy", _julia_names(x.destinations), _julia_names(x.sources))
     elseif x isa CopyFields
-        push!(lines, string(pad, "copy fields ", _names_text(x.destinations), " = ", _names_text(x.sources),
-            "  # a field with an equation is copied only if it is current"))
+        _copy_lines!(lines, pad, "copy fields", _julia_names(x.destinations), _julia_names(x.sources),
+            "  # a field with an equation is copied only if it is current")
     elseif x isa Supply
         push!(lines, string(pad, "supply ", x.quantity, " = ", x.second, " unless ", x.quantity, " or ", x.joint, " is current"))
     elseif x isa SetValue
@@ -522,6 +539,8 @@ one quantity at many places shows it there.
 - `compute x = ...` evaluates the equation of `x` from its dependencies.
 - `update x = ...` gives `x` a new value from a kernel. Its arguments are all read first.
 - `copy (a, b) = (c, d)` copies in parallel: `c` and `d` are both read first.
+  A copy too long for one line is headed `copy in parallel:` and has one
+  `a = c` on each line below it.
 - `set x = v` gives `x` a literal value.
 - `reserve x like y` only says which layout `x` has, for code that carries it
   through a branch or loop before it has a value. It gives `x` no value.
