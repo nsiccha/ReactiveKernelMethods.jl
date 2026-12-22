@@ -1,6 +1,6 @@
 """PROTOTYPE: JIT the emitted modules that draw inside the method.
 
-    python random_draws.py DIRECTORY D SAMPLE_D SAMPLE_KEYS
+    python random_draws.py DIRECTORY D SAMPLE_D SAMPLE_KEYS N_ITEMS
 
 Each module is compared with today's module on the same draws and with what
 compiled Julia returned for the same key. A batch of keys must give each key
@@ -126,19 +126,43 @@ def ulps(a, b):
     return np.abs(a - b)
 
 
-def check_draws(d, n_keys):
+def check_addressed(rows):
+    module = importlib.import_module("addressed")
+    step = jax.jit(module.transition)
+    for key, doubling, leaf, forward, uniform in rows:
+        # The stream's counter plays no part.
+        out = run(module, step, dict(x=0., rng=stream(key, 4), doubling=doubling, leaf=leaf))
+        assert bool(out["forward"]) == forward
+        assert ulps(out["uniform"], uniform).max() == 0 and ulps(out["x"], uniform).max() == 0
+
+
+def check_kept(rows, d):
+    module = importlib.import_module("kept")
+    step = jax.jit(module.transition)
+    for key, values, slots in rows:
+        kept, rng = np.zeros(d), stream(key)
+        for seen, slot in enumerate(slots, start=1):
+            out = run(module, step, dict(kept=kept, rng=rng, item=float(seen), seen=seen))
+            assert int(out["slot"]) == slot
+            kept, rng = np.asarray(out["kept"]), out["rng"]
+        np.testing.assert_array_equal(kept, values)
+        assert counter_of(rng) == len(slots)
+
+
+def check_draws(d, n_keys, n_items):
     module = importlib.import_module("sample")
     step = jax.jit(module.transition)
-    block = 4 + 2 * d
+    block = 5 + 2 * d
     julia = np.fromfile(f"{directory}/julia_draws.bin", np.float64).reshape(n_keys, block)
     distance = {name: [] for name in ("uniform", "exponential", "normal", "uniforms", "normals")}
     for key in range(1, n_keys + 1):
-        out = run(module, step, dict(x=np.zeros(d), rng=stream(key)))
+        out = run(module, step, dict(x=np.zeros(d), rng=stream(key), n_items=n_items))
         row = julia[key - 1]
         assert bool(out["coin"]) == bool(row[1])
+        assert int(out["index"]) == int(row[-1])
         assert counter_of(out["rng"]) == block
         for name, expected in (("uniform", row[0]), ("exponential", row[2]), ("normal", row[3]),
-                               ("uniforms", row[4:4 + d]), ("normals", row[4 + d:])):
+                               ("uniforms", row[4:4 + d]), ("normals", row[4 + d:4 + 2 * d])):
             distance[name].append(ulps(out[name], expected))
     print("Compiled Julia against JAX, the same keys:")
     for name, parts in distance.items():
@@ -152,8 +176,8 @@ def check_draws(d, n_keys):
 
 
 if __name__ == "__main__":
-    check_draws(int(sys.argv[3]), int(sys.argv[4]))
-    steps, loops = [], []
+    check_draws(int(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5]))
+    steps, loops, addresses, kept = [], [], [], []
     with open(f"{directory}/julia_results.txt") as file:
         for line in file:
             kind, *fields = line.split()
@@ -161,6 +185,10 @@ if __name__ == "__main__":
                 numbers = np.array(fields[2:], float)
                 steps.append((int(fields[0]), fields[1] == "true", numbers[0], numbers[1],
                               numbers[2:2 + D], numbers[2 + D:2 + 2 * D]))
+            elif kind == "address":
+                addresses.append((int(fields[0]), int(fields[1]), int(fields[2]), fields[3] == "true", float(fields[4])))
+            elif kind == "kept":
+                kept.append((int(fields[0]), np.array(fields[1:1 + D], float), [int(f) for f in fields[1 + D:]]))
             else:
                 key, x, tries, counter, walked, scale, walk_counter = fields
                 loops.append((int(key), float(x), int(tries), int(counter), float(walked), float(scale),
@@ -168,5 +196,8 @@ if __name__ == "__main__":
     check_hmc(steps)
     check_metropolis(steps)
     check_loops(loops)
+    check_addressed(addresses)
+    check_kept(kept, D)
     print(f"Draws inside the method: {len(steps)} HMC and Metropolis steps and {len(loops)} loops "
-          f"match today's modules and compiled Julia, alone and in a batch.")
+          f"match today's modules and compiled Julia, alone and in a batch; {len(addresses)} draws by purpose "
+          f"and position and {len(kept)} reservoirs match compiled Julia.")

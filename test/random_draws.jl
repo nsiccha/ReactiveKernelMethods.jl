@@ -6,7 +6,8 @@ module TestRandomDraws
 
 using Test, Random, LinearAlgebra, ReactiveKernelMethods
 using ReactiveKernelMethods: @kernel, random_stream, draws_from
-using ReactiveKernels: prepare, random_normals, random_uniforms, random_normal, random_uniform, random_bool, random_fold
+using ReactiveKernels: prepare, random_normals, random_uniforms, random_normal, random_uniform, random_bool, random_fold,
+    random_index
 
 include(joinpath(@__DIR__, "..", "examples", "random_draws.jl"))
 using .RandomDraws: RandomDraws, HMC_OUTPUTS, METROPOLIS_OUTPUTS
@@ -147,28 +148,85 @@ const LOOP_KEYS = 1:12
     @test counters == Set((9, 10))      # and both arms of the branch
 end
 
-# ---- Draws by address ----------------------------------------------------
+# ---- Draws by purpose and position ---------------------------------------
 
-# A draw that must not move when an earlier one is skipped names its place: a
-# stream of its own for a label, and a counter in it. NUTS addresses its draws
-# this way today, by doubling and by leaf. These are ReactiveKernels' functions
-# on the stream's key, written as ordinary calls.
-@kernel addressed!(s; rng, depth, leaf) = begin
-    level = random_fold(rng.key, depth)
-    forward = random_bool(level, 0)
-    uniform = random_uniform(level, 1 + leaf)
+# A draw that must not move when another draw is skipped or added names its
+# place: a stream of its own for a purpose and an index, and a position in it.
+# "Leaf choice, doubling 3, leaf 5" is draw 5 of the stream (2, 3), where 2 is
+# the number this method gives the purpose "leaf choice". These are
+# ReactiveKernels' functions on the stream's key, written as ordinary calls.
+# NUTS derives its draws this way today (`src/nuts_segment.jl`).
+@kernel addressed!(s; rng, doubling, leaf) = begin
+    directions = random_fold(rng.key, 1)                        # purpose 1: the direction of each doubling
+    choices = random_fold(random_fold(rng.key, 2), doubling)    # purpose 2: the leaf choices of this doubling
+    forward = random_bool(directions, doubling)
+    uniform = random_uniform(choices, leaf)
     s.x = s.value + uniform
     return forward, uniform
 end
 
-@testset "a draw can name its place in the stream" begin
-    step = prepare_julia(compile_state_transition(RandomDraws.number, addressed!,
-        (; x=0., rng=random_stream(0), depth=0, leaf=0); outputs=(:x, :forward, :uniform)))
-    for key in KEYS, depth in (0, 2), leaf in (0, 5)
-        level = random_fold(key, depth)
-        uniform = random_uniform(level, 1 + leaf)
+addressed(rng) = compile_state_transition(RandomDraws.number, addressed!,
+    (; x=0., rng, doubling=0, leaf=0); outputs=(:x, :forward, :uniform))
+function addressed_reference(key, doubling, leaf)
+    uniform = random_uniform(random_fold(random_fold(key, 2), doubling), leaf)
+    (; x=uniform, forward=random_bool(random_fold(key, 1), doubling), uniform)
+end
+const ADDRESSES = [(key, doubling, leaf) for key in KEYS for doubling in (0, 3) for leaf in (0, 5)]
+
+@testset "a draw can name its purpose and its position" begin
+    step = addressed(random_stream(0))
+    prepared = prepare_julia(step)
+    for (key, doubling, leaf) in ADDRESSES
+        expected = addressed_reference(key, doubling, leaf)
         # The stream's counter plays no part.
-        @test transition!(step; rng=random_stream(key, 4), depth, leaf) == (; x=uniform, forward=random_bool(level, 0), uniform)
+        @test transition!(prepared; rng=random_stream(key, 4), doubling, leaf) == expected
+        @test run!(step; rng=random_stream(key, 9), doubling, leaf) == expected
+    end
+end
+
+# ---- A drawn index chooses what is written --------------------------------
+
+# Reservoir sampling: item number `seen` of a sequence takes the place of a
+# kept one with probability length(kept) / seen.
+@kernel reservoir(kept) = begin
+    total = sum(kept)
+end
+@kernel keep!(s; rng, item, seen) = begin
+    slot = rand(rng, 1:seen)
+    if slot <= length(s.kept)
+        s.kept[slot] = item
+    end
+    return slot
+end
+
+kept(rng) = compile_state_transition(reservoir, keep!, (; kept=zeros(D), rng, item=1., seen=1);
+    outputs=(:kept, :slot, :rng))
+function kept_reference(key, items)
+    values, slots = zeros(D), Int[]
+    for (seen, item) in enumerate(items)
+        slot = random_index(key, seen - 1, seen)
+        slot <= D && (values[slot] = item)
+        push!(slots, slot)
+    end
+    values, slots
+end
+const ITEMS = collect(1.:9.)
+
+@testset "a drawn index chooses the entry that is written" begin
+    step = kept(random_stream(0))
+    prepared = prepare_julia(step)
+    for key in KEYS
+        expected, slots = kept_reference(key, ITEMS)
+        for run in (updates -> run!(step; updates...), updates -> transition!(prepared; updates...))
+            values, rng = zeros(D), random_stream(key)
+            for (seen, item) in enumerate(ITEMS)
+                out = run((; kept=values, rng, item, seen))
+                @test out.slot == slots[seen]
+                values, rng = copy(out.kept), out.rng
+            end
+            @test values == expected
+            @test rng == random_stream(key, length(ITEMS))
+        end
     end
 end
 
@@ -178,22 +236,25 @@ end
 @kernel cloud(x) = begin
     total = sum(x)
 end
-@kernel sample!(s; rng) = begin
+@kernel sample!(s; rng, n_items) = begin
     uniform = rand(rng)
     coin = rand(rng, Bool)
     exponential = randexp(rng)
     normal = randn(rng)
     uniforms = rand(rng, length(s.x))
     normals = randn(rng, length(s.x))
-    return uniform, coin, exponential, normal, uniforms, normals
+    index = rand(rng, 1:n_items)
+    return uniform, coin, exponential, normal, uniforms, normals, index
 end
-const SAMPLE_OUTPUTS = (:uniform, :coin, :exponential, :normal, :uniforms, :normals, :rng)
-sampled(d) = compile_state_transition(cloud, sample!, (; x=zeros(d), rng=random_stream(0)); outputs=SAMPLE_OUTPUTS)
+const SAMPLE_OUTPUTS = (:uniform, :coin, :exponential, :normal, :uniforms, :normals, :index, :rng)
+const N_ITEMS = 7
+sampled(d) = compile_state_transition(cloud, sample!, (; x=zeros(d), rng=random_stream(0), n_items=N_ITEMS);
+    outputs=SAMPLE_OUTPUTS)
 
-function sample_reference(key, d)
+function sample_reference(key, d, n_items=N_ITEMS)
     (; uniform=random_uniform(key, 0), coin=random_bool(key, 1), exponential=-log(random_uniform(key, 2)),
         normal=random_normal(key, 3), uniforms=random_uniforms(key, 4, d), normals=random_normals(key, 4 + d, d),
-        rng=random_stream(key, 4 + 2d))
+        index=random_index(key, 4 + 2d, n_items), rng=random_stream(key, 5 + 2d))
 end
 
 entry_arguments(s, updates) = (values = merge(s.inputs, updates); map(n -> values[n], s.program.inputs))
@@ -209,6 +270,8 @@ entry_arguments(s, updates) = (values = merge(s.inputs, updates); map(n -> value
         @test transition!(prepared; rng=random_stream(key)) == expected
         got = lowered(entry_arguments(draws, (; rng=random_stream(key)))...)
         @test all(n -> got[n] == expected[n], SAMPLE_OUTPUTS)
+        # The count of an index draw is a value of the call.
+        @test transition!(prepared; rng=random_stream(key), n_items=3) == sample_reference(key, D, 3)
     end
     allocated(p, rng) = @allocated transition!(p; rng)
     allocated(prepared, random_stream(3))
@@ -238,7 +301,8 @@ end
             body = RandomDraws.hmc(joint; HMC_OPTIONS..., rng=random_stream(0), method=RandomDraws.hmc_in_body!, advanced=true)
             sources = (; hmc_today=today, mh_today=walk, hmc=new, hmc_body=body,
                 mh=RandomDraws.metropolis(density; position=POSITION, scale=.5, rng=random_stream(0), advanced=true),
-                loop=truncated(random_stream(0)), coins=coins(random_stream(0)))
+                loop=truncated(random_stream(0)), coins=coins(random_stream(0)), addressed=addressed(random_stream(0)),
+                kept=kept(random_stream(0)))
             for (name, sampler) in pairs(sources)
                 write(joinpath(dir, "$name.py"), jax_source(sampler))
             end
@@ -253,20 +317,29 @@ end
                 a, b = truncated_reference(key, 3, -.25, .5, 40, 0.), coin_reference(key, 3, 5, 0.)
                 push!(cases, join(("loop", key, a.x, a.tries, a.rng.counter, b.x, b.scale, b.rng.counter), ' '))
             end
+            for (key, doubling, leaf) in ADDRESSES
+                out = addressed_reference(key, doubling, leaf)
+                push!(cases, join(("address", key, doubling, leaf, out.forward, out.uniform), ' '))
+            end
+            for key in KEYS
+                values, slots = kept_reference(key, ITEMS)
+                push!(cases, join(("kept", key, values..., slots...), ' '))
+            end
             write(joinpath(dir, "julia_results.txt"), join(cases, '\n'))
             # Every kind of draw from compiled Julia, for a count of the bits that differ:
-            # per key 3 + 2d numbers and one coin.
+            # per key 3 + 2d numbers, one coin and one index.
             d, keys = 250, 1:8
             write(joinpath(dir, "sample.py"), jax_source(sampled(d)))
             prepared = prepare_julia(sampled(d))
             open(joinpath(dir, "julia_draws.bin"), "w") do io
                 for key in keys
                     out = transition!(prepared; rng=random_stream(key))
-                    write(io, out.uniform, Float64(out.coin), out.exponential, out.normal, out.uniforms, out.normals)
+                    write(io, out.uniform, Float64(out.coin), out.exponential, out.normal, out.uniforms, out.normals,
+                        Float64(out.index))
                 end
             end
             script = joinpath(@__DIR__, "random_draws.py")
-            @test success(pipeline(`$python $script $dir $D $d $(length(keys))`; stdout, stderr))
+            @test success(pipeline(`$python $script $dir $D $d $(length(keys)) $N_ITEMS`; stdout, stderr))
         end
     end
 end

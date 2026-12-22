@@ -66,8 +66,8 @@ _is_function_name(s, x) = x isa Symbol && x ∉ s.formals && isdefined(s.caller,
 const _DRAW_FUNCTIONS = (:rand, :randn, :randexp)
 const _DRAW_METHODS = (uniform=Symbol("rand(rng)"), bool=Symbol("rand(rng, Bool)"),
     uniforms=Symbol("rand(rng, length(x))"), normal=Symbol("randn(rng)"),
-    normals=Symbol("randn(rng, length(x))"), exponential=Symbol("randexp(rng)"))
-const _DRAW_FORMS = "`rand(rng)`, `rand(rng, Bool)`, `rand(rng, length(x))`, `randn(rng)`, " *
+    normals=Symbol("randn(rng, length(x))"), exponential=Symbol("randexp(rng)"), index=Symbol("rand(rng, 1:n)"))
+const _DRAW_FORMS = "`rand(rng)`, `rand(rng, Bool)`, `rand(rng, 1:n)`, `rand(rng, length(x))`, `randn(rng)`, " *
     "`randn(rng, length(x))` or `randexp(rng)`"
 
 # The first argument of a draw names its generator: an argument or a local of
@@ -92,6 +92,11 @@ function _draw_call(s, x)
     kind = if isempty(shape)
         type === Bool && f === :rand ? :bool :
             type in (nothing, Float64) ? (f === :rand ? :uniform : f === :randn ? :normal : :exponential) : unsupported()
+    elseif length(shape) == 1 && isnothing(type) && f === :rand && Meta.isexpr(only(shape), :call, 3) &&
+            first(only(shape).args) === :(:) && only(shape).args[2] === 1
+        # A uniform index in 1:n. The count is a value of the step and may differ from call to call.
+        shape = Any[last(only(shape).args)]
+        :index
     elseif length(shape) == 1 && type in (nothing, Float64) && f !== :randexp
         # The length is that of a quantity, which every backend knows when it compiles.
         n = only(shape)

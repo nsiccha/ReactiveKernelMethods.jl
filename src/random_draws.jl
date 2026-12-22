@@ -11,7 +11,7 @@
 # part of the scheduled program like any other arithmetic and every target
 # that ReactiveKernels generates computes it from the same graph.
 
-using ReactiveKernels: random_normals, random_uniforms
+using ReactiveKernels: random_normals, random_uniforms, random_index
 
 # ---- The stream ----------------------------------------------------------
 
@@ -54,6 +54,13 @@ end
     rng.counter += 1
     return drawn
 end
+# A uniform index in 1:n. It takes one counter whatever the count is: ReactiveKernels
+# retries inside a stream of the draw's own.
+@kernel counter_index!(rng, n) = begin
+    drawn = random_index(rng.key, rng.counter, n)
+    rng.counter += 1
+    return drawn
+end
 @kernel counter_uniforms!(rng, like) = begin
     drawn = random_uniforms(rng.key, rng.counter, length(like))
     rng.counter += length(like)
@@ -66,7 +73,7 @@ end
 end
 
 const _COUNTER_DRAWS = (; uniform=counter_uniform!, bool=counter_bool!, uniforms=counter_uniforms!,
-    normal=counter_normal!, normals=counter_normals!, exponential=counter_exponential!)
+    normal=counter_normal!, normals=counter_normals!, exponential=counter_exponential!, index=counter_index!)
 
 # ---- The update a draw calls ---------------------------------------------
 

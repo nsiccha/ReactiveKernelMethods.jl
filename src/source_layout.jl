@@ -160,6 +160,8 @@ function _layout_call(author, op, args::Vector{Any}, broadcasted)
         fn === ReactiveKernels.random_bool && return false
         fn === ReactiveKernels.random_fold && return zero(Int64)
     end
+    !broadcasted && fn === ReactiveKernels.random_index && length(args) == 3 && all(a -> a isa Integer, args) &&
+        return zero(Int64)
     if !broadcasted && fn === LinearAlgebra.cholesky && length(args) == 1
         a = only(args)
         mat = a isa LinearAlgebra.Symmetric ? parent(a) : a
