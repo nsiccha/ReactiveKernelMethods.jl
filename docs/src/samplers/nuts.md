@@ -1,47 +1,69 @@
 # No-U-Turn Sampler
 
 ```@setup kernels
-using Main.KernelPages: comparison, excerpt, files, results
+using Main.KernelPages: code, comparison, excerpt, files, results
 stop_reason(r) = r.turning ? "U-turn" : r.diverged ? "divergence" : "maximum depth"
 ```
 
-NUTS grows a trajectory by doubling in a sampled direction and chooses a proposal by its trajectory weight.
+NUTS grows a trajectory by doubling in a sampled direction and chooses a proposal by its trajectory weight. The method is a loop over leapfrog steps without recursion, as NumPyro and BlackJAX run it.
+
+## The loop over leaves
+
+Doubling number `k` adds a new half of `2^k` states at one end of the trajectory. `extend!` takes one leapfrog step and joins the new state with the subtrees it completes. A half ends early when a state diverges or a joined run turns.
+
+```@eval kernels
+code("src/nuts.jl"; from=r"^\s*step!\(\) = begin", to=r"^    end$", limit=11)
+```
+
+`src/nuts.jl` holds this text twice. The state `nuts` stops as DynamicHMC does. It reads of the phase point `z` only the position, momentum, gradient, velocity, energy and log density, so it runs on any phase point, as `hmc!` does. The draw of a new momentum depends on the metric and stands beside the phase point as `refresh!`. The state `blackjax_nuts` keeps the stopping rule and the arithmetic of BlackJAX and reads the Euclidean metric. Neither name is exported. `reactive_nuts_method` composes the transition from them, and `rule` selects the text.
+
+## Join the subtrees a state completes
+
+The new half is a binary tree over its states in the order of integration. A subtree of `2^j` states is two neighbouring subtrees of `2^(j-1)` states, joined. One subtree waits at each height: `pending[j + 1]` is the one of `2^j` states. State number `leaf` of the half completes one subtree for each trailing one bit of `leaf`. `join_pending!` makes those joins and leaves the result to wait at the next height.
+
+```@eval kernels
+code("src/nuts.jl"; from=r"^\s*join_pending!\(leaf\) = begin", to=r"^    end$")
+```
+
+A run of states is a record: the momentum and the velocity at its two ends, and the sum of its momenta. `pending` holds one record per height. The compiler stores it as one array per field with one row per height. The method can also record one row per leaf when `record_leaves=true`.
+
+The tests keep the doubling recursion as ordinary Julia, and the compiled loop must give its draws.
+
+```@eval kernels
+files("The recursion the loop must match" => "test/nuts_reference.jl",
+    "Complete method" => "src/nuts.jl"; inline=true)
+```
 
 ## Test a join for a U-turn
 
-The BlackJAX stopping rule subtracts half of each endpoint momentum from the summed momentum. It checks the resulting vector against each endpoint velocity. A nonpositive dot product at either end signals a U-turn.
+With `rule=:dynamichmc` a run turns when its summed momentum has a negative dot product with the velocity at either end. A join tests the run as a whole, and each of the two runs together with the nearest state of the other. A dot product of exactly zero is not a turn, as in DynamicHMC.
+
+```@eval kernels
+code("src/nuts.jl"; from=r"^\s*turns\(u, v, rho\) = ", to=r"^    end$", limit=10)
+```
+
+The BlackJAX rule, `rule=:blackjax`, subtracts half of each endpoint momentum from the summed momentum. It checks the resulting vector against each endpoint velocity, and only for the run as a whole. A dot product of zero or less at either end is a turn.
 
 ```@eval kernels
 comparison("Stop when an endpoint turns back";
     source = [
-        excerpt("src/nuts.jl";
-            from=r"^\s*v_a = kinetic_velocity", to=r"^\s*span_turn = uturn\(v_a, v_d, rho\)"),
-        excerpt("src/nuts_kernels.jl"; from=r"^@kernel _nuts_blackjax_turn", to=r"^end$"),
-        "Complete stopping and velocity equations" => "src/nuts_kernels.jl",
+        excerpt("src/nuts.jl"; from=r"^\s*turns\(p, rho\) = begin", to=r"^    end$"),
+        "Velocity equations of the metrics" => "src/nuts_kernels.jl",
         "Complete trajectory and doubling method" => "src/nuts.jl",
     ],
     julia = [
         excerpt("generated/samplers/julia/nuts.jl";
-            from=r"^\s*merged_sum = .*sub_sum", to=r"^\s*span_turn = .*dot\(v_a, rho\)"),
+            from=r"^\s*rho = .*half_sum", to=r"^\s*turns_\d+_result = "),
         "Complete generated Julia transition" => "generated/samplers/julia/nuts.jl",
     ],
     jax = [
         excerpt("generated/samplers/jax/nuts.py";
-            from=r"^\s*merged_sum\w* = .*sub_sum", to=r"^\s*span_turn\w* = .*dot\(.*rho"),
+            from=r"^\s*rho\w* = half_sum", to=r"^\s*turns_\w+ = "),
         "Complete generated JAX module" => "generated/samplers/jax/nuts.py",
     ])
 ```
 
-## How the tree is stored
-
-The archived RK method recurses through child subtrees, while the current method grows the binary tree iteratively. Each set bit in the count of preceding leaves represents a completed sibling. `finish_leaf!` walks those bits, merges the pending spans, and saves a checkpoint at the first free level. One checkpoint row per level suffices. The method can also record one row per leaf when `record_leaves=true`.
-
-```@eval kernels
-files("Archived tree" => "docs/examples/archived_nuts_kernel.jl",
-    "Current checkpoint and leaf layout" => "src/nuts_state.jl"; inline=true)
-```
-
-The shown summary specializes the stopping rule and omits the leaf tape. The transition doubles the trajectory, integrates its leaves, and joins completed checkpoints. The Julia driver stores checkpoint rows in its prepared workspace. Both evaluate the joint target once per visited leaf when the starting density and gradient are supplied.
+The generated programs are those of the example below, which uses the BlackJAX rule and omits the leaf tape. They join the waiting subtrees in the loop of `join_pending!`. The Julia driver keeps the rows of `pending` in its prepared workspace. Both evaluate the joint target once per visited leaf when the starting density and gradient are supplied.
 
 ## One stochastic transition
 
