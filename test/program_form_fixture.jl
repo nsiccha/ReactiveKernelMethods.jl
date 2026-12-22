@@ -50,4 +50,34 @@ if !@isdefined(program_form_fixture)
         body = R.ResolvedSequence(R.ResolvedInstruction[parts[name] for name in order])
         R.ResolvedMethod(graph, parts[:inputs], parts[:outputs], body)
     end
+
+    """
+        program_form_without(unwanted, instruction)
+
+    The scheduled instruction without every instruction for which
+    `unwanted(instruction, guards)` holds, where `guards` names the conditions
+    and counts of the branches and loops around it.
+    """
+    function program_form_without(unwanted, x, guards=())
+        R = ReactiveKernelMethods
+        inner(body, guard) = program_form_without(unwanted, body, (guards..., guard))
+        x isa R.ResolvedSequence && return R.ResolvedSequence(R.ResolvedInstruction[
+            program_form_without(unwanted, step, guards) for step in x.instructions if !unwanted(step, guards)])
+        x isa R.ResolvedIf && return R.ResolvedIf(x.condition, inner(x.yes, x.condition), inner(x.no, x.condition), x.merged)
+        x isa R.ResolvedRepeat && return R.ResolvedRepeat(x.count, x.index, inner(x.body, x.count), x.carried)
+        x isa R.ResolvedPeelRepeat && return R.ResolvedPeelRepeat(x.count, x.index, inner(x.first, x.count),
+            inner(x.body, x.count), x.carried, inner(x.empty, x.count), inner(x.finish, x.count), x.merged)
+        x isa R.ResolvedWhile && return R.ResolvedWhile(inner(x.test, x.condition), x.condition,
+            inner(x.body, x.condition), x.carried)
+        x
+    end
+
+    """How many instructions a scheduled instruction holds, itself included; a sequence counts as none."""
+    function program_form_count(x)
+        R = ReactiveKernelMethods
+        kind = R._step_kind(x)
+        kind === :sequence && return sum(program_form_count, R._step_steps(x); init=0)
+        kind in (:if, :repeat, :peel_repeat, :while) || return 1
+        1 + sum(program_form_count ∘ last, R._step_regions(x); init=0)
+    end
 end

@@ -18,7 +18,8 @@ const _CheckProblem = NamedTuple{(:rule, :quantity, :at, :instruction, :message)
 What [`check_program`](@ref) raises. `problems` holds one entry for each fault:
 `(; rule, quantity, at, instruction, message)`, where `rule` names the check,
 `quantity` the quantity at fault, `at` the place of the instruction such as
-`program[4].first[2]`, and `instruction` its printed form.
+`program[4].then[2]` (the second instruction of the `then` region of the
+fourth instruction), and `instruction` its printed form.
 """
 struct ProgramCheckError <: Exception
     problems::Vector{_CheckProblem}
@@ -190,6 +191,8 @@ Base.@nospecializeinfer function _literal_bools(@nospecialize(kernel), count)
 end
 
 _region(regions, name) = last(regions[findfirst(r -> first(r) === name, regions)])
+# The place of a region, in the words the printed form uses for it.
+_region_at(at, name) = string(at, ".", _region_label(name))
 
 # --- names and shapes of the steps, whatever path runs ---------------------------
 
@@ -264,7 +267,7 @@ Base.@nospecializeinfer function _check_names!(check, @nospecialize(step), at)
         regions = _step_regions(step)
         writes = Set{Symbol}()
         for (region, body) in regions
-            _check_names!(check, body, string(at, ".", region))
+            _check_names!(check, body, _region_at(at, region))
             # A loop carries what its repeated regions write; a branch merges what any region writes.
             _step_writes!(writes, graph, body)
         end
@@ -377,13 +380,13 @@ Base.@nospecializeinfer function _flow!(check, cases::Vector{_CheckCase}, @nospe
                 push!(no, arm)
             end
         end
-        after = _flow!(check, yes, _region(regions, :if_true), string(at, ".if_true"))
-        append!(after, _flow!(check, no, _region(regions, :if_false), string(at, ".if_false")))
+        after = _flow!(check, yes, _region(regions, :if_true), _region_at(at, :if_true))
+        append!(after, _flow!(check, no, _region(regions, :if_false), _region_at(at, :if_false)))
         return _distinct!(check, after, at)
     elseif kind === :while
         exits = _CheckCase[]
         _loop_cases(check, cases, at) do fresh
-            tested = _flow!(check, fresh, _region(regions, :while_test), string(at, ".while_test"))
+            tested = _flow!(check, fresh, _region(regions, :while_test), _region_at(at, :while_test))
             enter = _CheckCase[]
             for c in tested
                 _read!(check, c, guard, at, step, :condition_unavailable, "tests")
@@ -398,7 +401,7 @@ Base.@nospecializeinfer function _flow!(check, cases::Vector{_CheckCase}, @nospe
                     push!(enter, c)
                 end
             end
-            _flow!(check, enter, _region(regions, :while_body), string(at, ".while_body"))
+            _flow!(check, enter, _region(regions, :while_body), _region_at(at, :while_body))
         end
         return _distinct!(check, exits, at)
     elseif kind === :repeat || kind === :peel_repeat
@@ -408,15 +411,15 @@ Base.@nospecializeinfer function _flow!(check, cases::Vector{_CheckCase}, @nospe
         if kind === :repeat
             # Any number of trips, none included.
             return _loop_cases(check, cases, at) do fresh
-                _flow!(check, count!(fresh), _region(regions, :repeat), string(at, ".repeat"))
+                _flow!(check, count!(fresh), _region(regions, :repeat), _region_at(at, :repeat))
             end
         end
-        none = _flow!(check, map(copy, cases), _region(regions, :empty), string(at, ".empty"))
-        first_trip = _flow!(check, count!(map(copy, cases)), _region(regions, :first), string(at, ".first"))
+        none = _flow!(check, map(copy, cases), _region(regions, :empty), _region_at(at, :empty))
+        first_trip = _flow!(check, count!(map(copy, cases)), _region(regions, :first), _region_at(at, :first))
         head = _loop_cases(check, first_trip, at) do fresh
-            _flow!(check, count!(fresh), _region(regions, :body), string(at, ".body"))
+            _flow!(check, count!(fresh), _region(regions, :body), _region_at(at, :body))
         end
-        after = _flow!(check, head, _region(regions, :finish), string(at, ".finish"))
+        after = _flow!(check, head, _region(regions, :finish), _region_at(at, :finish))
         return _distinct!(check, append!(after, none), at)
     end
     throw(ArgumentError("the checker has no rule for a step of kind $kind"))
@@ -458,8 +461,8 @@ function _program_problems(program; readonly=(), limit::Integer=4096)
 end
 
 """
-    check_program(program::ResolvedMethod; readonly=()) -> program
-    check_program(transition::SamplerTransition; readonly=()) -> transition
+    check_program(program::ResolvedMethod; readonly=(), limit=4096) -> program
+    check_program(transition::SamplerTransition; readonly=(), limit=4096) -> transition
 
 Check a scheduled program and return it, or raise a [`ProgramCheckError`](@ref)
 that lists every fault with the quantity, the place and the printed form of the
@@ -485,6 +488,11 @@ stale, and computing a quantity from its equation makes it current. It checks th
 A path is followed with the values it fixes for Booleans (`set`, a `copy` of a
 fixed one, an equation that is `true` or `false`, and the test just taken), so
 a branch that such a value decides is taken one way only.
+
+`limit` bounds how many groups of paths, which differ in such a value or in
+what is current, the checker follows at one instruction. Past it the check
+stops with an `ArgumentError` that names the instruction; it never passes a
+program it has not followed to the end.
 """
 function check_program(program::ResolvedMethod; readonly=(), limit::Integer=4096)
     problems = _program_problems(program; readonly, limit)

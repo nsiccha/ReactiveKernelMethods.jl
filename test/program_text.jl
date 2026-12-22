@@ -27,7 +27,7 @@ include("program_form_fixture.jl")
               compute double = twice(x)
               repeat n times, i = 1, 2, ...
                 carried: i, total
-                repeat:
+                body:
                   update total = add(total, i)
               repeat n times, the first one apart
                 carried: x
@@ -41,15 +41,15 @@ include("program_form_fixture.jl")
                 empty: (nothing)  # when n == 0
               while more
                 carried: total, more
-                while_test:  # runs before every test of more, the last one too
+                test:  # runs before every test of more, the last one too
                   compute more = below(total, n)
-                while_body:
+                body:
                   update total = add(total, n)
               if go
                 merged: x, spare
-                if_true:
+                then:
                   copy (x, spare) = (double, x)
-                if_false:
+                else:
                   copy spare = x"""
         @test program_text(program) == expected
         @test sprint(show, MIME"text/plain"(), program) == expected
@@ -114,18 +114,18 @@ include("program_form_fixture.jl")
               supply double = other unless double or x is current
               set go = true
               repeat n times, i = 1, 2, ...
-                repeat:
+                body:
                   update x = twice(x)
               while go
-                while_test:  # runs before every test of go, the last one too
+                test:  # runs before every test of go, the last one too
                   materialize double  # compute it unless it is current
-                while_body:
+                body:
                   set go = false
               while go
-                while_body: (nothing)
+                body: (nothing)
               if go
-                if_true: (nothing)
-                if_false:
+                then: (nothing)
+                else:
                   set n = 0"""
         method = MethodSpec(graph, body)
         @test method_text(method) == expected

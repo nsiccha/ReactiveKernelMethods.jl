@@ -1,15 +1,8 @@
 using Test
+using Random: Xoshiro
 using ReactiveKernelMethods
-using ReactiveKernelMethods: @kernel
 
 include("program_form_fixture.jl")
-
-@kernel program_form_positive(n::Int) = begin
-    result = n > 0
-end
-@kernel program_form_decrement(n::Int) = begin
-    result = n - 1
-end
 
 @testset "checker of scheduled programs" begin
     R = ReactiveKernelMethods
@@ -30,7 +23,7 @@ end
         broken = program_form_fixture(finish=R.ResolvedSequence())
         p = problem(broken, :read_unavailable)
         @test p.quantity === :double
-        @test p.at == "program[7].if_true[1]"
+        @test p.at == "program[7].then[1]"
         @test p.instruction == "copy (x, spare) = (double, x)"
         @test occursin("`double`", p.message) && occursin("stale", p.message)
         # The loop still says that it gives `double` to the code after it.
@@ -44,7 +37,7 @@ end
         @test err.problems == problems(broken)
         text = sprint(showerror, err)
         @test occursin("2 faults", text)
-        @test occursin("at program[7].if_true[1], `copy (x, spare) = (double, x)`: copies `double`", text)
+        @test occursin("at program[7].then[1], `copy (x, spare) = (double, x)`: copies `double`", text)
     end
 
     @testset "two instructions are swapped" begin
@@ -52,7 +45,7 @@ end
         broken = program_form_fixture(order=(:reserve, :repeat, :start, :double, :peel, :while, :if))
         @test rules(broken) == [:read_unavailable]
         p = problem(broken, :read_unavailable)
-        @test (p.quantity, p.at, p.instruction) == (:total, "program[2].repeat[1]", "update total = add(total, i)")
+        @test (p.quantity, p.at, p.instruction) == (:total, "program[2].body[1]", "update total = add(total, i)")
         @test occursin("it has no value there", p.message)
     end
 
@@ -106,7 +99,7 @@ end
     @testset "an input declared read-only" begin
         program = program_form_fixture()
         found = [p for p in problems(program; readonly=(:x,)) if p.rule === :writes_readonly]
-        @test Set(p.at for p in found) == Set(["program[5].first[1]", "program[5].body[1]", "program[7].if_true[1]"])
+        @test Set(p.at for p in found) == Set(["program[5].first[1]", "program[5].body[1]", "program[7].then[1]"])
         @test all(p -> p.quantity === :x, found)
         @test_throws ProgramCheckError check_program(program; readonly=(:x,))
         # Only an input can be declared read-only.
@@ -137,29 +130,85 @@ end
         @test run_resolved(program(), false) == (0,)
         broken = program(set_value=false)
         p = problem(broken, :read_unavailable)
-        @test (p.quantity, p.at, p.instruction) == (:value, "program[3].if_true[1]", "copy out = value")
+        @test (p.quantity, p.at, p.instruction) == (:value, "program[3].then[1]", "copy out = value")
         @test :merged_not_written in rules(broken)
     end
 
-    @testset "a program with run-time cache flags" begin
-        log = []
-        traced(name, f) = BlackBoxKernel(name; native=NativeBinding((args...) -> (push!(log, name); f(args...))))
-        graph = MethodGraph([Quantity(:x), Quantity(:n), Quantity(:change),
-            Quantity(:a, (:x,), traced(:a, x -> x + 1)),
-            Quantity(:b, (:a,), traced(:b, x -> 2x)),
-            Quantity(:go, (:n,), PureKernel(program_form_positive; have=(:n,), want=:result))])
-        decrement = Transition(:n, PureKernel(program_form_decrement; have=(:n,), want=:result), (:n,))
-        loop = While(:go, Sequence(Choose(:change, SetValue(:x, 3.0), Sequence()), Materialize(:b), decrement))
-        method = MethodSpec(graph, loop)
-        program = resolve_method(method; valid=(:x, :n, :change), outputs=(:b, :a), cache_mode=:auto)
-        @test !isempty(program.cache_flags)
-        @test Set(last.(R._program_flags(program))) ⊆ Set([:a, :b, :go])
+    @testset "what the scheduler makes of a method, with run-time cache flags" begin
+        kernel = program_form_kernel
+        graph = MethodGraph([Quantity(:x), Quantity(:n), Quantity(:i), Quantity(:change),
+            Quantity(:a, (:x,), kernel(:a, x -> x + 1)),
+            Quantity(:b, (:a,), kernel(:b, a -> 2a))])
+        inputs = (:x, :n, :i, :change)
+        # Whether `b` is current at the head of a trip depends on `change`, so
+        # the scheduler keeps a flag for it.
+        method = MethodSpec(graph, Repeat(:n,
+            Sequence(Materialize(:b), Choose(:change, SetValue(:x, 3.0), Sequence())); index=:i))
+        program = resolve_method(method; valid=inputs, outputs=(:b,), cache_mode=:auto)
+        flags = Dict(quantity => flag for (flag, quantity) in R._program_flags(program))
+        @test haskey(flags, :b)
         @test check_program(program) === program
+        @test run_resolved(program, 1.0, 2, 0, true) == (8.0,)
+        @test run_resolved(program, 1.0, 2, 0, false) == (4.0,)
         text = program_text(program)
-        @test occursin("cache flags:", text)
-        @test all(flag -> occursin(String(flag), text), program.cache_flags)
+        @test occursin("cache flags: ", text)
+        for (quantity, flag) in flags
+            @test occursin("$flag (true while $quantity is current)", text)
+        end
         # A flag whose name does not say what it guards is an error, not a guess.
         renamed = R.ResolvedMethod(program.graph, program.inputs, program.outputs, program.body, (:mystery,))
         @test_throws "does not name the quantity it guards" program_text(renamed)
+        @test_throws "does not name the quantity it guards" check_program(renamed)
+        # Leave the flag of `b` true where `x` changes: the next trip skips the
+        # recomputation, and the program returns the old value.
+        forgetful = R.ResolvedMethod(program.graph, program.inputs, program.outputs,
+            program_form_without(program.body) do step, guards
+                :change in guards && step isa R.ResolvedConst && step.destination === flags[:b]
+            end, program.cache_flags)
+        @test run_resolved(forgetful, 1.0, 2, 0, true) == (4.0,)
+        found = problems(forgetful)
+        @test any(q -> q.rule === :flag_without_value && q.quantity === :b, found)
+        @test_throws ProgramCheckError check_program(forgetful)
+        # A method that needs no flag, and the same fault without one.
+        plain = resolve_method(MethodSpec(graph, Sequence(Choose(:change, SetValue(:x, 3.0), Materialize(:b)), Materialize(:b)));
+            valid=inputs, outputs=(:b,), cache_mode=:auto)
+        @test isempty(plain.cache_flags)
+        @test check_program(plain) === plain
+        stale = R.ResolvedMethod(graph, inputs, (:b,), R.ResolvedSequence(
+            R.ResolvedCompute(:a), R.ResolvedCompute(:b), R.ResolvedConst(:x, 3.0)))
+        found = only(problems(stale))
+        @test (found.rule, found.quantity, found.at) == (:output_unavailable, :b, "the end of the program")
+        @test occursin("stale", found.message)
+    end
+
+    @testset "what the scheduler makes of forty random methods" begin
+        kernel = program_form_kernel
+        graph = MethodGraph([Quantity(:x), Quantity(:n), Quantity(:i), Quantity(:change),
+            Quantity(:a, (:x,), kernel(:a, x -> x + 1)),
+            Quantity(:b, (:a,), kernel(:b, a -> 2a))])
+        rng = Xoshiro(0x70726f6772616d)
+        names = (:x, :a, :b)
+        function instruction(depth)
+            kind = rand(rng, 1:(depth > 0 ? 6 : 3))
+            kind == 1 && return SetValue(rand(rng, names), Float64(rand(rng, -4:4)))
+            kind == 2 && return Materialize(rand(rng, names))
+            kind == 3 && return Assign(rand(rng, names), rand(rng, names))
+            kind == 4 && return Choose(:change, instruction(depth - 1), instruction(depth - 1))
+            kind == 5 && return Repeat(:n, instruction(depth - 1); index=:i)
+            Sequence(instruction(depth - 1), instruction(depth - 1))
+        end
+        scheduled, flagged, refused = 0, 0, String[]
+        for _ in 1:40
+            method = MethodSpec(graph, Repeat(:n, Sequence(instruction(2), instruction(2)); index=:i))
+            program = resolve_method(method; valid=(:x, :n, :i, :change, :b), outputs=(:a, :b), cache_mode=:auto)
+            scheduled += 1
+            flagged += !isempty(program.cache_flags)
+            found = problems(program)
+            isempty(found) || push!(refused, string(method_text(method), "\n", sprint(showerror, ProgramCheckError(found))))
+            # The text is complete: it names every instruction the program holds.
+            @test count(==('\n'), program_text(program; quantities=false)) >= program_form_count(program.body)
+        end
+        @test scheduled == 40 && flagged > 0
+        @test isempty(refused)
     end
 end

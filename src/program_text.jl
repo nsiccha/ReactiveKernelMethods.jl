@@ -284,6 +284,15 @@ function _control_header(@nospecialize(step), kind)
         string("repeat ", guard, " times, the first one apart", counted)
 end
 
+# The word printed for a region. The accessors keep the scheduler's names; a
+# reader sees the words of pseudocode.
+function _region_label(region::Symbol)
+    region === :if_true ? "then" : region === :if_false ? "else" :
+    region === :while_test ? "test" : region in (:while_body, :repeat, :body) ? "body" :
+    region in (:first, :finish, :empty) ? String(region) :
+        throw(ArgumentError("the printed form has no word for a region named $region"))
+end
+
 function _region_note(region, guard)
     region === :while_test ? string("  # runs before every test of ", guard, ", the last one too") :
     region === :first ? string("  # trip 1, when ", guard, " > 0") :
@@ -332,7 +341,7 @@ Base.@nospecializeinfer function _step_lines!(lines, graph, @nospecialize(step),
         isempty(carried) || _list_lines!(lines, pad * "  ", "carried:", carried)
         isempty(merged) || _list_lines!(lines, pad * "  ", "merged:", merged)
         for (region, body) in _step_regions(step)
-            head = string(pad, "  ", region, ":")
+            head = string(pad, "  ", _region_label(region), ":")
             note = _region_note(region, _step_guard(step))
             if isempty(_step_steps(body))
                 push!(lines, head * " (nothing)" * note)
@@ -368,7 +377,7 @@ end
 # --- methods -----------------------------------------------------------------------
 
 function _method_region!(lines, graph, pad, region, @nospecialize(body), depth, note="")
-    head = string(pad, "  ", region, ":")
+    head = string(pad, "  ", _region_label(region), ":")
     if body isa Sequence && isempty(body.instructions)
         push!(lines, head * " (nothing)" * note)
     else
@@ -454,9 +463,10 @@ quantities with their equations, then every instruction in the order it runs.
 - `set x = v` gives `x` a literal value.
 - `reserve x like y` only says which layout `x` has, for code that carries it
   through a branch or loop before it has a value. It gives `x` no value.
-- `if`, `while` and `repeat` hold their regions under the names the scheduler
-  uses: `if_true`, `if_false`, `while_test`, `while_body`, `repeat`, and for a
-  counted loop whose first trip differs, `first`, `body`, `finish` and `empty`.
+- `if c` has the regions `then` and `else`. `while c` has `test`, which runs
+  before every test of `c`, and `body`. `repeat n times` has `body`. A counted
+  loop whose first trip differs has `first` (trip 1), `body` (trips 2 to n),
+  `finish` (after the last trip) and `empty` (when n is 0).
   `carried` lists what a loop writes and a later trip or the code after it
   reads. `merged` lists what some region writes and the code after it reads.
 
