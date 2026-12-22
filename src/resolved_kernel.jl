@@ -148,9 +148,9 @@ end
 function _resolved_kernel_expr(e, node::ResolvedSequence)
     Expr(:block, (_resolved_kernel_expr(e, n) for n in node.instructions)...)
 end
-function _resolved_kernel_expr(e, node::ResolvedCompute)
-    q = e.graph.quantities[e.graph.index[node.quantity]]
-    _resolved_assignment(e, node, q.kernel, q.dependencies, (q.name,))
+function _resolved_kernel_expr(e, node::_ResolvedCalling)
+    call = _resolved_call(e.graph, node)
+    _resolved_assignment(e, node, call.kernel, call.inputs, call.outputs)
 end
 _resolved_kernel_expr(e, node::ResolvedCall) =
     _resolved_assignment(e, node, node.kernel, node.inputs, node.outputs)

@@ -345,10 +345,8 @@ function _resolved_jax!(e, out, indent, env, x::ResolvedSequence)
         _resolved_jax!(e, out, indent, env, child)
     end
 end
-function _resolved_jax!(e, out, indent, env, x::ResolvedCompute)
-    q = e.graph.quantities[e.graph.index[x.quantity]]
-    _resolved_jax!(e, out, indent, env, ResolvedCall((q.name,), q.kernel, q.dependencies))
-end
+_resolved_jax!(e, out, indent, env, x::ResolvedCompute) =
+    _resolved_jax!(e, out, indent, env, _resolved_call(e.graph, x))
 # An integer the program computes from array sizes is known while JAX traces:
 # a quantity keeps one layout (`_record_layout!`), so an array's size cannot
 # change. RK traces a kernel's scalar argument as data, however, and refuses
@@ -369,7 +367,6 @@ end
 # as prepared data, which RK makes static to `jax.jit`.
 function _jax_static_integers(program::ResolvedMethod, graph, prototypes,
         writes=_jax_program_writes(program, graph), data=())
-    isnothing(writes) && return _JAXProducers()
     statics = Dict{Symbol, Any}()
     for name in keys(writes)
         _jax_static!(statics, writes, prototypes, program.inputs, name, data)
@@ -377,11 +374,13 @@ function _jax_static_integers(program::ResolvedMethod, graph, prototypes,
     _JAXProducers(n => s for (n, s) in statics if s isa Tuple)
 end
 
-# Every write of each quantity (`_jax_writes!`), or `nothing` when the program
-# has an instruction whose writes are not known.
+# Every write of each quantity in the program (`_jax_written`).
 function _jax_program_writes(program::ResolvedMethod, graph)
     writes = Dict{Symbol, Vector{Any}}()
-    _jax_writes!(writes, graph, program.body) ? writes : nothing
+    _each_instruction(program.body) do x
+        foreach(((name, how),) -> push!(get!(Vector{Any}, writes, name), how), _jax_written(graph, x))
+    end
+    writes
 end
 
 # A quantity is run-fixed when it is an entry input declared data, or it is not
@@ -391,7 +390,7 @@ end
 # reads the declared inputs it is computed from as prepared data, computes it
 # in `prepare_data` where it can, and knows its integers while JAX traces.
 function _jax_run_fixed(program::ResolvedMethod, writes, data)
-    (isempty(data) || isnothing(writes)) && return _JAXProducers()
+    isempty(data) && return _JAXProducers()
     found = Dict{Symbol, Any}()
     for name in keys(writes)
         _jax_fixed!(found, writes, program.inputs, data, name)
@@ -404,7 +403,7 @@ end
 # as the input's prepared data.
 function _jax_data_aliases(writes, data)
     aliases = Dict{Symbol, Symbol}()
-    (isempty(data) || isnothing(writes)) && return aliases
+    isempty(data) && return aliases
     function source(name, seen)
         name in data && return name
         name in seen && return nothing
@@ -483,41 +482,25 @@ function _jax_same_static_kernel(a::PureKernel, b::PureKernel)
     all(p -> get(same, ida(a.spec.ports[p]), nothing) == idb(b.spec.ports[p]), _name_tuple(a.want))
 end
 
-# Every write of each quantity: its pure call and arguments, its integer
-# literal, the quantity it copies, or `nothing` for any other write. Returns
-# false for an instruction it does not know, so that no quantity is taken for
-# static on an incomplete account of its writes.
+# What an instruction itself writes, not its regions: each quantity with its
+# pure call and arguments, its integer literal, the quantity it copies, or
+# `nothing` for any other write.
 struct _JAXIntLiteral
     value::Int
 end
 struct _JAXAlias
     source::Symbol
 end
-_jax_write!(writes, name, how) = (push!(get!(Vector{Any}, writes, name), how); true)
-_jax_writes!(writes, graph, x::ResolvedInstruction) = false
-_jax_writes!(writes, graph, x::ResolvedSequence) = all(i -> _jax_writes!(writes, graph, i), x.instructions)
-function _jax_writes!(writes, graph, x::ResolvedCall)
-    how = length(x.outputs) == 1 ? (x.kernel, x.inputs) : nothing
-    all(o -> _jax_write!(writes, o, how), x.outputs)
+function _jax_written(graph, x::_ResolvedCalling)
+    call = _resolved_call(graph, x)
+    how = length(call.outputs) == 1 ? (call.kernel, call.inputs) : nothing
+    map(o -> o => how, call.outputs)
 end
-function _jax_writes!(writes, graph, x::ResolvedCompute)
-    q = graph.quantities[graph.index[x.quantity]]
-    _jax_write!(writes, q.name, (q.kernel, q.dependencies))
-end
-_jax_writes!(writes, graph, x::ResolvedPublish) =
-    all(((d, s),) -> _jax_write!(writes, d, _JAXAlias(s)), zip(x.destinations, x.sources))
-_jax_writes!(writes, graph, x::ResolvedConst) =
-    _jax_write!(writes, x.destination, x.value isa Int ? _JAXIntLiteral(x.value) : nothing)
-_jax_writes!(writes, graph, x::ResolvedPlaceholder) = _jax_write!(writes, x.destination, nothing)
-_jax_writes!(writes, graph, x::ResolvedIf) = _jax_writes!(writes, graph, x.yes) && _jax_writes!(writes, graph, x.no)
-_jax_writes!(writes, graph, x::ResolvedWhile) = _jax_writes!(writes, graph, x.test) && _jax_writes!(writes, graph, x.body)
-function _jax_writes!(writes, graph, x::ResolvedRepeat)
-    (isnothing(x.index) || _jax_write!(writes, x.index, nothing)) && _jax_writes!(writes, graph, x.body)
-end
-function _jax_writes!(writes, graph, x::ResolvedPeelRepeat)
-    (isnothing(x.index) || _jax_write!(writes, x.index, nothing)) &&
-        all(b -> _jax_writes!(writes, graph, b), (x.first, x.body, x.empty, x.finish))
-end
+_jax_written(graph, x::ResolvedPublish) = map((d, s) -> d => _JAXAlias(s), x.destinations, x.sources)
+_jax_written(graph, x::ResolvedConst) = (x.destination => (x.value isa Int ? _JAXIntLiteral(x.value) : nothing),)
+_jax_written(graph, x::ResolvedPlaceholder) = (x.destination => nothing,)
+_jax_written(graph, x::Union{ResolvedRepeat, ResolvedPeelRepeat}) = isnothing(x.index) ? () : (x.index => nothing,)
+_jax_written(graph, x::Union{ResolvedIf, ResolvedWhile}) = ()
 
 function _jax_static!(statics, writes, prototypes, inputs, name, data=())
     haskey(statics, name) && return statics[name]
@@ -753,7 +736,15 @@ end
 function _jax_sources(e, names)
     isnothing(e.program) && return Set{Symbol}(names)
     reads = Dict{Symbol, Set{Symbol}}()
-    _jax_reads!(reads, e.graph, e.program.body)
+    record!(output, inputs) = union!(get!(Set{Symbol}, reads, output), inputs)
+    _each_instruction(e.program.body) do x
+        if x isa _ResolvedCalling
+            call = _resolved_call(e.graph, x)
+            foreach(o -> record!(o, call.inputs), call.outputs)
+        elseif x isa ResolvedPublish
+            foreach((d, s) -> record!(d, (s,)), x.destinations, x.sources)
+        end
+    end
     seen = Set{Symbol}()
     pending = collect(Symbol, names)
     while !isempty(pending)
@@ -764,19 +755,6 @@ function _jax_sources(e, names)
     end
     seen
 end
-_jax_read!(reads, outputs, inputs) = foreach(o -> union!(get!(Set{Symbol}, reads, o), inputs), outputs)
-_jax_reads!(reads, graph, x::ResolvedInstruction) = nothing
-_jax_reads!(reads, graph, x::ResolvedSequence) = foreach(i -> _jax_reads!(reads, graph, i), x.instructions)
-_jax_reads!(reads, graph, x::ResolvedCall) = _jax_read!(reads, x.outputs, x.inputs)
-function _jax_reads!(reads, graph, x::ResolvedCompute)
-    q = graph.quantities[graph.index[x.quantity]]
-    _jax_read!(reads, (q.name,), q.dependencies)
-end
-_jax_reads!(reads, graph, x::ResolvedPublish) = foreach((d, s) -> _jax_read!(reads, (d,), (s,)), x.destinations, x.sources)
-_jax_reads!(reads, graph, x::ResolvedIf) = (_jax_reads!(reads, graph, x.yes); _jax_reads!(reads, graph, x.no))
-_jax_reads!(reads, graph, x::ResolvedWhile) = (_jax_reads!(reads, graph, x.test); _jax_reads!(reads, graph, x.body))
-_jax_reads!(reads, graph, x::ResolvedRepeat) = _jax_reads!(reads, graph, x.body)
-_jax_reads!(reads, graph, x::ResolvedPeelRepeat) = foreach(b -> _jax_reads!(reads, graph, b), (x.first, x.body, x.empty, x.finish))
 
 # A mixed record is not run-fixed. Retain the pure call that built it and
 # the values that call read, rather than treating the entire record as data.

@@ -732,10 +732,9 @@ function _julia_code!(p, x::ResolvedInstruction)
     union!(p.stored, p.flows[x].writes)
     code
 end
-_julia_leaf_code!(p, x::ResolvedCall) = _julia_call!(p, x.kernel, _julia_names(x.outputs), _julia_names(x.inputs))
-function _julia_leaf_code!(p, x::ResolvedCompute)
-    q = p.graph.quantities[p.graph.index[x.quantity]]
-    _julia_call!(p, q.kernel, Symbol[q.name], _julia_names(q.dependencies))
+function _julia_leaf_code!(p, x::_ResolvedCalling)
+    call = _resolved_call(p.graph, x)
+    _julia_call!(p, call.kernel, _julia_names(call.outputs), _julia_names(call.inputs))
 end
 _julia_leaf_code!(p, x::ResolvedPublish) = _julia_publish_code!(p, x)
 _julia_leaf_code!(p, x::ResolvedConst) = :($(_julia_value(p, x.destination)) = $(x.value))
