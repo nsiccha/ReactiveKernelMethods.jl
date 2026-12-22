@@ -89,6 +89,20 @@ Every derivative in the three files is first order.
    factor, a bucket and a field are records with named fields. Today 36 lines
    read a tuple by position (`state[0][10]`, `rows[0][-1]`, `out[12]`). These
    reads go away.
+
+   Conventions of the text, the same in every piece:
+
+   - A method has a `!` only when it changes state. A method that returns
+     values is a pure method without one.
+   - BRM's kernels are used by name and bound where the method is built, as
+     `_replica_pair` in `src/replica_exchange.jl` does. A state lists a
+     callable as an argument only when it passes it on.
+   - Where a BRM kernel returns several numbers without names, RKM names them
+     once, where it wraps the kernel. No text reads a result by position.
+   - The last axis of an array is the slot of a batch or the station. Indices
+     start at 1, and 0 means none (a padding slot, no parent).
+   - A method is short enough to read as its steps. A long computation is
+     split into named pure kernels along its mathematical parts.
 2. **Derivatives are asked for, not written again.** Where the Python calls
    `jax.value_and_grad`, `jax.jvp`, `jax.linearize` or `jax.jacfwd`, the source
    names the kernel and the inputs, and the generator differentiates: Enzyme in
