@@ -83,6 +83,35 @@ this file. An entry that breaks something a dependant relies on says
   function, as in `map((u, w) -> f(u; w), a, b)`. Its arguments are its own
   names. Both failed with a syntax error or an unknown quantity before. A
   function given in `bindings` still takes its arguments by position.
+- The centring that adaptive centring chooses can change for a model in which
+  a group has two or more correlated effects, such as a correlated intercept
+  and slope, and for grouped HSGP levels, in a fit exported with
+  `warmuphmc=(; centering=:adapt)`. The sampled distribution is the same. A
+  model whose groups have one effect each, or effects without a correlation,
+  is scored as before.
+  The reason: in such a block, a candidate `t` for cell `k` is now scored with
+  `h_k / s_k^t`, where
+  `h_k = s_k^c_k * g_k + sum over j > k of c_j * C[j,k] * g_j` is the gradient
+  with respect to the cell's innovation, `g` the gradient in the sampled
+  frame, `c` the controls and `C` the block's factor. No other cell's control
+  enters that score, which is BayesianRegressionModels' rule for a block.
+  Before, the score was `g_k * s_k^(c_k - t)`, which moves with the controls
+  of the later cells centred on cell `k`.
+  `centering_kernels` and `brm_centering_kernels` return the block's leaf
+  score as `score` (`nothing` where every block has one cell), and the
+  warm-up reads it from the frame (next entry).
+- **Breaking:** a warm-up that adapts its centring takes the centring frame as
+  one argument, `centering=k`, where `k` is what `centering_kernels` or
+  `brm_centering_kernels` returns. It replaces the keywords `to_model`,
+  `from_model`, `geometry` and `level` of such a warm-up, so that the frame's
+  leaf score cannot be left out. What to change:
+  - before: `warmuphmc_method(; value_and_gradient, prototype, to_model=k.map, from_model=k.from_model, geometry=k.geometry, level=k.level)`
+  - after: `warmuphmc_method(; value_and_gradient, prototype, centering=k)`
+
+  A prototype with fixed centring still takes `to_model=k.map`. A frame
+  written by hand is a named tuple with `map`, `from_model`, `geometry` and
+  `score`; write `score=nothing` if every block has one cell. An old keyword
+  is refused with a message that gives the new spelling.
 
 ## 0.1.88
 

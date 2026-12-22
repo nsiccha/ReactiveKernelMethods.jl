@@ -1,32 +1,15 @@
-"""BlackJAX transitions the tests compare with. No method of the package binds them.
+"""BlackJAX's window adaptation, which one test compares with. No method of the package binds it.
 
-``make_nuts(logdensity_factory)`` is one NUTS transition at a given step size and
-metric. ``make_adaptive_nuts(logdensity_factory)`` is BlackJAX's window adaptation
+``make_adaptive_nuts(logdensity_factory)`` is BlackJAX's window adaptation
 followed by sampling, as three functions. The density factory takes the current
-centring controls and returns a log density.
+centring controls and returns a log density. ``test/check_fixed_baseline.py``
+compares the dense warm-up's draws with it, and ``test/fit_acceptance.py``
+starts that script under ``--extended`` for ``--kind fixed_dense``.
 """
 import blackjax
 import jax
 import jax.numpy as jnp
 from typing import NamedTuple
-
-
-def make_nuts(logdensity_factory, max_tree_depth=10):
-    kernel = blackjax.nuts.build_kernel()
-
-    def step(key, position, stepsize, inverse_mass, control):
-        with jax.enable_x64(position.dtype == jnp.float64):
-            logdensity = logdensity_factory(control)
-            next_key, step_key = jax.random.split(key)
-            state = blackjax.nuts.init(position, logdensity)
-            state, info = kernel(
-                step_key, state, logdensity, stepsize, inverse_mass,
-                max_num_doublings=max_tree_depth,
-            )
-            return (next_key, state.position, state.logdensity_grad,
-                    info.acceptance_rate, info.is_divergent)
-
-    return step
 
 
 class AdaptiveState(NamedTuple):

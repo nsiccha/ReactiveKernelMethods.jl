@@ -1,7 +1,8 @@
-"""Distribution check against the former BlackJAX dense shared policy.
+"""Distribution check of the dense warm-up against BlackJAX's dense window adaptation.
 
 Whole transitions and stepped trees have different random streams and warm-up
 lengths. Check both samplers against the known target and against each other.
+Started by test/fit_acceptance.py under --extended for --kind fixed_dense.
 """
 import sys
 

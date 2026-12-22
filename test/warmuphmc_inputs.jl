@@ -45,6 +45,32 @@ include("warmuphmc_bundle.jl")
     @test_throws DimensionMismatch warmuphmc_state(method, proto; args..., control=ones(1,1))
 end
 
+# A prototype that adapts its centring takes its frame as one argument, so that
+# the frame's leaf score cannot be left out. Every refusal comes before any
+# kernel is prepared.
+@testset "the centring frame is one argument" begin
+    k = one_cell_kernels()
+    value_and_gradient = one_cell_target(OneCellFunnel(1.5, 0.5))
+    fixed = warmuphmc_prototype(Float64, 3; n_cells=1, control=[0.4])
+    adapt = warmuphmc_prototype(Float64, 3; n_cells=1, control=[0.4], centering=:adapt, indices=[1])
+    build(prototype; arguments...) = warmuphmc_method(; value_and_gradient, prototype, arguments...)
+    # A frame without `score` is refused, and the message says what to write.
+    @test_throws "`score=nothing` if every block has one cell" build(adapt;
+        centering=(; k.map, k.from_model, k.geometry))
+    @test_throws "kernel `geometry`" build(adapt; centering=(; k.map, k.from_model, score=nothing))
+    @test_throws "kernel or `nothing`" build(adapt; centering=(; k.map, k.from_model, k.geometry, score=1))
+    # The four keywords the frame replaced are answered with the new spelling.
+    for old in (:from_model, :geometry, :level, :score)
+        @test_throws "no longer takes `$old`" build(adapt; to_model=k.map, NamedTuple{(old,)}((nothing,))...)
+        @test_throws "centering=k" build(fixed; to_model=k.map, NamedTuple{(old,)}((nothing,))...)
+    end
+    @test_throws "has no keyword `scores`" build(adapt; centering=k, scores=nothing)
+    # Each prototype takes its own spelling, and the map has one source.
+    @test_throws "pass its frame as `centering=k`" build(adapt; to_model=k.map)
+    @test_throws "leave `to_model` out" build(adapt; to_model=k.map, centering=k)
+    @test_throws "`to_model=k.map`, and no `centering`" build(fixed; centering=k)
+end
+
 function regression(q, control)
     # Intercept and slope with independent standard normal priors and unit noise.
     residual = [0.25, 0.5, 1.0] .- (q[1] .+ [-1, 0, 1] .* q[2])
