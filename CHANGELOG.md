@@ -51,6 +51,11 @@ this file. An entry that breaks something a dependant relies on says
   `uniform = rand(rng)`, as the defaults of the arguments a caller may supply.
 - An argument that an update stores first and reads nowhere else, as in
   `z.momentum = momentum`, is no longer copied before the call.
+- A call with keywords of an ordinary function works inside an update and in a
+  state's equations, as in `y = f(x; scale, by=2b)`, and so does an anonymous
+  function, as in `map((u, w) -> f(u; w), a, b)`. Its arguments are its own
+  names. Both failed with a syntax error or an unknown quantity before. A
+  function given in `bindings` still takes its arguments by position.
 
 ## 0.1.86
 
