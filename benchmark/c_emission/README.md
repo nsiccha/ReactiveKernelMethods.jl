@@ -571,10 +571,8 @@ the low-rank segment and the control.
    `bd648461` or later, Node, and Eigen's headers on `RKM_ISYSTEM`). It needs
    ReactiveKernels 0.2.92 or later, whose `export.py` makes a module that
    calls Eigen, the wasm target's default matrix-vector backend, import
-   nothing. `test/Project.toml` pins an older RK, and its
-   BayesianRegressionModels and ReactiveKernelsPPL pins do not admit RK 0.2,
-   so resolve this script in an environment of its own: this checkout, RK
-   0.2.92 or later, and the other packages `test/nuts_segment.jl` loads.
+   nothing. The RK revision in `test/Project.toml`'s `[sources]` is later
+   than that, so the environment of step 1 has it.
 
 Do not silence the rejection guard or replace failed calls with handwritten
 sampler arithmetic.

@@ -11,6 +11,7 @@ import jaxlib
 import numpy as np
 import treebars as tb
 
+from rkm_checks import Checks
 from rkm_jax import allocation_error, allocator_budget, compiler_options
 from rkm_storage import atomic_json, canonical, digest
 
@@ -80,7 +81,7 @@ class _Plan:
 
 
 class _Reader:
-    def __init__(self, read, draws, prepared, reduce, reduction_data, device, budget, stats):
+    def __init__(self, read, draws, prepared, reduce, reduction_data, device, budget, stats, checks):
         self.draws = draws
         self.device = device
         self.budget = budget
@@ -96,7 +97,7 @@ class _Reader:
             result = read(*args, **data)
             return result if reduce is None else reduce(result, **reduction)
 
-        self.batched = jax.jit(jax.vmap(one, in_axes=((-1,) * len(draws), None), out_axes=-1))
+        self.batched = checks.compiled(checks.lanes(one, in_axes=((-1,) * len(draws), None), out_axes=-1))
 
     def lower(self, size):
         args = tuple(jax.ShapeDtypeStruct((*a.shape[:-1], size), a.dtype) for a in self.draws)
@@ -264,7 +265,8 @@ def _stream(reader, profile, rates, cold, total, progress):
 
 
 def run_reader(read, draws, prepared, sink, *, in_axes=None, reduce=None, reduction_data=None,
-               device=None, max_block_size=None, memory_budget_bytes=None, tune=False, progress=None):
+               device=None, max_block_size=None, memory_budget_bytes=None, tune=False, progress=None,
+               checks=None):
     """Call sink(slice(start, stop), host_values) in order, with the draw axis last.
 
     read(*single_draws, **prepared) and reduce(value, **reduction_data) are pure
@@ -274,6 +276,8 @@ def run_reader(read, draws, prepared, sink, *, in_axes=None, reduce=None, reduct
     First use starts at up to 128 draws. tune=True times up to four shapes first.
     Rates are local to XDG_CACHE_HOME; JAX uses its configured compilation cache
     or the RKM user cache. See ReaderStats for cumulative stage timings.
+    For functions of a bundle exported with runtime_checks = :checkify pass
+    checks=bundle.checks: the draws are then mapped with their checks inside the map.
     """
     draws = _host_draws(draws, in_axes)
     for name, value in (("max_block_size", max_block_size), ("memory_budget_bytes", memory_budget_bytes)):
@@ -294,7 +298,7 @@ def run_reader(read, draws, prepared, sink, *, in_axes=None, reduce=None, reduct
     with jax.default_device(device), tb.with_progress(
             progress if progress is not None else "state", total, description="Posterior reader", **options) as node:
         reader = _Reader(read, draws, prepared, reduce, reduction_data or {}, device,
-                         memory_budget_bytes or math.inf, stats)
+                         memory_budget_bytes or math.inf, stats, checks or Checks("raise"))
         profile = _profile(reader, root)
         if tune:
             _tune(reader, profile, cold, limit, node)

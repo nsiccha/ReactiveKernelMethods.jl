@@ -4,7 +4,7 @@
 # a cache read never becomes a `select` that evaluates its recipe.
 
 """
-    jax_source(method::QuorumMethod, carried::Tuple{Vararg{Symbol}})
+    jax_source(method::QuorumMethod, carried::Tuple{Vararg{Symbol}}; float_type, runtime_checks = :raise)
 
 Emit `method`'s quorum module with its round resolved for the entry
 `carried`: the source quantities a chain keeps between rounds, all valid at
@@ -19,8 +19,20 @@ several fits on its own lanes, where `QUANTITIES` lists `carried` and
 the summary, and a chain state is `(values, valid)` with every carried value
 valid. A synchronized method also exposes synchronize(states) for one
 fit's chains and SYNC_WHEN, the index of the carried readiness flag.
+
+`runtime_checks` is `:raise` or `:checkify` (see
+`jax_source(::ResolvedMethod)`). A caller that schedules chains on its own
+lanes exports with `:checkify` and maps `run`, `summary`, `admit` and
+`between` with `rkm_checks.lanes`. The operations that run rounds themselves
+(`run_quorum`, `advance_quorum`, `round_quorum`) map the chains inside their
+own loop, and JAX's `checkify` refuses a mapped loop that runs a different
+number of times in each chain. With `:checkify` they therefore compile only
+for a round whose loops run equally long in every chain; JAX names the loop
+otherwise.
 """
-function jax_source(q::QuorumMethod, carried::Tuple{Vararg{Symbol}}; float_type=_quorum_precision(q))
+function jax_source(q::QuorumMethod, carried::Tuple{Vararg{Symbol}}; float_type=_quorum_precision(q),
+        runtime_checks=:raise)
+    vmap = _jax_map(runtime_checks)
     graph = q.method.graph
     sync = q.synchronize
     if sync !== nothing
@@ -43,15 +55,15 @@ function jax_source(q::QuorumMethod, carried::Tuple{Vararg{Symbol}}; float_type=
     println(out, "import jax\nimport jax.numpy as jnp\n")
     for (name, program) in programs
         println(out, "def $name(bindings):")
-        _embed_python(out, _resolved_jax_body(program; float_type, prototypes=protos))
+        _embed_python(out, _resolved_jax_body(program; float_type, prototypes=protos, runtime_checks))
         println(out, "    return SimpleNamespace(transition=transition, INPUTS=INPUTS, OUTPUTS=OUTPUTS)\n")
     end
     println(out, "_round = _round_scope(bindings)\n_summary = _summary_scope(bindings)")
     println(out, q.between === nothing ? "_between = None\n" : "_between = _between_scope(bindings)\n")
     println(out, "BETWEEN_WHEN = ", q.between === nothing ? "None" : findfirst(==(q.between_when), carried) - 1)
-    _emit_kernel(out, q.admission, "admission"; float_type)
+    _emit_kernel(out, q.admission, "admission"; float_type, runtime_checks)
     if sync !== nothing
-        _emit_kernel(out, sync.kernel, "share"; float_type)
+        _emit_kernel(out, sync.kernel, "share"; float_type, runtime_checks)
         index(n) = findfirst(==(n), carried) - 1
         println(out, "SYNC_WHEN = ", index(q.synchronize_when))
         println(out, "def synchronize(states):\n    values, valid = states")
@@ -115,13 +127,13 @@ def _after_round(state):
     return jax.lax.cond(state[0][BETWEEN_WHEN], between, lambda s: s, state)
 
 def _run_batch(states):
-    states = jax.vmap(lambda s: _after_round(run(s)))(states)
+    states = $vmap(lambda s: _after_round(run(s)))(states)
 """)
     println(out, sync === nothing ? "    return states" :
         "    return jax.lax.cond(jnp.all(states[0][SYNC_WHEN]), synchronize, lambda s: s, states)")
     println(out, _JAX_CHECK_COUNT)
     _emit_quorum_driver(out, """
-    summaries = jax.vmap(_read_summary_value)(carry.states)
+    summaries = $vmap(_read_summary_value)(carry.states)
     verdicts, admitted, active = _kernel_admission(
         summaries, carry.states[0][$verdict], jnp.asarray(settle), carry.thresholds)
     states = (carry.states[0][:$verdict] + (verdicts,) + carry.states[0][$(verdict + 1):], carry.states[1])
@@ -138,5 +150,5 @@ def summary(state):
         "admit", "summary", "PHASES", "STATUSES",
         "between", "BETWEEN_WHEN"]
     sync === nothing || append!(names, ("synchronize", "SYNC_WHEN"))
-    _bound_jax_module(String(take!(out)), names; preamble=_JAX_QUORUM_PREAMBLE)
+    _bound_jax_module(String(take!(out)), names; preamble=_JAX_QUORUM_PREAMBLE, runtime_checks)
 end
