@@ -3,6 +3,8 @@ import numpy as np
 import jax
 import jax.numpy as jnp
 
+from rkm_checks import Checks
+
 
 def centering_state(method, *, key, model_position, control, indices,
                     candidates=None, schedule="quorum", max_windows=None,
@@ -124,7 +126,7 @@ def fixed_state(method, *, key, sampling_key, model_position, warmup=1000,
 def chain_batch(method, template, keys):
     """A batch of chains that share ``template`` and differ in their keys."""
     writer = method.WRITERS[method.QUANTITIES.index("key")]
-    return jax.vmap(lambda key: writer(template, key))(keys)
+    return Checks.of(method).lanes(lambda key: writer(template, key))(keys)
 
 
 def value(method, state, name):

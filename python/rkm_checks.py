@@ -29,8 +29,9 @@ program that runs them at its top level. Inside another ``lanes`` or
 ``collected``, or a caller's own ``checkify.checkify``, it is a check of that
 function. Called directly, it raises.
 
-``Checks(mode)`` gives the map and the compilation for an export of either
-mode, as a bundle's ``export.json`` records it in ``runtime_checks``.
+An emitted module says its mode in ``RUNTIME_CHECKS`` (absent for ``:raise``),
+and so does what its ``bind`` returns. ``Checks.of(module)`` gives the map and
+the compilation for it: these, or ``jax.vmap`` and ``jax.jit`` for ``:raise``.
 """
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -186,24 +187,29 @@ class compiled(_Compiled):
 
 
 class Checks:
-    """The map over chains and the compilation for an export of ``mode``.
+    """The map over chains and the compilation for modules emitted in ``mode``.
 
     ``"checkify"``: ``lanes`` and ``compiled`` of this module. ``"raise"``:
-    ``jax.vmap`` and ``jax.jit``, since such an export raises through its own
+    ``jax.vmap`` and ``jax.jit``, since such a module raises through its own
     host callbacks and has no check to functionalize.
     """
 
-    def __init__(self, mode):
+    def __init__(self, mode, name="the module"):
         if mode not in MODES:
             raise ValueError(f"runtime_checks is one of {MODES}; got {mode!r}")
-        self.mode = mode
+        self.mode, self.name = mode, name
         self.lanes, self.compiled = (lanes, compiled) if mode == "checkify" else (jax.vmap, jax.jit)
 
+    @classmethod
+    def of(cls, module, name="the module"):
+        """The checks of an emitted module, or of what its ``bind`` returns."""
+        return cls(getattr(module, "RUNTIME_CHECKS", "raise"), name)
+
     def require(self, module, name):
-        """Refuse a module emitted in another mode than the export records."""
+        """Refuse a module emitted in another mode than the one it runs with."""
         emitted = getattr(module, "RUNTIME_CHECKS", "raise")
         if emitted != self.mode:
             raise ValueError(
-                f"{name} was emitted with runtime_checks = :{emitted}, but the export records "
-                f":{self.mode}. Write both in one mode: export the bundle again, with "
-                "runtime_checks = :checkify for batched lanes")
+                f"{name} was emitted with runtime_checks = :{emitted} and {self.name} with "
+                f":{self.mode}. One program maps both over chains, so emit them in one mode: "
+                "export again with runtime_checks = :checkify")
