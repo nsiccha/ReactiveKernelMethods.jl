@@ -45,8 +45,10 @@
         leapfrog!(z; step_size=signed_step)
         n_states += 1
         energy_error = energy0 - z.energy
-        # A state that the target cannot evaluate has no weight.
-        energy_error = ifelse(isnan(energy_error), oftype(energy_error, -Inf), energy_error)
+        # A state that the target cannot evaluate has no weight. DynamicHMC
+        # reads every log density that is not finite as -Inf, also one of +Inf.
+        unusable = isnan(energy_error) | (z.logdensity == oftype(z.logdensity, Inf))
+        energy_error = ifelse(unusable, oftype(energy_error, -Inf), energy_error)
         log_accept = min(energy_error, zero(energy_error))
         diverged = energy_error < -divergence_threshold
         if record

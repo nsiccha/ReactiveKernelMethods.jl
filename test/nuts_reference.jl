@@ -54,7 +54,7 @@ function nuts!(z; draws, step_size, max_depth, divergence_threshold)
     leaf!(z; step_size) = begin
         leapfrog!(z; step_size)
         energy_error = energy0 - energy(z)
-        isnan(energy_error) && (energy_error = -Inf)
+        (isnan(energy_error) || z.logdensity == Inf) && (energy_error = -Inf)
         diverged = energy_error < -divergence_threshold
         weight = logaddexp(sub.log_weight, energy_error)
         if sub.n == 0 || draws.leaf(depth, sub.n, inv(1 + exp(sub.log_weight - energy_error)))
@@ -102,6 +102,10 @@ function funnel(q)
     v, x2, k = q[1], sum(abs2, @view q[2:end]), length(q) - 1
     -v^2 / 18 - k * v / 2 - exp(-v) * x2 / 2, vcat(-v / 9 - k / 2 + exp(-v) * x2 / 2, -exp(-v) .* q[2:end])
 end
+
+# A Gaussian beside a region where the log density is +Inf. A state there has
+# no weight and ends its tree as a divergence, as in DynamicHMC.
+wall(q) = (q[1] > 1.2 ? Inf : -dot(q, q) / 2, -q)
 
 # How many of `n` consecutive transitions agree, and what the trees were like.
 function agreement(f, d, step_size, max_depth, n; divergence_threshold=1000.0)
@@ -154,6 +158,15 @@ end
     end
     # Both ways a tree stops occurred.
     @test divergent > 0 && stopped_early > 0
+end
+
+@testset "a state whose log density is +Inf diverges" begin
+    n = 150
+    found = agreement(wall, 2, 0.4, 10, n)
+    @test found.same == n
+    # Nothing else diverges on this target at this step size.
+    @test 0 < found.divergent < n
+    @test agreement(gaussian, 2, 0.4, 10, n).divergent == 0
 end
 
 end
