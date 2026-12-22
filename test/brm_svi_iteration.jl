@@ -48,6 +48,28 @@ function station_terms(t, g, points, batch)
     (first.(terms), stack(getindex.(terms, 2)), stack(last.(terms)))
 end
 
+# With RKM_SVI_STATE_BITS naming a file, each check of the device program
+# appends a digest of the bits of its results, one line per value. Two
+# revisions of the program write the same file exactly when they compute the
+# same bits. The digest is Julia's `hash`, so compare files of one Julia version.
+bits(x::Float64, h::UInt) = hash(reinterpret(UInt64, x), h)
+bits(x::Float32, h::UInt) = hash(reinterpret(UInt32, x), h)
+bits(x::Union{Integer,Symbol,AbstractString,Nothing}, h::UInt) = hash(x, h)
+bits(::Union{Function,Type,Module}, h::UInt) = h
+bits(x::AbstractArray, h::UInt) = foldl((h, v) -> bits(v, h), x; init=hash(size(x), h))
+bits(x::Union{Tuple,NamedTuple}, h::UInt) = foldl((h, v) -> bits(v, h), x; init=hash(length(x), h))
+bits(x::AbstractDict, h::UInt) = foldl((h, k) -> bits(x[k], bits(k, h)), sort!(collect(keys(x)); by=repr); init=h)
+bits(x, h::UInt) = foldl((h, n) -> isdefined(x, n) ? bits(getfield(x, n), h) : h, fieldnames(typeof(x)); init=h)
+function record_bits(label, values)
+    path = get(ENV, "RKM_SVI_STATE_BITS", "")
+    isempty(path) && return
+    open(path, "a") do io
+        for name in propertynames(values)
+            println(io, label, '\t', name, '\t', string(bits(getproperty(values, name), zero(UInt)); base=16))
+        end
+    end
+end
+
 function state(run)
     q, a = run.q, run.adam
     factors = if first(q.unit_opt) === nothing
@@ -188,6 +210,8 @@ function check(family, curvature; unit_rank=nothing, dimension=3, sites=false)
             ref isa Number ? pyconvert(typeof(ref), x.item()) : pyconvert(typeof(ref), np.asarray(x))
         end
         check_result(actual)
+        record_bits("step $(typeof(family)) $curvature rank=$unit_rank dimension=$dimension sites=$sites iteration=$(run.iteration)",
+            NamedTuple{Tuple(built.outputs)}(Tuple(actual)))
     end
 end
 
@@ -392,6 +416,7 @@ function check_buckets(; expected_buckets=4, fixture...)
                 end
                 step!(count, phase)
                 sync!(:state)
+                record_bits("buckets $(NamedTuple(fixture)) $phase iteration=$(run.iteration)", run)
                 if sites
                     @test run.sites.globals == [2]
                     @test run.sites.seen == ref.sites.seen
