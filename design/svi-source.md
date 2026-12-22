@@ -103,6 +103,13 @@ Every derivative in the three files is first order.
      start at 1, and 0 means none (a padding slot, no parent).
    - A method is short enough to read as its steps. A long computation is
      split into named pure kernels along its mathematical parts.
+   - Tables that are fixed when the method is built (a centering plan, the
+     carried priors of a bucket) are held by a kernel with pure methods.
+     Another kernel calls such a method with that kernel first:
+     `recentered(centering, point, controls, frame; station, to_model)`.
+   - The density of a station is written once (`station_density` in
+     `src/svi_station_terms.jl`). Each derivative of it is built from that one
+     method and names its active inputs.
 2. **Derivatives are asked for, not written again.** Where the Python calls
    `jax.value_and_grad`, `jax.jvp`, `jax.linearize` or `jax.jacfwd`, the source
    names the kernel and the inputs, and the generator differentiates: Enzyme in
