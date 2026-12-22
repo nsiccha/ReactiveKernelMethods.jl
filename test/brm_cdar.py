@@ -32,7 +32,7 @@ np.testing.assert_equal(custom_c[:bundle.n_cells].tolist(), [0.25] * bundle.n_ce
 np.testing.assert_equal(custom_c[bundle.n_cells:].tolist(), [0.75] * bundle.metadata["n_states"])
 model_point, _ = bundle.maps.map(jnp.asarray(custom["position"][0]), custom_c)
 np.testing.assert_allclose(model_point, bundle.metadata["start"], atol=1e-11, rtol=1e-11)
-logp, grad = jax.jit(jax.value_and_grad(bundle.logdensity(prepared)))(position, control)
+logp, grad = bundle.checks.compiled(jax.value_and_grad(bundle.logdensity(prepared)))(position, control)
 np.testing.assert_allclose(logp, check["value"], rtol=1e-9, atol=1e-9)
 np.testing.assert_allclose(grad, check["gradient"], rtol=1e-8, atol=1e-8)
 
@@ -43,7 +43,7 @@ state = warmuphmc_state(m, spec, key=jax.random.key(42), position=tr["pos"],
 for name, data in dict(halo_positions=tr["X"], halo_gradients=tr["G"],
                        halo_size=len(tr["X"]), transport_pending=True, pending_control=control).items():
     state = m.WRITERS[m.QUANTITIES.index(name)](state, jnp.asarray(data))
-moved = jax.jit(m.between)(state)
+moved = bundle.checks.compiled(m.between)(state)
 for name, expected in (("position", tr["position"]), ("control", tr["expected"]),
                        ("inverse_mass", tr["inverse_mass"]), ("centering_updates", 1),
                        ("halo_size", 0), ("transport_pending", False)):
