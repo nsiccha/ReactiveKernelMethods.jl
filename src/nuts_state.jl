@@ -20,14 +20,16 @@ _nuts_tape(::Type{T}, rows, d) where {T} = (; leaf_positions=zeros(T, rows, d), 
 
 # The source of a NUTS method: the entry of one transition at the example, and
 # examples for the results of the bound functions. A caller adds its own entry
-# values as `inputs` and its own examples as `hints`.
+# values as `inputs` and its own examples as `hints`. The example for
+# `kinetic_velocity` is given for the function, not for one result: every
+# velocity in a sampler's text has the shape of a momentum, for every metric.
 function _nuts_source(::Type{T}, metric, record; inputs=(;), hints=(;)) where {T}
     d, depth = _NUTS_EXAMPLE
     q = zeros(T, d)
     tape = record ? _nuts_tape(T, 1 << depth, d) : (;)
     entry = (; step_size=one(T), max_depth=depth, divergence_threshold=one(T), tape...)
-    results = (; drift_velocity=q, v_a=q, momentum0=q, tree_key=nothing, subtree_key=nothing, choice_key=nothing,
-        forward=false, take=false)
+    results = (; kinetic_velocity=q, drift_velocity=q, momentum0=q, tree_key=nothing, subtree_key=nothing,
+        choice_key=nothing, forward=false, take=false)
     source = _phase_source(T, metric; before=(; key=nothing), inputs=merge(entry, inputs), hints=merge(results, hints))
     for name in _NUTS_OPAQUE
         source.types[name] = Any
