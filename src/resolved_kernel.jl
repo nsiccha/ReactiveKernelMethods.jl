@@ -1,6 +1,35 @@
 # Re-express a resolved schedule as one structured RK recipe. Numerical
 # equations stay in their original child graphs; RK owns their lowering,
 # temporaries, error handling and exported ABI. No sampler arithmetic lives here.
+#
+# The steps between a method and its kernel, in the order they apply. Each
+# takes a method or a scheduled program and returns one, so every target that
+# reads the kernel gets all of them.
+#
+#  1. `_before_copies` (kernel_records.jl): a field that a record copy would
+#     leave to be computed later is computed before the copy, where the
+#     original computes it anyway or every path reads one of the two while it
+#     holds. Compiled transitions only (`_sampler_transition`).
+#  2. `_choose_producers` (kernel_records.jl): a field with two producers takes
+#     the second where the joint result would be overwritten unread. Compiled
+#     transitions only.
+#  3. `resolve_method` (resolve_method.jl), from the entry values and the
+#     requested outputs:
+#     a. the schedule: every read placed after a valid producer, with runtime
+#        cache flags under `cache_mode=:auto` where validity depends on the path;
+#     b. storage: a placeholder for each value that a branch or loop carries
+#        before it exists, with the layout of a quantity it is copied to or
+#        from where there is one (`_resolve_storage`, `_reserve_layouts`);
+#     c. a placeholder left with its example's layout is avoided by reading the
+#        value inside the branch that sets it, where that schedules (`_nest_reads`);
+#     d. liveness: dead constants, placeholders, literal computes and
+#        publications are dropped (`_resolve_liveness`).
+#  4. `resolved_kernel`, below:
+#     a. the cache flags join the quantities (`_resolved_storage_graph`);
+#     b. sharing: which arrays a slice update writes in place, and which call
+#        outputs take a copy so that no later read sees such a write
+#        (`_resolved_inplace`, resolved_sharing.jl);
+#     c. the kernel's statement, one instruction at a time.
 mutable struct _ResolvedKernelEmitter
     program::ResolvedMethod
     graph::MethodGraph
