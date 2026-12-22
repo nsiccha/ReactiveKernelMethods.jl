@@ -1,0 +1,137 @@
+# The global term and the station terms of a minibatch SVI fit.
+#
+# Not yet included by the module (see src/svi_centering.jl).
+#
+# The model is the target. It supplies three functions of its joint point,
+# which holds the globals and the packed coordinates of every station:
+#
+#     global_logdensity(joint)            the log density of the globals,
+#     station_logdensity(joint, owner)    the log density of one station,
+#     model_values(joint)                 the constrained values that centering reads.
+#
+# The term of station i at the globals g and its learned point z is the
+# model's density in the coordinates the optimizer works on:
+#
+#     f_i(g, z) = log p_i(g, y) + log |∂y/∂z|,      y = T(z; g, control(logits)).
+#
+# A station with a carried prior adds that prior at the point z′ it had in the
+# previous window, which follows from y at the controls of that window:
+#
+#     f_i(g, z) += log |∂z′/∂y| + log q_i(z′; g).
+#
+# The stations of a bucket have points of one layout. `model` says where the
+# joint point holds the globals and each station (`global_entries`,
+# `station_entries`), what the model calls each station (`owners`), and a
+# `base` point for the entries that a term does not read. `centering` is the
+# bucket's `_station_centering`, `prior` holds its carried priors, and either
+# can be `nothing`. Tables have the station on the last axis, and indices
+# start at 1.
+#
+# `control` is `centering_control` with its authored slope and
+# `carried_density` the carried prior with BRM's slopes (src/svi_centering.jl,
+# src/svi_carried_prior.jl). `factor_precision`, `streaming_global` and
+# `coupling_baseline` are BRM's kernels.
+
+@kernel _stations(model, centering, prior) = begin
+    # The model's joint point at a draw of the globals. The entries of a
+    # station keep the base point until the station fills them in.
+    joint_point(globals) = begin
+        joint = copy(model.base)
+        joint[model.global_entries] = globals
+        return joint
+    end
+
+    global_density(globals) = begin
+        density = global_logdensity(joint_point(globals))
+        return density
+    end
+
+    # The term of `station` at its learned point.
+    station_density(globals, point, station, logits; sections=nothing, mapped=nothing) = begin
+        joint = joint_point(globals)
+        if isnothing(centering)
+            packed, log_jacobian = point, zero(eltype(point))
+        else
+            frame = centering_frame(centering, globals, model_values(joint))
+            packed, log_jacobian = recentered(centering, point, control.(logits), frame; station, to_model=true)
+        end
+        joint[model.station_entries[:, station]] = packed
+        # Learned field centering puts the mapped values of the fields in place (src/svi_sweep.jl).
+        isnothing(mapped) || (joint = _with_field_values(joint, sections, mapped))
+        density = station_logdensity(joint, model.owners[station]) + log_jacobian
+        isnothing(prior) && return density
+
+        previous = packed
+        if !isnothing(centering) && !isnothing(prior.logits)
+            previous, return_jacobian = recentered(centering, packed, control.(prior.logits[:, station]), frame;
+                station, to_model=false)
+            density += return_jacobian
+        end
+        coupled = isnothing(prior.coupling) ? nothing : globals[prior.coupling.columns[:, station]]
+        density += carried_density(previous, coupled; station)
+        return density
+    end
+end
+
+# The derivatives of the terms. Each names the density and the inputs it is
+# differentiated in.
+_global_density_slope(global_density) =
+    ad_value_and_gradient_kernel(global_density, AutoEnzyme(); active=:globals, want=:density)
+_station_density_slope(station_density) =
+    ad_value_and_gradient_kernel(station_density, AutoEnzyme(); active=(:point, :globals, :logits), want=:density)
+_station_point_slope(station_density) =
+    ad_value_and_gradient_kernel(station_density, AutoEnzyme(); active=:point, want=:density)
+
+# ---- The global term -------------------------------------------------------
+#
+# The global term of the model is `value, slope = global_density_slope(globals)`.
+
+# The global term of a window whose globals keep a fixed Gaussian law
+# N(mean, Σ). `frozen` holds BRM's prepared factors of Σ⁻¹ and log det Σ,
+# under the names of BRM's kernels.
+@kernel _frozen_global_term(globals, frozen) = begin
+    deviation = globals .- frozen.mean
+    pull = factor_precision(frozen.scale, frozen.V, frozen.lower, deviation)
+    value, slope = streaming_global(deviation, pull, frozen.logdet_cov)
+    return value, slope
+end
+
+# ---- The station terms -----------------------------------------------------
+
+# One station at one design point: its term, with the slopes of the term in
+# the station's point, in the globals and in the station's control logits.
+@kernel _station_term(globals, point, station, logits) = begin
+    value, slope = station_density_slope(globals, point, station, logits)
+end
+
+# Every selected station at each of its design points. `points[:, j, k]` is
+# design point j of slot k, `batch[k]` the station of that slot and
+# `logits[:, k]` its control logits. The last axis of each result is the slot.
+#
+# Where the method is built, the stations are set to run one at a time, which
+# bounds the memory of a step: `maps = (; terms = (; k = :one_at_a_time))`. The
+# design points of a station run together.
+@kernel _station_terms(globals, points, batch, logits) = begin
+    terms = [_station_term(globals, points[:, j, k], batch[k], logits[:, k])
+             for j in axes(points, 2), k in eachindex(batch)]
+    values = [t.value for t in terms]
+    point_slopes = stack(t.slope.point for t in terms)
+    global_slopes = stack(t.slope.globals for t in terms)
+    logit_slopes = stack(t.slope.logits for t in terms)
+end
+
+# ---- The baseline of the coupling update -----------------------------------
+
+# The slope of a station's term in its point. A term that is not finite counts
+# as zero.
+@kernel _station_baseline(globals, point, station, logits) = begin
+    value, slope = station_point_slope(globals, point, station, logits)
+    baseline = coupling_baseline(value, slope)
+end
+
+# The baseline of every selected station at its mean, one station at a time:
+# `maps = (; terms = (; k = :one_at_a_time))`.
+@kernel _station_baselines(globals, means, batch, logits) = begin
+    terms = [_station_baseline(globals, means[:, k], batch[k], logits[:, k]) for k in eachindex(batch)]
+    baselines = stack(t.baseline for t in terms)
+end
