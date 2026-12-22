@@ -32,7 +32,7 @@ The initial design used RKM 0.1.5 as its baseline.
 | `src/program.jl` | Instructions `Materialize`, `Assign`, `Transition`, `Sequence`, `Repeat`, `Publish`, `SetValue`, `Choose`; interpreter `run!` | No while loop |
 | `src/jax.jl` | JAX emission of the instruction tree | State is `(values, valid)`; every read is `lax.cond(valid[i], keep, compute)` (`src/jax.jl:206`) |
 | `src/bindings.jl` | `PureKernel` (an RK kernel), `BlackBoxKernel` (one implementation per target) | — |
-| `python/rkm_blackjax.py` | The only BlackJAX binding | — |
+| `test/rkm_blackjax.py` | BlackJAX transitions the tests compare with | — |
 
 Measured on JAX 0.12.0.1: `jax.vmap` of such a read contains no `cond`; the
 recipe's operations run unconditionally and `select_n` picks the result. With

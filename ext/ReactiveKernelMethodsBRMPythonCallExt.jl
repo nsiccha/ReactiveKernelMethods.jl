@@ -121,7 +121,8 @@ end
 
 # The `WarmupHMCBundle` directory for `problem`: the projected model, the
 # emitted warm-up over the free coordinates and `export.json`. Returns the
-# emitted module's inputs.
+# emitted module's inputs. The lane runner maps the bundle over chains, so
+# its modules are written with `runtime_checks = :checkify`.
 function _write_bundle(dir, s::WarmupHMCGPU, problem, py)
     rk = problem.backend
     T = s.float_type
@@ -129,9 +130,9 @@ function _write_bundle(dir, s::WarmupHMCGPU, problem, py)
     target = BlackBoxKernel(:value_and_gradient; native=NativeBinding((q, c) -> throw(ArgumentError(
         "the GPU warm-up binds its target in JAX"))))
     method = warmuphmc_method(; value_and_gradient=target, prototype)
-    density = ReactiveKernels.jax_source(rk.model, BRM.rk_bound_plan(rk); float_type=T)
+    density = ReactiveKernels.jax_source(rk.model, BRM.rk_bound_plan(rk); float_type=T, runtime_checks=:checkify)
     write(joinpath(dir, "model.py"), _projected_model(string(density), T))
-    write(joinpath(dir, "method.py"), jax_source(method, warmuphmc_carried(method)))
+    write(joinpath(dir, "method.py"), jax_source(method, warmuphmc_carried(method); runtime_checks=:checkify))
     metadata = (; kind="warmuphmc", names=String.(problem.names), indices=Int[],
         dtype=T === Float32 ? "float32" : "float64", segment_length=prototype.segment_length,
         settings=RKM._warmuphmc_settings(prototype), start=collect(problem.position),

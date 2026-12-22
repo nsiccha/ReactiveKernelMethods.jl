@@ -50,6 +50,45 @@
     @test selected == [0.7, 0.5, 0.5]
 end
 
+# Two cells of one block. With `z` the block's uncentred values, cell j's
+# sampler coordinate is
+#     x_j = c_j * m_j + s_j^c_j * z_j,    m_1 = 0,    m_2 = C * z_1,
+# so the frame with controls `c` has the Jacobian `∂x/∂z`
+#     A(c) = [s_1^c_1  0;  c_2 * C  s_2^c_2].
+# With `s` and `C` held fixed, a gradient `g` in that frame is `h = A(c)' * g`
+# in `z`, and `A(c')' \ h` in the frame with controls `c'`.
+#
+# The case: s = (2, 3), C = 0.5, c = (0, 1), g = (3, 4), and candidate t = 1
+# for cell 1. Then h = (1 * 3 + 1 * 0.5 * 4, 3 * 4) = (5, 12), and
+#   * with cell 2 keeping its control, c' = (1, 1): g'_2 = 12 / 3 = 4 and
+#     g'_1 = (5 - 0.5 * 4) / 2 = 1.5, which is g_1 * s_1^(c_1 - t);
+#   * with cell 2 uncentred, c' = (1, 0): g'_1 = 5 / 2 = 2.5, which is
+#     h_1 / s_1^t.
+# The two differ by s_1^-t * c_2 * C * g_2 = 1. `candidate_observations` gives
+# the first: the gradient of the frame in which this cell alone has changed its
+# control. For a single cell, and where every later cell of the block is
+# uncentred, both are the same number.
+@testset "a candidate's gradient beside a later, centred cell of its block" begin
+    s, C, c, g, t = [2.0, 3.0], 0.5, [0.0, 1.0], [3.0, 4.0], 1.0
+    A(c) = [s[1]^c[1] 0.0; c[2]*C s[2]^c[2]]
+    z = [0.5, -0.4]
+    location = [0.0, C * z[1]]
+    x = c .* location .+ s .^ c .* z
+    h = transpose(A(c)) * g
+    @test h == [5.0, 12.0]
+    alone = (transpose(A([t, c[2]])) \ h)[1]
+    uncentred = (transpose(A([t, 0.0])) \ h)[1]
+    @test alone ≈ 1.5
+    @test uncentred ≈ 2.5
+    position, gradient, _ = invoke_kernel(centering_primitives().candidates, x, g, c, [t, c[2]],
+        location, log.(s))
+    @test gradient[1] ≈ alone
+    @test gradient[1] ≈ g[1] * s[1]^(c[1] - t)
+    @test position[1] ≈ t * location[1] + s[1]^t * z[1]
+    # Cell 2 keeps its control, and with it its coordinate and its gradient.
+    @test position[2] ≈ x[2] && gradient[2] ≈ g[2]
+end
+
 @testset "centering_kernels O(K) ILR simplex and atom specialization" begin
     empty_loc = (; coefficient=0, terms=NamedTuple[], containers=Int[], walks=NamedTuple[])
     lin_scale = (; constant=0.0, linear=[(; coordinate=2, weight=1.0)],

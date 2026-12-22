@@ -96,6 +96,8 @@ mutable struct _ResolvedJAX
     callees::IdDict{Any, _JAXCallee}
     helpers::IOBuffer
     float_type::DataType
+    # How the kernels report a failed runtime check (`_jax_checkify`).
+    runtime_checks::Symbol
     enable_x64::Bool
     prototypes::NamedTuple
     # The integers JAX knows while it traces, each with its one producing call
@@ -121,14 +123,14 @@ end
 const _JAXProducers = Dict{Symbol, Tuple{PureKernel, Tuple{Vararg{Symbol}}}}
 
 function _ResolvedJAX(graph, float_type, prototypes=(;); statics=_JAXProducers(), program=nothing, data=(),
-        fixed=_JAXProducers(), aliases=Dict{Symbol, Symbol}())
+        fixed=_JAXProducers(), aliases=Dict{Symbol, Symbol}(), runtime_checks=:raise)
     used = Set{String}(_JAX_RESERVED)
     push!(used, "jsp")
     # The names of inputs and state fields win over those of an update's locals.
     names = Dict(q.name => ReactiveKernels._jax_param_name(used, _local_name(q.name))
         for q in sort(graph.quantities; by=q -> _local_name(q.name) !== q.name))
     _ResolvedJAX(graph, names, used, IdDict{Any, _JAXCallee}(),
-        IOBuffer(), float_type, false, prototypes, statics, IdDict{Any, Dict{Any, Any}}(),
+        IOBuffer(), float_type, runtime_checks, false, prototypes, statics, IdDict{Any, Dict{Any, Any}}(),
         program, Tuple(data), fixed, aliases, _JAXPrepared[], Dict{Any, String}(), _JAXProducers())
 end
 function _jax_value!(e, scope, q; local_input=false)
@@ -257,12 +259,12 @@ end
 # integers that set sizes, loop bounds or branches are static to `jax.jit`.
 function _jax_callee!(e, k::PureKernel, outputs, data=())
     if !isempty(data)
-        source = _pure_jax_source(k; float_type=e.float_type, data)
+        source = _pure_jax_source(k; float_type=e.float_type, runtime_checks=e.runtime_checks, data)
         return _jax_helper!(e, outputs; prepare=true) do io, id
             _emit_pure_jax_source(io, source, id; prepare=true)
         end
     end
-    source = _pure_jax_source(k; float_type=e.float_type)
+    source = _pure_jax_source(k; float_type=e.float_type, runtime_checks=e.runtime_checks)
     recipe = _jax_inline(source)
     if !isnothing(recipe)
         e.enable_x64 |= occursin("jax.config.update(\"jax_enable_x64\", True)", source.text)
@@ -1137,7 +1139,7 @@ function _resolved_jax!(e, out, indent, env, x::ResolvedWhile)
 end
 
 """
-    jax_source(program::ResolvedMethod; float_type=Float64, prototypes=(;), data=())
+    jax_source(program::ResolvedMethod; float_type=Float64, prototypes=(;), data=(), runtime_checks=:raise)
 
 Emit an executable Python module whose transition inputs and returned tuple
 follow the ordered public names in `INPUTS` and `OUTPUTS`. Local assignments
@@ -1163,15 +1165,30 @@ consumer needing their fixed sizes composes that constructor through RK.
 Nested records, local copies and equivalent constructors on both arms of an
 `if` retain the data, with state arguments captured at construction. Sizes
 depending on changing state remain dynamic and are refused.
-"""
-jax_source(program::ResolvedMethod; float_type=Float64, prototypes=(;), data=()) =
-    _resolved_jax_module(program; float_type, prototypes, data)
 
-function _resolved_jax_module(program::ResolvedMethod; data=(), kwargs...)
+`runtime_checks` says how a failed runtime check of a kernel is reported.
+With the default `:raise` it raises through a host callback, as a
+ReactiveKernels module does by default, and `jax.jit(module.transition)`
+compiles the transition. Under your own `jax.vmap`, JAX runs both arms of a
+`jax.lax.cond` and the finished lanes of a `jax.lax.while_loop` for every
+lane, and such a callback then raises for a lane that never took the branch.
+With `:checkify` a failed check is a `jax.experimental.checkify` check
+instead: ReactiveKernels emits the kernels so, every function the module
+exports collects its checks, and the module says so in `RUNTIME_CHECKS`. Map
+such a module over chains with `rkm_checks.lanes` and compile with
+`rkm_checks.compiled` (`python/rkm_checks.py`, which the module imports):
+plain `jax.jit` refuses it. A failed check then raises checkify's
+`JaxRuntimeError`, a `ValueError`, also where a direct call of a `:raise`
+module raises `IndexError`.
+"""
+jax_source(program::ResolvedMethod; float_type=Float64, prototypes=(;), data=(), runtime_checks=:raise) =
+    _resolved_jax_module(program; float_type, prototypes, data, runtime_checks)
+
+function _resolved_jax_module(program::ResolvedMethod; data=(), runtime_checks=:raise, kwargs...)
     data = _jax_data_inputs(program, data)
     names = ["transition", "INPUTS", "OUTPUTS"]
     isempty(data) || append!(names, ["prepare_data", "DATA"])
-    _bound_jax_module(_resolved_jax_body(program; data, kwargs...), names)
+    _bound_jax_module(_resolved_jax_body(program; data, runtime_checks, kwargs...), names; runtime_checks)
 end
 
 # The entry inputs `data` declares run-fixed, in the program's input order.
@@ -1208,13 +1225,14 @@ end
 # The module body of a resolved program, before `bind` wraps it; a resolved
 # quorum module composes two of them.
 function _resolved_jax_body(program::ResolvedMethod; float_type=Float64, output_names=program.outputs, prototypes=(;),
-        data=(), position_vectors=())
+        data=(), position_vectors=(), runtime_checks=:raise)
+    _jax_checkify(runtime_checks)
     data = _jax_data_inputs(program, data)
     graph = _resolved_storage_graph(program)
     writes = _jax_program_writes(program, graph)
     e = _ResolvedJAX(graph, float_type, prototypes;
         statics=_jax_static_integers(program, graph, prototypes, writes, data), program, data,
-        fixed=_jax_run_fixed(program, writes, data), aliases=_jax_data_aliases(writes, data))
+        fixed=_jax_run_fixed(program, writes, data), aliases=_jax_data_aliases(writes, data), runtime_checks)
     python(names) = map(n -> e.names[n], names)
     positional = Tuple(n for n in program.inputs if !(n in data))
     env = _JAXScope(Dict{Symbol, String}(zip(program.inputs, python(program.inputs))), Set(program.inputs),

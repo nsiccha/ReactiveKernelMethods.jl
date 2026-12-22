@@ -32,7 +32,7 @@ A transition that draws also returns `rng`, the stream after its draws. Pass it 
 
 ## A draw as the default of an argument
 
-A value that a caller may want to supply is an argument of the update, and its draw is the default. Hamiltonian Monte Carlo has its momentum and its acceptance uniform this way.
+A value that a caller may want to supply is an argument of the update, and its draw is the default. Hamiltonian Monte Carlo has its momentum and its acceptance uniform this way. `kinetic_momentum(M⁻¹, ξ)` is the momentum `M^½ ξ` of standard normal numbers `ξ`: the constructor gives the method `ξ ./ sqrt.(M⁻¹)` for a diagonal inverse mass and `L' \ ξ` for a matrix `M⁻¹ = L L'`.
 
 ```@eval kernels
 code("src/hamiltonian.jl"; from=r"^@kernel hmc!", to=r"^\s*z\.momentum = momentum")
@@ -90,9 +90,9 @@ Each draw is one equation of the method, over ReactiveKernels' counter-based dra
 
 ## Limits
 
-- The draws are 64-bit. A method that draws cannot be emitted as a 32-bit JAX module yet, and the built-in samplers refuse a stream for a `Float32` position.
-- JAX computes a vector of `n` draws in a loop of `n` steps. A batch of chains runs that loop once for all of them.
-- `hamiltonian_monte_carlo` draws the momentum for a diagonal inverse mass. For a matrix, supply `momentum` and `uniform`.
+- The draws are 64-bit numbers, and the built-in samplers refuse a stream for a `Float32` position. ReactiveKernels can emit the draws in a 32-bit JAX module from version 0.2.243; the samplers do not use that yet.
+- With ReactiveKernels before 0.2.244, JAX computes a vector of `n` draws in a loop of `n` steps, and a batch of chains runs that loop once for all of them. From 0.2.244 it is one vector operation with the same numbers.
+- With a matrix as inverse mass, `hamiltonian_monte_carlo` factors the matrix in every transition to draw the momentum, as the draw at `transition!(prepared, rng)` does. Compiled Julia allocates one vector per transition there, the result of the triangular solve; with a diagonal inverse mass a step with a stream allocates nothing.
 
 ```@eval kernels
 files("The examples of this page" => "examples/random_draws.jl", "The draws" => "src/random_draws.jl")

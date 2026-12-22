@@ -47,13 +47,17 @@ end
 end
 
 """
-    write_replica_exchange(directory, T=Float64)
+    write_replica_exchange(directory, T=Float64; runtime_checks = :checkify)
 
 Emit the local HMC, pair exchange and quorum kernels for `ReplicaExchangeBundle`
 in the model export's precision. These modules can be shared by exports of the
 same precision. Bind model evaluations and centring maps at run time.
+
+`ReplicaExchangeBundle` maps these modules over temperatures and ladders, so
+they are written with `runtime_checks = :checkify` (see
+`jax_source(::ResolvedMethod)`), as the bundle they run with must be.
 """
-function write_replica_exchange(directory, ::Type{T}=Float64) where {T<:Union{Float32,Float64}}
+function write_replica_exchange(directory, ::Type{T}=Float64; runtime_checks=:checkify) where {T<:Union{Float32,Float64}}
     mkpath(directory)
     z, q = zero(T), zeros(T, 1)
     foreign(name) = BlackBoxKernel(name; native=NativeBinding((args...) -> error("bind the model to $name")))
@@ -66,9 +70,9 @@ function write_replica_exchange(directory, ::Type{T}=Float64) where {T<:Union{Fl
     stream = _stream_kernels(T)
     summary = PureKernel(_whmc_summary; have=(:phase, :step_size, :divergences, :count, :estimate),
         want=:summary, types=(phase=Int, step_size=T, divergences=Int, count=Int, estimate=Vector{T}))
-    write(joinpath(directory, "replica_hmc.py"), jax_source(local_step; float_type=T))
-    write(joinpath(directory, "replica_pair.py"), jax_source(pair; float_type=T))
+    write(joinpath(directory, "replica_hmc.py"), jax_source(local_step; float_type=T, runtime_checks))
+    write(joinpath(directory, "replica_pair.py"), jax_source(pair; float_type=T, runtime_checks))
     write(joinpath(directory, "replica_kernels.py"), jax_kernels((; target, stream.record_counts,
-        stream.mass, summary)), "\nDTYPE = \"", T === Float64 ? "float64" : "float32", "\"\n")
+        stream.mass, summary); runtime_checks), "\nDTYPE = \"", T === Float64 ? "float64" : "float32", "\"\n")
     directory
 end

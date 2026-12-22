@@ -10,6 +10,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from rkm_bundle import WarmupHMCBundle
+from rkm_checks import unchecked
 from rkm_jax import load_module
 from rkm_lanes import (Commits, LaneExecutables, settle_quorums, _WAITING, _reference, _round_blocks,
                        _verdict_report)
@@ -50,6 +51,7 @@ class ReplicaExchangeBundle(WarmupHMCBundle):
             path = directory / f"replica_{name}.py"
             self.sources[path.name] = file_digest(path)
             setattr(self, name, load_module(path))
+            self.checks.require(getattr(self, name), path.name)
         if self.kernels.DTYPE != self.dtype.name:
             raise ValueError("exchange modules and model must have the same precision")
         for runtime in ("rkm_replica.py", "rkm_replica_memory.py", "rkm_nuts_random.py"):
@@ -109,6 +111,7 @@ def _local(bundle, data, q, control, metric, epsilon, beta, key):
 def _sample_segments(bundle):
     """Compile one bounded segment, vmapped over independent ladders of compatible fits."""
     levels, betas = bundle.levels, jnp.asarray(bundle.betas)
+    lanes, compiled = bundle.checks.lanes, bundle.checks.compiled
     edge_offsets = 2 * jnp.arange(levels // 2)
 
     def segment(data, q, control, metric, epsilon, key, labels, moments, density_sum, start, width):
@@ -117,7 +120,7 @@ def _sample_segments(bundle):
         def step(carry, index):
             q, labels, moments, density_sum = carry
             local_key, pair_key = jax.random.split(jax.random.fold_in(key, index))
-            q, divergent = jax.vmap(lambda x, c, m, e, b, k: _local(bundle, data, x, c, m, e, b, k))(
+            q, divergent = lanes(lambda x, c, m, e, b, k: _local(bundle, data, x, c, m, e, b, k))(
                 q, control, metric, epsilon, betas, jax.random.split(local_key, levels))
             left = edge_offsets + (index % 2 if levels > 2 else 0)
             right = left + 1
@@ -126,7 +129,7 @@ def _sample_segments(bundle):
             valid = right < levels
             read_right = jnp.minimum(right, levels - 1)
             uniform = jax.random.uniform(pair_key, left.shape, dtype=q.dtype)
-            lpos, rpos, accept, _ = jax.vmap(pair)(q[left], q[read_right], control[left],
+            lpos, rpos, accept, _ = lanes(pair)(q[left], q[read_right], control[left],
                 control[read_right], betas[left], betas[read_right], uniform)
             write_left = jnp.where(valid, left, levels)
             q = q.at[write_left].set(lpos, mode="drop").at[right].set(rpos, mode="drop")
@@ -146,7 +149,7 @@ def _sample_segments(bundle):
             return (q, labels, moments, density_sum), (cold, density, prefix[0], divergent,
                 attempts, accepts, labels[0], labels[-1])
         return jax.lax.scan(step, (q, labels, moments, density_sum), start + jnp.arange(width))
-    return jax.jit(jax.vmap(segment, in_axes=(0, 0, 0, 0, 0, 0, 0, 0, 0, None, None)), static_argnums=10)
+    return compiled(lanes(segment, in_axes=(0, 0, 0, 0, 0, 0, 0, 0, 0, None, None)), static_argnums=10)
 
 
 @jax.jit
@@ -219,7 +222,7 @@ def _warm_cohorts(bundle, executables, ids, prepared, initials, keys, lanes, seg
     betas = jnp.asarray(bundle.betas)
     starts = [initials[i] for i in ids]
     roots = jnp.stack([keys[i] for i in ids])
-    warm_keys = jax.vmap(jax.vmap(lambda k: jax.random.split(jax.random.fold_in(k, 0), levels)))(roots)
+    warm_keys = unchecked(unchecked(lambda k: jax.random.split(jax.random.fold_in(k, 0), levels)))(roots)
     # The lanes' data follow from their slots.
     data = None if s.states is None else (_lane_data(prepared, ids, s.slots[:, 0]), betas[s.slots[:, 2]])
     rows = jnp.arange(len(s.slots))
@@ -256,7 +259,7 @@ def _warm_cohorts(bundle, executables, ids, prepared, initials, keys, lanes, seg
                 mask[take] = True
                 if s.states is None:
                     example = (prepared[ids[f[0]]], bundle.betas[t[0]])
-                    s.states = jax.vmap(lambda _: bundle.template(example, segment_draws))(jnp.arange(len(s.slots)))
+                    s.states = unchecked(lambda _: bundle.template(example, segment_draws))(jnp.arange(len(s.slots)))
                 initial = {name: np.stack([starts[fit][name][chain, temp] for fit, chain, temp in s.slots])
                            for name in starts[0]}
                 s.states = executables.start(data, s.states, mask, rows, initial, warm_keys[f, c, t])
@@ -349,7 +352,7 @@ def run_replica_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_
         if plan["physical_lanes"] < capacity:
             raise MemoryError(f"this device fits {plan['physical_lanes']} physical replica lanes; the batch "
                               f"started on {capacity}: resume it on a device with as much memory")
-    stats = jax.jit(lambda m, total, n, p, eps, div: bundle.kernels.summary(
+    stats = bundle.checks.compiled(lambda m, total, n, p, eps, div: bundle.kernels.summary(
         4, eps, div, n, bundle.kernels.mass(m, total, n, p, n)))
     calibration = _Calibration(len(ids), min(capacity, len(ids) * chains * levels))
     # The admission group being sampled: its ladders, their tuning, the first
@@ -359,7 +362,7 @@ def run_replica_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_
 
     def lane_template(width):
         example = (prepared[ids[0]], bundle.betas[0])
-        return jax.vmap(lambda _: bundle.template(example, segment_draws))(jnp.arange(width))
+        return unchecked(lambda _: bundle.template(example, segment_draws))(jnp.arange(width))
 
     def checkpoint():
         c = calibration
@@ -468,7 +471,7 @@ def run_replica_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_
         choose = lambda x: x[good_rows]
         control, metric, epsilon = (choose(tuning[k]) for k in ("control", "inverse_mass", "step_size"))
         active_data = jax.tree.map(choose, data)
-        sampling_keys = jax.vmap(lambda k: jax.random.fold_in(k, 1))(choose(roots))
+        sampling_keys = unchecked(lambda k: jax.random.fold_in(k, 1))(choose(roots))
         size = len(active)
         while chunk["start"] < bundle.draws:
             start = chunk["start"]
