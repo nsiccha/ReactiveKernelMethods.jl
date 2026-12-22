@@ -50,43 +50,116 @@
     @test selected == [0.7, 0.5, 0.5]
 end
 
-# Two cells of one block. With `z` the block's uncentred values, cell j's
-# sampler coordinate is
+# Two cells of one block. With `z` the block's innovations, cell j's sampler
+# coordinate is
 #     x_j = c_j * m_j + s_j^c_j * z_j,    m_1 = 0,    m_2 = C * z_1,
 # so the frame with controls `c` has the Jacobian `∂x/∂z`
 #     A(c) = [s_1^c_1  0;  c_2 * C  s_2^c_2].
-# With `s` and `C` held fixed, a gradient `g` in that frame is `h = A(c)' * g`
-# in `z`, and `A(c')' \ h` in the frame with controls `c'`.
+# A gradient `g` in that frame is `h = A(c)' * g` with respect to `z`, and
+# `A(c')' \ h` in the frame with controls `c'`. `h` is the same in every frame
+# of the block.
+#
+# A candidate t for cell k is scored with h_k / s_k^t: the gradient of cell k's
+# coordinate at control t while the block's other cells are innovations. The
+# reason is that the candidate for one control uses no other control. That is
+# BayesianRegressionModels' rule for a block (`_centering_frame` and
+# `_score_candidate` of its WarmupHMC extension), and this package follows it.
 #
 # The case: s = (2, 3), C = 0.5, c = (0, 1), g = (3, 4), and candidate t = 1
-# for cell 1. Then h = (1 * 3 + 1 * 0.5 * 4, 3 * 4) = (5, 12), and
-#   * with cell 2 keeping its control, c' = (1, 1): g'_2 = 12 / 3 = 4 and
-#     g'_1 = (5 - 0.5 * 4) / 2 = 1.5, which is g_1 * s_1^(c_1 - t);
-#   * with cell 2 uncentred, c' = (1, 0): g'_1 = 5 / 2 = 2.5, which is
-#     h_1 / s_1^t.
-# The two differ by s_1^-t * c_2 * C * g_2 = 1. `candidate_observations` gives
-# the first: the gradient of the frame in which this cell alone has changed its
-# control. For a single cell, and where every later cell of the block is
-# uncentred, both are the same number.
-@testset "a candidate's gradient beside a later, centred cell of its block" begin
+# for cell 1. Then h = (1 * 3 + 1 * 0.5 * 4, 3 * 4) = (5, 12), and the block
+# scores h_1 / s_1^t = 5 / 2 = 2.5. `candidate_observations` alone, the rule
+# for a block of one cell, returns g_1 * s_1^(c_1 - t) = 1.5: the gradient of
+# the frame c' = (1, 1), which moves with cell 2's control (by
+# s_1^-t * c_2 * C * g_2 = 1 here). A frame with such a block therefore
+# brings its own leaf score, `centering_kernels(...).score`.
+#
+# `block_frame` describes the two cells as BayesianRegressionModels' rows do:
+# cell 2's own log scale `log(hypot(C, s_2))` and a partial correlation r with
+# C = hypot(C, s_2) * r, known or (`free = true`) the tanh of coordinate 3.
+function block_frame(s, C; free=false)
+    stick = hypot(C, s[2])
+    r = C / stick
+    scale(v) = (; constant=log(v), linear=NamedTuple[], unit=NamedTuple[], bounded=NamedTuple[],
+                  simplex=NamedTuple[])
+    empty_loc = (; coefficient=0, terms=NamedTuple[], containers=Int[], walks=NamedTuple[])
+    plan = (;
+        blocks=[(; target=1.0, log_scales=[scale(s[1]), scale(stick)],
+                   correlation=free ? (; free=[3], cpc=Float64[]) : (; free=Int[], cpc=[r]), mixing=Int[])],
+        cells=[(; cell=1, block=1, effect=1, family=:ranef, term=1, level_index=1, conditioning=Int[],
+                  location=empty_loc),
+               (; cell=2, block=1, effect=2, family=:ranef, term=2, level_index=1, conditioning=[1],
+                  location=empty_loc)])
+    (; kernels=centering_kernels(plan), raw=atanh(r))
+end
+
+# One leaf scored into an empty accumulator: every row's means are that leaf's
+# candidate coordinate, gradient and change in log-Jacobian. Rows run through
+# the cells for the first candidate, then for the second, and so on.
+leaf_moments(k, x, g, c, location, log_scale, candidates) = ReactiveKernelMethods._candidate_moments(
+    invoke_kernel(k.score, zeros(length(c) * length(candidates), 8), x, g, c, location, log_scale,
+        k.indices, candidates, 1.0))
+
+@testset "a block scores a cell's candidate without the other cells' controls" begin
     s, C, c, g, t = [2.0, 3.0], 0.5, [0.0, 1.0], [3.0, 4.0], 1.0
+    k = block_frame(s, C).kernels
+    @test k.indices == [1, 2]
     A(c) = [s[1]^c[1] 0.0; c[2]*C s[2]^c[2]]
     z = [0.5, -0.4]
-    location = [0.0, C * z[1]]
-    x = c .* location .+ s .^ c .* z
+    x = c .* [0.0, C * z[1]] .+ s .^ c .* z
+    model, _ = invoke_kernel(k.map, x, c)
+    location, log_scale = invoke_kernel(k.geometry, model)
+    @test location ≈ [0.0, C * z[1]]
+    @test log_scale ≈ log.(s)
     h = transpose(A(c)) * g
     @test h == [5.0, 12.0]
-    alone = (transpose(A([t, c[2]])) \ h)[1]
-    uncentred = (transpose(A([t, 0.0])) \ h)[1]
-    @test alone ≈ 1.5
-    @test uncentred ≈ 2.5
-    position, gradient, _ = invoke_kernel(centering_primitives().candidates, x, g, c, [t, c[2]],
-        location, log.(s))
-    @test gradient[1] ≈ alone
-    @test gradient[1] ≈ g[1] * s[1]^(c[1] - t)
-    @test position[1] ≈ t * location[1] + s[1]^t * z[1]
-    # Cell 2 keeps its control, and with it its coordinate and its gradient.
-    @test position[2] ≈ x[2] && gradient[2] ≈ g[2]
+    scored = leaf_moments(k, x, g, c, location, log_scale, [t])
+    @test scored.mean_g[1] ≈ 2.5
+    @test scored.mean_g[1] ≈ h[1] / s[1]^t
+    @test scored.mean_q[1] ≈ t * location[1] + s[1]^t * z[1]
+    @test scored.mean_log_jacobian[1] ≈ (t - c[1]) * log_scale[1]
+    # No later cell is centred on cell 2, so its gradient is scored as it is.
+    @test scored.mean_g[2] ≈ g[2] * s[2]^(c[2] - t)
+    @test scored.mean_g[2] ≈ h[2] / s[2]^t
+    # The rule for a block of one cell would give cell 1 the frame c' = (1, 1).
+    _, alone, _ = invoke_kernel(centering_primitives().candidates, x, g, c, [t, c[2]], location, log_scale)
+    @test alone[1] ≈ 1.5
+    @test alone[1] ≈ (transpose(A([t, c[2]])) \ h)[1]
+end
+
+# The same point and the same density seen from two frames that differ in cell
+# 2's control only: `z` and `h` are fixed, and each frame's coordinates and
+# gradient follow from them.
+@testset "a later cell's control does not move an earlier cell's candidate scores" begin
+    s, C = [2.0, 3.0], 0.5
+    k, raw = block_frame(s, C; free=true)
+    z, h = [0.5, -0.4], [5.0, 12.0]
+    candidates = collect(0.0:0.1:1.0)
+    n = length(candidates)
+    A(c) = [s[1]^c[1] 0.0; c[2]*C s[2]^c[2]]
+    function scores(c)
+        x = [c .* [0.0, C * z[1]] .+ s .^ c .* z; raw]
+        g = [transpose(A(c)) \ h; 0.7]
+        model, _ = invoke_kernel(k.map, x, c)
+        location, log_scale = invoke_kernel(k.geometry, model)
+        block = leaf_moments(k, x, g, c, location, log_scale, candidates)
+        _, alone, _ = invoke_kernel(centering_primitives().candidates, repeat(x[1:2]; outer=n),
+            repeat(g[1:2]; outer=n), repeat(c; outer=n), repeat(candidates; inner=2),
+            repeat(location; outer=n), repeat(log_scale; outer=n))
+        (; block, alone, location, log_scale)
+    end
+    before, after = scores([0.4, 1.0]), scores([0.4, 0.3])
+    @test before.location ≈ [0.0, C * z[1]]
+    @test before.log_scale ≈ log.(s)
+    cell1, cell2 = 1:2:2n, 2:2:2n
+    @test before.block.mean_g[cell1] ≈ h[1] ./ s[1] .^ candidates
+    @test after.block.mean_g[cell1] ≈ before.block.mean_g[cell1]
+    @test after.block.mean_q[cell1] ≈ before.block.mean_q[cell1]
+    @test after.block.mean_log_jacobian[cell1] ≈ before.block.mean_log_jacobian[cell1]
+    # Cell 2's candidates see the same coordinates and gradients from both frames too.
+    @test after.block.mean_g[cell2] ≈ h[2] ./ s[2] .^ candidates
+    @test after.block.mean_q[cell2] ≈ before.block.mean_q[cell2]
+    # The rule for a block of one cell does move with cell 2's control.
+    @test !isapprox(after.alone[cell1], before.alone[cell1]; rtol=0.1)
 end
 
 @testset "centering_kernels O(K) ILR simplex and atom specialization" begin
@@ -130,6 +203,8 @@ end
         cells=[(; cell=1, block=1, effect=1, family=:ranef, term=1, level_index=1, conditioning=Int[], location=empty_loc),
                (; cell=2, block=2, effect=2, family=:ranef, term=1, level_index=1, conditioning=Int[], location=empty_loc)])
     ck_ilr = centering_kernels(ilr_plan)
+    # Every block here has one cell: the warm-up's own score is the right one.
+    @test isnothing(ck_ilr.score)
     q = [0.4, -0.3, 0.25, -0.6, 0.1, -0.2, 0.5, 0.3, -0.4, 0.15, -0.35, 0.2]
     ctrl = [0.2, 0.8]
     mp, lj = invoke_kernel(ck_ilr.map, q, ctrl)

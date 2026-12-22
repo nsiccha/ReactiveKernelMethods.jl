@@ -76,6 +76,22 @@ this file. An entry that breaks something a dependant relies on says
     `brm_sample.py` and `brm_diagnostics.jl`, are removed. `generated/panel/`
     keeps the model, the centring map and the native checkpoint, which the
     NUTS benchmark reads.
+- With adaptive centring, the centring chosen for a block with more than one
+  cell can change: correlated random effects and grouped HSGP levels, in fits
+  exported with `warmuphmc=(; centering=:adapt)`. A candidate `t` for cell `k`
+  is now scored with `h_k / s_k^t`, where
+  `h_k = s_k^c_k * g_k + sum over j > k of c_j * C[j,k] * g_j` is the gradient
+  with respect to the cell's innovation, `g` the gradient in the sampled
+  frame, `c` the controls and `C` the block's factor. No other cell's control
+  enters that score, which is BayesianRegressionModels' rule for a block.
+  Before, the score was `g_k * s_k^(c_k - t)`, which moves with the controls
+  of the later cells centred on cell `k`. The sampled distribution is the
+  same, and a frame whose blocks have one cell each is scored as before.
+  `centering_kernels` and `brm_centering_kernels` return the block's leaf
+  score as `score` (`nothing` where every block has one cell),
+  `warmuphmc_method` takes it as `score`, and `export_brm_method` passes it.
+  A caller that builds `warmuphmc_method` from these kernels by hand passes
+  `score=k.score`; without it every cell is scored as a block of one.
 
 ## 0.1.86
 

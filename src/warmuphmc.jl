@@ -802,7 +802,12 @@ is the sampler-frame target. `prototype` is [`warmuphmc_prototype`](@ref)'s
 exemplar state. With centring cells, `to_model(position, control) ->
 (model_position, log_jacobian)` maps retained draws to the model frame.
 For adaptive centring supply `from_model` and `geometry` too, and for level
-walks pass `level=k.level` from the same kernels. At restarts these walks
+walks pass `level=k.level` from the same kernels. Pass `score=k.score` from
+them as well: where a block has more than one cell it is the frame's own leaf
+score, which scores a cell's candidates with the gradient with respect to the
+cell's innovation, so that no other cell's control enters. Without `score`
+every cell is scored as a block of one, which is right only for a frame of
+such blocks (there `k.score` is `nothing`). At restarts these walks
 use retained halo rows for slope and scale selection and whole-chain checks.
 The NUTS is the reactive NUTS with DynamicHMC's
 stopping rule, observing every leaf for the halo.
@@ -813,7 +818,8 @@ own code from a diagonal start and without reflections.
 """
 function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::NamedTuple,
         to_model::Union{Nothing,PureKernel}=nothing, from_model::Union{Nothing,PureKernel}=nothing,
-        geometry::Union{Nothing,PureKernel}=nothing, level=nothing, randomness=warmuphmc_randomness())
+        geometry::Union{Nothing,PureKernel}=nothing, score::Union{Nothing,PureKernel}=nothing,
+        level=nothing, randomness=warmuphmc_randomness())
     T = eltype(prototype.position)
     d = length(prototype.position)
     record = haskey(prototype, :leaf_positions)
@@ -823,6 +829,8 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
     adapt_centering = warmuphmc_centering(prototype) === :adapt
     adapt_centering == !isnothing(geometry) == !isnothing(from_model) || throw(ArgumentError(
         "supply geometry and from_model exactly when the prototype adapts its centring"))
+    adapt_centering || isnothing(score) || throw(ArgumentError(
+        "a leaf score is read only when the prototype adapts its centring"))
     adapt_chains = !isnothing(level)
     score_pairs = adapt_centering && !isempty(prototype.centering_indices)
     ns = adapt_chains ? length(level.effect) : 0
@@ -846,8 +854,9 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
         summarize, halo_condition=condition, halo_refit=refit, count_depth)
     mapped && (bindings = (; bindings..., to_model))
     if adapt_centering
-        score_observation = rk(adapt_chains ? _cdar_score_pairs : _score_leaf, :updated; acc=Matrix{T}, position=V, gradient=V, control=V,
-            location=V, log_scale=V, indices=Vector{Int}, candidates=V, new_group=T)
+        # A frame in which a block has more than one cell brings its own score.
+        score_observation = isnothing(score) ?
+            _leaf_score_kernel(T, adapt_chains ? _cdar_score_pairs : _score_leaf) : score
         n = length(prototype.control)
         bindings = (; bindings..., model_geometry=geometry, score_observation, from_model,
             select_window=rk(adapt_chains ? _cdar_select_pairs : _select_window, :selected; acc=Matrix{T}, control=V, candidates=V),

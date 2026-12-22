@@ -366,7 +366,8 @@ trajectory groups separately from observation weights; fewer than three groups
 produce an unavailable (`NaN`) loss. No observations are silently filtered.
 
 The losses match WarmupHMC's `candidate_scoring_losses` on identical weighted
-observations.
+observations. The candidate observations are those of a block with one cell;
+a frame with larger blocks has its own leaf score (see BRM integration).
 
 ## Quorum
 
@@ -423,14 +424,25 @@ leaf. At a restart the method selects controls and moves the retained halo and
 current point to the selected frame between rounds. Each moved row costs a
 target evaluation. Level walks also run the whole-chain comparisons below.
 
+A candidate `t` for a cell is scored with the gradient with respect to the
+cell's innovation, divided by `s^t`. For a block of one cell that gradient is
+`s^c * g`. In a block of more than one cell (correlated random effects,
+grouped HSGP levels) it also carries the later cells centred on the cell,
+`h_k = s_k^c_k * g_k + sum over j > k of c_j * C[j,k] * g_j` with `C` the
+block's factor, so no other cell's control enters a cell's score. This is
+BRM's rule for a block. A frame with such a block brings this score as
+`score`: pass `score=k.score` to `warmuphmc_method`, as `export_brm_method`
+does.
+
 ## BRM integration
 
 Load BayesianRegressionModels (BRM) and call `brm_centering_kernels(rk)` on an
 RKBRMI model. The extension consumes BRM's public `adaptive_centering_frame`.
 `centering_kernels(rows)` prepares the same kernels directly from those rows.
-Both return `indices`, `map`, `to_model`, `log_jacobian`, `from_model` and
-`geometry`. `invoke_kernel(kernels.map, position, control)` returns the
-model-frame point and the log absolute Jacobian.
+Both return `indices`, `map`, `to_model`, `log_jacobian`, `from_model`,
+`geometry` and `score`. `invoke_kernel(kernels.map, position, control)` returns
+the model-frame point and the log absolute Jacobian. `score` is the leaf score
+of a frame in which a block has more than one cell, and `nothing` otherwise.
 
 Metadata is captured once; the numerical map, inverse and hierarchical geometry
 are RK kernels. They include correlated, nested, Student-t, known-scale,

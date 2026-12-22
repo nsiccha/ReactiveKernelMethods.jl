@@ -116,7 +116,7 @@ function _centering_arrays(plan, ::Type{T}, extra=NamedTuple[]) where T
          has_stick ? _centering_add_simplex_stick : _centering_add_simplex_ilr)
     terms_fn = !has_terms ? _centering_noop_loc :
         (has_term_logscale ? _centering_add_terms_scaled : _centering_add_terms_plain)
-    (; data,
+    (; data, coupled=has_conditioning,
        f_lin = has_linear ? _centering_add_linear : _centering_noop_scale,
        f_unit = has_unit ? _centering_add_unit : _centering_noop_scale,
        f_bnd = has_bounded ? _centering_add_bounded : _centering_noop_scale,
@@ -264,6 +264,43 @@ end
     (location, rest)
 end
 
+# The gradient a block's cells are scored with. Cell k of a block is
+#
+#     x_k = c_k * m_k + s_k^c_k * z_k,    m_j = ... + sum over l < j of C[j,l] * z_l,
+#
+# with z the block's innovations and C its factor below the diagonal, entry by
+# entry as `_centering_add_conditioning` builds it. The gradient with respect
+# to z_k, the block's other innovations held, is
+#
+#     h_k = s_k^c_k * g_k + sum over j > k of c_j * C[j,k] * g_j,
+#
+# and it is the same number in every frame of the block. A candidate t for
+# cell k is scored with h_k / s_k^t, so no other cell's control enters its
+# score: BayesianRegressionModels' rule for a block, after the decision that
+# the candidate for one control uses no other control. `candidate_observations`
+# returns g * s^(c - t), so this function hands it h_k / s_k^c_k. A cell that
+# no later cell is centred on keeps its gradient as it is. `x` is the point as
+# the cells' map reads it: only coordinates no cell rewrites are read here.
+@traceable function _centering_block_gradient(x, gradient, control, log_scale, m,
+        f_lin, f_unit, f_bnd, f_smp, f_mix, f_spec, f_fld)
+    scored = copy(gradient)
+    for p in eachindex(m.effect)
+        base = _centering_cell_logscale(x, m, p, f_lin, f_unit, f_bnd, f_smp, f_mix, f_spec, f_fld)
+        rest = one(eltype(x))
+        for j in axes(m.conditioning, 2)
+            q = m.conditioning[p, j]
+            if q > 0
+                coordinate = m.ci[p, j]
+                r = coordinate > 0 ? tanh(x[coordinate]) : m.cv[p, j]
+                C = exp(base) * r * sqrt(rest)
+                rest *= 1 - r * r
+                scored[m.effect[q]] += control[p] * C * gradient[m.effect[p]] * exp(-control[q] * log_scale[q])
+            end
+        end
+    end
+    scored
+end
+
 @traceable _centering_add_coefficient(location, x, m, p) =
     m.coefficient[p] > 0 ? location + x[m.coefficient[p]] : location
 
@@ -360,7 +397,12 @@ an `ArgumentError` naming it. A random-effect location reads BRM 0.2.387's
 weighted `terms` and the walk cells in `walks`.
 Returns `map(position, control) -> (model_position, log_jacobian)`,
 `to_model`, `log_jacobian`, `from_model`, `geometry(model_position) -> (location, log_scale)`,
-and the effect `indices` in control order. Kernels are invoked with
+`score`, and the effect `indices` in control order. `score` is the leaf score
+of a frame in which a block has more than one cell, for
+`warmuphmc_method(; score)`: it scores a cell's candidates with the gradient
+with respect to the cell's innovation, which no other cell's control enters.
+It is `nothing` where every block has one cell, and the warm-up's own score is
+the right one. Kernels are invoked with
 `invoke_kernel`; their specs remain available for RK composition/emission.
 """
 function centering_kernels(plan; float_type::Type{T}=Float64) where {T<:AbstractFloat}
@@ -396,16 +438,31 @@ function centering_kernels(plan; float_type::Type{T}=Float64) where {T<:Abstract
         log_scale = transformed[4]
         return location, log_scale
     end
-    (; indices=copy(metadata.effect), _centering_frame_kernels(T, map_spec, inverse_spec, geometry_spec)...)
+    score_spec = nothing
+    if p.coupled
+        score_spec = @kernel cell_score(acc, position, gradient, control, location, log_scale,
+                indices, candidates, new_group) = begin
+            scored = _centering_block_gradient(position, gradient, control, log_scale, metadata,
+                f_lin, f_unit, f_bnd, f_smp, f_mix, f_spec, f_fld)
+            updated = _score_leaf(acc, position, scored, control, location, log_scale, indices,
+                candidates, new_group)
+            return updated
+        end
+    end
+    (; indices=copy(metadata.effect),
+       _centering_frame_kernels(T, map_spec, inverse_spec, geometry_spec, score_spec)...)
 end
 
 # The kernels of one centring frame, as the quorum methods and exports take them.
+# `score_spec` is the frame's own leaf score, or `nothing` where every block
+# has one cell.
 function _centering_frame_kernels(::Type{T}, @nospecialize(map_spec), @nospecialize(inverse_spec),
-        @nospecialize(geometry_spec)) where {T}
+        @nospecialize(geometry_spec), @nospecialize(score_spec)) where {T}
     V = Vector{T}
     (; map=_typed_kernel(map_spec, (:model_position, :log_jacobian); position=V, control=V),
        to_model=_typed_kernel(map_spec, :model_position; position=V, control=V),
        log_jacobian=_typed_kernel(map_spec, :log_jacobian; position=V, control=V),
        from_model=_typed_kernel(inverse_spec, :position; model_position=V, control=V),
-       geometry=_typed_kernel(geometry_spec, (:location, :log_scale); model_position=V))
+       geometry=_typed_kernel(geometry_spec, (:location, :log_scale); model_position=V),
+       score=isnothing(score_spec) ? nothing : _leaf_score_kernel(T, score_spec))
 end

@@ -101,6 +101,7 @@ function prepare_brm_warmuphmc(rk, problem, backend, rows, centering_options, ::
     method = warmuphmc_method(; value_and_gradient, prototype,
         to_model=n_cells == 0 ? nothing : kernels.map,
         from_model=adapt ? kernels.from_model : nothing, geometry=adapt ? kernels.geometry : nothing,
+        score=adapt ? kernels.score : nothing,
         level=adapt && n_states > 0 ? kernels.level : nothing)
     (; backend, problem, kernels=(; indices=n_cells == 0 ? Int[] : kernels.indices),
        map_kernels=kernels, native_kernels=native, method, prototype, rows, centering_options, target)
