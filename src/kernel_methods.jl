@@ -10,6 +10,7 @@ struct _KernelRoutine{F,W}
     writes!::W
     defaults::NamedTuple      # arguments a caller can omit => their assignment
     unpacked::Tuple           # arguments whose fields the update can write
+    read_first::Tuple         # arguments that only the first statement reads, as in `z.momentum = momentum`
 end
 
 struct _KernelState{F,M}
@@ -159,6 +160,13 @@ function _kernel_affected(ctx, name, writes)
     false
 end
 
+# The copy that holds the value argument `name`, bound to `slot`, across a call.
+function _kernel_hold(s, prefix, name, slot)
+    saved = Symbol(prefix, :arg_, name)
+    haskey(s.source.types,slot) && (s.source.types[saved] = s.source.types[slot])
+    _source_copy(s.source,saved,slot)::Assign
+end
+
 Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRoutine), @nospecialize(args), @nospecialize(kws))
     formals, order = _kernel_formals(f, args, kws)
     prefix = Symbol("#", f.name, "_", length(s.source.index) + 1, "_")
@@ -166,7 +174,10 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
     # Passing a structured receiver preserves its reactive fields. For every
     # ordinary value argument, evaluate it now and hold it across the call
     # if the method can overwrite the field or invalidate any of its inputs.
+    # An argument that only the first statement reads is read before the body
+    # writes anything, so it needs no hold unless a default writes first.
     byvalue = [n for n in order if formals[n] isa Symbol && formals[n] !== :self]
+    read_first = Tuple{Symbol,Symbol,Int}[]
     if !isempty(byvalue)
         writes = Set{Symbol}()
         _kernel_writes!(writes,s,f,args,kws)
@@ -178,13 +189,14 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
                 continue
             end
             name in f.locals && continue # its private binding is initialized below
-            if _kernel_affected(s.source,slot,writes)
-                saved = Symbol(prefix, :arg_, name)
-                haskey(s.source.types,slot) && (s.source.types[saved] = s.source.types[slot])
-                push!(prelude, _source_copy(s.source,saved,slot))
-                formals[name] = saved
-            else
+            if !_kernel_affected(s.source,slot,writes)
                 push!(prelude, Materialize(slot))
+            elseif name in f.read_first
+                push!(prelude, Materialize(slot))
+                push!(read_first, (name, slot, length(prelude)))
+            else
+                push!(prelude, _kernel_hold(s, prefix, name, slot))
+                formals[name] = last(prelude).destination
             end
         end
     end
@@ -204,10 +216,25 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
             push!(prelude,_source_copy(s.source,slot,formals[name]))
         end
     end
+    drawn = length(prelude)
     for name in _julia_names(fieldnames(typeof(f.defaults)))
         haskey(formals, name) && continue
         scope.arguments[name] = Symbol(prefix, name)
         push!(prelude, getfield(f.defaults, name)(scope))
+    end
+    if !isempty(read_first) && length(prelude) > drawn
+        # The defaults run before the first statement. No default reads these
+        # arguments, so one whose field a default writes is held after all.
+        writes = Set{Symbol}()
+        for step in @view prelude[drawn + 1:end]
+            _each_write(n -> push!(writes, n), step)
+            _each_copy((n, _) -> push!(writes, n), step)
+        end
+        for (name, slot, at) in read_first
+            _kernel_affected(s.source, slot, writes) || continue
+            prelude[at] = _kernel_hold(s, prefix, name, slot)
+            scope.arguments[name] = prelude[at].destination
+        end
     end
     body = _kernel_active(() -> f.build(scope), s, f)
     results = Dict{Symbol,Any}(n => _kernel_ref(scope,n) for n in _julia_names(f.returns))
@@ -947,6 +974,7 @@ function _kr_routine(def, line, caller; free=false, methods=Set{Symbol}(), pure=
     pos, kw, defaults = _kr_signature(sig.args[2:end],"kernel argument")
     reserved = collect(_syntax_names!(Set{Symbol}(),body))
     body, returns, added = _lower_method(caller,name,[pos;kw],body; methods,pure)
+    read_first = _kr_read_first(body,[pos;kw],returns,defaults)
     env, writes = gensym.((:scope,:writes))
     locals = Symbol[]
     _kernel_locals!(locals, body)
@@ -983,7 +1011,22 @@ function _kr_routine(def, line, caller; free=false, methods=Set{Symbol}(), pure=
         Expr(:->,Expr(:tuple,env,writes),Expr(:block,effects...)),
         Expr(:tuple,Expr(:parameters,(Expr(:kw,n,Expr(:->,env,
                 isnothing(block) ? _kr_call(:Sequence) : _kr_block(block,env,line,caller,false)))
-            for (n,block) in defaults)...)),QuoteNode(unpacked))
+            for (n,block) in defaults)...)),QuoteNode(unpacked),QuoteNode(read_first))
+end
+
+# The argument that the body's first statement stores, as in `z.momentum = momentum`,
+# when nothing else mentions it: no later statement, no default and no return.
+# A caller then need not hold its value across the call (`_kernel_expand`).
+function _kr_read_first(body, arguments, returns, defaults)
+    statements = filter(x -> !(x isa LineNumberNode), Meta.isexpr(body,:block) ? body.args : Any[body])
+    isempty(statements) && return ()
+    store = first(statements)
+    Meta.isexpr(store,:(=),2) || return ()
+    lhs, name = store.args
+    name isa Symbol && name in arguments && _kr_isfield(lhs) || return ()
+    mentions(x) = x === name || (x isa Expr && any(mentions,x.args))
+    name in returns || mentions(lhs) || any(mentions,statements[2:end]) || any(d -> mentions(last(d)),defaults) ?
+        () : (name,)
 end
 
 """Capture a reactive state and its update methods, or a free update method.

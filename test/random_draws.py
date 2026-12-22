@@ -1,4 +1,4 @@
-"""PROTOTYPE: JIT the emitted modules that draw inside the method.
+"""JIT the emitted modules that draw inside the method.
 
     python random_draws.py DIRECTORY D SAMPLE_D SAMPLE_KEYS N_ITEMS
 

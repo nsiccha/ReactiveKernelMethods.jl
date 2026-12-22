@@ -1,6 +1,6 @@
-# PROTOTYPE (design decision pending): random draws written inside an update.
+# Random draws written inside an update (decisions `0ms3c0j` and `1ybe6sh`).
 #
-# An update draws with ordinary Julia calls on a generator it receives:
+# An update draws with ordinary Julia calls on a stream it receives:
 #
 #     z.momentum = randn(rng, length(z.position)) ./ sqrt.(z.inverse_mass)
 #     accepted = log(rand(rng)) < log_acceptance
@@ -25,10 +25,24 @@ using ReactiveKernels: random_normals, random_uniforms, random_index
     random_stream(key, counter=0)
     random_stream(seed, transition, counter)
 
-The generator `(; key, counter)` whose next draw is number `counter` of the
-stream `key`. The three-argument form gives transition `transition` of the
-chain `seed` a stream of its own (`random_fold(seed, transition)`), so a run
-is the same whatever calls it is split into.
+The stream `(; key, counter)` from which an update draws: its next draw is
+number `counter` of the stream `key`. The three-argument form gives transition
+`transition` of the chain `seed` a stream of its own
+(`random_fold(seed, transition)`), so a run is the same whatever calls it is
+split into and wherever the chain stands in a batch.
+
+An update takes the stream as an argument and draws with `rand(rng)`,
+`rand(rng, Bool)`, `rand(rng, 1:n)`, `rand(rng, length(x))`, `randn(rng)`,
+`randn(rng, length(x))` or `randexp(rng)`. Each draw is ReactiveKernels'
+counter-based draw at the stream's counter and advances the counter, so
+compiled Julia, the interpreter, JAX and C++ compute it from the same
+definition. Uniforms, coins and indices have the same bits on every target;
+normals and exponentials can differ in the last places where a target rounds
+differently. The draws are 64-bit.
+
+A draw that must not move when another draw is skipped names its place
+instead of using the counter: `random_uniform(random_fold(rng.key, purpose), position)`,
+with ReactiveKernels' functions.
 """
 random_stream(key::Integer, counter::Integer=0) = (; key=key % Int64, counter=Int64(counter))
 random_stream(seed::Integer, transition::Integer, counter::Integer) =
@@ -92,12 +106,36 @@ Base.@nospecializeinfer function _kernel_draw(s, name::Symbol, @nospecialize(gen
     getfield(_COUNTER_DRAWS, _draw_kind(name))
 end
 
+# ---- The built-in samplers ----------------------------------------------
+
+# The entry and the random-input contract of a built-in step that draws inside
+# from the stream `rng`. `name` and `uniform` are the variates a caller would
+# supply instead.
+function _stream_variates(position::AbstractVector{T}, rng, name, value, uniform) where T
+    isnothing(value) && isnothing(uniform) ||
+        throw(ArgumentError("supply either a stream `rng` or $name and uniform"))
+    rng isa NamedTuple{(:key, :counter),Tuple{Int64,Int64}} || throw(ArgumentError("`rng` is a stream made with " *
+        "`random_stream(key)`; a Julia generator goes to `transition!(prepared, rng)`"))
+    T === Float64 || throw(ArgumentError("a stream draws 64-bit numbers and the position is $T; " *
+        "supply $name and uniform"))
+    (; rng), (; names=(:rng,), automatic=false, vectors=())
+end
+
+# One key from the caller's Julia generator for the step's stream.
+_stream_key(rng, entry) = (; rng=random_stream(rand(rng, Int64)))
+
 # ---- A Julia generator at the call ---------------------------------------
 
-# The transition whose entry input `name` holds its stream. `transition!(prepared, rng)`
-# and `run!(transition, rng)` then take one key from the Julia generator `rng`
-# for the step and start that stream at draw 0. The entry is checked before the
-# key is taken, so an entry error leaves `rng` as it was.
+"""
+    draws_from(transition, name)
+
+The transition that takes the stream in its entry input `name` from a Julia
+generator: `transition!(prepared, rng)` and `run!(transition, rng)` take one
+key from `rng` for the step and start that stream at draw 0. The entry is
+checked before the key is taken, so an entry error leaves `rng` as it was.
+Use it for a transition made with `compile_state_transition` whose update
+draws; the built-in samplers do this themselves when given a stream.
+"""
 function draws_from(s::SamplerTransition{Names}, name::Symbol) where Names
     haskey(s.inputs, name) || throw(ArgumentError("the transition has no entry input $name"))
     draw = (rng, entry) -> NamedTuple{(name,)}((random_stream(rand(rng, Int64)),))

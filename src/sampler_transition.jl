@@ -131,7 +131,7 @@ function _initial_variates(position::AbstractVector{T}, name, value, uniform) wh
     auto || _sampler_vector(position, name, value)
     vector = auto ? zeros(T, length(position)) : Vector{T}(value)
     draws = (; name => vector, uniform=auto ? zero(T) : _sampler_uniform(T(uniform)))
-    draws, (; names=keys(draws), automatic=auto)
+    draws, (; names=keys(draws), automatic=auto, vectors=(name,))
 end
 
 function _target_cache(position::AbstractVector{T}, cached) where T
@@ -186,8 +186,9 @@ end
 # equations may give the same input names different meanings.
 function _sampler_vectors(s)
     isnothing(s.random_inputs) && return ()
-    vector = first(s.random_inputs.names)
-    haskey(s.inputs, :gradient) ? (vector, :gradient) : (vector,)
+    # A step that draws inside has a stream where the others have a vector of variates.
+    vectors = s.random_inputs.vectors
+    haskey(s.inputs, :gradient) ? (vectors..., :gradient) : vectors
 end
 
 function _standard_sampler_inputs(s, entry, updates, replay)

@@ -1,16 +1,17 @@
-# PROTOTYPE (design decision pending): checks of draws written inside an update.
-#
-# The smallest checks that show the design works: one dimension, Float64, each
-# program built once. Set RK_JAX_PYTHON to add the emitted JAX modules.
+# Draws written inside an update: one dimension, Float64, each program built
+# once. Set RK_JAX_PYTHON to add the emitted JAX modules.
 module TestRandomDraws
 
 using Test, Random, LinearAlgebra, ReactiveKernelMethods
-using ReactiveKernelMethods: @kernel, random_stream, draws_from
+using ReactiveKernelMethods: @kernel
 using ReactiveKernels: prepare, random_normals, random_uniforms, random_normal, random_uniform, random_bool, random_fold,
     random_index
 
 include(joinpath(@__DIR__, "..", "examples", "random_draws.jl"))
-using .RandomDraws: RandomDraws, HMC_OUTPUTS, METROPOLIS_OUTPUTS
+using .RandomDraws: RandomDraws
+
+const HMC_OUTPUTS = (:position, :logdensity, :gradient, :accepted, :log_acceptance, :energy_error)
+const METROPOLIS_OUTPUTS = (:position, :logdensity, :accepted, :log_acceptance)
 
 density(q, _) = -dot(q, q) / 2
 joint(q, c) = (density(q, c), -q)
@@ -39,8 +40,10 @@ end
 @testset "HMC from a stream is today's step on the same draws" begin
     today = hamiltonian_monte_carlo(joint; HMC_OPTIONS..., momentum=zeros(D), uniform=.5)
     reference = prepare_julia(today)
-    for method in (RandomDraws.hmc!, RandomDraws.hmc_in_body!)
-        new = RandomDraws.hmc(joint; HMC_OPTIONS..., rng=random_stream(0), method, advanced=true)
+    # The package's step, and the example's step that draws in its body.
+    for new in (hamiltonian_monte_carlo(joint; HMC_OPTIONS..., rng=random_stream(0)),
+            RandomDraws.hmc_in_body(joint; HMC_OPTIONS..., rng=random_stream(0)))
+        @test keys(run!(new)) == (HMC_OUTPUTS..., :rng)
         prepared = prepare_julia(new)
         for key in KEYS
             draws = stream_draws(key)
@@ -57,7 +60,8 @@ end
 
 @testset "Metropolis from a stream is today's step on the same draws" begin
     today = metropolis_hastings(density; position=POSITION, scale=.5, noise=zeros(D), uniform=.5)
-    new = RandomDraws.metropolis(density; position=POSITION, scale=.5, rng=random_stream(0), advanced=true)
+    new = metropolis_hastings(density; position=POSITION, scale=.5, rng=random_stream(0))
+    @test keys(run!(new)) == (METROPOLIS_OUTPUTS..., :rng)
     reference, prepared = prepare_julia(today), prepare_julia(new)
     for key in KEYS
         draws = stream_draws(key)
@@ -69,30 +73,59 @@ end
     end
 end
 
-@testset "a caller that supplies the draws needs no stream" begin
-    momentum, uniform = [.5, -1., .25], .375
-    today = prepare_julia(hamiltonian_monte_carlo(joint; HMC_OPTIONS..., momentum, uniform))
-    replay = RandomDraws.hmc(joint; HMC_OPTIONS..., momentum, uniform)
-    @test :rng ∉ keys(replay.inputs)
-    prepared = prepare_julia(replay)
-    @test same(HMC_OUTPUTS, transition!(prepared), transition!(today))
-    @test same(HMC_OUTPUTS, transition!(prepared; momentum=-momentum, uniform=.75),
-        transition!(today; momentum=-momentum, uniform=.75))
-    # Without a stream a draw has nothing to draw from.
-    @test_throws ArgumentError RandomDraws.hmc(joint; HMC_OPTIONS...)
+@testset "a stream is given at construction, or the draws are" begin
+    stream = random_stream(0)
+    # Either a stream or the values its draws would give.
+    @test_throws ArgumentError hamiltonian_monte_carlo(joint; HMC_OPTIONS..., rng=stream, momentum=zeros(D), uniform=.5)
+    @test_throws ArgumentError metropolis_hastings(density; position=POSITION, rng=stream, noise=zeros(D), uniform=.5)
+    # A Julia generator belongs to the call, not to the constructor.
+    @test_throws ArgumentError hamiltonian_monte_carlo(joint; HMC_OPTIONS..., rng=Xoshiro(1))
+    # What a stream does not draw yet: a momentum for a matrix, and 32-bit numbers.
+    @test_throws ArgumentError hamiltonian_monte_carlo(joint; HMC_OPTIONS..., rng=stream,
+        inverse_mass=Matrix(Diagonal(INVERSE_MASS)))
+    @test_throws ArgumentError hamiltonian_monte_carlo(joint; HMC_OPTIONS..., rng=stream, position=Float32.(POSITION))
+    @test_throws ArgumentError metropolis_hastings(density; position=Float32.(POSITION), rng=stream)
+    # A step built on a stream takes its stream at the call, and not the draws.
+    keyed = prepare_julia(hamiltonian_monte_carlo(joint; HMC_OPTIONS..., rng=stream))
+    @test_throws ArgumentError transition!(keyed, Xoshiro(1); rng=random_stream(3))
+    # A step built without one is today's step: the same program, whichever way its draws arrive.
+    @test :rng ∉ keys(hamiltonian_monte_carlo(joint; HMC_OPTIONS...).inputs)
+    @test :rng ∉ keys(metropolis_hastings(density; position=POSITION).inputs)
+end
+
+@testset "a chain carries its stream from one step to the next" begin
+    key = first(KEYS)
+    reference = prepare_julia(hamiltonian_monte_carlo(joint; HMC_OPTIONS..., momentum=zeros(D), uniform=.5))
+    prepared = prepare_julia(hamiltonian_monte_carlo(joint; HMC_OPTIONS..., rng=random_stream(0)))
+    position, rng = copy(POSITION), random_stream(key)
+    expected_position = copy(POSITION)
+    for step in 0:2
+        # Step `step` takes draws step * (D + 1) and the D that follow, then one uniform.
+        first_draw = step * (D + 1)
+        normals = [random_normal(key, first_draw + i) for i in 0:D - 1]
+        expected = transition!(reference; position=expected_position, momentum=normals ./ sqrt.(INVERSE_MASS),
+            uniform=random_uniform(key, first_draw + D))
+        actual = transition!(prepared; position, rng)
+        @test same(HMC_OUTPUTS, actual, expected)
+        @test actual.rng == random_stream(key, first_draw + D + 1)
+        position, rng, expected_position = copy(actual.position), actual.rng, copy(expected.position)
+    end
 end
 
 @testset "a Julia generator at the call gives the step its key" begin
-    keyed = prepare_julia(RandomDraws.hmc(joint; HMC_OPTIONS..., rng=random_stream(0), advanced=true))
-    rng, reference = Xoshiro(11), Xoshiro(11)
-    key = rand(reference, Int64)
-    out = transition!(keyed, rng)
-    @test out.rng == random_stream(key, D + 1)
-    @test same(HMC_OUTPUTS, out, transition!(keyed; rng=random_stream(key)))
-    @test rng == reference                 # one number was taken
-    # An entry error is found before the key is taken.
-    @test_throws DimensionMismatch transition!(keyed, rng; position=zeros(D + 1))
-    @test rng == reference
+    for step in (hamiltonian_monte_carlo(joint; HMC_OPTIONS..., rng=random_stream(0)),
+            RandomDraws.hmc_in_body(joint; HMC_OPTIONS..., rng=random_stream(0)))
+        keyed = prepare_julia(step)
+        rng, reference = Xoshiro(11), Xoshiro(11)
+        key = rand(reference, Int64)
+        out = transition!(keyed, rng)
+        @test out.rng == random_stream(key, D + 1)
+        @test same(HMC_OUTPUTS, out, transition!(keyed; rng=random_stream(key)))
+        @test rng == reference                 # one number was taken
+        # An entry error is found before the key is taken.
+        @test_throws DimensionMismatch transition!(keyed, rng; position=zeros(D + 1))
+        @test rng == reference
+    end
 end
 
 # ---- Draws in loops and branches ------------------------------------------
@@ -279,13 +312,14 @@ entry_arguments(s, updates) = (values = merge(s.inputs, updates); map(n -> value
     @test occursin("drawn", cpp_source(draws; name=:drawn))
 
     # HMC closed over a target written as equations: one kernel for the step with its draws.
-    step = RandomDraws.hmc(gaussian_target; HMC_OPTIONS..., rng=random_stream(0), method=RandomDraws.hmc_in_body!,
-        advanced=true)
-    native, kernel = prepare_julia(step), prepare(resolved_kernel(step); want=:result)
-    for key in KEYS
-        want = transition!(native; rng=random_stream(key))
-        got = kernel(entry_arguments(step, (; rng=random_stream(key)))...)
-        @test all(n -> got[n] == want[n], (HMC_OUTPUTS..., :rng))
+    for step in (hamiltonian_monte_carlo(gaussian_target; HMC_OPTIONS..., rng=random_stream(0)),
+            RandomDraws.hmc_in_body(gaussian_target; HMC_OPTIONS..., rng=random_stream(0)))
+        native, kernel = prepare_julia(step), prepare(resolved_kernel(step); want=:result)
+        for key in KEYS
+            want = transition!(native; rng=random_stream(key))
+            got = kernel(entry_arguments(step, (; rng=random_stream(key)))...)
+            @test all(n -> got[n] == want[n], (HMC_OUTPUTS..., :rng))
+        end
     end
 end
 
@@ -297,10 +331,10 @@ end
         mktempdir() do dir
             today = hamiltonian_monte_carlo(joint; HMC_OPTIONS..., momentum=zeros(D), uniform=.5)
             walk = metropolis_hastings(density; position=POSITION, scale=.5, noise=zeros(D), uniform=.5)
-            new = RandomDraws.hmc(joint; HMC_OPTIONS..., rng=random_stream(0), advanced=true)
-            body = RandomDraws.hmc(joint; HMC_OPTIONS..., rng=random_stream(0), method=RandomDraws.hmc_in_body!, advanced=true)
+            new = hamiltonian_monte_carlo(joint; HMC_OPTIONS..., rng=random_stream(0))
+            body = RandomDraws.hmc_in_body(joint; HMC_OPTIONS..., rng=random_stream(0))
             sources = (; hmc_today=today, mh_today=walk, hmc=new, hmc_body=body,
-                mh=RandomDraws.metropolis(density; position=POSITION, scale=.5, rng=random_stream(0), advanced=true),
+                mh=metropolis_hastings(density; position=POSITION, scale=.5, rng=random_stream(0)),
                 loop=truncated(random_stream(0)), coins=coins(random_stream(0)), addressed=addressed(random_stream(0)),
                 kept=kept(random_stream(0)))
             for (name, sampler) in pairs(sources)

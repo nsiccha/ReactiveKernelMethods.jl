@@ -1,4 +1,4 @@
-"""PROTOTYPE: what draws inside the method cost in the emitted JAX modules.
+"""What draws inside the method cost in the emitted JAX modules.
 
     python benchmark/random_draws.py DIRECTORY OUT D [D ...]
 
@@ -9,7 +9,7 @@ microseconds for one transition of one chain, the fastest of 5 runs.
 "today" is the shipped module, which takes the momentum and the uniform as
 inputs: its caller draws them with `jax.random` inside the same jitted
 function. "stream" is the module that takes a stream and draws inside the
-method; it exists only where the package can do that. Both run `STEPS`
+method; it exists only where the package's constructors take a stream. Both run `STEPS`
 transitions in one `lax.scan`, alone and as a batch of `CHAINS` chains.
 """
 import importlib
