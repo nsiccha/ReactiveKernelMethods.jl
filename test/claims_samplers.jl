@@ -31,15 +31,80 @@ include("claims_fixtures.jl")
 
 const DIMENSIONS = (2, 5)
 
-# Bytes one warm call allocates today, by case. Measured on Julia 1.10.
-const KNOWN_ALLOCATIONS = Dict{String,Int}()
+# Bytes one warm call allocates today, by case. Measured on Julia 1.10.12 with
+# ReactiveKernels 0.2.242 (22 December 2026). The NUTS segment allocates
+# nothing in all eight cases and has no entry.
+const KNOWN_ALLOCATIONS = Dict{String,Int}(
+    "metropolis, d=2, accepting step" => 64,
+    "metropolis, d=2, rejecting step" => 64,
+    "metropolis, d=2, step with fresh draws" => 144,
+    "metropolis, d=5, accepting step" => 64,
+    "metropolis, d=5, rejecting step" => 64,
+    "metropolis, d=5, step with fresh draws" => 160,
+    "hmc, diagonal metric, d=2, accepting step" => 1344,
+    "hmc, diagonal metric, d=2, rejecting step" => 1344,
+    "hmc, diagonal metric, d=2, step with fresh draws" => 2304,
+    "hmc, diagonal metric, d=5, accepting step" => 1344,
+    "hmc, diagonal metric, d=5, rejecting step" => 1344,
+    "hmc, diagonal metric, d=5, step with fresh draws" => 2336,
+    "hmc, dense metric, d=2, accepting step" => 1344,
+    "hmc, dense metric, d=2, rejecting step" => 1344,
+    "hmc, dense metric, d=2, step with fresh draws" => 2400,
+    "hmc, dense metric, d=5, accepting step" => 1344,
+    "hmc, dense metric, d=5, rejecting step" => 1344,
+    "hmc, dense metric, d=5, step with fresh draws" => 2592,
+    "riemannian hmc, d=2, accepting step" => 12144,
+    "riemannian hmc, d=2, rejecting step" => 816,
+    "riemannian hmc, d=2, step with fresh draws" => 18240,
+    "riemannian hmc, d=5, accepting step" => 21664,
+    "riemannian hmc, d=5, rejecting step" => 1184,
+    "riemannian hmc, d=5, step with fresh draws" => 28896,
+    # The sum over the window's rounds.
+    "warmuphmc window, d=2, 7 rounds" => 320,
+    "warmuphmc window, d=5, 7 rounds" => 384,
+)
 
 # Cases `prepare_julia` cannot compile today, or whose prepared method throws.
+# None: every case prepares and runs.
 const KNOWN_UNPREPARED = Set{String}()
 
 # Quantities each emitter passes on whole today, by sampler, at the first of
 # `DIMENSIONS`: `julia` while preparing, `jax` while emitting the module.
-const EMITTER_FALLBACKS = Dict{String,Any}()
+# A name that starts with `#` is a local of an update method and carries the
+# position of its instruction, so it changes when the method's text moves it.
+# `jax_source` refuses the segment's program: it asks for the type of the
+# input `variates`. The package's JAX form of a segment is one ReactiveKernels
+# kernel, `nuts_segment_kernel`, which this emitter does not write.
+const EMITTER_FALLBACKS = Dict{String,Any}(
+    "metropolis" => (julia = Symbol[], jax = [Symbol("#metropolis!_7_accepted")]),
+    "hmc, diagonal metric" => (julia = Symbol[], jax = [Symbol("#hmc!_13_accepted"), :gradient, :logdensity]),
+    "hmc, dense metric" => (julia = Symbol[], jax = [Symbol("#hmc!_13_accepted"), :gradient, :logdensity]),
+    "riemannian hmc" => (
+        julia = [Symbol("#generalized_leapfrog!_50_residual"), Symbol("#generalized_leapfrog!_50_result"),
+            Symbol("#generalized_leapfrog!_92_residual"), Symbol("#generalized_leapfrog!_92_result"),
+            Symbol("#joint16"), Symbol("#riemannian_hmc!_24_reverse_error"), :dH_dq],
+        jax = [Symbol("#joint16"), Symbol("#riemannian_hmc!_24_accepted"), :dH_dq, :factor, :gradient,
+            :log_volume, :logdensity, :metric, :metric_jacobian, :precision]),
+    "nuts segment of 4, dynamichmc, diagonal" => (
+        julia = [:choice_key, :forward, :key, :momentum0, :step_size, :subtree_key, :take],
+        jax = "refused: ArgumentError"),
+    "nuts segment of 4, dynamichmc, lowrank" => (
+        julia = [:choice_key, :drift_velocity, :forward, :key, :lowrank_metric, :momentum0, :step_size,
+            :subtree_key, :take, :v_a, :v_b, :v_c, :v_d, :velocity],
+        jax = "refused: ArgumentError"),
+    "nuts segment of 4, blackjax, diagonal" => (
+        julia = [:choice_key, :forward, :key, :momentum0, :step_size, :subtree_key, :take],
+        jax = "refused: ArgumentError"),
+    "nuts segment of 4, blackjax, lowrank" => (
+        julia = [:choice_key, :drift_velocity, :forward, :key, :lowrank_metric, :momentum0, :step_size,
+            :subtree_key, :take, :v_a, :v_d, :velocity],
+        jax = "refused: ArgumentError"),
+    "warmuphmc window" => (
+        julia = [:da_m, :da_mu, :halo_sum_g, :halo_sum_gg, :halo_sum_q, :halo_sum_qq, :inverse_mass,
+            :log_densities, :sample_moments, :sampling_depths, :variance_cond, :warmup_depths],
+        jax = [:da_m, :da_mu, :gradient, :inverse_mass, :log_densities, :logdensity, :mass, :sampling_depths,
+            :sub_weight, :summary, :thin, :variance_cond]),
+)
 
 const MEASURED = Pair{String,Any}[]
 const PASSED_ON = Pair{String,Any}[]

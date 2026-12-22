@@ -78,7 +78,12 @@ cell yet: the row or the column needs a variable that was not set.
 
 The targets: Metropolis, HMC, the replica exchange pair and NUTS take theirs
 as ReactiveKernels kernels, so every form can contain it. NUTS takes its
-variates as an input, so that Julia and JAX run the same transition.
+variates as an input, so that Julia and JAX run the same transition. Julia,
+C++ and the one kernel read them with graph kernels
+(`nuts_randomness(:injected_graph)`). JAX reads them with the package's Python
+functions (`:injected`) and takes the target kernel with its input types
+declared: `jax_source` refuses a kernel input whose type is not declared, the
+graph kernels' `key` included.
 Riemannian HMC and the SVI iteration call Julia functions, bound again in JAX.
 The warm-up's target is a Julia function, given as a ReactiveKernels kernel to
 C++ and to the one kernel; its random draws stay Julia functions. Adaptive
@@ -166,6 +171,9 @@ end
     logdensity = -dot(position, control .* position) / 2
 end
 const TARGET = PureKernel(forms_target; have=(:position, :control), want=(:logdensity, :gradient))
+# The same kernel with its input types declared, as `jax_source` needs them in a NUTS method.
+const TYPED_TARGET = PureKernel(forms_target; have=(:position, :control), want=(:logdensity, :gradient),
+    types=(; position=Vector{Float64}, control=Vector{Float64}))
 const DENSITY = PureKernel(forms_density; have=(:position, :control), want=:logdensity)
 
 # The warm-up's `control` holds centering controls, so its target takes none.
@@ -248,39 +256,62 @@ end
 
 # --- A resolved program -------------------------------------------------------------
 
-function program_cells(program, prototypes; gradient=nothing, oracle=nothing, python="",
-        jax=() -> jax_source(program), cpp=() -> cpp_source(program, prototypes; name=:step))
+# A program on its prototypes: the entry values and what the interpreter returns.
+function program_reference(program, prototypes)
     entry, names = Tuple(program.inputs), Tuple(program.outputs)
     arguments = map(n -> prototypes[n], entry)
-    reference = run_resolved(program, arguments...)
-    cells = Dict{Symbol,Cell}(:chains => Cell("no entry"), :evaluation => Cell("no entry"))
-    cells[:prepared] = tried(() -> prepare_julia(program, prototypes; gradient),
-        workspace -> transition!(workspace, map(destination, reference), oracle; inputs=arguments),
-        names, reference)
-    source = Ref("")
-    cells[:jax] = tried(() -> (source[] = jax()); built="generated")
-    cells[:cpp] = tried(cpp; built="generated")
-    cells[:kernel] = tried(() -> resolved_kernel(program, prototypes))
-    (; cells, job=(; source=source[], inputs=NamedTuple{entry}(arguments), python, names, reference))
+    (; entry, names, arguments, reference=run_resolved(program, arguments...))
 end
 
-# One transition on supplied variates: a closed method without a black box.
+# The JAX source cell of a program and the job that runs its module.
+function jax_job(run, jax; python="")
+    source = Ref("")
+    cell = tried(() -> (source[] = jax()); built="generated")
+    cell, (; source=source[], inputs=NamedTuple{run.entry}(run.arguments), python, run.names, run.reference)
+end
+
+function program_cells(program, prototypes; gradient=nothing, oracle=nothing, python="",
+        jax=() -> jax_source(program), cpp=() -> cpp_source(program, prototypes; name=:step))
+    run = program_reference(program, prototypes)
+    cells = Dict{Symbol,Cell}(:chains => Cell("no entry"), :evaluation => Cell("no entry"))
+    cells[:prepared] = tried(() -> prepare_julia(program, prototypes; gradient),
+        workspace -> transition!(workspace, map(destination, run.reference), oracle; inputs=run.arguments),
+        run.names, run.reference)
+    cells[:jax], job = jax_job(run, jax; python)
+    cells[:cpp] = tried(cpp; built="generated")
+    cells[:kernel] = tried(() -> resolved_kernel(program, prototypes))
+    (; cells, job)
+end
+
+# One transition on supplied variates. Julia, C++ and the one kernel take the
+# method that reads them with graph kernels, a closed method without a black
+# box. `jax_source` refuses that method, because those kernels declare no type
+# for `key`. The JAX cells take the same transition from the method that reads
+# the variates with the package's Python functions, with a typed target.
 function nuts_row()
     d, depth = 2, 3
     (; position, control) = start_point(d)
     rng = Xoshiro(71)
-    method = reactive_nuts_method(; value_and_gradient=TARGET, rule=:dynamichmc,
-        randomness=nuts_randomness(:injected_graph))
     logdensity, gradient = gaussian(position, control)
     key = (randn(rng, d), rand(rng, Bool, depth), rand(rng, (1 << depth) - 1), rand(rng, depth))
     entry = (; key, position, control, step_size=0.25, inverse_mass=[1.0, 0.5], max_depth=depth,
         logdensity, gradient)
-    prototypes = reactive_nuts_prototypes(method; entry...)
-    program = resolve_method(method; valid=nuts_inputs(method), outputs=nuts_outputs(method))
-    row = program_cells(program, prototypes; jax=() -> (jax_nuts_source(method); jax_source(program)),
-        cpp=() -> nuts_cpp_source(method; entry...))
+    function variant(target, mode)
+        method = reactive_nuts_method(; value_and_gradient=target, rule=:dynamichmc,
+            randomness=nuts_randomness(mode))
+        (; method, prototypes=reactive_nuts_prototypes(method; entry...),
+           program=resolve_method(method; valid=nuts_inputs(method), outputs=nuts_outputs(method)))
+    end
+    closed, replayed = variant(TARGET, :injected_graph), variant(TYPED_TARGET, :injected)
+    row = program_cells(closed.program, closed.prototypes; jax=() -> "",
+        cpp=() -> nuts_cpp_source(closed.method; entry...))
+    played = program_reference(replayed.program, replayed.prototypes)
+    # The two methods are one transition.
+    @test played.names == row.job.names && same(played.reference, row.job.reference)
+    row.cells[:jax], job = jax_job(played, () -> (jax_nuts_source(replayed.method);
+        jax_source(replayed.program; prototypes=replayed.prototypes)))
     row.cells[:evaluation] = evaluation_cell()
-    row
+    (; row.cells, job)
 end
 
 # The same transition one target evaluation at a time: the method for a Julia

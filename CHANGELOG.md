@@ -15,16 +15,39 @@ this file. An entry that breaks something a dependant relies on says
 
 - No public name changes in this group. `test/claims_samplers.jl` measures the
   warm allocations of the prepared, buffer-writing form (`prepare_julia`) of
-  every native sampler at dimensions 2 and 5: Metropolis, HMC with a diagonal
+  the native samplers at dimensions 2 and 5: Metropolis, HMC with a diagonal
   and a dense metric, Riemannian HMC, the NUTS segment under both rules with a
-  diagonal and a low-rank metric, the leaf advance, the step-size search and
-  one WarmupHMC window. A case that allocates is recorded with its bytes per
-  warm call, and the test fails when the bytes grow. No other form of a
-  sampler is claimed to be allocation-free.
+  diagonal and a low-rank metric, and one WarmupHMC window. A case that
+  allocates is recorded with its bytes per warm call, its zero assertion is
+  `@test_broken`, and the test fails when the bytes grow. No other form of a
+  sampler is claimed to be allocation-free. Measured on Julia 1.10.12 with
+  ReactiveKernels 0.2.242:
+
+  | Prepared form | Bytes per warm call |
+  | --- | --- |
+  | NUTS segment of 4 transitions, all eight cases | 0 |
+  | Metropolis, a step on supplied variates | 64 |
+  | Metropolis, a step with fresh draws | 144 (d=2), 160 (d=5) |
+  | HMC, a step on supplied variates, either metric | 1,344 |
+  | HMC, a step with fresh draws | 2,304 to 2,592 |
+  | Riemannian HMC, an accepting step | 12,144 (d=2), 21,664 (d=5) |
+  | Riemannian HMC, a rejecting step | 816 (d=2), 1,184 (d=5) |
+  | Riemannian HMC, a step with fresh draws | 18,240 (d=2), 28,896 (d=5) |
+  | WarmupHMC, the 7 rounds of a chain's first window together | 320 (d=2), 384 (d=5) |
+
+  Every case prepares and runs.
 - The same file records, by sampler, which quantities the Julia and the JAX
-  emitter pass on whole instead of writing them as arithmetic. The recorder
-  is `src/emitter_fallbacks.jl`, used by tests only; emitted text is
-  unchanged.
+  emitter pass on whole instead of writing them as arithmetic, and fails when
+  a sampler adds one. The recorder is `src/emitter_fallbacks.jl`, used by
+  tests only; emitted text is unchanged. Recorded today:
+  - Metropolis and HMC: none in Julia. In JAX the accept flag, and for HMC
+    the target's value and gradient, which are a Julia function in this test.
+  - Riemannian HMC: 7 in Julia, 10 in JAX.
+  - NUTS segment: 7 in Julia with a diagonal metric, 12 or 14 with a low-rank
+    metric. `jax_source` refuses the segment's program, because it asks for
+    the type of the input `variates`; the package's JAX form of a segment is
+    one ReactiveKernels kernel, `nuts_segment_kernel`.
+  - One WarmupHMC round: 12 in Julia, 12 in JAX.
 - `test/claims_guards.jl` holds two guards read from the sources, each with
   the exceptions of today recorded, and fails when a list grows:
   - A module in `python/` that computes with JAX is generated or recorded,
@@ -40,7 +63,23 @@ this file. An entry that breaks something a dependant relies on says
 - `test/sampler_forms.jl` tries nine samplers in eight forms on tiny problems
   and compares the result with the table `generated/sampler_forms.md`: runs
   and matches the reference, or refused with the error. A cell that changes
-  in either direction fails until the table is written again.
+  in either direction fails until the table is written again. Today:
+  - The prepared Julia form of all nine matches the interpreter, and all
+    nine have a JAX source.
+  - The JAX module runs and matches, alone and under `jax.vmap`, for
+    Metropolis, HMC, Riemannian HMC, the replica exchange pair, NUTS and the
+    SVI iteration. The file does not run the modules of the three quorum
+    methods (the WarmupHMC warm-up, adaptive centering, fixed shared).
+  - C++ source and the one ReactiveKernels kernel exist for Metropolis, HMC,
+    the replica exchange pair and NUTS. They are refused for the five whose
+    method calls an opaque function: Riemannian HMC's metric, the warm-up's
+    random draws, the two centering examples' sampler and the SVI terms.
+  - NUTS emits to JAX from the method that reads its variates with the
+    package's Python functions (`nuts_randomness(:injected)`) and a target
+    kernel with declared input types. `jax_source` refuses the method whose
+    variates are read by graph kernels (`:injected_graph`), which C++ takes.
+  - The SVI row needs `RKM_GPU_TESTS`, because BRM builds it; no GPU is
+    used. Without the variable the row keeps its recorded cells.
 - `benchmark/c_emission/README.md` names the two first-stage entries
   PreWarmupHMC has, `first_start` and `first_step`. It had listed a third,
   `first_points`, which no revision of PreWarmupHMC defines.
@@ -79,6 +118,9 @@ this file. An entry that breaks something a dependant relies on says
   `strict=true` the checker refuses twelve instructions of the Riemannian
   sampler, which compute `metric_jacobian` or `dH_dq` where the value is
   already current. The test records that number.
+- `docs/kernel_pages.jl` keeps an example's result only where the program
+  has one. The NUTS leaf step is only printed and has no result, and the
+  documentation could not be built with it.
 
 ### ESS, R-hat and PSIS
 
