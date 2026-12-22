@@ -1,15 +1,11 @@
 scheduled program: 470 instructions
   inputs: position, control, noise, uniform, step_size, n_steps, max_iterations, tolerance,
       reverse_tolerance, logdensity, gradient
-  outputs: position, logdensity, gradient, momentum, #riemannian_hmc!_24_accepted,
-      #riemannian_hmc!_24_log_acceptance, #riemannian_hmc!_24_forward_converged,
-      #riemannian_hmc!_24_reverse_converged, #riemannian_hmc!_24_reverse_error,
-      #riemannian_hmc!_24_reversible
+  outputs: position, logdensity, gradient, momentum, accepted, log_acceptance, forward_converged,
+      reverse_converged, reverse_error, reversible
   call sites: metric_and_jacobian() 5, metric 5, #joint16 5, factor 1, momentum 11, precision 5,
-      log_volume 1, velocity 9, energy 1, #riemannian_hmc!_24_accepted 3,
-      #riemannian_hmc!_24_reversible 3, #riemannian_hmc!_24_reverse_converged 1,
-      #riemannian_hmc!_24_log_acceptance 3, #riemannian_hmc!_24_reverse_error 3,
-      #riemannian_hmc!_24_holds 1, #integrate!_46_more 2, #integrate!_46_index 2,
+      log_volume 1, velocity 9, energy 1, accepted 3, reversible 3, reverse_converged 1,
+      log_acceptance 3, reverse_error 3, holds 1, #integrate!_46_more 2, #integrate!_46_index 2,
       #generalized_leapfrog!_50_half_step 2, #generalized_leapfrog!_50_count 2,
       #generalized_leapfrog!_50_more 3, #generalized_leapfrog!_50_index 3, metric_jacobian 13,
       dH_dq 13, #generalized_leapfrog!_50_p 3, #generalized_leapfrog!_50_residual 7, #condition1 3,
@@ -23,16 +19,13 @@ scheduled program: 470 instructions
       #generalized_leapfrog!_92_residual 6, #condition3 2, #generalized_leapfrog!_92_converged 6,
       #generalized_leapfrog!_92_count_2 2, #generalized_leapfrog!_92_more_2 4,
       #generalized_leapfrog!_92_index_2 4, #generalized_leapfrog!_92_q 4, #condition4 4,
-      #generalized_leapfrog!_92_result 4, #riemannian_hmc!_24_proposal_log_volume 1,
-      #riemannian_hmc!_24_proposal_velocity 1, #riemannian_hmc!_24_proposal_energy 1,
-      #riemannian_hmc!_24_energy_change 2
+      #generalized_leapfrog!_92_result 4, proposal_log_volume 1, proposal_velocity 1,
+      proposal_energy 1, energy_change 2
 
 quantities
   stored: position, control, noise, uniform, step_size, n_steps, max_iterations, tolerance,
-      reverse_tolerance, momentum, #riemannian_hmc!_24_z0_position, #riemannian_hmc!_24_z0_momentum,
-      #riemannian_hmc!_24_accepted, #riemannian_hmc!_24_reversible,
-      #riemannian_hmc!_24_reverse_converged, #riemannian_hmc!_24_log_acceptance,
-      #riemannian_hmc!_24_reverse_error, #riemannian_hmc!_24_holds, #integrate!_46_returned,
+      reverse_tolerance, momentum, z0_position, z0_momentum, accepted, reversible,
+      reverse_converged, log_acceptance, reverse_error, holds, #integrate!_46_returned,
       #integrate!_46_count, #integrate!_46_index, #integrate!_46_more,
       #generalized_leapfrog!_50_returned, #generalized_leapfrog!_50_half_step,
       #generalized_leapfrog!_50_q0, #generalized_leapfrog!_50_p0,
@@ -42,8 +35,7 @@ quantities
       #generalized_leapfrog!_50_v0, #generalized_leapfrog!_50_count_2,
       #generalized_leapfrog!_50_index_2, #generalized_leapfrog!_50_more_2,
       #generalized_leapfrog!_50_q, #integrate!_46_value, #integrate!_46_result,
-      #riemannian_hmc!_24_value, #riemannian_hmc!_24_forward_converged,
-      #riemannian_hmc!_24_proposal_position, #riemannian_hmc!_24_proposal_momentum,
+      #riemannian_hmc!_24_value, forward_converged, proposal_position, proposal_momentum,
       #integrate!_88_returned, #integrate!_88_count, #integrate!_88_index, #integrate!_88_more,
       #generalized_leapfrog!_92_returned, #generalized_leapfrog!_92_half_step,
       #generalized_leapfrog!_92_q0, #generalized_leapfrog!_92_p0,
@@ -52,8 +44,7 @@ quantities
       #generalized_leapfrog!_92_residual, #generalized_leapfrog!_92_result,
       #generalized_leapfrog!_92_v0, #generalized_leapfrog!_92_count_2,
       #generalized_leapfrog!_92_index_2, #generalized_leapfrog!_92_more_2,
-      #generalized_leapfrog!_92_q, #integrate!_88_value, #integrate!_88_result,
-      #riemannian_hmc!_24_energy_change
+      #generalized_leapfrog!_92_q, #integrate!_88_value, #integrate!_88_result, energy_change
   logdensity = #joint12[1]
   gradient = #joint12[2]
   #joint12 = value_and_gradient(position, control)
@@ -77,50 +68,50 @@ quantities
         derivatives = reshape(metric_jacobian, length(velocity) ^ 2, length(velocity))
         vvT = velocity * transpose(velocity)
         derivative = (transpose(derivatives) * vec(precision .- vvT)) ./ 2 .- gradient
-  #riemannian_hmc!_24_z0_logdensity = #riemannian_hmc!_24_z0_#joint12[1]
-  #riemannian_hmc!_24_z0_#joint12 = value_and_gradient(#riemannian_hmc!_24_z0_position, control)
-  #riemannian_hmc!_24_z0_gradient = #riemannian_hmc!_24_z0_#joint12[2]
-  #riemannian_hmc!_24_z0_metric = #riemannian_hmc!_24_z0_#joint13[1]
-  #riemannian_hmc!_24_z0_#joint13 = metric_and_jacobian(#riemannian_hmc!_24_z0_position, control)
-  #riemannian_hmc!_24_z0_metric_jacobian = #riemannian_hmc!_24_z0_#joint13[2]
-  #riemannian_hmc!_24_z0_factor = #riemannian_hmc!_24_z0_#joint16[1]
-  #riemannian_hmc!_24_z0_#joint16 = kernel(#riemannian_hmc!_24_z0_metric)
+  z0_logdensity = z0_#joint12[1]
+  z0_#joint12 = value_and_gradient(z0_position, control)
+  z0_gradient = z0_#joint12[2]
+  z0_metric = z0_#joint13[1]
+  z0_#joint13 = metric_and_jacobian(z0_position, control)
+  z0_metric_jacobian = z0_#joint13[2]
+  z0_factor = z0_#joint16[1]
+  z0_#joint16 = kernel(z0_metric)
       where kernel(metric) returns (factor, precision, log_volume):
         lower = rk_cholesky_lower(metric)
         inverse_factor = lower \ diagm(one.(diag(metric)))
         factor = oftype.(metric, lower)
         precision = oftype.(metric, transpose(inverse_factor) * inverse_factor)
         log_volume = oftype(metric[1, 1], sum(log.(diag(lower))))
-  #riemannian_hmc!_24_z0_precision = #riemannian_hmc!_24_z0_#joint16[2]
-  #riemannian_hmc!_24_z0_log_volume = #riemannian_hmc!_24_z0_#joint16[3]
-  #riemannian_hmc!_24_z0_velocity = #riemannian_hmc!_24_z0_precision * #riemannian_hmc!_24_z0_momentum
-  #riemannian_hmc!_24_z0_energy = -#riemannian_hmc!_24_z0_logdensity + #riemannian_hmc!_24_z0_log_volume + dot(#riemannian_hmc!_24_z0_momentum, #riemannian_hmc!_24_z0_velocity) / 2
-  #riemannian_hmc!_24_z0_dH_dq = kernel(#riemannian_hmc!_24_z0_gradient, #riemannian_hmc!_24_z0_precision, #riemannian_hmc!_24_z0_velocity, #riemannian_hmc!_24_z0_metric_jacobian)
+  z0_precision = z0_#joint16[2]
+  z0_log_volume = z0_#joint16[3]
+  z0_velocity = z0_precision * z0_momentum
+  z0_energy = -z0_logdensity + z0_log_volume + dot(z0_momentum, z0_velocity) / 2
+  z0_dH_dq = kernel(z0_gradient, z0_precision, z0_velocity, z0_metric_jacobian)
       where kernel(gradient, precision, velocity, metric_jacobian) returns derivative:
         derivatives = reshape(metric_jacobian, length(velocity) ^ 2, length(velocity))
         vvT = velocity * transpose(velocity)
         derivative = (transpose(derivatives) * vec(precision .- vvT)) ./ 2 .- gradient
   #condition1 = isnan(#generalized_leapfrog!_50_residual)
   #condition2 = isnan(#generalized_leapfrog!_50_residual)
-  #riemannian_hmc!_24_proposal_logdensity = #riemannian_hmc!_24_proposal_#joint12[1]
-  #riemannian_hmc!_24_proposal_#joint12 = value_and_gradient(#riemannian_hmc!_24_proposal_position, control)
-  #riemannian_hmc!_24_proposal_gradient = #riemannian_hmc!_24_proposal_#joint12[2]
-  #riemannian_hmc!_24_proposal_metric = #riemannian_hmc!_24_proposal_#joint13[1]
-  #riemannian_hmc!_24_proposal_#joint13 = metric_and_jacobian(#riemannian_hmc!_24_proposal_position, control)
-  #riemannian_hmc!_24_proposal_metric_jacobian = #riemannian_hmc!_24_proposal_#joint13[2]
-  #riemannian_hmc!_24_proposal_factor = #riemannian_hmc!_24_proposal_#joint16[1]
-  #riemannian_hmc!_24_proposal_#joint16 = kernel(#riemannian_hmc!_24_proposal_metric)
+  proposal_logdensity = proposal_#joint12[1]
+  proposal_#joint12 = value_and_gradient(proposal_position, control)
+  proposal_gradient = proposal_#joint12[2]
+  proposal_metric = proposal_#joint13[1]
+  proposal_#joint13 = metric_and_jacobian(proposal_position, control)
+  proposal_metric_jacobian = proposal_#joint13[2]
+  proposal_factor = proposal_#joint16[1]
+  proposal_#joint16 = kernel(proposal_metric)
       where kernel(metric) returns (factor, precision, log_volume):
         lower = rk_cholesky_lower(metric)
         inverse_factor = lower \ diagm(one.(diag(metric)))
         factor = oftype.(metric, lower)
         precision = oftype.(metric, transpose(inverse_factor) * inverse_factor)
         log_volume = oftype(metric[1, 1], sum(log.(diag(lower))))
-  #riemannian_hmc!_24_proposal_precision = #riemannian_hmc!_24_proposal_#joint16[2]
-  #riemannian_hmc!_24_proposal_log_volume = #riemannian_hmc!_24_proposal_#joint16[3]
-  #riemannian_hmc!_24_proposal_velocity = #riemannian_hmc!_24_proposal_precision * #riemannian_hmc!_24_proposal_momentum
-  #riemannian_hmc!_24_proposal_energy = -#riemannian_hmc!_24_proposal_logdensity + #riemannian_hmc!_24_proposal_log_volume + dot(#riemannian_hmc!_24_proposal_momentum, #riemannian_hmc!_24_proposal_velocity) / 2
-  #riemannian_hmc!_24_proposal_dH_dq = kernel(#riemannian_hmc!_24_proposal_gradient, #riemannian_hmc!_24_proposal_precision, #riemannian_hmc!_24_proposal_velocity, #riemannian_hmc!_24_proposal_metric_jacobian)
+  proposal_precision = proposal_#joint16[2]
+  proposal_log_volume = proposal_#joint16[3]
+  proposal_velocity = proposal_precision * proposal_momentum
+  proposal_energy = -proposal_logdensity + proposal_log_volume + dot(proposal_momentum, proposal_velocity) / 2
+  proposal_dH_dq = kernel(proposal_gradient, proposal_precision, proposal_velocity, proposal_metric_jacobian)
       where kernel(gradient, precision, velocity, metric_jacobian) returns derivative:
         derivatives = reshape(metric_jacobian, length(velocity) ^ 2, length(velocity))
         vvT = velocity * transpose(velocity)
@@ -155,22 +146,20 @@ program
   compute velocity = precision * momentum
   compute energy = -logdensity + log_volume + dot(momentum, velocity) / 2
   copy in parallel:
-      #riemannian_hmc!_24_z0_position = position
-      #riemannian_hmc!_24_z0_momentum = momentum
-      #riemannian_hmc!_24_z0_logdensity = logdensity
-      #riemannian_hmc!_24_z0_gradient = gradient
-      #riemannian_hmc!_24_z0_energy = energy
-  update #riemannian_hmc!_24_accepted = false
-  update #riemannian_hmc!_24_reversible = false
-  update #riemannian_hmc!_24_reverse_converged = false
-  update #riemannian_hmc!_24_log_acceptance = oftype(step_size, -Inf)
-  update #riemannian_hmc!_24_reverse_error = oftype(step_size, Inf)
-  update #riemannian_hmc!_24_holds = isfinite(#riemannian_hmc!_24_z0_energy)
-  if #riemannian_hmc!_24_holds
-    merged: position, logdensity, gradient, momentum, #riemannian_hmc!_24_accepted,
-        #riemannian_hmc!_24_reversible, #riemannian_hmc!_24_reverse_converged,
-        #riemannian_hmc!_24_log_acceptance, #riemannian_hmc!_24_reverse_error,
-        #riemannian_hmc!_24_forward_converged
+      z0_position = position
+      z0_momentum = momentum
+      z0_logdensity = logdensity
+      z0_gradient = gradient
+      z0_energy = energy
+  update accepted = false
+  update reversible = false
+  update reverse_converged = false
+  update log_acceptance = oftype(step_size, -Inf)
+  update reverse_error = oftype(step_size, Inf)
+  update holds = isfinite(z0_energy)
+  if holds
+    merged: position, logdensity, gradient, momentum, accepted, reversible, reverse_converged,
+        log_acceptance, reverse_error, forward_converged
     then:
       set #integrate!_46_returned = false
       copy #integrate!_46_count = n_steps
@@ -411,10 +400,8 @@ program
               set #integrate!_46_more = false
         else: (nothing)
       if #integrate!_46_more
-        merged: position, logdensity, gradient, momentum, #riemannian_hmc!_24_accepted,
-            #riemannian_hmc!_24_reversible, #riemannian_hmc!_24_reverse_converged,
-            #riemannian_hmc!_24_log_acceptance, #riemannian_hmc!_24_reverse_error,
-            #riemannian_hmc!_24_forward_converged
+        merged: position, logdensity, gradient, momentum, accepted, reversible, reverse_converged,
+            log_acceptance, reverse_error, forward_converged
         then:
           while #integrate!_46_more
             carried: position, logdensity, gradient, #joint13, #joint16, precision, velocity,
@@ -639,20 +626,19 @@ program
             else:
               set #integrate!_46_result = true
               copy #riemannian_hmc!_24_value = #integrate!_46_result
-          copy #riemannian_hmc!_24_holds = #riemannian_hmc!_24_value
-          copy #riemannian_hmc!_24_forward_converged = #riemannian_hmc!_24_holds
-          if #riemannian_hmc!_24_forward_converged
-            merged: position, logdensity, gradient, momentum, #riemannian_hmc!_24_accepted,
-                #riemannian_hmc!_24_reversible, #riemannian_hmc!_24_reverse_converged,
-                #riemannian_hmc!_24_log_acceptance, #riemannian_hmc!_24_reverse_error
+          copy holds = #riemannian_hmc!_24_value
+          copy forward_converged = holds
+          if forward_converged
+            merged: position, logdensity, gradient, momentum, accepted, reversible,
+                reverse_converged, log_acceptance, reverse_error
             then:
               copy in parallel:
-                  #riemannian_hmc!_24_proposal_position = position
-                  #riemannian_hmc!_24_proposal_momentum = momentum
-                  #riemannian_hmc!_24_proposal_logdensity = logdensity
-                  #riemannian_hmc!_24_proposal_gradient = gradient
-                  #riemannian_hmc!_24_proposal_precision = precision
-                  #riemannian_hmc!_24_proposal_#joint16 = #joint16
+                  proposal_position = position
+                  proposal_momentum = momentum
+                  proposal_logdensity = logdensity
+                  proposal_gradient = gradient
+                  proposal_precision = precision
+                  proposal_#joint16 = #joint16
               update momentum = (.-)(momentum)
               set #integrate!_88_returned = false
               copy #integrate!_88_count = n_steps
@@ -880,43 +866,43 @@ program
                 then: (nothing)
                 else:
                   set #integrate!_88_result = true
-              copy #riemannian_hmc!_24_reverse_converged = #integrate!_88_result
-              if #riemannian_hmc!_24_reverse_converged
-                merged: #riemannian_hmc!_24_reversible, #riemannian_hmc!_24_reverse_error
+              copy reverse_converged = #integrate!_88_result
+              if reverse_converged
+                merged: reversible, reverse_error
                 then:
-                  update #riemannian_hmc!_24_reverse_error = max(maximum(abs.(position .- #riemannian_hmc!_24_z0_position)), maximum(abs.(momentum .+ #riemannian_hmc!_24_z0_momentum)))
-                  update #riemannian_hmc!_24_reversible = #riemannian_hmc!_24_reverse_error <= reverse_tolerance
+                  update reverse_error = max(maximum(abs.(position .- z0_position)), maximum(abs.(momentum .+ z0_momentum)))
+                  update reversible = reverse_error <= reverse_tolerance
                 else: (nothing)
-              if #riemannian_hmc!_24_reversible
-                merged: #riemannian_hmc!_24_accepted, #riemannian_hmc!_24_log_acceptance
+              if reversible
+                merged: accepted, log_acceptance
                 then:
-                  compute #riemannian_hmc!_24_proposal_log_volume = #riemannian_hmc!_24_proposal_#joint16[3]
-                  compute #riemannian_hmc!_24_proposal_velocity = #riemannian_hmc!_24_proposal_precision * #riemannian_hmc!_24_proposal_momentum
-                  compute #riemannian_hmc!_24_proposal_energy = -#riemannian_hmc!_24_proposal_logdensity + #riemannian_hmc!_24_proposal_log_volume + dot(#riemannian_hmc!_24_proposal_momentum, #riemannian_hmc!_24_proposal_velocity) / 2
-                  update #riemannian_hmc!_24_energy_change = #riemannian_hmc!_24_z0_energy - #riemannian_hmc!_24_proposal_energy
-                  update #riemannian_hmc!_24_log_acceptance = ifelse(isfinite(#riemannian_hmc!_24_energy_change), min(zero(#riemannian_hmc!_24_energy_change), #riemannian_hmc!_24_energy_change), oftype(#riemannian_hmc!_24_energy_change, -Inf))
-                  update #riemannian_hmc!_24_accepted = log(uniform) < #riemannian_hmc!_24_log_acceptance
+                  compute proposal_log_volume = proposal_#joint16[3]
+                  compute proposal_velocity = proposal_precision * proposal_momentum
+                  compute proposal_energy = -proposal_logdensity + proposal_log_volume + dot(proposal_momentum, proposal_velocity) / 2
+                  update energy_change = z0_energy - proposal_energy
+                  update log_acceptance = ifelse(isfinite(energy_change), min(zero(energy_change), energy_change), oftype(energy_change, -Inf))
+                  update accepted = log(uniform) < log_acceptance
                 else: (nothing)
-              if #riemannian_hmc!_24_accepted
+              if accepted
                 merged: position, logdensity, gradient, momentum
                 then:
                   copy in parallel:
-                      position = #riemannian_hmc!_24_proposal_position
-                      momentum = #riemannian_hmc!_24_proposal_momentum
-                      logdensity = #riemannian_hmc!_24_proposal_logdensity
-                      gradient = #riemannian_hmc!_24_proposal_gradient
+                      position = proposal_position
+                      momentum = proposal_momentum
+                      logdensity = proposal_logdensity
+                      gradient = proposal_gradient
                 else:
                   copy in parallel:
-                      position = #riemannian_hmc!_24_z0_position
-                      momentum = #riemannian_hmc!_24_z0_momentum
-                      logdensity = #riemannian_hmc!_24_z0_logdensity
-                      gradient = #riemannian_hmc!_24_z0_gradient
+                      position = z0_position
+                      momentum = z0_momentum
+                      logdensity = z0_logdensity
+                      gradient = z0_gradient
             else:
               copy in parallel:
-                  position = #riemannian_hmc!_24_z0_position
-                  momentum = #riemannian_hmc!_24_z0_momentum
-                  logdensity = #riemannian_hmc!_24_z0_logdensity
-                  gradient = #riemannian_hmc!_24_z0_gradient
+                  position = z0_position
+                  momentum = z0_momentum
+                  logdensity = z0_logdensity
+                  gradient = z0_gradient
         else:
           if #integrate!_46_returned
             merged: #riemannian_hmc!_24_value
@@ -925,19 +911,18 @@ program
             else:
               set #integrate!_46_result = true
               copy #riemannian_hmc!_24_value = #integrate!_46_result
-          copy #riemannian_hmc!_24_holds = #riemannian_hmc!_24_value
-          copy #riemannian_hmc!_24_forward_converged = #riemannian_hmc!_24_holds
-          if #riemannian_hmc!_24_forward_converged
-            merged: position, logdensity, gradient, momentum, #riemannian_hmc!_24_accepted,
-                #riemannian_hmc!_24_reversible, #riemannian_hmc!_24_reverse_converged,
-                #riemannian_hmc!_24_log_acceptance, #riemannian_hmc!_24_reverse_error
+          copy holds = #riemannian_hmc!_24_value
+          copy forward_converged = holds
+          if forward_converged
+            merged: position, logdensity, gradient, momentum, accepted, reversible,
+                reverse_converged, log_acceptance, reverse_error
             then:
               copy in parallel:
-                  #riemannian_hmc!_24_proposal_position = position
-                  #riemannian_hmc!_24_proposal_momentum = momentum
-                  #riemannian_hmc!_24_proposal_logdensity = logdensity
-                  #riemannian_hmc!_24_proposal_gradient = gradient
-                  #riemannian_hmc!_24_proposal_energy = energy
+                  proposal_position = position
+                  proposal_momentum = momentum
+                  proposal_logdensity = logdensity
+                  proposal_gradient = gradient
+                  proposal_energy = energy
               update momentum = (.-)(momentum)
               set #integrate!_88_returned = false
               copy #integrate!_88_count = n_steps
@@ -1165,44 +1150,44 @@ program
                 then: (nothing)
                 else:
                   set #integrate!_88_result = true
-              copy #riemannian_hmc!_24_reverse_converged = #integrate!_88_result
-              if #riemannian_hmc!_24_reverse_converged
-                merged: #riemannian_hmc!_24_reversible, #riemannian_hmc!_24_reverse_error
+              copy reverse_converged = #integrate!_88_result
+              if reverse_converged
+                merged: reversible, reverse_error
                 then:
-                  update #riemannian_hmc!_24_reverse_error = max(maximum(abs.(position .- #riemannian_hmc!_24_z0_position)), maximum(abs.(momentum .+ #riemannian_hmc!_24_z0_momentum)))
-                  update #riemannian_hmc!_24_reversible = #riemannian_hmc!_24_reverse_error <= reverse_tolerance
+                  update reverse_error = max(maximum(abs.(position .- z0_position)), maximum(abs.(momentum .+ z0_momentum)))
+                  update reversible = reverse_error <= reverse_tolerance
                 else: (nothing)
-              if #riemannian_hmc!_24_reversible
-                merged: #riemannian_hmc!_24_accepted, #riemannian_hmc!_24_log_acceptance
+              if reversible
+                merged: accepted, log_acceptance
                 then:
-                  update #riemannian_hmc!_24_energy_change = #riemannian_hmc!_24_z0_energy - #riemannian_hmc!_24_proposal_energy
-                  update #riemannian_hmc!_24_log_acceptance = ifelse(isfinite(#riemannian_hmc!_24_energy_change), min(zero(#riemannian_hmc!_24_energy_change), #riemannian_hmc!_24_energy_change), oftype(#riemannian_hmc!_24_energy_change, -Inf))
-                  update #riemannian_hmc!_24_accepted = log(uniform) < #riemannian_hmc!_24_log_acceptance
+                  update energy_change = z0_energy - proposal_energy
+                  update log_acceptance = ifelse(isfinite(energy_change), min(zero(energy_change), energy_change), oftype(energy_change, -Inf))
+                  update accepted = log(uniform) < log_acceptance
                 else: (nothing)
-              if #riemannian_hmc!_24_accepted
+              if accepted
                 merged: position, logdensity, gradient, momentum
                 then:
                   copy in parallel:
-                      position = #riemannian_hmc!_24_proposal_position
-                      momentum = #riemannian_hmc!_24_proposal_momentum
-                      logdensity = #riemannian_hmc!_24_proposal_logdensity
-                      gradient = #riemannian_hmc!_24_proposal_gradient
+                      position = proposal_position
+                      momentum = proposal_momentum
+                      logdensity = proposal_logdensity
+                      gradient = proposal_gradient
                 else:
                   copy in parallel:
-                      position = #riemannian_hmc!_24_z0_position
-                      momentum = #riemannian_hmc!_24_z0_momentum
-                      logdensity = #riemannian_hmc!_24_z0_logdensity
-                      gradient = #riemannian_hmc!_24_z0_gradient
+                      position = z0_position
+                      momentum = z0_momentum
+                      logdensity = z0_logdensity
+                      gradient = z0_gradient
             else:
               copy in parallel:
-                  position = #riemannian_hmc!_24_z0_position
-                  momentum = #riemannian_hmc!_24_z0_momentum
-                  logdensity = #riemannian_hmc!_24_z0_logdensity
-                  gradient = #riemannian_hmc!_24_z0_gradient
+                  position = z0_position
+                  momentum = z0_momentum
+                  logdensity = z0_logdensity
+                  gradient = z0_gradient
     else:
-      copy #riemannian_hmc!_24_forward_converged = #riemannian_hmc!_24_holds
+      copy forward_converged = holds
       copy in parallel:
-          position = #riemannian_hmc!_24_z0_position
-          momentum = #riemannian_hmc!_24_z0_momentum
-          logdensity = #riemannian_hmc!_24_z0_logdensity
-          gradient = #riemannian_hmc!_24_z0_gradient
+          position = z0_position
+          momentum = z0_momentum
+          logdensity = z0_logdensity
+          gradient = z0_gradient

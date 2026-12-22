@@ -222,10 +222,9 @@ scheduled program of `step` begins
 scheduled program: 25 instructions
   inputs: position, momentum, uniform, step_size, n_steps, inverse_mass, control, logdensity,
       gradient
-  outputs: position, logdensity, gradient, #hmc!_13_accepted, #hmc!_13_log_acceptance,
-      #hmc!_13_energy_error
+  outputs: position, logdensity, gradient, accepted, log_acceptance, energy_error
   call sites: velocity 4, energy 2, momentum 4, position 2, value_and_gradient() 2, gradient 2,
-      logdensity 1, #hmc!_13_energy_error 2, #hmc!_13_log_acceptance 1, #hmc!_13_accepted 1
+      logdensity 1, energy_error 2, log_acceptance 1, accepted 1
 ```
 
 and its leapfrog loop reads
@@ -233,7 +232,7 @@ and its leapfrog loop reads
 ```text
   repeat n_steps times, the first one apart
     carried: position, momentum, gradient, #joint10
-    merged: position, logdensity, gradient, #hmc!_13_energy_error
+    merged: position, logdensity, gradient, energy_error
     first:  # trip 1, when n_steps > 0
       update momentum = momentum .+ (step_size / 2) .* gradient
       compute velocity = inverse_mass .* momentum
@@ -248,8 +247,15 @@ so does each instruction inside it. `call sites` lists every kernel with the
 number of places that call it: `value_and_gradient() 2` is the target, called
 in the first trip of the loop and in the later trips. A kernel with a name of
 its own is written `name()`, and an equation appears under the quantity it
-computes. A name that starts with `#` was made by the compiler. A scheduled
-program that is much larger than its method shows in these lines.
+computes. A scheduled program that is much larger than its method shows in
+these lines.
+
+A local of an update method is printed under its name in the source of that
+method: `accepted` of `hmc!` above, and `z0_energy` for its `z0.energy`. In
+the graph it is `#hmc!_13_accepted`. Where two quantities would read alike, as
+the locals of a method that is called twice do, each keeps its name in the
+graph, and `graph_names=true` prints every quantity under that name. A name
+that starts with `#`, such as `#joint10`, was made by the compiler.
 
 `compute x = ...` evaluates the equation of `x`, `update x = ...` gives `x` a
 new value from a kernel, `copy` copies, and `set` gives a literal value. The

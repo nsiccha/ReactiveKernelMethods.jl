@@ -1,11 +1,42 @@
 # The printed form of a method and of a scheduled program: the quantities with
 # their equations, then the instructions as an indented tree.
 #
-# The text is the same in every session. Names are printed as they are stored,
-# so a name the compiler made keeps its leading `#`. Nothing is shortened. An
+# The text is the same in every session, and no instruction is left out. An
 # instruction or a kernel of a type this file does not know is an error.
 
 const _TEXT_WIDTH = 100
+
+# --- names -----------------------------------------------------------------------
+
+# The name each quantity is printed under, where that is not its name in the
+# graph. The compiler names a local of an update method itself: `z0.energy` of
+# `hmc!` is `#hmc!_13_z0_energy` in the graph. The text has the name the
+# emitters write for it, `z0_energy` (`_local_name`). Where two quantities
+# would then read alike, each keeps its name in the graph, and with
+# `graph_names` every quantity does.
+function _printed_names(graphs...; graph_names::Bool=false)
+    names = Dict{Symbol,Symbol}()
+    graph_names && return names
+    quantities = unique!(reduce(vcat, map(_graph_names, graphs); init=Symbol[]))
+    shared = Dict{Symbol,Int}()
+    for name in quantities
+        short = _local_name(name)
+        shared[short] = get(shared, short, 0) + 1
+    end
+    for name in quantities
+        short = _local_name(name)
+        short !== name && shared[short] == 1 && (names[name] = short)
+    end
+    names
+end
+_printed(names::Dict{Symbol,Symbol}, name::Symbol) = get(names, name, name)
+_printed(names::Dict{Symbol,Symbol}, list::Vector{Symbol}) = Symbol[get(names, n, n) for n in list]
+_printed(names::Dict{Symbol,Symbol}, call::_StepCall) =
+    _StepCall(_printed(names, call.outputs), call.kernel, _printed(names, call.inputs))
+# The names of a scheduled program: those of the graph it runs on, which has the
+# cache flags, and of the graph its method declares.
+_program_names(program; graph_names::Bool=false) =
+    _printed_names(_program_graph(program), _program_method_graph(program); graph_names)
 
 _names_text(names) = length(names) == 1 ? String(only(names)) : "(" * join(names, ", ") * ")"
 
@@ -265,13 +296,15 @@ _value_text(@nospecialize(value)) = value isa Union{Number,AbstractString,Abstra
     repr(value) : _expr_text(_text_object(value))
 
 # The stored quantities by name, then every other quantity with its equation.
-function _quantity_lines!(lines, graph)
-    names = _graph_names(graph)
+function _quantity_lines!(lines, graph, names)
+    quantities = _graph_names(graph)
     push!(lines, "quantities")
-    _list_lines!(lines, "  ", "stored:", Symbol[n for n in names if isnothing(_graph_equation(graph, n))])
-    for name in names
+    _list_lines!(lines, "  ", "stored:",
+        _printed(names, Symbol[n for n in quantities if isnothing(_graph_equation(graph, n))]))
+    for name in quantities
         equation = _graph_equation(graph, name)
         isnothing(equation) && continue
+        equation = _printed(names, equation)
         text = _call_lines(equation.outputs, equation.kernel, equation.inputs)
         push!(lines, "  " * first(text))
         for more in Iterators.drop(text, 1)
@@ -279,19 +312,19 @@ function _quantity_lines!(lines, graph)
         end
     end
     for (field, second) in _graph_seconds(graph)
-        push!(lines, string("  second producer of ", field, ": ", second))
+        push!(lines, string("  second producer of ", _printed(names, field), ": ", _printed(names, second)))
     end
     examples = _graph_examples(graph)
     isempty(examples) || _list_lines!(lines, "  ", "example values the method supplies:",
-        String[string(name, " = ", _value_text(value)) for (name, value) in examples])
+        String[string(_printed(names, name), " = ", _value_text(value)) for (name, value) in examples])
     lines
 end
 
 # --- scheduled programs -------------------------------------------------------------
 
-function _control_header(@nospecialize(step), kind)
-    guard, index = _step_guard(step), kind in (:repeat, :peel_repeat) ? _step_index(step) : nothing
-    counted = isnothing(index) ? "" : string(", ", index, " = 1, 2, ...")
+function _control_header(names, @nospecialize(step), kind)
+    guard, index = _printed(names, _step_guard(step)), kind in (:repeat, :peel_repeat) ? _step_index(step) : nothing
+    counted = isnothing(index) ? "" : string(", ", _printed(names, index), " = 1, 2, ...")
     kind === :if ? string("if ", guard) :
     kind === :while ? string("while ", guard) :
     kind === :repeat ? string("repeat ", guard, " times", counted) :
@@ -316,59 +349,61 @@ function _region_note(region, guard)
 end
 
 # The first line of a step: all of a step without regions, the header of one with.
-Base.@nospecializeinfer function _step_label(graph, @nospecialize(step))
+Base.@nospecializeinfer function _step_label(graph, names, @nospecialize(step))
     kind = _step_kind(step)
     if kind === :sequence
         return string("sequence of ", length(_step_steps(step)), " steps")
     elseif kind === :compute || kind === :call
-        call = _step_call(graph, step)
+        call = _printed(names, _step_call(graph, step))
         return string(kind === :compute ? "compute " : "update ", first(_call_lines(call.outputs, call.kernel, call.inputs)))
     elseif kind === :copy
         moved = _step_copy(step)
-        return string("copy ", _names_text(moved.destinations), " = ", _names_text(moved.sources))
+        return string("copy ", _names_text(_printed(names, moved.destinations)), " = ",
+            _names_text(_printed(names, moved.sources)))
     elseif kind === :set
         set = _step_set(step)
-        return string("set ", set.destination, " = ", _value_text(set.value))
+        return string("set ", _printed(names, set.destination), " = ", _value_text(set.value))
     elseif kind === :reserve
         reserve = _step_reserve(step)
+        destination = _printed(names, reserve.destination)
         return isnothing(reserve.like) ?
-            string("reserve ", reserve.destination, "  # the layout of its example value, and no value") :
-            string("reserve ", reserve.destination, " like ", reserve.like, "  # the layout, and no value")
+            string("reserve ", destination, "  # the layout of its example value, and no value") :
+            string("reserve ", destination, " like ", _printed(names, reserve.like), "  # the layout, and no value")
     elseif kind in (:if, :repeat, :peel_repeat, :while)
-        return _control_header(step, kind)
+        return _control_header(names, step, kind)
     end
     throw(ArgumentError("the printed form has no rule for a step of kind $kind"))
 end
 
-Base.@nospecializeinfer function _step_lines!(lines, graph, @nospecialize(step), depth)
+Base.@nospecializeinfer function _step_lines!(lines, graph, names, @nospecialize(step), depth)
     kind = _step_kind(step)
     pad = "  "^depth
     if kind === :sequence
-        foreach(s -> _step_lines!(lines, graph, s, depth), _step_steps(step))
+        foreach(s -> _step_lines!(lines, graph, names, s, depth), _step_steps(step))
     elseif kind === :compute || kind === :call
-        call = _step_call(graph, step)
+        call = _printed(names, _step_call(graph, step))
         _statement_lines!(lines, pad, kind === :compute ? "compute" : "update",
             _call_lines(call.outputs, call.kernel, call.inputs))
     elseif kind in (:if, :repeat, :peel_repeat, :while)
-        push!(lines, pad * _control_header(step, kind))
+        push!(lines, pad * _control_header(names, step, kind))
         carried, merged = _step_carried(step), _step_merged(step)
-        isempty(carried) || _list_lines!(lines, pad * "  ", "carried:", carried)
-        isempty(merged) || _list_lines!(lines, pad * "  ", "merged:", merged)
+        isempty(carried) || _list_lines!(lines, pad * "  ", "carried:", _printed(names, carried))
+        isempty(merged) || _list_lines!(lines, pad * "  ", "merged:", _printed(names, merged))
         for (region, body) in _step_regions(step)
             head = string(pad, "  ", _region_label(region), ":")
-            note = _region_note(region, _step_guard(step))
+            note = _region_note(region, _printed(names, _step_guard(step)))
             if isempty(_step_steps(body))
                 push!(lines, head * " (nothing)" * note)
             else
                 push!(lines, head * note)
-                _step_lines!(lines, graph, body, depth + 2)
+                _step_lines!(lines, graph, names, body, depth + 2)
             end
         end
     elseif kind === :copy
         moved = _step_copy(step)
-        _copy_lines!(lines, pad, "copy", moved.destinations, moved.sources)
+        _copy_lines!(lines, pad, "copy", _printed(names, moved.destinations), _printed(names, moved.sources))
     else
-        push!(lines, pad * _step_label(graph, step))
+        push!(lines, pad * _step_label(graph, names, step))
     end
     lines
 end
@@ -388,19 +423,19 @@ end
 # is one instruction, each instruction in its regions is one, and a sequence is
 # none. Every call is also counted under its kernel in `sites`, and a kernel is
 # added to `order` where the program first calls it.
-Base.@nospecializeinfer function _count_steps!(sites, order, graph, @nospecialize(step))
+Base.@nospecializeinfer function _count_steps!(sites, order, graph, names, @nospecialize(step))
     kind = _step_kind(step)
     if kind === :sequence
-        return sum(s -> _count_steps!(sites, order, graph, s), _step_steps(step); init=0)
+        return sum(s -> _count_steps!(sites, order, graph, names, s), _step_steps(step); init=0)
     elseif kind === :compute || kind === :call
-        label = _site_label(_step_call(graph, step))
+        label = _site_label(_printed(names, _step_call(graph, step)))
         haskey(sites, label) || push!(order, label)
         sites[label] = get(sites, label, 0) + 1
         return 1
     elseif kind in (:copy, :set, :reserve)
         return 1
     elseif kind in (:if, :repeat, :peel_repeat, :while)
-        return 1 + sum(region -> _count_steps!(sites, order, graph, last(region)), _step_regions(step); init=0)
+        return 1 + sum(region -> _count_steps!(sites, order, graph, names, last(region)), _step_regions(step); init=0)
     end
     throw(ArgumentError("the printed form has no rule for counting a step of kind $kind"))
 end
@@ -408,9 +443,9 @@ end
 # How large a scheduled program is: the number of its instructions, and each
 # kernel it calls with the number of places that call it, in the order of the
 # first call of each.
-function _program_size(program)
+function _program_size(program, names=_program_names(program))
     sites, order = Dict{String,Int}(), String[]
-    instructions = _count_steps!(sites, order, _program_graph(program), _program_body(program))
+    instructions = _count_steps!(sites, order, _program_graph(program), names, _program_body(program))
     (; instructions, sites=Pair{String,Int}[label => sites[label] for label in order])
 end
 
@@ -424,81 +459,88 @@ Base.@nospecializeinfer function _method_size(@nospecialize(x))
     throw(ArgumentError("a method holds an instruction of type $(typeof(x)), which the printed form does not know"))
 end
 
-function _program_lines(program; quantities=true)
+function _program_lines(program; quantities=true, graph_names=false)
     graph = _program_graph(program)
+    names = _program_names(program; graph_names)
     flags = _program_flags(program)
-    counted = _program_size(program)
+    counted = _program_size(program, names)
     lines = String["scheduled program: " * _count_text(counted.instructions, "instruction")]
-    _list_lines!(lines, "  ", "inputs:", _program_inputs(program))
-    _list_lines!(lines, "  ", "outputs:", _program_outputs(program))
+    _list_lines!(lines, "  ", "inputs:", _printed(names, _program_inputs(program)))
+    _list_lines!(lines, "  ", "outputs:", _printed(names, _program_outputs(program)))
     isempty(flags) || _list_lines!(lines, "  ", "cache flags:",
-        String[string(flag, " (true while ", guarded, " is current)") for (flag, guarded) in flags])
+        String[string(_printed(names, flag), " (true while ", _printed(names, guarded), " is current)") for (flag, guarded) in flags])
     _list_lines!(lines, "  ", "call sites:", String[string(label, " ", n) for (label, n) in counted.sites])
     if quantities
         push!(lines, "")
-        _quantity_lines!(lines, _program_method_graph(program))
+        _quantity_lines!(lines, _program_method_graph(program), names)
     end
     push!(lines, "", "program")
     body = _program_body(program)
-    isempty(_step_steps(body)) ? push!(lines, "  (nothing)") : _step_lines!(lines, graph, body, 1)
+    isempty(_step_steps(body)) ? push!(lines, "  (nothing)") : _step_lines!(lines, graph, names, body, 1)
     lines
 end
 
 # --- methods -----------------------------------------------------------------------
 
-function _method_region!(lines, graph, pad, region, @nospecialize(body), depth, note="")
+function _method_region!(lines, names, pad, region, @nospecialize(body), depth, note="")
     head = string(pad, "  ", _region_label(region), ":")
     if body isa Sequence && isempty(body.instructions)
         push!(lines, head * " (nothing)" * note)
     else
         push!(lines, head * note)
-        _method_lines!(lines, graph, body, depth + 2)
+        _method_lines!(lines, names, body, depth + 2)
     end
     lines
 end
 
-Base.@nospecializeinfer function _method_lines!(lines, graph, @nospecialize(x), depth)
+Base.@nospecializeinfer function _method_lines!(lines, names, @nospecialize(x), depth)
     pad = "  "^depth
+    shown(name) = _printed(names, name)
+    listed(list) = _printed(names, _julia_names(list))
     if x isa Sequence
-        foreach(i -> _method_lines!(lines, graph, i, depth), x.instructions)
+        foreach(i -> _method_lines!(lines, names, i, depth), x.instructions)
     elseif x isa Materialize
-        push!(lines, string(pad, "materialize ", x.quantity, "  # compute it unless it is current"))
+        push!(lines, string(pad, "materialize ", shown(x.quantity), "  # compute it unless it is current"))
     elseif x isa Assign
-        push!(lines, string(pad, "copy ", x.destination, " = ", x.source))
+        push!(lines, string(pad, "copy ", shown(x.destination), " = ", shown(x.source)))
     elseif x isa Transition
-        _statement_lines!(lines, pad, "update", _call_lines(_julia_names(x.outputs), x.kernel, _julia_names(x.inputs)))
+        _statement_lines!(lines, pad, "update", _call_lines(listed(x.outputs), x.kernel, listed(x.inputs)))
     elseif x isa Publish
-        _copy_lines!(lines, pad, "copy", _julia_names(x.destinations), _julia_names(x.sources))
+        _copy_lines!(lines, pad, "copy", listed(x.destinations), listed(x.sources))
     elseif x isa CopyFields
-        _copy_lines!(lines, pad, "copy fields", _julia_names(x.destinations), _julia_names(x.sources),
+        _copy_lines!(lines, pad, "copy fields", listed(x.destinations), listed(x.sources),
             "  # a field with an equation is copied only if it is current")
     elseif x isa Supply
-        push!(lines, string(pad, "supply ", x.quantity, " = ", x.second, " unless ", x.quantity, " or ", x.joint, " is current"))
+        push!(lines, string(pad, "supply ", shown(x.quantity), " = ", shown(x.second), " unless ", shown(x.quantity),
+            " or ", shown(x.joint), " is current"))
     elseif x isa SetValue
-        push!(lines, string(pad, "set ", x.destination, " = ", _value_text(x.value)))
+        push!(lines, string(pad, "set ", shown(x.destination), " = ", _value_text(x.value)))
     elseif x isa Repeat
-        push!(lines, string(pad, "repeat ", x.count, " times", isnothing(x.index) ? "" : string(", ", x.index, " = 1, 2, ...")))
-        _method_region!(lines, graph, pad, :repeat, x.body, depth)
+        push!(lines, string(pad, "repeat ", shown(x.count), " times",
+            isnothing(x.index) ? "" : string(", ", shown(x.index), " = 1, 2, ...")))
+        _method_region!(lines, names, pad, :repeat, x.body, depth)
     elseif x isa While
-        push!(lines, string(pad, "while ", x.condition))
-        isnothing(x.test) || _method_region!(lines, graph, pad, :while_test, x.test, depth, _region_note(:while_test, x.condition))
-        _method_region!(lines, graph, pad, :while_body, x.body, depth)
+        push!(lines, string(pad, "while ", shown(x.condition)))
+        isnothing(x.test) ||
+            _method_region!(lines, names, pad, :while_test, x.test, depth, _region_note(:while_test, shown(x.condition)))
+        _method_region!(lines, names, pad, :while_body, x.body, depth)
     elseif x isa Choose
-        push!(lines, string(pad, "if ", x.condition))
-        _method_region!(lines, graph, pad, :if_true, x.yes, depth)
-        _method_region!(lines, graph, pad, :if_false, x.no, depth)
+        push!(lines, string(pad, "if ", shown(x.condition)))
+        _method_region!(lines, names, pad, :if_true, x.yes, depth)
+        _method_region!(lines, names, pad, :if_false, x.no, depth)
     else
         throw(ArgumentError("a method holds an instruction of type $(typeof(x)), which the printed form does not know"))
     end
     lines
 end
 
-function _method_lines(method::MethodSpec)
+function _method_lines(method::MethodSpec; graph_names=false)
+    names = _printed_names(method.graph; graph_names)
     lines = String["method: " * _count_text(_method_size(method.body), "instruction"), ""]
-    _quantity_lines!(lines, method.graph)
+    _quantity_lines!(lines, method.graph, names)
     push!(lines, "", "body")
     before = length(lines)
-    _method_lines!(lines, method.graph, method.body, 1)
+    _method_lines!(lines, names, method.body, 1)
     length(lines) == before && push!(lines, "  (nothing)")
     lines
 end
@@ -506,8 +548,8 @@ end
 # --- public ------------------------------------------------------------------------
 
 """
-    method_text(method::MethodSpec) -> String
-    method_text(transition::SamplerTransition) -> String
+    method_text(method::MethodSpec; graph_names=false) -> String
+    method_text(transition::SamplerTransition; graph_names=false) -> String
 
 The method as text: its quantities with their equations, then its body. The
 first line gives the number of instructions of the body, counted as
@@ -517,14 +559,15 @@ other quantity is computed from its equation when it is read and is not current.
 `update` and `copy` give quantities new values, after which every quantity that
 depends on them is no longer current. `materialize x` computes `x` unless it is
 current. The text is the same in every session, and nothing is left out.
+Quantities are named as [`program_text`](@ref) names them.
 
 `show(io, MIME"text/plain"(), method)` prints the same text.
 """
-method_text(method::MethodSpec) = join(_method_lines(method), '\n')
+method_text(method::MethodSpec; graph_names::Bool=false) = join(_method_lines(method; graph_names), '\n')
 
 """
-    program_text(program::ResolvedMethod; quantities=true) -> String
-    program_text(transition::SamplerTransition; quantities=true) -> String
+    program_text(program::ResolvedMethod; quantities=true, graph_names=false) -> String
+    program_text(transition::SamplerTransition; quantities=true, graph_names=false) -> String
 
 The scheduled program as text: what it is given and what it returns, the
 quantities with their equations, then every instruction in the order it runs.
@@ -551,17 +594,28 @@ one quantity at many places shows it there.
   `carried` lists what a loop writes and a later trip or the code after it
   reads. `merged` lists what some region writes and the code after it reads.
 
-A value that no instruction recomputes is reused as it is. A name that starts
-with `#` was made by the compiler. The text is the same in every session, and
-nothing is left out. `quantities=false` leaves out the list of equations, each
-of which also stands where it is computed.
+A value that no instruction recomputes is reused as it is. The text is the same
+in every session, and nothing is left out. `quantities=false` leaves out the
+list of equations, each of which also stands where it is computed.
+
+A local of an update method is printed under its name in the source of that
+method, with `_` for the `.` of a field: `z0.energy` of `hmc!` is
+`#hmc!_13_z0_energy` in the graph, and the text has `z0_energy`, as emitted
+code does. Where two quantities would then read alike, as the locals of a
+method that is called twice do, each keeps its name in the graph.
+`graph_names=true` prints every quantity under its name in the graph, which
+is the name [`resolve_method`](@ref) takes and a [`ProgramCheckError`](@ref)
+holds. A name that starts with `#` was made by the compiler.
 
 `show(io, MIME"text/plain"(), program)` prints the same text.
 """
-program_text(program::ResolvedMethod; quantities=true) = join(_program_lines(program; quantities), '\n')
+program_text(program::ResolvedMethod; quantities=true, graph_names::Bool=false) =
+    join(_program_lines(program; quantities, graph_names), '\n')
 
-method_text(transition::SamplerTransition) = method_text(getfield(transition, :method))
-program_text(transition::SamplerTransition; quantities=true) = program_text(getfield(transition, :program); quantities)
+method_text(transition::SamplerTransition; graph_names::Bool=false) =
+    method_text(getfield(transition, :method); graph_names)
+program_text(transition::SamplerTransition; quantities=true, graph_names::Bool=false) =
+    program_text(getfield(transition, :program); quantities, graph_names)
 
 Base.show(io::IO, ::MIME"text/plain", method::MethodSpec) = print(io, method_text(method))
 Base.show(io::IO, ::MIME"text/plain", program::ResolvedMethod) = print(io, program_text(program))

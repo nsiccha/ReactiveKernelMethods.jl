@@ -40,6 +40,18 @@ include("program_form_fixture.jl")
         @test occursin("at program[7].then[1], `copy (x, spare) = (double, x)`: copies `double`", text)
     end
 
+    @testset "a fault names a quantity as the printed form does" begin
+        # As the compiler names the local `total` of an update method `step!`.
+        total = Symbol("#step!_3_total")
+        graph = MethodGraph([Quantity(:x), Quantity(total), Quantity(:double, (total,), program_form_kernel(:twice, x -> 2x))])
+        broken = R.ResolvedMethod(graph, (:x,), (:double,), R.ResolvedSequence(R.ResolvedCompute(:double)))
+        @test occursin("compute double = twice(total)", program_text(broken))
+        p = problem(broken, :read_unavailable)
+        @test p.quantity === total
+        @test p.instruction == "compute double = twice(total)"
+        @test occursin("reads `total`, which is not available", p.message)
+    end
+
     @testset "two instructions are swapped" begin
         # The loop adds to `total` before `set total = 0` has run.
         broken = program_form_fixture(order=(:reserve, :repeat, :start, :double, :peel, :while, :if))

@@ -17,9 +17,11 @@ const _CheckProblem = NamedTuple{(:rule, :quantity, :at, :instruction, :message)
 
 What [`check_program`](@ref) raises. `problems` holds one entry for each fault:
 `(; rule, quantity, at, instruction, message)`, where `rule` names the check,
-`quantity` the quantity at fault, `at` the place of the instruction such as
-`program[4].then[2]` (the second instruction of the `then` region of the
-fourth instruction), and `instruction` its printed form.
+`quantity` the quantity at fault under its name in the graph, `at` the place
+of the instruction such as `program[4].then[2]` (the second instruction of the
+`then` region of the fourth instruction), and `instruction` its printed form.
+`message` and `instruction` name every quantity as [`program_text`](@ref)
+prints it.
 """
 struct ProgramCheckError <: Exception
     problems::Vector{_CheckProblem}
@@ -50,6 +52,7 @@ _case_key(c::_CheckCase) = (c.known, c.current)
 
 struct _Check
     graph::MethodGraph
+    names::Dict{Symbol,Symbol}       # name in the graph => printed name, where they differ
     flags::Dict{Symbol,Symbol}       # cache flag => the quantity it guards
     flag_of::Dict{Symbol,Symbol}     # quantity => its cache flag
     readonly::Set{Symbol}
@@ -67,7 +70,7 @@ Base.@nospecializeinfer function _problem!(check, rule, quantity, at, @nospecial
     push!(check.reported, key)
     # The label of a step that is itself at fault can fail; the place still names it.
     instruction = isnothing(step) ? "" : try
-        first(split(_step_label(check.graph, step), "  #"))
+        first(split(_step_label(check.graph, check.names, step), "  #"))
     catch err
         err isa Union{KeyError,ArgumentError,BoundsError} || rethrow()
         string(_step_kind(step))
@@ -75,6 +78,9 @@ Base.@nospecializeinfer function _problem!(check, rule, quantity, at, @nospecial
     push!(check.problems, (; rule, quantity, at, instruction=String(instruction), message))
     nothing
 end
+
+# A quantity as the printed form names it, for the text of a fault.
+_said(check, name::Symbol) = _printed(check.names, name)
 
 # A path fixes the value of a Boolean only if some branch can come to test it.
 _know!(check, c::_CheckCase, name, value::Bool) = (name in check.tested && (c.known[name] = value); nothing)
@@ -132,7 +138,7 @@ Base.@nospecializeinfer function _read!(check, c::_CheckCase, name, at, @nospeci
     state = name in c.held ? "it is stale there, because a quantity it depends on changed after it was computed or assigned" :
         name in c.reserved ? "it has only a reserved layout there, and no value" : "it has no value there"
     _problem!(check, rule, name, at, step,
-        string(verb, " `", name, "`, which is not available on every path to this instruction: on one, ", state))
+        string(verb, " `", _said(check, name), "`, which is not available on every path to this instruction: on one, ", state))
     # One report for this path. What follows is checked as if the value were there.
     push!(c.current, name)
     push!(c.held, name)
@@ -221,10 +227,10 @@ Base.@nospecializeinfer function _check_names!(check, @nospecialize(step), at)
     graph = check.graph
     kind = _step_kind(step)
     known(name, role) = _graph_has(graph, name) ||
-        (_problem!(check, :unknown_quantity, name, at, step, "$role `$name`, which the graph does not have"); false)
+        (_problem!(check, :unknown_quantity, name, at, step, "$role `$(_said(check, name))`, which the graph does not have"); false)
     function written(name)
         name in check.readonly && _problem!(check, :writes_readonly, name, at, step,
-            "writes `$name`, an input declared read-only")
+            "writes `$(_said(check, name))`, an input declared read-only")
     end
     if kind === :sequence
         for (i, s) in enumerate(_step_steps(step))
@@ -234,7 +240,7 @@ Base.@nospecializeinfer function _check_names!(check, @nospecialize(step), at)
         name = only(_step_call(graph, step).outputs)
         if known(name, "computes")
             isnothing(_graph_equation(graph, name)) && _problem!(check, :no_equation, name, at, step,
-                "computes `$name`, a stored quantity, which has no equation")
+                "computes `$(_said(check, name))`, a stored quantity, which has no equation")
             written(name)
         end
     elseif kind === :call
@@ -275,11 +281,11 @@ Base.@nospecializeinfer function _check_names!(check, @nospecialize(step), at)
         isnothing(index) || push!(writes, index)
         for name in _step_carried(step)
             known(name, "carries") && name ∉ writes && _problem!(check, :carried_not_written, name, at, step,
-                "carries `$name`, which nothing in the loop writes")
+                "carries `$(_said(check, name))`, which nothing in the loop writes")
         end
         for name in _step_merged(step)
             known(name, "merges") && name ∉ writes && _problem!(check, :merged_not_written, name, at, step,
-                "merges `$name`, which none of its regions writes")
+                "merges `$(_said(check, name))`, which none of its regions writes")
         end
     else
         throw(ArgumentError("the checker has no rule for a step of kind $kind"))
@@ -308,7 +314,7 @@ Base.@nospecializeinfer function _flow!(check, cases::Vector{_CheckCase}, @nospe
                 # `read!` computes only what is not current. Computing it again
                 # replaces a value that was assigned, or runs the kernel for nothing.
                 check.strict && name in c.current && _problem!(check, :computes_current, name, at, step,
-                    "computes `$name` from its equation on a path where it is already current: an assigned value would be replaced, and otherwise the kernel runs for nothing")
+                    "computes `$(_said(check, name))` from its equation on a path where it is already current: an assigned value would be replaced, and otherwise the kernel runs for nothing")
                 push!(c.current, name)
                 push!(c.held, name)
                 delete!(c.reserved, name)
@@ -356,7 +362,7 @@ Base.@nospecializeinfer function _flow!(check, cases::Vector{_CheckCase}, @nospe
             isnothing(reserve.like) ||
                 _read!(check, c, reserve.like, at, step, :like_unavailable, "takes its layout from")
             reserve.destination in c.current && _problem!(check, :reserve_overwrites, reserve.destination, at, step,
-                "reserves `$(reserve.destination)`, which holds a current value on a path to this instruction; emitted code would replace it with an empty one")
+                "reserves `$(_said(check, reserve.destination))`, which holds a current value on a path to this instruction; emitted code would replace it with an empty one")
             # Emitted code assigns an empty value here, so no value is left.
             delete!(c.current, reserve.destination)
             delete!(c.held, reserve.destination)
@@ -373,7 +379,7 @@ Base.@nospecializeinfer function _flow!(check, cases::Vector{_CheckCase}, @nospe
             value = get(c.known, guard, nothing)
             guarded = get(check.flags, guard, nothing)
             value === true && !isnothing(guarded) && guarded ∉ c.current && _problem!(check, :flag_without_value, guarded, at, step,
-                "tests the cache flag `$guard`, which is true on a path where `$guarded` is not current")
+                "tests the cache flag `$(_said(check, guard))`, which is true on a path where `$(_said(check, guarded))` is not current")
             if value !== false
                 arm = copy(c)
                 arm.known[guard] = true
@@ -434,22 +440,22 @@ function _program_problems(program; readonly=(), limit::Integer=4096, strict::Bo
     graph = _program_graph(program)
     flags = Dict{Symbol,Symbol}(_program_flags(program))
     body = _program_body(program)
-    check = _Check(graph, flags, Dict{Symbol,Symbol}(guarded => flag for (flag, guarded) in flags),
+    check = _Check(graph, _program_names(program), flags, Dict{Symbol,Symbol}(guarded => flag for (flag, guarded) in flags),
         Set{Symbol}(readonly), _tested_names(body), _CheckProblem[],
         Set{Tuple{Symbol,Union{Nothing,Symbol},String}}(), Dict{Symbol,Vector{Symbol}}(), Int(limit), strict)
     inputs, outputs = _program_inputs(program), _program_outputs(program)
     for (names, role) in ((inputs, "input"), (outputs, "output"), (collect(check.readonly), "read-only input"))
         for name in names
             _graph_has(graph, name) || _problem!(check, :unknown_quantity, name, "program", nothing,
-                "the $role `$name` is not a quantity of the graph")
+                "the $role `$(_said(check, name))` is not a quantity of the graph")
             haskey(flags, name) && _problem!(check, :flag_is_public, name, "program", nothing,
-                "the $role `$name` is a cache flag, which only the program itself reads and writes")
+                "the $role `$(_said(check, name))` is a cache flag, which only the program itself reads and writes")
         end
     end
     allunique(inputs) || _problem!(check, :malformed, nothing, "program", nothing, "an input is named twice")
     for name in check.readonly
         name in inputs || _problem!(check, :readonly_not_input, name, "program", nothing,
-            "`$name` is declared read-only and is not an input")
+            "`$(_said(check, name))` is declared read-only and is not an input")
     end
     _check_names!(check, body, "program")
     # A name the graph does not have has no dependents to follow, and a step of
@@ -460,7 +466,7 @@ function _program_problems(program; readonly=(), limit::Integer=4096, strict::Bo
         name in c.current && continue
         state = name in c.held ? "it is stale there" : name in c.reserved ? "it has only a reserved layout there" : "it has no value there"
         _problem!(check, :output_unavailable, name, "the end of the program", nothing,
-            "the output `$name` is not available on every path through the program: on one, $state")
+            "the output `$(_said(check, name))` is not available on every path through the program: on one, $state")
     end
     check.problems
 end

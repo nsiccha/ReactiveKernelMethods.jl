@@ -84,7 +84,12 @@ this file. An entry that breaks something a dependant relies on says
   places that call it (`call sites: target() 3, energy 2`), so a program that
   is much larger than its method shows in its first lines. `show` for
   `text/plain` prints the same text for a `MethodSpec` and a
-  `ResolvedMethod`. Both functions also take a `SamplerTransition`.
+  `ResolvedMethod`. Both functions also take a `SamplerTransition`. A local
+  of an update method is printed under its name in the source (`accepted`,
+  and `z0_energy` for `z0.energy`), as emitted code names it, and not under
+  its name in the graph (`#hmc!_13_accepted`). Two quantities that would
+  read alike keep their names in the graph, and `graph_names=true` prints
+  every quantity under that name.
 - `check_program(program)` follows every path through a scheduled program
   without running a kernel. It returns the program, or raises a
   `ProgramCheckError` that names the quantity, the place and the instruction

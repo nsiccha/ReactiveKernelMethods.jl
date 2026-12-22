@@ -102,7 +102,7 @@ include("program_form_fixture.jl")
             R.ResolvedSequence(R.ResolvedInstruction[ProgramFormUnknownStep()]))
         @test_throws "do not know" program_text(strange)
         @test_throws "do not know" check_program(strange)
-        @test_throws "does not know" R._method_lines!(String[], program.graph, ProgramFormUnknownInstruction(), 1)
+        @test_throws "does not know" R._method_lines!(String[], Dict{Symbol,Symbol}(), ProgramFormUnknownInstruction(), 1)
         @test_throws "does not know" R._method_size(ProgramFormUnknownInstruction())
         @test_throws "does not know a kernel" R._call_lines([:y], :not_a_kernel, [:x])
     end
@@ -184,6 +184,66 @@ include("program_form_fixture.jl")
         @test endswith(program_text(R.ResolvedMethod(graph, Tuple(long), (kept[1],),
             R.ResolvedSequence(R.ResolvedPublish((kept[1],), (long[1],))))), "  copy $(kept[1]) = $(long[1])")
         @test all(length(line) <= 100 for line in split(program_text(program), '\n'))
+    end
+
+    @testset "a local of an update method is printed under its name in the source" begin
+        twice = program_form_kernel(:twice, x -> 2x)
+        # As the compiler names the locals `total`, `double` and `done` of `step!`,
+        # and the local `n` of two calls of `walk!`.
+        total, double, done = Symbol("#step!_3_total"), Symbol("#step!_3_double"), Symbol("#step!_3_done")
+        first_n, second_n = Symbol("#walk!_4_n"), Symbol("#walk!_9_n")
+        graph = MethodGraph([Quantity(:x), Quantity(:done), Quantity(total), Quantity(done), Quantity(first_n),
+            Quantity(second_n), Quantity(double, (total,), twice)])
+        program = R.ResolvedMethod(graph, (:x,), (double, first_n), R.ResolvedSequence(
+            R.ResolvedCall((total,), twice, (:x,)),
+            R.ResolvedCompute(double),
+            R.ResolvedConst(done, true),
+            R.ResolvedIf(done, R.ResolvedSequence(R.ResolvedPublish((first_n,), (total,))),
+                R.ResolvedSequence(R.ResolvedPublish((first_n,), (double,))), (first_n,))))
+        # `total` and `double` are the only quantities of their name. `done` is
+        # also a name the author gave a quantity, and `n` is a local of two calls.
+        expected = """
+            scheduled program: 6 instructions
+              inputs: x
+              outputs: double, #walk!_4_n
+              call sites: twice() 2
+
+            quantities
+              stored: x, done, total, #step!_3_done, #walk!_4_n, #walk!_9_n
+              double = twice(total)
+
+            program
+              update total = twice(x)
+              compute double = twice(total)
+              set #step!_3_done = true
+              if #step!_3_done
+                merged: #walk!_4_n
+                then:
+                  copy #walk!_4_n = total
+                else:
+                  copy #walk!_4_n = double"""
+        @test program_text(program) == expected
+        @test check_program(program) === program
+        plain = program_text(program; graph_names=true)
+        @test occursin("update #step!_3_total = twice(x)", plain)
+        @test replace(plain, "#step!_3_total" => "total", "#step!_3_double" => "double") == expected
+        method = MethodSpec(graph, Sequence(
+            Transition((total,), twice, (:x,)),
+            Materialize(double),
+            SetValue(done, true),
+            Choose(done, Sequence(Assign(first_n, total)), Sequence(Publish((first_n, second_n), (double, total))))))
+        @test endswith(method_text(method), """
+            body
+              update total = twice(x)
+              materialize double  # compute it unless it is current
+              set #step!_3_done = true
+              if #step!_3_done
+                then:
+                  copy #walk!_4_n = total
+                else:
+                  copy (#walk!_4_n, #walk!_9_n) = (double, total)""")
+        @test replace(method_text(method; graph_names=true), "#step!_3_total" => "total", "#step!_3_double" => "double") ==
+            method_text(method)
     end
 
     # A known defect of the scheduler, recorded with its numbers of today so
