@@ -117,9 +117,8 @@ end
 # design point j of slot k, `batch[k]` the station of that slot and
 # `logits[:, k]` its control logits. The last axis of each result is the slot.
 #
-# Where the method is built, the stations are set to run one at a time, which
-# bounds the memory of a step: `slots = (; terms = (; k = :one_at_a_time))`. The
-# design points of a station run together.
+# The stations run one at a time, which bounds the memory of a step. The design
+# points of a station run together.
 @kernel _station_terms(globals, points, batch, logits) = begin
     terms = [_station_term(globals, points[:, j, k], batch[k], logits[:, k])
              for j in axes(points, 2), k in eachindex(batch)]
@@ -139,8 +138,8 @@ end
     baseline = coupling_baseline(value, slope)
 end
 
-# The baseline of every selected station at its mean, one station at a time:
-# `slots = (; terms = (; k = :one_at_a_time))`.
+# The baseline of every selected station at its mean. The stations run one at
+# a time.
 @kernel _station_baselines(globals, means, batch, logits) = begin
     terms = [_station_baseline(globals, means[:, k], batch[k], logits[:, k]) for k in eachindex(batch)]
     baselines = stack(t.baseline for t in terms)
