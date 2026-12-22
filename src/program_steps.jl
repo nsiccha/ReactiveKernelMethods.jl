@@ -30,8 +30,10 @@ _step_steps(x::ResolvedSequence) = x.instructions
 # :compute and :call. The call the step makes, `outputs = kernel(inputs)`. A
 # compute calls the equation of its quantity on that quantity's dependencies.
 # For a quantity the graph does not have, or one without an equation, the
-# kernel is `nothing`. A kernel has a type of its own, so nothing here is
-# compiled for it: the field is untyped and the constructor does not specialize.
+# kernel is `nothing`: the checker reports such a compute as a fault, so this
+# cannot be `_resolved_call` of resolved_program.jl, which raises there. A
+# kernel has a type of its own, so nothing here is compiled for it: the field
+# is untyped and the constructor does not specialize.
 struct _StepCall
     outputs::Vector{Symbol}
     kernel::Any
@@ -53,16 +55,11 @@ _step_set(x::ResolvedConst) = (; destination=x.destination, value=x.value)
 _step_reserve(x::ResolvedPlaceholder) = (; destination=x.destination, like=x.like)
 
 # The regions of a control-flow step in program order, and the quantity that
-# chooses between them or counts them. The names are those of `_regions` on
-# branch kb-impl/ReactiveKernelMethods-refactor.burn-20261222 (`3c2e988`).
-# When that lands, these three are its `_regions`, `_region_guard` and
-# `_resolved_call`.
-_step_regions(x::ResolvedIf) = (:if_true => x.yes, :if_false => x.no)
-_step_regions(x::ResolvedWhile) = (:while_test => x.test, :while_body => x.body)
-_step_regions(x::ResolvedRepeat) = (:repeat => x.body,)
-_step_regions(x::ResolvedPeelRepeat) = (:first => x.first, :body => x.body, :finish => x.finish, :empty => x.empty)
-_step_guard(x::Union{ResolvedIf,ResolvedWhile}) = x.condition
-_step_guard(x::Union{ResolvedRepeat,ResolvedPeelRepeat}) = x.count
+# chooses between them or counts them: `_regions` and `_region_guard` of
+# resolved_program.jl, for the four kinds of step that have regions.
+const _StepControl = Union{ResolvedIf,ResolvedWhile,ResolvedRepeat,ResolvedPeelRepeat}
+_step_regions(x::_StepControl) = _regions(x)
+_step_guard(x::_StepControl) = _region_guard(x)
 # The loop index of a counted loop, or `nothing`. It is 1 in the first trip.
 _step_index(x::Union{ResolvedRepeat,ResolvedPeelRepeat}) = x.index
 # What a loop writes that its next trip or the code after it reads.
