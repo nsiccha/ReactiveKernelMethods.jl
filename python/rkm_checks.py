@@ -10,20 +10,30 @@ lanes of a ``jax.lax.while_loop`` for every lane. A host callback cannot tell,
 so it raises for a lane that never took the arm. A ``checkify`` check is a
 value, which JAX selects with the arm's other results, provided it was
 functionalized **inside** the map. Around the map, the false error is back.
+JAX's ``checkify`` also refuses a program that maps a loop whose trip count
+differs between lanes, so a map's checks leave it as a value and no
+``checkify`` encloses the map.
 
 - ``lanes(one, ...)`` is ``jax.vmap(one, ...)`` with each lane's checks
   functionalized inside the map.
 - ``compiled(function, ...)`` is ``jax.jit(function, ...)`` whose compiled
-  program returns the failed check with its result. The call raises it on the
-  host. The program runs no host callback.
-- ``collected(function)`` is how an emitted module exports a function that
-  runs kernels inside its own branches and loops.
+  program returns the failed checks of its maps and calls with its result. The
+  call raises them on the host. No check calls the host from the program.
+- ``collected(function)`` is how an emitted module exports a function: its
+  checks, those in its own branches and loops too, fail as one.
 - ``unchecked(one, ...)`` is ``jax.vmap(one, ...)`` for a function that runs
   no check.
+
+A check that fails inside ``lanes`` or ``collected`` goes to the ``compiled``
+program that runs them at its top level. Inside another ``lanes`` or
+``collected``, or a caller's own ``checkify.checkify``, it is a check of that
+function. Called directly, it raises.
 
 ``Checks(mode)`` gives the map and the compilation for an export of either
 mode, as a bundle's ``export.json`` records it in ``runtime_checks``.
 """
+from contextlib import contextmanager
+from contextvars import ContextVar
 import functools
 
 import jax
@@ -34,20 +44,42 @@ MODES = ("raise", "checkify")
 
 unchecked = jax.vmap
 
+# The failed checks of the `compiled` program being traced, in program order.
+# `None` inside a function whose checks are being functionalized, and outside
+# any `compiled` program.
+_PROGRAM = ContextVar("rkm_checks_program", default=None)
+
+
+def _report(error):
+    errors = _PROGRAM.get()
+    if errors is None:
+        checkify.check_error(error)
+    else:
+        errors.append(error)
+
+
+def _functionalized(function):
+    """``checkify.checkify(function)``; the checks beneath it are its own."""
+    def inside(*args, **kwargs):
+        token = _PROGRAM.set(None)
+        try:
+            return function(*args, **kwargs)
+        finally:
+            _PROGRAM.reset(token)
+    return checkify.checkify(inside)
+
 
 def collected(function):
-    """``function``, with its failed checks collected into one check of its caller.
+    """``function``, with its failed checks collected into one.
 
-    A direct call raises the first failed check. Inside ``lanes`` or
-    ``compiled``, or the caller's own ``checkify.checkify``, the check is theirs.
     Plain ``jax.jit`` of the result is refused by JAX: compile it with ``compiled``.
     """
-    checked = checkify.checkify(function)
+    checked = _functionalized(function)
 
     @functools.wraps(function)
     def call(*args, **kwargs):
         error, result = checked(*args, **kwargs)
-        checkify.check_error(error)
+        _report(error)
         return result
     return call
 
@@ -56,15 +88,36 @@ def lanes(one, in_axes=0, out_axes=0):
     """``jax.vmap(one, in_axes, out_axes)`` for a function that can run a check.
 
     Each lane's checks are functionalized inside the map, so a lane fails only
-    on a branch it takes. The failure is a check of the calling program.
+    on a branch it takes. A lane may itself map with ``lanes``, as long as no
+    loop inside that map runs a different number of times in its lanes.
     """
-    return jax.vmap(collected(one), in_axes=in_axes, out_axes=out_axes)
+    checked = jax.vmap(_functionalized(one), in_axes=in_axes, out_axes=(0, out_axes))
+
+    @functools.wraps(one)
+    def mapped(*args, **kwargs):
+        error, result = checked(*args, **kwargs)
+        _report(error)
+        return result
+    return mapped
 
 
-def _raise_failed(failed, error, result):
+def _raise_failed(failed, errors, result):
     if failed:
-        error.throw()
+        for error in errors:
+            error.throw()
     return result
+
+
+@contextmanager
+def _traced():
+    # JAX reports a value that left a branch, a loop or a map when the trace ends.
+    try:
+        yield
+    except jax.errors.UnexpectedTracerError as escaped:
+        raise ValueError(
+            "a value left a branch, a loop or a map of the compiled program. If that branch or loop "
+            "maps with rkm_checks.lanes or calls a collected function, their checks cannot leave it: "
+            "wrap the function that holds it in rkm_checks.collected") from escaped
 
 
 class _Compiled:
@@ -97,30 +150,39 @@ class _Lowered:
         return getattr(self.lowered, name)
 
 
-class compiled:
+class compiled(_Compiled):
     """``jax.jit(function, **options)`` whose call raises a failed check on the host.
 
-    The compiled program returns the checks of ``function`` as a value, so it
-    runs no host callback, and one flag saying whether any failed. Reading that
-    flag is the only transfer a passing call adds. ``lower`` and the lowered
-    program's ``compile`` are those of ``jax.jit``, with the same raise.
+    The compiled program returns the checks that ``lanes`` and ``collected``
+    functionalized at its top level, and one flag saying whether any failed.
+    Reading that flag is the only transfer a passing call adds. ``lower`` and
+    the lowered program's ``compile`` are those of ``jax.jit``, with the same
+    raise. A check that is neither under ``lanes`` nor in a ``collected``
+    function is refused by JAX when the program is traced.
     """
 
     def __init__(self, function, **options):
-        checked = checkify.checkify(function)
-
         @functools.wraps(function)
         def program(*args, **kwargs):
-            error, result = checked(*args, **kwargs)
-            return jnp.any(error.has_error()), error, result
+            errors = []
+            token = _PROGRAM.set(errors)
+            try:
+                result = function(*args, **kwargs)
+            finally:
+                _PROGRAM.reset(token)
+            failed = functools.reduce(jnp.logical_or, [jnp.any(e.has_error()) for e in errors],
+                                      jnp.asarray(False))
+            return failed, tuple(errors), result
 
-        self.program = jax.jit(program, **options)
+        super().__init__(jax.jit(program, **options))
 
     def __call__(self, *args, **kwargs):
-        return _raise_failed(*self.program(*args, **kwargs))
+        with _traced():
+            return super().__call__(*args, **kwargs)
 
     def lower(self, *args, **kwargs):
-        return _Lowered(self.program.lower(*args, **kwargs))
+        with _traced():
+            return _Lowered(self.executable.lower(*args, **kwargs))
 
 
 class Checks:
