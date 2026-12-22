@@ -15,11 +15,11 @@ using Pkg
 Pkg.activate(".local-env")
 Pkg.add([
     PackageSpec(url="https://github.com/nsiccha/LogExpFunctions.jl.git", rev="e6105c2f6238776e6e78883deea2820479eb267b"),
-    PackageSpec(url="https://github.com/nsiccha/MutatingFunctions.jl.git", rev="0a288a655832b7cd8fe45907cd5af6c8ba92c743"),
-    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="2e81fe84c9d56f1ec72bd7e5aa2a2289da11fc49"),
+    PackageSpec(url="https://github.com/nsiccha/MutatingFunctions.jl.git", rev="31ea1909c532e862aa33282159eb37fec378ee9e"),
+    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="540f2f5480588f2c5fc93d566059f3c89d2d6291"),
     PackageSpec(url="https://github.com/nsiccha/SpecialFunctions.jl.git", rev="dogfood"),
     PackageSpec(url="https://github.com/nsiccha/Treebars.jl.git", rev="36a242687ea8c7634c3d89431e7c5b2aba017191"),
-    PackageSpec(url="https://github.com/nsiccha/OutputSignatures.jl.git", rev="3bfb4c247fb349e0c209cad5e9af61da9d68a72d"),
+    PackageSpec(url="https://github.com/nsiccha/OutputSignatures.jl.git", rev="3c8788e3aaed0a7b2ad2c73181e5af6bbb4e0b3b"),
 ])
 Pkg.develop(path=".")
 using ReactiveKernelMethods
@@ -496,8 +496,8 @@ random-effect cells.
 
 The kernels follow the model coverage of BRM’s native wrapper.
 
-The optional integration requires BRM 0.3.122 or later in the 0.3 series.
-BRM 0.3.122 requires ReactiveKernels 0.2.187 or later in the 0.2 series.
+The optional integration requires BRM 0.3.124 or later in the 0.3 series.
+BRM 0.3.124 requires ReactiveKernels 0.2.196 or later in the 0.2 series.
 BRM reads model code outside formulas as plain Julia. Write one observation
 per row as `y .~ Normal.(mu, sigma)`.
 

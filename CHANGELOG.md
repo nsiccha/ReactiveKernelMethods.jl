@@ -9,6 +9,24 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.87
+
+- New environments of this package resolve again. OutputSignatures 0.2.0
+  arrived on 22 December 2026. The pinned ReactiveKernels 0.2.196 accepted
+  only OutputSignatures 0.1, so no fresh environment could be built. The
+  five projects and the README install recipe now pin ReactiveKernels
+  0.2.242, which accepts OutputSignatures 0.2. The test environment admits
+  OutputSignatures 0.2.
+- The root project, `test/logexp` and the README install recipe pin
+  MutatingFunctions 0.1.11 in place of 0.1.6. ReactiveKernels has required
+  MutatingFunctions 0.1.10 or later since 0.2.185, which the old pin
+  excluded.
+- Temporary: the test and held-out panel projects pin
+  ReparametrizableDistributions 0.3.4. BayesianRegressionModels 0.3.124
+  requires the 0.3 series, and the current ReparametrizableDistributions is
+  0.4. Both entries are removed when the pinned BayesianRegressionModels
+  accepts 0.4 (todo `0n6811i`).
+
 ## 0.1.86
 
 - `jax_source(method::MethodSpec)` takes `float_type` and by default emits the
