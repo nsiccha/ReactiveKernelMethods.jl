@@ -117,6 +117,28 @@ ReactiveKernels can be emitted with the method. For an external model, supply
 a callable and a result shape example, then bind its JAX implementation by
 name before JIT compilation. Sampler construction never calls the model.
 
+A module's runtime checks (an index outside an array, the logarithm of a
+negative number) raise through a host callback, and `jax.jit(transition)`
+compiles the function. Under your own `jax.vmap`, JAX runs both arms of a
+`jax.lax.cond` and the finished lanes of a `jax.lax.while_loop` for every
+chain, so such a check can raise for a chain that never took the branch. To
+map a module over chains, emit it with `runtime_checks = :checkify` and use
+`python/rkm_checks.py`, which the module imports (put this repository's
+`python/` directory on `PYTHONPATH`):
+
+```python
+from rkm_checks import compiled, lanes
+
+step = compiled(lanes(module.transition))  # in place of jax.jit(jax.vmap(module.transition))
+```
+
+A failed check is then a `jax.experimental.checkify` check, which belongs to
+the chain that ran it, and the call raises it on the host as checkify's
+`JaxRuntimeError`. That is a `ValueError`, also where a direct call of a
+default module raises `IndexError`. Plain `jax.jit` refuses such a module
+with JAX's `Cannot abstractly evaluate a checkify.check`. `jax_source`,
+`jax_kernels` and `jax_nuts_source` take the keyword; the default is `:raise`.
+
 For a state that owns its update methods, define those methods inside its
 `@kernel` and select the entry by name, for example
 `compile_state_transition(state, :step!, inputs; outputs)`. Update methods
@@ -413,6 +435,10 @@ the log density's ESS. The admission kernel is linear in the number of chains.
 thresholds)`, one `jax.lax.while_loop` over `jax.vmap` rounds. Under `vmap` a
 finished or left-out chain's lane still computes (and discards) transitions
 until the loop stops, so each transition costs as much as the slowest lane's.
+With `runtime_checks = :checkify`, `run_quorum`, `advance_quorum` and
+`round_quorum` compile only for a round whose loops run equally long in every
+chain: JAX's `checkify` refuses a mapped loop that does not. The fit drivers
+schedule chains on their own lanes and have no such limit.
 
 `centering_state` builds one chain's native inputs (`schedule=:quorum`, or
 `schedule=:fixed` for exactly `max_windows` windows, every chain kept when run
@@ -626,6 +652,13 @@ Each export contains `model.py`, `method.py`, `export.json` and, for centring,
 `centering.py`. Metadata names each unconstrained model-frame coordinate,
 the initial point, centring indices and precision. Custom models can emit the
 same contract through RK; `test/orchestration_export.jl` is a small example.
+The fit drivers map a bundle over chains, so `export_brm_method` and
+`write_replica_exchange` write their modules with `runtime_checks = :checkify`.
+`method.py` says so in `RUNTIME_CHECKS` (absent for `:raise`), the drivers map
+and compile accordingly, and a bundle whose modules disagree is refused when
+it is loaded. To compile a function of a bundle yourself, use
+`bundle.checks.compiled` and `bundle.checks.lanes`, or export with
+`runtime_checks = :raise`.
 The BRM helper exports Float64 unless `float_type=Float32` is passed, which sets
 the precision of the emitted model, centring kernels and method; its native
 reference checkpoint always runs in Float64. `values` names model quantities

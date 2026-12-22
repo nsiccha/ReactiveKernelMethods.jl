@@ -9,6 +9,45 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## Unreleased
+
+- Batched JAX fits no longer fail with a false `BoundsError: index outside
+  array axis 1`. Under `jax.vmap`, JAX runs both arms of a `jax.lax.cond` and
+  the finished lanes of a `jax.lax.while_loop` for every chain, and a runtime
+  check that raises through a host callback then raised for a chain that
+  never took the branch. `jax_source` (every method), `jax_kernels` and
+  `jax_nuts_source` take `runtime_checks = :checkify`: ReactiveKernels emits
+  the kernels' checks as `jax.experimental.checkify` checks, every function
+  of a compiled program that the module exports collects its checks, every
+  map the module prints functionalizes them inside the map, and the module
+  says so in `RUNTIME_CHECKS`. The default stays `runtime_checks = :raise`,
+  whose text is unchanged.
+- New `python/rkm_checks.py`, which a `:checkify` module imports:
+  `lanes(one, ...)` in place of `jax.vmap`, `compiled(function, ...)` in
+  place of `jax.jit` (the compiled program returns its failed checks and the
+  call raises them on the host), `collected(function)`, `unchecked` and
+  `Checks.of(module)`, which gives the map and the compilation for a module
+  of either mode. Every fit driver maps and compiles through it.
+- **Breaking** for a caller that compiles these exports with its own
+  `jax.jit`: `export_brm_method`, `write_replica_exchange` and the bundle of
+  `WarmupHMCGPU` are written with `runtime_checks = :checkify`. Compile their
+  functions with `bundle.checks.compiled` and map them with
+  `bundle.checks.lanes`, or pass `runtime_checks = :raise` to the first two.
+  A bundle whose emitted modules disagree in mode is refused when it is
+  loaded, with a sentence that names both.
+- In a `:checkify` module a failed check raises checkify's `JaxRuntimeError`,
+  a `ValueError`, also where a direct call of a `:raise` module raises
+  `IndexError`.
+- With `runtime_checks = :checkify` the emitted lockstep operations
+  `run_quorum`, `advance_quorum` and `round_quorum` compile only for a round
+  whose loops run equally long in every chain, because JAX's `checkify`
+  refuses a mapped loop that does not. The fit drivers do not use them.
+- `run_reader(...; checks=bundle.checks)` maps the draws of a `:checkify`
+  bundle's functions with their checks inside the map.
+- Requires ReactiveKernels 0.2.238 or later (the compat floor is raised), and
+  for `:checkify` modules the JAX build ReactiveKernels names for them.
+- Not changed: the SVI bundles are still written with `:raise`.
+
 ## 0.1.87
 
 - New environments of this package resolve again. OutputSignatures 0.2.0
