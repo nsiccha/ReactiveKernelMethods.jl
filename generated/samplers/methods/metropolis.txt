@@ -1,0 +1,31 @@
+method: 15 instructions
+
+quantities
+  stored: position, noise, uniform, scale, control, #metropolis!_7_y_position,
+      #metropolis!_7_log_hastings, #metropolis!_7_accepted, #metropolis!_7_log_acceptance,
+      #metropolis!_7_log_ratio
+  logdensity = logdensity(position, control)
+  #metropolis!_7_y_logdensity = logdensity(#metropolis!_7_y_position, control)
+  #condition1 = true
+  example values the method supplies: #condition1 = false
+
+body
+  materialize noise  # compute it unless it is current
+  materialize scale  # compute it unless it is current
+  materialize uniform  # compute it unless it is current
+  copy fields (#metropolis!_7_y_position, #metropolis!_7_y_logdensity) = (position, logdensity)  # a field with an equation is copied only if it is current
+  update #metropolis!_7_y_position = position .+ scale .* noise
+  update #metropolis!_7_log_hastings = zero(scale)
+  update #metropolis!_7_accepted = false
+  update #metropolis!_7_log_acceptance = oftype(scale, -Inf)
+  if #condition1
+    then:
+      update #metropolis!_7_log_ratio = (#metropolis!_7_y_logdensity - logdensity) + #metropolis!_7_log_hastings
+      update #metropolis!_7_log_acceptance = ifelse(isnan(#metropolis!_7_log_ratio), oftype(#metropolis!_7_log_ratio, -Inf), min(zero(#metropolis!_7_log_ratio), #metropolis!_7_log_ratio))
+      update #metropolis!_7_accepted = log(uniform) < #metropolis!_7_log_acceptance
+    else: (nothing)
+  if #metropolis!_7_accepted
+    then:
+      materialize #metropolis!_7_y_logdensity  # compute it unless it is current
+      copy fields (position, logdensity) = (#metropolis!_7_y_position, #metropolis!_7_y_logdensity)  # a field with an equation is copied only if it is current
+    else: (nothing)

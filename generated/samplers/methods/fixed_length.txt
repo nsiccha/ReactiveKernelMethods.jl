@@ -1,0 +1,11 @@
+method: 1 instruction
+
+quantities
+  stored: phase, warmup_index, window_length, draw_index, n_draws, segment_length
+  count = kernel(phase, warmup_index, window_length, draw_index, n_draws, segment_length)
+      where kernel(phase, warmup_index, window_length, draw_index, n_draws, segment_length) returns count:
+        remaining = if phase == 1; window_length - warmup_index; else; n_draws - draw_index; end
+        count = min(segment_length, max(0, remaining))
+
+body
+  materialize count  # compute it unless it is current

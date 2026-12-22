@@ -32,11 +32,23 @@ end
 
 # The method and the scheduled program as a person reads them (`method_text`,
 # `program_text`), from a sampler transition or from a method and its program.
-# A program that `check_program` refuses is not printed. The documentation build
-# includes this file beside its own `printed`, hence the longer name.
+# A program that `check_program` refuses is not printed. `repeats` counts the
+# instructions that compute a quantity which is already current on a path to
+# them: `check_program(program; strict=true)` refuses each. The documentation
+# build includes this file beside its own `printed`, hence the longer name.
 printed_forms(transition) = printed_forms(transition.method, transition.program)
-printed_forms(method, program) =
-    (; method=method_text(method) * "\n", program=program_text(check_program(program)) * "\n")
+printed_forms(method, program) = (; method=method_text(method) * "\n",
+    program=program_text(check_program(program)) * "\n", repeats=repeated_computations(program))
+
+function repeated_computations(program)
+    try
+        check_program(program; strict=true)
+        0
+    catch err
+        err isa ProgramCheckError || rethrow()
+        length(err.problems)
+    end
+end
 
 # A warm-up schedule decision is one pure kernel. Compile it as the smallest
 # program that materializes its output.

@@ -1,0 +1,8 @@
+method: 1 instruction
+
+quantities
+  stored: selected, control, phase, adaptive
+  next = _choose_control(selected, control, phase, adaptive)
+
+body
+  materialize next  # compute it unless it is current

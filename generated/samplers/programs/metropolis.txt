@@ -1,0 +1,29 @@
+scheduled program: 10 instructions
+  inputs: position, noise, uniform, scale, control, logdensity
+  outputs: position, logdensity, #metropolis!_7_accepted, #metropolis!_7_log_acceptance
+  call sites: #metropolis!_7_y_position 1, #metropolis!_7_log_hastings 1, #metropolis!_7_accepted 2,
+      #metropolis!_7_log_acceptance 2, logdensity() 1, #metropolis!_7_log_ratio 1
+
+quantities
+  stored: position, noise, uniform, scale, control, #metropolis!_7_y_position,
+      #metropolis!_7_log_hastings, #metropolis!_7_accepted, #metropolis!_7_log_acceptance,
+      #metropolis!_7_log_ratio
+  logdensity = logdensity(position, control)
+  #metropolis!_7_y_logdensity = logdensity(#metropolis!_7_y_position, control)
+  #condition1 = true
+  example values the method supplies: #condition1 = false
+
+program
+  update #metropolis!_7_y_position = position .+ scale .* noise
+  update #metropolis!_7_log_hastings = zero(scale)
+  update #metropolis!_7_accepted = false
+  update #metropolis!_7_log_acceptance = oftype(scale, -Inf)
+  compute #metropolis!_7_y_logdensity = logdensity(#metropolis!_7_y_position, control)
+  update #metropolis!_7_log_ratio = (#metropolis!_7_y_logdensity - logdensity) + #metropolis!_7_log_hastings
+  update #metropolis!_7_log_acceptance = ifelse(isnan(#metropolis!_7_log_ratio), oftype(#metropolis!_7_log_ratio, -Inf), min(zero(#metropolis!_7_log_ratio), #metropolis!_7_log_ratio))
+  update #metropolis!_7_accepted = log(uniform) < #metropolis!_7_log_acceptance
+  if #metropolis!_7_accepted
+    merged: position, logdensity
+    then:
+      copy (position, logdensity) = (#metropolis!_7_y_position, #metropolis!_7_y_logdensity)
+    else: (nothing)
