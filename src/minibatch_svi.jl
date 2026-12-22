@@ -518,7 +518,7 @@ end
 
 # The same BRM primitives used for the checkpoint histories and the
 # control-logit gradient through the target's change of coordinates.
-function _svi_auxiliary_source(K; structured=false, sites=false, streaming=false, copies=false)
+function _svi_auxiliary_source(K; sites=false, streaming=false)
     T, V, M = Float64, Vector{Float64}, Matrix{Float64}
     specs = (
         center_cell=(_svi_center_cell, (; position=T, control=T, packed=T, location=T, log_scale=T)),
@@ -528,36 +528,12 @@ function _svi_auxiliary_source(K; structured=false, sites=false, streaming=false
         coupling_noise=(K.coupling_noise, (; epsilon=V, columns=Vector{Int}, eta=V)),
         coupled_mean=(K.coupled_mean, (; mean_rows=V, loading=M, noise=V)),
         coupling_baseline=(K.coupling_baseline, (; value=T, gradient=V)),
-        coupling_direction=(K.coupling_direction, (; root=M, gradient=V)),
-        coupling_variances=(K.coupling_variances, (; root=M)),
-        coupling_row_update=(K.coupling_row_update, (; noise=V, updates=Int, direction=V, variance=V)),
-        coupling_metric=(K.coupling_metric, (; precision=M, direction=V)),
-        coupling_step=(K.coupling_step, (; loading=M, direction=V, noise=V, metric=T, rate=T, trust=T)),
         unit_covariance=(K.unit_covariance, (; precision=M)),
         running_average=(K.running_average, (; previous=V, current=V, count=Int)),
         weighted_average=(K.weighted_average, (; previous=V, current=V, weight=T)))
-    if structured
-        specs = merge(specs, (;
-            structured_direction=(K.structured_direction, (; log_scale=V, loading=M, gradient=V)),
-            structured_variances=(K.structured_variances, (; log_scale=V, loading=M)),
-            structured_metric=(K.structured_metric, (; log_scale=V, loading=M, direction=V))))
-    end
     if sites
         specs = merge(specs, (;
             global_draw=(K.global_draw, (; mean=V, log_scale=V, loading=M, epsilon=V, eta=V))))
-    end
-    if copies
-        specs = merge(specs, (;
-            unit_design=(K.unit_design, (; normals=M)),
-            unit_offset=(K.unit_offset, (; root=M, epsilon=M)),
-            antithetic_pair=(K.antithetic_pair, (; mean=V, offset=M)),
-            design_terms=(_svi_design_terms, (; value_plus=V, value_minus=V, local_plus=M, local_minus=M,
-                global_plus=M, global_minus=M)),
-            whitened_difference=(K.whitened_difference, (; root=M, difference=M)),
-            design_curvature=(K.design_curvature, (; whitened=M, design=M)),
-            newton_factor=(K.newton_factor, (; root=M, gradient=V, curvature=M, positive=Bool)),
-            unit_objective=(K.unit_objective, (; value=T, neighbor_value=T, root=M)),
-            newton_accept=(K.newton_accept, (; valid=Bool, curvature=M, gradient=V, objective=T, best=T))))
     end
     if streaming
         specs = merge(specs, (;

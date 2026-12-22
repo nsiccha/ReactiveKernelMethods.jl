@@ -152,7 +152,7 @@ function _svi_bind(py, model, raw, owners, problem, run, c, dir)
             end
         end
         step = load("step_$i", jax_source(program))
-        helpers = load("helpers_$i", RKM._svi_auxiliary_source(problem.kernels; structured, sites, streaming))
+        helpers = load("helpers_$i", RKM._svi_auxiliary_source(problem.kernels; sites, streaming))
         coupling_step = _svi_coupled(q) ? load("coupling_$i", jax_source(_svi_coupling_step(q, problem))) : nothing
         newton = copies ? load("newton_$i", jax_source(_svi_newton_copies(q, problem, c; centered, sweep=!isnothing(sweep)))) : nothing
         metadata = _svi_centering_metadata(problem, ids)
