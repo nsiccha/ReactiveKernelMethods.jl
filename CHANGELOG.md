@@ -94,6 +94,14 @@ this file. An entry that breaks something a dependant relies on says
   not have, a `reserve` that takes its layout from a quantity without a value,
   and a cache flag that is true where its quantity is stale. With
   `strict=true`, computing a quantity that is already current is a fault too.
+- `generated/samplers/methods` and `generated/samplers/programs` hold the
+  method and the scheduled program of every documented sampler example as
+  text, and the NUTS leaf step as `nuts_advance.txt`.
+  `examples/emit_samplers.jl` writes them and checks each program first, and
+  `test/sampler_programs.jl` compares them byte for byte. Known defect: with
+  `strict=true` the checker refuses twelve instructions of the Riemannian
+  sampler, which compute `metric_jacobian` or `dH_dq` where the value is
+  already current. The test records that number.
 
 ## 0.1.86
 
