@@ -53,8 +53,9 @@ independent acceptance uniform per step, or both draws can be supplied for
 replay. Pass an RNG to `transition!(prepared, rng)` for a seeded chain.
 
 With a stream, `rng = random_stream(key)`, the step draws both inside its
-method, and every target draws the same numbers from the same key (see
-[`random_stream`](@ref)). Pass each transition its own stream,
+method, and every target computes the draws from the same key by the same
+definition ([`random_stream`](@ref) says how far they agree). Pass each
+transition its own stream,
 `transition!(prepared; rng=random_stream(seed, t, 0))`, or a Julia generator,
 `transition!(prepared, rng)`, which gives each step one key. The result then
 also holds `rng`, the stream after the step's draws. A stream needs a diagonal

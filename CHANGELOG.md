@@ -76,6 +76,11 @@ this file. An entry that breaks something a dependant relies on says
     `brm_sample.py` and `brm_diagnostics.jl`, are removed. `generated/panel/`
     keeps the model, the centring map and the native checkpoint, which the
     NUTS benchmark reads.
+- A call with keywords of an ordinary function works inside an update and in a
+  state's equations, as in `y = f(x; scale, by=2b)`, and so does an anonymous
+  function, as in `map((u, w) -> f(u; w), a, b)`. Its arguments are its own
+  names. Both failed with a syntax error or an unknown quantity before. A
+  function given in `bindings` still takes its arguments by position.
 - With adaptive centring, the centring chosen for a block with more than one
   cell can change: correlated random effects and grouped HSGP levels, in fits
   exported with `warmuphmc=(; centering=:adapt)`. A candidate `t` for cell `k`

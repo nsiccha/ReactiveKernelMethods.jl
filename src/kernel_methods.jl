@@ -251,18 +251,21 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
     if !isempty(read_first) && length(prelude) > drawn
         # The defaults run before the first statement. No default reads these
         # arguments, so one whose field a default writes is held after all.
-        writes = Set{Symbol}()
+        early = Set{Symbol}()
         for step in @view prelude[drawn + 1:end]
-            _each_write(n -> push!(writes, n), step)
-            _each_copy((n, _) -> push!(writes, n), step)
+            _each_write(n -> push!(early, n), step)
+            _each_copy((n, _) -> push!(early, n), step)
         end
         for (name, slot, at) in read_first
-            _kernel_affected(s.source, slot, writes) || continue
+            _kernel_affected(s.source, slot, early) || continue
             prelude[at] = _kernel_hold(s, prefix, name, slot)
             scope.arguments[name] = prelude[at].destination
         end
     end
     body = _kernel_active(() -> f.build(scope), s, f)
+    for (name, slot, _) in read_first
+        scope.arguments[name] === slot && (body = _kernel_own_value(body, slot))
+    end
     results = Dict{Symbol,Any}(n => _kernel_ref(scope,n) for n in _julia_names(f.returns))
     all(!=(:self), values(results)) ||
         throw(ArgumentError("$(f.name) must return named local values or value arguments, not a state receiver"))
@@ -456,8 +459,28 @@ function _kr_bank(x)
     Expr(:ref, Expr(:., bank, x.args[2]), indices...)
 end
 
-function _kr_expr(x, env, caller)
-    x = _kr_bank(x)
+# `f(x; a, b.c)` is `f(x; a=a, c=b.c)`. Written out, a keyword keeps its name
+# when its value is replaced by a quantity.
+function _kr_name_keywords(x)
+    x isa Expr || return x
+    args = Any[_kr_name_keywords(a) for a in x.args]
+    x.head === :parameters || return Expr(x.head,args...)
+    Expr(:parameters,(a isa Symbol ? Expr(:kw,a,a) :
+        Meta.isexpr(a,:.,2) && a.args[2] isa QuoteNode ? Expr(:kw,a.args[2].value,a) : a for a in args)...)
+end
+
+# The arguments of an anonymous function: names of its own, not quantities.
+function _kr_own_names(header)
+    header isa Symbol && return Symbol[header]
+    Meta.isexpr(header,:tuple) && all(a -> a isa Symbol,header.args) && return Symbol[header.args...]
+    throw(ArgumentError("write the arguments of the function `$header -> ...` as plain names"))
+end
+_kr_root(x) = Meta.isexpr(x,(:.,:ref)) ? _kr_root(first(x.args)) : x
+
+# `own` are the names that belong to the anonymous functions around `x`.
+function _kr_expr(x, env, caller, own=())
+    x isa Union{Symbol,Expr} && _kr_isfield(x) && _kr_root(x) in own && return x
+    _kr_root(x) in own || (x = _kr_bank(x))
     x isa QuoteNode && return x
     x isa Symbol && x in (:Inf,:NaN,:π,:nothing,:missing,Symbol(":")) && return x
     if _kr_isfield(x)
@@ -465,8 +488,13 @@ function _kr_expr(x, env, caller)
     end
     x isa Expr || return x
     # A function takes a record as one named tuple.
-    operand(a) = _kr_isfield(a) && a ∉ _KERNEL_CONSTANTS ?
-        _kr_code(_kr_call(:_kernel_operand, env, _kr_member(a,env))) : _kr_expr(a,env,caller)
+    operand(a) = _kr_isfield(a) && a ∉ _KERNEL_CONSTANTS && _kr_root(a) ∉ own ?
+        _kr_code(_kr_call(:_kernel_operand, env, _kr_member(a,env))) : _kr_expr(a,env,caller,own)
+    x.head === :kw && return Expr(:kw,first(x.args),operand(last(x.args)))
+    if x.head === :->
+        header, body = x.args
+        return Expr(:->,header,_kr_expr(body,env,caller,(own...,_kr_own_names(header)...)))
+    end
     if x.head === :call || (x.head === :. && Meta.isexpr(last(x.args), :tuple))
         f, args... = x.args
         ys = Any[operand(a) for a in args]
@@ -476,7 +504,7 @@ function _kr_expr(x, env, caller)
         end
         return Expr(x.head,f,ys...)
     end
-    Expr(x.head,(_kr_expr(a,env,caller) for a in x.args)...)
+    Expr(x.head,(_kr_expr(a,env,caller,own) for a in x.args)...)
 end
 
 # Julia wraps the condition of an elseif in a single-expression source block.
@@ -583,7 +611,7 @@ end
 # that expression actually uses a binding. Keep ordinary RK recipes intact.
 function _kr_lift_calls!(eqs, callees, x; top=false)
     x isa Expr || return x
-    x.head in (:if,:&&,:||) && return x
+    x.head in (:if,:&&,:||,:->) && return x
     if x.head === :call
         f, args... = x.args
         call = Expr(:call,f,(_kr_lift_calls!(eqs,callees,a) for a in args)...)
@@ -603,7 +631,7 @@ end
 # Reject these uses explicitly until they have corresponding instructions.
 function _kr_unsupported_bindings!(names,x,lazy=false)
     x isa Expr || return
-    lazy |= x.head in (:if,:&&,:||)
+    lazy |= x.head in (:if,:&&,:||,:->)
     if x.head === :call
         f = first(x.args)
         lazy && f isa Symbol && push!(names,f)
@@ -623,6 +651,8 @@ Base.@nospecializeinfer function _kernel_check_calls(s,@nospecialize(names::Tupl
             "write the bound call to $name as a direct field equation or inside an if statement"))
     end
 end
+_kernel_no_keywords(name) = throw(ArgumentError(
+    "$name is a function given in `bindings`, which takes its arguments by position; write them without keywords"))
 
 function _kr_temp_block(eqs, callees, lhs, rhs, env, line, caller, derived)
     scope = gensym(:operands)
@@ -634,7 +664,7 @@ end
 
 function _kr_assign(lhs, rhs, env, line, caller, derived)
     ctx = _kr_scope_field(env,:source)
-    lhs, rhs = _kr_bank(lhs), _kr_bank(rhs)
+    lhs, rhs = _kr_bank(lhs), _kr_bank(_kr_name_keywords(rhs))
     l = _kr_expr(lhs,env,caller)
     if Meta.isexpr(lhs,:tuple) && derived && Meta.isexpr(rhs,:call)
         # Project callback results by literal index to give RK a static tuple cut.
@@ -697,6 +727,9 @@ function _kr_assign_leaf(lhs,rhs,env,line,caller,derived)
     fallback = _src_assignment(ctx,l,r,derived,line,caller)
     if Meta.isexpr(rhs,:call) && first(rhs.args) isa Symbol
         f,args... = rhs.args
+        bound_here = _kr_call(:_kernel_has_binding,env,QuoteNode(f))
+        any(a -> Meta.isexpr(a,(:parameters,:kw)),args) &&
+            return :($bound_here ? $(_kr_call(:_kernel_no_keywords,QuoteNode(f))) : $fallback)
         scope = gensym(:callargs)
         temps = Symbol[]
         prelude = Any[]
@@ -716,7 +749,7 @@ function _kr_assign_leaf(lhs,rhs,env,line,caller,derived)
             _kr_call(:_kernel_temps,Expr(:->,scope,_kr_call(:Sequence,prelude...,bound)),env,
                 QuoteNode(Tuple(temps)),QuoteNode(ntuple(_ -> nothing,length(temps))))
         end
-        return :($(_kr_call(:_kernel_has_binding,env,QuoteNode(f))) ? $call : $fallback)
+        return :($bound_here ? $call : $fallback)
     end
     fallback
 end

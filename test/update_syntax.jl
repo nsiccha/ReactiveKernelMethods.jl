@@ -5,6 +5,7 @@ import ReactiveKernels
 
 module UpdateSyntax
 using ReactiveKernelMethods: @kernel
+using ReactiveKernels: @traceable
 using LinearAlgebra
 
 @kernel point(q, p, target) = begin
@@ -233,6 +234,42 @@ end
     end
 end
 
+# ---- calls with keywords, and anonymous functions ------------------------
+@traceable shifted(x; scale, by=0.0) = scale * x + by
+@traceable weighted(u; scale, w) = scale * u * w
+@kernel keyword_calls(x, y, scale, by) = begin
+    grown = shifted(x; scale)
+    from_equation!() = begin
+        x = grown
+    end
+    short!() = begin
+        x = shifted(x; scale)
+    end
+    long!() = begin
+        x = shifted(x; scale=2scale, by=by)
+    end
+    inside!() = begin
+        x = 1 + shifted(x; scale, by=x)
+    end
+    field!() = begin
+        a = (; scale, by)
+        x = shifted(x; a.scale, by=a.by)
+    end
+    mapped!() = begin
+        y = map((u, w) -> weighted(u; scale, w), y, y)
+    end
+    # The function's own x hides the state's.
+    hidden!() = begin
+        y = map(x -> x * scale, y)
+    end
+    bound!() = begin
+        x = given(x; scale)
+    end
+    bound_inside!() = begin
+        y = map(u -> given(u), y)
+    end
+end
+
 # ---- refused, with the supported way to write it -------------------------
 @kernel endless(a) = begin
     start!(d) = begin
@@ -400,4 +437,18 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             @test success(pipeline(`$python $(joinpath(@__DIR__, "update_syntax.py")) $dir`; stdout, stderr))
         end
     end
+end
+
+@testset "Calls with keywords and anonymous functions" begin
+    inputs = (; x=3.0, y=[1.0, 2.0], scale=2.0, by=0.5)
+    build(name, out; kw...) = compile_state_transition(UpdateSyntax.keyword_calls, name, inputs; outputs=(out,), kw...)
+    @testset "$name" for (name, out, expected) in ((:from_equation!, :x, 6.0), (:short!, :x, 6.0), (:long!, :x, 12.5),
+            (:inside!, :x, 10.0), (:field!, :x, 6.5), (:mapped!, :y, [2.0, 8.0]), (:hidden!, :y, [2.0, 4.0]))
+        s = build(name, out)
+        @test only(values(run!(s))) == expected
+        @test only(values(transition!(prepare_julia(s)))) == expected
+    end
+    bindings = (; given=x -> x)
+    @test_throws r"given is a function given in `bindings`.*by position" build(:bound!, :x; bindings)
+    @test_throws r"bound call to given" build(:bound_inside!, :y; bindings)
 end

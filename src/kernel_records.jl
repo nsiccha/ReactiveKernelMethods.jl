@@ -392,6 +392,17 @@ _copies_records(x::Repeat) = _copies_records(x.body)
 _copies_records(x::While) = _copies_records(x.body) || (!isnothing(x.test) && _copies_records(x.test))
 _copies_records(::MethodInstruction) = false
 
+# `z.momentum = momentum` as the first statement, when the caller's `momentum`
+# is that field: the field has its value already. Nothing is copied and nothing
+# is invalidated. (`z.momentum = z.momentum` in an update is a publication, as before.)
+_kernel_own_value(x::Assign, slot) = x.destination === slot && x.source === slot ? Materialize(slot) : x
+function _kernel_own_value(x::Sequence, slot)
+    isempty(x.instructions) && return x
+    head = _kernel_own_value(first(x.instructions), slot)
+    head === first(x.instructions) ? x : Sequence(MethodInstruction[head; x.instructions[2:end]])
+end
+_kernel_own_value(x::MethodInstruction, slot) = x
+
 _each_write(f, ::Materialize) = nothing
 _each_write(f, x::Union{Assign,SetValue}) = f(x.destination)
 _each_write(f, x::Transition) = foreach(f, x.outputs)
