@@ -11,7 +11,10 @@ end
     supported = true
 end
 
-@kernel metropolis!(x; noise, scale, uniform, propose, in_support) = begin
+# y = propose(x, noise) with noise ~ N(0, I), and a Metropolis-Hastings test. A caller
+# that supplies `noise` and `uniform` repeats a step and needs no stream `rng`.
+@kernel metropolis!(x; rng = nothing, scale, propose, in_support,
+        noise = randn(rng, length(x.position)), uniform = rand(rng)) = begin
     y = copy(x)
     y.position, log_hastings = propose(x.position, noise, scale, x.control)
     accepted, log_acceptance = false, oftype(scale, -Inf)
@@ -25,12 +28,16 @@ end
 end
 
 """
-    metropolis_hastings(logdensity; position, noise, uniform, scale=1, control=(),
+    metropolis_hastings(logdensity; position, noise, uniform, rng, scale=1, control=(),
                         proposal=nothing, in_support=nothing, cached_logdensity=nothing)
 
 Construct a random-walk Metropolis step. Omit both variates to draw fresh
 standard-normal noise and an independent uniform for each Julia step.
 Supply both to replay a step, or pass an RNG to `transition!(prepared, rng)`.
+With a stream, `rng = random_stream(key)`, the step draws both inside its
+method, and every target draws the same numbers from the same key (see
+[`random_stream`](@ref)). The result then also holds `rng`, the stream after the
+step's draws. A stream needs a `Float64` position.
 A general `proposal(position, noise, scale,
 control)` returns the proposed position and `log q(old | new) - log q(new | old)`.
 The optional `in_support(candidate, control)` guards evaluation of the proposed
@@ -42,10 +49,12 @@ Functions take ordinary Julia values. Bind the JAX counterparts by the names
 `logdensity`, `proposal` and `in_support` when emitting a Julia callable.
 Existing `PureKernel` and `BlackBoxKernel` values keep their own bindings.
 """
-function metropolis_hastings(logdensity; position::AbstractVector{T}, noise=nothing, uniform=nothing,
+function metropolis_hastings(logdensity; position::AbstractVector{T}, noise=nothing, uniform=nothing, rng=nothing,
         scale=one(eltype(position)), control=(), proposal=nothing, in_support=nothing,
         cached_logdensity=nothing) where {T<:Union{Float32,Float64}}
-    draws, random_inputs = _initial_variates(position, :noise, noise, uniform)
+    inside = !isnothing(rng)
+    draws, random_inputs = inside ? _stream_variates(position, rng, :noise, noise, uniform) :
+        _initial_variates(position, :noise, noise, uniform)
     step = T(scale)
     isfinite(step) && step >= 0 || throw(ArgumentError("proposal scale must be finite and nonnegative"))
     q = Vector{T}(position)
@@ -55,6 +64,9 @@ function metropolis_hastings(logdensity; position::AbstractVector{T}, noise=noth
         propose=_sampler_binding(:proposal, something(proposal, random_walk)),
         in_support=_sampler_binding(:in_support, something(in_support, everywhere)))
     outputs = (:position, :logdensity, :accepted, :log_acceptance)
+    # A step that draws inside also returns its stream after the draws.
+    inside && (outputs = (outputs..., :rng))
     _standard_transition(density_point, metropolis!, entry, outputs;
-        hints=(; logdensity=zero(T), propose=(q, zero(T))), bindings, random_inputs)
+        hints=(; logdensity=zero(T), propose=(q, zero(T))), bindings, random_inputs,
+        draw=inside ? _stream_key : _noise_draw(T))
 end

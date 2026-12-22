@@ -90,6 +90,13 @@ end
     @test bytes_per_step(steps(replay, p, momentum, T(0.4))) == 0
     @test bytes_per_step(steps(transition!, p, rng)) <= drawn
     @test bytes_per_step(steps(transition!, p)) <= drawn
+    # A stream draws inside the step, into the step's own storage. It is 64-bit.
+    if T === Float64
+        p = prepare_julia(hamiltonian_monte_carlo(target; position=q, step_size=0.1, n_steps=3,
+            inverse_mass=mass, rng=random_stream(1)); oracle!)
+        stepped(p, rng) = transition!(p; rng)
+        @test bytes_per_step(steps(stepped, p, random_stream(2))) == 0
+    end
 end
 
 # The step's own functions copy the store, so it allocates by design; the

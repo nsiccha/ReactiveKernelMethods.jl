@@ -240,7 +240,7 @@ end
 function _requested_fields(update!, fields, inputs, groups, bindings, outputs)
     probe = MethodSource(map(typeof,inputs))
     foreach(name -> _source_slot(probe,name), (values(fields)..., keys(inputs)...))
-    method = kernel_method(probe, update!; groups, bindings)
+    method = kernel_method(probe, update!; groups, bindings, supplied=keys(inputs))
     requested = Set{Symbol}(outputs)
     _read_fields!(requested, method.body)
     for quantity in method.graph.quantities
@@ -355,7 +355,7 @@ function _update_method(state, update!, inputs, selected; bindings, hints)
     ctx = MethodSource(; inputs, hints)
     _attach_kernel!(ctx, state, kernels; requested, names, absent=setdiff(absent, missed))
     fields_read = filter(n -> n ∉ update!.returns && haskey(fields, n), selected)
-    method, results = _kernel_entry(ctx, update!; bindings=kernels, groups=group,
+    method, results = _kernel_entry(ctx, update!; bindings=kernels, groups=group, supplied=keys(inputs),
         check=body -> _check_supplied(ctx, body, missed, keys(inputs), map(n -> fields[n], fields_read)))
     method, method_prototypes(ctx), map(n -> get(results,n,n), selected)
 end

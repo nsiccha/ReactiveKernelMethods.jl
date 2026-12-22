@@ -12,7 +12,13 @@ end
     energy = dot(momentum, velocity) / 2 - logdensity
 end
 
-@kernel hmc!(z; uniform, step_size, n_steps) = begin
+# p ~ N(0, M) for a diagonal M, n_steps leapfrog steps, and a Metropolis test of the
+# end point. A caller that supplies `momentum` and `uniform` repeats a step and
+# needs no stream `rng`.
+@kernel hmc!(z; rng = nothing, step_size, n_steps,
+        momentum = randn(rng, length(z.position)) ./ sqrt.(z.inverse_mass),
+        uniform = rand(rng)) = begin
+    z.momentum = momentum
     z0 = copy(z)
     for _ in 1:n_steps
         leapfrog!(z; step_size)
@@ -37,7 +43,7 @@ _momentum_draw(::Type{T}) where T = function (rng, entry)
 end
 
 """
-    hamiltonian_monte_carlo(value_and_gradient; position, momentum, uniform,
+    hamiltonian_monte_carlo(value_and_gradient; position, momentum, uniform, rng,
                             step_size, n_steps, inverse_mass=ones(...), control=(),
                             cached=nothing)
 
@@ -45,6 +51,15 @@ Construct a fixed-length Euclidean HMC transition. Julia draws a new momentum
 from the normal distribution with covariance `inv(inverse_mass)` and an
 independent acceptance uniform per step, or both draws can be supplied for
 replay. Pass an RNG to `transition!(prepared, rng)` for a seeded chain.
+
+With a stream, `rng = random_stream(key)`, the step draws both inside its
+method, and every target draws the same numbers from the same key (see
+[`random_stream`](@ref)). Pass each transition its own stream,
+`transition!(prepared; rng=random_stream(seed, t, 0))`, or a Julia generator,
+`transition!(prepared, rng)`, which gives each step one key. The result then
+also holds `rng`, the stream after the step's draws. A stream needs a diagonal
+inverse mass and a `Float64` position.
+
 The inverse mass can be a diagonal
 vector or a symmetric positive-definite matrix. `cached=(logdensity, gradient)`
 saves the initial target evaluation. A rejected transition returns the
@@ -56,14 +71,19 @@ JAX implementation when constructing the method with a plain Julia callable.
 The energy error is the proposed Hamiltonian minus the initial Hamiltonian.
 """
 function hamiltonian_monte_carlo(value_and_gradient; position::AbstractVector{T}, momentum=nothing,
-        uniform=nothing, step_size, n_steps::Integer, inverse_mass=ones(eltype(position),length(position)), control=(),
+        uniform=nothing, rng=nothing, step_size, n_steps::Integer,
+        inverse_mass=ones(eltype(position),length(position)), control=(),
         cached=nothing) where {T<:Union{Float32,Float64}}
-    draws, random_inputs = _initial_variates(position, :momentum, momentum, uniform)
+    inside = !isnothing(rng)
+    draws, random_inputs = inside ? _stream_variates(position, rng, :momentum, momentum, uniform) :
+        _initial_variates(position, :momentum, momentum, uniform)
     q = Vector{T}(position)
     n_steps >= 0 || throw(ArgumentError("n_steps must be nonnegative"))
     dt = T(step_size)
     isfinite(dt) && dt > 0 || throw(ArgumentError("step_size must be finite and positive"))
     diagonal = inverse_mass isa AbstractVector
+    inside && !diagonal && throw(ArgumentError("a stream draws the momentum for a diagonal inverse mass; " *
+        "supply `momentum` and `uniform` for a matrix"))
     expected = diagonal ? (length(q),) : (length(q), length(q))
     size(inverse_mass) == expected || throw(DimensionMismatch("inverse mass has wrong shape"))
     mass = diagonal ? Vector{T}(inverse_mass) : Matrix{T}(inverse_mass)
@@ -74,6 +94,9 @@ function hamiltonian_monte_carlo(value_and_gradient; position::AbstractVector{T}
     target = _sampler_binding(:value_and_gradient, value_and_gradient)
     kinetic_velocity = _sampler_binding(:velocity, diagonal ? _nuts_diagonal_velocity : _nuts_dense_velocity)
     outputs = (:position, :logdensity, :gradient, :accepted, :log_acceptance, :energy_error)
+    # A step that draws inside also returns its stream after the draws.
+    inside && (outputs = (outputs..., :rng))
     _standard_transition(euclidean_phasepoint, hmc!, entry, outputs;
-        hints, bindings=(; target, kinetic_velocity), target, draw=_momentum_draw(T), random_inputs)
+        hints, bindings=(; target, kinetic_velocity), target,
+        draw=inside ? _stream_key : _momentum_draw(T), random_inputs)
 end
