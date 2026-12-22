@@ -65,6 +65,8 @@ function emit_case(e, case, rkm_jax)
     spec = attempt(() -> single_kernel(case), e, "$name resolved_kernel")
     spec === nothing && return
     emit(() -> string(RK.jax_source(spec; want=:result)), e, "$(name)_single.py")
+    # The same module with its runtime checks as `checkify` errors (`jax_checks.py` times both).
+    emit(() -> string(RK.jax_source(spec; want=:result, runtime_checks=:checkify)), e, "$(name)_single_checkify.py")
     # The native Julia of each route, to read.
     emit(() -> string(julia_expr(prepare_julia(case.program, case.prototypes))), e, "$(name)_rkm.jl.txt")
     emit(() -> string(RK.code_expr(RK.prepare(spec; want=:result))), e, "$(name)_single.jl.txt")
@@ -153,7 +155,8 @@ function emit_advance(e, dimensions, metric)
     end
 end
 
-function main(out, dimensions; advance=(dimensions..., 2075))
+# `seeds` are the entry values written per case and dimension; a run of N chains reads the first N.
+function main(out, dimensions; advance=(dimensions..., 2075), seeds=1:3)
     mkpath(out)
     e = Emission(out, String[])
     d = first(dimensions)
@@ -167,8 +170,8 @@ function main(out, dimensions; advance=(dimensions..., 2075))
         entry === nothing || emit(() -> string(RK.jax_source(entry.spec; want=:result)), e, "nuts_entry_single.py")
     end
     for d in dimensions
-        emit(() -> case_data(first(hmc_case(d))), e, "hmc_data_$d.py")
-        emit(() -> case_data(first(nuts_case(d)); static=(:max_depth,)), e, "nuts_data_$d.py")
+        emit(() -> case_data(first(hmc_case(d)); seeds), e, "hmc_data_$d.py")
+        emit(() -> case_data(first(nuts_case(d)); seeds, static=(:max_depth,)), e, "nuts_data_$d.py")
     end
     foreach(metric -> emit_advance(e, advance, metric), keys(METRICS))
     isempty(e.failed) || println("failed: ", join(e.failed, ", "))

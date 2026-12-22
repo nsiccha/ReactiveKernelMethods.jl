@@ -4,7 +4,10 @@ For one case (`hmc` or `nuts`) and each dimension: the bits of every output of
 both modules against Julia's reference interpreter and against each other,
 the time to trace and compile, and the warm time per transition.
 
-    python jax_compare.py <directory written by emit.jl> <case> <dimension>...
+    python jax_compare.py <directory written by emit.jl> <case> [--chains N] <dimension>...
+
+With `--chains N` the first N entry values run as N chains under `jax.vmap`,
+and the time is that of one round of N transitions.
 """
 import importlib.util
 import statistics
@@ -32,8 +35,10 @@ def ordered(result, names):
     return tuple(result[n] for n in names) if isinstance(result, dict) else tuple(result)
 
 
-def entry(module, name, names, values, static):
+def entry(module, name, names, values, static, chains=1, wrap=lambda function: function):
     """The module's function with the run-fixed integers closed over and every other input traced.
+
+    `wrap` is applied to the function of one chain, before `jax.vmap` and `jax.jit`.
 
     The traced arguments are in the order of `names`. A module that lists its
     own `INPUTS` and `OUTPUTS` takes each argument, and returns each result,
@@ -55,7 +60,15 @@ def entry(module, name, names, values, static):
         result = function(*(full if order is None else [full[i] for i in order]))
         return result if outputs is None or isinstance(result, dict) else dict(zip(outputs, result, strict=True))
 
-    return jax.jit(call), traced
+    return jax.jit(wrap(call) if chains == 1 else jax.vmap(wrap(call))), traced
+
+
+def batch(examples, traced, chains):
+    """The traced inputs of the first `chains` entry values, stacked along a new first axis."""
+    if len(examples) < chains:
+        raise ValueError(f"{chains} chains need {chains} entry values; the data has {len(examples)}")
+    rows = [[example["inputs"][j] for j in traced] for example in examples[:chains]]
+    return [jax.tree_util.tree_map(lambda *xs: np.stack(xs), *column) for column in zip(*rows)]
 
 
 def same_bits(a, b):
@@ -90,7 +103,7 @@ def timed(function, args):
     return time.perf_counter() - start
 
 
-def main(directory, case, dimensions):
+def main(directory, case, dimensions, chains=1):
     sources = {"RKM emitter": ("rkm", "transition"), "single route": ("single", "kernel")}
     rows = []
     for d in dimensions:
@@ -102,29 +115,34 @@ def main(directory, case, dimensions):
                 rows.append((case, d, label, "module was not emitted", "", "", "", ""))
                 continue
             try:
-                routes[label] = entry(load(path), name, data.INPUTS, data.CASES[0]["inputs"], data.STATIC)
+                routes[label] = entry(load(path), name, data.INPUTS, data.CASES[0]["inputs"], data.STATIC, chains)
             except Exception as error:  # report the refusal; the other route still runs
                 rows.append((case, d, label, f"import failed: {type(error).__name__}: {error}"[:300], "", "", "", ""))
-        results, compile_seconds, failed = {}, {}, set()
+        results, compile_seconds, first, failed = {}, {}, {}, set()
         for label, (function, traced) in routes.items():
             try:
+                # One call per entry value, or one call for all chains.
+                calls = ([[example["inputs"][j] for j in traced] for example in data.CASES] if chains == 1
+                         else [batch(data.CASES, traced, chains)])
                 outputs = []
-                for i, example in enumerate(data.CASES):
-                    args = [jax.device_put(example["inputs"][j]) for j in traced]
+                for i, values in enumerate(calls):
+                    args = [jax.device_put(v) for v in values]
                     if i == 0:
+                        first[label] = args
                         compile_seconds[label] = timed(function, args)
-                    outputs.append(ordered(function(*args), data.OUTPUTS))
+                    result = ordered(function(*args), data.OUTPUTS)
+                    outputs.extend([result] if chains == 1 else
+                                   [tuple(np.asarray(x)[k] for x in result) for k in range(chains)])
                 results[label] = outputs
             except Exception as error:
                 failed.add(label)
                 rows.append((case, d, label, f"failed: {type(error).__name__}: {error}"[:300], "", "", "", ""))
         live = [label for label in routes if label not in failed]
-        # Interleaved warm samples of the first entry values.
+        # Interleaved warm samples of the first call.
         samples = {label: [] for label in live}
         counts = {}
         for label in live:
-            function, traced = routes[label]
-            args = [jax.device_put(data.CASES[0]["inputs"][j]) for j in traced]
+            function, args = routes[label][0], first[label]
             routes[label] = (function, args)
             counts[label] = max(1, min(20000, int(0.1 / max(timed(function, args), 1e-7))))
         for _ in range(15):
@@ -144,13 +162,18 @@ def main(directory, case, dimensions):
             rows.append((case, d, label, next((c for c in julia if c != "same"), "same"), each,
                          f"{compile_seconds[label]:.2f}", f"{min(samples[label]) * 1e6:.1f}",
                          f"{statistics.median(samples[label]) * 1e6:.1f}"))
-    print(f"device: {jax.devices()[0]}, jax {jax.__version__}")
+    print(f"device: {jax.devices()[0]}, jax {jax.__version__}"
+          + ("" if chains == 1 else f", {chains} chains under jax.vmap"))
+    unit = "transition" if chains == 1 else f"round of {chains} transitions"
     print("| case | d | route | bits vs. Julia interpreter | bits vs. the other route | first call, s "
-          "| µs per transition, least | median |")
+          f"| µs per {unit}, least | median |")
     print("|---|---|---|---|---|---|---|---|")
     for row in rows:
         print("| " + " | ".join(str(x) for x in row) + " |")
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]), sys.argv[2], [int(x) for x in sys.argv[3:]])
+    rest, chains = sys.argv[3:], 1
+    if rest[:1] == ["--chains"]:
+        chains, rest = int(rest[1]), rest[2:]
+    main(Path(sys.argv[1]), sys.argv[2], [int(x) for x in rest], chains)
