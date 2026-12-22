@@ -101,49 +101,30 @@ function _resolved_call_expr(e, k::_ReadSlice{D}, inputs) where D
     end
 end
 
-# The slice update of an array written in place (`_resolved_inplace`).
-function _resolved_update(e, k::_ReplaceSlice{D}, inputs) where D
+# Replace one slice after checking its index and length. The write goes into the
+# array itself where the program may update it in place (`_resolved_inplace`),
+# and otherwise into a copy, which is the block's value.
+function _resolved_replace(e, k::_ReplaceSlice{D}, inputs; inplace) where D
     array, index, value = inputs
     s = _resolved_storage(e, k, array, index)
-    v = _resolved_name(e, value)
-    s.rank == 1 && return Expr(:block, s.check, :($(s.a)[$(s.j)] = $v))
-    m = _resolved_temp!(e)
-    quote
-        $(s.check)
-        if length($v) != size($(s.a), $(s.other))
-            throw(DimensionMismatch("replacement slice axes"))
-        end
-        for $m in 1:size($(s.a), $(s.other))
-            $(_resolved_entry(D, s.a, s.j, m)) = $v[$m]
-        end
-    end
-end
-
-function _resolved_call_expr(e, k::_ReplaceSlice{D}, inputs) where D
-    array, index, value = inputs
-    s = _resolved_storage(e, k, array, index)
-    v, out = _resolved_name(e, value), _resolved_temp!(e)
+    v, out = _resolved_name(e, value), inplace ? s.a : _resolved_temp!(e)
+    code = Expr(:block, s.check)
+    s.rank == 1 || push!(code.args, :(if length($v) != size($(s.a), $(s.other))
+        throw(DimensionMismatch("replacement slice axes"))
+    end))
+    inplace || push!(code.args, :($out = copy($(s.a))))
     if s.rank == 1
-        return quote
-            $(s.check)
-            $out = copy($(s.a))
-            $out[$(s.j)] = $v
-            $out
-        end
-    end
-    m = _resolved_temp!(e)
-    quote
-        $(s.check)
-        if length($v) != size($(s.a), $(s.other))
-            throw(DimensionMismatch("replacement slice axes"))
-        end
-        $out = copy($(s.a))
-        for $m in 1:size($(s.a), $(s.other))
+        push!(code.args, :($out[$(s.j)] = $v))
+    else
+        m = _resolved_temp!(e)
+        push!(code.args, :(for $m in 1:size($(s.a), $(s.other))
             $(_resolved_entry(D, out, s.j, m)) = $v[$m]
-        end
-        $out
+        end))
     end
+    inplace || push!(code.args, out)
+    code
 end
+_resolved_call_expr(e, k::_ReplaceSlice, inputs) = _resolved_replace(e, k, inputs; inplace=false)
 
 function _resolved_kernel_expr(e, node::ResolvedSequence)
     Expr(:block, (_resolved_kernel_expr(e, n) for n in node.instructions)...)
@@ -152,14 +133,12 @@ function _resolved_kernel_expr(e, node::_ResolvedCalling)
     call = _resolved_call(e.graph, node)
     _resolved_assignment(e, node, call.kernel, call.inputs, call.outputs)
 end
-_resolved_kernel_expr(e, node::ResolvedCall) =
-    _resolved_assignment(e, node, node.kernel, node.inputs, node.outputs)
 
 # Assign a call's outputs. An array written in place starts as the only holder
 # of its storage, and an output that would see such writes takes its own.
 function _resolved_assignment(e, node, kernel, inputs, outputs)
     _updates_array(kernel, inputs, outputs) && first(inputs) in e.inplace &&
-        return _resolved_update(e, kernel, inputs)
+        return _resolved_replace(e, kernel, inputs; inplace=true)
     call = _resolved_call_expr(e, kernel, inputs)
     apart = _lends(e, kernel, inputs) ?
         Set(n for n in outputs if n in e.inplace || n in get(e.copied, node, ())) : Set{Symbol}()
@@ -310,6 +289,12 @@ function resolved_kernel(program::ResolvedMethod, prototypes::NamedTuple;
         LineNumberNode(0), definition))
 end
 
+# Every C++ entry this package emits leaves through RK's portable record ABI as
+# a kernel whose one result is `result`. RK owns the ABI; a wasm or R build
+# takes the same kernel through `ReactiveKernels.cpp_entry`.
+_portable_cpp_source(spec, name) = ReactiveKernels.cpp_source(spec; want=:result, runtime=:portable, name)
+_portable_cpp_header(spec, name) = ReactiveKernels.cpp_header(spec; want=:result, runtime=:portable, name)
+
 """
     cpp_source(program::ResolvedMethod, prototypes; bindings=(;), outputs=program.outputs, output_names=outputs, name=:transition)
 
@@ -326,8 +311,7 @@ used during emission. Emitted sources take the publication scope of the model an
 """
 function cpp_source(program::ResolvedMethod, prototypes::NamedTuple;
         bindings::NamedTuple=(;), outputs=program.outputs, output_names=outputs, name=:transition)
-    spec = resolved_kernel(program,prototypes; bindings,outputs,output_names)
-    ReactiveKernels.cpp_source(spec; want=:result, runtime=:portable, name)
+    _portable_cpp_source(resolved_kernel(program, prototypes; bindings, outputs, output_names), name)
 end
 
 """
@@ -337,6 +321,5 @@ The C declarations for [`cpp_source`](@ref) with the same arguments.
 """
 function cpp_header(program::ResolvedMethod, prototypes::NamedTuple;
         bindings::NamedTuple=(;), outputs=program.outputs, output_names=outputs, name=:transition)
-    spec = resolved_kernel(program,prototypes; bindings,outputs,output_names)
-    ReactiveKernels.cpp_header(spec; want=:result, runtime=:portable, name)
+    _portable_cpp_header(resolved_kernel(program, prototypes; bindings, outputs, output_names), name)
 end
