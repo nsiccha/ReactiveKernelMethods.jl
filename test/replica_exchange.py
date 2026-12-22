@@ -114,7 +114,7 @@ def check(gaussian, methods, output):
             ReplicaExchangeBundle(fixture, methods=methods, temperatures=bad)
     dtype = bundle.dtype
     # Detailed balance with distinct, non-unit Jacobians at the two endpoints.
-    pair = jax.jit(bundle.pair.bind(likelihood=lambda q: -(q[0]**2-4)**2,
+    pair = bundle.checks.compiled(bundle.pair.bind(likelihood=lambda q: -(q[0]**2-4)**2,
         to_model=lambda q,c: (q*jnp.exp(c), c[0]), from_model=lambda q,c: q*jnp.exp(-c)).transition)
     c1, c2 = jnp.array([np.log(.5)], dtype), jnp.array([np.log(2.)], dtype)
     for left, right, u, want in ((-2.,.5,.5,(2.,-.5,True,0.)), (0.,1.,.5,(0.,1.,False,-16.)),
