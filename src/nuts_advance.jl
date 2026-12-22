@@ -1,11 +1,13 @@
 # The caller keeps a transition's variates live. Reconstruct the current
-# doubling's three reads on resume so no key in the carry owns a tape.
+# doubling's three reads and its signed step size on resume, so no key in the
+# carry owns a tape.
 @kernel _nuts_advance(variates, transition, in_transition) = begin
     advance!() = begin
         key = segment_key(variates, transition)
         if in_transition
             tree_key = key
             forward, subtree_key, choice_key = doubling(tree_key, num_doublings)
+            signed_step = ifelse(forward, step_size, -step_size)
         else
             begin_transition!()
             begin_doubling!()

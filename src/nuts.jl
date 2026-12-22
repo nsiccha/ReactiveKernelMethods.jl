@@ -18,7 +18,6 @@
 # a new momentum depends on the metric: it is `refresh!`, which stands beside
 # the phase point (`euclidean_refresh`).
 @kernel nuts(z, step_size, max_depth, divergence_threshold) = begin
-    signed_step = ifelse(forward, step_size, -step_size)
     expanding = (num_doublings < max_depth) & !diverged & !turning
 
     # A run of consecutive states: the momentum and the velocity at its two
@@ -109,13 +108,9 @@
     reweight_tape!() = begin
         stay_probability = -expm1(log_switch)
         for old_row in 1:half_size
-            row_weight = leaf_weights[old_row]
-            row_weight = row_weight * stay_probability
-            leaf_weights[old_row] = row_weight
+            leaf_weights[old_row] = leaf_weights[old_row] * stay_probability
             new_row = old_row + half_size
-            row_weight = energy_errors[new_row]
-            row_weight = ifelse(probability > 0, probability * exp(row_weight - half_weight), zero(probability))
-            leaf_weights[new_row] = row_weight
+            leaf_weights[new_row] = ifelse(probability > 0, probability * exp(energy_errors[new_row] - half_weight), zero(probability))
         end
     end
 
@@ -148,8 +143,7 @@
         diverged = false
         turning = false
         if record
-            unit_weight = one(step_size)
-            leaf_weights[n_states + 1] = unit_weight
+            leaf_weights[n_states + 1] = one(step_size)
             energy_error = weight
             record_state!()
         end
@@ -162,13 +156,12 @@
     begin_doubling!() = begin
         half_size = 2^num_doublings
         forward, subtree_key, choice_key = doubling(tree_key, num_doublings)
+        signed_step = ifelse(forward, step_size, -step_size)
         if forward
             copy!(z, right)
         else
             copy!(z, left)
         end
-        # Every state of this half steps by the same signed step size.
-        signed_step
         leaf = 0
     end
 
@@ -252,7 +245,6 @@ end
 # This text keeps BlackJAX's arithmetic for the same-key comparison, so it is
 # written for a Euclidean phase point: it reads the metric `z.inverse_mass`.
 @kernel blackjax_nuts(z, step_size, max_depth, divergence_threshold) = begin
-    signed_step = ifelse(forward, step_size, -step_size)
     expanding = (num_doublings < max_depth) & !diverged & !turning
 
     # Does the run from the state with momentum p to z, whose momenta sum to rho, turn?
@@ -321,13 +313,9 @@ end
     reweight_tape!() = begin
         stay_probability = -expm1(log_switch)
         for old_row in 1:half_size
-            row_weight = leaf_weights[old_row]
-            row_weight = row_weight * stay_probability
-            leaf_weights[old_row] = row_weight
+            leaf_weights[old_row] = leaf_weights[old_row] * stay_probability
             new_row = old_row + half_size
-            row_weight = energy_errors[new_row]
-            row_weight = ifelse(probability > 0, probability * exp(row_weight - half_weight), zero(probability))
-            leaf_weights[new_row] = row_weight
+            leaf_weights[new_row] = ifelse(probability > 0, probability * exp(energy_errors[new_row] - half_weight), zero(probability))
         end
     end
 
@@ -360,8 +348,7 @@ end
         diverged = false
         turning = false
         if record
-            unit_weight = one(step_size)
-            leaf_weights[n_states + 1] = unit_weight
+            leaf_weights[n_states + 1] = one(step_size)
             energy_error = weight
             record_state!()
         end
@@ -373,12 +360,12 @@ end
     begin_doubling!() = begin
         half_size = 2^num_doublings
         forward, subtree_key, choice_key = doubling(tree_key, num_doublings)
+        signed_step = ifelse(forward, step_size, -step_size)
         if forward
             copy!(z, right)
         else
             copy!(z, left)
         end
-        signed_step
         leaf = 0
     end
 
