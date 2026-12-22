@@ -13,9 +13,8 @@ Use the gradient at the starting position for a half momentum kick. The updated 
 ```@eval kernels
 comparison("A complete Euclidean leapfrog step";
     source = [
-        excerpt("src/leapfrog.jl"; from=r"^@kernel _euclidean_phasepoint", to=r"^end$"),
-        excerpt("src/leapfrog.jl"; from=r"^@kernel _leapfrog!", to=r"^end$"),
-        "Complete shared phase point and leapfrog" => "src/leapfrog.jl",
+        excerpt("src/hamiltonian.jl"; from=r"^@kernel euclidean_phasepoint", to=r"^end$"),
+        excerpt("src/leapfrog.jl"; from=r"^@kernel leapfrog!", to=r"^end$"),
     ],
     julia = [
         excerpt("generated/samplers/julia/hmc.jl";
@@ -33,10 +32,10 @@ comparison("A complete Euclidean leapfrog step";
 
 ## The Metropolis decision
 
-The transition saves the initial phase point, applies the shared leapfrog method a fixed number of times, and compares the two energies. `copy!!` transfers the position, momentum, log density and gradient together when a proposal is rejected.
+The transition keeps a copy `z0` of the initial phase point, applies the leapfrog step a fixed number of times, and compares the two energies. A rejected proposal copies `z0` back. The copy holds the log density and gradient as well as the position and momentum, so a rejection evaluates nothing.
 
 ```@eval kernels
-code("src/hamiltonian.jl"; from=r"^@kernel _hmc_state", to=r"^end$", limit=16)
+code("src/hamiltonian.jl"; from=r"^@kernel hmc!", to=r"^end$", limit=12)
 ```
 
 ```@eval kernels

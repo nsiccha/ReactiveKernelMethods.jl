@@ -29,10 +29,16 @@ struct ResolvedConst <: ResolvedInstruction
     value::Union{Bool,Int,Float64}
 end
 
-"""Reserve an unavailable value's layout for tuple-carry emitters; never evaluate its recipe."""
+"""
+Reserve an unavailable value's layout for tuple-carry emitters; never evaluate its recipe.
+`like` names an available quantity of the same layout. Without one, the emitter
+takes the layout of the example value.
+"""
 struct ResolvedPlaceholder <: ResolvedInstruction
     destination::Symbol
+    like::Union{Nothing,Symbol}
 end
+ResolvedPlaceholder(destination) = ResolvedPlaceholder(destination, nothing)
 
 struct ResolvedIf <: ResolvedInstruction
     condition::Symbol

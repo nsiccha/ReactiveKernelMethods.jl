@@ -9,6 +9,25 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.85
+
+- The states and updates of a sampler can hold phase points and named tuples.
+  `z0 = copy(z)` keeps a phase point, `copy!(z, z0)` restores it, and
+  `init = phase(q, p, target)` declares one inside a state. A copy takes
+  along every derived field that is current, so a rejected proposal does not
+  evaluate the target again. Fields of a named tuple are read as `a.mu`.
+- Updates take ordinary Julia: expressions as arguments (`fit!(m / 2)`,
+  `leapfrog!(z; stepsize=2stepsize)`), default arguments, methods that return
+  a value (`if grow!(d)`), `break`, `continue`, early `return`, `go && bump!()`,
+  loops over `2:n`, `1:(n + 1)` and `eachcol(X)`, `(; a, b) = z`, swaps, and
+  an update passed as an argument. A construct that is still refused, such as
+  recursion, names the supported way to write it.
+- `@recipe metric = metric_only(q)` beside a joint `metric, jacobian = both(q)`
+  is used where a trial point needs the metric alone.
+- Metropolis–Hastings, both HMC samplers and replica exchange are written as
+  their equations in these forms. Their constructors, inputs, outputs, draws
+  and target calls are unchanged.
+
 ## 0.1.84
 
 - GPU minibatch SVI supports `centering=LearnedCentering(; fields=true)`

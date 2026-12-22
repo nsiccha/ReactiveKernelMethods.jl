@@ -256,6 +256,11 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
         a = _layout_expr(first(x.args),env,author)
         key = last(x.args).value
         return a isa NamedTuple && key in fieldnames(typeof(a)) ? getfield(a, key) : _unknown_layout
+    elseif x.head === :tuple && !isempty(x.args) && Meta.isexpr(first(x.args), :parameters)
+        length(x.args) == 1 && all(kw -> Meta.isexpr(kw, :kw), first(x.args).args) || return _unknown_layout
+        fields = first(x.args).args
+        return NamedTuple{Tuple(Symbol[first(kw.args) for kw in fields])}(
+            Tuple(Any[_layout_expr(last(kw.args),env,author) for kw in fields]))
     elseif x.head === :tuple
         return Tuple(Any[_layout_expr(y,env,author) for y in x.args])
     end

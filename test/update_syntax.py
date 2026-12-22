@@ -1,0 +1,34 @@
+"""Run the emitted updates of update_syntax.jl under jit, against the values stated there."""
+import sys
+
+# Imports may read installed Julia package trees; never add bytecode there.
+sys.dont_write_bytecode = True
+
+import importlib
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+sys.path.insert(0, sys.argv[1])
+jax.config.update("jax_enable_x64", True)
+
+
+def target(q):
+    return -jnp.sum(q * q) / 2, -q
+
+
+failures = []
+CASES = importlib.import_module("cases").CASES
+for name, inputs, expected in CASES:
+    try:
+        module = importlib.import_module(f"case_{name}")
+        transition = module.bind(target=target).transition
+        actual = jax.tree_util.tree_leaves(jax.jit(transition)(*inputs))
+        assert len(actual) == len(expected), (len(actual), len(expected))
+        for a, e in zip(actual, expected, strict=True):
+            np.testing.assert_allclose(a, e, rtol=1e-13, atol=1e-13)
+    except Exception as error:
+        failures.append(f"{name}: {type(error).__name__}: {error}")
+print("\n".join(failures))
+sys.exit(bool(failures))

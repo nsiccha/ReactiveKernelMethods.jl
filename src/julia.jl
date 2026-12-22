@@ -431,6 +431,7 @@ _julia_data_argument!(bank::_JuliaProduct, x::_JuliaProduct) = _julia_map(_julia
 # process: a driver that spelled it had its own type at each preparation of one
 # method, and Julia compiled the whole driver again (snag rkm-julia-math-g-73652c0c).
 function _julia_identifier(name::Symbol)
+    name = _local_name(name)
     text = Base.isidentifier(name) ? String(name) : ReactiveKernels._stable_generated_name(name)
     text = replace(text, r"[^\p{L}\p{N}_]+" => "_")
     text = strip(text, '_')

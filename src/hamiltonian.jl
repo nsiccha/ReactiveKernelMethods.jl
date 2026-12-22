@@ -5,22 +5,23 @@ function _check_inverse_mass(mass)
     nothing
 end
 
-@kernel _hmc_state(point, step_size, n_steps, uniform) = begin
-    energy = dot(point.momentum, point.drift_velocity) / 2 - point.logdensity
+# A point z = (q, p) of H(q, p) = p' M⁻¹ p / 2 - logdensity(q).
+@kernel euclidean_phasepoint(position, momentum, inverse_mass, control, target, kinetic_velocity) = begin
+    logdensity, gradient = target(position, control)
+    velocity = kinetic_velocity(inverse_mass, momentum)
+    energy = dot(momentum, velocity) / 2 - logdensity
+end
 
-    step!() = begin
-        copy!!(initial, point)
-        initial_energy = energy
-        for _ in 1:n_steps
-            _leapfrog!(point; step_size)
-        end
-        energy_error = energy - initial_energy
-        log_acceptance = ifelse(isfinite(energy_error), min(zero(energy_error), -energy_error), oftype(energy_error, -Inf))
-        accepted = log(uniform) < log_acceptance
-        if !accepted
-            copy!!(point, initial)
-        end
+@kernel hmc!(z; uniform, step_size, n_steps) = begin
+    z0 = copy(z)
+    for _ in 1:n_steps
+        leapfrog!(z; step_size)
     end
+    energy_error = z.energy - z0.energy
+    log_acceptance = ifelse(isfinite(energy_error), min(zero(energy_error), -energy_error), oftype(energy_error, -Inf))
+    accepted = log(uniform) < log_acceptance
+    accepted || copy!(z, z0)
+    return accepted, log_acceptance, energy_error
 end
 
 """
@@ -57,13 +58,9 @@ function hamiltonian_monte_carlo(value_and_gradient; position::AbstractVector{T}
     _check_inverse_mass(mass)
     cache = _target_cache(q, cached)
     entry = (; position=q, draws..., step_size=dt, n_steps=Int(n_steps), inverse_mass=mass, control, cache...)
-    hints = (; eval=isempty(cache) ? (zero(T), similar(q)) : Tuple(cache), velocity=q, drift_velocity=q)
+    hints = (; logdensity=zero(T), gradient=q, velocity=q)
     target = _sampler_binding(:value_and_gradient, value_and_gradient)
-    velocity = diagonal ? _nuts_diagonal_velocity : _nuts_dense_velocity
-    kinetic_velocity = _sampler_binding(:velocity, velocity)
-    bindings = (; target, kinetic_velocity, drift=kinetic_velocity)
-    point = (; _phasepoint_fields()..., drift_velocity=:drift_velocity)
-    groups = (; point, initial=_phasepoint_fields(:initial))
+    kinetic_velocity = _sampler_binding(:velocity, diagonal ? _nuts_diagonal_velocity : _nuts_dense_velocity)
     function draw(rng, entry)
         standard_normal = randn(rng, T, length(entry.position))
         A = entry.inverse_mass
@@ -72,6 +69,6 @@ function hamiltonian_monte_carlo(value_and_gradient; position::AbstractVector{T}
         (; momentum, uniform=rand(rng,T))
     end
     outputs = (:position, :logdensity, :gradient, :accepted, :log_acceptance, :energy_error)
-    _standard_transition((_euclidean_phasepoint, _hmc_state), entry, outputs;
-        hints, bindings, groups, target, draw, random_inputs)
+    _standard_transition(euclidean_phasepoint, hmc!, entry, outputs;
+        hints, bindings=(; target, kinetic_velocity), target, draw, random_inputs)
 end

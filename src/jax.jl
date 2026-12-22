@@ -96,7 +96,11 @@ function _state_body!(e,out,indent,x::Repeat)
     println(out,child,"return state")
     println(out,indent,"state = jax.lax.fori_loop(0, $count, $body, state)")
 end
+_state_body!(e,out,indent,::Union{CopyFields,Supply}) = throw(ReactiveKernels.JAXEmissionError(
+    "a method that copies records is emitted from its resolved schedule; use jax_source on the compiled transition"))
 function _state_body!(e,out,indent,x::While)
+    isnothing(x.test) || throw(ReactiveKernels.JAXEmissionError(
+        "a loop with `break` or `return` is emitted from its resolved schedule; use jax_source on the compiled transition"))
     cond = e.fields[x.condition]
     body = ReactiveKernels._jax_identifier(e.used_blocks,"while_" * cond)
     println(out,indent,"def $body(carry):")
