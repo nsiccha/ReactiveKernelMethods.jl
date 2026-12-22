@@ -61,6 +61,25 @@ function replay(kernel, rule, metric, a; adapting=false)
     want
 end
 
+# The fields a caller may read by name, under every rule. The other fields of
+# the tree follow the sampler's text.
+@testset "the tree's public fields, $rule" for rule in (:dynamichmc, :stan, :blackjax)
+    d, max_depth = 3, 4
+    tree = nuts_advance_state(zeros(d), max_depth; rule)
+    flags = (:in_transition,)
+    counters = (:n_states, :num_doublings)
+    numbers = (:energy0, :weight, :sum_log_accept, :left_logdensity, :right_logdensity,
+        :proposal_logdensity, :proposal_energy)
+    vectors = (:momentum, :left_position, :left_momentum, :left_gradient,
+        :right_position, :right_momentum, :right_gradient,
+        :proposal_position, :proposal_momentum, :proposal_gradient)
+    @test length((flags..., counters..., numbers..., vectors...)) == 20
+    @test all(n -> getfield(tree, n) isa Bool, flags)
+    @test all(n -> getfield(tree, n) isa Integer, counters)
+    @test all(n -> getfield(tree, n) isa Float64, numbers)
+    @test all(n -> getfield(tree, n) isa Vector{Float64} && length(getfield(tree, n)) == d, vectors)
+end
+
 # The target call has to be outside all branches and loops. Under vmap,
 # even a target in the other arm of a conditional could do real work.
 @testset "one unconditional evaluation, $rule" for rule in (:dynamichmc, :blackjax)
