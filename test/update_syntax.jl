@@ -204,6 +204,21 @@ end
         y = curve(x, rate).value + 1
     end
 end
+# The tangent of a curve at x, read at 1. The curve is a function the kernel is given.
+ReactiveKernels.@kernel tangent(x, rate, curve) = begin
+    r = curve(x, rate)
+    line = r.value + r.slope * (1 - x)
+end
+@kernel touched(x, rate, y) = begin
+    t = tangent(x, rate, curve)
+    r = curve(x, rate)
+    from_kernel!() = begin
+        y = t.line
+    end
+    from_equation!() = begin
+        y = r.value + r.slope * (1 - x)
+    end
+end
 
 # ---- refused, with the supported way to write it -------------------------
 @kernel endless(a) = begin
@@ -274,7 +289,7 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     # Bin 2 receives 1e16, 1, -1e16 and 1 in the first row: their sum is 1 only in this order.
     binned = (; total=zeros(2, 3), bin=[2, 1, 2, 2, 3, 2], value=[1e16 3.0 1.0 -1e16 5.0 1.0; 1.0 5.0 -1e16 1.0 3.0 1e16])
     curve = PureKernel(S.exponential; have=(:x, :rate), want=(; value=:value, slope=:slope))
-    traced(update) = compile_state_transition(S.traced, update, (; x=0.5, rate=1.5, y=0.0); bindings=(; curve), outputs=(:y,))
+    traced(update; state=S.traced) = compile_state_transition(state, update, (; x=0.5, rate=1.5, y=0.0); bindings=(; curve), outputs=(:y,))
     # name => (compiled transition, expected outputs, target calls)
     owned(state, update, inputs, outputs) = compile_state_transition(state, update, inputs; outputs)
     free(update, inputs, outputs; more=(;)) = compile_state_transition(S.point, update, inputs;
@@ -324,6 +339,9 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         # value + 2 slope = (1 + 2 rate) exp(rate x) = 4 exp(0.75)
         "results_by_field" => (traced(:by_field!), (4 * exp(0.75),), 0),
         "results_by_name" => (traced(:by_name!), (4 * exp(0.75),), 0),
+        # value + slope (1 - x) = (1 + rate (1 - x)) exp(rate x) = 1.75 exp(0.75)
+        "results_in_kernel" => (traced(:from_kernel!; state=S.touched), (1.75 * exp(0.75),), 0),
+        "results_in_equation" => (traced(:from_equation!; state=S.touched), (1.75 * exp(0.75),), 0),
         "old_values" => (owned(S.dependent, :old_total!, (; a=[1.0, 2.0], c=5.0, d=[3.0, 4.0]), (:a, :c, :total)), ([6.0, 8.0], 4.0, 14.0), 0),
         "written_field" => (owned(S.dependent, :set_total!, (; a=[1.0, 2.0], c=5.0, d=[3.0, 4.0]), (:a, :total)), ([6.0, 8.0], 10.0), 0),
         "record_value" => (owned(S.moments, :push!, (; a=record, x=3.0), (:a, :sd)), (updated, sqrt(updated.var)), 0),

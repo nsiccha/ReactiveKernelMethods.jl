@@ -460,6 +460,48 @@ end
 Base.@nospecializeinfer _names_results(@nospecialize(kernel)) = kernel isa PureKernel &&
     getfield(kernel,:want) isa NamedTuple && all(n -> n isa Symbol,Any[getfield(kernel,:want)...])
 
+# The same kernel with its results by position, in the order it names them.
+Base.@nospecializeinfer _by_position(@nospecialize(kernel::PureKernel)) = PureKernel(getfield(kernel,:spec);
+    have=getfield(kernel,:have),want=Tuple(getfield(kernel,:want)),types=getfield(kernel,:types))
+Base.@nospecializeinfer function _by_position(@nospecialize(bindings::NamedTuple), name::Symbol)
+    kernel = _sampler_binding(name,getfield(bindings,name))
+    _names_results(kernel) ? merge(bindings,NamedTuple{(name,)}((_by_position(kernel),))) : bindings
+end
+
+# `hints=(; f=(; value=x, slope=y))` is an example of what the function f returns.
+function _hint_results!(ctx, name, actual, slots, fields)
+    !isnothing(ctx.layouts) && haskey(ctx.layouts.values,actual) || return
+    example = ctx.layouts.values[actual]
+    example isa NamedTuple && issetequal(_julia_names(fieldnames(typeof(example))),fields) || throw(ArgumentError(
+        "the hint for $name describes $(example isa NamedTuple ? keys(example) : typeof(example)), " *
+        "but it returns (; $(join(fields, ", ")))"))
+    foreach((slot,n) -> _record_layout!(ctx,slot,getfield(example,n)),slots,fields)
+end
+
+# `r = f(x)` as an equation, of a state or of a pure kernel that is given `f`.
+# Every result is a quantity, and `r` is the named tuple of them, which other
+# equations read as one value.
+Base.@nospecializeinfer function _kernel_bound_equation(s, dest::Symbol, name, actual, @nospecialize(kernel::PureKernel),
+        @nospecialize(args::Tuple))
+    ctx = s.source
+    fields = _julia_names(fieldnames(typeof(getfield(kernel,:want))))
+    flat = _by_position(kernel)
+    joint = _free_slot(ctx,Symbol("#joint",length(ctx.quantities)+1))
+    _bound_field_layout!(ctx,joint,args,flat)
+    _source_recipe(ctx,true,joint,flat,args)
+    slots = Symbol[_free_slot(ctx,Symbol(dest,:_,n)) for n in fields]
+    for (i,slot) in enumerate(slots)
+        _source_recipe(ctx,true,slot,_tuple_part(i),(joint,))
+        _layout_rule!(xs -> only(xs)[i],ctx,(slot,),(joint,))
+        ctx.projections[dest => fields[i]] = slot
+    end
+    _hint_results!(ctx,name,actual,slots,fields)
+    record = _pack!(ctx,NamedTuple{Tuple(fields)}(Tuple(slots)))
+    _source_recipe(ctx,true,dest,PureKernel(_phase_identity; have=(:x,),want=:value),(record,))
+    _layout_rule!(only,ctx,(dest,),(record,))
+    Sequence()
+end
+
 # `r = f(x)` in an update, for an `f` that names its results. Every result is a
 # quantity of its own, as every field of a record is, and `r` names the record:
 # `r.value` reads one result, and `(; value, slope) = f(x)` names them. The
@@ -491,14 +533,8 @@ Base.@nospecializeinfer function _kernel_bound_record(s, @nospecialize(dest), @n
     end
     foreach(n -> _source_slot(ctx,n),slots)
     results = Tuple(slots)
-    if !isnothing(ctx.layouts) && haskey(ctx.layouts.values,actual)
-        # `hints=(; f=(; value=x, slope=y))` is an example of what the function f returns.
-        example = ctx.layouts.values[actual]
-        example isa NamedTuple && issetequal(_julia_names(fieldnames(typeof(example))),fields) || throw(ArgumentError(
-            "the hint for $name describes $(example isa NamedTuple ? keys(example) : typeof(example)), but it returns $described"))
-        foreach((slot,n) -> _record_layout!(ctx,slot,getfield(example,n)),slots,fields)
-    end
-    flat = PureKernel(getfield(kernel,:spec); have=getfield(kernel,:have),want=Tuple(want),types=getfield(kernel,:types))
+    _hint_results!(ctx,name,actual,slots,fields)
+    flat = _by_position(kernel)
     _bound_field_layout!(ctx,results,args,flat)
     _source_recipe(ctx,false,results,flat,args)
 end
@@ -509,7 +545,10 @@ Base.@nospecializeinfer function _kernel_bound_call(s, derived, @nospecialize(de
     getfield(s.bindings,actual) isa _KernelRoutine && throw(ArgumentError(
         "$name is an update passed as an argument; name the argument with a final `!`, as in `$(name)!(...)`, to use the value it returns"))
     kernel = _sampler_binding(actual,getfield(s.bindings,actual))
-    !derived && _names_results(kernel) && return _kernel_bound_record(s,dest,target,name,actual,kernel,args)
+    if _names_results(kernel)
+        derived || return _kernel_bound_record(s,dest,target,name,actual,kernel,args)
+        dest isa Symbol && return _kernel_bound_equation(s,dest,name,actual,kernel,args)
+    end
     if !isnothing(s.source.layouts) && haskey(s.source.layouts.values,actual)
         # `hints=(; f=result)` is an example of what the function f returns.
         example = s.source.layouts.values[actual]

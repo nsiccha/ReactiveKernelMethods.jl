@@ -161,7 +161,8 @@ function _attach_kernel!(ctx, @nospecialize(spec::ReactiveKernels.KernelSpec), @
         if portcall
             port = first(inputs)
             isdefined(bindings, port) || throw(ArgumentError("supply a binding for callable field $port"))
-            _attach_field_call!(ctx, recipe, inputs, dest, bindings)
+            # `a, b = f(x)` takes the results of an `f` that names them in that order.
+            _attach_field_call!(ctx, recipe, inputs, dest, joint ? _by_position(bindings, port) : bindings)
         else
             kernel = _field_recipe(recipe)
             deps = inputs
@@ -286,7 +287,9 @@ supplied in `constants`.
 
 Bind callable fields by name. A bound `PureKernel` can name its results, as
 `want=(; value=:value, slope=:slope)` does: in an update, `r = f(x)` then reads
-`r.value`, and `(; value, slope) = f(x)` names them. Supply shape examples in `hints` for opaque
+`r.value`, and `(; value, slope) = f(x)` names them. An equation `r = f(x)`, of
+the state or of a pure kernel that is given `f`, holds them as a named tuple.
+Supply shape examples in `hints` for opaque
 results, including storage for currently unavailable cached values. Building
 the method never evaluates a target or mutates the inputs.
 For a dense real SPD matrix, a published Cholesky factor is a
