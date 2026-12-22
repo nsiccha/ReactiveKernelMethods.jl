@@ -178,10 +178,15 @@ Every derivative in the three files is first order.
    values = [t.value for t in terms]
    ```
 
-   The choice between all cells at once and one cell at a time is given where
-   the method is built, not in the equations. How it is spelled there is not
-   settled; the `slots` keyword of `compile_state_transition` that was
-   proposed for it is not used.
+   The choice between all cells at once and one cell at a time never changes
+   a result, so it is not part of the text. It is a choice of the transform
+   or the generator for one target, in ReactiveKernels
+   (ReactiveKernelMethods:single-route, 22 December); by default a
+   comprehension runs all slices at once. The port needs that choice per
+   map: today's device program maps the design points of a station at once
+   and the stations one at a time, which takes 142 MB where all at once
+   takes 4.42 GB (`design/svi-device.md`). The `slots` keyword of
+   `compile_state_transition` that was proposed for it is withdrawn.
 5. **Work on state that exists is a `for` loop over the slots of a batch.**
    Each slot reads and writes its own entries, as BRM's native code writes it.
 
