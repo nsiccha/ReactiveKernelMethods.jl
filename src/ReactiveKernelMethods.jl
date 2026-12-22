@@ -30,6 +30,7 @@ export prepare_julia, transition!, julia_expr, bind_julia_oracle
 export compile_state_transition
 export replica_exchange_pair, write_replica_exchange
 export resolve_method, run_resolved, resolved_inputs, resolved_kernel_sites
+export method_text, program_text, check_program, ProgramCheckError
 export resolved_kernel, cpp_source, cpp_header
 export nuts_transition_kernel, nuts_segment_kernel, nuts_step_size_search_kernel
 export reactive_nuts_method, reactive_nuts_state, reactive_nuts_prototypes,
@@ -104,6 +105,9 @@ include("metropolis.jl")
 include("hamiltonian.jl")
 include("replica_exchange.jl")
 include("riemannian.jl")
+include("program_steps.jl")
+include("program_text.jl")
+include("program_check.jl")
 
 """Construct the WarmupHMC native NUTS binding; load WarmupHMC first."""
 function native_nuts end
