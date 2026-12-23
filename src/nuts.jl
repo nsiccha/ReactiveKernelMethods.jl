@@ -254,14 +254,15 @@ end
             accept_half!()
             num_joined += 1
             # The last state of a half completes every subtree that waits, so
-            # `tree` is the whole half, with the velocities at its ends.
+            # `tree` is the whole half. It ends at z.
+            half = (; tree.first, last=z.momentum, tree.rho, tree.v_first, v_last=z.velocity)
             if forward
-                joined, turning = join(moving(path), tree, num_doublings)
+                joined, turning = join(moving(path), half, num_doublings)
                 path = kept(joined)
                 copy!(right, z)
             else
                 # Seen from its left end, the trajectory runs the other way.
-                joined, turning = join(moving(reversed(path)), tree, num_doublings)
+                joined, turning = join(moving(reversed(path)), half, num_doublings)
                 path = reversed(joined)
                 copy!(left, z)
             end
