@@ -62,7 +62,25 @@ this file. An entry that breaks something a dependant relies on says
 - In a state's equations `leaf = (; position = z.position, error)` puts
   quantities under one name. `leaf.error` reads one of them, and an update
   that is handed `leaf` reads the fields it needs. Nothing is copied. Each
-  entry is a name; an expression needs a name of its own first.
+  entry is a name; an expression needs a name of its own first. Such a record
+  is a way to read the quantities and no value of the state: a transition
+  returns the quantities, and `outputs` cannot name the record.
+- A state reads a record of a state it holds, and a transition returns it.
+  When an update of the held state assigns `right = (; x, v)`, its holder
+  reads `path.right.x` after that update, and `outputs=(:path_right,)`
+  returns the record as one named tuple. Before, the read named a quantity
+  that did not exist ("cannot infer sampler layout for path_right") and the
+  output was unknown.
+- A held state carries a named tuple that its updates write. Where
+  `stats = moments(; x)` holds a state with the input `a` and `a` is not
+  given, the entry `stats_a=(; n, mu, var)` is that named tuple, the held
+  state's updates assign it, and `outputs=(:stats_a,)` returns it. Before,
+  this was refused ("cannot assign a record to the input stats_a here"),
+  while a state compiled alone could carry one.
+- A bank of a held state is part of the storage of its holder's transition.
+  Before, a held state that reads an entry of its bank on a path that has not
+  written it was refused ("local ... is read before assignment"), while the
+  same state compiled alone was not.
 - `flags = .!flags` and `done = !done` are negations in an update. Before,
   `.!flags` was refused with "no update `.!` is defined here", because a call
   whose name ends in `!` was read as a call of an update.

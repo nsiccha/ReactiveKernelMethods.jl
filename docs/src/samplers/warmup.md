@@ -125,6 +125,8 @@ end
 
 A walk that is given no observer calls nothing, because its input says `observe! = nothing`. Without that default the update is required. Write `observe! = see!` with spaces: Julia reads `observe!=see!` as a comparison.
 
+The holder also reads what the rule keeps. A field is `path.n`. A record that an update of the rule has made, as in `right = (; x, v)`, is `path.right.x` in the holder after that update, and a transition returns it as the named tuple `path_right`. A record of names such as `point` is only a way to read: a transition returns the quantities it names.
+
 ## Moving the halo to a new centring
 
 When a chain of `warmuphmc_method` changes its centring controls, the halo rows it has kept go into the new frame. A row's position goes through the frame's two maps. Its gradient is the gradient of one number, formed from the stored gradient and the same two maps:
