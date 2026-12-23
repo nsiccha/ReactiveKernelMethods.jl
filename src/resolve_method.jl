@@ -22,6 +22,27 @@ struct _PathDependentRead <: Exception
     in_loop::Bool              # the read stands in the body or the test of a loop
 end
 
+# Where the scheduler stands in one block: the block's instructions, which an
+# answer to a read can rewrite, and the one it is scheduling.
+mutable struct _BlockPlace
+    const xs::Vector{MethodInstruction}
+    pc::Int
+end
+
+# What the passes over one invocation share of the scheduler's own course: the
+# blocks it is in, innermost last, and how many blocks it has scheduled. For
+# `_join_paths` it also holds the most groups of paths to keep apart, the
+# Booleans that a branch or loop of the invocation tests or that a copy can
+# bring into such a test (`tested`), and those of them that each instruction
+# can test (`tests`, filled as it is asked).
+struct _Course
+    blocks::Vector{_BlockPlace}
+    scheduled::Base.RefValue{Int}
+    path_groups::Int
+    tested::Set{Symbol}
+    tests::IdDict{MethodInstruction,Set{Symbol}}
+end
+
 # A pure field can be recomputed across an otherwise unresolved loop join
 # only if every valid copy must have come from its recipe.
 struct _Resolution
@@ -38,6 +59,7 @@ struct _Resolution
     avoid_copies::Bool
     no_repeat::Set{Symbol}     # pure fields that are not computed again: see `_resolve_program`
     repeated::Set{Symbol}      # the fields this pass has answered a read of by computing them again
+    course::_Course
 end
 
 # The facts on one group of paths to a point, with the values its Boolean
@@ -97,14 +119,48 @@ end
 
 # Equal paths need no distinction. Paths that hold the same fields but differ in
 # a Boolean do: a loop can still make a field stale on one of them, and only the
-# Boolean then says which. Past the limit, first forget such Booleans.
-function _join_paths(a, b, join)
+# Boolean then says which. Every early exit sets such a Boolean, so a row of
+# them doubles the groups with each one. Past the limit, first put together
+# the paths that no branch or loop can tell apart any more
+# (`_merge_taken_together`). Then forget the Booleans in which paths with the
+# same fields differ, and at last everything but what all paths agree on.
+function _join_paths(resolution, a, b, join)
     valid = _join_facts(a.valid, b.valid, join)
     isnothing(a.cases) && return _Facts(valid, nothing)
     same_fields(k, c) = all(((x, y),) -> x === y, zip(k.valid, c.valid))
     cases = _merge_paths((k, c) -> k.known == c.known && same_fields(k, c), [a.cases; b.cases])
-    length(cases) > 16 && (cases = _merge_paths(same_fields, cases))
-    _Facts(valid, length(cases) > 16 ? _one_case(cases, valid) : cases)
+    limit = resolution.course.path_groups
+    length(cases) > limit && (cases = _merge_taken_together(cases, _testable(resolution.course), valid))
+    length(cases) > limit && (cases = _merge_paths(same_fields, cases))
+    _Facts(valid, length(cases) > limit ? _one_case(cases, valid) : cases)
+end
+
+# One group for the paths that agree on every Boolean in `testable`, the ones
+# that what is still to run can test. A branch or loop selects paths by one
+# Boolean (`_given`), so each of them takes all of such a group or none of it,
+# and of the group's fields the scheduler then reads only whether all selected
+# paths hold a field alike. A field that the group does not hold alike gets the
+# fact that the join has for it in `valid`, which is what `_given` leaves for
+# these paths without the merge: `valid` has `true` or `false` only for a
+# field that every path holds so. The Booleans that nothing can test any more
+# are forgotten. So the schedule is the one that the paths kept apart give,
+# as long as no more than the limit of groups is left; `_one_case` forgets
+# more, which can cost a copy and never a value.
+function _merge_taken_together(cases, testable, valid)
+    out = _PathCase[]
+    for c in cases
+        known = filter(p -> first(p) in testable, c.known)
+        i = findfirst(k -> k.known == known, out)
+        if isnothing(i)
+            push!(out, _PathCase(known, copy(c.valid)))
+            continue
+        end
+        group = out[i].valid
+        for j in eachindex(group)
+            group[j] === c.valid[j] || (group[j] = valid[j])
+        end
+    end
+    out
 end
 function _merge_paths(same, cases)
     out = _PathCase[]
@@ -350,7 +406,7 @@ function _schedule!(s, x::Choose, join)
         pop!(no.code)
     end
     push!(s.code, ResolvedIf(x.condition, ResolvedSequence(yes.code), ResolvedSequence(no.code), ()))
-    _set_facts!(s, _join_paths(yes, no, join))
+    _set_facts!(s, _join_paths(s.resolution, yes, no, join))
     append!(s.code, after)
 end
 
@@ -407,7 +463,7 @@ function _schedule!(s, x::_SplitRepeat, join)
     finish = _schedule_block(s.resolution, exit, x.finish, join.site * "/finish", s.in_loop)
     push!(s.code, ResolvedPeelRepeat(loop.count, loop.index, ResolvedSequence(first.code),
         body, (), ResolvedSequence(empty.code), ResolvedSequence(finish.code), ()))
-    _set_facts!(s, _join_paths(empty, finish, join))
+    _set_facts!(s, _join_paths(s.resolution, empty, finish, join))
 end
 
 # A While may have a distinct first iteration. Its residual loop must have a
@@ -441,7 +497,7 @@ function _schedule_flag_loop!(s, x::While, join)
             may_end(p) = isnothing(p.cases) || any(c -> !get(c.known, x.condition, false), p.cases)
             ends = [_given(p, x.condition, false) for p in (s, body) if may_end(p)]
             length(ends) == 2 && _forget_rounds!(s.resolution, ends...)
-            _set_facts!(s, isempty(ends) ? _facts(body) : reduce((a, b) -> _join_paths(a, b, join), ends))
+            _set_facts!(s, isempty(ends) ? _facts(body) : reduce((a, b) -> _join_paths(s.resolution, a, b, join), ends))
             return
         end
         head = wider
@@ -519,6 +575,79 @@ _each_observer(f, x::While) = (isnothing(x.test) || _each_observer(f, x.test); _
 _each_observer(f, x::_SplitRepeat) = foreach(i -> _each_observer(f, i), (x.loop, x.empty, x.finish))
 _each_observer(f, x::_ResidualWhile) = _each_observer(f, x.loop)
 _each_observer(f, ::MethodInstruction) = nothing
+
+# The instructions that stand directly inside `x`.
+_inner(x::Sequence) = x.instructions
+_inner(x::Choose) = (x.yes, x.no)
+_inner(x::Repeat) = (x.body,)
+_inner(x::While) = isnothing(x.test) ? (x.body,) : (x.test, x.body)
+_inner(x::_SplitRepeat) = (x.loop, x.empty, x.finish)
+_inner(x::_ResidualWhile) = (x.loop,)
+_inner(::MethodInstruction) = ()
+# The names an instruction copies between, destination first. A path that knows
+# the value of a source knows the destination's (`_learn!`).
+_copied(x::Union{Publish,CopyFields}) = zip(x.destinations, x.sources)
+_copied(x::Assign) = ((x.destination, x.source),)
+_copied(x::Supply) = ((x.quantity, x.second),)
+_copied(::MethodInstruction) = ()
+
+function _Course(invocation::MethodInstruction, path_groups::Int, scheduled::Base.RefValue{Int})
+    tested, copies = Set{Symbol}(), Tuple{Symbol,Symbol}[]
+    pending = MethodInstruction[invocation]
+    while !isempty(pending)
+        x = pop!(pending)
+        x isa Union{Choose,While} && push!(tested, x.condition)
+        append!(copies, _copied(x))
+        append!(pending, _inner(x))
+    end
+    grew = true
+    while grew
+        grew = false
+        for (d, n) in copies
+            d in tested && n ∉ tested && (push!(tested, n); grew = true)
+        end
+    end
+    _Course(_BlockPlace[], scheduled, path_groups, tested, IdDict{MethodInstruction,Set{Symbol}}())
+end
+
+# The Booleans that `x` can test: the condition of every branch and loop in it,
+# and every source that it copies to a Boolean that is tested somewhere.
+function _tests(course::_Course, x::MethodInstruction)
+    haskey(course.tests, x) && return course.tests[x]
+    found = Set{Symbol}()
+    x isa Union{Choose,While} && push!(found, x.condition)
+    for (d, n) in _copied(x)
+        d in course.tested && push!(found, n)
+    end
+    foreach(i -> union!(found, _tests(course, i)), _inner(x))
+    course.tests[x] = found
+end
+
+# The Booleans that what is still to run can test, where the innermost block
+# has just scheduled a branch or loop: what follows that in its block, and what
+# follows in each block around it. Three places could test a Boolean that the
+# text after the join does not name, and none of them does.
+# - A later round of a loop. A loop around the join counts whole, since its
+#   next round runs all of it again.
+# - A block that is scheduled again. An answer to a read takes a block back to
+#   an earlier join, with the paths as they were before it, and rewrites the
+#   block by moving or copying instructions that already stood after that
+#   join. So what a block can test from a join on does not grow.
+# - What follows a waiting point. What a path knows of a Boolean ends with the
+#   method: a method that is entered again after a wait starts with nothing
+#   known. A program that is cut into segments was scheduled whole before,
+#   and there what runs after the wait is an instruction further on.
+function _testable(course::_Course)
+    found = Set{Symbol}()
+    for (depth, place) in enumerate(course.blocks)
+        xs, pc = place.xs, place.pc
+        around = depth < length(course.blocks) && xs[pc] isa Union{While,Repeat,_SplitRepeat,_ResidualWhile}
+        for k in (around ? pc : pc + 1):length(xs)
+            union!(found, _tests(course, xs[k]))
+        end
+    end
+    found
+end
 
 # `name` and every quantity it is computed from.
 function _inputs(graph, name)
@@ -680,8 +809,22 @@ end
 # needs, and that limit is what guarantees the end. In the pass that avoids
 # copies the limit is a refusal like any other, so the pass with copies alone
 # still schedules the method; there it is an error that asks for a report.
+#
+# While a block is scheduled, the course holds its instructions and its place
+# (`_testable` reads them), and every block counts as one in `course.scheduled`.
 function _schedule_block(resolution, facts::_Facts, instruction, site, in_loop::Bool)
-    xs = _flatten_sequence!(MethodInstruction[], instruction)
+    course = resolution.course
+    place = _BlockPlace(_flatten_sequence!(MethodInstruction[], instruction), 1)
+    push!(course.blocks, place)
+    course.scheduled[] += 1
+    try
+        _schedule_placed(resolution, facts, instruction, place, site, in_loop)
+    finally
+        pop!(course.blocks)
+    end
+end
+function _schedule_placed(resolution, facts::_Facts, instruction, place::_BlockPlace, site, in_loop::Bool)
+    xs = place.xs
     s = _Schedule(resolution, facts, in_loop)
     checkpoints = IdDict{_ValidityJoin,_JoinCheckpoint}()
     repeats = Dict{Int,Vector{Symbol}}()     # by the place of the branch or loop: the fields to compute again after it
@@ -689,6 +832,7 @@ function _schedule_block(resolution, facts::_Facts, instruction, site, in_loop::
     pc = 1
     while pc <= length(xs)
         x = xs[pc]
+        place.pc = pc
         join = if x isa Union{Choose,While,Repeat,_SplitRepeat,_ResidualWhile}
             _ValidityJoin("$site/$pc $(_control_name(x))", BitSet(), get(repeats, pc, _NO_REPEATS))
         end
@@ -886,7 +1030,8 @@ end
 
 function _resolve_cached_invocation(resolution, invocation, facts, supplied)
     dynamic = _Resolution(resolution.graph, resolution.recomputable, Dict{Symbol,Symbol}(), resolution.joint_only,
-        resolution.nested, resolution.follows, resolution.avoid_copies, resolution.no_repeat, Set{Symbol}())
+        resolution.nested, resolution.follows, resolution.avoid_copies, resolution.no_repeat, Set{Symbol}(),
+        resolution.course)
     # Discover every needed flag in one pass. Replay so writes that precede a
     # flag's discovery also maintain it. A copied field takes its flag from the
     # original, which can need another pass. No pass runs kernels; no
@@ -932,13 +1077,19 @@ function _resolve_static(resolution, invocation, facts)
 end
 
 # How `_resolve_program` asks for a schedule: the pure fields that are not
-# computed again where they are current, and whether to schedule with copies
-# alone from the start, as the second pass does.
+# computed again where they are current, whether to schedule with copies alone
+# from the start, as the second pass does, and the most groups of paths that
+# `_join_paths` keeps apart. `blocks` counts the blocks scheduled, over every
+# pass, trial and round: a measure of the scheduler's work that is the same on
+# every machine.
 struct _Scheduling
     no_repeat::Set{Symbol}
     copies_alone::Bool
+    path_groups::Int
+    blocks::Base.RefValue{Int}
 end
-_Scheduling() = _Scheduling(Set{Symbol}(), false)
+_Scheduling(no_repeat=Set{Symbol}(), copies_alone=false; path_groups=16) =
+    _Scheduling(no_repeat, copies_alone, path_groups, Ref(0))
 
 # The schedule, the run-time flags it needs, the fields it computes again on
 # purpose (none in a schedule with copies alone or with flags), and whether it
@@ -950,7 +1101,9 @@ function _resolve_invocation(graph, invocation, facts, supplied, cache_mode, nes
     follows(n) = get!(known, n) do
         graph.quantities[graph.index[n]].kernel isa PureKernel && _follows_equation(graph, invocation, supplied, n)
     end
-    pass(avoid) = _Resolution(graph, Set{Symbol}(), nothing, Set{Symbol}(), nested, follows, avoid, how.no_repeat, Set{Symbol}())
+    course = _Course(invocation, how.path_groups, how.blocks)
+    pass(avoid) = _Resolution(graph, Set{Symbol}(), nothing, Set{Symbol}(), nested, follows, avoid, how.no_repeat,
+        Set{Symbol}(), course)
     resolution = pass(!how.copies_alone)
     found = _resolve_static(resolution, invocation, facts)
     if found isa _PathDependentRead && resolution.avoid_copies
@@ -1186,7 +1339,7 @@ end
 # limit of path groups, or a kernel or step it does not know) the program
 # stays as it is too. `program_notes` says so in both cases.
 function _resolve_program(method, valid, outputs, cache_mode, arrays, how=_Scheduling())
-    how = _Scheduling(copy(how.no_repeat), how.copies_alone)
+    how = _Scheduling(copy(how.no_repeat), how.copies_alone, how.path_groups, how.blocks)
     held = nothing
     while true
         found = try

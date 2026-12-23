@@ -9,6 +9,36 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.94
+
+### The scheduler: a row of implicit solves no longer doubles its work
+
+- `resolve_method` follows at most 16 groups of paths at a place where
+  branches meet. Past that it now first takes together the paths that agree
+  on every Boolean that what follows can still test, and joins their fields.
+  Before, it forgot at once which path had which value, and then scheduled
+  everything after a branch once for each arm. A method that calls the
+  implicit Riemannian step twice is scheduled in 14,007 blocks of
+  instructions where 0.1.93 takes 71,844, and one with four momentum solves
+  in a row in 10,998 where 0.1.93 takes 57,916. Each further solve adds 2,580
+  blocks where it doubled the count. The forgetting of 0.1.93 stays behind
+  the new step, for a place that more than 16 such groups reach.
+  What follows can still test a Boolean in three places: in the rest of the
+  blocks that are being scheduled, in every loop around the place, whose next
+  round tests it, and in what a block that is scheduled again reads.
+  On every case small enough to schedule with no limit, the program is the
+  program that no limit gives (`test/path_groups.jl`).
+- **Changed:** the scheduled program of a method that passes 16 groups can be
+  smaller than in 0.1.93, with the same values and the same calls. Of the
+  shipped samplers this is `riemannian_hmc`: 463 instructions where it had 470
+  (476 for 487 without a cached density) and 83 branches for 86, with the
+  same 11 loops and the same 9 black-box call sites (10 without the cache).
+  0.1.93 copied what follows three branches into both of their arms. The
+  stored program has 1,118 lines for 1,154, and its stored Julia and JAX
+  forms in `generated/samplers` follow. No other stored program changes. What
+  to change: nothing in a method; a test that pins the text or the size of a
+  Riemannian program takes the new one.
+
 ## 0.1.93
 
 Several changes land together. Each has a section of its own below.
