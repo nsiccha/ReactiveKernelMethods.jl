@@ -17,21 +17,27 @@ this file. An entry that breaks something a dependant relies on says
   has.** Every target function is a type of its own.
   `hamiltonian_monte_carlo` and `metropolis_hastings` held that type in the
   signatures of the functions that build the method, and Julia compiled those
-  again for each new target: at 0.1.93 such a build took 0.39 to 0.45 s, where
-  a further build for the same target took 10 to 13 ms. The builders now take
-  the target, and the bindings made of it, as values whose type Julia does not
-  compile for (`@nospecialize`, the rule at the head of `src/bindings.jl`).
-  **Not measured yet:** what a build for a new target takes now. The timing of
-  this commit gives the number, and the number replaces this sentence.
-  - Julia still compiles for each target what makes a binding of its function
-    (`BlackBoxKernel`, `NativeBinding`) and the named tuple of the bindings.
+  again for each new target. The builders now take the target, and the
+  bindings made of it, as values whose type Julia does not compile for
+  (`@nospecialize`, the rule at the head of `src/bindings.jl`).
+  - **Measured** in one job on one CPU, this change against the commit it
+    stands on, the least and the median of 20 builds. The HMC example for a
+    new target: 33 and 44 ms, where it took 496 and 566 ms. The Metropolis
+    example: 32 and 36 ms, where it took 515 and 547 ms. A further build for
+    the same target takes 10 and 13 ms (HMC) and 7 and 8 ms (Metropolis), as
+    it did. At 0.1.93 an earlier job had measured 0.39 to 0.45 s for a new
+    target and 10 to 13 ms for the same one.
+  - Julia still compiles for each target, in about 25 ms, the target function
+    for its first call and four constructors that hold its type:
+    `NativeBinding`, `BlackBoxKernel`, `Quantity` and `ResolvedCall`.
   - A `proposal` or an `in_support` given to `metropolis_hastings` is a
     keyword, and Julia compiles the method that sorts a call's keywords for
     their types. That one method is still made for a new proposal.
   - `riemannian_hmc` and `compile_state_transition` still hold the types of
     the functions they are given in their own signatures. The builders that
     `compile_state_transition` calls for a phase point and an update are the
-    ones above.
+    ones above, and `riemannian_hmc` calls them too: the build of the
+    Riemannian example for a new target takes 0.40 s, where it took 0.97 s.
   - `test/builder_new_target.jl` holds it: after builds for targets of its
     own, no signature Julia has made of the six builders holds a target's
     type.
