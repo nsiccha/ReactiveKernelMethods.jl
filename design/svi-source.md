@@ -456,6 +456,21 @@ Every derivative in the three files is first order.
     text; every text reads it from there. The fit holds no equation over
     several groups: such a quantity is a stored value that a statement
     updates (ReactiveKernelMethods, 23 December 07:09).
+    What a part is, as ReactiveKernelMethods:math-authoring decided it on
+    23 December for the six things this text needs beyond the nine
+    constructs (all taken): an input of a part names a quantity of its
+    holder, so entry n of the fit's list `stations` is the `stations` of
+    group n and no copy, and a caller of `iteration!` names the fit's lists
+    as outputs. A part, or a list of parts, is an argument of a method or of
+    a routine and is handed on, always the same part; it is not assigned to
+    another name in an update, stored in a record or returned. An entry of a
+    list of parts is that part at an index that the build knows. A part may
+    be there or not by a choice of the build. A method without `!` owns the
+    names it assigns, one set for each call, and may call a routine with `!`
+    that writes only into a name of the caller's own. In a loop over a list
+    of parts, a name that the body assigns first belongs to one pass of the
+    body. `src/svi_iteration.jl` ends with these rules and the construct
+    whose commit carries each.
 21. **Equal digits are no condition** (the user, 23 December, through
     ReactiveKernelMethods). The port is checked against BRM's native
     iteration within a stated tolerance, and where design points 14 and 19
