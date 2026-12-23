@@ -129,6 +129,8 @@ end
             run!(s, m.method)
             @test read!(s, :evaluations) == 3 * (c.rounds + 1)
             @test read!(s, :draw_index) == 0
+            # The only slow window of 40 transitions ends after transition 36.
+            @test read!(s, :window_stop) == (read!(s, :warmup_index) < 36 ? 0 : 36)
         end
         ready = read!.(states, :ready)
         extra |= any(ready) && !all(ready)

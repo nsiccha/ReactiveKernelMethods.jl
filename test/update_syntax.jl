@@ -170,6 +170,35 @@ end
     end
     return true
 end
+# The same without the solve: the loop over the steps is the only one.
+@kernel guarded_step!(z; stepsize, limit) = begin
+    z.p = z.p .+ stepsize .* z.gradient
+    z.q = z.q .+ stepsize .* z.p
+    maximum(abs.(z.q)) < limit || return false
+    z.p = z.p .+ stepsize .* z.gradient
+    return true
+end
+@kernel guarded_steps!(z; stepsize, n, limit) = begin
+    for _ in 1:n
+        guarded_step!(z; stepsize, limit) || return false
+    end
+    return true
+end
+@kernel guarded_trajectory!(z; stepsize, n, limit) = begin
+    kept = guarded_steps!(z; stepsize, n, limit)
+    return kept
+end
+# As a statement `doubled!(scale)` would be an update call. After `return` it is
+# the Julia function's value.
+@traceable doubled!(x) = 2 * x
+@kernel scaled!(z; scale) = begin
+    z.q = scale .* z.q
+    return doubled!(scale)
+end
+@kernel scaled_both!(z; scale) = begin
+    twice = scaled!(z; scale)
+    z.p = twice .* z.p
+end
 @kernel solved_trajectory!(z; stepsize, n, rounds, tolerance) = begin
     settled = solved_steps!(z; stepsize, n, rounds, tolerance)
     return settled
@@ -313,6 +342,14 @@ end
     last!() = begin
         rows = Vector{typeof(v)}(undef, heights)
         rows[end] = v
+    end
+    first!() = begin
+        rows = Vector{typeof(v)}(undef, heights)
+        rows[begin] = v
+    end
+    every!() = begin
+        rows = Vector{typeof(v)}(undef, heights)
+        rows[:] = v
     end
 end
 @kernel banked_points(q, p, target, n) = begin
@@ -487,6 +524,17 @@ function solved(q, p, h, n, rounds, tolerance)
     end
     (q, p, true), calls
 end
+function guarded(q, p, h, n, limit)
+    calls, current = 0, false
+    slope() = (current || (calls += 1); current = true; quadratic(q)[2])
+    for _ in 1:n
+        p = p .+ h .* slope()
+        q, current = q .+ h .* p, false
+        maximum(abs.(q)) < limit || return (q, p, false), calls
+        p = p .+ h .* slope()
+    end
+    (q, p, true), calls
+end
 function midpoint(q0, p0, h, n)
     q, p = q0, p0
     for _ in 1:n
@@ -582,6 +630,13 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             P.solved(q, p, h, 3, 0, 1.0)...),
         "solve_no_step" => (free(S.solved_trajectory!, (; phase..., stepsize=h, n=0, rounds=9, tolerance=1.0), (:q, :p, :settled)),
             P.solved(q, p, h, 0, 9, 1.0)...),
+        "returned_call" => (free(S.scaled_both!, (; phase..., scale=1.5), (:q, :p)), (1.5 .* q, 3.0 .* p), 0),
+        "guarded" => (free(S.guarded_trajectory!, (; phase..., stepsize=h, n=3, limit=1e3), (:q, :p, :kept)),
+            P.guarded(q, p, h, 3, 1e3)...),
+        "guard_fails" => (free(S.guarded_trajectory!, (; phase..., stepsize=h, n=3, limit=0.1), (:q, :p, :kept)),
+            P.guarded(q, p, h, 3, 0.1)...),
+        "guard_no_step" => (free(S.guarded_trajectory!, (; phase..., stepsize=h, n=0, limit=1e3), (:q, :p, :kept)),
+            P.guarded(q, p, h, 0, 1e3)...),
         "owned_points" => (compile_state_transition(S.two_ends, :extend!, (; phase..., stepsize=h);
             bindings, hints=(; init=hints), outputs=(:gap,)), (P.energy(fwd...) - P.energy(bwd...),), 3),
         "swap" => (owned(S.swapped, :swap!, (; a=[1.0, 2.0], b=[3.0, 4.0]), (:a, :b)), ([3.0, 4.0], [1.0, 2.0]), 0),
@@ -631,7 +686,9 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     @test P.tree(xs, q).value != P.tree(reverse(xs), q).value
     @test_throws r"bank kept must hold values" compile_state_transition(S.banked_points, :keep!, (; phase..., n=2);
         bindings, hints, outputs=(:q,))
-    @test_throws r"rows\[end\]: a bank has no `end`" owned(S.banked, :last!, bank, (:v,))
+    @testset "rows[$index] is refused" for (update, index) in ((:last!, "end"), (:first!, "begin"), (:every!, ":"))
+        @test_throws "rows[$index]: a bank has no `end`, `begin` or `:`" owned(S.banked, update, bank, (:v,))
+    end
     @test_throws r"missing phase-point input p" free(S.hmc!, (; q, uniform=0.5, stepsize=h, n=3), (:q,))
     @test_throws r"`held` has no update `forget!`" compile_state_transition(S.wrong_update, :go!,
         (; x=1.0, held_n=1.0, held_total=1.0); outputs=(:held_n,))

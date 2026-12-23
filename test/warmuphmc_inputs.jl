@@ -49,9 +49,10 @@ end
 # the frame's leaf score cannot be left out. Every refusal comes before any
 # kernel is prepared.
 @testset "a chain keeps no scratch between rounds" begin
-    # The unfinished tree of a NUTS transition, and what a half in progress needs.
+    # The unfinished tree of a NUTS transition, what a half in progress needs, and
+    # what the last transition returned.
     tree(p) = union(keys(nuts_advance_state(p.position, p.max_depth; rule=:dynamichmc)),
-        (:momentum, :depth, :acceptance_rate, :tree_key, :signed_step))
+        (:momentum, :turning, :tree_key, :subtree_key, :choice_key, :forward, :signed_step, :depth, :acceptance_rate))
     target = gaussian_target(ScaledGaussian(ones(2)))
     for halo in (:ring, :online)
         prototype = warmuphmc_prototype(Float64, 2; halo)

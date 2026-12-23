@@ -165,6 +165,18 @@ end
     @test divergent > 0 && stopped_early > 0
 end
 
+# One native transition from the origin with this momentum, always to the right.
+function one_transition(f, rule, momentum, max_depth)
+    d = length(momentum)
+    target = BlackBoxKernel(:eval; native=NativeBinding((q, _) -> f(q)), jax=JAXBinding("target", "value_and_gradient"))
+    method = reactive_nuts_method(; value_and_gradient=target, rule, randomness=nuts_randomness(:injected))
+    inputs, outputs = nuts_inputs(method), nuts_outputs(method)
+    key = (momentum, fill(true, max_depth), fill(0.5, (1 << max_depth) - 1), fill(0.5, max_depth))
+    values = reactive_nuts_prototypes(method; key, position=zeros(d), logdensity=0.0, gradient=zeros(d),
+        inverse_mass=ones(d), step_size=0.4, max_depth, control=())
+    NamedTuple{outputs}(run_resolved(resolve_method(method; valid=inputs, outputs), map(n -> values[n], inputs)...))
+end
+
 @testset "a state whose log density is +Inf diverges" begin
     n = 150
     found = agreement(wall, 2, 0.4, 10, n)
@@ -172,26 +184,27 @@ end
     # Nothing else diverges on this target at this step size.
     @test 0 < found.divergent < n
     @test agreement(gaussian, 2, 0.4, 10, n).divergent == 0
+    @test agreement(wall, 2, 0.4, 10, n; rule=:stan) == found
+    # One leapfrog step from the origin onto a state with a log density of +Inf.
+    # Its weight is infinite under BlackJAX's rule, so the transition moves there.
+    onto(q) = (iszero(q) ? 0.0 : Inf, zero(q))
+    momentum = [1.0, -2.0]
+    for rule in (:dynamichmc, :stan, :blackjax)
+        out = one_transition(onto, rule, momentum, 1)
+        @test (out.n_states, out.diverged) == (1, rule !== :blackjax)
+        @test out.position == (rule === :blackjax ? 0.4 .* momentum : zeros(2))
+    end
 end
 
 # On a flat target a chain that starts at rest stays at rest, so every dot
 # product of a turn test is exactly zero.
 flat(q) = (0.0, zero(q))
-function at_rest(rule, d, max_depth)
-    target = BlackBoxKernel(:eval; native=NativeBinding((q, _) -> flat(q)), jax=JAXBinding("target", "value_and_gradient"))
-    method = reactive_nuts_method(; value_and_gradient=target, rule, randomness=nuts_randomness(:injected))
-    inputs, outputs = nuts_inputs(method), nuts_outputs(method)
-    key = (zeros(d), fill(true, max_depth), fill(0.5, (1 << max_depth) - 1), fill(0.5, max_depth))
-    values = reactive_nuts_prototypes(method; key, position=zeros(d), logdensity=0.0, gradient=zeros(d),
-        inverse_mass=ones(d), step_size=0.4, max_depth, control=())
-    NamedTuple{outputs}(run_resolved(resolve_method(method; valid=inputs, outputs), map(n -> values[n], inputs)...))
-end
 
 @testset "Stan's rule counts a dot product of exactly zero as a turn" begin
     d, max_depth = 2, 3
     draws = (; momentum=zeros(d), forward=Returns(true), leaf=Returns(false), doubling=Returns(true))
     for (rule, against) in ((:dynamichmc, <), (:stan, <=))
-        compiled = at_rest(rule, d, max_depth)
+        compiled = one_transition(flat, rule, zeros(d), max_depth)
         reference = nuts!(PhasePoint(flat, ones(d), zeros(d), flat(zeros(d))); draws, step_size=0.4, max_depth,
             divergence_threshold=1000.0, against)
         # DynamicHMC fills the tree. Stan stops at the first join.
