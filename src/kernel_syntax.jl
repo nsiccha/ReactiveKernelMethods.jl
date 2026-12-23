@@ -304,8 +304,26 @@ function _check_guards(x, statement::Bool=true)
         return _check_guards(x.args[2])
     end
     _is_guard_call(x) && _refuse("`only_saves_work` outside the condition of an `if`", _GUARD_FORM)
-    # Only what stands in a block is a statement: anything else reads the value of what it holds.
-    foreach(a -> _check_guards(a, x.head === :block), x.args)
+    # What stands in a block is a statement, except the last expression of a
+    # block whose value is read. An arm of an `if`, the body of a `let` and
+    # what a macro stands in front of are read exactly when the whole is. The
+    # body of a loop is never read. Anything else reads what it holds.
+    if x.head === :block
+        value = findlast(a -> !(a isa LineNumberNode), x.args)
+        foreach(i -> _check_guards(x.args[i], statement || i != value), eachindex(x.args))
+    elseif x.head in (:if, :elseif, :let)
+        _check_guards(x.args[1], false)
+        foreach(a -> _check_guards(a, statement), x.args[2:end])
+    elseif x.head in (:for, :while)
+        _check_guards(x.args[1], false)
+        foreach(a -> _check_guards(a, true), x.args[2:end])
+    elseif x.head === :macrocall
+        foreach(a -> _check_guards(a, false), x.args[1:end-1])
+        _check_guards(last(x.args), statement)
+    else
+        foreach(a -> _check_guards(a, false), x.args)
+    end
+    nothing
 end
 
 function _leaves(x)

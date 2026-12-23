@@ -125,6 +125,7 @@ const EMITTER_FALLBACKS = Dict{String,Any}(
 const GUARDED = Dict{String,Int}(
     "nuts, dynamichmc" => 3,
     "nuts, stan" => 3,
+    "nuts, dynamichmc, dense" => 3,
     "nuts advance, dynamichmc, lowrank" => 3,
     "nuts segment of 4, dynamichmc, diagonal" => 3,
     "nuts segment of 4, dynamichmc, lowrank" => 6,
@@ -142,6 +143,8 @@ function guard_claims(name, program, values)
     iszero(found.guards) && return nothing
     @test (name, found.differ) == (name, Symbol[])
     @test (name, found.skipped > 0) == (name, true)
+    # No shipped guard costs a call of the model, so a target that does not test guards runs each always.
+    @test (name, RKM._count_guards(RKM._run_guarded(program))) == (name, 0)
     nothing
 end
 
@@ -376,10 +379,12 @@ end
 # The NUTS transition and its leaf advance are not among the cases above
 # (`julia.jl` has their allocations). They are built from the same text, so
 # their guards are checked here: with the velocities computed for a join, with
-# Stan's rule, and with the velocities kept.
+# Stan's rule, with the velocities kept (the dense metric), and in the leaf
+# advance.
 @testset "guards of the NUTS transition and of its leaf advance" begin
     d = first(DIMENSIONS)
     for (name, case) in ("nuts, dynamichmc" => nuts_case(d; rule=:dynamichmc), "nuts, stan" => nuts_case(d; rule=:stan),
+            "nuts, dynamichmc, dense" => nuts_case(d; rule=:dynamichmc, dense=true),
             "nuts advance, dynamichmc, lowrank" => advance_case(d; rule=:dynamichmc, metric=:lowrank))
         guard_claims(name, case.program, map(n -> case.prototypes[n], case.inputs))
     end

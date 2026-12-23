@@ -190,18 +190,21 @@ function _reads_opaque(g, name::Symbol, seen=Set{Symbol}())
     q.kernel isa BlackBoxKernel || any(d -> _reads_opaque(g, d, seen), q.dependencies)
 end
 # The calls under `x` that no target sees into. A step that calls such a
-# kernel is one. So is a step that makes such a kernel's value stale: it
-# clears the cache flag of a quantity whose value comes from that kernel, and
-# the next read of the quantity makes the call. The count is of steps, not of
-# how often they run, and it errs toward more calls.
+# kernel is one. So is a step that can make such a kernel's value stale, since
+# the next read of the quantity then makes the call: a step that clears the
+# cache flag of a quantity whose value comes from that kernel, and a record
+# copy that gives that flag the flag of its source, which may be false. The
+# count is of steps, not of how often they run, and it errs toward more calls.
 function _opaque_calls(graph, x)
     found = 0
+    cached(flag) = (name = _flag_quantity(graph.quantities, flag); !isnothing(name) && _reads_opaque(graph, name))
     _each_instruction(x) do i
         if i isa _ResolvedCalling
             _step_call(graph, i).kernel isa BlackBoxKernel && (found += 1)
-        elseif i isa ResolvedConst && i.value === false
-            cached = _flag_quantity(graph.quantities, i.destination)
-            !isnothing(cached) && _reads_opaque(graph, cached) && (found += 1)
+        elseif i isa ResolvedConst
+            i.value === false && cached(i.destination) && (found += 1)
+        elseif i isa ResolvedPublish
+            found += count(cached, i.destinations)
         end
     end
     found

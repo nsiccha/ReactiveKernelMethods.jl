@@ -108,6 +108,10 @@ end
         end
         @test refused(:(if only_saves_work(h > 0); a = f(a); end)) == ""
         @test refused(:(while go; if only_saves_work(h > 0); if only_saves_work(k); a = 1; end; end; end)) == ""
+        # A macro in front leaves it a statement, and so does the end of an arm whose `if` nothing reads.
+        @test refused(:(@inbounds if only_saves_work(h > 0); a = 1; end)) == ""
+        @test refused(:(if c; b = 1; if only_saves_work(h > 0); a = 1; end; else; b = 2; end)) == ""
+        @test refused(:(for i in 1:n; let k = i; if only_saves_work(h > 0); a = k; end; end; end)) == ""
         for (text, what) in (
                 :(if only_saves_work(h > 0); a = 1; else; a = 2; end) => "with an `else`",
                 :(if c; a = 1; elseif only_saves_work(h > 0); a = 2; end) => "outside the condition of an `if`",
@@ -117,6 +121,10 @@ end
                 :(if only_saves_work(h > 0); return a; end) => "`return`, `break` or `continue` under",
                 :(y = if only_saves_work(h > 0); a = 1; end) => "the value of an `if only_saves_work(c) ... end`",
                 :(f(if only_saves_work(h > 0); a = 1; end)) => "the value of an `if only_saves_work(c) ... end`",
+                # The value of a block is its last expression, and that of an `if` the value of its arms.
+                :(y = begin; b = 1; if only_saves_work(h > 0); a = 1; end; end) => "the value of an `if only_saves_work(c) ... end`",
+                :(y = if c; if only_saves_work(h > 0); a = 1; end; else; b; end) => "the value of an `if only_saves_work(c) ... end`",
+                :(y = @inbounds if only_saves_work(h > 0); a = 1; end) => "the value of an `if only_saves_work(c) ... end`",
                 :(if only_saves_work(h > 0, c); a = 1; end) => "with other than one condition")
             message = refused(text)
             @test occursin(what, message)
@@ -225,6 +233,15 @@ end
         s = moved(:guarded!, 0)
         always = R._run_guarded(s.program)                  # what emitted JAX and the kernel text get
         @test R._count_guards(s.program) > 0 && R._count_guards(always) == R._count_guards(s.program)
+        # A record copy gives the flag of its destination the flag of its source, which may be
+        # false. Onto the flag of a value of the model that counts as a call, as clearing it does.
+        graph = s.program.graph
+        current = Symbol("#current#", graph.index[:doubled], "#doubled")
+        @test R._flag_quantity(graph.quantities, current) === :doubled
+        @test R._opaque_calls(graph, R.ResolvedPublish((current,), (current,))) == 1
+        @test R._opaque_calls(graph, R.ResolvedConst(current, false)) == 1
+        @test R._opaque_calls(graph, R.ResolvedConst(current, true)) == 0
+        @test R._opaque_calls(graph, R.ResolvedPublish((:a,), (:b,))) == 0
         @test called(() -> @test values(run!(s)) == (4.0, 0.5)) == 1
         @test called(() -> @test values(transition!(prepare_julia(s))) == (4.0, 0.5)) == 1
         @test called(() -> @test run_resolved(always, entry(s)...) == (4.0, 0.5)) == 1
