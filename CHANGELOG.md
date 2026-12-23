@@ -11,6 +11,13 @@ this file. An entry that breaks something a dependant relies on says
 
 ## 0.1.92
 
+Three changes land together: four later rules of WarmupHMC in the warm-up, the
+scale floor of an HSGP cell in the centring score, and new rules for which
+chains a fit keeps. Export every method once for all three and start fits
+anew (**Breaking**, at the end). What can differ from 0.1.91 in a seeded fit:
+the draws of a warm-up where one of its new rules acts, the control chosen for
+an HSGP cell on its floor, and in every fit the set of chains that is kept.
+
 - `warmuphmc_method` has more of the rules that WarmupHMC added after
   0.3.14, each written from WarmupHMC 0.3.54. The draws of a warm-up differ
   from 0.1.91 where one of these rules acts, and nowhere else. An exported
@@ -108,8 +115,8 @@ this file. An entry that breaks something a dependant relies on says
   that score: with `score=nothing` its cells are scored without the rule.
 - **The set of chains a seeded fit keeps can change.** The rules for leaving a
   chain out are those of WarmupHMC 0.3.53's completion quorum
-  (`_judge_masses!`, `_low_mass`, `_judge_warming!`). The draws of a chain that
-  finishes are the same as in 0.1.91.
+  (`_judge_masses!`, `_low_mass`, `_judge_warming!`). These rules change no
+  draw of a chain that finishes; the warm-up's rules above do, where they act.
   - The error of a chain's score is WarmupHMC's block jackknife
     (`_mass_jackknife`) on 16 equal blocks of the chain's `n_draws` draws and on
     the 8 pairs of neighbouring blocks. It replaces the batch-means error of
