@@ -196,13 +196,14 @@ metric, `D^-½ (z + U (S^-½ - 1) Uᵀ z)` for the low-rank one. See
 the run exactly.
 """
 function nuts_segment_method(; value_and_gradient, rule=:dynamichmc, metric=:diagonal, float_type::Type{T}=Float64,
-        step_size_rule::PureKernel=dual_averaging_rule(float_type)) where {T<:AbstractFloat}
+        step_size_rule::PureKernel=dual_averaging_rule(float_type),
+        pieces=nothing, layers=(), observers=(), inputs=(;)) where {T<:AbstractFloat}
     d, n = _NUTS_EXAMPLE.dimension, _NUTS_EXAMPLE.transitions
     trace = (; positions=zeros(T, d, n), gradients=zeros(T, d, n), logdensities=zeros(T, n),
         acceptance_rates=zeros(T, n), depths=zeros(Int, n), gradient_counts=zeros(Int, n), divergences=zeros(Bool, n))
     _replay_method(T, rule, metric, value_and_gradient, _nuts_segment, :segment!,
-        (; adaptation=nothing, n_transitions=n, trace...), (; adaptation=step_size_rule.types.adaptation);
-        adapt_step_size=step_size_rule)
+        (; adaptation=nothing, n_transitions=n, trace..., inputs...), (; adaptation=step_size_rule.types.adaptation);
+        pieces, layers, observers, adapt_step_size=step_size_rule)
 end
 
 # The phase point as the drivers and the searches name it.
@@ -212,10 +213,11 @@ const _POINT = (; position=:position, momentum=:momentum, logdensity=:logdensity
 # Whole segments and single leaves have the same phase point, sampler and
 # variate indexing. Only the driver owns the trace and adaptation policy.
 # `inputs` are the driver's entry values at the example, and `types` the types
-# of those that only bound functions read.
+# of those that only bound functions read. `pieces`, `layers` and `observers`
+# are those of `_nuts_method_pieces`; the driver is a state of the method.
 function _replay_method(::Type{T}, rule, metric, value_and_gradient, driver, entry, inputs, types=(;);
-        extra_bindings...) where {T}
-    _nuts_rule(rule)
+        pieces=nothing, layers=(), observers=(), extra_bindings...) where {T}
+    family = nuts_family(rule)
     metric in (:diagonal, :lowrank) || throw(ArgumentError("unknown segment metric $metric"))
     randomness = (;
         momentum_and_tree=PureKernel(metric === :lowrank ? _segment_lowrank_momentum : _segment_momentum;
@@ -223,14 +225,15 @@ function _replay_method(::Type{T}, rule, metric, value_and_gradient, driver, ent
         doubling=PureKernel(_segment_doubling; have=(:key, :depth), want=(:forward, :subtree_key, :choice_key)),
         choose_leaf=PureKernel(_segment_leaf; have=(:key, :leaf, :probability), want=:take),
         choose_doubling=nuts_randomness(:injected_graph).choose_doubling)
-    bindings = (; _nuts_bindings(T, rule, metric, value_and_gradient, randomness)...,
+    bindings = (; _nuts_bindings(T, family, metric, value_and_gradient, randomness)...,
         segment_key=PureKernel(_segment_key; have=(:variates, :transition), want=:key), extra_bindings...)
     source = _nuts_source(T, metric, false; inputs=(; variates=nothing, inputs...))
     for (name, type) in pairs((; variates=Any, types...))
         source.types[name] = type
     end
-    kernel_method(source, (_nuts_states(rule)..., driver), entry; bindings,
-        constants=_nuts_constants(rule, metric; record=false, observe=false), phases=(; z=euclidean_phasepoint),
+    pieces = _nuts_method_pieces(rule, metric, (driver,); pieces, layers, observers)
+    kernel_method(source, pieces, entry; bindings,
+        constants=_nuts_constants(family, metric; record=false, observe=_listens(pieces)), phases=(; z=euclidean_phasepoint),
         groups=(; point=_POINT, _metric_groups(metric)...))
 end
 
@@ -260,7 +263,8 @@ positive); another takes neither.
 """
 function nuts_segment_prototypes(method::MethodSpec; variates, position, control, step_size,
         inverse_mass, adaptation, n_transitions::Integer, max_depth::Integer=10, divergence_threshold=1000,
-        logdensity=nothing, gradient=nothing, metric_directions=nothing, metric_variances=nothing)
+        logdensity=nothing, gradient=nothing, metric_directions=nothing, metric_variances=nothing,
+        inputs::NamedTuple=(;))
     values = _replay_prototypes(method; variates, position, control, step_size, inverse_mass,
         n_transitions, max_depth, divergence_threshold, logdensity, gradient, metric_directions,
         metric_variances)
@@ -268,6 +272,7 @@ function nuts_segment_prototypes(method::MethodSpec; variates, position, control
     merge!(values, pairs((; adaptation, n_transitions=n, positions=zeros(T, d, n),
         gradients=zeros(T, d, n), logdensities=zeros(T, n), acceptance_rates=zeros(T, n),
         depths=zeros(Int, n), gradient_counts=zeros(Int, n), divergences=zeros(Bool, n))))
+    merge!(values, pairs(inputs))   # an example of every input that an extension adds
     (; (q.name => values[q.name] for q in method.graph.quantities)...)
 end
 

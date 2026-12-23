@@ -24,10 +24,8 @@ ext_target() = BlackBoxKernel(:eval; native=NativeBinding(ext_gaussian),
 const EXT_ARGS = (; key=UInt64(731), position=[0.3, -0.2], control=(), step_size=0.25,
     inverse_mass=ones(2), max_depth=6)
 
-# What a standard build takes as fixed. On the authoring lane's branch
-# `_nuts_constants` also takes the metric, as its second argument.
-standard_constants(rule; record) = hasmethod(R._nuts_constants, Tuple{Symbol,Symbol}, (:record, :observe)) ?
-    R._nuts_constants(rule, :diagonal; record, observe=false) : R._nuts_constants(rule; record, observe=false)
+# What a standard build takes as fixed.
+standard_constants(rule; record) = R._nuts_constants(rule, :diagonal; record, observe=false)
 
 # One transition of the emitted Julia program from `EXT_ARGS`, and its text.
 function emitted_julia(method, outputs)
@@ -126,11 +124,8 @@ const WATCHED = (:worst, :visited, :energies)
     @test forms.method == tracked("methods", "nuts.txt")
     @test julia_program(nuts.native) == tracked("julia", "nuts.jl")
     @test jax_nuts_source(nuts.method) == tracked("jax", "nuts.py")
-    # DynamicHMC's rule: the leaf step, which is built from the same texts.
-    leaf = nuts_advance_method(; value_and_gradient=nuts.target)
-    forms = printed_forms(leaf, resolve_method(leaf; valid=nuts_advance_inputs(leaf), outputs=nuts_advance_outputs(leaf)))
-    @test forms.program == tracked("programs", "nuts_advance.txt")
-    @test forms.method == tracked("methods", "nuts_advance.txt")
+    # (The stored programs of the other samplers, the leaf step among them,
+    # are held by test/sampler_programs.jl.)
     # Every rule, with and without the tape: the pieces without an observer
     # give the program of the states alone.
     for rule in (:dynamichmc, :stan, :blackjax), record in (false, true)
@@ -547,7 +542,7 @@ end
 
 # A rule of another package: its own type and one method.
 struct PatientRule <: R.NUTSRule end
-R.nuts_pieces(::PatientRule) = merge(R.nuts_pieces(R.DynamicHMCRule()), patient_turns; replace=(:turns,))
+R.nuts_pieces(::PatientRule, metric::Val) = merge(R.nuts_pieces(R.DynamicHMCRule(), metric), patient_turns; replace=(:turns,))
 
 @testset "a describing type chooses the texts, beside the Symbols" begin
     target = ext_target()
@@ -597,7 +592,7 @@ end
     catch err
         sprint(showerror, err)
     end
-    base = R.nuts_pieces(R.DynamicHMCRule())
+    base = R.nuts_pieces(R.DynamicHMCRule(), :diagonal)
     layered = merge(base, patient_turns; replace=(:turns,))
     mine = merge(layered, leaf_count)
     # The keywords give the same method.
@@ -614,6 +609,72 @@ end
     # What `merge` took is checked like what the keywords take.
     text = message(() -> build(pieces=merge(layered, never_turns; replace=(:turns,))))
     @test occursin("the layers `patient_turns` and `never_turns` both replace `nuts.turns`", text)
+end
+
+# ---- Every builder of a NUTS method takes its texts from `nuts_pieces` -------
+
+@testset "the leaf step, the segment, the warm-up and the fixed-metric chain take extensions" begin
+    target = BlackBoxKernel(:eval; native=NativeBinding(ext_gaussian))
+    q = EXT_ARGS.position
+    depth, n = 5, 3
+    variates = (reshape(collect(0.1:0.1:0.6), 2, n) .- 0.3, Bool[1 0 1; 0 1 1; 1 1 0; 0 0 1; 1 0 0],
+        fill(0.4, (1 << depth) - 1, n), fill(0.3, depth, n))
+    a = (; variates, position=q, logdensity=first(ext_gaussian(q, ())), gradient=-q, step_size=0.25,
+        inverse_mass=ones(2), control=(), max_depth=depth)
+    run_program(method, prototypes, valid, outputs) = begin
+        program = resolve_method(method; valid, outputs)
+        NamedTuple{outputs}(run_resolved(program, map(name -> prototypes[name], program.inputs)...))
+    end
+
+    # A segment of three transitions. The observer starts again at every
+    # transition, so it holds the leaves of the last one.
+    segment(; kwargs...) = begin
+        method = nuts_segment_method(; value_and_gradient=target, kwargs...)
+        prototypes = nuts_segment_prototypes(method; a..., adaptation=(; dual_averaging_state(a.step_size)..., adapting=false), n_transitions=n)
+        outputs = (nuts_segment_outputs(method)..., (haskey(method.graph.index, :visited) ? (:visited,) : ())...)
+        run_program(method, prototypes, nuts_segment_inputs(method), outputs)
+    end
+    plain, watched = segment(), segment(observers=(leaf_count,))
+    @test all(name -> isequal(plain[name], watched[name]), keys(plain))
+    @test watched.visited == watched.gradient_counts[end] > 0
+    # A layer reaches the segment too, and a rule's type gives it.
+    patient = segment(layers=(patient_turns,))
+    @test maximum(patient.gradient_counts) >= 16 > maximum(plain.gradient_counts)
+    @test isequal(segment(rule=PatientRule()), patient)
+
+    # The leaf step: one leaf for each call. The caller carries the observer's
+    # field with the tree.
+    leaf = nuts_advance_method(; value_and_gradient=target, observers=(leaf_count,))
+    prototypes = nuts_advance_prototypes(leaf; a...)
+    outputs = (nuts_advance_outputs(leaf)..., :visited)
+    first_leaf = run_program(leaf, prototypes, nuts_advance_inputs(leaf), outputs)
+    @test first_leaf.visited == first_leaf.n_states == 1
+    carried = merge(prototypes, NamedTuple{filter(in(keys(prototypes)), outputs)}(first_leaf))
+    second_leaf = run_program(leaf, carried, nuts_advance_inputs(leaf), outputs)
+    @test second_leaf.visited == second_leaf.n_states == 2
+    # An input of the extension's own is given by example, and then to every call.
+    counted = nuts_advance_method(; value_and_gradient=target, observers=(error_count,), inputs=(; limit=0.5))
+    @test nuts_advance_prototypes(counted; a..., inputs=(; limit=1e-3)).limit == 1e-3
+
+    # The warm-up, whose own chain listens at the same points before any
+    # extension does, and the fixed-metric chain.
+    unit = BlackBoxKernel(:value_and_gradient; native=NativeBinding(ext_gaussian))
+    warm = warmuphmc_method(; value_and_gradient=unit, observers=(leaf_count,),
+        prototype=warmuphmc_prototype(Float64, 2; n_draws=8, n_evaluations=48, recording_target=8,
+            max_tree_depth=3, segment_evaluations=8, segment_length=8))
+    @test haskey(warm.method.graph.index, :visited)
+    dense = fixed_dense_method(; value_and_gradient=unit, prototype=fixed_dense_prototype(Float64, 2),
+        observers=(leaf_count,))
+    @test haskey(dense.method.graph.index, :visited)
+    # A layer written for DynamicHMC's test of a turn is refused where the
+    # method has BlackJAX's, with the routine that is open there.
+    text = try
+        fixed_dense_method(; value_and_gradient=unit, prototype=fixed_dense_prototype(Float64, 2), layers=(patient_turns,))
+        ""
+    catch err
+        sprint(showerror, err)
+    end
+    @test occursin("the routines a layer may replace are `blackjax_nuts.turns`", text)
 end
 
 # ---- Case 2: another implicit step for Riemannian HMC ----------------------

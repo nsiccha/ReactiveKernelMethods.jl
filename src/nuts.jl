@@ -433,22 +433,25 @@ const _NUTS_POINTS = (:observe_initial!, :observe_leaf!)
 # and `blackjax_nuts` has `turns(p, rho)`, so a layer names the state it is for.
 const _NUTS_OPEN = (:turns,)
 
-# Which texts make up a NUTS method. A prototype (kernel_extensions.jl): beside
-# the Symbols, a rule can be a value of a type that describes it, and an
-# ordinary Julia function gives the texts of its method. Another package adds a
-# rule with its own type and one method of `nuts_pieces`.
+# Which texts make up a NUTS method (kernel_extensions.jl). Beside the Symbols,
+# a rule can be a value of a type that describes it, and an ordinary Julia
+# function gives the texts of its method for a metric. Another package adds a
+# rule with its own type and one method, `nuts_pieces(::ItsRule, metric::Val)`,
+# and can choose by the metric too, as in `nuts_pieces(::ItsRule, ::Val{:dense})`.
+# Every builder of a NUTS method takes its texts from here.
 abstract type NUTSRule end
 struct DynamicHMCRule <: NUTSRule end
 struct StanRule <: NUTSRule end
 struct BlackJAXRule <: NUTSRule end
 
-nuts_pieces(rule) = _KernelPieces(_nuts_states(_nuts_rule(rule)); points=_NUTS_POINTS, open=_NUTS_OPEN)
-nuts_pieces(::DynamicHMCRule) = nuts_pieces(:dynamichmc)
-nuts_pieces(::BlackJAXRule) = nuts_pieces(:blackjax)
+nuts_pieces(rule, metric::Symbol) = nuts_pieces(rule, Val(metric))
+nuts_pieces(rule::Symbol, ::Val) = _KernelPieces(_nuts_states(_nuts_rule(rule)); points=_NUTS_POINTS, open=_NUTS_OPEN)
+nuts_pieces(::DynamicHMCRule, metric::Val) = nuts_pieces(:dynamichmc, metric)
+nuts_pieces(::BlackJAXRule, metric::Val) = nuts_pieces(:blackjax, metric)
 # Stan stops as DynamicHMC does and also at a dot product of exactly zero: the
 # same texts with the test of a turn replaced. (`rule=:stan` reaches the same
 # test through the constant `zero_turns`.)
-nuts_pieces(::StanRule) = _with_extensions(nuts_pieces(:dynamichmc); layers=(stan_turns,))
+nuts_pieces(::StanRule, metric::Val) = merge(nuts_pieces(:dynamichmc, metric), stan_turns; replace=(:turns,))
 @kernel stan_turns() = begin
     nuts.turns(u, v, rho) = (dot(u, rho) <= 0) | (dot(v, rho) <= 0)
 end
@@ -458,6 +461,16 @@ end
 nuts_family(rule) = _nuts_rule(rule)
 nuts_family(::NUTSRule) = :dynamichmc
 nuts_family(::BlackJAXRule) = :blackjax
+
+# The texts that a builder makes its method from: those of the rule and the
+# metric, or the `pieces` it was given; the builder's own states behind them;
+# and then the extensions given by keyword. `layers` are states that replace a
+# routine of `_NUTS_OPEN`, and `observers` are states that listen at `_NUTS_POINTS`.
+function _nuts_method_pieces(rule, metric, more::Tuple=(); pieces=nothing, layers=(), observers=())
+    pieces = isnothing(pieces) ? nuts_pieces(rule, metric) : pieces
+    isempty(more) || (pieces = _KernelPieces((pieces.states..., more...), pieces.points, pieces.open, pieces.extensions))
+    _with_extensions(pieces; layers, observers)
+end
 
 """
     reactive_nuts_method(; value_and_gradient, rule=:dynamichmc, metric=:diagonal,
@@ -478,14 +491,13 @@ by leapfrog evaluation order. Its valid prefix has `n_states + 1` rows.
 """
 function reactive_nuts_method(; value_and_gradient, rule=:dynamichmc, metric=:diagonal,
         float_type::Type{T}=Float64, randomness=nuts_randomness(), record_leaves=false,
-        pieces=nuts_pieces(rule), layers=(), observers=(), inputs=(;)) where {T<:AbstractFloat}
+        pieces=nothing, layers=(), observers=(), inputs=(;)) where {T<:AbstractFloat}
     family = nuts_family(rule)
     metric in (:diagonal, :dense) || throw(ArgumentError("unknown metric $metric"))
-    # A prototype (kernel_extensions.jl): `rule` may be a `NUTSRule`; `layers`
-    # are states that replace a routine of `_NUTS_OPEN`, `observers` are states
-    # that listen at `_NUTS_POINTS`; `inputs` gives an example of every input
-    # they add. `pieces` takes the texts with what `merge` added to them.
-    pieces = _with_extensions(pieces; layers, observers)
+    # Not public yet (kernel_extensions.jl): `rule` may be a `NUTSRule`;
+    # `layers` and `observers` extend the method; `inputs` gives an example of
+    # every input they add. `pieces` takes the texts with what `merge` added to them.
+    pieces = _nuts_method_pieces(rule, metric; pieces, layers, observers)
     kernel_method(_nuts_source(T, metric, record_leaves; inputs), pieces, :step!;
         bindings=_nuts_bindings(T, family, metric, value_and_gradient, randomness),
         constants=_nuts_constants(family, metric; record=record_leaves, observe=_listens(pieces)),

@@ -206,7 +206,8 @@ Run one BlackJAX-rule NUTS leaf per evaluation. Each chain finishes the
 Stan windows and continues step-size adaptation until the fit can freeze
 its mean inverse mass and minimum averaged step. All chains contribute.
 """
-function fixed_dense_method(; value_and_gradient, prototype, randomness=warmuphmc_randomness())
+function fixed_dense_method(; value_and_gradient, prototype, randomness=warmuphmc_randomness(),
+        pieces=nothing, layers=(), observers=())
     T, d = eltype(prototype.position), length(prototype.position)
     k = _nuts_kernels(T, :dense, :blackjax)
     V, M = Vector{T}, Matrix{T}
@@ -225,8 +226,10 @@ function fixed_dense_method(; value_and_gradient, prototype, randomness=warmuphm
         noise=zeros(T,d), momentum0=zeros(T,d), _whmc_key_hints(prototype.key)..., summary=zeros(T,6),
         forward=false, signed_step=z)
     ctx = MethodSource(; inputs=prototype, hints)
-    round = kernel_method(ctx, (_nuts_states(:blackjax)..., _dense_chain), :round!;
-        bindings, groups=(; point=_POINT), constants=(; record=false, observe=false),
+    # An input that an extension adds is a field of the prototype.
+    texts = _nuts_method_pieces(:blackjax, :dense, (_dense_chain,); pieces, layers, observers)
+    round = kernel_method(ctx, texts, :round!;
+        bindings, groups=(; point=_POINT), constants=(; record=false, observe=_listens(texts)),
         phases=(; z=euclidean_phasepoint))
     share = rk(_freeze_dense, (:steps, :masses, :phases, :cleared, :stopped, :changed, :positions, :densities, :gradients);
         averages=V, metrics=Array{T,3}, draws=Vector{Int}, positions=M, densities=V, gradients=M)

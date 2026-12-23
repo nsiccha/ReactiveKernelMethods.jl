@@ -861,7 +861,7 @@ own code from a diagonal start and without reflections.
 """
 function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::NamedTuple,
         to_model::Union{Nothing,PureKernel}=nothing, centering::Union{Nothing,NamedTuple}=nothing,
-        randomness=warmuphmc_randomness(), retired...)
+        randomness=warmuphmc_randomness(), pieces=nothing, layers=(), observers=(), retired...)
     (; to_model, from_model, geometry, score, level) = _warmuphmc_frame(prototype, to_model, centering, retired)
     T = eltype(prototype.position)
     d = length(prototype.position)
@@ -930,8 +930,10 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
     # The chain names the phase point `point`. Its step-size search starts every
     # trial from `left`, the trajectory's left end, which no tree uses meanwhile.
     groups = (; point=_POINT, left=_SEARCH_START, ring=(; position=:halo_positions, gradient=:halo_gradients))
-    # The chain listens at the two points of NUTS (`observe_initial!`, `observe_leaf!`).
-    specs = _KernelPieces((_nuts_states(:dynamichmc)..., _whmc_chain); points=_NUTS_POINTS)
+    # The chain listens at the two points of NUTS (`observe_initial!`, `observe_leaf!`),
+    # before any extension does. An input that an extension adds is a field of
+    # the prototype.
+    specs = _nuts_method_pieces(:dynamichmc, :diagonal, (_whmc_chain,); pieces, layers, observers)
     constants = (; _nuts_constants(:dynamichmc, :diagonal; record, observe=true)...,
         mapped, online_halo, adapt_centering, score_pairs, adapt_chains)
     phases = (; z=euclidean_phasepoint)
