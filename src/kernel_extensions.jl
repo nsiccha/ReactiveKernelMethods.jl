@@ -73,12 +73,14 @@
 # the warm-up and the fixed-metric chain take theirs as a prototype, and the
 # leaf step is told whether a transition is under way. Nobody promised the
 # names of that state, so a header names none of it but what the method offers
-# (`_check_kept`). On a method that takes a prototype, an input of the
-# extension's own is a field that the builder's caller adds to the prototype
-# and names to the builder (`_kept_inputs`). The same rule holds for it: the
-# field is the method's example (`_prototype_examples`), and a chain's state
-# takes the field of the prototype it is made from at the example's type
-# (`_whmc_added`).
+# (`_check_kept`), and the settings that the caller gave the prototype: what
+# the builder of the prototype takes by keyword and no state of the method has
+# (`_chain_settings`). On a method that takes a prototype, an input of the
+# extension's own is given as on every builder, by its example, and is no field
+# of the prototype (`_add_inputs!`). The method keeps the example, which is the
+# input's value in every chain. A prototype that a chain's state is made from
+# may have a field of the name: then that is the chain's value, taken at the
+# example's type (`_whmc_added`).
 #
 # The header is therefore the list of what an extension depends on besides the
 # points and routines it is written for. Every other value that the method
@@ -683,9 +685,7 @@ function _check_header(s, reader::_KernelReader)
             "the $(_extension_kind(state)) `$(state.name)` takes `$name` in its header, which is no input of this method$why. " *
             "A header names inputs of the method, which are $(_method_inputs(s)), fields that the method offers " *
             "for reading, which are $(Tuple(n for n in reader.offered if haskey(reader.theirs, n))), and inputs of " *
-            "the extension's own, which the builder's caller gives: an example, as in `inputs=(; $name=...)`, or on " *
-            "a builder that takes a prototype a field of the prototype, as in `inputs=(:$name,)` beside " *
-            "`prototype=merge(prototype, (; $name=...))`. Any other " *
+            "the extension's own, of which the builder's caller gives an example, as in `inputs=(; $name=...)`. Any other " *
             "value that the method computes reaches an extension as an argument: at a point, or of the routine it replaces"))
     end
 end
@@ -781,40 +781,27 @@ function _check_added(s, pieces::_KernelPieces, bodies)
     end
 end
 
-# The inputs in which a method that takes a prototype keeps its state: every
-# field of the prototype but the ones that the builder's caller added for an
-# extension and named to the builder. Such a name is a field of the prototype,
-# so that every chain's state carries its value, and is no name of the method's:
-# no field or header input of one of its states, and nothing a group stands for.
-function _kept_inputs(prototype::NamedTuple, inputs, pieces::_KernelPieces, @nospecialize(groups::NamedTuple))
-    inputs isa Tuple{Vararg{Symbol}} || throw(ArgumentError(
-        "`inputs` names the fields that the caller added to the prototype for an extension, as in `inputs=(:limit,)` " *
-        "beside `prototype=merge(prototype, (; limit=0.5))`; it is a `$(typeof(inputs))`"))
+# The settings of a method that takes a prototype: what the caller gave the
+# builder of the prototype by keyword and the prototype keeps under that name,
+# where no state of the method has the name. They are read from the arguments
+# of that builder, so that an argument it gains is sorted without a second
+# list. A state has the names that its text assigns and the inputs in its
+# header, and the phase point is a group: so `position`, `inverse_mass`,
+# `control` and the keys, which the chain moves, are no settings, and
+# `n_draws` and `max_windows` are. This rests on the chain's texts: a value
+# that only a bound kernel wrote between rounds, under a name that no text of
+# a state has, would not be seen here.
+function _chain_settings(builder, prototype::NamedTuple, pieces::_KernelPieces, @nospecialize(groups::NamedTuple))
     theirs = _method_names(pieces, groups)
-    for name in inputs
-        haskey(prototype, name) || throw(ArgumentError(
-            "`inputs` names `$name`, which is no field of the prototype. An input of an extension is carried by " *
-            "every chain's state: add it to the prototype, as in `merge(prototype, (; $name=...))`"))
-        haskey(theirs, name) && throw(ArgumentError(
-            "`inputs` names `$name`, which belongs to `$(theirs[name])` of this method: it is no input of an " *
-            "extension's own. A header names of the method's state what the method offers for reading, which is $(pieces.offered)"))
-    end
-    Tuple(n for n in keys(prototype) if n ∉ inputs)
+    arguments = unique!(Symbol[name for m in methods(builder) for name in Base.kwarg_decl(m)])
+    Tuple(name for name in arguments if haskey(prototype, name) && !haskey(theirs, name))
 end
-
-# The prototype of such a method with the fields that its caller added for an
-# extension as the method's examples of them: a floating-point field takes the
-# method's floating-point type `T`, as an example given to a builder that takes
-# examples does (`_examples`). `_kept_inputs` says what `inputs` has to be.
-function _prototype_examples(::Type{T}, prototype::NamedTuple, inputs) where {T}
-    inputs isa Tuple{Vararg{Symbol}} || return prototype
-    names = Tuple(unique(name for name in inputs if haskey(prototype, name)))
-    isempty(names) && return prototype    # as for every method without an extension
-    merge(prototype, _examples(T, NamedTuple{names}(prototype)))
-end
+# The inputs in which such a method keeps its state: every field of the
+# prototype but its settings.
+_kept_fields(prototype::NamedTuple, settings) = Tuple(name for name in keys(prototype) if name ∉ settings)
 
 # What a header may not name on a method that keeps its state among its inputs.
-function _check_kept(pieces::_KernelPieces, kept, @nospecialize(groups::NamedTuple))
+function _check_kept(pieces::_KernelPieces, kept, @nospecialize(groups::NamedTuple), settings=())
     isempty(kept) && return
     for state in pieces.extensions, name in _julia_names(state.inputs)
         name in pieces.offered && continue
@@ -831,7 +818,8 @@ function _check_kept(pieces::_KernelPieces, kept, @nospecialize(groups::NamedTup
         end
         throw(ArgumentError(
             "the $(_extension_kind(state)) `$(state.name)` takes `$name` in its header, $what. Nobody promised the " *
-            "names of that state: a header names of it what the method offers for reading, which is $(pieces.offered)"))
+            "names of that state: a header names of it what the method offers for reading, which is $(pieces.offered)" *
+            (isempty(settings) ? "" : ", and the settings that the caller gave its prototype, which are $(Tuple(settings))")))
     end
 end
 
@@ -995,8 +983,8 @@ end
 """Build a method from pieces: as from the states alone, with every layer in
 front of the routine it replaces and every listener at its point."""
 function kernel_method(ctx, pieces::_KernelPieces, entries::Tuple;
-        bindings=(;), constants=(;), groups=(;), phases=(;), kept=())
-    _check_kept(pieces, kept, groups)
+        bindings=(;), constants=(;), groups=(;), phases=(;), kept=(), settings=())
+    _check_kept(pieces, kept, groups, settings)
     # What a builder bound in place of a part of the method learns what belongs to the method.
     _note_bound!(bindings, pieces.states)
     bodies, _ = _kernel_bodies(ctx, pieces.states, entries, bindings, constants, groups; phases, pieces)

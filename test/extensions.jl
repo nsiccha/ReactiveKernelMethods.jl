@@ -626,6 +626,18 @@ end
         last = phase
     end
 end
+# A setting that the caller gave the chain's prototype, by its name.
+@kernel reads_setting(n_draws) = begin
+    observe_initial!() = begin
+        asked = n_draws
+    end
+end
+# What the chain moves, though the builder of the prototype takes a start for it.
+@kernel reads_position(position) = begin
+    observe_leaf!() = begin
+        first_coordinate = position[1]
+    end
+end
 # Written for the single transition: its step size and its depth limit.
 @kernel step_watch(step_size, max_depth) = begin
     observe_leaf!() = begin
@@ -1205,8 +1217,8 @@ end
     @test occursin("the observer `holds_segment` would hold a value of `segment` as `segment_evaluations`, which is an " *
         "input of the method; give the state it holds another name than `segment`",
         refused(() -> builders.warmup(observers=(holds_segment,))))
-    # A header's advice is right on a builder that takes a prototype too.
-    @test occursin("on a builder that takes a prototype a field of the prototype, as in `inputs=(:limit,)`",
+    # A header's advice is the same on a builder that takes a prototype.
+    @test occursin("inputs of the extension's own, of which the builder's caller gives an example, as in `inputs=(; limit=...)`",
         refused(() -> builders.warmup(observers=(paced_count,))))
     text = refused(() -> builders.warmup(observers=(grabs_left,)))
     @test occursin("the observer `grabs_left` takes `left` in its header, which is no input of this method: " *
@@ -1242,48 +1254,68 @@ end
     @test occursin("`inputs` gives an example of `transition`, which is an input of this method already",
         refused(() -> builders.leaf(inputs=(; transition=2))))
     # What the warm-up offers its step-size rule it offers an extension, and an
-    # input of the extension's own is a field that the caller adds to the
-    # prototype and names to the builder.
-    limited = merge(prototype, (; limit=0.5))
-    paced = warmuphmc_method(; value_and_gradient=unit, prototype=limited, observers=(paced_count,), inputs=(:limit,))
+    # input of the extension's own is given by its example, as on every builder.
+    paced = builders.warmup(observers=(paced_count,), inputs=(; limit=0.5))
     @test occursin("large", method_text(paced.method)) && occursin("epoch_transitions", method_text(paced.method))
-    @test occursin("`inputs` names `limit`, which is no field of the prototype",
-        refused(() -> builders.warmup(observers=(paced_count,), inputs=(:limit,))))
-    # A chain's state takes every input from the prototype. One that lacks the
-    # extension's input would start it at zero, and is refused by name.
+    @test paced.inputs === (; limit=0.5)
+    # The tuple of names that the chains took is refused with the form to write.
+    @test occursin("`inputs` gives an example of every input that an extension adds, by name, as in `inputs=(; limit=0.5)`; " *
+        "it is a `Tuple{Symbol}`", refused(() -> builders.warmup(observers=(paced_count,), inputs=(:limit,))))
+    # The example is the input's value in every chain: the prototype has no
+    # field of the name, and needs none.
     start = (; key=UInt64(5), position=[0.25, -0.5], inverse_mass=ones(2))
-    @test occursin("the prototype has no `limit`, which is an input of this method",
-        refused(() -> warmuphmc_state(paced, prototype; start...)))
-    @test read!(warmuphmc_state(paced, limited; start...), :limit) == 0.5
-    # A name given twice in `inputs` is the one input.
-    twice = warmuphmc_method(; value_and_gradient=unit, prototype=limited, observers=(paced_count,), inputs=(:limit, :limit))
-    @test twice.inputs == (:limit,)
-    @test read!(warmuphmc_state(twice, limited; start...), :limit) == 0.5
-    # A chain takes the field as an entry takes an input that an extension added:
-    # at the type of the method's example of it, and no value of another kind.
+    @test read!(warmuphmc_state(paced, prototype; start...), :limit) == 0.5
+    # A prototype that a chain's state is made from may have one. The chain
+    # takes it as an entry takes an input that an extension added: at the type
+    # of the method's example of it, and no value of another kind.
     @test read!(warmuphmc_state(paced, merge(prototype, (; limit=1)); start...), :limit) === 1.0
     @test occursin("the input `limit` of this method is a `Float64`, as the example given to its builder was, and the " *
         "value given here is a `String`", refused(() -> warmuphmc_state(paced, merge(prototype, (; limit="small")); start...)))
+    # A chain's state takes every other input from the prototype. One that
+    # lacks an input of the method would start it at zero, and is refused by name.
+    lacking = Base.structdiff(prototype, (; max_windows=0))
+    @test occursin("the prototype has no `max_windows`, which is an input of this method",
+        refused(() -> warmuphmc_state(paced, lacking; start...)))
     # The same for the list that a Python driver builds a chain's state from,
     # and for the fixed-metric chain's state.
-    @test occursin("the prototype has no `limit`, which is an input of this method",
-        refused(() -> R.warmuphmc_state_spec(paced, prototype)))
+    @test only(x for x in R.warmuphmc_state_spec(paced, prototype) if x.name == "limit").value == 0.5
+    @test occursin("the prototype has no `max_windows`, which is an input of this method",
+        refused(() -> R.warmuphmc_state_spec(paced, lacking)))
     dense = fixed_dense_prototype(Float64, 2)
-    # The field is the method's example of the input, and takes the chain's
-    # precision when the method is built, whatever precision it was written in.
-    # So does the field of a prototype that a chain's state is made from.
-    counted = fixed_dense_method(; value_and_gradient=unit, prototype=merge(dense, (; limit=0.5f0)),
-        observers=(error_count,), inputs=(:limit,))
+    # The example takes the chain's precision when the method is built,
+    # whatever precision it was written in. So does the field of a prototype
+    # that a chain's state is made from.
+    counted = fixed_dense_method(; value_and_gradient=unit, prototype=dense, observers=(error_count,), inputs=(; limit=0.5f0))
     @test counted.prototypes.limit === 0.5
-    @test occursin("the prototype has no `limit`, which is an input of this method",
-        refused(() -> fixed_dense_state(counted, dense; key=UInt64(5), sampling_key=UInt64(6), position=[0.25, -0.5])))
-    @test read!(fixed_dense_state(counted, merge(dense, (; limit=0.25f0)); key=UInt64(5), sampling_key=UInt64(6),
-        position=[0.25, -0.5]), :limit) === 0.25
-    # The caller cannot call the chain's state an input of an extension.
-    @test occursin("`inputs` names `phase`, which belongs to `_whmc_chain` of this method",
-        refused(() -> builders.warmup(observers=(reads_phase,), inputs=(:phase,))))
-    @test occursin("`inputs` names `halo_positions`, which belongs to `ring` of this method",
-        refused(() -> builders.warmup(observers=(reads_phase,), inputs=(:halo_positions,))))
+    @test counted.inputs.limit === 0.5
+    fixed_start = (; key=UInt64(5), sampling_key=UInt64(6), position=[0.25, -0.5])
+    @test read!(fixed_dense_state(counted, dense; fixed_start...), :limit) === 0.5
+    @test read!(fixed_dense_state(counted, merge(dense, (; limit=0.25f0)); fixed_start...), :limit) === 0.25
+    @test occursin("the prototype has no `warmup`, which is an input of this method",
+        refused(() -> fixed_dense_state(counted, Base.structdiff(dense, (; warmup=0)); fixed_start...)))
+    # The caller gives no example of a field of the prototype: not of the
+    # chain's state, a slot of its step-size rule among it, and not of a
+    # setting. Nor of a value that the chain computes.
+    @test occursin("`inputs` gives an example of `phase`, which is an input of this method already",
+        refused(() -> builders.warmup(observers=(reads_phase,), inputs=(; phase=2))))
+    @test occursin("`inputs` gives an example of `da_mu`, which is an input of this method already",
+        refused(() -> builders.warmup(inputs=(; da_mu=0.5))))
+    @test occursin("`inputs` gives an example of `n_draws`, which is an input of this method already",
+        refused(() -> builders.fixed(inputs=(; n_draws=8))))
+    @test occursin("`inputs` gives an example of `momentum`, which is a value that this method computes",
+        refused(() -> builders.warmup(inputs=(; momentum=zeros(2)))))
+    # A setting that the caller gave the prototype is named in a header as it
+    # is: the chain reads it and does not assign it. What the chain moves is
+    # none, though the builder of the prototype takes a start for it.
+    for name in (:fixed, :warmup)
+        @test occursin("asked", method_text(builders[name](observers=(reads_setting,)).method))
+    end
+    text = refused(() -> builders.warmup(observers=(reads_position,)))
+    @test occursin("the observer `reads_position` takes `position` in its header, which is state that this method keeps " *
+        "between its calls", text)
+    listed = last(split(text, "and the settings that the caller gave its prototype, which are "))
+    @test occursin(":n_draws", listed) && occursin(":max_windows", listed) && occursin(":segment_length", listed)
+    @test !any(name -> occursin(name, listed), (":position", ":inverse_mass", ":control", ":key", ":chain_key", ":step_size"))
 
     # The texts and the rule are of one family: the kernels follow the rule.
     text = refused(() -> builders.segment(rule=:blackjax, pieces=R.nuts_pieces(R.DynamicHMCRule(), :diagonal)))

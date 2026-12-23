@@ -1055,13 +1055,11 @@ reflections.
 """
 function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::NamedTuple,
         to_model::Union{Nothing,PureKernel}=nothing, centering::Union{Nothing,NamedTuple}=nothing,
-        randomness=warmuphmc_randomness(), pieces=nothing, layers=(), observers=(), inputs=(),
+        randomness=warmuphmc_randomness(), pieces=nothing, layers=(), observers=(), inputs=(;),
         step_size_rule=dual_averaging, retired...)
     (; to_model, from_model, geometry, score, level) = _warmuphmc_frame(prototype, to_model, centering, retired)
     T = eltype(prototype.position)
     d = length(prototype.position)
-    # A field that the caller added for an extension is its example (kernel_extensions.jl).
-    prototype = _prototype_examples(T, prototype, inputs)
     record = haskey(prototype, :leaf_positions)
     online_halo = warmuphmc_halo(prototype) === :online
     mapped = !isnothing(to_model)
@@ -1143,29 +1141,35 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
             current_model=zeros(T, d), current_jacobian=z, moved_point=zeros(T, d),
             point_value=z, point_gradient=zeros(T, d), point_finite=false) : (;))...)
     ctx = MethodSource(; inputs=prototype, hints)
+    # An input that an extension adds is given by its example, as in
+    # `inputs=(; limit=0.5)`, and comes behind the fields of the prototype
+    # (kernel_extensions.jl).
+    added = _examples(T, inputs)
+    _add_inputs!(ctx, added)
     # The chain names the phase point `point`. Its step-size search starts every
     # trial from `left`, the trajectory's left end, which no tree uses meanwhile.
     groups = (; point=_POINT, left=_SEARCH_START, ring=(; position=:halo_positions, gradient=:halo_gradients))
     # The chain listens at the two points of NUTS (`observe_initial!`, `observe_leaf!`),
-    # before any extension does. An input that an extension adds is a field of
-    # the prototype, which `inputs` names. Every other field of the prototype is
-    # the chain's state, of which a header names only what the chain offers: the
-    # step size and the depth limit of the transition under way, and what the
-    # chain offers its step-size rule.
+    # before any extension does. Of the fields of the prototype a header names
+    # what the chain offers, which is the step size and the depth limit of the
+    # transition under way and what the chain offers its step-size rule, and
+    # the settings that the caller gave the prototype (`_chain_settings`).
+    # Every other field is the chain's state.
     specs = _nuts_method_pieces(:dynamichmc, :diagonal, (_whmc_chain,); pieces, layers, observers,
-        offered=(_NUTS_CHAIN_OFFERED..., _STEP_SIZE_RULE.offered...))
-    kept = _kept_inputs(prototype, inputs, specs, groups)
+        offered=(_NUTS_CHAIN_OFFERED..., _STEP_SIZE_RULE.offered...), added=keys(added))
+    settings = _chain_settings(warmuphmc_prototype, prototype, specs, groups)
+    kept = _kept_fields(prototype, settings)
     constants = (; _nuts_constants(:dynamichmc, :diagonal; record, observe=true)...,
         mapped, online_halo, adapt_centering, score_pairs, adapt_chains)
     phases = (; z=euclidean_phasepoint)
     # A centring update moves the halo between rounds (`transport!`), for the
     # chains whose `transport_pending` is set.
     round, between = adapt_centering ?
-        kernel_method(ctx, specs, (:round!, :transport!); bindings, groups, constants, phases, kept) :
-        (kernel_method(ctx, specs, :round!; bindings, groups, constants, phases, kept), nothing)
+        kernel_method(ctx, specs, (:round!, :transport!); bindings, groups, constants, phases, kept, settings) :
+        (kernel_method(ctx, specs, :round!; bindings, groups, constants, phases, kept, settings), nothing)
     QuorumMethod(round, _centering_admission(T); summary=:summary, verdict=:verdict,
         phases=WARMUPHMC_PHASES, statuses=CENTERING_STATUSES, prototypes=method_prototypes(ctx),
-        between, between_when=isnothing(between) ? nothing : :transport_pending, inputs)
+        between, between_when=isnothing(between) ? nothing : :transport_pending, inputs=added)
 end
 
 """
@@ -1198,28 +1202,34 @@ _whmc_workspace(method::QuorumMethod) = map(_whmc_zero, method.prototypes)
 # A chain's values are the prototype's, over that zeroed workspace. An input of
 # the method that the prototype lacks would therefore start at zero without a
 # word. The inputs are the fields of the prototype that the method was built
-# with, one that the caller added for an extension among them; the graph keeps
-# a layout for every other value.
+# with, and the graph keeps a layout for every other value. An input that an
+# extension added is no field of that prototype: the method keeps the example
+# that its builder was given (`_whmc_added`).
 function _whmc_check_inputs(method::QuorumMethod, prototype::NamedTuple)
     graph = method.method.graph
     isnothing(graph.layouts) && return
     lacking = Symbol[q.name for q in graph.quantities
-        if q.kernel === nothing && !haskey(graph.layouts, q.name) && !haskey(prototype, q.name)]
+        if q.kernel === nothing && !haskey(graph.layouts, q.name) && !haskey(prototype, q.name) &&
+            !haskey(method.inputs, q.name)]
     isempty(lacking) || throw(ArgumentError(
         "the prototype has no `$(first(lacking))`, which is an input of this method. A chain's state takes every " *
         "input from the prototype, and what the prototype lacks would start at zero: give the prototype that the " *
-        "method was built with. An input that an extension added is a field of it, as in " *
-        "`merge(prototype, (; $(first(lacking))=...))`"))
+        "method was built with"))
 end
-# The prototype with the fields that its caller added for an extension, each at
-# the type of the method's exemplar of it: a chain takes such a field as an
-# entry takes an input that an extension added (`_as_example`). A real number
-# for a floating-point field takes the method's precision, so that a chain's
-# state has no double where the method has none, and a value of another kind is
-# refused. The chain's own fields are taken as they are.
+# The prototype with the inputs that an extension added. Each has the example
+# that the method's builder was given, as its value in every chain. A caller
+# who wants another value in one chain puts a field of the name into the
+# prototype that the chain's state is made from: the chain takes it as an entry
+# takes an input that an extension added (`_as_example`), at the type of the
+# method's exemplar. A real number for a floating-point input takes the
+# method's precision, so that a chain's state has no double where the method
+# has none, and a value of another kind is refused. The chain's own fields are
+# taken as they are.
 function _whmc_added(method::QuorumMethod, prototype::NamedTuple)
     isempty(method.inputs) && return prototype
-    merge(prototype, NamedTuple{method.inputs}(map(method.inputs) do name
+    names = keys(method.inputs)
+    merge(prototype, NamedTuple{names}(map(names) do name
+        haskey(prototype, name) || return method.inputs[name]
         _as_example(name, typeof(method.prototypes[name]), prototype[name])
     end))
 end

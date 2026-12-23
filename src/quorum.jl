@@ -25,13 +25,14 @@ struct QuorumMethod
     # `between_when` holds after its round (the warm-up's centring transport).
     between::Union{Nothing,MethodInstruction}
     between_when::Union{Nothing,Symbol}
-    # The fields of the prototype that the builder's caller added for an
-    # extension (not public yet, kernel_extensions.jl). A chain's state takes
-    # each at the type of the method's exemplar of it.
-    inputs::Tuple{Vararg{Symbol}}
+    # The examples of the inputs that the builder's caller added for an
+    # extension, by name (not public yet, kernel_extensions.jl). Each is the
+    # input's value in a chain's state, unless the prototype that the state is
+    # made from has a field of the name.
+    inputs::NamedTuple
     function QuorumMethod(method::MethodSpec, admission::PureKernel; summary::Symbol,
             verdict::Symbol, phases, statuses, synchronize=nothing, synchronize_when=nothing,
-            prototypes=nothing, between=nothing, between_when=nothing, inputs=())
+            prototypes=nothing, between=nothing, between_when=nothing, inputs=(;))
         _require_quantity(method.graph, summary)
         _require_quantity(method.graph, verdict)
         method.graph.quantities[method.graph.index[verdict]].kernel === nothing ||
@@ -48,8 +49,11 @@ struct QuorumMethod
             throw(ArgumentError("a between-rounds step needs its condition, and the condition its step"))
         isnothing(between_when) || _require_quantity(method.graph, between_when)
         between isa MethodSpec && (between = between.body)
+        inputs isa NamedTuple || throw(ArgumentError(
+            "`inputs` holds the examples of the inputs that an extension added, by name, as in `inputs=(; limit=0.5)`; " *
+            "it is a `$(typeof(inputs))`"))
         new(method, admission, summary, verdict, collect(String, phases), collect(String, statuses),
-            synchronize, synchronize_when, prototypes, between, between_when, Tuple(unique(inputs)))
+            synchronize, synchronize_when, prototypes, between, between_when, inputs)
     end
 end
 
