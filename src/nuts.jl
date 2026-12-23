@@ -273,7 +273,9 @@ end
     end_transition!() = begin
         copy!(z, proposal)
         depth = num_joined
-        acceptance_rate = exp(sum_log_accept) / n_states
+        # A mean of probabilities. Summed as logarithms it can round to more
+        # than 1, and DynamicHMC limits it here.
+        acceptance_rate = min(exp(sum_log_accept) / n_states, one(step_size))
     end
 end
 
@@ -388,6 +390,8 @@ end
     end_transition!() = begin
         copy!(z, proposal)
         depth = num_doublings
+        # BlackJAX returns this quotient as it is, also where it rounds to more
+        # than 1.
         acceptance_rate = exp(sum_log_accept) / n_states
     end
 end

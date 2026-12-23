@@ -90,7 +90,7 @@ function nuts!(z; draws, step_size, max_depth, divergence_threshold, against=<)
         turning = path.turning
         turning && break
     end
-    (; proposal.position, n_states=n, depth, diverged, turning, acceptance_rate=exp(log_accept) / n)
+    (; proposal.position, n_states=n, depth, diverged, turning, acceptance_rate=min(exp(log_accept) / n, 1.0))
 end
 
 # The draws that the native randomness of `reactive_nuts_method` makes from a key.
@@ -225,6 +225,17 @@ flat(q) = (0.0, zero(q))
     @test nuts_advance_method(; value_and_gradient=target, rule=:stan) isa MethodSpec
     @test keys(nuts_advance_state(zeros(d), max_depth; rule=:stan)) == keys(nuts_advance_state(zeros(d), max_depth))
     @test_throws ArgumentError reactive_nuts_method(; value_and_gradient=target, rule=:other)
+end
+
+# With a momentum, a chain on the flat target keeps the energy of its start, so every state is
+# accepted with probability 1. The mean of 1,023 such probabilities, summed as logarithms,
+# rounds to 1.0000000000000004. DynamicHMC limits the rate to 1. BlackJAX returns it.
+@testset "the acceptance rate is at most 1 as DynamicHMC and Stan stop" begin
+    for rule in (:dynamichmc, :stan, :blackjax)
+        out = one_transition(flat, rule, [1.0, -2.0], 10)
+        @test (out.n_states, out.depth) == (2^10 - 1, 10)
+        @test out.acceptance_rate == (rule === :blackjax ? 1.0000000000000004 : 1)
+    end
 end
 
 end

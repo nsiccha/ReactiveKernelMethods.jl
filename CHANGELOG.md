@@ -21,6 +21,13 @@ this file. An entry that breaks something a dependant relies on says
   low-rank metric took 1.02 times as long and now take 0.93 times as long.
   Both are from one process on a loaded machine, the versions timed in turn.
   BlackJAX's rule is unchanged.
+- The acceptance rate of a NUTS transition by DynamicHMC's and by Stan's
+  rule is at most 1: `acceptance_rate`, and the `acceptance_rates` of a
+  segment or a warm-up. It is a mean of probabilities that are summed as
+  logarithms, and came out as `1.0000000000000004` where every state of a
+  tree of 1,023 was accepted. DynamicHMC limits it at the same place, and its
+  dual averaging refuses a rate above 1. No other value changes. Under
+  `rule=:blackjax` the rate stays as BlackJAX returns it, without the limit.
 
 ## 0.1.91
 
