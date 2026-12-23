@@ -209,8 +209,8 @@ Julia rejects invalid entry arguments before drawing, so you can correct
 the inputs and retry with the same RNG. A target or proposal that fails
 after the draw can still advance the RNG.
 
-Prepared ReactiveKernels calls use MutatingFunctions 0.1.6 for dense-array
-addition and subtraction, with ReactiveKernels 0.1.510 or later. Each workspace owns its
+Prepared ReactiveKernels calls use MutatingFunctions 0.1.10 or later for dense-array
+addition and subtraction, with ReactiveKernels 0.2.267 or later. Each workspace owns its
 kernel caches and retains borrowed results in fixed-shape state buffers.
 Caller inputs remain unchanged, and low-level `transition!` fills the
 disjoint output destinations supplied by the caller.

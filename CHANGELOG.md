@@ -532,7 +532,9 @@ Only `benchmark/nuts` changes. The package and its public API do not.
   heap and the kernel received a result of unknown type. The two reference
   samplers do not pass through this adapter and did not pay for it. The closure
   now has names of its own.
-- The rows of "Speed in compiled Julia" move by these factors. With the
+- The comparison's rows that were measured through the old adapter move by
+  these factors; `benchmark/nuts/receipts/speed-0.1.91/README.md` says which
+  of its tables those are. With the
   corrected adapter RKM 0.1.91 evaluates 1.28 [1.11, 1.43] times as many
   gradients per second on the 8-dimensional Gaussian, 1.48 [1.17, 1.60] times
   on the AR(1) target and 1.10 [1.03, 1.22] times on the 50-dimensional
