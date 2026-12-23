@@ -68,6 +68,15 @@ states_storage(block) = any(block) do s
         any(states_storage, Procedures.blocks(s))
 end
 plain(n) = occursin(r"^[A-Za-z][A-Za-z0-9_]*$", String(n))
+# Whether a printed source is a C++17 translation unit as it stands. The
+# compiler's messages go to this process's output.
+function compiles(source::AbstractString)
+    cxx = something(Sys.which("clang++-21"), Sys.which("c++"))
+    mktempdir() do dir
+        write(joinpath(dir, "unit.cpp"), source)
+        success(run(ignorestatus(`$cxx -std=c++17 -O1 -fno-exceptions -c $dir/unit.cpp -o $dir/unit.o`)))
+    end
+end
 
 const ADD = pure(form_add, (:x, :delta))
 const UNDER = pure(form_under, (:x, :limit))
@@ -245,6 +254,8 @@ end
     @test only(Procedures.callees(resolved_procedure(p, proto).procedure)) isa Procedures.Mapped
     @test run_resolved(p, [1.0 2; 3 4], 2.0) == ([2.0 4; 6 8],)
     @test agrees(p, proto, [1.0 2; 3 4], 2.0)
+    # The kernel runs the mapped call as a loop over the slices, which C++ takes.
+    @test compiles(ReactiveKernelMethods.cpp_source(p, proto; name=:mapped_columns))
     # Each field of a mapped tuple is stacked, and the call takes them apart.
     each = MappedKernel(pure(form_ends, (:q, :stiffness)); mapped=(true, false))
     p = RKM.ResolvedMethod(g, (:qs, :stiffness), (:energies, :forces),
@@ -315,11 +326,41 @@ end
         name=:shift_cut)
     @test source isa String && occursin("shift_cut", source)
     # The printed source is a C++17 translation unit as it stands.
-    cxx = something(Sys.which("clang++-21"), Sys.which("c++"))
-    mktempdir() do dir
-        write(joinpath(dir, "shift_cut.cpp"), source)
-        @test success(run(ignorestatus(`$cxx -std=c++17 -O1 -fno-exceptions -c $dir/shift_cut.cpp -o $dir/shift_cut.o`)))
+    @test compiles(source)
+end
+
+@testset "a method with two host functions, one in the test of a loop, is cut at both" begin
+    # The shape of Riemannian HMC's implicit step: one host call decides
+    # whether the loop goes on, and its body makes another.
+    tests, moves = Ref(0), Ref(0)
+    below(x, limit) = (tests[] += 1; sum(x) < limit)
+    shift(x, d) = (moves[] += 1; x .+ d)
+    more = BlackBoxKernel(:below; native=NativeBinding(below))
+    move = BlackBoxKernel(:shift; native=NativeBinding(shift))
+    g = graph(:x, :delta, :limit, :running)
+    loop = RKM.ResolvedWhile(seq(call((:running,), more, (:x, :limit))), :running,
+        seq(call((:x,), move, (:x, :delta))), (:x, :running))
+    p = RKM.ResolvedMethod(g, (:x, :delta, :limit), (:x,), seq(loop))
+    proto = example(x=zeros(2), delta=1.0, limit=1.0, running=true)
+    lowered = resolved_procedure(p, proto)
+    @test only(lowered.procedure.body) isa Procedures.While
+    cut = Procedures.cut_at(lowered.procedure, :below, :shift)
+    @test [c.callee.name for c in cut.calls] == [:below, :shift]
+    @test isempty(Procedures.externals(cut.procedure))
+    closed = Procedures.update_in_place(cut.procedure)
+    kernel = prepare(ReactiveKernels.KernelSpec(closed); want=:result)
+    # No pass, one pass, and six.
+    for limit in (0.0, 4.0, 9.0)
+        tests[] = moves[] = 0
+        expected = only(run_resolved(p, [1.0, 2.0], 0.5, limit))
+        made = (tests[], moves[])
+        tests[] = moves[] = 0
+        @test Procedures.run_cut(kernel, cut, (; below, shift), [1.0, 2.0], 0.5, limit) == expected
+        @test (tests[], moves[]) == made
+        @test made[1] == made[2] + 1
     end
+    @test compiles(ReactiveKernels.cpp_source(ReactiveKernels.KernelSpec(closed); want=:result, runtime=:portable,
+        name=:implicit_cut))
 end
 
 @testset "the scheduler's lists are passed for the form to check" begin

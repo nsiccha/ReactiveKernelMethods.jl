@@ -73,8 +73,9 @@ Every black-box operation must be closed over an explicit `PureKernel` in
 `bindings`, keyed by its binding name; a method built from `PureKernel`s
 needs none. For a method with an open call, cut its `resolved_procedure` at
 that call and build the kernel of the cut procedure. RK's backend determines
-which resulting types and operations can be emitted: a `MappedKernel` is a
-mapped call, which it lowers for native Julia only for now.
+which resulting types and operations can be emitted. A `MappedKernel` is a
+mapped call, which the kernel runs as a loop over the slices on every target;
+one whose result is a tuple kept as one value is lowered for native Julia only.
 
 Experimental: see `benchmark/c_emission/README.md` for the validated scope.
 """
