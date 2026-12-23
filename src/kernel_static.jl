@@ -62,7 +62,9 @@ Base.@nospecializeinfer function _kernel_known_field(s, @nospecialize(x), field:
     if x isa NamedTuple
         return isdefined(x, field) ? getfield(x, field) : _not_built
     elseif x isa Symbol
-        x === :self && return field
+        # The state's own value of the name, as where the field is read (`_kernel_own`): in a text that is
+        # read as an extension's the reader is asked, and a field of a held state is that state's slot.
+        x === :self && return _kernel_own(s, field)
         slot = get(s.source.projections, x => field, nothing)
         isnothing(slot) || return slot
         x = _known_example(s, x)
@@ -559,10 +561,16 @@ end
 
 # `t.field = value`: the record `base` whose field is written. Where the update was given the state whole
 # (`__self__`), `field` is a name of the state, and a field of a table of `constants` is that table's.
+# The question goes to the name that is written (`_kernel_own`). In a text of the method that is the field's
+# name. In a text that is read as an extension's the reader is asked first, as for the name alone, and a
+# field of a held state is that state's slot (`passes_record`), which a name of `constants` with the
+# field's spelling (`record`) says nothing about. What an equation of the state fixed is under the
+# field's own name in either.
 Base.@nospecializeinfer function _kernel_whole(s, @nospecialize(base), field::Symbol)
     base isa Symbol || return base
     if base === :self
-        _kernel_unfixed(s, field, get(s.records, field, field))
+        written = _kernel_own(s, field)
+        _kernel_unfixed(s, field, haskey(s.records, field) ? s.records[field] : written)
     else
         table = get(s.records, base, nothing)
         table isa NamedTuple && isdefined(table, field) && getfield(table, field) isa _Built && _kernel_slots(getfield(table, field))

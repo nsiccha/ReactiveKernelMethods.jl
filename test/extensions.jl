@@ -1307,6 +1307,9 @@ end
     end
     text = message(() -> build(layers=(writes_self,)))
     @test occursin("the layer `writes_self` names `n_states`, which it does not take", text)
+    # Nor where the build decides a branch by it: a name of `constants` is asked of the reader there too.
+    text = message(() -> build(observers=(branches_on_self,)))
+    @test occursin("the observer `branches_on_self` names `record`, which it does not take", text)
 
     # Nor does a state that the extension holds.
     text = message(() -> build(observers=(holds_reader,)))
@@ -1378,6 +1381,17 @@ end
         @test occursin("Write the name itself, `n_states`", text)
     end
     # The name is found in a record of names too, at any depth, as the lowering's own names for a record are.
+    # Where an update assigns a value, a spliced name is refused when the text is read, whoever the text is
+    # for: the macro throws, so the text is expanded here. The words say what to write.
+    assigns_spliced = Meta.parse("""
+        @kernel assigns_spliced() = begin
+            observe_leaf!() = begin
+                \$(:n_states) = 0
+            end
+        end""")
+    @test_throws "`\$(:n_states)` is spliced into the text where a name of the text stands, as on the left side " *
+        "of an assignment in an update" macroexpand(@__MODULE__, assigns_spliced)
+    @test_throws "Write the name itself, `n_states`" macroexpand(@__MODULE__, assigns_spliced)
     @test R._spliced_name(((:n_states,),)) === :n_states
     @test R._spliced_name((; first=(1, (; second=:n_states)))) === :n_states
     @test R._spliced_name((1, 2.0)) === nothing
@@ -2700,6 +2714,46 @@ end
         add!(pair_more, z.position)
     end
 end
+# `leaf_sums` with a second state, which has nothing of its own and is given `sums.delta`: the last position
+# less the start, which the sums keep as their own. Both would write it: the sums at each leaf, and the
+# second state where its update clears what it was given.
+@kernel sums_cleared_by_another() = begin
+    sums = shifted_sums(mark_from, mark_total, mark_squares)
+    other = resets(sums.delta)
+    observe_initial!(; z) = begin
+        mark_from = zero(z.position)
+        mark_total = zero(z.position)
+        mark_squares = zero(z.position)
+        start!(sums, z.position)
+    end
+    observe_leaf!(; z) = begin
+        add!(sums, z.position)
+        clear!(other)
+    end
+end
+# A state that adds the value it is given to watch to the value it is given to keep.
+@kernel gathers(watched, kept) = begin
+    note!() = begin
+        kept = kept .+ watched
+    end
+end
+# The same giving, to a state that only reads `sums.delta`: it adds each one to a field of the observer's own.
+# One state writes the value, so this is built, and the second sum is the first.
+@kernel sums_read_by_another() = begin
+    sums = shifted_sums(read_from, read_total, read_squares)
+    other = gathers(sums.delta, read_again)
+    observe_initial!(; z) = begin
+        read_from = zero(z.position)
+        read_total = zero(z.position)
+        read_squares = zero(z.position)
+        read_again = zero(z.position)
+        start!(sums, z.position)
+    end
+    observe_leaf!(; z) = begin
+        add!(sums, z.position)
+        note!(other)
+    end
+end
 # Welford's moments over a whole run of a chain. A chain keeps an observer's
 # fields, which are zero in a new state, so the start stands behind a flag.
 @kernel run_moments(eye) = begin
@@ -2759,6 +2813,66 @@ end
     gate = gated()
     observe_leaf!(; energy_error) = begin
         check!(gate, energy_error)
+    end
+end
+# A state that assigns and reads its fields through the receiver, `self.field`, and in a routine that is
+# given the state whole. One field has the spelling of a name of `constants`: `record`, which every NUTS
+# builder fixes. Held as `passes` it is the state's own value `passes_record`, a count of the run, and the
+# build knows nothing of it. `plain` and `late_plain` are the same count and the same branch by the name alone.
+@kernel add_late!(state) = begin
+    state.late += 1
+end
+@kernel counts_through_self() = begin
+    start!() = begin
+        record = 0
+        plain = 0
+        late = 0
+        late_plain = 0
+    end
+    count!() = begin
+        self.record = record + 1
+        plain = plain + 1
+        if self.record > 2
+            add_late!(__self__)
+        end
+        if plain > 2
+            late_plain = late_plain + 1
+        end
+    end
+end
+# The observer that holds it assigns a field of its own through the receiver as well.
+@kernel holds_counter() = begin
+    passes = counts_through_self()
+    observe_initial!() = begin
+        whole_calls = 0
+        start!(passes)
+    end
+    observe_leaf!() = begin
+        self.whole_calls = whole_calls + 1
+        count!(passes)
+    end
+end
+# A state with a field that one of its equations fixed, which its update assigns through the receiver.
+@kernel fixes_mode() = begin
+    mode = nothing
+    choose!() = begin
+        self.mode = 1
+    end
+end
+@kernel holds_fixed() = begin
+    fixed = fixes_mode()
+    observe_leaf!() = begin
+        choose!(fixed)
+    end
+end
+# An observer that branches on a name of `constants` through the receiver.
+@kernel branches_on_self() = begin
+    observe_leaf!() = begin
+        if self.record
+            branched = 1
+        else
+            branched = 2
+        end
     end
 end
 
@@ -2846,6 +2960,24 @@ end
     @test read!(both, :pair_from) == EXT_ARGS.position
     @test read!(both, :pair_total) == read!(both, :more_total) == read!(both, :sum_total)
     @test any(!iszero, read!(both, :more_total))
+    # A state may be given a value that another state of the same observer keeps as its own, where it only
+    # reads it. It adds what the sums added, in the same order, so the two totals are equal to the last digit.
+    watching = reactive_nuts_method(; value_and_gradient=ext_target(), observers=(sums_read_by_another,))
+    watched = reactive_nuts_state(watching; EXT_ARGS...)
+    run!(watched, watching)
+    @test read!(watched, :read_again) == read!(watched, :read_total)
+    @test read!(watched, :read_total) ≈ read!(both, :sum_total)
+    @test any(!iszero, read!(watched, :read_again))
+    # A field through the receiver is the state's own value, in an assignment and in a condition: what
+    # `self.record` writes and what a branch on it reads is `passes_record`, a count of the leaves, and not
+    # the method's `record` of `constants`, which is `true` here. Each is what the name alone gives.
+    whole = reactive_nuts_method(; value_and_gradient=ext_target(), record_leaves=true, observers=(holds_counter,))
+    counted = reactive_nuts_state(whole; EXT_ARGS...)
+    run!(counted, whole)
+    @test read!(counted, :n_states) == n
+    @test read!(counted, :passes_record) == read!(counted, :passes_plain) == n
+    @test read!(counted, :passes_late) == read!(counted, :passes_late_plain) == n - 2
+    @test read!(counted, :whole_calls) == n
 end
 
 @testset "on a chain an observer's fields are zero in a new state and are kept, so a statistic over a run starts behind a flag" begin
@@ -2948,6 +3080,15 @@ end
     # writes it and the other reads it are built (`sums_from_one_start`, above).
     text = refused(() -> build(observers=(sums_twice,)))
     @test occursin(r"the observer `sums_twice` gives `twin_\w+` to two states that it holds, `sums` and `again`", text)
+    # What an equation of a held state fixed, no update of it assigns, also not through the receiver.
+    text = refused(() -> build(observers=(holds_fixed,)))
+    @test occursin("`mode` is nothing, fixed when the method is built, and takes a value of the run here; " *
+        "give the value of the run another name", text)
+    # Nor do they write one value where one of them keeps it as its own and the observer gives it to the other.
+    # A second state that only reads it is built (`sums_read_by_another`, above).
+    text = refused(() -> build(observers=(sums_cleared_by_another,)))
+    @test occursin("the observer `sums_cleared_by_another` gives `other` the value `sums.delta`, which `sums` keeps as its " *
+        "own, and an update of `other` writes it", text)
     text = refused(() -> build(observers=(holds_bare,)))
     @test occursin("gate has no value for its input limit; pass it, or give it a default: the observer `holds_bare` " *
         "gives a state that it holds every value which the state keeps", text)

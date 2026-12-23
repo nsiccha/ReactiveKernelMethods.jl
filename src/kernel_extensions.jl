@@ -426,8 +426,11 @@ function _slot_holder(s, n::Symbol)
 end
 # What the author of a text spliced into it, `$(:name)`. A name given so is a
 # quantity of the method by its name, past the lookup that every other name of
-# the text takes. A text of the method may write that; one that is read as an
-# extension's names what it takes itself.
+# the text takes. To a text of the method the value is given back as it is, and
+# an expression reads the quantity of that name; one that is read as an
+# extension's names what it takes itself. Where an update assigns a value, no
+# text has a spliced name: that is refused where the update's writes are
+# collected, before the text comes here (`_kr_member`, `_spliced_place`).
 function _kernel_spliced(s, @nospecialize(value))
     reader = s.reader
     isnothing(reader) && return value
@@ -461,6 +464,10 @@ end
 # `_kernel_peek`): in a text that is read as an extension's it is a name like
 # any other, and one that the text takes.
 # In a held state it is that state's own value of the name, as the name alone is.
+# The build asks what it knows by the same name, where a condition reads the
+# field and where an assignment writes it (`_kernel_known_field`,
+# `_kernel_whole`): asked by the field's bare name, `self.record` would be the
+# method's `record` of `constants`, past the reader.
 _kernel_own(s, field::Symbol) = isnothing(s.reader) ? field : (_kernel_reads(s, field); _record_get(s.groups, field, field))
 _own_fields(state::_KernelState) = state.fields
 _own_inputs(state::_KernelState) = state.inputs
@@ -699,6 +706,19 @@ end
 # value that one keeps and the other reads. `own` are the slots that the state
 # holds under a name of its own, which no two states share
 # (`_kernel_instance!`).
+#
+# The second case is a value that one state keeps as its own and that the
+# holder gives another, as in `other = resets(sums.delta)`: the first writes it
+# in its own updates, and the second where its update writes what it was
+# given. For the states of an extension the check of an update passes that
+# write, since what an extension's states keep is the extension's own
+# (`_extension_own`), so it is refused here, where the second state's update
+# is called. A state that is itself held gives its states no such value to
+# write: it is none of what that state keeps (`_note_keeps!`), and
+# `_check_update` refuses the write as not the state's own. A state that is
+# given such a value and only reads it is built. An update that is handed
+# another state is not met here: what it is handed is no value that it was
+# given where it is held.
 function _check_shared(s, reader::_KernelReader, mine::Symbol, writes, own)
     holder = reader.holder
     isnothing(holder) && return
@@ -713,6 +733,26 @@ function _check_shared(s, reader::_KernelReader, mine::Symbol, writes, own)
         throw(ArgumentError("$(_reader_said(holder)) gives `$said` to two states that it holds, `$other` and `$mine`, " *
             "and an update of each writes it. One state keeps a value: hold one state and call its update twice, or " *
             "give each state a value of its own to keep. Two states may both read a value that both are given"))
+    end
+    _extends(holder) || return
+    given = Set{Symbol}()
+    _kernel_write!(given, s.members[mine].record)
+    for slot in sort!(collect(setdiff(intersect(writes, given), own)))
+        # The members of an extension's scope are those of the whole method: only a state of the same holder.
+        for other in sort!(collect(keys(s.members)))
+            member = s.members[other]
+            theirs = member.scope.reader
+            other !== mine && theirs isa _KernelReader && theirs.holder === holder && slot in member.own || continue
+            # The value as the holder's text names it: a field of the state that keeps it.
+            said = "$slot"
+            for n in fieldnames(typeof(member.record))
+                getfield(member.record, n) === slot && (said = "$other.$n")
+            end
+            throw(ArgumentError("$(_reader_said(holder)) gives `$mine` the value `$said`, which `$other` keeps as its " *
+                "own, and an update of `$mine` writes it. One state keeps a value: write it in an update of `$other`, " *
+                "which the same text can call, or give `$mine` a value of its own to keep. A state may read a value " *
+                "that another one keeps"))
+        end
     end
 end
 

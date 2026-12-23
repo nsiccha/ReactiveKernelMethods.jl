@@ -674,6 +674,13 @@ decoherence length are estimated, which holds those two.
   `LogDensityProblems`. An environment that had `LogDensityProblems` through
   this package alone no longer gets it.
 
+### A spliced name where an update assigns says what to write
+
+- An update that assigns to a name spliced into its text, `$(:name) = value`,
+  is refused when the text is read, as before. The refusal said "expected a
+  reactive field or method argument" and now says what stands there and what
+  to write: the name itself, which is looked up as every name of the text is.
+
 ## 0.1.94
 
 The text of an update takes more of ordinary Julia, a method is built for the

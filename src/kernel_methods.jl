@@ -732,8 +732,21 @@ _kr_scope_field(env, field) = Expr(:., env, QuoteNode(field))
 _kr_written(x, env) = Meta.isexpr(x, :., 2) && x.args[2] isa QuoteNode ?
     _kr_call(:_kernel_field, env, _kr_call(:_kernel_whole, env, _kr_member(x.args[1],env), x.args[2]), x.args[2]) :
     _kr_member(x, env)
+# A name that the author spliced into a text, `$(:name)`, where a name of the text stands (`_kr_member`).
+# An update's writes are collected before its text is built (`_kr_effects`), so a spliced name on the left
+# side of an assignment in an update is refused here, alone or before `.field`, and reaches neither
+# `_kernel_target`, which asks what the build knows of a name that is written, nor `_kernel_spliced`.
+function _spliced_place(x)
+    inner = only(x.args)
+    name = inner isa QuoteNode && inner.value isa Symbol ? inner.value : nothing
+    said = isnothing(name) ? "`$x`" : "`\$(:$name)`"
+    "$said is spliced into the text where a name of the text stands, as on the left side of an assignment in an " *
+        "update: a name there is looked up, and a spliced one is not. Write the name itself" *
+        (isnothing(name) ? "" : ", `$name`")
+end
 function _kr_member(x, env; peek=false)
     x isa Symbol && return _kr_call(:_kernel_ref, env, QuoteNode(x))
+    Meta.isexpr(x, :$, 1) && throw(ArgumentError(_spliced_place(x)))
     if Meta.isexpr(x, :., 2) && x.args[2] isa QuoteNode
         return _kr_call(peek ? :_kernel_peek : :_kernel_field, env, _kr_member(x.args[1],env; peek), x.args[2])
     end
