@@ -9,6 +9,39 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.93
+
+Several changes land together. Each has a section of its own below.
+
+### The pinned packages: ReactiveKernels 0.2.267, MutatingFunctions 0.1.13, BayesianRegressionModels 0.3.153, ReactiveKernelsPPL 0.2.138
+
+- Every project and the README install recipe pin ReactiveKernels 0.2.267 in
+  place of 0.2.261, and ReactiveKernelMethods requires 0.2.267 or later. Four
+  of its repairs reach a user of this package:
+  - **Export every bundle again.** A generated `model.py` carries the class
+    `PreparedData`. With the class of 0.2.265 and earlier, a fit whose
+    prepared data was first read inside a branch or a loop of the compiled
+    program stopped with `UnexpectedTracerError`, or, compiled ahead of time,
+    with `Computation compiled for 136 inputs but called with 134`. A bundle
+    exported before keeps the old class.
+  - A `Float32` JAX module that divides integers by a run-time number or
+    converts between integer types runs without JAX's 64-bit mode. JAX
+    raised an `OverflowError` while tracing it. The ESS and R-hat method below
+    needs this.
+  - ReactiveKernels 0.2.261 to 0.2.264 evaluated one kind of sum row by row: a
+    sum of `normal(m, s).logpdf(y)` cells whose scale varies by row and whose
+    cell calls the distribution in a branch. Values were right. It uses its
+    statistics again.
+  - ReactiveKernels keeps its compiled code when other packages load.
+- The root project, `test/logexp` and the README install recipe pin
+  MutatingFunctions 0.1.13 in place of 0.1.12. The floor stays at 0.1.10. A
+  compiled `sortperm` of floats sorts in its cache and allocates nothing after
+  the first call. Long random vectors take up to 1.5 times as long to sort and
+  sorted ones up to 4 times, by MutatingFunctions' changelog.
+- The test and held-out panel projects pin BayesianRegressionModels 0.3.153 in
+  place of 0.3.152 and ReactiveKernelsPPL 0.2.138 in place of 0.2.135. The
+  floors stay at 0.3.151 and 0.2.135.
+
 ## 0.1.92
 
 - Every project and the README install recipe pin ReactiveKernels 0.2.261 in
