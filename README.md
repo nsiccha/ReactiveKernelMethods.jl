@@ -75,7 +75,7 @@ package paths and keeps it active for later imports in that interpreter.
 
 ## Author a sampler
 
-RKM supports ReactiveKernels 0.1.674 and later 0.1 releases, plus 0.2.
+RKM needs ReactiveKernels 0.2.267 or a later 0.2 release.
 In a pure `@kernel`, define names before use and give each new value its
 own name. When `energy = potential(q)` already defines `energy`, write
 `@recipe (energy, force) = joint(q)` to offer a second way to compute it.
