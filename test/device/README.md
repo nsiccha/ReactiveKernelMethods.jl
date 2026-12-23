@@ -1,0 +1,45 @@
+# The samplers on a device
+
+`nuts_advance.jl` runs many chains of the one-step NUTS as one kernel of
+ReactiveKernels' device form on KernelAbstractions' CPU backend, and holds them
+to the same chains in compiled Julia. Its header says what it compares and
+within which tolerance. It has not been run yet.
+
+## Why a project of its own
+
+From KernelAbstractions 0.10 on the CPU backend is PoCL: a kernel is compiled to
+OpenCL, as for a graphics card, and runs on the host. That is what makes this
+run worth having without a card, and it is why the project allows 0.10 only.
+
+It is also what the package brings with it. Read on one host on 23 December
+2026 for KernelAbstractions 0.10.10, not measured as a build:
+
+- 16 packages that `test/Project.toml` does not resolve, KernelAbstractions
+  among them. GPUCompiler and LLVM are there already, through Enzyme.
+- 395 MB of installed artifacts, of which PoCL is 310 MB.
+- A compiled image of 26 to 28 MB for KernelAbstractions, whose build launches
+  a kernel. The image of version 0.9.48 is 1.7 MB.
+
+In `test/Project.toml` every test process and every hosted job would build
+this. Here one process does.
+
+## Run
+
+Resolve `test/device` with ReactiveKernelMethods from this checkout, using the
+repository's standard resolver. The project pins ReactiveKernels at the commit
+this test needs; it resolves once the package's own `Project.toml` pins that
+commit too.
+
+```sh
+julia --startup-file=no --project=test/device test/device/nuts_advance.jl
+```
+
+One process on one thread is enough. Use the host's normal compute admission.
+
+## Where it runs
+
+On our hosts, by hand: the file is under `[local]` in `test/groups.toml`. No
+hosted job runs it. `test/environment.jl` builds one environment, from
+`test/Project.toml`, and every job of `.github/workflows/test.yml` runs its
+group in that one. A hosted job for this file would need that script to build
+another project, and a job with a build and a cache key of its own.

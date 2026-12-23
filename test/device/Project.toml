@@ -1,0 +1,25 @@
+[deps]
+KernelAbstractions = "63c18a36-062a-441e-b654-da1e3ab1ce7c"
+LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
+Random = "9a3f8284-a2c9-5f02-9a11-845980a1fd5c"
+ReactiveKernelMethods = "5337a054-8c84-4baa-b1c0-323172177eff"
+ReactiveKernels = "78e9f072-d36b-4c73-b7a3-751b0eb26cf9"
+Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+
+# KernelAbstractions 0.10 only: there the CPU backend is PoCL, which compiles a
+# kernel as for a graphics card. With 0.9 the run would not show that.
+[compat]
+KernelAbstractions = "0.10"
+ReactiveKernels = "0.2.281"
+julia = "1.10"
+
+# ReactiveKernels 0.2.281, the first version whose device form takes the
+# one-step NUTS. This has to be the commit the package's own Project.toml pins,
+# so the project resolves from the day that pin has moved there.
+[sources]
+ReactiveKernels = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "d371e95fbd1549f358d2a1cd9473206c151205dc"}
+
+# As in test/Project.toml: the package's precompile workload for NUTS takes
+# minutes to build, and this test does not need it (see `src/precompile.jl`).
+[preferences.ReactiveKernelMethods]
+nuts_workload = false

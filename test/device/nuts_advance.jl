@@ -4,20 +4,24 @@ module NUTSAdvanceDevice
 # launched on KernelAbstractions' CPU backend, against the same chains run one by
 # one in compiled Julia (`prepare_julia`).
 #
-# This file has not been run. `runtests.jl` does not include it yet. It needs:
+# This file has not been run. It stands outside `test/runtests.jl` and runs in
+# the project of this directory, as README.md here says:
+#
+#   julia --startup-file=no --project=test/device test/device/nuts_advance.jl
+#
+# It needs:
 #   - ReactiveKernels 0.2.281 or later, whose device form takes a method with
 #     more than 32 inputs (the one-step NUTS by DynamicHMC's rule takes 49: its
 #     arguments, the fields of its tree and three values more);
-#   - KernelAbstractions in the test environment, which loads ReactiveKernels'
-#     extension.
+#   - KernelAbstractions, which loads ReactiveKernels' extension.
 # The last test set also needs `cut_at` and `prepare_device` of a cut method as
 # that version has them.
 #
 # What the CPU backend is depends on the version of KernelAbstractions. In 0.9
 # it runs the kernel as ordinary Julia code. From 0.10 on it is PoCL: the kernel
-# is compiled to OpenCL, as for a graphics card, and runs on the host. With 0.10
-# this file therefore also shows that the device function compiles for a
-# device, without a card.
+# is compiled to OpenCL, as for a graphics card, and runs on the host. With
+# 0.10, which the project here asks for, this file therefore also shows that
+# the device function compiles for a device, without a card.
 #
 # Every chain's state is restacked before each launch and read back after it.
 # That is the plainest driver and fits a test. It is not how a sampler should
@@ -31,7 +35,7 @@ using KernelAbstractions: KernelAbstractions
 
 const Procedures = ReactiveKernels.Procedures
 
-include("portable_gaussian.jl")
+include("../portable_gaussian.jl")
 
 # One rule keeps the first run short. The other rule, `:blackjax`, has its own
 # program and its own device function to compile.
