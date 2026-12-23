@@ -475,6 +475,18 @@ from 0.2.258, and the method's JAX module for `Float32` runs without JAX's
   and the method's with that mode on too. Not covered for `Float32`: wasm32,
   and the method as C++.
 
+### `export_brm_method` exports a model without centring cells as a fixed dense method
+
+- `export_brm_method(dir, rk; kind=:fixed_dense)` (`examples/brm_export.jl`)
+  exports a BRM model without centring cells, as `kind=:warmuphmc` already
+  did. It stopped with `ArgumentError: the centering plan has no cells`. The
+  dense method samples the model's own coordinates, so for such a model the
+  export builds no centring kernels: `indices` and `cells` are empty, and the
+  native checkpoint compares the gradient with central differences in the
+  model's own coordinates. Its `check` has an empty `control`, equal `point`
+  and `model_point`, and no `log_jacobian`, `map_max_error` or
+  `jacobian_error`. A model with cells exports as before.
+
 ## 0.1.92
 
 - Every project and the README install recipe pin ReactiveKernels 0.2.261 in
