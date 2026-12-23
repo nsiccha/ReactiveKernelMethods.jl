@@ -75,11 +75,14 @@ function write_replica_exchange(directory, ::Type{T}=Float64; runtime_checks=:ch
     write(joinpath(directory, "replica_hmc.py"), jax_source(local_step; float_type=T, runtime_checks))
     write(joinpath(directory, "replica_pair.py"), jax_source(pair; float_type=T, runtime_checks))
     # The score's constants go out with its kernels: the runner keeps no copy.
+    # They are joined to one string first: `write` of several arguments writes
+    # a number as its raw bytes, not as its digits.
     score = CHAIN_SCORE_DEFAULTS
-    write(joinpath(directory, "replica_kernels.py"), jax_kernels((; target, stream.blocks,
-        stream.mass, summary); runtime_checks), "\nDTYPE = \"", T === Float64 ? "float64" : "float32", "\"\n",
+    constants = string("\nDTYPE = \"", T === Float64 ? "float64" : "float32", "\"\n",
         "SCORE = {\"blocks\": ", score.blocks, ", \"min_blocks\": ", score.min_blocks,
         ", \"block_ratio\": ", repr(Float64(score.block_ratio)), ", \"growth_cap\": ",
         repr(Float64(score.growth_cap)), "}\n")
+    write(joinpath(directory, "replica_kernels.py"),
+        jax_kernels((; target, stream.blocks, stream.mass, summary); runtime_checks) * constants)
     directory
 end
