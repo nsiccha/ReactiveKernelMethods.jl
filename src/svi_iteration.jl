@@ -34,7 +34,12 @@
 #     sweeps     with learned field centering: one `_field_sweep` per field
 #                (src/svi_sweep.jl)
 #
-# Entry n of every list with one entry per group belongs to group n. The
+# Entry n of every list with one entry per group belongs to group n. For the
+# lists that a group's methods store into (`stations`, `couplings`,
+# `controls`, `optimizers`, `averages`), entry n is the same quantity as the
+# group's input of that name and no copy: `stations.mean[:, i] = ...` in a
+# method of group n stores into entry n of the fit's `stations`. A caller of
+# `iteration!` or `block!` names these five lists among its outputs. The
 # tables of a group are fixed at build:
 #
 #     bucket     the coupled rows and global columns of each station
@@ -134,8 +139,9 @@ end
 #
 # The methods are the text for stations of any shape. A loop, a branch that
 # the build decides and a call of a bound name stand in a method of a state
-# (design/svi-source.md, design point 18). The names that the methods assign
-# belong to the group, so no two methods use one name for two things.
+# (design/svi-source.md, design point 18). A method without `!` owns the
+# names that it assigns, one set for each call. The names that `batch_step!`
+# assigns belong to the group.
 @kernel _group(bucket, model, stations, coupling, control, optimizer, average) = begin
     # The factor of station i, as BRM's kernels take it.
     station_factor(i) = begin
@@ -613,16 +619,15 @@ end
         # One draw of every station that a field ties to the batch, and what
         # the fields read at the global draw, before any term. `frame` is what
         # the term of a station reads of it. A draw reads the factor and the
-        # coupling of a station as its group holds them now.
+        # coupling of a station as its group holds them now: entry n of
+        # `stations` and of `couplings` is what group n has stepped.
         if !isnothing(packed)
-            prepared = prepare_packed_fields!(readers, packed; buckets, models,
-                stations=map(group -> group.stations, groups), couplings=map(group -> group.coupling, groups),
-                draws, patterns, globals=g, epsilon, eta)
+            prepared = prepare_packed_fields!(readers, packed; buckets, models, stations, couplings, draws, patterns,
+                globals=g, epsilon, eta)
             frame, valid, narrow_reader = (; laws=prepared.laws), prepared.valid, prepared.narrow
         elseif !isnothing(sweeps)
-            prepared = prepare_field_sweeps!(sweeps, readers; buckets, models,
-                stations=map(group -> group.stations, groups), couplings=map(group -> group.coupling, groups),
-                draws, targets, plans=section_plans, globals=g, epsilon, eta)
+            prepared = prepare_field_sweeps!(sweeps, readers; buckets, models, stations, couplings, draws, targets,
+                plans=section_plans, globals=g, epsilon, eta)
             frame, valid, narrow_reader = (; joint=prepared.joint, visits), prepared.valid, prepared.narrow
         else
             frame = nothing
@@ -794,25 +799,46 @@ end
 #
 # and `map` over a record with `selectdim(x, ndims(x), t)` (`at`).
 #
-# Beyond the nine, and asked of that lane on 23 December:
+# Beyond the nine, as that lane decided them on 23 December (10:35, all six
+# taken; each goes with the commit of the construct named):
 #
-# - a part that the fit hands to a method of another part, which hands it on
-#   (`target`, `packed`, `readers`, `sweeps` to `batch_terms`, `station_terms`
-#   and `point_term`; the group itself to `reoptimize!` of a state built in the
-#   update). `packed` and `sweeps` are lists of parts;
-# - a method that changes nothing and calls a routine with `!` on a record it
-#   built (`point_term` with `add_packed_fields!` and `station_sweep_term!`),
-#   in the cell of a comprehension;
-# - a part read from a list by a literal index (`targets[1]`);
-# - a part that is there or not by a choice decided at build
-#   (`sites = isnothing(site_tables) ? nothing : _reader_sites(...)`), and
-#   inputs of a part that are fields of a record of its holder;
-# - which name holds what a group has stepped: entry n of the fit's lists
-#   (`stations`, `couplings`, `controls`, `optimizers`, `averages`) or the
-#   group. This text reads it from the group, so only the outputs that a
-#   caller names depend on the answer;
-# - a name that a loop over a list of parts assigns once per part with another
-#   shape (`stepped`, `terms`).
+# - a part, or a list of parts, is an argument of a method of another part or
+#   of a routine, by position or by keyword, and is handed on any number of
+#   times (`target`, `packed`, `readers`, `sweeps` to `batch_terms`,
+#   `station_terms` and `point_term`). It is the same part and no copy. A
+#   state built in an update is handed a part too (the group to `reoptimize!`
+#   of `newton`). Refused: a part assigned to another name in an update,
+#   stored in a record, or returned. Construct 2;
+# - a method without `!`, and so a cell, may call a routine with `!` that
+#   writes only into a name of the caller's own (`added` in `point_term`,
+#   for `add_packed_fields!`; `station_sweep_term!` changes nothing it is
+#   given). The build goes by what the call can write, not by the `!`, and
+#   refuses a cell whose call writes a field of a part or an argument.
+#   Construct 5;
+# - an entry of a list of parts at a literal index, or at an integer given in
+#   `constants`, is that part (`targets[1]`). An index of the run is refused.
+#   Construct 1;
+# - a part that is there or not by a choice of the build
+#   (`sites = isnothing(site_tables) ? nothing : _reader_sites(...)`), with
+#   fields of a record of its holder as inputs. Construct 4;
+# - entry n of the fit's lists `stations`, `couplings`, `controls`,
+#   `optimizers` and `averages` is the input of that name of group n, the
+#   same quantity. So the fields read `stations` and `couplings` of the fit,
+#   and a caller names the fit's lists as outputs;
+# - a name that the body of a loop over a list of parts assigns first
+#   (`score`, `newton`, `tried`, `stepped`) belongs to that pass of the body
+#   and may have another shape for each part. It is not read after the loop.
+#   A name assigned before the loop is the method's and keeps one shape.
+#   Construct 1.
+#
+# From the same lane's reading, for which no line of this text changes: a
+# slice inside an expression in a round (`terms.local_gradient[:, k] .-
+# terms.baseline[:, k]`) and `x[i] += v` do not build in RKM 0.1.91 and are
+# repaired in the front end; and the build calls the rounds of a counted loop
+# `count` and `index`, which a state's input of that name breaks. No state of
+# this text has such an input: `count` of `batch_step!` is an argument and
+# `count` of `_global_step!` a name of its text, and the build's names avoid
+# both.
 #
 # The loop of `batch_step!` runs in order until ReactiveKernels can run the
 # rounds of such a loop together (the user's answer of 23 December on decision
@@ -835,9 +861,10 @@ end
 #   the pin move.
 # - `structured` and `subset` of `_station_coupling` (src/svi_coupling.jl) are
 #   bare constants, one value for the whole build. A fit with dense and
-#   structured groups needs them per group: `subset` is
-#   `length(rows) < length(gradient)`, and `structured` is known from the
-#   factor that `step!` is given. The coupling's text reads a structured
+#   structured groups needs them per group, as conditions on what `step!` is
+#   given, which the build decides (construct 4 includes a comparison of two
+#   sizes): `subset` is `length(rows) < length(gradient)`, and `structured`
+#   is known from the factor. The coupling's text reads a structured
 #   factor's loading as `low_rank`, this text and the fields' as `loading`.
 #   Changed with the same run.
 # - A fit with learned field centering and a baseline needs two derivatives of
@@ -848,7 +875,9 @@ end
 # - The names that a method without `!` assigns. In RKM 0.1.91 they are fields
 #   of the state, shared by its methods. `point_term`, `station_terms` and
 #   `batch_terms` are written as if such a name lives for one call, as in the
-#   terms' centering text. The second half of construct 3 decides it.
+#   terms' centering text, and that is the decided rule: such a method owns
+#   the names it assigns, one set for each call. The front end gets it in
+#   that lane's own commit, which this text needs before it is first built.
 # - Where a BRM kernel returns several numbers without names
 #   (`dense_update`, `structured_adam`), this text reads them by position in
 #   one destructuring; `site_gradient` it reads by name. RKM names them once

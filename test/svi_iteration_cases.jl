@@ -14,8 +14,8 @@
 # ---- Part 1: what the text needs of an update ------------------------------
 #
 # The numbers are those of the note of ReactiveKernelMethods:math-authoring of
-# 23 December on the port's constructs. The last two kernels state what the
-# text needs beyond them.
+# 23 December on the port's constructs. The kernels from `scale` on state what
+# the text needs beyond them, as that lane decided it on 23 December (10:35).
 
 module SVIIterationSyntax
 using ReactiveKernelMethods: @kernel
@@ -48,14 +48,26 @@ end
         ends = map(part -> final(part), parts)
         total = sum(entry for entry in ends)
     end
+    # Beyond the nine. A name that the body of the loop assigns first belongs
+    # to one pass of the body: `raised` has the length of its part. `total` is
+    # assigned before the loop and is the update's.
+    spread!(; steps) = begin
+        total = 0.0
+        for (part, step) in zip(parts, steps)
+            raised = part.x .+ step
+            total += sum(raised)
+        end
+    end
 end
 
-# A state with an update that returns a value.
-@kernel counter(count, sum) = begin
+# A state with an update that returns a value. Its input is not called
+# `count`: the build of RKM 0.1.91 calls the rounds of a counted loop `count`
+# and `index`, and an input of that name breaks a method with such a loop.
+@kernel counter(seen, sum) = begin
     add!(; x) = begin
-        count += 1
+        seen += 1
         sum += x
-        return count
+        return seen
     end
 end
 
@@ -160,6 +172,39 @@ end
         totals = [cell.total for cell in cells]
     end
 end
+
+# Beyond the nine. An entry of a list of parts is that part at a literal index
+# and at an integer that the build is given in `constants`. A part is no
+# value: an index of the run is refused, and so is a part that an update
+# assigns to another name or stores in a record.
+@kernel listed(xs, which, total) = begin
+    parts = map(member, xs)
+    literal!() = begin
+        total = final(parts[1])
+    end
+    given!() = begin
+        total = final(parts[which])
+    end
+    renamed!() = begin
+        kept = parts[1]
+        total = final(kept)
+    end
+    kept_in_record!() = begin
+        held = (; part=parts[1])
+        total = final(held.part)
+    end
+end
+
+# Beyond the nine. A part that is there or not by a choice of the build, with
+# a field of a record of its holder as its input.
+@kernel optional(tables, x) = begin
+    unit = isnothing(tables) ? nothing : scale(tables.factor)
+    apply!() = begin
+        if !isnothing(unit)
+            x = scaled(unit, x)
+        end
+    end
+end
 end
 
 # A list compares part by part (`isapprox_record` of test/update_syntax.jl),
@@ -172,7 +217,8 @@ _python_output(x::Tuple) = "($(join(map(_python_output, x), ", ")),)"
 function svi_iteration_syntax_cases(owned)
     S = SVIIterationSyntax
     xs = ([1.0, 2.0], [3.0], [4.0, 5.0, 6.0])
-    chosen(inputs, constants) = compile_state_transition(S.chooser, :choose!, inputs; outputs=(:out,), constants)
+    built(kernel, update, inputs, outputs, constants) = compile_state_transition(kernel, update, inputs; outputs, constants)
+    chosen(inputs, constants) = built(S.chooser, :choose!, inputs, (:out,), constants)
     [
         # Part 1 becomes [1.5, 2.5], part 2 is skipped, part 3 becomes [3, 4, 5]: 4 + 12.
         "list_of_parts" => (owned(S.ensemble, :grow!, (; xs, total=0.0, steps=(0.5, 1.0, -1.0), on=(true, false, true)),
@@ -201,6 +247,31 @@ function svi_iteration_syntax_cases(owned)
             (:worth,)), ((6.0, 6.0),), 0),
         "own_record_in_cell" => (owned(S.panel, :read!, (; rate=2.0, readings=[1.0, 2.5], totals=[0.0, 0.0]),
             (:totals,)), ([2.0, 5.0],), 0),
+        # 4 + 4 + 12, from vectors of two, one and three entries.
+        "name_of_one_pass" => (owned(S.ensemble, :spread!, (; xs, total=1.0, steps=(0.5, 1.0, -1.0)), (:total,)),
+            (20.0,), 0),
+        # The last entry of part 1, and with `which = 3` of part 3.
+        "part_at_literal_index" => (built(S.listed, :literal!, (; xs, which=3, total=0.0), (:total,), (;)), (2.0,), 0),
+        "part_at_given_index" => (built(S.listed, :given!, (; xs, which=3, total=0.0), (:total,), (; which=3)),
+            (6.0,), 0),
+        # The part is there, and it is not.
+        "part_by_choice" => (owned(S.optional, :apply!, (; tables=(; factor=2.0), x=[1.0, 2.0]), (:x,)),
+            ([2.0, 4.0],), 0),
+        "part_left_out" => (owned(S.optional, :apply!, (; tables=nothing, x=[1.0, 2.0]), (:x,)), ([1.0, 2.0],), 0),
+    ]
+end
+
+# What the build refuses, each with the name that its message must hold:
+# (kernel, update, inputs, outputs, constants, name).
+function svi_iteration_syntax_refusals()
+    S = SVIIterationSyntax
+    xs = ([1.0, 2.0], [3.0], [4.0, 5.0, 6.0])
+    inputs = (; xs, which=3, total=0.0)
+    [
+        # `which` is a value of the run here.
+        (S.listed, :given!, inputs, (:total,), (;), "which"),
+        (S.listed, :renamed!, inputs, (:total,), (;), "kept"),
+        (S.listed, :kept_in_record!, inputs, (:total,), (;), "held"),
     ]
 end
 
