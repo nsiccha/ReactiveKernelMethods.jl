@@ -31,22 +31,30 @@ end
 
 # The method and the scheduled program as a person reads them (`method_text`,
 # `program_text`), from a sampler transition or from a method and its program.
-# A program that `check_program` refuses is not printed. `repeats` counts the
+# A program that `check_program` refuses is not printed. `repeats` lists the
 # instructions that compute a quantity which is already current on a path to
-# them: `check_program(program; strict=true)` refuses each. The documentation
-# build includes this file beside its own `printed`, hence the longer name.
+# them and that `check_program(program; strict=true)` reports: all but a pure
+# field computed again in no loop where another path arrives without it. The
+# documentation build includes this file beside its own `printed`, hence the
+# longer name.
 printed_forms(transition) = printed_forms(transition.method, transition.program)
 printed_forms(method, program) = (; method=method_text(method) * "\n",
     program=program_text(check_program(program)) * "\n", repeats=repeated_computations(program))
 
+# For each repeated computation: the quantity, whether the instruction stands in
+# the body or the test of a loop, where every round runs it, and whether a black
+# box computes it.
 function repeated_computations(program)
-    try
+    problems = try
         check_program(program; strict=true)
-        0
+        return NamedTuple{(:quantity, :in_loop, :black_box),Tuple{Symbol,Bool,Bool}}[]
     catch err
         err isa ProgramCheckError || rethrow()
-        length(err.problems)
+        filter(p -> p.rule === :computes_current, err.problems)
     end
+    graph = program.graph
+    [(; quantity=p.quantity, in_loop=occursin(r"\.(body|test)\[", p.at),
+        black_box=graph.quantities[graph.index[p.quantity]].kernel isa BlackBoxKernel) for p in problems]
 end
 
 """

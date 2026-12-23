@@ -11,17 +11,33 @@ include(joinpath(@__DIR__, "..", "examples", "emit_samplers.jl"))
     isempty(stale) || @info "Refresh with `julia --project examples/emit_samplers.jl`" stale
     @test isempty(stale)
 
-    # Known defect: the scheduled program of the Riemannian sampler computes
-    # `metric_jacobian` and `dH_dq` at twelve places where a path arrives with
-    # the value already current. Eleven of them no path needs. Whoever repairs
-    # the scheduler lowers the number; a larger one is a new repeated computation.
-    # NUTS, here by BlackJAX's rule: after a half is built, each arm of
-    # `if forward` computes `velocity` once. It is current there if the half's
-    # loop ran, which it always does and the scheduler cannot see. That is one
-    # product per doubling.
-    repeats = [program.name => program.repeats for program in programs if program.repeats > 0]
-    @test repeats == ["riemannian" => 12, "nuts" => 2]
-    @test_broken isempty(repeats)
+    # A repeated computation computes a quantity where some path arrives with it
+    # current. The scheduler makes one on purpose: of a pure field, after a
+    # branch that stands in no loop, where another path arrives without the
+    # field. That is one evaluation more at most each time the program runs, in
+    # place of a copy of all that follows the branch, and the strict check
+    # accepts it. `repeats` holds the others, which the strict check reports.
+    # All of them come from 0.1.91's rule for a loop that no split reaches,
+    # which marks a pure field for the whole method. This is a known defect.
+    # In the Riemannian sampler it computes `metric_jacobian` and `dH_dq`, and
+    # no path needs most of these computations. In NUTS, here by BlackJAX's
+    # rule, each arm of `if forward` computes `velocity` once after a half is
+    # built: it is current there if the half's loop ran, which it always does
+    # and the scheduler cannot see. That is one product per doubling.
+    # Inside a loop a repeated computation runs in every round. Whoever repairs
+    # the rule lowers these numbers; a larger one is a new evaluation per round.
+    by_place(found) = (in_loops=count(r -> r.in_loop, found), outside=count(r -> !r.in_loop, found))
+    repeats = [program.name => by_place(program.repeats) for program in programs if !isempty(program.repeats)]
+    @test repeats == ["riemannian" => (in_loops=10, outside=2), "nuts" => (in_loops=2, outside=0)]
+    @test !any(r -> r.black_box, [r for program in programs for r in program.repeats])
+    @test_broken all(p -> p.second.in_loops == 0, repeats)
+
+    # 0.1.91 emits these loops with a test that computes nothing, and the JAX
+    # emitter gives that form a loop that copies no shared data for each chain.
+    # The scheduler moves a computation into a loop's test only where the test
+    # computes something already.
+    empty_tests = [program.name => count("test: (nothing)", program.program) for program in programs]
+    @test filter(p -> p.second > 0, empty_tests) == ["riemannian" => 3, "nuts" => 1]
 
     agree(a, b) = isapprox(a, b; rtol=1e-9, atol=1e-12)
     results = Dict(program.name => program.result for program in programs)
