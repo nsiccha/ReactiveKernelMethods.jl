@@ -594,6 +594,8 @@ function _kernel_bodies(ctx, @nospecialize(states::Tuple), @nospecialize(entries
     _check_named(env, readers)
     # Nor is an input that the builder's caller added for an extension such a value. A text of an extension reads it.
     isnothing(pieces) || _check_added(env, pieces, bodies, readers)
+    # Nor does an extension assign a field of its own where the method only saves work.
+    isnothing(pieces) || _check_guarded(env, pieces, bodies)
     isempty(env.prologue) || map!(body -> Sequence(env.prologue..., body), bodies, bodies)
     # A record of the state is returned as one named tuple. A name that holds
     # `nothing`, and a table of `constants` alone, is no value of the run.
