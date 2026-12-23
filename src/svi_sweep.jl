@@ -192,6 +192,7 @@ end
         logsd_bar = [term.logsd_bar for term in terms]
         # A row sends its score to each of its parents.
         y_gradient = -score
+        # The passes only add, so they may run together once adding at repeated indices is one operation.
         for k in rows, a in parents
             used[a, k] || continue
             y_gradient[parent[a, k]] += section.w[a, k] * score[k]
@@ -223,6 +224,7 @@ end
         control_bar = [entry.control_bar for entry in sent]
         raw_gradient = D .* y_gradient
         control_gradient = [entry.control_bar for entry in own]
+        # The passes only add, so they may run together once adding at repeated indices is one operation.
         for k in rows, a in parents
             used[a, k] && has_map[k] || continue
             raw_gradient[parent[a, k]] += raw_bar[a, k]
@@ -254,6 +256,7 @@ end
         # The Jacobian of an authored map counts once, in the focal term.
         counted = [float(mine[k] && field.authored && share) for k in rows]
         back = map_pullback(; y_gradient, raw, location, counted)
+        # Each loop below only adds, so its passes may run together once adding at repeated indices is one operation.
         for k in rows
             mine[k] || continue
             gradient.point[section.slot[k]] += back.raw[k]

@@ -180,6 +180,7 @@ end
         field_density, field_solve, field_cross_bar, field_matrix_bar) = begin
     n = length(conditionals)
     owned_channels, total_square, total_weight_bar = zeros(Int, n), zeros(n), zeros(size(weight_bar, 1), n)
+    # The passes only add, so they may run together once adding at repeated indices is one operation.
     for r in eachindex(pattern)
         k = pattern[r]
         owned_channels[k] += channels * owned[r]
@@ -200,6 +201,7 @@ end
 # minus its score at its state, then a cotangent at each of its parents.
 @kernel _score_sum(plan, score, parent_bar, selected) = begin
     total = zeros(size(score, 1), length(plan.owner))
+    # The passes of both loops only add, so they may run together once adding at repeated indices is one operation.
     for r in eachindex(selected)
         selected[r] || continue
         total[:, plan.state[r]] -= score[:, r]
@@ -281,6 +283,7 @@ end
         whole_gradient = _unwhitened(L, own_scores .+ other_scores, field_residual)
         factor_bar = _factor_cotangent(L, z, own_gradient, owned, field_channel_bar)
 
+        # The passes only add, so they may run together once adding at repeated indices is one operation.
         for c in 1:channels, j in eachindex(plan.owner)
             plan.state_mask[j] || continue
             if plan.owner[j] == 0
