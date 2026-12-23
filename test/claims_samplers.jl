@@ -35,12 +35,23 @@ const DIMENSIONS = (2, 5)
 # ReactiveKernels 0.2.267 (23 December 2026). The NUTS segment allocates
 # nothing in all eight cases and has no entry, and neither has a Metropolis or
 # HMC step whose draws are given. A step with fresh draws makes the arrays it
-# draws. The rounds that adapt the centring allocate in the leaf score, some kB
-# for every evaluation. A window's number is the sum over its rounds. A window
-# with a fixed centring makes four arrays of the dimension's size where it
-# ends: the sums of the recorded positions and gradients and of their squares
-# are emptied with `zero(total)`, which is a new array each (`shifted_sums` in
-# `src/adaptation.jl`). `zero.(total)` fills the held one.
+# draws. The rounds that adapt the centring allocate for every evaluation, in
+# the leaf score and in the cells' own maps. A leaf score prepared alone makes
+# 336 bytes at 2 cells: the vector of unit weights and one `permutedims`. A
+# window's number is the sum over its rounds. A window
+# with a fixed centring allocates nothing and has no entry. No round of that
+# window holds a draw. The rounds that do are a case of their own, "rounds with
+# draws", whose number is the sum over those rounds alone. With a fixed
+# centring it is 592 bytes a round, all of them made in the kernel of the
+# chain's blocks (`_stream_block_update`), whatever the round holds: 12 small
+# objects, all made by the six `permutedims` of a held vector in that text (a
+# header and its shape for five of them, a bit matrix for the one of a
+# `BitVector`). ReactiveKernels is asked to keep them from one call to the
+# next, as it keeps a header for `reshape` and `vec`, so these bytes are not to
+# be removed by writing the kernel another way. The round of a restart counts
+# too. With adaptive centring the leaf score adds its bytes, and the rounds
+# are those of the chain's first epoch alone: the measurement ends where a
+# restart selects another control.
 const KNOWN_ALLOCATIONS = Dict{String,Int}(
     "metropolis, d=2, step with fresh draws" => 80,
     "metropolis, d=5, step with fresh draws" => 96,
@@ -54,10 +65,12 @@ const KNOWN_ALLOCATIONS = Dict{String,Int}(
     "riemannian hmc, d=5, accepting step" => 13376,
     "riemannian hmc, d=5, rejecting step" => 640,
     "riemannian hmc, d=5, step with fresh draws" => 17824,
-    "warmuphmc window, d=2, 7 rounds" => 320,
-    "warmuphmc window, d=5, 7 rounds" => 384,
-    "warmuphmc window, adaptive centring, d=2, 7 rounds" => 296704,
-    "warmuphmc window, adaptive centring, d=5, 7 rounds" => 332336,
+    "warmuphmc window, adaptive centring, d=2, 7 rounds" => 43872,
+    "warmuphmc window, adaptive centring, d=5, 7 rounds" => 50848,
+    "warmuphmc rounds with draws, d=2, 2 rounds" => 1184,
+    "warmuphmc rounds with draws, d=5, 4 rounds" => 2368,
+    "warmuphmc rounds with draws, adaptive centring, d=2, 2 rounds" => 5792,
+    "warmuphmc rounds with draws, adaptive centring, d=5, 3 rounds" => 7632,
 )
 
 # Cases `prepare_julia` cannot compile today, or whose prepared method throws.
@@ -80,9 +93,19 @@ const KNOWN_UNPREPARED = Set{String}()
 #   driver writes `+`, `-`, a product with a scalar and a quotient by one.
 # - `centering_gap`: it loops over the candidates and makes arrays of its own.
 # - In JAX the emitter writes a kernel into the method's body when RK's source
-#   for it is one function. `row_returns`, `log_density_rise`, `block_means`
-#   and `centering_gap` call a `@traceable` function, which RK writes as a
-#   second one.
+#   for it is one function of plain assignments. `row_returns`,
+#   `log_density_rise`, `block_means` and `centering_gap` call a `@traceable`
+#   function, which RK writes as a second one. `stopped` reads `verdict[1]`,
+#   and RK's source checks that index with a function of its own (`_rk_check`),
+#   called on a line that is no assignment.
+# - The sums a recorder empties or replaces (`halo_sum_*`, `moved_sum_*`,
+#   `halo_*_added`, `halo_*_dropped`) are in neither list. For Julia that rests
+#   on RK 0.2.267 writing `zero(x)` of an array as a plain call of `zero`. If a
+#   later RK gives that call a step with a buffer of its own, the Julia driver
+#   passes on the kernels that have the zeros among the operands of `ifelse.`
+#   (`replace!` of `shifted_sums`), and `halo_*_added` and `halo_*_dropped`
+#   come back with adaptive centring: `_julia_math_fused` joins such a buffer
+#   to a loop under `+`, `-`, `*` and `/` only.
 const EMITTER_FALLBACKS = Dict{String,Any}(
     "metropolis" => (;
         julia = Symbol[],
@@ -117,16 +140,15 @@ const EMITTER_FALLBACKS = Dict{String,Any}(
             :take, :v_a, :velocity],
         jax = "refused: ArgumentError"),
     "warmuphmc window" => (;
-        julia = [:block_means, :halo_sum_g, :halo_sum_gg, :halo_sum_q, :halo_sum_qq, :inverse_mass, :log_densities,
-            :log_density_rise, :sampling_depths, :stopped, :variance_cond, :warmup_depths],
+        julia = [:block_means, :inverse_mass, :log_densities, :log_density_rise, :sampling_depths, :stopped,
+            :variance_cond, :warmup_depths],
         jax = [Symbol("#condition7"), :block_means, :da_log_step, :da_log_step_bar, :da_mu, :gradient, :half_size,
             :half_weight, :inverse_mass, :log_densities, :log_density_rise, :logdensity, :mass, :sampling_depths,
             :stopped, :summary, :thin, :variance_cond]),
     "warmuphmc window, adaptive centring" => (;
-        julia = [:block_means, :centering_acc, :centering_gap, :halo_g_added, :halo_g_dropped, :halo_q_added,
-            :halo_q_dropped, :halo_sum_g, :halo_sum_gg, :halo_sum_q, :halo_sum_qq, :inverse_mass, :leaf_location,
-            :leaf_model, :log_densities, :log_density_rise, :model_position, :pending_control, :sampling_depths,
-            :stopped, :transport_pending, :variance_cond, :warmup_depths],
+        julia = [:block_means, :centering_acc, :centering_gap, :inverse_mass, :leaf_location, :leaf_model,
+            :log_densities, :log_density_rise, :model_position, :pending_control, :sampling_depths, :stopped,
+            :transport_pending, :variance_cond, :warmup_depths],
         jax = [Symbol("#condition8"), :block_means, :centering_acc, :centering_gap, :da_log_step, :da_log_step_bar,
             :da_mu, :gradient, :half_size, :half_weight, :halo_slot, :inverse_mass, :leaf_location, :leaf_model,
             :log_densities, :log_density_rise, :logdensity, :mass, :moved_position, :pending_control, :row_model,
@@ -361,7 +383,9 @@ round_bytes(workspace, destinations, oracle::F, state::S) where {F,S} =
 
 # Every round of a chain's first window, twice from the same start: once to
 # warm every branch, once measured. A round reads one buffer set and writes
-# the other. Each measured round runs again to return its values.
+# the other. Each measured round runs again to return its values. The bytes are
+# of warm calls only if the measured pass takes the path of the first, so the
+# first pass's count of rounds is returned too, and the test compares the two.
 function warmup_window(workspace, first_round, case)
     buffers = (map(destination, first_round.values), map(destination, first_round.values))
     window = findfirst(==(:window_index), case.carried)
@@ -375,7 +399,43 @@ function warmup_window(workspace, first_round, case)
         end
         (; bytes, rounds)
     end
-    last(passes)
+    (; last(passes)..., warmed_rounds=first(passes).rounds)
+end
+# The rounds of a chain that hold draws. The window above ends before the step
+# size is fitted (50 transitions by default), so none of its rounds holds a
+# draw: `record_draw!` and `store_draw!` keep nothing, and `join_blocks!` does
+# not call the kernel of the chain's blocks. Here the same prepared round
+# starts with a `stepsize_adaptation_limit` of 2. The third transition then
+# keeps a draw, and the chain runs until it has its draws, any restart
+# included. A round holds draws when its trace does (`trace_count`), and those
+# are the rounds in which `join_blocks!` calls the kernel of the blocks: it
+# joins the round's draws to them, or, in the round of a restart, empties them.
+# The bytes of the other rounds are not counted. As above, one pass warms every
+# branch and the second is measured; each pass returns the number of draws in
+# every round's trace, and the test compares the two passes. A chain that
+# adapts its centring also stops where a restart asks for the transport: that
+# runs between rounds, and no round evaluates before it. Its rounds are then
+# those of the first epoch, the restart's round included.
+function warmup_draws(workspace, first_round, case)
+    at(name) = something(findfirst(==(name), case.carried))
+    phase, trace, limit = at(:phase), at(:trace_count), at(:stepsize_adaptation_limit)
+    pending = findfirst(==(:transport_pending), case.carried)
+    waits(state) = !isnothing(pending) && state[pending]
+    start = Base.setindex(first_round.values, 2, limit)
+    buffers = (map(destination, start), map(destination, start))
+    passes = map((false, true)) do measure
+        state, turn, bytes, traces = start, 1, 0, Int[]
+        while state[phase] <= 3 && !waits(state)
+            turn = 3 - turn
+            spent = measure ? round_bytes(workspace, buffers[turn], case.oracle, state) : 0
+            state = transition!(workspace, buffers[turn], case.oracle; inputs=state)
+            state[trace] > 0 && (bytes += spent)
+            push!(traces, state[trace])
+            length(traces) > 1000 && error("the warm-up did not end in 1000 rounds")
+        end
+        (; bytes, rounds=count(>(0), traces), traces)
+    end
+    (; last(passes)..., warmed_traces=first(passes).traces)
 end
 function warmup_claims(name, case, d)
     label = "$name, d=$d"
@@ -396,7 +456,13 @@ function warmup_claims(name, case, d)
     d == first(DIMENSIONS) && fallback_claims(name, prepared.julia, emit_jax)
     measured = warmup_window(prepared.workspace, first_round, case)
     @test measured.rounds > 1
+    @test (label, measured.warmed_rounds) == (label, measured.rounds)
     claim("$label, $(measured.rounds) rounds", measured.bytes)
+    drawn_label = replace(label, "window" => "rounds with draws")
+    drawn = warmup_draws(prepared.workspace, first_round, case)
+    @test (drawn_label, drawn.rounds > 0) == (drawn_label, true)
+    @test (drawn_label, drawn.warmed_traces) == (drawn_label, drawn.traces)
+    claim("$drawn_label, $(drawn.rounds) rounds", drawn.bytes)
 end
 
 # --- Every shipped native sampler -------------------------------------------------------

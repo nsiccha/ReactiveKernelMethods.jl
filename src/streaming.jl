@@ -93,72 +93,75 @@ end
 # after `start` earlier draws of that epoch. With `same_epoch` false a restart
 # dropped the epoch during the round: the blocks are emptied and the buffer's
 # draws, which were dropped too, are not added.
+#
+# Every statement works on whole arrays: there is no loop over the blocks, no
+# comprehension and no write into a slice. ReactiveKernels then gives each
+# statement a buffer it keeps from one call to the next, and writes JAX a text
+# without a loop.
 @traceable function _stream_block_update(block_means, block_squares, block_range, density_means,
         density_squares, density_max, draws, densities, used, start, limit, same_epoch)
-    T = eltype(block_means)
-    huge = convert(T, Inf)
-    # A comprehension holds what it reads as values. Reading the type `T` in
-    # one leaves Julia without the type of its elements, and of all after it.
-    in_block = one(T)
-    outside = zero(T)
+    nil = zero(eltype(block_means))
+    unit = one(eltype(block_means))
+    huge = convert(eltype(block_means), Inf)
     blocks = length(density_means)
-    means = ifelse.(same_epoch, block_means, zero(T))
-    squares = ifelse.(same_epoch, block_squares, zero(T))
-    lp_means = ifelse.(same_epoch, density_means, zero(T))
-    lp_squares = ifelse.(same_epoch, density_squares, zero(T))
+    means = ifelse.(same_epoch, block_means, nil)
+    squares = ifelse.(same_epoch, block_squares, nil)
+    lp_means = permutedims(ifelse.(same_epoch, density_means, nil))
+    lp_squares = permutedims(ifelse.(same_epoch, density_squares, nil))
     fresh = ifelse(same_epoch, used, 0)
     before = ifelse(same_epoch, start, 0)
     n = max(limit, 1)
-    valid = [j <= fresh for j in eachindex(densities)]
+    # Column `j` of the round's buffer is draw `before + j` of the epoch, and
+    # block `b` holds the epoch's draws after `lo[b]` up to `hi[b]`. `weights`
+    # has a row for every column of the buffer and a column for every block:
+    # 1 where the draw lies in the block. What follows it up to `divisor` is a
+    # row with one entry for every block.
+    column = eachindex(densities)
+    block = eachindex(density_means)
+    valid = column .<= fresh
     row = permutedims(valid)
+    lo = div.((block .- 1) .* n, blocks)
+    hi = div.(block .* n, blocks)
+    place = before .+ column
+    weights = ifelse.(valid .& (place .> permutedims(lo)) .& (place .<= permutedims(hi)), unit, nil)
+    added = sum(weights; dims=1)
+    had = permutedims(unit .* min.(max.(before .- lo, 0), hi .- lo))
+    # A block none of the round's draws lies in keeps its numbers as they are,
+    # also where the buffer's unused columns hold no number.
+    touched = added .> 0
+    # Merge a block's earlier draws with the round's: `share` of the merged
+    # block is new, and `had * share` weighs the two means' distance.
+    share = added ./ max.(had .+ added, unit)
+    divisor = max.(added, unit)
     # Sums are taken about the round's first draw, so that their difference of
     # squares loses no digits to a mean far from zero.
     shift = draws[:, 1]
-    centered = ifelse.(row, draws .- shift, zero(T))
+    centered = ifelse.(row, draws .- shift, nil)
     squared = centered .* centered
+    sums = centered * weights
+    sum_squares = squared * weights
+    delta = shift .+ sums ./ divisor .- means
+    # Rounding can leave the spread of equal values just below zero.
+    new_squares = ifelse.(touched, squares .+ max.(sum_squares .- sums .* sums ./ divisor, nil) .+
+        delta .* delta .* (had .* share), squares)
+    new_means = ifelse.(touched, means .+ delta .* share, means)
     lp_shift = densities[1]
-    lp_centered = ifelse.(valid, densities .- lp_shift, zero(T))
-    # Only the blocks the round's draws fall into: the first and the last are
-    # the blocks of its first and of its last draw.
-    # A round without draws has no last block, and changes none.
-    first_block = div((before + 1) * blocks + n - 1, n)
-    last_block = ifelse(fresh > 0, div((before + fresh) * blocks + n - 1, n), 0)
-    for b in eachindex(density_means)
-        if (b >= first_block) & (b <= last_block)
-            lo = div((b - 1) * n, blocks)
-            hi = div(b * n, blocks)
-            weights = [ifelse((j <= fresh) & (before + j > lo) & (before + j <= hi), in_block, outside)
-                for j in eachindex(densities)]
-            added = sum(weights)
-            had = convert(T, min(max(before - lo, 0), hi - lo))
-            # Merge the block's earlier draws with the round's: `share` of the
-            # merged block is new, and `had * share` weighs the two means' distance.
-            share = added / max(had + added, one(T))
-            divisor = max(added, one(T))
-            sums = centered * weights
-            sum_squares = squared * weights
-            delta = shift .+ sums ./ divisor .- means[:, b]
-            # Rounding can leave the spread of equal values just below zero.
-            squares[:, b] = squares[:, b] .+ max.(sum_squares .- sums .* sums ./ divisor, zero(T)) .+
-                delta .* delta .* (had * share)
-            means[:, b] = means[:, b] .+ delta .* share
-            lp_sum = sum(weights .* lp_centered)
-            lp_sum_squares = sum(weights .* lp_centered .* lp_centered)
-            lp_delta = lp_shift + lp_sum / divisor - lp_means[b]
-            lp_squares[b] = lp_squares[b] + max(lp_sum_squares - lp_sum * lp_sum / divisor, zero(T)) +
-                lp_delta * lp_delta * (had * share)
-            lp_means[b] = lp_means[b] + lp_delta * share
-        end
-    end
+    lp_centered = ifelse.(valid, densities .- lp_shift, nil)
+    lp_sum = sum(weights .* lp_centered; dims=1)
+    lp_sum_squares = sum(weights .* lp_centered .* lp_centered; dims=1)
+    lp_delta = lp_shift .+ lp_sum ./ divisor .- lp_means
+    new_density_squares = vec(ifelse.(touched, lp_squares .+
+        max.(lp_sum_squares .- lp_sum .* lp_sum ./ divisor, nil) .+ lp_delta .* lp_delta .* (had .* share),
+        lp_squares))
+    new_density_means = vec(ifelse.(touched, lp_means .+ lp_delta .* share, lp_means))
     kept = same_epoch & (start > 0)
     any_draw = before + fresh > 0
     low = min.(ifelse.(kept, block_range[:, 1], huge), vec(minimum(ifelse.(row, draws, huge); dims=2)))
     high = max.(ifelse.(kept, block_range[:, 2], -huge), vec(maximum(ifelse.(row, draws, -huge); dims=2)))
-    bounds = copy(block_range)
-    bounds[:, 1] = ifelse.(any_draw, low, zero(T))
-    bounds[:, 2] = ifelse.(any_draw, high, zero(T))
+    new_range = hcat(ifelse.(any_draw, low, nil), ifelse.(any_draw, high, nil))
     lp_max = max(ifelse(kept, density_max, -huge), maximum(ifelse.(valid, densities, -huge)))
-    return means, squares, bounds, lp_means, lp_squares, ifelse(any_draw, lp_max, zero(T))
+    new_density_max = ifelse(any_draw, lp_max, nil)
+    return new_means, new_squares, new_range, new_density_means, new_density_squares, new_density_max
 end
 
 @kernel _stream_blocks(block_means, block_squares, block_range, density_means, density_squares,

@@ -15,7 +15,9 @@ The text of an update takes more of ordinary Julia, a method is built for the
 example it is given and says so at entry, and three parts of the GPU SVI are
 generated from source of this package. A row of implicit solves no longer
 doubles the scheduler's work, and `check_program` follows a round of the
-warm-up and of the dense chain to its end. Each has a section below.
+warm-up and of the dense chain to its end. A warm-up round allocates less
+where it joins draws to a chain's blocks and where it adapts its centring.
+Each has a section below.
 
 ### An update takes more of ordinary Julia
 
@@ -260,6 +262,43 @@ with the one exception named under "A function given to a kernel".
   these, and none of the three rounds, of the methods the test suite
   schedules or of 2,500 random methods. What to change: a test that pins the
   text of such a program takes the new one.
+
+### The warm-up allocates less where it joins draws and where it adapts its centring
+
+- A warm-up round that joins draws to a chain's blocks allocates 592 bytes
+  where it allocated 15 kB with six draws. The update of the blocks
+  (`_stream_block_update`) is written over whole arrays, without a loop over
+  the blocks, so ReactiveKernels runs every statement on a buffer it keeps.
+  The 592 bytes are 12 small objects, all made by the six `permutedims` of a
+  held vector in that text: five make an array header and a small object for
+  its shape, and the one of a `BitVector` makes a `BitMatrix`. ReactiveKernels
+  is asked to keep them from one call to the next. In JAX the update is
+  straight-line text in place of a `jax.lax.fori_loop` over the blocks with a
+  `jax.lax.cond` in its body. The blocks' numbers can differ from before in
+  their last digits (at most 4e-14 relative in double precision in this
+  package's test shapes), because a block's sums are now one matrix product.
+- The leaf score of a warm-up that adapts its centring allocates 336 bytes
+  where it allocated 5,248 (2 cells, 11 candidates, the kernel prepared
+  alone). A prepared warm-up window of 7 rounds with adaptive centring
+  allocates 43,872 bytes where it allocated 274,736 at `d=2`, and 50,848 where
+  306,272 at `d=5` (`test/claims_samplers.jl`). The moments' matrix is set
+  side by side from its eight fields with `hcat`, where it was a copy of the
+  old matrix with eight columns written into it, and a point is seen from
+  every candidate's frame as a column of cells against a row of candidates,
+  where six `repeat`s made the long vectors. In native Julia the moments have
+  the same bits as before. The 336 bytes are the vector of unit weights
+  (`ones` with an element type, for which ReactiveKernels keeps no buffer) and
+  one `permutedims`. In JAX eight `.at[].set` writes become one
+  `jnp.concatenate`, and the six repeated vectors go; the JAX text agrees with
+  the native program within the tests' tolerances. A frame of cells still
+  makes the result arrays of its own maps at every call.
+- `moment_update` and `moment_merge` return a matrix whose element type is
+  that of its fields and no longer that of `acc` (of `left`). Every caller in
+  this package passes one type and gets the matrix it got. A caller who
+  passes `acc` in single precision and the observations or `new_group` in
+  double got a `Matrix{Float32}` and now gets a `Matrix{Float64}`, or a
+  `Matrix{AbstractFloat}` when a row of zero weight keeps its old numbers
+  beside updated ones.
 
 ## 0.1.93
 

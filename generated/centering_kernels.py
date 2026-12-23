@@ -161,24 +161,7 @@ def _build_kernel_4():
         updated = (jnp.where(observed, weight, m[0]), jnp.where(observed, mean_q, m[1]), jnp.where(observed, mean_g, m[2]), jnp.where(observed, m[3] + weights * dq * (positions - mean_q), m[3]), jnp.where(observed, m[4] + weights * dg * (gradients - mean_g), m[4]), jnp.where(observed, m[5] + weights * dq * (gradients - mean_g), m[5]), jnp.where(observed, m[6] + fraction * (log_jacobians - m[6]), m[6]), jnp.where(observed, m[7] + new_group, m[7]))
         def _candidate_matrix() -> jax.Array:
             """Compute `_candidate_matrix` from its authored source."""
-            result = acc
-            if not ((1) >= 1 and (1) <= result.shape[1]): _rk_check(((1 >= 1) & (1 <= result.shape[1])), "BoundsError: index outside array axis 2")
-            result_2 = result.at[:, 0].set(updated[0])
-            if not ((2) >= 1 and (2) <= result_2.shape[1]): _rk_check(((2 >= 1) & (2 <= result_2.shape[1])), "BoundsError: index outside array axis 2")
-            result_3 = result_2.at[:, 1].set(updated[1])
-            if not ((3) >= 1 and (3) <= result_3.shape[1]): _rk_check(((3 >= 1) & (3 <= result_3.shape[1])), "BoundsError: index outside array axis 2")
-            result_4 = result_3.at[:, 2].set(updated[2])
-            if not ((4) >= 1 and (4) <= result_4.shape[1]): _rk_check(((4 >= 1) & (4 <= result_4.shape[1])), "BoundsError: index outside array axis 2")
-            result_5 = result_4.at[:, 3].set(updated[3])
-            if not ((5) >= 1 and (5) <= result_5.shape[1]): _rk_check(((5 >= 1) & (5 <= result_5.shape[1])), "BoundsError: index outside array axis 2")
-            result_6 = result_5.at[:, 4].set(updated[4])
-            if not ((6) >= 1 and (6) <= result_6.shape[1]): _rk_check(((6 >= 1) & (6 <= result_6.shape[1])), "BoundsError: index outside array axis 2")
-            result_7 = result_6.at[:, 5].set(updated[5])
-            if not ((7) >= 1 and (7) <= result_7.shape[1]): _rk_check(((7 >= 1) & (7 <= result_7.shape[1])), "BoundsError: index outside array axis 2")
-            result_8 = result_7.at[:, 6].set(updated[6])
-            if not ((8) >= 1 and (8) <= result_8.shape[1]): _rk_check(((8 >= 1) & (8 <= result_8.shape[1])), "BoundsError: index outside array axis 2")
-            result_9 = result_8.at[:, 7].set(updated[7])
-            return result_9
+            return jnp.concatenate([updated[0][:, None], updated[1][:, None], updated[2][:, None], updated[3][:, None], updated[4][:, None], updated[5][:, None], updated[6][:, None], updated[7][:, None]], axis=1)
         candidate_matrix = _candidate_matrix()
         return candidate_matrix
 
@@ -281,24 +264,7 @@ def _build_kernel_5():
         merged = (merged_field, merged_field_2, merged_field_3, merged_field_4, merged_field_5, merged_field_6, merged_field_7, merged_field_8)
         def _candidate_matrix() -> jax.Array:
             """Compute `_candidate_matrix` from its authored source."""
-            result = left
-            if not ((1) >= 1 and (1) <= result.shape[1]): _rk_check(((1 >= 1) & (1 <= result.shape[1])), "BoundsError: index outside array axis 2")
-            result_2 = result.at[:, 0].set(merged[0])
-            if not ((2) >= 1 and (2) <= result_2.shape[1]): _rk_check(((2 >= 1) & (2 <= result_2.shape[1])), "BoundsError: index outside array axis 2")
-            result_3 = result_2.at[:, 1].set(merged[1])
-            if not ((3) >= 1 and (3) <= result_3.shape[1]): _rk_check(((3 >= 1) & (3 <= result_3.shape[1])), "BoundsError: index outside array axis 2")
-            result_4 = result_3.at[:, 2].set(merged[2])
-            if not ((4) >= 1 and (4) <= result_4.shape[1]): _rk_check(((4 >= 1) & (4 <= result_4.shape[1])), "BoundsError: index outside array axis 2")
-            result_5 = result_4.at[:, 3].set(merged[3])
-            if not ((5) >= 1 and (5) <= result_5.shape[1]): _rk_check(((5 >= 1) & (5 <= result_5.shape[1])), "BoundsError: index outside array axis 2")
-            result_6 = result_5.at[:, 4].set(merged[4])
-            if not ((6) >= 1 and (6) <= result_6.shape[1]): _rk_check(((6 >= 1) & (6 <= result_6.shape[1])), "BoundsError: index outside array axis 2")
-            result_7 = result_6.at[:, 5].set(merged[5])
-            if not ((7) >= 1 and (7) <= result_7.shape[1]): _rk_check(((7 >= 1) & (7 <= result_7.shape[1])), "BoundsError: index outside array axis 2")
-            result_8 = result_7.at[:, 6].set(merged[6])
-            if not ((8) >= 1 and (8) <= result_8.shape[1]): _rk_check(((8 >= 1) & (8 <= result_8.shape[1])), "BoundsError: index outside array axis 2")
-            result_9 = result_8.at[:, 7].set(merged[7])
-            return result_9
+            return jnp.concatenate([merged[0][:, None], merged[1][:, None], merged[2][:, None], merged[3][:, None], merged[4][:, None], merged[5][:, None], merged[6][:, None], merged[7][:, None]], axis=1)
         candidate_matrix = _candidate_matrix()
         return candidate_matrix
 
