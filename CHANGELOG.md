@@ -72,9 +72,10 @@ this file. An entry that breaks something a dependant relies on says
 - Under `:dynamichmc` and `:stan` a state whose log density is `+Inf` has no
   weight and ends its tree as a divergence, as in DynamicHMC. Before, such a
   state passed with infinite weight. `:blackjax` is unchanged. The search for
-  the first step size does not follow this rule yet: it still takes such a
-  trial point for a perfect step and tries a larger one, where DynamicHMC tries
-  a smaller one.
+  the first step size after DynamicHMC (in `warmuphmc_method` and in the NUTS
+  segment) does not follow this rule yet: it still takes such a trial point
+  for a perfect step and tries a larger one, where DynamicHMC tries a smaller
+  one.
 - An update can keep a fixed number of records and address them by a computed
   index: `pending = Vector{typeof(tree)}(undef, max_depth)`,
   `pending[height + 1] = tree` and `waiting = pending[height + 1]`. The index is
