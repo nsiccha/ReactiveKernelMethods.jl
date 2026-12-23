@@ -548,7 +548,8 @@ produce an unavailable (`NaN`) loss. No observations are silently filtered.
 
 The losses match WarmupHMC's `candidate_scoring_losses` on identical weighted
 observations. The candidate observations are those of a block with one cell;
-a frame with larger blocks has its own leaf score (see BRM integration).
+a frame with larger blocks or with HSGP cells has its own leaf score (see BRM
+integration).
 
 ## Quorum
 
@@ -628,6 +629,21 @@ by hand is a named tuple with `map`, `from_model`, `geometry` and `score`;
 one without `score` is refused. A prototype with fixed centring takes the
 frame's map only, `to_model=k.map`.
 
+An HSGP cell reads its spectral log scale as it is above -110 and floored
+smoothly at -150 below. A cell on that floor (spectral log scale at or below
+-110) is scored with scale 1 and location 0 for every candidate: each
+candidate sees the cell's innovation, the gradient with respect to it and no
+change in log-Jacobian. This is BRM's rule for such a cell. On the floor the
+scale is practically constant, so without the rule the candidates' losses tie
+up to rounding and rounding picks the control, and a control above 0 picked
+that way is a funnel once the length scale shortens. With the rule the losses
+of a cell that stays on the floor are equal bit for bit, and the selection
+keeps the first candidate, `c = 0`. The map and the geometry keep the floored
+scale, and a cell above -110 is scored as before. The rule holds for basis
+weights and for the levels of a grouped term, where a level is on the floor by
+its spectral scale. A frame with HSGP cells brings it as `score`, also where
+every block has one cell.
+
 On the native path a block's score copies the gradient once per scored leaf:
 80 bytes at two coordinates in Float64. A warm native round with a centring
 frame allocates under either score, most of it in the leaf score that every
@@ -636,6 +652,9 @@ every cell scored as a block of one, and 4880 to 5120 bytes more with the
 block's score (one block of two cells, Float64, the first window's six
 rounds). Without a frame the same rounds allocate nothing in four of six and
 29440 bytes in two. `benchmark/centering/round_bytes.jl` measures all three.
+The score of a frame with HSGP cells copies the leaf's position, gradient,
+location and log scale once more per scored leaf; that benchmark has no such
+frame.
 
 ## BRM integration
 
@@ -645,7 +664,8 @@ RKBRMI model. The extension consumes BRM's public `adaptive_centering_frame`.
 Both return `indices`, `map`, `to_model`, `log_jacobian`, `from_model`,
 `geometry` and `score`. `invoke_kernel(kernels.map, position, control)` returns
 the model-frame point and the log absolute Jacobian. `score` is the leaf score
-of a frame in which a block has more than one cell, and `nothing` otherwise.
+of a frame in which a block has more than one cell or a cell is an HSGP
+weight, and `nothing` otherwise.
 
 Metadata is captured once; the numerical map, inverse and hierarchical geometry
 are RK kernels. They include correlated, nested, Student-t, known-scale,

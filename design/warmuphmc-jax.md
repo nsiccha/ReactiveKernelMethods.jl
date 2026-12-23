@@ -143,6 +143,10 @@ B. Centring with WarmupHMC's online leaf scoring (`record_nonlinear!`,
      From 0.1.91 a frame with a block of more than one cell scores a leaf
      with the block's own gradient (`_centering_block_gradient`), as BRM's
      frame does, so that no other cell's control enters a cell's score.
+     From 0.1.92 a frame with HSGP cells scores a cell on its scale floor
+     (spectral log scale at or below -110) with scale 1 and location 0 for
+     every candidate (`_centering_floor_leaf`), as BRM's frames do: a cell
+     that stays on the floor has equal losses and keeps the first candidate.
    - **Selection** (`find_reparametrization!` with a recorder,
      `optimize!(ir, recorder.online)`): per pair, the minimal finite weighted
      position-gradient correlation once `groups > 2`, else the current

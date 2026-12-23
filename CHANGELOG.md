@@ -76,6 +76,26 @@ this file. An entry that breaks something a dependant relies on says
 - An exported warm-up records `max_log_density_rise` in the settings of its
   `export.json`, and `centering_restart_gap` where it adapts its centring. A
   threshold of `Inf` is written as `"inf"`.
+- An HSGP cell on its scale floor is scored as BayesianRegressionModels scores
+  it. Where the cell's spectral log scale is at or below -110, the leaf score
+  gives every candidate the non-centred frame, with scale 1 and location 0:
+  the cell's innovation, the gradient with respect to it and no change in
+  log-Jacobian. A cell that stays on the floor for a window then has equal
+  losses for all candidates, bit for bit, and the selection keeps the first
+  one, `c = 0`. Before, the losses tied only up to rounding and rounding chose
+  the control; a control above 0 chosen that way is a funnel once the length
+  scale shortens. The rule holds for basis weights and for the levels of a
+  grouped term, natively and in every emitted target, in both precisions.
+- What changes for a user: the control an adaptive warm-up selects for an HSGP
+  cell with a collapsed scale, in fits exported with
+  `warmuphmc=(; centering=:adapt)` and in any warm-up given
+  `warmuphmc_method(; centering=k)`. The sampled distribution is the same. The
+  map, its Jacobian and the geometry keep the floored scale, and a cell above
+  -110 is scored with the same numbers as before.
+- `centering_kernels` and `brm_centering_kernels` now return a leaf score as
+  `score` for every frame with HSGP cells, also where every block has one
+  cell; it was `nothing` there. A frame written by hand for HSGP cells needs
+  that score: with `score=nothing` its cells are scored without the rule.
 
 ## 0.1.91
 

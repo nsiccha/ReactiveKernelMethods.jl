@@ -929,7 +929,8 @@ function _warmuphmc_frame(prototype, to_model, centering, retired)
         "with `centering=k` the map is the frame's `k.map`: leave `to_model` out"))
     haskey(centering, :score) || throw(ArgumentError(
         "the centring frame has no field `score`, its leaf score where a block has more than one " *
-        "cell. Write `score=nothing` if every block has one cell"))
+        "cell or a cell is an HSGP weight. Write `score=nothing` if every block has one cell and " *
+        "none is an HSGP weight"))
     for name in (:map, :from_model, :geometry)
         get(centering, name, nothing) isa PureKernel || throw(ArgumentError(
             "the centring frame needs the kernel `$name`"))
@@ -969,6 +970,12 @@ block has one cell. At restarts level walks
 use retained halo rows for slope and scale selection and whole-chain checks.
 The NUTS is the reactive NUTS with DynamicHMC's
 stopping rule, observing every leaf for the halo.
+
+A frame with HSGP cells brings `k.score` too, also where every block has one
+cell: an HSGP cell on its scale floor (spectral log scale at or below -110) is
+scored with scale 1 and location 0 for every candidate, as
+BayesianRegressionModels scores it, so that a cell that stays on the floor
+keeps `c = 0`. A frame written by hand for such cells needs that score.
 
 Of the rules that WarmupHMC changed or added after 0.3.14 the method has these,
 and no others:
@@ -1041,7 +1048,7 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
         summarize, halo_condition=condition, halo_refit=refit, count_depth, density_rise)
     mapped && (bindings = (; bindings..., to_model))
     if adapt_centering
-        # A frame in which a block has more than one cell brings its own score.
+        # A frame with a block of more than one cell or with HSGP cells brings its own score.
         score_observation = isnothing(score) ?
             _leaf_score_kernel(T, adapt_chains ? _cdar_score_pairs : _score_leaf) : score
         n = length(prototype.control)
