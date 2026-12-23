@@ -313,6 +313,20 @@ end
         end
     end
 end
+# A slice as an argument of a call and inside an expression, in a round that
+# skips a slot. Each is read where it stands: the column of `mean` in the
+# second line is the one held before that line replaces it, and a station
+# named by two slots is moved twice.
+@kernel stations(mean, total, station, mask, gradient, rate) = begin
+    visit!() = begin
+        for k in eachindex(station)
+            mask[k] || continue
+            i = station[k]
+            total[k] = dot(gradient[:, k], mean[:, i])
+            mean[:, i] = mean[:, i] .+ rate .* gradient[:, k]
+        end
+    end
+end
 # A function given in `bindings` can name its results: here `curve`, an
 # exponential with its slope. Each named result is one number of the update.
 ReactiveKernels.@kernel exponential(x, rate) = begin
@@ -1162,6 +1176,9 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     updated = (; n=3.0, mu=1.0 + 2.0 / 3.0, var=0.5 + (4.0 - 0.5) / 3.0)
     # Bin 2 receives 1e16, 1, -1e16 and 1 in the first row: their sum is 1 only in this order.
     binned = (; total=zeros(2, 3), bin=[2, 1, 2, 2, 3, 2], value=[1e16 3.0 1.0 -1e16 5.0 1.0; 1.0 5.0 -1e16 1.0 3.0 1e16])
+    # Slots 1 and 3 name station 3, slot 2 is skipped, slot 4 names station 2.
+    stations = (; mean=[1.0 2.0 3.0; 4.0 5.0 6.0], total=zeros(4), station=[3, 1, 3, 2], mask=[true, false, true, true],
+        gradient=[1.0 2.0 3.0 4.0; 5.0 6.0 7.0 8.0], rate=0.5)
     curve = PureKernel(S.exponential; have=(:x, :rate), want=(; value=:value, slope=:slope))
     traced(update; state=S.traced) = compile_state_transition(state, update, (; x=0.5, rate=1.5, y=0.0); bindings=(; curve), outputs=(:y,))
     recorded = (; x=0.5, rate=1.5, y=0.0, at=(; x=1.0, rate=0.5), rates=[1.0, 1.5])
@@ -1377,6 +1394,9 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             ([1.0 -4.0 7.0 -1.0; 2.0 -5.0 8.0 -2.0; 3.0 -6.0 9.0 -3.0],), 0),
         "column_sum" => (owned(S.binned, :add_columns!, binned, (:total,)), ([3.0 1.0 5.0; 5.0 0.0 3.0],), 0),
         "column_from_itself" => (owned(S.binned, :reflect_columns!, binned, (:total,)), ([6.0 2.0 10.0; 10.0 0.0 6.0],), 0),
+        # Slot 3 reads the column that slot 1 moved: dot([3, 7], [3.5, 8.5]) = 70.
+        "slices_in_a_call_and_an_expression" => (owned(S.stations, :visit!, stations, (:mean, :total)),
+            ([1.0 4.0 5.0; 4.0 9.0 12.0], [33.0, 0.0, 70.0, 48.0]), 0),
         # value + 2 slope = (1 + 2 rate) exp(rate x) = 4 exp(0.75)
         "results_by_field" => (traced(:by_field!), (4 * exp(0.75),), 0),
         "results_by_name" => (traced(:by_name!), (4 * exp(0.75),), 0),
