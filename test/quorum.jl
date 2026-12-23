@@ -221,7 +221,19 @@ number(x) = isnothing(x) ? NaN : Float64(x)
 # WarmupHMC's verdicts on `chains`: its passes until nothing changes. It judges
 # its chains in the order of its slots, and a chain it has just left out is no
 # reference of the next, so its verdicts can depend on that order.
-function warmuphmc_verdicts(chains, admission)
+function warmuphmc_verdicts(chains, admission; order=eachindex(chains))
+    statuses, references = slot_verdicts(chains[order], admission)
+    back = invperm(collect(order))
+    statuses[back], references[back, :]
+end
+
+# The step size a chain is judged on: its own once it has all its draws, the
+# larger of its last two window steps while it runs. A running chain with
+# fewer than two window ends is not judged, and sorts last.
+judged_step(c) = c.finished ? c.step : any(isnan, c.window) ? Inf : maximum(c.window)
+ascending(chains) = sortperm(judged_step.(chains))
+
+function slot_verdicts(chains, admission)
     s = WH._CompletionState(length(chains); clock=() -> 0.0, min_completed=length(chains), admission)
     lock(s.changed) do
         for (i, c) in enumerate(chains)
@@ -288,38 +300,56 @@ end
     thresholds = RKM._quorum_thresholds(10.0, 0.1, 25.0, 4.0, 10.0, false)
     admission = WH._CompletionAdmission(10.0, 0.1, 25.0)
     seen = Set{Int}()
-    order_free = 0
     for trial in 1:400
         rng = Xoshiro(trial)
         chains = [random_chain(rng) for _ in 1:rand(rng, 1:7)]
-        theirs, their_references = warmuphmc_verdicts(chains, admission)
-        mirrored = reverse(warmuphmc_verdicts(reverse(chains), admission)[1])
+        # This package judges its chains together and again without the ones
+        # just left out, whatever their order. That is WarmupHMC's verdict when
+        # its slots come in ascending order of the step size it judges. The
+        # generator gives every running chain a window step that is not below
+        # its own step size, which the equality needs; with any window steps
+        # the two differ in about one set of a hundred.
+        theirs, their_references = warmuphmc_verdicts(chains, admission; order=ascending(chains))
         ours, our_references = rkm_verdicts(chains, thresholds)
-        # This package judges a pass's waiting chains against the same
-        # siblings, whatever their order: its verdicts are WarmupHMC's in one
-        # order of the slots at least, and in both where the two agree.
-        @test (trial, ours) in ((trial, theirs), (trial, mirrored))
-        order_free += theirs == mirrored
-        if ours == theirs
-            # The reference of a score. The reference step sizes can differ.
-            @test isequal((trial, our_references[:, 2:3]), (trial, their_references[:, 2:3]))
-        end
+        @test (trial, ours) == (trial, theirs)
+        # The reference of a score. The reference step sizes can differ.
+        @test isequal((trial, our_references[:, 2:3]), (trial, their_references[:, 2:3]))
+        @test (trial, reverse(rkm_verdicts(reverse(chains), thresholds)[1])) == (trial, ours)
         union!(seen, ours)
     end
-    # Every verdict the two can share occurred, and the order of WarmupHMC's
-    # slots decided few of the trials.
+    # Every verdict the two can share occurred.
     @test seen == Set(0:5)
-    @test order_free >= 300
-    # A collapsed finisher, a healthy one and a chain that keeps no draws yet:
-    # WarmupHMC leaves the collapsed one out, and admits the healthy one only
-    # when its slot comes first.
     chain(step; finished=true) = (; finished, step, divergent=0, mass=0.0, error=0.5, ceiling=1.0,
         keeps=false, window=(NaN, NaN))
+    # Two collapsed finishers shield a chain 16 times below the healthy step
+    # size while they still count: against all four siblings its median is
+    # 0.5, without the collapsed ones 1. WarmupHMC admits it only when its slot
+    # comes before theirs. (`random_chain` cannot draw this: its healthy steps
+    # lie within a factor of three.)
+    five = chain.([1e-6, 0.06, 1.0, 1.0, 1e-6])
+    @test warmuphmc_verdicts(five, admission)[1] == [4, 4, 2, 2, 4]
+    @test warmuphmc_verdicts(five, admission; order=5:-1:1)[1] == [4, 4, 2, 2, 4]
+    @test warmuphmc_verdicts(five, admission; order=[2, 1, 3, 4, 5])[1] == [4, 2, 2, 2, 4]
+    @test rkm_verdicts(five, thresholds)[1] == [4, 4, 2, 2, 4]
+    @test rkm_verdicts(five[[2, 1, 3, 4, 5]], thresholds)[1] == [4, 4, 2, 2, 4]
+    # A collapsed finisher, a healthy one and a chain that keeps no draws yet.
+    # Without the collapsed one the healthy one has nobody to be compared with
+    # and waits for the third. WarmupHMC admits it when its slot comes first.
     trio = [chain(1e-6), chain(1.0; finished=false), chain(1.0)]
     @test warmuphmc_verdicts(trio, admission)[1] == [4, 0, 1]
-    @test warmuphmc_verdicts(reverse(trio), admission)[1] == [2, 0, 4]
-    @test rkm_verdicts(trio, thresholds)[1] == [4, 0, 2]
-    @test rkm_verdicts(reverse(trio), thresholds)[1] == [2, 0, 4]
+    @test warmuphmc_verdicts(trio, admission; order=3:-1:1)[1] == [4, 0, 2]
+    @test rkm_verdicts(trio, thresholds)[1] == [4, 0, 1]
+    @test rkm_verdicts(reverse(trio), thresholds)[1] == [1, 0, 4]
+    # A running chain whose window steps collapsed while its own step size is
+    # healthy still counts as a sibling in the pass that leaves it out. Here the
+    # two differ: together, the second running chain is judged against a median
+    # that the first one's step size of 0.3 raises; one after the other, the
+    # first is gone when the second is judged.
+    runs(step, window) = (; finished=false, step, divergent=0, mass=NaN, error=NaN, ceiling=NaN,
+        keeps=true, window=(window, window))
+    odd = [chain(1e-4), runs(0.3, 1e-5), runs(1e-4, 1e-4), runs(0.003, 0.003)]
+    @test rkm_verdicts(odd, thresholds)[1] == [4, 4, 4, 0]
+    @test warmuphmc_verdicts(odd, admission; order=ascending(odd))[1] == [4, 4, 0, 0]
 end
 
 end # module

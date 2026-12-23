@@ -585,13 +585,20 @@ quorum), plus the transient `running` and `awaiting_reference`.
 
 Three details differ from WarmupHMC:
 
-- The batch is judged after each lockstep round, and all chains that wait for
-  a step-size verdict against the same siblings. WarmupHMC judges its chains
-  one after the other in the order of its slots, and a chain it has just left
-  out is no reference of the next, so its verdict can depend on that order.
-  With a collapsed and a healthy finisher and no other chain that keeps
-  draws, the healthy one is admitted here; WarmupHMC admits it when its slot
-  comes first and lets it wait for another reference when it comes second.
+- The batch is judged after each lockstep round, so many chains can come up
+  for a step-size verdict at once. They are judged together, and then again
+  without the ones just left out, until nobody more is left out: a chain that
+  was just left out is no sibling of the others. The verdict does not depend
+  on the order of the chains. WarmupHMC judges its chains one after the other
+  in the order of its slots, so its verdict can. The two agree when
+  WarmupHMC's slots come in ascending order of the step size that is judged.
+  In another order WarmupHMC can keep a chain that is left out here: with
+  step sizes of 1e-6, 0.06, 1, 1 and 1e-6 the 0.06 chain is left out here,
+  against a median of 1, and WarmupHMC admits it when its slot comes first,
+  while both collapsed chains still pull its median down to 0.5. One case
+  falls outside that agreement: a running chain whose window steps collapsed
+  while its own step size did not still counts as a sibling in the pass that
+  leaves it out.
 - A chain that still runs can be the reference of a score once it has an
   error (`running_reference`, on by default). WarmupHMC compares finished
   chains only; `running_reference=false` does the same.
@@ -604,8 +611,9 @@ Three details differ from WarmupHMC:
 A chain sums its draws up in those blocks once per round (`CHAIN_SCORE_DEFAULTS`
 names the constants), so judging a chain again reads no draws. For an odd
 `n_draws` the middle draw counts in the second half of the correction for slow
-mixing; WarmupHMC leaves it out of both halves. The admission kernel is linear
-in the number of chains.
+mixing; WarmupHMC leaves it out of both halves. One pass of the admission
+kernel over a fit's chains is linear in their number, and the step-size
+verdict takes as many passes as the fit has chains.
 An emitted JAX module has the same loop as `run_quorum(states, min_completed,
 thresholds)`, one `jax.lax.while_loop` over `jax.vmap` rounds;
 `quorum_thresholds` in `python/rkm_state.py` builds the thresholds. Under

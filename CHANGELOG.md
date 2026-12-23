@@ -138,6 +138,19 @@ an HSGP cell on its floor, and in every fit the set of chains that is kept.
     its siblings by `stuck_stepsize_ratio * warmup_stepsize_margin` (100). The
     fit no longer waits for it: `run_fits` gives its lane to the next chain.
   - A chain left out for its score still counts as a step-size reference.
+  - **A chain that was just left out for its step size is no reference of the
+    others.** Chains that come up for a step-size verdict in the same pass are
+    judged together, and then again without the ones just left out, until
+    nobody more is left out. In 0.1.91 they were all judged against the same
+    siblings, so two collapsed chains that ended in one pass could shield a
+    third: with step sizes of 1e-6, 0.06, 1, 1 and 1e-6 the 0.06 chain was
+    kept, against a median of 0.5, and is now left out against a median of 1.
+    The verdict does not depend on the order of the chains. It is WarmupHMC's
+    when its slots come in ascending order of the step size that is judged.
+    WarmupHMC judges in the order of its slots and can keep such a chain when
+    its slot comes first. A running chain whose window steps collapsed while
+    its own step size did not still counts as a sibling in the pass that
+    leaves it out; there the two can differ.
   - A chain that still runs can be the reference of a score once it has an
     error. WarmupHMC compares finished chains only; `running_reference=false`
     does the same.

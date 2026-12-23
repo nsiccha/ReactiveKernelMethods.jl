@@ -352,6 +352,8 @@ end
 # 3. A waiting chain is compared with the median step size of its siblings,
 #    without the chains step 2 left out (`_judge_stepsize!`). It waits only
 #    while it has no sibling to compare with and one can still finish.
+#    Steps 2 and 3 each repeat until nobody more is left out: a chain that
+#    was just left out is no sibling of the others.
 # 4. Every chain that passed, and every chain left out for its score, is
 #    judged on its score again (`_judge_masses!`, `_low_mass`). The reference
 #    is the highest score that has an error. Against it a chain with an error
@@ -362,13 +364,19 @@ end
 #    highest score is recorded. So a chain left out for its score can come
 #    back, and an admitted one can be left out, until the fit settles.
 #
-# Steps 2 and 3 each judge all their chains against the same siblings, the
-# eligible ones when the step begins. WarmupHMC judges its chains one after
-# the other in the order of its slots, and a chain it has just left out is no
-# reference of the next. So its verdict can depend on that order and this one
-# cannot. With a collapsed and a healthy finisher and no other chain that
-# keeps draws, the healthy one is admitted here; WarmupHMC admits it when its
-# slot comes first and lets it wait for another reference when it comes second.
+# WarmupHMC judges its chains one after the other in the order of its slots,
+# and a chain it has just left out is no sibling of the next. Many chains can
+# end in one pass here, so steps 2 and 3 each judge their chains together and
+# then again without the ones just left out, until a pass leaves nobody out:
+# at most as many passes as chains. The verdict does not depend on the order
+# of the chains. It is WarmupHMC's when its slots come in ascending order of
+# the step size that is judged, the larger of the two window steps in step 2,
+# as long as no running chain's own step size lies above that
+# (`test/quorum.jl` compares). In another order WarmupHMC can keep a chain that
+# this verdict leaves out: one it judged while a collapsed sibling, not yet
+# left out, still pulled the median down. With step sizes of 1e-6, 0.06, 1, 1
+# and 1e-6 both leave the 0.06 chain out, against a median of 1; WarmupHMC
+# admits it when its slot comes first, against a median of 0.5.
 #
 # With `running_reference` a chain that still runs, or that waits for a
 # step-size reference, can be the reference of step 4 once it has an error;
@@ -406,17 +414,22 @@ end
             end
         end
     end
-    # 2. Chains whose step size collapsed while they run.
-    references = _step_references(summary, status)
-    medians = _sibling_medians(references[2], references[1])
+    # 2. Chains whose step size collapsed while they run. A pass judges them
+    # against the same medians; the next takes the medians without the chains
+    # this one left out. Each pass that changes anything leaves a chain out,
+    # so `n` passes reach the end.
     if isfinite(warming_ratio)
-        for i in 1:n
-            if (status[i] == 0) & (summary[i, 1] < 4)
-                reference = medians[i]
-                if !isnan(summary[i, 8]) & !isnan(summary[i, 9]) & !isnan(reference)
-                    if max(summary[i, 8], summary[i, 9]) < reference / warming_ratio
-                        status[i] = convert(T, 4)
-                        result[i, 2] = reference
+        for warming_pass in 1:n
+            warming_references = _step_references(summary, status)
+            warming_medians = _sibling_medians(warming_references[2], warming_references[1])
+            for i in 1:n
+                if (status[i] == 0) & (summary[i, 1] < 4)
+                    reference = warming_medians[i]
+                    if !isnan(summary[i, 8]) & !isnan(summary[i, 9]) & !isnan(reference)
+                        if max(summary[i, 8], summary[i, 9]) < reference / warming_ratio
+                            status[i] = convert(T, 4)
+                            result[i, 2] = reference
+                        end
                     end
                 end
             end
@@ -429,7 +442,26 @@ end
             end
         end
     end
-    # 3. Step sizes of the chains that wait, against the siblings still eligible.
+    # 3. Step sizes of the chains that wait, against the siblings still
+    # eligible, in passes as in step 2. Whoever no pass left out is admitted,
+    # or waits for a sibling to compare with.
+    if isfinite(ratio)
+        for waiting_pass in 1:n
+            waiting_references = _step_references(summary, status)
+            waiting_medians = _sibling_medians(waiting_references[2], waiting_references[1])
+            for i in 1:n
+                if status[i] == 1
+                    reference = waiting_medians[i]
+                    if !isnan(reference)
+                        if summary[i, 2] < reference / ratio
+                            status[i] = convert(T, 4)
+                            result[i, 2] = reference
+                        end
+                    end
+                end
+            end
+        end
+    end
     references = _step_references(summary, status)
     medians = _sibling_medians(references[2], references[1])
     running = 0
@@ -447,12 +479,9 @@ end
                     waiting = !settle & (running > 0)
                 else
                     result[i, 2] = reference
-                    if summary[i, 2] < reference / ratio
-                        status[i] = convert(T, 4)
-                    end
                 end
             end
-            if (status[i] == 1) & !waiting
+            if !waiting
                 status[i] = convert(T, 2)
             end
         end
