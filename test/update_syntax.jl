@@ -4,7 +4,7 @@ using Test, ReactiveKernelMethods, LinearAlgebra
 import ReactiveKernels
 
 module UpdateSyntax
-using ReactiveKernelMethods: @kernel, shifted_sums, diagonal_scale, position_scale
+using ReactiveKernelMethods: @kernel, shifted_sums, diagonal_scale, position_scale, _joined_state
 using ReactiveKernels: @traceable
 using LinearAlgebra
 
@@ -617,6 +617,41 @@ end
         center = stats.a.mu
     end
 end
+# Three states that are one text: the driver calls the counter's update by
+# name, and the counter calls an update that it takes as an input.
+@kernel counter(x; observe! = nothing) = begin
+    bump!() = begin
+        n += 1
+        sum += x
+        observe!(n)
+    end
+end
+@kernel driver(x, rounds) = begin
+    go!() = begin
+        for _ in 1:rounds
+            bump!()
+        end
+        done += 1
+    end
+end
+@kernel last_seen() = begin
+    observe!(index) = begin
+        last = index
+    end
+end
+const counting = _joined_state(counter, driver)
+# Joined with a state that defines the update, the counter calls that one.
+const counting_seen = _joined_state(counter, driver, last_seen)
+@kernel counted(x, last; rounds) = begin
+    count = counting(x; rounds, observe! = see!)
+    see!(index) = begin
+        last = 10 * index
+    end
+    run!() = begin
+        go!(count)
+        mean = count.sum / count.n
+    end
+end
 @kernel unobserved(x, n; step) = begin
     path = choosy_walk(x, n; step)
     run!() = begin
@@ -1102,6 +1137,12 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         "member_bank" => (owned(S.holds_bank, :run!, bank, (:root, :held_root_moment)), Tuple(P.tree(xs, q)), 0),
         "member_record_carried" => (owned(S.summarized, :take!, (; x=3.0, stats_a=(; n=1.0, mu=1.0, var=0.5)),
             (:stats_a, :spread, :center)), ((; n=2.0, mu=2.0, var=2.25), 1.5, 2.0), 0),
+        "member_joined" => (owned(S.counted, :run!, (; x=1.5, last=0, rounds=3, count_n=0, count_sum=0.0, count_done=0),
+            (:count_n, :count_sum, :count_done, :last, :mean)), (3, 4.5, 1, 30, 1.5), 0),
+        "joined_alone" => (owned(S.counting, :go!, (; x=1.5, rounds=3, n=0, sum=0.0, done=0), (:n, :sum, :done)),
+            (3, 4.5, 1), 0),
+        "joined_observed_inside" => (owned(S.counting_seen, :go!, (; x=1.5, rounds=3, n=0, sum=0.0, done=0, last=0),
+            (:n, :last)), (3, 3), 0),
         "stored_row" => (stored(:keep!, ring, (:rows, :slot)), (with_row(2, x), 3), 0),
         "stored_row_skipped" => (stored(:keep!, (; ring..., picked=false), (:rows, :slot)), (rows, 2), 0),
         "stored_row_read_first" => (stored(:add!, ring, (:rows,)), (with_row(2, [13.0, 24.0]),), 0),
@@ -1146,6 +1187,8 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         bindings, hints, outputs=(:q,))
     @test_throws "the bank rows is declared twice, with depth and with heights entries" owned(S.banked, :declared_twice!, bank, (:v,))
     @test_throws "give the entry a name first, as in `entry = rows[i]`" owned(S.banked, :whole_inside!, bank, (:v,))
+    @test_throws "two of the joined states have an update `bump!`; give one of the two another name" ReactiveKernelMethods._joined_state(
+        S.counter, S.counter)
     @test_throws r"a_b and a would both hold a value as `a_b_c`" compile_state_transition(S.shares_slot, :go!,
         (; x=1.0, a_b_c=0.0); outputs=(:a_b_c,))
     @test_throws "give the entry a name first" ReactiveKernelMethods._kr_expr(:(2 .* draws[k].position), :env, S)

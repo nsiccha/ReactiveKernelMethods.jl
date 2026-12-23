@@ -22,6 +22,45 @@ struct _KernelState{F,M}
     fields::Tuple             # the names its equations and methods assign, besides the inputs
 end
 
+# Several states that are one text, as one state: the inputs, the equations,
+# the fields and the updates of all of them. They call each other's updates by
+# name and share every field, as they do when they are compiled together, and
+# the result is held and compiled like any state. An update that one of them
+# takes as an input and another defines is that update.
+function _joined_state(states::_KernelState...)
+    isempty(states) && throw(ArgumentError("no state to join"))
+    methods = (;)
+    for state in states
+        added = getfield(state, :methods)
+        both = intersect(_julia_names(fieldnames(typeof(methods))), _julia_names(fieldnames(typeof(added))))
+        isempty(both) || throw(ArgumentError(
+            "two of the joined states have an update `$(first(both))`; give one of the two another name"))
+        methods = merge(methods, added)
+    end
+    inputs = Symbol[]
+    for state in states, n in _julia_names(state.inputs)
+        n in inputs || isdefined(methods, n) || push!(inputs, n)
+    end
+    defaults = (;)
+    for state in states
+        defaults = merge(defaults, state.defaults)
+    end
+    defaults = Base.structdiff(defaults, methods)
+    unpacked, fields = Symbol[], Symbol[]
+    for state in states
+        union!(unpacked, _julia_names(state.unpacked))
+        union!(fields, _julia_names(state.fields))
+    end
+    equations = scope -> begin
+        result = Sequence()
+        for state in states
+            result = getfield(state, :equations)(scope)
+        end
+        result
+    end
+    _KernelState(Tuple(inputs), equations, methods, defaults, Tuple(unpacked), Tuple(setdiff(fields, inputs)))
+end
+
 # A state inside another one (`da = dual_averaging(...)` in the state's
 # equations). `record` names the slot or record behind each of its inputs and
 # fields; `scope` resolves them while its equations and updates are built.
