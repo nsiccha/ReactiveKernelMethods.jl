@@ -183,6 +183,43 @@ Every derivative in the three files is first order.
 3. **The model is a target.** Its densities enter the method as bindings that
    supply value and gradient, as the target of HMC does. The reverse
    derivative of need A uses that gradient.
+
+   The model is four names, bound when the method is built (ReactiveKernelMethods,
+   23 December, on ReactiveKernels' answer of 03:08). No derivative kernel is
+   built through them:
+
+   ```julia
+   density, slope = station_logdensity_slope(joint, owner)  # one station's log density, its slope in the joint point
+   density, slope = global_logdensity_slope(joint)          # the same for the globals
+   values = model_values(joint)                             # the constrained values that centering reads
+   slope = model_values_slope(joint, weights)               # the slope in the joint point of sum(weights .* values)
+   ```
+
+   Today the host supplies them: in JAX from the model's module
+   (`jax.value_and_grad` of `unit_log_density`, `jax.vjp` of the values). When
+   ReactiveKernelsPPL gives the model as kernels (its todo `1veesuq`), the first
+   two are derivative kernels of those kernels and the text does not change.
+
+   A term around the model writes the chain rule out in three steps. The
+   station term is the case:
+
+   ```julia
+   # 1. What the text does before the model: the point the model is asked at,
+   #    and what the text adds to the model's density.
+   (; joint, added) = station_point(globals, point, station, logits, values)
+   # 2. The model.
+   density, direction = station_logdensity_slope(joint, owner)
+   # 3. The chain rule. `station_pull` is dot(joint, direction) + added as one
+   #    kernel, with `direction` held fixed; its slope in the inputs is
+   #    (∂joint/∂x)' direction + ∂added/∂x.
+   pulled, slope = station_pull_slope(globals, point, station, logits, values, direction)
+   value = density + added
+   through_values = model_values_slope(base, slope.values)   # the globals also move the values
+   ```
+
+   Where the text only writes entries of the joint point (the global term,
+   the mapped values of a field), step 3 is a read of `direction` at those
+   entries.
 4. **A pure map is a comprehension** over the slices of an axis. It makes new
    values, so its cells are independent by construction.
 
@@ -361,7 +398,8 @@ Every derivative in the three files is first order.
     same for the whole build is called by its name, and the name is bound
     when the method is built: BRM's kernels, the model's densities, the
     pieces that another piece calls. A derivative is built from a kernel in
-    which these names are filled in. Something that differs between the
+    which these names are filled in; the four names of the model are the
+    exception (design point 3). Something that differs between the
     parts of a list fixed at build, such as a field's authored map, is held
     by its part and passed as an argument from the loop over the list. A
     derivative takes numbers and tables, and whoever calls it passes them:
