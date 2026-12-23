@@ -244,6 +244,10 @@ end
     # After one point a row's mean log Jacobian is its log step, and row
     # (c - 1) n + j is state j seen from candidate c.
     @test one_point[:, 7] ≈ vec([(1 - c) * log_scale[p+j] for j in 1:n, c in candidates])
+    # And its mean position is the state's residual over that step.
+    @test one_point[:, 2] ≈ vec([((1 - proposal[p+n+j]) * location[p+j] +
+        exp(log_scale[p+j]) * points[1].model[level.effect[j]]) / exp((1 - c) * log_scale[p+j])
+        for j in 1:n, c in candidates])
     native = update(one_point, points[2])
     @test all(isfinite, native)
     @test all(>(0), native[:, 4])
