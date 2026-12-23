@@ -1,0 +1,82 @@
+# The test files in groups that each run in one process (test/groups.jl), so
+# that a hosted runner takes one group per job; .github/workflows/test.yml
+# reads the names from here. A group holds files of similar total length and
+# depends on no other group.
+#
+# - A file that test/runtests.jl includes and no group names runs in the group
+#   `rest`, so a new test file is never left out.
+# - A file under [local] runs in no group: it needs something a hosted runner
+#   does not have. Each entry gives the reason.
+# - A group may also name a test file that stands outside test/runtests.jl; it
+#   runs after the group's files of the runner, in the order written here.
+# - [skipped] declares the `@test_skip`s of a file. A file that skips more
+#   fails its group: its test sets skip themselves when a tool they call is
+#   missing (the JAX Python, for one), and that must not read as a pass.
+#
+# The seconds are those of one process that ran every file in the order of
+# test/runtests.jl (23 December 2026, Julia 1.10.12, one thread, JAX parts on,
+# on a busy machine), so a file that starts a group pays here for compilation
+# that an earlier file paid for there.
+
+[groups]
+
+# 562 s
+core = [
+    "state.jl", "program.jl", "julia.jl", "julia_data.jl", "wide_records.jl",
+    "builder_specializations.jl", "dense_arithmetic.jl", "resolved_program.jl",
+    "program_text.jl", "program_check.jl", "resolved_entry.jl", "resolve_method.jl",
+    "runtime_cache.jl", "resolver_methods.jl", "centering.jl", "quorum.jl",
+    "streaming.jl", "streaming_host_isolated.jl", "reader.jl", "fixed.jl",
+    "fixed_dense.jl", "resolved_jax.jl", "jax_names.jl", "mapped_kernel.jl",
+    "jax_checks.jl",
+]
+
+# 475 s
+warmup = ["warmuphmc.jl", "warmuphmc_inputs.jl", "warmuphmc_rules.jl"]
+
+# 586 s
+authoring = [
+    "sampler_authoring.jl", "update_syntax.jl", "bound_call_arguments.jl",
+    "jax_static_sizes.jl", "jax_mixed_ranges.jl", "jax_prepared_metadata.jl",
+]
+
+# 831 s
+samplers = [
+    "kernel_methods.jl", "factorizations.jl", "standard_mh_hmc.jl",
+    "replica_exchange.jl", "standard_rmhmc.jl", "sampler_entry.jl", "random_draws.jl",
+]
+
+# 443 s
+programs = ["prepared_storage.jl", "bank_sharing.jl", "sampler_programs.jl", "resolved_kernel.jl"]
+
+# 889 s
+nuts = ["reactive_nuts.jl", "nuts_reference.jl", "nuts_cpp.jl", "nuts_advance.jl"]
+
+# 1080 s (573 s the day before, on a quieter machine)
+nuts-segment = ["nuts_segment.jl"]
+
+# 735 s
+claims = [
+    "wasm_sources.jl", "diagnostics.jl", "claims_guards.jl", "claims_samplers.jl",
+    "sampler_forms.jl", "direct_jax.jl",
+]
+
+# 978 s, in a process of its own. Outside test/runtests.jl.
+brm = ["brm_centering.jl"]
+
+# python_imports.jl (17 s) is in test/runtests.jl behind RKM_PYTHON_TESTS; the
+# other two stand outside it.
+brm-export = ["python_imports.jl", "brm_export.jl", "panel_export.jl"]
+
+# What a CPU run skips: the test sets behind RKM_ENZYME_PLUGIN (Enzyme built
+# for clang), RKM_ISYSTEM (wasm32) and RKM_GPU_TESTS.
+[skipped]
+"nuts_cpp.jl" = 2
+"nuts_segment.jl" = 2
+"diagnostics.jl" = 2
+"sampler_forms.jl" = 1
+
+[local]
+"brm_svi_iteration.jl" = "the GPU process (RKM_GPU_TESTS): 21 minutes on the card"
+"brm_gpu_svi.jl" = "the GPU process (RKM_GPU_TESTS): a CUDA build of JAX"
+"brm_gpu_fixed_hyper.jl" = "the GPU process (RKM_GPU_TESTS): a CUDA build of JAX"
