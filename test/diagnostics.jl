@@ -241,8 +241,10 @@ end
     @test effective_sample_size([1.0, -2.0, 1.0, -1.0, 2.0, -1.0], 1, 6) ≈ most(6) rtol = 1e-12
     # One chain of eight draws that alternate. The autocorrelation at lag t is (-1)^t (8 - t) / 8, so each of the
     # four pairs is 1/8 and they sum to 1/2: tau = 0 up to its rounding, and without the bound the result is an
-    # infinity or a very large number of either sign. The autocorrelations of any series sum to -1/2 over all its
-    # lags, so tau is 0 whenever no pair ends the sum.
+    # infinity or a very large number of either sign. The autocorrelations of one chain sum to -1/2 over all its
+    # lags, so for one chain of an even number of draws tau is 0 when no pair ends the sum and none is lowered to
+    # an earlier one. An odd number of draws leaves the last lag in no pair, and with several chains the variance
+    # estimator is not a chain's own, as the next series shows.
     alternating = [isodd(i) ? 1.0 : -1.0 for i in 1:8]
     @test effective_sample_size(alternating, 1, 8) ≈ most(8) rtol = 1e-12
     # Two such chains. The variance within a chain is 8/7 and the variance estimator is 1, so every
