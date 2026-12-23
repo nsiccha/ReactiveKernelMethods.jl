@@ -23,7 +23,8 @@
 # station's density with its slope in the joint point, and `model_values(joint)`
 # the values that a centering reads. No derivative is built through them.
 # `_station_centering` with its methods `centering_frame` and `recentered`
-# belongs to `svi_centering.jl`.
+# belongs to `svi_centering.jl`, and `_stations` with its method `station_term`
+# to `svi_station_terms.jl`.
 
 # The row of channel c of a pattern, from the correlation of its points and the
 # factor of the channel correlation: its weights on the parents and, last, its
@@ -374,17 +375,17 @@ end
 # them, to `neighbour`, and their gradient to the station's point and control
 # logits. An inactive visit pads the list.
 #
-# `station_density_slope` is the term of a station of src/svi_station_terms.jl
-# at the mapped values: its value, and its slope in the point, the globals, the
-# logits and the mapped values. It takes its inputs by position, `sections` and
-# `mapped` last. A neighbour's density is the model's at the joint point of the
-# step with the mapped values, and the model supplies its slope in that point.
-@kernel station_sweep_term!(sweeps; bucket, joint, visits, globals, point, station, logits) = begin
+# `target` is the state of the bucket's stations, `_stations`. Its method
+# `station_term` is the term of a station at the mapped values: its value, and
+# its slope in the point, the globals, the logits and the mapped values. A
+# neighbour's density is the model's at the joint point of the step with the
+# mapped values, and the model supplies its slope in that point.
+@kernel station_sweep_term!(sweeps; bucket, target, joint, visits, globals, point, station, logits) = begin
     focus = bucket.owners[station]
     sections = map(sweep -> sweep.section, sweeps)
     at_point = map(sweep -> field_values(sweep; focus, point), sweeps)
     mapped = map(at -> at.y, at_point)
-    value, slope = station_density_slope(globals, point, station, logits, sections, mapped)
+    value, slope = station_term(target, globals, point, station, logits; sections, mapped)
     gradient = (; globals=slope.globals, point=slope.point, logits=slope.logits)
     for (sweep, at, y_gradient) in zip(sweeps, at_point, slope.mapped)
         if sweep.field.authored
