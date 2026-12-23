@@ -21,7 +21,7 @@
 # factors of an iterate cost J² of them, 2 (i - 1) for the vector B s of factor i and one for sᵀB s, and its mean
 # 2 J more. Nothing needs a matrix of the size of Σ, and few coordinates are no special case.
 
-@kernel _pathfinder(rng, ndraws_elbo, draws, log_ratios) = begin
+@kernel _pathfinder(rng, n_draws_elbo, draws, log_ratios) = begin
     # N(μ, C Cᵀ) at the iterate θ. Factor i needs B s for the product of the factors before it,
     # B = Fᵢ₋₁⁻ᵀ ⋯ F₁⁻ᵀ diag(α)⁻¹ F₁⁻¹ ⋯ Fᵢ₋₁⁻¹. The mean is μ = θ + C Cᵀ g: Fᵀ = I + v sᵀ from the newest factor
     # to the oldest, then diag(α), then F from the oldest to the newest. Where the path takes the same first
@@ -76,14 +76,14 @@
         log_gaussian = -dot(normal, normal) / 2 - log_volume - length(position) * 0.9189385332046727
     end
 
-    # The ELBO of the Gaussian: the mean of ℓ(φ) - log N(φ) over `ndraws_elbo` draws, and -∞ where that is not
+    # The ELBO of the Gaussian: the mean of ℓ(φ) - log N(φ) over `n_draws_elbo` draws, and -∞ where that is not
     # finite. Only the value of ℓ is read; the gradient that the model's call computes with it is dropped.
     elbo!() = begin
         elbo = zero(logdensity)
-        for _ in 1:ndraws_elbo
+        for _ in 1:n_draws_elbo
             draw!()
             value, _ = target(sample, control)
-            elbo += (value - log_gaussian) / ndraws_elbo
+            elbo += (value - log_gaussian) / n_draws_elbo
         end
         elbo = ifelse(isfinite(elbo), elbo, oftype(elbo, -Inf))
     end
@@ -185,21 +185,23 @@ end
 end
 
 """
-    pathfinder_method(value_and_gradient; position, rng, control = (), ndraws = 100, ndraws_elbo = 5,
+    pathfinder_method(; value_and_gradient, position, rng, control = (), n_draws = 100, n_draws_elbo = 5,
                       history_length = 6, max_iterations = 1000, first_inverse_hessian = :diagonal,
                       scalar_path = true, first_step = 1, sufficient_increase = 1e-4, curvature = 0.9,
                       max_trials = 64, gradient_tolerance = sqrt(eps), relative_tolerance = 100eps,
                       init_radius = nothing, max_tries = 100)
 
 One path of Pathfinder (Zhang, Carpenter, Gelman and Vehtari 2022, Algorithm 1) as a `SamplerTransition`: one text
-for `run!`, `prepare_julia`, `jax_source` and `cpp_source`. `value_and_gradient(position, control)` returns the log
-density and its gradient, and `rng = random_stream(key)` is the stream of every draw.
+that `run!` interprets, `prepare_julia` compiles, `jax_source` emits as a JAX module and `cpp_source` with
+`cpp_header` as C++. `value_and_gradient(position, control)` returns the log density and its gradient, and
+`rng = random_stream(key)` is the stream of every draw. A call takes its stream as `rng = random_stream(key)` or
+one key from a Julia generator, `transition!(prepared, generator)`.
 
 The path is that of [`lbfgs_method`](@ref), with its settings and its start. At every iterate the stored pairs
 give a Gaussian: its covariance is the BFGS inverse Hessian approximation of the pairs on the first inverse
 Hessian that `first_inverse_hessian` names, and its mean is the quasi-Newton estimate of the maximum with that
-covariance. Its ELBO is the mean of `logdensity - log_gaussian` over `ndraws_elbo` draws.
-The method returns `ndraws` draws from the Gaussian with the largest ELBO, and resamples them by their importance
+covariance. Its ELBO is the mean of `logdensity - log_gaussian` over `n_draws_elbo` draws.
+The method returns `n_draws` draws from the Gaussian with the largest ELBO, and resamples them by their importance
 ([`importance_resampling_method`](@ref)).
 
 With `scalar_path = true` the path takes the scalar first inverse Hessian of standard L-BFGS whatever the
@@ -213,11 +215,12 @@ The results are
 - `resampled`, the columns of `draws` that importance resampling takes, in increasing order, with `log_weights`,
   `pareto_shape` and `effective_size` of the smoothed weights; `draws[:, resampled]` is the weighted sample, and
   one draw of it is a column chosen uniformly from `resampled`;
-- `elbo` of the best Gaussian, `best_iteration`, its `mean` and `spread`, the diagonal of the first inverse Hessian
-  there;
+- `elbo` of the best Gaussian, `best_iteration`, its `mean` and `spread`. `spread` is the diagonal of the first
+  inverse Hessian there, in the unit of a variance: the Gaussian's variances where no pair is stored, and with
+  pairs the diagonal that their rank-one factors act on;
 - `position`, `logdensity`, `converged`, `iterations` and `evaluations` of the path, as [`lbfgs_method`](@ref)
   gives them, with `finite` and `tries` after a start that was drawn; the Gaussians call the model
-  `iterations * ndraws_elbo + ndraws` times more, which `evaluations` does not count;
+  `iterations * n_draws_elbo + n_draws` times more, which `evaluations` does not count;
 - `rng`, the stream after the draws.
 
 `best_iteration` is 0 and `elbo` is `-Inf` when the path could not leave its first point; the draws are then from
@@ -225,12 +228,12 @@ the Gaussian with the mean `position .+ gradient` and the unit covariance.
 
 The covariance is held as its diagonal and one rank-one factor per stored pair, never as a matrix: a draw costs
 `history_length` dot products. An ELBO draw calls `value_and_gradient` and reads the value alone. The element type
-of `position` is `Float64`, that of the draws. `ndraws_elbo` and the settings of the path except `history_length`
-are inputs of the transition; `first_inverse_hessian` and `scalar_path` are fixed when the method is built. The
-number of draws is the size of its arrays `draws`, `log_ratios` and `resampled`, which the method is built for.
+of `position` is `Float64`, that of the draws. `n_draws_elbo` and the settings of the path except `history_length`
+are inputs of the transition; `first_inverse_hessian` and `scalar_path` are fixed when the method is built.
+`n_draws` is the size of its arrays `draws`, `log_ratios` and `resampled`, which the method is built for.
 """
-function pathfinder_method(value_and_gradient; position::AbstractVector{T}, rng, control=(), ndraws::Integer=100,
-        ndraws_elbo::Integer=5, history_length::Integer=6, max_iterations::Integer=1000,
+function pathfinder_method(; value_and_gradient, position::AbstractVector{T}, rng, control=(),
+        n_draws::Integer=100, n_draws_elbo::Integer=5, history_length::Integer=6, max_iterations::Integer=1000,
         first_inverse_hessian::Symbol=:diagonal, scalar_path::Bool=true, first_step=1, sufficient_increase=1e-4,
         curvature=0.9, max_trials::Integer=64, gradient_tolerance=sqrt(eps(T)), relative_tolerance=100eps(T),
         init_radius=nothing, max_tries::Integer=100) where {T<:Union{Float32,Float64}}
@@ -240,19 +243,21 @@ function pathfinder_method(value_and_gradient; position::AbstractVector{T}, rng,
     first_inverse_hessian in (:diagonal, :scalar) ||
         throw(ArgumentError("first_inverse_hessian is :diagonal or :scalar, not $(repr(first_inverse_hessian))"))
     _check_stream(T, rng, "Pathfinder")
-    ndraws >= 1 || throw(ArgumentError("ndraws must be at least one"))
-    ndraws_elbo >= 1 || throw(ArgumentError("ndraws_elbo must be at least one"))
+    n_draws >= 1 || throw(ArgumentError("n_draws must be at least one"))
+    n_draws_elbo >= 1 || throw(ArgumentError("n_draws_elbo must be at least one"))
     start, starts, drawn = _lbfgs_start(q, rng, init_radius, max_tries)
-    inputs = (; position=q, control, settings..., start..., rng, ndraws_elbo=Int(ndraws_elbo),
-        draws=zeros(T, length(q), ndraws), log_ratios=zeros(T, ndraws), resampled=zeros(Int, ndraws))
+    inputs = (; position=q, control, settings..., start..., rng, n_draws_elbo=Int(n_draws_elbo),
+        draws=zeros(T, length(q), n_draws), log_ratios=zeros(T, n_draws), resampled=zeros(Int, n_draws))
     outputs = (:draws, :log_ratios, :resampled, :log_weights, :pareto_shape, :effective_size, :elbo, :best_iteration,
         :mean, :spread, :position, :logdensity, :converged, :iterations, :evaluations)
-    compile_state_transition((_lbfgs_path, _pathfinder, _importance_resampling, starts...), :approximate!, inputs;
+    path = compile_state_transition((_lbfgs_path, _pathfinder, _importance_resampling, starts...), :approximate!,
+        inputs;
         bindings=(; target=_sampler_binding(:value_and_gradient, value_and_gradient),
             importance_weights=_importance_weights),
         constants=(; diagonal=first_inverse_hessian === :diagonal, scalar_path, drawn...),
-        hints=(; target=(zero(T), q), importance_weights=(zeros(T, ndraws), zero(T), zero(T))),
+        hints=(; target=(zero(T), q), importance_weights=(zeros(T, n_draws), zero(T), zero(T))),
         outputs=drawn.random_start ? (outputs..., :finite, :tries, :rng) : (outputs..., :rng))
+    draws_from(path, :rng)
 end
 
 """
@@ -260,7 +265,8 @@ end
 
 Importance resampling as a `SamplerTransition`. `log_ratios[m]` is the log of the target's density over the
 proposal's at draw `m`, up to a constant, and `rng = random_stream(key)` is the stream of the one uniform number
-that the resampling takes.
+that the resampling takes. A call takes its stream as `rng = random_stream(key)` or one key from a Julia
+generator, `transition!(prepared, generator)`.
 
 The results are `resampled`, `log_weights`, `pareto_shape`, `effective_size` and the stream `rng` after the draw.
 `log_weights`, with their Pareto shape, are those of [`psis_log_weights`](@ref), and `effective_size` is their
@@ -273,9 +279,10 @@ function importance_resampling_method(; log_ratios::AbstractVector{Float64}, rng
     isempty(log_ratios) && throw(ArgumentError("log_ratios needs at least one draw"))
     _check_stream(Float64, rng, "importance resampling")
     ratios = Vector{Float64}(log_ratios)
-    compile_state_transition((_importance_resampling,), :resample!,
+    again = compile_state_transition((_importance_resampling,), :resample!,
         (; log_ratios=ratios, rng, resampled=zeros(Int, length(ratios)));
         bindings=(; importance_weights=_importance_weights),
         hints=(; importance_weights=(zero(ratios), 0.0, 0.0)),
         outputs=(:resampled, :log_weights, :pareto_shape, :effective_size, :rng))
+    draws_from(again, :rng)
 end

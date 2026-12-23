@@ -207,7 +207,8 @@ end
 # A stream for the draws of a method, which are 64-bit numbers.
 function _check_stream(::Type{T}, rng, purpose) where T
     rng isa NamedTuple{(:key, :counter),Tuple{Int64,Int64}} ||
-        throw(ArgumentError("$purpose needs a stream, `rng = random_stream(key)`"))
+        throw(ArgumentError("$purpose needs a stream, `rng = random_stream(key)`; a Julia generator goes to " *
+            "`transition!(prepared, rng)`"))
     T === Float64 || throw(ArgumentError("a stream draws 64-bit numbers and the position is $T"))
     nothing
 end
@@ -224,13 +225,14 @@ end
 const _LBFGS_OUTPUTS = (:position, :logdensity, :gradient, :direction, :converged, :iterations, :evaluations)
 
 """
-    lbfgs_method(value_and_gradient; position, control = (), history_length = 6, max_iterations = 1000,
+    lbfgs_method(; value_and_gradient, position, control = (), history_length = 6, max_iterations = 1000,
                  first_inverse_hessian = :diagonal, first_step = 1, sufficient_increase = 1e-4, curvature = 0.9,
                  max_trials = 64, gradient_tolerance = sqrt(eps), relative_tolerance = 100eps,
                  rng = nothing, init_radius = nothing, max_tries = 100)
 
-The maximum of a log density by L-BFGS as a `SamplerTransition`: one text for `run!`, `prepare_julia`, `jax_source`
-and `cpp_source`. `value_and_gradient(position, control)` returns the log density and its gradient, as it does for
+The maximum of a log density by L-BFGS as a `SamplerTransition`: one text that `run!` interprets, `prepare_julia`
+compiles, `jax_source` emits as a JAX module and `cpp_source` with `cpp_header` as C++.
+`value_and_gradient(position, control)` returns the log density and its gradient, as it does for
 [`hamiltonian_monte_carlo`](@ref), and a JAX module takes its implementation with
 `module.bind(value_and_gradient = ...)`. `position` is the example and the default start. The settings are inputs
 of the transition, so a call can change them without a new build; `history_length` and `first_inverse_hessian`
@@ -259,15 +261,16 @@ estimate of the maximum from the last point.
 - **Start.** With `init_radius = r` and a stream `rng = random_stream(key)` the start is drawn uniformly from
   `[-r, r]` in every coordinate, again until value and gradient are finite and at most `max_tries` times
   ([`finite_start_method`](@ref)); the result then also holds `finite`, `tries` and the stream `rng` after the
-  draws. Without it the path starts at `position`.
+  draws. A call takes its stream as `rng = random_stream(key)` or one key from a Julia generator,
+  `transition!(prepared, generator)`. Without `init_radius` the path starts at `position`.
 
-    ascent = lbfgs_method(value_and_gradient; position)
+    ascent = lbfgs_method(; value_and_gradient, position)
     prepared = prepare_julia(ascent)
     best = transition!(prepared; position = start)
 
 The element type of `position` is `Float64` or `Float32`. A start that is drawn needs `Float64`.
 """
-function lbfgs_method(value_and_gradient; position::AbstractVector{T}, control=(), history_length::Integer=6,
+function lbfgs_method(; value_and_gradient, position::AbstractVector{T}, control=(), history_length::Integer=6,
         max_iterations::Integer=1000, first_inverse_hessian::Symbol=:diagonal, first_step=1,
         sufficient_increase=1e-4, curvature=0.9, max_trials::Integer=64, gradient_tolerance=sqrt(eps(T)),
         relative_tolerance=100eps(T), rng=nothing, init_radius=nothing,
@@ -280,31 +283,37 @@ function lbfgs_method(value_and_gradient; position::AbstractVector{T}, control=(
     isnothing(rng) || !isnothing(init_radius) ||
         throw(ArgumentError("`rng` is the stream of a start that is drawn; give `init_radius` with it"))
     start, starts, drawn = _lbfgs_start(q, rng, init_radius, max_tries)
-    compile_state_transition((_lbfgs_path, starts...), :maximize!, (; position=q, control, settings..., start...);
+    ascent = compile_state_transition((_lbfgs_path, starts...), :maximize!,
+        (; position=q, control, settings..., start...);
         bindings=(; target=_sampler_binding(:value_and_gradient, value_and_gradient)),
         constants=(; diagonal=first_inverse_hessian === :diagonal, scalar_path=false, drawn...),
         hints=(; target=(zero(T), q)),
         outputs=drawn.random_start ? (_LBFGS_OUTPUTS..., :finite, :tries, :rng) : _LBFGS_OUTPUTS)
+    # A path whose start is drawn takes its stream's key from a Julia generator at the call.
+    drawn.random_start ? draws_from(ascent, :rng) : ascent
 end
 
 """
-    finite_start_method(value_and_gradient; position, rng, control = (), init_radius = 2, max_tries = 100)
+    finite_start_method(; value_and_gradient, position, rng, control = (), init_radius = 2, max_tries = 100)
 
 A start for an optimizer or a sampler as a `SamplerTransition`: `position` drawn uniformly from
 `[-init_radius, init_radius]` in every coordinate, again until the log density and its gradient are finite there,
 and at most `max_tries` times. These are Stan's random initial values (Stan Reference Manual, "Initialization").
-`position` gives the number of coordinates, and `rng = random_stream(key)` is the stream of the draws.
+`position` gives the number of coordinates, and `rng = random_stream(key)` is the stream of the draws. A call
+takes its stream as `rng = random_stream(key)` or one key from a Julia generator,
+`transition!(prepared, generator)`.
 
 The results are `position`, `logdensity`, `gradient`, `finite`, `tries` and the stream `rng` after the draws.
 `finite` is false when no try gave finite values; `position` is then the last try.
 """
-function finite_start_method(value_and_gradient; position::AbstractVector{Float64}, rng, control=(), init_radius=2,
-        max_tries::Integer=100)
+function finite_start_method(; value_and_gradient, position::AbstractVector{Float64}, rng, control=(),
+        init_radius=2, max_tries::Integer=100)
     q = Vector{Float64}(position)
     isempty(q) && throw(ArgumentError("a position without coordinates has no start to draw"))
     isnothing(init_radius) && throw(ArgumentError("init_radius is a number, the half width of the start"))
     start, starts, _ = _lbfgs_start(q, rng, init_radius, max_tries)
-    compile_state_transition(starts, :finite_start!, (; position=q, control, start...);
+    drawn = compile_state_transition(starts, :finite_start!, (; position=q, control, start...);
         bindings=(; target=_sampler_binding(:value_and_gradient, value_and_gradient)),
         hints=(; target=(0.0, q)), outputs=(:position, :logdensity, :gradient, :finite, :tries, :rng))
+    draws_from(drawn, :rng)
 end

@@ -3,7 +3,7 @@ module TestLBFGSMethod
 # `lbfgs_method` and `finite_start_method` (`src/lbfgs.jl`). Every check is a closed form or a property of the
 # mathematics: what one pair of a spherical Gaussian gives, where doubling and bisection must stop, what the end
 # of a path means, and what a uniform start is. Nothing here compares digits with another implementation.
-using Test, LinearAlgebra, ReactiveKernelMethods
+using Test, LinearAlgebra, Random, ReactiveKernelMethods
 import ReactiveKernels
 using ReactiveKernels: @kernel
 
@@ -26,7 +26,7 @@ nowhere(x, control) = (NaN, fill(NaN, length(x)))
     # rule gives sᵀy / yᵀy = v, the diagonal rule gives v in every coordinate, and the BFGS update of v I by
     # that pair is v I. From the first iterate the quasi-Newton estimate is the maximum, in every coordinate.
     for rule in (:diagonal, :scalar)
-        ascent = lbfgs_method(gaussian; position=zeros(N), control=spherical(1.0, MODE), first_inverse_hessian=rule)
+        ascent = lbfgs(gaussian; position=zeros(N), control=spherical(1.0, MODE), first_inverse_hessian=rule)
         for run in ways(ascent), v in (0.25, 9.0)
             control = spherical(v, MODE)
             one = run((; position=START, control, max_iterations=1))
@@ -48,7 +48,7 @@ end
     # point of that axis and the two conditions are inequalities of one number. Without a pair the first trial
     # moves by `first_step`. A move by d leaves the slope (r - d) / r of the first one, and ℓ has risen by
     # d (2r - d) / 2.
-    ascent = lbfgs_method(gaussian; position=zeros(N), control=spherical(1.0, zeros(N)))
+    ascent = lbfgs(gaussian; position=zeros(N), control=spherical(1.0, zeros(N)))
     control = spherical(1.0, zeros(N))
     axis = [1.0, 0.0, 0.0, 0.0, 0.0]
     for run in ways(ascent)
@@ -81,7 +81,7 @@ end
     variances = [1.0, 100.0, 0.01, 4.0, 25.0]
     offset = [1000.0, -3.0, 0.5, 20.0, -7.0]
     control = model(Diagonal(1 ./ variances), offset)
-    ascent = lbfgs_method(gaussian; position=zeros(N), control)
+    ascent = lbfgs(gaussian; position=zeros(N), control)
     value, gradient = gaussian(zeros(N), control)
     for run in ways(ascent), first_step in (1e-8, 1.0, 1e8)
         one = run((; position=zeros(N), control, max_iterations=1, first_step))
@@ -99,7 +99,7 @@ end
     # The first trial moves by 10⁶, and the moves by 10⁶ / 2ᵏ end at or beyond the wall at 2 up to k = 18. The
     # twentieth trial moves by 10⁶ / 2¹⁹ = 1.907 and meets both conditions. Its pair gives H = I, and the second
     # search starts at the quasi-Newton step 1 whatever `first_step` is: one trial, which ends on the maximum.
-    behind = lbfgs_method(walled; position=zeros(N), control=spherical(1.0, zeros(N)))
+    behind = lbfgs(walled; position=zeros(N), control=spherical(1.0, zeros(N)))
     near_wall = spherical(1.0, [1.9, 0.0, 0.0, 0.0, 0.0])
     for run in ways(behind)
         first = run((; position=zeros(N), control=near_wall, first_step=1e6, max_iterations=1))
@@ -121,7 +121,7 @@ end
     control = model(P, m)
     tolerance = 1e-10
     for history_length in (2, 6, 20)
-        ascent = lbfgs_method(gaussian; position=zeros(n), control, history_length, max_iterations=2000,
+        ascent = lbfgs(gaussian; position=zeros(n), control, history_length, max_iterations=2000,
             gradient_tolerance=tolerance, relative_tolerance=0)
         for run in ways(ascent)
             out = run((; position=zeros(n)))
@@ -138,7 +138,7 @@ end
         end
     end
     # The interpreter and compiled Julia take the same path.
-    ascent = lbfgs_method(gaussian; position=zeros(n), control)
+    ascent = lbfgs(gaussian; position=zeros(n), control)
     interpreted, compiled = (run((; position=zeros(n), max_iterations=3)) for run in ways(ascent))
     @test interpreted.iterations == compiled.iterations == 3
     @test interpreted.evaluations == compiled.evaluations
@@ -147,7 +147,7 @@ end
 end
 
 @testset "a density that is no Gaussian, and single precision" begin
-    climb = lbfgs_method(rosenbrock; position=[-1.2, 1.0], max_iterations=500, gradient_tolerance=1e-9,
+    climb = lbfgs(rosenbrock; position=[-1.2, 1.0], max_iterations=500, gradient_tolerance=1e-9,
         relative_tolerance=0)
     for run in ways(climb)
         out = run((; position=[-1.2, 1.0]))
@@ -158,7 +158,7 @@ end
             per_iteration = (out.evaluations - 1) / out.iterations)
     end
     mode = Float32[1, 2, -3, 0.25, 0]
-    single = lbfgs_method(gaussian; position=zeros(Float32, N), control=spherical(2.0f0, mode))
+    single = lbfgs(gaussian; position=zeros(Float32, N), control=spherical(2.0f0, mode))
     for run in ways(single)
         out = run((; position=Float32.(START)))
         @test out.position isa Vector{Float32} && out.logdensity isa Float32
@@ -168,22 +168,22 @@ end
 end
 
 @testset "what the constructors refuse" begin
-    @test_throws "history_length must be at least one pair" lbfgs_method(gaussian; position=zeros(N), history_length=0)
-    @test_throws "0 < sufficient_increase < curvature < 1" lbfgs_method(gaussian; position=zeros(N), curvature=1e-5)
-    @test_throws "first_inverse_hessian is :diagonal or :scalar" lbfgs_method(gaussian; position=zeros(N),
+    @test_throws "history_length must be at least one pair" lbfgs(gaussian; position=zeros(N), history_length=0)
+    @test_throws "0 < sufficient_increase < curvature < 1" lbfgs(gaussian; position=zeros(N), curvature=1e-5)
+    @test_throws "first_inverse_hessian is :diagonal or :scalar" lbfgs(gaussian; position=zeros(N),
         first_inverse_hessian=:dense)
-    @test_throws "give `init_radius` with it" lbfgs_method(gaussian; position=zeros(N), rng=random_stream(1))
-    @test_throws "needs a stream" lbfgs_method(gaussian; position=zeros(N), init_radius=2)
-    @test_throws "a stream draws 64-bit numbers" lbfgs_method(gaussian; position=zeros(Float32, N), init_radius=2,
+    @test_throws "give `init_radius` with it" lbfgs(gaussian; position=zeros(N), rng=random_stream(1))
+    @test_throws "needs a stream" lbfgs(gaussian; position=zeros(N), init_radius=2)
+    @test_throws "a stream draws 64-bit numbers" lbfgs(gaussian; position=zeros(Float32, N), init_radius=2,
         rng=random_stream(1))
-    @test_throws "no maximum to find" lbfgs_method(gaussian; position=Float64[])
-    @test_throws "needs a stream" finite_start_method(everywhere; position=zeros(N), rng=nothing)
+    @test_throws "no maximum to find" lbfgs(gaussian; position=Float64[])
+    @test_throws "needs a stream" finite_start(everywhere; position=zeros(N), rng=nothing)
 end
 
 @testset "a uniform start, drawn again until the density is finite" begin
     radius = 2.0
     uniform(key, counter) = radius .* (2 .* ReactiveKernels.random_uniforms(key, counter, N) .- 1)
-    start = finite_start_method(beyond_one; position=zeros(N), rng=random_stream(0), init_radius=radius)
+    start = finite_start(beyond_one; position=zeros(N), rng=random_stream(0), init_radius=radius)
     all_tries = Int[]
     for (way, run) in enumerate(ways(start)), seed in 1:(way == 1 ? 20 : 400)
         out = run((; rng=random_stream(seed)))
@@ -199,8 +199,8 @@ end
     # A try succeeds with the probability 1/4, so the number of tries has the mean 4 and the variance 12.
     @test abs(sum(all_tries) / length(all_tries) - 4) < 5 * sqrt(12 / length(all_tries))
 
-    never = finite_start_method(nowhere; position=zeros(N), rng=random_stream(0), max_tries=7)
-    always = finite_start_method(everywhere; position=zeros(N), rng=random_stream(0), init_radius=3)
+    never = finite_start(nowhere; position=zeros(N), rng=random_stream(0), max_tries=7)
+    always = finite_start(everywhere; position=zeros(N), rng=random_stream(0), init_radius=3)
     for run in ways(never)
         out = run((; rng=random_stream(11)))
         @test !out.finite && out.tries == 7 && out.rng.counter == 7 * N
@@ -218,11 +218,16 @@ end
     @test all(abs.(values) .<= 3)
     @test abs(sum(values) / n) < 5 * sqrt(3 / n)
     @test abs(sum(abs2, values) / n - 3) < 5 * sqrt(0.8 * 9 / n)
+    # A Julia generator at the call gives the start one key, and a stream that begins at draw 0.
+    generator, reference = Xoshiro(11), Xoshiro(11)
+    given = run!(start, generator)
+    @test given.rng == random_stream(rand(reference, Int64), given.tries * N)
+    @test generator == reference
 end
 
 @testset "a path from a start that is drawn" begin
     control = spherical(4.0, MODE)
-    ascent = lbfgs_method(gaussian; position=zeros(N), control, rng=random_stream(0), init_radius=2)
+    ascent = lbfgs(gaussian; position=zeros(N), control, rng=random_stream(0), init_radius=2)
     for run in ways(ascent), seed in (3, 4)
         out = run((; rng=random_stream(seed)))
         @test out.finite && out.tries == 1 && out.rng == (; key=seed, counter=N)
@@ -230,23 +235,30 @@ end
         @test out.position ≈ MODE rtol = 1e-10
         @test out.evaluations >= 1 + out.iterations
     end
+    generator, reference = Xoshiro(12), Xoshiro(12)
+    given = run!(ascent, generator)
+    @test given.rng == random_stream(rand(reference, Int64), N) && given.converged
+    @test generator == reference
 end
 
-@testset "the JAX and the C++ form take the text as it is written" begin
+@testset "the forms of the two methods, and a compiled iteration that allocates nothing" begin
+    # The target is a kernel here, so each form holds it with the method.
     P = Matrix(correlated(3))
-    ascent = lbfgs_method(quadratic; position=ones(3), control=P)
-    @test check_program(ascent) === ascent
-    for run in ways(ascent)
+    ascent = lbfgs(quadratic; position=ones(3), control=P)
+    prepared = prepare_julia(ascent)
+    for run in ways(ascent, prepared)
         out = run((; position=ones(3), gradient_tolerance=1e-10, relative_tolerance=0.0))
         @test out.converged
         @test norm(out.position) <= opnorm(inv(P)) * norm(out.gradient) + 1e-12
     end
-    @test occursin("def transition", jax_source(ascent))
-    @test cpp_source(ascent; name=:lbfgs) isa String
-    start = finite_start_method(quadratic; position=ones(3), control=P, rng=random_stream(0))
-    @test check_program(start) === start
-    @test occursin("def transition", jax_source(start))
-    @test cpp_source(start; name=:finite_start) isa String
+    start = finite_start(quadratic; position=ones(3), control=P, rng=random_stream(0))
+    holds_forms(:lbfgs, ascent)
+    holds_forms(:finite_start, start)
+    # One iteration of the compiled path: the first point, a search, a pair and the two loops over it. A target
+    # that is a Julia function allocates what that function allocates.
+    allocated(prepared) = @allocated transition!(prepared; max_iterations=1)
+    allocated(prepared)
+    @test allocated(prepared) == 0
 end
 
 end

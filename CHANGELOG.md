@@ -14,27 +14,28 @@ this file. An entry that breaks something a dependant relies on says
 ### L-BFGS, a finite start, Pathfinder and importance resampling as methods
 
 Four methods, each one text of this package's `@kernel` and a
-`SamplerTransition` like the samplers. The model is the callable that
-`hamiltonian_monte_carlo` takes, `value_and_gradient(position, control)`.
+`SamplerTransition` like the samplers. The model is the keyword
+`value_and_gradient`, as for `reactive_nuts_method`, and it is called as
+`hamiltonian_monte_carlo` calls it, `value_and_gradient(position, control)`.
 None builds a matrix of the size of the model squared, and none asks the
 model for more than its value and gradient.
 
-- `lbfgs_method(value_and_gradient; position, ...)` finds the maximum of a log
-  density: the two-loop recursion over `history_length` stored pairs, a
+- `lbfgs_method(; value_and_gradient, position, ...)` finds the maximum of a
+  log density: the two-loop recursion over `history_length` stored pairs, a
   diagonal or a scalar first inverse Hessian (`first_inverse_hessian`), and a
   step length that meets the sufficient-increase and the curvature condition
   by doubling and bisection. A search starts at the quasi-Newton step itself;
   before the first pair it starts at the step that moves the position by the
   distance `first_step`. It returns `position`, `logdensity`, `gradient`,
   `direction`, `converged`, `iterations` and `evaluations`.
-- `finite_start_method(value_and_gradient; position, rng, init_radius = 2,
+- `finite_start_method(; value_and_gradient, position, rng, init_radius = 2,
   max_tries = 100)` draws a start uniformly from `[-init_radius, init_radius]`
   in every coordinate, again until value and gradient are finite. The two
   methods with a path take the same start with `init_radius` and `rng`.
-- `pathfinder_method(value_and_gradient; position, rng, ndraws = 100,
-  ndraws_elbo = 5, ...)` is one path of Pathfinder (Zhang, Carpenter, Gelman
+- `pathfinder_method(; value_and_gradient, position, rng, n_draws = 100,
+  n_draws_elbo = 5, ...)` is one path of Pathfinder (Zhang, Carpenter, Gelman
   and Vehtari 2022): a Gaussian at every iterate of the L-BFGS path, its ELBO
-  from `ndraws_elbo` draws, and `ndraws` draws from the Gaussian of the best
+  from `n_draws_elbo` draws, and `n_draws` draws from the Gaussian of the best
   iterate with their log ratios, smoothed weights and resampled columns. The
   covariance is held as a diagonal and one rank-one factor per stored pair.
   By default the path takes the scalar first inverse Hessian and the Gaussians
@@ -44,12 +45,28 @@ model for more than its value and gradient.
   `psis_log_weights`, their Pareto shape, `kish_effective_size`, and the draws
   that systematic resampling with one uniform number takes.
 
-The settings carry the names of the bundle's Pathfinder start where it has
-them: `history_length`, `ndraws_elbo`, `init_radius`. The draws of a method
-come from a stream, `rng = random_stream(key)`, and need a `Float64` position;
-`lbfgs_method` without a drawn start also takes `Float32`.
-`test/lbfgs_method.jl` and `test/pathfinder_method.jl` hold the methods to
-closed forms on the interpreter and as compiled Julia.
+A count is spelled as the package spells it, `n_draws` and `n_draws_elbo`
+(the bundle's Pathfinder start writes `ndraws_elbo`); `history_length` and
+`init_radius` are the bundle's names. A keyword that is an input of a call has
+the input's name. The draws of a method come from a stream,
+`rng = random_stream(key)`, and need a `Float64` position; a call takes its
+stream by that keyword or one key from a Julia generator,
+`transition!(prepared, generator)`. `lbfgs_method` without a drawn start also
+takes `Float32`.
+
+`test/lbfgs_method.jl` and `test/pathfinder_method.jl` (group `optimization`
+of `test/groups.toml`) hold properties and closed forms, and no agreement with
+another implementation: what one pair of a spherical Gaussian gives; where
+doubling and bisection stop, with the number of calls; what the end of a path
+promises; a Gaussian that is the target, with its ELBO the log of the
+integral; the integral, the mean and the covariance from the ratios of the
+draws; what systematic resampling takes; a uniform start. Each holds on the
+interpreter and as compiled Julia. The files also hold that a compiled call
+on a target written as a kernel allocates nothing; that the static schedule,
+the JAX front end and the C++ front end take each method as it is written;
+and, where `RK_JAX_PYTHON` names a Python with JAX, that the JAX modules of
+`lbfgs_method` and `pathfinder_method` return for one call what Julia
+returns. No test compiles the C++ source.
 
 ### An entry among the methods of several states
 

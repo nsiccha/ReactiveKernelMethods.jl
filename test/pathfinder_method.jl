@@ -20,8 +20,8 @@ const ELBO_DRAWS = 5
 const BUILT = Ref{Any}(nothing)
 function path_ways()
     if isnothing(BUILT[])
-        BUILT[] = ways(pathfinder_method(gaussian; position=zeros(N), control=spherical(1.0, MODE),
-            rng=random_stream(0), ndraws=DRAWS, ndraws_elbo=ELBO_DRAWS))
+        BUILT[] = ways(pathfinder(gaussian; position=zeros(N), control=spherical(1.0, MODE),
+            rng=random_stream(0), n_draws=DRAWS, n_draws_elbo=ELBO_DRAWS))
     end
     BUILT[]
 end
@@ -89,7 +89,7 @@ end
     log_integral = (N * log(2π) - logdet(P)) / 2
     elbo_draws = 25
     for (way, run) in enumerate(path_ways())
-        out = run((; position=START, control, rng=random_stream(10 + way), ndraws_elbo=elbo_draws,
+        out = run((; position=START, control, rng=random_stream(10 + way), n_draws_elbo=elbo_draws,
             gradient_tolerance=1e-10, relative_tolerance=0.0))
         @test out.converged && out.best_iteration >= 1
         ratios = out.log_ratios
@@ -140,13 +140,13 @@ end
     log_integral = (N * log(2π) - logdet(P)) / 2
     draws = 1000
     tolerances = (; gradient_tolerance=1e-10, relative_tolerance=0.0)
-    alone = Dict(rule => kept(run!(lbfgs_method(gaussian; position=zeros(N), control, first_inverse_hessian=rule);
+    alone = Dict(rule => kept(run!(lbfgs(gaussian; position=zeros(N), control, first_inverse_hessian=rule);
         position=START, tolerances...)) for rule in (:scalar, :diagonal))
     # The paper's pair, which is the default, the diagonal for both, and the scalar for both.
     for (first_inverse_hessian, scalar_path) in ((:diagonal, true), (:diagonal, false), (:scalar, true))
-        path = pathfinder_method(gaussian; position=zeros(N), control, rng=random_stream(0), ndraws=draws,
+        path = pathfinder(gaussian; position=zeros(N), control, rng=random_stream(0), n_draws=draws,
             first_inverse_hessian, scalar_path)
-        out = kept(run!(path; position=START, rng=random_stream(30), ndraws_elbo=25, tolerances...))
+        out = kept(run!(path; position=START, rng=random_stream(30), n_draws_elbo=25, tolerances...))
         ascent = alone[scalar_path ? :scalar : first_inverse_hessian]
         @test out.converged && ascent.converged
         @test (out.iterations, out.evaluations) == (ascent.iterations, ascent.evaluations)
@@ -160,7 +160,7 @@ end
         @info("Pathfinder's settings of the first inverse Hessian", first_inverse_hessian, scalar_path, out.iterations,
             out.evaluations, out.best_iteration, divergence = log_integral - average(ratios), out.pareto_shape)
     end
-    @test_throws "first_inverse_hessian is :diagonal or :scalar" pathfinder_method(gaussian; position=zeros(N),
+    @test_throws "first_inverse_hessian is :diagonal or :scalar" pathfinder(gaussian; position=zeros(N),
         rng=random_stream(0), first_inverse_hessian=:dense)
 end
 
@@ -170,8 +170,8 @@ end
     proposal = 2 .* randn(Xoshiro(20261223), draws)
     log_ratios = log(2) .- 3 .* proposal .^ 2 ./ 8
     again = importance_resampling_method(; log_ratios, rng=random_stream(0))
-    @test check_program(again) === again
-    for (way, run) in enumerate(ways(again))
+    prepared = prepare_julia(again)
+    for (way, run) in enumerate(ways(again, prepared))
         out = run((; rng=random_stream(way)))
         # The weights are those of the package's own smoothing, and the size is Kish's of these weights.
         log_weights, shape = psis_log_weights(log_ratios, draws)
@@ -199,6 +199,14 @@ end
         @test even.resampled == 1:draws
         @test even.effective_size ≈ draws
     end
+    # A Julia generator at the call gives the resampling one key, and the one uniform number is draw 0 of it.
+    generator, reference = Xoshiro(13), Xoshiro(13)
+    @test transition!(prepared, generator).rng == random_stream(rand(reference, Int64), 1)
+    @test generator == reference
+    # The smoothing, the weights and the resampling of the compiled method allocate nothing.
+    allocated(prepared, rng) = @allocated transition!(prepared; rng)
+    allocated(prepared, random_stream(3))
+    @test allocated(prepared, random_stream(3)) == 0
     @test_throws "log_ratios needs at least one draw" importance_resampling_method(; log_ratios=Float64[], rng=random_stream(0))
     @test_throws "needs a stream" importance_resampling_method(; log_ratios=zeros(3), rng=nothing)
 end
@@ -206,7 +214,7 @@ end
 @testset "a start that is drawn, and what the constructor refuses" begin
     v = 4.0
     control = spherical(v, MODE)
-    path = pathfinder_method(gaussian; position=zeros(N), control, rng=random_stream(0), ndraws=200, init_radius=2)
+    path = pathfinder(gaussian; position=zeros(N), control, rng=random_stream(0), n_draws=200, init_radius=2)
     for (way, run) in enumerate(ways(path))
         out = run((; rng=random_stream(20 + way)))
         @test out.finite && out.tries == 1
@@ -216,28 +224,82 @@ end
         # N uniform numbers for the start come before the draws.
         @test out.rng.counter == N + (out.iterations * ELBO_DRAWS + 200) * N + 1
     end
-    @test_throws "ndraws must be at least one" pathfinder_method(gaussian; position=zeros(N), rng=random_stream(0), ndraws=0)
-    @test_throws "ndraws_elbo must be at least one" pathfinder_method(gaussian; position=zeros(N), rng=random_stream(0),
-        ndraws_elbo=0)
-    @test_throws "Pathfinder needs a stream" pathfinder_method(gaussian; position=zeros(N), rng=nothing)
-    @test_throws "a stream draws 64-bit numbers" pathfinder_method(gaussian; position=zeros(Float32, N), rng=random_stream(0))
+    # A Julia generator at the call gives the path one key for its start and its draws.
+    generator, reference = Xoshiro(14), Xoshiro(14)
+    given = run!(path, generator)
+    @test given.rng == random_stream(rand(reference, Int64), N + (given.iterations * ELBO_DRAWS + 200) * N + 1)
+    @test generator == reference
+    @test_throws "n_draws must be at least one" pathfinder(gaussian; position=zeros(N), rng=random_stream(0), n_draws=0)
+    @test_throws "n_draws_elbo must be at least one" pathfinder(gaussian; position=zeros(N), rng=random_stream(0),
+        n_draws_elbo=0)
+    @test_throws "Pathfinder needs a stream" pathfinder(gaussian; position=zeros(N), rng=nothing)
+    @test_throws "a stream draws 64-bit numbers" pathfinder(gaussian; position=zeros(Float32, N), rng=random_stream(0))
 end
 
-@testset "the JAX and the C++ form take the text as it is written" begin
+# A value of a call as Python source: a number of NumPy's own type, an array in rows, and a stream, an entry or
+# a result as a dictionary by name. An entry also holds the storage that the method declares, under names that
+# are no Python identifiers, so every name is a string.
+python_number(x::Bool) = x ? "True" : "False"
+python_number(x::Integer) = string(x)
+python_number(x::AbstractFloat) =
+    isfinite(x) ? repr(Float64(x)) : "float('$(isnan(x) ? "nan" : x > 0 ? "inf" : "-inf")')"
+python_type(::Type{Bool}) = "np.bool_"
+python_type(::Type{<:Integer}) = "np.int64"
+python_type(::Type{<:AbstractFloat}) = "np.float64"
+python(x::Number) = python_type(typeof(x)) * "(" * python_number(x) * ")"
+python(x::AbstractArray{T}) where {T} = "np.array([" *
+    join(python_number.(vec(permutedims(x, ndims(x):-1:1))), ", ") * "], dtype=$(python_type(T))).reshape($(size(x)))"
+python(x::Tuple) = "(" * join((python(v) * "," for v in x), " ") * ")"
+python(x::NamedTuple) = "{" * join(("\"$k\": $(python(v))" for (k, v) in pairs(x)), ", ") * "}"
+
+@testset "the forms of the methods, a compiled call that allocates nothing, and the values of the JAX modules" begin
+    # The target is a kernel here, so each form holds it with the method.
     P = Matrix(correlated(3))
-    path = pathfinder_method(quadratic; position=ones(3), control=P, rng=random_stream(0), ndraws=50)
-    @test check_program(path) === path
-    for run in ways(path)
+    path = pathfinder(quadratic; position=ones(3), control=P, rng=random_stream(0), n_draws=50)
+    prepared = prepare_julia(path)
+    for run in ways(path, prepared)
         out = run((; rng=random_stream(5)))
         @test out.converged && out.best_iteration >= 1
         @test all(isfinite, out.draws) && all(isfinite, out.log_ratios)
         @test average(out.log_ratios) <= (3 * log(2π) - logdet(P)) / 2 + 5 * deviation(out.log_ratios) / sqrt(50) + 1e-12
     end
-    @test occursin("def transition", jax_source(path))
-    @test cpp_source(path; name=:pathfinder) isa String
     again = importance_resampling_method(; log_ratios=zeros(50), rng=random_stream(0))
-    @test occursin("def transition", jax_source(again))
-    @test cpp_source(again; name=:importance_resampling) isa String
+    holds_forms(:pathfinder, path)
+    holds_forms(:importance_resampling, again)
+    # One compiled call: the path, a Gaussian and its ELBO at every iterate, 50 draws, their smoothed weights and
+    # the resampling. A target that is a Julia function allocates what that function allocates.
+    allocated(prepared, rng) = @allocated transition!(prepared; rng)
+    allocated(prepared, random_stream(3))
+    @test allocated(prepared, random_stream(3)) == 0
+
+    # A text that is a `String` says nothing of its values. Each JAX module runs one call in one Python process
+    # and is held to what Julia returns for the same inputs, floats within the tolerance of
+    # `test/optimization_jax.py` and everything else exactly: the path of `lbfgs_method`, which no draw moves,
+    # against the interpreter, and Pathfinder with its mean, its draws from the stream and their resampling
+    # against compiled Julia. Three iterations each: no end of a path then hangs on a last digit.
+    python_command = get(ENV, "RK_JAX_PYTHON", "")
+    if isempty(python_command)
+        @test_skip "set RK_JAX_PYTHON to run the emitted modules"
+    else
+        ascent = lbfgs(quadratic; position=ones(3), control=P)
+        climb = (; position=[1.0, -2.0, 0.5], max_iterations=3)
+        approximate = (; position=[1.0, -2.0, 0.5], rng=random_stream(5), max_iterations=3)
+        cases = (("lbfgs", ascent, climb, kept(run!(ascent; climb...))),
+            ("pathfinder", path, approximate, kept(transition!(prepared; approximate...))))
+        mktempdir() do dir
+            open(joinpath(dir, "optimization_cases.py"), "w") do io
+                println(io, "import numpy as np\nCASES = [")
+                for (name, method, inputs, expected) in cases
+                    write(joinpath(dir, name * ".py"), jax_source(method))
+                    entry = merge(method.inputs, inputs)
+                    println(io, "    (", repr(name), ", ", python(entry), ", ", python(expected), "),")
+                end
+                println(io, "]")
+            end
+            script = joinpath(@__DIR__, "optimization_jax.py")
+            @test success(pipeline(`$python_command $script $dir`; stdout, stderr))
+        end
+    end
 end
 
 end

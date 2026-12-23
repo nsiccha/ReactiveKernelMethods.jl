@@ -25,12 +25,28 @@ end
     return value, score
 end
 
+# The constructors on a target, which they take in the keyword `value_and_gradient`.
+lbfgs(target; settings...) = lbfgs_method(; value_and_gradient=target, settings...)
+finite_start(target; settings...) = finite_start_method(; value_and_gradient=target, settings...)
+pathfinder(target; settings...) = pathfinder_method(; value_and_gradient=target, settings...)
+
 # A result whose arrays stay when the prepared method runs again.
 kept(result) = map(x -> x isa AbstractArray ? copy(x) : x, result)
 # The interpreter and compiled Julia, each as a function of the inputs of a call.
-ways(method) = (kwargs -> kept(run!(method; kwargs...)), let prepared = prepare_julia(method)
-    kwargs -> kept(transition!(prepared; kwargs...))
-end)
+ways(method, prepared=prepare_julia(method)) =
+    (kwargs -> kept(run!(method; kwargs...)), kwargs -> kept(transition!(prepared; kwargs...)))
+
+# The static schedule, the JAX module and the C++ source and header of a method: the program that was built is
+# checked, the method resolves again without a cache flag and with no scratch quantity named, and each front end
+# emits the method under its name.
+function holds_forms(name, method)
+    @test check_program(method) === method
+    @test resolve_method(method.method; valid=keys(method.inputs), outputs=method.outputs) isa
+        ReactiveKernelMethods.ResolvedMethod
+    @test occursin("def transition", jax_source(method))
+    @test occursin(String(name), cpp_source(method; name))
+    @test occursin(String(name), cpp_header(method; name))
+end
 
 const N = 5
 const START = [3.0, -1.0, 0.5, 2.0, -4.0]
