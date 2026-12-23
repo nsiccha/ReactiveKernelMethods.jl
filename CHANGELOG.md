@@ -31,6 +31,11 @@ route to one kernel take the forms they held before, and
   write failed when it ran before. A write copies its array once for each
   statement and is not yet a write in place: the copy is correct, and it
   allocates.
+- **A slice where it is used.** A slice can stand inside an expression or
+  as an argument of a call (`total[k] = dot(gradient[:, k], mean[:, i])`,
+  `mean[:, i] = mean[:, i] .+ rate .* gradient[:, k]`); in 0.1.91 it had to
+  be named first. A slice that a line reads and replaces is read as it was
+  before that line.
 - **Several results of one call.** A function of `bindings` that names its
   results (a kernel bound with `want=(; value=:value, slope=:slope)`), and a
   kernel of the module with several results, give a record. `r = f(x)` reads
