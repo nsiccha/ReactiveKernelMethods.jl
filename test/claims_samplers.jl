@@ -39,16 +39,13 @@ const DIMENSIONS = (2, 5)
 # for every evaluation. A window's number is the sum over its rounds. A window
 # with a fixed centring allocates nothing and has no entry. No round of that
 # window holds a draw. The rounds that do are a case of their own, "rounds with
-# draws", whose number is the sum over those rounds alone. Its four rows hold
-# what the rounds allocated while the kernel of the chain's blocks
-# (`_stream_block_update`) built every result anew, about 170 arrays in a
-# round that joins 6 draws; they are upper bounds until a run of the kernel
-# over whole arrays sets them. That kernel now allocates 592 bytes a call,
-# whatever the round holds: 12 small objects, five of them the array headers
-# that `permutedims` of a held vector makes. ReactiveKernels is asked to reuse
-# such a header as it does for `reshape` and `vec`, so these bytes are not to
-# be removed by writing the kernel another way. The round of a restart counts
-# too, with the bytes of that kernel emptying the blocks. With adaptive
+# draws", whose number is the sum over those rounds alone. With a fixed
+# centring it is 592 bytes a round, all of them made in the kernel of the
+# chain's blocks (`_stream_block_update`), whatever the round holds: 12 small
+# objects, five of them the array headers that `permutedims` of a held vector
+# makes. ReactiveKernels is asked to reuse such a header as it does for
+# `reshape` and `vec`, so these bytes are not to be removed by writing the
+# kernel another way. The round of a restart counts too. With adaptive
 # centring the leaf score adds its bytes, and the rounds are those of the
 # chain's first epoch alone: the measurement ends where a restart selects
 # another control.
@@ -67,10 +64,10 @@ const KNOWN_ALLOCATIONS = Dict{String,Int}(
     "riemannian hmc, d=5, step with fresh draws" => 17824,
     "warmuphmc window, adaptive centring, d=2, 7 rounds" => 274736,
     "warmuphmc window, adaptive centring, d=5, 7 rounds" => 306272,
-    "warmuphmc rounds with draws, d=2, 2 rounds" => 21856,
-    "warmuphmc rounds with draws, d=5, 4 rounds" => 36160,
-    "warmuphmc rounds with draws, adaptive centring, d=2, 2 rounds" => 41200,
-    "warmuphmc rounds with draws, adaptive centring, d=5, 3 rounds" => 38736,
+    "warmuphmc rounds with draws, d=2, 2 rounds" => 1184,
+    "warmuphmc rounds with draws, d=5, 4 rounds" => 2368,
+    "warmuphmc rounds with draws, adaptive centring, d=2, 2 rounds" => 20528,
+    "warmuphmc rounds with draws, adaptive centring, d=5, 3 rounds" => 7632,
 )
 
 # Cases `prepare_julia` cannot compile today, or whose prepared method throws.
