@@ -58,7 +58,8 @@
 #   - a field that the method's author offers for reading (`offered` of the
 #     pieces), as `num_doublings` of NUTS;
 #   - an input of the extension's own, of which the builder takes an example,
-#     as in `inputs=(; limit=0.5)`. A floating-point example takes the method's
+#     as in `inputs=(; limit=0.5)`, under a name that the method does not have
+#     (`_check_added`). A floating-point example takes the method's
 #     floating-point type, whatever precision it was written in: a method of
 #     single precision has no double in it, in Julia, in JAX and in C++. An
 #     integer stays an integer and a flag a flag. A value given for the input
@@ -108,12 +109,14 @@ struct _KernelPieces
     open::Tuple{Vararg{Symbol}}
     offered::Tuple{Vararg{Symbol}}
     extensions::Tuple
+    # The inputs that the builder's caller added for the extensions (`_check_added`).
+    added::Tuple{Vararg{Symbol}}
 end
 _KernelPieces(states::Tuple; points=(), open=(), offered=()) =
-    _KernelPieces(states, Tuple(points), Tuple(open), Tuple(offered), ())
+    _KernelPieces(states, Tuple(points), Tuple(open), Tuple(offered), (), ())
 # The same pieces with other states or other extensions.
-_pieces(p::_KernelPieces; states=p.states, extensions=p.extensions, offered=p.offered) =
-    _KernelPieces(states, p.points, p.open, Tuple(offered), extensions)
+_pieces(p::_KernelPieces; states=p.states, extensions=p.extensions, offered=p.offered, added=p.added) =
+    _KernelPieces(states, p.points, p.open, Tuple(offered), extensions, Tuple(added))
 
 _extension_names(state::_KernelState) = _julia_names(fieldnames(typeof(getfield(state, :methods))))
 _replaced(state::_KernelState) = Symbol[first(pair) for pair in state.replaces]
@@ -174,10 +177,12 @@ struct _KernelListener
     reader::Union{Nothing,_KernelReader}
 end
 
-# A point's entry in the routine table: its listeners in the order they run.
+# A point's entry in the routine table: its listeners in the order they run,
+# and the keywords under which the method's text passes values there.
 struct _KernelPoint
     name::Symbol
     listeners::Vector{_KernelListener}
+    passed::Set{Symbol}
 end
 
 # A layer's entry in the routine table. `next` is the entry it replaces: the
@@ -236,7 +241,7 @@ function _extend_table(@nospecialize(members::NamedTuple), @nospecialize(states:
     for name in pieces.points
         # A state of the method itself may listen too, as the warm-up's chain does.
         listeners = isdefined(members, name) ? [_KernelListener(getfield(members, name), nothing)] : _KernelListener[]
-        points[name] = _KernelPoint(name, listeners)
+        points[name] = _KernelPoint(name, listeners, Set{Symbol}())
     end
     for state in pieces.extensions
         routines, reader = getfield(state, :methods), readers[state]
@@ -684,15 +689,10 @@ function _check_header(s, reader::_KernelReader)
             "value that the method computes reaches an extension as an argument: at a point, or of the routine it replaces"))
     end
 end
-# The inputs in which a method that takes a prototype keeps its state: every
-# field of the prototype but the ones that the builder's caller added for an
-# extension and named to the builder. Such a name is a field of the prototype,
-# so that every chain's state carries its value, and is no name of the method's:
-# no field or header input of one of its states, and nothing a group stands for.
-function _kept_inputs(prototype::NamedTuple, inputs, pieces::_KernelPieces, @nospecialize(groups::NamedTuple))
-    inputs isa Tuple{Vararg{Symbol}} || throw(ArgumentError(
-        "`inputs` names the fields that the caller added to the prototype for an extension, as in `inputs=(:limit,)` " *
-        "beside `prototype=merge(prototype, (; limit=0.5))`; it is a `$(typeof(inputs))`"))
+# The names that belong to the states a method is built from, each with the
+# state it belongs to: their fields and the inputs in their headers, and what a
+# group stands for.
+function _method_names(pieces::_KernelPieces, @nospecialize(groups::NamedTuple))
     theirs = Dict{Symbol,Symbol}()
     for state in pieces.states
         state isa _KernelState && _note_names!(theirs, state)
@@ -703,6 +703,94 @@ function _kept_inputs(prototype::NamedTuple, inputs, pieces::_KernelPieces, @nos
         foreach(slot -> get!(theirs, slot, name), slots)
         theirs[name] = name
     end
+    theirs
+end
+
+# ---- What the builder's caller may add --------------------------------------
+#
+# The caller of a builder gives an example of every input that an extension
+# adds (`inputs=`), and the header of an extension names such an input. So the
+# caller's word is asked what a header is asked: the name is none that the
+# method has. Otherwise a header would take through the caller a field that
+# nobody offered, as `n_states`, and the caller's example would stand where the
+# method keeps a value.
+#
+# Two places ask. Before the texts are read the source has the method's own
+# inputs and the results that it was given examples of (`_add_inputs!`). When
+# the method is built it has every other name: the fields of its states, what
+# is bound, what its instructions assign, and the keywords under which a point
+# passes its values (`_check_added`).
+_not_added(name::Symbol, what) = "`inputs` gives an example of `$name`, which $what. An input that an extension " *
+    "adds has a name that the method does not have, and `inputs` gives an extension no value of the method. Such a " *
+    "value reaches an extension as an argument, at a point or of the routine it replaces, or as a field that the " *
+    "method offers for reading"
+
+# The inputs that the caller added, behind the method's own in the source.
+function _add_inputs!(source, added::NamedTuple)
+    for (name, example) in pairs(added)
+        what = name in source.entries ? "is an input of this method already" :
+            _declared(source, name) || (!isnothing(source.layouts) && haskey(source.layouts.values, name)) ?
+                "is a value that this method computes" : nothing
+        isnothing(what) || throw(ArgumentError(_not_added(name, what)))
+        push!(source.entries, _source_slot(source, name))
+        _record_layout!(source, name, example)
+    end
+    source
+end
+
+# The quantities that the instructions of a built body assign.
+_assigned!(out, x::Union{Assign,SetValue}) = push!(out, x.destination)
+_assigned!(out, x::Transition) = union!(out, x.outputs)
+_assigned!(out, x::Union{Publish,CopyFields}) = union!(out, x.destinations)
+_assigned!(out, x::Sequence) = foreach(i -> _assigned!(out, i), x.instructions)
+_assigned!(out, x::Choose) = (_assigned!(out, x.yes); _assigned!(out, x.no))
+_assigned!(out, x::Repeat) = (isnothing(x.index) || push!(out, x.index); _assigned!(out, x.body))
+_assigned!(out, x::While) = (isnothing(x.test) || _assigned!(out, x.test); _assigned!(out, x.body))
+_assigned!(out, ::MethodInstruction) = out
+
+# The point that passes a value under the keyword `name`, if one does.
+function _passing_point(s, name::Symbol)
+    for i in 1:nfields(s.methods)
+        p = getfield(s.methods, i)
+        p isa _KernelPoint && name in p.passed && return p.name
+    end
+    nothing
+end
+
+# When the bodies are built: no input that the caller added is a name that the
+# method came to have.
+function _check_added(s, pieces::_KernelPieces, bodies)
+    isempty(pieces.added) && return
+    theirs = _method_names(pieces, s.groups)
+    assigned = Set{Symbol}()
+    foreach(body -> _assigned!(assigned, body), bodies)
+    for name in pieces.added
+        point = _passing_point(s, name)
+        what = if haskey(theirs, name)
+            "belongs to `$(theirs[name])` of this method"
+        elseif isdefined(s.bindings, name) || isdefined(s.constants, name) || isdefined(s.methods, name)
+            "is bound when the method is built"
+        elseif name in assigned || !isnothing(_quantity(s.source, name).kernel)
+            "is a value that this method computes"
+        elseif !isnothing(point)
+            "is a keyword under which the point `$point` passes a value of the method"
+        else
+            continue
+        end
+        throw(ArgumentError(_not_added(name, what)))
+    end
+end
+
+# The inputs in which a method that takes a prototype keeps its state: every
+# field of the prototype but the ones that the builder's caller added for an
+# extension and named to the builder. Such a name is a field of the prototype,
+# so that every chain's state carries its value, and is no name of the method's:
+# no field or header input of one of its states, and nothing a group stands for.
+function _kept_inputs(prototype::NamedTuple, inputs, pieces::_KernelPieces, @nospecialize(groups::NamedTuple))
+    inputs isa Tuple{Vararg{Symbol}} || throw(ArgumentError(
+        "`inputs` names the fields that the caller added to the prototype for an extension, as in `inputs=(:limit,)` " *
+        "beside `prototype=merge(prototype, (; limit=0.5))`; it is a `$(typeof(inputs))`"))
+    theirs = _method_names(pieces, groups)
     for name in inputs
         haskey(prototype, name) || throw(ArgumentError(
             "`inputs` names `$name`, which is no field of the prototype. An input of an extension is carried by " *
@@ -826,6 +914,7 @@ Base.@nospecializeinfer function _check_listener(s, p::_KernelPoint, l::_KernelL
 end
 
 Base.@nospecializeinfer function _kernel_invoke(s, p::_KernelPoint, @nospecialize(args), @nospecialize(kws))
+    union!(p.passed, _julia_names(fieldnames(typeof(kws))))
     parts = MethodInstruction[]
     for listener in p.listeners
         actuals = _listener_arguments(p, listener, args, kws)

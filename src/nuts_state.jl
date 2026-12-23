@@ -23,7 +23,10 @@ _nuts_tape(::Type{T}, rows, d) where {T} = (; leaf_positions=zeros(T, rows, d), 
 # values as `inputs` and its own examples as `hints`. The example for
 # `kinetic_velocity` is given for the function, not for one result: every
 # velocity in a sampler's text has the shape of a momentum, for every metric.
-function _nuts_source(::Type{T}, metric, record; inputs=(;), hints=(;)) where {T}
+# `added` are the examples of the inputs that the builder's caller adds for an
+# extension. They join the source behind the method's own inputs, and none has
+# a name that the source has by then (`_add_inputs!`, kernel_extensions.jl).
+function _nuts_source(::Type{T}, metric, record; inputs=(;), added=(;), hints=(;)) where {T}
     d, depth = _NUTS_EXAMPLE
     q = zeros(T, d)
     tape = record ? _nuts_tape(T, 1 << depth, d) : (;)
@@ -34,7 +37,7 @@ function _nuts_source(::Type{T}, metric, record; inputs=(;), hints=(;)) where {T
     for name in _NUTS_OPAQUE
         source.types[name] = Any
     end
-    source
+    _add_inputs!(source, added)
 end
 
 # The source of a method on the Euclidean phase point of a metric: its entry

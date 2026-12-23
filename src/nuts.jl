@@ -485,7 +485,8 @@ nuts_family(::BlackJAXRule) = :blackjax
 # metric, or the `pieces` it was given; the builder's own states behind them;
 # and then the extensions given by keyword. `layers` are states that replace a
 # routine of `_NUTS_OPEN`, and `observers` are states that listen at `_NUTS_POINTS`.
-function _nuts_method_pieces(rule, metric, more::Tuple=(); pieces=nothing, layers=(), observers=(), offered=())
+function _nuts_method_pieces(rule, metric, more::Tuple=(); pieces=nothing, layers=(), observers=(), offered=(),
+        added=())
     pieces = isnothing(pieces) ? nuts_pieces(rule, metric) : pieces
     # The kernels and what is fixed follow the rule's family, and the texts
     # follow the pieces: the two have to be of one family.
@@ -501,7 +502,8 @@ function _nuts_method_pieces(rule, metric, more::Tuple=(); pieces=nothing, layer
     # The builder's own states come with what their author offers for reading.
     isempty(more) || (pieces = _pieces(pieces; states=(pieces.states..., more...),
         offered=(pieces.offered..., (n for n in offered if n ∉ pieces.offered)...)))
-    _with_extensions(pieces; layers, observers)
+    # The inputs that the builder's caller added for the extensions (`_check_added`).
+    _with_extensions(_pieces(pieces; added); layers, observers)
 end
 
 """
@@ -531,8 +533,10 @@ function reactive_nuts_method(; value_and_gradient, rule=:dynamichmc, metric=:di
     # every input they add, as in `inputs=(; limit=0.5)`. A floating-point
     # example takes `float_type`, on every target (`_examples`); an integer
     # stays an integer. `pieces` takes the texts with what `merge` added to them.
-    pieces = _nuts_method_pieces(rule, metric; pieces, layers, observers)
-    kernel_method(_nuts_source(T, metric, record_leaves; inputs=_examples(T, inputs)), pieces, :step!;
+    # No example has a name that the method has (`_add_inputs!`, `_check_added`).
+    added = _examples(T, inputs)
+    pieces = _nuts_method_pieces(rule, metric; pieces, layers, observers, added=keys(added))
+    kernel_method(_nuts_source(T, metric, record_leaves; added), pieces, :step!;
         bindings=_nuts_bindings(T, family, metric, value_and_gradient, randomness),
         constants=_nuts_constants(family, metric; record=record_leaves, observe=_listens(pieces)),
         phases=(; z=euclidean_phasepoint), groups=(; point=_POINT))

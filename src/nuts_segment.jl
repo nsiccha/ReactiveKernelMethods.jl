@@ -202,9 +202,9 @@ function nuts_segment_method(; value_and_gradient, rule=:dynamichmc, metric=:dia
     trace = (; positions=zeros(T, d, n), gradients=zeros(T, d, n), logdensities=zeros(T, n),
         acceptance_rates=zeros(T, n), depths=zeros(Int, n), gradient_counts=zeros(Int, n), divergences=zeros(Bool, n))
     _replay_method(T, rule, metric, value_and_gradient, _nuts_segment, :segment!,
+        (; adaptation=nothing, n_transitions=n, trace...), (; adaptation=step_size_rule.types.adaptation);
         # An example for an input of an extension takes `float_type` (`_examples`).
-        (; adaptation=nothing, n_transitions=n, trace..., _examples(T, inputs)...), (; adaptation=step_size_rule.types.adaptation);
-        pieces, layers, observers, adapt_step_size=step_size_rule)
+        pieces, layers, observers, added=_examples(T, inputs), adapt_step_size=step_size_rule)
 end
 
 # The phase point as the drivers and the searches name it.
@@ -216,8 +216,10 @@ const _POINT = (; position=:position, momentum=:momentum, logdensity=:logdensity
 # `inputs` are the driver's entry values at the example, and `types` the types
 # of those that only bound functions read. `pieces`, `layers` and `observers`
 # are those of `_nuts_method_pieces`; the driver is a state of the method.
+# `added` are the examples of the inputs that the builder's caller adds for an
+# extension, apart from the driver's own inputs (`_add_inputs!`).
 function _replay_method(::Type{T}, rule, metric, value_and_gradient, driver, entry, inputs, types=(;);
-        pieces=nothing, layers=(), observers=(), kept=(), extra_bindings...) where {T}
+        pieces=nothing, layers=(), observers=(), kept=(), added=(;), extra_bindings...) where {T}
     family = nuts_family(rule)
     metric in (:diagonal, :lowrank) || throw(ArgumentError("unknown segment metric $metric"))
     randomness = (;
@@ -228,11 +230,11 @@ function _replay_method(::Type{T}, rule, metric, value_and_gradient, driver, ent
         choose_doubling=nuts_randomness(:injected_graph).choose_doubling)
     bindings = (; _nuts_bindings(T, family, metric, value_and_gradient, randomness)...,
         segment_key=PureKernel(_segment_key; have=(:variates, :transition), want=:key), extra_bindings...)
-    source = _nuts_source(T, metric, false; inputs=(; variates=nothing, inputs...))
+    source = _nuts_source(T, metric, false; inputs=(; variates=nothing, inputs...), added)
     for (name, type) in pairs((; variates=Any, types...))
         source.types[name] = type
     end
-    pieces = _nuts_method_pieces(rule, metric, (driver,); pieces, layers, observers)
+    pieces = _nuts_method_pieces(rule, metric, (driver,); pieces, layers, observers, added=keys(added))
     kernel_method(source, pieces, entry; bindings,
         constants=_nuts_constants(family, metric; record=false, observe=_listens(pieces)), phases=(; z=euclidean_phasepoint),
         groups=(; point=_POINT, _metric_groups(metric)...), kept)

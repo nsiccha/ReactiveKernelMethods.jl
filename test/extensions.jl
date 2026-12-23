@@ -562,6 +562,15 @@ end
         deepest = n_states
     end
 end
+# Each names in its header a name of the method, which the builder's caller
+# cannot hand it as an input of the extension's own.
+for name in (:rho, :energy_error, :leaf, :index, :n_states, :depth)
+    @eval @kernel $(Symbol(:handed_, name))($name) = begin
+        observe_leaf!() = begin
+            seen = $name
+        end
+    end
+end
 # Reads a field of the method through the receiver, in both spellings.
 @kernel reads_self() = begin
     observe_leaf!() = begin
@@ -855,6 +864,26 @@ end
     # The inputs of the method are listed, read from the method, and the fields it offers.
     @test occursin(":max_depth", text) && occursin(":step_size", text)
     @test occursin("fields that the method offers for reading, which are (:num_doublings,)", text)
+    # The builder's caller cannot hand a header such a name either. An example
+    # in `inputs` is of an input that the extension adds, under a name that the
+    # method does not have: with one, each of these six built, and read the
+    # caller's example where the name said a value of the method.
+    examples = (; rho=zeros(R._NUTS_EXAMPLE.dimension), energy_error=0.5, leaf=1, index=1, n_states=0, depth=0)
+    for (name, example) in pairs(examples)
+        handed = getfield(@__MODULE__, Symbol(:handed_, name))
+        text = message(() -> build(observers=(handed,), inputs=NamedTuple{(name,)}((example,))))
+        @test occursin("`inputs` gives an example of `$name`, which ", text)
+        @test occursin("An input that an extension adds has a name that the method does not have", text)
+    end
+    @test occursin("`n_states`, which belongs to `nuts` of this method",
+        message(() -> build(observers=(handed_n_states,), inputs=(; n_states=0))))
+    @test occursin("`index`, which is a keyword under which the point `observe_leaf!` passes a value of the method",
+        message(() -> build(observers=(handed_index,), inputs=(; index=1))))
+    # Nor an input that the method has already, or a result that it computes.
+    @test occursin("`inputs` gives an example of `step_size`, which is an input of this method already",
+        message(() -> build(observers=(step_watch,), inputs=(; step_size=0.5))))
+    @test occursin("`inputs` gives an example of `logdensity`, which is a value that this method computes",
+        message(() -> build(inputs=(; logdensity=0.0))))
 
     # The receiver gives no more than a name does.
     for (observer, said) in ((reads_self, "reads_self"), (reads_dunder_self, "reads_dunder_self"), (hands_self, "hands_self"))
@@ -1205,6 +1234,13 @@ end
     # The leaf step is told whether a transition is under way, and keeps that.
     @test occursin("the observer `reads_flag` takes `in_transition` in its header, which is state that this method keeps " *
         "between its calls", refused(() -> builders.leaf(observers=(reads_flag,))))
+    # Nor does the builder's caller hand a header a name of the method on these two.
+    for name in (:segment, :leaf)
+        @test occursin("`inputs` gives an example of `n_states`, which belongs to `",
+            refused(() -> builders[name](observers=(handed_n_states,), inputs=(; n_states=0))))
+    end
+    @test occursin("`inputs` gives an example of `transition`, which is an input of this method already",
+        refused(() -> builders.leaf(inputs=(; transition=2))))
     # What the warm-up offers its step-size rule it offers an extension, and an
     # input of the extension's own is a field that the caller adds to the
     # prototype and names to the builder.
