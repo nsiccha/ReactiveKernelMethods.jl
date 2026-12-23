@@ -164,6 +164,11 @@ an HSGP cell on its floor, and in every fit the set of chains that is kept.
     its slot comes first. A running chain whose window steps collapsed while
     its own step size did not still counts as a sibling in the pass that
     leaves it out; there the two can differ.
+  - The median step size of a chain's siblings is read from one sort of the
+    step sizes, no longer found by bisection of their logarithms. A verdict
+    can differ only where a step size lies within the bisection's last digit
+    of its threshold. The emitted JAX admission needs ReactiveKernels 0.2.261
+    or later, which translates the sort.
   - A chain that still runs can be the reference of a score once it has an
     error. WarmupHMC compares finished chains only; `running_reference=false`
     does the same.

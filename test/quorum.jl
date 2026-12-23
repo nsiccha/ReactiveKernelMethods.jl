@@ -392,7 +392,7 @@ end # module
     @test read!.(states, :clock) == [2, 2]
 end
 
-@testset "sibling medians and order statistics" begin
+@testset "sibling medians" begin
     for trial in 1:200
         rng = Xoshiro(trial)
         n = rand(rng, 1:9)
@@ -403,13 +403,13 @@ end
             expected = brute_sibling_median(values, eligible, i)
             @test isnan(expected) ? isnan(medians[i]) : isapprox(medians[i], expected; rtol=1e-12)
         end
-        if sum(eligible) > 0
-            sorted = sort(values[eligible .> 0])
-            for k in eachindex(sorted)
-                @test ReactiveKernelMethods._kth_smallest(values, eligible, k) ≈ sorted[k] rtol=1e-12
-            end
-        end
     end
+    # A value that is not eligible does not count, whatever it holds.
+    values = [0.5, NaN, 2.0, Inf, 1.0, 0.0]
+    eligible = [1.0, 0.0, 1.0, 0.0, 1.0, 0.0]
+    @test ReactiveKernelMethods._sibling_medians(values, eligible) == [1.5, 1.0, 0.75, 1.0, 1.25, 1.0]
+    @test all(isnan, ReactiveKernelMethods._sibling_medians(values, zeros(6)))
+    @test isequal(ReactiveKernelMethods._sibling_medians([3.0], [1.0]), [NaN])
 end
 
 @testset "the emitted JAX admission judges the scripted chains the same" begin

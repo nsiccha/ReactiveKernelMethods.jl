@@ -227,57 +227,23 @@ const CENTERING_PHASES = ("warming", "terminal", "sampling", "completed", "exhau
 const CENTERING_STATUSES = ("running", "awaiting_reference", "admitted", "stuck_divergence",
     "stuck_stepsize", "stuck_low_mass", "unconverged", "unfinished")
 
-# The k-th smallest of the eligible values by bisection in log space (values are
-# positive step sizes): count(<= lo) < k <= count(<= hi) holds throughout, and
-# the answer is the smallest eligible value above `lo`. Linear in the chains.
-@traceable function _kth_smallest(values, eligible, k)
-    T = eltype(values)
-    lo = convert(T, Inf)
-    hi = convert(T, -Inf)
-    for i in eachindex(values)
-        if eligible[i] > 0
-            lo = min(lo, log(values[i]))
-            hi = max(hi, log(values[i]))
-        end
-    end
-    lo = lo - 1
-    for iteration in 1:80
-        mid = (lo + hi) / 2
-        below = zero(T)
-        for i in eachindex(values)
-            if eligible[i] > 0
-                if log(values[i]) <= mid
-                    below = below + 1
-                end
-            end
-        end
-        if below >= k
-            hi = mid
-        else
-            lo = mid
-        end
-    end
-    result = convert(T, Inf)
-    for i in eachindex(values)
-        if eligible[i] > 0
-            if log(values[i]) > lo
-                result = min(result, values[i])
-            end
-        end
-    end
-    result
-end
-
 # For every chain, the median of the eligible values of its siblings (NaN when
 # it has none). Removing a chain moves each order statistic by at most one
-# rank, so three order statistics of the whole set serve every chain.
+# rank, so three order statistics of the whole set serve every chain. One sort
+# gives them: the eligible values in ascending order, the others after them.
 @traceable function _sibling_medians(values, eligible)
     T = eltype(values)
+    n = length(values)
     total = sum(eligible)
     half = floor(total / 2)
-    a = _kth_smallest(values, eligible, half)
-    b = _kth_smallest(values, eligible, half + 1)
-    c = _kth_smallest(values, eligible, half + 2)
+    sorted = sort(ifelse.(eligible .> 0, values, convert(T, Inf)))
+    # The eligible values of rank `half`, `half + 1` and `half + 2`. No chain
+    # below reads a rank that is no eligible value's; such a rank is held
+    # inside the vector.
+    rank = Int(half)
+    a = sorted[max(rank, 1)]
+    b = sorted[min(rank + 1, n)]
+    c = sorted[min(rank + 2, n)]
     medians = zeros(T, length(values))
     for i in eachindex(values)
         own = eligible[i]
