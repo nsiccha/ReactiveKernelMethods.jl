@@ -18,9 +18,10 @@
 # point of a step holds the global draw and one draw of every station the batch
 # reads. The conventions are those of `svi_fields.jl`. `sweep_*`, `field_*`,
 # `centering_control` and `carried_shift` are BRM's kernels, bound and handed
-# on as that file says. `station_logdensity` and `model_values` are the model's
-# functions of its joint point. They are the same for the whole build and are
-# called by their names, which are bound where a method is built.
+# on as that file says. The model is called by name, and the names are bound
+# where a method is built: `station_logdensity_slope(joint, owner)` gives a
+# station's density with its slope in the joint point, and `model_values(joint)`
+# the values that a centering reads. No derivative is built through them.
 # `_station_centering` with its methods `centering_frame` and `recentered`
 # belongs to `svi_centering.jl`.
 
@@ -339,18 +340,15 @@ end
     return placed
 end
 
-# The model's density of station `owner` at the mapped values of every field.
-# `station_logdensity` is the same for the whole build, so it is called by its
-# name, which is bound where a method is built.
-@kernel _mapped_density(joint, sections, mapped, owner) = begin
-    density = station_logdensity(_with_field_values(joint, sections, mapped), owner)
+# The slope in the mapped values of a section of what has the slope `direction`
+# in the joint point. `_with_field_values` writes the mapped value of a
+# coordinate to its entry of the joint point and does nothing else with it, so
+# the slope is `direction` at the entries it wrote and 0 at every other
+# coordinate.
+@kernel _field_value_slope(direction, section) = begin
+    slope = [section.plan.active[k] && section.owner[k] > 0 ? direction[section.position[k]] : zero(eltype(direction))
+             for k in eachindex(section.position)]
 end
-
-# That density with its gradient in the mapped values, from the density with
-# the model's function filled in. Bound as `mapped_density_slope` where a
-# method is built.
-_mapped_density_slope(mapped_density) =
-    ad_value_and_gradient_kernel(mapped_density, AutoEnzyme(); active=:mapped, want=:density)
 
 # The conditionals of the shared coordinates of every field: their value, with
 # their gradient added to `gradient.globals`. A field whose conditionals the
@@ -376,10 +374,11 @@ end
 # them, to `neighbour`, and their gradient to the station's point and control
 # logits. An inactive visit pads the list.
 #
-# `station_density_slope` is the density of a station (src/svi_station_terms.jl)
-# with its gradient also in the mapped values:
-# `_station_density_slope(station_density; active=(:point, :globals, :logits, :mapped))`.
-# It takes the inputs of the density by position, `sections` and `mapped` last.
+# `station_density_slope` is the term of a station of src/svi_station_terms.jl
+# at the mapped values: its value, and its slope in the point, the globals, the
+# logits and the mapped values. It takes its inputs by position, `sections` and
+# `mapped` last. A neighbour's density is the model's at the joint point of the
+# step with the mapped values, and the model supplies its slope in that point.
 @kernel station_sweep_term!(sweeps; bucket, joint, visits, globals, point, station, logits) = begin
     focus = bucket.owners[station]
     sections = map(sweep -> sweep.section, sweeps)
@@ -403,7 +402,8 @@ end
         visits.active[t] && owner != focus || continue
         density, mapped_gradient = zero(value), map(zero, mapped)
         if owner > 0
-            density, mapped_gradient = mapped_density_slope(joint, sections, mapped, owner)
+            density, direction = station_logdensity_slope(_with_field_values(joint, sections, mapped), owner)
+            mapped_gradient = map(section -> _field_value_slope(direction, section), sections)
         end
         for (sweep, at, y_gradient) in zip(sweeps, at_point, mapped_gradient)
             if sweep.field.authored
