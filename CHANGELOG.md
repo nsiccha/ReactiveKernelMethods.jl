@@ -39,6 +39,10 @@ this file. An entry that breaks something a dependant relies on says
   changes is the time `resolve_method` takes.
 - A first pass that had avoided a copy before it was refused is followed by a
   second pass from the start, as before.
+- Counted in the blocks that one resolve schedules: the Riemannian sampler of
+  `examples/samplers/riemannian.jl` takes 6394 where it took 6604. NUTS takes
+  what it took, 52 under BlackJAX's rule and 778 under DynamicHMC's: under
+  DynamicHMC's rule its first pass has avoided a copy when it is refused.
 
 ## 0.1.94
 
