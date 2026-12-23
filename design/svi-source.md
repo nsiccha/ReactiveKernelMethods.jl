@@ -357,6 +357,27 @@ Every derivative in the three files is first order.
     exports stay on `runtime_checks = :raise`. A mapped SVI branch that runs
     a checked call is named on the port's todo: it is the case the helper
     exists for.
+16. **How a text calls what it does not define.** Something that is the
+    same for the whole build is called by its name, and the name is bound
+    when the method is built: BRM's kernels, the model's densities, the
+    pieces that another piece calls. A derivative is built from a kernel in
+    which these names are filled in. Something that differs between the
+    parts of a list fixed at build, such as a field's authored map, is held
+    by its part and passed as an argument from the loop over the list. A
+    derivative takes numbers and tables, and whoever calls it passes them:
+    the kernels that call the slope of `station_density` are methods of the
+    state that holds the model's tables. A text calls a method of another
+    state with that state as first argument, as the iteration calls `step!`
+    of the coupling update. A part that is absent is `nothing`, and a text
+    asks `isnothing(part)`.
+17. **The iteration holds the loop over the slots of a batch**
+    (`src/svi_iteration.jl`). The terms run one station at a time, and the
+    design points of one station run together. A slot that holds no station
+    of the group is skipped. A group holds `stations` (`mean`, `entropy`,
+    `logits`, and `root` and `precision` or `log_scale` and `loading`),
+    `control`, `optimizer`, `coupling`, `average` and `bucket`, and the index
+    of a station is its index within the group. The other pieces read these
+    names.
 
 ## 5. Order
 
