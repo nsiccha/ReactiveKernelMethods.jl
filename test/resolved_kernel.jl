@@ -150,6 +150,69 @@ end
     @test calls[] == 0
 end
 
+# ReactiveKernels 0.2.242 wrote a called kernel's values into its caller
+# where the names were equal, if the call sat in a loop or a branch and the
+# called kernel declared a type. The one kernel built here calls every child
+# inside the program's loops and branches, and gives generated names to all
+# quantities but its entry ports. So a child's untyped value with the name of
+# an entry port that the call does not pass replaced that port. The interpreter
+# does not go through that source.
+@kernel port_moved(x::Vector{Float64}, h::Float64) = begin
+    w = x .+ h
+end
+@kernel port_total(z, w) = begin
+    result = sum(z) + w
+end
+@kernel port_refit(a::Vector{Float64}) = begin
+    values = 2 .* a
+    result = sum(values)
+end
+@kernel port_slot(values, j, scale, total) = begin
+    result = total + scale * values[j]
+end
+
+@testset "a child's value does not replace an entry port of the same name" begin
+    # The port `w` is a number, the child's `w` a vector.
+    @testset "a number beside a vector" begin
+        moved = PureKernel(port_moved; have=(:x,:h), want=:w)
+        graph = MethodGraph(Quantity[Quantity(n) for n in (:z,:h,:w,:count,:result)])
+        loop = RKM.ResolvedRepeat(:count,nothing,seq(call((:z,),moved,(:z,:h))),(:z,))
+        p = RKM.ResolvedMethod(graph,(:z,:h,:w,:count),(:result,),
+            seq(loop,call((:result,),pure(port_total,(:z,:w)),(:z,:w))))
+        proto = (; z=zeros(2),h=0.0,w=0.0,count=0,result=0.0)
+        args = ([1.5,3.0],1.0,150.0,2)
+        @test only(run_resolved(p,args...)) == 158.5
+        @test native_closed(p,proto,args...) == 158.5
+        compiled(p,proto) do f, _
+            out = Ref(-999.0)
+            @test ccall(f,Cint,(Ptr{Cdouble},Int64,Cdouble,Cdouble,Int64,Ref{Cdouble}),
+                args[1],2,args[2],args[3],args[4],out) == 0
+            @test out[] == 158.5
+        end
+    end
+
+    # The port and the child's value are both vectors, of other lengths, and the
+    # next pass reads the port again. With the port replaced the result is 36.
+    @testset "two vectors of other lengths" begin
+        refit = pure(port_refit,(:a,))
+        slot = pure(port_slot,(:values,:j,:scale,:total))
+        graph = MethodGraph(Quantity[Quantity(n) for n in (:values,:a,:total,:count,:j,:scale)])
+        body = seq(call((:scale,),refit,(:a,)),call((:total,),slot,(:values,:j,:scale,:total)))
+        loop = RKM.ResolvedRepeat(:count,:j,body,(:j,:scale,:total))
+        p = RKM.ResolvedMethod(graph,(:values,:a,:total,:count),(:total,),seq(loop))
+        proto = (; values=zeros(3),a=zeros(2),total=0.0,count=0,j=0,scale=0.0)
+        args = ([10.0,20.0,30.0],[1.0,2.0],0.0,2)
+        @test only(run_resolved(p,args...)) == 180.0
+        @test native_closed(p,proto,args...) == 180.0
+        compiled(p,proto) do f, _
+            out = Ref(-999.0)
+            @test ccall(f,Cint,(Ptr{Cdouble},Int64,Ptr{Cdouble},Int64,Cdouble,Int64,Ref{Cdouble}),
+                args[1],3,args[2],2,args[3],args[4],out) == 0
+            @test out[] == 180.0
+        end
+    end
+end
+
 module AuthoredPortableMethod
 using Test
 using ReactiveKernelMethods

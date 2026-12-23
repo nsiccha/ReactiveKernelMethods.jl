@@ -4,6 +4,7 @@ authors = ["Nikolas Siccha <nikolassiccha@gmail.com>"]
 version = "0.1.92"
 
 [deps]
+ADTypes = "47edcb42-4c32-4615-8424-f2b9edc5f35b"
 LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
 LogDensityProblems = "6fdf6af0-433a-55f7-b3ed-c6c6e0b8df7c"
 LogExpFunctions = "2ab3a3ac-af41-5b50-aa03-7779005ae688"
@@ -17,8 +18,8 @@ Treebars = "e1e568c4-3a56-40a4-95fa-9b9c6c16fccb"
 
 [sources]
 LogExpFunctions = {url = "https://github.com/nsiccha/LogExpFunctions.jl.git", rev = "e6105c2f6238776e6e78883deea2820479eb267b"}
-MutatingFunctions = {url = "https://github.com/nsiccha/MutatingFunctions.jl.git", rev = "31ea1909c532e862aa33282159eb37fec378ee9e"}
-ReactiveKernels = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "540f2f5480588f2c5fc93d566059f3c89d2d6291"}
+MutatingFunctions = {url = "https://github.com/nsiccha/MutatingFunctions.jl.git", rev = "79aec33abe42ad51ec462378f7598715543100e5"}
+ReactiveKernels = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "0a1006016f2abb69f414a25516843863b4431fcc"}
 # BayesianRegressionModels and its pinned Distributions fork declare this as
 # `rev = "dogfood"`. A consumer's resolver reads every table, so this one must
 # name the same url and rev, or it stops with `[sources] conflict`.
@@ -26,13 +27,14 @@ SpecialFunctions = {url = "https://github.com/nsiccha/SpecialFunctions.jl.git", 
 Treebars = {url = "https://github.com/nsiccha/Treebars.jl.git", rev = "36a242687ea8c7634c3d89431e7c5b2aba017191"}
 
 [compat]
-BayesianRegressionModels = "0.3.124"
+ADTypes = "1.25.1"
+BayesianRegressionModels = "0.3.151"
 LogDensityProblems = "2.2.1"
 LogExpFunctions = "1.0.6"
-MutatingFunctions = "0.1.6"
+MutatingFunctions = "0.1.10"
 PrecompileTools = "1.2"
 PythonCall = "0.9.37"
-ReactiveKernels = "0.2.238"
+ReactiveKernels = "0.2.261"
 RuntimeGeneratedFunctions = "0.5.27"
 SpecialFunctions = "2.9.2"
 Treebars = "0.1.14"
