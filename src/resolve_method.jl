@@ -34,7 +34,11 @@ end
 # `_join_paths` it also holds the most groups of paths to keep apart, the
 # Booleans that a branch or loop of the invocation tests or that a copy can
 # bring into such a test (`tested`), and those of them that each instruction
-# can test (`tests`, filled as it is asked).
+# can test (`tests`, filled as it is asked). `tests` is keyed by the
+# instruction itself. That stays right because every rewrite of a block puts a
+# new instruction into its `xs`, and none pushes into the instructions of a
+# `Sequence` that exists. One that did would leave a set behind that lacks a
+# name, which can cost a copy and never a value (`_merge_taken_together`).
 struct _Course
     blocks::Vector{_BlockPlace}
     scheduled::Base.RefValue{Int}
@@ -146,6 +150,12 @@ end
 # are forgotten. So the schedule is the one that the paths kept apart give,
 # as long as no more than the limit of groups is left; `_one_case` forgets
 # more, which can cost a copy and never a value.
+# The same holds of this step if `testable` should miss a name. A group never
+# claims more than its paths hold: it keeps a fact only where all of them hold
+# the identical one, and else takes the join's, which is `true` or `false`
+# only where every path holds it so. A Boolean that was forgotten reads as
+# either value wherever a path is selected. So a missing name can cost a copy,
+# a flag or a refusal, and never a value.
 function _merge_taken_together(cases, testable, valid)
     out = _PathCase[]
     for c in cases
