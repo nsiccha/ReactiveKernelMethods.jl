@@ -307,6 +307,21 @@ end
         @test evaluations(:v) == n * (c || d)
     end
 
+    # A loop on a flag whose rounds read `v` in one arm of a branch and leave
+    # alone what `v` is computed from: the method evaluates `v` in the first
+    # round that takes the arm and never again. The first round stands apart,
+    # and its branch is at the level of the method. The rounds after it are
+    # copied into both arms of that branch, as before. Computing `v` again in
+    # them, as after a branch that no loop follows, would run in every round.
+    graph = MethodGraph([Quantity(:x), Quantity(:y), Quantity(:k), Quantity(:c), Quantity(:more),
+        Quantity(:v, (:x,), traced_pure(log, :v, double)), Quantity(:done, (:k,), traced(log, :done, k -> k <= 0))])
+    round = Sequence(Choose(:c, Sequence(), Transition(:y, step, (:y, :v))),
+        Transition(:k, traced(log, :countdown, k -> k - 1), (:k,)), Choose(:done, SetValue(:more, false), Sequence()))
+    m = MethodSpec(graph, Sequence(SetValue(:more, true), While(:more, round)))
+    for k in 1:4, c in (false, true)
+        differential(m, (x=1, y=0, k=k, c=c, more=false), (:y,), log)
+        @test evaluations(:v) == !c
+    end
     # Known defect, from 0.1.91's rule for a remaining loop. In two nested loops
     # the read of `p` after the first outer round is in reach of no split. The
     # rule then marks `p` for the whole method, and every round of the inner
@@ -328,6 +343,16 @@ end
     end
     @test !isempty(found)
     @test all(q -> q.rule === :computes_current && q.quantity === :p && occursin(".body[", q.at), found)
+    # The same defect in its plainest shape: a counted loop whose rounds read
+    # `p` in one arm of a branch. After the first round `p` is current on some
+    # paths only, and no split of the loop sets those paths apart.
+    graph = MethodGraph([Quantity(:x), Quantity(:y), Quantity(:n), Quantity(:d), Quantity(:p, (:x,), traced_pure(log, :p, double))])
+    conditional = MethodSpec(graph, Repeat(:n, Choose(:d, Transition(:y, step, (:y, :p)), Sequence())))
+    program = resolve_method(conditional; valid=(:x, :y, :n, :d), outputs=(:y,))
+    empty!(log)
+    @test run_resolved(program, 1, 0, 3, true) == (6,)
+    @test evaluations(:step) == 3
+    @test_broken evaluations(:p) == 1
 end
 
 @testset "after a branch outside every loop a pure field is computed again in place of a copy" begin

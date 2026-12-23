@@ -7,8 +7,7 @@ mutable struct _ValidityJoin
     site::String
     differed::BitSet
     # The pure fields that a read with this fact computes again, whichever path
-    # it came on. `_schedule_block` names them, and only for a join whose reads
-    # stand outside every loop.
+    # it came on, if the read stands in no loop. `_schedule_block` names them.
     repeats::Vector{Symbol}
 end
 const _NO_REPEATS = Symbol[]
@@ -20,8 +19,8 @@ struct _PathDependentRead <: Exception
     join::_ValidityJoin
     supply::Bool               # raised while choosing between two producers
     direct::Bool               # raised by an instruction of the block that catches it, not inside one
+    in_loop::Bool              # the read stands in the body or the test of a loop
 end
-_PathDependentRead(quantity, join, supply=false) = _PathDependentRead(quantity, join, supply, true)
 
 # A pure field can be recomputed across an otherwise unresolved loop join
 # only if every valid copy must have come from its recipe.
@@ -143,7 +142,9 @@ function _demand!(s, name)
     fact = s.valid[i]
     fact === true && return
     flags = s.resolution.cache_flags
-    again = name in s.resolution.recomputable || fact isa _ValidityJoin && name in fact.repeats
+    # A read in a loop never takes the repeat of a join: every round would
+    # evaluate the field. It asks its blocks, which answer with a copy.
+    again = name in s.resolution.recomputable || fact isa _ValidityJoin && !s.in_loop && name in fact.repeats
     if fact isa _ValidityJoin && flags !== nothing && !again &&
             !isnothing(graph.quantities[i].kernel)
         flag = _cache_flag!(s, name)
@@ -160,7 +161,7 @@ function _demand!(s, name)
         return
     end
     if fact isa _ValidityJoin && !again
-        throw(_PathDependentRead(name, fact))
+        throw(_PathDependentRead(name, fact, false, true, s.in_loop))
     end
     isnothing(graph.quantities[i].kernel) && throw(ArgumentError("local $name is read before assignment"))
     for dep in graph.quantities[i].dependencies
@@ -227,7 +228,7 @@ function _schedule!(s, x::Supply, _)
     if own === false && joint === false
         _schedule!(s, Assign(x.quantity, x.second), nothing)
     elseif isnothing(s.resolution.cache_flags) && x.quantity ∉ s.resolution.joint_only
-        throw(_PathDependentRead(x.quantity, own isa _ValidityJoin ? own : joint, true))
+        throw(_PathDependentRead(x.quantity, own isa _ValidityJoin ? own : joint, true, true, s.in_loop))
     end
 end
 
@@ -695,7 +696,7 @@ function _schedule_block(resolution, facts::_Facts, instruction, site, in_loop::
             pc += 1
         catch err
             err isa _PathDependentRead || rethrow()
-            haskey(checkpoints, err.join) || throw(_PathDependentRead(err.quantity, err.join, err.supply, false))
+            haskey(checkpoints, err.join) || throw(_PathDependentRead(err.quantity, err.join, err.supply, false, err.in_loop))
             mark = checkpoints[err.join]
             origin = xs[mark.pc]
             avoid = resolution.avoid_copies && !err.supply
@@ -710,13 +711,17 @@ function _schedule_block(resolution, facts::_Facts, instruction, site, in_loop::
                 # The first round may have ended the loop, and leave a field
                 # current that the later rounds make stale. This copies nothing.
                 xs[mark.pc] = Choose(origin.loop.condition, Sequence(_ResidualWhile(origin.loop, true)), Sequence())
-            elseif avoid && !in_loop && pc > mark.pc && resolution.follows(err.quantity)
+            elseif avoid && !err.in_loop && pc > mark.pc && resolution.follows(err.quantity)
                 # A pure field that always holds what its equation gives is
                 # computed again by the reads after this branch or loop, on the
-                # paths too that hold it current. That is one evaluation at most
-                # for each time the block runs, and the block stands in no loop:
-                # in a loop it would be one for every round, where a copy of what
-                # follows the join, or the first round set apart, costs none.
+                # paths too that hold it current. The read stands in no loop, so
+                # that is one evaluation at most each time the method runs. A
+                # read in a loop is not answered this way, whether the loop holds
+                # the branch or follows it: every round would evaluate the field,
+                # and a round that does not read it would leave the question open
+                # for the next, which ends in 0.1.91's mark for the whole method.
+                # There a copy of what follows the join, or the first round set
+                # apart, costs no evaluation.
                 push!(get!(() -> Symbol[], repeats, mark.pc), err.quantity)
                 moved = false
             elseif origin isa Choose
