@@ -71,7 +71,10 @@ this file. An entry that breaks something a dependant relies on says
   DynamicHMC does not.
 - Under `:dynamichmc` and `:stan` a state whose log density is `+Inf` has no
   weight and ends its tree as a divergence, as in DynamicHMC. Before, such a
-  state passed with infinite weight. `:blackjax` is unchanged.
+  state passed with infinite weight. `:blackjax` is unchanged. The search for
+  the first step size does not follow this rule yet: it still takes such a
+  trial point for a perfect step and tries a larger one, where DynamicHMC tries
+  a smaller one.
 - An update can keep a fixed number of records and address them by a computed
   index: `pending = Vector{typeof(tree)}(undef, max_depth)`,
   `pending[height + 1] = tree` and `waiting = pending[height + 1]`. The index is
@@ -97,14 +100,15 @@ this file. An entry that breaks something a dependant relies on says
   statement was read as the returned value when Julia defines a function of
   that name, such as `take!` or `empty!`. To return such a function's value,
   write `return f!(x)`.
-- The warm-ups are put together from adaptation rules that are each written
-  once: dual averaging, Welford's covariance, Stan's windows and WarmupHMC's
-  halo recorder (`src/adaptation.jl`, `src/window_adaptation.jl`,
+- The two warm-ups are put together from adaptation rules that are written
+  apart from them: dual averaging, Welford's covariance, Stan's windows and
+  WarmupHMC's halo recorder (`src/adaptation.jl`, `src/window_adaptation.jl`,
   `leaf_recorder` in `src/warmuphmc.jl`). The constructors, keywords,
   prototype names and outputs of `fixed_dense_method` and `warmuphmc_method`
   are unchanged. The temporaries that `warmuphmc_carried` lists beside them
   have new names, and `window_stop` of the dense warm-up stays 0 until the
-  first slow window ends.
+  first slow window ends. A NUTS segment (`nuts_segment_method`) keeps its own
+  text of dual averaging.
 - An update can draw its own random numbers. It takes a stream,
   `rng = random_stream(key)`, and calls `rand(rng)`, `rand(rng, Bool)`,
   `rand(rng, 1:n)`, `rand(rng, length(x))`, `randn(rng)`,
@@ -129,7 +133,11 @@ this file. An entry that breaks something a dependant relies on says
   `z.momentum = momentum`, is no longer copied before the call. A prepared
   Metropolis or HMC step on supplied variates allocates nothing per warm call
   (0.1.90: 64 and 1,344 bytes). With its own draws it allocates the arrays it
-  draws, 80 to 448 bytes in the measured cases.
+  draws, 80 to 448 bytes in the cases measured on Julia 1.10.
+- `python/rkm_bundle.py` runs a dense export that an earlier version wrote,
+  also with another `max_tree_depth` than the export's. A fit started under an
+  earlier version is not resumed: `run_fits(..., resume=True)` refuses it with
+  "restart identity mismatch", as for every change of the package's Python.
 - **Breaking:** `warmuphmc_carried` lists only what a chain has to keep between
   rounds: the names of the prototype, `logdensity`, `gradient`, and the parts of
   an unfinished NUTS tree that a later round reads. In 0.1.90 it listed every
@@ -140,9 +148,10 @@ this file. An entry that breaks something a dependant relies on says
   other sources as `locals`. A caller that reads a local such as
   `drift_velocity` from a chain's state between rounds no longer finds it there.
 - A prepared round of `warmuphmc_method` that adapts its centring allocates in
-  the leaf score, once per evaluation of the target: 296,800 bytes in a window
-  of 7 rounds in 2 dimensions and 332,480 in 5. With a fixed centring such a
-  window allocates 320 and 384 bytes, as before.
+  the leaf score, once per evaluation of the target: at most 296,864 bytes in
+  a window of 7 rounds in 2 dimensions and 332,640 in 5, measured on Julia
+  1.10. With a fixed centring such a window allocates at most 320 and 384
+  bytes, as before.
 - A loop `for i in 1:n` that only its last statement can leave, as in
   `converged && break` at its end, is emitted with its body in the loop itself.
   Before, the body stood under a condition in the loop's test, and under
@@ -155,6 +164,9 @@ this file. An entry that breaks something a dependant relies on says
   after the loop only what the second do. So a gradient that every finished
   step leaves current is not computed again by the next one, although a step
   that fails leaves it stale. A loop that makes no round changes nothing.
+  Because of that case, a value that was stale before the loop also counts as
+  stale after it, and a read there computes it again. This holds for a value
+  that an equation gives, not for the result of an opaque function.
 - In a window of `warmuphmc_method`, the JAX emitter calls the kernel of 15
   values as a whole instead of writing out its steps, before 12. New are
   `da_log_step`, `da_log_step_bar`, `half_size`, `half_weight` and one
@@ -210,6 +222,10 @@ this file. An entry that breaks something a dependant relies on says
   enters that score, which is BayesianRegressionModels' rule for a block.
   Before, the score was `g_k * s_k^(c_k - t)`, which moves with the controls
   of the later cells centred on cell `k`.
+  One case still differs from BayesianRegressionModels, as before: an HSGP
+  cell whose log scale has fallen to -110 or below. That package lets all
+  candidates tie there and chooses the non-centred one. Here the score uses
+  the floored scale, and rounding can choose another.
   `centering_kernels` and `brm_centering_kernels` return the block's leaf
   score as `score` (`nothing` where every block has one cell), and the
   warm-up reads it from the frame (next entry).
