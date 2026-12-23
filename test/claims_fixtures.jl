@@ -229,7 +229,8 @@ end
 # The round as a resolved program and a chain's first carried values.
 function warmup_round(case)
     (; method, carried, state) = case
-    program = resolve_method(method.method; valid=carried, outputs=carried)
+    scratch = Tuple(q.name for q in method.method.graph.quantities if isnothing(q.kernel) && q.name ∉ carried)
+    program = resolve_method(method.method; valid=carried, outputs=carried, locals=scratch)
     logdensity, gradient = case.start(read!(state, :position))
     target = (; logdensity, gradient)
     values = map(n -> haskey(target, n) ? target[n] : read!(state, n), carried)

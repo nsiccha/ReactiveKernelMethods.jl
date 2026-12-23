@@ -49,7 +49,8 @@ end
 function measure(label, target!::F, prototype; rounds=6, frame...) where {F}
     method = warmuphmc_method(; value_and_gradient=allocating(target!), prototype, frame...)
     carried = warmuphmc_carried(method)
-    program = resolve_method(method.method; valid=carried, outputs=carried)
+    scratch = Tuple(q.name for q in method.method.graph.quantities if isnothing(q.kernel) && q.name ∉ carried)
+    program = resolve_method(method.method; valid=carried, outputs=carried, locals=scratch)
     state = warmuphmc_state(method, prototype; key=UInt64(7), position=[0.3, -0.2], inverse_mass=ones(2))
     values() = map(n -> (v = read!(state, n); v isa SubArray ? collect(v) : v), program.inputs)
     prototypes = merge(method.prototypes, NamedTuple{carried}(values()))

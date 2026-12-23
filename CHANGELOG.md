@@ -130,6 +130,15 @@ this file. An entry that breaks something a dependant relies on says
   Metropolis or HMC step on supplied variates allocates nothing per warm call
   (0.1.90: 64 and 1,344 bytes). With its own draws it allocates the arrays it
   draws, 80 to 448 bytes in the measured cases.
+- **Breaking:** `warmuphmc_carried` lists only what a chain has to keep between
+  rounds: the names of the prototype, `logdensity`, `gradient`, and the parts of
+  an unfinished NUTS tree that a later round reads. In 0.1.90 it listed every
+  local of the method, and JAX copied each of them for every chain in every
+  round. `jax_source(method, carried)` and `warmuphmc_state_spec` follow the
+  list. A caller that resolves the round itself with
+  `resolve_method(method.method; valid=carried, outputs=carried)` names the
+  other sources as `locals`. A caller that reads a local such as
+  `drift_velocity` from a chain's state between rounds no longer finds it there.
 - A prepared round of `warmuphmc_method` that adapts its centring allocates in
   the leaf score, once per evaluation of the target: 296,800 bytes in a window
   of 7 rounds in 2 dimensions and 332,480 in 5. With a fixed centring such a

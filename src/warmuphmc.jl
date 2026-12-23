@@ -1002,9 +1002,19 @@ warmuphmc_state_spec(method::QuorumMethod, prototype::NamedTuple) =
 """
     warmuphmc_carried(method)
 
-The quantities a chain keeps between rounds: every source, since a round can
-end inside a NUTS tree, and the target evaluation at the current point. They
-are the resolved quorum module's entry (`jax_source(method, carried)`).
+The quantities a chain keeps between rounds: what the prototype names, the
+target evaluation at the current point, and the locals that a round reads before
+it writes them, which are the NUTS tree a round can end inside of. They are the
+resolved quorum module's entry (`jax_source(method, carried)`). Every other
+local is scratch of one round. JAX would copy it for every chain in every round.
 """
-warmuphmc_carried(method::QuorumMethod) =
-    (Tuple(q.name for q in method.method.graph.quantities if q.kernel === nothing)..., :logdensity, :gradient)
+function warmuphmc_carried(q::QuorumMethod)
+    graph = q.method.graph
+    sources = Tuple(x.name for x in graph.quantities if x.kernel === nothing)
+    entry = (sources..., :logdensity, :gradient)
+    isnothing(graph.layouts) && return entry
+    read = union!(_entry_reads(q.method, entry, entry), (:logdensity, :gradient),
+        _entry_reads(MethodSpec(graph, Sequence()), entry, (q.summary,)))
+    isnothing(q.between) || union!(read, _entry_reads(MethodSpec(graph, q.between), entry, entry))
+    Tuple(n for n in entry if !haskey(graph.layouts, n) || n in read)
+end

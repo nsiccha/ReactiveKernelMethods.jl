@@ -48,6 +48,24 @@ end
 # A prototype that adapts its centring takes its frame as one argument, so that
 # the frame's leaf score cannot be left out. Every refusal comes before any
 # kernel is prepared.
+@testset "a chain keeps no scratch between rounds" begin
+    # The unfinished tree of a NUTS transition, and what a half in progress needs.
+    tree(p) = union(keys(nuts_advance_state(p.position, p.max_depth; rule=:dynamichmc)),
+        (:momentum, :depth, :acceptance_rate, :tree_key, :signed_step))
+    target = gaussian_target(ScaledGaussian(ones(2)))
+    for halo in (:ring, :online)
+        prototype = warmuphmc_prototype(Float64, 2; halo)
+        method = warmuphmc_method(; value_and_gradient=target, prototype)
+        carried = warmuphmc_carried(method)
+        @test keys(prototype) ⊆ carried
+        @test (:logdensity, :gradient) ⊆ carried
+        @test setdiff(carried, keys(prototype), (:logdensity, :gradient)) ⊆ tree(prototype)
+        # A later round of the same transition reads these.
+        @test (:left_position, :right_position, :proposal_position, :pending_first, :half_weight) ⊆ carried
+        @test [x.name for x in warmuphmc_state_spec(method, prototype)] == collect(String.(carried))
+    end
+end
+
 @testset "the centring frame is one argument" begin
     k = one_cell_kernels()
     value_and_gradient = one_cell_target(OneCellFunnel(1.5, 0.5))

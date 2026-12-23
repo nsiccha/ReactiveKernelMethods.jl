@@ -700,16 +700,28 @@ function resolve_method(method::MethodSpec; valid::Tuple{Vararg{Symbol}}, output
             "missing source quantity $(q.name): give it an entry value in `valid`, or list it in `locals` " *
             "if the method assigns it before reading it"))
     end
-    valid_at_entry = _ValidityFact[q.name in supplied for q in graph.quantities]
+    found = _resolve_schedule(method, valid, outputs, cache_mode, arrays)
+    body = _resolve_liveness(found.storage, found.body, outputs)
+    ResolvedMethod(graph, valid, outputs, body, found.flags)
+end
+
+# The schedule with the steps whose results nothing uses, and its storage.
+function _resolve_schedule(method, valid, outputs, cache_mode=:static, arrays=())
+    graph = method.graph
+    valid_at_entry = _ValidityFact[q.name in valid for q in graph.quantities]
     facts = _Facts(valid_at_entry, _leaves_early(method.body) || _copies_records(method.body) ?
         [_PathCase(Dict{Symbol,Bool}(), copy(valid_at_entry))] : nothing)
     invocation = Sequence(method.body, Materialize.(outputs)...)
     found = _resolve_storage(graph, invocation, facts, valid, outputs, cache_mode, arrays)
-    if isempty(found.flags)
-        found = _nest_reads(found) do nested
-            _resolve_storage(graph, invocation, facts, valid, outputs, :static, arrays, nested)
-        end
+    isempty(found.flags) || return found
+    _nest_reads(found) do nested
+        _resolve_storage(graph, invocation, facts, valid, outputs, :static, arrays, nested)
     end
-    body = _resolve_liveness(found.storage, found.body, outputs)
-    ResolvedMethod(graph, valid, outputs, body, found.flags)
+end
+
+# The inputs that a method reads before it writes them, on some path. A step
+# whose result nothing uses counts: its inputs must exist where it is scheduled.
+function _entry_reads(method, valid, outputs)
+    found = _resolve_schedule(method, valid, outputs)
+    _flow!(IdDict{ResolvedInstruction,_ValueFlow}(), found.storage, found.body).uses
 end
