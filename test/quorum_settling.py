@@ -1,7 +1,7 @@
 """When `settle_quorums` judges a fit and when it freezes one, on a host admission rule,
 and which admission device a process is refused for.
 
-Usage: python test/quorum_settling.py
+Usage: PYTHONPATH=python python test/quorum_settling.py (`test/quorum.jl` runs it)
 """
 import sys
 from types import SimpleNamespace

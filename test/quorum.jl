@@ -481,3 +481,16 @@ end
         end
     end
 end
+
+@testset "the Python runtime settles quorums on a host rule and refuses an admission device JAX lacks" begin
+    python = get(ENV, "RK_JAX_PYTHON", "")
+    if isempty(python)
+        @test_skip "set RK_JAX_PYTHON to run test/quorum_settling.py"
+    else
+        # The runtime's own tests of `settle_quorums` and `admission_device`:
+        # no emitted module and no GPU.
+        pythonpath = joinpath(dirname(@__DIR__), "python") * ":" * get(ENV, "PYTHONPATH", "")
+        cmd = `$python $(joinpath(@__DIR__, "quorum_settling.py"))`
+        @test success(pipeline(addenv(cmd, "PYTHONPATH" => pythonpath); stdout, stderr))
+    end
+end
