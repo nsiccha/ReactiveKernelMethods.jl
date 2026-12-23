@@ -239,3 +239,14 @@ function warmup_round(case)
     prototypes = merge(method.prototypes, NamedTuple{carried}(values))
     (; program, prototypes, values)
 end
+
+# The round of a chain with a fixed dense metric, as a resolved program.
+function dense_round(d)
+    precision = 0.5 .+ rand(Xoshiro(61 + d), d)
+    target = BlackBoxKernel(:value_and_gradient; native=NativeBinding((q, _) -> gaussian(q, precision)))
+    prototype = fixed_dense_prototype(Float64, d; segment_evaluations=5, n_draws=12, warmup=40, max_tree_depth=4)
+    method = fixed_dense_method(; value_and_gradient=target, prototype)
+    carried = warmuphmc_carried(method)
+    scratch = Tuple(q.name for q in method.method.graph.quantities if isnothing(q.kernel) && q.name ∉ carried)
+    resolve_method(method.method; valid=carried, outputs=carried, locals=scratch)
+end

@@ -13,10 +13,13 @@ this file. An entry that breaks something a dependant relies on says
 
 The text of an update takes more of ordinary Julia, a method is built for the
 example it is given and says so at entry, and three parts of the GPU SVI are
-generated from source of this package. Each has a section below. The last
-section is NUTS: a guard for statements that only save work, velocities kept
-with the runs that wait, and input lists that name what a program reads at
-entry.
+generated from source of this package. A row of implicit solves no longer
+doubles the scheduler's work, and `check_program` follows a round of the
+warm-up and of the dense chain to its end. A warm-up round allocates less
+where it joins draws to a chain's blocks and where it adapts its centring.
+Each has a section below. The last section is NUTS: a guard for
+statements that only save work, velocities kept with the runs that wait, and
+input lists that name what a program reads at entry.
 
 ### An update takes more of ordinary Julia
 
@@ -188,6 +191,116 @@ with the one exception named under "A function given to a kernel".
   (`test/svi_station_terms.jl`, `test/svi_field_source.jl`,
   `test/svi_iteration_cases.jl`) are not in `test/runtests.jl` and have not
   run as a whole. `design/svi-source.md` says how the texts are written.
+
+### The scheduler: a row of implicit solves no longer doubles its work
+
+- `resolve_method` follows at most 16 groups of paths at a place where
+  branches meet. Past that it now first takes together the paths that agree
+  on every Boolean that what follows can still test, and joins their fields.
+  Before, it forgot at once which path had which value, and then scheduled
+  everything after a branch once for each arm. A method that calls the
+  implicit Riemannian step twice is scheduled in 14,007 blocks of
+  instructions where 0.1.93 takes 71,844, and one with four momentum solves
+  in a row in 10,998 where 0.1.93 takes 57,916. Each further solve adds 2,580
+  blocks where it doubled the count. The forgetting of 0.1.93 stays behind
+  the new step, for a place that more than 16 such groups reach.
+  What follows can still test a Boolean in three places: in the rest of the
+  blocks that are being scheduled, in every loop around the place, whose next
+  round tests it, and in what a block that is scheduled again reads.
+  On every case small enough to schedule with no limit, the program is the
+  program that no limit gives (`test/path_groups.jl`).
+- **Changed:** the scheduled program of a method that passes 16 groups can be
+  smaller than in 0.1.93, with the same values and the same calls. Of the
+  shipped samplers this is `riemannian_hmc`: 463 instructions where it had 470
+  (476 for 487 without a cached density) and 83 branches for 86, with the
+  same 11 loops and the same 9 black-box call sites (10 without the cache).
+  0.1.93 copied what follows three branches into both of their arms. The
+  stored program has 1,118 lines for 1,154, and its stored Julia and JAX
+  forms in `generated/samplers` follow. No other stored program changes. What
+  to change: nothing in a method; a test that pins the text or the size of a
+  Riemannian program takes the new one.
+
+### `check_program` follows a round of the warm-up and of the dense chain to its end
+
+- `check_program` follows as one the paths that differ only in what nothing
+  can observe any more: a fixed value of a Boolean that is written again
+  before a branch or a loop tests it, and whether a quantity is current where
+  a write or a computation settles that before an instruction asks. Before,
+  it kept paths apart by every Boolean they fix and every quantity that is
+  current, and stopped at its limit of 4,096 combinations on a round of
+  `warmuphmc_method`, with and without centring, and of `fixed_dense_method`.
+  It follows all three to the end now. The plain check passes each in a
+  second or less. The strict check finishes in four seconds or less and
+  raises a `ProgramCheckError` with what it reports, which the next two
+  entries count. The reports are those of the old rule wherever that
+  finishes: every fault it found is found, at the same instruction, and
+  nothing new is reported. `limit` and its message stay, for a program in
+  which more than that many groups can be told apart.
+- **Breaking:** a call of `check_program` that stopped at its `limit` can
+  finish now, and then it does not raise the `ArgumentError` of the limit.
+  On the three rounds `check_program(program)` returns the program, and
+  `check_program(program; strict=true)` raises a `ProgramCheckError` with 8,
+  9 and 10 faults. The same holds with any `limit`, also a small one given
+  on purpose: the limit counts the groups of paths that something can still
+  tell apart, and no longer every combination of flags and current values.
+  What to change: code that catches the `ArgumentError` to learn that a
+  program is too large to check gets the check's answer now, which under
+  `strict=true` can be a `ProgramCheckError`; a test that wants the stop
+  takes a program in which more groups of paths than its `limit` can be told
+  apart at one place.
+- **Breaking:** `program_notes` on such a round no longer gives the single
+  note `:not_followed`. It lists what the strict check reports, each as
+  `:reported_by_strict` with its place: 8 computations in a round of the
+  warm-up, 9 with adaptive centring, 10 in a round of the dense chain. All
+  are pure, and none is a call of the model. What to change: code that reads
+  `:not_followed` to learn that a round is unchecked reads the notes it now
+  gets; a test that pins the one note takes the list.
+- **Breaking:** `resolve_method` can return another program for a method
+  whose program both holds a computation made on purpose and stopped the
+  strict check. The scheduler takes such a computation back where the strict
+  check reports it; where the check stopped, it kept the program as it was.
+  The values and the calls of black boxes stay the same; the program holds a
+  copy where it computed a pure field again. No stored program is one of
+  these, and none of the three rounds, of the methods the test suite
+  schedules or of 2,500 random methods. What to change: a test that pins the
+  text of such a program takes the new one.
+
+### The warm-up allocates less where it joins draws and where it adapts its centring
+
+- A warm-up round that joins draws to a chain's blocks allocates 592 bytes
+  where it allocated 15 kB with six draws. The update of the blocks
+  (`_stream_block_update`) is written over whole arrays, without a loop over
+  the blocks, so ReactiveKernels runs every statement on a buffer it keeps.
+  The 592 bytes are 12 small objects, all made by the six `permutedims` of a
+  held vector in that text: five make an array header and a small object for
+  its shape, and the one of a `BitVector` makes a `BitMatrix`. ReactiveKernels
+  is asked to keep them from one call to the next. In JAX the update is
+  straight-line text in place of a `jax.lax.fori_loop` over the blocks with a
+  `jax.lax.cond` in its body. The blocks' numbers can differ from before in
+  their last digits (at most 4e-14 relative in double precision in this
+  package's test shapes), because a block's sums are now one matrix product.
+- The leaf score of a warm-up that adapts its centring allocates 336 bytes
+  where it allocated 5,248 (2 cells, 11 candidates, the kernel prepared
+  alone). A prepared warm-up window of 7 rounds with adaptive centring
+  allocates 43,872 bytes where it allocated 274,736 at `d=2`, and 50,848 where
+  306,272 at `d=5` (`test/claims_samplers.jl`). The moments' matrix is set
+  side by side from its eight fields with `hcat`, where it was a copy of the
+  old matrix with eight columns written into it, and a point is seen from
+  every candidate's frame as a column of cells against a row of candidates,
+  where six `repeat`s made the long vectors. In native Julia the moments have
+  the same bits as before. The 336 bytes are the vector of unit weights
+  (`ones` with an element type, for which ReactiveKernels keeps no buffer) and
+  one `permutedims`. In JAX eight `.at[].set` writes become one
+  `jnp.concatenate`, and the six repeated vectors go; the JAX text agrees with
+  the native program within the tests' tolerances. A frame of cells still
+  makes the result arrays of its own maps at every call.
+- `moment_update` and `moment_merge` return a matrix whose element type is
+  that of its fields and no longer that of `acc` (of `left`). Every caller in
+  this package passes one type and gets the matrix it got. A caller who
+  passes `acc` in single precision and the observations or `new_group` in
+  double got a `Matrix{Float32}` and now gets a `Matrix{Float64}`, or a
+  `Matrix{AbstractFloat}` when a row of zero weight keeps its old numbers
+  beside updated ones.
 
 ### NUTS: a guard that only saves work, kept velocities, and input lists that name what is read at entry
 
@@ -899,7 +1012,9 @@ Only `benchmark/nuts` changes. The package and its public API do not.
   heap and the kernel received a result of unknown type. The two reference
   samplers do not pass through this adapter and did not pay for it. The closure
   now has names of its own.
-- The rows of "Speed in compiled Julia" move by these factors. With the
+- The comparison's rows that were measured through the old adapter move by
+  these factors; `benchmark/nuts/receipts/speed-0.1.91/README.md` says which
+  of its tables those are. With the
   corrected adapter RKM 0.1.91 evaluates 1.28 [1.11, 1.43] times as many
   gradients per second on the 8-dimensional Gaussian, 1.48 [1.17, 1.60] times
   on the AR(1) target and 1.10 [1.03, 1.22] times on the 50-dimensional

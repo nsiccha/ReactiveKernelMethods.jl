@@ -112,12 +112,9 @@ end
         below = below .+ ifelse.(adds, ifelse.(x .< 0, 1, 0), 0) .-
             ifelse.(drops, ifelse.(old .< 0, 1, 0), 0)
     end
-    # A count less itself is zero in every cell, and the prepared Julia form
-    # writes it into the array it holds. `zero(above)` is a new array there
-    # at every window, and so is a `zero(above)` among a broadcast's operands.
     empty!() = begin
-        above = above .- above
-        below = below .- below
+        above = zero(above)
+        below = zero(below)
     end
 end
 

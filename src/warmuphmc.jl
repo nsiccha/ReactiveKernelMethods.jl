@@ -282,6 +282,13 @@ end
             oftype(acceptance_ratio, -Inf), acceptance_ratio)
     end
     search_stepsize!() = begin
+        # A new chain's first evaluation of the model, once in a chain: the
+        # search runs in the chain's first round alone (`phase == 2`). A round
+        # takes the point's log density and gradient at its entry as values
+        # carried from the round before, and a new chain holds placeholders
+        # there. Assigning the position to itself has the target evaluated
+        # before they are read. The search of a caller that brings an
+        # evaluated point has no such line (`_step_size_search`).
         point.position = point.position
         search_transition = 0
         key = transition_key(chain_key, search_transition)
