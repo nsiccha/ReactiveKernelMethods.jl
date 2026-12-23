@@ -156,7 +156,7 @@ B. Centring with WarmupHMC's online leaf scoring (`record_nonlinear!`,
      From 0.1.91 a frame with a block of more than one cell scores a leaf
      with the block's own gradient (`_centering_block_gradient`), as BRM's
      frame does, so that no other cell's control enters a cell's score.
-     From 0.1.92 a frame with HSGP cells scores a cell on its scale floor
+     From 0.1.93 a frame with HSGP cells scores a cell on its scale floor
      (spectral log scale at or below -110) with scale 1 and location 0 for
      every candidate (`_centering_floor_leaf`), as BRM's frames do: a cell
      that stays on the floor has equal losses and keeps the first candidate.
@@ -195,7 +195,7 @@ C. WarmupHMC's completion quorum as of 0.3.53, in the lockstep pass
    the ceiling for a chain without an error, scores judged again at every
    pass, and the early stop of a chain whose step size collapsed while it
    still runs. The README's section "Quorum" lists what differs from WarmupHMC.
-D. Four rules that WarmupHMC gained after 0.3.14, built in 0.1.92 from
+D. Four rules that WarmupHMC gained after 0.3.14, built in 0.1.93 from
    WarmupHMC 0.3.54. The files named first are WarmupHMC's, and the line
    numbers are those of 0.3.54.
    - **One-sided limit of the diagonal scale** (0.3.20).
