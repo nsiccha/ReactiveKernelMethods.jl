@@ -443,6 +443,17 @@ over a generator".
   keeps as workspace outside its inputs was therefore not checked against the
   caller's examples.
 
+### The Julia driver: a part of a tuple or record at a place that is an input
+
+- Fixed: where a kernel reads a part of a tuple or record at a place that is
+  one of its inputs, the Julia driver of a prepared method could write the
+  wrong part, without an error. For `pair[i]` it took the place from the
+  example the method was prepared with and wrote it for every call. For
+  `sides[left]`, where the record has a field with the name of the number
+  that gives the place, it wrote that field. This held up to 0.1.93. Such a
+  kernel is now handed to ReactiveKernels whole. No kernel of this package
+  has either text.
+
 ## 0.1.93
 
 Several changes land together. Each has a section of its own below.
