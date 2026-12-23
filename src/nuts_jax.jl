@@ -6,6 +6,37 @@ _jax_start(x::Integer) = "counter"
 _jax_start(x::AbstractFloat) = "zero"
 _jax_start(x::Tuple) = "(" * join(map(_jax_start, x), ", ") * (length(x) == 1 ? ",)" : ")")
 _jax_start(x::_KeyStart) = x.role === :tree ? "key" : x.role === :leaves ? "leaf_key" : "doubling_key"
+# An added input as `pack_inputs` takes it, by the type of the builder's
+# example: its kind (`f`, `i` or `b`) and its number of dimensions. The module's
+# `_rk_added` takes what the Julia entry takes and refuses what it refuses
+# (`_as_example`): it does not cast 1.7 to an integer or a number to a flag.
+_jax_taken(name::Symbol, ::Nothing) = String(name)
+function _jax_taken(name::Symbol, T::Type)
+    E = T <: AbstractArray ? eltype(T) : T
+    kind = E <: Bool ? "b" : E <: Integer ? "i" : E <: AbstractFloat ? "f" : return String(name)
+    "_rk_added(\"$name\", $name, \"$kind\", $(T <: AbstractArray ? ndims(T) : 0), position)"
+end
+const _JAX_ADDED = """
+
+def _rk_added(name, value, kind, ndim, position):
+    # An input that an extension added, as the Julia entry takes it: a real
+    # number for a floating-point example, an integer for an integer and a flag
+    # for a flag, in an array of as many dimensions as the example had.
+    said = "%s must be %s%s, as the example given to the method's builder was" % (
+        name, {"f": "a real number", "i": "an integer", "b": "a flag"}[kind],
+        " in an array of %d dimension%s" % (ndim, "" if ndim == 1 else "s") if ndim else "")
+    try:
+        value = jnp.asarray(value)
+    except (TypeError, ValueError):
+        raise ValueError(said) from None
+    given = value.dtype
+    flag = given == bool
+    whole = flag or jnp.issubdtype(given, jnp.integer)
+    right = flag if kind == "b" else whole if kind == "i" else whole or jnp.issubdtype(given, jnp.floating)
+    if not right or value.ndim != ndim:
+        raise ValueError(said)
+    return value.astype(bool if kind == "b" else jnp.asarray(0).dtype if kind == "i" else position.dtype)
+"""
 function _jax_start(x::_Zeros)
     dtype = x.eltype === Bool ? "bool" : x.eltype <: Integer ? "counter.dtype" : "position.dtype"
     "jnp.zeros((" * join(map(_jax_axis, x.dims), ", ") * ",), dtype=" * dtype * ")"
@@ -20,10 +51,10 @@ to bind a joint target and get a JIT-compatible step. The position dimension
 and static depth determine the workspace shape when JAX traces that step.
 `runtime_checks` is `:raise` or `:checkify` (see `jax_source(::ResolvedMethod)`).
 """
-function jax_nuts_source(method::MethodSpec; runtime_checks=:raise)
+function jax_nuts_source(method::MethodSpec; runtime_checks=:raise, outputs=nuts_outputs(method))
     graph = method.graph
-    valid = nuts_inputs(method)
-    program = resolve_method(method; valid, outputs=nuts_outputs(method))
+    valid = _nuts_entry(method, outputs, true)   # for these outputs, as in `_nuts_cpp_spec`
+    program = resolve_method(method; valid, outputs)
     metric_type = _nuts_metric(graph)
     T = eltype(metric_type)
     target = _nuts_target(graph)
@@ -34,10 +65,21 @@ function jax_nuts_source(method::MethodSpec; runtime_checks=:raise)
     println(out, "TARGET_BINDING = ", target isa BlackBoxKernel ? repr(String(target.name)) : "None")
     println(out, "POSITION_DTYPE = jnp.", lowercase(string(T)))
     println(out, "METRIC_NDIM = ", metric_type <: AbstractVector ? 1 : 2)
+    # An input that an extension added (kernel_extensions.jl) is a further
+    # argument, behind the entry's own. `pack_inputs` takes them all into one
+    # tuple before it assigns a variable of its own, so that an input may have
+    # the name of one (`counter`, `zero`, `d`), and converts a number as it
+    # converts its own: to the precision of the position, or to its integers.
+    # A standard method has none, and its module no `_rk_added`.
+    added = _nuts_added(graph, valid)
+    more = join(", " .* String.(added))
+    forms = map(name -> _jax_taken(name, _input_type(graph, name)), added)
+    any(startswith("_rk_added("), forms) && print(out, _JAX_ADDED)
+    taken = isempty(added) ? "" : "\n    rk_added = (" * join(forms, ", ") * (length(added) == 1 ? ",)" : ")")
     println(out, """
 
 def pack_inputs(key, position, logdensity, gradient, step_size, inverse_mass, control,
-                max_depth, divergence_threshold):
+                max_depth, divergence_threshold$more):$taken
     if position.ndim != 1 or position.size == 0 or position.dtype != POSITION_DTYPE:
         raise ValueError("position must be a nonempty vector of the emitted precision")
     if gradient.shape != position.shape or gradient.dtype != position.dtype:
@@ -70,7 +112,8 @@ def pack_inputs(key, position, logdensity, gradient, step_size, inverse_mass, co
         leaf_key = doubling_key = key
     return (""")
     for (name, start) in _nuts_starts(graph, valid)
-        println(out, "        ", _jax_start(start), ",  # ", name)
+        at = findfirst(==(name), added)
+        println(out, "        ", isnothing(at) ? _jax_start(start) : "rk_added[$(at - 1)]", ",  # ", name)
     end
     println(out, "    )")
     _python_source(out)

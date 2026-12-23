@@ -84,17 +84,21 @@ _program_method_graph(p::ResolvedMethod) = p.graph
 # this reads it back from there, and raises when a name does not say.
 function _program_flags(p::ResolvedMethod)
     guards = Pair{Symbol,Symbol}[]
-    quantities = p.graph.quantities
     for flag in p.cache_flags
-        found = match(r"^#current#(\d+)#"s, String(flag))
-        index = isnothing(found) ? nothing : tryparse(Int, found.captures[1])
-        guarded = !isnothing(index) && 1 <= index <= length(quantities) ? quantities[index].name : nothing
-        rest = isnothing(found) ? "" : String(flag)[ncodeunits(found.match)+1:end]
-        !isnothing(guarded) && (rest == String(guarded) || startswith(rest, String(guarded) * "#")) ||
-            throw(ArgumentError("cache flag $flag does not name the quantity it guards"))
+        guarded = _flag_quantity(p.graph.quantities, flag)
+        isnothing(guarded) && throw(ArgumentError("cache flag $flag does not name the quantity it guards"))
         push!(guards, flag => guarded)
     end
     guards
+end
+# The quantity that the name of a cache flag holds, or `nothing` for any other name.
+function _flag_quantity(quantities, flag::Symbol)
+    found = match(r"^#current#(\d+)#"s, String(flag))
+    index = isnothing(found) ? nothing : tryparse(Int, found.captures[1])
+    !isnothing(index) && 1 <= index <= length(quantities) || return nothing
+    guarded = quantities[index].name
+    rest = String(flag)[ncodeunits(found.match)+1:end]
+    rest == String(guarded) || startswith(rest, String(guarded) * "#") ? guarded : nothing
 end
 
 # The graph of quantities.

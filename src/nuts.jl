@@ -90,7 +90,7 @@
             record_state!()
         end
         if observe
-            observe_leaf!()
+            observe_leaf!(; z=point, energy_error, index=n_states)
         end
     end
 
@@ -135,14 +135,30 @@ end
 # the phase point (`euclidean_refresh`).
 @kernel nuts(z, step_size, max_depth, divergence_threshold) = begin
     # A run of consecutive states: the momenta at its two ends and their sum
-    # over the run.
-    span() = (; first=z.momentum, last=z.momentum, rho=z.momentum)
-    reversed(a) = (; first=a.last, last=a.first, a.rho)
-
-    # A run with the velocities at its ends, which a join needs. A run that
-    # waits is kept without them.
-    moving(a) = (; a.first, a.last, a.rho, v_first=velocity_of(a.first), v_last=velocity_of(a.last))
-    kept(a) = (; a.first, a.last, a.rho)
+    # over the run. A join also needs the velocities at the two ends, and the
+    # run that grows carries them.
+    #
+    # A run that waits has one of two forms, fixed when the method is built
+    # (`keep_velocities`). Under a dense metric, where a velocity is a product
+    # with a full matrix, the run keeps its velocities: then no join computes
+    # one, and a chain carries two more vectors for every height of the tree.
+    # Under a diagonal or a low-rank metric the run keeps its momenta only,
+    # and `moving` computes the two velocities for a join; a low-rank segment
+    # can be built in the first form. These four functions are all that knows
+    # the form.
+    #
+    # The run of the one state z, as it waits.
+    span() = keep_velocities ?
+        (; first=z.momentum, last=z.momentum, rho=z.momentum, v_first=z.velocity, v_last=z.velocity) :
+        (; first=z.momentum, last=z.momentum, rho=z.momentum)
+    # A run with its velocities as it waits, and a waiting run with its velocities.
+    kept(a) = keep_velocities ? a : (; a.first, a.last, a.rho)
+    moving(a) = keep_velocities ? a :
+        (; a.first, a.last, a.rho, v_first=velocity_of(a.first), v_last=velocity_of(a.last))
+    # A run as it waits, seen from its other end.
+    reversed(a) = keep_velocities ?
+        (; first=a.last, last=a.first, a.rho, v_first=a.v_last, v_last=a.v_first) :
+        (; first=a.last, last=a.first, a.rho)
     velocity_of(p) = kinetic_velocity(z.inverse_mass, p)
 
     # Does a run whose momenta sum to rho move against the velocity u or v at
@@ -156,14 +172,18 @@ end
         end
     end
 
-    # Two neighbouring runs as one, and whether it turns: as a whole, or either
-    # run together with the nearest state of the other.
-    join(a, b) = begin
+    # Two neighbouring runs of 2^height states each as one, and whether it
+    # turns: as a whole, or either run together with the nearest state of the
+    # other. For two single states those three tests are one and the same, on
+    # the same numbers, so the two further ones only repeat the first.
+    join(a, b, height) = begin
         rho = a.rho .+ b.rho
-        uturn = turns(a.v_first, b.v_last, rho) | turns(a.v_first, b.v_first, a.rho .+ b.first) |
-            turns(a.v_last, b.v_last, a.last .+ b.rho)
+        turned = turns(a.v_first, b.v_last, rho)
+        if only_saves_work(height > 0)
+            turned = turned | turns(a.v_first, b.v_first, a.rho .+ b.first) | turns(a.v_last, b.v_last, a.last .+ b.rho)
+        end
         joined = (; a.first, b.last, rho, a.v_first, b.v_last)
-        return joined, uturn
+        return joined, turned
     end
 
     # The next state of the new half, joined with the subtrees it completes.
@@ -210,7 +230,7 @@ end
         height = 0
         while isodd(leaf >> height) & !turning
             waiting = pending[height + 1]
-            tree, turning = join(moving(waiting), tree)
+            tree, turning = join(moving(waiting), tree, height)
             height += 1
         end
         pending[height + 1] = kept(tree)
@@ -240,7 +260,7 @@ end
             record_state!()
         end
         if observe
-            observe_initial!()
+            observe_initial!(; z=point)
         end
     end
 
@@ -251,12 +271,12 @@ end
             num_joined += 1
             half = pending[num_doublings + 1]
             if forward
-                joined, turning = join(moving(path), moving(half))
+                joined, turning = join(moving(path), moving(half), num_doublings)
                 path = kept(joined)
                 copy!(right, z)
             else
                 # Seen from its left end, the trajectory runs the other way.
-                joined, turning = join(moving(reversed(path)), moving(half))
+                joined, turning = join(moving(reversed(path)), moving(half), num_doublings)
                 path = reversed(joined)
                 copy!(left, z)
             end
@@ -280,11 +300,15 @@ end
 # against the velocity at an end or across it (`<=`), tested on the sum without
 # half of each end momentum, and only for the run as a whole. A state that
 # diverged still joins, and a half that stopped early still extends the
-# trajectory. The position moves along the gradient of the kinetic energy as
-# BlackJAX sums it (`drift`).
+# trajectory. The position moves along the gradient of the kinetic energy
+# (`drift`), which is the velocity.
 #
 # This text keeps BlackJAX's arithmetic for the same-key comparison, so it is
 # written for a Euclidean phase point: it reads the metric `z.inverse_mass`.
+# With a diagonal metric the values are BlackJAX's bit for bit. With a dense
+# metric they agree to rounding, and bit for bit where the products are summed
+# in the same order: BlackJAX sums two halved products for the drift where
+# this text has one.
 @kernel blackjax_nuts(z, step_size, max_depth, divergence_threshold) = begin
     # Does the run from the state with momentum p to z, whose momenta sum to rho, turn?
     turns(p, rho) = begin
@@ -360,7 +384,7 @@ end
             record_state!()
         end
         if observe
-            observe_initial!()
+            observe_initial!(; z=point)
         end
     end
 
@@ -403,7 +427,92 @@ const _NUTS_RULES = (:dynamichmc, :stan, :blackjax)
 _nuts_rule(rule) = rule in _NUTS_RULES ? rule : throw(ArgumentError("unknown stopping rule $rule"))
 _nuts_states(rule) = (nuts_trajectory, rule === :blackjax ? blackjax_nuts : nuts, euclidean_refresh)
 # What the text of a rule takes as fixed when a method is built from it.
-_nuts_constants(rule; record, observe) = (; record, observe, zero_turns=rule === :stan)
+# `keep_velocities` is the form of a run that waits (`nuts`): what the metric
+# keeps on every target (`_nuts_keeps_velocities`), unless a builder whose
+# tree no caller holds was asked for the other form (`nuts_segment_method`).
+_nuts_constants(rule, metric; record, observe, keep_velocities=_nuts_keeps_velocities(metric)) =
+    (; record, observe, zero_turns=rule === :stan, keep_velocities)
+# Where added code may listen: at the first state of a transition, and at every
+# state a leapfrog step adds, after it is weighed. Both pass the phase point as
+# `z`; a leaf also its `energy_error` and its `index`, the number of the state.
+# A listener takes those it names. `z` is the group `point` of the builder
+# (`_POINT`): the position, the momentum and what the phase point computes from
+# them, `logdensity`, `gradient`, `velocity` and `energy`. The phase point's
+# other inputs are the method's, the metric and the control; a point does not
+# pass them, and a chain that keeps its metric does not offer it.
+const _NUTS_POINTS = (:observe_initial!, :observe_leaf!)
+# What a layer may replace: the test of a turn. `nuts` has `turns(u, v, rho)`
+# and `blackjax_nuts` has `turns(p, rho)`, so a layer names the state it is for.
+const _NUTS_OPEN = (:turns,)
+# What the header of an extension may name besides the inputs: the number of
+# doublings done, 0 while the first tree is built. A tree of `num_doublings`
+# doublings has `2^num_doublings` states.
+const _NUTS_OFFERED = (:num_doublings,)
+# What a chain that runs this transition offers besides. On the single
+# transition these two are inputs, which a header names anyway; a chain keeps
+# them in its state, and offers them so that an observer written for the
+# transition runs on the chain. At both points the value is the one that the
+# transition under way uses: the warm-up assigns `step_size` in its first search,
+# before any transition, and after a transition's last leaf; the fixed-metric
+# chain after a transition's last leaf, and between rounds when it freezes the
+# metric, where it ends every transition that is under way. Neither assigns
+# `max_depth`. `inverse_mass` is not offered: its form differs by metric.
+const _NUTS_CHAIN_OFFERED = (:step_size, :max_depth)
+
+# Which texts make up a NUTS method (kernel_extensions.jl). Beside the Symbols,
+# a rule can be a value of a type that describes it, and an ordinary Julia
+# function gives the texts of its method for a metric. Another package adds a
+# rule with its own type and one method, `nuts_pieces(::ItsRule, metric::Val)`,
+# and can choose by the metric too, as in `nuts_pieces(::ItsRule, ::Val{:dense})`.
+# Every builder of a NUTS method takes its texts from here.
+abstract type NUTSRule end
+struct DynamicHMCRule <: NUTSRule end
+struct StanRule <: NUTSRule end
+struct BlackJAXRule <: NUTSRule end
+
+nuts_pieces(rule, metric::Symbol) = nuts_pieces(rule, Val(metric))
+nuts_pieces(rule::Symbol, ::Val) = _KernelPieces(_nuts_states(_nuts_rule(rule));
+    points=_NUTS_POINTS, open=_NUTS_OPEN, offered=_NUTS_OFFERED)
+nuts_pieces(::DynamicHMCRule, metric::Val) = nuts_pieces(:dynamichmc, metric)
+nuts_pieces(::BlackJAXRule, metric::Val) = nuts_pieces(:blackjax, metric)
+# Stan stops as DynamicHMC does and also at a dot product of exactly zero: the
+# same texts with the test of a turn replaced. (`rule=:stan` reaches the same
+# test through the constant `zero_turns`.)
+nuts_pieces(::StanRule, metric::Val) = merge(nuts_pieces(:dynamichmc, metric), stan_turns; replace=(:turns,))
+@kernel stan_turns() = begin
+    nuts.turns(u, v, rho) = (dot(u, rho) <= 0) | (dot(v, rho) <= 0)
+end
+
+# The built-in rule on whose arithmetic the texts of a rule are written: it
+# gives the kernels they call and what they take as fixed.
+nuts_family(rule) = _nuts_rule(rule)
+nuts_family(::NUTSRule) = :dynamichmc
+nuts_family(::BlackJAXRule) = :blackjax
+
+# The texts that a builder makes its method from: those of the rule and the
+# metric, or the `pieces` it was given; the builder's own states behind them;
+# and then the extensions given by keyword. `layers` are states that replace a
+# routine of `_NUTS_OPEN`, and `observers` are states that listen at `_NUTS_POINTS`.
+function _nuts_method_pieces(rule, metric, more::Tuple=(); pieces=nothing, layers=(), observers=(), offered=(),
+        added=())
+    pieces = isnothing(pieces) ? nuts_pieces(rule, metric) : pieces
+    # The kernels and what is fixed follow the rule's family, and the texts
+    # follow the pieces: the two have to be of one family.
+    family = nuts_family(rule)
+    mine, other = _nuts_states(family), _nuts_states(family === :blackjax ? :dynamichmc : :blackjax)
+    is(state) = x -> x === state
+    foreign = filter(state -> any(is(state), other) && !any(is(state), mine), pieces.states)
+    isempty(foreign) || throw(ArgumentError(
+        "the pieces hold the text `$(first(foreign).name)`, which is the text of another rule than this method's, " *
+        "`$(repr(rule))`. A method takes its kernels and what it holds fixed from its rule and its texts from the " *
+        "pieces, so the two are of one rule: build the pieces with `nuts_pieces` on that rule, or on a rule type " *
+        "whose `nuts_family` it is"))
+    # The builder's own states come with what their author offers for reading.
+    isempty(more) || (pieces = _pieces(pieces; states=(pieces.states..., more...),
+        offered=(pieces.offered..., (n for n in offered if n ∉ pieces.offered)...)))
+    # The inputs that the builder's caller added for the extensions (`_check_added`).
+    _with_extensions(_pieces(pieces; added); layers, observers)
+end
 
 """
     reactive_nuts_method(; value_and_gradient, rule=:dynamichmc, metric=:diagonal,
@@ -423,10 +532,20 @@ With recording enabled the leaf tape starts at the initial point, followed
 by leapfrog evaluation order. Its valid prefix has `n_states + 1` rows.
 """
 function reactive_nuts_method(; value_and_gradient, rule=:dynamichmc, metric=:diagonal,
-        float_type::Type{T}=Float64, randomness=nuts_randomness(), record_leaves=false) where {T<:AbstractFloat}
-    _nuts_rule(rule)
+        float_type::Type{T}=Float64, randomness=nuts_randomness(), record_leaves=false,
+        pieces=nothing, layers=(), observers=(), inputs=(;)) where {T<:AbstractFloat}
+    family = nuts_family(rule)
     metric in (:diagonal, :dense) || throw(ArgumentError("unknown metric $metric"))
-    kernel_method(_nuts_source(T, metric, record_leaves), _nuts_states(rule), :step!;
-        bindings=_nuts_bindings(T, rule, metric, value_and_gradient, randomness),
-        constants=_nuts_constants(rule; record=record_leaves, observe=false), phases=(; z=euclidean_phasepoint))
+    # Not public yet (kernel_extensions.jl): `rule` may be a `NUTSRule`;
+    # `layers` and `observers` extend the method; `inputs` gives an example of
+    # every input they add, as in `inputs=(; limit=0.5)`. A floating-point
+    # example takes `float_type`, on every target (`_examples`); an integer
+    # stays an integer. `pieces` takes the texts with what `merge` added to them.
+    # No example has a name that the method has (`_add_inputs!`, `_check_added`).
+    added = _examples(T, inputs)
+    pieces = _nuts_method_pieces(rule, metric; pieces, layers, observers, added=keys(added))
+    kernel_method(_nuts_source(T, metric, record_leaves; added), pieces, :step!;
+        bindings=_nuts_bindings(T, family, metric, value_and_gradient, randomness),
+        constants=_nuts_constants(family, metric; record=record_leaves, observe=_listens(pieces)),
+        phases=(; z=euclidean_phasepoint), groups=(; point=_POINT))
 end

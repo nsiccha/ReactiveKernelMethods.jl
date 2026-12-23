@@ -99,7 +99,7 @@ resolved_kernel(s::SamplerTransition; kwargs...) = resolved_kernel(s.program,s.p
 cpp_source(s::SamplerTransition; kwargs...) = cpp_source(s.program,s.prototypes; _sampler_emission(s; kwargs...)...)
 cpp_header(s::SamplerTransition; kwargs...) = cpp_header(s.program,s.prototypes; _sampler_emission(s; kwargs...)...)
 
-_sampler_binding(name, @nospecialize(f::Union{_MethodKernel,_KernelRoutine})) = f
+_sampler_binding(name, @nospecialize(f::Union{_MethodKernel,_KernelRoutine,_KernelLayer})) = f
 function _sampler_binding(name, spec::ReactiveKernels.KernelSpec)
     outputs = Tuple(spec.want_names)
     want = length(outputs) == 1 ? only(outputs) : outputs

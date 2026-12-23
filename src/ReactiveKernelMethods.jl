@@ -30,7 +30,7 @@ export prepare_julia, transition!, julia_expr, bind_julia_oracle
 export compile_state_transition
 export replica_exchange_pair, write_replica_exchange
 export resolve_method, run_resolved, resolved_inputs, resolved_kernel_sites
-export method_text, program_text, check_program, program_notes, ProgramCheckError
+export method_text, program_text, check_program, program_notes, ProgramCheckError, only_saves_work, check_only_saves_work
 export resolved_procedure, resolved_kernel, cpp_source, cpp_header
 export nuts_transition_kernel, nuts_segment_kernel, nuts_step_size_search_kernel
 export reactive_nuts_method, reactive_nuts_state, reactive_nuts_prototypes,
@@ -62,6 +62,7 @@ include("kernel_syntax.jl")
 include("kernel_bank.jl")
 include("kernel_methods.jl")
 include("kernel_static.jl")
+include("kernel_extensions.jl")
 include("diagnostics.jl")
 include("psis.jl")
 include("centering.jl")

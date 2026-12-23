@@ -195,8 +195,9 @@ function fixed_dense_prototype(::Type{T}, d; warmup=1000, n_draws=1000, segment_
         max_depth=D, divergence_threshold=T(1000), phase=1, ready=false, in_transition=false,
         segment_evaluations=Int(segment_evaluations), segment_length=S, warmup=Int(warmup),
         warmup_index=0, window_index=0, window_stop=0, samples=0, center=zeros(T, d), m2=zeros(T, d, d),
-        target_acceptance=T(target_acceptance), da_mu=zero(T), da_m=1, da_hbar=zero(T),
-        da_log_step=zero(T), da_log_step_bar=zero(T), n_draws=Int(n_draws), evaluations=0,
+        target_acceptance=T(target_acceptance),
+        _held_slots(:da, dual_averaging, _dual_averaging_fields(T), (:target,)).fields...,
+        n_draws=Int(n_draws), evaluations=0,
         warmup_depths=zeros(Int, D+1), sampling_depths=zeros(Int, D+1), restarts=0, gate_restarts=0,
         warmup_divergences=0, sampling_divergences=0, draw_index=0, draws=zeros(T, d, S),
         log_densities=zeros(T, S), zero_jacobian=zero(T), _stream_initial(T, d, S)...,
@@ -216,7 +217,8 @@ momentum's factor of the metric are kernels of the package, and the target is
 the only function of the host that a round calls
 (see [`warmuphmc_randomness`](@ref)).
 """
-function fixed_dense_method(; value_and_gradient, prototype, randomness=warmuphmc_randomness())
+function fixed_dense_method(; value_and_gradient, prototype, randomness=warmuphmc_randomness(),
+        pieces=nothing, layers=(), observers=(), inputs=(;))
     T, d = eltype(prototype.position), length(prototype.position)
     k = _nuts_kernels(T, :dense, :blackjax)
     V, M = Vector{T}, Matrix{T}
@@ -229,7 +231,7 @@ function fixed_dense_method(; value_and_gradient, prototype, randomness=warmuphm
             jax=JAXBinding("rkm_nuts_random", "refresh_factor"))
     randomness = _whmc_randomness(randomness, prototype)
     bindings = (; target=value_and_gradient, kinetic_velocity=k.velocity, drift=k.drift_velocity,
-        hamiltonian_difference=k.energy_error, uturn=k.turn, k.logaddexp, randomness..., refresh_factor,
+        hamiltonian_difference=k.energy_error, k.logaddexp, randomness..., refresh_factor,
         record_sample=_stream_kernels(T).record,
         count_depth=rk(_count_at, :counted; counts=Vector{Int}, depth=Int),
         summarize=rk(_fixed_summary, :summary; phase=Int, step_size=T, divergences=Int,
@@ -240,9 +242,20 @@ function fixed_dense_method(; value_and_gradient, prototype, randomness=warmuphm
         noise=zeros(T,d), momentum0=zeros(T,d), _whmc_key_hints(prototype.key)..., summary=zeros(T,9),
         forward=false, signed_step=z)
     ctx = MethodSource(; inputs=prototype, hints)
-    round = kernel_method(ctx, (_nuts_states(:blackjax)..., _dense_chain), :round!;
-        bindings, groups=(; point=_POINT), constants=(; record=false, observe=false),
-        phases=(; z=euclidean_phasepoint))
+    # An input that an extension adds is given by its example, as in
+    # `inputs=(; limit=0.5)`, and comes behind the fields of the prototype
+    # (kernel_extensions.jl). Of those fields a header names what the chain
+    # offers and the settings of the prototype. Every other field is the
+    # chain's state.
+    added = _chain_examples(T, inputs)
+    _add_inputs!(ctx, added)
+    texts = _nuts_method_pieces(:blackjax, :dense, (_dense_chain,); pieces, layers, observers,
+        offered=_NUTS_CHAIN_OFFERED, added=keys(added))
+    groups = (; point=_POINT)
+    settings = _chain_settings(fixed_dense_prototype, prototype, texts, groups)
+    round = kernel_method(ctx, texts, :round!;
+        bindings, groups, constants=(; record=false, observe=_listens(texts)),
+        phases=(; z=euclidean_phasepoint), kept=_kept_fields(prototype, settings), settings)
     share = rk(_freeze_dense, (:steps, :masses, :phases, :cleared, :stopped, :changed, :positions, :densities, :gradients);
         averages=V, metrics=Array{T,3}, draws=Vector{Int}, positions=M, densities=V, gradients=M)
     sync = Transition((:step_size, :inverse_mass, :phase, :ready, :in_transition, :metric_changed,
@@ -250,7 +263,8 @@ function fixed_dense_method(; value_and_gradient, prototype, randomness=warmuphm
         share, (:average_step, :inverse_mass, :n_draws, :model_position, :model_density, :model_gradient))
     admission = rk(_fixed_admission, (:result, :admitted, :active); summaries=M, verdicts=M, settle=Bool, thresholds=V)
     QuorumMethod(round, admission; summary=:summary, verdict=:verdict, phases=CENTERING_PHASES,
-        statuses=CENTERING_STATUSES, prototypes=method_prototypes(ctx), synchronize=sync, synchronize_when=:ready)
+        statuses=CENTERING_STATUSES, prototypes=method_prototypes(ctx), synchronize=sync, synchronize_when=:ready,
+        inputs=added)
 end
 
 """Start one dense chain with separate root keys for warm-up and sampling."""
@@ -262,8 +276,10 @@ function fixed_dense_state(method, prototype; key, sampling_key, position=protot
         isfinite(step_size) && step_size > 0 && size(inverse_mass) == size(prototype.inverse_mass) &&
         LinearAlgebra.issymmetric(inverse_mass) && LinearAlgebra.isposdef(inverse_mass) ||
         throw(ArgumentError("invalid dense chain start"))
-    values = merge(_whmc_workspace(method), prototype, (; chain_key=_whmc_root_key(prototype.chain_key, key),
-        sampling_key=_whmc_root_key(prototype.sampling_key, sampling_key), position, step_size, inverse_mass))
+    _whmc_check_inputs(method, prototype)
+    values = merge(_whmc_workspace(method), _whmc_added(method, prototype),
+        (; chain_key=_whmc_root_key(prototype.chain_key, key),
+            sampling_key=_whmc_root_key(prototype.sampling_key, sampling_key), position, step_size, inverse_mass))
     graph = method.method.graph
     MethodState(graph; (q.name => deepcopy(values[q.name]) for q in graph.quantities if q.kernel === nothing)...)
 end

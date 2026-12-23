@@ -60,8 +60,9 @@ optimization = ["lbfgs_method.jl", "pathfinder_method.jl"]
 # 443 s
 programs = ["prepared_storage.jl", "bank_sharing.jl", "sampler_programs.jl", "resolved_kernel.jl"]
 
-# 889 s with nuts_cpp.jl
-nuts = ["reactive_nuts.jl", "nuts_reference.jl", "nuts_advance.jl"]
+# 889 s with nuts_cpp.jl and without extensions.jl, which has no seconds yet.
+# extensions.jl skips three tests without RK_JAX_PYTHON and none with it.
+nuts = ["reactive_nuts.jl", "nuts_reference.jl", "nuts_advance.jl", "extensions.jl"]
 
 # 735 s with diagnostics.jl and sampler_forms.jl
 claims = ["wasm_sources.jl", "claims_guards.jl", "claims_samplers.jl", "direct_jax.jl"]

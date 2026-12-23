@@ -381,6 +381,8 @@ there. A form that the build never knows gives the bare `_not_built`, which
 """
 function _kr_static(x, env)
     x = _kr_condition(x)
+    # What the build knows of a guard is what it knows of the guard's condition.
+    _kr_guarded(x) && return _kr_static(x.args[2], env)
     unknown = _src_ref(:_not_built)
     x isa Union{Bool,Integer} && return x
     x === :nothing && return :nothing

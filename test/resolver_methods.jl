@@ -1,6 +1,8 @@
 module ResolverMethodSignatures
 
 using Test, LinearAlgebra, ReactiveKernelMethods
+using ReactiveKernelMethods: @kernel
+using Random: Xoshiro
 const R = ReactiveKernelMethods
 
 @testset "fixed-metric NUTS entry signatures" begin
@@ -30,7 +32,10 @@ const R = ReactiveKernelMethods
                 state = reactive_nuts_state(method; position=q, key, control=(), step_size=T(0.125),
                     inverse_mass=mass, max_depth=depth, cache...)
                 calls[] = 0
-                result = run_resolved(program, resolved_inputs(program, state)...)
+                # The state holds a value for every source, and the program
+                # takes those it reads at entry.
+                @test_throws ArgumentError resolved_inputs(program, state)
+                result = run_resolved(program, map(name -> read!(state, name), program.inputs)...)
                 resolved_calls = calls[]
                 calls[] = 0
                 run!(state, method)
@@ -39,6 +44,182 @@ const R = ReactiveKernelMethods
             end
         end
     end
+end
+
+# A state whose one method asks `isnothing(part)`. The build decides that
+# branch for the example, and no step of the program reads `part`.
+@kernel decided(a, part) = begin
+    absent!() = begin
+        if isnothing(part)
+            a += 2
+        else
+            a += sum(part.values)
+        end
+    end
+end
+
+# A method that is asked for its lists and then dropped: a reference to its
+# quantities that does not keep them alive.
+@noinline function dropped_method(joint)
+    gone = nuts_segment_method(; value_and_gradient=BlackBoxKernel(:eval; native=NativeBinding(joint)), rule=:blackjax)
+    nuts_segment_inputs(gone)
+    WeakRef(gone.graph.quantities)
+end
+
+# An observer whose input only an equation reads: no routine of the method
+# reads `limit`, so it is read at entry only where `doubled` is asked for.
+@kernel doubles_its_limit(limit) = begin
+    doubled = 2 * limit
+    observe_leaf!() = begin
+        seen = 1
+    end
+end
+
+# The entry of each NUTS form is what its scheduled program reads before it
+# writes it. Every other source of the method is scratch: it has no entry
+# value, and `resolve_method` works it out, so no call lists it.
+@testset "NUTS entry: what a program reads before it writes it" begin
+    joint(q, c) = (-dot(q, q) / 2, -q)
+    target = BlackBoxKernel(:eval; native=NativeBinding(joint))
+    d, depth, n = 3, 3, 2
+    rng = Xoshiro(20261223)
+    q = [0.3, -0.2, 0.5]
+    variates = (randn(rng, d, n), rand(rng, Bool, depth, n), rand(rng, (1 << depth) - 1, n), rand(rng, depth, n))
+    lowrank = (; metric_directions=Matrix(qr(randn(rng, d, 2)).Q)[:, 1:2], metric_variances=[1.6, 0.7])
+    at(metric) = (; position=q, control=(), step_size=0.3, inverse_mass=[0.7, 1.0, 1.4], max_depth=depth,
+        logdensity=joint(q, ())[1], gradient=joint(q, ())[2], (metric === :lowrank ? lowrank : (;))...)
+    sources(m) = Tuple(x.name for x in m.graph.quantities if x.kernel === nothing)
+    forms = (
+        (name="transition", metrics=(:diagonal, :dense), inputs=nuts_inputs, outputs=nuts_outputs,
+            method=(rule, metric) -> reactive_nuts_method(; value_and_gradient=target, rule, metric),
+            values=(m, metric) -> reactive_nuts_prototypes(m; at(:diagonal)..., key=UInt64(97),
+                inverse_mass=metric === :dense ? [0.7 0.1 0.0; 0.1 1.0 0.2; 0.0 0.2 1.4] : [0.7, 1.0, 1.4])),
+        (name="one step", metrics=(:diagonal, :lowrank), inputs=nuts_advance_inputs, outputs=nuts_advance_outputs,
+            method=(rule, metric) -> nuts_advance_method(; value_and_gradient=target, rule, metric),
+            values=(m, metric) -> nuts_advance_prototypes(m; at(metric)..., variates)),
+        (name="segment", metrics=(:diagonal, :lowrank), inputs=nuts_segment_inputs, outputs=nuts_segment_outputs,
+            method=(rule, metric) -> nuts_segment_method(; value_and_gradient=target, rule, metric),
+            values=(m, metric) -> nuts_segment_prototypes(m; at(metric)..., variates, n_transitions=n,
+                adaptation=dual_averaging_state(0.3), divergence_threshold=1000.0)))
+    @testset "$(form.name), $rule, $metric" for form in forms, rule in (:dynamichmc, :blackjax), metric in form.metrics
+        m = form.method(rule, metric)
+        inputs, outputs = form.inputs(m), form.outputs(m)
+        every = (sources(m)..., :logdensity, :gradient)
+        scratch = filter(!in(inputs), sources(m))
+        # The entry is part of the sources and the two cached values, in the
+        # method's order, and no value the compiler names is an entry.
+        @test inputs == filter(in(inputs), every) && !isempty(scratch)
+        @test !any(name -> startswith(String(name), "#"), inputs)
+        # The list is kept for the method: asking again makes no schedule.
+        @test (@allocated form.inputs(m)) < 50_000
+        # The resolve as a caller writes it: the list and the outputs, and no
+        # word about the scratch. Naming the scratch as `locals` changes
+        # nothing in the program.
+        short = resolve_method(m; valid=inputs, outputs)
+        @test program_text(resolve_method(m; valid=inputs, outputs, locals=scratch)) == program_text(short)
+        # The list is no longer than it has to be: without any one of its
+        # sources the resolve refuses, and names that source. The pattern
+        # takes each of the three refusals: at the read, where paths meet, and
+        # `missing source quantity x:` for an entry that a condition names.
+        for name in filter(in(sources(m)), inputs)
+            @test_throws Regex("source (quantity )?\\Q$name\\E[ :]") resolve_method(m;
+                valid=filter(!=(name), inputs), outputs)
+        end
+        # A caller that lists every source as `valid`, as the lists did
+        # before, gets a program of the same results: an entry value that the
+        # method does not read is not used.
+        long = resolve_method(m; valid=every, outputs)
+        @test short.inputs == inputs && long.inputs == every
+        first_values, second_values = form.values(m, metric), form.values(m, metric)
+        got = run_resolved(short, map(name -> first_values[name], inputs)...)
+        want = run_resolved(long, map(name -> second_values[name], every)...)
+        @test isequal(got, want)
+    end
+    # DynamicHMC's rule with a diagonal metric: the chain state, the controls,
+    # the arrays of the runs that wait, which a slice write fills, and the two
+    # sums of a half, which a loop writes and the text reads after it. The
+    # docstring of `nuts_inputs` and the changelog name this list.
+    m = reactive_nuts_method(; value_and_gradient=target, rule=:dynamichmc)
+    cold = (:key, :position, :inverse_mass, :control, :step_size, :max_depth, :divergence_threshold,
+        :pending_first, :pending_last, :pending_rho, :half_weight, :half_accept)
+    @test nuts_inputs(m) == (cold..., :logdensity, :gradient)
+    @test nuts_inputs(m; cached=false) == cold
+    # A dense metric keeps the velocities at the ends of the runs that wait.
+    dense = reactive_nuts_method(; value_and_gradient=target, rule=:dynamichmc, metric=:dense)
+    @test Tuple(setdiff(nuts_inputs(dense), nuts_inputs(m))) == (:pending_v_first, :pending_v_last)
+    # The one-step form: the kernel's arguments, the fields of the tree, and
+    # three values that a caller takes from the prototypes at every call.
+    for (rule, metric) in ((:dynamichmc, :lowrank), (:blackjax, :diagonal))
+        step = nuts_advance_method(; value_and_gradient=target, rule, metric)
+        arguments = (:variates, :transition, :position, :logdensity, :gradient, :step_size, :inverse_mass,
+            :metric_directions, :metric_variances, :control, :max_depth, :divergence_threshold)
+        tree = keys(nuts_advance_state(step, q, depth))
+        @test issubset(tree, nuts_advance_inputs(step))
+        @test Tuple(setdiff(nuts_advance_inputs(step), tree, arguments)) == (:turning, :depth, :acceptance_rate)
+        @test nuts_advance_prototypes(step; at(metric)..., variates).turning === false
+    end
+    # The segment: its arguments and the arrays of its trace.
+    segment = nuts_segment_method(; value_and_gradient=target, rule=:dynamichmc, metric=:diagonal)
+    @test issubset((:variates, :position, :step_size, :inverse_mass, :adaptation, :control, :n_transitions, :max_depth,
+        :divergence_threshold, :positions, :gradients, :logdensities, :acceptance_rates, :depths, :gradient_counts,
+        :divergences), nuts_segment_inputs(segment))
+    # The entry and its prototypes take one list. Of the values that a
+    # prototypes function has not made, which are the inputs that an extension
+    # added (test/extensions.jl), it asks for those that the entry takes. A
+    # value of the standard method is taken away by hand here to stand for
+    # one: first one of the list, then one of the scratch.
+    made = Dict{Symbol,Any}(pairs(reactive_nuts_prototypes(m; at(:diagonal)..., key=UInt64(97))))
+    lacking(name) = delete!(copy(made), name)
+    @test_throws "this method has the input `half_weight`" R._all_values(m, lacking(:half_weight), (;), nuts_outputs(m))
+    @test R._all_values(m, lacking(:half_weight), (; half_weight=0.5), nuts_outputs(m)).half_weight === 0.5
+    # One that this entry does not take is not asked for. An entry made for
+    # other outputs may take it, so a value given for it is kept, and the
+    # refusal of a name that is no such input names it among them.
+    unread = first(filter(!in(nuts_inputs(m)), sources(m)))
+    @test !haskey(R._all_values(m, lacking(unread), (;), nuts_outputs(m)), unread)
+    @test haskey(R._all_values(m, lacking(unread), NamedTuple{(unread,)}((made[unread],)), nuts_outputs(m)), unread)
+    @test_throws "the inputs that an extension added to this method are ($(repr(unread)),)" R._all_values(m,
+        lacking(unread), (; position=made[:position]), nuts_outputs(m))
+    # A method that has such an input: the entry of its own outputs does not
+    # take `limit`, and the prototypes do not ask for it. The interpreter's
+    # state holds every source, and an entry made for `doubled` takes
+    # `limit`: each asks for the value by name where it was not given.
+    observed = reactive_nuts_method(; value_and_gradient=target, observers=(doubles_its_limit,), inputs=(; limit=0.5))
+    given = (; at(:diagonal)..., key=UInt64(97))
+    wanted = (nuts_outputs(observed)..., :doubled)
+    @test :limit ∉ nuts_inputs(observed) && :limit in R._nuts_entry(observed, wanted, true)
+    @test !haskey(reactive_nuts_prototypes(observed; given...), :limit)
+    @test reactive_nuts_prototypes(observed; given..., inputs=(; limit=0.25)).limit === 0.25
+    @test_throws "this method has the input `limit`, which an extension added" reactive_nuts_state(observed; given...)
+    @test read!(reactive_nuts_state(observed; given..., inputs=(; limit=0.25)), :doubled) == 0.5
+    @test_throws "this method has the input `limit`, which an extension added" R._with_added(
+        reactive_nuts_prototypes(observed; given...), R._nuts_entry(observed, wanted, true))
+    # A list of one form is not asked of a method of another.
+    @test_throws ArgumentError nuts_segment_inputs(m)
+    @test_throws ArgumentError nuts_advance_inputs(m)
+    # An entry whose type or size decided a branch when the method was built
+    # stays in the list though no step reads it: every way of running the
+    # program asks it at entry. No shipped NUTS text has such a branch, so the
+    # list is read here for a small state that has one.
+    held = compile_state_transition(decided, :absent!, (; a=1.0, part=nothing); outputs=(:a,))
+    @test !isempty(held.method.graph.conditions) && all(isempty(x.graph.conditions) for x in (m, dense))
+    @test R._nuts_entry_list(held.method, (:a,), false) == (:a, :part) == held.program.inputs
+    # The lists asked last are kept, and no more: a method that is asked
+    # again after many others gets the same list.
+    small = reactive_nuts_method(; value_and_gradient=target, rule=:blackjax)
+    before = nuts_inputs(small)
+    for name in nuts_outputs(small), cached in (false, true)
+        @test issubset(R._nuts_entry(small, (name,), cached), before)
+    end
+    @test length(R._NUTS_ENTRIES) == R._NUTS_ENTRIES_KEPT
+    @test nuts_inputs(small) == before
+    # A kept list holds no method and no target: a method that its caller
+    # drops is collected, and its lists go at the next call.
+    ref = dropped_method(joint)
+    GC.gc(); GC.gc()
+    @test ref.value === nothing
+    nuts_inputs(small)
+    @test all(e -> e.quantities.value !== nothing && e.instructions.value !== nothing, R._NUTS_ENTRIES)
 end
 
 @testset "the Riemannian sampler calls its target and its metric as often as its method" begin
