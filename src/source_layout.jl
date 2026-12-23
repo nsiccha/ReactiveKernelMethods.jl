@@ -327,26 +327,41 @@ function _layout_entry(@nospecialize(f::Expr), arrays::Vector{Any}, env, author)
     value isa Number ? value : _unknown_layout
 end
 
+# The three functions below ask nothing of a value whose type Julia does not
+# know where they are compiled. Each part of an expression gets a name and is
+# asked `isa` before it is used, the index of an `Array` is an `Int`, the
+# numbers of `a:b` have the promoted type of its ends, and the element type is
+# asked of the type, as everywhere in this file. Another package's method for
+# `eltype`, `eachindex` or `axes` then drops none of them from the image.
+
+# Whether `f` is Base's function of that name in the module of the text, and no
+# value of the equation has the name.
+_layout_names_base(f::Symbol, env::Dict{Symbol,Any}, author::Module) =
+    !haskey(env, f) && isdefined(author, f) && isdefined(Base, f) && getglobal(author, f) === getglobal(Base, f)
+
 # One element of what a generator runs over: an index of `eachindex(x)` or of
-# `axes(x, d)`, a number of `a:b`, or an entry of an array of numbers.
+# `axes(x, d)` for an `Array`, a number of `a:b`, or an entry of an array of
+# numbers.
 function _layout_range_entry(@nospecialize(range), env::Dict{Symbol,Any}, author::Module)
-    over = _unknown_layout
-    if Meta.isexpr(range, :call) && range.args[1] isa Symbol && !haskey(env, range.args[1]) &&
-            isdefined(author, range.args[1]) && isdefined(Base, range.args[1]) &&
-            getglobal(author, range.args[1]) === getglobal(Base, range.args[1])
-        f, operands = range.args[1], range.args[2:end]
-        values = Any[_layout_expr(a, env, author) for a in operands]
-        if f === :eachindex && length(values) == 1 && only(values) isa AbstractArray
-            over = eachindex(only(values))
-        elseif f === :axes && length(values) == 2 && first(values) isa AbstractArray && last(operands) isa Integer
-            over = axes(first(values), last(operands))
-        elseif f === :(:) && length(values) in (2, 3) && all(v -> v isa Real, values)
-            R = Base.promote_op(:, map(typeof, values)...)
-            return isconcretetype(R) && R <: AbstractRange && isbitstype(eltype(R)) ? zero(eltype(R)) : _unknown_layout
+    if range isa Expr && range.head === :call && !isempty(range.args)
+        f = range.args[1]
+        if f isa Symbol && _layout_names_base(f, env, author)
+            operands = range.args[2:end]
+            values = Any[_layout_expr(a, env, author) for a in operands]
+            if f === :eachindex && length(values) == 1 && values[1] isa Array
+                return 0
+            elseif f === :axes && length(values) == 2 && values[1] isa Array && operands[2] isa Integer
+                return 0
+            elseif f === :(:) && length(values) in (2, 3) && all(v -> v isa Real, values)
+                T = promote_type(Any[typeof(v) for v in values]...)
+                return isconcretetype(T) && isbitstype(T) ? zero(T) : _unknown_layout
+            end
         end
     end
-    over === _unknown_layout && (over = _layout_expr(range, env, author))
-    over isa AbstractArray && eltype(over) <: Number && isbitstype(eltype(over)) ? zero(eltype(over)) : _unknown_layout
+    over = _layout_expr(range, env, author)
+    over isa AbstractArray || return _unknown_layout
+    T = _layout_eltype(over)
+    T <: Number && isbitstype(T) ? zero(T) : _unknown_layout
 end
 
 # What a sum starts from. `zero(eltype(x))` and `one(eltype(x))` are numbers of
@@ -354,10 +369,11 @@ end
 # `eltype(x)` is no number.
 function _layout_start(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
     value = _layout_expr(x, env, author)
-    value === _unknown_layout && Meta.isexpr(x, :call, 2) && x.args[1] in (:zero, :one) || return value
-    inner = x.args[2]
-    Meta.isexpr(inner, :call, 2) && inner.args[1] === :eltype || return value
-    all(f -> !haskey(env, f) && isdefined(author, f) && getglobal(author, f) === getglobal(Base, f), (x.args[1], :eltype)) || return value
+    value === _unknown_layout && x isa Expr && x.head === :call && length(x.args) == 2 || return value
+    f, inner = x.args[1], x.args[2]
+    f isa Symbol && (f === :zero || f === :one) && _layout_names_base(f, env, author) || return value
+    inner isa Expr && inner.head === :call && length(inner.args) == 2 && inner.args[1] === :eltype &&
+        _layout_names_base(:eltype, env, author) || return value
     of = _layout_expr(inner.args[2], env, author)
     of === _unknown_layout && return value
     T = _layout_eltype(of)
@@ -369,9 +385,9 @@ end
 function _layout_generator_sum(operands::Vector{Any}, env::Dict{Symbol,Any}, author::Module)
     generator, start = nothing, nothing
     for a in operands, part in (Meta.isexpr(a, :parameters) ? a.args : Any[a])
-        if Meta.isexpr(part, :generator) && isnothing(generator)
+        if Meta.isexpr(part, :generator) && generator === nothing
             generator = part
-        elseif Meta.isexpr(part, :kw, 2) && part.args[1] === :init && isnothing(start)
+        elseif Meta.isexpr(part, :kw, 2) && part.args[1] === :init && start === nothing
             start = Some{Any}(_layout_start(part.args[2], env, author))
         else
             return _unknown_layout
@@ -387,12 +403,12 @@ function _layout_generator_sum(operands::Vector{Any}, env::Dict{Symbol,Any}, aut
     end
     value = _layout_expr(term, inner, author)
     value isa Number && isbitstype(typeof(value)) || return _unknown_layout
-    from = isnothing(start) ? value : something(start)
+    from = start === nothing ? value : something(start)
     from isa Number || return _unknown_layout
     T = Base.promote_op(Base.add_sum, typeof(from), typeof(value))
     isconcretetype(T) && isbitstype(T) && T <: Number || return _unknown_layout
     # Over an empty range the sum is `init` itself.
-    isnothing(start) || typeof(from) === T || throw(ArgumentError(
+    start === nothing || typeof(from) === T || throw(ArgumentError(
         "the sum over a generator starts from an `init` of type $(typeof(from)) and has the type $T where its range is not empty; " *
         "give `init` that type, as in `init=zero($T)`"))
     zero(T)
