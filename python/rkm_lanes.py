@@ -474,10 +474,11 @@ def _verdict_report(module, verdict):
                 reference_log_mass=_reference(verdict[2]), reference_log_mass_se=_reference(verdict[3]))
 
 
-# Reported when the method carries them: the warm-up's centring controls and
-# how many centring updates it accepted and rejected, and what the rising
-# log-density gate did (a module exported before 0.1.92 does not say).
-_CENTRING_REPORT = ("control", "centering_updates", "centering_rejections")
+# Reported when the method carries them: the warm-up's centring controls, how
+# many centring updates it accepted and rejected and how many restarts its
+# centring caused, and what the rising log-density gate did. A module exported
+# before 0.1.92 has neither of the last two.
+_CENTRING_REPORT = ("control", "centering_updates", "centering_rejections", "centering_restarts")
 _RISING_REPORT = ("rising_restarts", "still_rising")
 
 

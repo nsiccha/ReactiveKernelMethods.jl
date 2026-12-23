@@ -572,6 +572,20 @@ end
             variance_cond = halo_condition(halo.size, halo.sum_q, halo.sum_qq, halo.sum_g,
                 halo.sum_gg, inverse_mass)
             restart = variance_cond >= variance_cond_target
+            if score_pairs
+                # WarmupHMC's centring part of the restart test
+                # (`_centering_restart`): the scales fit, but the window's
+                # evidence would move a pair's centring by more than
+                # `centering_restart_gap`. The window that returns the draws
+                # is not tested.
+                centering_gap = centering_loss_gap(centering_acc, control, centering_candidates,
+                    candidate_tolerance)
+                poor_centering = !restart & (draw_index < n_draws) & (centering_gap > centering_restart_gap)
+                if poor_centering
+                    centering_restarts += 1
+                    restart = true
+                end
+            end
         end
         if (draw_index >= n_draws) | (window_evaluations >= window_budget)
             finish_window!()
@@ -712,7 +726,7 @@ end
 const WARMUPHMC_DEFAULTS = (; n_draws=1000, n_evaluations=1000, recording_target=1000,
     stepsize_adaptation_limit=50, target_acceptance_rate=0.8, max_tree_depth=10,
     variance_cond_target=2.0, max_divergent_fraction=0.5, max_log_density_rise=50.0,
-    max_windows=16, segment_evaluations=256, segment_length=128)
+    centering_restart_gap=0.1, max_windows=16, segment_evaluations=256, segment_length=128)
 
 """
     warmuphmc_prototype(T, dimension; n_cells=0, kwargs...)
@@ -746,6 +760,12 @@ rises by more than this from the mean of their first half to the mean of their
 second, in units of `sqrt(dimension / 2)`. It does so at most twice. After
 that it returns its draws, and its state says `still_rising`. `Inf` switches
 the gate off.
+
+`centering_restart_gap` (0.1) sets the centring part of the restart test under
+`centering=:adapt`. A window whose scales fit restarts anyway when the control
+of a pair cell scores worse than the cell's best candidate by more than this.
+The score is the correlation of position and gradient that the selection reads.
+`Inf` switches the test off.
 """
 function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, key=UInt64(0),
         chain_key=key,
@@ -758,6 +778,7 @@ function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, 
         variance_cond_target=WARMUPHMC_DEFAULTS.variance_cond_target,
         max_divergent_fraction=WARMUPHMC_DEFAULTS.max_divergent_fraction,
         max_log_density_rise=WARMUPHMC_DEFAULTS.max_log_density_rise,
+        centering_restart_gap=WARMUPHMC_DEFAULTS.centering_restart_gap,
         max_windows=WARMUPHMC_DEFAULTS.max_windows,
         segment_evaluations=WARMUPHMC_DEFAULTS.segment_evaluations,
         segment_length=WARMUPHMC_DEFAULTS.segment_length, centering::Symbol=:fixed,
@@ -779,6 +800,8 @@ function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, 
     0 <= max_divergent_fraction <= 1 || throw(ArgumentError("max_divergent_fraction must lie in [0, 1]"))
     max_log_density_rise > 0 || throw(ArgumentError(
         "max_log_density_rise must be positive, in units of sqrt(dimension / 2); Inf switches the rising log-density gate off"))
+    centering_restart_gap > 0 || throw(ArgumentError(
+        "centering_restart_gap must be positive, a difference of two candidate losses; Inf switches the centring restart test off"))
     variance_cond_target >= 1 || throw(ArgumentError("variance_cond_target must be at least 1"))
     halo in (:ring, :online) || throw(ArgumentError("halo must be :ring or :online"))
     centering in (:fixed, :adapt) || throw(ArgumentError("centering must be :fixed or :adapt"))
@@ -797,7 +820,9 @@ function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, 
     adapt = centering === :adapt ? (; centering_acc=zeros(T, (n_cells - n_states) * 11, 8),
         centering_candidates=T.(collect(0.0:0.1:1.0)), centering_indices=Int.(collect(indices)[1:n_cells-n_states]),
         centering_recorded=false, transport_pending=false, pending_control=copy(inputs.control),
-        centering_updates=0, centering_rejections=0, roundtrip_tolerance=sqrt(eps(T))) : (;)
+        centering_updates=0, centering_rejections=0, roundtrip_tolerance=sqrt(eps(T)),
+        centering_restart_gap=T(centering_restart_gap), candidate_tolerance=T(1e-12),
+        centering_gap=zero(T), centering_restarts=0) : (;)
     (; control=inputs.control, inverse_mass=inputs.inverse_mass, key, chain_key, step_size=one(T),
        max_depth=D, divergence_threshold=T(1000), position=inputs.position,
        phase=2, segment_evaluations=Int(segment_evaluations), segment_length=S, in_transition=false,
@@ -927,7 +952,9 @@ and no others:
   over the size of their mean;
 - the rising log-density gate (0.3.31), set by `max_log_density_rise`;
 - the round-trip check of a centring update (0.3.19): an update is refused when
-  a recorded point's model coordinates do not come back from the new frame.
+  a recorded point's model coordinates do not come back from the new frame;
+- the centring part of the restart test (0.3.44, as 0.3.54 runs it), set by
+  `centering_restart_gap`.
 
 The tests compare with WarmupHMC's own code from a diagonal start and without
 reflections.
@@ -974,7 +1001,9 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
             select_window=rk(adapt_chains ? _cdar_select_pairs : _select_window, :selected; acc=Matrix{T}, control=V, candidates=V),
             controls_changed=rk(_controls_changed, :changed; selected=V, control=V),
             all_finite=rk(_all_finite, :finite; position=V, gradient=V),
-            roundtrip_holds=rk(_roundtrip, :holds; before=V, after=V, tolerance=T))
+            roundtrip_holds=rk(_roundtrip, :holds; before=V, after=V, tolerance=T),
+            centering_loss_gap=rk(_centering_gap, :gap; acc=Matrix{T}, control=V, candidates=V,
+                tolerance=T))
     end
     if adapt_chains
         bindings = (; bindings..., _cdar_selection_kernels(level, T)...)

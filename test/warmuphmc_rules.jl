@@ -110,8 +110,9 @@ end
     m = OneCellFunnel(1.5, 0.5)
     k = one_cell_kernels()
     c = 0.4
+    # The centring part of the restart test is off: a restart would empty the evidence.
     proto = warmuphmc_prototype(Float64, 3; n_cells=1, control=[c], centering=:adapt, indices=[1],
-        n_draws=200, record_leaves=true)
+        n_draws=200, record_leaves=true, centering_restart_gap=Inf)
     method = warmuphmc_method(; value_and_gradient=one_cell_target(m), prototype=proto, centering=k)
     state = warmuphmc_state(method, proto; key=UInt64(5), position=[0.1, 0.2, -0.3], inverse_mass=ones(3))
     assign!(state, :segment_evaluations, 1)

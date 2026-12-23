@@ -181,6 +181,27 @@ end
     return selected
 end
 
+# By how much a cell's current control scores worse than the cell's best
+# candidate, the largest over the cells and never below zero (WarmupHMC's
+# `_centering_loss_gap`, `src/adaptive_warmup_mcmc.jl`, line 1872 at WarmupHMC
+# 0.3.54). `losses` holds one row per cell and one column per candidate. A cell
+# is left out when its control is none of the candidates within `tolerance`,
+# or when the candidate it is has no finite loss.
+@traceable function _centering_loss_gap(losses, candidates, current, tolerance)
+    T = eltype(losses)
+    unset = convert(T, Inf)
+    best = fill(unset, length(current))
+    own = fill(unset, length(current))
+    for k in eachindex(candidates)
+        loss = losses[:, k]
+        finite = isfinite.(loss)
+        best = ifelse.(finite .& (loss .< best), loss, best)
+        mine = finite .& (own .== unset) .& (abs.(candidates[k] .- current) .<= tolerance)
+        own = ifelse.(mine, loss, own)
+    end
+    maximum(ifelse.(isfinite.(own), own .- best, zero(T)))
+end
+
 # The same choice from one loss per cell and candidate, in the order of
 # `_candidate_frames`.
 @kernel _select_cells(losses, control, candidates) = begin
@@ -235,6 +256,16 @@ _leaf_score_kernel(::Type{T}, @nospecialize(spec)) where {T} = _typed_kernel(spe
 @kernel _select_window(acc, control, candidates) = begin
     losses = candidate_losses(acc, zero(eltype(control)))
     selected = _select_cells(losses, control, candidates)
+end
+
+# The gap of a window's evidence (`_centering_loss_gap`), from the losses its
+# selection would read. The moments hold the pair cells, and the controls hold
+# the pairs first.
+@kernel _centering_gap(acc, control, candidates, tolerance) = begin
+    n = size(acc, 1) ÷ length(candidates)
+    losses = candidate_losses(acc, zero(eltype(control)))
+    by_cell = reshape(losses, n, length(candidates))
+    gap = _centering_loss_gap(by_cell, candidates, control[1:n], tolerance)
 end
 
 # One window's evidence about the metric: for every coordinate, the running
