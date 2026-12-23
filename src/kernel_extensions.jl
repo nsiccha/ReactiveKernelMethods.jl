@@ -79,20 +79,24 @@
 #     for a floating-point input, an integer for an integer, a flag for a
 #     flag, an array of as many dimensions for an array. Any other value is
 #     refused, by the Julia entries and by the emitted JAX entry alike; C takes
-#     a typed record and has nothing to refuse.
+#     a typed record and has nothing to refuse. Every example is of an input
+#     that a text of an extension reads: one that no header names, as a
+#     misspelt name, and one that a header names and no text reads are refused
+#     with their names when the method is built.
 #
 # A method that is called again and again keeps its state among its inputs:
 # the warm-up and the fixed-metric chain take theirs as a prototype, and the
 # leaf step is told whether a transition is under way. Nobody promised the
 # names of that state, so a header names none of it but what the method offers
-# (`_check_kept`), and the settings that the caller gave the prototype: what
-# the builder of the prototype takes by keyword and no state of the method has
+# (`_check_kept`), and the settings of the prototype: what the builder of the
+# prototype takes by keyword and no state of the method has
 # (`_chain_settings`). On a method that takes a prototype, an input of the
 # extension's own is given as on every builder, by its example, and is no field
 # of the prototype (`_add_inputs!`). The method keeps the example, which is the
 # input's value in every chain. A prototype that a chain's state is made from
 # may have a field of the name: then that is the chain's value, taken at the
-# example's type (`_whmc_added`).
+# example's type (`_whmc_added`). A chain keeps its keys as `UInt64`, so an
+# example of that type is refused on these two builders (`_chain_examples`).
 #
 # The header is therefore the list of what an extension depends on besides the
 # points and routines it is written for. Every other value that the method
@@ -321,6 +325,8 @@ end
 function _kernel_reads(s, n::Symbol)
     reader = s.reader::_KernelReader
     state = reader.owner
+    # An input in its header that its text names is read (`_check_added`).
+    n in _own_inputs(state) && push!(reader.read, n)
     (n in _own_fields(state) || n in _own_inputs(state) || n === :__self__) && return
     # The method names its scratch values so. A text has its own as arguments, which do not come here.
     first(String(n)) == '#' && throw(ArgumentError(
@@ -736,11 +742,19 @@ end
 # nobody offered, as `n_states`, and the caller's example would stand where the
 # method keeps a value.
 #
-# Two places ask. Before the texts are read the source has the method's own
-# inputs and the results that it was given examples of (`_add_inputs!`). When
-# the method is built it has every other name: the fields of its states, what
-# is bound, what its instructions assign, and the keywords under which a point
-# passes its values (`_check_added`).
+# Three places ask. Before the texts are read the source has the method's own
+# inputs and the results that it was given examples of (`_add_inputs!`), and
+# the pieces have the names of the method's states and of what is bound
+# (`_check_added_names`). When the method is built it has every other name:
+# what its instructions assign, the keywords under which a point passes its
+# values, and the names under which a state that it holds keeps a value
+# (`_check_added`).
+#
+# The same place asks the other way round: every input that the caller added
+# is read by a text of an extension. A name that no header takes is most
+# likely misspelt. One that a header takes and no text reads is an input on
+# which nothing depends: no entry of the method would take it, while the
+# method's prototypes asked for its value.
 _not_added(name::Symbol, what) = "`inputs` gives an example of `$name`, which $what. An input that an extension " *
     "adds has a name that the method does not have, and `inputs` gives an extension no value of the method. Such a " *
     "value reaches an extension as an argument, at a point or of the routine it replaces, or as a field that the " *
@@ -778,15 +792,39 @@ function _passing_point(s, name::Symbol)
     nothing
 end
 
+# Before a text is read: no input that the caller added has the name of a state
+# of the method, of a group or of what is bound. These need no text, and asked
+# here they are refused in their own words whatever the type of the example. A
+# text of the method that came first would meet the example's layout under its
+# own name.
+function _check_added_names(pieces::_KernelPieces, @nospecialize(bindings::NamedTuple),
+        @nospecialize(constants::NamedTuple), @nospecialize(groups::NamedTuple))
+    isempty(pieces.added) && return
+    theirs = _method_names(pieces, groups)
+    for name in pieces.added
+        what = haskey(theirs, name) ? "belongs to `$(theirs[name])` of this method" :
+            isdefined(bindings, name) || isdefined(constants, name) ? "is bound when the method is built" : continue
+        throw(ArgumentError(_not_added(name, what)))
+    end
+end
+
 # When the bodies are built: no input that the caller added is a name that the
-# method came to have.
-function _check_added(s, pieces::_KernelPieces, bodies)
+# method came to have, and a text of an extension reads each (`readers`).
+#
+# A state that the method holds keeps a value for every input that its holder
+# does not give it, under the name of its slot (`da_gamma`). Where the
+# method's prototype does not carry that slot, the state's default gives the
+# value, unless the source has the name already; an example under it would
+# stand in for the default, and the chain's step-size rule would run on the
+# caller's number. So such a name is refused on every builder, as it is where
+# the prototype carries the slot.
+function _check_added(s, pieces::_KernelPieces, bodies, readers=nothing)
     isempty(pieces.added) && return
     theirs = _method_names(pieces, s.groups)
     assigned = Set{Symbol}()
     foreach(body -> _assigned!(assigned, body), bodies)
     for name in pieces.added
-        point = _passing_point(s, name)
+        point, holder = _passing_point(s, name), _slot_holder(s, name)
         what = if haskey(theirs, name)
             "belongs to `$(theirs[name])` of this method"
         elseif isdefined(s.bindings, name) || isdefined(s.constants, name) || isdefined(s.methods, name)
@@ -795,11 +833,48 @@ function _check_added(s, pieces::_KernelPieces, bodies)
             "is a value that this method computes"
         elseif !isnothing(point)
             "is a keyword under which the point `$point` passes a value of the method"
+        elseif !isnothing(holder)
+            "is a name under which `$holder`, a state that this method holds, keeps a value"
         else
             continue
         end
         throw(ArgumentError(_not_added(name, what)))
     end
+    isnothing(readers) && return
+    for name in pieces.added
+        takers = [state for state in pieces.extensions if name in _julia_names(state.inputs)]
+        if isempty(takers)
+            headers = unique!(Symbol[n for state in pieces.extensions for n in _julia_names(state.inputs)])
+            throw(ArgumentError("`inputs` gives an example of `$name`, which no extension of this method takes. " *
+                (isempty(pieces.extensions) ? "The method has no extension" :
+                    isempty(headers) ? "No header of its extensions names an input" :
+                    "The headers of its extensions name $(Tuple(headers))") *
+                ". An input that an extension adds is one that its header names, as in " *
+                "`@kernel watch($name) = begin ... end`, so a misspelt name comes to be refused here"))
+        end
+        any(state -> name in readers[state].read, takers) && continue
+        state = first(takers)
+        throw(ArgumentError("`inputs` gives an example of `$name`, which the $(_extension_kind(state)) " *
+            "`$(state.name)` takes in its header and no text of it reads in this method. Nothing would depend on " *
+            "such an input, and no entry of the method would take it: read it in a routine that the method " *
+            "calls, or take it out of the header and of `inputs`"))
+    end
+end
+
+# The examples for a method that carries its state from call to call. The list
+# from which a Python driver builds a chain's state writes a `UInt64` as the
+# chain's key (`_whmc_spec_value`), so an input with such an example would be a
+# number in Julia and the chain's key in Python. It is refused here, by its
+# name.
+function _chain_examples(::Type{T}, inputs) where {T}
+    added = _examples(T, inputs)
+    for (name, example) in pairs(added)
+        example isa UInt64 && throw(ArgumentError(
+            "`inputs` gives `$name` the example `$(repr(example))`, a `UInt64`. A chain keeps its keys as `UInt64` " *
+            "and nothing else, and the list that a Python driver builds a chain from would put the chain's key " *
+            "where this input stands. Give a whole number as an `Int`, as in `inputs=(; $name=$(Int(example % Int64)))`"))
+    end
+    added
 end
 
 # The settings of a method that takes a prototype: what the caller gave the
@@ -812,9 +887,19 @@ end
 # `n_draws` and `max_windows` are. This rests on the chain's texts: a value
 # that only a bound kernel wrote between rounds, under a name that no text of
 # a state has, would not be seen here.
+#
+# A setting is a keyword of the prototype's builder, which is public. So a
+# header names a setting as it is, without a word from the caller, and reads
+# the value that the chain uses: where a driver writes a setting into a
+# chain's state at its start, as a Python fit writes the fixed-metric chain's
+# `warmup` and `n_draws`, that is the value.
 function _chain_settings(builder, prototype::NamedTuple, pieces::_KernelPieces, @nospecialize(groups::NamedTuple))
     theirs = _method_names(pieces, groups)
+    # `Base.kwarg_decl` is not public. Should a version of Julia give it another meaning, the settings would
+    # come out empty and every header that names one would be refused in other words: say it here.
     arguments = unique!(Symbol[name for m in methods(builder) for name in Base.kwarg_decl(m)])
+    isempty(arguments) && error("`Base.kwarg_decl` names no keyword of `$builder` on Julia $VERSION: the settings " *
+        "of a method that takes a prototype are read from the keywords of the prototype's builder")
     Tuple(name for name in arguments if haskey(prototype, name) && !haskey(theirs, name))
 end
 # The inputs in which such a method keeps its state: every field of the
@@ -840,7 +925,7 @@ function _check_kept(pieces::_KernelPieces, kept, @nospecialize(groups::NamedTup
         throw(ArgumentError(
             "the $(_extension_kind(state)) `$(state.name)` takes `$name` in its header, $what. Nobody promised the " *
             "names of that state: a header names of it what the method offers for reading, which is $(pieces.offered)" *
-            (isempty(settings) ? "" : ", and the settings that the caller gave its prototype, which are $(Tuple(settings))")))
+            (isempty(settings) ? "" : ", and the settings of its prototype, which are $(Tuple(settings))")))
     end
 end
 
@@ -1020,6 +1105,8 @@ end
 front of the routine it replaces and every listener at its point."""
 function kernel_method(ctx, pieces::_KernelPieces, entries::Tuple;
         bindings=(;), constants=(;), groups=(;), phases=(;), kept=(), settings=())
+    # Before a text is read: what the builder's caller added is no name of a state or of what is bound.
+    _check_added_names(pieces, bindings, constants, groups)
     _check_kept(pieces, kept, groups, settings)
     # What a builder bound in place of a part of the method learns what belongs to the method.
     _note_bound!(bindings, pieces.states)

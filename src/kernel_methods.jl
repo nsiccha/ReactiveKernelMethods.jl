@@ -98,14 +98,18 @@ end
 # `named` are the names in the text that nothing of the method answered to when
 # the text was read, each with the words of its refusal: the method may come to
 # have a value of such a name before it is built (`_check_named`). A state that
-# such a text holds shares the list of its holder.
+# such a text holds shares the list of its holder. `read` are the inputs in the
+# owner's header that a text of it named: an input that the builder's caller
+# added and no text reads is refused (`_check_added`).
 struct _KernelReader
     owner::Union{_KernelState,_KernelRoutine}
     theirs::Dict{Symbol,Symbol}
     held::Union{Nothing,Symbol}
     offered::Tuple{Vararg{Symbol}}
     named::Vector{Any}
+    read::Set{Symbol}
 end
+_KernelReader(owner, theirs, held, offered, named) = _KernelReader(owner, theirs, held, offered, named, Set{Symbol}())
 _KernelReader(owner, theirs, held, offered) = _KernelReader(owner, theirs, held, offered, Any[])
 _KernelReader(owner, theirs, held=nothing) = _KernelReader(owner, theirs, held, ())
 
@@ -585,8 +589,8 @@ function _kernel_bodies(ctx, @nospecialize(states::Tuple), @nospecialize(entries
     end
     # No text that was read as an extension's named a value that the method came to have (kernel_extensions.jl).
     _check_named(env, readers)
-    # Nor is an input that the builder's caller added for an extension such a value.
-    isnothing(pieces) || _check_added(env, pieces, bodies)
+    # Nor is an input that the builder's caller added for an extension such a value. A text of an extension reads it.
+    isnothing(pieces) || _check_added(env, pieces, bodies, readers)
     isempty(env.prologue) || map!(body -> Sequence(env.prologue..., body), bodies, bodies)
     # A record of the state is returned as one named tuple. A name that holds
     # `nothing`, and a table of `constants` alone, is no value of the run.

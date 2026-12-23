@@ -796,6 +796,18 @@ end
         asked = n_draws
     end
 end
+# A key of the fixed-metric chain, which the builder of its prototype does not take.
+@kernel reads_sampling_key(sampling_key) = begin
+    observe_initial!() = begin
+        seed = sampling_key
+    end
+end
+# An input of its own that its text does not read.
+@kernel takes_and_leaves(spare) = begin
+    observe_initial!() = begin
+        seen = 0
+    end
+end
 # What the chain moves, though the builder of the prototype takes a start for it.
 @kernel reads_position(position) = begin
     observe_leaf!() = begin
@@ -1468,6 +1480,40 @@ end
         refused(() -> builders.fixed(inputs=(; n_draws=8))))
     @test occursin("`inputs` gives an example of `momentum`, which is a value that this method computes",
         refused(() -> builders.warmup(inputs=(; momentum=zeros(2)))))
+    # A state that the chain holds keeps a value for every input that the chain does not give it. The
+    # fixed-metric chain's prototype carries the five fields of its step-size rule and not the rule's three
+    # settings, which have a default: an example under one would stand in for the default. It is refused, as
+    # it is on the warm-up, whose prototype carries the three.
+    for slot in (:da_gamma, :da_t0, :da_kappa)
+        example = slot === :da_t0 ? 4 : 0.5
+        @test occursin("`inputs` gives an example of `$slot`, which is a name under which `da`, a state that this " *
+            "method holds, keeps a value", refused(() -> builders.fixed(inputs=NamedTuple{(slot,)}((example,)))))
+        @test occursin("`inputs` gives an example of `$slot`, which is an input of this method already",
+            refused(() -> builders.warmup(inputs=NamedTuple{(slot,)}((example,)))))
+    end
+    # A name of what is bound is refused before a text of the chain is read, whatever the example is.
+    for name in (:fixed, :warmup), example in (1.0, "small")
+        @test occursin("`inputs` gives an example of `logaddexp`, which is bound when the method is built",
+            refused(() -> builders[name](inputs=(; logaddexp=example))))
+    end
+    # An input that the caller adds is read by a text of an extension. A name that no header takes is most
+    # likely misspelt, and it is refused with the names that the headers have.
+    for (name, build) in pairs(builders)
+        text = refused(() -> build(observers=(error_count,), inputs=(; limit=0.5, limt=0.25)))
+        @test occursin("`inputs` gives an example of `limt`, which no extension of this method takes. The headers " *
+            "of its extensions name (:limit,)", text)
+        @test occursin("`inputs` gives an example of `limit`, which no extension of this method takes. The method " *
+            "has no extension", refused(() -> build(inputs=(; limit=0.5))))
+        # One that a header takes and no text reads is an input on which nothing depends.
+        @test occursin("`inputs` gives an example of `spare`, which the observer `takes_and_leaves` takes in its " *
+            "header and no text of it reads in this method", refused(() -> build(observers=(takes_and_leaves,), inputs=(; spare=1.0))))
+    end
+    # A chain keeps its keys as `UInt64`, and the list that Python builds a chain from writes every `UInt64`
+    # as the chain's key. An example of that type is refused on the two chains, by its name.
+    for name in (:fixed, :warmup)
+        @test occursin("`inputs` gives `limit` the example `0x0000000000000003`, a `UInt64`",
+            refused(() -> builders[name](observers=(error_count,), inputs=(; limit=UInt64(3)))))
+    end
     # A setting that the caller gave the prototype is named in a header as it
     # is: the chain reads it and does not assign it. What the chain moves is
     # none, though the builder of the prototype takes a start for it.
@@ -1477,9 +1523,17 @@ end
     text = refused(() -> builders.warmup(observers=(reads_position,)))
     @test occursin("the observer `reads_position` takes `position` in its header, which is state that this method keeps " *
         "between its calls", text)
-    listed = last(split(text, "and the settings that the caller gave its prototype, which are "))
+    listed = last(split(text, "and the settings of its prototype, which are "))
     @test occursin(":n_draws", listed) && occursin(":max_windows", listed) && occursin(":segment_length", listed)
     @test !any(name -> occursin(name, listed), (":position", ":inverse_mass", ":control", ":key", ":chain_key", ":step_size"))
+    # The same on the fixed-metric chain: its two keys are state, and its settings are the five keywords
+    # that the builder of its prototype keeps.
+    text = refused(() -> builders.fixed(observers=(reads_sampling_key,)))
+    @test occursin("the observer `reads_sampling_key` takes `sampling_key` in its header, which is state that this " *
+        "method keeps between its calls", text)
+    listed = last(split(text, "and the settings of its prototype, which are "))
+    @test all(name -> occursin(name, listed), (":warmup", ":n_draws", ":segment_evaluations", ":segment_length", ":target_acceptance"))
+    @test !any(name -> occursin(name, listed), (":position", ":inverse_mass", ":control", "key", ":step_size"))
 
     # The texts and the rule are of one family: the kernels follow the rule.
     text = refused(() -> builders.segment(rule=:blackjax, pieces=R.nuts_pieces(R.DynamicHMCRule(), :diagonal)))

@@ -213,9 +213,9 @@ function fixed_dense_method(; value_and_gradient, prototype, randomness=warmuphm
     # An input that an extension adds is given by its example, as in
     # `inputs=(; limit=0.5)`, and comes behind the fields of the prototype
     # (kernel_extensions.jl). Of those fields a header names what the chain
-    # offers and the settings that the caller gave the prototype. Every other
-    # field is the chain's state.
-    added = _examples(T, inputs)
+    # offers and the settings of the prototype. Every other field is the
+    # chain's state.
+    added = _chain_examples(T, inputs)
     _add_inputs!(ctx, added)
     texts = _nuts_method_pieces(:blackjax, :dense, (_dense_chain,); pieces, layers, observers,
         offered=_NUTS_CHAIN_OFFERED, added=keys(added))

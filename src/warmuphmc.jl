@@ -1144,7 +1144,7 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
     # An input that an extension adds is given by its example, as in
     # `inputs=(; limit=0.5)`, and comes behind the fields of the prototype
     # (kernel_extensions.jl).
-    added = _examples(T, inputs)
+    added = _chain_examples(T, inputs)
     _add_inputs!(ctx, added)
     # The chain names the phase point `point`. Its step-size search starts every
     # trial from `left`, the trajectory's left end, which no tree uses meanwhile.
@@ -1153,7 +1153,7 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
     # before any extension does. Of the fields of the prototype a header names
     # what the chain offers, which is the step size and the depth limit of the
     # transition under way and what the chain offers its step-size rule, and
-    # the settings that the caller gave the prototype (`_chain_settings`).
+    # the settings of the prototype (`_chain_settings`).
     # Every other field is the chain's state.
     specs = _nuts_method_pieces(:dynamichmc, :diagonal, (_whmc_chain,); pieces, layers, observers,
         offered=(_NUTS_CHAIN_OFFERED..., _STEP_SIZE_RULE.offered...), added=keys(added))
