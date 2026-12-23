@@ -414,6 +414,16 @@ end
 
 # --- what is current on each path ---------------------------------------------------
 
+# The walk over the program, path by path. Each fact of a path that it reads
+# (whether a quantity is current, and the value that a path fixes for a
+# Boolean) has its line in `_observed_before!`, the same walk taken from the
+# end, which settles by which facts paths are kept apart. What a step
+# replaces is one rule for both (`_replaced`); the reads stand twice. A read
+# that is added here needs its line there. Without it, paths that differ in
+# that fact alone are followed as one, and a fault on one of them is lost
+# without a sign. `problems` in `test/program_check.jl` guards that: it
+# compares every list of reports with the one that `all_facts=true` gives. So
+# a new read needs a program there in which two paths differ in what it reads.
 Base.@nospecializeinfer function _flow!(check, cases::Vector{_CheckCase}, @nospecialize(step), at)
     graph = check.graph
     kind = _step_kind(step)
@@ -577,6 +587,12 @@ end
 # taken until its head holds what a further trip would add; the last pass over
 # its body is the one with that head, so what stays noted for the places inside
 # belongs to it.
+# The reads stand here a second time. Every line below that adds to `seen`
+# answers a read of `_flow!` at the same kind of step, and a read that `_flow!`
+# gains needs its line here (see there for the test that guards it). A fact
+# that is missing here costs a report, where a name that the scheduler misses
+# costs a copy. Nothing later makes up for it: emitted code has no notion of a
+# current value and reads what stands under the name.
 Base.@nospecializeinfer function _observed_before!(check, @nospecialize(step), at, after::_Observable)
     graph = check.graph
     kind = _step_kind(step)

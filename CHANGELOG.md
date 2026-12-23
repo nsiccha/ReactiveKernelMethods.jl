@@ -48,12 +48,25 @@ this file. An entry that breaks something a dependant relies on says
   it kept paths apart by every Boolean they fix and every quantity that is
   current, and stopped at its limit of 4,096 combinations on a round of
   `warmuphmc_method`, with and without centring, and of `fixed_dense_method`.
-  It follows all three to the end now: the plain check passes each in a
-  second or less, and the strict check in four seconds or less. The reports
-  are those of the old rule wherever that finishes: every fault it found is
-  found, at the same instruction, and nothing new is reported. `limit` and
-  its message stay, for a program in which more than that many groups can be
-  told apart.
+  It follows all three to the end now. The plain check passes each in a
+  second or less. The strict check finishes in four seconds or less and
+  raises a `ProgramCheckError` with what it reports, which the next two
+  entries count. The reports are those of the old rule wherever that
+  finishes: every fault it found is found, at the same instruction, and
+  nothing new is reported. `limit` and its message stay, for a program in
+  which more than that many groups can be told apart.
+- **Breaking:** a call of `check_program` that stopped at its `limit` can
+  finish now, and then it does not raise the `ArgumentError` of the limit.
+  On the three rounds `check_program(program)` returns the program, and
+  `check_program(program; strict=true)` raises a `ProgramCheckError` with 8,
+  9 and 10 faults. The same holds with any `limit`, also a small one given
+  on purpose: the limit counts the groups of paths that something can still
+  tell apart, and no longer every combination of flags and current values.
+  What to change: code that catches the `ArgumentError` to learn that a
+  program is too large to check gets the check's answer now, which under
+  `strict=true` can be a `ProgramCheckError`; a test that wants the stop
+  takes a program in which more groups of paths than its `limit` can be told
+  apart at one place.
 - **Breaking:** `program_notes` on such a round no longer gives the single
   note `:not_followed`. It lists what the strict check reports, each as
   `:reported_by_strict` with its place: 8 computations in a round of the
