@@ -16,6 +16,9 @@ struct ResolvedCall <: ResolvedInstruction
     outputs::Tuple{Vararg{Symbol}}
     kernel::_MethodKernel
     inputs::Tuple{Vararg{Symbol}}
+    # One constructor for every kernel and every count of names (the rule at the head of bindings.jl).
+    Base.@nospecializeinfer ResolvedCall(@nospecialize(outputs::Tuple), @nospecialize(kernel), @nospecialize(inputs::Tuple)) =
+        new(outputs, kernel, inputs)
 end
 
 """A parallel copy. Sources refer to values before any destination is assigned."""

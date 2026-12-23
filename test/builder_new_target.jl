@@ -16,15 +16,18 @@ module TestBuilderNewTarget
 # its own, as in a script. A caller that Julia compiled for the target's type is
 # another matter: Julia then infers the method that sorts the keywords for that
 # type, since `Base.@nospecializeinfer` does not reach that method.
+#
+# The second part of the file asks the same of the kernels and routines inside
+# one method.
 using Test, ReactiveKernelMethods, LinearAlgebra
 import ReactiveKernelMethods as R
 
-# Whether a type holds the type `T` somewhere among its parameters.
-holds(S::DataType, T) = S === T || any(P -> holds(P, T), S.parameters)
-holds(S::UnionAll, T) = holds(Base.unwrap_unionall(S), T)
-holds(S::Union, T) = holds(S.a, T) || holds(S.b, T)
-holds(S::Core.TypeofVararg, T) = isdefined(S, :T) && holds(S.T, T)
-holds(_, T) = false
+# Whether `found` holds of a type or of a type somewhere among its parameters.
+within(found, S::DataType) = found(S) || any(P -> within(found, P), S.parameters)
+within(found, S::UnionAll) = within(found, Base.unwrap_unionall(S))
+within(found, S::Union) = within(found, S.a) || within(found, S.b)
+within(found, S::Core.TypeofVararg) = isdefined(S, :T) && within(found, S.T)
+within(found, _) = false
 
 # Every method that a module's functions and closures have, and the methods that
 # sort the keywords of a call of one of them.
@@ -53,9 +56,11 @@ function pieces(f)
     (; own=collect(methods(f)), bodies, sorters=collect(methods(Core.kwcall, Tuple{NamedTuple,typeof(f),Vararg{Any}})))
 end
 
-# The signatures Julia has made of these methods that hold the type `T`.
-made_for(ms, T) = Any[mi.specTypes for m in ms for mi in Base.specializations(m)
-    if mi isa Core.MethodInstance && holds(mi.specTypes, T)]
+# The signatures Julia has made of these methods in which `found` holds of a
+# type, and those that hold the type `T`.
+made_with(ms, found) = Any[mi.specTypes for m in ms for mi in Base.specializations(m)
+    if mi isa Core.MethodInstance && within(found, mi.specTypes)]
+made_for(ms, T) = made_with(ms, P -> P === T)
 
 # The builders that take the target or the bindings made of it.
 const BUILDERS = (hamiltonian_monte_carlo, metropolis_hastings, R._standard_transition, R._update_method,
@@ -118,6 +123,105 @@ if VERSION < v"1.11-"
     report("hamiltonian_monte_carlo", J)
     report("metropolis_hastings", typeof(density))
     report("metropolis_hastings with a proposal", typeof(shifted))
+end
+end
+
+# --- One compiled copy for every kernel of a method -------------------------------
+#
+# A method has a kernel for nearly every equation and a routine for every update,
+# and each is of a type of its own: a pure kernel's type holds its argument names
+# and its generated function, a routine's the types of its two closures. A
+# builder function whose signature holds such a type is compiled once for each
+# of them. In a first NUTS build at 0.1.94 Julia compiled 687 methods, of 212
+# functions: 475 were a function compiled again for another type (a compile
+# trace of 23 December 2026). The functions below are those the trace named that
+# took a kernel, a routine or a tuple of names. They are now written by the rule
+# at the head of `src/bindings.jl`.
+#
+# The test builds NUTS under both rules, with over forty kernels and two dozen
+# routines, and reads the signatures Julia has made of each function: none may
+# hold the type of one kernel, of one routine, or of names of one count. That is
+# so whatever the process built before, so the test does not depend on the files
+# that ran first.
+
+# The type of one routine or of one kernel: `K` with its parameters given. `K`
+# as the declared type of an argument is not one.
+one_of(K) = S -> S.name === Base.unwrap_unionall(K).name && isconcretetype(S)
+# A tuple that holds names and nothing else, of one count.
+names_of_one_count(S) = S <: Tuple && isconcretetype(S) && !isempty(S.parameters) && all(P -> P === Symbol, S.parameters)
+
+const ROUTINE, PURE, BLACK_BOX = one_of(R._KernelRoutine), one_of(R.PureKernel), one_of(R.BlackBoxKernel)
+# What no signature of these functions may hold.
+const EACH_KERNEL = (
+    ("a routine's type", ROUTINE, (R._kernel_formals, R._kernel_optional, R._kernel_writes!, R._kernel_enter!,
+        R._kernel_expand, R._kernel_expanded, R._kernel_known!)),
+    ("a pure kernel's type", PURE, (R._literal_bool, R.Quantity, R.ResolvedCall)),
+    ("a black-box kernel's type", BLACK_BOX, (R.Quantity, R.ResolvedCall)),
+    ("names of one count", names_of_one_count, (R.Quantity, R.ResolvedCall, R._ValueFlow, R._name_set)),
+)
+specialized(f) = any(mi isa Core.MethodInstance for m in methods(f) for mi in Base.specializations(m))
+# The signatures Julia has made of a method that reads a field, in which the
+# value that is read is itself of a type `found` holds of.
+read_of(m, found) = Any[mi.specTypes for mi in Base.specializations(m) if mi isa Core.MethodInstance &&
+    (T = Base.unwrap_unionall(mi.specTypes).parameters[2]; T isa DataType && found(T))]
+
+# A target of this part's own, so that the first part's signatures stay as they are.
+nuts_joint(q, _) = (-dot(q, q) / 2, -q)
+const nuts_target = BlackBoxKernel(:eval; native=NativeBinding(nuts_joint), jax=JAXBinding("rkm_nuts", "value_gradient"))
+function nuts_program(rule)
+    method = reactive_nuts_method(; value_and_gradient=nuts_target, rule)
+    resolve_method(method; valid=nuts_inputs(method), outputs=(:position, :logdensity, :gradient, :n_states, :diverged))
+end
+const nuts_programs = map(nuts_program, (:blackjax, :dynamichmc))
+
+# The signatures of the package in which `found` holds, counted by function. A
+# closure, and the method that holds the text of a function with keywords, has
+# a name Julia made, so it is printed with its place.
+function report_each(label, found)
+    count = Dict{String,Int}()
+    for m in module_methods(R), _ in made_with([m], found)
+        name = startswith(string(m.name), "#") ? "$(m.name) at $(basename(string(m.file))):$(m.line)" : string(m.name)
+        count[name] = get(count, name, 0) + 1
+    end
+    most = sort!(collect(count); by=p -> (-last(p), first(p)))
+    println("=== EACH KERNEL: signatures_of_the_package_that_hold_", label, "=", sum(values(count); init=0),
+        " of_functions=", length(count), isempty(most) ? "" : ": " * join(("$n x$k" for (n, k) in first(most, 12)), ", "),
+        length(most) > 12 ? ", and $(length(most) - 12) more" : "")
+end
+
+if VERSION < v"1.11-"
+@testset "a build compiles no builder again for each kernel" begin
+    @test all(program -> program isa R.ResolvedMethod, nuts_programs)
+    # The probe tells the type of one routine or kernel from the declared type of
+    # an argument, and names of one count from a tuple of any count.
+    @test within(PURE, Tuple{typeof(sin),PureKernel{Int,Float64}}) && !within(PURE, Tuple{typeof(sin),PureKernel})
+    @test within(ROUTINE, Tuple{Any,R._KernelRoutine{typeof(sin),typeof(cos)}}) && !within(ROUTINE, Tuple{Any,R._KernelRoutine})
+    @test within(names_of_one_count, Tuple{Any,Tuple{Symbol,Symbol}})
+    @test !within(names_of_one_count, Tuple{Any,Tuple{Vararg{Symbol}},Tuple,Tuple{},Tuple{Symbol,Int}})
+    for (what, found, functions) in EACH_KERNEL, f in functions
+        # The build ran the function, so Julia has made a signature of it.
+        @test (nameof(f), specialized(f)) == (nameof(f), true)
+        @test (nameof(f), what, made_with(methods(f), found)) == (nameof(f), what, [])
+    end
+    # A routine's fields are read through the package's one method of
+    # `getproperty`, and Base's method is made for no routine. Of Base's method
+    # the value that is read is asked alone: its signature for a named tuple, a
+    # pair or a member method that holds a routine is no read of a routine's
+    # field, and the files that ran before this one may have made such a one.
+    own = which(getproperty, Tuple{R._KernelRoutine,Symbol})
+    @test own.module === R
+    @test made_with([own], ROUTINE) == []
+    @test read_of(which(getproperty, Tuple{Any,Symbol}), ROUTINE) == []
+    # Nothing written where a routine is inlined holds the routine, a closure
+    # included: every method of src/kernel_methods.jl from `_kernel_optional` to
+    # `_kernel_call_values`, by the lines of the methods.
+    from, to = only(methods(R._kernel_optional)), only(methods(R._kernel_call_values))
+    inlining = [m for m in module_methods(R) if m.file === from.file && from.line <= m.line < to.line]
+    @test from.file === to.file && only(methods(R._kernel_enter!)) in inlining && only(methods(R._kernel_expanded)) in inlining
+    @test any(m -> startswith(string(m.name), "#"), inlining)
+    @test [(m.name, m.line, T) for m in inlining for T in made_with([m], ROUTINE)] == []
+    report_each("a_routine's_type", ROUTINE)
+    report_each("a_pure_kernel's_type", PURE)
 end
 end
 

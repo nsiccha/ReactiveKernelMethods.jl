@@ -141,6 +141,39 @@ this file. An entry that breaks something a dependant relies on says
   takes a named tuple, as it always did: another value was refused where the
   build's scope was made, and is now refused at the call.
 
+### One compiled copy of a builder for every kernel of a method
+
+- **The builders take a kernel, a routine and a tuple of names without its
+  type, in the places a compile trace named.** A method has a kernel for nearly
+  every equation and a routine for every update, and each is of a type of its
+  own. Where a builder function held such a type in its signature or in a
+  closure, Julia compiled it once for each. A trace of a first NUTS build at
+  0.1.94 counted 687 methods compiled in `reactive_nuts_method`,
+  `reactive_nuts_prototypes` and `resolve_method`, of 212 functions. These
+  places made 136 of them, and 82 of the 250 that the other stopping rule then
+  compiled for the same target:
+  - The scheduler asked each pure kernel whether an output is a literal `true`
+    or `false` in a function compiled for that kernel, with a closure over its
+    specification.
+  - Where a routine is inlined, two closures held the routine and a third
+    asked which arguments a caller can omit. `getproperty` was compiled for
+    each routine.
+  - `Quantity`, `ResolvedCall` and the sets of names that a call reads and
+    writes were constructed by code compiled for each kernel and each count
+    of names.
+  - Four walks over a record went through `any`, `foreach` or `filter` with a
+    closure over the record.
+- **Its seconds are not measured yet.** A trace counts methods and has no
+  seconds for one. Of the 687 methods, 345 remain a function compiled again
+  for another type, most of them functions of Base for a tuple or a record of
+  one count of names.
+- **Nothing a builder returns changes.** Each place computes what it computed:
+  with `getfield`, with a loop, or in a function that takes the value as
+  `@nospecialize`.
+- `test/builder_new_target.jl` holds it: after a NUTS build under each
+  stopping rule, no signature Julia has made of the functions named there
+  holds the type of one kernel, of one routine, or of names of one count.
+
 ### L-BFGS, a finite start, Pathfinder and importance resampling as methods
 
 Four methods, each one text of this package's `@kernel` and a
