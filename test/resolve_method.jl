@@ -318,6 +318,16 @@ end
     @test run_resolved(program, 1, 0, 2, 3) == (12,)
     @test evaluations(:step) == 6
     @test_broken evaluations(:p) == 1
+    # The strict check reports it: a computation of a current field in a loop.
+    found = try
+        check_program(program; strict=true)
+        []
+    catch err
+        err isa ProgramCheckError || rethrow()
+        err.problems
+    end
+    @test !isempty(found)
+    @test all(q -> q.rule === :computes_current && q.quantity === :p && occursin(".body[", q.at), found)
 end
 
 @testset "after a branch outside every loop a pure field is computed again in place of a copy" begin
@@ -338,13 +348,43 @@ end
         @test length(evaluated) == (c || d) + c + d
         @test count(s -> s.kernel === :step, resolved_kernel_sites(program)) == 1
         @test length(program.body.instructions) == 2
+        # The strict check knows this computation: a pure field that holds what
+        # its equation gives, in no loop, where a path arrives without it.
+        @test check_program(program; strict=true) === program
 
         # A black box in its place is never called a second time: the second
         # branch stands in both arms of the first.
         program = differential(MethodSpec(graph, reads(:w)), (x=1, y=0, c=c, d=d), (:y,), log)
         @test count(==(:w), first.(log)) == (c || d)
         @test count(s -> s.kernel === :step, resolved_kernel_sites(program)) == 2
+        @test check_program(program; strict=true) === program
     end
+
+    # What the strict check still reports of a pure field outside every loop.
+    strict_faults(program) = try
+        check_program(program; strict=true)
+        Symbol[]
+    catch err
+        err isa ProgramCheckError || rethrow()
+        [q.quantity for q in err.problems if q.rule === :computes_current]
+    end
+    compute, copy = R.ResolvedCompute, R.ResolvedPublish
+    programmed(inputs, steps...) = R.ResolvedMethod(graph, inputs, (:v,), R.ResolvedSequence(steps...))
+    branch = R.ResolvedIf(:c, R.ResolvedSequence(compute(:v)), R.ResolvedSequence(), ())
+    @test isempty(strict_faults(programmed((:x, :c), branch, compute(:v))))
+    # Every path arrives with it: the kernel runs for nothing.
+    @test strict_faults(programmed((:x, :c), compute(:v), compute(:v))) == [:v]
+    # A value that was assigned would be replaced: an input, a copy from a
+    # stored quantity, and a black box whatever the paths.
+    moved = R.ResolvedIf(:c, R.ResolvedSequence(R.ResolvedConst(:x, 3)), R.ResolvedSequence(), (:x,))
+    @test strict_faults(programmed((:x, :c, :v), moved, compute(:v))) == [:v]
+    assigned = R.ResolvedIf(:c, R.ResolvedSequence(copy((:v,), (:y,))), R.ResolvedSequence(), (:v,))
+    @test strict_faults(programmed((:x, :y, :c), assigned, compute(:v))) == [:v]
+    opaque = R.ResolvedIf(:c, R.ResolvedSequence(compute(:w)), R.ResolvedSequence(), ())
+    @test strict_faults(R.ResolvedMethod(graph, (:x, :c), (:w,), R.ResolvedSequence(opaque, compute(:w)))) == [:w]
+    # The same branch and read in a loop, where every round would run it.
+    looped = R.ResolvedRepeat(:y, nothing, R.ResolvedSequence(branch, compute(:v), R.ResolvedConst(:x, 3)), (:x,))
+    @test strict_faults(programmed((:x, :y, :c), looped, compute(:v))) == [:v]
 end
 
 @testset "a field copied without what its equation reads keeps the copied value" begin

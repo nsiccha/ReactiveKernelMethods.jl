@@ -814,7 +814,9 @@ end
 # The inputs of the equation of `d` that hold, after `copy` gave `d` the value
 # of `from`, something else than that value was computed from: each with the
 # input of `from` in its place. `nothing` if the two fields have other equations.
-function _uncopied_inputs(graph, copy::CopyFields, d, from)
+# `copy` is a `CopyFields` of a method or the `copy` of a scheduled program
+# (`_step_copy`), which the strict check reads with the same rule.
+function _uncopied_inputs(graph, copy, d, from)
     q, source = graph.quantities[graph.index[d]], graph.quantities[graph.index[from]]
     source.kernel === q.kernel || return nothing
     pairs = zip(copy.destinations, copy.sources)

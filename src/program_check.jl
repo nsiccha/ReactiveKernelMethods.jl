@@ -62,6 +62,7 @@ struct _Check
     dependents::Dict{Symbol,Vector{Symbol}}
     limit::Int
     strict::Bool
+    repeatable::Set{Symbol}          # see `_equation_valued`
 end
 
 Base.@nospecializeinfer function _problem!(check, rule, quantity, at, @nospecialize(step), message)
@@ -172,6 +173,61 @@ function _loop_cases(trip, check, entry, at)
             "check_program stopped at $at: more than $(check.limit) combinations of flags and current values reach it"))
     end
     reached
+end
+
+# The one computation of a current quantity that the strict check lets pass.
+# Where a pure field is current on some paths only after a branch or a loop,
+# the scheduler computes it again at the read in place of a copy of all that
+# follows (`_schedule_block` in resolve_method.jl). Three conditions make that
+# harmless, and the checker sees each in the program alone: the field holds
+# what its equation gives wherever it is current, so the computation replaces
+# no assigned value; a path arrives without it, so the instruction is needed;
+# and the instruction stands in no loop, so the program runs it once at most.
+_may_compute_again(check, cases, name, at) =
+    name in check.repeatable && !_in_loop(at) && any(c -> name ∉ c.current, cases)
+_in_loop(at) = occursin(".body[", at) || occursin(".test[", at)
+
+# The pure fields that hold what their equation gives wherever they are current.
+# Such a field is no input, and no instruction writes it but its own `compute`
+# and a copy from a field of the same kind and equation that brings along what
+# the equation reads (`_uncopied_inputs`: the rule the scheduler computes a
+# field again by, read here from the scheduled program).
+Base.@nospecializeinfer function _equation_valued(graph, inputs, @nospecialize(body))
+    copies, written = Any[], Set{Symbol}(inputs)
+    function visit(@nospecialize(step))
+        kind = _step_kind(step)
+        if kind === :sequence
+            foreach(visit, _step_steps(step))
+        elseif kind === :copy
+            push!(copies, _step_copy(step))
+        elseif kind === :call
+            union!(written, _step_call(graph, step).outputs)
+        elseif kind === :set
+            push!(written, _step_set(step).destination)
+        elseif kind in (:if, :repeat, :peel_repeat, :while)
+            kind in (:repeat, :peel_repeat) && !isnothing(_step_index(step)) && push!(written, _step_index(step))
+            foreach(region -> visit(last(region)), _step_regions(step))
+        end
+    end
+    visit(body)
+    pure(name) = (equation = _graph_equation(graph, name); !isnothing(equation) && equation.kernel isa PureKernel)
+    function holds(name)
+        pending, seen = [name], Set{Symbol}()
+        while !isempty(pending)
+            n = pop!(pending)
+            n in seen && continue
+            push!(seen, n)
+            n in written && return false
+            for copy in copies, (d, from) in zip(copy.destinations, copy.sources)
+                d === n || continue
+                left = pure(from) ? _uncopied_inputs(graph, copy, d, from) : nothing
+                (isnothing(left) || !isempty(left)) && return false
+                push!(pending, from)
+            end
+        end
+        true
+    end
+    Set{Symbol}(name for name in _graph_names(graph) if pure(name) && holds(name))
 end
 
 # The arguments and results a kernel takes, or `nothing` when it does not say.
@@ -306,6 +362,7 @@ Base.@nospecializeinfer function _flow!(check, cases::Vector{_CheckCase}, @nospe
     elseif kind === :compute || kind === :call
         call = _step_call(graph, step)
         literal = _literal_bools(call.kernel, length(call.outputs))
+        again = kind === :compute && check.strict && _may_compute_again(check, cases, only(call.outputs), at)
         for c in cases
             foreach(n -> _read!(check, c, n, at, step, :read_unavailable, "reads"), call.inputs)
             if kind === :compute
@@ -313,7 +370,7 @@ Base.@nospecializeinfer function _flow!(check, cases::Vector{_CheckCase}, @nospe
                 name = only(call.outputs)
                 # `read!` computes only what is not current. Computing it again
                 # replaces a value that was assigned, or runs the kernel for nothing.
-                check.strict && name in c.current && _problem!(check, :computes_current, name, at, step,
+                check.strict && name in c.current && !again && _problem!(check, :computes_current, name, at, step,
                     "computes `$(_said(check, name))` from its equation on a path where it is already current: an assigned value would be replaced, and otherwise the kernel runs for nothing")
                 push!(c.current, name)
                 push!(c.held, name)
@@ -442,7 +499,7 @@ function _program_problems(program; readonly=(), limit::Integer=4096, strict::Bo
     body = _program_body(program)
     check = _Check(graph, _program_names(program), flags, Dict{Symbol,Symbol}(guarded => flag for (flag, guarded) in flags),
         Set{Symbol}(readonly), _tested_names(body), _CheckProblem[],
-        Set{Tuple{Symbol,Union{Nothing,Symbol},String}}(), Dict{Symbol,Vector{Symbol}}(), Int(limit), strict)
+        Set{Tuple{Symbol,Union{Nothing,Symbol},String}}(), Dict{Symbol,Vector{Symbol}}(), Int(limit), strict, Set{Symbol}())
     inputs, outputs = _program_inputs(program), _program_outputs(program)
     for (names, role) in ((inputs, "input"), (outputs, "output"), (collect(check.readonly), "read-only input"))
         for name in names
@@ -461,6 +518,7 @@ function _program_problems(program; readonly=(), limit::Integer=4096, strict::Bo
     # A name the graph does not have has no dependents to follow, and a step of
     # the wrong shape has no reads and writes to follow.
     any(p -> p.rule in (:unknown_quantity, :malformed), check.problems) && return check.problems
+    strict && union!(check.repeatable, _equation_valued(graph, inputs, body))
     entry = _CheckCase(Dict{Symbol,Bool}(), Set{Symbol}(inputs), Set{Symbol}(inputs), Set{Symbol}())
     for c in _flow!(check, _CheckCase[entry], body, "program"), name in outputs
         name in c.current && continue
@@ -502,10 +560,17 @@ a branch that such a value decides is taken one way only.
 
 With `strict=true` it is also a fault to compute a quantity from its equation
 on a path where it is current: that replaces a value that was assigned to it,
-or runs the kernel for nothing. Do not use it for a method that assigns a
-quantity to itself (`Assign(:x, :x)`): the scheduler leaves that copy out and
-keeps its effect, so the program does not say why what depends on `x` is
-computed again.
+or runs the kernel for nothing. One such computation is no fault, because
+[`resolve_method`](@ref) makes it on purpose in place of a copy of all that
+follows a branch: that of a pure field, in no loop, where some path arrives
+without the field, if the field holds what its equation gives wherever it is
+current (it is no input, and no instruction writes it but a `compute` and a
+`copy` from a field with the same equation that also copies what the equation
+reads). The program runs such an instruction once at most. Inside a loop, of a
+black box, or where every path arrives with the quantity, the computation is
+reported. Do not use `strict` for a method that assigns a quantity to itself
+(`Assign(:x, :x)`): the scheduler leaves that copy out and keeps its effect,
+so the program does not say why what depends on `x` is computed again.
 
 `limit` bounds how many groups of paths, which differ in such a value or in
 what is current, the checker follows at one instruction. Past it the check

@@ -275,7 +275,16 @@ fault, for example `at program[4].first[3]`. The faults are
 `check_program(step; readonly=(:control,))` also refuses a write to a listed
 input. `check_program(step; strict=true)` also refuses an instruction that
 computes a quantity from its equation where a path arrives with it already
-current.
+current. It lets one such instruction pass, the one the scheduler makes on
+purpose: where a pure field is current on some paths only after a branch or a
+loop, and the branch stands in no loop, the scheduler computes the field again
+at the read. That costs one evaluation at most each time the program runs, and
+it keeps the scheduler from copying everything after the branch into both
+arms. The strict check accepts it under the same conditions: a pure field
+that holds what its equation gives wherever it is current, an instruction in
+no loop, and a path that arrives without the field. It reports every other
+repeated computation: one in the body or the test of a loop, one of a black
+box, and one that every path reaches with the quantity current.
 
 `generated/samplers/methods/` and `generated/samplers/programs/` hold both
 texts for every example, and the NUTS leaf step as `nuts_advance.txt`. The
