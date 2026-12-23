@@ -329,15 +329,24 @@ are in scope inside the method.
 What `constants` gives is fixed when the method is built: a `Bool`, an integer
 or a `Symbol` by name, or a named tuple that fixes fields.
 `constants=(; bucket=(; structured=true))` fixes `bucket.structured`, and the
-other fields of an input `bucket` stay values of the run. A `Symbol` names a
-field, as in `values[family.scale]`. A branch is decided at build, and only
-its chosen arm is built, where its condition is such a value, `isnothing(x)`,
-`x isa T`, a size compared with an integer (`size(x, 1) > 0`,
-`length(x) == 0`), a literal `true`, `false` or `nothing` handed to a method,
-or `!`, `&&` and `||` of these; a name whose one assignment in its method is
-one of these or a size is known too. `if`, `c ? a : b` and `c && return x`
-mean the same. The arms can then differ in shape and read a part that the
-other does not have, and a name or a field of a record can be `nothing`. A
+other fields of an input `bucket` stay values of the run. A field that such a
+table fixes holds for every call of the method: where the input has a field
+of that name, the two agree when the method is built, the input's field is
+not read when the method runs, and a call that gives another value there is
+not refused. A `Symbol` names a field, as in `values[family.scale]`. A branch
+is decided at build, and only its chosen arm is built, where its condition is
+such a value, `isnothing(x)`, `x isa T`, a size compared with an integer
+(`size(x, 1) > 0`, `length(x) == 0`), or `!`, `&&` and `||` of these. `if`,
+`c ? a : b` and `c && return x` mean the same. The arms can then differ in
+shape and read a part that the other does not have. A part that is not there
+is `nothing`: an input, a name that an equation of the state gives `nothing`,
+or a parameter with the default `nothing` that the call leaves out. The build
+takes no knowledge from an assignment. A name that an update assigns is a
+value of the run, also where it is assigned from a size or from one of these
+conditions, and so is a literal `true` or `false` handed to a method: a branch
+on it has both arms. An update gives no name `nothing`. What the build knows,
+no update writes: one that assigns a name of `constants`, or a name that an
+equation of the state fixed, is refused where the method is built. A
 size is that of the example the method is built with, and so is a type: the
 method holds for the inputs that decide each such branch the same way, and
 every way of running it refuses the others at entry, with a

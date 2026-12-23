@@ -134,10 +134,26 @@ over a generator".
   is built where the build knows it: `isnothing(x)`, `x isa T`, a comparison
   of `size(x, d)` or `length(x)`, a `Bool`, an integer or a `Symbol` of
   `constants` (also a field of a table, `constants=(; bucket=(;
-  structured=true))`), a name whose one assignment is such a value, and `&&`,
-  `||` and `!` of these. Only the chosen arm is built, so the other arm may
-  read a part that is not there. `x = nothing` gives a name no value, and
+  structured=true))`), and `&&`, `||` and `!` of these. Only the chosen arm is
+  built, so the other arm may read a part that is not there. A part that is
+  not there is `nothing`: an input, a name that an equation of the state gives
+  `nothing` (`centering = isnothing(prior) ? nothing : prior.shift`), or a
+  parameter with the default `nothing` that the call leaves out.
   `values[family.scale]` reads the field that a `Symbol` of `constants` names.
+  - **The build takes no knowledge from an assignment.** A name that an update
+    assigns is a value of the run, also where it is assigned from a size or
+    from one of these conditions (`n = length(x)` and later `if n == 3`), and
+    so is a literal `true` or `false` given to a method. A branch on such a
+    name has both arms and is the run's, as in 0.1.93. A name can be written
+    again before the branch reads it, by another update, under a condition or
+    in a loop, and the build does not follow that yet.
+  - **What the build knows, no update writes.** An update that assigns a name
+    of `constants`, or a name that an equation of the state fixed, is refused
+    where the method is built.
+  - **A field that a table of `constants` fixes holds for every call.** Where
+    the input has a field of that name, the two agree when the method is
+    built. The input's field is not read when the method runs, and a call
+    that gives another value there is not refused.
 - `continue` in `for i in a, j in b` goes to the next round of the last
   range, as in Julia. `x &= y` and `x |= y` are `x = x & y` and `x = x | y`,
   and `x .&= y` and `x .|= y` the same for each element.
@@ -149,9 +165,10 @@ over a generator".
 ### What changes for a text that built before
 
 - **Breaking: a method is built for the sizes and types of its example.** A
-  comparison of sizes (`if length(x) == 0`, `size(x, 1) > 0 ? a : b`, also
-  through a name: `n = length(x)` and later `if n > 0`) was a test of the run
-  and is decided when the method is built. The method then holds for the
+  comparison of sizes that stands in the condition itself (`if length(x) ==
+  0`, `size(x, 1) > 0 ? a : b`) was a test of the run and is decided when the
+  method is built. A size that is assigned to a name first (`n = length(x)`
+  and later `if n > 0`) stays a test of the run. The method then holds for the
   sizes that decide it the same way and refuses the others at entry with a
   `DimensionMismatch` ("built for size(x, 1) > 0, which decided a branch when
   it was built (size(x, 1) was 2 at its example); build the method with an
@@ -193,17 +210,32 @@ over a generator".
 - **Breaking: results by position.** `a, b = f(x)` for a kernel with three
   results is refused ("f returns the record (; a, b, c); give it a name of
   its own"). Name every result, or read by name with `(; a, b) = f(x)`.
-- **Breaking: `nothing` in an update.** `x = nothing` gives the name no
-  value. A name that takes `nothing` on one path and a value of the run on
-  another, under a condition or in a loop that the run decides, is refused;
-  give the two cases two names. A part that is `nothing` is refused where it
-  is read as a value, and an argument whose default is `nothing` and that
-  the caller leaves out is `nothing` in the method.
+- **Breaking: `nothing` in an update.** An update gives no name `nothing`.
+  `x = nothing`, a literal `nothing` given to a method and `nothing` as a
+  field of a named tuple are refused where the method is built ("`x` takes
+  nothing in an update, as a name, as an argument of a call or as a field of
+  a named tuple, and nothing is fixed when the method is built: that is not
+  taken yet"). None of the three built in 0.1.93. A part that is `nothing` is
+  refused where it is read as a value, and an argument whose default is
+  `nothing` and that the caller leaves out is `nothing` in the method.
+- **Fixed, and a text can meet the refusal: an update that assigns a name of
+  `constants`.** `constants=(; fast=true)` decides `if fast` when the method
+  is built. A text that also assigned `fast` was built with the arm that
+  `constants` chooses, whatever the text had assigned. That was so in 0.1.93
+  too, for an assignment and for an update of the state that assigns a
+  parameter which was handed the name. Such a text is now refused where the
+  method is built, at every place that writes the name: an assignment, a
+  result of a call, the index of a loop, `copy!`, a parameter that was handed
+  the name, and a field of the state that a free update is given whole. The
+  words say what to write: "`fast` takes a value of the run here, and
+  `constants` gives it as true, fixed when the method is built: the build
+  decides by that value, so no update assigns the name. Give the value of the
+  run another name". A free update that assigns its own parameter has a
+  quantity of its own for it and builds as before.
 - Not breaking, but the program differs: `if flag && u < v` with `flag` a
-  `Bool` of `constants` builds without the arm, or tests `u < v` alone; a
-  literal `true` or `false` given to a method decides its `if`; and a call
-  that passes a name of `bindings` to a kernel is built by this package (it
-  did not compile before).
+  `Bool` of `constants` builds without the arm, or tests `u < v` alone; and a
+  call that passes a name of `bindings` to a kernel is built by this package
+  (it did not compile before).
 - New refusals for texts that did not run before: a function of `bindings`
   given to something that is no kernel (`y = exp(x, f)`), such a call with a
   keyword, a condition of `c ? a : b` that is an integer of `constants`,
@@ -245,6 +277,13 @@ over a generator".
   (`test/svi_station_terms.jl`, `test/svi_field_source.jl`,
   `test/svi_iteration_cases.jl`) are not in `test/runtests.jl` and have not
   run as a whole. `design/svi-source.md` says how the texts are written.
+  Under the rule above on what the build knows, four of the five are refused
+  where an update gives a name `nothing`: `svi_fields.jl` in every build, and
+  `svi_iteration.jl`, `svi_station_terms.jl` and `svi_sweep.jl` in the builds
+  that take that arm. Some of their branches on a name that an update assigns
+  (`dense = isnothing(prior.log_scale)`) have an arm that reads a part which
+  is not there, so only the build could choose between the two. These texts
+  wait for the build to follow an assignment.
 
 ### The scheduler: a row of implicit solves no longer doubles its work
 
