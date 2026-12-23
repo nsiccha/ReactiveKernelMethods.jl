@@ -188,6 +188,38 @@ this file. An entry that breaks something a dependant relies on says
   stopping rule, no signature Julia has made of the functions named there
   holds the type of one kernel, of one routine, or of names of one count.
 
+### A NUTS method for a new target
+
+- **`reactive_nuts_method` builds for a new target function by the code Julia
+  already has, in the places a compile trace named.** The target comes by
+  keyword, so Julia still makes two methods for each target: the one that
+  sorts the keywords and the one that holds the function's text. That text is
+  now one call. What it calls takes the target, and the bindings made of it,
+  as values whose type Julia does not compile for (`@nospecialize`, the rule
+  at the head of `src/bindings.jl`), as the samplers of the entry on a build
+  for a new target do.
+  - A trace of a NUTS build for a new target at 0.1.94 named six methods in
+    `reactive_nuts_method`. Four are no longer made for the target: the method
+    that sorts the keywords of `kernel_method`, which took the bindings by
+    keyword; a `merge` that put the target among the bindings; the
+    constructor of the scope a method is built in; and the constructor of
+    `Quantity`, by the entry above. The two lines that stay are the named
+    tuple of the caller's keywords and the method that sorts them. The method
+    that holds the function's text, the second of the two above, has no line
+    of its own in a trace: the method that sorts calls it, and Julia compiles
+    it with that one.
+  - **Its seconds are not measured yet.** Under that trace the build for a new
+    target took 0.25 s, where a further build for the same target took 0.05 s
+    (one build of each, beside another job on the host).
+  - `nuts_segment_method` and `nuts_advance_method` take their target
+    through a builder of their own (`_replay_method`), which is as it was.
+- **The method that is built is the same.** The bindings have the names, the
+  order and the values they had, also where `randomness` names one of them.
+  `kernel_method` with pieces takes what it took and hands it on.
+- `test/builder_new_target.jl` holds it: after NUTS builds for two targets of
+  its own, no signature Julia has made of the five builders named there
+  holds a target's type.
+
 ### The NUTS workload's transition takes a bound target
 
 - **The image of an installed package holds the transition that a bound

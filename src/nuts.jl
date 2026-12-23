@@ -534,6 +534,16 @@ by leapfrog evaluation order. Its valid prefix has `n_states + 1` rows.
 function reactive_nuts_method(; value_and_gradient, rule=:dynamichmc, metric=:diagonal,
         float_type::Type{T}=Float64, randomness=nuts_randomness(), record_leaves=false,
         pieces=nothing, layers=(), observers=(), inputs=(;)) where {T<:AbstractFloat}
+    _nuts_method(T, value_and_gradient, rule, metric, randomness, record_leaves, pieces, layers, observers, inputs)
+end
+# `value_and_gradient` holds the type of the user's function, and so do the
+# bindings made of it. Here they stand before a `;` and are taken as
+# `@nospecialize` (`_standard_transition`, `test/builder_new_target.jl`). Of the
+# code that builds a NUTS method, Julia compiles for a new target the two
+# methods of `reactive_nuts_method` above, which only hand the keywords on.
+Base.@nospecializeinfer function _nuts_method(::Type{T}, @nospecialize(value_and_gradient), rule, metric,
+        @nospecialize(randomness), record_leaves, @nospecialize(pieces), @nospecialize(layers),
+        @nospecialize(observers), @nospecialize(inputs)) where {T<:AbstractFloat}
     family = nuts_family(rule)
     metric in (:diagonal, :dense) || throw(ArgumentError("unknown metric $metric"))
     # Not public yet (kernel_extensions.jl): `rule` may be a `NUTSRule`;
@@ -544,8 +554,8 @@ function reactive_nuts_method(; value_and_gradient, rule=:dynamichmc, metric=:di
     # No example has a name that the method has (`_add_inputs!`, `_check_added`).
     added = _examples(T, inputs)
     pieces = _nuts_method_pieces(rule, metric; pieces, layers, observers, added=keys(added))
-    kernel_method(_nuts_source(T, metric, record_leaves; added), pieces, :step!;
-        bindings=_nuts_bindings(T, family, metric, value_and_gradient, randomness),
+    only(_pieces_method(_nuts_source(T, metric, record_leaves; added), pieces, (:step!,),
+        _nuts_bindings(T, family, metric, value_and_gradient, randomness);
         constants=_nuts_constants(family, metric; record=record_leaves, observe=_listens(pieces)),
-        phases=(; z=euclidean_phasepoint), groups=(; point=_POINT))
+        phases=(; z=euclidean_phasepoint), groups=(; point=_POINT)))
 end
