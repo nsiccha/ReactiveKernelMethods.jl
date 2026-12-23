@@ -2163,11 +2163,12 @@ end
 end
 
 # A caller's rule that holds the package's dual averaging in its own text and adds nothing to it. The five
-# values that the chain carries for the rule are what the state it holds keeps its values in.
+# values that the chain carries for the rule are what the state it holds keeps its values in. The rule
+# gives its two values from those five, in the words of the package's rule.
 @kernel holds_averaging(mu, m, hbar, log_step, log_step_bar; target) = begin
     inner = dual_averaging(mu, m, hbar, log_step, log_step_bar; target)
-    step = inner.step
-    average = inner.average
+    step = exp(log_step)
+    average = exp(log_step_bar)
     restart!(step_size) = begin
         restart!(inner, step_size)
     end
