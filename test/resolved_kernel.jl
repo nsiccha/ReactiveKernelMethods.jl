@@ -270,6 +270,15 @@ end
     # The closed kernel computes each child's value, not its graph view.
     closed = prepare(resolved_kernel(s); want=:result)(1.0, 3)
     @test isequal(Tuple(closed), Tuple(expected))
+    # `warming` is an array that a helper makes from numbers alone, so the build
+    # has its layout from the hint and from nothing else. The form holds the
+    # value to that example: with a hint of another type, the step that assigns
+    # it is refused under the name the value has in the form.
+    other = compile_state_transition(point, start!, (; step=1.0, limit=3);
+        hints=(; pending=0.0, warming=zeros(Float32, 3)), outputs=(:step, :phase, :pending, :warming, :tries))
+    refusal = "`$(resolved_procedure(s).names[s.program.outputs[4]])` is declared Vector{Float32}"
+    @test_throws refusal resolved_procedure(other)
+    @test_throws refusal resolved_kernel(other)
     # Emitted C++: a scalar and a vector output, each from a child with no inputs.
     outputs = s.program.outputs
     compiled(s.program, s.prototypes; outputs=outputs[3]) do f, _
