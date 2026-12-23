@@ -150,6 +150,16 @@ over a generator".
   - **What the build knows, no update writes.** An update that assigns a name
     of `constants`, or a name that an equation of the state fixed, is refused
     where the method is built.
+  - **One such write is still taken, and 0.1.95 closes it.** A state `inner`
+    that another state holds has an equation that the build fixed, as in
+    `centering = isnothing(prior) ? nothing : prior.shift` where `prior` is
+    `nothing`. A free update that is given the held state and assigns that
+    field (`recenter!(inner, v)`, with `t.centering = v` in its text) is
+    built: the write is taken, and the updates of `inner` keep the arm that
+    the build chose for `isnothing(centering)`, whatever was written. The
+    same write to a state that is given whole as `__self__`, or to a name of
+    `constants`, is refused. No text of the package or of its tests has the
+    form.
   - **A field that a table of `constants` fixes holds for every call.** Where
     the input has a field of that name, the two agree when the method is
     built. The input's field is not read when the method runs, and a call
