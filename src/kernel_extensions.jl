@@ -103,8 +103,13 @@
 # its `next` is the layer before it. A layer changes what the method computes
 # through the result of the routine it replaces. In that routine it writes its
 # own fields and, of its arguments, what the routine it replaces writes; no
-# input and no other quantity of the method (`_check_layer`). A layer may
-# listen at points too, and there it assigns only its own, as an observer does.
+# input and no other quantity of the method (`_check_layer`). Where the method
+# calls that routine in the statements of an `only_saves_work`, it writes no
+# field at all: a target that does not test the guard makes those calls
+# always, and a count kept there would differ between targets
+# (`_check_guarded`). NUTS's test of a turn by DynamicHMC's rule and Stan's is
+# called so; BlackJAX's is not. A layer may listen at points too, and there
+# it assigns only its own, as an observer does.
 #
 # What an extension reads. The text of an extension names its arguments (what a
 # point passes, what the routine it replaces takes), its own fields, and what
@@ -968,6 +973,65 @@ function _check_added(s, pieces::_KernelPieces, bodies, readers=nothing)
     end
 end
 
+# The quantities that a built body assigns in the statements of an
+# `only_saves_work`. Those statements are the first arm of a branch whose
+# condition has the guard's name (`_is_guard`, authoring.jl; the lowering never
+# turns that test round). A guard whose condition the build knows is no branch
+# of the body: its statements run on every target or on none.
+_guarded!(out, x::Choose) = _is_guard(x.condition) ? _assigned!(out, x.yes) : (_guarded!(out, x.yes); _guarded!(out, x.no))
+_guarded!(out, x::Sequence) = foreach(i -> _guarded!(out, i), x.instructions)
+_guarded!(out, x::Repeat) = _guarded!(out, x.body)
+_guarded!(out, x::While) = (isnothing(x.test) || _guarded!(out, x.test); _guarded!(out, x.body))
+_guarded!(out, ::MethodInstruction) = out
+
+# A call of `next` with a changed value in the place of the routine's last
+# argument, for the words of a refusal: `next(u, v, 2 .* rho)`.
+function _next_example(routine::_KernelRoutine)
+    names = String[String(n) for n in _julia_names(routine.positional)]
+    isempty(names) && return "next(...)"
+    names[end] = "2 .* " * names[end]
+    "next(" * join(names, ", ") * ")"
+end
+
+# When the bodies are built: no extension assigns a field of its own in the
+# statements of an `only_saves_work`. Compiled Julia tests the guard and skips
+# them; the other targets run them always (the docstring of `only_saves_work`).
+# NUTS tests a turn of two single states once and, under its guard, three
+# times for longer runs (`join`, nuts.jl), so a layer that counts the calls of
+# the test it replaces would count more on the targets that do not test the
+# guard. A method whose result differs between targets is not built.
+#
+# What the method itself assigns there is the claim of the guard's author,
+# which `check_only_saves_work` tests. A field of an extension is a value that
+# a caller reads, and nobody claimed that of it. The build cannot tell a count
+# from a value that is written again with the same number, so every field is
+# refused: a count belongs at a point, and a value that a routine needs
+# between its own operations takes no name. The scratch of an extension's own
+# expressions has no name that a caller reads, and is no field.
+function _check_guarded(s, pieces::_KernelPieces, bodies)
+    isempty(pieces.extensions) && return
+    guarded = Set{Symbol}()
+    foreach(body -> _guarded!(guarded, body), bodies)
+    isempty(guarded) && return
+    for state in pieces.extensions
+        own = filter!(name -> first(String(name)) != '#', _extension_own(s, state))
+        written = sort!(collect(intersect(guarded, own)))
+        isempty(written) && continue
+        name = first(written)
+        said = "the $(_extension_kind(state)) `$(state.name)` assigns its field `$name` " *
+            (_is_layer(state) ? "in a routine that it replaces ($(_replaced_names(state)))" : "at a point") *
+            ", in statements that this method runs under `only_saves_work`. A target that does not test that guard " *
+            "runs them always, so `$name` would differ between targets, and a method whose result differs between " *
+            "targets is not built. "
+        points = isempty(pieces.points) ? "" : " (the points of this method are $(pieces.points))"
+        _is_layer(state) || throw(ArgumentError(said * "A field is assigned at a point that stands under no guard$points"))
+        routine = getfield(getfield(state, :methods), first(_replaced(state)))
+        throw(ArgumentError(said * "Keep a count at a point, which stands under no guard$points, and read it in the " *
+            "routine. A value that the routine changes or needs between its own operations takes no name: write it " *
+            "into the expression that uses it, also in the call of `next`, as in `$(_next_example(routine))`"))
+    end
+end
+
 # The examples for a method that carries its state from call to call. The list
 # from which a Python driver builds a chain's state writes a `UInt64` as the
 # chain's key (`_whmc_spec_value`), so an input with such an example would be a
@@ -1176,7 +1240,9 @@ Base.@nospecializeinfer function _kernel_expand(s, layer::_KernelLayer, @nospeci
 end
 # What a routine writes that replaces another: its own fields, and of the
 # method what the routine it replaces writes when it is called with the same
-# arguments. For a test of a turn that is nothing.
+# arguments. For a test of a turn that is nothing. Its own fields are refused
+# too where the method calls the routine under `only_saves_work`, which is
+# known when the bodies are built (`_check_guarded`).
 Base.@nospecializeinfer function _check_layer(s, layer::_KernelLayer, @nospecialize(args), @nospecialize(kws))
     reader = layer.reader
     mine, below = Set{Symbol}(), Set{Symbol}()
@@ -1187,8 +1253,8 @@ Base.@nospecializeinfer function _check_layer(s, layer::_KernelLayer, @nospecial
     isempty(foreign) || throw(ArgumentError(
         "$(_reader_said(reader)) writes `$(first(foreign))` in `$(layer.routine.name)`, which is not its own and which " *
         "the routine it replaces does not write. A routine that replaces another writes its own fields and, of its " *
-        "arguments, what the routine it replaces writes. Keep a changed value in a field of its own, under " *
-        "another name, and hand that to `next`"))
+        "arguments, what the routine it replaces writes. Hand a changed value to `next` as an expression in its " *
+        "call, as in `$(_next_example(layer.routine))`"))
 end
 Base.@nospecializeinfer _kernel_invoke(s, layer::_KernelLayer, @nospecialize(args), @nospecialize(kws)) =
     first(_kernel_expand(s, layer, args, kws))

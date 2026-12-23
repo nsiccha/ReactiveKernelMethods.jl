@@ -492,6 +492,12 @@ end
     nuts.turns(u, v, rho) = false
 end
 
+# Hands `next` a changed value, as an expression in its call. The sum less itself is zero, and no dot
+# product with it is negative.
+@kernel turns_on_nothing() = begin
+    nuts.turns(u, v, rho) = next(u, v, rho .- rho)
+end
+
 @testset "a layer replaces an open routine and calls the one it replaces" begin
     target = ext_target()
     run_once(method) = (state = reactive_nuts_state(method; EXT_ARGS...); run!(state, method); state)
@@ -511,6 +517,10 @@ end
     endless = run_once(reactive_nuts_method(; value_and_gradient=target, layers=(never_turns,)))
     @test read!(endless, :depth) == EXT_ARGS.max_depth
     @test read!(endless, :n_states) == 2^EXT_ARGS.max_depth - 1
+    # A changed value goes to `next` as an expression in its call, and needs no field. The method's own test
+    # sees no turn in a sum of zero, so the trajectory is the one that never turns.
+    blind = run_once(reactive_nuts_method(; value_and_gradient=target, layers=(turns_on_nothing,)))
+    @test all(name -> isequal(read!(endless, name), read!(blind, name)), nuts_outputs(patient))
 
     # Two layers on one routine: the later one calls the earlier one as `next`.
     both = reactive_nuts_method(; value_and_gradient=target, layers=(patient_turns, zero_is_a_turn))
@@ -1029,6 +1039,28 @@ end
         return next(u, v, rho)
     end
 end
+# Counts the calls of the test it replaces, in a field of its own. The method tests a turn of two single
+# states once and, under `only_saves_work`, three times for longer runs (`join`, src/nuts.jl). A target that
+# does not test the guard makes the three calls always and would count more.
+@kernel counts_its_tests() = begin
+    observe_initial!() = begin
+        tests = 0
+    end
+    nuts.turns(u, v, rho) = begin
+        tests += 1
+        return next(u, v, rho)
+    end
+end
+# The same count in BlackJAX's test of a turn, which the method calls under no guard.
+@kernel counts_blackjax_tests() = begin
+    observe_initial!() = begin
+        tests = 0
+    end
+    blackjax_nuts.turns(p, rho) = begin
+        tests += 1
+        return next(p, rho)
+    end
+end
 # Reads the method's phase point without taking it from the point.
 @kernel reads_phase_point() = begin
     observe_leaf!() = begin
@@ -1281,6 +1313,21 @@ end
     @test occursin("the layer `overwrites_argument` writes `", text)
     @test occursin("in `turns`, which is not its own and which the routine it replaces does not write", text)
 
+    # Where the method calls the routine under `only_saves_work`, it writes no field of its own either: the
+    # count would differ between the targets that test the guard and those that do not, and a method whose
+    # result differs between targets is not built. The refusal names the field and says where a count belongs.
+    text = message(() -> build(layers=(counts_its_tests,)))
+    @test occursin("the layer `counts_its_tests` assigns its field `tests` in a routine that it replaces (`nuts.turns`), " *
+        "in statements that this method runs under `only_saves_work`", text)
+    @test occursin("Keep a count at a point, which stands under no guard (the points of this method are " *
+        "(:observe_initial!, :observe_leaf!))", text)
+    @test occursin("also in the call of `next`, as in `next(u, v, 2 .* rho)`", text)
+    # BlackJAX's rule calls its test of a turn under no guard: the same count is built there, and counts.
+    counted = reactive_nuts_method(; value_and_gradient=ext_target(), rule=:blackjax, layers=(counts_blackjax_tests,))
+    counting = reactive_nuts_state(counted; EXT_ARGS...)
+    run!(counting, counted)
+    @test read!(counting, :tests) > 0
+
     # An input of the extension's own needs an example.
     text = message(() -> build(observers=(error_count,)))
     @test occursin("the observer `error_count` takes `limit` in its header, which is no input of this method.", text)
@@ -1358,7 +1405,8 @@ end
     # The refusals that state a rule say what to write instead.
     @test occursin("is not open to an extension: it reaches one where the method's author passes it at a point or " *
         "offers it for reading", message(() -> build(observers=(reads_self,))))
-    @test occursin("Keep a changed value in a field of its own", message(() -> build(layers=(overwrites_argument,))))
+    @test occursin("Hand a changed value to `next` as an expression in its call, as in `next(u, v, 2 .* rho)`",
+        message(() -> build(layers=(overwrites_argument,))))
 
     # Under a layer the text is the method's again: the routine that `next`
     # reaches reads the method's own names, here the constant of Stan's rule.
@@ -1550,6 +1598,9 @@ end
             # The layers are written for DynamicHMC's test of a turn, which the fixed-metric chain has not.
             if name !== :fixed
                 @test occursin("the layer `overwrites_argument` writes `", refused(() -> build(layers=(overwrites_argument,))))
+                # The test of a turn stands under the method's `only_saves_work` on each of them.
+                @test occursin("the layer `counts_its_tests` assigns its field `tests` in a routine that it replaces",
+                    refused(() -> build(layers=(counts_its_tests,))))
                 @test occursin("the layer `layer_moves_point` writes `momentum`, which is not its own",
                     refused(() -> build(layers=(layer_moves_point,))))
             end
