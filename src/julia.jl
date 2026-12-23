@@ -527,11 +527,12 @@ end
 _julia_value(p,name) = p.fields[name]
 
 # A store into a bank, which with declared data borrows the data's own arrays,
-# and keeps the array of an entry input that no instruction writes.
+# and keeps the array of an entry input that no instruction writes. `lent` is
+# the name of those inputs' arrays, or `nothing` where the value cannot be one
+# of them and the store asks none (`_julia_publish`).
 _julia_data_expr(p) = isnothing(p.data_leaves) ? Expr(:tuple) : p.data_leaves
-function _julia_store_expr(p, slot, value)
-    isnothing(p.input_leaves) ||
-        return :(_julia_keep!($slot, $value, $(p.input_leaves), $(_julia_data_expr(p))))
+function _julia_store_expr(p, slot, value, lent=p.input_leaves)
+    isnothing(lent) || return :(_julia_keep!($slot, $value, $lent, $(_julia_data_expr(p))))
     isnothing(p.data_leaves) ? :(_julia_store!($slot, $value)) : :(_julia_store!($slot, $value, $(p.data_leaves)))
 end
 
@@ -611,14 +612,18 @@ end
     _julia_keep_fields!(buffers, values, inputs, leaves)
 end
 
-function _julia_publish(p, outputs::Vector{Symbol}, @nospecialize(result), slots, rotations)
+# `filled`: the array of the result is the slot itself, which the call has
+# written. A slot is a bank of the workspace or a destination, and neither is
+# the array of an input, so such a store asks no input for it.
+function _julia_publish(p, outputs::Vector{Symbol}, @nospecialize(result), slots, rotations; filled::Bool=false)
     allunique(outputs) || throw(ArgumentError("duplicate Julia publication"))
     fields = Symbol[_julia_value(p,name) for name in outputs]
+    lent = filled ? nothing : p.input_leaves
     write = if length(outputs) == 1
-        :($(only(fields)) = $(_julia_store_expr(p, only(slots), result)))
-    elseif !isnothing(p.input_leaves)
+        :($(only(fields)) = $(_julia_store_expr(p, only(slots), result, lent)))
+    elseif !isnothing(lent)
         :($(Expr(:tuple,fields...)) =
-            _julia_results!(($(slots...),),$result,$(p.input_leaves),$(_julia_data_expr(p))))
+            _julia_results!(($(slots...),),$result,$lent,$(_julia_data_expr(p))))
     elseif isnothing(p.data_leaves)
         :($(Expr(:tuple,fields...)) = _julia_results!(($(slots...),),$result))
     else
@@ -762,7 +767,9 @@ function _julia_call!(p, @nospecialize(kernel), outputs::Vector{Symbol}, inputs:
             result = call
         end
     end
-    _julia_publish(p, outputs, result, slots, rotations)
+    # The oracle writes the gradient into its slot, and an `into!` call with one
+    # array result writes that slot: the array of the result is the slot itself.
+    _julia_publish(p, outputs, result, slots, rotations; filled=gradient || (into && single))
 end
 
 # The code of one instruction. Afterwards its writes may hold their values in

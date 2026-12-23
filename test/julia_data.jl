@@ -18,6 +18,16 @@ function warmbytes(ws, out, oracle::F, args::T) where {F,T}
     transition!(ws, out, oracle; inputs=args)
     @allocated transition!(ws, out, oracle; inputs=args)
 end
+# The calls of the function `name` in the driver that was emitted for `ws`.
+function driver_calls(ws, name::Symbol)
+    found = Expr[]
+    walk(x) = if x isa Expr
+        x.head === :call && first(x.args) === name && push!(found, x)
+        foreach(walk, x.args)
+    end
+    walk(R.RuntimeGeneratedFunctions.get_expression(ws.driver))
+    found
+end
 
 # The model reads its data through a record that also holds a per-call value,
 # as PreWarmupHMC's frame control `(; control, ..., data)` does.
@@ -155,6 +165,12 @@ end
     end
     bound = bind_julia_oracle(wsA, oracle!)
     @test warmbytes(wsA, out, bound, (x, control, dataB)) == 0
+    # The oracle writes the gradient into its storage, so the store of its two results asks no input
+    # for it and has the three arguments it has without such inputs. The store of `fc` asks: `control`
+    # is an input that nothing writes.
+    @test !isempty(driver_calls(wsA, :_julia_keep!))
+    results = driver_calls(wsA, :_julia_results!)
+    @test !isempty(results) && all(call -> length(call.args) == 4, results)
 end
 
 # A sampler authored as a free update, as PreWarmupHMC writes its entries: the
@@ -295,6 +311,11 @@ end
         @test (given, column) == before
         @test result[1] === out[1] && result[2] === out[2]
     end
+    # The slice write fills the storage of `kept` itself, so its store asks no input: the value of a
+    # store that asks is what a binding returned or what another name holds.
+    fills(call) = Meta.isexpr(call.args[3], :block) && last(call.args[3].args) === call.args[2]
+    @test !isempty(driver_calls(ws, :_julia_keep!)) && !any(fills, driver_calls(ws, :_julia_keep!))
+    @test any(fills, driver_calls(ws, :_julia_store!))
     # The storage of `again` was never filled: its value was the input's own array throughout.
     stored = getproperty(ws.banks, :again_buffer)
     fill!(stored, -1.0)

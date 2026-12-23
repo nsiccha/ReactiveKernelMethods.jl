@@ -124,14 +124,18 @@ function nuts_case(d; rule, dense=false, max_depth=3)
 end
 
 # `n` transitions with dual-averaged step sizes on supplied variates, which
-# have a column for each transition, or `columns` of them.
-function segment_case(d; rule, metric, keep_velocities=false, n=4, max_depth=3, columns=n)
+# have a column for each transition, or `columns` of them. `drawn` columns are
+# drawn and the first `columns` of them are given, so two cases that differ in
+# `columns` alone have the same first columns, and the same of everything that
+# is drawn after the variates.
+function segment_case(d; rule, metric, keep_velocities=false, n=4, max_depth=3, columns=n, drawn=columns)
     (; position, control) = start_point(d)
     rng = Xoshiro(47 + d)
     method = nuts_segment_method(; value_and_gradient=native_target(), rule, metric, keep_velocities)
     logdensity, gradient = gaussian(position, control)
     step_size = 0.25
-    prototypes = nuts_segment_prototypes(method; variates=replay_variates(rng, d, max_depth, columns), position,
+    variates = map(x -> x[:, 1:columns], replay_variates(rng, d, max_depth, drawn))
+    prototypes = nuts_segment_prototypes(method; variates, position,
         control, step_size, inverse_mass=0.5 .+ rand(rng, d),
         adaptation=dual_averaging_state(step_size), n_transitions=n, max_depth,
         divergence_threshold=1000.0, logdensity, gradient, metric_arguments(rng, d, metric)...)

@@ -578,27 +578,32 @@ end
 # metric and depth 10 a transition took 13.6 µs with 16 columns and 1211 µs with 1024
 # (23 December 2026), and 8.3 and 8.6 µs with the variates declared as `data`.
 #
-# The same 16 transitions run here on variates of 16 and of 1024 columns. The first 16
-# columns are the same, so the trees and the arithmetic are, and the two times differ by
-# what depends on the number of columns alone. The bound is wide, for a loaded host: the
-# copies were a factor of 89.
+# The same 16 transitions run here on variates of 16 and of 1024 columns. Both cases draw
+# 1024 columns and the narrow one is given the first 16, each with the examples of the
+# three records made from its own variates. So the trees and the arithmetic are the same,
+# and the two times differ by what depends on the number of columns alone. The two are
+# timed in turn, so that a stall of the host does not fall on one of them alone. The bound
+# is wide, for a loaded host: the copies were a factor of 89.
 @testset "a segment's time does not grow with the columns of its variates" begin
     transitions, columns = 16, 1024
-    wide = segment_case(20; rule=:dynamichmc, metric=:lowrank, n=transitions, max_depth=10, columns)
-    narrow = merge(wide, (; prototypes=merge(wide.prototypes,
-        (; variates=map(x -> x[:, 1:transitions], wide.prototypes.variates)))))
+    case(given) = segment_case(20; rule=:dynamichmc, metric=:lowrank, n=transitions, max_depth=10, columns=given,
+        drawn=columns)
+    narrow, wide = case(transitions), case(columns)
+    @test size(narrow.prototypes.variates[3]) == (1023, transitions)
     @test size(wide.prototypes.variates[3]) == (1023, columns)
+    @test all(map((few, many) -> few == many[:, 1:transitions], narrow.prototypes.variates, wide.prototypes.variates))
     given = deepcopy(wide.prototypes)
-    function lowest(case)
+    function prepared(case)
         workspace, destinations, arguments = prepared_program(case)
-        result = deepcopy(transition!(workspace, destinations, case.oracle; inputs=arguments))
-        best = Inf
-        for _ in 1:40
-            best = min(best, @elapsed transition!(workspace, destinations, case.oracle; inputs=arguments))
-        end
-        result, best
+        () -> transition!(workspace, destinations, case.oracle; inputs=arguments)
     end
-    (few, seconds_few), (many, seconds_many) = lowest(narrow), lowest(wide)
+    run_few, run_many = prepared(narrow), prepared(wide)
+    few, many = deepcopy(run_few()), deepcopy(run_many())
+    seconds_few = seconds_many = Inf
+    for _ in 1:40
+        seconds_few = min(seconds_few, @elapsed run_few())
+        seconds_many = min(seconds_many, @elapsed run_many())
+    end
     println("claims_samplers: ", transitions, " transitions of a segment take ", round(1e6 * seconds_few; digits=1),
         " µs with ", transitions, " columns of variates and ", round(1e6 * seconds_many; digits=1), " µs with ", columns)
     @test isequal(few, many)
