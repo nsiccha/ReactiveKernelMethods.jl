@@ -83,18 +83,6 @@ _pattern_correlation(kernels) = _with_names(:(pattern_correlation(east, north, l
     end), kernels[(:sweep_correlation,)]; have=(:east, :north, :lag, :active, :spatial, :temporal),
     want=(; value=:value, spatial_slope=:spatial_slope, temporal_slope=:temporal_slope))
 
-# The entry of a pattern number past the last pattern. Such numbers pad the
-# list of patterns of a batch. One list holds both kinds of entry, so the
-# results have the names and the order of those of `pattern_conditional`.
-@kernel _no_conditional(points) = begin
-    weights = zeros(points - 1)
-    variance = 1.0
-    system = Matrix(1.0I, points - 1, points - 1)
-    solved = true
-    spatial_slope = zeros(points, points)
-    temporal_slope = zeros(points, points)
-end
-
 # The factor of the channel correlation with its Jacobian in the sampled
 # segment: one row per entry of the factor, column by column, and one column
 # per coordinate. Bound as `field_lkj_jacobian` where a method is built.
@@ -123,8 +111,10 @@ _field_factor_jacobian(field_lkj) =
 
     # What a step reads of the field at the global draw: the slopes of both
     # length scales, the factor L with its Jacobian in the sampled coordinates,
-    # and the conditional of each pattern of the batch. The list of patterns is
-    # sorted.
+    # and the conditional of each pattern of the batch, with the pattern as the
+    # last axis. The list of patterns is sorted. A number past the last pattern
+    # pads the list. Its entry has weights 0, variance 1, the identity as its
+    # system and slopes 0.
     law_at(; globals, patterns) = begin
         spatial = length_scale(field.spatial.known, field.spatial.floor, field.spatial.place, globals)
         temporal = length_scale(field.temporal.known, field.temporal.floor, field.temporal.place, globals)
@@ -132,13 +122,27 @@ _field_factor_jacobian(field_lkj) =
         if isnothing(field.known)
             factor, jacobian = field_lkj_jacobian(globals[field.places], field.channels)
         end
-        conditionals = [p <= size(field.geometry.active, 2) ?
-            pattern_conditional(; p, spatial=spatial.value, temporal=temporal.value) :
-            _no_conditional(points) for p in patterns]
-        valid = all(entry.solved for entry in conditionals) && isfinite(spatial.value) && spatial.value > 0 &&
-            isfinite(temporal.value) && temporal.value > 0
+        n, parents = length(patterns), points - 1
+        weights, variance, system = zeros(parents, n), ones(n), zeros(parents, parents, n)
+        Ks, Kt = zeros(points, points, n), zeros(points, points, n)
+        valid = isfinite(spatial.value) && spatial.value > 0 && isfinite(temporal.value) && temporal.value > 0
+        # One pattern after the other, in the order of the list. A padding
+        # number is skipped, so nothing is solved for it.
+        for k in eachindex(patterns)
+            if patterns[k] > size(field.geometry.active, 2)
+                system[:, :, k] = Matrix(1.0I, parents, parents)
+                continue
+            end
+            solved = pattern_conditional(; p=patterns[k], spatial=spatial.value, temporal=temporal.value)
+            weights[:, k] = solved.weights
+            variance[k] = solved.variance
+            system[:, :, k] = solved.system
+            Ks[:, :, k] = solved.spatial_slope
+            Kt[:, :, k] = solved.temporal_slope
+            valid &= solved.solved
+        end
         return (; patterns, factor, jacobian, spatial_slope=spatial.slope, temporal_slope=temporal.slope,
-            conditionals, valid)
+            conditionals=(; weights, variance, system, spatial_slope=Ks, temporal_slope=Kt), valid)
     end
 
     # z = L⁻¹ x at every state, by forward substitution over the channels.
@@ -169,13 +173,14 @@ _field_factor_jacobian(field_lkj) =
     end
 
     # One conditional at the whitened states z: the state `state` given the
-    # states `parent`, of which `used` are present. Per channel: the residual
-    # of the state given its parents, its square if the owner owns the state,
-    # its score, and the cotangent of each parent's value. Summed over the
+    # states `parent`, of which `used` are present, with the weights and the
+    # variance of entry k of `conditionals`. Per channel: the residual of the
+    # state given its parents, its square if the owner owns the state, its
+    # score, and the cotangent of each parent's value. Summed over the
     # channels: the square and the cotangents of the weights.
-    conditional_term(; z, state, parent, used, conditional, active, owned) = begin
+    conditional_term(; z, state, parent, used, conditionals, k, active, owned) = begin
         parents = eachindex(parent)
-        b, F = conditional.weights, conditional.variance
+        b, F = conditionals.weights[:, k], conditionals.variance[k]
         residual = z[:, state]
         for a in parents
             residual = [field_residual(residual[c], b[a], z[c, parent[a]], used[a]) for c in 1:channels]
@@ -190,15 +195,16 @@ _field_factor_jacobian(field_lkj) =
             weight_bar=vec(sum(weight_bars; dims=1)))
     end
 
-    # The summed conditionals of one pattern: their density, and its slopes in
-    # the two length scales, pulled back through the solve of the pattern.
-    pattern_density(; conditional, square, owned_channels, weight_bar) = begin
-        b, F = conditional.weights, conditional.variance
+    # The summed conditionals of one pattern, entry k of `conditionals`: their
+    # density, and its slopes in the two length scales, pulled back through
+    # the solve of the pattern.
+    pattern_density(; conditionals, k, square, owned_channels, weight_bar) = begin
+        b, F = conditionals.weights[:, k], conditionals.variance[k]
         (; density, variance_bar) = field_density(square, owned_channels, F)
-        w = field_solve(conditional.system, weight_bar)
+        w = field_solve(conditionals.system[:, :, k], weight_bar)
         cross = [field_cross_bar(w[a], F, variance_bar, b[a]) for a in eachindex(b)]
         matrix = [field_matrix_bar(w[a], F, variance_bar, b[a], b[c]) for a in eachindex(b), c in eachindex(b)]
-        Ks, Kt = conditional.spatial_slope, conditional.temporal_slope
+        Ks, Kt = conditionals.spatial_slope[:, :, k], conditionals.temporal_slope[:, :, k]
         spatial = dot(cross, Ks[1, 2:end]) + sum(matrix .* Ks[2:end, 2:end])
         temporal = dot(cross, Kt[1, 2:end]) + sum(matrix .* Kt[2:end, 2:end])
         return (; density, spatial, temporal)
@@ -206,19 +212,20 @@ _field_factor_jacobian(field_lkj) =
 
     # The conditionals of a plan, summed by pattern and then evaluated per
     # pattern: their density and its slopes in the two length scales.
-    # Conditional r has pattern `pattern[r]` of `conditionals`.
-    pattern_densities(; conditionals, pattern, owned, square, weight_bar) = begin
-        n = length(conditionals)
+    # Conditional r has the plan's pattern `pattern[r]`, and entry `at[j]` of
+    # `conditionals` holds the plan's pattern j.
+    pattern_densities(; conditionals, at, pattern, owned, square, weight_bar) = begin
+        n = length(at)
         owned_channels, total_square, total_weight_bar = zeros(Int, n), zeros(n), zeros(size(weight_bar, 1), n)
         # The passes only add, so they may run together once adding at repeated indices is one operation.
         for r in eachindex(pattern)
-            k = pattern[r]
-            owned_channels[k] += channels * owned[r]
-            total_square[k] += square[r]
-            total_weight_bar[:, k] += weight_bar[:, r]
+            j = pattern[r]
+            owned_channels[j] += channels * owned[r]
+            total_square[j] += square[r]
+            total_weight_bar[:, j] += weight_bar[:, r]
         end
-        each = [pattern_density(; conditional=conditionals[k], square=total_square[k], owned_channels=owned_channels[k],
-            weight_bar=total_weight_bar[:, k]) for k in 1:n]
+        each = [pattern_density(; conditionals, k=at[j], square=total_square[j], owned_channels=owned_channels[j],
+            weight_bar=total_weight_bar[:, j]) for j in 1:n]
         densities = [entry.density for entry in each]
         spatial_slopes = [entry.spatial for entry in each]
         temporal_slopes = [entry.temporal for entry in each]
@@ -266,16 +273,19 @@ _field_factor_jacobian(field_lkj) =
              for c in 1:channels, j in eachindex(plan.owner)]
         z = whitened(; L, x)
 
-        conditionals = law.conditionals[[searchsortedfirst(law.patterns, p) for p in plan.patterns]]
+        # Entry `at[j]` of the law's conditionals holds the plan's pattern j,
+        # and conditional r has the plan's pattern `plan.pattern[r]`.
+        conditionals = law.conditionals
+        at = [searchsortedfirst(law.patterns, p) for p in plan.patterns]
         terms = [conditional_term(; z, state=plan.state[r], parent=plan.parent[:, r], used=plan.parent_mask[:, r],
-            conditional=conditionals[plan.pattern[r]], active=plan.active[r], owned=plan.owned[r])
+            conditionals, k=at[plan.pattern[r]], active=plan.active[r], owned=plan.owned[r])
             for r in eachindex(plan.state)]
         square = [term.square for term in terms]
         score = stack(term.score for term in terms)
         parent_bar = stack(term.parent_bar for term in terms)
         weight_bar = stack(term.weight_bar for term in terms)
 
-        own = pattern_densities(; conditionals, pattern=plan.pattern, owned=plan.owned, square, weight_bar)
+        own = pattern_densities(; conditionals, at, pattern=plan.pattern, owned=plan.owned, square, weight_bar)
         owned = sum(plan.owned)
         value = own.density + field_normalizer(owned, channels, sum(log.(diag(L))))
 
