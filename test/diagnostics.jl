@@ -1,5 +1,6 @@
 # Bulk and tail ESS, rank-normalized split R-hat (src/diagnostics.jl) and Pareto smoothing (src/psis.jl) against the
-# recorded values of numpyro (diagnostics_reference.jl) and arviz-stats (psis_reference.jl): natively, and as the
+# recorded values of numpyro (diagnostics_reference.jl) and arviz-stats (psis_reference.jl, and psis_ties_reference.jl
+# for ratios with ties): natively, and as the
 # JAX, portable C++ and wasm32 programs ReactiveKernels emits. The method on the ESS and R-hat kernel
 # (`ess_rhat_method`, src/diagnostics_method.jl) is held to the same values interpreted, as compiled Julia and as its
 # own JAX, C++ and wasm32 programs. Needs no model, and of Python only JAX.
@@ -23,6 +24,7 @@ using SpecialFunctions: erfcinv
 include("portable_c_host.jl")
 include("diagnostics_reference.jl")
 include("psis_reference.jl")
+include("psis_ties_reference.jl")
 
 const WASM_READY = isfile(get(ENV, "RKM_ENZYME_PLUGIN", "")) && !isempty(get(ENV, "RKM_ISYSTEM", ""))
 WASM_READY && include(joinpath(pkgdir(ReactiveKernelMethods), "benchmark", "c_emission", "wasm_bundle.jl"))
@@ -39,6 +41,19 @@ documented(name) = haskey(Base.Docs.meta(ReactiveKernelMethods), Base.Docs.Bindi
 # 1 and the value. PSIS: 1e-12 on the Pareto shape and on every log weight.
 held(got, want) = isequal(got, want) || (isfinite(want) && abs(got - want) <= 1e-9 * max(1.0, abs(want)))
 psis_held(lw, k, ref) = abs(k - ref.k) <= 1e-12 && maximum(abs.(lw[1:length(ref.lw)] .- ref.lw)) <= 1e-12
+# For ratios with ties, what does not depend on the order of ties (`heap_sortperm` gives tied values in no particular
+# order): the shape, the weights as a set, every draw whose ratio no other draw has, and the weights of each group
+# of draws with equal ratios as a set.
+tie_groups(lr) = [findall(==(x), lr) for x in unique(lr) if count(==(x), lr) > 1]
+function ties_held(lw, k, ref)
+    n = length(ref.lr)
+    same(a, b) = maximum(abs.(a .- b)) <= 1e-12
+    alone = [i for i in 1:n if count(==(ref.lr[i]), ref.lr) == 1]
+    abs(k - ref.k) <= 1e-12 && same(sort(lw[1:n]), sort(ref.lw)) && same(lw[alone], ref.lw[alone]) &&
+        all(same(sort(lw[g]), sort(ref.lw[g])) for g in tie_groups(ref.lr))
+end
+# The recorded cases, each with what holds it.
+const PSIS_HELD = [[(ref, psis_held) for ref in PSIS_REFERENCE]; [(PSIS_TIES_REFERENCE, ties_held)]]
 # numpy's min (NaN if any is) and nanmax over the coordinates, as `worst_ess_rhat` reports them
 lowest(x) = any(isnan, x) ? NaN : minimum(x)
 highest(x) = all(isnan, x) ? NaN : maximum(filter(!isnan, x))
@@ -213,6 +228,23 @@ end
     @test psis_held(point_lw, point_k, ref) && all(==(-Inf), point_lw[n+1:end])
 end
 
+@testset "PSIS, native: ratios with ties" begin
+    ref = PSIS_TIES_REFERENCE
+    n = length(ref.lr)
+    # The case shows the order of ties: draws with equal ratios have different recorded weights, in the tail's
+    # first values, above them and at the largest ratio.
+    groups = tie_groups(ref.lr)
+    @test count(g -> !allequal(ref.lw[g]), groups) >= 3 && any(allequal(ref.lw[g]) for g in groups)
+    @test all(issorted(ref.lw[g]) for g in groups)          # the recorded rule: the earlier draw has the smaller weight
+    lr = [ref.lr; zeros(5)]
+    lw, k = psis_log_weights(lr, n)
+    @test ties_held(lw, k, ref)
+    @test all(==(-Inf), lw[n+1:end])
+    @test kish_effective_size(lw, n) ≈ 1 / sum(abs2, exp.(ref.lw)) rtol = 1e-12
+    point_lw, point_k = PSIS_NATIVE(lr, n)
+    @test ties_held(point_lw, point_k, ref) && all(==(-Inf), point_lw[n+1:end])
+end
+
 @testset "PSIS, native: the tail's length" begin
     @test psis_tail_length.((50, 200, 225, 226, 300)) == (10, 40, 45, 45, 51)
 end
@@ -240,8 +272,8 @@ function ess_cases(; shape...)
 end
 # `padded`: the length of `lr`, the draws included.
 psis_cases(padded=n -> n + 5) =
-    [(; inputs=(; lr=[ref.lr; zeros(padded(length(ref.lr)) - length(ref.lr))], n=length(ref.lr)), ref)
-     for ref in PSIS_REFERENCE]
+    [(; inputs=(; lr=[ref.lr; zeros(padded(length(ref.lr)) - length(ref.lr))], n=length(ref.lr)), ref, held)
+     for (ref, held) in PSIS_HELD]
 
 # JAX compiles a program for each shape of its arguments, and a method is for the sizes of its examples. These are
 # the cases in the largest case's shape: more room past the draws, more chains that do not count, and the last
@@ -344,7 +376,7 @@ function hold_psis(lines, cases)
     for (k, c) in enumerate(cases)
         lw, n = numbers(lines, k, :log_weights), c.inputs.n
         @test length(lw) == length(c.inputs.lr)
-        @test psis_held(lw, number(lines, k, :shape), c.ref)
+        @test c.held(lw, number(lines, k, :shape), c.ref)
         @test all(==(-Inf), lw[n+1:end])
     end
 end

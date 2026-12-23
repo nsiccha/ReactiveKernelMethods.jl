@@ -9,7 +9,7 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
-## Unreleased: the ESS and R-hat method
+## Unreleased: the ESS and R-hat method, and PSIS of ratios with ties
 
 The version number is set when this lands.
 
@@ -34,6 +34,18 @@ The version number is set when this lands.
 - `test/diagnostics.jl` holds the method to the recorded values of numpyro:
   interpreted, as compiled Julia, and as the JAX, C++ and wasm32 programs of
   the method, on the cases the kernel is held to.
+- `psis_log_weights` is held to a recorded case with tied ratios
+  (`test/psis_ties_reference.jl`: 60 ratios with 24 different values, ties at
+  the start of the tail, inside it and at the largest ratio), natively and on
+  each target. The Pareto shape and the weights are arviz-stats 1.3.3's.
+  Which of several draws with equal ratios receives which smoothed weight is
+  not defined there, because numpy's `argsort` is not stable. The file records
+  the rule of a stable sort: the earlier draw has the smaller weight, and of a
+  tie across the start of the tail the later draws are in the tail.
+  `test/psis_ties_reference.py` wrote the file and checks the rule in two ways.
+  With `heap_sortperm` the test holds what does not depend on the order of
+  ties: the shape, the weights as a set, every draw whose ratio is its own,
+  and each group of equal ratios as a set.
 
 ## 0.1.91
 
