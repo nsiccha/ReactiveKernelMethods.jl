@@ -279,6 +279,11 @@ ReactiveKernels.@kernel tangent(x, rate, curve) = begin
     r = curve(x, rate)
     line = r.value + r.slope * (1 - x)
 end
+# Twice that tangent. The kernel hands the curve it is given on to `tangent`.
+ReactiveKernels.@kernel doubled_tangent(x, rate, curve) = begin
+    line = tangent(x, rate, curve)
+    doubled = 2 * line
+end
 @kernel traced(x, rate, y) = begin
     by_field!() = begin
         r = curve(x, rate)
@@ -300,6 +305,10 @@ end
         x += 0.5
         y += tangent(x, rate, curve)
     end
+    # `doubled_tangent` hands the function on to `tangent`.
+    handed_on!() = begin
+        y = doubled_tangent(x, rate, curve)
+    end
     unnamed_argument!() = begin
         y = tangent(x + 0.5, rate, curve)
     end
@@ -312,6 +321,12 @@ end
     end
     from_equation!() = begin
         y = r.value + r.slope * (1 - x)
+    end
+end
+@kernel handed_on(x, rate, y) = begin
+    t = doubled_tangent(x, rate, curve)
+    from_kernel!() = begin
+        y = t.doubled
     end
 end
 
@@ -799,6 +814,9 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         "function_passed_on" => (traced(:passed_on!), (1.75 * exp(0.75),), 0),
         # at x = 1 the tangent is read where it touches: exp(1.5)
         "function_passed_on_twice" => (traced(:passed_on_twice!), (1.75 * exp(0.75) + exp(1.5),), 0),
+        # twice the tangent: 2 (1 + rate (1 - x)) exp(rate x) = 3.5 exp(0.75)
+        "function_handed_on" => (traced(:handed_on!), (3.5 * exp(0.75),), 0),
+        "function_handed_on_in_equation" => (traced(:from_kernel!; state=S.handed_on), (3.5 * exp(0.75),), 0),
         "same_value_twice" => (owned(S.swapped, :ends!, (; a=[1.0, 2.0], b=[3.0, 4.0]), (:total,)), ([4.0, 6.0],), 0),
         "old_values" => (owned(S.dependent, :old_total!, (; a=[1.0, 2.0], c=5.0, d=[3.0, 4.0]), (:a, :c, :total)), ([6.0, 8.0], 4.0, 14.0), 0),
         "written_field" => (owned(S.dependent, :set_total!, (; a=[1.0, 2.0], c=5.0, d=[3.0, 4.0]), (:a, :total)), ([6.0, 8.0], 10.0), 0),

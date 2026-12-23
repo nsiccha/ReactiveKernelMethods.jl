@@ -21,8 +21,13 @@ function _field_recipe(recipe)
     PureKernel(spec; have, want=length(want) == 1 ? only(want) : want)
 end
 
+# The names a recipe's source spells for its inputs. A value that comes from a
+# kernel called by a kernel is named after that call (`line.value`), and the
+# source of its recipe still spells the called kernel's name (`value`).
+_recipe_parameters(recipe) = ReactiveKernels._recipe_source_names(recipe)
+
 function _field_layout(recipe, args)
-    env = Dict{Symbol,Any}(v.name => a for (v,a) in zip(recipe.inputs, args))
+    env = Dict{Symbol,Any}(n => a for (n,a) in zip(_recipe_parameters(recipe), args))
     _layout_expr(recipe.source, env, _recipe_module(recipe))
 end
 
@@ -102,7 +107,7 @@ end
 function _attach_field_call!(ctx, recipe, inputs, dest, @nospecialize(bindings::NamedTuple))
     rk = ReactiveKernels
     op = recipe.op
-    params = rk._recipe_source_names(recipe)
+    params = _recipe_parameters(recipe)
     # RK can wrap the whole call in split metadata for its argument expressions.
     captures = rk._source_captures(rk._source_record(op.f))
     rhs = _field_call_source(recipe.source, params, captures, op.mod)
