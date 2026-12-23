@@ -11,6 +11,16 @@ this file. An entry that breaks something a dependant relies on says
 
 ## 0.1.95
 
+### What changes for a text that built before
+
+- **Fixed, and a text can meet the refusal: a call or a loop among the
+  equations of a state.** Among the equations of a state nothing runs: each
+  equation gives a name its value. A call that no name takes, such as
+  `clear!(inner)`, and a `for` or `while` loop were built there and never
+  ran, up to 0.1.94, with no word from the build. Both are refused now where
+  the text is read, also inside a branch. Write the call or the loop inside
+  an update of the state.
+
 ### The random draws of the warm-ups as kernels, `warmuphmc_randomness(:stream)`, and a stream with a `Float32` position in two steps
 
 - `warmuphmc_randomness(:stream)` gives `warmuphmc_method` and
