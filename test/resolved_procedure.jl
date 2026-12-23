@@ -276,8 +276,8 @@ end
     @test run_resolved(filled, [1.0, 2.0], 2) == ([0.0 1.0; 0.0 2.0], 2)
     @test agrees(filled, columns, [1.0, 2.0], 2)
     # Nine results under one name: read through their fields they are nine
-    # names. Kept as one value they would be a tuple, which is built for at
-    # most eight.
+    # names, the ninth as the others. Kept as one value they would be a tuple,
+    # which is built for at most eight.
     nine = pure(form_nine, (:x,); want=(:a1, :a2, :a3, :a4, :a5, :a6, :a7, :a8, :a9))
     wide = graph(:x, :joint, :first, :eighth)
     through = RKM.ResolvedMethod(wide, (:x,), (:first, :eighth),
@@ -285,6 +285,11 @@ end
             call((:eighth,), RKM._tuple_part(8), (:joint,))))
     @test run_resolved(through, 1.0) == (2.0, 9.0)
     @test agrees(through, example(x=0.0), 1.0)
+    past = RKM.ResolvedMethod(graph(:x, :joint, :ninth), (:x,), (:ninth,),
+        seq(call((:joint,), nine, (:x,)), call((:ninth,), RKM._tuple_part(9), (:joint,))))
+    ninth = resolved_procedure(past, example(x=0.0))
+    @test map(typeof, ninth.procedure.body) == [Procedures.Call, Procedures.Assign]
+    @test by_form(ninth, 1.0) == (10.0,)
     whole = RKM.ResolvedMethod(wide, (:x,), (:joint,), seq(call((:joint,), nine, (:x,))))
     @test_throws "keeps at most 8 results of a kernel under one name that is read as a whole, not 9" resolved_procedure(
         whole, example(x=0.0))

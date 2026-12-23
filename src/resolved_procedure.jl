@@ -144,19 +144,28 @@ Base.@nospecializeinfer function _kernel_callee(@nospecialize(k::PureKernel), @n
 end
 
 # The field a kernel reads from its one input, where it is a field read `x[i]`
-# of this package (`_tuple_part`); else nothing.
+# of this package (`_tuple_part`); else nothing. The read is known by its
+# specification, which is one object for each index in a session.
 Base.@nospecializeinfer function _part_index(@nospecialize(kernel))
     kernel isa PureKernel || return nothing
     spec = getfield(kernel, :spec)
     for i in eachindex(_TUPLE_PARTS)
         _TUPLE_PARTS[i] === spec && return i
     end
+    lock(_TUPLE_PARTS_LOCK)
+    try
+        for (i, part) in _TUPLE_PARTS_PAST
+            part === spec && return i
+        end
+    finally
+        unlock(_TUPLE_PARTS_LOCK)
+    end
     nothing
 end
 
 Base.@nospecializeinfer function _procedure_kernel!(b::_ProcedureBuilder, @nospecialize(k::PureKernel))
     part = _part_index(k)
-    part === nothing || return _own_callee(:part, part)
+    part === nothing || return _procedure_part!(b, part)
     spec, wanted = getfield(k, :spec), getfield(k, :want)
     have = _symbol_names(getfield(k, :have))
     want = wanted isa Symbol ? Symbol[wanted] : _symbol_names(wanted)
@@ -186,7 +195,7 @@ Base.@nospecializeinfer function _procedure_results(@nospecialize(k::Union{PureK
     want isa Symbol ? 1 : length(want)::Int
 end
 
-# A field read past the eighth is a kernel made where the method was written.
+# The callee that reads field `i`. Past the eighth it is made for the procedure.
 _procedure_part!(b::_ProcedureBuilder, i::Int) = i <= length(_TUPLE_PARTS) ? _own_callee(:part, i) :
     get!(() -> ReactiveKernels.KernelCallee(_tuple_part(i).spec; have=(:x,), want=(:result,)), b.parts, i)
 function _procedure_tuple!(b::_ProcedureBuilder, n::Int)
