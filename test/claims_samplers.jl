@@ -37,7 +37,9 @@ const DIMENSIONS = (2, 5)
 # HMC step whose draws are given. A step with fresh draws makes the arrays it
 # draws. The rounds that adapt the centring allocate in the leaf score, some kB
 # for every evaluation. A window's number is the sum over its rounds. A window
-# with a fixed centring allocates nothing and has no entry.
+# with a fixed centring allocates nothing and has no entry. No round of that
+# window holds a draw. The rounds that do are a case of their own, "rounds with
+# draws", whose number is the sum over those rounds alone.
 const KNOWN_ALLOCATIONS = Dict{String,Int}(
     "metropolis, d=2, step with fresh draws" => 80,
     "metropolis, d=5, step with fresh draws" => 96,
@@ -307,6 +309,40 @@ function warmup_window(workspace, first_round, case)
     end
     last(passes)
 end
+# The rounds of a chain that hold draws. The window above ends before the step
+# size is fitted (50 transitions by default), so none of its rounds holds a
+# draw: `record_draw!` and `store_draw!` keep nothing, and `join_blocks!` does
+# not call the kernel of the chain's blocks. Here the same prepared round
+# starts with a `stepsize_adaptation_limit` of 2. The third transition then
+# keeps a draw, and the chain runs until it has its draws, any restart
+# included. A round holds draws when its trace does (`trace_count`), which is
+# when `join_blocks!` joins them to the blocks. The bytes of the other rounds
+# are not counted. As above, one pass warms every branch and the second is
+# measured. A chain that adapts its centring also stops where a restart asks
+# for the transport: that runs between rounds, and no round evaluates before it.
+function warmup_draws(workspace, first_round, case)
+    at(name) = something(findfirst(==(name), case.carried))
+    phase, trace, limit = at(:phase), at(:trace_count), at(:stepsize_adaptation_limit)
+    pending = findfirst(==(:transport_pending), case.carried)
+    waits(state) = !isnothing(pending) && state[pending]
+    start = Base.setindex(first_round.values, 2, limit)
+    buffers = (map(destination, start), map(destination, start))
+    passes = map((false, true)) do measure
+        state, turn, bytes, rounds, all_rounds = start, 1, 0, 0, 0
+        while state[phase] <= 3 && !waits(state)
+            turn = 3 - turn
+            spent = measure ? round_bytes(workspace, buffers[turn], case.oracle, state) : 0
+            state = transition!(workspace, buffers[turn], case.oracle; inputs=state)
+            if state[trace] > 0
+                bytes += spent
+                rounds += 1
+            end
+            (all_rounds += 1) > 1000 && error("the warm-up did not end in 1000 rounds")
+        end
+        (; bytes, rounds)
+    end
+    last(passes)
+end
 function warmup_claims(name, case, d)
     label = "$name, d=$d"
     first_round = warmup_round(case)
@@ -326,6 +362,10 @@ function warmup_claims(name, case, d)
     measured = warmup_window(prepared.workspace, first_round, case)
     @test measured.rounds > 1
     claim("$label, $(measured.rounds) rounds", measured.bytes)
+    drawn_label = replace(label, "window" => "rounds with draws")
+    drawn = warmup_draws(prepared.workspace, first_round, case)
+    @test (drawn_label, drawn.rounds > 0) == (drawn_label, true)
+    claim("$drawn_label, $(drawn.rounds) rounds", drawn.bytes)
 end
 
 # --- Every shipped native sampler -------------------------------------------------------
