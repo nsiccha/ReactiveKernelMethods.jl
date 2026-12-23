@@ -521,8 +521,15 @@ _procedure_step!(out, b::_ProcedureBuilder, node::ResolvedWhile) = push!(out,
 #     test is made here, on the example values, and is no step;
 #   - a size: one step reads each size from its array, one compares, and a
 #     `Procedures.Check` fails with the message that the other routes give, as
-#     a `DimensionMismatch`. No size of an example value goes into the
-#     procedure: `prototypes` supplies types here as everywhere.
+#     a `DimensionMismatch`. The numbers of the test are those the build kept:
+#     an integer of the comparison as it was written, and, where the size is
+#     that of an array the method computes, the sizes its example gave the
+#     arrays of the entries (`_EntryShape`). No size of `prototypes` goes into
+#     the procedure: they supply types here as everywhere.
+# A condition names an entry, and the conditions are those of everything the
+# method was built from. A program that does not take that entry as an input
+# cannot test it and is refused (`_entry_index`), also where this method reads
+# nothing that the branch decided.
 
 # The number of axes of an array type, and -1 for any other type. It is asked
 # of the type by a method of this package: a call of `ndims` on a value of
@@ -562,7 +569,7 @@ function _procedure_size!(out, b::_ProcedureBuilder, program::ResolvedMethod, c,
     name
 end
 function _procedure_size!(out, b::_ProcedureBuilder, program::ResolvedMethod, c, s::_EntrySize)
-    array, T = _procedure_entry_value!(out, b, program, c, s.array, E -> _array_rank(E) >= s.axis)
+    array, T = _procedure_entry_value!(out, b, program, c, s.array, E -> _array_rank(E)::Int >= s.axis)
     _procedure_axis!(out, b, array, T, s.axis)
 end
 function _procedure_check!(out, b::_ProcedureBuilder, c, op::Symbol, left::Symbol, right::Symbol)
@@ -580,7 +587,7 @@ end
 # number of its axes is in its type.
 function _procedure_condition!(out, b::_ProcedureBuilder, program::ResolvedMethod, c::_EntryShape)
     rank = length(c.size)
-    array, T = _procedure_entry_value!(out, b, program, c, c.array, E -> _array_rank(E) == rank)
+    array, T = _procedure_entry_value!(out, b, program, c, c.array, E -> _array_rank(E)::Int == rank)
     for (axis, n) in enumerate(c.size)
         _procedure_check!(out, b, c, :(==), _procedure_axis!(out, b, array, T, axis),
             _procedure_size!(out, b, program, c, n))
@@ -697,10 +704,25 @@ example (`size`, `length`, `isnothing`, `isa`) is tested ahead of the first
 step, as every other way of running the method tests it. For each comparison
 of sizes the procedure reads the sizes from the arrays it is given and has a
 `Procedures.Check`, which fails with a `DimensionMismatch` and the message
-"this method was built for ...". No size of an example value goes into the
-procedure. A type needs no step: an input has the type of its example value,
-and the form takes no value of another type. Example values whose types decide
-such a branch the other way are refused here, with an `ArgumentError`.
+"this method was built for ...". The numbers of such a test are those the
+build of the method kept: an integer of the comparison as it was written, and,
+where the size is that of an array the method computes, the sizes that the
+build's example gave the arrays of the entries. No size of `prototypes` goes
+into the procedure. As C++ with `runtime = :portable`, which is what this
+package emits, a failed check has no message: the function returns the status
+1, which it also returns for an `ArgumentError`.
+
+A type needs no step: an input has the type of its example value, and the form
+takes no value of another type. Given one when it runs, ReactiveKernels
+refuses it in its own words, which name the input and the two types, and not
+with "this method was built for ...". Example values whose types decide such a
+branch the other way are refused here, with an `ArgumentError` and that
+message.
+
+The conditions are those of everything the method was built from: of the
+equations of its state as of its own text. So the procedure can test an entry
+that this method does not read, and a program that does not take such an entry
+as an input is refused here, with an `ArgumentError` that names the entry.
 
 With `hints=true` the scheduler's lists of what each branch joins and each loop
 carries are passed with the steps, and ReactiveKernels refuses a list that

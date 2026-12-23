@@ -5,8 +5,9 @@ module ResolvedFrontEndTests
 # method form (`resolved_procedure`), which the form's interpreter runs against
 # the stated value, and once as the kernel of that form (`resolved_kernel`)
 # printed as C++ text. The text is not compiled, and only the cases that say so
-# compile the kernel for native Julia. Each case builds and reports alone, so a
-# form that the converter or a printer does not take shows under its name.
+# compile the kernel for native Julia (three do). Each case builds and reports
+# alone, so a form that the converter or a printer does not take shows under
+# its name.
 #
 # The kernels are those of update_syntax.jl with fewer methods, and the inputs
 # and values are its own. That file runs them on this package's interpreter, as
@@ -487,6 +488,12 @@ end
         p = resolved_procedure(absent).procedure
         @test checks(p) == 0
         @test_throws ArgumentError Procedures.interpret(p, given(absent; part=[5.0])...)
+        # The kernel of the form declares the port with the type of the example
+        # and takes no other value either. The words are ReactiveKernels' or
+        # Julia's, not "this method was built for ...".
+        kernel = timed(() -> prepare(resolved_kernel(absent); want=:result), "the kernel in native Julia")
+        @test kernel(given(absent)...) == 3.0
+        @test_throws Exception kernel(given(absent; part=[5.0])...)
         # Example values of another type decide the branch the other way, so the form is not built from them.
         @test_throws "built for isnothing(part), which decided a branch when it was built" resolved_procedure(
             absent.program, merge(absent.prototypes, (; part=[5.0])))
@@ -496,6 +503,24 @@ end
         @test_throws "built for typeof(prior.shift) == Float64" resolved_procedure(
             there.program, merge(there.prototypes, (; prior=(; shift=4))))
         @test_throws ArgumentError resolved_kernel(there.program, merge(there.prototypes, (; prior=(; shift=4))))
+    end
+    @testset "a condition of the state, in a method that does not rest on it" begin
+        # `centering` is an equation of the state, and `isnothing(prior)`
+        # decided it where the state was built. `table!` reads neither. Its
+        # form holds the condition all the same: the conditions are those of
+        # everything the method was built from.
+        table = owned(parts, :table!, (; a=1.0, bucket, prior=nothing), (:a,); constants=fixed)
+        @test Procedures.interpret(resolved_procedure(table).procedure, given(table)...) == 4.0
+        @test_throws "built for isnothing(prior), which decided a branch when it was built" resolved_procedure(
+            table.program, merge(table.prototypes, (; prior=(; shift=4.0))))
+        # A program that does not take that entry as an input cannot test it, and is refused.
+        valid = filter(!=(:prior), table.program.inputs)
+        locals = Tuple(q.name for q in table.method.graph.quantities if isnothing(q.kernel) && q.name ∉ valid)
+        # Resolved as `compile_state_transition` resolves it, with one entry less.
+        without = resolve_method(table.method; valid, outputs=table.program.outputs, locals, cache_mode=:auto)
+        @test :prior ∉ without.inputs
+        @test_throws "prior is no input of this program" resolved_procedure(without, table.prototypes)
+        @test_throws ArgumentError resolved_kernel(without, table.prototypes)
     end
 end
 

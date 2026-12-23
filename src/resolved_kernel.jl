@@ -70,7 +70,10 @@ array sizes; an input and a runtime-cache slot that names no value of its
 layout need one. Construction never calls a model or runs the method.
 A branch that the build of the method decided by a size or by a type of its
 example is tested as [`resolved_procedure`](@ref) says: the kernel fails with a
-`DimensionMismatch` on sizes that decide such a branch the other way.
+`DimensionMismatch` on sizes that decide such a branch the other way, and with
+the message "this method was built for ...". A value of another type than its
+example's is refused by ReactiveKernels in its own words: a port of the kernel
+has the type of the example.
 
 The kernel is `ReactiveKernels.KernelSpec` of the method's structured form,
 [`resolved_procedure`](@ref), after `Procedures.update_in_place`: an array the
@@ -116,7 +119,10 @@ name [`resolved_procedure`](@ref) returns for it.
 A `SamplerTransition` passes its public output names, so a free update's
 exported locals appear as `rk_<output>` as well. [`cpp_header`](@ref) gives
 the matching C declarations. No native callback, RNG or sampler execution is
-used during emission. Emitted sources take the publication scope of the model and data they embed: code from a private model stays private.
+used during emission. Where the build of the method decided a branch by a size,
+the function tests the sizes it is given first ([`resolved_procedure`](@ref)).
+On sizes that decide the branch the other way it returns the status 1, as for
+any argument it refuses, and carries no message. Emitted sources take the publication scope of the model and data they embed: code from a private model stays private.
 """
 function cpp_source(program::ResolvedMethod, prototypes::NamedTuple;
         bindings::NamedTuple=(;), outputs=program.outputs, output_names=outputs, name=:transition)
