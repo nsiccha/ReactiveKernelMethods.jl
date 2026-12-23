@@ -87,6 +87,20 @@ function _julia_math_operation(p,@nospecialize(f),args,broadcasted)
     elseif !broadcasted && length(args) == 2 && args[1].kind === :product &&
             (f === Base.getindex || f === Base.getfield) && args[2].expression isa Union{Int,Symbol}
         return _julia_project_term(args[1], args[2].expression)
+    elseif !broadcasted && length(args) == 1 && args[1].kind === :array && f === Base.length
+        # The length of an array held under a name, or of one that is a field of a
+        # record held under one, as its author writes it. It reads none of the
+        # array's values.
+        callee = _julia_callable_callee(p, f)
+        isnothing(callee) && return nothing
+        return _JuliaMathTerm(Expr(:call,callee,args[1].expression),Int,nothing,:scalar)
+    elseif !broadcasted && length(args) >= 2 && args[1].kind === :array && f === Base.getindex &&
+            isconcretetype(args[1].element) && all(a -> a.kind === :scalar && a.expression isa Int, args[2:end])
+        # One entry of such an array at a place written out in integers, `x[1]`.
+        # The text is the author's, so a place the array lacks fails where the
+        # run reaches it. A place that is a value of the run stays ReactiveKernels'.
+        places = Any[a.expression for a in args[2:end]]
+        return _JuliaMathTerm(Expr(:ref,args[1].expression,places...),args[1].element,nothing,:scalar)
     end
     any(a -> a.kind === :product, args) && return nothing
     f === ReactiveKernels._native_mul && (f = (*))

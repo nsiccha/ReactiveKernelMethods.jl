@@ -400,6 +400,12 @@ over a generator".
   the states as a column against the candidates as a row, where four `repeat`s
   made the long vectors. In native Julia it hands the moments the same bits
   as before.
+- The Julia driver of a prepared method writes two more texts as their author
+  wrote them: the `length` of an array, and an entry of an array at a place
+  written as an integer (`verdict[1]`). A kernel that has one of them was
+  handed to ReactiveKernels whole. In a round of the warm-up these were the
+  rise of the log density and the test of the quorum's verdict. An entry at
+  a place that is a value of the run (`x[i]`) is handed on as before.
 
 ### `resolved_procedure`: a source that is no input is held to the type of its example value
 
