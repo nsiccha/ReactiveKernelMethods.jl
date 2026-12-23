@@ -1,0 +1,273 @@
+module NUTSAdvanceDevice
+
+# Many chains of the one-step NUTS as one kernel of ReactiveKernels' device form,
+# launched on KernelAbstractions' CPU backend, against the same chains run one by
+# one in compiled Julia (`prepare_julia`).
+#
+# This file was written before the version of ReactiveKernels that can run it was
+# published, and it has not been run. `runtests.jl` does not include it yet. It
+# needs:
+#   - a ReactiveKernels whose device form takes a method with more than 32 inputs
+#     (the one-step NUTS has 197) and does not load an input the method writes
+#     before reading it;
+#   - KernelAbstractions in the test environment, which loads ReactiveKernels'
+#     extension.
+# The last test set also needs `cut_at` and `prepare_device` of a cut method as
+# that version has them.
+#
+# Every chain's state is restacked before each launch and read back after it.
+# That is the plainest driver and fits a test. It is not how a sampler should
+# move its state.
+
+using Test, Random, LinearAlgebra
+using ReactiveKernelMethods
+using ReactiveKernels: ReactiveKernels, @kernel
+using ReactiveKernels.ProceduresDevice: ProceduresDevice, prepare_device, storage_needed, launch!
+using KernelAbstractions: KernelAbstractions
+
+const Procedures = ReactiveKernels.Procedures
+
+include("portable_gaussian.jl")
+
+# One rule keeps the first run short. The other rule, `:blackjax`, has its own
+# program and its own device function to compile.
+const RULES = (:dynamichmc,)
+
+# ---- The chains ----------------------------------------------------------
+
+const DIMENSION = 3
+const MAX_DEPTH = 4
+const LEAVES = (1 << MAX_DEPTH) - 1
+
+# Four kinds of chain, by step size: one that always reaches the depth limit, two
+# that turn earlier, and one whose first step diverges (its threshold is zero).
+# `columns` is the number of transitions its tapes hold.
+function chain(s::Int, columns::Int; max_depth=MAX_DEPTH)
+    rng = Xoshiro(40 + s)
+    kind = mod1(s, 4)
+    position = [0.2, -0.5, 0.7] .+ 0.05 * s
+    control = [0.5, 1.0, 1.5]
+    logdensity, gradient = gaussian(position, control)
+    variates = (randn(rng, DIMENSION, columns), rand(rng, Bool, max_depth, columns),
+        rand(rng, (1 << max_depth) - 1, columns), rand(rng, max_depth, columns))
+    (; variates, position, logdensity, gradient, step_size=(0.01, 1.1, 0.2, 9.0)[kind],
+        inverse_mass=[1.0, 0.8, 1.2], control, max_depth, divergence_threshold=kind == 4 ? 0.0 : 1000.0)
+end
+
+# The target as an open call of the method.
+joint(q, c) = gaussian(q, c)
+target() = BlackBoxKernel(:eval; native=NativeBinding(joint))
+# Compiled Julia fills the gradient and returns the value.
+oracle!(g, q, c) = ((value, gradient) = gaussian(q, c); g .= gradient; value)
+# The device kernel calls this with a chain's own arrays. The result takes its
+# storage from the argument, and nothing is allocated.
+function inside(q, c)
+    gradient = similar(q)
+    value = zero(eltype(q))
+    for i in 1:length(q)
+        gradient[i] = -c[i] * q[i]
+        value += q[i] * gradient[i] / 2
+    end
+    (value, gradient)
+end
+
+# ---- Arrays over chains --------------------------------------------------
+
+# The device form takes every value of a chain as an array whose last axis is
+# the chains: a number becomes a vector, a record a record of such arrays.
+stacked(xs::AbstractVector{<:Number}) = collect(xs)
+stacked(xs::AbstractVector{<:AbstractArray}) = cat(xs...; dims=ndims(first(xs)) + 1)
+stacked(xs::AbstractVector{<:Tuple}) = ntuple(i -> stacked([x[i] for x in xs]), length(first(xs)))
+stacked(xs::AbstractVector{<:NamedTuple}) =
+    NamedTuple{keys(first(xs))}(ntuple(i -> stacked([x[i] for x in xs]), length(first(xs))))
+# One chain's inputs for every chain, input by input.
+over_chains(inputs::AbstractVector{<:Tuple}) = ntuple(i -> stacked([x[i] for x in inputs]), length(first(inputs)))
+
+destination(x::Number, chains) = zeros(typeof(x), chains)
+destination(x::AbstractArray, chains) = zeros(eltype(x), size(x)..., chains)
+destination(x::Union{Tuple,NamedTuple}, chains) = map(y -> destination(y, chains), x)
+
+part(x::AbstractVector, s) = x[s]
+part(x::AbstractArray, s) = Array(selectdim(x, ndims(x), s))
+part(x::Union{Tuple,NamedTuple}, s) = map(y -> part(y, s), x)
+
+# ---- The comparison ------------------------------------------------------
+
+# The two routes compute the same expressions in the same order, except inside
+# a reduction over the dimension (the kinetic energy's `dot`, the target's sum):
+# compiled Julia may take BLAS there, the device form a plain loop. One such
+# reduction differs by at most `DIMENSION * eps` relative to the sum of the
+# sizes of its terms. It enters an energy, and energies enter the weights that
+# a tree adds up over at most `LEAVES + 1` leaves. Energies matter up to the
+# divergence threshold, 1000. Positions and momenta come from elementwise
+# arithmetic and carry nothing of this from one transition to the next. Counts
+# and flags are equal.
+const TOLERANCE = (LEAVES + 1) * DIMENSION * eps(Float64) * 1000
+
+same(x::AbstractFloat, y::AbstractFloat) = isequal(x, y) || isapprox(x, y; rtol=TOLERANCE, atol=TOLERANCE)
+same(x::AbstractArray, y::AbstractArray) = size(x) == size(y) && all(i -> same(x[i], y[i]), eachindex(x, y))
+same(x::Union{Tuple,NamedTuple}, y::Union{Tuple,NamedTuple}) = all(map(same, Tuple(x), Tuple(y)))
+same(x, y) = isequal(x, y)
+# The names of the results that differ.
+differing(got::NamedTuple, want::NamedTuple) = [n for n in keys(want) if !same(got[n], want[n])]
+
+# ---- The launch on KernelAbstractions' CPU backend -------------------------
+
+# ReactiveKernels chooses the backend from the arrays, and ordinary arrays run a
+# plain loop. Until it has a public way to name a backend, this one function
+# reaches the kernel launch of its extension. Replace the body when it has one.
+function launch_on_cpu_backend!(device, failures, results, inputs)
+    extension = Base.get_extension(ReactiveKernels, :ReactiveKernelsKernelAbstractionsExt)
+    extension.launch_kernel!(device, failures, results, inputs)
+end
+
+# ---- The same chains in compiled Julia -------------------------------------
+
+# Every chain, one leapfrog step per call, `steps` calls each, with the target
+# as an open call that `oracle!` answers: the documented native route. For each
+# chain and call: the values it was called with and the results it gave, both by
+# name. A call that ends a transition moves the chain to the next column of its
+# tapes.
+function compiled_julia(rule, examples, steps)
+    method = nuts_advance_method(; value_and_gradient=target(), rule)
+    outputs = nuts_advance_outputs(method)
+    program = resolve_method(method; valid=nuts_advance_inputs(method), outputs)
+    prototypes = [nuts_advance_prototypes(method; a...) for a in examples]
+    workspace = prepare_julia(program, first(prototypes); gradient=:eval)
+    map(prototypes) do prototype
+        buffer() = map(n -> prototype[n] isa AbstractArray ? similar(prototype[n]) : nothing, outputs)
+        buffers, turn, values = (buffer(), buffer()), 1, prototype
+        called, gave = NamedTuple[], NamedTuple[]
+        for _ in 1:steps
+            push!(called, deepcopy(values))
+            turn = 3 - turn
+            result = NamedTuple{outputs}(transition!(workspace, buffers[turn], oracle!;
+                inputs=map(n -> values[n], program.inputs)))
+            push!(gave, deepcopy(result))
+            values = merge(values, result)
+            result.in_transition || (values = merge(values, (; transition=values.transition + 1)))
+        end
+        (; called, gave)
+    end
+end
+
+# A method's own example values with what a chain carries from call to call
+# taken from `values`.
+resumed(prototype::NamedTuple, values::NamedTuple, carried) =
+    merge(prototype, NamedTuple{carried}(map(n -> values[n], carried)))
+
+# The largest storage any of the given calls needs. `storage_needed` measures one
+# call of one chain, and NUTS takes another path at almost every call.
+function largest_storage(procedure, calls; externals)
+    needed = Dict{Type,Int}()
+    for inputs in calls, (T, entries) in storage_needed(procedure, inputs...; externals)
+        needed[T] = max(get(needed, T, 0), entries)
+    end
+    collect(needed)
+end
+
+@testset "many chains of the one-step NUTS as one kernel, $rule" for rule in RULES
+    chains, steps = 8, 40
+    # A diverging chain ends a transition at every call, so `steps` calls can use
+    # `steps` columns, and the last call may move on to one more.
+    examples = [chain(s, steps + 1) for s in 1:chains]
+    reference = compiled_julia(rule, examples, steps)
+
+    # The chains cover the cases: the depth limit, an earlier end, a divergence.
+    ends = [r for chain in reference for r in chain.gave if !r.in_transition]
+    @test any(r -> r.n_states == LEAVES, ends)
+    @test any(r -> r.n_states < LEAVES && !r.diverged, ends)
+    @test any(r -> r.diverged, ends)
+    @test all(chain -> count(r -> !r.in_transition, chain.gave) >= 2, reference)
+
+    # Two ways for the gradient to be inside the kernel: the target a kernel of
+    # the method, and the target an open call that a function answers there.
+    @testset "$label" for (label, value_and_gradient, externals) in (
+            ("the target inlined", TARGET, (;)), ("the target an open call", target(), (; eval=inside)))
+        method = nuts_advance_method(; value_and_gradient, rule)
+        outputs = nuts_advance_outputs(method)
+        carried = (outputs..., :transition)
+        program = resolve_method(method; valid=nuts_advance_inputs(method), outputs)
+        prototypes = [nuts_advance_prototypes(method; a...) for a in examples]
+        entry(values) = map(n -> values[n], program.inputs)
+        # This method's inputs at call `step` of chain `s` of the reference.
+        at(s, step) = entry(resumed(prototypes[s], reference[s].called[step], carried))
+        blank() = map(n -> destination(first(prototypes)[n], chains), outputs)
+
+        procedure = Procedures.update_in_place(resolved_procedure(program, first(prototypes)).procedure)
+        storage = largest_storage(procedure, [at(s, step) for s in 1:chains for step in 1:steps]; externals)
+        device = prepare_device(procedure, chains; storage, externals)
+
+        # The device carries its own chains from here on.
+        values = collect(NamedTuple, prototypes)
+        failed, differences = Tuple{Int,Int,Int}[], Tuple{Int,Int,Symbol}[]
+        for step in 1:steps
+            failures, results = fill(-1, chains), blank()
+            launch_on_cpu_backend!(device, failures, results, over_chains(map(entry, values)))
+            for s in 1:chains
+                failures[s] == 0 || push!(failed, (step, s, failures[s]))
+                result = NamedTuple{outputs}(map(x -> part(x, s), results))
+                append!(differences, [(step, s, n) for n in differing(result, reference[s].gave[step])])
+                values[s] = merge(values[s], result)
+                result.in_transition || (values[s] = merge(values[s], (; transition=values[s].transition + 1)))
+            end
+            # A chain that left the reference's path would only add noise from here on.
+            isempty(failed) && isempty(differences) || break
+        end
+        # (step, chain, failure number): -1 says that the storage ran out.
+        @test failed == []
+        # (step, chain, result) of every result outside the tolerance, at the first step that has one.
+        @test differences == []
+
+        # The plain loop over the chains, which `launch!` runs for ordinary arrays,
+        # gives what the kernel gives.
+        for step in (1, steps)
+            inputs = over_chains([at(s, step) for s in 1:chains])
+            looped, kernel = blank(), blank()
+            @test all(iszero, launch!(device, fill(-1, chains), looped, inputs))
+            @test all(iszero, launch_on_cpu_backend!(device, fill(-1, chains), kernel, inputs))
+            @test isequal(looped, kernel)
+        end
+    end
+end
+
+# A method that is cut at the target's call returns at every gradient request
+# and is entered again with the answer. That is what the one-step entry above
+# does by hand (`src/nuts_advance.jl`). Here a segment of transitions is cut and
+# runs for many chains, with the gradients supplied between the kernels for all
+# waiting chains at once. It gives what the segment gives, and the number of
+# gradients supplied to a chain is its number of leaves.
+#
+# ReactiveKernels measures the storage on the first chain's run, which reaches
+# the depth limit. With ordinary arrays this launch is a plain loop over the
+# chains: there is no way yet to name a backend for a cut method.
+@testset "a segment cut at its gradient, for many chains, $rule" for rule in RULES
+    chains, transitions, max_depth = 6, 3, 3
+    examples = [chain(s, transitions; max_depth) for s in 1:chains]
+    method = nuts_segment_method(; value_and_gradient=target(), rule, metric=:diagonal)
+    outputs = nuts_segment_outputs(method)
+    program = resolve_method(method; valid=nuts_segment_inputs(method), outputs)
+    prototypes = map(examples) do a
+        adaptation = (; dual_averaging_state(a.step_size)..., adapting=false)
+        nuts_segment_prototypes(method; a..., adaptation, n_transitions=transitions)
+    end
+    entry(values) = map(n -> values[n], program.inputs)
+    wanted = [NamedTuple{outputs}(run_resolved(program, entry(values)...)) for values in prototypes]
+    @test any(w -> any(w.divergences), wanted) && any(w -> !any(w.divergences), wanted)
+
+    cut = Procedures.cut_at(resolved_procedure(program, first(prototypes)).procedure, :eval)
+    device = prepare_device(cut, chains, joint, entry(first(prototypes))...)
+    supplied = zeros(Int, chains)
+    supply!((values, gradients), (positions, controls), waiting) = for s in findall(waiting)
+        supplied[s] += 1
+        values[s], gradients[:, s] = gaussian(positions[:, s], controls[:, s])
+    end
+    results = map(n -> destination(first(prototypes)[n], chains), outputs)
+    failures = launch!(device, supply!, fill(-1, chains), results, over_chains(map(entry, prototypes)))
+    @test all(iszero, failures)
+    got = [NamedTuple{outputs}(map(x -> part(x, s), results)) for s in 1:chains]
+    @test [(s, n) for s in 1:chains for n in differing(got[s], wanted[s])] == []
+    @test supplied == [sum(w.gradient_counts) for w in wanted]
+end
+
+end
