@@ -699,6 +699,43 @@ end
         bump!(segment)
     end
 end
+# The two names that the method's own text uses for a routine's value, as an
+# input and as a field. They are not free until the lowering keeps its layouts
+# apart from an input's name; then these refusals and their tests go.
+@kernel takes_result(result) = begin
+    observe_initial!() = begin
+        kept = 2 * result
+    end
+end
+@kernel keeps_value() = begin
+    observe_initial!() = begin
+        value = 0
+    end
+end
+# Takes a record apart by its fields' names, which an extension's text does not
+# take yet (the refusal is a false one and says what to write; the repair has
+# its own row), and the two spellings that work.
+@kernel splits_named() = begin
+    observe_leaf!(; z, energy_error) = begin
+        pair = (; a=energy_error, b=z.energy)
+        (; a, b) = pair
+        total = a + b
+    end
+end
+@kernel splits_by_field() = begin
+    observe_leaf!(; z, energy_error) = begin
+        pair = (; a=energy_error, b=z.energy)
+        a = pair.a
+        b = pair.b
+        total = a + b
+    end
+end
+@kernel splits_tuple() = begin
+    observe_leaf!(; z, energy_error) = begin
+        a, b = (energy_error, z.energy)
+        total = a + b
+    end
+end
 # An input of its own with the name that the portable entry gives the dimension.
 @kernel sized(dimension) = begin
     observe_initial!() = begin
@@ -800,6 +837,23 @@ end
     state = reactive_nuts_state(six; EXT_ARGS...)
     run!(state, six)
     @test isfinite(read!(state, :six))
+
+    # `result` and `value` are the method's own names for a routine's value.
+    @test occursin("the observer `takes_result` takes `result` in its header: the method's own text uses `result` and " *
+        "`value` for a routine's value; choose another name for the input",
+        message(() -> build(observers=(takes_result,), inputs=(; result=1))))
+    @test occursin("the observer `keeps_value` keeps a field named `value`: the method's own text uses `result` and " *
+        "`value` for a routine's value; choose another name for the field", message(() -> build(observers=(keeps_value,))))
+    # A record taken apart by names is not taken yet; the refusal says which spellings are.
+    text = message(() -> build(observers=(splits_named,)))
+    @test occursin("at the point `observe_leaf!` the observer `splits_named` writes `a`, which is not its own", text)
+    @test occursin("Write `a = record.a`, or take a tuple apart, `a, b = pair`", text)
+    for observer in (splits_by_field, splits_tuple)
+        apart = build(observers=(observer,))
+        state = reactive_nuts_state(apart; EXT_ARGS...)
+        run!(state, apart)
+        @test isfinite(read!(state, :total))
+    end
 
     # The refusals that state a rule say what to write instead.
     @test occursin("is not open to an extension: it reaches one where the method's author passes it at a point or " *

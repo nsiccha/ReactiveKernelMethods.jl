@@ -563,8 +563,24 @@ end
 
 # Every input in the header of an extension is an input of the method: one the
 # method has, or one that the builder was given an example of for the extension.
+# The two names that the lowering gives the value of a routine. A method's
+# layouts are kept by name, so an input of either name would meet a routine's
+# value there and be refused with a text about layouts. Until the layouts keep
+# the two apart, the header says it.
+const _ROUTINE_VALUE_NAMES = (:result, :value)
 function _check_header(s, reader::_KernelReader)
     state = reader.owner
+    for name in _julia_names(state.inputs)
+        name in _ROUTINE_VALUE_NAMES && throw(ArgumentError(
+            "the $(_extension_kind(state)) `$(state.name)` takes `$name` in its header: the method's own text uses " *
+            "`result` and `value` for a routine's value; choose another name for the input"))
+    end
+    # A field meets the same layouts as an input does.
+    for name in _own_fields(state)
+        name in _ROUTINE_VALUE_NAMES && throw(ArgumentError(
+            "the $(_extension_kind(state)) `$(state.name)` keeps a field named `$name`: the method's own text uses " *
+            "`result` and `value` for a routine's value; choose another name for the field"))
+    end
     for name in _julia_names(state.inputs)
         name in s.source.entries && continue
         name in reader.offered && haskey(reader.theirs, name) && continue
@@ -712,7 +728,9 @@ Base.@nospecializeinfer function _check_listener(s, p::_KernelPoint, l::_KernelL
     isempty(foreign) || throw(ArgumentError(
         "at the point `$(p.name)` the $(_extension_kind(state)) `$(state.name)` writes `$(first(foreign))`, which is not its own; " *
         "at a point an extension reads what the point passes and assigns only its own fields $(state.fields). " *
-        "What the method computes changes through a routine that it opens, which a layer replaces"))
+        "What the method computes changes through a routine that it opens, which a layer replaces. " *
+        "If the text takes `$(first(foreign))` out of a record as `(; $(first(foreign))) = record`: that form is not " *
+        "taken in an extension's text yet. Write `$(first(foreign)) = record.$(first(foreign))`, or take a tuple apart, `a, b = pair`"))
 end
 
 Base.@nospecializeinfer function _kernel_invoke(s, p::_KernelPoint, @nospecialize(args), @nospecialize(kws))
