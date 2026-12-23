@@ -726,6 +726,39 @@ end
     @test transition!(ws, (dest,), nothing, M, total) == (zeros(3),)
 end
 
+@kernel inline_part_at(pair, i) = begin
+    r = pair[i] + 1.0
+end
+@kernel inline_side_at(sides, left) = begin
+    r = sides[left] + 1.0
+end
+
+# A place in a tuple or record that is an input of the kernel is a value of the
+# run. Such a kernel is passed on whole.
+@testset "a place in a tuple or record that is an input is not read from the example" begin
+    single_method(k, ins, outs) = R.ResolvedMethod(
+        sources(unique((ins..., outs...))...), ins, outs,
+        sequence(R.ResolvedCall(outs, k, ins)))
+
+    # The two parts differ in type, so ReactiveKernels keeps `pair[i]` as it is
+    # written. The driver took the place from the example the method was
+    # prepared with, here 1, and wrote `pair[1]` for every call.
+    pair = (1.5, 4)
+    part = PureKernel(inline_part_at; have=(:pair, :i), want=:r)
+    ws = prepare_julia(single_method(part, (:pair, :i), (:r,)), (pair=pair, i=1, r=0.0))
+    @test length(ws.kernels) == 1
+    @test transition!(ws, (nothing,), nothing, pair, 2) == (5.0,)
+    @test transition!(ws, (nothing,), nothing, pair, 1) == (2.5,)
+    # The record has a field with the name of the number that gives the place.
+    # The driver read `sides[left]` as the field `left`.
+    sides = (left=2.0, right=5.0)
+    side = PureKernel(inline_side_at; have=(:sides, :left), want=:r)
+    ws = prepare_julia(single_method(side, (:sides, :left), (:r,)), (sides=sides, left=2, r=0.0))
+    @test length(ws.kernels) == 1
+    @test transition!(ws, (nothing,), nothing, sides, 2) == (6.0,)
+    @test transition!(ws, (nothing,), nothing, sides, 1) == (3.0,)
+end
+
 # A helper's locals reach the driver as locals ReactiveKernels generated.
 @traceable function inline_blend(a, b, c)
     rate = min(1.0, a / (2.0 * b))
