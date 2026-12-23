@@ -209,6 +209,8 @@ method for each case, or test a number the method is given as an input.
 | `hamiltonian_monte_carlo` | Joint log density and gradient, a diagonal or dense inverse mass, and a fixed number of leapfrog steps. |
 | `riemannian_hmc` | Joint target and position-dependent mass with its derivatives. Generalized leapfrog solves the implicit momentum and position updates, then checks the reverse trajectory before accepting. |
 | `reactive_nuts_method` | Fixed-metric NUTS with the DynamicHMC or BlackJAX stopping rule and optional leaf recording. |
+| `mclmc_method` | Joint log density and gradient. One step of microcanonical Langevin Monte Carlo: a position and a unit direction, a splitting from `SYMMETRIC_SPLITTINGS`, a partial refresh of the direction, and no accept step. The chain is biased by its step size. |
+| `mclmc_tuning_method` | The same target. MCLMC's tuning as one call of three stages: the step size from the variance of the energy error per dimension, a diagonal scale, and the decoherence length from the effective sample size. |
 
 ```julia
 using Random

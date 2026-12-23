@@ -9,6 +9,65 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.95
+
+### MCLMC and its tuning, and the step of a splitting as a row of a table
+
+Three names are new: `mclmc_method`, `mclmc_tuning_method` and
+`SYMMETRIC_SPLITTINGS`. Nothing that existed changes: NUTS, the warm-up and
+every other method are as they were.
+
+- **`mclmc_method`** builds one step of microcanonical Langevin Monte Carlo
+  (Robnik and Seljak, arXiv:2303.18221; Robnik, De Luca, Silverstein and
+  Seljak, arXiv:2212.08549) for a log density with its gradient, the model
+  that `hamiltonian_monte_carlo` and NUTS bind. The chain is a position and a
+  unit direction. A step refreshes the direction for half the step, takes one
+  step of a splitting (kicks turn the direction towards the gradient on the
+  sphere, drifts move the position along it) and refreshes again. **No accept
+  step follows, so the chain is biased by its step size.** A step whose energy
+  error is not finite is not taken. The step draws its two normal vectors from
+  a stream, `rng = random_stream(key)`, inside its method. It returns
+  `position`, `direction`, `logdensity`, `gradient`, `energy_error` and `rng`.
+- **`mclmc_tuning_method`** builds the tuning as one call with three counted
+  loops (arXiv:2412.08876, appendix E; arXiv:2212.08549, section 2.6): the
+  step size at which the variance of a step's energy error per dimension is
+  `energy_error_target`; a diagonal `scale` from the positions' moments
+  weighted by the step size, with the decoherence length `sqrt(d)`; and the
+  decoherence length from the mean effective sample size of the coordinates.
+  It returns `step_size`, `decoherence_length`, `scale`, `position` and
+  `direction`, which are inputs of `mclmc_method`. The lengths of the stages
+  are inputs of a call (`n_step_size`, `n_scale`, `n_length`), so one built
+  tuning serves other lengths; the third stage stores its positions and runs
+  at most `capacity` steps, a size of the build. The docstring says what
+  `energy_error_target` buys, and lists where the papers and the authors' code
+  (BlackJAX 1.7.1) differ and which side the text takes.
+- **`SYMMETRIC_SPLITTINGS`** holds the step of a splitting as data: the
+  weights of its kicks, the weights of its drifts and its order. It has four
+  rows: `leapfrog`, `minimal_norm` (Omelyan, Mryglod and Folk,
+  arXiv:cond-mat/0110438, two gradients a step), `yoshida` (three leapfrog
+  steps, fourth order) and `omelyan` (arXiv:cond-mat/0110585, eq. 9, four
+  gradients, fourth order). One text runs every row with the kick and the
+  drift it is given, so a further scheme is a further row. `splitting=` of the
+  two methods takes a row's name or a row of your own, `(; kicks, drifts,
+  order)`. NUTS does not read the table.
+
+Each method is one text in the syntax of an update: the step, the two rules
+of the tuning and its three stages are updates of their own that call one
+another, with counted loops and draws inside, and without recursion.
+
+`test/splitting.jl` and `test/mclmc.jl` (group `mclmc` of `test/groups.toml`)
+hold properties and closed forms, and no agreement with another
+implementation: each row's sums, symmetry and order; the kick and the refresh
+against the papers' printed equations; a unit direction after every step; the
+energy conserved to the order of the row with the refresh off, and a step
+that goes back the way it came; a correlated Gaussian's mean and covariance;
+a variance bias that falls with the energy error target; the tuned step
+size's energy error variance per dimension at its target; a step that is not
+taken where the energy error is not finite, and the rule's half step size
+after it; the interpreter and compiled Julia with equal results; a compiled
+step that allocates nothing; and that the static schedule, the JAX front end
+and the C++ front end take both methods as they are written.
+
 ## 0.1.94
 
 The text of an update takes more of ordinary Julia, a method is built for the
