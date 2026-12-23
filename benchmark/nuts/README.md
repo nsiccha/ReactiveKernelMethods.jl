@@ -226,11 +226,16 @@ julia -t1 --project=<env> benchmark/nuts/time_builders.jl
 
 # JAX: emit the modules (with the seconds each text took), then one transition of 512
 # chains in 100 dimensions at depth 8 against BlackJAX, a first warm-up call, and the
-# panel with a dense metric.
+# panel with a dense metric. The warm-up has two arms of its own, each in a fresh process:
+# `rkm` is `round_quorum` of the module, the round as the module's own operations run it;
+# `rkm-lanes` is the round as a fit pays for it, the chain's `run` of the module written
+# with `runtime_checks = :checkify`, mapped and compiled as `python/rkm_lanes.py` does.
 julia --project=. benchmark/nuts/emit_jax.jl "$modules"
 python3 benchmark/nuts/batched_jax.py batched.json --metric dense \
     --factory blackjax:nuts --factory reactive_nuts_candidate:nuts
-python3 benchmark/nuts/warmup_round_jax.py warmup.json --arm rkm --modules "$modules"
+python3 benchmark/nuts/warmup_round_jax.py warmup_rkm.json --arm rkm --modules "$modules"
+python3 benchmark/nuts/warmup_round_jax.py warmup_rkm_lanes.json --arm rkm-lanes --modules "$modules"
+python3 benchmark/nuts/warmup_round_jax.py warmup_blackjax.json --arm blackjax
 python3 benchmark/nuts/panel_jax.py blackjax.json --metric dense \
     --pair reactive_nuts_candidate:nuts candidate.json
 python3 benchmark/nuts/jax_summary.py <directory of receipts>
@@ -239,14 +244,16 @@ python3 benchmark/nuts/jax_summary.py <directory of receipts>
 # module's text: every `jax.lax.cond` and loop with the values it carries. The second traces
 # the round and counts the equations that each function of the module made. The third times
 # the round as emitted and with rewrites of its text (a branch as one selection per result,
-# the evaluation loop's count shared by the batch, the runtime checks kept out of the
-# kernels), compares their results, and with `--checkify <modules written with
-# runtime_checks = :checkify>` maps the chain's `run` as the fit drivers do. The last two
-# print a result's table and size the kernels of an optimized program.
+# each chain running its own count of evaluations again, the runtime checks kept out of
+# the kernels), compares their results, and with `--checkify <directory of the module
+# written with runtime_checks = :checkify>` maps the chain's `run` as the fit drivers do.
+# With `--alternate N` every variant's round runs N more times in turn: on a host under
+# load, read the least of those. The last two print a result's table and size the kernels
+# of an optimized program.
 python3 benchmark/nuts/warmup_round_branches.py "$modules/warmup.py"
 python3 benchmark/nuts/warmup_round_parts.py "$modules" . parts.json
 python3 benchmark/nuts/warmup_round_variants.py "$modules" . work variants.json \
-    --variants emitted,shared,checkbarrier --calls --blackjax --optimized hlo
+    --variants emitted,own,checkbarrier --checkify "$modules" --calls --alternate 5 --blackjax --optimized hlo
 python3 benchmark/nuts/warmup_round_table.py variants.json
 python3 benchmark/nuts/hlo_kernels.py hlo/emitted.hlo.txt
 ```

@@ -15,7 +15,9 @@ branches (`jax.lax.cond(_boolean(c), when_c, unless_c)`, RKM's emitter prints th
             both branches is selected once, by the two tests together
   barrier   with one of the above: each test of a selection goes through `optimization_barrier`
   count     the evaluation loop runs COUNT times for every chain, not a count read from each chain
-  shared    the batch entry gives every chain the first chain's count, as one value
+  shared    the batch entry gives every chain the first chain's count, as one value (for a module
+            whose method names no common quantity, or one emitted before RKM gave the batch one count)
+  own       the reverse, for a module whose batch entry already does so: each chain runs its own count
   nochecks  no runtime check of a kernel runs
   checkbarrier  each runtime check reads the chains' flags through `optimization_barrier`
 Join them with `+`, as in flat+count.
@@ -29,9 +31,12 @@ One state is built with the unchanged module; each variant's `round_quorum` is t
 compiled REPS times in turn. Counted per variant: traced equations, operations of the lowered
 program, instructions of the program after the backend's optimizations. With --calls each variant
 runs the round once more than it needs to, and its results are compared with the unchanged one's.
+With --alternate N every variant's round then runs N more times, one variant after another, so that a
+change of the host's load meets all of them; read the least of those times.
 With --checkify DIR three more arms map the chain's `run` over the chains as the fit drivers do, with one
-count for the batch: run:raise (the unchanged module), run:checkify (DIR's module, written with
-`runtime_checks = :checkify`, traced and compiled as python/rkm_checks.py compiles it) and run:<variant>.
+count for the batch: run:raise (the unchanged module), run:checkify (DIR's `warmup_checkify.py`, or its
+`warmup.py` if it has none: the module written with `runtime_checks = :checkify`, traced and compiled as
+python/rkm_checks.py compiles it) and run:<variant>.
 """
 import sys
 
@@ -107,6 +112,8 @@ BATCH = re.compile(r"        states = (jax\.vmap|rkm_checks\.lanes)\(lambda s: _
 SHARED = ('        _at = QUANTITIES.index("segment_evaluations")\n'
           '        _count = states[0][_at][0]\n'
           '        states = {0}(lambda s: _after_round(run(_writer(_at)(s, _count))))(states)\n')
+# The batch entry of a method that names the count as common to the batch (`QuorumMethod`'s `common`).
+COMMON = "_after_round(run(_with_common(s, common)))"
 CHECK = "jax.lax.cond(jnp.all(v), lambda: None, lambda: jax.debug.callback(check, v))"
 REDUCED = "checked(jnp.all(v))"
 
@@ -115,8 +122,9 @@ def rewrite(text, variant, count):
     """`variant` is a `+`-joined set: all | large | small (plain selections), flat (one selection per
     result where the sides allow it), barrier (each test of a selection is an array of its own, kept out
     of the kernels that read it), count (the evaluation loop's count is the number COUNT for every chain),
-    shared (the batch entry gives every chain the first chain's count, as one value), nochecks (no runtime
-    check), checkbarrier (each runtime check reads its flags as an array of their own)."""
+    shared (the batch entry gives every chain the first chain's count, as one value), own (the batch entry
+    lets each chain run its own count again), nochecks (no runtime check), checkbarrier (each runtime check
+    reads its flags as an array of their own)."""
     features = set(variant.split("+"))
     counts = collections.Counter()
 
@@ -139,9 +147,13 @@ def rewrite(text, variant, count):
         counts["count"] = count
     if "shared" in features:
         # The batch entry passes the first chain's count to every chain, so the loop's bound is one value.
-        assert len(BATCH.findall(text)) == 1
+        assert len(BATCH.findall(text)) == 1, "the batch entry already gives the chains one count: see `own`"
         text = BATCH.sub(lambda m: SHARED.format(m.group(1)), text)
         counts["shared"] = 1
+    if "own" in features:
+        assert text.count(COMMON) == 1, "the batch entry gives the chains no common count: see `shared`"
+        text = text.replace(COMMON, "_after_round(run(s))")
+        counts["own"] = 1
     if "nochecks" in features or "checkbarrier" in features:
         # The module's runtime checks: none, or each reads its flags as an array of their own.
         counts["checks"] = text.count(CHECK)
@@ -229,6 +241,8 @@ def main():
     parser.add_argument("--variants", default="emitted,all,large,small")
     parser.add_argument("--reps", type=int, default=2)
     parser.add_argument("--calls", action="store_true")
+    parser.add_argument("--alternate", type=int, default=0,
+                        help="with --calls: this many more calls of every variant, in turn")
     parser.add_argument("--blackjax", action="store_true")
     parser.add_argument("--dimension", type=int, default=100)
     parser.add_argument("--chains", type=int, default=512)
@@ -238,7 +252,8 @@ def main():
     parser.add_argument("--count", type=int, default=256, help="the evaluation loop's count for the variant `count`")
     parser.add_argument("--optimized", type=Path, help="directory for each variant's optimized program text")
     parser.add_argument("--checkify", type=Path,
-                        help="a second MODULES_DIR whose warmup.py was written with runtime_checks = :checkify")
+                        help="a directory with the module written with runtime_checks = :checkify, as "
+                             "warmup_checkify.py (benchmark/nuts/emit_jax.jl) or as its warmup.py")
     parser.add_argument("--checkify-variants", default="",
                         help="with --checkify: variants of --variants whose `run` is mapped too, as run:<variant>")
     args = parser.parse_args()
@@ -295,7 +310,8 @@ def main():
         for variant in filter(None, args.checkify_variants.split(",")):
             bound = load(args.work / variant / "warmup.py", "warmup_run_" + variant.replace("+", "_"))
             arms["run:" + variant] = (stepped(bound, jax.vmap), (carry.states,), dict(states=True))
-        checked = load(args.checkify / "warmup.py", "warmup_checkify")
+        beside = args.checkify / "warmup_checkify.py"
+        checked = load(beside if beside.exists() else args.checkify / "warmup.py", "warmup_checkify")
         assert list(checked.QUANTITIES) == list(method.QUANTITIES), "the two modes carry different values"
         arms["run:checkify"] = (stepped(checked, rkm_checks.lanes), (carry.states,), dict(states=True, checkify=True))
     if args.blackjax:
@@ -315,6 +331,7 @@ def main():
                                    gpu_slot_shared=os.environ.get("KB_COMPUTE_GPU_SHARED"),
                                    versions={p: importlib.metadata.version(p) for p in ("jax", "jaxlib")}))
     references = {}
+    kept = {}
     for rep in range(args.reps):
         for variant, (function, inputs, counts) in arms.items():
             entry = result["variants"].setdefault(variant, dict(rewritten=counts, runs=[]))
@@ -360,6 +377,8 @@ def main():
                 jax.block_until_ready(compiled(*inputs))
                 c2 = perf_counter()
                 run.update(first_call_seconds=c1 - c0, second_call_seconds=c2 - c1)
+                if args.alternate:
+                    kept[variant] = (compiled, inputs)
                 if variant != "blackjax":
                     states = out if counts.get("states") else out.states
                     run["evaluations"] = int(np.asarray(states[0][evaluations]).sum())
@@ -384,6 +403,13 @@ def main():
             entry["runs"].append(run)
             print(variant, json.dumps(run), flush=True)
             del compiled, lowered, traced
+        # The compiled rounds of the first repetition, called in turn.
+        for _ in range(args.alternate if kept else 0):
+            for variant, (program, inputs) in kept.items():
+                c0 = perf_counter()
+                jax.block_until_ready(program(*inputs))
+                result["variants"][variant].setdefault("alternating_call_seconds", []).append(perf_counter() - c0)
+        kept.clear()
     args.output.write_text(json.dumps(result, indent=1) + "\n")
     for variant, entry in result["variants"].items():
         print(variant, entry["rewritten"], "equations", entry["equations"], "lowered", entry["lowered_operations"],

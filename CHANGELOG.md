@@ -249,6 +249,47 @@ with the one exception named under "A function given to a kernel".
 - The restart test and the refit of `warmuphmc_method` use the same rule.
   Their results do not change.
 
+### The warm-up's JAX round: one count of evaluations for a batch, and a benchmark arm for the round a fit runs
+
+- **Breaking:** a quorum of `warmuphmc_method` refuses a batch whose chains
+  were built with different `segment_evaluations`. `quorum_state` and `run!`
+  throw an `ArgumentError`, and `begin_quorum` and `run_quorum` of an emitted
+  JAX module raise "the chains of a batch must hold the same
+  segment_evaluations". Before, each chain ran its own count. To change: build
+  the chains of a batch from one prototype, and run chains with another count
+  as a batch of their own. One chain's `run` and the fit drivers (`run_fits`)
+  are unchanged: the drivers already passed one count.
+- `QuorumMethod` takes `common`: the names of source quantities that every
+  chain of a batch holds with the same value. `warmuphmc_method` names
+  `segment_evaluations`. A method that names none is built, run and emitted
+  as before, and its emitted text is the same text.
+- The emitted `round_quorum`, `advance_quorum` and `run_quorum` read each
+  common quantity from the first chain and give it to every chain as one
+  value. The warm-up's evaluation loop then has one test for the batch. With
+  a count per chain, `jax.vmap` selected every value that loop carries, about
+  100 of them and the halo among them, at every evaluation, by whether the
+  chain still ran. The results are the same numbers. On a standard normal
+  target with 512 chains a round takes 6.1 to 6.5 s where it took 7.7 to
+  11.5 s (CPU, 100 dimensions, five calls of each in turn on a loaded host),
+  and 0.16 s where it took 0.18 s (RTX 5060 Ti, 20 dimensions). The compile
+  time does not change. An exported module runs a count per chain until it is
+  exported again.
+- `benchmark/nuts`: `emit_jax.jl` also writes `warmup_checkify.py`, the
+  warm-up with `runtime_checks = :checkify`, and `warmup_round_jax.py --arm
+  rkm-lanes` times the round as a fit pays for it: the chain's `run` of that
+  module, mapped and compiled as `python/rkm_lanes.py` does. The arm `rkm`
+  times `round_quorum` of the default-mode module, which no fit driver runs.
+  On the GPU the fit's round compiles in 6.3 s and takes 0.07 s, where
+  `round_quorum` compiles in 15 s and takes 0.19 s, and BlackJAX's window
+  adaptation compiles in 2.3 s (one run of each, 512 chains, 20 dimensions).
+  The difference between the two RKM arms is the runtime checks of a
+  default-mode module in a batch, which is ReactiveKernels' text.
+  `warmup_round_jax.py` gave the judge three thresholds where the judge reads
+  six, and its second call of the RKM arm did nothing; both are corrected.
+  Five scripts beside it say where the round's trace and compile time is
+  (`warmup_round_branches.py`, `warmup_round_parts.py`,
+  `warmup_round_variants.py`, `warmup_round_table.py`, `hlo_kernels.py`).
+
 ### Authoring: an update among a state's inputs, a record of names, and what a holder gets of a state it holds
 
 - A state can take an update among its inputs. An input whose name ends in

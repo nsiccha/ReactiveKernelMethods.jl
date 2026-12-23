@@ -20,6 +20,11 @@ for v, x in r["variants"].items():
     s = [round(a["second_call_seconds"], 3) for a in runs if "second_call_seconds" in a]
     d = [a.get("against_emitted", {}).get("differing_leaves", "-") for a in runs]
     print(f"{v:22s} {x['equations']:6d} {x['lowered_operations']:7d}  {str(tl):15s} {str(c):16s} {str(f[:1]):8s} {str(s):16s} {d}")
+turns = {v: sorted(x["alternating_call_seconds"]) for v, x in r["variants"].items() if x.get("alternating_call_seconds")}
+if turns:
+    print("calls in turn, seconds: least, median, most")
+    for v, t in turns.items():
+        print(f"{v:22s} {t[0]:8.3f} {t[len(t) // 2]:8.3f} {t[-1]:8.3f}   of {len(t)}")
 if len(sys.argv) > 2:
     tm = re.compile(r'\] (.*?) time: ([0-9.]+) (s|ms|us|ns)\b \((\d+) us\)')
     segs, cur = [], None

@@ -2,11 +2,19 @@
 
 ``--arm rkm --modules DIR`` loads ``DIR/warmup.py`` (benchmark/nuts/emit_jax.jl), builds
 the chains' states from ``DIR/warmup_spec.json`` and times lowering, compiling and running
-``round_quorum``: one round of ``segment_evaluations`` gradient evaluations of every chain.
+``round_quorum``: one round of ``segment_evaluations`` gradient evaluations of every chain,
+as the module's own operations run it.
+``--arm rkm-lanes`` times the round as a fit pays for it. It loads ``DIR/warmup_checkify.py``,
+the same method written with ``runtime_checks = :checkify``, and maps and compiles the
+chain's ``run`` as ``python/rkm_lanes.py`` does for ``run_fits``: with the module's own map
+over chains and one count of evaluations for the batch. Its call does the round's work
+without the quorum's bookkeeping, which a fit driver runs as programs of its own.
+``--module FILE`` names another module of ``DIR`` for either arm.
 ``--arm blackjax`` does the same for ``blackjax.window_adaptation(blackjax.nuts, ...).run``
 over ``--transitions`` transitions of every chain: its adaptive warm-up as one compiled
-call. The two arms do different amounts of work in a call; only the times to trace and to
-compile are comparable. Each arm is called twice on the same input.
+call. BlackJAX's arm does a different amount of work in a call than the two others; only
+the times to trace and to compile are comparable with it. Each arm is called twice on the
+same input.
 """
 import sys
 
@@ -27,20 +35,25 @@ import jax.numpy as jnp
 import numpy as np
 
 
+# The package's Python runtime (python/), for the arms that run an emitted module.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "python"))
+
+
 def logdensity(q):
     return -0.5 * jnp.sum(q * q)
 
 
-def rkm(args, positions):
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "python"))
-    from rkm_state import quorum_thresholds
+def emitted(args, positions, file):
+    """The module's bound method, the map and the compilation of its mode, and the chains' states."""
+    from rkm_checks import Checks
     from rkm_warmuphmc import warmuphmc_state
 
-    spec = importlib.util.spec_from_file_location("warmup_module", args.modules / "warmup.py")
+    spec = importlib.util.spec_from_file_location("warmup_module", args.modules / (args.module or file))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     imported = perf_counter()
     method = module.bind(value_and_gradient=lambda q, control: (logdensity(q), -q))
+    checks = Checks.of(method)
     state_spec = json.loads((args.modules / "warmup_spec.json").read_text())
     states = [warmuphmc_state(method, state_spec, key=jax.random.key(args.seed + c), position=positions[c],
                               inverse_mass=np.ones(args.dimension), dtype=jnp.float64)
@@ -49,13 +62,38 @@ def rkm(args, positions):
     # The entry carries the target's value and gradient at the start (as rkm_lanes' refill writes them).
     if "logdensity" in method.QUANTITIES and "gradient" in method.QUANTITIES:
         for name, value in (("logdensity", jax.vmap(logdensity)(positions)), ("gradient", -positions)):
-            batch = jax.vmap(method.WRITERS[method.QUANTITIES.index(name)])(batch, value)
-    # The judge's thresholds are the package's defaults, however many the emitted judge reads.
-    carry = jax.jit(method.begin_quorum, static_argnums=1)(batch, args.chains - 1, quorum_thresholds())
-    carry = jax.block_until_ready(carry)
+            batch = checks.lanes(method.WRITERS[method.QUANTITIES.index(name)])(batch, value)
+    return imported, method, checks, batch
+
+
+def evaluations_of(method, states_of):
     index = method.QUANTITIES.index("evaluations") if "evaluations" in method.QUANTITIES else None
-    work = lambda c: int(np.asarray(c.states[0][index]).sum()) if index is not None else None
-    return imported, method.round_quorum, (carry,), work
+    return lambda out: int(np.asarray(states_of(out)[0][index]).sum()) if index is not None else None
+
+
+def rkm(args, positions):
+    from rkm_state import quorum_thresholds
+
+    imported, method, checks, batch = emitted(args, positions, "warmup.py")
+    # The judge's thresholds are the package's defaults, however many the emitted judge reads.
+    carry = checks.compiled(method.begin_quorum, static_argnums=1)(batch, args.chains - 1, quorum_thresholds())
+    carry = jax.block_until_ready(carry)
+    return imported, checks.compiled(method.round_quorum), (carry,), evaluations_of(method, lambda c: c.states)
+
+
+def rkm_lanes(args, positions):
+    imported, method, checks, batch = emitted(args, positions, "warmup_checkify.py")
+    at = method.QUANTITIES.index("segment_evaluations")
+
+    # The round of python/rkm_lanes.py: the count is one value for the batch and is not mapped.
+    def run(states, evaluations):
+        def one(state):
+            old = method.READERS[at](state)[1]
+            return method.run(method.WRITERS[at](state, evaluations.astype(old.dtype)))
+        return checks.lanes(one)(states)
+
+    evaluations = jnp.asarray(np.asarray(batch[0][at])[0])
+    return imported, checks.compiled(run), (batch, evaluations), evaluations_of(method, lambda states: states)
 
 
 def blackjax_arm(args, positions):
@@ -69,14 +107,18 @@ def blackjax_arm(args, positions):
         return state, parameters["step_size"], jnp.sum(info.info.num_integration_steps)
 
     keys = jax.random.split(jax.random.key(args.seed), args.chains)
-    return imported, jax.vmap(run), (keys, positions), None
+    return imported, jax.jit(jax.vmap(run)), (keys, positions), None
+
+
+ARMS = {"rkm": rkm, "rkm-lanes": rkm_lanes, "blackjax": blackjax_arm}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
-    parser.add_argument("--arm", choices=("rkm", "blackjax"), required=True)
+    parser.add_argument("--arm", choices=tuple(ARMS), required=True)
     parser.add_argument("--modules", type=Path)
+    parser.add_argument("--module", help="a module file of --modules other than the arm's own")
     parser.add_argument("--dimension", type=int, default=100)
     parser.add_argument("--chains", type=int, default=512)
     parser.add_argument("--max-depth", type=int, default=8)
@@ -87,9 +129,11 @@ def main():
     jax.config.update("jax_enable_compilation_cache", False)
     positions = jax.block_until_ready(jax.random.normal(jax.random.key(args.seed + 1), (args.chains, args.dimension)))
     prepared = perf_counter()
-    imported, function, inputs, work = (rkm if args.arm == "rkm" else blackjax_arm)(args, positions)
+    # Each arm gives its program as its mode compiles it: `jax.jit`, or `rkm_checks.compiled` for a
+    # module written with `runtime_checks = :checkify`, whose call raises a failed check on the host.
+    imported, program, inputs, work = ARMS[args.arm](args, positions)
     ready = perf_counter()
-    lowered = jax.jit(function).lower(*inputs)
+    lowered = program.lower(*inputs)
     lowered_at = perf_counter()
     compiled = lowered.compile()
     compiled_at = perf_counter()
