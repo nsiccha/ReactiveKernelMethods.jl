@@ -56,6 +56,21 @@ RKM.prepare_julia(program, prototypes; gradient=:eval)
 println("TEXT\t", length(RKM.jax_nuts_source(RKM.reactive_nuts_method(; value_and_gradient=target, rule=:blackjax))))
 """
 
+# A first transition after `FIRST_NUTS`, for two targets no image has seen: one handed
+# to `transition!` as the handle of `bind_julia_oracle`, then one as the function itself.
+const FIRST_TRANSITION = raw"""
+bound_target!(g, q, control) = (g .= .-q; -sum(abs2, q) / 2)
+direct_target!(g, q, control) = (g .= .-q; -sum(abs2, q) / 2)
+workspace = RKM.prepare_julia(program, prototypes; gradient=:eval)
+arguments = map(n -> prototypes[n], program.inputs)
+destinations() = map(n -> prototypes[n] isa AbstractArray ? similar(prototypes[n]) : nothing,
+    (:position, :logdensity, :gradient, :n_states, :diverged))
+bound = RKM.transition!(workspace, destinations(), RKM.bind_julia_oracle(workspace, bound_target!); inputs=arguments)
+direct = RKM.transition!(workspace, destinations(), direct_target!; inputs=arguments)
+println("BOUND\t", bound[4], ' ', bound[1])
+println("DIRECT\t", direct[4], ' ', direct[1])
+"""
+
 # A fresh process with `run_with`'s load path: what its image says, and with `nuts`
 # how many functions of this package a first NUTS still compiles.
 function fresh_process(run_with, dir, label; nuts::Bool)
@@ -96,6 +111,28 @@ mktempdir() do dir
             checkout, preference = as_is.said["CHECKOUT"] == "true", as_is.said["PREFERENCE"]
             expected = preference == "true" || (preference == "unset" && !checkout)
             @test as_is.said["WORKLOAD"] == string(expected)
+        end
+
+        @testset "the image with the workload holds the transition that a bound target runs" begin
+            trace = joinpath(dir, "transition.trace")
+            said = Dict{String,String}()
+            for line in eachline(on(`$JULIA --trace-compile=$trace -e $(IMAGE_SAYS * FIRST_NUTS * FIRST_TRANSITION)`))
+                fields = split(line, '\t')
+                length(fields) == 2 && (said[fields[1]] = fields[2])
+            end
+            entries = filter(line -> occursin("typeof(ReactiveKernelMethods.transition!)", line), readlines(trace))
+            println("=== IMAGE transition workload=", get(said, "WORKLOAD", "?"), " transitions_compiled=", length(entries))
+            foreach(line -> println("    ", first(line, 400)), entries)
+            @test get(said, "WORKLOAD", "") == "true"
+            # Both targets are the same density from the same inputs: the same tree and position.
+            @test haskey(said, "BOUND") && get(said, "BOUND", 1) == get(said, "DIRECT", 2)
+            @test !startswith(get(said, "BOUND", "0 "), "0 ")
+            # The workload ran its transition through a handle, and the handle is of one type
+            # for every target. So a workspace of the workload's types compiles no transition
+            # for a new target that is bound. Handed the function itself, the transition is
+            # compiled for that function: the trace does name a transition compiled here.
+            @test !any(line -> occursin("_BoundJuliaOracle", line), entries)
+            @test any(line -> occursin("direct_target!", line), entries)
         end
 
         @testset "other packages' methods drop no code of this package's making from the image with the workload" begin
