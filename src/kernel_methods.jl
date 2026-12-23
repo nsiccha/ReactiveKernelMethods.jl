@@ -74,7 +74,8 @@ end
 # What the build does not know: a value of the run.
 struct _NotBuilt end
 const _not_built = _NotBuilt()
-# What the build knows while it builds one update, from its call to its end.
+# What the build knows while it builds one update, from its call to its end. Nothing writes `values`: the
+# build takes no knowledge from an assignment (`_kernel_noted`), so it holds no value of a quantity.
 mutable struct _BuildFrame
     values::Dict{Symbol,Any}         # a quantity => the value the build knows it to have, with the sizes that gave it
     set::Set{Symbol}                 # the names that took a value of the run in this update
@@ -191,6 +192,7 @@ Base.@nospecializeinfer function _kernel_copy_fields!(outputs, inputs, @nospecia
 end
 
 Base.@nospecializeinfer function _kernel_copy(s, @nospecialize(dest), @nospecialize(src))
+    dest isa Symbol && _kernel_unfixed(s, dest, dest)
     outputs, inputs = Symbol[], Symbol[]
     _kernel_copy_fields!(outputs,inputs,dest,src)
     _source_copy(s.source,Tuple(outputs),Tuple(inputs))
@@ -578,6 +580,12 @@ _kr_call(n, args...) = Expr(:call, GlobalRef(@__MODULE__, n), args...)
 _kr_code(x) = Expr(:$, x)
 _kr_scope_field(env, field) = Expr(:., env, QuoteNode(field))
 
+# The field that an assignment writes, as in `t.field = value`: none that the build fixed of a state which
+# the update was given whole (`_kernel_whole`). The call ends in the field's name, as that of a read does
+# (`_src_port_hint`).
+_kr_written(x, env) = Meta.isexpr(x, :., 2) && x.args[2] isa QuoteNode ?
+    _kr_call(:_kernel_field, env, _kr_call(:_kernel_whole, env, _kr_member(x.args[1],env), x.args[2]), x.args[2]) :
+    _kr_member(x, env)
 function _kr_member(x, env; peek=false)
     x isa Symbol && return _kr_call(:_kernel_ref, env, QuoteNode(x))
     if Meta.isexpr(x, :., 2) && x.args[2] isa QuoteNode
@@ -663,7 +671,7 @@ function _kr_expr(x, env, caller, own=(); target=false)
         # A name that held a value of the build takes a quantity when it is
         # assigned. A number fixed at build is a quantity where an equation reads it.
         target && x isa Symbol && return _kr_code(_kr_call(:_kernel_target, env, QuoteNode(x)))
-        return _kr_code(target ? _kr_call(:_kernel_slots, _kr_member(x,env)) : _kr_call(:_kernel_slots, env, _kr_member(x,env)))
+        return _kr_code(target ? _kr_call(:_kernel_slots, _kr_written(x,env)) : _kr_call(:_kernel_slots, env, _kr_member(x,env)))
     end
     x isa Expr || return x
     if target && x.head === :tuple
@@ -1298,7 +1306,7 @@ function _kr_invoke(x,env,caller; writes=nothing, targets=nothing)
     isnothing(targets) ? _kr_call(:_kernel_invoke,env,actuals...) :
         _kr_call(:_kernel_call_values,env,_kr_targets(targets,env),actuals...)
 end
-_kr_targets(targets,env) = Expr(:tuple,(t isa Symbol ? _Name(t) : _kr_member(t,env) for t in targets)...)
+_kr_targets(targets,env) = Expr(:tuple,(t isa Symbol ? _Name(t) : _kr_written(t,env) for t in targets)...)
 
 # An assignment between names moves whole records where they stand for one.
 # Every value is copied, so `x0 = x` and `x0 = copy(x)` mean the same.
@@ -1388,8 +1396,12 @@ function _kr_chosen(plainly, x, env, derived, tried=())
         return _kr_call(:Sequence,rest...,(_kr_chosen(plainly,Expr(:(=),lhs.args[i],:nothing),env,derived) for i in absent)...)
     end
     if x.head === :(=) && rhs === :nothing
-        lhs isa Symbol || throw(ArgumentError("`$lhs = nothing`: only a name takes `nothing`; " *
-            "write a record with a field that is not there anew, as in `r = (; r..., field=nothing)`"))
+        # In the equations of a state a name takes `nothing`. An update gives it to nothing (`_kernel_bind!`).
+        lhs isa Symbol || throw(ArgumentError("`$lhs = nothing`: " * (derived ?
+            "only a name takes `nothing`; write a record with a field that is not there anew, as in `r = (; r..., field=nothing)`" :
+            "an update gives no field `nothing`, and no name: that is not taken yet. A part that is not there is an input " *
+            "that is `nothing`, a name that an equation of the state gives `nothing`, or a parameter with the default " *
+            "`nothing` that the call leaves out")))
         return _kr_call(:_kernel_bind!,env,QuoteNode(lhs),nothing,derived)
     end
     found = length(tried) < 3 ? _kr_find_choice(rhs,env,tried) : nothing
@@ -1463,7 +1475,7 @@ function _kr_block(x, env, line, caller, derived)
                 (name,value,scope) -> _kr_assign_leaf(name,value,scope,line,caller,false)) : plain()
         end
     elseif x.head === :kr_static
-        # A name whose only assignment is a condition that the build knows, or a size.
+        # A literal `true` or `false` that the syntax pass named for a call (`_kr_mark_known`).
         name, assignment = x.args
         known = _kr_begin_static(env,_kr_static(last(assignment.args),env))
         return _kr_call(:_kernel_noted,env,QuoteNode(name),known,
@@ -1505,7 +1517,9 @@ function _kr_block(x, env, line, caller, derived)
             throw(ArgumentError("expected a counted 1:n kernel loop"))
         # A count fixed at build is a quantity where the loop reads it.
         count = _kr_call(:_kernel_slots,env,_kr_member(range.args[3],env))
-        index = i === :_ ? nothing : _kr_call(:_source_index,ctx,_kr_member(i,env),count)
+        # The index is written in each round: no name that the build knows (`_kernel_unfixed`).
+        named = i isa Symbol ? _kr_call(:_kernel_unfixed,env,QuoteNode(i),_kr_member(i,env)) : _kr_member(i,env)
+        index = i === :_ ? nothing : _kr_call(:_source_index,ctx,named,count)
         return _kr_call(:Repeat,_kr_call(:_source_slot,ctx,count),_kr_looped(_kr_block(body,env,line,caller,derived),env),index)
     elseif x.head === :call
         return _kr_invoke(x,env,caller)
@@ -1708,20 +1722,17 @@ function _assignments!(counts::Dict{Symbol,Int}, x)
     counts
 end
 
-# `name = value` for a name of `names`, where the build may know the value
-# (kernel_static.jl): a condition of the closed list, a size, or a name that
-# holds one. A literal is known for a name of the syntax pass only, which is
-# how `f(x, true)` reaches `f`: a name of the author's with `leaf = 0` is a
-# value of the run.
+# `name = true` or `name = false` for a name of `names` that the syntax pass
+# made, which is how the literal of `f(x, true)` reaches `f` (`_kernel_noted`).
+# No other assignment is marked: the build takes no knowledge from one
+# (kernel_static.jl). A name that the author assigns is a value of the run,
+# also where its value is a size or a condition that the build could decide.
 function _kr_mark_known(x, names, added, env)
     x isa Expr && x.head ∉ (:->,:generator,:quote) || return x
     x.head === :for && return Expr(:for,x.args[1],_kr_mark_known(x.args[2],names,added,env))
     if x.head === :(=) && first(x.args) isa Symbol
         name, rhs = x.args
-        name in names || return x
-        known = rhs isa Bool ? name in added :
-            !(rhs isa Union{Number,QuoteNode}) && rhs !== :nothing && !_is_not_built(_kr_static(rhs,env))
-        return known ? Expr(:kr_static,name,x) : x
+        return rhs isa Bool && name in names && name in added ? Expr(:kr_static,name,x) : x
     end
     Expr(x.head,(_kr_mark_known(a,names,added,env) for a in x.args)...)
 end
@@ -1767,8 +1778,8 @@ function _kr_routine(def, line, caller; free=false, methods=Set{Symbol}(), pure=
     unpacked = Set{Symbol}()
     foreach(x -> _written_records!(unpacked,x,free ? [pos[2:end];kw] : Symbol[]),Any[body;last.(assigned)])
     unpacked = Tuple(unpacked)
-    # A name with one assignment, which the build may know: a private name, or
-    # a field of the state that nothing else assigns.
+    # The names with one assignment. Of these a literal that the syntax pass
+    # named is marked (`_kr_mark_known`); `single` decides nothing by now.
     once = Set{Symbol}(n for (n,count) in _assignments!(Dict{Symbol,Int}(),body)
         if count == 1 && n ∉ pos && n ∉ kw && (free || n in added || n in single))
     built = _kr_mark_known(body,once,added,env)
@@ -1778,7 +1789,7 @@ function _kr_routine(def, line, caller; free=false, methods=Set{Symbol}(), pure=
         Expr(:->,Expr(:tuple,env,writes),Expr(:block,effects...)),
         # An argument left out with the default `nothing` is `nothing`, which the build knows.
         Expr(:tuple,Expr(:parameters,(Expr(:kw,n,Expr(:->,env,
-                isnothing(block) ? _kr_call(:_kernel_bind!,env,QuoteNode(n),nothing) : _kr_block(block,env,line,caller,false)))
+                isnothing(block) ? _kr_call(:_kernel_absent!,env,QuoteNode(n)) : _kr_block(block,env,line,caller,false)))
             for (n,block) in defaults)...)),QuoteNode(unpacked),QuoteNode(read_first))
 end
 

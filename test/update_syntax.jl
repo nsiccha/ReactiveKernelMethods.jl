@@ -909,15 +909,14 @@ end
         length(x) == 0 && return
         a += 10
     end
-    # A name whose one assignment is such a condition or a size is known too.
+    # A name that an update assigns is a value of the run, also where it is assigned from a size: the
+    # build takes no knowledge from an assignment, and the branch on the name has both arms.
     named!() = begin
         d = size(x, 1)
-        empty = length(x) == 0
-        dense = isnothing(part)
-        if d == 2 && !empty && dense
+        if d == 2
             a += d
         else
-            a += sum(part.values)
+            a += 10
         end
     end
     # `size(x, 1) > 0` is decided at build and `a > 0` when the method runs.
@@ -959,9 +958,13 @@ end
             a += y[2]
         end
     end
-    # A literal `true`, `false` or `nothing`, and an argument left out whose default is `nothing`.
+    # A literal `true` or `false` that a call gives is a value of the run in the update, which keeps
+    # the branch on it.
     add(v; whole) = begin
-        r = whole ? a + sum(v) : a + v[1]
+        r = a + v[1]
+        if whole
+            r += v[2]
+        end
         return r
     end
     literal!() = begin
@@ -970,6 +973,8 @@ end
     literal_other!() = begin
         a = add(x; whole=false)
     end
+    # An argument left out whose default is `nothing` is `nothing` in the update. A literal `nothing`
+    # as an argument is refused (`given_nothing!`): an update gives no name a value of the build.
     pick(v, extra=nothing) = begin
         r = isnothing(extra) ? sum(v) : sum(v) + sum(extra)
         return r
@@ -1021,6 +1026,9 @@ end
             a += centering
         end
     end
+    # An update gives no name `nothing`, as a name, as a field of a named tuple or under a condition
+    # that the build decides: `names!`, `record!`, and `in_loop!` and `forwarded!` where `prior` is
+    # `nothing`, are refused where the name would take it.
     names!() = begin
         frame = nothing
         total, extra = a + 1, nothing
@@ -1032,8 +1040,7 @@ end
         isnothing(extra) || (a += extra)
     end
     unit(k) = begin
-        dense = isnothing(prior)
-        r = (; mean=x[k], shift=dense ? nothing : prior.shift, scale=dense ? x[k] : nothing)
+        r = (; mean=x[k], shift=isnothing(prior) ? nothing : prior.shift, scale=isnothing(prior) ? x[k] : nothing)
         return r
     end
     record!() = begin
@@ -1071,8 +1078,7 @@ end
         end
     end
     read_nothing!() = begin
-        frame = nothing
-        a += frame
+        a += centering
     end
     field_of_nothing!() = begin
         a += prior.shift
@@ -1080,6 +1086,177 @@ end
     fixed_assigned!() = begin
         flag = bucket.structured
         flag = a > 0
+    end
+end
+
+# ---- a name that an update assigns is a value of the run -------------------
+# The build takes no knowledge from an assignment. In each text below a name is assigned from a size,
+# and is written again before the branch reads it, or its assignment does not run. While the build
+# knew such a name it built the first arm alone. The branch is the run's: the method has both arms,
+# and takes the one that Julia takes.
+@kernel counts_up(n) = begin
+    one_more!() = begin
+        n += 1
+    end
+end
+@kernel add_one!(t) = begin
+    t.n += 1
+end
+# Another state of the same build writes the name.
+@kernel sized_beside(a, xs) = begin
+    go!() = begin
+        n = length(xs)
+        one_more!()
+        if n == 3
+            a += 1
+        else
+            a += 10
+        end
+    end
+end
+# A state that this one holds was given the name, and writes it.
+@kernel sized_holding(a, xs, n) = begin
+    counter = counts_up(; n)
+    go!() = begin
+        n = length(xs)
+        one_more!(counter)
+        if n == 3
+            a += 1
+        else
+            a += 10
+        end
+    end
+end
+# A free update that is given the state whole writes it.
+@kernel sized_whole(a, xs, n) = begin
+    go!() = begin
+        n = length(xs)
+        add_one!(__self__)
+        if n == 3
+            a += 1
+        else
+            a += 10
+        end
+    end
+end
+# The assignment stands under a condition of the run, which is false at the example.
+@kernel sized_late(a, xs, n, fresh) = begin
+    go!() = begin
+        if fresh
+            n = length(xs)
+        end
+        if n == 3
+            a += 1
+        else
+            a += 10
+        end
+    end
+end
+# The update that is handed the name assigns its parameter.
+@kernel sized_stepped(a, xs) = begin
+    step!(k) = begin
+        k = k + 1
+        if k == 3
+            a += 1
+        else
+            a += 10
+        end
+    end
+    go!() = begin
+        m = length(xs)
+        step!(m)
+    end
+end
+# The name is written at the end of a round, and the next round reads it.
+@kernel sized_round(a, xs, n, rounds) = begin
+    go!() = begin
+        n = length(xs)
+        for _ in 1:rounds
+            if n == 3
+                a += 1
+            else
+                a += 10
+            end
+            add_one!(__self__)
+        end
+    end
+end
+
+# ---- what the build knows, no update writes --------------------------------
+# `constants` gives `fast`. Each update of `writers` down to `whole!` assigns it at another place where
+# a write finds its quantity, and each is refused there. `assigned!` built before: with the arm that
+# `constants` chooses, whatever the update had assigned.
+@kernel unset!(t, v) = begin
+    t.fast = v > 100
+end
+# A free update that assigns its own parameter has a quantity of its own for it, which starts as what
+# the call gave. The name of `constants` stays what `constants` gives, and the branch is the run's.
+@kernel lift!(t, flag) = begin
+    flag = t.a > 100
+    if flag
+        t.a += 1
+    else
+        t.a += 10
+    end
+end
+@kernel writers(a, x, n) = begin
+    plus_one() = begin
+        r = a + 1
+        return r
+    end
+    assigned!() = begin
+        fast = a > 100
+        if fast
+            a += 1
+        else
+            a += 10
+        end
+    end
+    both() = begin
+        big = a > 100
+        r = a + 1
+        return big, r
+    end
+    result!() = begin
+        fast = plus_one()
+    end
+    results!() = begin
+        fast, a = both()
+    end
+    index!() = begin
+        for fast in 1:n
+            a += 1
+        end
+    end
+    copied!() = begin
+        copy!(fast, x)
+    end
+    # A parameter of an update of the state is the name that the call gave.
+    set!(flag) = begin
+        flag = a > 100
+    end
+    handed!() = begin
+        set!(fast)
+    end
+    whole!() = begin
+        unset!(__self__, a)
+    end
+    own!() = begin
+        lift!(__self__, fast)
+    end
+    # An update gives no name `nothing`. While it did, `find!` wrote the quantity, and the build still
+    # took `found` for `nothing` at the branch.
+    find!() = begin
+        found = x
+    end
+    found_later!() = begin
+        found = nothing
+        find!()
+        if isnothing(found)
+            a += 1
+        else
+            a += 10
+        end
     end
 end
 
@@ -1300,6 +1477,12 @@ along(x, f; shift=0.0) = x + shift
     end
 end
 # What the build fixed, where a value of the run is asked for, and the other way round.
+@kernel recenter!(t, v) = begin
+    t.centering = v
+end
+@kernel recount!(t) = begin
+    t.bucket.rounds = t.n
+end
 @kernel fixed_parts(a, x, bucket, family, values, prior, n) = begin
     centering = isnothing(prior) ? nothing : prior.shift
     count_as_condition!() = begin
@@ -1311,13 +1494,15 @@ end
     fixed_field!() = begin
         bucket.rounds = n
     end
-    own_first_value!() = begin
-        frame = nothing
+    # A parameter that the call leaves out and whose default is `nothing`.
+    own_first!(frame=nothing) = begin
         frame = frame + a
     end
+    own_first_value!() = begin
+        own_first!()
+    end
     field_of_local_nothing!() = begin
-        frame = nothing
-        a += frame.shift
+        a += centering.shift
     end
     field_of_fixed!() = begin
         a += bucket.rounds.count
@@ -1330,33 +1515,33 @@ end
         frame = (; shift=x[1])
         frame.shift = bucket.rounds
     end
-    record_under_condition!() = begin
-        frame = nothing
+    record_later!(frame=nothing) = begin
         if a > 0
             frame = (; shift=x[1])
         end
+    end
+    record_under_condition!() = begin
+        record_later!()
     end
     table!() = begin
         if bucket.structured
             a += sum(bucket.loading)
         end
     end
-end
-@kernel refixed(a, x) = begin
-    unit(k) = begin
-        r = (; mean=x[k], shift=nothing, scale=x[k])
-        return r
+    # A table of `constants` written anew with another value in a field that `constants` fixes, and a
+    # name that an equation of the state fixed, as the target of `copy!`.
+    table_field_anew!() = begin
+        bucket = (; bucket..., rounds=n)
     end
-    other_fixed!() = begin
-        u = unit(1)
-        v = (; mean=a, shift=a, scale=a)
-        u, v = v, u
-        a += u.mean
+    copy_to_nothing!() = begin
+        copy!(centering, x)
     end
-    nested!() = begin
-        whole = (; inner=(; shift=nothing, mean=a))
-        whole.inner = (; shift=a, mean=a)
-        a += whole.inner.mean
+    # The state handed whole to a free update that assigns a field which the build fixed.
+    whole_state!() = begin
+        recenter!(__self__, a)
+    end
+    whole_table!() = begin
+        recount!(__self__)
     end
 end
 # A size that no array of an entry gives: it follows from the number `n`.
@@ -1544,11 +1729,7 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         "build_type_number" => (build(:type!), (1.5,), 0),
         "build_type_array" => (build(:type!, (; chosen..., mean=[1.0, 2.0])), (4.0,), 0),
         "build_size" => (build(:size!), (12.0,), 0),
-        "build_named" => (build(:named!), (3.0,), 0),
-        "build_literal" => (build(:literal!), (4.0,), 0),
-        "build_literal_other" => (build(:literal_other!), (2.0,), 0),
         "build_default_nothing" => (build(:default!), (3.0,), 0),
-        "build_given_nothing" => (build(:given_nothing!), (3.0,), 0),
         "build_given_value" => (build(:given_value!), (6.0,), 0),
         "build_table" => (part(:table!), (4.0,), 0),
         "build_table_value" => (part(:table_value!), (1.5,), 0),
@@ -1556,16 +1737,41 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         "build_field_name" => (part(:field_name!), (5.0,), 0),
         "build_equation_nothing" => (part(:equation!), (2.0,), 0),
         "build_equation_value" => (part(:equation!, with), (5.0,), 0),
-        "build_names_nothing" => (part(:names!), (2.0,), 0),
-        "build_names_value" => (part(:names!, with), (10.0,), 0),
-        "build_record_nothing" => (part(:record!), (5.0,), 0),
-        "build_record_value" => (part(:record!, with), (7.0,), 0),
-        "build_in_loop_nothing" => (part(:in_loop!), (4.0,), 0),
         "build_in_loop_value" => (part(:in_loop!, with), (9.0,), 0),
-        "build_forwarded_nothing" => (part(:forwarded!), (3.0,), 0),
         "build_forwarded_value" => (part(:forwarded!, with), (7.0,), 0),
     ]
     @test all(branches(s.method.body) == 0 for (_, (s, _, _)) in decided)
+    # The build takes no knowledge from an assignment, nor from a literal `true` or `false` that a call
+    # gives: the branch on such a name is left for the run. Each of the `assigned_` texts was built with
+    # its first arm alone while the build knew the name. The run takes the arm that Julia takes.
+    three = (; a=0.0, xs=[1.0, 2.0, 3.0], n=0)
+    writer(update) = compile_state_transition(S.writers, update, (; a=1.0, x=[1.0, 2.0], n=2); outputs=(:a,), constants=(; fast=true))
+    by_name, by_own = build(:named!), writer(:own!)
+    beside = below((S.counts_up, S.sized_beside), :go!, three, (:a,))
+    holding, through = owned(S.sized_holding, :go!, three, (:a,)), owned(S.sized_whole, :go!, three, (:a,))
+    late = owned(S.sized_late, :go!, (; three..., fresh=false), (:a,))
+    stepped = owned(S.sized_stepped, :go!, (; a=0.0, xs=[1.0, 2.0, 3.0]), (:a,))
+    left = [
+        "build_named" => (by_name, (3.0,), 0),
+        "build_literal" => (build(:literal!), (4.0,), 0),
+        "build_literal_other" => (build(:literal_other!), (2.0,), 0),
+        "assigned_by_another_state" => (beside, (10.0,), 0),
+        "assigned_by_a_held_state" => (holding, (10.0,), 0),
+        "assigned_through_the_state" => (through, (10.0,), 0),
+        "assigned_under_a_condition" => (late, (10.0,), 0),
+        "assigned_parameter" => (stepped, (10.0,), 0),
+        # Three rounds: the first reads 3, the next two read 4 and 5.
+        "assigned_in_a_round" => (owned(S.sized_round, :go!, (; three..., rounds=3), (:a,)), (21.0,), 0),
+        # A free update that assigns its own parameter, which was handed a name of `constants`.
+        "own_parameter_given_a_constant" => (by_own, (11.0,), 0),
+    ]
+    # `sized_late` has two branches of the run, each of the others one.
+    @test all(branches(s.method.body) == (name == "assigned_under_a_condition" ? 2 : 1) for (name, (s, _, _)) in left)
+    # The other arm, of the same method.
+    @test only(values(run!(by_name; x=[1.0, 2.0, 3.0]))) == 11.0
+    @test all(only(values(run!(s; xs=[1.0, 2.0]))) == 1.0 for s in (beside, holding, through, stepped))
+    @test only(values(run!(late; fresh=true))) == 1.0
+    @test only(values(run!(by_own; a=200.0))) == 201.0
     # One of the two parts of `size(x, 1) > 0 && a > 0` is left for the run, and
     # `length(x) == 0 && a > 100` is false whatever `a` is.
     mixed = build(:mixed!)
@@ -1577,7 +1783,8 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     sliced, written, computed = build(:sliced!), build(:written!), build(:computed!, (; chosen..., mean=[2.0, 3.0]))
     field = part(:field_size!)
     @test holds(sized) == ["size(x, 1) > 0", "length(x) != 0"]
-    @test holds(build(:named!)) == ["length(x) != 0", "isnothing(part)", "size(x, 1) == 2"]
+    # A size that is only assigned to a name decided nothing, so nothing of it is tested at entry.
+    @test isempty(holds(by_name))
     @test holds(longer) == ["length(x) < length(mean)"]
     @test holds(sliced) == ["size(x, 1) > 1"]
     # The state's equation `centering = isnothing(prior) ? ...` is decided for each of its methods.
@@ -1642,6 +1849,7 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     flagged = (; flags=[true, true, false], v=[1.0, -1.0, 2.0], n=3)
     cases = [
         decided...,
+        left...,
         # A loop over three ranges, one whose second range counts up to the index
         # of the first, and one inside a loop that `break` leaves.
         "nest_three_ranges" => (owned(S.nests, :three_ranges!, nested, (:a,)), (26.0,), 0),
@@ -1955,12 +2163,28 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         end
     end))
     # What the build decides: the refusals, each with the form to use instead.
-    @test_throws r"`frame` takes a value of the run under a condition or in a loop that the run decides.*give the two cases two names" part(:late!)
-    @test_throws r"`frame` takes nothing under a condition or in a loop that the run decides" part(:changed!)
+    # An update gives no name a value that is fixed when the method is built: `nothing`, or a value of
+    # `constants` taken from another name. Each text is refused where the name would take it. The name is
+    # the author's, or the one that the syntax pass gives an argument or a field (left out of the words here).
+    not_taken(value) = "takes $value in an update, as a name, as an argument of a call or as a field of a named tuple, and " *
+        "$value is fixed when the method is built: that is not taken yet. A name holds such a value where an equation of " *
+        "the state gives it, or as a parameter with the default `nothing` that the call leaves out. Leave the argument or " *
+        "the field out, or ask where the value is read what decided it"
+    @test_throws "`frame` " * not_taken("nothing") part(:names!)
+    @test_throws "`frame` " * not_taken("nothing") part(:late!)
+    @test_throws "`frame` " * not_taken("nothing") part(:changed!)
+    @test_throws "`part` " * not_taken("nothing") part(:in_loop!)
+    @test_throws "`own` " * not_taken("nothing") part(:forwarded!)
+    @test_throws "`flag` " * not_taken("true") part(:fixed_assigned!)
+    @test_throws not_taken("nothing") part(:record!)
+    @test_throws not_taken("nothing") build(:given_nothing!)
+    @test_throws "`found` " * not_taken("nothing") compile_state_transition(
+        S.writers, :found_later!, (; a=1.0, x=[1.0, 2.0], n=2); outputs=(:a,))
     @test_throws r"a part that is `nothing` here is read as a value; read it under `if !isnothing" part(:read_nothing!)
     @test_throws r"`\.shift` is read of `prior`, which is `nothing` here; read it under `if !isnothing\(prior\)`" part(:field_of_nothing!)
-    @test_throws r"`flag` is true, fixed when the method is built, and takes a value of the run here; give the value of the run another name" part(:fixed_assigned!)
-    @test_throws r"only a name takes `nothing`; write a record with a field that is not there anew" macroexpand(S, :(@kernel holder(r) = begin
+    @test_throws "`r.weight = nothing`: an update gives no field `nothing`, and no name: that is not taken yet. A part that is " *
+        "not there is an input that is `nothing`, a name that an equation of the state gives `nothing`, or a parameter with " *
+        "the default `nothing` that the call leaves out" macroexpand(S, :(@kernel holder(r) = begin
         drop!() = begin
             r.weight = nothing
         end
@@ -2201,11 +2425,27 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         @test_throws "`frame` takes a record with other fields under a condition or in a loop that the run decides, and whether " *
             "`frame` is nothing is decided when the method is built; assign it before the condition or the loop, or give " *
             "the two cases two names" fixes(:record_under_condition!)
-        swaps(update) = owned(S.refixed, update, (; a=1.0, x=[1.0, 2.0]), (:a,))
-        @test_throws "`u` holds a record with fields fixed when the method is built, and takes one here that fixes others; " *
-            "give that record another name" swaps(:other_fixed!)
+        @test_throws "`bucket` holds a record with fields fixed when the method is built, and takes one here that fixes others; " *
+            "give that record another name" fixes(:table_field_anew!)
         @test_throws "a record with nothing, fixed when the method is built, cannot take a value of the run in the same field: " *
-            "what a field is when the method is built does not change while it runs" swaps(:nested!)
+            "what a field is when the method is built does not change while it runs" fixes(:copy_to_nothing!)
+        # The state handed whole to a free update: a name that an equation of the state fixed, and a field
+        # of a table of `constants`.
+        @test_throws "`centering` is nothing, fixed when the method is built, and takes a value of the run here; " *
+            "give the value of the run another name" fixes(:whole_state!)
+        @test_throws "a name or a field that is fixed when the method is built stands where a quantity of the run is written; " *
+            "give the value of the run another name" fixes(:whole_table!)
+        # A name of `constants` takes no value of the run, at any place where a write finds its quantity:
+        # a plain assignment, the result of a call, one of two results, the index of a loop, `copy!`, a
+        # field of the state handed whole, and a parameter of an update of the state that was handed the
+        # name. The first built before, with the arm that `constants` chooses.
+        writes(update) = compile_state_transition(S.writers, update, (; a=1.0, x=[1.0, 2.0], n=2); outputs=(:a,), constants=(; fast=true))
+        no_write(name, held) = "`$name` takes a value of the run here, and `constants` gives $held as true, fixed when the method " *
+            "is built: the build decides by that value, so no update assigns the name. Give the value of the run another name"
+        for update in (:assigned!, :result!, :results!, :index!, :copied!, :whole!)
+            @test_throws no_write("fast", "it") writes(update)
+        end
+        @test_throws no_write("flag", "`fast`, which it stands for here,") writes(:handed!)
         # The table of `constants`: a list where the input has a value, and fields of an input that is no named tuple.
         listed = (; without..., bucket=(; without.bucket..., parts=((; flag=true, v=1.0), (; flag=false, v=2.0))))
         @test_throws "`constants` gives bucket.parts as a list, and bucket.parts is an input too; a list of parts with fields " *
