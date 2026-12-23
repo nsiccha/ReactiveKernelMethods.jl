@@ -624,16 +624,23 @@ longer compiles the builders.
   209 MB. The workload without the segment and the warm-up method took 257
   CPU seconds and 140 MB, and left the first segment at 14.6 s and the
   warm-up method with its text at 116 s.
-- **Where it runs.** The package's preference `precompile_workload` decides:
-  `true` runs the workload, `false` runs none. Where no environment sets it, an
+- **Where it runs.** The package's preference `nuts_workload` decides: `true`
+  runs the workload, `false` leaves it out. Where no environment sets it, an
   installed package runs it and a git checkout does not, so that editing the
   source does not cost the long build after every change. `Pkg.develop` of the
   package counts as a checkout. The root, test and documentation projects of
-  the repository set the preference to `false`. Julia keeps one image for each
+  the repository set `nuts_workload = false`. Julia keeps one image for each
   value. `test/precompile_consumer/runtests.jl` builds the image with the
   workload on and checks the rule, and is the only test that does. A first use
-  timed in a checkout is not a user's: time it with the preference `true`. The
+  timed in a checkout is not a user's: time it with `nuts_workload = true`. The
   README says the same under "Install" and "Development".
+- The small workload of 0.1.68, which holds the builder of a first compiled
+  driver, runs as before in every build, a checkout's included.
+  PrecompileTools' preference `precompile_workload` still switches every
+  workload of the package off when it is `false`; this package gives it no
+  other meaning.
+- Preferences is a new direct dependency, for reading `nuts_workload`. It was
+  an indirect one through PrecompileTools.
 - **A package that adds methods can undo part of it.** With JSON 1.14 loaded
   before the first text, that text took 14.7 s where the image alone needed
   1.9 s: JSON defines `foreach` for its own types, and Julia then drops the

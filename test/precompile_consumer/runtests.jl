@@ -3,7 +3,7 @@
 # This is the one check that builds the package image with the NUTS precompile
 # workload on. A git checkout builds without it (`src/precompile.jl`), and so does
 # every other test. The processes below that need the workload start with a load
-# path whose first environment sets the package's preference `precompile_workload`
+# path whose first environment sets the package's preference `nuts_workload`
 # to `true`: Julia reads a package's preferences from every environment on the load
 # path that names the package, the first one first, and keeps one image per value.
 # A source state whose image with the workload is not in the depot is built here,
@@ -26,7 +26,7 @@ function preference_environment(dir, value::Bool)
         ReactiveKernelMethods = "$(RKM_ID.uuid)"
 
         [preferences.ReactiveKernelMethods]
-        precompile_workload = $value
+        nuts_workload = $value
         """)
     dir
 end
@@ -36,9 +36,10 @@ const IMAGE_SAYS = raw"""
 import ReactiveKernelMethods as RKM
 println("WORKLOAD\t", RKM._NUTS_WORKLOAD[])
 println("CHECKOUT\t", ispath(joinpath(pkgdir(RKM), ".git")))
-println("PREFERENCE\t", get(Base.get_preferences(Base.PkgId(RKM).uuid), "precompile_workload", "unset"))
+println("PREFERENCE\t", something(RKM._nuts_preference(), "unset"))
 println("RULE\t", join((RKM._precompile_nuts(nothing, true), RKM._precompile_nuts(nothing, false),
     RKM._precompile_nuts(true, true), RKM._precompile_nuts(false, false)), ' '))
+println("NOT_A_BOOL\t", try RKM._precompile_nuts("true", false) catch e; e isa ArgumentError ? "refused" : "other error" end)
 """
 
 # A first NUTS: its method, program, driver and JAX text.
@@ -82,8 +83,10 @@ mktempdir() do dir
             with = fresh_process(on, dir, "with"; nuts=true)
             @test with.said["PREFERENCE"] == "true"
             @test with.said["WORKLOAD"] == "true"
-            # Unset: a checkout builds without, an installed package with; a set preference decides.
+            # Unset: a checkout builds without, an installed package with; a set preference
+            # decides, and a value that is neither `true` nor `false` stops the build.
             @test with.said["RULE"] == "false true true false"
+            @test with.said["NOT_A_BOOL"] == "refused"
             # The image with the workload holds the builders: a first method, program,
             # driver and JAX text compiled 18 functions of this package on the day this
             # was written, and 1022 with the image of a checkout.
