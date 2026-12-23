@@ -29,9 +29,9 @@ assert not bool(final[1][4])
 
 s = load("synchronized", root / "test/generated/synchronized.py")
 states = jax.vmap(lambda x: s.initialize(x=x, y=x*2, ready=True,
-    summary=jnp.array([1., 1., 0., 0., 0., 1.]),
+    summary=jnp.array([1., 1., 0., 0., 0., 1., 0., jnp.nan, jnp.nan]),
     verdict=jnp.array([0., jnp.nan, jnp.nan, jnp.nan])))(jnp.array([1., 2.]))
-carry = jax.jit(s.begin_quorum)(states, 2, jnp.array([10., 0.1, 25.]))
+carry = jax.jit(s.begin_quorum)(states, 2, jnp.array([10., 0.1, 25., 4., 10., 1.]))
 pending = jax.jit(s.round_quorum)(carry)
 assert np.all(np.asarray(pending.states[1][:, s.QUANTITIES.index("y")]))
 np.testing.assert_array_equal(pending.states[0][s.QUANTITIES.index("x")], [2., 3.])

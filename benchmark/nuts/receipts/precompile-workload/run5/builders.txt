@@ -1,0 +1,6 @@
+BUILD nuts_method least=0.0513 all=0.0681 0.0513 0.0983 0.1019 0.0868
+BUILD nuts_program least=0.0552 all=0.0949 0.0828 0.0552 0.0677 0.0797 bytes=13099 hash=6bf4aaa905492bdb
+BUILD nuts_jax_text least=0.0187 all=0.0302 0.0187 0.0377 0.031 0.02 bytes=39225 hash=c5180d379fcf9d53
+BUILD warmup_method least=0.1004 all=0.1212 0.117 0.1127 0.1054 0.1004
+BUILD warmup_jax_text least=0.2799 all=0.3788 0.3949 0.3535 0.3741 0.2799 bytes=272811 hash=4f02d13bd882503e
+LOAD 10.51 8.39 7.53

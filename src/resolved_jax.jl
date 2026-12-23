@@ -221,7 +221,7 @@ function _jax_inline_call(e, out, indent, scope, recipe, args)
     words = Dict(zip(recipe.inputs, args))
     for input in recipe.inputs
         input in recipe.arrays || continue
-        value = words[input]
+        value = words[input]::String
         words[input] = get!(scope.arrays, value) do
             name = _jax_label!(e, value * "_array")
             println(out, indent, name, " = jnp.asarray(", value, ")")
@@ -382,7 +382,10 @@ end
 function _jax_program_writes(program::ResolvedMethod, graph)
     writes = Dict{Symbol, Vector{Any}}()
     _each_instruction(program.body) do x
-        foreach(((name, how),) -> push!(get!(Vector{Any}, writes, name), how), _jax_written(graph, x))
+        # A loop, where `foreach` would depend on its methods for a value of unknown type.
+        for (name, how) in _jax_written(graph, x)
+            push!(get!(Vector{Any}, writes, name), how)
+        end
     end
     writes
 end
@@ -709,7 +712,7 @@ end
 function _jax_site!(e, f::_JAXCallee, ports)
     get!(e.sites, (f.prepare, ports)) do
         key = _jax_label!(e, "_prepared" * f.name[length("_kernel")+1:end])
-        push!(e.prepared, _JAXPrepared(key, f.prepare, [String(p) => q for (p, q) in ports]))
+        push!(e.prepared, _JAXPrepared(key, f.prepare, Pair{String,Symbol}[String(p) => q for (p, q) in ports]))
         key
     end
 end
@@ -993,14 +996,15 @@ function _jax_same_producer(e, a, b)
     Tuple(ta[p] for p in a.have) == Tuple(tb[p] for p in b.have) || return false
     cache = get!(() -> Dict{Any, Any}(), e.fused, a)
     get!(cache, (:same_producer, b)) do
-        specs = map(enumerate((a, b))) do (i, k)
+        specs = Any[]
+        for (i, k) in enumerate((a, b))
             want = k.want isa Symbol ? k.want : only(k.want)
             names = Dict(p => Symbol("_join_input_", j) for (j, p) in enumerate(k.have))
             names[want] = Symbol("_join_output_", i)
             for p in k.spec.port_order
                 get!(names, p, Symbol("_join_private_", i, "_", p))
             end
-            ReactiveKernels.rename(k.spec, (p => n for (p, n) in names if p !== n)...)
+            push!(specs, ReactiveKernels.rename(k.spec, (p => n for (p, n) in names if p !== n)...))
         end
         try
             joined = ReactiveKernels.compose(specs...)

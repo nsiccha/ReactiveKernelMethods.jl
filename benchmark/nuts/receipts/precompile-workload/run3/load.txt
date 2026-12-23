@@ -1,0 +1,10 @@
+LOAD off 1.742
+LOAD on 2.567
+LOAD off 1.689
+LOAD on 2.399
+LOAD off 1.768
+LOAD on 2.637
+LOAD off 1.694
+LOAD on 2.622
+LOAD off 1.958
+LOAD on 2.531

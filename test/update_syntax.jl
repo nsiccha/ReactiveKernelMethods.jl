@@ -1267,8 +1267,9 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     @test_throws r"built for size\(x\) == \(2,\): a size of x, which the method computes, decided a branch" run!(written; x=[1.0, 2.0, 3.0])
     @test_throws r"built for size\(mean\) == \(2,\)" run!(computed; x=[1.0, 2.0], mean=[2.0, 3.0, 4.0])
     @test_throws r"built for size\(bucket.loading, 1\) > 1" run!(field; bucket=(; loading=[1.0], weight=0.5))
-    # The route to one kernel gets its test with the converter; until then it refuses such a method.
-    @test_throws r"decided a branch when it was built by what it was given \(size\(x, 1\) > 0\), and the route to one kernel does not test that at entry yet" resolved_kernel(sized)
+    # The route to one kernel tests the same ahead of its first step: the form of
+    # the method has a check for each comparison of sizes, and its inputs have
+    # the types of the example. Its cases are in resolved_front_end.jl.
     refused = [
         ("build_size", merge(sized.inputs, (; x=Float64[])), "built for size(x, 1) > 0"),
         ("build_longer", merge(longer.inputs, (; mean=[4.0, 5.0])), "built for length(x) < length(mean)"),

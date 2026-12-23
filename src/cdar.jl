@@ -338,10 +338,29 @@ function _cdar_kernels(plan, T)
         log_scale = result[4]
         return location, log_scale
     end
-    # The pairs' block score, as `_cdar_score_pairs` scores them: the pairs
+    # The pairs' own score, as `_cdar_score_pairs` scores them: the pairs
     # read the point with its marginal SD coordinates decoded.
+    f_blk = pairs.coupled ? _centering_block_gradient : _centering_cell_gradient
     score_spec = nothing
-    if pairs.coupled
+    if pairs.spectral
+        # HSGP pairs: a pair on its scale floor is scored in the non-centred frame.
+        score_spec = @kernel cdar_floor_score(acc, position, gradient, control, location, log_scale,
+                indices, candidates, new_group) = begin
+            scales = _cdar_scales(position, level, true)
+            decoded = scales[1]
+            pair_count = length(indices)
+            leaf = _centering_floor_leaf(decoded, position, gradient, control[1:pair_count],
+                location[1:pair_count], log_scale[1:pair_count], metadata, f_blk,
+                f_lin, f_unit, f_bnd, f_smp, f_mix, f_spec, f_fld)
+            leaf_position = leaf[1]
+            leaf_gradient = leaf[2]
+            leaf_location = leaf[3]
+            leaf_log_scale = leaf[4]
+            updated = _score_leaf(acc, leaf_position, leaf_gradient, control[1:pair_count], leaf_location,
+                leaf_log_scale, indices, candidates, new_group)
+            return updated
+        end
+    elseif pairs.coupled
         # `indices` here is the kernel's port: the pairs' coordinates, as a warm-up passes them.
         score_spec = @kernel cdar_score(acc, position, gradient, control, location, log_scale,
                 indices, candidates, new_group) = begin

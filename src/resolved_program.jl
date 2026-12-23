@@ -132,7 +132,9 @@ _region_guard(x::Union{ResolvedRepeat,ResolvedPeelRepeat}) = x.count
 _each_instruction(f, x::ResolvedSequence) = foreach(i -> _each_instruction(f, i), x.instructions)
 function _each_instruction(f, x::ResolvedInstruction)
     f(x)
-    foreach(((_, body),) -> _each_instruction(f, body), _regions(x))
+    # The regions are a tuple whose length depends on the instruction. Saying so keeps
+    # this function compiled when another package gives `foreach` a method for its own type.
+    foreach(((_, body),) -> _each_instruction(f, body), _regions(x)::Tuple)
 end
 
 """
@@ -172,6 +174,7 @@ keeps the ordinary kernel and publication semantics of [`run!`](@ref).
 function run_resolved(program::ResolvedMethod, args...)
     graph = _resolved_storage_graph(program)
     values = Vector{Any}(undef, length(graph.quantities))
+    isempty(program.cache_flags) || (values = _FlaggedValues(values))
     _store_resolved!(values, graph, program.inputs, args)
     _execute_resolved!(values, graph, program.body)
     _resolved_values(values, graph, program.outputs)
@@ -202,6 +205,25 @@ end
 
 function _execute_resolved!(values, graph, node::ResolvedPublish)
     snapshot = _resolved_values(values, graph, node.sources)
+    _store_resolved!(values, graph, node.destinations, snapshot)
+end
+
+# A program with cache flags copies a field whether or not it is current, and
+# the flag that travels with the copy says which. A field that was never
+# computed has no value here; its copy gets `_NeverComputed`, which no kernel
+# accepts. A program without flags copies only what is current, and stops at a
+# copy of a quantity without a value like at any other read of one.
+struct _NeverComputed end
+struct _FlaggedValues
+    values::Vector{Any}
+end
+Base.getindex(v::_FlaggedValues, i) = v.values[i]
+Base.setindex!(v::_FlaggedValues, value, i) = (v.values[i] = value)
+function _execute_resolved!(values::_FlaggedValues, graph, node::ResolvedPublish)
+    snapshot = map(node.sources) do name
+        i = graph.index[name]
+        isassigned(values.values, i) ? values.values[i] : _NeverComputed()
+    end
     _store_resolved!(values, graph, node.destinations, snapshot)
 end
 

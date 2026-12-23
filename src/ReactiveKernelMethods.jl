@@ -19,7 +19,8 @@ export Quantity, MethodGraph, MethodState, read!, assign!, isvalid,
        moment_update, moment_merge, candidate_losses, select_controls
 export Materialize, Assign, Transition, Sequence, Repeat, While, Choose, MethodSpec,
        Publish, SetValue, run!, jax_source, jax_kernels, centering_primitives,
-       QuorumMethod, QuorumState, quorum_state, advance!, advance_streaming!, CENTERING_PHASES, CENTERING_STATUSES
+       QuorumMethod, QuorumState, quorum_state, advance!, advance_streaming!, CENTERING_PHASES, CENTERING_STATUSES,
+       CHAIN_SCORE_DEFAULTS, CHAIN_VERDICT_DEFAULTS
 export centering_kernels, brm_centering_kernels
 export fixed_dense_method, fixed_dense_prototype, fixed_dense_state
 export run_reader
@@ -29,8 +30,8 @@ export prepare_julia, transition!, julia_expr, bind_julia_oracle
 export compile_state_transition
 export replica_exchange_pair, write_replica_exchange
 export resolve_method, run_resolved, resolved_inputs, resolved_kernel_sites
-export method_text, program_text, check_program, ProgramCheckError
-export resolved_kernel, cpp_source, cpp_header
+export method_text, program_text, check_program, program_notes, ProgramCheckError
+export resolved_procedure, resolved_kernel, cpp_source, cpp_header
 export nuts_transition_kernel, nuts_segment_kernel, nuts_step_size_search_kernel
 export reactive_nuts_method, reactive_nuts_state, reactive_nuts_prototypes,
        nuts_inputs, nuts_outputs, nuts_randomness, jax_nuts_source, nuts_cpp_source, nuts_cpp_header
@@ -50,6 +51,7 @@ export warmuphmc_method, warmuphmc_prototype, warmuphmc_state, warmuphmc_state_s
        WARMUPHMC_PHASES, WARMUPHMC_DEFAULTS
 export effective_sample_size, split_rhat, coordinate_ess_rhat, worst_ess_rhat, psis_log_weights,
        kish_effective_size
+export ess_rhat_method
 
 include("emitter_fallbacks.jl")
 include("bindings.jl")
@@ -79,7 +81,7 @@ include("julia.jl")
 include("forward_copies.jl")
 include("resolve_method.jl")
 include("resolved_entry.jl")
-include("resolved_sharing.jl")
+include("resolved_procedure.jl")
 include("resolved_kernel.jl")
 include("quorum.jl")
 include("jax.jl")
@@ -108,6 +110,7 @@ include("minibatch_svi.jl")
 include("field_kernels.jl")
 include("sampler_transition.jl")
 include("kernel_transition.jl")
+include("diagnostics_method.jl")
 include("random_draws.jl")
 include("metropolis.jl")
 include("hamiltonian.jl")

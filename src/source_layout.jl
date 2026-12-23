@@ -46,9 +46,12 @@ function _layout_known(@nospecialize(x))
     true
 end
 
+# The element type is asked of the type. Packages define `eltype` for values of
+# their own types, and a call of `eltype` on a value of unknown type is dropped
+# from the package image when such a package loads (`test/image_invalidation.jl`).
 function _same_layout(@nospecialize(a), @nospecialize(b))
     if a isa AbstractArray && b isa AbstractArray
-        return eltype(a) === eltype(b) && axes(a) == axes(b)
+        return eltype(typeof(a)) === eltype(typeof(b)) && axes(a) == axes(b)
     elseif a isa LinearAlgebra.Cholesky && b isa LinearAlgebra.Cholesky
         return typeof(a) === typeof(b) && axes(a.factors) == axes(b.factors) && a.uplo == b.uplo
     elseif (a isa Tuple && b isa Tuple) || (a isa NamedTuple && b isa NamedTuple)
@@ -178,12 +181,12 @@ end
 
 function _array_example(T, ax, args)
     for a in args
-        a isa AbstractArray && eltype(a) === T && axes(a) == ax && return a
+        a isa AbstractArray && eltype(typeof(a)) === T && axes(a) == ax && return a
     end
     similar(Array{T}, ax)
 end
 
-_layout_eltype(@nospecialize(x)) = x isa AbstractArray ? eltype(x) : typeof(x)
+_layout_eltype(@nospecialize(x)) = x isa AbstractArray ? eltype(typeof(x)) : typeof(x)
 
 function _product_example(@nospecialize(a), @nospecialize(b))
     a isa AbstractMatrix && b isa Union{AbstractMatrix,AbstractVector} || return _unknown_layout
@@ -339,7 +342,7 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
         if a isa Union{Tuple,NamedTuple} && length(idx) == 1 && only(idx) isa Int
             return getfield(a, only(idx)::Int)
         elseif a isa AbstractArray && (length(idx) == 1 || length(idx) == ndims(a))
-            T = eltype(a)
+            T = eltype(typeof(a))
             isbitstype(T) && T <: Number || return _unknown_layout
             # One index drops its axis, a vector of indices brings its own,
             # and a colon keeps the array's.

@@ -86,8 +86,11 @@ Base.@nospecializeinfer function _source_recipe(s, derived, @nospecialize(dest),
     if kernel isa PureKernel && isnothing(getfield(kernel,:types)) &&
             (!isnothing(s.layouts) || all(n -> haskey(s.types,n),_julia_names(deps)))
         have = getfield(kernel,:have)
+        # The same kernel with the types of its ports. It keeps the callee
+        # slot, so two such copies of one kernel are still the same kernel
+        # (`===`), which is how two lanes are found to compute one equation.
         kernel = PureKernel(getfield(kernel,:spec), getfield(kernel,:prepared), have, getfield(kernel,:want),
-            _source_ports(s, have, deps))
+            _source_ports(s, have, deps), getfield(kernel,:callee))
     end
     if kernel isa _IndexedStorage && !isnothing(s.layouts)
         _layout_rule!(s,outputs,deps) do args
@@ -220,7 +223,7 @@ function _src_globals!(used, x)
             op isa Symbol && push!(used, op)
         end
     end
-    foreach(a -> _src_globals!(used, a), x.args)
+    foreach(a -> _src_globals!(used, a), x.args::Vector{Any})
 end
 
 function _src_port!(used, expression, fallback, prefix)
@@ -274,15 +277,15 @@ function _src_math(ctx,dest,rhs,derived,line,caller)
     values = Meta.isexpr(rhs,:tuple) ? rhs.args : Any[rhs]
     used = Set{Symbol}()
     _src_globals!(used,rhs)
-    operands = [_src_operands(x,names,ports,used,caller) for x in values]
+    operands = Any[_src_operands(x,names,ports,used,caller) for x in values]
     dests = Meta.isexpr(dest,:tuple) && length(dest.args)==length(values) ? dest.args : (dest,)
-    wants = [_src_port!(used, get(dests,i,nothing), Symbol(:result_,i), "updated_") for i in eachindex(values)]
+    wants = Symbol[_src_port!(used, get(dests,i,nothing), Symbol(:result_,i), "updated_") for i in eachindex(values)]
     eqs = [Expr(:(=),v,x) for (v,x) in zip(wants,operands)]
     spec = Expr(:macrocall, GlobalRef(ReactiveKernels,Symbol("@kernel")),line,
         Expr(:(=), Expr(:call,gensym(:equation),ports...),Expr(:block,line,eqs...)))
     want = length(wants)==1 ? only(wants) : Tuple(wants)
     _src_call(:_source_math,ctx,derived,dest,spec,QuoteNode(Tuple(ports)),Expr(:tuple,names...),QuoteNode(want),
-        QuoteNode(Tuple(last(eq.args) for eq in eqs)), Expr(:macrocall,GlobalRef(Base,Symbol("@__MODULE__")),line))
+        QuoteNode(Tuple(Any[last(eq.args) for eq in eqs])), Expr(:macrocall,GlobalRef(Base,Symbol("@__MODULE__")),line))
 end
 
 # An index selecting a whole row/column has a storage lowering on both

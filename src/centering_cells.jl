@@ -116,7 +116,7 @@ function _centering_arrays(plan, ::Type{T}, extra=NamedTuple[]) where T
          has_stick ? _centering_add_simplex_stick : _centering_add_simplex_ilr)
     terms_fn = !has_terms ? _centering_noop_loc :
         (has_term_logscale ? _centering_add_terms_scaled : _centering_add_terms_plain)
-    (; data, coupled=has_conditioning,
+    (; data, coupled=has_conditioning, spectral=has_spectrum,
        f_lin = has_linear ? _centering_add_linear : _centering_noop_scale,
        f_unit = has_unit ? _centering_add_unit : _centering_noop_scale,
        f_bnd = has_bounded ? _centering_add_bounded : _centering_noop_scale,
@@ -311,6 +311,65 @@ end
     scored
 end
 
+# The gradient of a frame in which every block has one cell: each cell's own.
+@traceable _centering_cell_gradient(x, gradient, control, log_scale, m,
+    f_lin, f_unit, f_bnd, f_smp, f_mix, f_spec, f_fld) = gradient
+
+# One leaf as a frame with HSGP cells scores it. An HSGP cell's spectral log
+# scale is floored smoothly at -150 once it is at or below -110
+# (`_centering_spectral_logscale`). Near -150 the floored scale is practically
+# the same number at every point, so every candidate frame `s^t * z` is a fixed
+# multiple of every other: the candidates' losses tie up to rounding, and
+# rounding would pick the control. A control above 0 picked that way is a
+# funnel as soon as the length scale shortens. BayesianRegressionModels
+# therefore scores a cell at or below -110 in the non-centred frame, with scale
+# 1 and location 0, for every candidate, and this package follows it: each
+# candidate sees the innovation `z`, the gradient `h` with respect to it and no
+# change in log-Jacobian. (Between -110 and about -145 the floored scale still
+# follows the raw one; the rule starts at -110 in both packages.) A cell that
+# stays on the floor for a window then has equal losses bit for bit, and once
+# more than two trajectories have scored it the selection keeps the first
+# candidate, `c = 0`.
+#
+# In single precision `z = x / s^c` is infinite once `c * |log scale|` passes
+# 88.7 (c = 0.6 at -150, c = 0.9 at -110). Such a cell has no finite loss and
+# keeps its control. Its sampler coordinate `s^c * z` and the gradient there
+# leave the Float32 range at the same point, with any score.
+#
+# `z` and `h` are still computed with the floored scale and the cell's own
+# location, as the map computes them: the floor at -150 guards the map, and
+# scale 1 belongs to the score only. A cell above -110 keeps every number.
+# Basis weights and the levels of a grouped term follow the same rule; a level
+# is on the floor by its spectral scale, before its correlation with the
+# earlier levels.
+#
+# `x` is the point as the cells' map reads it, `position` and `gradient` the
+# leaf, and `f_blk` the gradient the frame's cells are scored with. The result
+# is the leaf `_score_leaf` takes: for a cell on the floor its coordinate holds
+# `z`, its gradient `h`, and its location and log scale are 0.
+@traceable function _centering_floor_leaf(x, position, gradient, control, location, log_scale, m, f_blk::FB,
+        f_lin::F1, f_unit::F2, f_bnd::F3, f_smp::F4, f_mix::F5, f_spec::F6, f_fld::F7) where {FB,F1,F2,F3,F4,F5,F6,F7}
+    scored = f_blk(x, gradient, control, log_scale, m, f_lin, f_unit, f_bnd, f_smp, f_mix, f_spec, f_fld)
+    leaf_position = copy(position)
+    leaf_gradient = copy(scored)
+    leaf_location = copy(location)
+    leaf_log_scale = copy(log_scale)
+    for p in eachindex(m.effect)
+        e = m.effect[p]
+        c = control[p]
+        # The cell's spectral log scale is 0 for a cell of another family.
+        floored = f_spec(zero(eltype(x)), x, m, p) <= -110
+        # z = (x_k - c_k * m_k) / s_k^c_k and h_k = s_k^c_k * (h_k / s_k^c_k).
+        # One value is stored per cell, so an emitted loop selects a number
+        # and not a vector.
+        leaf_position[e] = floored ? (position[e] - c * location[p]) * exp(-c * log_scale[p]) : position[e]
+        leaf_gradient[e] = floored ? scored[e] * exp(c * log_scale[p]) : scored[e]
+        leaf_location[p] = floored ? zero(eltype(x)) : location[p]
+        leaf_log_scale[p] = floored ? zero(eltype(x)) : log_scale[p]
+    end
+    leaf_position, leaf_gradient, leaf_location, leaf_log_scale
+end
+
 @traceable _centering_add_coefficient(location, x, m, p) =
     m.coefficient[p] > 0 ? location + x[m.coefficient[p]] : location
 
@@ -411,10 +470,21 @@ Returns `map(position, control) -> (model_position, log_jacobian)`,
 of a frame in which a block has more than one cell: it scores a cell's
 candidates with the gradient with respect to the cell's innovation, which the
 control of no other cell of the block enters. The control of a cell in another
-block still enters if that cell's location contains this one. It is `nothing` where every block has one cell,
+block still enters if that cell's location contains this one. It is `nothing` where every block has one cell and no cell is an HSGP weight,
 and the warm-up's own score is the right one. An adaptive warm-up takes the
 whole result, `warmuphmc_method(; centering=k)`. Kernels are invoked with
 `invoke_kernel`; their specs remain available for RK composition/emission.
+
+A frame with HSGP cells has a `score` too, also where every block has one
+cell: `score` is `nothing` only for a frame without HSGP cells. An HSGP cell
+whose spectral log scale is at or below -110, where the map floors it, is
+scored with scale 1 and location 0 for every candidate, as
+BayesianRegressionModels scores it. A cell that stays there has equal losses,
+and once more than two trajectories have scored it in a window the selection
+returns `c = 0`. The map and the geometry keep the floored scale. In single
+precision the rule needs `c * |log scale|` below 88.7: a cell at -150 with a
+control of 0.6 or more, or at -110 with 0.9 or more, has no finite loss and
+keeps its control.
 """
 function centering_kernels(plan; float_type::Type{T}=Float64) where {T<:AbstractFloat}
     isnothing(get(plan, :fixed, nothing)) || return _cdar_kernels(plan, T)
@@ -449,8 +519,24 @@ function centering_kernels(plan; float_type::Type{T}=Float64) where {T<:Abstract
         log_scale = transformed[4]
         return location, log_scale
     end
+    # The gradient the cells are scored with: a block's, or each cell's own.
+    f_blk = p.coupled ? _centering_block_gradient : _centering_cell_gradient
     score_spec = nothing
-    if p.coupled
+    if p.spectral
+        # HSGP cells: a cell on its scale floor is scored in the non-centred frame.
+        score_spec = @kernel cell_floor_score(acc, position, gradient, control, location, log_scale,
+                indices, candidates, new_group) = begin
+            leaf = _centering_floor_leaf(position, position, gradient, control, location, log_scale,
+                metadata, f_blk, f_lin, f_unit, f_bnd, f_smp, f_mix, f_spec, f_fld)
+            leaf_position = leaf[1]
+            leaf_gradient = leaf[2]
+            leaf_location = leaf[3]
+            leaf_log_scale = leaf[4]
+            updated = _score_leaf(acc, leaf_position, leaf_gradient, control, leaf_location,
+                leaf_log_scale, indices, candidates, new_group)
+            return updated
+        end
+    elseif p.coupled
         score_spec = @kernel cell_score(acc, position, gradient, control, location, log_scale,
                 indices, candidates, new_group) = begin
             scored = _centering_block_gradient(position, gradient, control, log_scale, metadata,
@@ -466,7 +552,7 @@ end
 
 # The kernels of one centring frame, as the quorum methods and exports take them.
 # `score_spec` is the frame's own leaf score, or `nothing` where every block
-# has one cell.
+# has one cell and no cell is an HSGP weight.
 function _centering_frame_kernels(::Type{T}, @nospecialize(map_spec), @nospecialize(inverse_spec),
         @nospecialize(geometry_spec), @nospecialize(score_spec)) where {T}
     V = Vector{T}
