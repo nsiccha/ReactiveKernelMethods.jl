@@ -365,12 +365,13 @@ end
 # `station_density_slope` is the density of a station (src/svi_station_terms.jl)
 # with its gradient also in the mapped values:
 # `_station_density_slope(station_density; active=(:point, :globals, :logits, :mapped))`.
+# It takes the inputs of the density by position, `sections` and `mapped` last.
 @kernel station_sweep_term!(sweeps; bucket, joint, visits, globals, point, station, logits) = begin
     focus = bucket.owners[station]
     sections = map(sweep -> sweep.section, sweeps)
     at_point = map(sweep -> field_values(sweep; focus, point), sweeps)
     mapped = map(at -> at.y, at_point)
-    value, slope = station_density_slope(globals, point, station, logits; sections, mapped)
+    value, slope = station_density_slope(globals, point, station, logits, sections, mapped)
     gradient = (; globals=slope.globals, point=slope.point, logits=slope.logits)
     for (sweep, at, y_gradient) in zip(sweeps, at_point, slope.mapped)
         if sweep.field.authored
