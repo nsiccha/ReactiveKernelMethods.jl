@@ -56,12 +56,32 @@ end
     result = oftype.(like, x)
 end
 
+# A kernel of one equation, `result = value`, over the given arguments. The
+# test at entry calls four of them (`_entry_callee`), each made where the first
+# method needs it: a method that decided no branch by a size makes none.
+_entry_kernel(arguments::Vector{Symbol}, @nospecialize(value)) = ReactiveKernels.KernelSpec(
+    Expr(:(=), Expr(:call, :at_entry, arguments...), Expr(:block, Expr(:(=), :result, value))); mod=@__MODULE__)
+# The comparisons a size is tested by (`_SIZE_OPPOSITES`, kernel_static.jl), and the name of the callee of each.
+const _ENTRY_COMPARISONS = Dict{Symbol,Symbol}(:(==) => :sizes_equal, :(!=) => :sizes_differ, :< => :size_below,
+    :(<=) => :size_at_most, :> => :size_above, :(>=) => :size_at_least)
+# The field `n` of a record (`:field`), the length of an array (`:length`), its
+# size along the axis `n` (`:size`), and the comparison `n` of two sizes (`:compared`).
+function _entry_callee(kind::Symbol, @nospecialize(n))
+    kind === :compared && return ReactiveKernels.KernelCallee(_entry_kernel(Symbol[:a, :b], Expr(:call, n, :a, :b));
+        have=(:a, :b), want=(:result,), name=_ENTRY_COMPARISONS[n::Symbol])
+    value, name = kind === :field ? (Expr(:., :x, QuoteNode(n)), :field_at_entry) :
+        kind === :length ? (Expr(:call, :length, :x), :length_at_entry) :
+        (Expr(:call, :size, :x, n), :size_at_entry)
+    ReactiveKernels.KernelCallee(_entry_kernel(Symbol[:x], value); have=(:x,), want=(:result,), name)
+end
+
 # The kernels of this package that the converter adds to a method, or meets in
 # every one: the read of field `i` (`:part`), the tuple of `n` values
-# (`:tuple`), and a number or the numbers of an array as those of another type
+# (`:tuple`), a number or the numbers of an array as those of another type
 # (`:number` and `:numbers`, one callee for each pair of types, because a
-# printer may want one signature for a callee). Each is one callee for the
-# whole session.
+# printer may want one signature for a callee), and the reads and comparisons
+# of the test at entry (`_entry_callee`, one callee for each type read). Each
+# is one callee for the whole session.
 const _OWN_CALLEES = Dict{Any,Procedures.Callee}()
 const _OWN_CALLEES_LOCK = ReentrantLock()
 function _own_callee(kind::Symbol, which...)
@@ -74,7 +94,9 @@ function _own_callee(kind::Symbol, which...)
                     have=ntuple(i -> Symbol(:x, i), n), want=(:result,), name=Symbol(:tuple_of_, n)) :
             kind === :number ? ReactiveKernels.KernelCallee(_number_like;
                     have=(:like, :x), want=(:result,), name=:number_like) :
-                ReactiveKernels.KernelCallee(_numbers_like; have=(:like, :x), want=(:result,), name=:numbers_like)
+            kind === :numbers ? ReactiveKernels.KernelCallee(_numbers_like;
+                    have=(:like, :x), want=(:result,), name=:numbers_like) :
+                _entry_callee(kind, n)
         end
     end
 end
@@ -516,6 +538,102 @@ _procedure_step!(out, b::_ProcedureBuilder, node::ResolvedWhile) = push!(out,
     Procedures.While(_procedure_steps(b, node.test), _procedure_name(b, node.condition),
         _procedure_steps(b, node.body); carried=_procedure_hint(b, node.carried)))
 
+# --- what holds at entry ------------------------------------------------------------
+
+# A branch that the build of a method decided by a size or by a type of its
+# example is right for what decides it the same way. The method keeps each
+# such test as it held (`MethodGraph.conditions`, state.jl), and its procedure
+# tests them ahead of its first instruction, as the interpreter, native Julia
+# and JAX do:
+#   - a type (`isnothing`, `isa`): an input of the procedure has the type of
+#     its example value, and the form takes no value of another type. So the
+#     test is made here, on the example values, and is no step;
+#   - a size: one step reads each size from its array, one compares, and a
+#     `Procedures.Check` fails with the message that the other routes give, as
+#     a `DimensionMismatch`. The numbers of the test are those the build kept:
+#     an integer of the comparison as it was written, and, where the size is
+#     that of an array the method computes, the sizes its example gave the
+#     arrays of the entries (`_EntryShape`). No size of `prototypes` goes into
+#     the procedure: they supply types here as everywhere.
+# A condition names an entry, and the conditions are those of everything the
+# method was built from. A program that does not take that entry as an input
+# cannot test it and is refused (`_entry_index`), also where this method reads
+# nothing that the branch decided.
+
+# The number of axes of an array type, and -1 for any other type. It is asked
+# of the type by a method of this package: a call of `ndims` on a value of
+# unknown type is one that another package's method drops from the package image.
+_array_rank(::Type{<:AbstractArray{<:Any,N}}) where {N} = N
+_array_rank(::Type) = -1
+
+# The value `a` of an entry under a name of the procedure, with the type of its
+# example: the entry, or a field of the record it holds, which a step reads.
+# `fits` says of that type whether such a value can decide the condition `c`
+# at all. One that cannot (no array, an array without the axis, a record
+# without the field) is refused as the condition is.
+function _procedure_entry_value!(out, b::_ProcedureBuilder, program::ResolvedMethod, c, a::_EntryPath, fits)
+    _entry_index(program, a.name)
+    value = _entry_value(a, n -> b.prototypes[n])
+    fits(typeof(value)) || throw(_entry_error(c)(_entry_message(c)))
+    name, held = b.names[a.name], b.prototypes[a.name]
+    for (f, place) in zip(a.fields, a.places)
+        field = _procedure_fresh!(b, Symbol(name, :_, replace(string(f), r"[^A-Za-z0-9_]" => "_")))
+        callee = f isa Symbol ? _own_callee(:field, f, typeof(held)) : _procedure_part!(b, place)
+        push!(out, Procedures.Call(field, callee, Symbol[name]))
+        name, held = field, getfield(held, f)
+    end
+    name, typeof(value)
+end
+# `length(array)` for the axis 0 and `size(array, axis)` for any other, under a new name.
+function _procedure_axis!(out, b::_ProcedureBuilder, array::Symbol, T::Type, axis::Int)
+    name = _procedure_fresh!(b, axis == 0 ? Symbol(array, :_length) : Symbol(array, :_size_, axis))
+    push!(out, Procedures.Call(name, axis == 0 ? _own_callee(:length, T) : _own_callee(:size, axis, T), Symbol[array]))
+    name
+end
+# A side of a comparison under a name of the procedure: an integer is a
+# literal, and a size is read from its array.
+function _procedure_size!(out, b::_ProcedureBuilder, program::ResolvedMethod, c, x::Int)
+    name = _procedure_fresh!(b, :size_at_entry)
+    push!(out, Procedures.Literal(name, x))
+    name
+end
+function _procedure_size!(out, b::_ProcedureBuilder, program::ResolvedMethod, c, s::_EntrySize)
+    array, T = _procedure_entry_value!(out, b, program, c, s.array, E -> _array_rank(E)::Int >= s.axis)
+    _procedure_axis!(out, b, array, T, s.axis)
+end
+function _procedure_check!(out, b::_ProcedureBuilder, c, op::Symbol, left::Symbol, right::Symbol)
+    holds = _procedure_fresh!(b, :holds_at_entry)
+    push!(out, Procedures.Call(holds, _own_callee(:compared, op), Symbol[left, right]))
+    push!(out, Procedures.Check(holds, Procedures.ErrorSite(:dimension, _entry_message(c))))
+end
+
+function _procedure_condition!(out, b::_ProcedureBuilder, program::ResolvedMethod, c::_EntryComparison)
+    left = _procedure_size!(out, b, program, c, c.left)
+    right = _procedure_size!(out, b, program, c, c.right)
+    _procedure_check!(out, b, c, c.op, left, right)
+end
+# The array has the size of the example: one comparison for each axis. The
+# number of its axes is in its type.
+function _procedure_condition!(out, b::_ProcedureBuilder, program::ResolvedMethod, c::_EntryShape)
+    rank = length(c.size)
+    array, T = _procedure_entry_value!(out, b, program, c, c.array, E -> _array_rank(E)::Int == rank)
+    for (axis, n) in enumerate(c.size)
+        _procedure_check!(out, b, c, :(==), _procedure_axis!(out, b, array, T, axis),
+            _procedure_size!(out, b, program, c, n))
+    end
+    out
+end
+function _procedure_condition!(out, b::_ProcedureBuilder, program::ResolvedMethod, c::Union{_EntryType,_EntryKind})
+    _entry_index(program, c.value.name)
+    _entry_holds(c, n -> b.prototypes[n]) || throw(_entry_error(c)(_entry_message(c)))
+    out
+end
+function _procedure_conditions(b::_ProcedureBuilder, program::ResolvedMethod)
+    out = Procedures.Step[]
+    foreach(c -> _procedure_condition!(out, b, program, c), program.graph.conditions)
+    out
+end
+
 # --- entries ------------------------------------------------------------------------
 
 function _resolved_selection(entry::Symbol, program::ResolvedMethod, outputs, output_names)
@@ -550,7 +668,8 @@ function _resolved_procedure(entry::Symbol, program::ResolvedMethod, prototypes:
         haskey(prototypes, n) || throw(ArgumentError("missing input prototype $n"))
         push!(inputs, names[n] => typeof(prototypes[n]))
     end
-    body = _procedure_steps(b, program.body)
+    head = _procedure_conditions(b, program)
+    body = prepend!(_procedure_steps(b, program.body), head)
     procedure = Procedures.Procedure(name; inputs, outputs=_procedure_name(b, outputs),
         output_names=_procedure_name(b, output_names), body, types=_procedure_types!(b, program, body))
     (; procedure, names)
@@ -615,6 +734,31 @@ type, they are converted first, as Julia does on a store: a number for an
 entry of a vector, and a row, a column or any other slice of numbers.
 ReactiveKernels refuses any other store of another type: into integer or
 Boolean entries, and where one of the two example values is not given.
+
+A branch that the build of the method decided by a size or by a type of its
+example (`size`, `length`, `isnothing`, `isa`) is tested ahead of the first
+step, as every other way of running the method tests it. For each comparison
+of sizes the procedure reads the sizes from the arrays it is given and has a
+`Procedures.Check`, which fails with a `DimensionMismatch` and the message
+"this method was built for ...". The numbers of such a test are those the
+build of the method kept: an integer of the comparison as it was written, and,
+where the size is that of an array the method computes, the sizes that the
+build's example gave the arrays of the entries. No size of `prototypes` goes
+into the procedure. As C++ with `runtime = :portable`, which is what this
+package emits, a failed check has no message: the function returns the status
+1, which it also returns for an `ArgumentError`.
+
+A type needs no step: an input has the type of its example value, and the form
+takes no value of another type. Given one when it runs, ReactiveKernels
+refuses it in its own words, which name the input and the two types, and not
+with "this method was built for ...". Example values whose types decide such a
+branch the other way are refused here, with an `ArgumentError` and that
+message.
+
+The conditions are those of everything the method was built from: of the
+equations of its state as of its own text. So the procedure can test an entry
+that this method does not read, and a program that does not take such an entry
+as an input is refused here, with an `ArgumentError` that names the entry.
 
 With `hints=true` the scheduler's lists of what each branch joins and each loop
 carries are passed with the steps, and ReactiveKernels refuses a list that

@@ -7,6 +7,7 @@ module UpdateSyntax
 using ReactiveKernelMethods: @kernel
 using ReactiveKernels: @traceable
 using LinearAlgebra
+import ReactiveKernels
 
 @kernel point(q, p, target) = begin
     logdensity, gradient = target(q)
@@ -90,6 +91,23 @@ end
             isodd(i) && continue
             a += i
         end
+    end
+    # Over several ranges `continue` goes to the next round of the last one, as in Julia.
+    skip_in_nest!() = begin
+        for i in 1:n, j in 1:3
+            go && iseven(i + j) || continue
+            a += i * j
+        end
+    end
+    # `small &= x` is `small = small & x`, and `|=` is the same with `|`.
+    every_and_some!() = begin
+        small = true
+        large = false
+        for i in 1:n
+            small &= i < 3
+            large |= i > 3
+        end
+        a += (small ? 1.0 : 0.0) + (large ? 2.0 : 0.0)
     end
     leave_loop!() = begin
         for i in 1:n
@@ -235,6 +253,34 @@ end
         ends_from!(a)
     end
 end
+# `x[rows]` with a vector of indices reads those entries, rows or columns.
+@kernel restricted(value, picked, tail) = begin
+    evaluate!(; x, A, rows) = begin
+        v = x[rows]
+        B = A[rows, rows]
+        value = dot(v, B * v)
+        picked = A[rows, :]
+        shifted = rows .+ 1
+        w = x[shifted]
+        tail = sum(w) + A[2, 1]
+    end
+end
+# `x[rows] = v` with a vector of indices writes those entries, rows or columns,
+# one after another: the last of two writes to one place stands.
+@kernel placed(point) = begin
+    place!(; entries, values, shift) = begin
+        point[entries] = values
+        point[entries] -= shift
+    end
+end
+@kernel grid(A) = begin
+    rows!(; picked, V) = begin
+        A[picked, :] = V
+    end
+    columns!(; picked, V) = begin
+        A[:, picked] = V
+    end
+end
 # `total` follows from `a`: both values below are those held before the line.
 @kernel dependent(a, c, d) = begin
     total = sum(a)
@@ -251,6 +297,210 @@ end
         n = a.n + 1
         d = x - a.mu
         a = (; n, mu=a.mu + d / n, var=a.var + (d * d - a.var) / n)
+    end
+end
+# One column of totals per bin. Each column of a batch goes to the bin it
+# names, in order, and several columns can name the same bin.
+@kernel binned(total, bin, value) = begin
+    add_columns!() = begin
+        for k in eachindex(bin)
+            total[:, bin[k]] += value[:, k]
+        end
+    end
+    reflect_columns!() = begin
+        for k in eachindex(bin)
+            total[:, bin[k]] = 2 .* value[:, k] .- total[:, bin[k]]
+        end
+    end
+end
+# A slice as an argument of a call and inside an expression, in a round that
+# skips a slot. Each is read where it stands: the column of `mean` in the
+# second line is the one held before that line replaces it, and a station
+# named by two slots is moved twice.
+@kernel stations(mean, total, station, mask, gradient, rate) = begin
+    visit!() = begin
+        for k in eachindex(station)
+            mask[k] || continue
+            i = station[k]
+            total[k] = dot(gradient[:, k], mean[:, i])
+            mean[:, i] = mean[:, i] .+ rate .* gradient[:, k]
+        end
+    end
+end
+# A function given in `bindings` can name its results: here `curve`, an
+# exponential with its slope. Each named result is one number of the update.
+ReactiveKernels.@kernel exponential(x, rate) = begin
+    value = exp(rate * x)
+    slope = rate * value
+end
+# The tangent of a curve at x, read at 1. The curve is a function the kernel is given.
+ReactiveKernels.@kernel tangent(x, rate, curve) = begin
+    r = curve(x, rate)
+    line = r.value + r.slope * (1 - x)
+end
+# Twice that tangent. The kernel hands the curve it is given on to `tangent`.
+ReactiveKernels.@kernel doubled_tangent(x, rate, curve) = begin
+    line = tangent(x, rate, curve)
+    doubled = 2 * line
+end
+@kernel traced(x, rate, y) = begin
+    by_field!() = begin
+        r = curve(x, rate)
+        y = r.value + 2 * r.slope
+    end
+    by_name!() = begin
+        (; value, slope) = curve(x, rate)
+        y = value + 2 * slope
+    end
+    in_expression!() = begin
+        y = curve(x, rate).value + 1
+    end
+    # `tangent` is given the function. Each call has the value of its statement.
+    passed_on!() = begin
+        y = tangent(x, rate, curve)
+    end
+    passed_on_twice!() = begin
+        y = tangent(x, rate, curve)
+        x += 0.5
+        y += tangent(x, rate, curve)
+    end
+    # `doubled_tangent` hands the function on to `tangent`.
+    handed_on!() = begin
+        y = doubled_tangent(x, rate, curve)
+    end
+    # An argument beside the function is any expression, as in a call without one.
+    unnamed_argument!() = begin
+        y = tangent(x + 0.5, rate, curve)
+    end
+    # The results of a function of `bindings` by position, in the order it names them.
+    by_position!() = begin
+        value, slope = curve(x, rate)
+        y = value + 2 * slope
+    end
+    # A record of results whose call computes an argument first.
+    shifted!() = begin
+        r = curve(x + 0.5, rate)
+        y = r.value + 2 * r.slope
+    end
+    # A kernel that is given the function and has two results: a record, read
+    # by field, by name and by position.
+    passed_by_field!() = begin
+        t = tangent_at(x, rate, curve)
+        y = t.line - t.height
+    end
+    passed_by_name!() = begin
+        (; line, height) = tangent_at(x, rate, curve)
+        y = line - height
+    end
+    passed_by_position!() = begin
+        line, height = tangent_at(x, rate, curve)
+        y = line - height
+    end
+    # `ahead` is no kernel of this module. It is given in `bindings`, as `curve` is.
+    bound_and_given!() = begin
+        r = ahead(x, rate, curve)
+        y = r.value + 2 * r.slope
+    end
+end
+# A kernel that the module defines and an update calls by name is the same
+# thing as that kernel given in `bindings`: its several results are a record,
+# read by field, by name or by position. `pair` returns the value and then the
+# slope, and `slope_first` the slope and then the value.
+ReactiveKernels.@kernel pair(x, rate) = begin
+    value = exp(rate * x)
+    slope = rate * value
+    return value, slope
+end
+ReactiveKernels.@kernel slope_first(x, rate) = begin
+    value = exp(rate * x)
+    slope = rate * value
+    return slope, value
+end
+# The tangent of a curve the kernel is given, with the height where it touches.
+ReactiveKernels.@kernel tangent_at(x, rate, curve) = begin
+    r = curve(x, rate)
+    height = r.value
+    line = height + r.slope * (1 - x)
+    return line, height
+end
+# Half the tangent. Given in `bindings` as `tangent`, it is found before the module's.
+ReactiveKernels.@kernel half_tangent(x, rate, curve) = begin
+    r = curve(x, rate)
+    line = (r.value + r.slope * (1 - x)) / 2
+end
+@kernel recorded(x, rate, y, at, rates) = begin
+    by_field!() = begin
+        r = pair(x, rate)
+        y = r.value + 2 * r.slope
+    end
+    by_name!() = begin
+        (; value, slope) = pair(x, rate)
+        y = value + 2 * slope
+    end
+    by_position!() = begin
+        value, slope = pair(x, rate)
+        y = value + 2 * slope
+    end
+    # By position the order is the kernel's, and by name it does not matter.
+    returned_by_position!() = begin
+        slope, value = slope_first(x, rate)
+        y = value + 2 * slope
+    end
+    returned_by_name!() = begin
+        (; value, slope) = slope_first(x, rate)
+        y = value + 2 * slope
+    end
+    # An argument is an expression, a path of an input record or a slice.
+    expression!() = begin
+        r = pair(x + 0.5, rate)
+        y = r.value + 2 * r.slope
+    end
+    path!() = begin
+        r = pair(at.x, at.rate)
+        y = r.value + 2 * r.slope
+    end
+    slice!() = begin
+        r = pair(x, rates[2])
+        y = r.value + 2 * r.slope
+    end
+    # The record takes the results of a second call.
+    twice!() = begin
+        r = pair(x, rate)
+        y = r.value
+        r = pair(x + 0.5, rate)
+        y += r.value
+    end
+end
+# `init` is Julia's keyword of a sum over a generator: what an empty range
+# gives, and the value the terms are added to.
+@kernel summed(total, A, v) = begin
+    weigh!() = begin
+        total = sum(v[k] * k for k in eachindex(v); init=0.5)
+    end
+    # Over two ranges, with a zero of the terms' type.
+    weigh_columns!() = begin
+        total = sum(A[a, k] * v[k] for a in axes(A, 1), k in eachindex(v); init=zero(eltype(v)))
+    end
+end
+@kernel given_to_julia(x, y) = begin
+    go!() = begin
+        y = exp(x, curve)
+    end
+end
+@kernel touched(x, rate, y) = begin
+    t = tangent(x, rate, curve)
+    r = curve(x, rate)
+    from_kernel!() = begin
+        y = t.line
+    end
+    from_equation!() = begin
+        y = r.value + r.slope * (1 - x)
+    end
+end
+@kernel handed_on(x, rate, y) = begin
+    t = doubled_tangent(x, rate, curve)
+    from_kernel!() = begin
+        y = t.doubled
     end
 end
 
@@ -515,6 +765,276 @@ end
     end
 end
 
+# ---- what the build decides -----------------------------------------------
+# A branch whose condition is known when the method is built has only its
+# chosen arm built. `part` is `nothing` here and `fast` is given in `constants`,
+# so the other arm of each of these could not be built.
+@kernel choices(a, x, part, mean) = begin
+    constant!() = begin
+        if fast
+            a += 1
+        else
+            a += sum(part)
+        end
+    end
+    constant_value!() = begin
+        a = fast ? a + 1 : a + sum(part)
+    end
+    absent!() = begin
+        if isnothing(part)
+            a += 2
+        else
+            a += sum(part.values)
+        end
+    end
+    absent_value!() = begin
+        a = isnothing(part) ? a + 2 : a + sum(part.values)
+    end
+    absent_return!() = begin
+        isnothing(part) || return
+        a += 3
+    end
+    type!() = begin
+        a = mean isa Number ? a + mean : a + sum(mean)
+    end
+    size!() = begin
+        if size(x, 1) > 0
+            a += x[1]
+        end
+        length(x) == 0 && return
+        a += 10
+    end
+    # A name whose one assignment is such a condition or a size is known too.
+    named!() = begin
+        d = size(x, 1)
+        empty = length(x) == 0
+        dense = isnothing(part)
+        if d == 2 && !empty && dense
+            a += d
+        else
+            a += sum(part.values)
+        end
+    end
+    # `size(x, 1) > 0` is decided at build and `a > 0` when the method runs.
+    mixed!() = begin
+        if size(x, 1) > 0 && a > 0
+            a += 1
+        end
+        if length(x) == 0 && a > 100
+            a += sum(part.values)
+        end
+    end
+    # What a size decides holds for the sizes that decide it the same way. A
+    # size compared with another size:
+    longer!() = begin
+        if length(x) < length(mean)
+            a += mean[1]
+        else
+            a += x[1]
+        end
+    end
+    # A write of one slice keeps the size of its array.
+    sliced!() = begin
+        x[1] = a + 4
+        if size(x, 1) > 1
+            a += x[1]
+        end
+    end
+    # An array that the method gives a new value, and a value that it computes:
+    # the build cannot test their sizes before the method runs.
+    written!() = begin
+        x = x .+ 1
+        if size(x, 1) > 1
+            a += x[1]
+        end
+    end
+    computed!() = begin
+        y = x .* mean
+        if length(y) > 1
+            a += y[2]
+        end
+    end
+    # A literal `true`, `false` or `nothing`, and an argument left out whose default is `nothing`.
+    add(v; whole) = begin
+        r = whole ? a + sum(v) : a + v[1]
+        return r
+    end
+    literal!() = begin
+        a = add(x; whole=true)
+    end
+    literal_other!() = begin
+        a = add(x; whole=false)
+    end
+    pick(v, extra=nothing) = begin
+        r = isnothing(extra) ? sum(v) : sum(v) + sum(extra)
+        return r
+    end
+    default!() = begin
+        a = pick(x)
+    end
+    given_nothing!() = begin
+        a = pick(x, nothing)
+    end
+    given_value!() = begin
+        a = pick(x, x)
+    end
+end
+# `constants=(; bucket=(; structured=true, baseline=false, rounds=3), family=(; scale=:log_scale))`
+# fixes these fields. The other fields of `bucket` are values of the run.
+# `prior` is `nothing` or a named tuple, and a name or a field can hold `nothing`.
+@kernel parts(a, x, bucket, family, values, prior, n) = begin
+    centering = isnothing(prior) ? nothing : prior.shift
+    table!() = begin
+        if bucket.structured
+            a += sum(bucket.loading)
+        else
+            a += sum(bucket.dense)
+        end
+    end
+    table_value!() = begin
+        a = bucket.structured && !bucket.baseline ? a + bucket.weight : a - 1
+    end
+    # The size of a field of a record that is an input.
+    field_size!() = begin
+        if size(bucket.loading, 1) > 1
+            a += bucket.loading[2]
+        end
+    end
+    count!() = begin
+        for _ in 1:bucket.rounds
+            a += 1
+        end
+        a += bucket.rounds
+    end
+    field_name!() = begin
+        a += sum(values[family.scale])
+    end
+    equation!() = begin
+        if isnothing(centering)
+            a += 1
+        else
+            a += centering
+        end
+    end
+    names!() = begin
+        frame = nothing
+        total, extra = a + 1, nothing
+        if !isnothing(prior)
+            frame = (; shift=prior.shift)
+            extra = prior.shift
+        end
+        a = isnothing(frame) ? total : total + frame.shift
+        isnothing(extra) || (a += extra)
+    end
+    unit(k) = begin
+        dense = isnothing(prior)
+        r = (; mean=x[k], shift=dense ? nothing : prior.shift, scale=dense ? x[k] : nothing)
+        return r
+    end
+    record!() = begin
+        u = unit(2)
+        a = isnothing(u.shift) ? a + u.mean + u.scale : a + u.mean + u.shift
+    end
+    in_loop!() = begin
+        for i in 1:n
+            part = isnothing(prior) ? nothing : prior.shift
+            a += isnothing(part) ? x[i] : part
+        end
+    end
+    passed(v; shift=nothing, whole) = begin
+        r = whole ? sum(v) : v[1]
+        isnothing(shift) && return r
+        return r + shift
+    end
+    forwarded!() = begin
+        own = isnothing(prior) ? nothing : prior.shift
+        a = passed(x; shift=own, whole=bucket.structured)
+    end
+    # Refused, each with the form to use instead.
+    late!() = begin
+        if a > 0
+            frame = nothing
+        else
+            frame = x[1]
+        end
+        a += isnothing(frame) ? 1 : frame
+    end
+    changed!() = begin
+        frame = x[1]
+        for i in 1:n
+            frame = nothing
+        end
+    end
+    read_nothing!() = begin
+        frame = nothing
+        a += frame
+    end
+    field_of_nothing!() = begin
+        a += prior.shift
+    end
+    fixed_assigned!() = begin
+        flag = bucket.structured
+        flag = a > 0
+    end
+end
+
+# ---- kernels whose methods all change nothing ----------------------------
+# A recurrence: each entry adds a share of the entries before it.
+@kernel cascade(x, L) = begin
+    settled() = begin
+        y = zero(x)
+        for j in eachindex(x)
+            row = L[j, :]
+            y[j] = x[j] + dot(row, y)
+        end
+        energy = sum(abs2, y) / 2
+        return energy
+    end
+end
+@kernel springs(stiffness) = begin
+    stretch(a, b) = sum(abs2, a .- b)
+    energy(a, b) = begin
+        value = stiffness * stretch(a, b) / 2
+        return value
+    end
+end
+
+# ---- a kernel at every slice of an axis ----------------------------------
+@kernel projection(x, w) = begin
+    reach = dot(w, x)
+    value = reach^2 / 2
+    slope = reach .* w
+end
+# Every column of X moves down the slope of its own value.
+@kernel descent(X, w) = begin
+    step!(; rate) = begin
+        terms = [projection(X[:, j], w) for j in axes(X, 2)]
+        values = [t.value for t in terms]
+        X = X .- rate .* stack(t.slope for t in terms)
+        return values
+    end
+    # The kernel of the cell is given where the method is built.
+    given!(cell; rate) = begin
+        terms = [cell(X[:, j], w) for j in axes(X, 2)]
+        X = X .- rate .* stack(t.slope for t in terms)
+    end
+    misread!() = begin
+        terms = [projection(X[:, j], w) for j in axes(X, 2)]
+        X = [t.slope for t in terms]
+    end
+end
+# One number a cell, from the entries of a vector and a value all cells share.
+@kernel weighed(x, w) = begin
+    value = x * sum(w)
+end
+@kernel ledger(v, w) = begin
+    total() = begin
+        terms = [weighed(v[j], w .+ 2) for j in eachindex(v)]
+        result = sum(stack(t.value for t in terms))
+        return result
+    end
+end
+
 # ---- refused, with the supported way to write it -------------------------
 # The first state's `b_c` and the second one's `c` would share a slot.
 @kernel adds_once(b_c) = begin
@@ -537,6 +1057,227 @@ end
         a += 1
     end
     step!() = start!(3)
+end
+
+# ---- a loop over several ranges, a flag that a loop narrows, a result dropped
+@kernel nests(a, go, n, v) = begin
+    three_ranges!() = begin
+        for i in 1:n, j in 1:2, k in 1:2
+            iseven(i + j + k) || continue
+            a += i * j * k
+        end
+    end
+    # The second range counts up to the index of the first.
+    dependent_range!() = begin
+        for i in 1:n, j in 1:i
+            iseven(j) && continue
+            a += i * j
+        end
+    end
+    # `break` leaves the loop that holds the nest.
+    inside_a_loop!() = begin
+        for r in 1:n
+            for i in 1:2, j in 1:2
+                i == j && continue
+                a += r
+            end
+            a > 5 && break
+        end
+    end
+    narrowed_field!() = begin
+        for i in 1:n
+            go &= v[i] > 0
+        end
+        a += go ? 1.0 : 0.0
+    end
+end
+@kernel narrowed(flags, v, n) = begin
+    entries!() = begin
+        for i in 1:n
+            flags[i] &= v[i] > 0
+        end
+    end
+    whole!() = begin
+        flags .&= v .> 0
+    end
+    widened!() = begin
+        flags .|= v .> 0
+    end
+end
+# `_` on the left drops that result.
+@kernel dropped(x, rate, y) = begin
+    second!() = begin
+        value, _ = curve(x, rate)
+        y = value
+    end
+    first!() = begin
+        _, slope = curve(x, rate)
+        y = slope
+    end
+end
+
+# ---- refused where the method is built ------------------------------------
+# The cell of a comprehension.
+@kernel cells(X, w) = begin
+    function!() = begin
+        terms = [dot(X[:, j], w) for j in axes(X, 2)]
+        values = [t.value for t in terms]
+        return values
+    end
+    undefined!() = begin
+        terms = [nowhere(X[:, j], w) for j in axes(X, 2)]
+        values = [t.value for t in terms]
+        return values
+    end
+    state!() = begin
+        terms = [springs(X[:, j], w) for j in axes(X, 2)]
+        values = [t.value for t in terms]
+        return values
+    end
+    one_argument!() = begin
+        terms = [projection(X[:, j]) for j in axes(X, 2)]
+        values = [t.value for t in terms]
+        return values
+    end
+    no_such_result!() = begin
+        terms = [projection(X[:, j], w) for j in axes(X, 2)]
+        values = [t.height for t in terms]
+        return values
+    end
+    # A method that is given two values under one name hands them to the cell as one.
+    cells_of!(pair) = begin
+        terms = [projection(X[:, j], pair) for j in axes(X, 2)]
+        values = [t.value for t in terms]
+        return values
+    end
+    group!() = begin
+        cells_of!((w, w))
+    end
+end
+# Two arrays that a comprehension slices together.
+@kernel uneven(X, V) = begin
+    step!() = begin
+        terms = [projection(X[:, j], V[:, j]) for j in axes(X, 2)]
+        values = [t.value for t in terms]
+        return values
+    end
+end
+# A kernel that an update calls by name, and a function it is given.
+along(x, f; shift=0.0) = x + shift
+@kernel called(x, rate, y) = begin
+    too_few!() = begin
+        y = tangent(x, curve)
+    end
+    two_names!() = begin
+        line, height = tangent(x, rate, curve)
+        y = line - height
+    end
+    other_record!() = begin
+        r = (; value=x, other=rate)
+        r = curve(x, rate)
+        y = r.value
+    end
+    keywords!() = begin
+        y = along(x, curve; shift=rate)
+    end
+    # Two values under one name, where the call takes one value for each argument.
+    tangent_of!(pair) = begin
+        y = tangent(pair, rate, curve)
+    end
+    group_to_a_kernel!() = begin
+        tangent_of!((x, rate))
+    end
+    along_of!(pair) = begin
+        y = along(pair, curve)
+    end
+    group_to_a_function!() = begin
+        along_of!((x, rate))
+    end
+end
+# What the build fixed, where a value of the run is asked for, and the other way round.
+@kernel fixed_parts(a, x, bucket, family, values, prior, n) = begin
+    centering = isnothing(prior) ? nothing : prior.shift
+    count_as_condition!() = begin
+        a = bucket.rounds ? a + 1 : a - 1
+    end
+    state_nothing!() = begin
+        centering = x[1]
+    end
+    fixed_field!() = begin
+        bucket.rounds = n
+    end
+    own_first_value!() = begin
+        frame = nothing
+        frame = frame + a
+    end
+    field_of_local_nothing!() = begin
+        frame = nothing
+        a += frame.shift
+    end
+    field_of_fixed!() = begin
+        a += bucket.rounds.count
+    end
+    field_takes_nothing!() = begin
+        frame = (; shift=x[1])
+        frame.shift = centering
+    end
+    field_takes_fixed!() = begin
+        frame = (; shift=x[1])
+        frame.shift = bucket.rounds
+    end
+    record_under_condition!() = begin
+        frame = nothing
+        if a > 0
+            frame = (; shift=x[1])
+        end
+    end
+    table!() = begin
+        if bucket.structured
+            a += sum(bucket.loading)
+        end
+    end
+end
+@kernel refixed(a, x) = begin
+    unit(k) = begin
+        r = (; mean=x[k], shift=nothing, scale=x[k])
+        return r
+    end
+    other_fixed!() = begin
+        u = unit(1)
+        v = (; mean=a, shift=a, scale=a)
+        u, v = v, u
+        a += u.mean
+    end
+    nested!() = begin
+        whole = (; inner=(; shift=nothing, mean=a))
+        whole.inner = (; shift=a, mean=a)
+        a += whole.inner.mean
+    end
+end
+# A size that no array of an entry gives: it follows from the number `n`.
+@kernel counted(a, x, n) = begin
+    from_number!() = begin
+        buffer = zeros(n)
+        if length(buffer) > 2
+            a += 1
+        end
+    end
+    from_literal!() = begin
+        buffer = zeros(3)
+        if length(buffer) > 2
+            a += 1
+        end
+    end
+    number_itself!() = begin
+        if n > 2
+            a += 1
+        end
+    end
+end
+@kernel cube(T) = begin
+    planes!(; picked, V) = begin
+        T[picked, :, :] = V
+    end
 end
 end
 
@@ -633,6 +1374,7 @@ _python(x::AbstractFloat) = "np.float64($(repr(Float64(x))))"
 _python(x::AbstractVector) = "np.array([$(join(map(_python, x), ","))])"
 _python(x::AbstractMatrix) = "np.array([$(join(map(_python, eachrow(x)), ","))])"
 _python(x::NamedTuple) = "($(join(map(_python, values(x)), ","))$(isempty(x) ? "" : ","))"
+_python(::Nothing) = "None"
 # Emitted JAX returns a tuple of outputs, with a record as a dictionary.
 _python_output(x) = _python(x)
 _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k, v) in pairs(x)), ", "))}"
@@ -653,14 +1395,161 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     record = (; n=2.0, mu=1.0, var=0.5)
     tallies = (; count=1.0, amount=4.0, whole_n=1.0, whole_total=2.0)
     updated = (; n=3.0, mu=1.0 + 2.0 / 3.0, var=0.5 + (4.0 - 0.5) / 3.0)
+    # Bin 2 receives 1e16, 1, -1e16 and 1 in the first row: their sum is 1 only in this order.
+    binned = (; total=zeros(2, 3), bin=[2, 1, 2, 2, 3, 2], value=[1e16 3.0 1.0 -1e16 5.0 1.0; 1.0 5.0 -1e16 1.0 3.0 1e16])
+    # Slots 1 and 3 name station 3, slot 2 is skipped, slot 4 names station 2.
+    stations = (; mean=[1.0 2.0 3.0; 4.0 5.0 6.0], total=zeros(4), station=[3, 1, 3, 2], mask=[true, false, true, true],
+        gradient=[1.0 2.0 3.0 4.0; 5.0 6.0 7.0 8.0], rate=0.5)
+    curve = PureKernel(S.exponential; have=(:x, :rate), want=(; value=:value, slope=:slope))
+    traced(update; state=S.traced) = compile_state_transition(state, update, (; x=0.5, rate=1.5, y=0.0); bindings=(; curve), outputs=(:y,))
+    recorded = (; x=0.5, rate=1.5, y=0.0, at=(; x=1.0, rate=0.5), rates=[1.0, 1.5])
     xs = [0.5, -1.25, 2.0, 0.125, 3.0, -0.75, 1.5, 0.25]
     bank = (; a=0.75, x=xs, v=q, depth=3, heights=4)
     draws = (; position=[1.0 10.0; 2.0 20.0; 3.0 30.0], weight=[1.0, 2.0, 3.0])
+    columns, descended = (; X=[1.0 2.0 4.0; 4.0 5.0 5.0], w=[1.0, -1.0]), [2.5 3.5 4.5; 2.5 3.5 4.5]
     # name => (compiled transition, expected outputs, target calls)
     owned(state, update, inputs, outputs) = compile_state_transition(state, update, inputs; outputs)
     free(update, inputs, outputs; more=(;)) = compile_state_transition(S.point, update, inputs;
         bindings=(; bindings..., more...), hints, outputs)
+    # What the build decides. `branches` counts the branches that are left for the run.
+    branches(x::ReactiveKernelMethods.Choose) = 1 + branches(x.yes) + branches(x.no)
+    branches(x::ReactiveKernelMethods.Sequence) = sum(branches, x.instructions; init=0)
+    branches(x::ReactiveKernelMethods.Repeat) = branches(x.body)
+    branches(x) = 0
+    chosen = (; a=1.0, x=[1.0, 2.0], part=nothing, mean=0.5)
+    build(update, inputs=chosen; constants=(; fast=true)) = compile_state_transition(S.choices, update, inputs; outputs=(:a,), constants)
+    fixed = (; bucket=(; structured=true, baseline=false, rounds=3), family=(; scale=:log_scale))
+    without = (; a=1.0, x=[1.0, 2.0], bucket=(; loading=[1.0, 2.0], weight=0.5),
+        values=(; log_scale=[1.0, 3.0], other=[5.0]), prior=nothing, n=2)
+    with = (; without..., prior=(; shift=4.0))
+    part(update, inputs=without; constants=fixed) = compile_state_transition(S.parts, update, inputs; outputs=(:a,), constants)
+    decided = [
+        "build_constant" => (build(:constant!), (2.0,), 0),
+        "build_constant_value" => (build(:constant_value!), (2.0,), 0),
+        "build_absent" => (build(:absent!), (3.0,), 0),
+        "build_absent_value" => (build(:absent_value!), (3.0,), 0),
+        "build_absent_return" => (build(:absent_return!), (4.0,), 0),
+        "build_type_number" => (build(:type!), (1.5,), 0),
+        "build_type_array" => (build(:type!, (; chosen..., mean=[1.0, 2.0])), (4.0,), 0),
+        "build_size" => (build(:size!), (12.0,), 0),
+        "build_named" => (build(:named!), (3.0,), 0),
+        "build_literal" => (build(:literal!), (4.0,), 0),
+        "build_literal_other" => (build(:literal_other!), (2.0,), 0),
+        "build_default_nothing" => (build(:default!), (3.0,), 0),
+        "build_given_nothing" => (build(:given_nothing!), (3.0,), 0),
+        "build_given_value" => (build(:given_value!), (6.0,), 0),
+        "build_table" => (part(:table!), (4.0,), 0),
+        "build_table_value" => (part(:table_value!), (1.5,), 0),
+        "build_table_count" => (part(:count!), (7.0,), 0),
+        "build_field_name" => (part(:field_name!), (5.0,), 0),
+        "build_equation_nothing" => (part(:equation!), (2.0,), 0),
+        "build_equation_value" => (part(:equation!, with), (5.0,), 0),
+        "build_names_nothing" => (part(:names!), (2.0,), 0),
+        "build_names_value" => (part(:names!, with), (10.0,), 0),
+        "build_record_nothing" => (part(:record!), (5.0,), 0),
+        "build_record_value" => (part(:record!, with), (7.0,), 0),
+        "build_in_loop_nothing" => (part(:in_loop!), (4.0,), 0),
+        "build_in_loop_value" => (part(:in_loop!, with), (9.0,), 0),
+        "build_forwarded_nothing" => (part(:forwarded!), (3.0,), 0),
+        "build_forwarded_value" => (part(:forwarded!, with), (7.0,), 0),
+    ]
+    @test all(branches(s.method.body) == 0 for (_, (s, _, _)) in decided)
+    # One of the two parts of `size(x, 1) > 0 && a > 0` is left for the run, and
+    # `length(x) == 0 && a > 100` is false whatever `a` is.
+    mixed = build(:mixed!)
+    @test branches(mixed.method.body) == 1
+    # What a size decided holds for the sizes that decide it the same way. The
+    # program prints each such comparison, and every way of running it tests them.
+    holds(s) = String[m.captures[1] for m in eachmatch(r"holds at entry: (.*)", program_text(s))]
+    sized, longer = build(:size!), build(:longer!, (; chosen..., mean=[4.0, 5.0, 6.0]))
+    sliced, written, computed = build(:sliced!), build(:written!), build(:computed!, (; chosen..., mean=[2.0, 3.0]))
+    field = part(:field_size!)
+    @test holds(sized) == ["size(x, 1) > 0", "length(x) != 0"]
+    @test holds(build(:named!)) == ["length(x) != 0", "isnothing(part)", "size(x, 1) == 2"]
+    @test holds(longer) == ["length(x) < length(mean)"]
+    @test holds(sliced) == ["size(x, 1) > 1"]
+    # The state's equation `centering = isnothing(prior) ? ...` is decided for each of its methods.
+    @test holds(field) == ["isnothing(prior)", "size(bucket.loading, 1) > 1"]
+    # The size of an array that the method gives a new value, or computes, is
+    # not known before it runs: the arrays it is made from keep the example's size.
+    @test holds(written) == ["size(x) == (2,)"]
+    @test holds(computed) == ["size(x) == (2,)", "size(mean) == (2,)"]
+    @test isempty(holds(build(:constant!)))
+    # What `isnothing` or `isa` of an example decided is tested in the same way.
+    # `centering` is computed from `prior.shift`, which therefore keeps the example's type.
+    absent, typed, there = build(:absent!), build(:type!), part(:equation!, with)
+    @test holds(absent) == ["isnothing(part)"]
+    @test holds(typed) == ["mean isa Number"]
+    @test holds(build(:type!, (; chosen..., mean=[1.0, 2.0]))) == ["!(mean isa Number)"]
+    @test holds(part(:equation!)) == ["isnothing(prior)"]
+    @test holds(there) == ["!isnothing(prior)", "typeof(prior.shift) == Float64"]
+    # Built at 2 for `size(x, 1) > 0`: 3 is taken, 0 is refused.
+    @test only(values(run!(sized; x=[1.0, 2.0, 3.0]))) == 12.0
+    @test only(values(run!(longer; x=[1.0], mean=[4.0, 5.0]))) == 5.0
+    # The resolved program, run by its interpreter with the entries in the order of its inputs.
+    resolved(s; given...) = run_resolved(s.program, (merge(s.inputs, (; given...))[n] for n in s.program.inputs)...)
+    @test only(resolved(sized; x=[1.0, 2.0, 3.0])) == 12.0
+    # An entry that a condition names stays an input of the program though no step reads
+    # it. The one step of `absent` is `a = a + 2`, and `part` only decided its branch. Each
+    # way of running the method finds `part` among the inputs and tests it there.
+    @test :part in absent.program.inputs
+    @test !occursin("part", last(split(program_text(absent), "\nprogram\n")))
+    for run in ((s; given...) -> run!(s; given...), (s; given...) -> transition!(prepare_julia(s); given...), resolved)
+        @test_throws DimensionMismatch run(sized; x=Float64[])
+        @test_throws DimensionMismatch run(longer; mean=[4.0, 5.0])
+        @test_throws DimensionMismatch run(written; x=[1.0, 2.0, 3.0])
+        @test_throws DimensionMismatch run(field; bucket=(; loading=[1.0], weight=0.5))
+        @test_throws ArgumentError run(absent; part=[5.0])
+        @test_throws ArgumentError run(typed; mean=[1.0, 2.0])
+        @test_throws ArgumentError run(there; prior=nothing)
+        @test_throws ArgumentError run(there; prior=(; shift=4))
+    end
+    @test_throws r"built for isnothing\(part\), which decided a branch when it was built; build the method with an example of what it runs on" run!(absent; part=[5.0])
+    @test_throws r"built for mean isa Number, which decided a branch" run!(typed; mean=[1.0, 2.0])
+    @test_throws r"built for !isnothing\(prior\), which decided a branch" run!(there; prior=nothing)
+    @test_throws r"built for typeof\(prior.shift\) == Float64: the type of centering, which the method computes, decided a branch" run!(there; prior=(; shift=4))
+    @test_throws r"built for size\(x, 1\) > 0, which decided a branch when it was built \(size\(x, 1\) was 2 at its example\); build the method with an example of the sizes it runs at" run!(sized; x=Float64[])
+    @test_throws r"built for length\(x\) < length\(mean\).*length\(x\) was 2 and length\(mean\) was 3" run!(longer; mean=[4.0, 5.0])
+    @test_throws r"built for size\(x\) == \(2,\): a size of x, which the method computes, decided a branch" run!(written; x=[1.0, 2.0, 3.0])
+    @test_throws r"built for size\(mean\) == \(2,\)" run!(computed; x=[1.0, 2.0], mean=[2.0, 3.0, 4.0])
+    @test_throws r"built for size\(bucket.loading, 1\) > 1" run!(field; bucket=(; loading=[1.0], weight=0.5))
+    # The route to one kernel tests the same ahead of its first step: the form of
+    # the method has a check for each comparison of sizes, and its inputs have
+    # the types of the example. Its cases are in resolved_front_end.jl.
+    refused = [
+        ("build_size", merge(sized.inputs, (; x=Float64[])), "built for size(x, 1) > 0"),
+        ("build_longer", merge(longer.inputs, (; mean=[4.0, 5.0])), "built for length(x) < length(mean)"),
+        ("build_sliced", merge(sliced.inputs, (; x=[1.0])), "built for size(x, 1) > 1"),
+        ("build_written", merge(written.inputs, (; x=[1.0, 2.0, 3.0])), "built for size(x) == (2,)"),
+        ("build_field_size", merge(field.inputs, (; bucket=(; loading=[1.0], weight=0.5))), "built for size(bucket.loading, 1) > 1"),
+        ("build_absent", merge(absent.inputs, (; part=[5.0])), "built for isnothing(part)"),
+        ("build_type_number", merge(typed.inputs, (; mean=[1.0, 2.0])), "built for mean isa Number"),
+        ("build_equation_value", merge(there.inputs, (; prior=nothing)), "built for !isnothing(prior)"),
+    ]
+    nested = (; a=0.0, go=true, n=3, v=[1.0, -1.0, 2.0])
+    flagged = (; flags=[true, true, false], v=[1.0, -1.0, 2.0], n=3)
     cases = [
+        decided...,
+        # A loop over three ranges, one whose second range counts up to the index
+        # of the first, and one inside a loop that `break` leaves.
+        "nest_three_ranges" => (owned(S.nests, :three_ranges!, nested, (:a,)), (26.0,), 0),
+        "nest_dependent_range" => (owned(S.nests, :dependent_range!, nested, (:a,)), (15.0,), 0),
+        "nest_inside_a_loop" => (owned(S.nests, :inside_a_loop!, nested, (:a,)), (6.0,), 0),
+        # `&=` on a field and on an entry, `.&=` and `.|=` on a whole array.
+        "narrowed_field" => (owned(S.nests, :narrowed_field!, nested, (:a,)), (0.0,), 0),
+        "narrowed_entries" => (owned(S.narrowed, :entries!, flagged, (:flags,)), ([true, false, false],), 0),
+        "narrowed_whole" => (owned(S.narrowed, :whole!, flagged, (:flags,)), ([true, false, false],), 0),
+        "narrowed_widened" => (owned(S.narrowed, :widened!, flagged, (:flags,)), ([true, true, true],), 0),
+        # `_` on the left drops that result: the value exp(rate x), then the slope rate exp(rate x).
+        "dropped_second" => (traced(:second!; state=S.dropped), (exp(0.75),), 0),
+        "dropped_first" => (traced(:first!; state=S.dropped), (1.5 * exp(0.75),), 0),
+        "build_longer" => (longer, (5.0,), 0),
+        "build_sliced" => (sliced, (6.0,), 0),
+        "build_written" => (written, (3.0,), 0),
+        "build_computed" => (computed, (7.0,), 0),
+        "build_field_size" => (field, (3.0,), 0),
+        "build_mixed" => (mixed, (2.0,), 0),
+        "build_mixed_false" => (build(:mixed!, (; chosen..., a=-1.0)), (-1.0,), 0),
         "literal_argument" => (owned(S.average, :literal!, (; m=1.0), (:m,)), (3.0,), 0),
         "expression_argument" => (owned(S.average, :expression!, (; m=1.0), (:m,)), (1.5,), 0),
         "default_input" => (owned(S.average, :default!, (; m=1.0), (:m,)), (1.5,), 0),
@@ -682,6 +1571,13 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         "break_between_at_once" => (owned(S.flow, :stop_between!, (; flow..., a=4.0), (:a,)), (5.0,), 0),
         "continue_and_break" => (owned(S.flow, :skip_and_stop!, (; flow..., n=9), (:a,)), (6.0,), 0),
         "continue" => (owned(S.flow, :skip!, (; flow..., n=5), (:a,)), (6.0,), 0),
+        # (1, 1), (1, 3) and (2, 2) are added: 1 + 3 + 4. Skipping the rest of round i would leave 1.
+        "continue_in_nest" => (owned(S.flow, :skip_in_nest!, (; flow..., n=2), (:a,)), (8.0,), 0),
+        "continue_in_nest_always" => (owned(S.flow, :skip_in_nest!, (; flow..., go=false, n=2), (:a,)), (0.0,), 0),
+        # every i below 3 and none above 3; then neither; then not every and some
+        "and_or_update" => (owned(S.flow, :every_and_some!, (; flow..., n=2), (:a,)), (1.0,), 0),
+        "and_or_update_neither" => (owned(S.flow, :every_and_some!, (; flow..., n=3), (:a,)), (0.0,), 0),
+        "and_or_update_some" => (owned(S.flow, :every_and_some!, (; flow..., n=5), (:a,)), (2.0,), 0),
         "return_in_loop" => (owned(S.flow, :leave_loop!, flow, (:a,)), (6.0,), 0),
         "return_after_loop" => (owned(S.flow, :leave_loop!, (; flow..., n=2), (:a,)), (-3.0,), 0),
         "range_from_two" => (owned(S.flow, :tail!, (; flow..., n=4), (:a,)), (9.0,), 0),
@@ -723,6 +1619,62 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         "swap" => (owned(S.swapped, :swap!, (; a=[1.0, 2.0], b=[3.0, 4.0]), (:a, :b)), ([3.0, 4.0], [1.0, 2.0]), 0),
         "swap_entries" => (owned(S.swapped, :bank_swap!, (; a=[1.0, 2.0], b=[3.0, 4.0]), (:a,)), ([2.0, 1.0],), 0),
         "set_entry" => (owned(S.swapped, :set_entry!, (; a=[1.0, 2.0], b=[3.0, 4.0]), (:a,)), ([1.0, 4.0],), 0),
+        # Rows 1 and 3 of x = 1:4 and of the 4 by 4 matrix that holds 1:16 by column.
+        "index_vector" => (owned(S.restricted, :evaluate!, (; value=0.0, picked=zeros(2, 4), tail=0.0, x=[1.0, 2.0, 3.0, 4.0],
+            A=reshape(collect(1.0:16.0), 4, 4), rows=[1, 3]), (:value, :picked, :tail)),
+            (136.0, [1.0 5.0 9.0 13.0; 3.0 7.0 11.0 15.0], 8.0), 0),
+        # Entries 4 and 2 take 10 and 20, then give up 1 and 0.5.
+        "write_index_vector" => (owned(S.placed, :place!, (; point=[1.0, 2.0, 3.0, 4.0], entries=[4, 2],
+            values=[10.0, 20.0], shift=[1.0, 0.5]), (:point,)), ([1.0, 19.5, 3.0, 9.0],), 0),
+        # Entry 2 is written twice: it holds 20, then 20 - 0.5.
+        "write_repeated_index" => (owned(S.placed, :place!, (; point=[1.0, 2.0, 3.0, 4.0], entries=[2, 2],
+            values=[10.0, 20.0], shift=[1.0, 0.5]), (:point,)), ([1.0, 19.5, 3.0, 4.0],), 0),
+        # The 3 by 4 matrix that holds 1:12 by column: rows 3 and 1, then columns 4 and 2.
+        "write_rows" => (owned(S.grid, :rows!, (; A=reshape(collect(1.0:12.0), 3, 4), picked=[3, 1],
+            V=[-2.0 -4.0 -6.0 -8.0; -1.0 -3.0 -5.0 -7.0]), (:A,)),
+            ([-1.0 -3.0 -5.0 -7.0; 2.0 5.0 8.0 11.0; -2.0 -4.0 -6.0 -8.0],), 0),
+        "write_columns" => (owned(S.grid, :columns!, (; A=reshape(collect(1.0:12.0), 3, 4), picked=[4, 2],
+            V=[-1.0 -4.0; -2.0 -5.0; -3.0 -6.0]), (:A,)),
+            ([1.0 -4.0 7.0 -1.0; 2.0 -5.0 8.0 -2.0; 3.0 -6.0 9.0 -3.0],), 0),
+        "column_sum" => (owned(S.binned, :add_columns!, binned, (:total,)), ([3.0 1.0 5.0; 5.0 0.0 3.0],), 0),
+        "column_from_itself" => (owned(S.binned, :reflect_columns!, binned, (:total,)), ([6.0 2.0 10.0; 10.0 0.0 6.0],), 0),
+        # Slot 3 reads the column that slot 1 moved: dot([3, 7], [3.5, 8.5]) = 70.
+        "slices_in_a_call_and_an_expression" => (owned(S.stations, :visit!, stations, (:mean, :total)),
+            ([1.0 4.0 5.0; 4.0 9.0 12.0], [33.0, 0.0, 70.0, 48.0]), 0),
+        # value + 2 slope = (1 + 2 rate) exp(rate x) = 4 exp(0.75)
+        "results_by_field" => (traced(:by_field!), (4 * exp(0.75),), 0),
+        "results_by_name" => (traced(:by_name!), (4 * exp(0.75),), 0),
+        # value + slope (1 - x) = (1 + rate (1 - x)) exp(rate x) = 1.75 exp(0.75)
+        "results_in_kernel" => (traced(:from_kernel!; state=S.touched), (1.75 * exp(0.75),), 0),
+        "results_in_equation" => (traced(:from_equation!; state=S.touched), (1.75 * exp(0.75),), 0),
+        "function_passed_on" => (traced(:passed_on!), (1.75 * exp(0.75),), 0),
+        # at x = 1 the tangent is read where it touches: exp(1.5)
+        "function_passed_on_twice" => (traced(:passed_on_twice!), (1.75 * exp(0.75) + exp(1.5),), 0),
+        # twice the tangent: 2 (1 + rate (1 - x)) exp(rate x) = 3.5 exp(0.75)
+        "function_handed_on" => (traced(:handed_on!), (3.5 * exp(0.75),), 0),
+        "function_handed_on_in_equation" => (traced(:from_kernel!; state=S.handed_on), (3.5 * exp(0.75),), 0),
+        # the tangent at x + 0.5 = 1, where it is read: exp(1.5)
+        "function_expression_argument" => (traced(:unnamed_argument!), (exp(1.5),), 0),
+        "results_by_position" => (traced(:by_position!), (4 * exp(0.75),), 0),
+        # at x + 0.5 = 1: (1 + 2 rate) exp(rate) = 4 exp(1.5)
+        "results_expression_argument" => (traced(:shifted!), (4 * exp(1.5),), 0),
+        # line - height = slope (1 - x) = 0.75 exp(0.75)
+        "function_results_by_field" => (traced(:passed_by_field!), (0.75 * exp(0.75),), 0),
+        "function_results_by_name" => (traced(:passed_by_name!), (0.75 * exp(0.75),), 0),
+        "function_results_by_position" => (traced(:passed_by_position!), (0.75 * exp(0.75),), 0),
+        # `bindings` is read before the module: half the tangent, 0.875 exp(0.75)
+        "function_bound_before_module" => (compile_state_transition(S.traced, :passed_on!, (; x=0.5, rate=1.5, y=0.0);
+            bindings=(; curve, tangent=S.half_tangent), outputs=(:y,)), (0.875 * exp(0.75),), 0),
+        "kernel_results_by_field" => (owned(S.recorded, :by_field!, recorded, (:y,)), (4 * exp(0.75),), 0),
+        "kernel_results_by_name" => (owned(S.recorded, :by_name!, recorded, (:y,)), (4 * exp(0.75),), 0),
+        "kernel_results_by_position" => (owned(S.recorded, :by_position!, recorded, (:y,)), (4 * exp(0.75),), 0),
+        "kernel_results_returned_by_position" => (owned(S.recorded, :returned_by_position!, recorded, (:y,)), (4 * exp(0.75),), 0),
+        "kernel_results_returned_by_name" => (owned(S.recorded, :returned_by_name!, recorded, (:y,)), (4 * exp(0.75),), 0),
+        "kernel_expression_argument" => (owned(S.recorded, :expression!, recorded, (:y,)), (4 * exp(1.5),), 0),
+        # at x = 1 with rate 0.5: (1 + 2 rate) exp(rate x) = 2 exp(0.5)
+        "kernel_path_argument" => (owned(S.recorded, :path!, recorded, (:y,)), (2 * exp(0.5),), 0),
+        "kernel_slice_argument" => (owned(S.recorded, :slice!, recorded, (:y,)), (4 * exp(0.75),), 0),
+        "kernel_called_twice" => (owned(S.recorded, :twice!, recorded, (:y,)), (exp(0.75) + exp(1.5),), 0),
         "same_value_twice" => (owned(S.swapped, :ends!, (; a=[1.0, 2.0], b=[3.0, 4.0]), (:total,)), ([4.0, 6.0],), 0),
         "old_values" => (owned(S.dependent, :old_total!, (; a=[1.0, 2.0], c=5.0, d=[3.0, 4.0]), (:a, :c, :total)), ([6.0, 8.0], 4.0, 14.0), 0),
         "written_field" => (owned(S.dependent, :set_total!, (; a=[1.0, 2.0], c=5.0, d=[3.0, 4.0]), (:a, :total)), ([6.0, 8.0], 10.0), 0),
@@ -750,6 +1702,12 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             (1.0, 5.0, 1.0), 0),
         "member_of_member" => (owned(S.holder_of_holder, :deep!, (; x=3.0, held_inside_n=0.0, held_inside_total=1.0),
             (:held_inside_n, :held_inside_total)), (2.0, 13.0), 0),
+        "pure_recurrence" => (owned(S.cascade, :settled, (; x=[1.0, 2.0], L=[0.0 0.0; 0.5 0.0]), (:energy,)), (3.625,), 0),
+        "pure_with_arguments" => (owned(S.springs, :energy, (; stiffness=2.0, a=[1.0, 2.0], b=[3.0, 5.0]), (:value,)), (13.0,), 0),
+        "mapped_kernel" => (owned(S.descent, :step!, (; columns..., rate=0.5), (:X, :values)), (descended, [4.5, 4.5, 0.5]), 0),
+        "mapped_given_kernel" => (compile_state_transition(S.descent, :given!, (; columns..., rate=0.5);
+            bindings=(; cell=S.projection), outputs=(:X,)), (descended,), 0),
+        "mapped_numbers" => (owned(S.ledger, :total, (; v=[1.0, 2.0, 3.0], w=[1.0, -1.0]), (:result,)), (24.0,), 0),
     ]
     @test calls[] == 0
     @testset "$name" for (name, (s, expected, n)) in cases
@@ -770,6 +1728,57 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         @test all(map(isapprox_record, result isa NamedTuple ? values(result) : (result,), expected))
     end
     @test_throws r"start!.*(recursi|calls itself)" compile_state_transition(S.endless, :step!, (; a=1.0); outputs=(:a,))
+    # A `sum` over a generator is not taken in an update yet: the front end reads the generator's own variable
+    # as a quantity of the method, and the build ends with "cannot infer sampler layout for k". The four cases
+    # of `summed` wait for that. Each is marked broken, so it reports as soon as its text builds and gives its
+    # value, and then it belongs in `cases`.
+    @testset "a sum over a generator waits for the front end: $name" for (name, update, given, expected) in (
+            # 0.5 + 1 * 1 + 2 * 2, and 0.5 alone over an empty range
+            ("sum_with_init", :weigh!, (; total=0.0, A=X, v=[1.0, 2.0]), 5.5),
+            ("sum_with_init_empty", :weigh!, (; total=1.0, A=zeros(2, 0), v=zeros(0)), 0.5),
+            # (1 + 3) * 1 + (2 + 4) * 2, and the zero over an empty range
+            ("sum_with_init_two_ranges", :weigh_columns!, (; total=0.0, A=X, v=[1.0, 2.0]), 16.0),
+            ("sum_with_init_two_ranges_empty", :weigh_columns!, (; total=1.0, A=zeros(2, 0), v=zeros(0)), 0.0))
+        @test_broken only(values(run!(owned(S.summed, update, given, (:total,))))) == expected
+    end
+    # One value per index: three values do not go to two entries.
+    @test_throws DimensionMismatch run!(owned(S.placed, :place!, (; point=[1.0, 2.0, 3.0, 4.0], entries=[4, 2],
+        values=[10.0, 20.0, 30.0], shift=[1.0, 0.5]), (:point,)))
+    # Each way to read several results, of a function of `bindings` and of a
+    # kernel of the module, with and without a function among its arguments,
+    # gives a program in which every value is there where it is read.
+    @testset "$name is a sound program" for (name, (s, _, _)) in cases
+        occursin("results_", name) || startswith(name, "kernel_") || startswith(name, "function_") || continue
+        @test check_program(s) === s
+    end
+    # A kernel given in `bindings` that takes a function of `bindings`. Its
+    # results are those of its last line, read by name from the function it is
+    # given. The kernel is built here, so a fault of its definition is this
+    # set's alone, and it runs on the interpreter and as native Julia.
+    @testset "a kernel of `bindings` is given a function of `bindings`" begin
+        ahead = ReactiveKernels.KernelSpec(:(ahead(x, rate, curve) = begin
+            (; value, slope) = curve(x + 0.5, rate)
+        end); mod=S)
+        s = compile_state_transition(S.traced, :bound_and_given!, (; x=0.5, rate=1.5, y=0.0);
+            bindings=(; curve, ahead), outputs=(:y,))
+        @test check_program(s) === s
+        @test only(values(run!(s))) ≈ 4 * exp(1.5)
+        @test only(values(transition!(prepare_julia(s)))) ≈ 4 * exp(1.5)
+    end
+    @test_throws r"curve returns the record \(; value, slope\); give it a name of its own" traced(:in_expression!)
+    # A function can be given to a kernel, and to nothing else.
+    @test_throws r"exp is given a function of `bindings`, which a kernel defined with `@kernel` can take" compile_state_transition(
+        S.given_to_julia, :go!, (; x=0.5, y=0.0); bindings=(; curve), outputs=(:y,))
+    # `break` would leave every range in Julia, so it stays refused there, with the form to write.
+    @test_throws r"`break` or `return` in a loop over several ranges; write the loops one inside the other" macroexpand(S,
+        :(@kernel nest(a, n) = begin
+            stop!() = begin
+                for i in 1:n, j in 1:3
+                    a > 3 && break
+                    a += i * j
+                end
+            end
+        end))
     @test P.tree(xs, q).value != P.tree(reverse(xs), q).value
     @test_throws r"bank kept must hold values" compile_state_transition(S.banked_points, :keep!, (; phase..., n=2);
         bindings, hints, outputs=(:q,))
@@ -787,6 +1796,256 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         (; x=1.0, held_n=1.0, held_total=1.0); outputs=(:held_n,))
     @test_throws r"no value for its input n" compile_state_transition(S.holder, :take!, (; x=1.0, inside_total=1.0);
         outputs=(:inside_total,))
+    @test_throws r"collects one number from every cell.*write `stack\(t\.slope" owned(S.descent, :misread!, columns, (:X,))
+    @test_throws r"more than one axis" macroexpand(S, :(@kernel grid(X, w) = begin
+        step!() = begin
+            terms = [projection(X[:, j], w[k]) for j in axes(X, 2), k in eachindex(w)]
+            return [t.value for t in terms]
+        end
+    end))
+    # What the build decides: the refusals, each with the form to use instead.
+    @test_throws r"`frame` takes a value of the run under a condition or in a loop that the run decides.*give the two cases two names" part(:late!)
+    @test_throws r"`frame` takes nothing under a condition or in a loop that the run decides" part(:changed!)
+    @test_throws r"a part that is `nothing` here is read as a value; read it under `if !isnothing" part(:read_nothing!)
+    @test_throws r"`\.shift` is read of `prior`, which is `nothing` here; read it under `if !isnothing\(prior\)`" part(:field_of_nothing!)
+    @test_throws r"`flag` is true, fixed when the method is built, and takes a value of the run here; give the value of the run another name" part(:fixed_assigned!)
+    @test_throws r"only a name takes `nothing`; write a record with a field that is not there anew" macroexpand(S, :(@kernel holder(r) = begin
+        drop!() = begin
+            r.weight = nothing
+        end
+    end))
+    @test_throws r"`constants` fixes bucket.structured to true, and the input gives false" part(:table!,
+        (; without..., bucket=(; without.bucket..., structured=false)))
+    @test_throws r"`constants` fixes bucket.structured to 1.5; a value fixed when the method is built is a `Bool`, an integer, a `Symbol` or `nothing`" part(:table!;
+        constants=(; fixed..., bucket=(; structured=1.5)))
+    @test_throws r"a kernel branch constant must be a Bool" build(:constant!; constants=(; fast=1))
+
+    # A definition with methods is a state, and a state is no kernel object of
+    # ReactiveKernels (README, "Author a sampler"). Each place that takes a
+    # kernel refuses a state with that rule and with what builds its methods.
+    @testset "a state where a kernel is expected" begin
+        rule = "`springs` is a state of ReactiveKernelMethods because its `@kernel` definition has methods, and a kernel " *
+            "object of ReactiveKernels is written with `ReactiveKernels.@kernel`. " *
+            "`compile_state_transition(springs, :stretch, inputs)` builds a method of the state"
+        @test_throws "`springs(...)` calls a state as a function: $rule" S.springs(2.0)
+        @test_throws "`PureKernel` takes a kernel of ReactiveKernels: $rule" PureKernel(S.springs; have=(:stiffness,), want=:value)
+        @test_throws "`invoke_kernel` takes a kernel that is bound: $rule" ReactiveKernelMethods.invoke_kernel(S.springs, 2.0)
+        @test_throws "`bindings` gives `cell` a state, and takes a function or a kernel there: $rule" compile_state_transition(
+            S.descent, :given!, (; columns..., rate=0.5); bindings=(; cell=S.springs), outputs=(:X,))
+        @test_throws "the cell of a comprehension calls a kernel: $rule" owned(S.cells, :state!, columns, (:X,))
+        # ReactiveKernels has no method for a state. Its `MethodError` ends with the rule, and no other one does.
+        @test_throws MethodError ReactiveKernels.prepare(S.springs; want=:value)
+        @test_throws rule ReactiveKernels.prepare(S.springs; want=:value)
+        @test !occursin("is a state of ReactiveKernelMethods", try
+            ReactiveKernels.prepare(1.0)
+        catch error
+            sprint(showerror, error)
+        end)
+        # A definition whose signature is no plain call is none of this package's: ReactiveKernels takes it as it is.
+        handed = macroexpand(S, :(@kernel shifted(x)::Float64 = begin
+            y = x + 1
+        end); recursive=false)
+        @test Meta.isexpr(handed, :macrocall) && occursin(r"^ReactiveKernels\..*@kernel", string(first(handed.args)))
+    end
+    # A method's result has the type that its equations give it for the example
+    # the method is built from, so a signature that declares a type is refused.
+    @testset "refused where the definition is written: $label" for (label, (text, definition)) in (
+        "a return type of a method" => ("the return type `Float64` that the method half declares; write `half(...) = ...` without it: a result has the type " *
+            "that the method's equations give it for the example it is built from",
+            :(@kernel halves(x) = begin
+                half(a)::Float64 = a / 2
+                double!() = begin
+                    x = 4 * half(x)
+                end
+            end)),
+        "a return type, where no method changes the state" => ("the return type `Float64` that the method energy declares",
+            :(@kernel typed_springs(stiffness) = begin
+                energy(a, b)::Float64 = stiffness * sum(abs2, a .- b) / 2
+            end)),
+        "`where` in a method's signature" => ("`where` in the signature of the method half; name its arguments without types: a method is built for the " *
+            "example values it is given",
+            :(@kernel bounded(x) = begin
+                half(a::T) where {T} = a / 2
+                double!() = begin
+                    x = 4 * half(x)
+                end
+            end)),
+        # The cell of a comprehension calls one kernel, with its inputs by position.
+        "a cell that calls no kernel" => ("the comprehension `[x[i] ^ 2 for i = eachindex(x)]`; call one kernel in its cell, with its inputs by position, " *
+            "as in `[cell(A[:, j], b) for j in axes(A, 2)]`",
+            :(@kernel squares(x, y) = begin
+                go!() = begin
+                    y = [x[i]^2 for i in eachindex(x)]
+                end
+            end)),
+        "a cell with a keyword" => ("the comprehension `[projection(X[:, j]; w) for j = axes(X, 2)]`; call one kernel in its cell, with its inputs by position",
+            :(@kernel keyword_cell(X, w) = begin
+                go!() = begin
+                    terms = [projection(X[:, j]; w) for j in axes(X, 2)]
+                    values = [t.value for t in terms]
+                    return values
+                end
+            end)),
+        "a method of the state in a cell" => ("the method half in the cell of a comprehension; call a kernel there, as in `[cell(A[:, j], b) for j in axes(A, 2)]`, " *
+            "and a method in a loop",
+            :(@kernel method_cell(X, w) = begin
+                half(x) = x ./ 2
+                go!() = begin
+                    terms = [half(X[:, j]) for j in axes(X, 2)]
+                    X = stack(t.value for t in terms)
+                end
+            end)),
+        "the index outside a slice" => ("`X[1, j]` in the cell of a comprehension; give the cell a whole value, or a slice that counts along the last axis, " *
+            "as in `A[:, j]`",
+            :(@kernel entry_cell(X, w) = begin
+                go!() = begin
+                    terms = [projection(X[1, j], w) for j in axes(X, 2)]
+                    values = [t.value for t in terms]
+                    return values
+                end
+            end)),
+        "an axis that no input slices" => ("`for j in axes(X, 1)` without a slice of that axis in the cell; slice the array it counts",
+            :(@kernel other_axis(X, w) = begin
+                go!() = begin
+                    terms = [projection(X[:, j], w) for j in axes(X, 1)]
+                    values = [t.value for t in terms]
+                    return values
+                end
+            end)),
+        "results that nothing reads" => ("the comprehension `terms` without a read of its results; read each result by name, as in `[t.value for t in terms]` " *
+            "or `stack(t.slope for t in terms)`",
+            :(@kernel unread(X, w) = begin
+                go!() = begin
+                    terms = [projection(X[:, j], w) for j in axes(X, 2)]
+                    X = 2 .* X
+                end
+            end)),
+        "two comprehensions with one name" => ("two comprehensions with one name; give each a name of its own",
+            :(@kernel named_twice(X, w) = begin
+                go!() = begin
+                    terms = [projection(X[:, j], w) for j in axes(X, 2)]
+                    values = [t.value for t in terms]
+                    terms = [projection(X[:, j], 2 .* w) for j in axes(X, 2)]
+                    return values
+                end
+            end)),
+        "the results read as one value" => ("`terms` as one value; read each result of its cells by name",
+            :(@kernel read_whole(X, w) = begin
+                go!() = begin
+                    terms = [projection(X[:, j], w) for j in axes(X, 2)]
+                    values = [t.value for t in terms]
+                    X = X .* length(terms)
+                    return values
+                end
+            end)),
+        # `return` would leave every range, as `break` would.
+        "`return` in a loop over several ranges" => ("`break` or `return` in a loop over several ranges; write the loops one inside the other",
+            :(@kernel left_nest(a, n) = begin
+                stop!() = begin
+                    for i in 1:n, j in 1:3
+                        a > 3 && return
+                        a += i * j
+                    end
+                end
+            end)),
+        # A line that keeps no result computes nothing of the method.
+        "`_` for the one result" => ("`_ = ...`, which keeps none of the results; name the result that the line is for, as in `a, _ = f(x)`",
+            :(@kernel kept_nothing(x, rate, y) = begin
+                go!() = begin
+                    _ = curve(x, rate)
+                end
+            end)),
+        "`_` for every result" => ("`(_, _) = ...`, which keeps none of the results",
+            :(@kernel kept_neither(x, rate, y) = begin
+                go!() = begin
+                    _, _ = curve(x, rate)
+                end
+            end)),
+    )
+        @test_throws text macroexpand(S, definition)
+    end
+    @testset "refused where the method is built" begin
+        # The cell of a comprehension.
+        @test_throws "the cell of a comprehension calls a kernel, and dot is a Julia function; write the cell as a kernel of its own" owned(
+            S.cells, :function!, columns, (:X,))
+        @test_throws "the cell of a comprehension calls a kernel, and nowhere is not defined" owned(S.cells, :undefined!, columns, (:X,))
+        @test_throws "projection takes x, w, and the comprehension gives it 1 values" owned(S.cells, :one_argument!, columns, (:X,))
+        @test_throws "projection has no result height to read; it computes reach, value, slope" owned(
+            S.cells, :no_such_result!, columns, (:X,))
+        @test_throws "the comprehension over projection gives its cell a group of values; give it one value for each of x, w" owned(
+            S.cells, :group!, columns, (:X,))
+        @test_throws "the slices of the comprehension over projection differ in their numbers [3, 2]" owned(
+            S.uneven, :step!, (; X=zeros(2, 3), V=zeros(2, 2)), (:X,))
+        @test_throws "the comprehension over projection slices with 2 indices an array with 1 axes; a slice names every axis " *
+            "and counts along the last" owned(S.descent, :step!, (; X=[1.0, 2.0], w=[1.0, -1.0], rate=0.5), (:X,))
+        @test_throws "the comprehension over projection needs at least one cell" owned(
+            S.descent, :step!, (; X=zeros(2, 0), w=[1.0, -1.0], rate=0.5), (:X,))
+        # A kernel that an update calls by name, and the function it is given.
+        called(update; more...) = compile_state_transition(S.called, update, (; x=0.5, rate=1.5, y=0.0);
+            bindings=(; curve), outputs=(:y,), more...)
+        @test_throws "tangent takes the arguments (:x, :rate, :curve); the call gives 2" called(:too_few!)
+        @test_throws "tangent returns line, but the call assigns 2 names" called(:two_names!)
+        @test_throws "curve returns the record (; value, slope), which a record with the fields (:value, :other) cannot take" called(
+            :other_record!)
+        @test_throws "along is given a function of `bindings`, and such a call takes its arguments by position; write them " *
+            "without keywords" called(:keywords!)
+        @test_throws "tangent is given a function of `bindings`, and one of its other arguments is a group of values; give it " *
+            "one value for each of (:x, :rate, :curve)" called(:group_to_a_kernel!)
+        @test_throws "along is given a function of `bindings`, and one of its other arguments is a group of values; give it " *
+            "one value for each" called(:group_to_a_function!; bindings=(; curve, along=S.along))
+        @test_throws "the hint for curve describes (:value,), but it returns (; value, slope)" compile_state_transition(
+            S.traced, :by_field!, (; x=0.5, rate=1.5, y=0.0); bindings=(; curve), hints=(; curve=(; value=0.0)), outputs=(:y,))
+        @test_throws "the hint for curve describes Float64, but it returns (; value, slope)" compile_state_transition(
+            S.traced, :by_field!, (; x=0.5, rate=1.5, y=0.0); bindings=(; curve), hints=(; curve=1.0), outputs=(:y,))
+        @test_throws "tangent is given a function of `bindings`; its results must be values the kernel names, and `bindings` " *
+            "selects (both = (:line, :height),)" compile_state_transition(S.traced, :passed_on!, (; x=0.5, rate=1.5, y=0.0);
+            bindings=(; curve, tangent=PureKernel(S.tangent_at; have=(:x, :rate, :curve), want=(; both=(:line, :height)))),
+            outputs=(:y,))
+        # What the build fixed stands where a value of the run is asked for, or the other way round.
+        fixes(update) = compile_state_transition(S.fixed_parts, update, without; outputs=(:a,), constants=fixed)
+        @test_throws "the condition of `c ? a : b` is 3, fixed when the method is built, and is no `Bool`" fixes(:count_as_condition!)
+        @test_throws "`centering` of the state is `nothing`, fixed when the method is built, and an update gives it a value; " *
+            "give the value of the update another name" fixes(:state_nothing!)
+        @test_throws "a name or a field that is fixed when the method is built stands where a quantity of the run is written; " *
+            "give the value of the run another name" fixes(:fixed_field!)
+        @test_throws "`frame` is read in the assignment that gives it its first value of the run; until then it is `nothing`, " *
+            "which is no value of the run" fixes(:own_first_value!)
+        @test_throws "`.shift` is read of a part that is `nothing` here; read it under `if !isnothing(...)`, which the build decides" fixes(
+            :field_of_local_nothing!)
+        @test_throws "`.count` is read of 3, a value fixed when the method is built, which has no fields" fixes(:field_of_fixed!)
+        @test_throws "a field cannot take nothing, fixed when the method is built, here; write the record anew, " *
+            "as in `r = (; r..., field=value)`" fixes(:field_takes_nothing!)
+        @test_throws "a field cannot take 3, fixed when the method is built, here" fixes(:field_takes_fixed!)
+        @test_throws "`frame` takes a record with other fields under a condition or in a loop that the run decides, and whether " *
+            "`frame` is nothing is decided when the method is built; assign it before the condition or the loop, or give " *
+            "the two cases two names" fixes(:record_under_condition!)
+        swaps(update) = owned(S.refixed, update, (; a=1.0, x=[1.0, 2.0]), (:a,))
+        @test_throws "`u` holds a record with fields fixed when the method is built, and takes one here that fixes others; " *
+            "give that record another name" swaps(:other_fixed!)
+        @test_throws "a record with nothing, fixed when the method is built, cannot take a value of the run in the same field: " *
+            "what a field is when the method is built does not change while it runs" swaps(:nested!)
+        # The table of `constants`: a list where the input has a value, and fields of an input that is no named tuple.
+        listed = (; without..., bucket=(; without.bucket..., parts=((; flag=true, v=1.0), (; flag=false, v=2.0))))
+        @test_throws "`constants` gives bucket.parts as a list, and bucket.parts is an input too; a list of parts with fields " *
+            "of both kinds is not taken yet" compile_state_transition(S.fixed_parts, :table!, listed; outputs=(:a,),
+            constants=(; fixed..., bucket=(; fixed.bucket..., parts=((; flag=true), (; flag=false)))))
+        @test_throws "`constants` fixes fields of bucket.loading, and the input bucket.loading is no named tuple" compile_state_transition(
+            S.fixed_parts, :table!, without; outputs=(:a,), constants=(; fixed..., bucket=(; fixed.bucket..., loading=(; first=1))))
+        # A size that no array of an entry gives follows from a number of an entry, which
+        # no test at entry can hold on every target: a branch on it is refused, with what to write.
+        counts(update; more...) = compile_state_transition(S.counted, update, (; a=1.0, x=[1.0, 2.0], n=3);
+            outputs=(:a,), hints=(; buffer=zeros(3)), more...)
+        @test_throws "a size of `buffer` decided a branch when the method was built, and no array that the method is given " *
+            "has that size: it follows from the value of n, which the method knows only when it runs. Test that value in " *
+            "place of the size, or give it in `constants`" counts(:from_number!)
+        @test only(values(run!(counts(:from_literal!)))) == 2.0
+        @test only(values(run!(counts(:number_itself!)))) == 2.0
+        # A write at a vector of indices.
+        @test_throws "a write at a vector of indices takes the entries of a vector, or the rows or columns of a matrix" owned(
+            S.cube, :planes!, (; T=zeros(2, 2, 2), picked=[1], V=zeros(1, 2, 2)), (:T,))
+        @test_throws "point is written with 1 index, which is not its number of axes" run!(owned(S.placed, :place!,
+            (; point=[1.0 2.0; 3.0 4.0], entries=[4, 2], values=[10.0, 20.0], shift=[1.0, 0.5]), (:point,)))
+    end
 
     python = get(ENV, "RK_JAX_PYTHON", "")
     if isempty(python)
@@ -798,6 +2057,25 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
                 for (name, (s, expected, _)) in cases
                     write(joinpath(dir, "case_$name.py"), jax_source(s))
                     println(io, "    (\"$name\", ", _python(s.inputs), ", (", map(x -> _python_output(x) * ", ", expected)..., ")),")
+                end
+                println(io, ")")
+                # A case called with sizes that decide a branch of its build the other way.
+                println(io, "REFUSED = (")
+                for (name, inputs, text) in refused
+                    println(io, "    (\"$name\", ", _python(inputs), ", \"$text\"),")
+                end
+                println(io, ")")
+                # The module of the method's state refuses them too, where its `run` is traced.
+                # Its `initialize` comes first: it takes every source by name and computes the
+                # state's equations. Two cases do not pass it and are left out: a method with a
+                # source of its own beside the entries, and an equation that reads a field of
+                # a record where the entry is `nothing` now.
+                println(io, "STATE_REFUSED = (")
+                built = Dict(cases)
+                for (name, inputs, text) in refused
+                    name in ("build_sliced", "build_equation_value") && continue
+                    write(joinpath(dir, "state_$name.py"), jax_source(first(built[name]).method))
+                    println(io, "    (\"$name\", dict(", join(("$k=$(_python(v))" for (k, v) in pairs(inputs)), ", "), "), \"$text\"),")
                 end
                 println(io, ")")
             end

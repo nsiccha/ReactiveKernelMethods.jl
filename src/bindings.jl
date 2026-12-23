@@ -124,6 +124,7 @@ struct PureKernel{S, P}
 end
 PureKernel(@nospecialize(spec); have, want, types=nothing) = _pure_kernel(spec, Tuple(have), want, types)
 Base.@nospecializeinfer function _pure_kernel(@nospecialize(spec), @nospecialize(have::Tuple), @nospecialize(want), @nospecialize(types))
+    spec isa _KernelState && _state_as_kernel(spec, "`PureKernel` takes a kernel of ReactiveKernels")
     # `prepare(spec; have, want)` of a flat boundary, whose plan has one type
     # for every specification. Other boundaries take the general method.
     flat = want isa Symbol ? Symbol[want] : _symbol_names(want)
