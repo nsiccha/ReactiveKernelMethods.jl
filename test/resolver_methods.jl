@@ -66,6 +66,15 @@ end
     WeakRef(gone.graph.quantities)
 end
 
+# An observer whose input only an equation reads: no routine of the method
+# reads `limit`, so it is read at entry only where `doubled` is asked for.
+@kernel doubles_its_limit(limit) = begin
+    doubled = 2 * limit
+    observe_leaf!() = begin
+        seen = 1
+    end
+end
+
 # The entry of each NUTS form is what its scheduled program reads before it
 # writes it. Every other source of the method is scratch: it has no entry
 # value, and `resolve_method` works it out, so no call lists it.
@@ -171,6 +180,20 @@ end
     @test haskey(R._all_values(m, lacking(unread), NamedTuple{(unread,)}((made[unread],)), nuts_outputs(m)), unread)
     @test_throws "the inputs that an extension added to this method are ($(repr(unread)),)" R._all_values(m,
         lacking(unread), (; position=made[:position]), nuts_outputs(m))
+    # A method that has such an input: the entry of its own outputs does not
+    # take `limit`, and the prototypes do not ask for it. The interpreter's
+    # state holds every source, and an entry made for `doubled` takes
+    # `limit`: each asks for the value by name where it was not given.
+    observed = reactive_nuts_method(; value_and_gradient=target, observers=(doubles_its_limit,), inputs=(; limit=0.5))
+    given = (; at(:diagonal)..., key=UInt64(97))
+    wanted = (nuts_outputs(observed)..., :doubled)
+    @test :limit ∉ nuts_inputs(observed) && :limit in R._nuts_entry(observed, wanted, true)
+    @test !haskey(reactive_nuts_prototypes(observed; given...), :limit)
+    @test reactive_nuts_prototypes(observed; given..., inputs=(; limit=0.25)).limit === 0.25
+    @test_throws "this method has the input `limit`, which an extension added" reactive_nuts_state(observed; given...)
+    @test read!(reactive_nuts_state(observed; given..., inputs=(; limit=0.25)), :doubled) == 0.5
+    @test_throws "this method has the input `limit`, which an extension added" R._with_added(
+        reactive_nuts_prototypes(observed; given...), R._nuts_entry(observed, wanted, true))
     # A list of one form is not asked of a method of another.
     @test_throws ArgumentError nuts_segment_inputs(m)
     @test_throws ArgumentError nuts_advance_inputs(m)

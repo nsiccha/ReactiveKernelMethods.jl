@@ -240,13 +240,25 @@ function _all_values(method::MethodSpec, values::AbstractDict, inputs::NamedTupl
             "those and for nothing else"))
     end
     for name in taken
-        haskey(inputs, name) || throw(ArgumentError("this method has the input `$name`, which an extension added " *
-            "(`inputs=` of its builder). Give a value for it here too, as `inputs=(; $name=...)`"))
+        haskey(inputs, name) || throw(_added_missing(name))
     end
     for (name, value) in pairs(inputs)
         values[name] = _added_value(graph, name, value)
     end
     (; (q.name => values[q.name] for q in graph.quantities if haskey(values, q.name))...)
+end
+_added_missing(name::Symbol) = ArgumentError("this method has the input `$name`, which an extension added " *
+    "(`inputs=` of its builder). Give a value for it here too, as `inputs=(; $name=...)`")
+# What takes `names` from the prototypes `values` needs a value for each: the
+# interpreter's state, which holds every source, and an entry made for outputs
+# other than the form's own. The only value that prototypes can lack is that
+# of an added input which the form's own entry does not take (`_all_values`),
+# and the caller is asked for it by name, as for one that it does take.
+function _with_added(values::NamedTuple, names)
+    for name in names
+        haskey(values, name) || throw(_added_missing(name))
+    end
+    values
 end
 
 # The target's joint result, and the kernel that computes it.
@@ -463,8 +475,10 @@ end
 
 """Initialize the interpreter. Supplying logdensity and gradient reuses both."""
 function reactive_nuts_state(method::MethodSpec; logdensity=nothing, gradient=nothing, kwargs...)
-    values = reactive_nuts_prototypes(method; logdensity, gradient, kwargs...)
-    # The interpreter's state holds a value for every source.
+    # The interpreter's state holds a value for every source, so it asks for
+    # every input that an extension added, also for one that only an equation
+    # reads, which the prototypes do not ask for.
     inputs = _nuts_sources(method, logdensity !== nothing)
+    values = _with_added(reactive_nuts_prototypes(method; logdensity, gradient, kwargs...), inputs)
     MethodState(method.graph; (n => getproperty(values, n) for n in inputs)...)
 end

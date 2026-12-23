@@ -387,7 +387,7 @@ function _nuts_segment_cpp_spec(method::MethodSpec; cached::Bool=true, bindings:
     graph = method.graph
     inputs = _nuts_entry(method, outputs, cached)   # for these outputs, as in `_nuts_cpp_spec`
     program = resolve_method(method; valid=inputs, outputs)
-    values = nuts_segment_prototypes(method; prototypes...)
+    values = _with_added(nuts_segment_prototypes(method; prototypes...), inputs)   # asked for by name
     segment = resolved_kernel(program, values; bindings, outputs)
     T = eltype(values.position)
     entry = _cached_entry(_segment_entry(_nuts_metric_of(graph)), cached)

@@ -51,7 +51,7 @@ function _nuts_cpp_spec(method::MethodSpec; cached::Bool=true, bindings::NamedTu
     # returned, which the list for the method's own outputs does not show.
     inputs = _nuts_entry(method, outputs, cached)
     program = resolve_method(method; valid=inputs, outputs)
-    values = reactive_nuts_prototypes(method; prototypes...)
+    values = _with_added(reactive_nuts_prototypes(method; prototypes...), inputs)   # asked for by name
     values.key isa Tuple{AbstractVector,AbstractVector{Bool},AbstractVector,AbstractVector} ||
         throw(ArgumentError("portable NUTS takes supplied randomness: key=(momentum, directions, leaf uniforms, doubling uniforms) with nuts_randomness(:injected_graph)"))
     transition = resolved_kernel(program, values; bindings, outputs)
