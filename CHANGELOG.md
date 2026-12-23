@@ -46,6 +46,14 @@ this file. An entry that breaks something a dependant relies on says
     the test out for a model with a window selection plan. This package has no
     such plan, so every frame with pair cells is tested, and the states of a
     level walk are not.
+- The step-size search of `warmuphmc_method` and the `:dynamichmc` search of
+  `nuts_step_size_search_method` read a trial step that ends at a log density
+  of `+Inf` as failed. DynamicHMC does: its `evaluate_ℓ` replaces every log
+  density that is not finite by `-Inf`. Before, such a trial counted as a
+  perfect step, and the search doubled where DynamicHMC halves. A target that
+  never returns `+Inf` gets the step size it got before. The tree has read
+  `+Inf` this way since 0.1.91. The `:prewarmuphmc` search is unchanged,
+  because PreWarmupHMC's `first_step_size` passes such a trial too.
 
 ## 0.1.91
 
