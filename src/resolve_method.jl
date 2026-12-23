@@ -181,7 +181,7 @@ end
 # The Boolean locals whose values a write settles on each path.
 function _learn!(value, s, names)
     _each_case(s) do c
-        learned = [n => value(c, i) for (i, n) in enumerate(names)]
+        learned = Pair{Symbol,Any}[n => value(c, i) for (i, n) in enumerate(names)]
         for (n, v) in learned
             v isa Bool && _is_local(s.resolution.graph, n) ? (c.known[n] = v) : delete!(c.known, n)
         end

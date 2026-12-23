@@ -12,7 +12,8 @@ is a fresh process after the image was built.
 | 1 | The image before, and an instrumented workload with every candidate part | 6 to 11 |
 | 2 | The image before, with the core parts, and with every part that works | 5 to 13 |
 | 3 | The final block with its build rule: a checkout without a preference, then the preference `true` | 5 to 10 |
-| 5 | Nothing. It read both images of run 3: the consumer check, and the README's install route | 7 to 10 |
+| 5 | Nothing. It read both images of run 3: the consumer check, the README's install route, and what other packages' methods drop | 7 to 10 |
+| 6 | Both images again, from the source with the repair of the calls other packages' methods drop | 10 to 13 |
 
 ## The parts
 
@@ -169,6 +170,68 @@ call themselves: a closure of `_jax_program_writes` in this package, and
 `_jax_plan!`, `_jax_dense_constructor` and `_jax_write_target!` in
 ReactiveKernels' JAX printer.
 
+## What other packages' methods drop from the image, and the repair
+
+`test/image_invalidation.jl` loads the image alone, reads the compiled callers
+of every function, defines 15 methods of the shapes that JSON, SparseArrays,
+StaticArrays, LLVM, CategoricalArrays, DataStructures, OrderedCollections and
+RuntimeGeneratedFunctions define, each for a type of its own, and follows the
+callers from every call such a method matches. "Own" is a call this package
+makes itself or reaches through Base and the standard libraries alone.
+"Through other packages" is a call of this package into a function that is
+dropped by way of another package's function. Each column sums over the 15
+methods.
+
+| Image | Functions of this package dropped | Own calls | In functions | Calls through other packages |
+| :-- | --: | --: | --: | --: |
+| A checkout's, before the repair (run 5) | 571 | 45 | 17 | 132 |
+| With the workload, before (run 5) | 2521 | 66 | 25 | 856 |
+| A checkout's, after (run 6) | 373 | 3 | 2 | 117 |
+| With the workload, after (run 6) | 1922 | 3 | 2 | 809 |
+
+- **Run 6 built the repair without its last two places.** The three calls it
+  still found are a third call in `_src_math` (`Tuple` of a generator, in
+  `src/authoring.jl`) and one in `_lower_return!` (`src/kernel_syntax.jl`)
+  that the repair had made visible: once its second argument was a
+  `Vector{Any}`, the call of `zip` matched few enough methods for the compiler
+  to record it. Both are repaired in the commit and have not been built. The
+  test failed in run 6 for these two and for nothing else, and it has not run
+  on the source of the commit.
+- **The compiler's record agrees with the reading:** in both images and for
+  every method it names no function of this package that the callers did not
+  lead to (`not_reached=0`). The record alone would not do. It names each
+  dropped function once, under the first call that reached it, and leaves out
+  what an earlier method already dropped.
+- **What remains is ReactiveKernels'.** The calls through other packages in
+  the image with the workload go into `_kernel_source_function` (285),
+  `_recipe_source_names` (192), `_kernel_synthesize_inverse_edges!` (160),
+  `_kernel_eval_definition` (30), `compose` (6), `_constructor_source` (5) and
+  `KernelSpec` (2) of ReactiveKernels 0.2.242, and into `Dict`, `collect`,
+  `get!` and `iterate` of Base where those are dropped by way of another
+  package's function (129). `run6/invalidation_on.log` names the functions of
+  ReactiveKernels and of Treebars that make the matched calls.
+- **Loading JSON after the package** dropped 1308 compiled functions before
+  the repair, 7 of them this package's, and 1299 after it, none of them this
+  package's (`run3/` and `run6/on_trace_jax_nuts_json.log`). ReactiveKernels
+  loses 1211 either way, so a first JAX text with JSON loaded first is where
+  it was: 16.9 s for NUTS and 27.3 s for the warm-up module in run 6.
+- **The same programs and texts.** `test/sampler_programs.jl` passes on both
+  sources (39 pass, 1 known broken), and the three emitted modules have the
+  same sha256 (`run5/` and `run6/texts.sha256`).
+- **The builders,** least of five in a warm session
+  (`benchmark/nuts/time_builders.jl`), before and after: a NUTS method 0.051
+  and 0.054 s, its program 0.055 and 0.072 s, its JAX text 0.019 and 0.031 s,
+  a warm-up method 0.100 and 0.117 s, its JAX text 0.28 and 0.38 s. The five
+  span a factor of two inside each run, and the second run had more jobs
+  beside it (load over five minutes 10.5 against 8.4). A second text in the
+  session that emits the modules took 0.105 and 0.108 s for NUTS and 0.37 and
+  0.32 s for the warm-up module. These runs cannot tell a change of a third
+  from the host.
+- **A first use on the repaired source** (run 6, load 10 to 13): `using` 2.5 to 3.4 s,
+  then a NUTS method to its first transition 3.5 s, a segment 2.3 s, the JAX
+  text 2.2 s, the warm-up method with its text 3.2 s. The build took 444 CPU
+  seconds with the workload and 103 without, and the image is 202 MB.
+
 ## Files
 
 - `run1/parts.txt`: seconds inside the workload, part by part.
@@ -189,6 +252,16 @@ ReactiveKernels' JAX printer.
   route of the README, which did not resolve on this branch alone: the
   package's default branch had moved to 0.1.92 and needs ReactiveKernels
   0.2.261, where this branch still names the pin of 0.1.91.
+- `run5/invalidation_*.log`, `run6/invalidation_*.log`: what the 15 methods
+  drop from each image before and after the repair, call by call.
+  `builders.*`, `texts.sha256`, `sampler_programs.txt`: the builders' times,
+  the hashes of the emitted modules and the test of the tracked programs.
+  `src.sha256` is the source each run built; run 6's differs from the commit
+  in `src/authoring.jl` and `src/kernel_syntax.jl`, by the last two places.
+- `run6/`: besides, the stages of a first use on the repaired source, the
+  trace that loads JSON after the package, and the consumer check, which
+  fails in its part that runs `test/image_invalidation.jl` for the two places
+  named above.
 - `run6/readme_route.log`: the same route on the README as it reads once
   merged with 0.1.92. The six dependencies and the package resolve at the
   revisions the README names. The error at its end is the check's own, in

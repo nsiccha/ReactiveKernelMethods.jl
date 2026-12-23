@@ -317,7 +317,7 @@ julia_expr(p::_PreparedSampler) = julia_expr(p.workspace)
 
 function _sampler_precision(inputs)
     for x in inputs
-        T = x isa AbstractArray ? eltype(x) : typeof(x)
+        T = x isa AbstractArray ? eltype(typeof(x)) : typeof(x)
         T in (Float32, Float64) && return T
     end
     Float64

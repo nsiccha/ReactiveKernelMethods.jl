@@ -1,0 +1,159 @@
+ERROR: LoadError: Some tests did not pass: 33 passed, 2 failed, 0 errored, 0 broken.
+in expression starting at test/image_invalidation.jl:230
+=== IMAGE INVALIDATION nuts_workload=true shapes=16 functions_dropped=1922 own_calls=3 calls_through_other_packages=809
+=== SHAPE CategoricalArrays convert: recorded=0 not_reached=0 dropped=472 own_calls=0 calls_through_other_packages=261
+=== SHAPE CategoricalArrays similar: recorded=211 not_reached=0 dropped=211 own_calls=1 calls_through_other_packages=44
+=== SHAPE DataStructures zip: recorded=2 not_reached=0 dropped=2 own_calls=2 calls_through_other_packages=0
+=== SHAPE JSON foreach: recorded=0 not_reached=0 dropped=0 own_calls=0 calls_through_other_packages=0
+=== SHAPE JSON lastindex: recorded=0 not_reached=0 dropped=0 own_calls=0 calls_through_other_packages=0
+=== SHAPE LLVM convert(Ptr): recorded=255 not_reached=0 dropped=255 own_calls=0 calls_through_other_packages=81
+=== SHAPE LLVM convert(String): recorded=0 not_reached=0 dropped=255 own_calls=0 calls_through_other_packages=81
+=== SHAPE OrderedCollections merge: recorded=0 not_reached=0 dropped=0 own_calls=0 calls_through_other_packages=0
+=== SHAPE RuntimeGeneratedFunctions tag: recorded=0 not_reached=0 dropped=255 own_calls=0 calls_through_other_packages=81
+=== SHAPE SparseArrays _all: recorded=0 not_reached=0 dropped=0 own_calls=0 calls_through_other_packages=0
+=== SHAPE SparseArrays _any: recorded=0 not_reached=0 dropped=0 own_calls=0 calls_through_other_packages=0
+=== SHAPE SparseArrays eltype: recorded=0 not_reached=0 dropped=0 own_calls=0 calls_through_other_packages=0
+=== SHAPE SparseArrays resize!: recorded=0 not_reached=0 dropped=0 own_calls=0 calls_through_other_packages=0
+=== SHAPE SparseArrays vcat: recorded=0 not_reached=0 dropped=0 own_calls=0 calls_through_other_packages=0
+=== SHAPE StaticArrays convert(Array): recorded=301 not_reached=0 dropped=472 own_calls=0 calls_through_other_packages=261
+=== SHAPE control: recorded=1 not_reached=0 dropped=1 own_calls=1 calls_through_other_packages=0
+=== OWN control: _image_probe_control (none:20) makes the call, as Tuple{typeof(_image_probe_control), typeof(guard_predicate), Vector{Any}}
+=== OWN CategoricalArrays similar: _src_math (authoring.jl:267) calls Base: Tuple{Type{Tuple}, Base.Generator{Vector{Expr}, var"#925#927"}}, and through it Base: setindex_widen_up_to (array.jl:878)
+=== OWN DataStructures zip: _lower_return! (kernel_syntax.jl:473) makes the call, as Tuple{typeof(_lower_return!), Any, Any, Any}
+=== OWN DataStructures zip: _lower_return! (kernel_syntax.jl:473) makes the call, as Tuple{typeof(_lower_return!), Any, Vector{Any}, Any}
+=== THROUGH LLVM convert(Ptr): 16 through Base: Dict (dict.jl:80)
+=== THROUGH LLVM convert(Ptr): 1 through Base: get! (dict.jl:473)
+=== THROUGH LLVM convert(Ptr): 1 through ReactiveKernels: _constructor_source (kernel_constructors.jl:237)
+=== THROUGH LLVM convert(Ptr): 6 through ReactiveKernels: _kernel_eval_definition (authoring.jl:6714)
+=== THROUGH LLVM convert(Ptr): 57 through ReactiveKernels: _kernel_source_function (authoring.jl:4600)
+=== THROUGH LLVM convert(String): 16 through Base: Dict (dict.jl:80)
+=== THROUGH LLVM convert(String): 1 through Base: get! (dict.jl:473)
+=== THROUGH LLVM convert(String): 1 through ReactiveKernels: _constructor_source (kernel_constructors.jl:237)
+=== THROUGH LLVM convert(String): 6 through ReactiveKernels: _kernel_eval_definition (authoring.jl:6714)
+=== THROUGH LLVM convert(String): 57 through ReactiveKernels: _kernel_source_function (authoring.jl:4600)
+=== THROUGH StaticArrays convert(Array): 16 through Base: Dict (dict.jl:80)
+=== THROUGH StaticArrays convert(Array): 1 through Base: get! (dict.jl:473)
+=== THROUGH StaticArrays convert(Array): 1 through ReactiveKernels: KernelSpec (authoring.jl:123)
+=== THROUGH StaticArrays convert(Array): 1 through ReactiveKernels: _constructor_source (kernel_constructors.jl:237)
+=== THROUGH StaticArrays convert(Array): 6 through ReactiveKernels: _kernel_eval_definition (authoring.jl:6714)
+=== THROUGH StaticArrays convert(Array): 57 through ReactiveKernels: _kernel_source_function (authoring.jl:4600)
+=== THROUGH StaticArrays convert(Array): 80 through ReactiveKernels: _kernel_synthesize_inverse_edges! (inverse_edges.jl:34)
+=== THROUGH StaticArrays convert(Array): 96 through ReactiveKernels: _recipe_source_names (codegen.jl:13927)
+=== THROUGH StaticArrays convert(Array): 3 through ReactiveKernels: compose (authoring.jl:7726)
+=== THROUGH CategoricalArrays convert: 16 through Base: Dict (dict.jl:80)
+=== THROUGH CategoricalArrays convert: 1 through Base: get! (dict.jl:473)
+=== THROUGH CategoricalArrays convert: 1 through ReactiveKernels: KernelSpec (authoring.jl:123)
+=== THROUGH CategoricalArrays convert: 1 through ReactiveKernels: _constructor_source (kernel_constructors.jl:237)
+=== THROUGH CategoricalArrays convert: 6 through ReactiveKernels: _kernel_eval_definition (authoring.jl:6714)
+=== THROUGH CategoricalArrays convert: 57 through ReactiveKernels: _kernel_source_function (authoring.jl:4600)
+=== THROUGH CategoricalArrays convert: 80 through ReactiveKernels: _kernel_synthesize_inverse_edges! (inverse_edges.jl:34)
+=== THROUGH CategoricalArrays convert: 96 through ReactiveKernels: _recipe_source_names (codegen.jl:13927)
+=== THROUGH CategoricalArrays convert: 3 through ReactiveKernels: compose (authoring.jl:7726)
+=== THROUGH CategoricalArrays similar: 42 through Base: collect (array.jl:827)
+=== THROUGH CategoricalArrays similar: 2 through Base: iterate (generator.jl:42)
+=== THROUGH RuntimeGeneratedFunctions tag: 16 through Base: Dict (dict.jl:80)
+=== THROUGH RuntimeGeneratedFunctions tag: 1 through Base: get! (dict.jl:473)
+=== THROUGH RuntimeGeneratedFunctions tag: 1 through ReactiveKernels: _constructor_source (kernel_constructors.jl:237)
+=== THROUGH RuntimeGeneratedFunctions tag: 6 through ReactiveKernels: _kernel_eval_definition (authoring.jl:6714)
+=== THROUGH RuntimeGeneratedFunctions tag: 57 through ReactiveKernels: _kernel_source_function (authoring.jl:4600)
+=== MADE THE CALL JSON foreach: ReactiveKernels: #_jax_plan!#10699 (jax.jl:12422)
+=== MADE THE CALL JSON foreach: ReactiveKernels: _jax_write_target! (jax.jl:11195)
+=== MADE THE CALL LLVM convert(String): ReactiveKernels: JAXFunction (jax.jl:14030)
+=== MADE THE CALL LLVM convert(String): ReactiveKernels: _CodeCall (type_stability_audit.jl:46)
+=== MADE THE CALL LLVM convert(String): ReactiveKernels: _CodeFinding (type_stability_audit.jl:63)
+=== MADE THE CALL LLVM convert(String): ReactiveKernels: _JaxFlatRows (jax.jl:622)
+=== MADE THE CALL LLVM convert(String): ReactiveKernels: _JaxOrigin (jax.jl:93)
+=== MADE THE CALL LLVM convert(String): ReactiveKernels: _JaxRecordLayout (jax.jl:226)
+=== MADE THE CALL LLVM convert(String): ReactiveKernels: _JaxScanRowRead (jax.jl:645)
+=== MADE THE CALL LLVM convert(String): ReactiveKernels: _JaxShadow (jax_cell_verdicts.jl:28)
+=== MADE THE CALL LLVM convert(String): ReactiveKernels: _PyVal (jax.jl:67)
+=== MADE THE CALL StaticArrays convert(Array): ReactiveKernels: Graph (core.jl:2863)
+=== MADE THE CALL StaticArrays convert(Array): ReactiveKernels: JAXFunction (jax.jl:14030)
+=== MADE THE CALL StaticArrays convert(Array): ReactiveKernels: KernelSpec (authoring.jl:120)
+=== MADE THE CALL StaticArrays convert(Array): ReactiveKernels: Plan (planner.jl:28)
+=== MADE THE CALL StaticArrays convert(Array): ReactiveKernels: _CellForm (cell_windows.jl:935)
+=== MADE THE CALL StaticArrays convert(Array): ReactiveKernels: _CellPositionMap (cell_position_maps.jl:54)
+=== MADE THE CALL StaticArrays convert(Array): ReactiveKernels: _CodeCall (type_stability_audit.jl:46)
+=== MADE THE CALL StaticArrays convert(Array): ReactiveKernels: _CodeFinding (type_stability_audit.jl:63)
+=== MADE THE CALL StaticArrays convert(Array): ReactiveKernels: _JaxAggregate (jax.jl:206)
+=== MADE THE CALL StaticArrays convert(Array): ReactiveKernels: _JaxClosure (jax.jl:188)
+=== MADE THE CALL StaticArrays convert(Array): ReactiveKernels: _JaxFlatRows (jax.jl:622)
+=== MADE THE CALL StaticArrays convert(Array): ReactiveKernels: _JaxLambda (jax.jl:196)
+=== MADE THE CALL StaticArrays convert(Array): ReactiveKernels: _JaxOrigin (jax.jl:93)
+=== MADE THE CALL StaticArrays convert(Array): ReactiveKernels: _JaxRecordLayout (jax.jl:226)
+=== MADE THE CALL StaticArrays convert(Array): ReactiveKernels: _JaxScanRowRead (jax.jl:645)
+=== MADE THE CALL StaticArrays convert(Array): ReactiveKernels: _JaxShadow (jax_cell_verdicts.jl:28)
+=== MADE THE CALL StaticArrays convert(Array): ReactiveKernels: _LSLinearForm (bound_statistics.jl:1037)
+=== MADE THE CALL StaticArrays convert(Array): ReactiveKernels: _LSPendingStatistics (weighted_least_squares.jl:450)
+=== MADE THE CALL StaticArrays convert(Array): ReactiveKernels: _PlateBatchStep (plate_batching.jl:118)
+=== MADE THE CALL StaticArrays convert(Array): ReactiveKernels: _PlateLanes (codegen.jl:8696)
+=== MADE THE CALL StaticArrays convert(Array): ReactiveKernels: _PyVal (jax.jl:67)
+=== MADE THE CALL StaticArrays convert(Array): ReactiveKernels: _SweepLink (nonallocating.jl:4760)
+=== MADE THE CALL StaticArrays convert(Array): ReactiveKernels: _recipe_source_names (codegen.jl:13927)
+=== MADE THE CALL CategoricalArrays convert: ReactiveKernels: Graph (core.jl:2863)
+=== MADE THE CALL CategoricalArrays convert: ReactiveKernels: JAXFunction (jax.jl:14030)
+=== MADE THE CALL CategoricalArrays convert: ReactiveKernels: KernelSpec (authoring.jl:120)
+=== MADE THE CALL CategoricalArrays convert: ReactiveKernels: Plan (planner.jl:28)
+=== MADE THE CALL CategoricalArrays convert: ReactiveKernels: _CellForm (cell_windows.jl:935)
+=== MADE THE CALL CategoricalArrays convert: ReactiveKernels: _CellPositionMap (cell_position_maps.jl:54)
+=== MADE THE CALL CategoricalArrays convert: ReactiveKernels: _CodeCall (type_stability_audit.jl:46)
+=== MADE THE CALL CategoricalArrays convert: ReactiveKernels: _CodeFinding (type_stability_audit.jl:63)
+=== MADE THE CALL CategoricalArrays convert: ReactiveKernels: _JaxAggregate (jax.jl:206)
+=== MADE THE CALL CategoricalArrays convert: ReactiveKernels: _JaxClosure (jax.jl:188)
+=== MADE THE CALL CategoricalArrays convert: ReactiveKernels: _JaxFlatRows (jax.jl:622)
+=== MADE THE CALL CategoricalArrays convert: ReactiveKernels: _JaxLambda (jax.jl:196)
+=== MADE THE CALL CategoricalArrays convert: ReactiveKernels: _JaxOrigin (jax.jl:93)
+=== MADE THE CALL CategoricalArrays convert: ReactiveKernels: _JaxRecordLayout (jax.jl:226)
+=== MADE THE CALL CategoricalArrays convert: ReactiveKernels: _JaxScanRowRead (jax.jl:645)
+=== MADE THE CALL CategoricalArrays convert: ReactiveKernels: _JaxShadow (jax_cell_verdicts.jl:28)
+=== MADE THE CALL CategoricalArrays convert: ReactiveKernels: _LSLinearForm (bound_statistics.jl:1037)
+=== MADE THE CALL CategoricalArrays convert: ReactiveKernels: _LSPendingStatistics (weighted_least_squares.jl:450)
+=== MADE THE CALL CategoricalArrays convert: ReactiveKernels: _PlateBatchStep (plate_batching.jl:118)
+=== MADE THE CALL CategoricalArrays convert: ReactiveKernels: _PlateLanes (codegen.jl:8696)
+=== MADE THE CALL CategoricalArrays convert: ReactiveKernels: _PyVal (jax.jl:67)
+=== MADE THE CALL CategoricalArrays convert: ReactiveKernels: _SweepLink (nonallocating.jl:4760)
+=== MADE THE CALL CategoricalArrays convert: ReactiveKernels: _recipe_source_names (codegen.jl:13927)
+=== MADE THE CALL DataStructures zip: ReactiveKernels: #_host_function_call#11944 (jax_host.jl:2026)
+=== MADE THE CALL DataStructures zip: ReactiveKernels: #_jax_chain_broadcast#11351 (jax_chain_scan.jl:76)
+=== MADE THE CALL DataStructures zip: ReactiveKernels: _host_function_input! (jax_host.jl:1979)
+=== MADE THE CALL DataStructures zip: ReactiveKernels: _jax_broadcast_body (jax.jl:10024)
+=== MADE THE CALL DataStructures zip: ReactiveKernels: _jax_captured_broadcast (jax.jl:10152)
+=== MADE THE CALL DataStructures zip: ReactiveKernels: _jax_expr (jax.jl:2772)
+=== MADE THE CALL DataStructures zip: ReactiveKernels: _jax_function_input! (jax.jl:11769)
+=== MADE THE CALL DataStructures zip: ReactiveKernels: _jax_lowered_kwcall (jax.jl:12032)
+=== MADE THE CALL DataStructures zip: ReactiveKernels: _jax_named_function! (jax.jl:11526)
+=== MADE THE CALL DataStructures zip: ReactiveKernels: _jax_written_parameters (jax.jl:11212)
+=== MADE THE CALL OrderedCollections merge: ReactiveKernels: #_lower_authored_scan_slice_native!#481 (codegen.jl:1477)
+=== MADE THE CALL OrderedCollections merge: ReactiveKernels: _cell_locality (plate_partition.jl:142)
+=== MADE THE CALL OrderedCollections merge: ReactiveKernels: _jax_loop_carried (jax.jl:3355)
+=== MADE THE CALL OrderedCollections merge: Treebars: _plain_for_expr (macro_loops.jl:134)
+=== MADE THE CALL RuntimeGeneratedFunctions tag: ReactiveKernels: #_compile#1686 (codegen.jl:11062)
+=== MADE THE CALL RuntimeGeneratedFunctions tag: ReactiveKernels: _image_program (codegen.jl:11688)
+other packages' methods drop no code of this package's making from the image: Test Failed at test/image_invalidation.jl:257
+  Expression: (name, shape[4]) == (name, 0)
+   Evaluated: ("DataStructures zip", 2) == ("DataStructures zip", 0)
+
+Stacktrace:
+ [1] macro expansion
+   @ <julia>/share/julia/stdlib/v1.10/Test/src/Test.jl:673 [inlined]
+ [2] macro expansion
+   @ test/image_invalidation.jl:257 [inlined]
+ [3] macro expansion
+   @ <julia>/share/julia/stdlib/v1.10/Test/src/Test.jl:1582 [inlined]
+ [4] top-level scope
+   @ test/image_invalidation.jl:232
+other packages' methods drop no code of this package's making from the image: Test Failed at test/image_invalidation.jl:257
+  Expression: (name, shape[4]) == (name, 0)
+   Evaluated: ("CategoricalArrays similar", 1) == ("CategoricalArrays similar", 0)
+
+Stacktrace:
+ [1] macro expansion
+   @ <julia>/share/julia/stdlib/v1.10/Test/src/Test.jl:673 [inlined]
+ [2] macro expansion
+   @ test/image_invalidation.jl:257 [inlined]
+ [3] macro expansion
+   @ <julia>/share/julia/stdlib/v1.10/Test/src/Test.jl:1582 [inlined]
+ [4] top-level scope
+   @ test/image_invalidation.jl:232
+Test Summary:                                                                | Pass  Fail  Total  Time
+other packages' methods drop no code of this package's making from the image |   33     2     35  6.8s

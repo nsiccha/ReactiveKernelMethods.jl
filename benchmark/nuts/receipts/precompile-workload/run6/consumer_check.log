@@ -1,0 +1,28 @@
+ERROR: LoadError: Some tests did not pass: 33 passed, 2 failed, 0 errored, 0 broken.
+in expression starting at test/image_invalidation.jl:230
+=== IMAGE INVALIDATION nuts_workload=true shapes=16 functions_dropped=1922 own_calls=3 calls_through_other_packages=809
+other packages' methods drop no code of this package's making from the image: Test Failed at test/image_invalidation.jl:257
+  Expression: (name, shape[4]) == (name, 0)
+   Evaluated: ("DataStructures zip", 2) == ("DataStructures zip", 0)
+
+Stacktrace:
+other packages' methods drop no code of this package's making from the image: Test Failed at test/image_invalidation.jl:257
+  Expression: (name, shape[4]) == (name, 0)
+   Evaluated: ("CategoricalArrays similar", 1) == ("CategoricalArrays similar", 0)
+
+Stacktrace:
+Test Summary:                                                                | Pass  Fail  Total  Time
+other packages' methods drop no code of this package's making from the image |   33     2     35  8.2s
+ERROR: LoadError: Some tests did not pass: 9 passed, 1 failed, 0 errored, 0 broken.
+in expression starting at test/precompile_consumer/runtests.jl:75
+=== IMAGE with workload=true preference=true checkout=true first_nuts_compiled=17 secs=6.2
+=== IMAGE as_is workload=false preference=unset checkout=true secs=2.1
+other packages' methods drop no code of this package's making from the image with the workload: Test Failed at test/precompile_consumer/runtests.jl:99
+  Expression: success(pipeline(on(`$JULIA $(joinpath(@__DIR__, "..", "image_invalidation.jl"))`); stdout, stderr))
+
+Stacktrace:
+Test Summary:                                                                                    | Pass  Fail  Total   Time
+the image with the precompile workload                                                           |    9     1     10  52.6s
+  the precompile workload runs where the rule says                                               |    6            6   8.4s
+  other packages' methods drop no code of this package's making from the image with the workload |          1      1  13.9s
+  a downstream image reuses the NUTS driver for an unseen model                                  |    3            3  30.4s
