@@ -2,17 +2,27 @@
 #
 # An HSGP cell reads its spectral log scale as it is above -110, and floored
 # smoothly at -150 once it is at or below -110 (`_centering_spectral_logscale`).
-# On the floor the scale is practically the same number at every point, so the
-# candidate frames `s^t * z` are fixed multiples of each other: their losses
+# Near -150 the floored scale is practically the same number at every point, so
+# the candidate frames `s^t * z` are fixed multiples of each other: their losses
 # tie up to rounding, and rounding would pick the control. A control above 0
 # picked that way is a funnel once the length scale shortens. So
-# BayesianRegressionModels scores such a cell with scale 1 and location 0 for
-# every candidate (`_centering_frame` of its WarmupHMC extension, its snag
-# adaptive-centeri-eca5a77c), and this package follows it: every candidate sees
-# the innovation `z`, the gradient `h` with respect to it and no change in
-# log-Jacobian. The losses of a cell that stays on the floor are then equal bit
-# for bit, and the selection keeps the first candidate, `c = 0`. `z` and `h`
-# keep the floored scale; a cell above -110 keeps every number it had.
+# BayesianRegressionModels scores a cell at or below -110 with scale 1 and
+# location 0 for every candidate (`_centering_frame` of its WarmupHMC extension,
+# its snag adaptive-centeri-eca5a77c), and this package follows it: every
+# candidate sees the innovation `z`, the gradient `h` with respect to it and no
+# change in log-Jacobian. (Between -110 and about -145 the floored scale still
+# follows the raw one. The rule starts at -110 all the same, in both packages.)
+# The losses of a cell that stays on the floor are then equal bit for bit. Once
+# more than two trajectories have scored the cell in the window, the selection
+# keeps the first candidate, `c = 0`; before that every loss is NaN and the
+# cell keeps its control, as any cell does. `z` and `h` keep the floored scale;
+# a cell above -110 keeps every number it had.
+#
+# Single precision has a limit: `z = x / s^c` needs `c * |log scale|` below
+# log(floatmax(Float32)) = 88.7. On the floor at -150 a control of 0.6 or more
+# gives an infinite `z`, at -110 a control of 0.9 or more. No loss is finite
+# then and the cell keeps its control. The sampler's coordinate `s^c * z` and
+# its gradient leave the Float32 range at the same point, with any score.
 #
 # Run alone: julia --project=test test/centering_floor.jl, with RK_JAX_PYTHON
 # set to a Python that has JAX for the emitted score.
@@ -59,12 +69,14 @@ end
 
 # The leaves of one window scored into an empty accumulator, each a trajectory
 # of its own. Rows run through the cells for the first candidate, then for the
-# second, and so on.
-function floor_window(score, k, leaves, c, candidates)
+# second, and so on. `indices` are the coordinates of the cells that are
+# scored: all of a plain frame's, and the pairs of a level frame, whose control
+# and geometry go on with its chain states.
+function floor_window(score, k, leaves, c, candidates; indices=k.indices)
     T = eltype(c)
-    acc = zeros(T, length(c) * length(candidates), 8)
+    acc = zeros(T, length(indices) * length(candidates), 8)
     for leaf in leaves
-        acc = invoke_kernel(score, acc, leaf.x, leaf.g, c, leaf.location, leaf.log_scale, k.indices,
+        acc = invoke_kernel(score, acc, leaf.x, leaf.g, c, leaf.location, leaf.log_scale, indices,
             candidates, one(T))
     end
     acc
@@ -88,20 +100,23 @@ floor_py(v::AbstractVector) = "[" * join(floor_py.(v), ", ") * "]"
 # The emitted score in JAX, as an exported fit runs it. One leaf fills the
 # accumulator as the native score does. Over the window, every candidate of a
 # cell in `floored` has the same row and the same loss, bit for bit, and the
-# selection gives it 0. With `generic` (the score of a frame of blocks of one
-# cell before the rule) every cell in `above` has the rows that score gives.
-function floor_jax_check(k, leaves, c, candidates; floored, above=Int[], generic=nothing)
+# selection gives it 0. With `generic` (the score the frame had before the
+# rule) every cell in `above` has the rows that score gives. `generic` and the
+# frame's score are two programs that XLA compiles separately, so that
+# comparison alone can fail by a last bit without a fault of the rule: see the
+# comment at its assertion.
+function floor_jax_check(k, leaves, c, candidates; floored, above=Int[], generic=nothing, indices=k.indices)
     python = get(ENV, "RK_JAX_PYTHON", "")
     if isempty(python)
         @test_skip "set RK_JAX_PYTHON to run the emitted floor score"
         return nothing
     end
     T = eltype(c)
-    n, K = length(c), length(candidates)
+    n, K = length(indices), length(candidates)
     primitives = centering_primitives(T)
     kernels = (; score=k.score, losses=primitives.losses, select=primitives.select)
     isnothing(generic) || (kernels = (; kernels..., generic))
-    native = floor_window(k.score, k, leaves[1:1], c, candidates)
+    native = floor_window(k.score, k, leaves[1:1], c, candidates; indices)
     leaf_text(leaf) = "(" * join(floor_py.((leaf.x, leaf.g, leaf.location, leaf.log_scale)), ", ") * ")"
     mktempdir() do dir
         write(joinpath(dir, "floor_score.py"), jax_kernels(kernels))
@@ -118,7 +133,7 @@ function floor_jax_check(k, leaves, c, candidates; floored, above=Int[], generic
             n, K = $n, $K
             control = np.array($(floor_py(c)), dtype)
             candidates = np.array($(floor_py(candidates)), dtype)
-            indices = np.array($(floor_py(k.indices)))
+            indices = np.array($(floor_py(indices)))
             leaves = [[np.array(v, dtype) for v in leaf] for leaf in [$(join(leaf_text.(leaves), ", "))]]
             def window(score, leaves):
                 acc = np.zeros((n * K, 8), dtype)
@@ -129,11 +144,14 @@ function floor_jax_check(k, leaves, c, candidates; floored, above=Int[], generic
                 return acc
             score = jax.jit(module.score)
             native = np.array($(floor_py(vec(permutedims(native)))), dtype).reshape(n * K, 8)
-            np.testing.assert_allclose(window(score, leaves[:1]), native, rtol=$(T === Float64 ? "1e-12" : "1e-5"), atol=0)
+            # A single-precision candidate of a cell near -110 can be below the smallest normal
+            # number (1.2e-38), where XLA may flush to zero what native Julia keeps.
+            np.testing.assert_allclose(window(score, leaves[:1]), native, rtol=$(T === Float64 ? "1e-12" : "1e-5"),
+                atol=$(T === Float64 ? "0" : "1e-37"))
             assert np.abs(native).sum() > 0
             acc = window(score, leaves)
             losses = np.asarray(jax.jit(module.losses)(acc, dtype(0))).reshape(K, n)
-            selected = np.asarray(jax.jit(module.select)(losses.T, candidates, control))
+            selected = np.asarray(jax.jit(module.select)(losses.T, candidates, control[:n]))
             rows = acc.reshape(K, n, 8)
             for b in $(floor_py(floored .- 1)):
                 assert all(np.array_equal(rows[t, b], rows[0, b]) for t in range(K)), ("rows", b)
@@ -141,9 +159,16 @@ function floor_jax_check(k, leaves, c, candidates; floored, above=Int[], generic
                 assert all(losses[t, b] == losses[0, b] for t in range(K)), ("losses", b, losses[:, b])
                 assert selected[b] == 0, ("selected", b, selected)
             if hasattr(module, "generic"):
+                # The claim: a cell above -110 has the bits the former score gave it. Natively that
+                # is one compiled function. Here `score` and `generic` are two XLA programs. If this
+                # assertion fails and the rows agree to rounding, XLA compiled the `exp` of the two
+                # differently: the rule is not at fault, the claim for emitted code becomes "equal
+                # to rounding", and this comparison takes a tolerance.
                 before = window(jax.jit(module.generic), leaves).reshape(K, n, 8)
                 for b in $(floor_py(above .- 1)):
-                    assert np.array_equal(rows[:, b], before[:, b], equal_nan=True), ("above", b)
+                    assert np.array_equal(rows[:, b], before[:, b], equal_nan=True), (
+                        "a cell above -110 differs from the former score", b,
+                        float(np.nanmax(np.abs(rows[:, b] - before[:, b]))))
             """
         command = `$python -B -c $check $(joinpath(dir, "floor_score.py"))`
         @test success(pipeline(command; stdout, stderr))
@@ -192,6 +217,12 @@ end
     @test position[2] ≈ x[2] * exp(75.0) rtol=1f-5
     @test gradient[2] ≈ g[2] * exp(-75.0) rtol=1f-5
     @test location == zeros(T, 2) && log_scale == zeros(T, 2)
+    # The limit: with c = 0.6 at -150, or c = 0.9 at -110, 1 / s^c is past the largest Float32
+    # number. The innovation is infinite, so no candidate of that cell gets a finite loss.
+    @test exp(T(0.5) * 150) < Inf32 && exp(T(0.6) * 150) == Inf32
+    @test exp(T(0.8) * 110) < Inf32 && exp(T(0.9) * 110) == Inf32
+    over = floor_leaf(m, T[1f-39, 1f-39], T[3, 5], T[0.6, 0.9], T[0, 0], T[-150, -110])
+    @test over[1] == T[Inf, Inf]
 end
 
 # Two levels of a grouped term in one block, as `_centering_block_gradient`
@@ -359,6 +390,236 @@ end
     @test invoke_kernel(centering_primitives(T).select, losses, candidates, c)[1] === zero(T)
 
     floor_jax_check(k, leaves, c, candidates; floored=[1])
+end
+
+# Four basis weights whose spectral log scale is their own log SD coordinate,
+# to the bit: with omega2 = 4 * log(sqrt(2pi)) / 2 the squared-exponential
+# spectrum adds log(sqrt(2pi)) / 2 - omega2 / 4 = 0. Weight b has effect b and
+# its log SD at coordinate 4 + b, so a test gives each weight the raw spectral
+# log scale it wants. A level frame reads each weight's `c` as its first control.
+floor_exact_cells(::Type{T}) where {T} = [(; cell=b, block=1, effect=b, family=:hsgp, c=0.0,
+    scale=floor_scale(4 + b, Float64(4 * (log(sqrt(T(2pi))) / 2)))) for b in 1:4]
+# The raw spectral log scales: far below the floor, above it, exactly -110, and
+# the next number above -110. The first and the third are on the floor.
+floor_exact_log_sd(::Type{T}) where {T} = T[-200, 0.5, -110, nextfloat(T(-110))]
+const FLOOR_EXACT_FLOORED = [1, 3]
+const FLOOR_EXACT_ABOVE = [2, 4]
+
+# One leaf of a frame whose first four controls are those weights'. The model
+# point holds the innovations `z`, the log SDs and `tail`, which is whatever
+# else the frame reads. The gradient holds h / s^c at the weights.
+function floor_exact_leaf(k, z, h, control, tail)
+    T = eltype(control)
+    model = T[z; floor_exact_log_sd(T); tail]
+    location, log_scale = invoke_kernel(k.geometry, model)
+    x = invoke_kernel(k.from_model, model, control)
+    g = zeros(T, length(model))
+    g[1:4] = T.(h) .* exp.(-control[1:4] .* log_scale[1:4])
+    (; x, g, location, log_scale, z=T.(z), h=T.(h))
+end
+
+# What a frame with those weights must show, natively and emitted. `former` is
+# the score the frame had before the rule. The score is called as a warm-up
+# calls it: with the whole control, the frame's whole geometry and the weights'
+# coordinates as `indices`. Returns the accumulator of a window of six leaves.
+function floor_exact_check(k, former, control, tail)
+    T = eltype(control)
+    pairs = k.indices[1:4]
+    candidates = T.(collect(0.0:0.1:1.0))
+    K = length(candidates)
+    rows(b) = b:4:4K
+    leaves = [floor_exact_leaf(k, [sin(0.7i + b) for b in 1:4],
+        [cos(1.3i + 0.4b) - 0.5sin(0.7i + b) for b in 1:4], control, tail) for i in 1:6]
+    leaf = first(leaves)
+    # The frame's own spectral scale: -200 is floored at -150, and -110 is the
+    # number the smooth floor returns for -110 (-150 + log1pexp(40) = -110).
+    @test leaf.log_scale[1:4] == T[-150, 0.5, -110, nextfloat(T(-110))]
+    @test leaf.location[1:4] == zeros(T, 4)
+    scored = floor_window(k.score, k, [leaf], control, candidates; indices=pairs)
+    before = floor_window(former, k, [leaf], control, candidates; indices=pairs)
+    @test size(scored) == (4K, 8)
+    moments = FLOOR_RKM._candidate_moments(scored)
+    for b in FLOOR_EXACT_FLOORED
+        # At or below -110: every candidate sees z, h and no change in log-Jacobian.
+        @test all(t -> isequal(scored[rows(b)[t], :], scored[b, :]), 1:K)
+        @test moments.mean_q[b] ≈ leaf.z[b] rtol=64eps(T)
+        @test moments.mean_g[b] ≈ leaf.h[b] rtol=64eps(T)
+        @test all(iszero, moments.mean_log_jacobian[rows(b)])
+        @test !isequal(scored[rows(b), :], before[rows(b), :])
+    end
+    for b in FLOOR_EXACT_ABOVE
+        # Above -110, also by one float: the bits the former score gave.
+        @test isequal(scored[rows(b), :], before[rows(b), :])
+    end
+    acc = floor_window(k.score, k, leaves, control, candidates; indices=pairs)
+    losses = reshape(invoke_kernel(centering_primitives(T).losses, acc, zero(T)), 4, K)
+    selected = invoke_kernel(centering_primitives(T).select, losses, candidates, control[1:4])
+    for b in FLOOR_EXACT_FLOORED
+        @test isfinite(losses[b, 1]) && all(loss -> loss === losses[b, 1], losses[b, :])
+        @test control[b] != 0 && selected[b] === zero(T)
+    end
+    floor_jax_check(k, leaves, control, candidates; floored=FLOOR_EXACT_FLOORED, above=FLOOR_EXACT_ABOVE,
+        generic=former, indices=pairs)
+    acc
+end
+
+# The boundary through the scale `centering_kernels` builds, not a stand-in:
+# a weight whose raw spectral log scale is exactly -110 is on the floor, and
+# one whose raw value is the next number above -110 is scored as before.
+@testset "the boundary at -110 through a frame's own spectral scale ($T)" for T in (Float64, Float32)
+    k = centering_kernels((; blocks=[(; target=0.0, kind=:basis)], cells=floor_exact_cells(T)); float_type=T)
+    @test k.score isa PureKernel
+    @test k.indices == 1:4
+    floor_exact_check(k, floor_generic_score(T), T[0.3, 0.6, 0.5, 0.3], T[])
+end
+
+# A level frame, as BayesianRegressionModels describes a model with chains of
+# states: its controls are its pairs', then its states'. The pairs are the four
+# weights above. One chain of two states sits at coordinates 9 and 10, with its
+# marginal SD at 11 and its persistence at 12, and its baseline reads no pair.
+function floor_level_frame(::Type{T}) where {T}
+    chains = [(; path=1, group=1, step=t, effect=8 + t, c=0.5) for t in 1:2]
+    paths = [(; groups=1, steps=2, effects=[9, 10], sigma=(; coordinate=11, lower=0.0, upper=Inf),
+                rho=(; coordinate=12, lower=0.0, upper=1.0))]
+    locations = [(; weights=zeros(1, 0), common_weights=zeros(1, 0), coordinates=Int[], scales=Int[],
+                    common_blocks=Int[], common_terms=Int[])]
+    plan = (; blocks=[(; target=0.0, kind=:basis)], cells=floor_exact_cells(T), chains,
+        fixed=(; paths, locations, commons=NamedTuple[]))
+    centering_kernels(plan; float_type=T)
+end
+
+# The level frame's score (`cdar_floor_score`) reads the point with its
+# marginal SD coordinates decoded and scores the pairs. A warm-up hands it the
+# controls of pairs and states with the states' shares behind them, the
+# geometry of pairs and states, and the pairs' coordinates.
+@testset "a level frame's HSGP weights follow the floor rule ($T)" for T in (Float64, Float32)
+    k = floor_level_frame(T)
+    @test k.score isa PureKernel
+    @test k.indices == [1, 2, 3, 4, 9, 10]
+    @test k.level.effect == [9, 10]
+    # Four weights, two states, and the two states' shares.
+    control = T[0.3, 0.6, 0.5, 0.3, 0.5, 0.25, 0.5, 0.75]
+    # The states, the log of the chain's marginal SD and its unconstrained persistence.
+    tail = T[0.3, -0.2, log(0.5), 0.4]
+    # Before the rule a level frame whose pairs are blocks of one cell had the warm-up's score of its pairs.
+    former = FLOOR_RKM._leaf_score_kernel(T, FLOOR_RKM._cdar_score_pairs)
+    acc = floor_exact_check(k, former, control, tail)
+    # The selection a warm-up binds for a level frame chooses the pairs' controls and keeps the states'.
+    select = FLOOR_RKM._typed_kernel(FLOOR_RKM._cdar_select_pairs, :selected; acc=Matrix{T},
+        control=Vector{T}, candidates=Vector{T})
+    selected = invoke_kernel(select, acc, control, T.(collect(0.0:0.1:1.0)))
+    @test length(selected) == 8
+    @test selected[FLOOR_EXACT_FLOORED] == zeros(T, 2)
+    @test selected[5:8] == control[5:8]
+end
+
+# A whole warm-up with an HSGP frame bound.
+#
+# The model has two basis weights with standard normal innovations z_1 and
+# z_2, the log SD `sd` they share with a standard normal prior, and one
+# observation y of s_1 z_1 + s_2 z_2 with noise sigma. Weight 1 has
+# omega2 = 2000: its spectral log scale is sd - 499.5, on the floor at -150
+# wherever a chain goes. Weight 2 has omega2 = 4: its spectral log scale is
+# about sd - 0.54, above -110 wherever a chain goes. The sampler holds
+# x_b = s_b^c_b * z_b at coordinates 1 and 2 and sd at coordinate 3.
+const FLOOR_FIT = (; y=1.5, sigma=0.1, omega2=(2000.0, 4.0))
+
+# A spectral log scale after the smooth floor, and its derivative.
+function floor_fit_logscale(v)
+    v > -110 && return v, one(v)
+    -150 + log1p(exp(v + 150)), 1 / (1 + exp(-(v + 150)))
+end
+
+# The log density of the sampler's point `q` in the frame with controls c1 and
+# c2, and its gradient. With r = (y - s_1 z_1 - s_2 z_2) / sigma^2 the model's
+# gradient with respect to z_b is -z_b + r s_b, and sd moves each z_b by
+# -c_b z_b and each log scale by its derivative d_b.
+function floor_fit_density(q, c1, c2)
+    sd = q[3]
+    ls1, d1 = floor_fit_logscale(sd + (FLOOR_SHIFT - FLOOR_FIT.omega2[1] / 4))
+    ls2, d2 = floor_fit_logscale(sd + (FLOOR_SHIFT - FLOOR_FIT.omega2[2] / 4))
+    z1, z2 = q[1] * exp(-c1 * ls1), q[2] * exp(-c2 * ls2)
+    s1, s2 = exp(ls1), exp(ls2)
+    r = (FLOOR_FIT.y - s1 * z1 - s2 * z2) / FLOOR_FIT.sigma^2
+    value = -(z1^2 + z2^2 + sd^2) / 2 - r^2 * FLOOR_FIT.sigma^2 / 2 - c1 * ls1 - c2 * ls2
+    g1, g2 = -z1 + r * s1, -z2 + r * s2
+    gsd = -sd + d1 * (r * s1 * z1 - c1 * z1 * g1 - c1) + d2 * (r * s2 * z2 - c2 * z2 * g2 - c2)
+    value, [g1 * exp(-c1 * ls1), g2 * exp(-c2 * ls2), gsd]
+end
+# The frame of both weights, and the frame of weight 2 alone, where coordinate 1 is z_1 itself.
+floor_fit_both(q, control) = floor_fit_density(q, control[1], control[2])
+floor_fit_alone(q, control) = floor_fit_density(q, zero(eltype(q)), control[1])
+floor_fit_cell(number, effect, omega2) = (; cell=number, block=1, effect, family=:hsgp, scale=floor_scale(3, omega2))
+
+# One chain's warm-up to its end. Every window that ends by its budget restarts
+# (`variance_cond_target=1`), so the centring selection runs at each such end.
+function floor_fit_run(frame, target, indices, control, position, inverse_mass)
+    proto = warmuphmc_prototype(Float64, 3; n_cells=length(indices), control, centering=:adapt, indices,
+        n_draws=60, n_evaluations=200, recording_target=200, stepsize_adaptation_limit=20,
+        variance_cond_target=1.0, segment_evaluations=64, segment_length=32)
+    native = FLOOR_RKM.BlackBoxKernel(:value_and_gradient; native=FLOOR_RKM.NativeBinding(target))
+    method = warmuphmc_method(; value_and_gradient=native, prototype=proto, centering=frame)
+    state = warmuphmc_state(method, proto; key=UInt64(7), position, inverse_mass)
+    carry = advance!(quorum_state([state], method), 20_000)
+    (; carry, state, control=copy(read!(state, :control)), position=copy(read!(state, :position)),
+       updates=read!(state, :centering_updates), evaluations=read!(state, :evaluations),
+       windows=read!(state, :window_index), phase=read!(state, :phase))
+end
+
+@testset "a warm-up takes a floored HSGP weight to c = 0 and leaves the other weight alone" begin
+    blocks = [(; target=0.0, kind=:basis)]
+    both = centering_kernels((; blocks, cells=[floor_fit_cell(1, 1, FLOOR_FIT.omega2[1]),
+        floor_fit_cell(2, 2, FLOOR_FIT.omega2[2])]))
+    alone = centering_kernels((; blocks, cells=[floor_fit_cell(1, 2, FLOOR_FIT.omega2[2])]))
+    @test both.score isa PureKernel
+    @test both.indices == [1, 2] && alone.indices == [2]
+
+    # The density written above is the model's density under the frame's map,
+    # and its gradient is that density's, by central differences.
+    function through_frame(q, c)
+        model, log_jacobian = invoke_kernel(both.map, q, c)
+        location, log_scale = invoke_kernel(both.geometry, model)
+        r = FLOOR_FIT.y - exp(log_scale[1]) * model[1] - exp(log_scale[2]) * model[2]
+        -(model[1]^2 + model[2]^2 + model[3]^2) / 2 - r^2 / (2 * FLOOR_FIT.sigma^2) + log_jacobian
+    end
+    c = [0.3, 0.6]
+    q = [0.4 * exp(0.3 * -150), -0.7, 0.3]
+    value, gradient = floor_fit_density(q, c[1], c[2])
+    @test invoke_kernel(both.geometry, invoke_kernel(both.map, q, c)[1])[2][1] == -150
+    @test value ≈ through_frame(q, c) rtol=1e-12
+    steps = [1e-6 * exp(0.3 * -150), 1e-6, 1e-6]
+    for i in 1:3
+        up, down = copy(q), copy(q)
+        up[i] += steps[i]
+        down[i] -= steps[i]
+        @test gradient[i] ≈ (through_frame(up, c) - through_frame(down, c)) / (2 * steps[i]) rtol=1e-5
+    end
+
+    # The floored weight starts at c = 0.3, with its coordinate and its inverse
+    # mass at the scale s^c = e^-45 of that frame. It ends non-centred.
+    moved = floor_fit_run(both, floor_fit_both, [1, 2], [0.3, 0.0], [0.4 * exp(0.3 * -150), 0.6, 0.2],
+        [exp(0.6 * -150), 1.0, 1.0])
+    @test moved.carry.finished && moved.phase == 4
+    @test moved.updates >= 1
+    @test moved.control[1] === 0.0
+
+    # The weight above the floor ends where it does without the rule. The run
+    # without the rule has the frame of that weight alone, scored by the
+    # warm-up's own score as before the rule, and z_1 as a plain coordinate.
+    # With the rule the floored weight starts at c = 0 and stays there, so both
+    # runs are the same chain: the same controls of weight 2 at every window,
+    # the same number of evaluations and the same last point, bit for bit.
+    kept = floor_fit_run(both, floor_fit_both, [1, 2], [0.0, 0.0], [0.4, 0.6, 0.2], ones(3))
+    plain = floor_fit_run((; alone..., score=nothing), floor_fit_alone, [2], [0.0], [0.4, 0.6, 0.2], ones(3))
+    @test kept.carry.finished && kept.phase == 4 && plain.phase == 4
+    @test kept.control[1] === 0.0
+    @test kept.control[2] === plain.control[1]
+    @test kept.updates == plain.updates
+    @test kept.windows == plain.windows && kept.evaluations == plain.evaluations
+    @test kept.position == plain.position
+    println("floor warm-up: from c = (0.3, 0) to ", moved.control, " in ", moved.windows, " windows and ",
+        moved.updates, " centring updates; weight 2 alone to ", plain.control, " in ", plain.windows,
+        " windows and ", plain.updates, " centring updates")
 end
 
 @testset "a frame without HSGP cells keeps its score" begin
