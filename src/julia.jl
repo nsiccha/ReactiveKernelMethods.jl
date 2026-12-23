@@ -416,6 +416,19 @@ _julia_keep_fields!(b, v, inputs, leaves) = _julia_map((x, y) -> _julia_keep!(x,
 _julia_keep!(b::NTuple{N,Any}, v::NTuple{N,Any}, inputs, leaves) where N = _julia_keep_fields!(b, v, inputs, leaves)
 _julia_keep!(b::NamedTuple{K}, v::NamedTuple{K}, inputs, leaves) where K = _julia_keep_fields!(b, v, inputs, leaves)
 
+# What a kernel is handed that may write its arguments (`_julia_own_code!`).
+# An array that the store kept (`_julia_lent`, the store's own question) goes
+# into the bank of the name that holds it, as the store filled that bank
+# before; the name then holds its bank. Any other value is handed over as it
+# is: a scalar, an array of the bank, and an array of declared data, which
+# keeps its own axes. `_julia_is_leaf` asks only the arrays of the value's own
+# type, so a value of another type costs nothing here.
+@inline _julia_own!(buffer, value, inputs) =
+    _julia_lent(buffer, value, inputs) ? _julia_store!(buffer, value) : value
+_julia_own_fields!(b, v, inputs) = _julia_map((x, y) -> _julia_own!(x, y, inputs), b, v)
+_julia_own!(b::NTuple{N,Any}, v::NTuple{N,Any}, inputs) where N = _julia_own_fields!(b, v, inputs)
+_julia_own!(b::NamedTuple{K}, v::NamedTuple{K}, inputs) where K = _julia_own_fields!(b, v, inputs)
+
 # RK prepares for exact argument types. A retained view uses the concrete
 # array type of its private bank. Normalize a borrowed entry to that same
 # representation once, and keep ordinary dense inputs borrowed without a copy.
@@ -513,7 +526,7 @@ function _JuliaPlan(graph, prototypes, gradient)
     used = Set((:ws,:out,:oracle,:args,:results,:nothing,:missing,Symbol("true"),Symbol("false"),
                 :length,:throw,:Val,:iszero,:first,:typeof,:Base,:LinearAlgebra,:_julia_argument!,
                 :_julia_store!,:_oracle_value!,:_repeat_count,:_julia_results!,:_julia_outputs!,
-                :_julia_data_argument!,:_julia_data_leaves,:_julia_keep!))
+                :_julia_data_argument!,:_julia_data_leaves,:_julia_keep!,:_julia_own!))
     names = Dict{Symbol,Symbol}()
     # Original Julia identifiers win over compiler-generated names.
     for q in sort(graph.quantities;by=q -> _julia_identifier(q.name) != q.name)
@@ -701,6 +714,8 @@ function _julia_call!(p, @nospecialize(kernel), outputs::Vector{Symbol}, inputs:
     reuse = !gradient && !isnothing(binding) && getfield(binding, :reuse_first)::Bool && !isempty(inputs)
     reuse && !single && throw(ArgumentError("reuse_first requires a single array result"))
     key = _JuliaKey(kernel, inputs)
+    # The model is whatever the caller gives the call, so nothing answers for it.
+    vouched = !gradient && _julia_vouched(kernel, binding)
     prepared = nothing
     if kernel isa PureKernel && isnothing(binding)
         prepared = get(p.prepared, key, nothing)
@@ -711,13 +726,14 @@ function _julia_call!(p, @nospecialize(kernel), outputs::Vector{Symbol}, inputs:
         end
     end
     if !isnothing(prepared) && length(outputs) == 1
-        math = _julia_math(p,prepared,inputs,outputs[1])
+        math = _julia_math(p,prepared,inputs,outputs[1],vouched)
         isnothing(math) || return math
     end
     if !isnothing(prepared)
         _emitter_fallback!(:julia_math, isempty(outputs) ? :effect : first(outputs))
         foreach(n -> _julia_example!(p, n), inputs)
     end
+    own = vouched ? nothing : _julia_own_code!(p, inputs)
     slots, rotations = _julia_writes!(p, outputs, reuse ? inputs[2:end] : inputs)
     if gradient
         # One tuple-valued recipe or a transition publishing its two components.
@@ -769,7 +785,46 @@ function _julia_call!(p, @nospecialize(kernel), outputs::Vector{Symbol}, inputs:
     end
     # The oracle writes the gradient into its slot, and an `into!` call with one
     # array result writes that slot: the array of the result is the slot itself.
-    _julia_publish(p, outputs, result, slots, rotations; filled=gradient || (into && single))
+    code = _julia_publish(p, outputs, result, slots, rotations; filled=gradient || (into && single))
+    isnothing(own) ? code : Expr(:block, own, code)
+end
+
+# Whether this package answers for a kernel: no function that a call of it
+# runs writes an argument. That holds for the storage kernels, which write
+# their destination alone, for the Cholesky solve that the driver puts in the
+# place of a pure kernel (`_julia_binding`), and for the kernels and functions
+# on the package's list (`_reads_only`, bindings.jl). Arithmetic that the
+# driver writes out itself (`_julia_math`) calls a function on numbers alone
+# and needs no answer. For anything else the contract of a binding is asked
+# of its author and not checked: a `BlackBoxKernel` of the caller's, a
+# `MappedKernel`, a `PureKernel` of another text, which runs as ReactiveKernels'
+# kernel or as a call of the one function it names. A binding made by
+# `prepare_into` is among them: the list holds no such function.
+Base.@nospecializeinfer function _julia_vouched(@nospecialize(kernel), @nospecialize(binding))
+    kernel isa _IndexedStorage && return true
+    kernel isa PureKernel && return !isnothing(binding) || _reads_only(getfield(kernel, :spec))
+    kernel isa BlackBoxKernel || return false
+    into! = getfield(binding, :into!)
+    _reads_only(getfield(binding, :callable)) && (isnothing(into!) || _reads_only(into!))
+end
+
+# The statements before a call for which the package does not answer. A store
+# keeps the array of an input that no instruction writes (`_julia_keep!`), so
+# a name that a write has reached can hold the caller's own array. Such a
+# call is given every name of that kind in the name's own bank, which is
+# filled here if the name holds an input's array: the copy that the store made
+# before, made at the first call that could write it. A name that no write has
+# reached is an entry input as the caller gave it, and is handed over as it
+# always was.
+function _julia_own_code!(p, inputs::Vector{Symbol})
+    isnothing(p.input_leaves) && return nothing
+    code = Expr[]
+    for name in unique(inputs)
+        name in p.stored && _julia_has_array(p.prototypes[name]) || continue
+        value = _julia_value(p, name)
+        push!(code, :($value = _julia_own!($(_julia_bank!(p, name, false)), $value, $(p.input_leaves))))
+    end
+    isempty(code) ? nothing : Expr(:block, code...)
 end
 
 # The code of one instruction. Afterwards its writes may hold their values in
@@ -1068,6 +1123,13 @@ way without a declaration: a quantity that copies it, reads a field of it or
 builds a record from it holds the caller's array during the call, and no copy
 is made. A result is written into its destination as before, so no result
 holds an array of an input.
+
+A binding is given the values of its arguments as they are and must write none
+of them (`NativeBinding`). Nothing checks that, so a kernel that this package
+does not answer for (the model, a `BlackBoxKernel` or a `PureKernel` of the
+caller's, a `MappedKernel`) is given such a quantity in the quantity's own
+storage, which is filled before the call. The input itself it is given as the
+caller's array, as it always was.
 """
 function prepare_julia(program::ResolvedMethod, @nospecialize(prototypes::NamedTuple);
         gradient::Union{Symbol,Nothing}=nothing, data=(), _destinations=nothing)

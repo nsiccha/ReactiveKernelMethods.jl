@@ -363,7 +363,11 @@ function _julia_math_fill!(p, dest, staged, let_bindings, @nospecialize(rhs))
     end)
 end
 
-function _julia_math(p,@nospecialize(f),inputs::Vector{Symbol},dest::Symbol)
+# `vouched`: whether the package answers for the kernel (`_julia_vouched`). The
+# arithmetic written out below calls a function on numbers alone, whatever the
+# kernel is. A body that is one call of a named function hands that function
+# the arguments, so the call is prepared like any other (`_julia_own_code!`).
+function _julia_math(p,@nospecialize(f),inputs::Vector{Symbol},dest::Symbol,vouched::Bool)
     k = f isa ReactiveKernels._KernelSignatureCallable ? getfield(f, :target) : f
     k isa ReactiveKernels.NonAllocatingKernel || return nothing
     ast = getfield(k, :ast)::Expr
@@ -390,8 +394,10 @@ function _julia_math(p,@nospecialize(f),inputs::Vector{Symbol},dest::Symbol)
                 if Base.isidentifier(String(name)) && isdefined(mod,name) && isconst(mod,name) && getglobal(mod,name) === op
                     fun = mod === (@__MODULE__) && name ∉ p.used ? name : GlobalRef(mod,name)
                     rhs = Expr(:call,fun,(_julia_value(p,n) for n in inputs)...)
+                    own = vouched ? nothing : _julia_own_code!(p,inputs)
                     slots,rotations = _julia_writes!(p,Symbol[dest],inputs)
-                    return _julia_publish(p,Symbol[dest],rhs,slots,rotations)
+                    code = _julia_publish(p,Symbol[dest],rhs,slots,rotations)
+                    return isnothing(own) ? code : Expr(:block,own,code)
                 end
             end
         end

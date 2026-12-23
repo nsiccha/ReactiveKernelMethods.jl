@@ -28,6 +28,27 @@ end
     take = key[1][key[3] + leaf, key[2]] < probability
 end
 
+# The kernels and functions of this package that the Julia driver answers for
+# (`_reads_only`, bindings.jl). They are the ones that are given a name which
+# holds a caller's variates: the randomness of a segment, and of one
+# transition that replays supplied variates (`nuts_randomness(:injected)` and
+# `(:injected_graph)`). An entry promises that no function its call runs
+# writes an argument. Each of these indexes, compares and divides, and
+# `_lowrank_momentum` is one expression. The driver hands an entry the
+# caller's own array under any name; before a call of any other kernel it
+# copies such an array into the name's storage (`_julia_own_code!`, julia.jl).
+# For a segment of 16 transitions that copy was all the variates once or more
+# a transition.
+#
+# Put a kernel here only after reading every function it calls, and give it
+# its call in test/julia_data.jl ("a kernel that the driver answers for writes
+# no argument"): the test calls each entry on fresh arrays, as the interpreter
+# and as the driver call it, and compares every argument with its copy bit for
+# bit. It fails for an entry without a call.
+append!(_READS_ONLY, (_segment_key, _segment_momentum, _segment_lowrank_momentum, _segment_doubling,
+    _segment_leaf, _nuts_graph_momentum, _nuts_graph_doubling, _nuts_graph_leaf,
+    _nuts_injected_momentum, _nuts_injected_doubling, _nuts_injected_leaf))
+
 # The segment's step-size rule is a ReactiveKernels kernel over one record,
 # which cannot hold a state. So it takes dual averaging as two functions: the
 # state a restart at `step_size` sets, and one adapting transition's update.
