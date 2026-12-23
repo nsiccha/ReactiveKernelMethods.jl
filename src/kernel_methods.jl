@@ -496,10 +496,28 @@ _kr_root(x) = Meta.isexpr(x,(:.,:ref)) ? _kr_root(first(x.args)) : x
 _kernel_nested_entry(what) = throw(ArgumentError(
     "$what stands inside a larger expression; give the entry a name first, as in `entry = rows[i]`"))
 
+# An equation that reads `rows[i].moment` in a larger expression, or at a
+# computed index, becomes several: the entry and its index get names of their
+# own, as `_entry_field!` gives them in an update. A read under a condition stays,
+# because taking the entry first would read it on every path.
+function _kr_name_entries!(eqs, x; whole=false)
+    x isa Expr && x.head ∉ (:->, :quote, :if, :&&, :||) || return x
+    name(value, stem) = (push!(eqs, Expr(:(=), gensym(stem), value)); first(last(eqs).args))
+    if _is_entry_field(x)
+        bank, i = x.args[1].args
+        _kr_is_open_index(i) && return x
+        i = _kr_name_entries!(eqs, i)
+        _is_entry_index(i) || (i = name(i, :index))
+        x = Expr(:., Expr(:ref, bank, i), x.args[2])
+        return whole ? x : name(x, :entry)
+    end
+    Expr(x.head, (_kr_name_entries!(eqs, a; whole=whole && x.head in (:tuple, :parameters, :kw, :(=))) for a in x.args)...)
+end
+
 # `own` are the names that belong to the anonymous functions around `x`.
 function _kr_expr(x, env, caller, own=())
     x isa Union{Symbol,Expr} && _kr_isfield(x) && _kr_root(x) in own && return x
-    # An update has read such a field as a step of its own (`_entry_field!`).
+    # Such a field has a name by now (`_entry_field!`, `_kr_name_entries!`).
     _is_entry_field(x) && _kr_root(x) ∉ own && _kernel_nested_entry("`$x`")
     _kr_root(x) in own || (x = _kr_bank(x))
     x isa QuoteNode && return x
@@ -685,8 +703,6 @@ end
 
 function _kr_assign(lhs, rhs, env, line, caller, derived)
     ctx = _kr_scope_field(env,:source)
-    derived && _is_entry_field(rhs) && !_is_entry_index(rhs.args[1].args[2]) &&
-        throw(ArgumentError("`$rhs` in an equation takes a name as its index; give the index an equation of its own"))
     lhs, rhs = _kr_bank(lhs), _kr_bank(_kr_name_keywords(rhs))
     l = _kr_expr(lhs,env,caller)
     if Meta.isexpr(lhs,:tuple) && derived && Meta.isexpr(rhs,:call)
@@ -911,6 +927,11 @@ function _kr_block(x, env, line, caller, derived)
         end
         return length(items) == 1 ? only(items) : _kr_call(:Sequence,items...)
     elseif x.head === :(=) || x.head === :(.=)
+        if derived
+            eqs = Any[]
+            rhs = _kr_name_entries!(eqs, x.args[2]; whole=true)
+            isempty(eqs) || return _kr_block(Expr(:block, eqs..., Expr(x.head, x.args[1], rhs)), env, line, caller, true)
+        end
         function plain()
             whole = _kr_names_assignment(x.args...,env,line,caller,derived)
             isnothing(whole) || return whole

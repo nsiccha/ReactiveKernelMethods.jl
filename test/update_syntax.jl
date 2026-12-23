@@ -381,7 +381,10 @@ end
 # The entries of a record of arrays that the caller gives.
 @kernel given_draws(draws, k) = begin
     drawn = draws[k].position
+    before = draws[k - 1].weight
+    joined = 2 .* draws[k].position .+ before * draws[k + 1].weight
     entry!() = begin
+        around = joined ./ 2
         z = 2 .* draws[k].position
         y = 2 * draws[k].weight
         last_drawn = draws[k + 1].position .+ drawn
@@ -731,8 +734,8 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         "bank_indexed" => (owned(S.banked, :indexed!, bank, (:row, :scale)), (3 .* q, 2.25), 0),
         "bank_field_inside" => (owned(S.banked, :field_inside!, bank,
             (:doubled, :summed, :beyond, :first_value, :added)), P.field_inside(xs, q), 0),
-        "given_entries" => (compile_state_transition(S.given_draws, :entry!, (; draws, k=2); outputs=(:z, :y, :last_drawn)),
-            ([4.0, 40.0], 4.0, [5.0, 50.0]), 0),
+        "given_entries" => (compile_state_transition(S.given_draws, :entry!, (; draws, k=2); outputs=(:z, :y, :last_drawn, :around)),
+            ([4.0, 40.0], 4.0, [5.0, 50.0], [3.5, 21.5]), 0),
         "stale_before_loop" => (owned(S.speeding, :run!, (; q, p, h, n=2, limit=1e3), (:q, :p, :out)), P.speeding(q, p, h, 2), 0),
         "stale_no_round" => (owned(S.speeding, :run!, (; q, p, h, n=0, limit=1e3), (:q, :p, :out)), P.speeding(q, p, h, 0), 0),
         "bank_field" => (owned(S.banked, :field!, bank, (:root_value, :root_moment)), Tuple(P.tree(xs, q)), 0),

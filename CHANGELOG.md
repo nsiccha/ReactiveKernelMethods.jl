@@ -96,9 +96,10 @@ this file. An entry that breaks something a dependant relies on says
 - Fixed: a field of an entry inside a larger expression, as in
   `z = 2 .* draws[k].position` for a record of arrays, gave one number instead
   of the entry's row when the field was a matrix, in 0.1.90 too. The same held
-  for an index that is not a name, as in `draws[k - 1].position`. An update now
-  reads the row. In a state's equations and in an anonymous function such a
-  read is refused; give it an equation or a name of its own there.
+  for an index that is not a name, as in `draws[k - 1].position`. Updates and
+  a state's equations now read the row. In an anonymous function, and under a
+  condition in an equation, such a read failed before; the message now says to
+  give the entry a name first.
 - Two states held under names that would share a slot, such as `a` with a
   field `b_c` and `a_b` with a field `c`, are refused.
 - `jax_source(method)`, the module that keeps a flag beside every value, emits
@@ -186,7 +187,8 @@ this file. An entry that breaks something a dependant relies on says
   stale after it, and a read there computes it again. This holds for a value
   that only an equation gives and that is stale on every path into the loop.
   It does not hold for the result of an opaque function or for a value that an
-  update assigns.
+  update assigns. In NUTS under BlackJAX's rule it costs one velocity per
+  doubling, which is computed again although it is current.
 - In a window of `warmuphmc_method`, the JAX emitter calls the kernel of 15
   values as a whole instead of writing out its steps, before 12. New are
   `da_log_step`, `da_log_step_bar`, `half_size`, `half_weight` and one
