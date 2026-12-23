@@ -1073,8 +1073,9 @@ function _kr_instance(lhs, rhs, env, line, caller)
         Expr(:tuple,args...),Expr(:tuple,Expr(:parameters,kws...)))
 end
 
+# `x op= y` is `x = x op y`. `&` and `|` compute both sides, as in Julia.
 const _kr_updates = Dict(:(+=)=>:+, :(-=)=>:-, :(*=)=>:*, :(/=)=>:/,
-    :(.+=)=>:.+, :(.-=)=>:.-, :(.*=)=>:.*, :(./=)=>:./)
+    :(.+=)=>:.+, :(.-=)=>:.-, :(.*=)=>:.*, :(./=)=>:./, :(&=)=>:&, :(|=)=>:|)
 Base.@nospecializeinfer function _kernel_branch(flag, derived, inverted, @nospecialize(test), @nospecialize(yes), @nospecialize(no))
     flag isa Bool && return flag ? yes() : no()
     isnothing(flag) || throw(ArgumentError("a kernel branch constant must be a Bool"))

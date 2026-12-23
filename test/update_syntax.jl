@@ -99,6 +99,16 @@ end
             a += i * j
         end
     end
+    # `small &= x` is `small = small & x`, and `|=` is the same with `|`.
+    every_and_some!() = begin
+        small = true
+        large = false
+        for i in 1:n
+            small &= i < 3
+            large |= i > 3
+        end
+        a += (small ? 1.0 : 0.0) + (large ? 2.0 : 0.0)
+    end
     leave_loop!() = begin
         for i in 1:n
             a += i
@@ -858,6 +868,10 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         # (1, 1), (1, 3) and (2, 2) are added: 1 + 3 + 4. Skipping the rest of round i would leave 1.
         "continue_in_nest" => (owned(S.flow, :skip_in_nest!, (; flow..., n=2), (:a,)), (8.0,), 0),
         "continue_in_nest_always" => (owned(S.flow, :skip_in_nest!, (; flow..., go=false, n=2), (:a,)), (0.0,), 0),
+        # every i below 3 and none above 3; then neither; then not every and some
+        "and_or_update" => (owned(S.flow, :every_and_some!, (; flow..., n=2), (:a,)), (1.0,), 0),
+        "and_or_update_neither" => (owned(S.flow, :every_and_some!, (; flow..., n=3), (:a,)), (0.0,), 0),
+        "and_or_update_some" => (owned(S.flow, :every_and_some!, (; flow..., n=5), (:a,)), (2.0,), 0),
         "return_in_loop" => (owned(S.flow, :leave_loop!, flow, (:a,)), (6.0,), 0),
         "return_after_loop" => (owned(S.flow, :leave_loop!, (; flow..., n=2), (:a,)), (-3.0,), 0),
         "range_from_two" => (owned(S.flow, :tail!, (; flow..., n=4), (:a,)), (9.0,), 0),
