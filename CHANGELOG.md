@@ -9,6 +9,63 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.92
+
+- Every project and the README install recipe pin ReactiveKernels 0.2.261 in
+  place of 0.2.242, and ReactiveKernelMethods requires 0.2.261 or later in
+  place of 0.2.238. With an older ReactiveKernels, `resolved_kernel`,
+  `cpp_source` and the wasm sources can give a wrong result without an error
+  for a target kernel that declares a type (the last entry below). The floor
+  lets Pkg refuse that pair. The samplers and warm-ups of this package needed
+  no change, and no stored sampler program differs.
+- **Breaking, in a kernel of your own, from ReactiveKernels 0.2.261:** a
+  kernel with several results that another kernel calls gives a named tuple.
+  `p[2]` and `(a, b) = pair(x)` work as before. A comparison with a plain
+  tuple is false, and the result takes no broadcast and no range; declare
+  `p::Tuple{Float64,Float64} = pair(x)` where a tuple is needed. `jax_source`
+  now refuses three kinds of store that it lost without an error before: a
+  write to a local from inside a comprehension, a store into a view, a reshape
+  or a field of an array, and a helper that writes such an argument.
+  ReactiveKernels' changelog for 0.2.243 to 0.2.261 lists the rest.
+- In JAX, ReactiveKernels 0.2.261 emits a loop whose passes each write an
+  entry of their own as a map over the entries (`jax.vmap`, or `jax.lax.map`
+  where a check must keep the order) in place of a `fori_loop`. The JAX text
+  of a kernel with such a loop changes; the tests that run such kernels pass
+  as before. The JAX module of a warm-up is one of them: two loops of its
+  admission over the chains are emitted so, and nothing else in the module
+  differs. The JAX modules of NUTS have the same text as with ReactiveKernels
+  0.2.242.
+  `test/generated/synchronized.py`, which `test/fixed.jl` writes, holds the
+  admission and is recorded again.
+- The test and held-out panel projects accept ReparametrizableDistributions
+  0.4. They pin BayesianRegressionModels 0.3.152, which accepts it, and
+  ReactiveKernelsPPL 0.2.135, which that BayesianRegressionModels requires.
+  The temporary ReparametrizableDistributions 0.3.4 entries of 0.1.87 are
+  removed.
+- The optional BayesianRegressionModels integration requires
+  BayesianRegressionModels 0.3.151 or later. Versions 0.3.124 to 0.3.150 are
+  no longer accepted: they require ReparametrizableDistributions 0.3, and the
+  tests no longer run on them. The floor is 0.3.151 and not the pinned 0.3.152
+  because the two do not differ in `src` or `ext`.
+- The root project, `test/logexp` and the README install recipe pin
+  MutatingFunctions 0.1.12 in place of 0.1.11. It solves `\` and `/` as Julia
+  does. The floor is 0.1.10 in place of 0.1.6: ReactiveKernels has refused
+  0.1.6 to 0.1.9 since its 0.2.185, so the old floor admitted versions that
+  could not resolve.
+- ADTypes is a dependency, with the floor 1.25.1. No source file uses it yet.
+  The coming port of the SVI numerics names its derivative backend with it
+  (`AutoEnzyme()`), and then needs no resolve of its own. ReactiveKernels
+  already brought ADTypes in through DifferentiationInterface, so no version
+  moves.
+- `test/resolved_kernel.jl` tests an entry port that has the name of a value
+  of a called kernel, in a kernel made by `resolved_kernel`. At ReactiveKernels
+  0.2.242 the called kernel's value replaced the port when the call sat in a
+  loop or a branch and the called kernel declared a type. Where the two had
+  other types, preparing the kernel and `cpp_source` stopped with an error.
+  Where both were vectors, compiled Julia and the emitted C++ gave a wrong
+  number without an error: 36 in place of 180 in the test. The interpreter was
+  not affected. ReactiveKernels 0.2.261 repairs it.
+
 ## 0.1.91
 
 - NUTS is written once, as a loop over leapfrog steps (`src/nuts.jl`), and
