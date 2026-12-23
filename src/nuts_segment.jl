@@ -202,7 +202,8 @@ function nuts_segment_method(; value_and_gradient, rule=:dynamichmc, metric=:dia
     trace = (; positions=zeros(T, d, n), gradients=zeros(T, d, n), logdensities=zeros(T, n),
         acceptance_rates=zeros(T, n), depths=zeros(Int, n), gradient_counts=zeros(Int, n), divergences=zeros(Bool, n))
     _replay_method(T, rule, metric, value_and_gradient, _nuts_segment, :segment!,
-        (; adaptation=nothing, n_transitions=n, trace..., inputs...), (; adaptation=step_size_rule.types.adaptation);
+        # An example for an input of an extension takes `float_type` (`_examples`).
+        (; adaptation=nothing, n_transitions=n, trace..., _examples(T, inputs)...), (; adaptation=step_size_rule.types.adaptation);
         pieces, layers, observers, adapt_step_size=step_size_rule)
 end
 

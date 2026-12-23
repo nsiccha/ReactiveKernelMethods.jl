@@ -47,12 +47,18 @@ end
 # of the method: the name of the state it is held in place of, or of the
 # routine it is bound in place of (then `owner` is that routine). `offered` are
 # the fields of the method that its author offers to the header of an extension.
+# `named` are the names in the text that nothing of the method answered to when
+# the text was read, each with the words of its refusal: the method may come to
+# have a value of such a name before it is built (`_check_named`). A state that
+# such a text holds shares the list of its holder.
 struct _KernelReader
     owner::Union{_KernelState,_KernelRoutine}
     theirs::Dict{Symbol,Symbol}
     held::Union{Nothing,Symbol}
     offered::Tuple{Vararg{Symbol}}
+    named::Vector{Any}
 end
+_KernelReader(owner, theirs, held, offered) = _KernelReader(owner, theirs, held, offered, Any[])
 _KernelReader(owner, theirs, held=nothing) = _KernelReader(owner, theirs, held, ())
 
 # The arguments are a dictionary, since each call and each lifted operand adds
@@ -435,6 +441,8 @@ function _kernel_bodies(ctx, @nospecialize(states::Tuple), @nospecialize(entries
         keywords = Any[_kernel_ref(env,n) for n in _julia_names(method.keywords)]
         push!(bodies, _kernel_invoke(env, method, Tuple(positional), NamedTuple{method.keywords}(Tuple(keywords))))
     end
+    # No text that was read as an extension's named a value that the method came to have (kernel_extensions.jl).
+    _check_named(env, readers)
     isempty(env.prologue) || map!(body -> Sequence(env.prologue..., body), bodies, bodies)
     # A record of the state is returned as one named tuple.
     outputs = Dict{Symbol,Any}(n => _pack!(ctx, record) for (n, record) in env.records if !(record isa _KernelBank))
@@ -468,6 +476,7 @@ function _kernel_entry(ctx, f::_KernelRoutine; bindings=(;), constants=(;), grou
         n === first(f.positional) ? get(groups, n, :self) : _kernel_ref(env, n)
     end
     body, results = _kernel_expand(env, f, args, NamedTuple{keywords}(map(n -> _kernel_ref(env,n), keywords)))
+    _check_named(env, nothing)   # for a routine bound in place of another (kernel_extensions.jl)
     for (n, record) in env.records
         record isa _KernelBank || get!(results, n, record)
     end

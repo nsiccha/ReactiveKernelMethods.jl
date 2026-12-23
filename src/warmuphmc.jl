@@ -875,6 +875,8 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
     (; to_model, from_model, geometry, score, level) = _warmuphmc_frame(prototype, to_model, centering, retired)
     T = eltype(prototype.position)
     d = length(prototype.position)
+    # A field that the caller added for an extension is its example (kernel_extensions.jl).
+    prototype = _prototype_examples(T, prototype, inputs)
     record = haskey(prototype, :leaf_positions)
     online_halo = warmuphmc_halo(prototype) === :online
     mapped = !isnothing(to_model)
@@ -968,7 +970,7 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
         (kernel_method(ctx, specs, :round!; bindings, groups, constants, phases, kept), nothing)
     QuorumMethod(round, _centering_admission(T); summary=:summary, verdict=:verdict,
         phases=WARMUPHMC_PHASES, statuses=CENTERING_STATUSES, prototypes=method_prototypes(ctx),
-        between, between_when=isnothing(between) ? nothing : :transport_pending)
+        between, between_when=isnothing(between) ? nothing : :transport_pending, inputs)
 end
 
 """
@@ -989,7 +991,7 @@ function warmuphmc_state(method::QuorumMethod, prototype::NamedTuple; key, posit
     graph = method.method.graph
     # Local workspace starts at zero; every local is written before it is read.
     _whmc_check_inputs(method, prototype)
-    values = merge(_whmc_workspace(method), prototype, inputs, (; chain_key=key))
+    values = merge(_whmc_workspace(method), _whmc_added(method, prototype), inputs, (; chain_key=key))
     sources = (q.name for q in graph.quantities if q.kernel === nothing)
     MethodState(graph; (n => deepcopy(values[n]) for n in sources)...)
 end
@@ -1013,6 +1015,18 @@ function _whmc_check_inputs(method::QuorumMethod, prototype::NamedTuple)
         "input from the prototype, and what the prototype lacks would start at zero: give the prototype that the " *
         "method was built with. An input that an extension added is a field of it, as in " *
         "`merge(prototype, (; $(first(lacking))=...))`"))
+end
+# The prototype with the fields that its caller added for an extension, each at
+# the type of the method's exemplar of it: a chain takes such a field as an
+# entry takes an input that an extension added (`_as_example`). A real number
+# for a floating-point field takes the method's precision, so that a chain's
+# state has no double where the method has none, and a value of another kind is
+# refused. The chain's own fields are taken as they are.
+function _whmc_added(method::QuorumMethod, prototype::NamedTuple)
+    isempty(method.inputs) && return prototype
+    merge(prototype, NamedTuple{method.inputs}(map(method.inputs) do name
+        _as_example(name, typeof(method.prototypes[name]), prototype[name])
+    end))
 end
 _whmc_zero(x::Union{Number,AbstractArray{<:Number}}) = zero(x)
 _whmc_zero(x) = x
@@ -1041,7 +1055,8 @@ array, `values` in row-major order otherwise). Python's
 prototype stays the one source of the warm-up's settings.
 """
 warmuphmc_state_spec(method::QuorumMethod, prototype::NamedTuple) =
-    let workspace = (_whmc_check_inputs(method, prototype); _whmc_workspace(method))
+    let workspace = (_whmc_check_inputs(method, prototype); _whmc_workspace(method)),
+            prototype = _whmc_added(method, prototype)
         [merge((; name=String(n)), _whmc_spec_value(n in keys(prototype) ? prototype[n] : workspace[n]))
          for n in warmuphmc_carried(method)]
     end

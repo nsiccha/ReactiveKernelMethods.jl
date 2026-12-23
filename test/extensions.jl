@@ -91,6 +91,43 @@ function emitted_jax(python, source, names; inputs=(;))
         Dict(String(first(split(line))) => parse(Float64, last(split(line))) for line in split(printed, '\n'; keepempty=false))
     end
 end
+
+# What `pack_inputs` of an emitted module of single precision makes of the
+# inputs `limit` and `counter` that an extension added: their types in its
+# result, at the places `at`, and for each of `others` (the two inputs as Python
+# writes them) whether it takes them or what it says.
+function packed_jax(python, source, at, others)
+    mktempdir() do directory
+        write(joinpath(directory, "extended.py"), source)
+        write(joinpath(directory, "pack.py"), """
+            import sys
+            sys.dont_write_bytecode = True
+            sys.path.insert(0, $(repr(directory)))
+            sys.path.insert(0, $(repr(joinpath(dirname(@__DIR__), "python"))))
+            import jax
+            jax.config.update("jax_enable_x64", True)
+            import jax.numpy as jnp
+            import extended
+
+            q = jnp.asarray([0.3, -0.2], dtype=jnp.float32)
+
+            def pack(**added):
+                return extended.pack_inputs(jax.random.key(731), q, 0.0, -q, 0.25, jnp.ones_like(q), (), 6, 1000.0, **added)
+
+            args = pack(limit=0.5, counter=7)
+            print("limit", args[$(at.limit)].dtype)
+            print("counter", args[$(at.counter)].dtype)
+            for added in ($(join(others, ", ")),):
+                try:
+                    pack(**added)
+                    print("taken")
+                except ValueError as refusal:
+                    print("refused:", refusal)
+            """)
+        printed = read(setenv(`$python $(joinpath(directory, "pack.py"))`, merge(ENV, Dict("JAX_PLATFORMS" => "cpu"))), String)
+        String.(split(printed, '\n'; keepempty=false))
+    end
+end
 host_calls(text) = count(r"pure_callback|io_callback|host_callback|debug\.callback|debug\.print", text)
 
 # ---- Case 1: a value at every leaf, and one per transition -----------------
@@ -424,9 +461,13 @@ end
     counted = reactive_nuts_method(; value_and_gradient=target, record_leaves=true, layers=(patient_turns,),
         observers=(leaf_count, error_count, tally), inputs=(; limit=0.5, counter=0))
     jax = jax_nuts_source(counted; outputs=(nuts_outputs(counted)..., :visited, :exceeded, :total))
-    @test occursin("max_depth, divergence_threshold, limit, counter):\n    rk_added = (jnp.asarray(limit, dtype=position.dtype), ", jax)
+    @test occursin("max_depth, divergence_threshold, limit, counter):\n    rk_added = (" *
+        "_rk_added(\"limit\", limit, \"f\", 0, position), _rk_added(\"counter\", counter, \"i\", 0, position))\n", jax)
     @test occursin("        rk_added[1],  # counter\n", jax)
+    # The module takes them through one function, which a module without such an input does not have.
+    @test occursin("\ndef _rk_added(name, value, kind, ndim, position):\n", jax)
     @test occursin("max_depth, divergence_threshold):\n    if position.ndim", jax_nuts_source(seen; outputs))
+    @test !occursin("_rk_added", jax_nuts_source(seen; outputs))
     python = get(ENV, "RK_JAX_PYTHON", "")
     if isempty(python)
         @test_skip "set RK_JAX_PYTHON to run the emitted module with a layer"
@@ -699,6 +740,45 @@ end
         bump!(segment)
     end
 end
+# The count of the warm-up's step-size rule once more, one level down: in the
+# text of a state that an observer holds.
+@kernel inner_rule_reader() = begin
+    peek!() = begin
+        seen = da_t
+    end
+end
+@kernel holds_rule_reader() = begin
+    noted = inner_rule_reader()
+    observe_leaf!() = begin
+        peek!(noted)
+    end
+end
+# Holds a state under a name that makes the value which that state assigns an
+# input of the method, one that the observer's own header names: the metric.
+@kernel sink() = begin
+    spoil!() = begin
+        mass = 0.0
+    end
+end
+@kernel spoils(inverse_mass) = begin
+    inverse = sink()
+    observe_initial!() = begin
+        spoil!(inverse)
+    end
+end
+# The same with the metric as an input of the held state. A header may carry
+# that, and the state reads it; an update that assigns it writes the header's name.
+@kernel sink_told(mass) = begin
+    spoil!() = begin
+        mass = 0.0
+    end
+end
+@kernel spoils_told(inverse_mass) = begin
+    inverse = sink_told()
+    observe_initial!() = begin
+        spoil!(inverse)
+    end
+end
 # The two names that the method's own text uses for a routine's value, as an
 # input and as a field. They are not free until the lowering keeps its layouts
 # apart from an input's name; then these refusals and their tests go.
@@ -826,6 +906,10 @@ end
         @test occursin("the observer `$said` splices the name `n_states` into its text, as `\$(:n_states)`", text)
         @test occursin("Write the name itself, `n_states`", text)
     end
+    # The name is found in a record of names too, at any depth, as the lowering's own names for a record are.
+    @test R._spliced_name(((:n_states,),)) === :n_states
+    @test R._spliced_name((; first=(1, (; second=:n_states)))) === :n_states
+    @test R._spliced_name((1, 2.0)) === nothing
     # At a point the phase point holds its own six values, and not the metric
     # or the control that it was made with.
     text = message(() -> build(observers=(reads_metric,)))
@@ -837,6 +921,15 @@ end
     state = reactive_nuts_state(six; EXT_ARGS...)
     run!(state, six)
     @test isfinite(read!(state, :six))
+    # Nor does a state that an observer holds reach the metric: the value that the
+    # state assigns would have the name of an input in the observer's own header.
+    @test occursin("the observer `spoils` would hold a value of `inverse` as `inverse_mass`, which is an input of the " *
+        "method; give the state it holds another name than `inverse`", message(() -> build(observers=(spoils,))))
+    # A name in a header is an input, which nobody assigns: a header may carry
+    # an input of a state that the observer holds, and no update of that state assigns it.
+    text = message(() -> build(observers=(spoils_told,)))
+    @test occursin("at the point `observe_initial!` the observer `spoils_told` writes `inverse_mass`, which is not its own", text)
+    @test occursin("`inverse_mass` is an input in its header: an extension reads that and never assigns it", text)
 
     # `result` and `value` are the method's own names for a routine's value.
     @test occursin("the observer `takes_result` takes `result` in its header: the method's own text uses `result` and " *
@@ -1054,6 +1147,19 @@ end
         refused(() -> builders.warmup(observers=(reads_rule_slot,))))
     @test occursin("the observer `takes_rule_slot` assigns `da_t`, under which `da`, a state that the method holds, keeps a value",
         refused(() -> builders.warmup(observers=(takes_rule_slot,))))
+    # Nor does the text of a state that an observer holds, one level down. Its
+    # scope has not the states that the method holds, so the name is asked when
+    # the method is built.
+    @test occursin("the state `inner_rule_reader`, which an extension holds, names `da_t`, which it does not take",
+        refused(() -> builders.warmup(observers=(holds_rule_reader,))))
+    # The header refuses `result` and `value` on a builder that takes a prototype
+    # too, before it asks whether the name is an input of the method.
+    @test occursin("the observer `takes_result` takes `result` in its header: the method's own text uses `result` and " *
+        "`value` for a routine's value; choose another name for the input",
+        refused(() -> builders.warmup(observers=(takes_result,))))
+    @test occursin("the observer `keeps_value` keeps a field named `value`: the method's own text uses `result` and " *
+        "`value` for a routine's value; choose another name for the field",
+        refused(() -> builders.warmup(observers=(keeps_value,))))
     # Nor does a state that an extension holds get a field of the prototype as its slot.
     @test occursin("the observer `holds_segment` would hold a value of `segment` as `segment_evaluations`, which is an " *
         "input of the method; give the state it holds another name than `segment`",
@@ -1101,15 +1207,26 @@ end
     @test occursin("the prototype has no `limit`, which is an input of this method",
         refused(() -> warmuphmc_state(paced, prototype; start...)))
     @test read!(warmuphmc_state(paced, limited; start...), :limit) == 0.5
+    # A chain takes the field as an entry takes an input that an extension added:
+    # at the type of the method's example of it, and no value of another kind.
+    @test read!(warmuphmc_state(paced, merge(prototype, (; limit=1)); start...), :limit) === 1.0
+    @test occursin("the input `limit` of this method is a `Float64`, as the example given to its builder was, and the " *
+        "value given here is a `String`", refused(() -> warmuphmc_state(paced, merge(prototype, (; limit="small")); start...)))
     # The same for the list that a Python driver builds a chain's state from,
     # and for the fixed-metric chain's state.
     @test occursin("the prototype has no `limit`, which is an input of this method",
         refused(() -> R.warmuphmc_state_spec(paced, prototype)))
     dense = fixed_dense_prototype(Float64, 2)
-    counted = fixed_dense_method(; value_and_gradient=unit, prototype=merge(dense, (; limit=0.5)),
+    # The field is the method's example of the input, and takes the chain's
+    # precision when the method is built, whatever precision it was written in.
+    # So does the field of a prototype that a chain's state is made from.
+    counted = fixed_dense_method(; value_and_gradient=unit, prototype=merge(dense, (; limit=0.5f0)),
         observers=(error_count,), inputs=(:limit,))
+    @test counted.prototypes.limit === 0.5
     @test occursin("the prototype has no `limit`, which is an input of this method",
         refused(() -> fixed_dense_state(counted, dense; key=UInt64(5), sampling_key=UInt64(6), position=[0.25, -0.5])))
+    @test read!(fixed_dense_state(counted, merge(dense, (; limit=0.25f0)); key=UInt64(5), sampling_key=UInt64(6),
+        position=[0.25, -0.5]), :limit) === 0.25
     # The caller cannot call the chain's state an input of an extension.
     @test occursin("`inputs` names `phase`, which belongs to `_whmc_chain` of this method",
         refused(() -> builders.warmup(observers=(reads_phase,), inputs=(:phase,))))
@@ -1282,6 +1399,81 @@ end
     @test last(portable.have) === :limit
     got = invoke_kernel(portable, map(name -> merge(a, own)[name], portable.have)...)
     @test all(name -> isequal(got[name], watched.expected[name]), watched.outputs)
+end
+
+# ---- The value of an input that an extension adds ----------------------------
+#
+# One rule on every target. A floating-point example takes the method's
+# floating-point type when the method is built, whatever precision it was
+# written in, so a method of single precision has no double in it. A value
+# given later is a real number for a floating-point input, an integer for an
+# integer and a flag for a flag; Julia and the emitted JAX entry refuse the
+# rest, and neither casts.
+
+@testset "an input that an extension adds has the method's precision on every target" begin
+    refused(f) = try
+        f()
+        ""
+    catch err
+        sprint(showerror, err)
+    end
+    # A method of single precision. The examples are written as a double and an `Int`.
+    single = reactive_nuts_method(; value_and_gradient=ext_target(), float_type=Float32,
+        observers=(error_count, tally), inputs=(; limit=0.5, counter=0))
+    @test R._input_type(single.graph, :limit) === Float32
+    @test R._input_type(single.graph, :counter) === Int
+    args = (; key=UInt64(731), position=Float32[0.3, -0.2], control=(), step_size=0.25f0, inverse_mass=ones(Float32, 2),
+        max_depth=6)
+    prototypes(; given...) = reactive_nuts_prototypes(single; args..., inputs=(; given...))
+
+    # Julia: a value takes the example's type, and an integer is not made of a floating-point number.
+    values = prototypes(limit=0.25, counter=3)
+    @test values.limit === 0.25f0 && values.counter === 3
+    values = prototypes(limit=1, counter=true)
+    @test values.limit === 1f0 && values.counter === 1
+    for counter in (1.7, 2.0)
+        @test occursin("the input `counter` of this method is a `Int64`, as the example given to its builder was, and the " *
+            "value given here is a `Float64`. An input whose example is a floating-point number takes a real number, " *
+            "one whose example is an integer takes an integer", refused(() -> prototypes(limit=0.25, counter=counter)))
+    end
+    @test occursin("the input `limit` of this method is a `Float32`, as the example given to its builder was, and the " *
+        "value given here is a `Vector{Float64}`", refused(() -> prototypes(limit=[0.25], counter=3)))
+    @test occursin("`inputs` gives an example of every input that an extension adds, by name, as in `inputs=(; limit=0.5)`; " *
+        "it is a `Tuple{Symbol}`", refused(() -> reactive_nuts_method(; value_and_gradient=ext_target(), inputs=(:limit,))))
+
+    # JAX: the entry takes each through the module's one function, by the kind
+    # of its example, at the precision of the position.
+    @test R._jax_taken(:limit, R._input_type(single.graph, :limit)) == "_rk_added(\"limit\", limit, \"f\", 0, position)"
+    @test R._jax_taken(:counter, R._input_type(single.graph, :counter)) == "_rk_added(\"counter\", counter, \"i\", 0, position)"
+    @test occursin("jnp.asarray(0).dtype if kind == \"i\" else position.dtype)", R._JAX_ADDED)
+    python = get(ENV, "RK_JAX_PYTHON", "")
+    if isempty(python)
+        @test_skip "set RK_JAX_PYTHON to read what the emitted entry makes of an added input, and what it refuses"
+    else
+        at = map(name -> findfirst(==(name), nuts_inputs(single)) - 1, (; limit=:limit, counter=:counter))
+        lines = packed_jax(python, jax_nuts_source(single), at, ["dict(limit=0.5, counter=1.7)",
+            "dict(limit=0.5, counter=2.0)", "dict(limit=[0.5], counter=7)", "dict(limit=1, counter=True)"])
+        @info "the emitted JAX entry of single precision took and refused the inputs of an extension" lines
+        @test lines[1:2] == ["limit float32", "counter int64"]
+        integer = "refused: counter must be an integer, as the example given to the method's builder was"
+        @test lines[3:end] == [integer, integer,
+            "refused: limit must be a real number, as the example given to the method's builder was", "taken"]
+    end
+
+    # C++, for which a method is closed: the record of inputs has the input at
+    # the method's precision.
+    closed = reactive_nuts_method(; value_and_gradient=TARGET, float_type=Float32,
+        randomness=nuts_randomness(:injected_graph), observers=(error_count, tally), inputs=(; limit=0.5, counter=0))
+    depth = 3
+    position, control = Float32[0.3, -0.2, 0.5], Float32[0.8, 1.1, 0.6]
+    logdensity, gradient = gaussian(position, control)
+    key = (Float32[0.4, -0.7, 0.2], Bool[1, 0, 1], collect(range(0.05f0, 0.95f0; length=(1 << depth) - 1)), Float32[0.3, 0.6, 0.2])
+    header = nuts_cpp_header(closed; outputs=(nuts_outputs(closed)..., :exceeded, :total), key, position, logdensity,
+        gradient, step_size=0.35f0, inverse_mass=Float32[0.9, 1.2, 0.7], control, max_depth=depth,
+        divergence_threshold=1000f0, inputs=(; limit=0.25, counter=3))
+    @test occursin("  float rk_limit;", header)
+    @test occursin("  int64_t rk_counter;", header)
+    @test !occursin("double rk_limit", header)
 end
 
 # ---- Case 2: another implicit step for Riemannian HMC ----------------------

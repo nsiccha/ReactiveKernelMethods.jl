@@ -22,7 +22,9 @@
 #
 # An observer may assign only what is its own: the fields its text assigns, and
 # what those hold. It may not assign a quantity of the method or of another
-# observer, by name or through a value the point passes. The method therefore
+# observer, by name or through a value the point passes. A name in its header
+# is an input and none of its own: it reads that and never assigns it, also not
+# through a state that it holds. The method therefore
 # computes with an observer what it computes without it. What belongs to the
 # method is read from the method as it is built, not from a list.
 #
@@ -46,14 +48,25 @@
 # point passes, what the routine it replaces takes), its own fields, and what
 # is in its header. Any other name of the method is refused when the method is
 # built, also behind `self.`, as a group of the method, and in the text of a
-# state that the extension holds. A header names
+# state that the extension holds. A name is asked when its text is read, and
+# once more when the method is built (`_check_named`): a value that only an
+# update of a held state assigns has no quantity before. A header names
 #
 #   - an input of the method. It reads the quantity of that name as it is when
 #     the extension's text runs: a method that assigns an input of its own, as
 #     a transition assigns `position`, has moved it by then;
 #   - a field that the method's author offers for reading (`offered` of the
 #     pieces), as `num_doublings` of NUTS;
-#   - an input of the extension's own, of which the builder takes an example.
+#   - an input of the extension's own, of which the builder takes an example,
+#     as in `inputs=(; limit=0.5)`. A floating-point example takes the method's
+#     floating-point type, whatever precision it was written in: a method of
+#     single precision has no double in it, in Julia, in JAX and in C++. An
+#     integer stays an integer and a flag a flag. A value given for the input
+#     later is taken as an entry takes its own (`_as_example`): a real number
+#     for a floating-point input, an integer for an integer, a flag for a
+#     flag, an array of as many dimensions for an array. Any other value is
+#     refused, by the Julia entries and by the emitted JAX entry alike; C takes
+#     a typed record and has nothing to refuse.
 #
 # A method that is called again and again keeps its state among its inputs:
 # the warm-up and the fixed-metric chain take theirs as a prototype, and the
@@ -61,7 +74,10 @@
 # names of that state, so a header names none of it but what the method offers
 # (`_check_kept`). On a method that takes a prototype, an input of the
 # extension's own is a field that the builder's caller adds to the prototype
-# and names to the builder (`_kept_inputs`).
+# and names to the builder (`_kept_inputs`). The same rule holds for it: the
+# field is the method's example (`_prototype_examples`), and a chain's state
+# takes the field of the prototype it is made from at the example's type
+# (`_whmc_added`).
 #
 # The header is therefore the list of what an extension depends on besides the
 # points and routines it is written for. Every other value that the method
@@ -310,12 +326,9 @@ function _kernel_reads(s, n::Symbol)
         # yet when this text is read, and no text of a state names it.
         "is a value that `$(_slot_holder(s, n))` keeps, a state that the method holds"
     else
-        return
+        return _note_named!(reader, n)
     end
-    throw(ArgumentError(
-        "the $(_extension_kind(state)) `$(state.name)` names `$n`, which it does not take: `$n` $what. " *
-        "The text of an extension reads its arguments (what a point passes, or what the routine it replaces takes), " *
-        "its own fields $(state.fields) and the inputs in its header $(state.inputs). $(_NOT_OPEN)"))
+    throw(ArgumentError("$(_reader_said(reader)) names `$n`, which it does not take: `$n` $what. $(_reader_takes(reader))"))
 end
 # What a refusal says of a value that is not open to an extension.
 const _NOT_OPEN = "A value of the method that none of these gives is not open to an extension: it reaches one " *
@@ -335,13 +348,23 @@ end
 function _kernel_spliced(s, @nospecialize(value))
     reader = s.reader
     isnothing(reader) && return value
-    names = value isa Symbol ? (value,) : value isa Tuple{Vararg{Symbol}} ? value : return value
-    isempty(names) && return value
-    name = first(names)
+    name = _spliced_name(value)
+    isnothing(name) && return value
     throw(ArgumentError(
         "$(_reader_said(reader)) splices the name `$name` into its text, as `\$(:$name)`, which would name a quantity of " *
         "the method past what the text takes. Write the name itself, `$name`: it is then an argument, a field of " *
         "the text's own or an input in its header, or it is refused with the way to take it"))
+end
+# The first name in what a text spliced: the name itself, or one that a tuple
+# holds at any depth, as the lowering's own names for a record are.
+function _spliced_name(@nospecialize(value))
+    value isa Symbol && return value
+    value isa Union{Tuple,NamedTuple} || return nothing
+    for i in 1:nfields(value)
+        name = _spliced_name(getfield(value, i))
+        isnothing(name) || return name
+    end
+    nothing
 end
 # A field that a value passed to an extension does not have: the phase point at
 # a point holds its own six, and not the metric it was made with.
@@ -370,6 +393,50 @@ function _reader_said(reader::_KernelReader)
         "the state `$(owner.name)`, held in place of `$(reader.held)`,"
 end
 
+# What such a text may name, for a refusal.
+function _reader_takes(reader::_KernelReader)
+    owner = reader.owner
+    owner isa _KernelRoutine && return "A routine bound in place of another reads its arguments and what they hold, " *
+        "and calls the routine it replaces as `next`"
+    isnothing(reader.held) && return "The text of an extension reads its arguments (what a point passes, or what the " *
+        "routine it replaces takes), its own fields $(owner.fields) and the inputs in its header $(owner.inputs). $(_NOT_OPEN)"
+    "The text of a held state reads its arguments, its fields $(owner.fields) and its inputs $(owner.inputs); " *
+        "what it needs of the method is an input in its header that the state holding it gives"
+end
+
+# A name that nothing of the method answered to when the text was read. It is
+# taken for Julia's, a function or a constant, and kept with the words of its
+# refusal until the method is built (`_check_named`).
+function _note_named!(reader::_KernelReader, n::Symbol)
+    entry = (_reader_said(reader), _reader_takes(reader), n)
+    entry in reader.named || push!(reader.named, entry)
+    nothing
+end
+
+# When every entry of the method is built: no text that was read as an
+# extension's named a value of the method. A name is checked when its text is
+# read, and a value that only an update of a held state assigns (`da_t`) has no
+# quantity before that update is taken in. Nor does the scope of a held state
+# have the states that the method holds: it has its own. So the names that were
+# taken for Julia's are asked once more here, where the method has every value
+# it will have: those of the extensions (`readers`) and of the states they
+# hold, and those of what a builder bound in place of a part.
+function _check_named(s, readers)
+    lists = Any[]
+    isnothing(readers) || foreach(reader -> push!(lists, reader.named), values(readers))
+    for i in 1:nfields(s.bindings)
+        bound = getfield(s.bindings, i)
+        bound isa _KernelReader && push!(lists, bound.named)
+        bound isa _KernelLayer && push!(lists, bound.reader.named)
+    end
+    for named in lists, (said, takes, n) in named
+        holder = _slot_holder(s, n)
+        what = !isnothing(holder) ? "is a value that `$holder` keeps, a state that the method holds" :
+            _declared(s.source, n) ? "is a value of the method" : continue
+        throw(ArgumentError("$said names `$n`, which it does not take: `$n` $what. $takes"))
+    end
+end
+
 # ---- A state held in place of another ----------------------------------------
 #
 # A state can hold another one, as in `da = dual_averaging(; target)`, call its
@@ -390,7 +457,9 @@ function _held_reader(s, state::_KernelState)
         bound isa _KernelState || throw(ArgumentError(
             "the binding `$(state.name)` is a `$(typeof(bound))`. It stands for a state that another one holds, so it is " *
             "a state itself, as in `@kernel my_rule(fields...; inputs...) = begin ... end`"))
-        return _KernelReader(bound, Dict{Symbol,Symbol}(), state.name)
+        # Its free names join those of the text that holds it. Held by a text of the method itself, as a
+        # caller of `kernel_method` may bind it past every builder, its list is its own and nothing asks it again.
+        return _KernelReader(bound, Dict{Symbol,Symbol}(), state.name, (), isnothing(s.reader) ? Any[] : s.reader.named)
     end
     # A state held by a text that is itself read as an extension's: by an
     # extension, or by a state held in place of another. What its holder may
@@ -398,7 +467,7 @@ function _held_reader(s, state::_KernelState)
     isnothing(s.reader) && return nothing
     theirs, holder = copy(s.reader.theirs), s.reader.owner
     holder isa _KernelState && _note_names!(theirs, holder)
-    _KernelReader(state, theirs, state.name)
+    _KernelReader(state, theirs, state.name, (), s.reader.named)
 end
 
 # The binding with which a builder puts `state` in place of the state that
@@ -459,18 +528,24 @@ function _check_carried(stem::Symbol, state::_KernelState, prototype::NamedTuple
 end
 
 # The names under which a state holds its values, for a state held by a text
-# that is read as an extension's: none is a name of the method.
-function _check_slots(s, name::Symbol, slots::Vector{Symbol})
+# that is read as an extension's: none is a name of the method. An input in the
+# holder's own header may carry an input of the state it holds, which that state
+# reads. A value that the state assigns is not carried so: a name in a header is
+# an input, of the method or of the extension's own, and nobody assigns it.
+function _check_slots(s, name::Symbol, state::_KernelState, record::NamedTuple, actual::AbstractDict)
     reader = s.reader::_KernelReader
-    for slot in slots
+    inputs = _julia_names(state.inputs)
+    for n in Symbol[inputs; _julia_names(state.fields)]
+        haskey(actual, n) && continue
+        slot = getfield(record, n)::Symbol
         what = if haskey(reader.theirs, slot)
             "belongs to `$(reader.theirs[slot])`"
         elseif isdefined(s.groups, slot)
             "is a value of the method"
         elseif isdefined(s.constants, slot) || isdefined(s.bindings, slot)
             "is bound when the method is built"
-        elseif slot in _own_inputs(reader.owner) || slot in _own_fields(reader.owner)
-            continue    # an input in its own header carries the value
+        elseif slot in _own_fields(reader.owner) || (n in inputs && slot in _own_inputs(reader.owner))
+            continue
         elseif slot in s.source.entries
             # A field of a prototype that no text of a state names, a setting for one.
             "is an input of the method"
@@ -505,14 +580,11 @@ function _held_reads(s, reader::_KernelReader, n::Symbol)
     elseif isdefined(s.constants, n) || isdefined(s.bindings, n)
         "is bound when the method is built"
     else
-        return
+        # Not known here: the states that the method holds, and a value that only an
+        # update of one assigns. The name is asked again when the method is built.
+        return _note_named!(reader, n)
     end
-    takes = owner isa _KernelRoutine ?
-        "A routine bound in place of another reads its arguments and what they hold, and calls the routine it " *
-            "replaces as `next`" :
-        "The text of a held state reads its arguments, its fields $(owner.fields) and its inputs $(owner.inputs); " *
-            "what it needs of the method is an input in its header that the state holding it gives"
-    throw(ArgumentError("$(_reader_said(reader)) names `$n`, which it does not take: `$n` $what. $takes"))
+    throw(ArgumentError("$(_reader_said(reader)) names `$n`, which it does not take: `$n` $what. $(_reader_takes(reader))"))
 end
 
 # What a state uses of one it holds: the `inputs` it gives, the `updates` it
@@ -639,6 +711,17 @@ function _kept_inputs(prototype::NamedTuple, inputs, pieces::_KernelPieces, @nos
     Tuple(n for n in keys(prototype) if n ∉ inputs)
 end
 
+# The prototype of such a method with the fields that its caller added for an
+# extension as the method's examples of them: a floating-point field takes the
+# method's floating-point type `T`, as an example given to a builder that takes
+# examples does (`_examples`). `_kept_inputs` says what `inputs` has to be.
+function _prototype_examples(::Type{T}, prototype::NamedTuple, inputs) where {T}
+    inputs isa Tuple{Vararg{Symbol}} || return prototype
+    names = filter(name -> haskey(prototype, name), inputs)
+    isempty(names) && return prototype    # as for every method without an extension
+    merge(prototype, _examples(T, NamedTuple{names}(prototype)))
+end
+
 # What a header may not name on a method that keeps its state among its inputs.
 function _check_kept(pieces::_KernelPieces, kept, @nospecialize(groups::NamedTuple))
     isempty(kept) && return
@@ -703,7 +786,9 @@ end
 _extension_scope(s, ::Nothing, @nospecialize(states::Tuple), i::Int) = s
 
 # The quantities that are an extension's own: the fields its text assigns, and
-# the arrays and states that those hold.
+# the arrays and states that those hold. A name in its header is none of them:
+# it is an input, which the extension reads and never assigns, also not through
+# a state that it holds and whose input the header carries (`_check_slots`).
 function _extension_own(s, state::_KernelState)
     own = Set{Symbol}()
     for name in _julia_names(state.fields)
@@ -714,7 +799,7 @@ function _extension_own(s, state::_KernelState)
             _kernel_write!(own, s.records[name])
         end
     end
-    own
+    setdiff!(own, _julia_names(state.inputs))
 end
 
 # At a point an extension must not assign what the method computes with. Its
@@ -725,12 +810,16 @@ Base.@nospecializeinfer function _check_listener(s, p::_KernelPoint, l::_KernelL
     writes = Set{Symbol}()
     _kernel_writes!(writes, s, l.routine, args, kws)
     foreign = sort!(collect(setdiff(writes, _extension_own(s, state))))
-    isempty(foreign) || throw(ArgumentError(
-        "at the point `$(p.name)` the $(_extension_kind(state)) `$(state.name)` writes `$(first(foreign))`, which is not its own; " *
+    isempty(foreign) && return
+    name = first(foreign)
+    hint = name in _julia_names(state.inputs) ?
+        "`$name` is an input in its header: an extension reads that and never assigns it, also not through a state that it holds" :
+        "If the text takes `$name` out of a record as `(; $name) = record`: that form is not " *
+            "taken in an extension's text yet. Write `$name = record.$name`, or take a tuple apart, `a, b = pair`"
+    throw(ArgumentError(
+        "at the point `$(p.name)` the $(_extension_kind(state)) `$(state.name)` writes `$name`, which is not its own; " *
         "at a point an extension reads what the point passes and assigns only its own fields $(state.fields). " *
-        "What the method computes changes through a routine that it opens, which a layer replaces. " *
-        "If the text takes `$(first(foreign))` out of a record as `(; $(first(foreign))) = record`: that form is not " *
-        "taken in an extension's text yet. Write `$(first(foreign)) = record.$(first(foreign))`, or take a tuple apart, `a, b = pair`"))
+        "What the method computes changes through a routine that it opens, which a layer replaces. " * hint))
 end
 
 Base.@nospecializeinfer function _kernel_invoke(s, p::_KernelPoint, @nospecialize(args), @nospecialize(kws))

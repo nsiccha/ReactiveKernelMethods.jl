@@ -375,7 +375,7 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
     names = Symbol[inputs; _julia_names(state.fields)]
     record = NamedTuple{Tuple(names)}(Tuple(Any[get(actual, n, Symbol(stem, :_, n)) for n in names]))
     # Nor does it reach a quantity of the method through the name of a slot.
-    isnothing(s.reader) || _check_slots(s, name, Symbol[getfield(record, n) for n in names if !haskey(actual, n)])
+    isnothing(s.reader) || _check_slots(s, name, state, record, actual)
     scope = _KernelScope(ctx, s.bindings, s.constants, record, getfield(state, :methods), Dict{Symbol,Any}(),
         Dict{Symbol,Any}(), Dict{Symbol,Any}(), s.prologue, s.active, reader)
     for n in inputs

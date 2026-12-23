@@ -163,23 +163,52 @@ function _input_type(graph::MethodGraph, name::Symbol)
     end
     nothing
 end
-# A value given for an input that an extension added, as the entry takes its
-# own inputs: a number or an array of numbers is converted to the type of the
-# builder's example, and a value of another kind is refused.
-function _added_value(graph::MethodGraph, name::Symbol, @nospecialize(value))
-    T = _input_type(graph, name)
+# The examples that a builder's caller gives for the inputs of an extension's
+# own, as in `inputs=(; limit=0.5)`. A floating-point number, and an array of
+# them, takes the method's floating-point type `T`, whatever precision it was
+# written in: a method of single precision then has no double in it, in Julia,
+# in JAX and in C++. An integer stays an integer and a flag a flag.
+function _examples(::Type{T}, inputs) where {T}
+    inputs isa NamedTuple || throw(ArgumentError(
+        "`inputs` gives an example of every input that an extension adds, by name, as in `inputs=(; limit=0.5)`; " *
+        "it is a `$(typeof(inputs))`"))
+    map(x -> _example(T, x), inputs)
+end
+function _example(::Type{T}, @nospecialize(x)) where {T}
+    x isa AbstractFloat && return convert(T, x)
+    x isa AbstractArray{<:AbstractFloat} && return convert(AbstractArray{T}, x)
+    x
+end
+# A value given for an input that an extension added, as an entry takes its own
+# inputs (`T(step_size)`, `max_depth::Integer`). `T` is the type of the example
+# that the method was built with, and says what the input takes:
+#
+#   - a floating-point number takes a real number, at the example's type;
+#   - an integer takes an integer, and no floating-point number, whole or not;
+#   - a flag takes a flag;
+#   - an array of one of these takes an array of the same, with as many dimensions.
+#
+# Every other value is refused. The JAX entry refuses the same (`_JAX_ADDED`):
+# it sees the kind of a traced value and not the value, which is why a whole
+# floating-point number is no integer here either.
+const _EXAMPLE_TAKES = "An input whose example is a floating-point number takes a real number, one whose example is " *
+    "an integer takes an integer, and one whose example is a flag takes `true` or `false`; an array takes an array " *
+    "of as many dimensions"
+function _as_example(name::Symbol, T, @nospecialize(value))
     (isnothing(T) || value isa T) && return value
-    T <: Union{Number,AbstractArray{<:Number}} && value isa Union{Number,AbstractArray{<:Number}} &&
-        (T <: Number) == (value isa Number) && !(T <: Bool || eltype(T) <: Bool) || throw(ArgumentError(
-            "the input `$name` of this method is a `$T`, as the example given to its builder was, and the value " *
-            "given here is a `$(typeof(value))`. Give a value of that type"))
+    E = T <: AbstractArray ? eltype(T) : T
+    takes = E <: Bool ? Bool : E <: Integer ? Integer : E <: AbstractFloat ? Real : Number
+    right = T <: AbstractArray ? value isa AbstractArray{<:takes} && ndims(value) == ndims(T) :
+        T <: Number && value isa takes
+    said = "the input `$name` of this method is a `$T`, as the example given to its builder was, and the value given here"
+    right || throw(ArgumentError("$said is a `$(typeof(value))`. $(_EXAMPLE_TAKES)"))
     try
         convert(T, value)
     catch
-        throw(ArgumentError("the input `$name` of this method is a `$T`, as the example given to its builder was, " *
-            "and the value given here, `$(repr(value))`, cannot be converted to it. Give a value of that type"))
+        throw(ArgumentError("$said, `$(repr(value))`, cannot be converted to it. $(_EXAMPLE_TAKES)"))
     end
 end
+_added_value(graph::MethodGraph, name::Symbol, @nospecialize(value)) = _as_example(name, _input_type(graph, name), value)
 _nuts_added(graph::MethodGraph, inputs) =
     _added_inputs(graph, inputs, (_NUTS_ARGUMENTS..., keys(_NUTS_KEY_STARTS)..., _NUTS_TAPES...))
 

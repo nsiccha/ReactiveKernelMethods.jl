@@ -6,14 +6,37 @@ _jax_start(x::Integer) = "counter"
 _jax_start(x::AbstractFloat) = "zero"
 _jax_start(x::Tuple) = "(" * join(map(_jax_start, x), ", ") * (length(x) == 1 ? ",)" : ")")
 _jax_start(x::_KeyStart) = x.role === :tree ? "key" : x.role === :leaves ? "leaf_key" : "doubling_key"
-# An added input as `pack_inputs` takes it, by the type of the builder's example.
+# An added input as `pack_inputs` takes it, by the type of the builder's
+# example: its kind (`f`, `i` or `b`) and its number of dimensions. The module's
+# `_rk_added` takes what the Julia entry takes and refuses what it refuses
+# (`_as_example`): it does not cast 1.7 to an integer or a number to a flag.
 _jax_taken(name::Symbol, ::Nothing) = String(name)
 function _jax_taken(name::Symbol, T::Type)
     E = T <: AbstractArray ? eltype(T) : T
-    E <: Bool ? "jnp.asarray($name, dtype=bool)" :
-    E <: Integer ? "jnp.asarray($name, dtype=jnp.asarray(0).dtype)" :
-    E <: AbstractFloat ? "jnp.asarray($name, dtype=position.dtype)" : String(name)
+    kind = E <: Bool ? "b" : E <: Integer ? "i" : E <: AbstractFloat ? "f" : return String(name)
+    "_rk_added(\"$name\", $name, \"$kind\", $(T <: AbstractArray ? ndims(T) : 0), position)"
 end
+const _JAX_ADDED = """
+
+def _rk_added(name, value, kind, ndim, position):
+    # An input that an extension added, as the Julia entry takes it: a real
+    # number for a floating-point example, an integer for an integer and a flag
+    # for a flag, in an array of as many dimensions as the example had.
+    said = "%s must be %s%s, as the example given to the method's builder was" % (
+        name, {"f": "a real number", "i": "an integer", "b": "a flag"}[kind],
+        " in an array of %d dimension%s" % (ndim, "" if ndim == 1 else "s") if ndim else "")
+    try:
+        value = jnp.asarray(value)
+    except (TypeError, ValueError):
+        raise ValueError(said) from None
+    given = value.dtype
+    flag = given == bool
+    whole = flag or jnp.issubdtype(given, jnp.integer)
+    right = flag if kind == "b" else whole if kind == "i" else whole or jnp.issubdtype(given, jnp.floating)
+    if not right or value.ndim != ndim:
+        raise ValueError(said)
+    return value.astype(bool if kind == "b" else jnp.asarray(0).dtype if kind == "i" else position.dtype)
+"""
 function _jax_start(x::_Zeros)
     dtype = x.eltype === Bool ? "bool" : x.eltype <: Integer ? "counter.dtype" : "position.dtype"
     "jnp.zeros((" * join(map(_jax_axis, x.dims), ", ") * ",), dtype=" * dtype * ")"
@@ -47,10 +70,12 @@ function jax_nuts_source(method::MethodSpec; runtime_checks=:raise, outputs=nuts
     # tuple before it assigns a variable of its own, so that an input may have
     # the name of one (`counter`, `zero`, `d`), and converts a number as it
     # converts its own: to the precision of the position, or to its integers.
+    # A standard method has none, and its module no `_rk_added`.
     added = _nuts_added(graph, valid)
     more = join(", " .* String.(added))
-    taken = isempty(added) ? "" : "\n    rk_added = (" * join(map(name -> _jax_taken(name, _input_type(graph, name)), added), ", ") *
-        (length(added) == 1 ? ",)" : ")")
+    forms = map(name -> _jax_taken(name, _input_type(graph, name)), added)
+    any(startswith("_rk_added("), forms) && print(out, _JAX_ADDED)
+    taken = isempty(added) ? "" : "\n    rk_added = (" * join(forms, ", ") * (length(added) == 1 ? ",)" : ")")
     println(out, """
 
 def pack_inputs(key, position, logdensity, gradient, step_size, inverse_mass, control,

@@ -528,9 +528,11 @@ function reactive_nuts_method(; value_and_gradient, rule=:dynamichmc, metric=:di
     metric in (:diagonal, :dense) || throw(ArgumentError("unknown metric $metric"))
     # Not public yet (kernel_extensions.jl): `rule` may be a `NUTSRule`;
     # `layers` and `observers` extend the method; `inputs` gives an example of
-    # every input they add. `pieces` takes the texts with what `merge` added to them.
+    # every input they add, as in `inputs=(; limit=0.5)`. A floating-point
+    # example takes `float_type`, on every target (`_examples`); an integer
+    # stays an integer. `pieces` takes the texts with what `merge` added to them.
     pieces = _nuts_method_pieces(rule, metric; pieces, layers, observers)
-    kernel_method(_nuts_source(T, metric, record_leaves; inputs), pieces, :step!;
+    kernel_method(_nuts_source(T, metric, record_leaves; inputs=_examples(T, inputs)), pieces, :step!;
         bindings=_nuts_bindings(T, family, metric, value_and_gradient, randomness),
         constants=_nuts_constants(family, metric; record=record_leaves, observe=_listens(pieces)),
         phases=(; z=euclidean_phasepoint), groups=(; point=_POINT))

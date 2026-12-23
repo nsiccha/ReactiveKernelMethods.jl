@@ -210,6 +210,8 @@ its mean inverse mass and minimum averaged step. All chains contribute.
 function fixed_dense_method(; value_and_gradient, prototype, randomness=warmuphmc_randomness(),
         pieces=nothing, layers=(), observers=(), inputs=())
     T, d = eltype(prototype.position), length(prototype.position)
+    # A field that the caller added for an extension is its example (kernel_extensions.jl).
+    prototype = _prototype_examples(T, prototype, inputs)
     k = _nuts_kernels(T, :dense, :blackjax)
     V, M = Vector{T}, Matrix{T}
     rk = _typed_kernel
@@ -242,7 +244,8 @@ function fixed_dense_method(; value_and_gradient, prototype, randomness=warmuphm
         share, (:average_step, :inverse_mass, :n_draws, :model_position, :model_density, :model_gradient))
     admission = rk(_fixed_admission, (:result, :admitted, :active); summaries=M, verdicts=M, settle=Bool, thresholds=V)
     QuorumMethod(round, admission; summary=:summary, verdict=:verdict, phases=CENTERING_PHASES,
-        statuses=CENTERING_STATUSES, prototypes=method_prototypes(ctx), synchronize=sync, synchronize_when=:ready)
+        statuses=CENTERING_STATUSES, prototypes=method_prototypes(ctx), synchronize=sync, synchronize_when=:ready,
+        inputs)
 end
 
 """Start one dense chain with separate root keys for warm-up and sampling."""
@@ -255,7 +258,7 @@ function fixed_dense_state(method, prototype; key, sampling_key, position=protot
         LinearAlgebra.issymmetric(inverse_mass) && LinearAlgebra.isposdef(inverse_mass) ||
         throw(ArgumentError("invalid dense chain start"))
     _whmc_check_inputs(method, prototype)
-    values = merge(_whmc_workspace(method), prototype, (; chain_key=key, sampling_key,
+    values = merge(_whmc_workspace(method), _whmc_added(method, prototype), (; chain_key=key, sampling_key,
         position, step_size, inverse_mass))
     graph = method.method.graph
     MethodState(graph; (q.name => deepcopy(values[q.name]) for q in graph.quantities if q.kernel === nothing)...)
