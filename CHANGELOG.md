@@ -555,14 +555,24 @@ decoherence length are estimated, which holds those two.
   ESS under the bound in one place, natively and on each target, and a new
   set holds the three series above.
 
-### `LogDensityProblems` is no longer a dependency
+### `LogDensityProblems` and `ADTypes` are no longer dependencies
 
 - `LogDensityProblems` is out of `[deps]` and `[compat]` of the package. No
   file of `src/` or `ext/` names it, in this version or in 0.1.93. Its floor,
   2.2.1, held an environment with this package at that version for nothing.
-- A project that loads `LogDensityProblems` names it in its own `[deps]`, as
-  `test/Project.toml`, `test/dhmc_replay/Project.toml` and the held-out
-  panel's project of this repository do. An environment that had it through
+- `ADTypes` is out of both too. 0.1.92 made it a dependency for the SVI
+  port, and no file of `src/` or `ext/` has named it since. The three texts
+  of the port that give their derivative backend as `AutoEnzyme()` are not
+  loaded by the package, and until one is, it needs no `ADTypes` of its own.
+- An environment with this package still gets `ADTypes`: ReactiveKernels
+  depends on DifferentiationInterface, which depends on it. The floor of
+  1.25.1 was this package's alone. Such an environment may now hold an older
+  `ADTypes`, as far as its DifferentiationInterface admits one:
+  DifferentiationInterface 0.7.21 and 0.7.22 admit 1.23.0 and later.
+- A project that loads `LogDensityProblems` or `ADTypes` itself names it in
+  its own `[deps]`, as `test/Project.toml`, `test/dhmc_replay/Project.toml`
+  and the held-out panel's project of this repository do for
+  `LogDensityProblems`. An environment that had `LogDensityProblems` through
   this package alone no longer gets it.
 
 ## 0.1.94

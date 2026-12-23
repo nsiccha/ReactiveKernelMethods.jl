@@ -4,7 +4,6 @@ authors = ["Nikolas Siccha <nikolassiccha@gmail.com>"]
 version = "0.1.95"
 
 [deps]
-ADTypes = "47edcb42-4c32-4615-8424-f2b9edc5f35b"
 LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
 LogExpFunctions = "2ab3a3ac-af41-5b50-aa03-7779005ae688"
 MutatingFunctions = "8a4c2d94-4b3b-4f9e-be63-a3c0cd816e3a"
@@ -27,7 +26,6 @@ SpecialFunctions = {url = "https://github.com/nsiccha/SpecialFunctions.jl.git", 
 Treebars = {url = "https://github.com/nsiccha/Treebars.jl.git", rev = "36a242687ea8c7634c3d89431e7c5b2aba017191"}
 
 [compat]
-ADTypes = "1.25.1"
 BayesianRegressionModels = "0.3.151"
 LogExpFunctions = "1.0.6"
 MutatingFunctions = "0.1.10"
