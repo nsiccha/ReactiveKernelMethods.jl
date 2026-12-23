@@ -105,7 +105,19 @@ floor_py(v::AbstractVector) = "[" * join(floor_py.(v), ", ") * "]"
 # frame's score are two programs that XLA compiles separately, so that
 # comparison alone can fail by a last bit without a fault of the rule: see the
 # comment at its assertion.
-function floor_jax_check(k, leaves, c, candidates; floored, above=Int[], generic=nothing, indices=k.indices)
+#
+# How closely the emitted rows meet the native ones. XLA can round the argument
+# of an exponential once where native Julia rounds twice: on the CPU it fuses
+# the product and the difference of `base - control * log_scale`. The argument
+# then lies on the neighbouring number, and the exponential differs by one unit
+# in the last place of its argument: 3.8e-6 for a single-precision argument
+# between 32 and 64, 7.6e-6 up to the 88.7 that single precision can hold. The
+# tolerance of 1e-5 is that; in double precision 1e-12 has room to spare. A
+# value that is a sum whose terms cancel is only as close as its terms are:
+# `cancellation` says how many times larger than the value they are together,
+# and the tolerance is that many times wider.
+function floor_jax_check(k, leaves, c, candidates; floored, above=Int[], generic=nothing, indices=k.indices,
+        cancellation=1)
     python = get(ENV, "RK_JAX_PYTHON", "")
     if isempty(python)
         @test_skip "set RK_JAX_PYTHON to run the emitted floor score"
@@ -146,9 +158,12 @@ function floor_jax_check(k, leaves, c, candidates; floored, above=Int[], generic
             native = np.array($(floor_py(vec(permutedims(native)))), dtype).reshape(n * K, 8)
             # A single-precision candidate of a cell near -110 can be below the smallest normal
             # number (1.2e-38), where XLA may flush to zero what native Julia keeps.
-            np.testing.assert_allclose(window(score, leaves[:1]), native, rtol=$(T === Float64 ? "1e-12" : "1e-5"),
-                atol=$(T === Float64 ? "0" : "1e-37"))
-            assert np.abs(native).sum() > 0
+            np.testing.assert_allclose(window(score, leaves[:1]), native,
+                rtol=$(floor_py(cancellation * (T === Float64 ? 1e-12 : 1e-5))), atol=$(T === Float64 ? "0" : "1e-37"))
+            # The comparison is not of zeros alone. A candidate whose frame single precision cannot
+            # hold has an infinite mean and NaN among its moments (a weight at -110 seen from a
+            # candidate of 0.9 or 1), and a sum over those is NaN: only the finite numbers are summed.
+            assert np.abs(native[np.isfinite(native)]).sum() > 0
             acc = window(score, leaves)
             losses = np.asarray(jax.jit(module.losses)(acc, dtype(0))).reshape(K, n)
             selected = np.asarray(jax.jit(module.select)(losses.T, candidates, control[:n]))
@@ -389,7 +404,13 @@ end
     @test isfinite(losses[1, 1]) && all(loss -> loss === losses[1, 1], losses[1, :])
     @test invoke_kernel(centering_primitives(T).select, losses, candidates, c)[1] === zero(T)
 
-    floor_jax_check(k, leaves, c, candidates; floored=[1])
+    # h_1 is the sum of s_1^c_1 * g_1 and c_2 * C * g_2, which cancel: in this
+    # leaf they are together 12.6 times h_1. The second holds the exponential
+    # whose argument, near 45.7, XLA rounds once.
+    later = c[2] * leaf.C * leaf.g[2]
+    cancellation = (abs(leaf.h[1] - later) + abs(later)) / abs(leaf.h[1])
+    @test 12 < cancellation < 13
+    floor_jax_check(k, leaves, c, candidates; floored=[1], cancellation)
 end
 
 # Four basis weights whose spectral log scale is their own log SD coordinate,
