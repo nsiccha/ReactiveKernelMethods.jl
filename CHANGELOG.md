@@ -69,7 +69,8 @@ this file. An entry that breaks something a dependant relies on says
   `checkpoint_sum`. The waiting runs are values of the method, `pending_...`
   as above: `warmuphmc_carried` lists them, and the Python bundle sizes them
   for the dense warm-up. A caller that sized or filled the old rows drops
-  them.
+  them. New in `warmuphmc_prototype` is `search_iterations`, the step sizes
+  that the last search tried after its first.
 - `reactive_nuts_method`, `nuts_segment_method`, `nuts_advance_method`,
   `nuts_advance_kernel` and `nuts_advance_state` take `rule=:stan`. It makes
   the three turn tests of `:dynamichmc` and also counts a dot product of

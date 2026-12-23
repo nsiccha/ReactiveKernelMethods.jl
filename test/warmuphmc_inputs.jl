@@ -45,10 +45,14 @@ include("warmuphmc_bundle.jl")
     @test_throws DimensionMismatch warmuphmc_state(method, proto; args..., control=ones(1,1))
 end
 
-# A prototype that adapts its centring takes its frame as one argument, so that
-# the frame's leaf score cannot be left out. Every refusal comes before any
-# kernel is prepared.
 @testset "a chain keeps no scratch between rounds" begin
+    # What the Python drivers read of a chain, whatever its target: the strings
+    # of these tuples, which stand as literals in the drivers.
+    literal(file, name) = [m[1] for m in eachmatch(r"\"(\w+)\"",
+        match(Regex("^ *$name = \\(([^)]*)\\)", "m"), read(joinpath(@__DIR__, "..", "python", file), String))[1])]
+    python_reads = union(literal("rkm_replica_memory.py", "TUNING_FIELDS"), literal("rkm_lanes.py", "small"),
+        literal("rkm_lanes.py", "_REPORT"))
+    @test ["search_iterations", "trace_count", "evaluations"] ⊆ python_reads
     # The unfinished tree of a NUTS transition, what a half in progress needs, and
     # what the last transition returned.
     tree(p) = union(keys(nuts_advance_state(p.position, p.max_depth; rule=:dynamichmc)),
@@ -64,9 +68,13 @@ end
         # A later round of the same transition reads these.
         @test (:left_position, :right_position, :proposal_position, :pending_first, :half_weight) ⊆ carried
         @test [x.name for x in warmuphmc_state_spec(method, prototype)] == collect(String.(carried))
+        @test python_reads ⊆ String.(carried)
     end
 end
 
+# A prototype that adapts its centring takes its frame as one argument, so that
+# the frame's leaf score cannot be left out. Every refusal comes before any
+# kernel is prepared.
 @testset "the centring frame is one argument" begin
     k = one_cell_kernels()
     value_and_gradient = one_cell_target(OneCellFunnel(1.5, 0.5))
