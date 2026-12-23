@@ -4,16 +4,20 @@ module NUTSAdvanceDevice
 # launched on KernelAbstractions' CPU backend, against the same chains run one by
 # one in compiled Julia (`prepare_julia`).
 #
-# This file was written before the version of ReactiveKernels that can run it was
-# published, and it has not been run. `runtests.jl` does not include it yet. It
-# needs:
-#   - a ReactiveKernels whose device form takes a method with more than 32 inputs
-#     (the one-step NUTS had 197 when this was written) and does not load an
-#     input the method writes before reading it;
+# This file has not been run. `runtests.jl` does not include it yet. It needs:
+#   - ReactiveKernels 0.2.281 or later, whose device form takes a method with
+#     more than 32 inputs (the one-step NUTS had 197 when this was written) and
+#     does not load an input the method writes before reading it;
 #   - KernelAbstractions in the test environment, which loads ReactiveKernels'
 #     extension.
 # The last test set also needs `cut_at` and `prepare_device` of a cut method as
 # that version has them.
+#
+# What the CPU backend is depends on the version of KernelAbstractions. In 0.9
+# it runs the kernel as ordinary Julia code. From 0.10 on it is PoCL: the kernel
+# is compiled to OpenCL, as for a graphics card, and runs on the host. With 0.10
+# this file therefore also shows that the device function compiles for a
+# device, without a card.
 #
 # Every chain's state is restacked before each launch and read back after it.
 # That is the plainest driver and fits a test. It is not how a sampler should
@@ -101,7 +105,9 @@ part(x::Union{Tuple,NamedTuple}, s) = map(y -> part(y, s), x)
 # a tree adds up over at most `LEAVES + 1` leaves. Energies matter up to the
 # divergence threshold, 1000. Positions and momenta come from elementwise
 # arithmetic and carry nothing of this from one transition to the next. Counts
-# and flags are equal.
+# and flags are equal. A kernel that another compiler builds (PoCL, from
+# KernelAbstractions 0.10 on) may also round a product and a sum as one
+# operation, which is a difference of the same size.
 const TOLERANCE = (LEAVES + 1) * DIMENSION * eps(Float64) * 1000
 
 same(x::AbstractFloat, y::AbstractFloat) = isequal(x, y) || isapprox(x, y; rtol=TOLERANCE, atol=TOLERANCE)
@@ -176,9 +182,10 @@ end
 # The storage a chain gets: the largest that the given calls need, doubled, and
 # a little more for an element type those calls did not use. `storage_needed`
 # measures one call of one chain, and NUTS takes another path at almost every
-# call. It also builds and compiles the device function anew at every
-# measurement, so the calls are few. Too little storage cannot give a wrong
-# pass: such a chain reports -1 and writes no result.
+# call, so a few calls that cover the paths are measured and a margin is added.
+# From ReactiveKernels 0.2.281 on a measurement compiles nothing of its own: it
+# runs the device function that `prepare_device` uses. Too little storage cannot
+# give a wrong pass: such a chain reports -1 and writes no result.
 function storage_with_margin(procedure, calls; externals)
     needed = Dict{Type,Int}()
     for inputs in calls, (T, entries) in storage_needed(procedure, inputs...; externals)
@@ -243,13 +250,14 @@ end
         @test differences == []
 
         # The plain loop over the chains, which `launch!` runs for ordinary arrays,
-        # gives what the kernel gives.
+        # gives what the kernel gives. Within the tolerance and not to the last
+        # bit: from KernelAbstractions 0.10 on another compiler builds the kernel.
         for step in (1, steps)
             inputs = over_chains([at(s, step) for s in 1:chains])
             looped, kernel = blank(), blank()
             @test all(iszero, launch!(device, fill(-1, chains), looped, inputs))
             @test all(iszero, launch_on_cpu_backend!(device, fill(-1, chains), kernel, inputs))
-            @test isequal(looped, kernel)
+            @test same(looped, kernel)
         end
     end
 end
