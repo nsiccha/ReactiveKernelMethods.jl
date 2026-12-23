@@ -130,6 +130,27 @@ this file. An entry that breaks something a dependant relies on says
   Metropolis or HMC step on supplied variates allocates nothing per warm call
   (0.1.90: 64 and 1,344 bytes). With its own draws it allocates the arrays it
   draws, 80 to 448 bytes in the measured cases.
+- A prepared round of `warmuphmc_method` that adapts its centring allocates in
+  the leaf score, once per evaluation of the target: 296,800 bytes in a window
+  of 7 rounds in 2 dimensions and 332,480 in 5. With a fixed centring such a
+  window allocates 320 and 384 bytes, as before.
+- A loop `for i in 1:n` that only its last statement can leave, as in
+  `converged && break` at its end, is emitted with its body in the loop itself.
+  Before, the body stood under a condition in the loop's test, and under
+  `jax.vmap` JAX copied all that a condition reads once per chain, also data
+  that the chains share. The emitted text of every method with such a loop
+  changes, a method of your own included. What it computes does not.
+- Around such a loop, and around a `while` over a Boolean local, the scheduler
+  keeps apart the paths on which another round follows and those on which the
+  loop ends. A round sees only what the first leave current, the statements
+  after the loop only what the second do. So a gradient that every finished
+  step leaves current is not computed again by the next one, although a step
+  that fails leaves it stale. A loop that makes no round changes nothing.
+- In a window of `warmuphmc_method`, the JAX emitter calls the kernel of 15
+  values as a whole instead of writing out its steps, before 12. New are
+  `da_log_step`, `da_log_step_bar`, `half_size`, `half_weight` and one
+  condition; `da_m` and `sub_weight` are gone. `prepare_julia` does so for 10
+  values, before 12.
 - **Breaking:** the centring warm-up in windows of a fixed number of
   transitions is removed, with the opaque sampler bindings it ran.
   `warmuphmc_method` is the package's centring warm-up, and

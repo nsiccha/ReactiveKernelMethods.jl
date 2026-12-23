@@ -147,6 +147,33 @@ end
     z.q = 2 .* z.q .- q0
     z.p = 2 .* z.p .- p0
 end
+# Steps with a fixed-point solve. The solve does not read the gradient, which
+# is still current after it only if its first round ended it. After a step that
+# fails it is not, but then no other step reads it.
+@kernel solved_step!(z; stepsize, rounds, tolerance) = begin
+    z.p = z.p .+ stepsize .* z.gradient
+    q0 = copy(z.q)
+    settled = false
+    for _ in 1:rounds
+        q = q0 .+ stepsize .* z.p ./ (1 .+ abs2.(z.q))
+        settled = maximum(abs.(q .- z.q)) <= tolerance
+        settled && break
+        z.q = q
+    end
+    settled || return false
+    z.p = z.p .+ stepsize .* z.gradient
+    return true
+end
+@kernel solved_steps!(z; stepsize, n, rounds, tolerance) = begin
+    for _ in 1:n
+        solved_step!(z; stepsize, rounds, tolerance) || return false
+    end
+    return true
+end
+@kernel solved_trajectory!(z; stepsize, n, rounds, tolerance) = begin
+    settled = solved_steps!(z; stepsize, n, rounds, tolerance)
+    return settled
+end
 @kernel two_ends(q, p, stepsize, target) = begin
     init = point(q, p, target)
     fwd = deepcopy(init)
@@ -441,6 +468,25 @@ function backwards(a, v, n)
     end
     folded, weight
 end
+# Also returns the gradients needed: one, and one more each time the position
+# moved before a step reads it again.
+function solved(q, p, h, n, rounds, tolerance)
+    calls, current = 0, false
+    slope() = (current || (calls += 1); current = true; quadratic(q)[2])
+    for _ in 1:n
+        p = p .+ h .* slope()
+        q0, settled = q, false
+        for _ in 1:rounds
+            next = q0 .+ h .* p ./ (1 .+ abs2.(q))
+            settled = maximum(abs.(next .- q)) <= tolerance
+            settled && break
+            q, current = next, false
+        end
+        settled || return (q, p, false), calls
+        p = p .+ h .* slope()
+    end
+    (q, p, true), calls
+end
 function midpoint(q0, p0, h, n)
     q, p = q0, p0
     for _ in 1:n
@@ -524,6 +570,18 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         "alias_accept" => (free(S.aliased_hmc!, (; phase..., uniform=0.5, stepsize=h, n=3), (:q, :p, :energy)), moved[1:3], 4),
         "alias_reject" => (free(S.aliased_hmc!, (; phase..., uniform=2.0, stepsize=h, n=3), (:q, :p, :energy)), stayed[1:3], 4),
         "unpacked_fields" => (free(S.midpoint!, (; phase..., stepsize=h, n=4), (:q, :p)), mid, 4),
+        "solved" => (free(S.solved_trajectory!, (; phase..., stepsize=h, n=3, rounds=9, tolerance=1e-4), (:q, :p, :settled)),
+            P.solved(q, p, h, 3, 9, 1e-4)...),
+        "solved_at_once" => (free(S.solved_trajectory!, (; phase..., stepsize=h, n=3, rounds=9, tolerance=1.0), (:q, :p, :settled)),
+            P.solved(q, p, h, 3, 9, 1.0)...),
+        "solve_fails" => (free(S.solved_trajectory!, (; phase..., stepsize=h, n=3, rounds=2, tolerance=1e-9), (:q, :p, :settled)),
+            P.solved(q, p, h, 3, 2, 1e-9)...),
+        "solve_fails_later" => (free(S.solved_trajectory!, (; q, p=zero(p), stepsize=h, n=3, rounds=2, tolerance=3e-4), (:q, :p, :settled)),
+            P.solved(q, zero(p), h, 3, 2, 3e-4)...),
+        "solve_no_round" => (free(S.solved_trajectory!, (; phase..., stepsize=h, n=3, rounds=0, tolerance=1.0), (:q, :p, :settled)),
+            P.solved(q, p, h, 3, 0, 1.0)...),
+        "solve_no_step" => (free(S.solved_trajectory!, (; phase..., stepsize=h, n=0, rounds=9, tolerance=1.0), (:q, :p, :settled)),
+            P.solved(q, p, h, 0, 9, 1.0)...),
         "owned_points" => (compile_state_transition(S.two_ends, :extend!, (; phase..., stepsize=h);
             bindings, hints=(; init=hints), outputs=(:gap,)), (P.energy(fwd...) - P.energy(bwd...),), 3),
         "swap" => (owned(S.swapped, :swap!, (; a=[1.0, 2.0], b=[3.0, 4.0]), (:a, :b)), ([3.0, 4.0], [1.0, 2.0]), 0),

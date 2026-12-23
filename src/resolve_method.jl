@@ -378,10 +378,36 @@ end
 # stable schedule: peeling again could otherwise unroll indefinitely.
 struct _ResidualWhile <: MethodInstruction
     loop::While
+    entered::Bool              # stands where the first round did not end the loop
 end
 
 _schedule!(s, x::_ResidualWhile, join) = _schedule!(s, x.loop, join)
+
+# A loop that a local Boolean runs has a test that computes nothing. A round
+# then starts where the loop began or where the last round ended, if the Boolean
+# holds there, and the loop is left from the same two places if it does not.
+# The two are kept apart: after `converged && break` the gradient is current, and
+# after `step!(z) || return false` it is not, but there no other round follows.
+_runs_on_flag(resolution, x::While) = isnothing(x.test) && _is_local(resolution.graph, x.condition)
+function _schedule_flag_loop!(s, x::While, join)
+    _demand!(s, x.condition)
+    head = _loop_head(_given(s, x.condition, true))
+    while true
+        body = _schedule_block(s.resolution, head, x.body, join.site * "/body")
+        wider = _widen(head, _given(body, x.condition, true), join)
+        if _same_facts(wider, head)
+            push!(s.code, ResolvedWhile(ResolvedSequence(), x.condition, ResolvedSequence(body.code), ()))
+            may_end(p) = isnothing(p.cases) || any(c -> !get(c.known, x.condition, false), p.cases)
+            ends = [_given(p, x.condition, false) for p in (s, body) if may_end(p)]
+            _set_facts!(s, isempty(ends) ? _facts(body) : reduce((a, b) -> _join_paths(a, b, join), ends))
+            return
+        end
+        head = wider
+    end
+end
+
 function _schedule!(s, x::While, join)
+    _runs_on_flag(s.resolution, x) && return _schedule_flag_loop!(s, x, join)
     head = _loop_head(_facts(s))
     while true
         test = if isnothing(x.test)
@@ -431,7 +457,8 @@ function _schedule_block(resolution, facts::_Facts, instruction, site)
         join = if x isa Union{Choose,While,Repeat,_SplitRepeat,_ResidualWhile}
             _ValidityJoin("$site/$pc $(_control_name(x))")
         end
-        if x isa Union{Choose,While,Repeat,_SplitRepeat}
+        if x isa Union{Choose,While,Repeat,_SplitRepeat} ||
+                x isa _ResidualWhile && !x.entered && _runs_on_flag(resolution, x.loop)
             checkpoints[join] = _JoinCheckpoint(pc, length(s.code), copy(_facts(s)))
         end
         try
@@ -453,10 +480,14 @@ function _schedule_block(resolution, facts::_Facts, instruction, site)
                 specialized = _SplitRepeat(origin.loop, Sequence(origin.empty, tail...),
                     Sequence(origin.finish, tail...))
                 splice!(xs, mark.pc:pc, (specialized,))
+            elseif origin isa _ResidualWhile
+                # The first round may have ended the loop, and leave a field
+                # current that the later rounds make stale.
+                xs[mark.pc] = Choose(origin.loop.condition, Sequence(_ResidualWhile(origin.loop, true)), Sequence())
             else
                 # Test at the original point. Only the true arm sees the first
                 # body; both it and the false exit see the first test's writes.
-                first_and_rest = Sequence(origin.body, _ResidualWhile(origin))
+                first_and_rest = Sequence(origin.body, _ResidualWhile(origin, false))
                 test = isnothing(origin.test) ? Sequence() : origin.test
                 steps = _flatten_sequence!(MethodInstruction[], Sequence(test, Materialize(origin.condition),
                     Choose(origin.condition, first_and_rest, Sequence())))

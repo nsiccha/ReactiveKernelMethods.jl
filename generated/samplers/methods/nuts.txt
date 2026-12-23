@@ -93,24 +93,37 @@ body
       set leaf = 0
       update count = max((half_size - 1) + 1, 0)
       set index = 0
+      update more = index < count
       while more
-        test:  # runs before every test of more, the last one too
+        body:
+          update index = index + 1
           update more = index < count
-          if more
+          update leaf = index - 1
+          materialize leaf  # compute it unless it is current
+          update momentum = momentum .+ (signed_step / 2) .* gradient
+          update drift_velocity = inverse_mass .* momentum
+          update position = position .+ signed_step .* drift_velocity
+          update momentum = momentum .+ (signed_step / 2) .* gradient
+          update n_states = n_states + 1
+          update energy_error = energy0 - energy
+          update energy_error = ifelse(isnan(energy_error), oftype(energy_error, -Inf), energy_error)
+          update log_accept = min(energy_error, zero(energy_error))
+          update diverged = energy_error < -divergence_threshold
+          if #condition1
             then:
-              update index = index + 1
-              update leaf = index - 1
-              materialize leaf  # compute it unless it is current
-              update momentum = momentum .+ (signed_step / 2) .* gradient
-              update drift_velocity = inverse_mass .* momentum
-              update position = position .+ signed_step .* drift_velocity
-              update momentum = momentum .+ (signed_step / 2) .* gradient
-              update n_states = n_states + 1
-              update energy_error = energy0 - energy
-              update energy_error = ifelse(isnan(energy_error), oftype(energy_error, -Inf), energy_error)
-              update log_accept = min(energy_error, zero(energy_error))
-              update diverged = energy_error < -divergence_threshold
-              if #condition1
+              copy fields in parallel:  # a field with an equation is copied only if it is current
+                  candidate_position = position
+                  candidate_momentum = momentum
+                  candidate_logdensity = logdensity
+                  candidate_gradient = gradient
+                  candidate_energy = energy
+              copy half_weight = energy_error
+              copy half_accept = log_accept
+              copy half_sum = momentum
+            else:
+              update probability = inv(one(half_weight) + exp(half_weight - energy_error))
+              update take = choose_leaf(subtree_key, leaf, probability)
+              if take
                 then:
                   copy fields in parallel:  # a field with an equation is copied only if it is current
                       candidate_position = position
@@ -118,48 +131,32 @@ body
                       candidate_logdensity = logdensity
                       candidate_gradient = gradient
                       candidate_energy = energy
-                  copy half_weight = energy_error
-                  copy half_accept = log_accept
-                  copy half_sum = momentum
-                else:
-                  update probability = inv(one(half_weight) + exp(half_weight - energy_error))
-                  update take = choose_leaf(subtree_key, leaf, probability)
-                  if take
-                    then:
-                      copy fields in parallel:  # a field with an equation is copied only if it is current
-                          candidate_position = position
-                          candidate_momentum = momentum
-                          candidate_logdensity = logdensity
-                          candidate_gradient = gradient
-                          candidate_energy = energy
-                    else: (nothing)
-                  update half_weight = LogExpFunctions.logaddexp(half_weight, energy_error)
-                  update half_accept = LogExpFunctions.logaddexp(half_accept, log_accept)
-                  update half_sum = half_sum .+ momentum
-              materialize leaf  # compute it unless it is current
-              copy fields (tree_first, tree_sum) = (momentum, half_sum)  # a field with an equation is copied only if it is current
-              set height = 0
-              while #condition2
-                body:
-                  update waiting_first = read_slice(pending_first; dim = 1, index = height + 1)
-                  update waiting_sum = read_slice(pending_sum; dim = 1, index = height + 1)
-                  update rho = (half_sum .- waiting_sum) .+ waiting_first
-                  materialize waiting_first  # compute it unless it is current
-                  materialize rho  # compute it unless it is current
-                  update inner = rho .- (waiting_first .+ momentum) ./ 2
-                  update v_a = inverse_mass .* waiting_first
-                  update #turns_70_result = (dot(v_a, inner) <= 0) | (dot(velocity, inner) <= 0)
-                  copy turning = #turns_70_result
-                  copy fields (tree_first, tree_sum) = (waiting_first, waiting_sum)  # a field with an equation is copied only if it is current
-                  update height = height + 1
-              update pending_first = replace_slice(pending_first; dim = 1, index = height + 1, with = tree_first)
-              update pending_sum = replace_slice(pending_sum; dim = 1, index = height + 1, with = tree_sum)
-              if #condition3
-                then:
-                  set more = false
                 else: (nothing)
+              update half_weight = LogExpFunctions.logaddexp(half_weight, energy_error)
+              update half_accept = LogExpFunctions.logaddexp(half_accept, log_accept)
+              update half_sum = half_sum .+ momentum
+          materialize leaf  # compute it unless it is current
+          copy fields (tree_first, tree_sum) = (momentum, half_sum)  # a field with an equation is copied only if it is current
+          set height = 0
+          while #condition2
+            body:
+              update waiting_first = read_slice(pending_first; dim = 1, index = height + 1)
+              update waiting_sum = read_slice(pending_sum; dim = 1, index = height + 1)
+              update rho = (half_sum .- waiting_sum) .+ waiting_first
+              materialize waiting_first  # compute it unless it is current
+              materialize rho  # compute it unless it is current
+              update inner = rho .- (waiting_first .+ momentum) ./ 2
+              update v_a = inverse_mass .* waiting_first
+              update #turns_70_result = (dot(v_a, inner) <= 0) | (dot(velocity, inner) <= 0)
+              copy turning = #turns_70_result
+              copy fields (tree_first, tree_sum) = (waiting_first, waiting_sum)  # a field with an equation is copied only if it is current
+              update height = height + 1
+          update pending_first = replace_slice(pending_first; dim = 1, index = height + 1, with = tree_first)
+          update pending_sum = replace_slice(pending_sum; dim = 1, index = height + 1, with = tree_sum)
+          if #condition3
+            then:
+              set more = false
             else: (nothing)
-        body: (nothing)
       update sum_log_accept = LogExpFunctions.logaddexp(sum_log_accept, half_accept)
       if #condition4
         then:
