@@ -318,6 +318,24 @@ end
     end
 end
 
+@testset "a loop on a Boolean that is known not to hold is left out" begin
+    # The first loop ends only once `more` is false, so the second loop, which
+    # the same Boolean runs, makes no round. The program holds one loop, and
+    # the second loop's step is called at no place.
+    log = []
+    graph = MethodGraph([Quantity(:x), Quantity(:more), Quantity(:done, (:x,), traced(log, :done, x -> x >= 3))])
+    first_loop = While(:more, Sequence(Transition(:x, traced(log, :step, x -> x + 1), (:x,)),
+        Choose(:done, SetValue(:more, false), Sequence())))
+    second_loop = While(:more, Transition(:x, traced(log, :other, x -> 10x), (:x,)))
+    m = MethodSpec(graph, Sequence(first_loop, second_loop))
+    for more in (false, true)
+        program = differential(m, (x=1, more=more), (:x,), log)
+        @test count(==(:step), first.(log)) == 2more
+        @test count(s -> s.kernel === :other, resolved_kernel_sites(program)) == 0
+        @test count(i -> i isa R.ResolvedWhile, program.body.instructions) == 1
+    end
+end
+
 @testset "random small reactive programs" begin
     rng = Xoshiro(0x726573)
     log = []

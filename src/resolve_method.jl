@@ -415,7 +415,12 @@ _schedule!(s, x::_ResidualWhile, join) = _schedule!(s, x.loop, join)
 # after `step!(z) || return false` it is not, but there no other round follows.
 _runs_on_flag(resolution, x::While) = isnothing(x.test) && _is_local(resolution.graph, x.condition)
 function _schedule_flag_loop!(s, x::While, join)
+    # Where the Boolean is known not to hold, the loop makes no round: after
+    # another loop that the same Boolean ran, for one. A copy of the loop as a
+    # branch found this too, but only where a later read asked for the copy.
+    never = _known_bool_condition(s, x.condition) === false
     _demand!(s, x.condition)
+    never && return
     head = _loop_head(_given(s, x.condition, true))
     while true
         body = _schedule_block(s.resolution, head, x.body, join.site * "/body")
