@@ -1060,6 +1060,10 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
         model_position=zeros(T, d), model_jacobian=z, forward=false, signed_step=z,
         halo_q_delta=zeros(T, d), halo_g_delta=zeros(T, d), halo_q_added=zeros(T, d), halo_g_added=zeros(T, d),
         halo_q_dropped=zeros(T, d), halo_g_dropped=zeros(T, d),
+        # The chain holds the moved sums whether or not its centring adapts, and
+        # their mean and spread are quantities of every build.
+        moved_shift_q=zeros(T, d), moved_shift_g=zeros(T, d), moved_sum_q=zeros(T, d),
+        moved_sum_qq=zeros(T, d), moved_sum_g=zeros(T, d), moved_sum_gg=zeros(T, d),
         (record ? (; zero_weight=z, stay_probability=z, old_row=0, new_row=0) : (;))...,
         (adapt_chains ? (; chain_regression=zeros(T, ns, 8), chain_scores=zeros(T, ns*11, 8),
             trial_terms=zeros(T, d, 4), trial_moments=zeros(T, d, 5),
@@ -1072,9 +1076,7 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
             moved_position=zeros(T, d), moved_gradient=zeros(T, d),
             moved_model=zeros(T, d), moved_jacobian=z, row_returns=false, moved_returns=false,
             recovered_model=zeros(T, d), recovered_jacobian=z, point_returns=false,
-            moved_shift_q=zeros(T, d), moved_shift_g=zeros(T, d), moved_q_delta=zeros(T, d),
-            moved_g_delta=zeros(T, d), moved_sum_q=zeros(T, d), moved_sum_qq=zeros(T, d),
-            moved_sum_g=zeros(T, d), moved_sum_gg=zeros(T, d), moved_above_g=zeros(Int, d),
+            moved_q_delta=zeros(T, d), moved_g_delta=zeros(T, d), moved_above_g=zeros(Int, d),
             moved_below_g=zeros(Int, d), moved_finite=false,
             current_model=zeros(T, d), current_jacobian=z, moved_point=zeros(T, d),
             point_value=z, point_gradient=zeros(T, d), point_finite=false) : (;))...)
