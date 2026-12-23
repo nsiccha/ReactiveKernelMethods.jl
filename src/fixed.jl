@@ -69,6 +69,27 @@ function _refresh_factor(metric, factor, changed)
     Matrix(inv(LinearAlgebra.cholesky(LinearAlgebra.Symmetric(metric)).U))
 end
 
+# The same factor as a kernel, for a warm-up whose draws are kernels too
+# (`warmuphmc_randomness(:stream)`): Lᵀ⁻¹ of M⁻¹ = L Lᵀ, which is the inverse
+# of the upper factor Lᵀ.
+#
+# Under `jax.vmap` the branch computes both arms for every chain, so a batch
+# pays the factor at every evaluation. The host function of the other modes
+# tests the batch once (python/rkm_nuts_random.py). A loop in place of the
+# branch does not help: XLA computes what the loop needs before the loop.
+@traceable function _momentum_factor(metric, factor, changed)
+    refreshed = factor
+    if changed
+        lower = ReactiveKernels.rk_cholesky_lower(metric)
+        identity = Matrix{Float64}(LinearAlgebra.I, size(metric, 1), size(metric, 2))
+        refreshed = oftype.(metric, transpose(lower) \ identity)
+    end
+    return refreshed
+end
+@kernel _refresh_factor_kernel(metric, factor, changed) = begin
+    refreshed = _momentum_factor(metric, factor, changed)
+end
+
 @kernel _dense_chain(point, key, chain_key, sampling_key, inverse_mass, step_size) = begin
     active = (phase == 1) | ((phase == 3) & (trace_count < segment_length))
     summary = summarize(phase, step_size, sampling_divergences, draw_index, position)
@@ -189,6 +210,12 @@ end
 Run one BlackJAX-rule NUTS leaf per evaluation. Each chain finishes the
 Stan windows and continues step-size adaptation until the fit can freeze
 its mean inverse mass and minimum averaged step. All chains contribute.
+
+With `randomness=warmuphmc_randomness(:stream)` and a prototype built with
+`Int64` keys (`fixed_dense_prototype(T, d; key=0)`), every draw and the
+momentum's factor of the metric are kernels of the package, and the target is
+the only function of the host that a round calls
+(see [`warmuphmc_randomness`](@ref)).
 """
 function fixed_dense_method(; value_and_gradient, prototype, randomness=warmuphmc_randomness(),
         pieces=nothing, layers=(), observers=(), inputs=(;))
@@ -196,10 +223,15 @@ function fixed_dense_method(; value_and_gradient, prototype, randomness=warmuphm
     k = _nuts_kernels(T, :dense, :blackjax)
     V, M = Vector{T}, Matrix{T}
     rk = _typed_kernel
+    # With the draws as kernels the factor is one too, and the target is the
+    # only function of the host. The other modes keep the function, and its numbers.
+    refresh_factor = _draws_from_stream(randomness) ?
+        rk(_refresh_factor_kernel, :refreshed; metric=M, factor=M, changed=Bool) :
+        BlackBoxKernel(:refresh_factor; native=NativeBinding(_refresh_factor),
+            jax=JAXBinding("rkm_nuts_random", "refresh_factor"))
+    randomness = _whmc_randomness(randomness, prototype)
     bindings = (; target=value_and_gradient, kinetic_velocity=k.velocity, drift=k.drift_velocity,
-        hamiltonian_difference=k.energy_error, k.logaddexp, randomness...,
-        refresh_factor=BlackBoxKernel(:refresh_factor; native=NativeBinding(_refresh_factor),
-            jax=JAXBinding("rkm_nuts_random", "refresh_factor")),
+        hamiltonian_difference=k.energy_error, k.logaddexp, randomness..., refresh_factor,
         record_sample=_stream_kernels(T).record,
         count_depth=rk(_count_at, :counted; counts=Vector{Int}, depth=Int),
         summarize=rk(_fixed_summary, :summary; phase=Int, step_size=T, divergences=Int,
@@ -245,8 +277,9 @@ function fixed_dense_state(method, prototype; key, sampling_key, position=protot
         LinearAlgebra.issymmetric(inverse_mass) && LinearAlgebra.isposdef(inverse_mass) ||
         throw(ArgumentError("invalid dense chain start"))
     _whmc_check_inputs(method, prototype)
-    values = merge(_whmc_workspace(method), _whmc_added(method, prototype), (; chain_key=key, sampling_key,
-        position, step_size, inverse_mass))
+    values = merge(_whmc_workspace(method), _whmc_added(method, prototype),
+        (; chain_key=_whmc_root_key(prototype.chain_key, key),
+            sampling_key=_whmc_root_key(prototype.sampling_key, sampling_key), position, step_size, inverse_mass))
     graph = method.method.graph
     MethodState(graph; (q.name => deepcopy(values[q.name]) for q in graph.quantities if q.kernel === nothing)...)
 end

@@ -71,6 +71,61 @@ end
     take = uniform < probability
 end
 
+# ---- The draws as kernels of a stream --------------------------------------
+#
+# The same four draws as equations over ReactiveKernels' counter-based draws,
+# so that a method which binds them calls no function of the host for its
+# random numbers. A key is an `Int64` on every target. Each draw is named by
+# its purpose and its position under the transition's key, as the page on
+# draws writes `tree_draws!`, so a leaf that takes no draw moves no other:
+#
+#     purpose 0   the momentum's standard normal numbers, one counter each
+#     purpose 1   the direction of each doubling, at the doubling's counter
+#     purpose 2   the leaf choices: a stream for each doubling, one counter per leaf
+#     purpose 3   the acceptance of each doubling: draw 0 of a stream for the doubling
+#
+# The warm-ups add the transition's key and purpose 4, the halo (warmuphmc.jl).
+using ReactiveKernels: random_normals
+
+# The normal numbers are 64-bit. A chain of another float type rounds each to
+# its own type first, as a JAX module of that type draws them.
+@kernel _stream_momentum(key, position, inverse_mass) = begin
+    normals = random_normals(random_fold(key, 0), 0, length(position))
+    momentum = oftype.(inverse_mass, normals) ./ sqrt.(inverse_mass)
+    tree_key = key
+end
+@kernel _stream_doubling(key, depth) = begin
+    forward = random_bool(random_fold(key, 1), depth)
+    subtree_key = random_fold(random_fold(key, 2), depth)
+    choice_key = random_fold(random_fold(key, 3), depth)
+end
+@kernel _stream_leaf(key, leaf, probability) = begin
+    take = random_uniform(key, leaf) < probability
+end
+@kernel _stream_choice(key, probability) = begin
+    take = random_uniform(key, 0) < probability
+end
+
+# A draw of a stream before the float type of its chain is known: the kernel's
+# text, its results, and the types of its inputs for a float type. The
+# constructor of a method knows the type and binds the typed kernel.
+struct _StreamDraw{S,F}
+    spec::S
+    want::Union{Symbol,Tuple}
+    types::F
+end
+_typed_draw(@nospecialize(binding), ::Type) = binding
+_typed_draw(draw::_StreamDraw, ::Type{T}) where {T} = _typed_kernel(draw.spec, draw.want, draw.types(T))
+_typed_randomness(randomness::NamedTuple, ::Type{T}) where {T} = map(binding -> _typed_draw(binding, T), randomness)
+_draws_from_stream(randomness::NamedTuple) = any(binding -> binding isa _StreamDraw, randomness)
+
+const _NUTS_STREAM_DRAWS = (;
+    momentum_and_tree=_StreamDraw(_stream_momentum, (:momentum, :tree_key),
+        T -> (; key=Int64, position=Vector{T}, inverse_mass=Vector{T})),
+    doubling=_StreamDraw(_stream_doubling, (:forward, :subtree_key, :choice_key), T -> (; key=Int64, depth=Int)),
+    choose_leaf=_StreamDraw(_stream_leaf, :take, T -> (; key=Int64, leaf=Int, probability=T)),
+    choose_doubling=_StreamDraw(_stream_choice, :take, T -> (; key=Int64, probability=T)))
+
 """
     nuts_randomness(mode=:native)
 

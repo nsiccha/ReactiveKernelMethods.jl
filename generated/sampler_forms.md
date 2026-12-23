@@ -43,9 +43,11 @@ declared: `jax_source` refuses a kernel input whose type is not declared, the
 graph kernels' `key` included.
 Riemannian HMC and the SVI iteration call Julia functions, bound again in JAX.
 The warm-up's target is a Julia function, given as a ReactiveKernels kernel to
-C++ and to the one kernel; its random draws stay Julia functions. It is a
-quorum method, resolved for what a chain carries between rounds: its sources,
-and the computed values the package asks to be carried. One round is one step.
+C++ and to the one kernel. Its random draws are kernels of the package
+(`warmuphmc_randomness(:stream)`), so the target is the only function of the
+host in a round. It is a quorum method, resolved for what a chain carries
+between rounds: its sources, and the computed values the package asks to be
+carried. One round is one step.
 
 | sampler | Julia, prepared | JAX source | JAX, run | C++ source | one kernel | many chains, Julia | many chains, JAX | one evaluation per call |
 |---|---|---|---|---|---|---|---|---|
@@ -54,7 +56,7 @@ and the computed values the package asks to be carried. One round is one step.
 | Riemannian HMC | matches | generated | matches | refused [1] | refused [1] | no entry | matches | no entry |
 | replica exchange pair | matches | generated | matches | generated | built | no entry | matches | no entry |
 | NUTS | matches | generated | matches | generated | built | no entry | matches | matches |
-| WarmupHMC warm-up | matches | generated | not tried [2] | refused [3] | refused [3] | matches | not tried [2] | no entry |
+| WarmupHMC warm-up | matches | generated | not tried [2] | refused [3] | built | matches | not tried [2] | no entry |
 | SVI iteration | matches | generated | matches | refused [4] | refused [4] | no entry | matches | no entry |
 
 ## Notes
@@ -63,6 +65,6 @@ and the computed values the package asks to be carried. One round is one step.
 
 [2] this file does not run a quorum module in JAX
 
-[3] ArgumentError: resolved_kernel needs an RK graph binding for transition_key; native/JAX callables cannot be emitted
+[3] CppEmissionError: keyword call to `minimum` with types Any[Matrix{Float64}] and keywords dims has no C++ translation or captured source yet (in _stream_block_update, called from updated, called from r…
 
 [4] ArgumentError: resolved_kernel needs an RK graph binding for global_term; native/JAX callables cannot be emitted
