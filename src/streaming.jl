@@ -97,6 +97,10 @@ end
         density_squares, density_max, draws, densities, used, start, limit, same_epoch)
     T = eltype(block_means)
     huge = convert(T, Inf)
+    # A comprehension holds what it reads as values. Reading the type `T` in
+    # one leaves Julia without the type of its elements, and of all after it.
+    in_block = one(T)
+    outside = zero(T)
     blocks = length(density_means)
     means = ifelse.(same_epoch, block_means, zero(T))
     squares = ifelse.(same_epoch, block_squares, zero(T))
@@ -123,7 +127,7 @@ end
         if (b >= first_block) & (b <= last_block)
             lo = div((b - 1) * n, blocks)
             hi = div(b * n, blocks)
-            weights = [ifelse((j <= fresh) & (before + j > lo) & (before + j <= hi), one(T), zero(T))
+            weights = [ifelse((j <= fresh) & (before + j > lo) & (before + j <= hi), in_block, outside)
                 for j in eachindex(densities)]
             added = sum(weights)
             had = convert(T, min(max(before - lo, 0), hi - lo))
@@ -321,6 +325,9 @@ end
     score = convert(T, NaN)
     standard_error = convert(T, NaN)
     ceiling = convert(T, NaN)
+    # Values for the comprehension below, as in `_stream_block_update`.
+    member = one(T)
+    other = zero(T)
     if count > 10
         half = div(length(density_means), 2)
         d = convert(T, size(block_means, 1))
@@ -336,7 +343,7 @@ end
             density_mean = sum(counts .* density_means) / k
             estimate = density_mean + sum(log.(whole[3] ./ (k - 1))) / 2
             if count == limit
-                first_member = [ifelse(b <= half, one(T), zero(T)) for b in eachindex(density_means)]
+                first_member = [ifelse(b <= half, member, other) for b in eachindex(density_means)]
                 first_half = _merged_blocks(block_means, block_squares, counts, first_member)
                 last_half = _merged_blocks(block_means, block_squares, counts, everything .- first_member)
                 estimate = estimate + _volume_bias(whole[3], first_half[3], last_half[3], k, first_half[1],
