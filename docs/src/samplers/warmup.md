@@ -74,7 +74,16 @@ method = warmuphmc_method(; value_and_gradient, prototype, randomness=warmuphmc_
 state = warmuphmc_state(method, prototype; key=17, position, inverse_mass)
 ```
 
-The interpreter and compiled Julia compute the same round bit for bit, and an emitted JAX module computes it to rounding. The state of a JAX module needs JAX's 64-bit mode.
+A draw has one definition for the interpreter, compiled Julia and an emitted JAX module, so one key gives the same chain on each, up to the rounding of each target's arithmetic. For `Float64` the directions and the uniform numbers have the same bits on every target, and the normal numbers agree to the last places. For `Float32` a chain in Julia takes the 64-bit normal numbers rounded and compares the 64-bit uniform numbers, and a 32-bit JAX module draws the uniform numbers cut to `Float32`. The state of a JAX module needs JAX's 64-bit mode.
+
+`fixed_dense_method` takes two keys for a chain: `key` for its warm-up and `sampling_key` for its draws. Transition `t` of either part draws under `random_fold(root, t)` of its root, with `t` counted from 1. The same integer for both would give the draws the random numbers of the warm-up, and `key + 100` would give them the numbers of another chain's warm-up. Take the key with 0 folded in, under which no transition of the warm-up draws:
+
+```julia
+using ReactiveKernels: random_fold
+prototype = fixed_dense_prototype(Float64, d; key=0)
+method = fixed_dense_method(; value_and_gradient, prototype, randomness=warmuphmc_randomness(:stream))
+state = fixed_dense_state(method, prototype; key=17, sampling_key=random_fold(17, 0), position, step_size, inverse_mass)
+```
 
 The dense warm-up's factor costs more as an equation than as the default mode's function, in two places:
 

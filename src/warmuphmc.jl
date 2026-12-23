@@ -718,9 +718,19 @@ host that a round calls. The chain key is the `Int64` key of a stream
 key, `warmuphmc_prototype(T, d; key=0)`, and give each chain its own,
 `warmuphmc_state(method, prototype; key=17, ...)`. Each draw is named by its
 transition, its purpose and its position under the chain's key, so compiled
-Julia, the interpreter and JAX compute it from one definition: directions and
-uniform numbers with the same bits, normal numbers to the last places. The
-draws are not those of `:native`.
+Julia, the interpreter and JAX compute it from one definition. For `Float64`
+the directions and the uniform numbers have the same bits on every target,
+and the normal numbers agree to the last places. For `Float32` a chain in
+Julia takes the 64-bit normal numbers rounded and compares the 64-bit uniform
+numbers, and a 32-bit JAX module draws the uniform numbers cut to `Float32`.
+The draws are not those of `:native`.
+
+`fixed_dense_method` takes two keys for a chain, `key` for its warm-up and
+`sampling_key` for its draws. Transition `t` of either part draws under
+`random_fold(root, t)` of its root, with `t` counted from 1, so the same
+integer for both would give the draws the random numbers of the warm-up. Take
+`sampling_key = random_fold(key, 0)`, which no transition of the warm-up
+uses: `fixed_dense_state(method, prototype; key=17, sampling_key=ReactiveKernels.random_fold(17, 0), ...)`.
 """
 function warmuphmc_randomness(mode=:native)
     mode === :stream && return _WHMC_STREAM_DRAWS

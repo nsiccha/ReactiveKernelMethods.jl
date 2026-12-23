@@ -95,10 +95,15 @@ const _COUNTER_DRAWS = (; uniform=counter_uniform!, bool=counter_bool!, uniforms
 # `Float32`, so that it can stand where the vector stands. A normal number is
 # rounded to the nearest one. A uniform number is rounded toward zero, which
 # keeps it inside (0, 1) and is the number that a 32-bit JAX module draws.
+# Where rounding to the nearest went up, the number is the next `Float32`
+# below. A uniform number is at least 2^-53, and for a `Float32` above the
+# smallest normal one the next below is one product with `prevfloat(1f0)`,
+# written as a literal because the targets translate a product and not
+# `prevfloat`.
 @kernel counter_uniforms32!(rng, like) = begin
     exact = random_uniforms(rng.key, rng.counter, length(like))
     nearest = oftype.(like, exact)
-    drawn = ifelse.(nearest .> exact, prevfloat.(nearest), nearest)
+    drawn = ifelse.(nearest .> exact, nearest .* 0.99999994f0, nearest)
     rng.counter += length(like)
     return drawn
 end

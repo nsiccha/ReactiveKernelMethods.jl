@@ -22,10 +22,13 @@ this file. An entry that breaks something a dependant relies on says
   `warmuphmc_method` can also be emitted as C++ source and built as one kernel
   (`generated/sampler_forms.md`). Build the prototype with an `Int64` key,
   `warmuphmc_prototype(T, d; key=0)` or `fixed_dense_prototype(T, d; key=0)`,
-  and give each chain its own key. The interpreter and compiled Julia compute
-  the same round bit for bit, and an emitted JAX module computes it to
-  rounding. The modes `:native` and `:replay` and their numbers are unchanged.
-  The draws of `:stream` are other numbers.
+  and give each chain its own key. A draw has one definition for the
+  interpreter, compiled Julia and an emitted JAX module, so one key gives the
+  same chain on each, up to the rounding of each target's arithmetic. The
+  dense warm-up takes a second key for a chain's draws: give it
+  `sampling_key = random_fold(key, 0)`, under which the warm-up never draws.
+  The modes `:native` and `:replay` and their numbers are unchanged. The draws
+  of `:stream` are other numbers.
 - `warmuphmc_state_spec` names the keys of such a method `stream_key`, and
   `rkm_warmuphmc.warmuphmc_state` takes an integer `key` for them. The JAX
   state needs JAX's 64-bit mode.

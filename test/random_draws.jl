@@ -148,13 +148,17 @@ end
     normals = randn(rng, length(s.x))
     return uniforms, normals
 end
+# Keys enough that rounding to the nearest `Float32` goes up for some uniform numbers and not for others.
+const VECTOR_KEYS = (KEYS..., -831, 1:8...)
 
 @testset "a vector of draws as long as a Float32 vector is Float32" begin
     step = compile_state_transition(like32, vectors32!, (; x=zeros(Float32, D), rng=random_stream(0));
         outputs=(:uniforms, :normals, :rng))
     prepared = prepare_julia(step)
-    for key in (KEYS..., -831)
+    went_up = Bool[]
+    for key in VECTOR_KEYS
         exact = random_uniforms(key, 0, D)
+        append!(went_up, Float32.(exact) .> exact)
         expected = (; uniforms=Float32.(exact, RoundToZero), normals=Float32.(random_normals(key, D, D)),
             rng=random_stream(key, 2D))
         @test all(0 .< expected.uniforms .<= exact)
@@ -163,6 +167,8 @@ end
             @test actual == expected
         end
     end
+    # The step took both sides of its rounding.
+    @test any(went_up) && !all(went_up)
 end
 
 @testset "a stream is given at construction, or the draws are" begin
@@ -566,6 +572,17 @@ end
                 end
             end
             write(joinpath(dir, "julia_results.txt"), join(cases, '\n'))
+            # A vector of each kind of draw for a `Float32` vector: per key the
+            # uniform numbers by their bits and the normal numbers.
+            vectors = compile_state_transition(like32, vectors32!, (; x=zeros(Float32, D), rng=random_stream(0));
+                outputs=(:uniforms, :normals, :rng))
+            write(joinpath(dir, "vectors.py"), jax_source(vectors))
+            prepared = prepare_julia(vectors)
+            rows = map(VECTOR_KEYS) do key
+                out = transition!(prepared; rng=random_stream(key))
+                join((key, reinterpret(UInt32, out.uniforms)..., out.normals...), ' ')
+            end
+            write(joinpath(dir, "julia_vectors.txt"), join(rows, '\n'))
             # A 32-bit module runs without JAX's 64-bit mode: a process of its own.
             script = joinpath(@__DIR__, "random_draws_float32.py")
             @test success(pipeline(`$python $script $dir $D`; stdout, stderr))

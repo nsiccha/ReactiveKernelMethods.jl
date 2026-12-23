@@ -2,8 +2,11 @@ module WarmupDraws
 
 # The two warm-ups with their random draws as kernels of the package
 # (`warmuphmc_randomness(:stream)`). A round then calls one function of the
-# host, the target. The interpreter and compiled Julia compute the same round
-# bit for bit from one key, and the emitted JAX module computes it to rounding.
+# host, the target. Each draw is ReactiveKernels' draw at its named place,
+# exactly. One key gives one chain in the interpreter, in compiled Julia and in
+# the emitted JAX module: after whole rounds the keys, counts and flags are
+# equal, and the floating-point values agree to a stated tolerance, because two
+# compilers may round the arithmetic between the draws differently.
 using Test, Random, LinearAlgebra, ReactiveKernelMethods
 using ReactiveKernels: random_fold, random_uniform, random_bool, random_normals
 import ReactiveKernelMethods as RKM
@@ -38,7 +41,7 @@ function dense(::Type{T}=Float64; mode=:stream, key=17) where {T}
         (stream ? (; key=0) : (;))...)
     method = fixed_dense_method(; value_and_gradient=target(), prototype, randomness=warmuphmc_randomness(mode))
     fresh() = fixed_dense_state(method, prototype; key=stream ? key : UInt64(key),
-        sampling_key=stream ? key + 100 : UInt64(key + 100), position=T[0.3, -0.4, 0.2], step_size=T(0.4),
+        sampling_key=stream ? random_fold(key, 0) : UInt64(key + 100), position=T[0.3, -0.4, 0.2], step_size=T(0.4),
         inverse_mass=T.(METRIC))
     (; method, prototype, fresh)
 end
@@ -58,6 +61,20 @@ carried_values(state, carried) = map(n -> deepcopy(read!(state, n)), carried)
 destination(x::AbstractArray) = similar(x)
 destination(x::Union{Tuple,NamedTuple}) = map(destination, x)
 destination(_) = nothing
+
+# How far apart two values of what a chain carries are. Keys, counts and flags
+# must be equal. Two floating-point numbers are apart by their difference over
+# the larger of the reference and 1. Anything else that differs is `Inf` apart.
+deviation(a::T, b::T) where {T<:AbstractFloat} =
+    isfinite(a) && isfinite(b) ? Float64(abs(a - b) / max(abs(a), one(T))) : isequal(a, b) ? 0.0 : Inf
+deviation(a::AbstractArray{T}, b::AbstractArray{T}) where {T<:AbstractFloat} =
+    size(a) == size(b) ? maximum(deviation.(a, b); init=0.0) : Inf
+deviation(a::Tuple, b::Tuple) = length(a) == length(b) ? maximum(map(deviation, a, b); init=0.0) : Inf
+deviation(a::NamedTuple{N}, b::NamedTuple{N}) where {N} = deviation(Tuple(a), Tuple(b))
+deviation(a, b) = typeof(a) == typeof(b) && isequal(a, b) ? 0.0 : Inf
+# Whole rounds of two compilers agree to the square root of the type's
+# rounding: 1.5e-8 for `Float64` and 3.5e-4 for `Float32`.
+tolerance(case) = sqrt(eps(eltype(case.prototype.position)))
 
 # What a chain carries after each of `rounds` rounds, in the interpreter and in compiled Julia.
 function interpreted(case, rounds)
@@ -156,11 +173,17 @@ end
             ("dense", DENSE, ROUNDS.dense), ("dense, Float32", dense(Float32), ROUNDS.dense))
         @testset "$label" begin
             reference, result = interpreted(case, rounds), compiled(case, rounds)
+            worst = 0.0
             for round in 1:rounds, name in keys(reference[round])
                 a, b = reference[round][name], result[round][name]
-                isequal(a, b) || @test (round, name, a) == (round, name, b)
+                apart = deviation(a, b)
+                worst = max(worst, apart)
+                # A value that is too far apart is shown with its round and its name.
+                apart <= tolerance(case) || @test (round, name, a) == (round, name, b)
             end
-            @test all(isequal.(reference, result))
+            @test worst <= tolerance(case)
+            println("$label: compiled Julia against the interpreter after $rounds rounds, largest scaled deviation ",
+                worst)
             # The rounds did what they are here to cover: transitions with the old metric and with a new one.
             first_round, last_round = first(reference), last(reference)
             @test last_round.transitions > 10
@@ -172,10 +195,24 @@ end
             end
         end
     end
-    # The same key gives the same chain, and another key another one.
+    # The interpreter gives the same chain for the same key, and another one for another key.
     @test isequal(interpreted(DIAGONAL, 1), interpreted(DIAGONAL, 1))
     @test !isequal(interpreted(DIAGONAL, 1), interpreted(diagonal(; key=18), 1))
     @test !isequal(interpreted(DENSE, 1), interpreted(dense(; key=18), 1))
+end
+
+@testset "the dense warm-up's two keys" begin
+    # Transition t of the warm-up draws under the first key with t folded in, counted from 1.
+    after = last(interpreted(DENSE, ROUNDS.dense))
+    @test after.phase == 1 && after.warmup_index > 0
+    @test after.key === random_fold(17, after.warmup_index + after.in_transition)
+    # The draws come from the second key, which is the first with 0 folded in:
+    # the warm-up never draws under it.
+    state = DENSE.fresh()
+    @test read!(state, :sampling_key) === random_fold(17, 0)
+    run!(state, DENSE.method)
+    @test read!(state, :phase) == 4 && read!(state, :draw_index) == 8
+    @test read!(state, :key) === random_fold(random_fold(17, 0), 8)
 end
 
 # --- JAX ------------------------------------------------------------------------------
