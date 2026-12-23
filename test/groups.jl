@@ -20,8 +20,11 @@
 #
 # `broken` counts `@test_broken` and `@test_skip`; `skipped` is the `@test_skip`
 # part, known only for a file without failure (`?` otherwise). The process ends
-# with code 1 when a file failed or errored, or when a file of the group did
-# not run because a condition of test/runtests.jl was false.
+# with code 1 when a file failed or errored, when a file of the group did not
+# run because a condition of test/runtests.jl was false, or when a file skipped
+# more tests than test/groups.toml declares for it under [skipped]. Many test
+# sets skip themselves when a tool they call is missing (the JAX Python named
+# by RK_JAX_PYTHON, for one), and such a run must not read as a pass.
 module TestGroups
 
 using Test, TOML
@@ -73,8 +76,14 @@ function groups()
     for file in keys(locals)
         isfile(joinpath(TEST_DIR, file)) || stop("[local] names test/$file, which does not exist")
     end
+    skipped = Dict{String,Int}()
+    for (file, count) in get(table, "skipped", Dict{String,Any}())
+        isfile(joinpath(TEST_DIR, file)) || stop("[skipped] names test/$file, which does not exist")
+        count isa Integer && count > 0 || stop("[skipped] gives test/$file `$count`; it takes a count above 0")
+        skipped[file] = count
+    end
     rest = [file for file in in_runner if !haskey(owner, file) && !haskey(locals, file)]
-    (; listed, rest, in_runner)
+    (; listed, rest, in_runner, skipped)
 end
 
 function known_names(g)
@@ -116,6 +125,8 @@ function row_line(label, name, row)
 end
 
 const ROWS = NamedTuple[]
+const DECLARED_SKIPS = Dict{String,Int}()
+const SKIPPED_MORE = String[]
 
 function run_file(file)
     println("\n=== FILE BEGIN ", file)
@@ -132,6 +143,12 @@ function run_file(file)
     row = merge((; file), counts(outcome), (secs = time() - start,))
     push!(ROWS, row)
     println(row_line("FILE END", file, row))
+    declared = get(DECLARED_SKIPS, file, 0)
+    if !ismissing(row.skipped) && row.skipped > declared
+        push!(SKIPPED_MORE, file)
+        println("=== FILE SKIPPED MORE ", file, " skipped=", row.skipped, " declared=", declared,
+            ": a tool the tests call is missing here, or [skipped] in test/groups.toml needs this file's count")
+    end
     flush(stdout); flush(stderr)
     nothing
 end
@@ -157,6 +174,9 @@ function summary_table(name, total, missing_files, passed)
         for file in missing_files
             println(io, "\n`", file, "` did not run: a condition of `test/runtests.jl` was false.")
         end
+        for file in SKIPPED_MORE
+            println(io, "\n`", file, "` skipped more tests than `test/groups.toml` declares for it.")
+        end
     end
 end
 
@@ -173,6 +193,7 @@ function run_group(name)
     end
     # The runner starts without arguments; a test file must not read the group's name as its own.
     empty!(ARGS)
+    merge!(DECLARED_SKIPS, g.skipped)
     start = time()
     wanted = Set(files)
     Base.include(ex -> only_group(ex, wanted), Main, RUNNER)
@@ -186,7 +207,7 @@ function run_group(name)
     end
     total = merge((files = length(ROWS),), foldl(plus, (counts_of(row) for row in ROWS); init = NONE),
         (secs = time() - start,))
-    passed = total.fail == 0 && total.error == 0 && isempty(missing_files)
+    passed = total.fail == 0 && total.error == 0 && isempty(missing_files) && isempty(SKIPPED_MORE)
     println("\n", row_line("GROUP END", name, total), " result=", passed ? "passed" : "failed")
     summary_table(name, total, missing_files, passed)
     flush(stdout); flush(stderr)

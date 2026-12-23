@@ -9,6 +9,9 @@
 #   does not have. Each entry gives the reason.
 # - A group may also name a test file that stands outside test/runtests.jl; it
 #   runs after the group's files of the runner, in the order written here.
+# - [skipped] declares the `@test_skip`s of a file. A file that skips more
+#   fails its group: its test sets skip themselves when a tool they call is
+#   missing (the JAX Python, for one), and that must not read as a pass.
 #
 # The seconds are those of one process that ran every file in the order of
 # test/runtests.jl (23 December 2026, Julia 1.10.12, one thread, JAX parts on,
@@ -64,6 +67,14 @@ brm = ["brm_centering.jl"]
 # python_imports.jl (17 s) is in test/runtests.jl behind RKM_PYTHON_TESTS; the
 # other two stand outside it.
 brm-export = ["python_imports.jl", "brm_export.jl", "panel_export.jl"]
+
+# What a CPU run skips: the test sets behind RKM_ENZYME_PLUGIN (Enzyme built
+# for clang), RKM_ISYSTEM (wasm32) and RKM_GPU_TESTS.
+[skipped]
+"nuts_cpp.jl" = 2
+"nuts_segment.jl" = 2
+"diagnostics.jl" = 2
+"sampler_forms.jl" = 1
 
 [local]
 "brm_svi_iteration.jl" = "the GPU process (RKM_GPU_TESTS): 21 minutes on the card"
