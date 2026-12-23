@@ -82,7 +82,9 @@ end
 # `limit ÷ 2` of them and its sum over the others.
 @kernel _whmc_rise(first_sum, second_sum, limit, position) = begin
     half = div(limit, 2)
-    rise = _log_density_rise(first_sum / half, second_sum / (limit - half), length(position))
+    first_mean = first_sum / oftype(first_sum, half)
+    second_mean = second_sum / oftype(second_sum, limit - half)
+    rise = _log_density_rise(first_mean, second_mean, length(position))
 end
 
 # How many transitions ended at each tree depth (index depth + 1).
