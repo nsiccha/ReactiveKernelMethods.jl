@@ -1,0 +1,208 @@
+module TestPathfinderMethod
+
+# `pathfinder_method` and `importance_resampling_method` (`src/pathfinder.jl`). Every check is a closed form or a
+# property of the mathematics: where the Gaussian of an iterate is the target itself, what the ratios of draws
+# from any Gaussian must average to, and what systematic resampling takes. Nothing here compares digits with
+# another implementation.
+using Test, LinearAlgebra, Random, ReactiveKernelMethods
+import ReactiveKernels
+using ReactiveKernels: @kernel
+
+include("optimization_targets.jl")
+
+average(x) = sum(x) / length(x)
+deviation(x) = sqrt(sum(abs2, x .- average(x)) / (length(x) - 1))
+
+const DRAWS = 2000
+const ELBO_DRAWS = 5
+# The method for N coordinates and DRAWS draws on the interpreter and as compiled Julia, built once at its
+# first use, so that a set which does not need it runs whatever becomes of the build.
+const BUILT = Ref{Any}(nothing)
+function path_ways()
+    if isnothing(BUILT[])
+        BUILT[] = ways(pathfinder_method(gaussian; position=zeros(N), control=spherical(1.0, MODE),
+            rng=random_stream(0), ndraws=DRAWS, ndraws_elbo=ELBO_DRAWS))
+    end
+    BUILT[]
+end
+
+# The cumulative sums of weights, added in their order.
+function running_sums(weights)
+    sums = similar(weights)
+    total = zero(eltype(weights))
+    for (k, weight) in enumerate(weights)
+        total += weight
+        sums[k] = total
+    end
+    sums
+end
+
+@testset "the Gaussian of a spherical Gaussian is the target, and its ELBO the log of the integral" begin
+    # ℓ = -‖θ - m‖² / 2v: one pair gives the inverse Hessian v I, so from the first iterate on the Gaussian is
+    # N(m, v I), which is the target. Every draw then has the same ratio, the integral (2πv)^(N/2) of exp ℓ.
+    v = 0.25
+    control = spherical(v, MODE)
+    log_integral = N * log(2π * v) / 2
+    for (way, run) in enumerate(path_ways())
+        out = run((; position=START, control, rng=random_stream(way)))
+        @test out.converged
+        @test out.best_iteration >= 1
+        @test out.mean ≈ MODE rtol = 1e-10
+        @test out.spread ≈ fill(v, N) rtol = 1e-10
+        @test out.elbo ≈ log_integral rtol = 1e-10
+        @test out.log_ratios ≈ fill(log_integral, DRAWS) rtol = 1e-9
+        @test out.effective_size ≈ DRAWS rtol = 1e-6
+        # Every draw takes N normal numbers: ELBO_DRAWS at each iterate, then the draws, then one uniform.
+        @test out.rng == (; key=way, counter=(out.iterations * ELBO_DRAWS + DRAWS) * N + 1)
+        # (φ - m) / √v are standard normal numbers.
+        z = (out.draws .- MODE) ./ sqrt(v)
+        @test maximum(abs, sum(z; dims=2) ./ DRAWS) < 5 / sqrt(DRAWS)
+        @test maximum(abs, z * z' ./ DRAWS - I) < 5 * sqrt(2 / DRAWS)
+        @test issorted(out.resampled) && all(in(1:DRAWS), out.resampled)
+    end
+end
+
+@testset "a path that cannot leave its first point" begin
+    # A standard normal density around m, a start one unit away, a first trial of 8 units and one trial: the
+    # search finds no step. The Gaussian is then N(θ + g, I), which is the target here, with the ELBO -∞.
+    control = spherical(1.0, MODE)
+    start = MODE .+ [1.0, 0.0, 0.0, 0.0, 0.0]
+    for (way, run) in enumerate(path_ways())
+        out = run((; position=start, control, rng=random_stream(way), first_step=8.0, max_trials=1))
+        @test out.iterations == 0 && !out.converged
+        @test out.position == start
+        @test out.best_iteration == 0 && out.elbo == -Inf
+        @test out.mean ≈ MODE rtol = 1e-14
+        @test out.spread == ones(N)
+        @test out.log_ratios ≈ fill(N * log(2π) / 2, DRAWS) rtol = 1e-9
+        @test out.rng == (; key=way, counter=DRAWS * N + 1)
+    end
+end
+
+@testset "a correlated Gaussian: the ratios of the draws give its integral, mean and covariance" begin
+    # Whatever Gaussian q the path ends with, draws φ from it with the ratios r = ℓ(φ) - log q(φ) satisfy
+    # E exp r = ∫ exp ℓ, and weighted by exp r they have the target's mean and covariance. The mean of r is the
+    # ELBO, which is below the log of the integral by KL(q ‖ p): small where q is close to the target.
+    P = Matrix(correlated(N))
+    covariance = inv(P)
+    control = model(P, MODE)
+    log_integral = (N * log(2π) - logdet(P)) / 2
+    elbo_draws = 25
+    for (way, run) in enumerate(path_ways())
+        out = run((; position=START, control, rng=random_stream(10 + way), ndraws_elbo=elbo_draws,
+            gradient_tolerance=1e-10, relative_tolerance=0.0))
+        @test out.converged && out.best_iteration >= 1
+        ratios = out.log_ratios
+        noise = deviation(ratios)
+        # The ELBO, estimated twice: at the best iterate, and by the draws.
+        @test average(ratios) <= log_integral + 5 * noise / sqrt(DRAWS)
+        @test out.elbo <= log_integral + 10 * noise / sqrt(elbo_draws)
+        @test out.elbo >= average(ratios) - 10 * noise * sqrt(1 / DRAWS + 1 / elbo_draws)
+        @test log_integral - average(ratios) < 0.1
+        # The integral.
+        weights = exp.(ratios .- log_integral)
+        @test abs(average(weights) - 1) < 5 * deviation(weights) / sqrt(DRAWS)
+        # The weighted draws, with the effective size of their weights as the size of the sample.
+        effective = sum(weights)^2 / sum(abs2, weights)
+        scale(i, j, n) = sqrt((covariance[i, i] * covariance[j, j] + covariance[i, j]^2) / n)
+        centred = out.draws .- MODE
+        weighted_mean = centred * weights ./ sum(weights)
+        weighted_covariance = centred * Diagonal(weights) * centred' ./ sum(weights)
+        @test all(abs(weighted_mean[i]) < 5 * sqrt(covariance[i, i] / effective) for i in 1:N)
+        @test all(abs(weighted_covariance[i, j] - covariance[i, j]) < 5 * scale(i, j, effective) for i in 1:N, j in 1:N)
+        # The method's own weights and its resampled draws.
+        @test sum(exp, out.log_weights) ≈ 1
+        @test out.effective_size ≈ 1 / sum(abs2, exp.(out.log_weights))
+        resampled = centred[:, out.resampled]
+        effective = out.effective_size
+        @test all(abs(average(resampled[i, :])) < 6 * sqrt(covariance[i, i] / effective) for i in 1:N)
+        @test all(abs(dot(resampled[i, :], resampled[j, :]) / DRAWS - covariance[i, j]) < 6 * scale(i, j, effective)
+            for i in 1:N, j in 1:N)
+        @info("Pathfinder on a correlated Gaussian in $N coordinates", out.iterations, out.evaluations,
+            out.best_iteration, divergence = log_integral - average(ratios), out.pareto_shape, out.effective_size)
+    end
+    # The interpreter and compiled Julia compute the same draws from the same stream.
+    interpreted, compiled = (run((; position=START, control, rng=random_stream(7), max_iterations=3)) for run in path_ways())
+    @test interpreted.iterations == compiled.iterations == 3
+    @test interpreted.rng == compiled.rng
+    @test interpreted.draws ≈ compiled.draws rtol = 1e-8
+    @test interpreted.log_ratios ≈ compiled.log_ratios rtol = 1e-8 atol = 1e-8
+end
+
+@testset "importance resampling takes each draw in proportion to its weight" begin
+    draws = 4000
+    # Draws from N(0, 4) for the target N(0, 1): the ratio is 2 exp(-3x² / 8).
+    proposal = 2 .* randn(Xoshiro(20261223), draws)
+    log_ratios = log(2) .- 3 .* proposal .^ 2 ./ 8
+    again = importance_resampling_method(; log_ratios, rng=random_stream(0))
+    @test check_program(again) === again
+    for (way, run) in enumerate(ways(again))
+        out = run((; rng=random_stream(way)))
+        # The weights are those of the package's own smoothing, and the size is Kish's of these weights.
+        log_weights, shape = psis_log_weights(log_ratios, draws)
+        @test out.log_weights ≈ log_weights rtol = 1e-12
+        @test out.pareto_shape ≈ shape rtol = 1e-12
+        @test out.effective_size ≈ kish_effective_size(log_weights, draws) rtol = 1e-12
+        @test out.effective_size ≈ 1 / sum(abs2, exp.(out.log_weights))
+        # E w² = 4 / √7 for these ratios, so the effective size is √7 / 4 of the draws.
+        @test out.effective_size / draws ≈ sqrt(7) / 4 atol = 0.05
+        # One uniform number u: resampled draw i is the first at which the cumulative weight reaches (u + i - 1) / M.
+        @test out.rng == (; key=way, counter=1)
+        weights = exp.(out.log_weights)
+        u = ReactiveKernels.random_uniform(way, 0)
+        cumulative = running_sums(weights)
+        @test out.resampled == [min(draws, searchsortedfirst(cumulative, (u + i - 1) / draws)) for i in 1:draws]
+        @test issorted(out.resampled)
+        taken = [count(==(k), out.resampled) for k in 1:draws]
+        @test all(floor.(draws .* weights .- 1e-9) .<= taken .<= ceil.(draws .* weights .+ 1e-9))
+        # The resampled draws have the target's mean 0 and variance 1.
+        resampled = proposal[out.resampled]
+        @test abs(average(resampled)) < 5 / sqrt(out.effective_size)
+        @test abs(average(abs2.(resampled)) - 1) < 5 * sqrt(2 / out.effective_size)
+        # Equal ratios: every draw once.
+        even = run((; log_ratios=zeros(draws), rng=random_stream(way)))
+        @test even.resampled == 1:draws
+        @test even.effective_size ≈ draws
+    end
+    @test_throws "log_ratios needs at least one draw" importance_resampling_method(; log_ratios=Float64[], rng=random_stream(0))
+    @test_throws "needs a stream" importance_resampling_method(; log_ratios=zeros(3), rng=nothing)
+end
+
+@testset "a start that is drawn, and what the constructor refuses" begin
+    v = 4.0
+    control = spherical(v, MODE)
+    path = pathfinder_method(gaussian; position=zeros(N), control, rng=random_stream(0), ndraws=200, init_radius=2)
+    for (way, run) in enumerate(ways(path))
+        out = run((; rng=random_stream(20 + way)))
+        @test out.finite && out.tries == 1
+        @test out.converged
+        @test out.elbo ≈ N * log(2π * v) / 2 rtol = 1e-10
+        @test out.mean ≈ MODE rtol = 1e-10
+        # N uniform numbers for the start come before the draws.
+        @test out.rng.counter == N + (out.iterations * ELBO_DRAWS + 200) * N + 1
+    end
+    @test_throws "ndraws must be at least one" pathfinder_method(gaussian; position=zeros(N), rng=random_stream(0), ndraws=0)
+    @test_throws "ndraws_elbo must be at least one" pathfinder_method(gaussian; position=zeros(N), rng=random_stream(0),
+        ndraws_elbo=0)
+    @test_throws "Pathfinder needs a stream" pathfinder_method(gaussian; position=zeros(N), rng=nothing)
+    @test_throws "a stream draws 64-bit numbers" pathfinder_method(gaussian; position=zeros(Float32, N), rng=random_stream(0))
+end
+
+@testset "the JAX and the C++ form take the text as it is written" begin
+    P = Matrix(correlated(3))
+    path = pathfinder_method(quadratic; position=ones(3), control=P, rng=random_stream(0), ndraws=50)
+    @test check_program(path) === path
+    for run in ways(path)
+        out = run((; rng=random_stream(5)))
+        @test out.converged && out.best_iteration >= 1
+        @test all(isfinite, out.draws) && all(isfinite, out.log_ratios)
+        @test average(out.log_ratios) <= (3 * log(2π) - logdet(P)) / 2 + 5 * deviation(out.log_ratios) / sqrt(50) + 1e-12
+    end
+    @test occursin("def transition", jax_source(path))
+    @test cpp_source(path; name=:pathfinder) isa String
+    again = importance_resampling_method(; log_ratios=zeros(50), rng=random_stream(0))
+    @test occursin("def transition", jax_source(again))
+    @test cpp_source(again; name=:importance_resampling) isa String
+end
+
+end
