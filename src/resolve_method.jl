@@ -1084,7 +1084,9 @@ arguments, and as often, as [`run!`](@ref) does on the method. The order of
 the calls can differ: a quantity that every path reads is computed before the
 branch or loop after which only some paths have it, or at the end of the paths
 that lack it. On a path that ends in an error, a kernel can therefore have been
-called that `run!` had not reached.
+called that `run!` had not reached. Only the computation of a quantity from
+its equation moves. Statements are called in the order of the method, so a
+kernel whose effect depends on the order of calls belongs in a statement.
 
 Where there is no such place, a pure field is computed again at a read that
 not every path performs, if that read stands in no loop. That is one
@@ -1102,12 +1104,16 @@ assigned field or a read inside a loop is concerned, and the first round of a
 loop stands apart from the rounds after it. A method with a loop that no such
 copy sets apart is scheduled entirely as 0.1.91 schedules it, which computes a
 pure field again at every read that finds it current on some paths only.
+Copies multiply along a row of branches, and
+`program_notes(program; method)` says when a program has many times the
+instructions of its method.
 
 A read that only some paths can answer, and that no copy can set apart, raises
 an `ArgumentError` naming the quantity and the place in the default `:static`
 mode. If the quantity is a pure field that takes its value in a copy of
 fields, and the copy leaves behind what its equation reads or makes it stale,
-the message names that copy and the two ways out.
+the message names that copy and two ways out: what to change in the method,
+or `cache_mode=:auto`.
 With `cache_mode=:auto`, try the same static schedule first, then carry
 selective runtime cache checks for unresolved derived reads. Supplied and
 explicitly assigned derived values stay authoritative until invalidated.
