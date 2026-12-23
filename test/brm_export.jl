@@ -116,6 +116,34 @@ end
     end
 end
 
+@testset "BRM fixed-dense export takes a model without centring cells" begin
+    # A regression without group-level terms has no centring cells. The dense
+    # method samples the model's own coordinates, so the export builds no
+    # centring kernels, and its checkpoint has no control and no map: it checks
+    # the density and gradient in the model's own coordinates. Everything that
+    # reads the cells runs before emission, so no module is emitted here.
+    data = (; y=[1.0, 1.2, 2.0, 2.2], x=[-1.0, -0.5, 0.5, 1.0])
+    rk = RKBRMI(@brm data begin
+        mu ~ 1 + x
+        y .~ Normal.(mu, 0.2)
+    end)
+    mktempdir() do dir
+        exported = export_brm_method(dir, rk; emit=false, kind=:fixed_dense)
+        @test isempty(exported.rows.cells)
+        @test isnothing(exported.native_kernels) && isempty(exported.kernels.indices)
+        saved = JSON.parsefile(joinpath(dir, "native-check.json"))
+        @test saved["kind"] == "fixed_dense"
+        @test isempty(saved["indices"]) && isempty(saved["cells"])
+        check = saved["check"]
+        @test isempty(check["control"]) && check["point"] == check["model_point"]
+        @test !haskey(check, "log_jacobian") && !haskey(check, "map_max_error")
+        @test check["value"] ≈
+            LogDensityProblems.logdensity(exported.problem, Float64.(check["model_point"]))
+        @test length(check["gradient"]) == length(saved["names"]) == length(saved["start"])
+        @test length(check["directions"]) == 4
+    end
+end
+
 @testset "BRM warmuphmc export adapts centring cells on request" begin
     data = (; y=[1.0, 1.2, 2.0, 2.2], g=categorical(["a", "a", "b", "b"]))
     rk = RKBRMI(@brm data begin

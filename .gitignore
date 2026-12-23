@@ -10,3 +10,5 @@ __pycache__/
 *.pyc
 LocalPreferences.toml
 /.local-env/
+# Written by test/brm_centering.jl.
+/test/generated_brm/

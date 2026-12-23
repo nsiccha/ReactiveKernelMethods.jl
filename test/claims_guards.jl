@@ -62,7 +62,7 @@ const PYTHON_NUMERICS = Dict(
             "jax.scipy.linalg.cholesky", "jax.scipy.linalg.solve_triangular", "jnp.any", "jnp.broadcast_to",
             "jnp.dot", "jnp.eye", "jnp.sqrt", "jnp.where"]),
     "rkm_replica.py" => (computes="runs replica exchange: one HMC step per temperature on a fresh target " *
-            "evaluation, even-odd pair swaps with label and visit bookkeeping, and the cold chain's running moments",
+            "evaluation, and even-odd pair swaps with label and visit bookkeeping",
         names=["jax.lax.cond", "jax.lax.scan", "jax.random.fold_in", "jax.random.split", "jax.random.uniform",
             "jax.value_and_grad", "jnp.arange", "jnp.isfinite", "jnp.minimum", "jnp.tile", "jnp.where",
             "jnp.zeros", "jnp.zeros_like"]),
