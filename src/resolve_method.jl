@@ -782,11 +782,13 @@ function _compute_in_loop_tests!(code)
 end
 
 # Whether every current value of `name` comes from its equation. A copy from a
-# field with the same equation does too, if the same instruction copies what
-# the equation reads: then the copied value is the one the equation gives.
+# field with the same equation does too, if the two equations read the same
+# quantities after the copy: an input that both share and the copy leaves
+# alone, or an input that the same instruction copies from the source's input.
+# A shared input that the instruction overwrites is neither: the copied value
+# was computed from what it held before.
 function _follows_equation(graph, invocation, supplied, name)
     pending, seen = [name], Set{Symbol}()
-    quantity(n) = graph.quantities[graph.index[n]]
     copies, written = CopyFields[], Set{Symbol}()
     _each_observer(x -> x isa CopyFields && push!(copies, x), invocation)
     _each_write(n -> push!(written, n), invocation)
@@ -797,14 +799,53 @@ function _follows_equation(graph, invocation, supplied, name)
         (n in supplied || n in written) && return false
         for copy in copies, (d, from) in zip(copy.destinations, copy.sources)
             d === n || continue
-            quantity(from).kernel === quantity(n).kernel || return false
-            pairs = zip(copy.destinations, copy.sources)
-            all(((a, b),) -> a === b || (a, b) in pairs, zip(quantity(n).dependencies, quantity(from).dependencies)) ||
-                return false
+            left = _uncopied_inputs(graph, copy, d, from)
+            (isnothing(left) || !isempty(left)) && return false
             push!(pending, from)
         end
     end
     true
+end
+
+# The inputs of the equation of `d` that hold, after `copy` gave `d` the value
+# of `from`, something else than that value was computed from: each with the
+# input of `from` in its place. `nothing` if the two fields have other equations.
+function _uncopied_inputs(graph, copy::CopyFields, d, from)
+    q, source = graph.quantities[graph.index[d]], graph.quantities[graph.index[from]]
+    source.kernel === q.kernel || return nothing
+    pairs = zip(copy.destinations, copy.sources)
+    [a => b for (a, b) in zip(q.dependencies, source.dependencies) if !((a === b && a ∉ copy.destinations) || (a, b) in pairs)]
+end
+
+# The refusal of a read that only some paths can answer. If the quantity gets
+# its value in a copy of fields that leaves its inputs behind, that copy is the
+# cause, and the message says so and what to change.
+function _path_dependent_error(graph, invocation, read::_PathDependentRead, cache_mode)
+    name = read.quantity
+    text = "validity of $name depends on the incoming path at $(read.join.site)"
+    cause = nothing
+    _each_observer(invocation) do copy
+        copy isa CopyFields && isnothing(cause) || return
+        for (d, from) in zip(copy.destinations, copy.sources)
+            d === name || continue
+            left = _uncopied_inputs(graph, copy, d, from)
+            (isnothing(left) || !isempty(left)) && (cause = (; from, left))
+        end
+    end
+    isnothing(cause) && return ArgumentError(text)
+    flags = cache_mode === :auto ? "" : ", or pass `cache_mode=:auto`, which keeps a flag at run time for whether `$name` is current"
+    if isnothing(cause.left)
+        return ArgumentError(text * ". `$name` takes the value of `$(cause.from)` in a copy of " *
+            "fields, and the two have different equations, so `$name` cannot be computed again on the paths where it is " *
+            "not current. Give the two fields one equation" * flags * ".")
+    end
+    inputs = join((a === b ? "`$a`, which the same copy overwrites" : "`$a`, where `$(cause.from)` reads `$b`"
+        for (a, b) in cause.left), "; ")
+    remedy = join((a === b ? "write `$a` in an instruction of its own" : "copy `$a` from `$b` in the same instruction"
+        for (a, b) in cause.left), ", ")
+    ArgumentError(text * ". `$name` takes the value of `$(cause.from)` in a copy of fields " *
+        "that does not copy what the equation of `$name` reads ($inputs), so `$name` cannot be computed again on the " *
+        "paths where it is not current. Either " * remedy * flags * ".")
 end
 
 function _resolve_cached_invocation(resolution, invocation, facts, supplied)
@@ -871,10 +912,10 @@ function _resolve_invocation(graph, invocation, facts, supplied, cache_mode, nes
             return _resolve_cached_invocation(resolution, invocation, facts, supplied)
         catch remaining
             remaining isa _PathDependentRead || rethrow()
-            throw(ArgumentError("validity of $(remaining.quantity) depends on the incoming path at $(remaining.join.site)"))
+            throw(_path_dependent_error(graph, invocation, remaining, cache_mode))
         end
     end
-    throw(ArgumentError("validity of $(found.quantity) depends on the incoming path at $(found.join.site)"))
+    throw(_path_dependent_error(graph, invocation, found, cache_mode))
 end
 
 # The storage graph and body of a schedule, with a placeholder for each value

@@ -305,7 +305,18 @@ end
     loops = Repeat(:n, Repeat(:n, Materialize(:p)))
     inputs(n) = (x=1, x2=10, s=0, n=n)
     alone = MethodSpec(graph, Sequence(loops, R.CopyFields((:p2,), (:p,)), Assign(:s, :p2)))
-    @test_throws ArgumentError resolve_method(alone; valid=keys(inputs(0)), outputs=(:s,))
+    # The refusal names the copy as the cause, and the two ways out.
+    refusal = try
+        resolve_method(alone; valid=keys(inputs(0)), outputs=(:s,))
+    catch err
+        err
+    end
+    @test refusal isa ArgumentError
+    message = sprint(showerror, refusal)
+    @test occursin("validity of p2 depends on the incoming path", message)
+    @test occursin("`p2` takes the value of `p` in a copy of fields that does not copy what the equation of `p2` reads " *
+        "(`x2`, where `p` reads `x`)", message)
+    @test occursin("Either copy `x2` from `x` in the same instruction, or pass `cache_mode=:auto`", message)
     flagged = resolve_method(alone; valid=keys(inputs(0)), outputs=(:s,), cache_mode=:auto)
     @test !isempty(flagged.cache_flags)
     for n in (0, 1, 2)
@@ -319,6 +330,19 @@ end
     whole = MethodSpec(graph, Sequence(loops, R.CopyFields((:x2, :p2), (:x, :p)), Assign(:s, :p2)))
     for n in (0, 1, 2)
         differential(whole, inputs(n), (:s,), log)
+    end
+
+    # `p` and `q` have one equation and read the same `x`, and the copy that
+    # hands `q` the value of `p` writes `x` too. `q` then holds what the
+    # equation gave for the `x` before the copy: 2, where computing it again
+    # gives 20.
+    shared = MethodGraph([Quantity(:x), Quantity(:x0), Quantity(:c), Quantity(:c2), Quantity(:s),
+        Quantity(:p, (:x,), pure), Quantity(:q, (:x,), pure)])
+    overwritten = MethodSpec(shared, Sequence(Choose(:c, Materialize(:p), Sequence()),
+        R.CopyFields((:x, :q), (:x0, :p)), Choose(:c2, Assign(:s, :q), Sequence())))
+    for c in (false, true), c2 in (false, true)
+        program = differential(overwritten, (x=1, x0=10, c=c, c2=c2, s=0), (:s,), log)
+        @test only(run_resolved(program, 1, 10, c, c2, 0)) == (c2 ? (c ? 2 : 20) : 0)
     end
 end
 
