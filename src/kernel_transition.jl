@@ -21,8 +21,13 @@ function _field_recipe(recipe)
     PureKernel(spec; have, want=length(want) == 1 ? only(want) : want)
 end
 
+# The names a recipe's source spells for its inputs. A value that comes from a
+# kernel called by a kernel is named after that call (`line.value`), and the
+# source of its recipe still spells the called kernel's name (`value`).
+_recipe_parameters(recipe) = ReactiveKernels._recipe_source_names(recipe)
+
 function _field_layout(recipe, args)
-    env = Dict{Symbol,Any}(v.name => a for (v,a) in zip(recipe.inputs, args))
+    env = Dict{Symbol,Any}(n => a for (n,a) in zip(_recipe_parameters(recipe), args))
     _layout_expr(recipe.source, env, _recipe_module(recipe))
 end
 
@@ -135,7 +140,7 @@ end
 function _attach_field_call!(ctx, recipe, inputs, dest, @nospecialize(bindings::NamedTuple))
     rk = ReactiveKernels
     op = recipe.op
-    params = rk._recipe_source_names(recipe)
+    params = _recipe_parameters(recipe)
     # RK can wrap the whole call in split metadata for its argument expressions.
     captures = rk._source_captures(rk._source_record(op.f))
     rhs = _field_call_source(recipe.source, params, captures, op.mod)
@@ -193,7 +198,8 @@ function _attach_kernel!(ctx, @nospecialize(spec::ReactiveKernels.KernelSpec), @
         if portcall
             port = first(inputs)
             isdefined(bindings, port) || throw(ArgumentError("supply a binding for callable field $port"))
-            _attach_field_call!(ctx, recipe, inputs, dest, bindings)
+            # `a, b = f(x)` takes the results of an `f` that names them in that order.
+            _attach_field_call!(ctx, recipe, inputs, dest, joint ? _by_position(bindings, port) : bindings)
         else
             kernel = _field_recipe(recipe)
             deps = inputs
@@ -325,7 +331,12 @@ arrays are entry values of the transition after `inputs`, named after the
 bank and the field (`pending_first`). The transition holds arrays of the
 example's size.
 
-Bind callable fields by name. Supply shape examples in `hints` for opaque
+Bind callable fields by name. A bound `PureKernel` can name its results, as
+`want=(; value=:value, slope=:slope)` does: in an update, `r = f(x)` then reads
+`r.value`, and `(; value, slope) = f(x)` names them. An equation `r = f(x)`, of
+the state or of a pure kernel that is given `f`, holds them as a named tuple.
+An update gives `f` to a pure kernel by name: `y = g(x, f)`.
+Supply shape examples in `hints` for opaque
 results, including storage for currently unavailable cached values. Building
 the method never evaluates a target or mutates the inputs.
 For a dense real SPD matrix, a published Cholesky factor is a

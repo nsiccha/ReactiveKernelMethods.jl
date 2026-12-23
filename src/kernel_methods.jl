@@ -606,11 +606,99 @@ function (c::_CallableLayout)(args)
     isconcretetype(T) && isbitstype(T) && T <: Number ? zero(T) : _unknown_layout
 end
 
-Base.@nospecializeinfer function _kernel_bound_call(s, derived, @nospecialize(dest), name, @nospecialize(args::Tuple))
+# A kernel in `bindings` that names its results, as `want=(; value=:value, slope=:slope)` does.
+Base.@nospecializeinfer _names_results(@nospecialize(kernel)) = kernel isa PureKernel &&
+    getfield(kernel,:want) isa NamedTuple && all(n -> n isa Symbol,Any[getfield(kernel,:want)...])
+
+# The same kernel with its results by position, in the order it names them.
+Base.@nospecializeinfer _by_position(@nospecialize(kernel::PureKernel)) = PureKernel(getfield(kernel,:spec);
+    have=getfield(kernel,:have),want=Tuple(getfield(kernel,:want)),types=getfield(kernel,:types))
+Base.@nospecializeinfer function _by_position(@nospecialize(bindings::NamedTuple), name::Symbol)
+    kernel = _sampler_binding(name,getfield(bindings,name))
+    _names_results(kernel) ? merge(bindings,NamedTuple{(name,)}((_by_position(kernel),))) : bindings
+end
+
+# `hints=(; f=(; value=x, slope=y))` is an example of what the function f returns.
+function _hint_results!(ctx, name, actual, slots, fields)
+    !isnothing(ctx.layouts) && haskey(ctx.layouts.values,actual) || return
+    example = ctx.layouts.values[actual]
+    example isa NamedTuple && issetequal(_julia_names(fieldnames(typeof(example))),fields) || throw(ArgumentError(
+        "the hint for $name describes $(example isa NamedTuple ? keys(example) : typeof(example)), " *
+        "but it returns (; $(join(fields, ", ")))"))
+    foreach((slot,n) -> _record_layout!(ctx,slot,getfield(example,n)),slots,fields)
+end
+
+# `r = f(x)` as an equation, of a state or of a pure kernel that is given `f`.
+# Every result is a quantity, and `r` is the named tuple of them, which other
+# equations read as one value.
+Base.@nospecializeinfer function _kernel_bound_equation(s, dest::Symbol, name, actual, @nospecialize(kernel::PureKernel),
+        @nospecialize(args::Tuple))
+    ctx = s.source
+    fields = _julia_names(fieldnames(typeof(getfield(kernel,:want))))
+    flat = _by_position(kernel)
+    joint = _free_slot(ctx,Symbol("#joint",length(ctx.quantities)+1))
+    _bound_field_layout!(ctx,joint,args,flat)
+    _source_recipe(ctx,true,joint,flat,args)
+    slots = Symbol[_free_slot(ctx,Symbol(dest,:_,n)) for n in fields]
+    for (i,slot) in enumerate(slots)
+        _source_recipe(ctx,true,slot,_tuple_part(i),(joint,))
+        _layout_rule!(xs -> only(xs)[i],ctx,(slot,),(joint,))
+        ctx.projections[dest => fields[i]] = slot
+    end
+    _hint_results!(ctx,name,actual,slots,fields)
+    record = _pack!(ctx,NamedTuple{Tuple(fields)}(Tuple(slots)))
+    _source_recipe(ctx,true,dest,PureKernel(_phase_identity; have=(:x,),want=:value),(record,))
+    _layout_rule!(only,ctx,(dest,),(record,))
+    Sequence()
+end
+
+# `r = f(x)` in an update, for an `f` that names its results. Every result is a
+# quantity of its own, as every field of a record is, and `r` names the record:
+# `r.value` reads one result, and `(; value, slope) = f(x)` names them. The
+# method holds no named tuple when it runs.
+Base.@nospecializeinfer function _kernel_bound_record(s, @nospecialize(dest), @nospecialize(target), name, actual,
+        @nospecialize(kernel::PureKernel), @nospecialize(args::Tuple))
+    ctx = s.source
+    want = getfield(kernel,:want)
+    fields = _julia_names(fieldnames(typeof(want)))
+    described = "(; $(join(fields, ", ")))"
+    held = target isa _Name ? _kernel_ref(s,target.name) : target
+    slots = if held isa NamedTuple
+        issetequal(_julia_names(fieldnames(typeof(held))),fields) && all(n -> getfield(held,n) isa Symbol,fields) ||
+            throw(ArgumentError("$name returns the record $described, which a record with the fields $(keys(held)) cannot take"))
+        Symbol[getfield(held,n) for n in fields]
+    elseif target isa _Name && held isa Symbol && held !== :self && !_declared(ctx,held)
+        record = NamedTuple{Tuple(fields)}(Tuple(Symbol[_free_slot(ctx,Symbol(held,:_,n)) for n in fields]))
+        (haskey(s.arguments,target.name) ? s.arguments : s.records)[target.name] = record
+        # `hints=(; r=(; slope=x))` gives examples for the fields of `r`.
+        example = isnothing(ctx.layouts) ? nothing : get(ctx.layouts.values,held,nothing)
+        example isa NamedTuple && foreach(n -> isdefined(record,n) && _record_layout!(ctx,getfield(record,n),getfield(example,n)),
+            _julia_names(fieldnames(typeof(example))))
+        Symbol[getfield(record,n) for n in fields]
+    elseif isnothing(target) && dest isa Tuple && nfields(dest) == length(fields)
+        Symbol[_source_names(ctx,dest)...]      # `value, slope = f(x)`: in the order f names them
+    else
+        throw(ArgumentError("$name returns the record $described; give it a name of its own, as in `r = $name(...)`, " *
+            "or name its results, as in `$described = $name(...)`"))
+    end
+    foreach(n -> _source_slot(ctx,n),slots)
+    results = Tuple(slots)
+    _hint_results!(ctx,name,actual,slots,fields)
+    flat = _by_position(kernel)
+    _bound_field_layout!(ctx,results,args,flat)
+    _source_recipe(ctx,false,results,flat,args)
+end
+
+Base.@nospecializeinfer function _kernel_bound_call(s, derived, @nospecialize(dest), name, @nospecialize(args::Tuple),
+        @nospecialize(target=nothing))
     actual = _kernel_ref(s,name)::Symbol
     getfield(s.bindings,actual) isa _KernelRoutine && throw(ArgumentError(
         "$name is an update passed as an argument; name the argument with a final `!`, as in `$(name)!(...)`, to use the value it returns"))
     kernel = _sampler_binding(actual,getfield(s.bindings,actual))
+    if _names_results(kernel)
+        derived || return _kernel_bound_record(s,dest,target,name,actual,kernel,args)
+        dest isa Symbol && return _kernel_bound_equation(s,dest,name,actual,kernel,args)
+    end
     if !isnothing(s.source.layouts) && haskey(s.source.layouts.values,actual)
         # `hints=(; f=result)` is an example of what the function f returns.
         example = s.source.layouts.values[actual]
@@ -768,7 +856,9 @@ function _kr_assign(lhs, rhs, env, line, caller, derived)
         fallback
     else
         lifted = _kr_temp_block(eqs,callees,lhs,result,env,line,caller,derived)
-        test = _kr_call(:_kernel_uses_binding,env,QuoteNode(Tuple(unique(callees))))
+        # A call inside the expression can also be given a bound function, as in `2 * g(x, f)`.
+        given = derived ? Symbol[] : Symbol[a for (_,call) in eqs for a in call.args[2:end] if a isa Symbol]
+        test = _kr_call(:_kernel_uses_binding,env,QuoteNode(Tuple(unique([callees; given]))))
         :($test ? $lifted : $fallback)
     end
     unsupported = Symbol[]
@@ -799,6 +889,46 @@ function _kr_entry_write(lhs,rhs,env,line,caller)
         QuoteNode(Tuple(first.(eqs))),QuoteNode(ntuple(_ -> nothing,length(eqs))))
 end
 
+# `y = g(x, f)` in an update: the pure kernel `g` is given `f`, a function of
+# `bindings`. The equations of `g` become equations of the method, in which the
+# call of `f` is the bound call, and `y` takes the value they have now.
+function _kr_passed_call(fallback,lhs,rhs,env,caller)
+    Meta.isexpr(rhs,:call) && first(rhs.args) isa Symbol || return fallback
+    f,args... = rhs.args
+    names = Tuple(filter(a -> a isa Symbol,args))
+    isempty(names) && return fallback
+    passed = all(_kr_isfield,args) ?
+        _kr_call(:_kernel_passed_call,env,_src_name(_kr_expr(lhs,env,caller)),caller,QuoteNode(f),
+            Expr(:tuple,(_kr_call(:_kernel_operand,env,_kr_member(a,env)) for a in args)...)) :
+        _kr_call(:_kernel_passed_names,QuoteNode(f))
+    :($(_kr_call(:_kernel_uses_binding,env,QuoteNode(names))) ? $passed : $fallback)
+end
+_kernel_passed_names(f) = throw(ArgumentError(
+    "$f is given a function of `bindings`; give its other arguments by name, as in `a = x + 1` and then `$f(a, ...)`"))
+
+Base.@nospecializeinfer function _kernel_passed_call(s, @nospecialize(dest), caller::Module, f::Symbol, @nospecialize(args::Tuple))
+    ctx = s.source
+    spec = isdefined(caller,f) ? getglobal(caller,f) : nothing
+    spec isa ReactiveKernels.KernelSpec || throw(ArgumentError(
+        "$f is given a function of `bindings`, which only a kernel defined with `@kernel` can take"))
+    have, want = Symbol[spec.have_names...], Symbol[spec.want_names...]
+    outputs = _source_names(ctx,dest)
+    nfields(args) == length(have) && all(a -> a isa Symbol,Any[args...]) || throw(ArgumentError(
+        "$f takes the arguments $(Tuple(have)), each a name; the call gives $(nfields(args))"))
+    length(outputs) == length(want) || throw(ArgumentError(
+        "$f returns $(Tuple(want)), but the call assigns $(length(outputs)) name(s)"))
+    names = Dict{ReactiveKernels.ValueId,Symbol}()
+    functions = Pair{Symbol,Any}[]
+    for (port,a) in zip(have,Any[args...])
+        names[_field_id(spec,spec.ports[port])] = a
+        isdefined(s.bindings,a) ? push!(functions,a => getfield(s.bindings,a)) : _source_slot(ctx,a)
+    end
+    stem = _free_slot(ctx,Symbol("#passed",length(ctx.index)+1))
+    results = Symbol[get!(names,_field_id(spec,spec.ports[w]),Symbol(stem,:_,w)) for w in want]
+    _attach_kernel!(ctx,spec,(; functions...); requested=want,names,prefix=stem)
+    _source_copy(ctx,dest,Tuple(results))
+end
+
 function _kr_assign_leaf(lhs,rhs,env,line,caller,derived)
     rhs = _kr_bank(rhs)
     if !derived && Meta.isexpr(lhs,:ref)
@@ -809,6 +939,7 @@ function _kr_assign_leaf(lhs,rhs,env,line,caller,derived)
     l = _kr_expr(lhs,env,caller)
     r = _kr_expr(rhs,env,caller)
     fallback = _src_assignment(ctx,l,r,derived,line,caller)
+    derived || (fallback = _kr_passed_call(fallback,lhs,rhs,env,caller))
     if Meta.isexpr(rhs,:call) && first(rhs.args) isa Symbol
         f,args... = rhs.args
         bound_here = _kr_call(:_kernel_has_binding,env,QuoteNode(f))
@@ -826,7 +957,7 @@ function _kr_assign_leaf(lhs,rhs,env,line,caller,derived)
             _kr_member(n,scope)
         end
         bound = _kr_call(:_kernel_bound_call,scope,derived,_src_name(_kr_expr(lhs,scope,caller)),
-            QuoteNode(f),Expr(:tuple,operands...))
+            QuoteNode(f),Expr(:tuple,operands...),lhs isa Symbol ? _Name(lhs) : _kr_isfield(lhs) ? _kr_member(lhs,scope) : nothing)
         call = if isempty(temps)
             :(let $scope=$env; $bound; end)
         else

@@ -7,6 +7,7 @@ module UpdateSyntax
 using ReactiveKernelMethods: @kernel
 using ReactiveKernels: @traceable
 using LinearAlgebra
+import ReactiveKernels
 
 @kernel point(q, p, target) = begin
     logdensity, gradient = target(q)
@@ -279,6 +280,81 @@ end
         n = a.n + 1
         d = x - a.mu
         a = (; n, mu=a.mu + d / n, var=a.var + (d * d - a.var) / n)
+    end
+end
+# One column of totals per bin. Each column of a batch goes to the bin it
+# names, in order, and several columns can name the same bin.
+@kernel binned(total, bin, value) = begin
+    add_columns!() = begin
+        for k in eachindex(bin)
+            total[:, bin[k]] += value[:, k]
+        end
+    end
+    reflect_columns!() = begin
+        for k in eachindex(bin)
+            total[:, bin[k]] = 2 .* value[:, k] .- total[:, bin[k]]
+        end
+    end
+end
+# A function given in `bindings` can name its results: here `curve`, an
+# exponential with its slope. Each named result is one number of the update.
+ReactiveKernels.@kernel exponential(x, rate) = begin
+    value = exp(rate * x)
+    slope = rate * value
+end
+# The tangent of a curve at x, read at 1. The curve is a function the kernel is given.
+ReactiveKernels.@kernel tangent(x, rate, curve) = begin
+    r = curve(x, rate)
+    line = r.value + r.slope * (1 - x)
+end
+# Twice that tangent. The kernel hands the curve it is given on to `tangent`.
+ReactiveKernels.@kernel doubled_tangent(x, rate, curve) = begin
+    line = tangent(x, rate, curve)
+    doubled = 2 * line
+end
+@kernel traced(x, rate, y) = begin
+    by_field!() = begin
+        r = curve(x, rate)
+        y = r.value + 2 * r.slope
+    end
+    by_name!() = begin
+        (; value, slope) = curve(x, rate)
+        y = value + 2 * slope
+    end
+    in_expression!() = begin
+        y = curve(x, rate).value + 1
+    end
+    # `tangent` is given the function. Each call has the value of its statement.
+    passed_on!() = begin
+        y = tangent(x, rate, curve)
+    end
+    passed_on_twice!() = begin
+        y = tangent(x, rate, curve)
+        x += 0.5
+        y += tangent(x, rate, curve)
+    end
+    # `doubled_tangent` hands the function on to `tangent`.
+    handed_on!() = begin
+        y = doubled_tangent(x, rate, curve)
+    end
+    unnamed_argument!() = begin
+        y = tangent(x + 0.5, rate, curve)
+    end
+end
+@kernel touched(x, rate, y) = begin
+    t = tangent(x, rate, curve)
+    r = curve(x, rate)
+    from_kernel!() = begin
+        y = t.line
+    end
+    from_equation!() = begin
+        y = r.value + r.slope * (1 - x)
+    end
+end
+@kernel handed_on(x, rate, y) = begin
+    t = doubled_tangent(x, rate, curve)
+    from_kernel!() = begin
+        y = t.doubled
     end
 end
 
@@ -738,6 +814,10 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     record = (; n=2.0, mu=1.0, var=0.5)
     tallies = (; count=1.0, amount=4.0, whole_n=1.0, whole_total=2.0)
     updated = (; n=3.0, mu=1.0 + 2.0 / 3.0, var=0.5 + (4.0 - 0.5) / 3.0)
+    # Bin 2 receives 1e16, 1, -1e16 and 1 in the first row: their sum is 1 only in this order.
+    binned = (; total=zeros(2, 3), bin=[2, 1, 2, 2, 3, 2], value=[1e16 3.0 1.0 -1e16 5.0 1.0; 1.0 5.0 -1e16 1.0 3.0 1e16])
+    curve = PureKernel(S.exponential; have=(:x, :rate), want=(; value=:value, slope=:slope))
+    traced(update; state=S.traced) = compile_state_transition(state, update, (; x=0.5, rate=1.5, y=0.0); bindings=(; curve), outputs=(:y,))
     xs = [0.5, -1.25, 2.0, 0.125, 3.0, -0.75, 1.5, 0.25]
     bank = (; a=0.75, x=xs, v=q, depth=3, heights=4)
     draws = (; position=[1.0 10.0; 2.0 20.0; 3.0 30.0], weight=[1.0, 2.0, 3.0])
@@ -826,6 +906,20 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         "write_columns" => (owned(S.grid, :columns!, (; A=reshape(collect(1.0:12.0), 3, 4), picked=[4, 2],
             V=[-1.0 -4.0; -2.0 -5.0; -3.0 -6.0]), (:A,)),
             ([1.0 -4.0 7.0 -1.0; 2.0 -5.0 8.0 -2.0; 3.0 -6.0 9.0 -3.0],), 0),
+        "column_sum" => (owned(S.binned, :add_columns!, binned, (:total,)), ([3.0 1.0 5.0; 5.0 0.0 3.0],), 0),
+        "column_from_itself" => (owned(S.binned, :reflect_columns!, binned, (:total,)), ([6.0 2.0 10.0; 10.0 0.0 6.0],), 0),
+        # value + 2 slope = (1 + 2 rate) exp(rate x) = 4 exp(0.75)
+        "results_by_field" => (traced(:by_field!), (4 * exp(0.75),), 0),
+        "results_by_name" => (traced(:by_name!), (4 * exp(0.75),), 0),
+        # value + slope (1 - x) = (1 + rate (1 - x)) exp(rate x) = 1.75 exp(0.75)
+        "results_in_kernel" => (traced(:from_kernel!; state=S.touched), (1.75 * exp(0.75),), 0),
+        "results_in_equation" => (traced(:from_equation!; state=S.touched), (1.75 * exp(0.75),), 0),
+        "function_passed_on" => (traced(:passed_on!), (1.75 * exp(0.75),), 0),
+        # at x = 1 the tangent is read where it touches: exp(1.5)
+        "function_passed_on_twice" => (traced(:passed_on_twice!), (1.75 * exp(0.75) + exp(1.5),), 0),
+        # twice the tangent: 2 (1 + rate (1 - x)) exp(rate x) = 3.5 exp(0.75)
+        "function_handed_on" => (traced(:handed_on!), (3.5 * exp(0.75),), 0),
+        "function_handed_on_in_equation" => (traced(:from_kernel!; state=S.handed_on), (3.5 * exp(0.75),), 0),
         "same_value_twice" => (owned(S.swapped, :ends!, (; a=[1.0, 2.0], b=[3.0, 4.0]), (:total,)), ([4.0, 6.0],), 0),
         "old_values" => (owned(S.dependent, :old_total!, (; a=[1.0, 2.0], c=5.0, d=[3.0, 4.0]), (:a, :c, :total)), ([6.0, 8.0], 4.0, 14.0), 0),
         "written_field" => (owned(S.dependent, :set_total!, (; a=[1.0, 2.0], c=5.0, d=[3.0, 4.0]), (:a, :total)), ([6.0, 8.0], 10.0), 0),
@@ -882,6 +976,8 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     # One value per index: three values do not go to two entries.
     @test_throws DimensionMismatch run!(owned(S.placed, :place!, (; point=[1.0, 2.0, 3.0, 4.0], entries=[4, 2],
         values=[10.0, 20.0, 30.0], shift=[1.0, 0.5]), (:point,)))
+    @test_throws r"curve returns the record \(; value, slope\); give it a name of its own" traced(:in_expression!)
+    @test_throws r"tangent is given a function of `bindings`; give its other arguments by name" traced(:unnamed_argument!)
     @test P.tree(xs, q).value != P.tree(reverse(xs), q).value
     @test_throws r"bank kept must hold values" compile_state_transition(S.banked_points, :keep!, (; phase..., n=2);
         bindings, hints, outputs=(:q,))
