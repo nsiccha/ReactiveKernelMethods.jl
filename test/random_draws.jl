@@ -10,6 +10,8 @@ using ReactiveKernels: prepare, random_normals, random_uniforms, random_normal, 
 include(joinpath(@__DIR__, "..", "examples", "random_draws.jl"))
 using .RandomDraws: RandomDraws
 
+include("portable_c_host.jl")
+
 const HMC_OUTPUTS = (:position, :logdensity, :gradient, :accepted, :log_acceptance, :energy_error)
 const METROPOLIS_OUTPUTS = (:position, :logdensity, :accepted, :log_acceptance)
 
@@ -372,7 +374,6 @@ entry_arguments(s, updates) = (values = merge(s.inputs, updates); map(n -> value
     allocated(p, rng) = @allocated transition!(p; rng)
     allocated(prepared, random_stream(3))
     @test allocated(prepared, random_stream(3)) == 0
-    @test occursin("drawn", cpp_source(draws; name=:drawn))
 
     # HMC closed over a target written as equations: one kernel for the step with its draws.
     for step in (hamiltonian_monte_carlo(gaussian_target; HMC_OPTIONS..., rng=random_stream(0)),
@@ -382,6 +383,37 @@ entry_arguments(s, updates) = (values = merge(s.inputs, updates); map(n -> value
             want = transition!(native; rng=random_stream(key))
             got = kernel(entry_arguments(step, (; rng=random_stream(key)))...)
             @test all(n -> got[n] == want[n], (HMC_OUTPUTS..., :rng))
+        end
+    end
+end
+
+@testset "compiled C++ draws the same numbers" begin
+    draws, keys_ = sampled(D), (KEYS..., -831, typemax(Int64))
+    decl, body = String[], IOBuffer()
+    for (k, key) in enumerate(keys_)
+        want = sample_reference(key, D)
+        println(body, "static void case_$k(void) {\n  drawn_inputs in = {0};\n  drawn_outputs out = {0};")
+        assign!(body, decl, "in", NamedTuple{draws.program.inputs}(entry_arguments(draws, (; rng=random_stream(key)))))
+        buffers!(body, decl, "out.rk_result", want)
+        println(body, "  int status = drawn(&in, &out);\n  printf(\"case $k status %d\\n\", status);")
+        emit_print(body, "$k out", "out.rk_result", want)
+        println(body, "}")
+    end
+    host = host_program(decl, String(take!(body)), ["case_$k" for k in eachindex(keys_)])
+    lines = output_lines(compile_and_run(cpp_source(draws; name=:drawn), cpp_header(draws; name=:drawn), host))
+    for (k, key) in enumerate(keys_)
+        want = sample_reference(key, D)
+        @test lines[("case", "$k")] == "status 0"
+        # Uniform numbers, coins and indices have the same bits. The logarithm
+        # and the root of the other two are the C library's.
+        for n in (:uniform, :coin, :uniforms, :index)
+            @test parity(lines, k, "out.$n", want[n]; exact=true)
+        end
+        for n in (:exponential, :normal, :normals)
+            @test parity(lines, k, "out.$n", want[n])
+        end
+        for n in keys(want.rng)
+            @test parity(lines, k, "out.rng.$n", want.rng[n]; exact=true)
         end
     end
 end
