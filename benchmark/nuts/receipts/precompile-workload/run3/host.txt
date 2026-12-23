@@ -1,0 +1,29 @@
+host=ubuntu date=2026-12-23T11:15:23+00:00 kb_cpus=1 pin='taskset -c 6' commit=9b5b0bcd94f2a350c2582b94b746bb683cb8fb03 checkout_has_git=yes
+CPU(s):                                  8
+Model name:                              AMD EPYC-Milan Processor
+load_start=9.78 8.05 8.63 6/834 3282751
+off_build exit=0 wall=101.5 cpu=97.4 maxrss_mib=1717 load=9.20 8.37 8.69
+off_image bytes=66087400 file=yf98d_150tF_24f5d270149ef5ca.so
+on_build exit=0 wall=450.5 cpu=428.1 maxrss_mib=4564 load=7.61 8.21 8.56
+on_image bytes=209463984 file=yf98d_dEwOi_b415ce6ae68f5588.so
+off_again exit=0 wall=2.1 cpu=2.1 maxrss_mib=497 load=7.33 8.14 8.53
+on_again exit=0 wall=2.9 cpu=2.7 maxrss_mib=621 load=7.33 8.14 8.53
+IMAGE workload=false preference=unset checkout=true nuts_variates=nothing advance_examples=0 file=yf98d_150tF_24f5d270149ef5ca.ji
+GLOBALS 
+IMAGE workload=true preference=true checkout=true nuts_variates=nothing advance_examples=0 file=yf98d_dEwOi_b415ce6ae68f5588.ji
+GLOBALS 
+IMAGE workload=false preference=unset checkout=true nuts_variates=nothing advance_examples=0 file=yf98d_150tF_24f5d270149ef5ca.ji
+GLOBALS 
+IMAGE workload=true preference=true checkout=true nuts_variates=nothing advance_examples=0 file=yf98d_dEwOi_b415ce6ae68f5588.ji
+GLOBALS 
+load_after_loading=7.22 8.05 8.49
+invalidation_off exit=1 wall=5.9 cpu=5.9 maxrss_mib=667 load=7.04 8.00 8.47
+invalidation_on exit=1 wall=7.9 cpu=7.9 maxrss_mib=793 load=7.58 8.08 8.49
+on_nuts exit=0 wall=5.9 cpu=5.9 maxrss_mib=758 load=7.38 8.03 8.47
+on_segment exit=0 wall=18.3 cpu=18.0 maxrss_mib=843 load=6.45 7.78 8.38
+on_emit exit=0 wall=13.3 cpu=13.1 maxrss_mib=834 load=6.05 7.63 8.32
+on_emit_json_first exit=0 wall=50.9 cpu=50.6 maxrss_mib=886 load=4.64 7.01 8.07
+on_trace_jax_nuts_json exit=0 wall=22.2 cpu=22.1 maxrss_mib=848 load=5.05 6.94 8.03
+off_nuts exit=0 wall=17.7 cpu=17.7 maxrss_mib=688 load=5.03 6.81 7.96
+consumer_check exit=1 wall=85.1 cpu=84.7 maxrss_mib=1087 load=4.63 6.24 7.66
+load_end=4.63 6.24 7.66 5/787 3414267

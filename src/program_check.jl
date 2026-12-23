@@ -8,6 +8,15 @@
 # value set on the way out of a loop and read after a test of the same flag is
 # seen to be there. The scheduler relies on the same facts (`_PathCase` in
 # resolve_method.jl); the checker reaches them from the scheduled program alone.
+#
+# Where paths meet, those that agree on everything that can still be observed
+# are followed as one. A Boolean's fixed value can be observed while a branch
+# or a loop can test it before it is written again, and whether a quantity is
+# current while an instruction can ask that before a write or a computation
+# settles it. A pass over the program from its end finds both for every place
+# where paths meet (`_observed_before!`), before the paths are followed. In a
+# round of a sampler every condition is computed before it is tested, so most
+# of what the paths differ in is settled anew before anything asks for it.
 
 const _CheckProblem = NamedTuple{(:rule, :quantity, :at, :instruction, :message),
     Tuple{Symbol,Union{Nothing,Symbol},String,String,String}}
@@ -46,9 +55,36 @@ struct _CheckCase
     current::Set{Symbol}
     held::Set{Symbol}
     reserved::Set{Symbol}
+    # With `strict`: the pure fields whose current value on these paths is not
+    # known to be what their equation gives. An input, a value that an `update`,
+    # a `set` or a copy from another kind of quantity wrote, or a copy that left
+    # behind what the equation reads. Paths that differ in it are kept apart.
+    assigned::Set{Symbol}
 end
-Base.copy(c::_CheckCase) = _CheckCase(copy(c.known), copy(c.current), copy(c.held), copy(c.reserved))
-_case_key(c::_CheckCase) = (c.known, c.current)
+Base.copy(c::_CheckCase) = _CheckCase(copy(c.known), copy(c.current), copy(c.held), copy(c.reserved), copy(c.assigned))
+
+# What can still be observed of a path's facts from a place of the program: the
+# Booleans whose fixed value a branch or a loop can test before they are
+# written again (`flags`), and the quantities of which an instruction can ask
+# whether they are current before a write or a computation settles that
+# (`current`). No function changes one that it was given.
+struct _Observable
+    flags::Set{Symbol}
+    current::Set{Symbol}
+end
+_Observable() = _Observable(Set{Symbol}(), Set{Symbol}())
+Base.copy(o::_Observable) = _Observable(copy(o.flags), copy(o.current))
+_with(o::_Observable, more::_Observable) = _Observable(union(o.flags, more.flags), union(o.current, more.current))
+_without(o::_Observable, names) = _Observable(setdiff(o.flags, names), setdiff(o.current, names))
+_holds(o::_Observable, part::_Observable) = issubset(part.flags, o.flags) && issubset(part.current, o.current)
+
+# What keeps two paths apart at a place: of the fixed Booleans and the current
+# quantities only those that can be observed from there, and all of `assigned`.
+# With `nothing`, every fact, which is the rule before 0.1.94 (`all_facts` of
+# `_program_check`). The key shares nothing with the case.
+_case_key(c::_CheckCase, ::Nothing) = (copy(c.known), copy(c.current), copy(c.assigned))
+_case_key(c::_CheckCase, seen::_Observable) = (Dict{Symbol,Bool}(p for p in c.known if first(p) in seen.flags),
+    intersect(c.current, seen.current), copy(c.assigned))
 
 struct _Check
     graph::MethodGraph
@@ -62,6 +98,12 @@ struct _Check
     dependents::Dict{Symbol,Vector{Symbol}}
     limit::Int
     strict::Bool
+    repeatable::Set{Symbol}          # with `strict`: the fields with a pure equation
+    notes::Vector{_CheckProblem}     # what the strict check lets pass and an author may want to know
+    # What can be observed once a branch or a loop is done, and at the head of
+    # a loop, by the place of the step. Empty with `all_facts`.
+    after::Dict{String,_Observable}
+    heads::Dict{String,_Observable}
 end
 
 Base.@nospecializeinfer function _problem!(check, rule, quantity, at, @nospecialize(step), message)
@@ -76,6 +118,15 @@ Base.@nospecializeinfer function _problem!(check, rule, quantity, at, @nospecial
         string(_step_kind(step))
     end
     push!(check.problems, (; rule, quantity, at, instruction=String(instruction), message))
+    nothing
+end
+# The same record for what is no fault: see `program_notes`.
+Base.@nospecializeinfer function _note!(check, rule, quantity, at, @nospecialize(step), message)
+    key = (rule, quantity, at)
+    key in check.reported && return
+    push!(check.reported, key)
+    instruction = first(split(_step_label(check.graph, check.names, step), "  #"))
+    push!(check.notes, (; rule, quantity, at, instruction=String(instruction), message))
     nothing
 end
 
@@ -117,18 +168,54 @@ function _stale_after(check, name)
     end
 end
 
-# The rule of `assign!`: what depends on a written quantity is stale, and the
-# written quantities are current.
-function _write!(check, c::_CheckCase, names)
-    for name in names, dependent in _stale_after(check, name)
-        delete!(c.current, dependent)
-        delete!(c.known, dependent)
+# Every quantity whose facts a write to `names` replaces: the written ones, and
+# what depends on them, which is stale after it.
+function _written(check, names)
+    replaced = Symbol[]
+    for name in names
+        push!(replaced, name)
+        append!(replaced, _stale_after(check, name))
     end
+    replaced
+end
+
+# The quantities whose facts a step that is no branch or loop replaces on every
+# path: whether one of them is current after the step, and what value a path
+# fixes for it, does not depend on what the path held of it before. The walk
+# forward forgets them (`_forget!`), and the pass over what can still be
+# observed drops them (`_observed_before!`), both by this one rule. If the two
+# had a rule each and differed in a program with a fault, two paths could be
+# followed as one by a fact that the walk still reads, and a report be lost.
+Base.@nospecializeinfer function _replaced(check, @nospecialize(step))
+    kind = _step_kind(step)
+    # Computing from the equation makes no other quantity stale (`read!`).
+    kind === :compute && return _step_call(check.graph, step).outputs
+    kind === :call && return _written(check, _step_call(check.graph, step).outputs)
+    kind === :copy && return _written(check, _step_copy(step).destinations)
+    kind === :set && return _written(check, (_step_set(step).destination,))
+    # Emitted code assigns an empty value, and what depends on the quantity
+    # stays as it was.
+    kind === :reserve && return (_step_reserve(step).destination,)
+    throw(ArgumentError("the checker has no rule for a step of kind $kind"))
+end
+function _forget!(c::_CheckCase, replaced)
+    for name in replaced
+        delete!(c.current, name)
+        delete!(c.known, name)
+        delete!(c.assigned, name)
+    end
+    c
+end
+
+# The rule of `assign!`: what depends on a written quantity is stale, and the
+# written quantities are current. `replaced` is `_written(check, names)`.
+function _write!(check, c::_CheckCase, names, replaced)
+    _forget!(c, replaced)
     for name in names
         push!(c.current, name)
         push!(c.held, name)
         delete!(c.reserved, name)
-        delete!(c.known, name)
+        name in check.repeatable && push!(c.assigned, name)
     end
     c
 end
@@ -145,33 +232,65 @@ Base.@nospecializeinfer function _read!(check, c::_CheckCase, name, at, @nospeci
     false
 end
 
+_within_limit(check, cases, at) = length(cases) > check.limit && throw(ArgumentError(
+    "check_program stopped at $at: more than $(check.limit) combinations of flags and current values reach it"))
+
+# The cases once the branch or loop at `at` is done, one for the paths that
+# nothing after it can tell apart.
 function _distinct!(check, cases, at)
-    unique!(_case_key, cases)
-    length(cases) > check.limit && throw(ArgumentError(
-        "check_program stopped at $at: more than $(check.limit) combinations of flags and current values reach it"))
+    seen = get(check.after, at, nothing)
+    unique!(c -> _case_key(c, seen), cases)
+    _within_limit(check, cases, at)
     cases
 end
 
 # Every case that reaches the head of a loop: those that enter it, and what one
 # trip makes of each, until a trip brings nothing new.
 function _loop_cases(trip, check, entry, at)
-    reached = _distinct!(check, map(copy, entry), at)
-    seen = Set{Any}(_case_key(copy(c)) for c in reached)
+    seen = get(check.heads, at, nothing)
+    reached = unique!(c -> _case_key(c, seen), map(copy, entry))
+    _within_limit(check, reached, at)
+    keys = Set{Any}(_case_key(c, seen) for c in reached)
     fresh = reached
     while !isempty(fresh)
         after = trip(map(copy, fresh))
         fresh = _CheckCase[]
         for c in after
-            key = _case_key(copy(c))
-            key in seen && continue
-            push!(seen, key)
+            key = _case_key(c, seen)
+            key in keys && continue
+            push!(keys, key)
             push!(fresh, c)
         end
         append!(reached, map(copy, fresh))
-        length(reached) > check.limit && throw(ArgumentError(
-            "check_program stopped at $at: more than $(check.limit) combinations of flags and current values reach it"))
+        _within_limit(check, reached, at)
     end
     reached
+end
+
+# The one computation of a current quantity that the strict check lets pass.
+# Where a pure field is current on some paths only after a branch or a loop,
+# the scheduler computes it again at the read in place of a copy of all that
+# follows (`_schedule_block` in resolve_method.jl). Three conditions make that
+# harmless, and the checker sees each in the program alone: on every path that
+# arrives with the field current, the field holds what its equation gives, so
+# the computation replaces no assigned value; a path arrives without it, so
+# the instruction is needed; and the instruction stands in no loop, so the
+# program runs it once at most.
+_may_compute_again(check, cases, name, at) =
+    name in check.repeatable && !_in_loop(at) && any(c -> name ∉ c.current, cases) && !any(c -> name in c.assigned, cases)
+_in_loop(at) = occursin(".body[", at) || occursin(".test[", at)
+
+# Whether the copy `moved` hands destination `k` a value that is what the
+# equation of that destination gives, on the paths of `c`: the source is a
+# field with the same pure equation that holds such a value itself, and the
+# copy leaves nothing behind of what the equation reads (`_uncopied_inputs`:
+# the rule the scheduler computes a field again by, read here from the copy
+# of the scheduled program).
+function _copies_equation_value(check, c, moved, k)
+    d, from = moved.destinations[k], moved.sources[k]
+    d in check.repeatable && from in check.repeatable && from ∉ c.assigned || return false
+    left = _uncopied_inputs(check.graph, moved, d, from)
+    !isnothing(left) && isempty(left)
 end
 
 # The arguments and results a kernel takes, or `nothing` when it does not say.
@@ -295,6 +414,16 @@ end
 
 # --- what is current on each path ---------------------------------------------------
 
+# The walk over the program, path by path. Each fact of a path that it reads
+# (whether a quantity is current, and the value that a path fixes for a
+# Boolean) has its line in `_observed_before!`, the same walk taken from the
+# end, which settles by which facts paths are kept apart. What a step
+# replaces is one rule for both (`_replaced`); the reads stand twice. A read
+# that is added here needs its line there. Without it, paths that differ in
+# that fact alone are followed as one, and a fault on one of them is lost
+# without a sign. `problems` in `test/program_check.jl` guards that: it
+# compares every list of reports with the one that `all_facts=true` gives. So
+# a new read needs a program there in which two paths differ in what it reads.
 Base.@nospecializeinfer function _flow!(check, cases::Vector{_CheckCase}, @nospecialize(step), at)
     graph = check.graph
     kind = _step_kind(step)
@@ -306,6 +435,8 @@ Base.@nospecializeinfer function _flow!(check, cases::Vector{_CheckCase}, @nospe
     elseif kind === :compute || kind === :call
         call = _step_call(graph, step)
         literal = _literal_bools(call.kernel, length(call.outputs))
+        again = kind === :compute && check.strict && _may_compute_again(check, cases, only(call.outputs), at)
+        replaced = _replaced(check, step)
         for c in cases
             foreach(n -> _read!(check, c, n, at, step, :read_unavailable, "reads"), call.inputs)
             if kind === :compute
@@ -313,14 +444,19 @@ Base.@nospecializeinfer function _flow!(check, cases::Vector{_CheckCase}, @nospe
                 name = only(call.outputs)
                 # `read!` computes only what is not current. Computing it again
                 # replaces a value that was assigned, or runs the kernel for nothing.
-                check.strict && name in c.current && _problem!(check, :computes_current, name, at, step,
+                check.strict && name in c.current && !again && _problem!(check, :computes_current, name, at, step,
                     "computes `$(_said(check, name))` from its equation on a path where it is already current: an assigned value would be replaced, and otherwise the kernel runs for nothing")
+                again && name in c.current && _note!(check, :computed_again, name, at, step,
+                    "computes `$(_said(check, name))` from its equation although some paths arrive with it current: " *
+                    "`resolve_method` does that on purpose, in place of a copy of all that follows a branch. The " *
+                    "program runs this instruction once at most. Read `$(_said(check, name))` before the branch " *
+                    "that leaves it current on some paths only if one evaluation more is too many")
+                _forget!(c, replaced)
                 push!(c.current, name)
                 push!(c.held, name)
                 delete!(c.reserved, name)
-                delete!(c.known, name)
             else
-                _write!(check, c, call.outputs)
+                _write!(check, c, call.outputs, replaced)
             end
             for (name, value) in zip(call.outputs, literal)
                 isnothing(value) || _know!(check, c, name, value)
@@ -329,6 +465,7 @@ Base.@nospecializeinfer function _flow!(check, cases::Vector{_CheckCase}, @nospe
         return cases
     elseif kind === :copy
         moved = _step_copy(step)
+        replaced = _replaced(check, step)
         for c in cases
             values = Union{Nothing,Bool}[get(c.known, n, nothing) for n in moved.sources]
             current = Bool[n in c.current for n in moved.sources]
@@ -342,31 +479,34 @@ Base.@nospecializeinfer function _flow!(check, cases::Vector{_CheckCase}, @nospe
                 _read!(check, c, source, at, step, :read_unavailable, "copies")
                 current[k] = true
             end
-            _write!(check, c, moved.destinations)
+            faithful = Bool[_copies_equation_value(check, c, moved, k) for k in eachindex(moved.destinations)]
+            _write!(check, c, moved.destinations, replaced)
             for (k, destination) in enumerate(moved.destinations)
                 current[k] || delete!(c.current, destination)
+                (faithful[k] || !current[k]) && delete!(c.assigned, destination)
                 isnothing(values[k]) || _know!(check, c, destination, values[k])
             end
         end
         return cases
     elseif kind === :set
         set = _step_set(step)
+        replaced = _replaced(check, step)
         for c in cases
-            _write!(check, c, (set.destination,))
+            _write!(check, c, (set.destination,), replaced)
             set.value isa Bool && _know!(check, c, set.destination, set.value)
         end
         return cases
     elseif kind === :reserve
         reserve = _step_reserve(step)
+        replaced = _replaced(check, step)
         for c in cases
             isnothing(reserve.like) ||
                 _read!(check, c, reserve.like, at, step, :like_unavailable, "takes its layout from")
             reserve.destination in c.current && _problem!(check, :reserve_overwrites, reserve.destination, at, step,
                 "reserves `$(_said(check, reserve.destination))`, which holds a current value on a path to this instruction; emitted code would replace it with an empty one")
             # Emitted code assigns an empty value here, so no value is left.
-            delete!(c.current, reserve.destination)
+            _forget!(c, replaced)
             delete!(c.held, reserve.destination)
-            delete!(c.known, reserve.destination)
             push!(c.reserved, reserve.destination)
         end
         return cases
@@ -418,7 +558,8 @@ Base.@nospecializeinfer function _flow!(check, cases::Vector{_CheckCase}, @nospe
     elseif kind === :repeat || kind === :peel_repeat
         index = _step_index(step)
         foreach(c -> _read!(check, c, guard, at, step, :count_unavailable, "counts with"), cases)
-        count!(group) = (isnothing(index) || foreach(c -> _write!(check, c, (index,)), group); group)
+        counted = isnothing(index) ? Symbol[] : _written(check, (index,))
+        count!(group) = (isnothing(index) || foreach(c -> _write!(check, c, (index,), counted), group); group)
         if kind === :repeat
             # Any number of trips, none included.
             return _loop_cases(check, cases, at) do fresh
@@ -436,13 +577,123 @@ Base.@nospecializeinfer function _flow!(check, cases::Vector{_CheckCase}, @nospe
     throw(ArgumentError("the checker has no rule for a step of kind $kind"))
 end
 
-function _program_problems(program; readonly=(), limit::Integer=4096, strict::Bool=false)
+# --- what can still be observed at each place ---------------------------------------
+
+# What can be observed before `step`, given what can be observed once it is
+# done. It is the walk of `_flow!` taken from the end: each step drops what it
+# replaces (`_replaced`) and adds what `_flow!` reads there. For every branch
+# and loop inside `step` it notes what `_distinct!` and `_loop_cases` keep
+# paths apart by, under the place that `_flow!` names the step with. A loop is
+# taken until its head holds what a further trip would add; the last pass over
+# its body is the one with that head, so what stays noted for the places inside
+# belongs to it.
+# The reads stand here a second time. Every line below that adds to `seen`
+# answers a read of `_flow!` at the same kind of step, and a read that `_flow!`
+# gains needs its line here (see there for the test that guards it). A fact
+# that is missing here costs a report, where a name that the scheduler misses
+# costs a copy. Nothing later makes up for it: emitted code has no notion of a
+# current value and reads what stands under the name.
+Base.@nospecializeinfer function _observed_before!(check, @nospecialize(step), at, after::_Observable)
+    graph = check.graph
+    kind = _step_kind(step)
+    if kind === :sequence
+        steps = _step_steps(step)
+        seen = after
+        for i in reverse(eachindex(steps))
+            seen = _observed_before!(check, steps[i], string(at, "[", i, "]"), seen)
+        end
+        return seen
+    elseif kind === :compute || kind === :call
+        call = _step_call(graph, step)
+        seen = _without(after, _replaced(check, step))
+        union!(seen.current, call.inputs)
+        # The strict check asks whether the computed quantity was current.
+        kind === :compute && check.strict && union!(seen.current, call.outputs)
+        return seen
+    elseif kind === :copy
+        moved = _step_copy(step)
+        seen = _without(after, _replaced(check, step))
+        # A destination takes the value that the path fixes for its source,
+        # and is as current as its source was.
+        for (destination, source) in zip(moved.destinations, moved.sources)
+            destination in after.flags && push!(seen.flags, source)
+        end
+        union!(seen.current, moved.sources)
+        return seen
+    elseif kind === :set
+        return _without(after, _replaced(check, step))
+    elseif kind === :reserve
+        reserve = _step_reserve(step)
+        seen = _without(after, _replaced(check, step))
+        # It is a fault to reserve a quantity that is current.
+        push!(seen.current, reserve.destination)
+        isnothing(reserve.like) || push!(seen.current, reserve.like)
+        return seen
+    end
+    guard, regions = _step_guard(step), _step_regions(step)
+    inside(name, seen) = _observed_before!(check, _region(regions, name), _region_at(at, name), seen)
+    if kind === :if
+        check.after[at] = after
+        seen = _with(inside(:if_true, after), inside(:if_false, after))
+        push!(seen.flags, guard)
+        push!(seen.current, guard)
+        # A cache flag that is true asks whether the quantity it guards is current.
+        guarded = get(check.flags, guard, nothing)
+        isnothing(guarded) || push!(seen.current, guarded)
+        return seen
+    elseif kind === :while
+        check.after[at] = after
+        head = _Observable()
+        while true
+            # After the test a path leaves the loop, or runs the body and is at the head again.
+            tested = _with(after, inside(:while_body, head))
+            push!(tested.flags, guard)
+            push!(tested.current, guard)
+            seen = inside(:while_test, tested)
+            _holds(head, seen) && break
+            head = _with(head, seen)
+        end
+        check.heads[at] = head
+        return head
+    elseif kind === :repeat || kind === :peel_repeat
+        index = _step_index(step)
+        counted = isnothing(index) ? Symbol[] : _written(check, (index,))
+        # Each trip writes the index before its body.
+        trip(name, seen) = _without(inside(name, seen), counted)
+        # From the head of the loop a path makes a trip more, or is done with the trips.
+        done = kind === :repeat ? after : inside(:finish, after)
+        head = done
+        while true
+            seen = trip(kind === :repeat ? :repeat : :body, head)
+            _holds(head, seen) && break
+            head = _with(head, seen)
+        end
+        check.heads[at] = head
+        seen = if kind === :repeat
+            copy(head)
+        else
+            check.after[at] = after
+            _with(inside(:empty, after), trip(:first, head))
+        end
+        push!(seen.current, guard)
+        return seen
+    end
+    throw(ArgumentError("the checker has no rule for a step of kind $kind"))
+end
+
+_program_problems(program; readonly=(), limit::Integer=4096, strict::Bool=false, all_facts::Bool=false) =
+    _program_check(program; readonly, limit, strict, all_facts).problems
+# With `all_facts` the paths are kept apart by every Boolean they fix and every
+# quantity that is current, whether or not anything can still observe it: the
+# rule before 0.1.94, which the tests compare the reports with.
+function _program_check(program; readonly=(), limit::Integer=4096, strict::Bool=false, all_facts::Bool=false)
     graph = _program_graph(program)
     flags = Dict{Symbol,Symbol}(_program_flags(program))
     body = _program_body(program)
     check = _Check(graph, _program_names(program), flags, Dict{Symbol,Symbol}(guarded => flag for (flag, guarded) in flags),
         Set{Symbol}(readonly), _tested_names(body), _CheckProblem[],
-        Set{Tuple{Symbol,Union{Nothing,Symbol},String}}(), Dict{Symbol,Vector{Symbol}}(), Int(limit), strict)
+        Set{Tuple{Symbol,Union{Nothing,Symbol},String}}(), Dict{Symbol,Vector{Symbol}}(), Int(limit), strict, Set{Symbol}(),
+        _CheckProblem[], Dict{String,_Observable}(), Dict{String,_Observable}())
     inputs, outputs = _program_inputs(program), _program_outputs(program)
     for (names, role) in ((inputs, "input"), (outputs, "output"), (collect(check.readonly), "read-only input"))
         for name in names
@@ -460,15 +711,39 @@ function _program_problems(program; readonly=(), limit::Integer=4096, strict::Bo
     _check_names!(check, body, "program")
     # A name the graph does not have has no dependents to follow, and a step of
     # the wrong shape has no reads and writes to follow.
-    any(p -> p.rule in (:unknown_quantity, :malformed), check.problems) && return check.problems
-    entry = _CheckCase(Dict{Symbol,Bool}(), Set{Symbol}(inputs), Set{Symbol}(inputs), Set{Symbol}())
+    any(p -> p.rule in (:unknown_quantity, :malformed), check.problems) && return check
+    if strict
+        for name in _graph_names(graph)
+            equation = _graph_equation(graph, name)
+            !isnothing(equation) && equation.kernel isa PureKernel && push!(check.repeatable, name)
+        end
+    end
+    # At the end, each output is asked for.
+    all_facts || _observed_before!(check, body, "program", _Observable(Set{Symbol}(), Set{Symbol}(outputs)))
+    # An input holds the value it was given.
+    entry = _CheckCase(Dict{Symbol,Bool}(), Set{Symbol}(inputs), Set{Symbol}(inputs), Set{Symbol}(),
+        Set{Symbol}(name for name in inputs if name in check.repeatable))
     for c in _flow!(check, _CheckCase[entry], body, "program"), name in outputs
         name in c.current && continue
         state = name in c.held ? "it is stale there" : name in c.reserved ? "it has only a reserved layout there" : "it has no value there"
         _problem!(check, :output_unavailable, name, "the end of the program", nothing,
             "the output `$(_said(check, name))` is not available on every path through the program: on one, $state")
     end
-    check.problems
+    check
+end
+
+# The fields among `repeated`, which the scheduler computes again on purpose,
+# whose computation the strict check reports: every path arrives with the field
+# current, or the instruction stands in a loop. Nothing if the check stops at
+# its limit of path groups.
+function _unneeded_repeats(program, repeated)
+    problems = try
+        _program_problems(program; strict=true)
+    catch err
+        err isa ArgumentError || rethrow()
+        return Symbol[]
+    end
+    unique!(Symbol[p.quantity for p in problems if p.rule === :computes_current && p.quantity in repeated])
 end
 
 """
@@ -502,15 +777,48 @@ a branch that such a value decides is taken one way only.
 
 With `strict=true` it is also a fault to compute a quantity from its equation
 on a path where it is current: that replaces a value that was assigned to it,
-or runs the kernel for nothing. Do not use it for a method that assigns a
-quantity to itself (`Assign(:x, :x)`): the scheduler leaves that copy out and
-keeps its effect, so the program does not say why what depends on `x` is
-computed again.
+or runs the kernel for nothing. One such computation is no fault, because
+[`resolve_method`](@ref) makes it on purpose in place of a copy of all that
+follows a branch: that of a pure field, in no loop, where some path arrives
+without the field, if on every path that arrives with it the field holds what
+its equation gives (its value there comes from a `compute`, or from a `copy`
+out of a field with the same equation that holds such a value and that also
+copies what the equation reads; not from an input, an `update` or a `set`).
+The program runs such an instruction once at most, and
+[`program_notes`](@ref) lists each with its place. Inside a loop, of a black
+box, or where every path arrives with the quantity, the computation is
+reported.
 
-`limit` bounds how many groups of paths, which differ in such a value or in
-what is current, the checker follows at one instruction. Past it the check
-stops with an `ArgumentError` that names the instruction; it never passes a
-program it has not followed to the end.
+`resolve_method` makes a program that `strict` reports in three ways, and
+[`program_notes`](@ref) lists each such instruction as `:reported_by_strict`.
+Two are rules kept from 0.1.91, which compute a pure field again inside a
+loop. After a loop on a Boolean that may make no round, a field that only a
+round computes is computed at the next read, also where a round ran; inside
+another loop that instruction runs in every outer round, and `strict` reports
+it (the NUTS example has two). And a method with a loop that no copy sets
+apart is scheduled with copies alone, where a pure field is computed at every
+read that finds it current on some paths only (the Riemannian example has
+twelve, ten of them in loops). The third is rare: the scheduler takes back a
+computation it made on purpose and that `strict` reports, and the schedule
+without it is refused; it then returns the program it has, with one
+evaluation that no path needs, in place of a refusal.
+
+`strict` also reports a computation that is needed, where the method makes a
+quantity stale and the program has no instruction that says so. There are two
+such cases, and `strict` is not for a method with either. A method that
+assigns a quantity to itself (`Assign(:x, :x)`): the scheduler leaves that
+copy out and keeps its effect on what depends on `x`. And a copy of fields
+that reaches a field whose source is not current: the scheduler leaves that
+field out of the copy, and its destination is stale as in the method.
+
+Where paths meet after a branch or at the head of a loop, the checker follows
+as one those that differ only in what nothing can observe any more: a fixed
+value of a Boolean that is written again before a branch or a loop tests it,
+and whether a quantity is current where a write or a computation settles that
+before an instruction asks. `limit` bounds how many groups of paths, which
+differ in more than that, the checker follows at one instruction. Past it the
+check stops with an `ArgumentError` that names the instruction; it never passes
+a program it has not followed to the end.
 """
 function check_program(program::ResolvedMethod; readonly=(), strict::Bool=false, limit::Integer=4096)
     problems = _program_problems(program; readonly, strict, limit)
@@ -521,3 +829,66 @@ function check_program(transition::SamplerTransition; readonly=(), strict::Bool=
     check_program(getfield(transition, :program); readonly, strict, limit)
     transition
 end
+
+"""
+    program_notes(program::ResolvedMethod; method=nothing, factor=4, limit=4096) -> Vector
+    program_notes(transition::SamplerTransition; factor=4, limit=4096) -> Vector
+
+What a scheduled program does that is no fault and that its author may want
+to know. Each note is `(; rule, quantity, at, instruction, message)`, as the
+problems of a [`ProgramCheckError`](@ref). No kernel runs.
+
+- `:computed_again`: the program computes a pure field from its equation at a
+  place that some paths reach with the field current. [`resolve_method`](@ref)
+  does that on purpose, after a branch that leaves the field current on some
+  paths only, where a later branch reads it in one arm: the other way is a
+  copy of all that follows the first branch into both of its arms. The program
+  runs each such instruction once at most, so a field is evaluated once more
+  at most for each note that names it: for each later branch that reads it in
+  one arm. For a field that is costly to evaluate, such as a factorisation,
+  read it before the first of these branches; every path then has it, and
+  nothing is computed again.
+- `:reported_by_strict`: a computation that [`check_program`](@ref) with
+  `strict=true` reports, with the message of that report. The values of the
+  program are right all the same. The docstring of `check_program` names the
+  ways in which `resolve_method` makes such an instruction.
+- `:larger_than_method`, only with `method`, the [`MethodSpec`](@ref) the
+  program was scheduled from: the program has more than `factor` times the
+  instructions of its method. Then some read could be answered only by a copy
+  of what follows a branch or a loop, and a row of such branches multiplies
+  the copies. Inside a loop that happens for a field with an equation that
+  reads what several branches of one round write, or that only some rounds
+  read; a stored field that a statement updates needs no copy. A transition
+  passes its own method. A method without an instruction gets no such note.
+- `:not_followed`: the strict check could not follow the program to the end,
+  because it reached `limit` or met a kernel or a step it does not know. The
+  message is the check's. `resolve_method` keeps such a program as it
+  scheduled it, so the other notes are missing and a computation made on
+  purpose is unchecked.
+
+`:computed_again` are the computations that `check_program` with `strict=true`
+lets pass.
+"""
+function program_notes(program::ResolvedMethod; method::Union{Nothing,MethodSpec}=nothing, factor::Real=4,
+        limit::Integer=4096)
+    isnothing(method) || method.graph === program.graph || throw(ArgumentError(
+        "`method` is not the method this program was scheduled from: it has another graph"))
+    notes = try
+        check = _program_check(program; strict=true, limit)
+        _CheckProblem[check.notes; [(; p..., rule=:reported_by_strict) for p in check.problems if p.rule === :computes_current]]
+    catch err
+        err isa ArgumentError || rethrow()
+        _CheckProblem[(; rule=:not_followed, quantity=nothing, at="program", instruction="",
+            message="the strict check could not follow this program to the end, so `resolve_method` kept it as " *
+                "scheduled and a computation made on purpose is unchecked: " * sprint(showerror, err))]
+    end
+    if !isnothing(method)
+        large, small = _program_size(program).instructions, _method_size(method.body)
+        small > 0 && large > factor * small && push!(notes, (; rule=:larger_than_method, quantity=nothing, at="program",
+            instruction="", message="the scheduled program has $large instructions, more than $factor times the $small " *
+                "of its method: a read could be answered only by copies of what follows a branch or a loop"))
+    end
+    notes
+end
+program_notes(transition::SamplerTransition; kwargs...) =
+    program_notes(getfield(transition, :program); method=getfield(transition, :method), kwargs...)

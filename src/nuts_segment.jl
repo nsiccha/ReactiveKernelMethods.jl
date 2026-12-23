@@ -457,6 +457,9 @@ end
 # or halving from `initial_step_size` until the log acceptance ratio crosses
 # `log_threshold`, at most `max_iterations` trials after the first. The step
 # size where it crosses starts the step-size rule; the position is unchanged.
+# A trial that ends where the log density is +Inf fails, as one that ends at
+# NaN does: DynamicHMC reads every log density that is not finite as -Inf
+# (`evaluate_ℓ`).
 @kernel _step_size_search(point, left, normals, inverse_mass, settings, initial_step_size,
         log_threshold, max_iterations) = begin
     searching = !crossed & (search_iterations < max_iterations)
@@ -464,6 +467,8 @@ end
         copy!!(point, left)
         leapfrog!(point; step_size=trial)
         acceptance_ratio = hamiltonian_difference(search_energy, energy)
+        acceptance_ratio = ifelse(point.logdensity == oftype(point.logdensity, Inf),
+            oftype(acceptance_ratio, -Inf), acceptance_ratio)
     end
     search!() = begin
         point.momentum = metric_momentum(inverse_mass, normals)

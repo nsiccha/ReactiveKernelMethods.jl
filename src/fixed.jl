@@ -42,28 +42,13 @@ end
     active = judged[3]
     return result, admitted, active
 end
-# Summary row per chain for the quorum: phase, step size, divergent fraction of
-# the retained draws, log mass, its standard error, whether the chain keeps draws.
-@traceable function _summarize(phase, step_size, divergences, count, estimate)
-    T = eltype(estimate)
-    keeps = zero(T)
-    if phase == 4
-        keeps = one(T)
-    end
-    if phase == 3
-        if count > 0
-            keeps = one(T)
-        end
-    end
-    fraction = zero(T)
-    if count > 0
-        fraction = convert(T, divergences) / convert(T, count)
-    end
-    [convert(T, phase), convert(T, step_size), fraction, estimate[1], estimate[2], keeps]
-end
+# Summary row per chain for the quorum, with the columns of the warm-up's
+# (`_chain_summary_value`). This method scores no chain and has no windows to
+# stop one in: log mass, error, ceiling and window step sizes are NaN.
 @kernel _fixed_summary(phase, step_size, divergences, count, model_position) = begin
-    estimate = fill(convert(eltype(model_position), NaN), 2)
-    summary = _summarize(phase, step_size, divergences, count, estimate)
+    missing_value = convert(eltype(model_position), NaN)
+    estimate = fill(missing_value, 3)
+    summary = _chain_summary_value(phase, step_size, divergences, count, estimate, missing_value, missing_value)
 end
 
 @kernel _freeze_dense(averages, metrics, draws, positions, densities, gradients) = begin
@@ -144,11 +129,9 @@ end
                 adapt!()
             else
                 sampling_depths = count_depth(sampling_depths, depth)
-                (draws, log_densities, trace_prefix, trace_divergent, trace_count, draw_index,
-                    sampling_divergences, sample_moments, density_sum) =
-                    record_sample(draws, log_densities, trace_prefix, trace_divergent, trace_count,
-                        draw_index, n_draws, sampling_divergences, sample_moments, density_sum,
-                        position, logdensity, zero_jacobian, diverged)
+                (draws, log_densities, trace_divergent, trace_count, draw_index, sampling_divergences) =
+                    record_sample(draws, log_densities, trace_divergent, trace_count, draw_index,
+                        n_draws, sampling_divergences, position, logdensity, zero_jacobian, diverged)
                 if draw_index >= n_draws
                     phase = 4
                 end
@@ -226,7 +209,7 @@ function fixed_dense_method(; value_and_gradient, prototype, randomness=warmuphm
     z = zero(T)
     hints = (; momentum=zeros(T,d), logdensity=z, gradient=zeros(T,d), velocity=zeros(T,d),
         drift_velocity=zeros(T,d), v_a=zeros(T,d),
-        noise=zeros(T,d), momentum0=zeros(T,d), _whmc_key_hints(prototype.key)..., summary=zeros(T,6),
+        noise=zeros(T,d), momentum0=zeros(T,d), _whmc_key_hints(prototype.key)..., summary=zeros(T,9),
         forward=false, signed_step=z)
     ctx = MethodSource(; inputs=prototype, hints)
     # An input that an extension adds is a field of the prototype, which `inputs`

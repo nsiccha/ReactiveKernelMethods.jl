@@ -911,7 +911,7 @@ function kernel_method(ctx, pieces::_KernelPieces, entries::Tuple;
     # What a builder bound in place of a part of the method learns what belongs to the method.
     _note_bound!(bindings, pieces.states)
     bodies, _ = _kernel_bodies(ctx, pieces.states, entries, bindings, constants, groups; phases, pieces)
-    graph = method_graph(ctx)
+    graph = method_graph(ctx, bodies...)
     NamedTuple{entries}(Tuple(MethodSpec[MethodSpec(graph,body) for body in bodies]))
 end
 kernel_method(ctx, pieces::_KernelPieces, name::Symbol; kwargs...) =

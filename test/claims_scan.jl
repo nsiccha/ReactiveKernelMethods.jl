@@ -73,14 +73,8 @@ end
 _import_name(x) = x isa Expr && x.head === :as ? _import_name(x.args[1]) :
     x isa Expr && x.head === :. ? x.args : nothing
 
-"""
-    module_names(tree, mod::Symbol) -> Vector{Symbol}
-
-One entry per place `tree` names a binding of module `mod`: `mod.name`,
-`alias.name` for an `alias = mod` or `import mod as alias` in the same file,
-and each name of `using mod: ...` or `import mod: ...`.
-"""
-function module_names(tree, mod::Symbol)
+"`mod` and the names `tree` gives it: `alias = mod` and `import mod as alias`."
+function module_aliases(tree, mod::Symbol)
     aliases = Set([mod])
     walk_expr(tree) do x
         x isa Expr || return
@@ -92,6 +86,18 @@ function module_names(tree, mod::Symbol)
             end
         end
     end
+    aliases
+end
+
+"""
+    module_names(tree, mod::Symbol) -> Vector{Symbol}
+
+One entry per place `tree` names a binding of module `mod`: `mod.name`,
+`alias.name` for an `alias = mod` or `import mod as alias` in the same file,
+and each name of `using mod: ...` or `import mod: ...`.
+"""
+function module_names(tree, mod::Symbol)
+    aliases = module_aliases(tree, mod)
     found = Symbol[]
     walk_expr(tree) do x
         x isa Expr || return
@@ -111,6 +117,132 @@ function module_names(tree, mod::Symbol)
     found
 end
 
+# `module.name` with `module` one of `modules`: the name, else `nothing`.
+_member(x, modules) = x isa Expr && x.head === :. && length(x.args) == 2 && x.args[1] in modules &&
+    x.args[2] isa QuoteNode && x.args[2].value isa Symbol ? x.args[2].value : nothing
+
+# `alias = module.sub`: the pair `alias => sub`, else `nothing`.
+_member_alias(x, modules) = x isa Expr && x.head === :(=) && length(x.args) == 2 && x.args[1] isa Symbol &&
+    !isnothing(_member(x.args[2], modules)) ? x.args[1] => _member(x.args[2], modules) : nothing
+
+"""
+    submodule_names(trees, mod::Symbol) -> Vector{Pair{Symbol,Symbol}}
+
+One `sub => name` per place the sources `trees` name a binding of `mod.sub`:
+`mod.sub.name`, `alias.name` for an alias of `mod.sub`, and each name of
+`using mod.sub: ...` or `import mod.sub: ...`. An alias is made by
+`alias = mod.sub` or by an import that binds the submodule: `import mod: sub`,
+`import mod: sub as alias`, `import mod.sub`, `import mod.sub as alias`, and
+the same with `using`. One made with `const` or by an import holds in every
+tree, because a package's files share one module. A local `alias = mod.sub`
+holds in its own tree. `sub` is whatever is taken from `mod`, a module or
+not: the caller keeps the ones that are modules.
+"""
+function submodule_names(trees, mod::Symbol)
+    modules = [module_aliases(tree, mod) for tree in trees]
+    shared = Dict{Symbol,Symbol}()
+    own = [Dict{Symbol,Symbol}() for _ in trees]
+    for (tree, mods, mine) in zip(trees, modules, own)
+        walk_expr(tree) do x
+            x isa Expr || return
+            if x.head === :const && length(x.args) == 1 && !isnothing(_member_alias(x.args[1], mods))
+                push!(shared, _member_alias(x.args[1], mods))
+            elseif !isnothing(_member_alias(x, mods))
+                push!(mine, _member_alias(x, mods))
+            elseif x.head in (:import, :using)
+                for a in x.args
+                    if a isa Expr && a.head === :(:) && _import_name(a.args[1]) == [mod]
+                        # `import mod: sub` and `import mod: sub as alias`
+                        for item in a.args[2:end]
+                            name = _import_name(item)
+                            isnothing(name) && continue
+                            shared[item isa Expr && item.head === :as ? item.args[2] : last(name)] = last(name)
+                        end
+                    else
+                        # `import mod.sub` and `import mod.sub as alias`
+                        path = _import_name(a)
+                        path isa Vector && length(path) == 2 && path[1] === mod || continue
+                        shared[a isa Expr && a.head === :as ? a.args[2] : path[2]] = path[2]
+                    end
+                end
+            end
+        end
+    end
+    found = Pair{Symbol,Symbol}[]
+    for (tree, mods, mine) in zip(trees, modules, own)
+        aliases = merge(shared, mine)
+        walk_expr(tree) do x
+            x isa Expr || return
+            if x.head === :. && length(x.args) == 2 && x.args[2] isa QuoteNode && x.args[2].value isa Symbol
+                sub = _member(x.args[1], mods)
+                isnothing(sub) && x.args[1] isa Symbol && (sub = get(aliases, x.args[1], nothing))
+                isnothing(sub) || push!(found, sub => x.args[2].value)
+            elseif x.head in (:import, :using)
+                for a in x.args
+                    a isa Expr && a.head === :(:) || continue
+                    path = _import_name(a.args[1])
+                    path isa Vector && length(path) == 2 && path[1] === mod || continue
+                    for item in a.args[2:end]
+                        name = _import_name(item)
+                        isnothing(name) || push!(found, path[2] => last(name))
+                    end
+                end
+            end
+        end
+    end
+    found
+end
+
+"""
+    spelled_symbols(tree, names) -> Vector{Symbol}
+
+One entry per place the code of `tree` spells one of `names` as a symbol,
+quoted or not: an identifier, a part of an `import` or `using`, `:name`, the
+member in `other.name`. A string or a comment that spells it is not code.
+"""
+function spelled_symbols(tree, names)
+    found = Symbol[]
+    walk_expr(tree) do x
+        x isa QuoteNode && (x = x.value)
+        x isa Symbol && x in names && push!(found, x)
+    end
+    found
+end
+
+"The path of every `include(\"path\")` with a literal path in `tree`."
+function literal_includes(tree)
+    found = String[]
+    walk_expr(tree) do x
+        x isa Expr && x.head === :call && length(x.args) == 2 && x.args[1] === :include &&
+            x.args[2] isa String && push!(found, x.args[2])
+    end
+    found
+end
+
+"""
+    loaded_with(entries, includes) -> Dict{String,Vector{String}}
+
+For each file, the names it is loaded with. `entries` gives a name its entry
+file, `includes` gives a file the files it includes. A file is loaded with a
+name when it is that name's entry file, or when a file loaded with the name
+includes it.
+"""
+function loaded_with(entries, includes)
+    owners = Dict{String,Vector{String}}()
+    for (name, entry) in entries
+        waiting, seen = [entry], Set{String}()
+        while !isempty(waiting)
+            file = pop!(waiting)
+            file in seen && continue
+            push!(seen, file)
+            push!(get!(owners, file, String[]), name)
+            append!(waiting, get(includes, file, String[]))
+        end
+    end
+    foreach(sort!, values(owners))
+    owners
+end
+
 "The field of every `getfield(x, :field)` with a literal field name in `tree`."
 function literal_getfields(tree)
     found = Symbol[]
@@ -124,5 +256,15 @@ end
 "`name => count` over `names`, sorted by name."
 tally(names) = sort!([n => count(==(n), names) for n in unique(names)]; by=first)
 
-julia_sources(root, directories) = sort!([joinpath(directory, file) for directory in directories
-    for file in readdir(joinpath(root, directory)) if endswith(file, ".jl")])
+"Every `.jl` file below one of `directories`, at any depth, as a path from `root`."
+function julia_sources(root, directories)
+    found = String[]
+    for top in directories
+        # `walkdir` gives nothing for a directory that is not there.
+        isdir(joinpath(root, top)) || error("$root has no directory $top")
+        for (directory, _, files) in walkdir(joinpath(root, top)), file in files
+            endswith(file, ".jl") && push!(found, relpath(joinpath(directory, file), root))
+        end
+    end
+    sort!(found)
+end

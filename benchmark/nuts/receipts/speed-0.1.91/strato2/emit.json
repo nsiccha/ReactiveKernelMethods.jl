@@ -1,0 +1,51 @@
+{
+  "bytes": {
+    "nuts_blackjax_dense_float64_native_summary.py": 40071,
+    "nuts_blackjax_diagonal_float64_native_summary.py": 39225,
+    "warmup.py": 272811
+  },
+  "lines": {
+    "nuts_blackjax_dense_float64_native_summary.py": 750,
+    "nuts_blackjax_diagonal_float64_native_summary.py": 725,
+    "warmup.py": 3335
+  },
+  "load": [
+    11.03,
+    10.12,
+    8.42
+  ],
+  "stages": [
+    {
+      "label": "load_package",
+      "seconds": 1.810961085
+    },
+    {
+      "label": "nuts_diagonal_text",
+      "seconds": 68.794391739
+    },
+    {
+      "label": "nuts_dense_text",
+      "seconds": 1.171629685
+    },
+    {
+      "label": "nuts_diagonal_text_again",
+      "seconds": 0.114578257
+    },
+    {
+      "label": "warmup_method",
+      "seconds": 12.327439873
+    },
+    {
+      "label": "warmup_text",
+      "seconds": 95.679107292
+    },
+    {
+      "label": "warmup_text_again",
+      "seconds": 0.427180751
+    },
+    {
+      "label": "warmup_state_spec",
+      "seconds": 3.703570256
+    }
+  ]
+}

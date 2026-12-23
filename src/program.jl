@@ -20,6 +20,7 @@ Transition(output::Symbol, kernel, inputs::Tuple) = Transition((output,), kernel
 
 struct Sequence <: MethodInstruction
     instructions::Vector{MethodInstruction}
+    Sequence(instructions) = new(_field(Vector{MethodInstruction}, instructions))
 end
 Sequence(instructions::MethodInstruction...) = Sequence(MethodInstruction[instructions...])
 
@@ -173,5 +174,7 @@ _run!(s, x::Choose) = _run!(s, read!(s, x.condition) ? x.yes : x.no)
 
 function run!(state::MethodState, method::MethodSpec)
     state.graph === method.graph || throw(ArgumentError("state belongs to a different method graph"))
+    conditions = method.graph.conditions
+    isempty(conditions) || _check_entry(conditions, name -> state.values[state.graph.index[name]])
     _run!(state, method.body)
 end

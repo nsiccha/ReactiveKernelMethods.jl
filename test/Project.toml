@@ -22,6 +22,7 @@ ReactiveKernelsDistributionKernels = "4b169cd9-fc12-43fd-ba39-43e54ed8db7a"
 ReparametrizableDistributions = "7d03e222-df96-4b80-bcdc-d089be88b5f2"
 SHA = "ea8e919c-243c-51af-8825-aaa63cd721ce"
 SelectedInversion = "043bf095-3f01-458a-9f1c-8cf4448fe908"
+TOML = "fa267f1f-6049-4f14-aa54-33bafae1ed76"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 Treebars = "e1e568c4-3a56-40a4-95fa-9b9c6c16fccb"
 WarmupHMC = "60658175-6863-4866-a322-ab51a11c0cfe"
@@ -30,7 +31,7 @@ StatsFuns = "4c63d2b9-4356-54db-8cca-17b64c39e42c"
 CompilerCaching = "9db33cc3-5358-4881-8759-fa4194144afd"
 
 [compat]
-BayesianRegressionModels = "0.3.124"
+BayesianRegressionModels = "0.3.151"
 CategoricalArrays = "1.1.1"
 DifferentiationInterface = "0.7.22"
 Distributions = "0.25.136"
@@ -44,12 +45,12 @@ OutputSignatures = "0.1.7, 0.2"
 Pathfinder = "0.10.9"
 PythonCall = "0.9.37"
 ReactiveKernels = "0.1.674, 0.2"
-ReactiveKernelsPPL = "0.2.119"
+ReactiveKernelsPPL = "0.2.135"
 ReactiveKernelsDistributionKernels = "0.1.30"
-ReparametrizableDistributions = "0.3.1"
+ReparametrizableDistributions = "0.3.1, 0.4"
 SelectedInversion = "0.2.2"
 Treebars = "0.1.14"
-WarmupHMC = "0.3.33"
+WarmupHMC = "0.3.53"
 
 SpecialFunctions = "2.9.2"
 StatsFuns = "2.3.1"
@@ -94,31 +95,27 @@ rev = "34ca7f6c7fd3698bd5db1642f9435124ea8996a1"
 url = "https://github.com/nsiccha/StatsFuns.jl.git"
 rev = "12e056b8a3c84f77bd773361f986d5dad3dcc1ab"
 
-# Temporary. BayesianRegressionModels 0.3.124 requires the 0.3 series and
-# declares this revision (0.3.4) in its own [sources]; the current
-# ReparametrizableDistributions is 0.4. Remove this entry, and the one in
-# benchmark/precompile/heldout/PanelSamplerWorkload/Project.toml, once the
-# pinned BayesianRegressionModels accepts 0.4.
-[sources.ReparametrizableDistributions]
-url = "https://github.com/nsiccha/ReparametrizableDistributions.jl"
-rev = "1724b6454d3c1e4b81a441aa759d88a1f5e12bbf"
-
 [sources.ReactiveKernels]
 url = "https://github.com/nsiccha/ReactiveKernels.jl.git"
-rev = "540f2f5480588f2c5fc93d566059f3c89d2d6291"
+rev = "025100747ceb1b6d9dca056c45c3b4ffb0adf3cd"
 
 [sources.BayesianRegressionModels]
 url = "https://github.com/nsiccha/BayesianRegressionModels.jl.git"
-rev = "7e52c0049e4eb66811da7b18ad002bc09d0c2b5c"
+rev = "844a209147afd3cabc86241a95e80786c6da29df"
 
 [sources.ReactiveKernelsPPL]
 url = "https://github.com/nsiccha/ReactiveKernelsPPL.jl.git"
-rev = "29b49b13c2ada0c06a16d7e5e0b939a1986d093a"
+rev = "0a920d07f03bff652f92db339e785ea696c7f446"
 
 [sources.ReactiveKernelsDistributionKernels]
 url = "https://github.com/nsiccha/ReactiveKernels.jl.git"
-rev = "540f2f5480588f2c5fc93d566059f3c89d2d6291"
+rev = "025100747ceb1b6d9dca056c45c3b4ffb0adf3cd"
 subdir = "packages/ReactiveKernelsDistributionKernels"
 
 [extras]
 Enzyme_jll = "7cc45869-7501-5eee-bdea-0790c847d4ef"
+
+# The package's precompile workload for NUTS takes minutes to build. These tests build
+# the package after every change and do not need it (see `src/precompile.jl`).
+[preferences.ReactiveKernelMethods]
+nuts_workload = false

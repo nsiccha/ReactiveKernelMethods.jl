@@ -40,7 +40,7 @@ function host_carry(::Type{T}=Float64; rounds=7, dimension=3, chains=2,
         widths=(2, 0, 1), epoch_rounds=3, malformed=false, resize=false) where {T}
     capacity = maximum(widths)
     states = [Dict{Symbol,Any}(:round => 0, :between => 0, :chain => i,
-        :trace_prefix => zeros(T, capacity), :draws => zeros(T, dimension, capacity),
+        :draws => zeros(T, dimension, capacity),
         :draw_index => 0, :trace_epoch => 0) for i in 1:chains]
     produce = function (state)
         round = state[:round] + 1
@@ -52,9 +52,6 @@ function host_carry(::Type{T}=Float64; rounds=7, dimension=3, chains=2,
         end
         for j in 1:capacity, i in axes(state[:draws], 1)
             state[:draws][i, j] = T(1000epoch + 100state[:chain] + start + j + i / 100)
-        end
-        for j in 1:capacity
-            state[:trace_prefix][j] = T(start + j)
         end
         state[:round], state[:trace_count] = round, n
         state[:trace_start] = malformed && round == 2 ? start + 1 : start
@@ -73,13 +70,6 @@ function observed_run(driver, carry; stop_round=typemax(Int))
         for (i, state) in enumerate(c.states)
             n, epoch, count = state[:trace_count], state[:trace_epoch], state[:draw_index]
             @test state[:between] == c.rounds
-            @test state[:mass_prefix_count] == count
-            endpoints = zeros(eltype(state[:trace_prefix]), 21)
-            batch = max(1, count ÷ 20)
-            for b in 0:min(20, count ÷ batch)
-                endpoints[b + 1] = b * batch
-            end
-            @test state[:mass_prefix] == endpoints
             if n > 0
                 columns = [1000epoch + 100i + j + k / 100
                     for k in axes(state[:draws], 1), j in 1:count]
@@ -91,12 +81,12 @@ function observed_run(driver, carry; stop_round=typemax(Int))
         c.rounds == stop_round
     end)
     @test result == expected
-    @test result isa Vector{Dict{Int,Matrix{eltype(carry.states[1][:trace_prefix])}}}
+    @test result isa Vector{Dict{Int,Matrix{eltype(carry.states[1][:draws])}}}
     @test callbacks == collect(1:carry.rounds)
     result
 end
 
-@testset "exact host source: epochs, snapshots, endpoints and stop" begin
+@testset "exact host source: epochs, snapshots and stop" begin
     for T in (Float32, Float64), dimension in (0, 1, 3)
         observed_run(advance_streaming!, host_carry(T; dimension))
         carry = host_carry(T; dimension)

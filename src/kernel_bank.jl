@@ -57,7 +57,7 @@ Base.@nospecializeinfer function _kernel_bank!(s, name::Symbol, @nospecialize(li
                 n = capacity isa Symbol ? args[2] : capacity isa _BankPower ? capacity.base^args[2] : capacity
                 n isa Integer || throw(ArgumentError("the number of entries of the bank $name must be an integer"))
                 x, n = args[1], max(Int(n), 1)
-                x isa AbstractArray && return zeros(eltype(x), n, size(x)...)
+                x isa AbstractArray && return zeros(eltype(typeof(x)), n, size(x)...)
                 x isa Number && isbits(x) || throw(ArgumentError(
                     "an entry of the bank $name must hold numbers and arrays; $field is a $(typeof(x))"))
                 zeros(typeof(x), n)

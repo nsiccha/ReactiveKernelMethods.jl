@@ -112,7 +112,9 @@ end
 
 Pareto-smoothed importance sampling of the log importance ratios `lr[1:n]`, with `r_eff = 1`, as arviz-stats 1.3's
 `psislw` on `-(lr - max)`. Returns `(lw, k)`: `lw[1:n]` are the normalized smoothed log weights, `lw` is `-Inf`
-after entry `n`, and `k` is the Pareto shape. Entries of `lr` after `n` are not read.
+after entry `n`, and `k` is the Pareto shape. Entries of `lr` after `n` take no part. `lr` holds `Float64` or
+`Float32` values; the arithmetic is `Float64` for both, so `Float32` ratios give the result of the same values as
+`Float64`.
 
 The largest [`psis_tail_length`](@ref)`(n)` ratios are replaced by the expected order statistics of the
 generalized Pareto distribution fitted to their excess over the largest ratio below them
@@ -122,8 +124,10 @@ generalized Pareto distribution fitted to their excess over the largest ratio be
 The weights are only normalized, not smoothed, when the tail has fewer than 5 draws or its values are all equal
 (`k = Inf`; arviz-stats refuses such a sample), or when the fit gives no finite shape (`k` as the fit gives it).
 
-Among draws with equal ratios, which one receives which smoothed weight follows the sort's order of ties
-([`heap_sortperm`](@ref)), which is not defined. `k` and the weights as a set do not depend on it.
+Among draws with equal ratios the earlier draw comes first ([`prefix_sortperm`](@ref)): it receives the smaller
+smoothed weight, and where a tie reaches across the start of the tail, the later draws are the ones smoothed.
+arviz-stats leaves that order to numpy's `argsort`, which is not stable; `k` and the weights as a set are the same
+either way.
 """
 @traceable function psis_log_weights(lr, n)
     N = length(lr)
@@ -138,7 +142,7 @@ Among draws with equal ratios, which one receives which smoothed weight follows 
     M = psis_tail_length(n)
     k = Inf
     if M >= 5
-        order = heap_sortperm(a, n)        # diagnostics.jl's heap sort of indices
+        order = prefix_sortperm(a, n)      # diagnostics.jl's stable order of the first n
         first_tail = n - M + 1
         cutoff = a[order[first_tail - 1]]
         max_tail = a[order[n]]

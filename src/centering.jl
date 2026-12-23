@@ -27,16 +27,15 @@ end
 # One point seen from every candidate's frame. An entry belongs to one cell and
 # one candidate: the cells run through for the first candidate, then for the
 # second, and so on. `indices` gives each cell's coordinate, and `location` and
-# `log_scale` its geometry at the point.
+# `log_scale` its geometry at the point. The cells stand as a column against
+# the candidates as a row, so each observation is a cells × candidates matrix,
+# and `vec` runs through it in the order above.
 @kernel _candidate_frames(position, gradient, control, location, log_scale, indices, candidates) = begin
-    q = repeat(position[indices]; outer=length(candidates))
-    g = repeat(gradient[indices]; outer=length(candidates))
-    c = repeat(control; outer=length(candidates))
-    t = repeat(candidates; inner=length(control))
-    cell_location = repeat(location; outer=length(candidates))
-    cell_log_scale = repeat(log_scale; outer=length(candidates))
-    candidate_q, candidate_g, log_jacobians = candidate_observations(q, g, c, t, cell_location,
-        cell_log_scale)
+    q, g, j = candidate_observations(position[indices], gradient[indices], control,
+        permutedims(candidates), location, log_scale)
+    candidate_q = vec(q)
+    candidate_g = vec(g)
+    log_jacobians = vec(j)
     return candidate_q, candidate_g, log_jacobians
 end
 
@@ -53,20 +52,11 @@ end
 #
 # A matrix stores one field per column, in this order. Only the next two
 # functions know the columns; everything else reads and writes the fields.
+# The matrix is the fields set side by side, so its element type is theirs.
 @traceable _candidate_moments(acc) = (; weight=acc[:, 1], mean_q=acc[:, 2], mean_g=acc[:, 3],
     ssq_q=acc[:, 4], ssq_g=acc[:, 5], comoment=acc[:, 6], mean_log_jacobian=acc[:, 7], groups=acc[:, 8])
-@traceable function _candidate_matrix(acc, m)
-    result = copy(acc)
-    result[:, 1] = m.weight
-    result[:, 2] = m.mean_q
-    result[:, 3] = m.mean_g
-    result[:, 4] = m.ssq_q
-    result[:, 5] = m.ssq_g
-    result[:, 6] = m.comoment
-    result[:, 7] = m.mean_log_jacobian
-    result[:, 8] = m.groups
-    result
-end
+@traceable _candidate_matrix(m) = hcat(m.weight, m.mean_q, m.mean_g, m.ssq_q,
+    m.ssq_g, m.comoment, m.mean_log_jacobian, m.groups)
 
 # One weighted observation per row. Welford/Chan updates avoid cancellation in
 # narrow frames; a row with weight zero keeps its moments.
@@ -96,7 +86,7 @@ end
         mean_log_jacobian=ifelse.(observed,
             m.mean_log_jacobian .+ fraction .* (log_jacobians .- m.mean_log_jacobian), m.mean_log_jacobian),
         groups=ifelse.(observed, m.groups .+ new_group, m.groups))
-    _candidate_matrix(acc, updated)
+    _candidate_matrix(updated)
 end
 
 @kernel moment_update(acc, positions, gradients, log_jacobians, weights, new_group) = begin
@@ -131,7 +121,7 @@ end
             a.mean_log_jacobian .+ fraction .* (b.mean_log_jacobian .- a.mean_log_jacobian),
             b.mean_log_jacobian, a.mean_log_jacobian),
         groups=_merged_field(combine, take_right, a.groups .+ b.groups, b.groups, a.groups))
-    _candidate_matrix(left, merged)
+    _candidate_matrix(merged)
 end
 
 @kernel moment_merge(left, right) = begin
@@ -179,6 +169,27 @@ end
 @kernel select_controls(losses, candidates, current) = begin
     selected = _select_controls(losses, candidates, current)
     return selected
+end
+
+# By how much a cell's current control scores worse than the cell's best
+# candidate, the largest over the cells and never below zero (WarmupHMC's
+# `_centering_loss_gap`, `src/adaptive_warmup_mcmc.jl`, line 1872 at WarmupHMC
+# 0.3.54). `losses` holds one row per cell and one column per candidate. A cell
+# is left out when its control is none of the candidates within `tolerance`,
+# or when the candidate it is has no finite loss.
+@traceable function _centering_loss_gap(losses, candidates, current, tolerance)
+    T = eltype(losses)
+    unset = convert(T, Inf)
+    best = fill(unset, length(current))
+    own = fill(unset, length(current))
+    for k in eachindex(candidates)
+        loss = losses[:, k]
+        finite = isfinite.(loss)
+        best = ifelse.(finite .& (loss .< best), loss, best)
+        mine = finite .& (own .== unset) .& (abs.(candidates[k] .- current) .<= tolerance)
+        own = ifelse.(mine, loss, own)
+    end
+    maximum(ifelse.(isfinite.(own), own .- best, zero(T)))
 end
 
 # The same choice from one loss per cell and candidate, in the order of
@@ -235,6 +246,16 @@ _leaf_score_kernel(::Type{T}, @nospecialize(spec)) where {T} = _typed_kernel(spe
 @kernel _select_window(acc, control, candidates) = begin
     losses = candidate_losses(acc, zero(eltype(control)))
     selected = _select_cells(losses, control, candidates)
+end
+
+# The gap of a window's evidence (`_centering_loss_gap`), from the losses its
+# selection would read. The moments hold the pair cells, and the controls hold
+# the pairs first.
+@kernel _centering_gap(acc, control, candidates, tolerance) = begin
+    n = size(acc, 1) ÷ length(candidates)
+    losses = candidate_losses(acc, zero(eltype(control)))
+    by_cell = reshape(losses, n, length(candidates))
+    gap = _centering_loss_gap(by_cell, candidates, control[1:n], tolerance)
 end
 
 # One window's evidence about the metric: for every coordinate, the running

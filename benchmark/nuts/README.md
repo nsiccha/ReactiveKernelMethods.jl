@@ -189,3 +189,59 @@ its 95% Bayesian bootstrap interval across repeats and pooled work and allocatio
 For a three-arm Julia receipt it also reports both candidate/reference throughput ratios,
 paired by seed. For JAX, pass the candidate receipt first and the matching BlackJAX receipt
 second to report the same paired comparison. A ratio above one favors the candidate.
+
+## Speed, profile and start-up of the emitted kernels
+
+These drivers time the emitted kernels beside DynamicHMC, AdvancedHMC and BlackJAX and
+say where the time goes. Their receipts of 23 December 2026 (RKM 0.1.91) and the tables
+are in `receipts/speed-0.1.91`. Run each on one pinned core with one Julia thread; the
+environment needs ReactiveKernelMethods, DynamicHMC, AdvancedHMC, LogDensityProblems and
+Profile.
+
+```bash
+# Native NUTS on the 8-dimensional Gaussian, the AR(1) target and a 50-dimensional
+# Gaussian: the installed package, DynamicHMC, AdvancedHMC and any source tree given as
+# Name=<directory holding src/>, in turn seed by seed. Thread CPU time; a partial receipt
+# is kept after every target. Name=<tree>=<adapter.jl> loads that tree with another
+# adapter than candidate.jl, to measure what an adapter costs.
+julia -t1 --project=<env> benchmark/nuts/speed_native.jl native.json 20000 V0189=<tree>
+python3 benchmark/nuts/speed_summary.py native.json
+
+# Line profile of the emitted driver on a chain at the harness's settings, 50 dimensions.
+# PROFILE_GIVEN_ONLY=1 leaves the installed package out when trees are given. After each
+# profile the driver prints the allocations and the time per gradient evaluation for three
+# ways of handing over the target: plain functions, a closure that boxes its result, and
+# a target that fills the given vector.
+julia -t1 --project=<env> benchmark/nuts/profile_native.jl profile V0189=<tree>
+python3 benchmark/nuts/profile_summary.py --table profile/*_chain.tsv
+
+# Seconds from process start to a second transition, stage by stage. One case per
+# process: nuts, segment, dynamichmc or advancedhmc.
+julia -t1 --project=<env> benchmark/nuts/startup_native.jl nuts
+
+# What a first use compiles, summed by the package that owns the compiled method: type
+# inference and native code generation of a first JAX text of NUTS (`jax_nuts`), of a
+# first transition (`nuts`) or of the warm-up module's text (`warmup_text`). One case
+# per process. The timers slow the run down: read the shares.
+julia -t1 --project=<env> benchmark/nuts/trace_first_use.jl jax_nuts trace.tsv
+
+# Seconds to build a NUTS method, its program and its JAX text, and a warm-up method with
+# its JAX text, in a session that has built each once (the least of five), with a hash
+# of each text: for telling whether a change of the builders slows them or changes a text.
+julia -t1 --project=<env> benchmark/nuts/time_builders.jl
+
+# JAX: emit the modules (with the seconds each text took), then one transition of 512
+# chains in 100 dimensions at depth 8 against BlackJAX, a first warm-up call, and the
+# panel with a dense metric.
+julia --project=. benchmark/nuts/emit_jax.jl "$modules"
+python3 benchmark/nuts/batched_jax.py batched.json --metric dense \
+    --factory blackjax:nuts --factory reactive_nuts_candidate:nuts
+python3 benchmark/nuts/warmup_round_jax.py warmup.json --arm rkm --modules "$modules"
+python3 benchmark/nuts/panel_jax.py blackjax.json --metric dense \
+    --pair reactive_nuts_candidate:nuts candidate.json
+python3 benchmark/nuts/jax_summary.py <directory of receipts>
+```
+
+`profile_native.jl` writes the emitted function's text to a file and loads it from there,
+so that the profiler names its lines. `profile_summary.py` assigns each line to a kind of
+work by its text; `--check <driver.jl>` prints that assignment for a driver's text.

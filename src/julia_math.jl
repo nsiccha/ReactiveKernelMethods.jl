@@ -96,11 +96,11 @@ function _julia_math_operation(p,@nospecialize(f),args,broadcasted)
     if f === LinearAlgebra.dot
         length(args) == 2 && all(x -> x.kind === :array,args) || return nothing
         broadcasted && return nothing
-        ts = map(x -> Array{x.element,length(x.axes)},args)
+        ts = Type[Array{x.element,length(x.axes)} for x in args]
         T = Base.promote_op(f,ts...)
         ax = nothing
     else
-        ts = Tuple(a.element for a in args)
+        ts = Tuple(Type[a.element for a in args])
         T, nothrow = _julia_pure_scalar(f, ts)
         isnothing(T) && return nothing
         arrays = filter(a -> a.axes !== nothing,args)
@@ -110,16 +110,21 @@ function _julia_math_operation(p,@nospecialize(f),args,broadcasted)
             if !broadcasted
                 # Undotted linear vector-space operations (+, -, scalar *, array / scalar)
                 # fuse identically to broadcasts; matrix-vector/matrix * stays linear algebra.
+                # `zero` of an array held under a name, or of an array that is a field of a
+                # record held under one, is the zero of each of its cells. It reads the array's
+                # axes and element type and none of its values, so a result that is the same
+                # name's next value needs no staging.
                 allowed = (f in ((+), (-)) && (length(args) == 1 || length(arrays) == length(args))) ||
                           (f === (*) && length(args) == 2 && length(arrays) == 1) ||
-                          (f === (/) && length(args) == 2 && length(arrays) == 1 && args[1].axes !== nothing)
+                          (f === (/) && length(args) == 2 && length(arrays) == 1 && args[1].axes !== nothing) ||
+                          (f === zero && length(args) == 1 && args[1].kind === :array)
                 allowed || return nothing
                 broadcasted = true
             end
         end
     end
     isconcretetype(T) && T <: _JuliaReal || return nothing
-    operands = map(a -> a.expression,args)
+    operands = Any[a.expression for a in args]
     if !broadcasted
         any(a -> a.kind === :broadcast,args) && return nothing
         return _JuliaMathTerm(Expr(:call,callee,operands...),T,nothing,:scalar)
@@ -150,7 +155,7 @@ function _julia_unwrap_source(@nospecialize(callable))
     ast = RuntimeGeneratedFunctions.get_expression(companion)
     Meta.isexpr(ast, :(->), 2) || return nothing
     sig, body = ast.args
-    params = Meta.isexpr(sig, :tuple) ? sig.args : [sig]
+    params = Meta.isexpr(sig, :tuple) ? sig.args : Any[sig]
     length(params) >= 1 || return nothing
     cap_sym = Meta.isexpr(params[1], :(::), 2) ? params[1].args[1] : params[1]
     cap_sym isa Symbol || return nothing
