@@ -234,6 +234,21 @@ python3 benchmark/nuts/warmup_round_jax.py warmup.json --arm rkm --modules "$mod
 python3 benchmark/nuts/panel_jax.py blackjax.json --metric dense \
     --pair reactive_nuts_candidate:nuts candidate.json
 python3 benchmark/nuts/jax_summary.py <directory of receipts>
+
+# Where the trace and compile time of the emitted warm-up round is. The first reads the
+# module's text: every `jax.lax.cond` and loop with the values it carries. The second traces
+# the round and counts the equations that each function of the module made. The third times
+# the round as emitted and with rewrites of its text (a branch as one selection per result,
+# the evaluation loop's count shared by the batch, the runtime checks kept out of the
+# kernels), compares their results, and with `--checkify <modules written with
+# runtime_checks = :checkify>` maps the chain's `run` as the fit drivers do. The last two
+# print a result's table and size the kernels of an optimized program.
+python3 benchmark/nuts/warmup_round_branches.py "$modules/warmup.py"
+python3 benchmark/nuts/warmup_round_parts.py "$modules" . parts.json
+python3 benchmark/nuts/warmup_round_variants.py "$modules" . work variants.json \
+    --variants emitted,shared,checkbarrier --calls --blackjax --optimized hlo
+python3 benchmark/nuts/warmup_round_table.py variants.json
+python3 benchmark/nuts/hlo_kernels.py hlo/emitted.hlo.txt
 ```
 
 `profile_native.jl` writes the emitted function's text to a file and loads it from there,
