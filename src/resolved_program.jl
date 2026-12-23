@@ -91,6 +91,14 @@ struct ResolvedMethod
 end
 ResolvedMethod(graph, inputs, outputs, body) = ResolvedMethod(graph, inputs, outputs, body, ())
 
+# The place among the program's inputs of an entry whose size or type decided a branch.
+function _entry_index(program::ResolvedMethod, name::Symbol)
+    i = findfirst(==(name), program.inputs)
+    isnothing(i) && throw(ArgumentError(
+        "a size or the type of $name decided a branch when the method was built, and $name is no input of this program"))
+    i
+end
+
 # Compiler-owned Boolean slots never become authored graph quantities or public
 # inputs. Only the resolved storage/emission views include them.
 function _resolved_storage_graph(program::ResolvedMethod)
@@ -161,9 +169,16 @@ end
 Execute a resolved method with the exact entry values in `program.inputs`
 order. Return the requested values in `program.outputs` order. All recipe
 calls are explicit in the instruction stream. This reference interpreter
-keeps the ordinary kernel and publication semantics of [`run!`](@ref).
+keeps the ordinary kernel and publication semantics of [`run!`](@ref), and
+like it refuses entries for which a branch that the build decided would go
+the other way.
 """
 function run_resolved(program::ResolvedMethod, args...)
+    conditions = program.graph.conditions
+    if !isempty(conditions)
+        length(program.inputs) == length(args) || throw(DimensionMismatch("resolved value count"))
+        _check_entry(conditions, name -> args[_entry_index(program, name)])
+    end
     graph = _resolved_storage_graph(program)
     values = Vector{Any}(undef, length(graph.quantities))
     isempty(program.cache_flags) || (values = _FlaggedValues(values))

@@ -3,10 +3,12 @@
 # counted loops. The pass moves expressions only. It evaluates nothing, and a
 # body that already uses those statements comes back as it was written.
 #
-# Three private forms carry what Julia's syntax has no head for:
+# Four private forms carry what Julia's syntax has no head for:
 #   Expr(:kr_call, targets, call)       assign the values a method returns
 #   Expr(:kr_while, test, flag, body)   run `test` before each check of `flag`
 #   Expr(:kr_record, name => value...)  a named tuple; `nothing => r` splats `r`
+#   Expr(:kr_map, cell, arguments, ranks, results, numbers)
+#                                       a kernel at every slice of a last axis
 
 struct _SyntaxScope
     caller::Module
@@ -144,8 +146,70 @@ _writes_state(s, x) = x isa Expr && x.head !== :-> &&
 
 function _save!(s, out, x, stem=:value)
     name = _fresh!(s, stem)
-    push!(out, Expr(:(=), name, x))
+    _lower_choices!(s, out, name, x)
     name
+end
+
+# ---- A choice that the build decides -------------------------------------
+
+# A condition that the build of a method decides whatever its names hold
+# (kernel_static.jl): `isnothing(x)`, `x isa T`, a size compared with an
+# integer, and `!`, `&&`, `||` of these. A name alone can hold a value of the
+# run, so `c ? a : b` on a name stays a value (`_kr_chosen`).
+function _is_build_condition(c)
+    c = _strip_block(c)
+    c isa Expr || return false
+    if c.head === :call
+        f, args = c.args[1], c.args[2:end]
+        f === :! && length(args) == 1 && return _is_build_condition(args[1])
+        f === :isnothing && length(args) == 1 && return _is_dotted_name(args[1])
+        f === :isa && length(args) == 2 && return _is_dotted_name(args[1])
+        return f in _SIZE_COMPARISONS && length(args) == 2 && any(_is_size, args) &&
+            all(a -> a isa Integer || _is_size(a), args)
+    end
+    c.head in (:&&, :||) && all(_is_build_condition, c.args)
+end
+const _SIZE_COMPARISONS = (:(==), :(!=), :≠, :<, :(<=), :≤, :>, :(>=), :≥)
+_is_size(x) = (Meta.isexpr(x, :call, 3) && x.args[1] === :size && _is_dotted_name(x.args[2]) && x.args[3] isa Integer) ||
+    (Meta.isexpr(x, :call, 2) && x.args[1] === :length && _is_dotted_name(x.args[2]))
+
+# The first `c ? a : b` of `x` with such a `c` that is evaluated whenever `x`
+# is: not one inside a function, a comprehension, or a branch of another choice.
+function _build_choice(x)
+    x isa Expr && x.head ∉ (:->, :comprehension, :typed_comprehension, :generator, :quote, :kr_map) || return nothing
+    if x.head in (:if, :elseif)
+        return length(x.args) == 3 && _is_build_condition(x.args[1]) ? x : nothing
+    end
+    for a in (x.head in (:&&, :||) ? x.args[1:1] : x.args)
+        found = _build_choice(a)
+        isnothing(found) || return found
+    end
+    nothing
+end
+_replace_node(x, node, value) = x === node ? value :
+    x isa Expr ? Expr(x.head, (_replace_node(a, node, value) for a in x.args)...) : x
+
+# `lhs = rhs`, where `rhs` holds no step. `x = c ? a : b` with a `c` that the
+# build decides is `if c; x = a; else; x = b; end`: only the chosen branch is
+# built, so the two can differ in shape, be `nothing` or a named tuple, and
+# read a part that the other does not have. Inside a larger expression the
+# choice takes a name first.
+function _lower_choices!(s, out, lhs, rhs)
+    choice = _build_choice(rhs)
+    isnothing(choice) && return push!(out, Expr(:(=), lhs, rhs))
+    if choice !== rhs
+        name = _fresh!(s, :choice)
+        _lower_choices!(s, out, name, choice)
+        return _lower_choices!(s, out, lhs, _replace_node(rhs, choice, name))
+    end
+    arms = map(choice.args[2:3]) do arm
+        body = Any[]
+        statements = _statements(arm)
+        _lower_statements!(s, body, statements[1:end-1], nothing)
+        _lower_assignment!(s, body, Expr(:(=), lhs, statements[end]))
+        _block(body)
+    end
+    push!(out, Expr(:if, _strip_block(choice.args[1]), arms...))
 end
 
 # The field's array has the entries along its first axis, so the read is a step
@@ -272,6 +336,112 @@ function _expand_maps(x)
         return Expr(:tuple, (Expr(:call, args[2], a) for a in args[3].args)...)
     end
     Expr(x.head, args...)
+end
+
+# ---- Comprehensions ------------------------------------------------------
+
+# `terms = [cell(A[:, j], b) for j in axes(A, 2)]` is the kernel `cell` at every
+# slice of the last axis of `A`. A result is read by name over all slices:
+# `[t.value for t in terms]` where a cell gives one number, and
+# `stack(t.slope for t in terms)` where it gives an array. The three become one
+# `kr_map`, which assigns a name to every result that is read.
+
+# `for j in axes(A, d)` or `for j in eachindex(v)`: the index, the array, the axis.
+function _slice_range(x)
+    Meta.isexpr(x, :(=), 2) && x.args[1] isa Symbol || return nothing
+    j, range = x.args
+    Meta.isexpr(range, :call, 3) && range.args[1] === :axes && range.args[3] isa Int &&
+        return j, range.args[2], range.args[3]
+    Meta.isexpr(range, :call, 2) && range.args[1] === :eachindex && return j, range.args[2], 1
+    nothing
+end
+# Each part gets a name before it is asked about: `Meta.isexpr` tells Julia the
+# type of a name, not of `x.args[2]`, and `all` over a value of unknown type is
+# a call that another package's method takes out of the package image.
+function _is_slice_map(x)
+    Meta.isexpr(x, :(=), 2) && x.args[1] isa Symbol || return false
+    made = x.args[2]
+    Meta.isexpr(made, :comprehension, 1) || return false
+    generator = only(made.args)
+    Meta.isexpr(generator, :generator) || return false
+    all(r -> !isnothing(_slice_range(r)), generator.args[2:end])
+end
+_mentions(x, name) = x === name || (x isa Expr && any(a -> _mentions(a, name), x.args))
+
+# `[t.f for t in terms]` or `stack(t.f for t in terms)`: the comprehension that
+# is read, the result, and whether every cell gives one number.
+function _slice_read(x)
+    number = Meta.isexpr(x, :comprehension, 1)
+    number || (Meta.isexpr(x, :call, 2) && x.args[1] === :stack) || return nothing
+    generator = last(x.args)
+    Meta.isexpr(generator, :generator, 2) || return nothing
+    cell, range = generator.args
+    Meta.isexpr(range, :(=), 2) && range.args[1] isa Symbol && range.args[2] isa Symbol || return nothing
+    Meta.isexpr(cell, :., 2) && cell.args[1] === range.args[1] && cell.args[2] isa QuoteNode || return nothing
+    range.args[2], cell.args[2].value, number
+end
+
+function _slice_map(s, x, results)
+    name, generator = x.args[1], only(x.args[2].args)
+    supported = "`[cell(A[:, j], b) for j in axes(A, 2)]`"
+    length(generator.args) == 2 || _refuse("a comprehension over more than one axis",
+        "count the cells along one last axis, as in $supported")
+    cell, (j, array, axis) = generator.args[1], _slice_range(generator.args[2])
+    Meta.isexpr(cell, :call) && cell.args[1] isa Symbol && !Base.isoperator(cell.args[1]) &&
+        !any(a -> Meta.isexpr(a, :parameters) || Meta.isexpr(a, :kw) || Meta.isexpr(a, :...), cell.args[2:end]) ||
+        _refuse("the comprehension `$(x.args[2])`", "call one kernel in its cell, with its inputs by position, as in $supported")
+    cell.args[1] in s.methods && _refuse("the method $(cell.args[1]) in the cell of a comprehension",
+        "call a kernel there, as in $supported, and a method in a loop")
+    arguments, ranks = Any[], Int[]
+    for a in cell.args[2:end]
+        sliced = Meta.isexpr(a, :ref) && length(a.args) >= 2 && a.args[end] === j && all(==(:(:)), a.args[2:end-1])
+        whole = sliced ? a.args[1] : a
+        _mentions(whole, j) && _refuse("`$a` in the cell of a comprehension",
+            "give the cell a whole value, or a slice that counts along the last axis, as in `A[:, $j]`")
+        push!(arguments, whole)
+        push!(ranks, sliced ? length(a.args) - 1 : 0)
+    end
+    any(i -> arguments[i] == array && ranks[i] == axis, eachindex(ranks)) ||
+        _refuse("`for $j in $(generator.args[2].args[2])` without a slice of that axis in the cell",
+            "slice the array it counts, as in $supported")
+    isempty(results) && _refuse("the comprehension `$name` without a read of its results",
+        "read each result by name, as in `[t.value for t in $name]` or `stack(t.slope for t in $name)`")
+    targets = [r[2] for r in results]
+    Expr(:(=), length(targets) == 1 ? only(targets) : Expr(:tuple, targets...),
+        Expr(:kr_map, cell.args[1], Expr(:tuple, arguments...), Tuple(ranks),
+            Tuple(r[1] for r in results), Tuple(r[3] for r in results)))
+end
+
+function _lower_comprehensions(s, body)
+    names = Symbol[]
+    find(x) = x isa Expr && (_is_slice_map(x) && push!(names, x.args[1]); foreach(find, x.args))
+    find(body)
+    isempty(names) && return body
+    allunique(names) || _refuse("two comprehensions with one name", "give each a name of its own")
+    # For every comprehension, the results that are read: the result, the name
+    # it gets here, and whether every cell gives one number.
+    reads = Dict(n => Tuple{Symbol,Symbol,Bool}[] for n in names)
+    function read(x)
+        x isa Expr || return x
+        found = _slice_read(x)
+        isnothing(found) || haskey(reads, found[1]) || (found = nothing)
+        isnothing(found) && return Expr(x.head, (read(a) for a in x.args)...)
+        name, result, number = found
+        i = findfirst(r -> r[1] === result, reads[name])
+        if isnothing(i)
+            push!(reads[name], (result, _fresh!(s, Symbol(name, :_, result)), number))
+            return reads[name][end][2]
+        end
+        reads[name][i] = (result, reads[name][i][2], number || reads[name][i][3])
+        reads[name][i][2]
+    end
+    define(x) = x isa Expr ? (_is_slice_map(x) ? _slice_map(s, x, reads[x.args[1]]) : Expr(x.head, (define(a) for a in x.args)...)) : x
+    body = define(read(body))
+    for n in names
+        _mentions(body, n) && _refuse("`$n` as one value",
+            "read each result of its cells by name, as in `[t.value for t in $n]` or `stack(t.slope for t in $n)`")
+    end
+    body
 end
 
 # ---- Statements ----------------------------------------------------------
@@ -434,6 +604,13 @@ function _lower_assignment!(s, out, x)
         _lower_assignment!(s, out, rhs)
         rhs = first(rhs.args)
     end
+    # `a, _ = f(x)` drops that result: each `_` is a name of its own that
+    # nothing reads. A line that keeps no result computes nothing of the method.
+    if lhs === :_ || (Meta.isexpr(lhs, :tuple) && !isempty(lhs.args) && all(t -> t === :_, lhs.args))
+        _refuse("`$lhs = ...`, which keeps none of the results", "name the result that the line is for, as in `a, _ = f(x)`")
+    elseif Meta.isexpr(lhs, :tuple) && any(t -> t === :_, lhs.args)
+        lhs = Expr(:tuple, (t === :_ ? _fresh!(s, :dropped) : t for t in lhs.args)...)
+    end
     if Meta.isexpr(lhs, :tuple) && length(lhs.args) == 1 && Meta.isexpr(only(lhs.args), :parameters)
         # (; a, b) = record
         names = only(lhs.args).args
@@ -441,6 +618,14 @@ function _lower_assignment!(s, out, x)
         record = _lift!(s, out, rhs)
         _is_dotted_name(record) || (record = _save!(s, out, record, :record))
         push!(out, Expr(:(=), Expr(:tuple, names...), Expr(:tuple, (Expr(:., record, QuoteNode(n)) for n in names)...)))
+    elseif Meta.isexpr(rhs, :kr_map)
+        # The mapped kernel takes names: evaluate every other argument first.
+        arguments = Any[]
+        for a in rhs.args[2].args
+            a = _lift!(s, out, a)
+            push!(arguments, _is_dotted_name(a) ? a : _save!(s, out, a, :argument))
+        end
+        push!(out, Expr(:(=), lhs, Expr(:kr_map, rhs.args[1], Expr(:tuple, arguments...), rhs.args[3:end]...)))
     elseif _is_record(rhs) && _is_dotted_name(lhs)
         push!(out, Expr(:(=), lhs, _record_literal(s, out, rhs)))
     elseif _is_record(rhs) && Meta.isexpr(lhs, :ref)
@@ -461,7 +646,7 @@ function _lower_assignment!(s, out, x)
     elseif _is_entry_field(rhs)
         push!(out, Expr(:(=), lhs, _entry_field!(s, out, rhs)))
     else
-        push!(out, Expr(:(=), lhs, _lift!(s, out, rhs)))
+        _lower_choices!(s, out, lhs, _lift!(s, out, rhs))
     end
 end
 
@@ -489,8 +674,12 @@ function _lower_return!(s, out, x)
         push!(sources, v)
     end
     isempty(targets) && return
-    push!(out, length(targets) == 1 ? Expr(:(=), only(targets), only(sources)) :
-        Expr(:(=), Expr(:tuple, targets...), Expr(:tuple, sources...)))
+    length(targets) == 1 && return _lower_choices!(s, out, only(targets), only(sources))
+    # A choice that the build decides takes a name before the values are assigned together.
+    for (i, v) in enumerate(sources)
+        isnothing(_build_choice(v)) || (sources[i] = _save!(s, out, v, :value))
+    end
+    push!(out, Expr(:(=), Expr(:tuple, targets...), Expr(:tuple, sources...)))
 end
 function _leave_by_return!(s, out, loop)
     push!(out, Expr(:(=), _returned!(s), true))
@@ -577,9 +766,12 @@ end
 function _lower_loop!(s, out, x, outer)
     head, body = x.args
     if x.head === :for && Meta.isexpr(head, :block)
-        # `for i in a, j in b` is a nest. Its `break` would leave both loops.
+        # `for i in a, j in b` is a nest. Its `continue` goes to the next round
+        # of the last range, as the `continue` of that loop does. Its `break`
+        # would leave every range.
         inner = foldr((h, b) -> Expr(:for, h, b), filter(h -> !(h isa LineNumberNode), head.args); init=body)
-        _leaves(body) && _refuse("`break`, `continue` or `return` in a loop over several ranges", "write the loops one inside the other")
+        (_breaks(body) || _returns(body)) &&
+            _refuse("`break` or `return` in a loop over several ranges", "write the loops one inside the other")
         return _lower_loop!(s, out, inner, outer)
     end
     statements = _statements(body)
@@ -723,7 +915,7 @@ function _lower_method(caller, name, formals, body; methods=Set{Symbol}(), pure=
         Ref{Union{Nothing,Symbol}}(nothing))
     body = _mark_draws(s, body)
     named_update = endswith(String(name), "!")
-    statements = _implicit_return(s, _statements(body), named_update)
+    statements = _implicit_return(s, _statements(_lower_comprehensions(s, body)), named_update)
     found = _collect_returns!(Vector{Any}[], _block(statements))
     if !isempty(found)
         arity = length(first(found))
