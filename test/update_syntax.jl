@@ -810,6 +810,36 @@ end
             a += sum(part.values)
         end
     end
+    # What a size decides holds for the sizes that decide it the same way. A
+    # size compared with another size:
+    longer!() = begin
+        if length(x) < length(mean)
+            a += mean[1]
+        else
+            a += x[1]
+        end
+    end
+    # A write of one slice keeps the size of its array.
+    sliced!() = begin
+        x[1] = a + 4
+        if size(x, 1) > 1
+            a += x[1]
+        end
+    end
+    # An array that the method gives a new value, and a value that it computes:
+    # the build cannot test their sizes before the method runs.
+    written!() = begin
+        x = x .+ 1
+        if size(x, 1) > 1
+            a += x[1]
+        end
+    end
+    computed!() = begin
+        y = x .* mean
+        if length(y) > 1
+            a += y[2]
+        end
+    end
     # A literal `true`, `false` or `nothing`, and an argument left out whose default is `nothing`.
     add(v; whole) = begin
         r = whole ? a + sum(v) : a + v[1]
@@ -849,6 +879,12 @@ end
     end
     table_value!() = begin
         a = bucket.structured && !bucket.baseline ? a + bucket.weight : a - 1
+    end
+    # The size of a field of a record that is an input.
+    field_size!() = begin
+        if size(bucket.loading, 1) > 1
+            a += bucket.loading[2]
+        end
     end
     count!() = begin
         for _ in 1:bucket.rounds
@@ -1184,8 +1220,72 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     # `length(x) == 0 && a > 100` is false whatever `a` is.
     mixed = build(:mixed!)
     @test branches(mixed.method.body) == 1
+    # What a size decided holds for the sizes that decide it the same way. The
+    # program prints each such comparison, and every way of running it tests them.
+    holds(s) = String[m.captures[1] for m in eachmatch(r"holds at entry: (.*)", program_text(s))]
+    sized, longer = build(:size!), build(:longer!, (; chosen..., mean=[4.0, 5.0, 6.0]))
+    sliced, written, computed = build(:sliced!), build(:written!), build(:computed!, (; chosen..., mean=[2.0, 3.0]))
+    field = part(:field_size!)
+    @test holds(sized) == ["size(x, 1) > 0", "length(x) != 0"]
+    @test holds(build(:named!)) == ["length(x) != 0", "isnothing(part)", "size(x, 1) == 2"]
+    @test holds(longer) == ["length(x) < length(mean)"]
+    @test holds(sliced) == ["size(x, 1) > 1"]
+    # The state's equation `centering = isnothing(prior) ? ...` is decided for each of its methods.
+    @test holds(field) == ["isnothing(prior)", "size(bucket.loading, 1) > 1"]
+    # The size of an array that the method gives a new value, or computes, is
+    # not known before it runs: the arrays it is made from keep the example's size.
+    @test holds(written) == ["size(x) == (2,)"]
+    @test holds(computed) == ["size(x) == (2,)", "size(mean) == (2,)"]
+    @test isempty(holds(build(:constant!)))
+    # What `isnothing` or `isa` of an example decided is tested in the same way.
+    # `centering` is computed from `prior.shift`, which therefore keeps the example's type.
+    absent, typed, there = build(:absent!), build(:type!), part(:equation!, with)
+    @test holds(absent) == ["isnothing(part)"]
+    @test holds(typed) == ["mean isa Number"]
+    @test holds(build(:type!, (; chosen..., mean=[1.0, 2.0]))) == ["!(mean isa Number)"]
+    @test holds(part(:equation!)) == ["isnothing(prior)"]
+    @test holds(there) == ["!isnothing(prior)", "typeof(prior.shift) == Float64"]
+    # Built at 2 for `size(x, 1) > 0`: 3 is taken, 0 is refused.
+    @test only(values(run!(sized; x=[1.0, 2.0, 3.0]))) == 12.0
+    @test only(values(run!(longer; x=[1.0], mean=[4.0, 5.0]))) == 5.0
+    for run in ((s; given...) -> run!(s; given...), (s; given...) -> transition!(prepare_julia(s); given...))
+        @test_throws DimensionMismatch run(sized; x=Float64[])
+        @test_throws DimensionMismatch run(longer; mean=[4.0, 5.0])
+        @test_throws DimensionMismatch run(written; x=[1.0, 2.0, 3.0])
+        @test_throws DimensionMismatch run(field; bucket=(; loading=[1.0], weight=0.5))
+        @test_throws ArgumentError run(absent; part=[5.0])
+        @test_throws ArgumentError run(typed; mean=[1.0, 2.0])
+        @test_throws ArgumentError run(there; prior=nothing)
+        @test_throws ArgumentError run(there; prior=(; shift=4))
+    end
+    @test_throws r"built for isnothing\(part\), which decided a branch when it was built; build the method with an example of what it runs on" run!(absent; part=[5.0])
+    @test_throws r"built for mean isa Number, which decided a branch" run!(typed; mean=[1.0, 2.0])
+    @test_throws r"built for !isnothing\(prior\), which decided a branch" run!(there; prior=nothing)
+    @test_throws r"built for typeof\(prior.shift\) == Float64: the type of centering, which the method computes, decided a branch" run!(there; prior=(; shift=4))
+    @test_throws r"built for size\(x, 1\) > 0, which decided a branch when it was built \(size\(x, 1\) was 2 at its example\); build the method with an example of the sizes it runs at" run!(sized; x=Float64[])
+    @test_throws r"built for length\(x\) < length\(mean\).*length\(x\) was 2 and length\(mean\) was 3" run!(longer; mean=[4.0, 5.0])
+    @test_throws r"built for size\(x\) == \(2,\): a size of x, which the method computes, decided a branch" run!(written; x=[1.0, 2.0, 3.0])
+    @test_throws r"built for size\(mean\) == \(2,\)" run!(computed; x=[1.0, 2.0], mean=[2.0, 3.0, 4.0])
+    @test_throws r"built for size\(bucket.loading, 1\) > 1" run!(field; bucket=(; loading=[1.0], weight=0.5))
+    # The route to one kernel gets its test with the converter; until then it refuses such a method.
+    @test_throws r"decided a branch when it was built by what it was given \(size\(x, 1\) > 0\), and the route to one kernel does not test that at entry yet" resolved_kernel(sized)
+    refused = [
+        ("build_size", merge(sized.inputs, (; x=Float64[])), "built for size(x, 1) > 0"),
+        ("build_longer", merge(longer.inputs, (; mean=[4.0, 5.0])), "built for length(x) < length(mean)"),
+        ("build_sliced", merge(sliced.inputs, (; x=[1.0])), "built for size(x, 1) > 1"),
+        ("build_written", merge(written.inputs, (; x=[1.0, 2.0, 3.0])), "built for size(x) == (2,)"),
+        ("build_field_size", merge(field.inputs, (; bucket=(; loading=[1.0], weight=0.5))), "built for size(bucket.loading, 1) > 1"),
+        ("build_absent", merge(absent.inputs, (; part=[5.0])), "built for isnothing(part)"),
+        ("build_type_number", merge(typed.inputs, (; mean=[1.0, 2.0])), "built for mean isa Number"),
+        ("build_equation_value", merge(there.inputs, (; prior=nothing)), "built for !isnothing(prior)"),
+    ]
     cases = [
         decided...,
+        "build_longer" => (longer, (5.0,), 0),
+        "build_sliced" => (sliced, (6.0,), 0),
+        "build_written" => (written, (3.0,), 0),
+        "build_computed" => (computed, (7.0,), 0),
+        "build_field_size" => (field, (3.0,), 0),
         "build_mixed" => (mixed, (2.0,), 0),
         "build_mixed_false" => (build(:mixed!, (; chosen..., a=-1.0)), (-1.0,), 0),
         "literal_argument" => (owned(S.average, :literal!, (; m=1.0), (:m,)), (3.0,), 0),
@@ -1459,6 +1559,12 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
                 for (name, (s, expected, _)) in cases
                     write(joinpath(dir, "case_$name.py"), jax_source(s))
                     println(io, "    (\"$name\", ", _python(s.inputs), ", (", map(x -> _python_output(x) * ", ", expected)..., ")),")
+                end
+                println(io, ")")
+                # A case called with sizes that decide a branch of its build the other way.
+                println(io, "REFUSED = (")
+                for (name, inputs, text) in refused
+                    println(io, "    (\"$name\", ", _python(inputs), ", \"$text\"),")
                 end
                 println(io, ")")
             end

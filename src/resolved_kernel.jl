@@ -251,6 +251,9 @@ Experimental: see `benchmark/c_emission/README.md` for the validated scope.
 """
 function resolved_kernel(program::ResolvedMethod, prototypes::NamedTuple;
         bindings::NamedTuple=(;), outputs=program.outputs, output_names=outputs)
+    isempty(program.graph.conditions) || throw(ArgumentError(
+        "this method decided a branch when it was built by what it was given ($(_entry_text(first(program.graph.conditions)))), " *
+        "and the route to one kernel does not test that at entry yet; run it on the interpreter, as native Julia or as JAX"))
     graph = _resolved_storage_graph(program)
     prototypes = merge((; program.graph.implicit...), (; (n => false for n in program.cache_flags)...), prototypes)
     outputs, output_names = _name_tuple(outputs), _name_tuple(output_names)

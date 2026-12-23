@@ -452,7 +452,7 @@ function compile_state_transition(state::_KernelState, update::Symbol, inputs::N
     ctx = MethodSource(; inputs, hints)
     kernels = (; (name => _sampler_binding(name,f) for (name,f) in pairs(bindings))...)
     (body,), records, storage = _kernel_bodies(ctx, (state,), (update,), kernels, constants, (;); phases)
-    method = MethodSpec(method_graph(ctx), body)
+    method = MethodSpec(method_graph(ctx, body), body)
     selected = _name_tuple(outputs)
     slots = map(n -> get(records,n,n), selected)
     _sampler_transition(method, method_prototypes(ctx), _entry_with_storage(keys(inputs), storage), slots;

@@ -59,12 +59,13 @@ _BuildFrame(floor::Int=0) = _BuildFrame(Dict{Symbol,Any}(), Set{Symbol}(), Dict{
 mutable struct _BuildFacts
     frame::_BuildFrame               # of the update being built
     literals::Dict{Any,Symbol}       # a number fixed at build => the quantity that holds it for the run
-    reading::Vector{Any}             # the sizes read for the condition now being decided
-    sizes::Dict{Any,Int}             # (quantity, fields, axis) => the size that decided a branch; axis 0 is the length
+    reading::Vector{Any}             # the comparisons of sizes made for the condition now being decided
+    sizes::Vector{Any}               # the comparisons of sizes that decided a branch, each as it held (`_SizeTest`)
     depth::Int                       # the branches and loops of the run that are open
     rebound::Set{Symbol}             # the quantities of names that held `nothing` and then took a value
+    renamed::Any                     # a quantity => the one that stands for it after copies were merged
 end
-_BuildFacts() = _BuildFacts(_BuildFrame(), Dict{Any,Symbol}(), Any[], Dict{Any,Int}(), 0, Set{Symbol}())
+_BuildFacts() = _BuildFacts(_BuildFrame(), Dict{Any,Symbol}(), Any[], Any[], 0, Set{Symbol}(), identity)
 
 # The arguments are a dictionary, since each call and each lifted operand adds
 # names: a `NamedTuple` of them would be a new type, and new code, every time.
@@ -420,7 +421,7 @@ The same input names apply to imported equations and state updates."""
 function kernel_method(ctx, states::Tuple, entries::Tuple;
         bindings=(;), constants=(;), groups=(;), phases=(;))
     bodies, _ = _kernel_bodies(ctx, states, entries, bindings, constants, groups; phases)
-    graph = method_graph(ctx)
+    graph = method_graph(ctx, bodies...)
     NamedTuple{entries}(Tuple(MethodSpec[MethodSpec(graph,body) for body in bodies]))
 end
 function _kernel_bodies(ctx, @nospecialize(states::Tuple), @nospecialize(entries::Tuple),
@@ -489,6 +490,7 @@ function _kernel_bodies(ctx, @nospecialize(states::Tuple), @nospecialize(entries
     outputs = Dict{Symbol,Any}(n => _runs(record) ? _pack!(ctx, record) : record
         for (n, record) in env.records if !(record isa _KernelBank))
     bodies, rename = _merge_copies!(ctx, bodies)
+    ctx.build.renamed = rename
     bodies, Dict{Symbol,Any}(n => slot isa Symbol ? rename(slot) : slot for (n, slot) in outputs), _kernel_storage(env, rename)
 end
 # A named tuple whose fields an update can write is held as a record.
@@ -532,8 +534,9 @@ function _kernel_entry(ctx, f::_KernelRoutine; bindings=(;), constants=(;), grou
     end
     results = Dict{Symbol,Any}(n => _runs(x) ? _pack!(ctx, x) : x for (n, x) in results)
     (body,), rename = _merge_copies!(ctx, MethodInstruction[body])
+    ctx.build.renamed = rename
     check(body)
-    MethodSpec(method_graph(ctx), body), Dict{Symbol,Any}(n => slot isa Symbol ? rename(slot) : slot for (n, slot) in results),
+    MethodSpec(method_graph(ctx, body), body), Dict{Symbol,Any}(n => slot isa Symbol ? rename(slot) : slot for (n, slot) in results),
         _kernel_storage(env, rename)
 end
 kernel_method(ctx, f::_KernelRoutine; kwargs...) = first(_kernel_entry(ctx,f;kwargs...))
