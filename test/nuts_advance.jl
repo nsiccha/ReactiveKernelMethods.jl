@@ -27,7 +27,10 @@ function whole(rule, metric, a, adaptation)
     NamedTuple{program.outputs}(run_resolved(program, map(n -> p[n], program.inputs)...))
 end
 
-start(a, rule) = (; a..., tree=nuts_advance_state(a.position, a.max_depth; rule), transition=1)
+# A fresh tree in the form of the example's metric: a low-rank example carries
+# its directions.
+metric_of(a) = haskey(a, :metric_directions) ? :lowrank : :diagonal
+start(a, rule) = (; a..., tree=nuts_advance_state(a.position, a.max_depth; rule, metric=metric_of(a)), transition=1)
 leaf(kernel, a) = invoke_kernel(kernel, map(n -> a[n], kernel.have)...)
 
 # Replay exactly the number of leaves the existing segment visited. A split
@@ -65,7 +68,7 @@ end
 # the tree follow the sampler's text.
 @testset "the tree's public fields, $rule" for rule in (:dynamichmc, :stan, :blackjax)
     d, max_depth = 3, 4
-    tree = nuts_advance_state(zeros(d), max_depth; rule)
+    tree = nuts_advance_state(zeros(d), max_depth; rule, metric=:diagonal)
     flags = (:in_transition,)
     counters = (:n_states, :num_doublings)
     numbers = (:energy0, :weight, :sum_log_accept, :left_logdensity, :right_logdensity,
@@ -82,6 +85,37 @@ end
     @test all(n -> getfield(tree, n) isa Integer, counters)
     @test all(n -> getfield(tree, n) isa Float64, numbers)
     @test all(n -> getfield(tree, n) isa Vector{Float64} && length(getfield(tree, n)) == d, vectors)
+end
+
+# A run that waits keeps its momenta only under both metrics of the one-step
+# form, so a low-rank tree has the fields of a diagonal one, under every rule.
+# Callers keep and save this tree, so its fields do not differ by target.
+@testset "the tree's form does not follow the metric" begin
+    d, max_depth = 3, 4
+    for rule in (:dynamichmc, :stan, :blackjax)
+        plain = nuts_advance_state(zeros(d), max_depth; rule, metric=:diagonal)
+        lowrank = nuts_advance_state(zeros(d), max_depth; rule, metric=:lowrank)
+        @test keys(lowrank) == keys(plain) && length(plain) == (rule === :blackjax ? 33 : 36)
+        @test !any(n -> occursin("_v_", String(n)), keys(lowrank))
+    end
+    # The call of 0.1.91, with no metric and with or without a rule, gives
+    # the tree it gave: DynamicHMC's by default.
+    @test isequal(nuts_advance_state(zeros(d), max_depth),
+        nuts_advance_state(zeros(d), max_depth; rule=:dynamichmc, metric=:diagonal))
+    @test isequal(nuts_advance_state(zeros(d), max_depth; rule=:blackjax),
+        nuts_advance_state(zeros(d), max_depth; rule=:blackjax, metric=:lowrank))
+    @test_throws ArgumentError nuts_advance_state(zeros(d), max_depth; rule=:unknown)
+    @test_throws ArgumentError nuts_advance_state(zeros(d), max_depth; metric=:dense)
+    # The tree read off a method is the tree of its rule and metric, and its
+    # fields are the method's.
+    for (rule, metric) in ((:dynamichmc, :lowrank), (:stan, :diagonal), (:blackjax, :lowrank))
+        method = nuts_advance_method(; value_and_gradient=TARGET, rule, metric)
+        tree = nuts_advance_state(method, zeros(d), max_depth)
+        @test isequal(tree, nuts_advance_state(zeros(d), max_depth; rule, metric))
+        @test issubset(keys(tree), nuts_advance_inputs(method))
+    end
+    @test_throws ArgumentError nuts_advance_state(nuts_advance_method(; value_and_gradient=TARGET),
+        zeros(Float32, d), max_depth)
 end
 
 # The target call has to be outside all branches and loops. Under vmap,
@@ -127,7 +161,11 @@ end
     @test_throws DimensionMismatch leaf(k, (; args..., transition=17))
     @test_throws DimensionMismatch leaf(k, (; args..., max_depth=3))
     @test_throws DimensionMismatch leaf(k, (; args..., metric_variances=ones(3)))
-    @test_throws ArgumentError nuts_advance_state(a.position, 0; rule)
+    @test_throws ArgumentError nuts_advance_state(a.position, 0; rule, metric=metric_of(a))
+    # A tree of the other rule is refused by its type, before the kernel runs.
+    other = nuts_advance_state(a.position, a.max_depth; rule=rule === :blackjax ? :dynamichmc : :blackjax)
+    @test keys(other) != keys(args.tree)
+    @test_throws MethodError leaf(k, (; args..., tree=other))
 end
 
 # The same leaf prepared natively, for a target given as a Julia function,
@@ -166,6 +204,8 @@ end
     for a in (example(0.01; metric), example(1.1; metric), example(9.0; n=1, threshold=0.0, metric),
             example(0.2; D=1, n=1, metric))
         n = native(rule, metric, a)
+        # The replay below starts from the tree that the method itself gives.
+        @test isequal(nuts_advance_state(n.method, a.position, a.max_depth), start(a, rule).tree)
         k = nuts_advance_kernel(; value_and_gradient=TARGET, metric, rule, a...)
         @test isequal(leaf(n, start(a, rule)), leaf(k, start(a, rule)))
         NATIVE_CALLS[] = 0
@@ -182,9 +222,11 @@ end
     @test_throws ArgumentError nuts_advance_inputs(nuts_segment_method(; value_and_gradient=TARGET, rule, metric))
 end
 
-@testset "the native result has the type its outputs imply, $rule" for rule in (:dynamichmc, :blackjax)
-    a = example(0.01; metric=:diagonal)
-    n, s = native(rule, :diagonal, a), start(a, rule)
+# The trees of DynamicHMC's rule under both metrics, and BlackJAX's.
+@testset "the native result has the type its outputs imply, $rule, $metric" for (rule, metric) in
+        ((:dynamichmc, :diagonal), (:dynamichmc, :lowrank), (:blackjax, :diagonal))
+    a = example(0.01; metric)
+    n, s = native(rule, metric, a), start(a, rule)
     args = merge(n.prototypes, s.tree, NamedTuple{n.names}(s))
     out = transition!(n.ws, n.buffers[1], native_oracle!; inputs=map(name -> args[name], nuts_advance_inputs(n.method)))
     @test @inferred(nuts_advance_result(n.method, out)).tree isa typeof(s.tree)

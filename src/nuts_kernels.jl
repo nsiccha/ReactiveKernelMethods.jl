@@ -34,20 +34,9 @@ end
     momentum = _lowrank_momentum(metric[1], metric[2], metric[3], z)
 end
 
-# BlackJAX differentiates dot(metric * p, p) / 2 with respect to both
-# occurrences of p. Preserve this arithmetic order for exact same-key replay.
-@kernel _nuts_dense_kinetic_gradient(metric, p) = begin
-    velocity = ((metric * p) ./ 2) .+ vec(transpose(p ./ 2) * metric)
-end
 @kernel _nuts_error(initial, energy) = begin
     delta = initial - energy
     error = ifelse(isnan(delta), oftype(delta, -Inf), delta)
-end
-@kernel _nuts_blackjax_turn(left, right, rho) = begin
-    turn = (dot(left, rho) <= 0) | (dot(right, rho) <= 0)
-end
-@kernel _nuts_dhmc_turn(left, right, rho) = begin
-    turn = (dot(left, rho) < 0) | (dot(right, rho) < 0)
 end
 @kernel _nuts_logaddexp(a, b) = begin
     total = LogExpFunctions.logaddexp(a, b)
@@ -60,19 +49,37 @@ _nuts_metric_type(::Type{T}, ::Val{:dense}) where {T} = Matrix{T}
 _nuts_metric_type(::Type{T}, ::Val{:lowrank}) where {T} = Tuple{Vector{T},Matrix{T},Vector{T}}
 _nuts_metric_type(::Type{T}, ::Val{M}) where {T,M} = throw(ArgumentError("unknown metric $M"))
 
+# Whether a run of the tree that waits keeps the velocities at its ends
+# (`nuts`), on every target. One method for each metric that keeps them.
+# Under any other metric a waiting run keeps its momenta only.
+#
+# The dense metric keeps them: its velocity is a product with a full matrix.
+# The low-rank metric does not, though its velocity is a product too. Kept
+# velocities made its native transition faster (0.63 to 0.68 of the time) and
+# a call for 512 chains on a GPU slower (1.5 to 1.7 times in the segment, and
+# 1.4 to 1.6 times in the one-step form at 100 dimensions). The tree of the
+# one-step form is a state that its callers keep and save, so its fields must
+# not depend on where it runs. The tree of a segment lives inside one call,
+# so there a caller can ask for the other form (`nuts_segment_method`,
+# `keep_velocities`).
+_nuts_keeps_velocities(metric::Symbol) = _nuts_keeps_velocities(Val(metric))
+_nuts_keeps_velocities(::Val) = false
+_nuts_keeps_velocities(::Val{:dense}) = true
+
 function _nuts_kernels(::Type{T}, metric, rule) where {T}
     V = Vector{T}
     K = _nuts_metric_type(T, metric)
     rk = _typed_kernel
     velocity = metric === :diagonal ? _nuts_diagonal_velocity :
         metric === :lowrank ? _nuts_lowrank_velocity : _nuts_dense_velocity
-    drift = metric === :dense && rule === :blackjax ? _nuts_dense_kinetic_gradient : velocity
-    turn = rule === :blackjax ? _nuts_blackjax_turn : _nuts_dhmc_turn
     momentum = metric === :diagonal ? rk(_nuts_diagonal_momentum, :momentum; metric=K, z=V) :
         metric === :lowrank ? rk(_nuts_lowrank_momentum, :momentum; metric=K, z=V) : nothing
     (; velocity=rk(velocity, :velocity; metric=K, p=V),
-       drift_velocity=rk(drift, :velocity; metric=K, p=V),
+       # BlackJAX moves the position along the gradient of dot(M⁻¹ p, p) / 2,
+       # which it differentiates in both occurrences of p: two products with
+       # a dense M⁻¹, each halved. M⁻¹ is symmetric, so that is M⁻¹ p, the
+       # velocity, and one product.
+       drift_velocity=rk(velocity, :velocity; metric=K, p=V),
        energy_error=rk(_nuts_error, :error; initial=T, energy=T),
-       turn=rk(turn, :turn; left=V, right=V, rho=V),
        logaddexp=rk(_nuts_logaddexp, :total; a=T, b=T), momentum)
 end

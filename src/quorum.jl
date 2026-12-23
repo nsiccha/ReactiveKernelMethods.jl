@@ -25,9 +25,14 @@ struct QuorumMethod
     # `between_when` holds after its round (the warm-up's centring transport).
     between::Union{Nothing,MethodInstruction}
     between_when::Union{Nothing,Symbol}
+    # The examples of the inputs that the builder's caller added for an
+    # extension, by name (not public yet, kernel_extensions.jl). Each is the
+    # input's value in a chain's state, unless the prototype that the state is
+    # made from has a field of the name.
+    inputs::NamedTuple
     function QuorumMethod(method::MethodSpec, admission::PureKernel; summary::Symbol,
             verdict::Symbol, phases, statuses, synchronize=nothing, synchronize_when=nothing,
-            prototypes=nothing, between=nothing, between_when=nothing)
+            prototypes=nothing, between=nothing, between_when=nothing, inputs=(;))
         _require_quantity(method.graph, summary)
         _require_quantity(method.graph, verdict)
         method.graph.quantities[method.graph.index[verdict]].kernel === nothing ||
@@ -44,8 +49,11 @@ struct QuorumMethod
             throw(ArgumentError("a between-rounds step needs its condition, and the condition its step"))
         isnothing(between_when) || _require_quantity(method.graph, between_when)
         between isa MethodSpec && (between = between.body)
+        inputs isa NamedTuple || throw(ArgumentError(
+            "`inputs` holds the examples of the inputs that an extension added, by name, as in `inputs=(; limit=0.5)`; " *
+            "it is a `$(typeof(inputs))`"))
         new(method, admission, summary, verdict, collect(String, phases), collect(String, statuses),
-            synchronize, synchronize_when, prototypes, between, between_when)
+            synchronize, synchronize_when, prototypes, between, between_when, inputs)
     end
 end
 
@@ -148,8 +156,12 @@ verdicts; reaching the budget leaves the carry resumable without re-judging.
 """
 function advance!(carry::QuorumState, max_rounds::Integer=typemax(Int))
     max_rounds >= 0 || throw(ArgumentError("max_rounds must be nonnegative"))
+    conditions = carry.method.method.graph.conditions
     for _ in 1:max_rounds
         carry.finished && break
+        # A branch that the build decided by a size or a type: what each chain
+        # holds at the start of a round decides it the same way, as `run!` tests it.
+        isempty(conditions) || foreach(s -> _check_entry(conditions, name -> s.values[s.graph.index[name]]), carry.states)
         foreach(s -> _run!(s, carry.method.method.body), carry.states)
         foreach(s -> _between!(s, carry.method), carry.states)
         _finish_round!(carry)

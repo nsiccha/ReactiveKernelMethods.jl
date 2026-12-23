@@ -217,9 +217,9 @@ OWN_SITES = {
     # The helper.
     "rkm_checks.py": None,
     # The SVI bundles are exported with the default runtime_checks = :raise,
-    # for which jax.vmap and jax.jit are the map and the compilation. The todo
-    # ReactiveKernelMethods:svi-source/todos/2026-12-22T15-46-29-940-1fi4hmg
-    # (the SVI drivers' rewrite) removes this exception.
+    # for which jax.vmap and jax.jit are the map and the compilation. The
+    # rewrite of the SVI drivers from RKM source removes this exception
+    # (design/svi-source.md, point 15).
     "rkm_svi.py": None, "rkm_svi_fields.py": None, "rkm_svi_sweep.py": None,
     # `_take_lanes` gathers rows of arrays; no emitted function runs in it.
     "rkm_replica.py": Counter(jit=1),

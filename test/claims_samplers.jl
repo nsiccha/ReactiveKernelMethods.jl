@@ -1,6 +1,6 @@
 module ClaimsSamplers
 
-# Two claims about every shipped native sampler, checked on one preparation
+# Three claims about every shipped native sampler, checked on one preparation
 # of each.
 #
 # 1. Warm allocations of the prepared, buffer-writing form: the method
@@ -21,6 +21,15 @@ module ClaimsSamplers
 #    that way today, and the test fails when a sampler adds one. An entry that
 #    no longer applies is printed, not failed.
 #
+# 3. `only_saves_work`. A text that states a guard claims that the guarded
+#    statements change no result where its condition is false. Compiled Julia
+#    tests the condition; emitted JAX and the kernel for C, C++ and
+#    WebAssembly run the statements always. Every program here is run on its
+#    entry values both ways (`check_only_saves_work`): the outputs must be the
+#    same bits, and a guard must have been false at least once. `GUARDED`
+#    holds the number of guards of each sampler that has any, so a sampler
+#    that gains a guard fails until it is listed, and is checked from then on.
+#
 # The first run of a new case fails and prints what it measured; the tables
 # below are filled from that print. The NUTS transition and its leaf advance
 # have their allocation test in `julia.jl`; the segment here repeats that
@@ -35,12 +44,23 @@ const DIMENSIONS = (2, 5)
 # ReactiveKernels 0.2.267 (23 December 2026). The NUTS segment allocates
 # nothing in all eight cases and has no entry, and neither has a Metropolis or
 # HMC step whose draws are given. A step with fresh draws makes the arrays it
-# draws. The rounds that adapt the centring allocate in the leaf score, some kB
-# for every evaluation. A window's number is the sum over its rounds. A window
-# with a fixed centring makes four arrays of the dimension's size where it
-# ends: the sums of the recorded positions and gradients and of their squares
-# are emptied with `zero(total)`, which is a new array each (`shifted_sums` in
-# `src/adaptation.jl`). `zero.(total)` fills the held one.
+# draws. The rounds that adapt the centring allocate for every evaluation, in
+# the leaf score and in the cells' own maps. A leaf score prepared alone makes
+# 336 bytes at 2 cells: the vector of unit weights and one `permutedims`. A
+# window's number is the sum over its rounds. A window
+# with a fixed centring allocates nothing and has no entry. No round of that
+# window holds a draw. The rounds that do are a case of their own, "rounds with
+# draws", whose number is the sum over those rounds alone. With a fixed
+# centring it is 592 bytes a round, all of them made in the kernel of the
+# chain's blocks (`_stream_block_update`), whatever the round holds: 12 small
+# objects, all made by the six `permutedims` of a held vector in that text (a
+# header and its shape for five of them, a bit matrix for the one of a
+# `BitVector`). ReactiveKernels is asked to keep them from one call to the
+# next, as it keeps a header for `reshape` and `vec`, so these bytes are not to
+# be removed by writing the kernel another way. The round of a restart counts
+# too. With adaptive centring the leaf score adds its bytes, and the rounds
+# are those of the chain's first epoch alone: the measurement ends where a
+# restart selects another control.
 const KNOWN_ALLOCATIONS = Dict{String,Int}(
     "metropolis, d=2, step with fresh draws" => 80,
     "metropolis, d=5, step with fresh draws" => 96,
@@ -54,10 +74,12 @@ const KNOWN_ALLOCATIONS = Dict{String,Int}(
     "riemannian hmc, d=5, accepting step" => 13376,
     "riemannian hmc, d=5, rejecting step" => 640,
     "riemannian hmc, d=5, step with fresh draws" => 17824,
-    "warmuphmc window, d=2, 7 rounds" => 320,
-    "warmuphmc window, d=5, 7 rounds" => 384,
-    "warmuphmc window, adaptive centring, d=2, 7 rounds" => 296704,
-    "warmuphmc window, adaptive centring, d=5, 7 rounds" => 332336,
+    "warmuphmc window, adaptive centring, d=2, 7 rounds" => 43872,
+    "warmuphmc window, adaptive centring, d=5, 7 rounds" => 50848,
+    "warmuphmc rounds with draws, d=2, 2 rounds" => 1184,
+    "warmuphmc rounds with draws, d=5, 4 rounds" => 2368,
+    "warmuphmc rounds with draws, adaptive centring, d=2, 2 rounds" => 5792,
+    "warmuphmc rounds with draws, adaptive centring, d=5, 3 rounds" => 7632,
 )
 
 # Cases `prepare_julia` cannot compile today, or whose prepared method throws.
@@ -74,15 +96,25 @@ const KNOWN_UNPREPARED = Set{String}()
 # Why the warm-up's quantities that are new in 0.1.93 are passed on:
 # - `block_means`: the kernel of a chain's blocks has six results, and the
 #   Julia driver writes a kernel of one result (`_julia_call!`).
-# - `stopped`: it reads one entry of an array, `verdict[1]`. The driver writes
-#   an index into a tuple only.
-# - `log_density_rise`: it calls `length(position)`. Of a whole array the
-#   driver writes `+`, `-`, a product with a scalar and a quotient by one.
 # - `centering_gap`: it loops over the candidates and makes arrays of its own.
+# - `stopped` and `log_density_rise` are in the JAX lists alone. The Julia
+#   driver writes `verdict[1]` and `length(position)` as they stand. That
+#   rests on RK 0.2.267 writing each as a plain call, of `getindex` and of
+#   `length`.
 # - In JAX the emitter writes a kernel into the method's body when RK's source
-#   for it is one function. `row_returns`, `log_density_rise`, `block_means`
-#   and `centering_gap` call a `@traceable` function, which RK writes as a
-#   second one.
+#   for it is one function of plain assignments. `row_returns`,
+#   `log_density_rise`, `block_means` and `centering_gap` call a `@traceable`
+#   function, which RK writes as a second one. `stopped` reads `verdict[1]`,
+#   and RK's source checks that index with a function of its own (`_rk_check`),
+#   called on a line that is no assignment.
+# - The sums a recorder empties or replaces (`halo_sum_*`, `moved_sum_*`,
+#   `halo_*_added`, `halo_*_dropped`) are in neither list. For Julia that rests
+#   on RK 0.2.267 writing `zero(x)` of an array as a plain call of `zero`. If a
+#   later RK gives that call a step with a buffer of its own, the Julia driver
+#   passes on the kernels that have the zeros among the operands of `ifelse.`
+#   (`replace!` of `shifted_sums`), and `halo_*_added` and `halo_*_dropped`
+#   come back with adaptive centring: `_julia_math_fused` joins such a buffer
+#   to a loop under `+`, `-`, `*` and `/` only.
 const EMITTER_FALLBACKS = Dict{String,Any}(
     "metropolis" => (;
         julia = Symbol[],
@@ -109,6 +141,10 @@ const EMITTER_FALLBACKS = Dict{String,Any}(
             Symbol("#velocity_of_93_result"), Symbol("#velocity_of_95_result"), :choice_key, :forward, :key,
             :lowrank_metric, :momentum0, :step_size, :subtree_key, :take, :velocity],
         jax = "refused: ArgumentError"),
+    # No join computes a velocity, so none of the kernel calls above is among these.
+    "nuts segment of 4, dynamichmc, lowrank, kept velocities" => (;
+        julia = [:choice_key, :forward, :key, :lowrank_metric, :momentum0, :step_size, :subtree_key, :take, :velocity],
+        jax = "refused: ArgumentError"),
     "nuts segment of 4, blackjax, diagonal" => (;
         julia = [:choice_key, :forward, :key, :momentum0, :step_size, :subtree_key, :take],
         jax = "refused: ArgumentError"),
@@ -117,24 +153,49 @@ const EMITTER_FALLBACKS = Dict{String,Any}(
             :take, :v_a, :velocity],
         jax = "refused: ArgumentError"),
     "warmuphmc window" => (;
-        julia = [:block_means, :halo_sum_g, :halo_sum_gg, :halo_sum_q, :halo_sum_qq, :inverse_mass, :log_densities,
-            :log_density_rise, :sampling_depths, :stopped, :variance_cond, :warmup_depths],
+        julia = [:block_means, :inverse_mass, :log_densities, :sampling_depths, :variance_cond, :warmup_depths],
         jax = [Symbol("#condition7"), :block_means, :da_log_step, :da_log_step_bar, :da_mu, :gradient, :half_size,
             :half_weight, :inverse_mass, :log_densities, :log_density_rise, :logdensity, :mass, :sampling_depths,
             :stopped, :summary, :thin, :variance_cond]),
     "warmuphmc window, adaptive centring" => (;
-        julia = [:block_means, :centering_acc, :centering_gap, :halo_g_added, :halo_g_dropped, :halo_q_added,
-            :halo_q_dropped, :halo_sum_g, :halo_sum_gg, :halo_sum_q, :halo_sum_qq, :inverse_mass, :leaf_location,
-            :leaf_model, :log_densities, :log_density_rise, :model_position, :pending_control, :sampling_depths,
-            :stopped, :transport_pending, :variance_cond, :warmup_depths],
+        julia = [:block_means, :centering_acc, :centering_gap, :inverse_mass, :leaf_location, :leaf_model,
+            :log_densities, :model_position, :pending_control, :sampling_depths, :transport_pending, :variance_cond,
+            :warmup_depths],
         jax = [Symbol("#condition8"), :block_means, :centering_acc, :centering_gap, :da_log_step, :da_log_step_bar,
             :da_mu, :gradient, :half_size, :half_weight, :halo_slot, :inverse_mass, :leaf_location, :leaf_model,
             :log_densities, :log_density_rise, :logdensity, :mass, :moved_position, :pending_control, :row_model,
             :row_returns, :sampling_depths, :stopped, :summary, :thin, :variance_cond]),
 )
 
+# Guarded branches in each sampler's program; a sampler without an entry has none.
+# All are the two further turn tests of a NUTS join, at its three calls.
+const GUARDED = Dict{String,Int}(
+    "nuts, dynamichmc" => 3,
+    "nuts, stan" => 3,
+    "nuts, dynamichmc, dense" => 3,
+    "nuts advance, dynamichmc, lowrank" => 3,
+    "nuts segment of 4, dynamichmc, diagonal" => 3,
+    "nuts segment of 4, dynamichmc, lowrank" => 6,
+    "nuts segment of 4, dynamichmc, lowrank, kept velocities" => 6,
+    "warmuphmc window" => 3,
+    "warmuphmc window, adaptive centring" => 3,
+)
+
 const MEASURED = Pair{String,Any}[]
 const PASSED_ON = Pair{String,Any}[]
+const REPEATED = Pair{String,Any}[]
+
+# The guards of one program on its entry values (claim 3).
+function guard_claims(name, program, values)
+    found = RKM.check_only_saves_work(program, values...)
+    @test (name, found.guards) == (name, get(GUARDED, name, 0))
+    iszero(found.guards) && return nothing
+    @test (name, found.differ) == (name, Symbol[])
+    @test (name, found.skipped > 0) == (name, true)
+    # No shipped guard costs a call of the model, so a target that does not test guards runs each always.
+    @test (name, RKM._count_guards(RKM._run_guarded(program))) == (name, 0)
+    nothing
+end
 
 function claim(label, bytes)
     push!(MEASURED, label => bytes)
@@ -241,6 +302,8 @@ function standard_claims(name, case, d)
     prepares(label)
     (; p, julia, first_step) = prepared
     d == first(DIMENSIONS) && fallback_claims(name, julia, emit_jax)
+    d == first(DIMENSIONS) && guard_claims(name, case.sampler.program,
+        Tuple(case.sampler.inputs[n] for n in case.sampler.program.inputs))
     carried = case.carried
     interpreted = run!(case.sampler)
     @test keys(first_step) == keys(interpreted)
@@ -277,7 +340,81 @@ function program_claims(name, case, d)
     prepares(label)
     (; workspace, destinations, arguments, julia) = prepared
     d == first(DIMENSIONS) && fallback_claims(name, julia, emit_jax)
+    d == first(DIMENSIONS) && guard_claims(name, case.program, arguments)
     claim(label, program_bytes(workspace, destinations, case.oracle, arguments))
+end
+
+# --- A chain's round through the checker ----------------------------------------------
+
+# `check_program` follows a round of a chain to its end (0.1.94), so a round
+# is held to it here: the plain check passes. The strict check reports each
+# computation of a quantity that some path reaches with the quantity current,
+# which is work the emitted round does twice on that path. `ROUND_REPEATS`
+# holds, by round, the quantity of each instruction it reports today, in the
+# order of the reports; all are pure, none is a call of the model. A round
+# that gains one fails. An entry that no longer applies is printed, not
+# failed. A quantity that the text does not name (its name starts with `#`
+# and ends in a number that moves with the text) is held by what it computes.
+#
+# What this does not catch. The table holds quantities and how often each is
+# reported, not places: a round that computes a quantity twice at a new place
+# and no longer at an old one passes. And the strict check reports a
+# `compute`, so a second call of the model is not in its reach; the counts of
+# evaluations in the claims hold that.
+#
+# Two are needed, in both rounds of the warm-up: `logdensity` and `gradient`
+# where the search for the first step size starts. A new chain's state holds
+# a position and no evaluation of it: its `logdensity` and `gradient` are
+# placeholders. `search_stepsize!` begins with `point.position =
+# point.position`, which marks them stale, so the round evaluates the model
+# at the start before the search reads them. That is the chain's first
+# evaluation of the model, and it happens once: the search runs only while
+# `phase == 2`, which is the phase of a new chain's state alone. The
+# scheduled program has no instruction for that write and takes the round's
+# inputs for current, so the check sees a current value computed again. The
+# model is called once there, and the two instructions take its two results.
+# Every other one is a number or a Boolean that is computed from numbers,
+# inside the loop over the round's evaluations: `active` and the conditions
+# of the round's branches, the averaged step size `da_average`, and in the
+# dense chain the constants of the step-size rule and the stops of the
+# window schedule.
+const ROUND_REPEATS = Dict{String,Vector{String}}(
+    "warmuphmc window" => ["logdensity", "gradient", "da_average", "active", "retains", "starting", "da_average",
+        "draw_index >= n_draws"],
+    "warmuphmc window, adaptive centring" => ["logdensity", "gradient", "da_average", "active",
+        "active & !transport_pending", "retains", "starting", "da_average", "draw_index >= n_draws"],
+    "fixed dense chain" => ["active", "phase == 1", "phase == 1", "da_t0", "da_kappa", "da_gamma",
+        "schedule_initial", "schedule_terminal", "schedule_first_stop", "schedule_boundary"],
+)
+
+# What a report is held by: the name of its quantity, or what its instruction
+# computes where the text does not name the quantity.
+function held(note)
+    name = String(stable(note.quantity))
+    startswith(name, "#") ? String(last(split(note.instruction, " = "; limit=2))) : name
+end
+
+# The entries of `found` beyond those of `known`, each as often as it stands.
+function beyond(found, known)
+    left = copy(known)
+    filter(found) do name
+        i = findfirst(==(name), left)
+        isnothing(i) || deleteat!(left, i)
+        isnothing(i)
+    end
+end
+
+function round_claims(name, program)
+    @test check_program(program) === program
+    notes = program_notes(program)
+    @test (name, [note.rule for note in notes if note.rule !== :reported_by_strict]) == (name, Symbol[])
+    found = String[held(note) for note in notes if note.rule === :reported_by_strict]
+    known = get(ROUND_REPEATS, name, String[])
+    @test (name, beyond(found, known)) == (name, String[])
+    stale = beyond(known, found)
+    isempty(stale) || println("claims_samplers: ROUND_REPEATS[\"$name\"] can shrink by ", stale)
+    push!(REPEATED, name => found)
+    nothing
 end
 
 # --- WarmupHMC's round ----------------------------------------------------------------
@@ -287,7 +424,9 @@ round_bytes(workspace, destinations, oracle::F, state::S) where {F,S} =
 
 # Every round of a chain's first window, twice from the same start: once to
 # warm every branch, once measured. A round reads one buffer set and writes
-# the other. Each measured round runs again to return its values.
+# the other. Each measured round runs again to return its values. The bytes are
+# of warm calls only if the measured pass takes the path of the first, so the
+# first pass's count of rounds is returned too, and the test compares the two.
 function warmup_window(workspace, first_round, case)
     buffers = (map(destination, first_round.values), map(destination, first_round.values))
     window = findfirst(==(:window_index), case.carried)
@@ -301,11 +440,48 @@ function warmup_window(workspace, first_round, case)
         end
         (; bytes, rounds)
     end
-    last(passes)
+    (; last(passes)..., warmed_rounds=first(passes).rounds)
+end
+# The rounds of a chain that hold draws. The window above ends before the step
+# size is fitted (50 transitions by default), so none of its rounds holds a
+# draw: `record_draw!` and `store_draw!` keep nothing, and `join_blocks!` does
+# not call the kernel of the chain's blocks. Here the same prepared round
+# starts with a `stepsize_adaptation_limit` of 2. The third transition then
+# keeps a draw, and the chain runs until it has its draws, any restart
+# included. A round holds draws when its trace does (`trace_count`), and those
+# are the rounds in which `join_blocks!` calls the kernel of the blocks: it
+# joins the round's draws to them, or, in the round of a restart, empties them.
+# The bytes of the other rounds are not counted. As above, one pass warms every
+# branch and the second is measured; each pass returns the number of draws in
+# every round's trace, and the test compares the two passes. A chain that
+# adapts its centring also stops where a restart asks for the transport: that
+# runs between rounds, and no round evaluates before it. Its rounds are then
+# those of the first epoch, the restart's round included.
+function warmup_draws(workspace, first_round, case)
+    at(name) = something(findfirst(==(name), case.carried))
+    phase, trace, limit = at(:phase), at(:trace_count), at(:stepsize_adaptation_limit)
+    pending = findfirst(==(:transport_pending), case.carried)
+    waits(state) = !isnothing(pending) && state[pending]
+    start = Base.setindex(first_round.values, 2, limit)
+    buffers = (map(destination, start), map(destination, start))
+    passes = map((false, true)) do measure
+        state, turn, bytes, traces = start, 1, 0, Int[]
+        while state[phase] <= 3 && !waits(state)
+            turn = 3 - turn
+            spent = measure ? round_bytes(workspace, buffers[turn], case.oracle, state) : 0
+            state = transition!(workspace, buffers[turn], case.oracle; inputs=state)
+            state[trace] > 0 && (bytes += spent)
+            push!(traces, state[trace])
+            length(traces) > 1000 && error("the warm-up did not end in 1000 rounds")
+        end
+        (; bytes, rounds=count(>(0), traces), traces)
+    end
+    (; last(passes)..., warmed_traces=first(passes).traces)
 end
 function warmup_claims(name, case, d)
     label = "$name, d=$d"
     first_round = warmup_round(case)
+    d == first(DIMENSIONS) && round_claims(name, first_round.program)
     emit_jax() = jax_source(case.method, case.carried)
     prepared = attempt() do
         workspace, julia = recorded(() ->
@@ -319,9 +495,16 @@ function warmup_claims(name, case, d)
     end
     prepares(label)
     d == first(DIMENSIONS) && fallback_claims(name, prepared.julia, emit_jax)
+    d == first(DIMENSIONS) && guard_claims(name, first_round.program, first_round.values)
     measured = warmup_window(prepared.workspace, first_round, case)
     @test measured.rounds > 1
+    @test (label, measured.warmed_rounds) == (label, measured.rounds)
     claim("$label, $(measured.rounds) rounds", measured.bytes)
+    drawn_label = replace(label, "window" => "rounds with draws")
+    drawn = warmup_draws(prepared.workspace, first_round, case)
+    @test (drawn_label, drawn.rounds > 0) == (drawn_label, true)
+    @test (drawn_label, drawn.warmed_traces) == (drawn_label, drawn.traces)
+    claim("$drawn_label, $(drawn.rounds) rounds", drawn.bytes)
 end
 
 # --- Every shipped native sampler -------------------------------------------------------
@@ -333,6 +516,9 @@ function shipped()
     for rule in (:dynamichmc, :blackjax), metric in (:diagonal, :lowrank)
         push!(cases, ("nuts segment of 4, $rule, $metric", program_claims, d -> segment_case(d; rule, metric)))
     end
+    # The form a caller of compiled Julia asks for (`keep_velocities`).
+    push!(cases, ("nuts segment of 4, dynamichmc, lowrank, kept velocities", program_claims,
+        d -> segment_case(d; rule=:dynamichmc, metric=:lowrank, keep_velocities=true)))
     push!(cases, ("warmuphmc window", warmup_claims, warmup_case))
     push!(cases, ("warmuphmc window, adaptive centring", warmup_claims, framed_warmup_case))
     cases
@@ -347,6 +533,10 @@ function report()
     for (name, found) in PASSED_ON
         println("  ", repr(name), " => ", found, ",")
     end
+    println("claims_samplers: quantities the strict check reports in a round")
+    for (name, found) in REPEATED
+        println("  ", repr(name), " => ", found, ",")
+    end
     flush(stdout)
 end
 
@@ -356,8 +546,26 @@ end
         println("claims_samplers: ", name, ", d=", d, ", ", round(seconds; digits=1), " s")
         flush(stdout)
     end
+    @testset "fixed dense chain" begin
+        seconds = @elapsed round_claims("fixed dense chain", dense_round(first(DIMENSIONS)))
+        println("claims_samplers: fixed dense chain, the round through the checker, ", round(seconds; digits=1), " s")
+    end
     # Printed also when a case above failed.
     report()
+end
+
+# The NUTS transition and its leaf advance are not among the cases above
+# (`julia.jl` has their allocations). They are built from the same text, so
+# their guards are checked here: with the velocities computed for a join, with
+# Stan's rule, with the velocities kept (the dense metric), and in the leaf
+# advance.
+@testset "guards of the NUTS transition and of its leaf advance" begin
+    d = first(DIMENSIONS)
+    for (name, case) in ("nuts, dynamichmc" => nuts_case(d; rule=:dynamichmc), "nuts, stan" => nuts_case(d; rule=:stan),
+            "nuts, dynamichmc, dense" => nuts_case(d; rule=:dynamichmc, dense=true),
+            "nuts advance, dynamichmc, lowrank" => advance_case(d; rule=:dynamichmc, metric=:lowrank))
+        guard_claims(name, case.program, map(n -> case.prototypes[n], case.inputs))
+    end
 end
 
 end

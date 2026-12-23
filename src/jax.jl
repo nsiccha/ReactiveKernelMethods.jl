@@ -146,7 +146,36 @@ end
 function _state_body!(e,out,indent,x::SetValue)
     _state_write(e,out,indent,x.destination,"jnp.asarray(" * _python_literal(x.value) * ")")
 end
+# Whether statements of a method can call a kernel that no target sees into
+# (see `_runs_always` for the scheduled program). The module of a method
+# computes a quantity where it is read and not current, so a read of anything
+# that such a kernel computes, or that depends on it, counts as a call
+# (`_reads_opaque`). So does a write that makes such a value stale: the next
+# read of it is the call.
+function _stales_opaque(g, x::MethodInstruction)
+    found = false
+    _opaque_writes(x) do n
+        found |= haskey(g.index, n) && any(m -> _reads_opaque(g, m), invalidated_by(g, n))
+    end
+    found
+end
+# A record copy writes its destinations and reads its sources, and a `Supply`
+# reads its two producers.
+_opaque_writes(f, x::MethodInstruction) = _each_write(f, x)
+_opaque_writes(f, x::CopyFields) = foreach(f, x.destinations)
+_opaque_reads(x::MethodInstruction) = _read_names(x)
+_opaque_reads(x::CopyFields) = x.sources
+_opaque_reads(x::Supply) = (x.joint, x.second)
+_calls_opaque(g, x::MethodInstruction) = (x isa Transition && x.kernel isa BlackBoxKernel) ||
+    any(n -> _reads_opaque(g, n), _opaque_reads(x)) || _stales_opaque(g, x)
+_calls_opaque(g, x::Sequence) = any(i -> _calls_opaque(g, i), x.instructions)
+_calls_opaque(g, x::Choose) = _reads_opaque(g, x.condition) || _calls_opaque(g, x.yes) || _calls_opaque(g, x.no)
+_calls_opaque(g, x::Repeat) = _reads_opaque(g, x.count) || _calls_opaque(g, x.body)
+_calls_opaque(g, x::While) = _reads_opaque(g, x.condition) || (!isnothing(x.test) && _calls_opaque(g, x.test)) ||
+    _calls_opaque(g, x.body)
 function _state_body!(e,out,indent,x::Choose)
+    # `only_saves_work`: not tested in JAX, unless its statements call the model.
+    _is_guard(x.condition) && !_calls_opaque(e.graph, x.yes) && return _state_body!(e,out,indent,x.yes)
     condition = e.fields[x.condition]
     _state_read(e,out,indent,x.condition)
     yes = _state_block!(e,out,indent,"when_" * condition,x.yes)
@@ -407,7 +436,7 @@ function _without_unread_values(method::MethodSpec)
     foreach(q -> union!(read, q.dependencies), graph.quantities)
     unread(q) = !isnothing(q.kernel) && first(String(q.name)) == '#' && q.name ∉ read
     any(unread, graph.quantities) || return graph
-    MethodGraph(filter(!unread, graph.quantities); graph.implicit, graph.seconds, graph.layouts)
+    MethodGraph(filter(!unread, graph.quantities); graph.implicit, graph.seconds, graph.layouts, graph.conditions)
 end
 
 function _jax_module(method::MethodSpec, quorum; float_type, runtime_checks=:raise)
@@ -415,6 +444,12 @@ function _jax_module(method::MethodSpec, quorum; float_type, runtime_checks=:rai
     e = _StatefulJAXEmitter(_without_unread_values(method))
     run = IOBuffer()
     println(run, "def run(state):")
+    # A branch that the build decided by a size or a type: what this trace
+    # holds for the entries decides it the same way, as in the module of a
+    # resolved program (resolved_jax.jl).
+    for condition in e.graph.conditions
+        _entry_python_check(run, "    ", condition, name -> "state[0][$(e.graph.index[name] - 1)]")
+    end
     _state_body!(e,run,"    ",method.body)
     println(run, "    return state\n")
     for q in e.graph.quantities

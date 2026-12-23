@@ -75,7 +75,7 @@ package paths and keeps it active for later imports in that interpreter.
 
 ## Author a sampler
 
-RKM supports ReactiveKernels 0.1.674 and later 0.1 releases, plus 0.2.
+RKM needs ReactiveKernels 0.2.267 or a later 0.2 release.
 In a pure `@kernel`, define names before use and give each new value its
 own name. When `energy = potential(q)` already defines `energy`, write
 `@recipe (energy, force) = joint(q)` to offer a second way to compute it.
@@ -174,6 +174,77 @@ support field and tuple assignments, named helper calls, `if`, `while`, and
 counted `for` loops. The examples below use this form for their acceptance
 and stopping rules.
 
+What a definition under this package's `@kernel` is follows from one rule,
+and a method's name says what the method does:
+
+- **A definition with methods is a state**, also when none of its methods
+  changes it. A definition without methods is a kernel of ReactiveKernels,
+  as `harmonic_phasepoint` above, and a definition named with a final `!` is
+  a free update, as `leapfrog!`.
+- **A method named with a final `!` changes the state.** A method without
+  changes nothing and returns its value; it can hold a loop and can be the
+  entry of `compile_state_transition`.
+- A method is written `name(args) = ...` or `function name(args) ... end`. A
+  return type or a `where` in its signature is refused with the reason: a
+  result has the type its equations give it for the example the method is
+  built from.
+- A state is no kernel object of ReactiveKernels. Write a kernel object whose
+  inner methods are its endpoints with `ReactiveKernels.@kernel`. Calling a
+  state as a function, or giving it to `PureKernel`, `invoke_kernel` or
+  `bindings`, is refused with this rule.
+
+A method is built for the example it is given. Where its text asks
+`isnothing(x)`, `x isa T`, or compares `size(x, d)` or `length(x)`, the build
+decides the branch for that example and builds only the chosen arm.
+`program_text` prints each such decision as `holds at entry: ...`, and every
+way of running the method refuses inputs that decide it the other way (a
+`DimensionMismatch` for a size, an `ArgumentError` for a type). Build one
+method for each case, or test a number the method is given as an input.
+
+Every other `if` is a branch on every target, and under `jax.vmap` a branch
+runs both arms for every chain. Where statements change no result when a
+condition is false, and are skipped only to save work, say so:
+
+```julia
+if only_saves_work(height > 0)
+    turned = turned | turns(a.v_first, b.v_first, a.rho .+ b.first) | turns(a.v_last, b.v_last, a.last .+ b.rho)
+end
+```
+
+| Target | What it does with the guard |
+| :-- | :-- |
+| Compiled Julia (`prepare_julia`) and the interpreters | Tests the condition and skips the statements. |
+| Emitted JAX (`jax_source`, `jax_nuts_source`) | Runs the statements always. The module has no branch for the guard. |
+| C, C++, WebAssembly and the JAX form of `resolved_kernel` and of `resolved_procedure` | Run the statements always: one method form goes to all of ReactiveKernels' printers, and it has no such mark yet. |
+
+Statements that call a kernel no target sees into (a `BlackBoxKernel`, as a
+rule the model), or that write what its value depends on, are the exception:
+every target tests such a guard as an ordinary `if`. Run always, they would
+cost a call of that kernel at every pass. That is what the branch saves for
+one chain, in C, C++ and WebAssembly, and in a kernel that is cut at the call
+so that chains wait for the model together. Under `jax.vmap` the kept branch
+runs both arms as any branch does: there it saves no call, and costs no more
+than the text without the word. `program_text` says on the line of each
+guarded branch which of the two it is.
+
+The claim is the author's, and no emitter can check it. Check it in your own
+tests: `check_only_saves_work(program, entry values...)` runs a scheduled
+program in the interpreter with the guards tested and with their statements
+run always. It returns the outputs that are not the same bits (`differ`) and
+how often a guard was false (`skipped`); the claim held on those values when
+`differ` is empty, and was exercised when `skipped > 0`. For a transition `s`
+of `compile_state_transition` call
+`check_only_saves_work(s.program, (s.inputs[n] for n in s.program.inputs)...)`.
+The printed program marks the branch, and `check_program` holds that nothing
+but the guard's own `if` reads its condition. Statements whose results agree
+only to rounding are not this construct: write an ordinary `if`, which every
+target tests. The statements must also be able to run where the condition is
+false: an index out of range or a check that fails there is an error on the
+targets that run them always, and `check_only_saves_work` then throws instead
+of reporting. The form is fixed: no `else`, no `return`, `break` or `continue`
+under it, the `if` is a statement and not a value, and no routine has the
+name.
+
 ## Standard transitions
 
 | Constructor | Target and update |
@@ -182,6 +253,12 @@ and stopping rules.
 | `hamiltonian_monte_carlo` | Joint log density and gradient, a diagonal or dense inverse mass, and a fixed number of leapfrog steps. |
 | `riemannian_hmc` | Joint target and position-dependent mass with its derivatives. Generalized leapfrog solves the implicit momentum and position updates, then checks the reverse trajectory before accepting. |
 | `reactive_nuts_method` | Fixed-metric NUTS with the DynamicHMC or BlackJAX stopping rule and optional leaf recording. |
+| `lbfgs_method` | Joint log density and gradient. The maximum by L-BFGS: the two-loop recursion over stored pairs, a diagonal or scalar first inverse Hessian, and a step length that meets the sufficient-increase and the curvature condition by doubling and bisection. |
+| `finite_start_method` | The same target. A start drawn uniformly around zero, again until the value and the gradient are finite there. |
+| `pathfinder_method` | The same target. One path of Pathfinder: a Gaussian at every iterate of the L-BFGS path, its ELBO from draws, and draws from the best Gaussian with their smoothed importance weights and resampled columns. |
+| `importance_resampling_method` | Log ratios of draws. Their Pareto-smoothed weights with the Pareto shape and the effective size, and systematic resampling with one uniform number. |
+| `mclmc_method` | Joint log density and gradient. One step of microcanonical Langevin Monte Carlo: a position and a unit direction, a splitting from `SYMMETRIC_SPLITTINGS`, a partial refresh of the direction, and no accept step. The chain is biased by its step size. |
+| `mclmc_tuning_method` | The same target. MCLMC's tuning as one call of three stages: the step size from the variance of the energy error per dimension, a diagonal scale, and the decoherence length from the effective sample size. |
 
 ```julia
 using Random

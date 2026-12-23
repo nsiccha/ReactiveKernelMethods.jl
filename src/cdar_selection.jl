@@ -70,11 +70,12 @@ end
             adjoint[j-1] += rho * (phi[j] * adjoint[j] - control[p+n+j] * old[j])
         end
     end
-    k = length(candidates)
-    log_step = (1 .- repeat(candidates; inner=n)) .* repeat(ell; outer=k)
+    # The states stand as a column against the candidates as a row, and `vec`
+    # runs through the matrix candidate by candidate, as the rows of `acc` do.
+    log_step = (1 .- permutedims(candidates)) .* ell
     step = exp.(log_step)
-    _moment_update(acc, repeat(residual; outer=k) ./ step, repeat(adjoint; outer=k) .* step,
-        log_step, ones(T, k*n), one(T))
+    _moment_update(acc, vec(residual ./ step), vec(adjoint .* step), vec(log_step),
+        ones(T, length(candidates)*n), one(T))
 end
 
 @traceable function _cdar_select_scales(proposal, acc, candidates)

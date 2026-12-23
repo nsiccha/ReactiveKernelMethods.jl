@@ -26,11 +26,12 @@ export fixed_dense_method, fixed_dense_prototype, fixed_dense_state
 export run_reader
 export SamplerTransition, metropolis_hastings, hamiltonian_monte_carlo, riemannian_hmc
 export random_stream, draws_from
+export SYMMETRIC_SPLITTINGS, mclmc_method, mclmc_tuning_method
 export prepare_julia, transition!, julia_expr, bind_julia_oracle
 export compile_state_transition
 export replica_exchange_pair, write_replica_exchange
 export resolve_method, run_resolved, resolved_inputs, resolved_kernel_sites
-export method_text, program_text, check_program, program_notes, ProgramCheckError
+export method_text, program_text, check_program, program_notes, ProgramCheckError, only_saves_work, check_only_saves_work
 export resolved_procedure, resolved_kernel, cpp_source, cpp_header
 export nuts_transition_kernel, nuts_segment_kernel, nuts_step_size_search_kernel
 export reactive_nuts_method, reactive_nuts_state, reactive_nuts_prototypes,
@@ -52,6 +53,7 @@ export warmuphmc_method, warmuphmc_prototype, warmuphmc_state, warmuphmc_state_s
 export effective_sample_size, split_rhat, coordinate_ess_rhat, worst_ess_rhat, psis_log_weights,
        kish_effective_size
 export ess_rhat_method
+export lbfgs_method, pathfinder_method, finite_start_method, importance_resampling_method
 
 include("emitter_fallbacks.jl")
 include("bindings.jl")
@@ -60,6 +62,8 @@ include("state.jl")
 include("kernel_syntax.jl")
 include("kernel_bank.jl")
 include("kernel_methods.jl")
+include("kernel_static.jl")
+include("kernel_extensions.jl")
 include("diagnostics.jl")
 include("psis.jl")
 include("centering.jl")
@@ -113,13 +117,26 @@ include("diagnostics_method.jl")
 include("random_draws.jl")
 include("metropolis.jl")
 include("hamiltonian.jl")
+include("splitting.jl")
+include("mclmc.jl")
 include("replica_exchange.jl")
 include("riemannian.jl")
+include("svi_sites.jl")
+include("svi_coupling.jl")
+include("svi_newton_copies.jl")
+include("lbfgs.jl")
+include("pathfinder.jl")
 include("program_steps.jl")
 include("program_text.jl")
 include("program_check.jl")
 
 function brm_centering_kernels end
+
+# A `MethodError` of any function that is given a state says what a state is (kernel_methods.jl).
+# The hint is registered by a call that the compiler does not resolve. `register_error_hint` stores
+# into a table of Base whose `setindex!` converts a value of unknown type, and a `convert` method of
+# another package takes every compiled caller of that out of this package's image.
+__init__() = Base.invokelatest(Base.Experimental.register_error_hint, _state_error_hint, MethodError)
 
 include("precompile.jl")
 

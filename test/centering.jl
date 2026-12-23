@@ -217,6 +217,71 @@ end
         0.5 / hypot(0.5, 3.0)))[1] ≈ 3 + 0.5 * 4 / sqrt(2)
 end
 
+# The score of a chain's states over the grid of scales (`cdar_score`) is built
+# for a level of chain states. BayesianRegressionModels' frames have one and
+# this file's do not, so a level of two chains with three and two states is
+# written out here, with the fields the score reads. Coordinate 1 is the walk's
+# raw correlation, 2 an ordinary cell, 3 to 7 the states.
+@testset "the chain's score of scales fills its rows natively and in JAX alike" begin
+    # These seven are fields of the level that `_cdar_arrays` (`src/cdar.jl`) builds from
+    # BayesianRegressionModels' frame. If one is renamed there, the kernel misses it here and this set fails.
+    level = (; path=[1, 1, 1, 1, 1], group=[1, 1, 1, 2, 2], effect=[3, 4, 5, 6, 7], first_state=[1, 4],
+        rho=[1], rlo=[-1.0], rhi=[1.0])
+    n, p = 5, 1
+    score = ReactiveKernelMethods._cdar_selection_kernels(level, Float64).score_chain
+    candidates = [0.0, 0.5, 1.0]
+    K = length(candidates)
+    location = [0.2, 0.3, -0.1, 0.4, 0.0, 0.25]
+    log_scale = [-0.5, 0.3, -0.2, 0.6, 0.1, -0.4]
+    # The cell's control, then the states' scales, then their shares.
+    control = [0.4, 0.3, 0.6, 0.2, 0.8, 0.5, 0.7, 0.1, 0.9, 0.4, 0.6]
+    proposal = [0.4, 0.3, 0.6, 0.2, 0.8, 0.5, 0.5, 0.2, 0.8, 0.3, 0.7]
+    points = [(model=[0.3, -0.2, 0.5, -0.4, 0.1, 0.7, -0.6], gradient=[0.2, 0.1, -0.3, 0.6, -0.5, 0.4, 0.8]),
+              (model=[-0.1, 0.4, -0.7, 0.2, 0.9, -0.3, 0.5], gradient=[-0.4, 0.3, 0.7, -0.2, 0.1, -0.6, 0.5])]
+    update(acc, q) = invoke_kernel(score, acc, q.model, q.gradient, location, log_scale, control, proposal,
+        candidates)
+    one_point = update(zeros(K * n, 8), points[1])
+    # After one point a row's mean log Jacobian is its log step, and row
+    # (c - 1) n + j is state j seen from candidate c.
+    @test one_point[:, 7] ≈ vec([(1 - c) * log_scale[p+j] for j in 1:n, c in candidates])
+    # And its mean position is the state's residual over that step.
+    @test one_point[:, 2] ≈ vec([((1 - proposal[p+n+j]) * location[p+j] +
+        exp(log_scale[p+j]) * points[1].model[level.effect[j]]) / exp((1 - c) * log_scale[p+j])
+        for j in 1:n, c in candidates])
+    native = update(one_point, points[2])
+    @test all(isfinite, native)
+    @test all(>(0), native[:, 4])
+    python = get(ENV, "RK_JAX_PYTHON", "")
+    if isempty(python)
+        @test_skip "set RK_JAX_PYTHON to run the emitted chain score"
+    else
+        pairs = join(("(np.array($(q.model)), np.array($(q.gradient)))" for q in points), ", ")
+        mktempdir() do dir
+            write(joinpath(dir, "chain_score.py"), jax_kernels((; score)))
+            check = """
+                import sys, importlib.util
+                sys.dont_write_bytecode = True
+                import jax
+                jax.config.update("jax_enable_x64", True)
+                import numpy as np
+                spec = importlib.util.spec_from_file_location("chain_score", sys.argv[1])
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+                score = jax.jit(module.score)
+                acc = np.zeros(($(K * n), 8))
+                for model, gradient in [$pairs]:
+                    acc = score(acc, model, gradient, np.array($location), np.array($log_scale),
+                        np.array($control), np.array($proposal), np.array($candidates))
+                native = np.array($(vec(permutedims(native)))).reshape($(K * n), 8)
+                np.testing.assert_allclose(acc, native, rtol=1e-12, atol=1e-12)
+                assert np.abs(native).sum() > 0
+                """
+            command = `$python -B -c $check $(joinpath(dir, "chain_score.py"))`
+            @test success(pipeline(command; stdout, stderr))
+        end
+    end
+end
+
 @testset "centering_kernels O(K) ILR simplex and atom specialization" begin
     empty_loc = (; coefficient=0, terms=NamedTuple[], containers=Int[], walks=NamedTuple[])
     lin_scale = (; constant=0.0, linear=[(; coordinate=2, weight=1.0)],

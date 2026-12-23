@@ -31,5 +31,30 @@ for name, inputs, expected in CASES:
             np.testing.assert_allclose(a, e, rtol=1e-13, atol=1e-13)
     except Exception as error:
         failures.append(f"{name}: {type(error).__name__}: {error}")
+# A method that decided a branch by a size when it was built refuses, while
+# it is traced, the sizes that decide the branch the other way.
+for name, inputs, text in getattr(importlib.import_module("cases"), "REFUSED", ()):
+    try:
+        module = importlib.import_module(f"case_{name}")
+        jax.jit(module.bind(target=target).transition)(*inputs)
+    except ValueError as error:
+        if text not in str(error):
+            failures.append(f"{name}: refused with {error!r}, expected {text!r}")
+    except Exception as error:
+        failures.append(f"{name}: {type(error).__name__}: {error}")
+    else:
+        failures.append(f"{name}: ran with sizes that it is to refuse ({text})")
+# The module of a method's state (`jax_source` of the method) refuses them too.
+for name, values, text in getattr(importlib.import_module("cases"), "STATE_REFUSED", ()):
+    try:
+        module = importlib.import_module(f"state_{name}")
+        jax.jit(module.run)(module.initialize(**values))
+    except ValueError as error:
+        if text not in str(error):
+            failures.append(f"state {name}: refused with {error!r}, expected {text!r}")
+    except Exception as error:
+        failures.append(f"state {name}: {type(error).__name__}: {error}")
+    else:
+        failures.append(f"state {name}: ran with entries that it is to refuse ({text})")
 print("\n".join(failures))
 sys.exit(bool(failures))

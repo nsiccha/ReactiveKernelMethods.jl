@@ -1080,6 +1080,10 @@ function _prepare_julia(program::ResolvedMethod, prototypes::Dict{Symbol,Any}, g
         # may share its storage and no call compares the two.
         name in live_entry && _julia_array_refs!(sources, prototypes[name], arg)
     end
+    # A branch that the build decided by a size: the sizes of this call decide it the same way.
+    for condition in program.graph.conditions
+        push!(setup, _entry_check(condition, name -> :(args[$(_entry_index(program, name))])))
+    end
     direct = _julia_direct_outputs(program, prototypes, data, _destinations)
     for (i, name) in enumerate(program.outputs)
         dest = :(out[$i])

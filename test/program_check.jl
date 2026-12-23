@@ -6,7 +6,15 @@ include("program_form_fixture.jl")
 
 @testset "checker of scheduled programs" begin
     R = ReactiveKernelMethods
-    problems(program; kw...) = R._program_problems(program; kw...)
+    # Every list of faults that this file reads is also the list of the rule
+    # before 0.1.94, which kept paths apart by every Boolean they fix and every
+    # quantity that is current (`all_facts`): following as one the paths that
+    # nothing can tell apart any more loses no fault and adds none.
+    function problems(program; kw...)
+        found = R._program_problems(program; kw...)
+        @test found == R._program_problems(program; all_facts=true, kw...)
+        found
+    end
     rules(program; kw...) = sort!(unique!(Symbol[p.rule for p in problems(program; kw...)]))
     problem(program, rule; kw...) = only(p for p in problems(program; kw...) if p.rule === rule)
 
@@ -144,6 +152,44 @@ include("program_form_fixture.jl")
         p = problem(broken, :read_unavailable)
         @test (p.quantity, p.at, p.instruction) == (:value, "program[3].then[1]", "copy out = value")
         @test :merged_not_written in rules(broken)
+    end
+
+    @testset "paths that nothing can tell apart any more are followed as one" begin
+        # Twelve branches in a row. Each fixes its condition in both arms and
+        # sets a value in one of them. Nothing tests a condition again and
+        # nothing reads a value, so one group of paths is left after each
+        # branch. The rule before 0.1.94 followed two groups after the first
+        # branch, four after the second and eight after the third.
+        go(k) = Symbol(:go, k)
+        value(k) = Symbol(:value, k)
+        graph = MethodGraph(Quantity.([[go(k) for k in 1:12]; [value(k) for k in 1:12]; :out]))
+        branch(k) = R.ResolvedIf(go(k), R.ResolvedSequence(R.ResolvedConst(value(k), 1)), R.ResolvedSequence(), (value(k),))
+        program(last) = R.ResolvedMethod(graph, Tuple(go(k) for k in 1:12), (:out,),
+            R.ResolvedSequence(map(branch, 1:12)..., last))
+        plain = program(R.ResolvedConst(:out, 0))
+        @test check_program(plain; limit=4) === plain
+        @test_throws "check_program stopped at program[3]" R._program_problems(plain; limit=4, all_facts=true)
+        @test isempty(problems(plain))
+        # A value that is read after the branches keeps its two paths apart up
+        # to the read, and reading it where its branch did not set it is found.
+        reads = program(R.ResolvedPublish((:out,), (value(5),)))
+        p = only(R._program_problems(reads; limit=4))
+        @test (p.rule, p.quantity, p.at) == (:read_unavailable, value(5), "program[13]")
+        @test problems(reads) == [p]
+        # Where the same condition is tested again, its arm has the value.
+        again(k) = R.ResolvedIf(go(5), R.ResolvedSequence(R.ResolvedPublish((:out,), (value(k),))),
+            R.ResolvedSequence(R.ResolvedConst(:out, 0)), (:out,))
+        guarded = program(again(5))
+        @test check_program(guarded; limit=4) === guarded
+        # Another branch's value is not there on every path into that arm.
+        p = only(R._program_problems(program(again(6)); limit=4))
+        @test (p.rule, p.quantity, p.at) == (:read_unavailable, value(6), "program[13].then[1]")
+        @test problems(program(again(6))) == [p]
+        # The limit still stops the check where that many groups can be told
+        # apart: four values are read at the end.
+        four = R.ResolvedMethod(graph, Tuple(go(k) for k in 1:12), (value(1), value(2), value(3), value(4)),
+            R.ResolvedSequence(map(branch, 1:12)...))
+        @test_throws "check_program stopped at program[3]" check_program(four; limit=4)
     end
 
     @testset "strict: a quantity that is current is computed again" begin

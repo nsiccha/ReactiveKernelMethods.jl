@@ -39,9 +39,10 @@ def bind_nuts(module, *, value_and_gradient=None, logdensity=None, max_depth=10,
             raise ValueError("the emitted target is a pure kernel with a fixed implementation")
         kernel = module.bind(**{module.TARGET_BINDING: value_and_gradient}).transition
 
-    def step(key, position, logdensity, gradient, step_size, inverse_mass, control=()):
+    def step(key, position, logdensity, gradient, step_size, inverse_mass, control=(), **inputs):
+        # `inputs`: a value for every input that an extension added to the method.
         args = module.pack_inputs(key, position, logdensity, gradient, step_size,
-                                  inverse_mass, control, max_depth, divergence_threshold)
+                                  inverse_mass, control, max_depth, divergence_threshold, **inputs)
         return dict(zip(module.OUTPUTS, kernel(*args), strict=True))
 
     return step

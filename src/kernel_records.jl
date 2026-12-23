@@ -1,7 +1,8 @@
 # Records: phase points and named tuples held by a state or a local.
 #
 # A record is a (possibly nested) `NamedTuple` of quantity names. It exists
-# only while a method is built: every field is one flat quantity. Copying a
+# only while a method is built: every field is one flat quantity, or a value
+# fixed when the method is built (`_Built`, kernel_static.jl). Copying a
 # phase point gives the copy the same equations over its own sources, so a
 # derived field that is current travels with the copy and any other is computed
 # from the copied sources when it is read.
@@ -15,6 +16,7 @@ _holds_record(@nospecialize(x)) = x isa NamedTuple || (x isa Tuple && any(_holds
 _record_slots(@nospecialize(x)) = unique!(_record_slots!(Symbol[], x))
 function _record_slots!(out, @nospecialize(x))
     x isa Symbol && return push!(out, x)
+    x isa _Built && return out
     for i in 1:nfields(x)
         _record_slots!(out, getfield(x, i))
     end
@@ -22,6 +24,7 @@ function _record_slots!(out, @nospecialize(x))
 end
 Base.@nospecializeinfer function _map_record(@nospecialize(f), @nospecialize(x))
     x isa Symbol && return f(x)
+    x isa _Built && return x
     values = Tuple(Any[_map_record(f, getfield(x, i)) for i in 1:nfields(x)])
     x isa NamedTuple ? NamedTuple{fieldnames(typeof(x))}(values) : values
 end
@@ -64,6 +67,7 @@ Base.@nospecializeinfer function _clone_record!(ctx, stem::Symbol, @nospecialize
     copies, names = Dict{Symbol,Symbol}(), Dict{Symbol,Symbol}()
     function label!(x, path)
         x isa Symbol && return get!(names, x, path)
+        x isa _Built && return
         for i in 1:nfields(x)
             label!(getfield(x, i), Symbol(path, :_, x isa NamedTuple ? fieldname(typeof(x), i) : i))
         end
@@ -99,6 +103,7 @@ Base.@nospecializeinfer function _clone_record!(ctx, stem::Symbol, @nospecialize
             _layout_rule!(only, ctx, (to,), (x,))
             return to
         end
+        x isa _Built && return x
         values = Tuple(Any[place(getfield(x, i), Symbol(path, :_, x isa NamedTuple ? fieldname(typeof(x), i) : i))
             for i in 1:nfields(x)])
         x isa NamedTuple ? NamedTuple{fieldnames(typeof(x))}(values) : values
@@ -158,8 +163,29 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
     for i in 1:nfields(targets)
         target, value = getfield(targets, i), getfield(values, i)
         dest = target isa _Name ? _kernel_ref(s, target.name) : target
+        if value isa _Built
+            # `b = a`, where the build fixed `a`: `b` stands for the same value.
+            target isa _Name || throw(ArgumentError("a field cannot take $(_built_text(value)) here; " *
+                "write the record anew, as in `r = (; r..., field=value)`"))
+            _kernel_bind!(s, target.name, value.value)
+            records = true
+            continue
+        end
+        target isa _Name && push!(s.source.build.frame.set, target.name)
+        # A name that held `nothing` takes a quantity of its own.
+        dest isa _Built && target isa _Name && !_holds_record(value) && (dest = _kernel_target(s, target.name))
         if _holds_record(value)
             records = true
+            if target isa _Name && !(dest isa Symbol) && _differs_built(dest, value)
+                # The name held `nothing`, or a record with other fields fixed
+                # at build: it stands for another record from here on.
+                facts = s.source.build
+                haskey(s.arguments, target.name) || throw(ArgumentError(
+                    "`$(target.name)` holds a record with fields fixed when the method is built, and takes one here that " *
+                    "fixes others; give that record another name"))
+                facts.depth > facts.frame.floor && _built_refusal(target.name, nothing, "takes a record with other fields")
+                dest = Symbol("#", target.name, "_", length(s.source.index) + 1)
+            end
             if dest isa Symbol
                 target isa _Name && dest !== :self ||
                     throw(ArgumentError("cannot store a record in the field $dest, which holds one value"))
@@ -223,6 +249,8 @@ function _project!(ctx, x::Symbol, field::Symbol)
         T = get(ctx.types, x, Any)
         T <: NamedTuple && T !== Union{} && !Base.isabstracttype(T) && field ∉ fieldnames(T) && throw(ArgumentError(
             "$x has no field $field; available fields: $(fieldnames(T))"))
+        T === Nothing && throw(ArgumentError(
+            "`.$field` is read of `$x`, which is `nothing` here; read it under `if !isnothing($x)`, which the build decides"))
         isconcretetype(T) && !(T <: NamedTuple) &&
             throw(ArgumentError("no reactive fields declared for $x (accessed .$field)"))
         _source_slot(ctx, x)
@@ -263,6 +291,8 @@ Base.@nospecializeinfer function _pack!(ctx, @nospecialize(record))
         port = Dict(zip(slots, ports))
         function build(x)
             x isa Symbol && return port[x]
+            # A field fixed at build has that value in the named tuple.
+            x isa _Built && return isnothing(x.value) ? :nothing : x.value isa Symbol ? QuoteNode(x.value) : x.value
             fields = Any[(x isa NamedTuple ? fieldname(typeof(x), i) : i) => getfield(x, i) for i in 1:nfields(x)]
             filter!(f -> !(last(f) isa Symbol) || haskey(port, last(f)), fields)
             x isa NamedTuple ? Expr(:tuple, Expr(:parameters, (Expr(:kw, k, build(v)) for (k, v) in fields)...)) :
@@ -275,7 +305,7 @@ Base.@nospecializeinfer function _pack!(ctx, @nospecialize(record))
         name
     end
 end
-Base.@nospecializeinfer _kernel_operand(s, @nospecialize(x)) = x isa NamedTuple ? _pack!(s.source, x) : _kernel_slots(x)
+Base.@nospecializeinfer _kernel_operand(s, @nospecialize(x)) = x isa NamedTuple ? _pack!(s.source, x) : _kernel_slots(s, x)
 
 # ---- Phase points inside a state -----------------------------------------
 
@@ -359,22 +389,34 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
     stem = _kernel_ref(s, name)
     stem isa Symbol && !haskey(s.arguments, name) ||
         throw(ArgumentError("$name already names a record or an argument here; give the state another name"))
+    # A state bound under the name of this one is held in its place. Its text
+    # names only what it takes, and so does that of a state which a text holds
+    # that is itself read so (kernel_extensions.jl).
+    reader = _held_reader(s, state)
+    isnothing(reader) || (state = reader.owner)
     inputs = _julia_names(state.inputs)
     given = _julia_names(fieldnames(typeof(kws)))
     nfields(args) <= length(inputs) && issubset(given, inputs) && isdisjoint(given, inputs[1:nfields(args)]) ||
         throw(ArgumentError("$name takes the inputs $(state.inputs) of its state, each at most once"))
     actual = _kernel_arguments(Tuple(inputs[1:nfields(args)]), args)
     merge!(actual, _kernel_arguments(Tuple(given), kws))
+    # A field that the holder offers to a state held in place of this one is given under its own name.
+    isnothing(reader) || foreach(n -> n in reader.offered && !haskey(actual, n) && (actual[n] = _kernel_ref(s, n)), inputs)
     names = Symbol[inputs; _julia_names(state.fields)]
     record = NamedTuple{Tuple(names)}(Tuple(Any[get(actual, n, Symbol(stem, :_, n)) for n in names]))
+    # Nor does it reach a quantity of the method through the name of a slot.
+    isnothing(s.reader) || _check_slots(s, name, state, record, actual)
+    # What the state keeps values in, for a state that it holds in turn.
+    isnothing(reader) || _note_keeps!(reader, s, record, actual, names)
     scope = _KernelScope(ctx, s.bindings, s.constants, record, getfield(state, :methods), Dict{Symbol,Any}(),
-        Dict{Symbol,Any}(), Dict{Symbol,Any}(), s.prologue, s.active)
+        Dict{Symbol,Any}(), Dict{Symbol,Any}(), s.prologue, s.active, reader)
     for n in inputs
         haskey(actual, n) && continue
         slot = getfield(record, n)::Symbol
         (_declared(ctx, slot) || isdefined(s.bindings, slot) || isdefined(s.constants, slot)) && continue
-        isdefined(state.defaults, n) || throw(ArgumentError(
-            "$name has no value for its input $n; pass it, give it a default, or carry it as `$slot`"))
+        isdefined(state.defaults, n) || throw(ArgumentError(isnothing(s.reader) ?
+            "$name has no value for its input $n; pass it, give it a default, or carry it as `$slot`" :
+            _held_lacks(s, name, state, n)))
         getfield(state.defaults, n)(scope)
     end
     getfield(state, :equations)(scope)
@@ -397,6 +439,8 @@ end
 # In a state's equations, `b = a` names the same phase point again, while
 # `b = copy(a)` is a phase point that starts each step as a copy of `a`.
 Base.@nospecializeinfer function _kernel_declare!(@nospecialize(fallback), s, name::Symbol, copied::Bool, @nospecialize(value))
+    # `b = a`, where the build fixed `a`.
+    value isa _Built && return _kernel_bind!(s, name, value.value, true)
     _holds_record(value) || return fallback()
     if copied
         push!(s.prologue, _kernel_store!(s, (_Name(name),), (value,)))

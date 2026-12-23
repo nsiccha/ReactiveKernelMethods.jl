@@ -322,10 +322,14 @@ end
 
 # --- scheduled programs -------------------------------------------------------------
 
-function _control_header(names, @nospecialize(step), kind)
+# The mark of an `only_saves_work` on the line of its branch.
+_guard_note(condition, tested::Bool=false) = !(condition isa Symbol && _is_guard(condition)) ? "" :
+    tested ? "  # only_saves_work: `then` costs a call of a kernel that no target sees into, so every target tests it" :
+    "  # only_saves_work: a target that does not test it runs `then` always"
+function _control_header(names, @nospecialize(step), kind, tested::Bool=false)
     guard, index = _printed(names, _step_guard(step)), kind in (:repeat, :peel_repeat) ? _step_index(step) : nothing
     counted = isnothing(index) ? "" : string(", ", _printed(names, index), " = 1, 2, ...")
-    kind === :if ? string("if ", guard) :
+    kind === :if ? string("if ", guard, _guard_note(_step_guard(step), tested)) :
     kind === :while ? string("while ", guard) :
     kind === :repeat ? string("repeat ", guard, " times", counted) :
         string("repeat ", guard, " times, the first one apart", counted)
@@ -385,7 +389,8 @@ Base.@nospecializeinfer function _step_lines!(lines, graph, names, @nospecialize
         _statement_lines!(lines, pad, kind === :compute ? "compute" : "update",
             _call_lines(call.outputs, call.kernel, call.inputs))
     elseif kind in (:if, :repeat, :peel_repeat, :while)
-        push!(lines, pad * _control_header(names, step, kind))
+        tested = step isa ResolvedIf && _guards(step) && _stays_tested(graph, step)
+        push!(lines, pad * _control_header(names, step, kind, tested))
         carried, merged = _step_carried(step), _step_merged(step)
         isempty(carried) || _list_lines!(lines, pad * "  ", "carried:", _printed(names, carried))
         isempty(merged) || _list_lines!(lines, pad * "  ", "merged:", _printed(names, merged))
@@ -467,6 +472,7 @@ function _program_lines(program; quantities=true, graph_names=false)
     lines = String["scheduled program: " * _count_text(counted.instructions, "instruction")]
     _list_lines!(lines, "  ", "inputs:", _printed(names, _program_inputs(program)))
     _list_lines!(lines, "  ", "outputs:", _printed(names, _program_outputs(program)))
+    foreach(c -> push!(lines, "  holds at entry: " * _entry_text(c)), _program_method_graph(program).conditions)
     isempty(flags) || _list_lines!(lines, "  ", "cache flags:",
         String[string(_printed(names, flag), " (true while ", _printed(names, guarded), " is current)") for (flag, guarded) in flags])
     _list_lines!(lines, "  ", "call sites:", String[string(label, " ", n) for (label, n) in counted.sites])
@@ -525,7 +531,9 @@ Base.@nospecializeinfer function _method_lines!(lines, names, @nospecialize(x), 
             _method_region!(lines, names, pad, :while_test, x.test, depth, _region_note(:while_test, shown(x.condition)))
         _method_region!(lines, names, pad, :while_body, x.body, depth)
     elseif x isa Choose
-        push!(lines, string(pad, "if ", shown(x.condition)))
+        # What a target does with a guard is decided on the scheduled program, so a method says the claim only.
+        push!(lines, string(pad, "if ", shown(x.condition),
+            _is_guard(x.condition) ? "  # only_saves_work: skipping `then` only saves work" : ""))
         _method_region!(lines, names, pad, :if_true, x.yes, depth)
         _method_region!(lines, names, pad, :if_false, x.no, depth)
     else
@@ -573,7 +581,10 @@ The scheduled program as text: what it is given and what it returns, the
 quantities with their equations, then every instruction in the order it runs.
 
 The first line gives the number of instructions. A branch or a loop counts as
-one, and so does every instruction in its regions. `call sites` lists every
+one, and so does every instruction in its regions. `holds at entry` gives
+what decided a branch when the method was built: a comparison of sizes, or
+`isnothing` or `isa` of an input. The program is right for the inputs that
+satisfy it, and every way of running it refuses the others. `call sites` lists every
 kernel the program calls with the number of places that call it, in the order
 of the first call of each: a kernel with a name of its own as `name()`, and any
 other kernel under the quantities its call computes. A program that computes
