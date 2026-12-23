@@ -153,6 +153,14 @@ this file. An entry that breaks something a dependant relies on says
   Metropolis or HMC step on supplied variates allocates nothing per warm call
   (0.1.90: 64 and 1,344 bytes). With its own draws it allocates the arrays it
   draws, 80 to 448 bytes in the cases measured on Julia 1.10.
+- `prepare_julia` no longer copies an array only because it passes through
+  several names, such as the arguments and the result of a function in an
+  update. After `b = a` it reads `a` for `b` until one of the two is written,
+  and drops a copy that nothing reads any more. Results are the same, and a
+  preparation can hold fewer arrays. Emitted JAX, C and C++ are unchanged.
+- A method that `prepare_julia` prepared compares its destinations with the
+  inputs it reads, no longer with every input. An array passed for an input
+  that the method never reads may now share storage with a destination.
 - `python/rkm_bundle.py` runs a dense export that an earlier version wrote,
   also with another `max_tree_depth` than the export's. A fit started under an
   earlier version is not resumed: `run_fits(..., resume=True)` refuses it with
