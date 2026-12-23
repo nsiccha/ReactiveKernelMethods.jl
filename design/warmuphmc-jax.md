@@ -194,7 +194,7 @@ C. WarmupHMC's completion quorum as of 0.3.53, in the lockstep pass
    (`_admit`, `src/quorum.jl`): the block jackknife's error on 16 and 8 blocks,
    the ceiling for a chain without an error, scores judged again at every
    pass, and the early stop of a chain whose step size collapsed while it
-   warms up. The README's section "Quorum" lists what differs from WarmupHMC.
+   still runs. The README's section "Quorum" lists what differs from WarmupHMC.
 D. Four rules that WarmupHMC gained after 0.3.14, built in 0.1.92 from
    WarmupHMC 0.3.54. The files named first are WarmupHMC's, and the line
    numbers are those of 0.3.54.

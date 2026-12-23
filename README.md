@@ -571,10 +571,11 @@ defaults, which `CHAIN_VERDICT_DEFAULTS` names:
 - A chain whose score has no error is read at its ceiling, the highest score
   any weighting of its draws can reach, against the reference 4 of the
   reference's errors low. It is left out when even that gap exceeds 25 nats.
-- A chain that still warms up is left out, and evaluates nothing more, when
-  its step size at each of its last two window ends is 100 times below that
-  median. Such a chain's step size has collapsed, and its remaining windows
-  would cost far more than its siblings'.
+- A chain that still runs is left out when its step size at each of its last
+  two window ends is 100 times below that median. Such a chain's step size
+  has collapsed, and its remaining windows would cost far more than its
+  siblings'. Its state and its counters stay as they are from then on, and
+  `run_fits` gives its lane to the next chain.
 
 Scores are judged again at every pass until the fit settles. A chain left out
 for its score comes back when a later reference has a larger error, and an

@@ -143,10 +143,13 @@ an HSGP cell on its floor, and in every fit the set of chains that is kept.
     is the highest score that has an error. A chain left out for its score can
     come back, and an admitted chain can be left out. Before, a chain's first
     comparison was final.
-  - A chain that still warms up is left out, and evaluates nothing more, when
-    its step size at each of its last two window ends is below the median of
-    its siblings by `stuck_stepsize_ratio * warmup_stepsize_margin` (100). The
-    fit no longer waits for it: `run_fits` gives its lane to the next chain.
+  - A chain that still runs is left out when its step size at each of its
+    last two window ends is below the median of its siblings by
+    `stuck_stepsize_ratio * warmup_stepsize_margin` (100). Its state and its
+    counters stay as they are from then on. The fit no longer waits for it:
+    `run_fits` gives its lane to the next chain at the same pass. Natively
+    such a chain evaluates nothing more. In a batched JAX round that keeps its
+    lane, the lane still computes and the result is dropped.
   - A chain left out for its score still counts as a step-size reference.
   - **A chain that was just left out for its step size is no reference of the
     others.** Chains that come up for a step-size verdict in the same pass are
@@ -200,6 +203,8 @@ an HSGP cell on its floor, and in every fit the set of chains that is kept.
   - A summary row has nine columns: after the six it had, the ceiling of the
     log mass and the step sizes at the chain's last two window ends. The
     threshold vector has six entries, in `CHAIN_VERDICT_DEFAULTS`' order.
+  - A chain's `mass` has three entries, the score, its error and its ceiling,
+    where it had the first two.
   - A stored trace block has no `prefix` field. `rkm_trace.PrefixIndex` is
     `TraceIndex`, which checks that a chain's stored blocks continue each
     other and has no `endpoints`. Its `check` keeps the refusal that
