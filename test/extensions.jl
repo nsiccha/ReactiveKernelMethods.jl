@@ -998,6 +998,12 @@ end
         last = in_transition
     end
 end
+# An input with the name of a key of the fixed-metric chain, which the warm-up does not have.
+@kernel offsets_index(sampling_key) = begin
+    observe_leaf!(; index) = begin
+        offset_index = index + sampling_key
+    end
+end
 # What the warm-up offers, and an input of its own.
 @kernel paced_count(epoch_transitions, restarts, limit) = begin
     observe_initial!() = begin
@@ -1636,6 +1642,18 @@ end
     @test only(x for x in R.warmuphmc_state_spec(paced, prototype) if x.name == "limit").value == 0.5
     @test occursin("the prototype has no `max_windows`, which is an input of this method",
         refused(() -> R.warmuphmc_state_spec(paced, lacking)))
+    # A chain that draws from a stream keeps its keys as `Int64`, and that list knows them by their names. One
+    # of the names is `sampling_key`, which the fixed-metric chain has and the warm-up does not. An input that
+    # an extension adds to the warm-up under it is an input and no key: the list writes its value, and the
+    # chain's own key as the key of a stream.
+    stream = warmuphmc_prototype(Float64, 2; n_draws=8, n_evaluations=48, recording_target=8,
+        max_tree_depth=3, segment_evaluations=8, segment_length=8, key=0)
+    streamed = warmuphmc_method(; value_and_gradient=unit, prototype=stream, randomness=warmuphmc_randomness(:stream),
+        observers=(offsets_index,), inputs=(; sampling_key=3))
+    listed = Dict(x.name => x for x in R.warmuphmc_state_spec(streamed, stream))
+    @test listed["sampling_key"].kind == "int" && listed["sampling_key"].value == 3
+    @test listed["chain_key"].kind == "stream_key"
+    @test read!(warmuphmc_state(streamed, stream; key=5, position=[0.25, -0.5], inverse_mass=ones(2)), :sampling_key) === 3
     dense = fixed_dense_prototype(Float64, 2)
     # The example takes the chain's precision when the method is built,
     # whatever precision it was written in. So does the field of a prototype

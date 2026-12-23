@@ -974,7 +974,8 @@ end
 # number in Julia and the chain's key in Python. It is refused here, by its
 # name. A chain that draws from a stream keeps its keys as `Int64`, and the
 # list knows those by their names (`_WHMC_STREAM_KEYS`) and not by their
-# type: an `Int64` example stays a number there.
+# type: an `Int64` example stays a number there, also under one of those
+# names that the method does not have (`warmuphmc_state_spec`).
 function _chain_examples(::Type{T}, inputs) where {T}
     added = _examples(T, inputs)
     for (name, example) in pairs(added)

@@ -1322,7 +1322,11 @@ prototype stays the one source of the warm-up's settings.
 warmuphmc_state_spec(method::QuorumMethod, prototype::NamedTuple) =
     let workspace = (_whmc_check_inputs(method, prototype); _whmc_workspace(method)),
             stream = prototype.key isa Int64, prototype = _whmc_added(method, prototype)
-        [merge((; name=String(n)), stream && n in _WHMC_STREAM_KEYS ? (; kind="stream_key") :
+        # A key of a stream is known by its name. An input that an extension
+        # added is none under any name: the warm-up has no `sampling_key`, so
+        # an extension may add one.
+        [merge((; name=String(n)), stream && n in _WHMC_STREAM_KEYS && !haskey(method.inputs, n) ?
+                (; kind="stream_key") :
             _whmc_spec_value(n in keys(prototype) ? prototype[n] : workspace[n]))
          for n in warmuphmc_carried(method)]
     end
