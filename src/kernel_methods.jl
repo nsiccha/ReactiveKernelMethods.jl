@@ -1068,7 +1068,7 @@ function _written_records!(names, x, candidates)
         foreach(t -> Meta.isexpr(t,:.,2) && note(t),first(x.args))
     elseif x.head === :call && length(x.args) >= 2 && (first(x.args) in values(_DRAW_METHODS) || first(x.args) in _DRAW_FUNCTIONS)
         note(x.args[2])              # a draw advances its generator
-    elseif x.head === :call && first(x.args) isa Symbol && (first(x.args) in _COPIES || endswith(String(first(x.args)),"!"))
+    elseif x.head === :call && first(x.args) isa Symbol && (first(x.args) in _COPIES || _names_update(first(x.args)))
         for a in x.args[2:end], v in (Meta.isexpr(a,:parameters) ? a.args : (a,))
             note(Meta.isexpr(v,:kw) ? last(v.args) : v)
         end

@@ -515,6 +515,14 @@ end
     end
 end
 
+# ---- operators that end in an exclamation mark ----------------------------
+@kernel negated(flags, done) = begin
+    turn!() = begin
+        flags = .!flags
+        done = !done
+    end
+end
+
 # ---- refused, with the supported way to write it -------------------------
 # The first state's `b_c` and the second one's `c` would share a slot.
 @kernel adds_once(b_c) = begin
@@ -750,6 +758,8 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             (1.0, 5.0, 1.0), 0),
         "member_of_member" => (owned(S.holder_of_holder, :deep!, (; x=3.0, held_inside_n=0.0, held_inside_total=1.0),
             (:held_inside_n, :held_inside_total)), (2.0, 13.0), 0),
+        "negation" => (owned(S.negated, :turn!, (; flags=[true, false, true], done=false), (:flags, :done)),
+            ([false, true, false], true), 0),
     ]
     @test calls[] == 0
     @testset "$name" for (name, (s, expected, n)) in cases

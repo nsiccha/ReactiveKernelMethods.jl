@@ -118,6 +118,10 @@ function _mark_draws(s, x)
     _draw_call(s, x)
 end
 
+# A name that ends in `!` names an update. An operator does not: `!done` and
+# `.!flags` negate.
+_names_update(name::Symbol) = Base.isidentifier(name) && endswith(String(name), "!")
+
 """Is `name(...)` a call of an update method, rather than of an ordinary Julia function?"""
 function _is_method(s::_SyntaxScope, name)
     name isa Symbol || return false
@@ -125,7 +129,7 @@ function _is_method(s::_SyntaxScope, name)
     name in values(_DRAW_METHODS) && return true
     name in _COPIES && return false
     isdefined(s.caller, name) && name ∉ s.formals && return getglobal(s.caller, name) isa _KernelRoutine
-    endswith(String(name), "!")
+    _names_update(name)
 end
 _is_method_call(s, x) = Meta.isexpr(x, :call) && _is_method(s, first(x.args))
 _broadcasts_method(s, x) = Meta.isexpr(x, :., 2) && Meta.isexpr(last(x.args), :tuple) && _is_method(s, first(x.args))
@@ -424,7 +428,7 @@ end
 # a statement, whatever Julia function shares the name.
 _is_statement_call(s, x) = first(x.args) isa Symbol &&
     (first(x.args) in s.formals || !isdefined(s.caller, first(x.args)) ||
-        (first(x.args) ∉ _COPIES && endswith(String(first(x.args)), "!")))
+        (first(x.args) ∉ _COPIES && _names_update(first(x.args))))
 
 function _lower_assignment!(s, out, x)
     lhs, rhs = x.args[1], _expand_maps(x.args[2])
@@ -692,7 +696,7 @@ function _pure_methods(caller, defs)
     # A draw advances its generator.
     writes(x) = x isa Expr && x.head !== :-> && (x.head in (:(=), :.=) || haskey(_kr_updates, x.head) ||
         (x.head === :call && first(x.args) isa Symbol && first(x.args) ∉ pure &&
-            (first(x.args) in names || endswith(String(first(x.args)), "!") ||
+            (first(x.args) in names || _names_update(first(x.args)) ||
                 (first(x.args) in _DRAW_FUNCTIONS && length(x.args) >= 2))) || any(writes, x.args))
     while true
         impure = [first(first(d.args).args) for d in defs if first(first(d.args).args) in pure && writes(last(d.args))]
