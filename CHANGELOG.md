@@ -175,7 +175,7 @@ Several changes land together. Each has a section of its own below.
 Three changes land together: four later rules of WarmupHMC in the warm-up, the
 scale floor of an HSGP cell in the centring score, and new rules for which
 chains a fit keeps. Export every method once for all three and start fits
-anew (**Breaking**, at the end). What can differ from 0.1.91 in a seeded fit:
+anew (**Breaking**, at the end). What can differ from 0.1.92 in a seeded fit:
 the draws of a warm-up where one of its new rules acts, the step size on a
 target that returns a log density of `+Inf`, the control chosen for an HSGP
 cell on its floor, and in every fit the set of chains that is kept.
@@ -319,7 +319,7 @@ cell on its floor, and in every fit the set of chains that is kept.
   - **A chain that was just left out for its step size is no reference of the
     others.** Chains that come up for a step-size verdict in the same pass are
     judged together, and then again without the ones just left out, until
-    nobody more is left out. In 0.1.91 they were all judged against the same
+    nobody more is left out. Until 0.1.92 they were all judged against the same
     siblings, so two collapsed chains that ended in one pass could shield a
     third: with step sizes of 1e-6, 0.06, 1, 1 and 1e-6 the 0.06 chain was
     kept, against a median of 0.5, and is now left out against a median of 1.
@@ -352,9 +352,15 @@ cell on its floor, and in every fit the set of chains that is kept.
   `timing`, `judge` is the reading of the chains' summary rows and `admission`
   the verdicts; `device` held both and now holds the rounds alone.
   `ADMISSION_DEVICE` in `python/rkm_lanes.py` names the device the admission
-  is compiled for and runs on, JAX's default device unless set.
-  `benchmark/admission/admit_time.jl` times the admission on the default
-  device and on the CPU.
+  is compiled for and runs on. It is `"cpu"`, also where the rounds run on a
+  GPU: `benchmark/admission/admit_time.jl` times the admission on the default
+  device and on the CPU, and with one fit per batch in `Float64` a call on the
+  CPU was 5 to 29 times faster than on an RTX 5060 Ti at 4, 64 and 1,024
+  chains, in the median of 20 calls (`benchmark/admission/receipts`). A batch
+  of many fits and `Float32` were not measured. `None` gives JAX's default
+  device. A process whose `JAX_PLATFORMS` names no `cpu` has no CPU device:
+  it is refused before its first round, with a message that names both
+  remedies, `cpu` in `JAX_PLATFORMS` or `ADMISSION_DEVICE = None`.
 - For an odd `n_draws` the middle draw counts in the second half of the
   correction for slow mixing. WarmupHMC leaves it out of both halves, so the
   two scores differ there. At 1,000 coordinates and 1,001 draws that is about
@@ -367,13 +373,13 @@ cell on its floor, and in every fit the set of chains that is kept.
   out. The blocks do not hold the middle draw apart, so the halves cannot
   leave it out. An even `n_draws` has no such difference.
 - **Breaking:** export every method again, and start fits anew. A module
-  exported by 0.1.91 must not run with this runtime: its summaries read host
-  sums that nothing writes any more. An export does not record the version
-  that wrote it, so such a module is not refused by name. Its first fit fails
-  on a name or a shape that does not fit: its summary rows have six columns
-  where the runner keeps nine. A checkpoint written by 0.1.91 cannot be
-  resumed: `run_fits(..., resume=True)` refuses it with "restart identity
-  mismatch".
+  exported by 0.1.92 or earlier must not run with this runtime: its summaries
+  read host sums that nothing writes any more. An export does not record the
+  version that wrote it, so such a module is not refused by name. Its first
+  fit fails on a name or a shape that does not fit: its summary rows have six
+  columns where the runner keeps nine. A checkpoint written by 0.1.92 or
+  earlier cannot be resumed: `run_fits(..., resume=True)` refuses it with
+  "restart identity mismatch".
   - A chain's state has `block_means`, `block_squares`, `block_range`,
     `density_means`, `density_squares`, `density_max`, `mass_min_blocks`,
     `mass_block_ratio`, `mass_growth_cap`, `window_step` and

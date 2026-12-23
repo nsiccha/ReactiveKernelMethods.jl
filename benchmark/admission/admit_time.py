@@ -18,7 +18,9 @@ step-size verdict leaves a chain out, and `collapsed`, where each leaves one
 out and so takes a second pass. Prints one JSON line per device and number
 of chains.
 
-If the CPU is faster, set `ADMISSION_DEVICE = "cpu"` in `python/rkm_lanes.py`.
+`ADMISSION_DEVICE` in `python/rkm_lanes.py` is `"cpu"` by this script's lines
+in `receipts/`: with one fit per batch in Float64 the CPU was 5 to 29 times
+faster than the card in the median. Set it to `None` for JAX's default device.
 """
 import sys
 
