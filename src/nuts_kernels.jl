@@ -38,12 +38,6 @@ end
     delta = initial - energy
     error = ifelse(isnan(delta), oftype(delta, -Inf), delta)
 end
-@kernel _nuts_blackjax_turn(left, right, rho) = begin
-    turn = (dot(left, rho) <= 0) | (dot(right, rho) <= 0)
-end
-@kernel _nuts_dhmc_turn(left, right, rho) = begin
-    turn = (dot(left, rho) < 0) | (dot(right, rho) < 0)
-end
 @kernel _nuts_logaddexp(a, b) = begin
     total = LogExpFunctions.logaddexp(a, b)
 end
@@ -69,7 +63,6 @@ function _nuts_kernels(::Type{T}, metric, rule) where {T}
     rk = _typed_kernel
     velocity = metric === :diagonal ? _nuts_diagonal_velocity :
         metric === :lowrank ? _nuts_lowrank_velocity : _nuts_dense_velocity
-    turn = rule === :blackjax ? _nuts_blackjax_turn : _nuts_dhmc_turn
     momentum = metric === :diagonal ? rk(_nuts_diagonal_momentum, :momentum; metric=K, z=V) :
         metric === :lowrank ? rk(_nuts_lowrank_momentum, :momentum; metric=K, z=V) : nothing
     (; velocity=rk(velocity, :velocity; metric=K, p=V),
@@ -79,6 +72,5 @@ function _nuts_kernels(::Type{T}, metric, rule) where {T}
        # velocity, and one product.
        drift_velocity=rk(velocity, :velocity; metric=K, p=V),
        energy_error=rk(_nuts_error, :error; initial=T, energy=T),
-       turn=rk(turn, :turn; left=V, right=V, rho=V),
        logaddexp=rk(_nuts_logaddexp, :total; a=T, b=T), momentum)
 end

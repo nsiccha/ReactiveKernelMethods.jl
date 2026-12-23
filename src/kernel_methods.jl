@@ -352,6 +352,23 @@ end
 Base.@nospecializeinfer _kernel_invoke(s, @nospecialize(f::Union{_KernelRoutine,_MemberMethod}), @nospecialize(args), @nospecialize(kws)) =
     first(_kernel_expand(s,f,args,kws))
 
+# The names of a kernel's fields here, and the ports it is asked for. An input
+# that `groups` gives another name reads that quantity. It may depend on the
+# original one, so it is not asked for under its original name: publishing it
+# back there would introduce a cycle.
+function _renamed_ports(env, spec)
+    names = _phase_names(spec)
+    requested = copy(spec.port_order)
+    for port in spec.have_names
+        slot = _kernel_ref(env, port)
+        if slot isa Symbol && slot !== port
+            names[_field_id(spec, spec.ports[port])] = slot
+            filter!(!=(port), requested)
+        end
+    end
+    names, requested
+end
+
 """Build a method from reactive equations and the named update in a stateful
 `@kernel`. Functions shared among backends are supplied in `bindings`.
 Boolean `constants` choose construction-time branches. Optional `groups`
@@ -382,16 +399,7 @@ function _kernel_bodies(ctx, @nospecialize(states::Tuple), @nospecialize(entries
     isnothing(pieces) || ((members, states, readers) = _extend_table(members, states, pieces))
     env = _KernelScope(ctx, bindings, constants, groups, members, Dict{Symbol,Any}())
     for (name, spec) in pairs(phases)
-        names = _phase_names(spec)
-        requested = copy(spec.port_order)
-        # An input that `groups` gives another name reads that quantity.
-        for port in spec.have_names
-            slot = _kernel_ref(env, port)
-            if slot isa Symbol && slot !== port
-                names[_field_id(spec, spec.ports[port])] = slot
-                filter!(!=(port), requested)
-            end
-        end
+        names, requested = _renamed_ports(env, spec)
         _attach_kernel!(ctx, spec, bindings; names, requested)
         env.records[name] = _phase_record(spec, names, _julia_names(fieldnames(typeof(bindings))))
     end
@@ -407,17 +415,7 @@ function _kernel_bodies(ctx, @nospecialize(states::Tuple), @nospecialize(entries
             _unpack_arguments!(scope, spec.unpacked)
             getfield(spec, :equations)(scope)
         else
-            # A renamed input may depend on the original quantity. Publishing
-            # it back under its original name would introduce a cycle.
-            names = _phase_names(spec)
-            requested = copy(spec.port_order)
-            for name in spec.have_names
-                slot = _kernel_ref(env, name)
-                if slot isa Symbol && slot !== name
-                    names[_field_id(spec, spec.ports[name])] = slot
-                    filter!(!=(name), requested)
-                end
-            end
+            names, requested = _renamed_ports(env, spec)
             _attach_kernel!(ctx, spec, bindings; names, requested)
         end
     end

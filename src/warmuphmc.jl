@@ -711,7 +711,8 @@ function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, 
     # (`da_mu`). Another rule (not public yet) comes with its own start.
     da = _held_slots(:da, _check_held(step_size_rule, _STEP_SIZE_RULE, "step-size rule"),
         step_size_rule === dual_averaging && isnothing(step_size_start) ?
-            (; gamma=T(0.05), kappa=T(0.75), t0=10, _dual_averaging_fields(T)...) : something(step_size_start, (;)),
+            (; NamedTuple{(:gamma, :kappa, :t0)}(dual_averaging_settings(T))..., _dual_averaging_fields(T)...) :
+            something(step_size_start, (;)),
         _STEP_SIZE_RULE.inputs)
     d = Int(dimension)
     d > 0 || throw(ArgumentError("the warm-up needs a nonempty position"))
@@ -894,7 +895,7 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
     summarize = rk(_whmc_summary, :summary; phase=Int, step_size=T, divergences=Int, count=Int, estimate=V)
     count_depth = rk(_count_at, :counted; counts=Vector{Int}, depth=Int)
     bindings = (; target=value_and_gradient, kinetic_velocity=k.velocity, drift=k.drift_velocity,
-        hamiltonian_difference=k.energy_error, uturn=k.turn, k.logaddexp, randomness...,
+        hamiltonian_difference=k.energy_error, k.logaddexp, randomness...,
         record_counts=stream.record_counts, stream_mass=stream.mass,
         summarize, halo_condition=condition, halo_refit=refit, count_depth)
     mapped && (bindings = (; bindings..., to_model))

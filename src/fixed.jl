@@ -214,7 +214,7 @@ function fixed_dense_method(; value_and_gradient, prototype, randomness=warmuphm
     V, M = Vector{T}, Matrix{T}
     rk = _typed_kernel
     bindings = (; target=value_and_gradient, kinetic_velocity=k.velocity, drift=k.drift_velocity,
-        hamiltonian_difference=k.energy_error, uturn=k.turn, k.logaddexp, randomness...,
+        hamiltonian_difference=k.energy_error, k.logaddexp, randomness...,
         refresh_factor=BlackBoxKernel(:refresh_factor; native=NativeBinding(_refresh_factor),
             jax=JAXBinding("rkm_nuts_random", "refresh_factor")),
         record_sample=_stream_kernels(T).record,
