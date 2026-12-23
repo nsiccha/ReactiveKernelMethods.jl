@@ -148,6 +148,10 @@ const RK_FIELD_READS = Dict(
     # KernelSpec
     "src/kernel_methods.jl" => [:graph => 1, :ports => 1],
     "src/kernel_transition.jl" => [:graph => 4, :have_names => 1, :port_order => 2, :ports => 2],
+    # `_literal_bool` and `_const_bool_recipe`: `spec.graph` would call
+    # ReactiveKernels' own `getproperty`, which Julia compiles once for each
+    # kernel's specification.
+    "src/resolve_method.jl" => [:graph => 2, :ports => 1],
 )
 
 # Whether `mod` documents `name`. Julia keeps the docstring of a module in the
