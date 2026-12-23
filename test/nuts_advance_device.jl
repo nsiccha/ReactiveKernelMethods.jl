@@ -8,8 +8,8 @@ module NUTSAdvanceDevice
 # published, and it has not been run. `runtests.jl` does not include it yet. It
 # needs:
 #   - a ReactiveKernels whose device form takes a method with more than 32 inputs
-#     (the one-step NUTS has 197) and does not load an input the method writes
-#     before reading it;
+#     (the one-step NUTS had 197 when this was written) and does not load an
+#     input the method writes before reading it;
 #   - KernelAbstractions in the test environment, which loads ReactiveKernels'
 #     extension.
 # The last test set also needs `cut_at` and `prepare_device` of a cut method as
@@ -156,14 +156,35 @@ end
 resumed(prototype::NamedTuple, values::NamedTuple, carried) =
     merge(prototype, NamedTuple{carried}(map(n -> values[n], carried)))
 
-# The largest storage any of the given calls needs. `storage_needed` measures one
-# call of one chain, and NUTS takes another path at almost every call.
-function largest_storage(procedure, calls; externals)
+# A call that ends a transition at the depth limit, and one that ends it by a
+# divergence. A tree that turns at its last doubling also has `LEAVES` states,
+# so the depth is asked too.
+at_limit(r) = !r.in_transition && r.n_states == LEAVES && r.depth == MAX_DEPTH
+divergent(r) = !r.in_transition && r.diverged
+
+# Three calls of the reference whose storage is measured, as (chain, call): the
+# first call of a chain that reaches the depth limit, the call that ends that
+# transition (the last leaf of a doubling completes a subtree of every size),
+# and a call that diverges.
+function measured_calls(reference)
+    deep = findfirst(chain -> any(at_limit, chain.gave), reference)
+    diverging = findfirst(chain -> any(divergent, chain.gave), reference)
+    [(deep, 1), (deep, findfirst(at_limit, reference[deep].gave)),
+        (diverging, findfirst(divergent, reference[diverging].gave))]
+end
+
+# The storage a chain gets: the largest that the given calls need, doubled, and
+# a little more for an element type those calls did not use. `storage_needed`
+# measures one call of one chain, and NUTS takes another path at almost every
+# call. It also builds and compiles the device function anew at every
+# measurement, so the calls are few. Too little storage cannot give a wrong
+# pass: such a chain reports -1 and writes no result.
+function storage_with_margin(procedure, calls; externals)
     needed = Dict{Type,Int}()
     for inputs in calls, (T, entries) in storage_needed(procedure, inputs...; externals)
         needed[T] = max(get(needed, T, 0), entries)
     end
-    collect(needed)
+    [T => 2 * entries + 64 for (T, entries) in needed]
 end
 
 @testset "many chains of the one-step NUTS as one kernel, $rule" for rule in RULES
@@ -175,10 +196,11 @@ end
 
     # The chains cover the cases: the depth limit, an earlier end, a divergence.
     ends = [r for chain in reference for r in chain.gave if !r.in_transition]
-    @test any(r -> r.n_states == LEAVES, ends)
+    @test any(at_limit, ends)
     @test any(r -> r.n_states < LEAVES && !r.diverged, ends)
-    @test any(r -> r.diverged, ends)
+    @test any(divergent, ends)
     @test all(chain -> count(r -> !r.in_transition, chain.gave) >= 2, reference)
+    measured = measured_calls(reference)
 
     # Two ways for the gradient to be inside the kernel: the target a kernel of
     # the method, and the target an open call that a function answers there.
@@ -195,7 +217,8 @@ end
         blank() = map(n -> destination(first(prototypes)[n], chains), outputs)
 
         procedure = Procedures.update_in_place(resolved_procedure(program, first(prototypes)).procedure)
-        storage = largest_storage(procedure, [at(s, step) for s in 1:chains for step in 1:steps]; externals)
+        storage = storage_with_margin(procedure, [at(s, step) for (s, step) in measured]; externals)
+        # Prepared once, for every launch below.
         device = prepare_device(procedure, chains; storage, externals)
 
         # The device carries its own chains from here on.
@@ -256,6 +279,8 @@ end
     @test any(w -> any(w.divergences), wanted) && any(w -> !any(w.divergences), wanted)
 
     cut = Procedures.cut_at(resolved_procedure(program, first(prototypes)).procedure, :eval)
+    # The cut comes first. After it, writes into a slice update their array in place.
+    cut = Procedures.Cut(cut, Procedures.update_in_place(cut.procedure))
     device = prepare_device(cut, chains, joint, entry(first(prototypes))...)
     supplied = zeros(Int, chains)
     supply!((values, gradients), (positions, controls), waiting) = for s in findall(waiting)
