@@ -164,9 +164,14 @@ end
 | C, C++, WebAssembly and the JAX form of `resolved_kernel` | Run the statements always: one kernel text goes to all of ReactiveKernels' printers, and its kernel language has no such mark yet. |
 
 Statements that call a kernel no target sees into (a `BlackBoxKernel`, as a
-rule the model) are the exception. Run always, every chain would pay for that
-call, so every target tests such a guard as an ordinary `if`. `program_text`
-says on the line of each guarded branch which of the two it is.
+rule the model), or that write what its value depends on, are the exception:
+every target tests such a guard as an ordinary `if`. Run always, they would
+cost a call of that kernel at every pass. That is what the branch saves for
+one chain, in C, C++ and WebAssembly, and in a kernel that is cut at the call
+so that chains wait for the model together. Under `jax.vmap` the kept branch
+runs both arms as any branch does: there it saves no call, and costs no more
+than the text without the word. `program_text` says on the line of each
+guarded branch which of the two it is.
 
 The claim is the author's, and no emitter can check it. Check it in your own
 tests: `check_only_saves_work(program, entry values...)` runs a scheduled
@@ -179,8 +184,12 @@ of `compile_state_transition` call
 The printed program marks the branch, and `check_program` holds that nothing
 but the guard's own `if` reads its condition. Statements whose results agree
 only to rounding are not this construct: write an ordinary `if`, which every
-target tests. The form is fixed: no `else`, and no `return`, `break` or
-`continue` under it.
+target tests. The statements must also be able to run where the condition is
+false: an index out of range or a check that fails there is an error on the
+targets that run them always, and `check_only_saves_work` then throws instead
+of reporting. The form is fixed: no `else`, no `return`, `break` or `continue`
+under it, the `if` is a statement and not a value, and no routine has the
+name.
 
 ## Standard transitions
 

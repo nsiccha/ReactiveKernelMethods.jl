@@ -29,13 +29,16 @@ this file. An entry that breaks something a dependant relies on says
   (fault `guard_read`). `check_only_saves_work(program, entry values...)`
   runs a program both ways in the interpreter and returns the outputs that
   are not the same bits and how often a guard was false. The form is fixed:
-  no `else`, no `return`, `break` or `continue` under it, and no other use of
-  the name in a method; each refusal names the form and the check. Results
-  that agree only to rounding are not this construct.
+  no `else`, no `return`, `break` or `continue` under it, no reader of the
+  `if`'s value, no routine of that name, and no other use of the name in a
+  method; each refusal names the form and the check. Results that agree only
+  to rounding are not this construct, and the statements must be able to run
+  where the condition is false.
   - Guarded statements that call a kernel no target sees into (a
-    `BlackBoxKernel`, as a rule the model) are not run always: every chain
-    would pay for that call. Every target tests such a guard as an ordinary
-    `if`, and the printed program says so on the line of the branch.
+    `BlackBoxKernel`, as a rule the model), or that write what its value
+    depends on, are not run always: they would cost a call of that kernel at
+    every pass. Every target tests such a guard as an ordinary `if`, and the
+    printed program says so on the line of the branch.
   - ReactiveKernels is to have the same mark, under the same name, for the
     text of a kernel. This package defines `only_saves_work` only where the
     loaded ReactiveKernels has none, and exports that package's binding where

@@ -177,12 +177,32 @@ function _count_guards(program::ResolvedMethod)
     guards
 end
 
-# The calls under `x` that no target sees into: those of a `BlackBoxKernel`,
-# which as a rule is the model.
+# Whether the value of `name` comes from a kernel that no target sees into (a
+# `BlackBoxKernel`, as a rule the model): that kernel computes it, or it
+# depends on a value that kernel computes.
+function _reads_opaque(g, name::Symbol, seen=Set{Symbol}())
+    name in seen && return false
+    push!(seen, name)
+    i = get(g.index, name, 0)
+    i == 0 && return false
+    q = g.quantities[i]
+    isnothing(q.kernel) && return false
+    q.kernel isa BlackBoxKernel || any(d -> _reads_opaque(g, d, seen), q.dependencies)
+end
+# The calls under `x` that no target sees into. A step that calls such a
+# kernel is one. So is a step that makes such a kernel's value stale: it
+# clears the cache flag of a quantity whose value comes from that kernel, and
+# the next read of the quantity makes the call. The count is of steps, not of
+# how often they run, and it errs toward more calls.
 function _opaque_calls(graph, x)
     found = 0
     _each_instruction(x) do i
-        i isa _ResolvedCalling && _step_call(graph, i).kernel isa BlackBoxKernel && (found += 1)
+        if i isa _ResolvedCalling
+            _step_call(graph, i).kernel isa BlackBoxKernel && (found += 1)
+        elseif i isa ResolvedConst && i.value === false
+            cached = _flag_quantity(graph.quantities, i.destination)
+            !isnothing(cached) && _reads_opaque(graph, cached) && (found += 1)
+        end
     end
     found
 end
@@ -193,20 +213,30 @@ end
 # branch that every target tests. The other arm counts against the first: the
 # scheduler may have moved what follows the branch into both.
 _runs_always(graph, x::ResolvedInstruction) = _guards(x) && _opaque_calls(graph, x.yes) <= _opaque_calls(graph, x.no)
+# The guards of a body unfolded: the first arm of each one that runs always
+# (`every`: of each one) in the place of its branch. A guard is asked after
+# the guards inside it, so a guard that stays a branch around a call of the
+# model keeps the guard around it a branch too.
+_unfold_guards(graph, x; every::Bool=false) = _rebuild(x) do i
+    _guards(i) && (every || _runs_always(graph, i)) ? i.yes.instructions : ResolvedInstruction[i]
+end
+# Whether the guard `x` stays a branch that every target tests.
+function _stays_tested(graph, x::ResolvedIf)
+    unfolded = _unfold_guards(graph, ResolvedSequence(ResolvedInstruction[x])).instructions
+    length(unfolded) == 1 && _guards(only(unfolded)) && only(unfolded).condition === x.condition
+end
 
 # The program of a target that does not test a guard: the guarded statements
 # run always (`every`: also those that call the model, for the check of the
 # claim). The scheduler has written them as the first arm of a branch that is
 # right whichever arm runs, so that arm takes the branch's place. Nothing else
 # reads the guard's condition (`check_program`), so its equation goes too,
-# unless a branch that stays still tests it.
+# unless a branch that stays still tests it or the caller asked for its value.
 function _run_guarded(program::ResolvedMethod; every::Bool=false)
     iszero(_count_guards(program)) && return program
     graph = _resolved_storage_graph(program)
-    unfolded = _rebuild(program.body) do i
-        _guards(i) && (every || _runs_always(graph, i)) ? i.yes.instructions : ResolvedInstruction[i]
-    end
-    tested = Set{Symbol}()
+    unfolded = _unfold_guards(graph, program.body; every)
+    tested = Set{Symbol}(program.outputs)
     _each_instruction(i -> _guards(i) && push!(tested, i.condition), unfolded)
     body = _rebuild(unfolded) do i
         i isa ResolvedCompute && _is_guard(i.quantity) && !(i.quantity in tested) ? ResolvedInstruction[] : ResolvedInstruction[i]
@@ -243,15 +273,19 @@ of the method when `condition` is false: skipping them only saves work.
   costs more than these statements, above all with many chains.
 - C, C++ and WebAssembly run the statements always as well.
 - Statements that call a kernel no target sees into (a `BlackBoxKernel`, as a
-  rule the model) are the exception: run always, every chain would pay for
-  that call. Every target tests such a guard as an ordinary `if`, and the
-  printed program says so on the line of the branch.
+  rule the model), or that write what its value depends on, are the
+  exception: run always, they would cost a call of that kernel at every pass.
+  Every target tests such a guard as an ordinary `if`, and the printed program
+  says so on the line of the branch.
 
 No emitter can check the claim. [`check_only_saves_work`](@ref) runs a program
 both ways and compares every output with `isequal`; run it on entry values on
 which the condition is false at least once. Statements whose results agree
 only to rounding are not this construct: write an ordinary `if`, which every
-target tests.
+target tests. The statements must also be able to run where the condition is
+false: an index out of range, a runtime check that fails or a loop that needs
+the condition to end is an error on the targets that run them always, and
+`check_only_saves_work` then throws, or does not return, instead of reporting.
 
 The form is fixed: no `else`, no `return`, `break` or `continue` in the
 statements, and no other use of the name in a method. In ordinary Julia

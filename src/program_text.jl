@@ -324,7 +324,7 @@ end
 
 # The mark of an `only_saves_work` on the line of its branch.
 _guard_note(condition, tested::Bool=false) = !(condition isa Symbol && _is_guard(condition)) ? "" :
-    tested ? "  # only_saves_work: `then` calls a kernel that no target sees into, so every target tests it" :
+    tested ? "  # only_saves_work: `then` costs a call of a kernel that no target sees into, so every target tests it" :
     "  # only_saves_work: a target that does not test it runs `then` always"
 function _control_header(names, @nospecialize(step), kind, tested::Bool=false)
     guard, index = _printed(names, _step_guard(step)), kind in (:repeat, :peel_repeat) ? _step_index(step) : nothing
@@ -389,7 +389,7 @@ Base.@nospecializeinfer function _step_lines!(lines, graph, names, @nospecialize
         _statement_lines!(lines, pad, kind === :compute ? "compute" : "update",
             _call_lines(call.outputs, call.kernel, call.inputs))
     elseif kind in (:if, :repeat, :peel_repeat, :while)
-        tested = step isa ResolvedIf && _guards(step) && !_runs_always(graph, step)
+        tested = step isa ResolvedIf && _guards(step) && _stays_tested(graph, step)
         push!(lines, pad * _control_header(names, step, kind, tested))
         carried, merged = _step_carried(step), _step_merged(step)
         isempty(carried) || _list_lines!(lines, pad * "  ", "carried:", _printed(names, carried))

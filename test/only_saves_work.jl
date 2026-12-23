@@ -60,6 +60,28 @@ end
         end
     end
 end
+# The guarded statement calls no kernel and reads no value of the model. It
+# writes what the model's value depends on: run at every pass, it would make
+# `doubled` stale at every pass, and each next read would call the model.
+@kernel moved(a, b, n) = begin
+    doubled = model(b)
+    guarded!() = begin
+        for i in 1:3
+            a += doubled
+            if only_saves_work(n > 0)
+                b += n          # `b + 0` where `n` is zero: no result changes
+            end
+        end
+    end
+    plain!() = begin
+        for i in 1:3
+            a += doubled
+            if n > 0
+                b += n
+            end
+        end
+    end
+end
 end
 
 @testset "only_saves_work" begin
@@ -93,12 +115,22 @@ end
                 :(only_saves_work(h > 0) && (a = 1)) => "outside the condition of an `if`",
                 :(while only_saves_work(go); a = 1; end) => "outside the condition of an `if`",
                 :(if only_saves_work(h > 0); return a; end) => "`return`, `break` or `continue` under",
+                :(y = if only_saves_work(h > 0); a = 1; end) => "the value of an `if only_saves_work(c) ... end`",
+                :(f(if only_saves_work(h > 0); a = 1; end)) => "the value of an `if only_saves_work(c) ... end`",
                 :(if only_saves_work(h > 0, c); a = 1; end) => "with other than one condition")
             message = refused(text)
             @test occursin(what, message)
             # Every refusal names the form and the function that tests the claim.
             @test occursin("if only_saves_work(c) ... end", message) && occursin("check_only_saves_work", message)
         end
+        # A text is read by name, so no routine can have the name of the mark.
+        @test_throws r"`only_saves_work` as the name of a routine.*give the routine another name" macroexpand(S,
+            :(@kernel named(a, n) = begin
+                only_saves_work(c) = c
+                step!() = begin
+                    a += n
+                end
+            end))
     end
 
     @testset "the program shows the guard, and the checker holds its one reader" begin
@@ -122,6 +154,10 @@ end
         broken = R.ResolvedMethod(s.program.graph, s.program.inputs, s.program.outputs, read_twice)
         @test :guard_read in [p.rule for p in R._program_problems(broken)]
         @test_throws ProgramCheckError check_program(broken)
+        # A caller that asks for the condition itself gets it: its equation stays.
+        asked = R.ResolvedMethod(s.program.graph, s.program.inputs, (s.program.outputs..., guard), s.program.body)
+        @test R._count_guards(R._run_guarded(asked)) == 0
+        @test run_resolved(R._run_guarded(asked), entry(s)...) == (2.5, true)
     end
 
     @testset "what each target does, and the check of the claim" begin
@@ -177,5 +213,33 @@ end
         @test lazy(modelled(:guarded!, 3)) == lazy(modelled(:plain!, 3))
         t = modelled(:guarded!, 3)
         @test called(() -> @test transition!(prepare_julia(t)).a == 4.0) == 1
+    end
+
+    @testset "so does a guard whose statements make the model's value stale" begin
+        calls = Ref(0)
+        model = BlackBoxKernel(:model; native=NativeBinding(x -> (calls[] += 1; 2x)))
+        moved(update, n) = compile_state_transition(S.moved, update, (; a=1.0, b=0.5, n);
+            outputs=(:a, :b), bindings=(; model), hints=(; doubled=1.0))
+        called(f) = (calls[] = 0; f(); calls[])
+        # Where `n` is zero `b` stays, so the three reads of `doubled` are one call of the model.
+        s = moved(:guarded!, 0)
+        always = R._run_guarded(s.program)                  # what emitted JAX and the kernel text get
+        @test R._count_guards(s.program) > 0 && R._count_guards(always) == R._count_guards(s.program)
+        @test called(() -> @test values(run!(s)) == (4.0, 0.5)) == 1
+        @test called(() -> @test values(transition!(prepare_julia(s))) == (4.0, 0.5)) == 1
+        @test called(() -> @test run_resolved(always, entry(s)...) == (4.0, 0.5)) == 1
+        # Run always, the statement costs a call at every pass. The check of the claim does that.
+        @test called(() -> @test run_resolved(R._run_guarded(s.program; every=true), entry(s)...) == (4.0, 0.5)) == 3
+        @test check_only_saves_work(s.program, entry(s)...).differ == Symbol[]
+        @test check_only_saves_work(s.program, entry(s)...).skipped == 3
+        @test all(l -> occursin("every target tests it", l),
+            [l for l in split(program_text(s.program), '\n') if occursin("only_saves_work:", l)])
+        # Where `n` is positive the model is called at every pass, on every target.
+        t = moved(:guarded!, 2)
+        @test called(() -> @test values(run!(t)) == (16.0, 6.5)) == 3
+        @test called(() -> @test run_resolved(R._run_guarded(t.program), entry(t)...) == (16.0, 6.5)) == 3
+        # Emitted JAX, and the module of a method, have the branches of an ordinary `if` there.
+        @test count("jax.lax.cond(", jax_source(moved(:guarded!, 2))) == count("jax.lax.cond(", jax_source(moved(:plain!, 2))) > 0
+        @test count("jax.lax.cond(", jax_source(t.method)) == count("jax.lax.cond(", jax_source(moved(:plain!, 2).method)) > 0
     end
 end

@@ -1143,6 +1143,9 @@ end
 function _kr_routine(def, line, caller; free=false, methods=Set{Symbol}(), pure=Set{Symbol}())
     sig, body = def.args
     name = first(sig.args)
+    # A text is read by name, so a routine of that name would turn the mark into its call.
+    name === :only_saves_work && _refuse("`only_saves_work` as the name of a routine",
+        "the name marks statements that only save work (`if only_saves_work(c) ... end`); give the routine another name")
     pos, kw, defaults = _kr_signature(sig.args[2:end],"kernel argument")
     reserved = collect(_syntax_names!(Set{Symbol}(),body))
     body, returns, added = _lower_method(caller,name,[pos;kw],body; methods,pure)
