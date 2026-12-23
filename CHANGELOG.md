@@ -394,6 +394,87 @@ cell on its floor, and in every fit the set of chains that is kept.
     epoch". `rkm_jax.STREAM_MOMENTS` is gone.
   - `replica_kernels.py` has no `record_counts`.
 
+### Diagnostics: the ESS and R-hat method, a stable order, and `Float32` values
+
+It needs ReactiveKernels 0.2.267: a stable `sortperm` is translated to JAX
+from 0.2.258, and the method's JAX module for `Float32` runs without JAX's
+64-bit mode from 0.2.267.
+
+- New public API: `ess_rhat_method(; draws, counted, n)` is the look at saved
+  draws as a method. It returns a `SamplerTransition` with the inputs `draws`,
+  `counted` and `n` and the outputs `ess_bulk`, `ess_tail`, `rhat` and
+  `finite`, the four results of `worst_ess_rhat`. `draws` and `counted` are
+  examples: the method is for their sizes and for the element type of `draws`.
+  `run!` interprets it, `prepare_julia` and `transition!` run it as compiled
+  Julia, and `jax_source`, `cpp_source` and `cpp_header` emit it. Its update is
+  empty: every output is a field of the state, computed from the values of the
+  call.
+- The kernel `ess_rhat_point` is public: documented, not exported, reached as
+  `ReactiveKernelMethods.ess_rhat_point`. It is the state of that method. A
+  state of your own can hold it under a name in its equations,
+  `look = ess_rhat_point(draws, counted, n)`, and read `look.rhat`; the fields
+  are computed again only after `draws`, `counted` or `n` changed.
+  `compile_state_transition` of such a state needs the hint
+  `hints = (; look = (; got = (0.0, 0.0, 0.0, true)))`: `got` is the kernel's
+  field with the four results, and a call of a function that takes arrays
+  gives a state no layout. A state that calls `worst_ess_rhat` in an equation
+  of its own gives the hint under its own name,
+  `hints = (; look = (0.0, 0.0, 0.0, true))`. In 0.1.90 the kernel was defined
+  without a docstring.
+- `benchmark/diagnostics/time.jl` times the method as compiled Julia beside
+  MCMCDiagnosticTools on the same draws (4 chains of 1,000 draws in 100
+  coordinates), and `benchmark/diagnostics/time_jax.py` times its JAX modules
+  for `Float64` and `Float32`.
+- For PreWarmupHMC: `online_ess_method(d, C, capacity)` is
+  `ess_rhat_method(; draws=zeros(d, capacity * C), counted=fill(true, C))`, and
+  `ESS_OUTPUTS` are the method's outputs in the same order.
+- `test/diagnostics.jl` holds the method to the recorded values of numpyro:
+  interpreted, as compiled Julia, and as the JAX, C++ and wasm32 programs of
+  the method, on the cases the kernel is held to.
+- **Breaking** for a documented name that is not exported:
+  `ReactiveKernelMethods.heap_sortperm` is removed, and
+  `ReactiveKernelMethods.prefix_sortperm(v, n)` takes its place with the same
+  arguments. It is the stable order of `v[1:n]`: `sortperm` of a copy in which
+  every entry after `n` is NaN. Equal values keep the order they have in `v`,
+  and `-0.0` and `0.0` count as equal. The entries of the result after `n` are
+  the remaining indices, where the heap sort left zeros.
+- What changes with it: values without ties give the same order as before, so
+  every result is the same. ESS, R-hat, ranks and quantiles do not depend on
+  the order of equal values. `psis_log_weights` does: of several draws with
+  equal ratios the earlier draw now receives the smaller smoothed weight, and
+  of a tie across the start of the tail the later draws are smoothed. Before,
+  that followed the heap sort and was not defined. The Pareto shape and the
+  weights as a set are unchanged.
+- `psis_log_weights` is held to a recorded case with tied ratios
+  (`test/psis_ties_reference.jl`: 60 ratios with 24 different values, ties at
+  the start of the tail, inside it and at the largest ratio), draw by draw,
+  natively and on each target. The Pareto shape and the weights are
+  arviz-stats 1.3.3's. Which of several draws with equal ratios receives which
+  smoothed weight is not defined there, because numpy's `argsort` is not
+  stable. The file records the rule of a stable sort, which is the rule above.
+  `test/psis_ties_reference.py` wrote the file and checks the rule in two ways.
+- `Float32` values: the draws, the normal scores and the log ratios may be
+  `Float32`. In Julia every function computes in `Float64` and gives the
+  result of the same values as `Float64`. For that, `linear_quantile` and
+  `coordinate_ess_rhat` now make the two values they mix a `Float64` first
+  (`1.0 * v[o[i]]`, four reads in all); before, a `Float32` vector given to
+  either was mixed in single precision.
+- `ess_rhat_method` takes `Float32` example draws. Its Julia forms compute in
+  `Float64`. Its `jax_source` is then a module for `Float32`, in which every
+  float is single precision; `float_type = Float64` gives the other module.
+  The module for `Float32` runs without JAX's 64-bit mode, as the PSIS
+  kernel's does. With that mode on its floats stay single precision, and `n`
+  has to be a 64-bit integer.
+- `test/diagnostics.jl` holds `Float32` values to this package's `Float64`
+  result for the same values, at the tolerances of the recorded cases (1e-9
+  and 1e-12): the functions, their parts, the kernels and the method in
+  Julia, the kernels as C++, and the kernels as JAX modules for `Float64`.
+  The JAX modules for `Float32` are held within 1e-3, and the test logs their
+  largest distance: the PSIS kernel's (`float_type = Float32`) and the
+  method's in a process without JAX's 64-bit mode, where no module may raise,
+  and the method's with that mode on too. Not covered for `Float32`: wasm32,
+  and the method as C++.
+
 ## 0.1.92
 
 - Every project and the README install recipe pin ReactiveKernels 0.2.261 in

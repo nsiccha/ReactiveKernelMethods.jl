@@ -536,6 +536,14 @@ effective = kish_effective_size(log_weights, n)
 - An array holds its values in its first `n` entries, and `n` is a run-time
   number. Array sizes never depend on it, so one compiled JAX program serves
   every `n`.
+- The values may be `Float32`. In Julia each is made a `Float64` where it is
+  read, so the result is that of the same values as `Float64`. A JAX module
+  emitted for `Float32` (`float_type = Float32`, which `jax_source` of an
+  `ess_rhat_method` with `Float32` draws chooses) computes every float in
+  single precision; the test holds its numbers within 1e-3 of the `Float64`
+  ones. The method's module for `Float32` and the PSIS kernel's run without
+  JAX's 64-bit mode. With that mode on the method's floats stay single
+  precision, and `n` has to be a 64-bit integer.
 - The estimators are numpyro's, and other libraries' give other numbers for
   the same draws. `effective_sample_size(Z, m, n)` is taken on unsplit chains,
   where Stan, ArviZ and MCMCDiagnosticTools split each chain in two first.
@@ -558,17 +566,43 @@ effective = kish_effective_size(log_weights, n)
   ```
 
 - Their parts are documented and not exported; reach them as
-  `ReactiveKernelMethods.<name>`: `heap_sortperm`, `average_ranks`,
+  `ReactiveKernelMethods.<name>`: `prefix_sortperm`, `average_ranks`,
   `rank_normal_scores`, `normal_quantile` (Wichura's AS 241),
   `linear_quantile`, `chain_variances`, `chain_autocovariance`,
   `chain_autocovariances`, and for PSIS `psis_tail_length`,
   `generalized_pareto_fit` and `normalized_log_weights`.
+- `ess_rhat_method` is the look at saved draws as a method, on the kernel
+  `ReactiveKernelMethods.ess_rhat_point`. Its inputs are `draws`, `counted`
+  and `n`, its outputs `ess_bulk`, `ess_tail`, `rhat` and `finite`. The
+  examples give the sizes and the element type of `draws`:
 
-`heap_sortperm` is a heap sort written out, with ties in no particular order,
-because traced JAX has no stable `sortperm` yet. Ranks, quantiles, ESS and
-R-hat do not depend on that order. PSIS depends on it only in which of
-several equal ratios receives which smoothed weight. The function is replaced
-when ReactiveKernels translates a stable `sortperm` to JAX.
+  ```julia
+  look = ess_rhat_method(; draws, counted)
+  run!(look; n=100).rhat                                  # interpreted
+  prepared = prepare_julia(look)
+  transition!(prepared; draws=later, n=250).ess_bulk      # compiled Julia
+  jax_source(look)                                        # as a JAX module
+  cpp_source(look; name=:ess_rhat)                        # as portable C++
+  ```
+
+  A state of your own holds the kernel under a name in its equations,
+  `look = ess_rhat_point(draws, counted, n)`, and reads `look.rhat`. The
+  numbers are computed again only after `draws`, `counted` or `n` changed.
+  `compile_state_transition` of that state needs the hint
+  `hints = (; look = (; got = (0.0, 0.0, 0.0, true)))`: `got` is the kernel's
+  field with the four results. A state that calls `worst_ess_rhat` in an
+  equation of its own, `look = worst_ess_rhat(draws, counted, n)`, gives the
+  hint under its own name, `hints = (; look = (0.0, 0.0, 0.0, true))`.
+
+`prefix_sortperm(v, n)` is the stable order of the first `n` values:
+`sortperm` of a copy in which every later entry is NaN, which ReactiveKernels
+translates to JAX from 0.2.258 on. Equal values keep the order of the draws.
+Ranks, quantiles, ESS and R-hat do not depend on the order of equal values.
+PSIS does, in which of several draws with equal ratios receives which
+smoothed weight: the earlier draw receives the smaller one, and of a tie
+across the start of the tail the later draws are smoothed. arviz-stats
+leaves that to numpy's `argsort`, which is not stable; the Pareto shape and
+the weights as a set are the same either way.
 
 The functions were moved from PreWarmupHMC with their arithmetic unchanged;
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) names the projects they
