@@ -29,9 +29,13 @@ with the one exception named under "A function given to a kernel".
   those entries, rows or columns. `x[rows] = v`, `x[rows] -= v`,
   `A[rows, :] = V` and `A[:, columns] = V` write them one after another, so
   the last of two writes to one place stands, as in Julia. Such a read or
-  write failed when it ran before. A write copies its array once for each
-  statement and is not yet a write in place: the copy is correct, and it
-  allocates.
+  write failed when it ran before. A write of rows or columns of a matrix
+  copies the array once for each statement and is not yet a write in place:
+  the copy is correct, and it allocates. A warm compiled call of
+  `A[rows, :] = V` or `A[:, columns] = V` with two indices allocates 8 bytes
+  for each entry of `A` and 208 more (2,400,208 bytes for 100,000 by 3). A
+  write to entries of a vector, `x[rows] = v` and `x[rows] -= v`, allocates
+  nothing.
 - **A slice where it is used.** A slice can stand inside an expression or
   as an argument of a call (`total[k] = dot(gradient[:, k], mean[:, i])`,
   `mean[:, i] = mean[:, i] .+ rate .* gradient[:, k]`); in 0.1.91 it had to
