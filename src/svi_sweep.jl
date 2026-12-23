@@ -235,10 +235,11 @@ end
     hyper_pullback(; y_gradient, back) = begin
         rows, parents = eachindex(y_gradient), axes(section.plan.parent, 1)
         parent, J = section.plan.parent, section.J
-        through_rows = [sweep_hyper(y_gradient[k], section.H[k], back.x[a, k], J[a, u, k], back.x_bar[a, k],
-            section.c[parent[a, k]], J[end, u, parent[a, k]], true) for a in parents, k in rows, u in hyper]
+        through_rows = [sum(sweep_hyper(y_gradient[k], section.H[k], back.x[a, k], J[a, u, k], back.x_bar[a, k],
+            section.c[parent[a, k]], J[end, u, parent[a, k]], true) for a in parents, k in rows;
+            init=zero(eltype(y_gradient))) for u in hyper]
         scale_bar = [back.has_map[k] ? back.logsd_bar[k] : zero(eltype(back.logsd_bar)) for k in rows]
-        return vec(sum(through_rows; dims=(1, 2))) .+ J[end, :, :] * scale_bar
+        return through_rows .+ J[end, :, :] * scale_bar
     end
 
     # Adds what the map sends back for a gradient in the field values: to the
