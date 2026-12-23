@@ -106,59 +106,81 @@ def _build_kernel_4():
     jax.config.update("jax_enable_x64", True)
 
 
-    def _rk_check(valid, message):
+    def _rk_check(valid: ArrayLike, message: str) -> None:
         # ReactiveKernels._runtime_check: raises when the program runs on values
         # that fail the check.
         def check(v):
             import numpy as np
             if not np.all(v):
                 raise ValueError(message)
-        # A plate checks all active lanes with one callback. Re-entering checked
+        # A plate checks all active lanes together. Re-entering checked
         # batches outer vmap axes too; an empty axis executes no checks.
         @jax.custom_batching.custom_vmap
         def checked(v):
-            jax.debug.callback(check, v)
+            # Keep a successful check on the device, including inside scans.
+            jax.lax.cond(jnp.all(v), lambda: None, lambda: jax.debug.callback(check, v))
             return ()
         @checked.def_vmap
         def checked_batch(axis_size, in_batched, v):
             if axis_size:
                 checked(jnp.all(v))
             return (), ()
+        # Indexed reads may batch this call: every lane shares its failure guard.
+        checked_batch._rk_checks_all_lanes = True
         checked(valid)
+
+
+    def _candidate_moments(acc: ArrayLike) -> tuple:
+        """Compute `_candidate_moments` from its authored source."""
+        if not ((1) >= 1 and (1) <= acc.shape[1]): _rk_check(((1 >= 1) & (1 <= acc.shape[1])), "BoundsError: index outside array axis 2")
+        if not ((2) >= 1 and (2) <= acc.shape[1]): _rk_check(((2 >= 1) & (2 <= acc.shape[1])), "BoundsError: index outside array axis 2")
+        if not ((3) >= 1 and (3) <= acc.shape[1]): _rk_check(((3 >= 1) & (3 <= acc.shape[1])), "BoundsError: index outside array axis 2")
+        if not ((4) >= 1 and (4) <= acc.shape[1]): _rk_check(((4 >= 1) & (4 <= acc.shape[1])), "BoundsError: index outside array axis 2")
+        if not ((5) >= 1 and (5) <= acc.shape[1]): _rk_check(((5 >= 1) & (5 <= acc.shape[1])), "BoundsError: index outside array axis 2")
+        if not ((6) >= 1 and (6) <= acc.shape[1]): _rk_check(((6 >= 1) & (6 <= acc.shape[1])), "BoundsError: index outside array axis 2")
+        if not ((7) >= 1 and (7) <= acc.shape[1]): _rk_check(((7 >= 1) & (7 <= acc.shape[1])), "BoundsError: index outside array axis 2")
+        if not ((8) >= 1 and (8) <= acc.shape[1]): _rk_check(((8 >= 1) & (8 <= acc.shape[1])), "BoundsError: index outside array axis 2")
+        return ((acc[:, 0], acc[:, 1], acc[:, 2], acc[:, 3], acc[:, 4], acc[:, 5], acc[:, 6], acc[:, 7]),)
 
 
     def _moment_update(acc: ArrayLike, positions: ArrayLike, gradients: ArrayLike, log_jacobians: ArrayLike, weights: ArrayLike, new_group: ArrayLike) -> jax.Array:
         """Compute `_moment_update` from its authored source."""
-        result = acc
-        def loop_body(i, carry):
-            (result_2,) = carry
-            w = weights[i - 1]
-            def then_arm():
-                _rk_check(jnp.logical_not(w < 0), "observation weights must be nonnegative")
-                return None
-            branch = jax.lax.cond(w < 0, then_arm, lambda: None)
-            def then_arm_2():
-                old_weight = acc[i - 1, 0]
-                weight = old_weight + w
-                dq = positions[i - 1] - acc[i - 1, 1]
-                dg = gradients[i - 1] - acc[i - 1, 2]
-                fraction = w / weight
-                mean_q = acc[i - 1, 1] + fraction * dq
-                mean_g = acc[i - 1, 2] + fraction * dg
-                result_3 = result_2.at[i - 1, 0].set(weight)
-                result_4 = result_3.at[i - 1, 1].set(mean_q)
-                result_5 = result_4.at[i - 1, 2].set(mean_g)
-                result_6 = result_5.at[i - 1, 3].set(acc[i - 1, 3] + w * dq * (positions[i - 1] - mean_q))
-                result_7 = result_6.at[i - 1, 4].set(acc[i - 1, 4] + w * dg * (gradients[i - 1] - mean_g))
-                result_8 = result_7.at[i - 1, 5].set(acc[i - 1, 5] + w * dq * (gradients[i - 1] - mean_g))
-                result_9 = result_8.at[i - 1, 6].set(acc[i - 1, 6] + fraction * (log_jacobians[i - 1] - acc[i - 1, 6]))
-                result_10 = result_9.at[i - 1, 7].set(acc[i - 1, 7] + new_group)
-                return (None, result_10)
-            branch_2 = jax.lax.cond(w > 0, then_arm_2, lambda: (None, result_2))
-            return (branch_2[1],)
-        carry_init = (result,)
-        loop_carry = jax.lax.fori_loop(1, positions.shape[0] + 1, loop_body, carry_init) if 1 <= positions.shape[0] else carry_init
-        return loop_carry[0]
+        def then_arm():
+            _rk_check(jnp.logical_not(jnp.min(weights) < 0), "observation weights must be nonnegative")
+            return None
+        branch = jax.lax.cond(jnp.min(weights) < 0, then_arm, lambda: None)
+        candidate_moments = _candidate_moments(acc)
+        m = candidate_moments[0]
+        observed = weights > 0
+        weight = m[0] + weights
+        dq = positions - m[1]
+        dg = gradients - m[2]
+        fraction = jnp.where(observed, weights / weight, 0.0)
+        mean_q = m[1] + fraction * dq
+        mean_g = m[2] + fraction * dg
+        updated = (jnp.where(observed, weight, m[0]), jnp.where(observed, mean_q, m[1]), jnp.where(observed, mean_g, m[2]), jnp.where(observed, m[3] + weights * dq * (positions - mean_q), m[3]), jnp.where(observed, m[4] + weights * dg * (gradients - mean_g), m[4]), jnp.where(observed, m[5] + weights * dq * (gradients - mean_g), m[5]), jnp.where(observed, m[6] + fraction * (log_jacobians - m[6]), m[6]), jnp.where(observed, m[7] + new_group, m[7]))
+        def _candidate_matrix() -> jax.Array:
+            """Compute `_candidate_matrix` from its authored source."""
+            result = acc
+            if not ((1) >= 1 and (1) <= result.shape[1]): _rk_check(((1 >= 1) & (1 <= result.shape[1])), "BoundsError: index outside array axis 2")
+            result_2 = result.at[:, 0].set(updated[0])
+            if not ((2) >= 1 and (2) <= result_2.shape[1]): _rk_check(((2 >= 1) & (2 <= result_2.shape[1])), "BoundsError: index outside array axis 2")
+            result_3 = result_2.at[:, 1].set(updated[1])
+            if not ((3) >= 1 and (3) <= result_3.shape[1]): _rk_check(((3 >= 1) & (3 <= result_3.shape[1])), "BoundsError: index outside array axis 2")
+            result_4 = result_3.at[:, 2].set(updated[2])
+            if not ((4) >= 1 and (4) <= result_4.shape[1]): _rk_check(((4 >= 1) & (4 <= result_4.shape[1])), "BoundsError: index outside array axis 2")
+            result_5 = result_4.at[:, 3].set(updated[3])
+            if not ((5) >= 1 and (5) <= result_5.shape[1]): _rk_check(((5 >= 1) & (5 <= result_5.shape[1])), "BoundsError: index outside array axis 2")
+            result_6 = result_5.at[:, 4].set(updated[4])
+            if not ((6) >= 1 and (6) <= result_6.shape[1]): _rk_check(((6 >= 1) & (6 <= result_6.shape[1])), "BoundsError: index outside array axis 2")
+            result_7 = result_6.at[:, 5].set(updated[5])
+            if not ((7) >= 1 and (7) <= result_7.shape[1]): _rk_check(((7 >= 1) & (7 <= result_7.shape[1])), "BoundsError: index outside array axis 2")
+            result_8 = result_7.at[:, 6].set(updated[6])
+            if not ((8) >= 1 and (8) <= result_8.shape[1]): _rk_check(((8 >= 1) & (8 <= result_8.shape[1])), "BoundsError: index outside array axis 2")
+            result_9 = result_8.at[:, 7].set(updated[7])
+            return result_9
+        candidate_matrix = _candidate_matrix()
+        return candidate_matrix
 
 
     def kernel(acc: ArrayLike, positions: ArrayLike, gradients: ArrayLike, log_jacobians: ArrayLike, weights: ArrayLike, new_group: ArrayLike) -> jax.Array:
@@ -180,6 +202,8 @@ observe = _kernel_4
 
 def _build_kernel_5():
     """Generated by ReactiveKernels.jax_source; do not edit."""
+    import numpy as np
+    import scipy.special as ssp
     from typing import Any
 
     import jax
@@ -191,44 +215,92 @@ def _build_kernel_5():
     jax.config.update("jax_enable_x64", True)
 
 
+    def _rk_check(valid: ArrayLike, message: str) -> None:
+        # ReactiveKernels._runtime_check: raises when the program runs on values
+        # that fail the check.
+        def check(v):
+            import numpy as np
+            if not np.all(v):
+                raise ValueError(message)
+        # A plate checks all active lanes together. Re-entering checked
+        # batches outer vmap axes too; an empty axis executes no checks.
+        @jax.custom_batching.custom_vmap
+        def checked(v):
+            # Keep a successful check on the device, including inside scans.
+            jax.lax.cond(jnp.all(v), lambda: None, lambda: jax.debug.callback(check, v))
+            return ()
+        @checked.def_vmap
+        def checked_batch(axis_size, in_batched, v):
+            if axis_size:
+                checked(jnp.all(v))
+            return (), ()
+        # Indexed reads may batch this call: every lane shares its failure guard.
+        checked_batch._rk_checks_all_lanes = True
+        checked(valid)
+
+
+    def _candidate_moments(acc: ArrayLike) -> tuple:
+        """Compute `_candidate_moments` from its authored source."""
+        if not ((1) >= 1 and (1) <= acc.shape[1]): _rk_check(((1 >= 1) & (1 <= acc.shape[1])), "BoundsError: index outside array axis 2")
+        if not ((2) >= 1 and (2) <= acc.shape[1]): _rk_check(((2 >= 1) & (2 <= acc.shape[1])), "BoundsError: index outside array axis 2")
+        if not ((3) >= 1 and (3) <= acc.shape[1]): _rk_check(((3 >= 1) & (3 <= acc.shape[1])), "BoundsError: index outside array axis 2")
+        if not ((4) >= 1 and (4) <= acc.shape[1]): _rk_check(((4 >= 1) & (4 <= acc.shape[1])), "BoundsError: index outside array axis 2")
+        if not ((5) >= 1 and (5) <= acc.shape[1]): _rk_check(((5 >= 1) & (5 <= acc.shape[1])), "BoundsError: index outside array axis 2")
+        if not ((6) >= 1 and (6) <= acc.shape[1]): _rk_check(((6 >= 1) & (6 <= acc.shape[1])), "BoundsError: index outside array axis 2")
+        if not ((7) >= 1 and (7) <= acc.shape[1]): _rk_check(((7 >= 1) & (7 <= acc.shape[1])), "BoundsError: index outside array axis 2")
+        if not ((8) >= 1 and (8) <= acc.shape[1]): _rk_check(((8 >= 1) & (8 <= acc.shape[1])), "BoundsError: index outside array axis 2")
+        return ((acc[:, 0], acc[:, 1], acc[:, 2], acc[:, 3], acc[:, 4], acc[:, 5], acc[:, 6], acc[:, 7]),)
+
+
+    def _merged_field(combine: ArrayLike, take_right: ArrayLike, both: ArrayLike, right: ArrayLike, left: ArrayLike) -> jax.Array:
+        """Compute `_merged_field` from its authored source."""
+        return jnp.where(combine, both, jnp.where(take_right, right, left))
+
+
     def _moment_merge(left: ArrayLike, right: ArrayLike) -> jax.Array:
         """Compute `_moment_merge` from its authored source."""
-        result = left
-        def loop_body(i, carry):
-            (result_2,) = carry
-            a = left[i - 1, 0]
-            b = right[i - 1, 0]
-            def then_arm_2():
-                def then_arm():
-                    def loop_body_2(j, carry_2):
-                        (result_3,) = carry_2
-                        result_4 = result_3.at[i - 1, j - 1].set(right[i - 1, j - 1])
-                        return (result_4,)
-                    carry_init = (result_2,)
-                    loop_carry = jax.lax.fori_loop(1, left.shape[1] + 1, loop_body_2, carry_init) if 1 <= left.shape[1] else carry_init
-                    return (None, loop_carry[0])
-                def else_arm():
-                    w = a + b
-                    fraction = b / w
-                    dq = right[i - 1, 1] - left[i - 1, 1]
-                    dg = right[i - 1, 2] - left[i - 1, 2]
-                    correction = a * fraction
-                    result_3 = result_2.at[i - 1, 0].set(w)
-                    result_4 = result_3.at[i - 1, 1].set(left[i - 1, 1] + fraction * dq)
-                    result_5 = result_4.at[i - 1, 2].set(left[i - 1, 2] + fraction * dg)
-                    result_6 = result_5.at[i - 1, 3].set(left[i - 1, 3] + right[i - 1, 3] + correction * dq * dq)
-                    result_7 = result_6.at[i - 1, 4].set(left[i - 1, 4] + right[i - 1, 4] + correction * dg * dg)
-                    result_8 = result_7.at[i - 1, 5].set(left[i - 1, 5] + right[i - 1, 5] + correction * dq * dg)
-                    result_9 = result_8.at[i - 1, 6].set(left[i - 1, 6] + fraction * (right[i - 1, 6] - left[i - 1, 6]))
-                    result_10 = result_9.at[i - 1, 7].set(left[i - 1, 7] + right[i - 1, 7])
-                    return (None, result_10)
-                branch = jax.lax.cond(a == 0, then_arm, else_arm)
-                return (None, branch[1])
-            branch_2 = jax.lax.cond(b > 0, then_arm_2, lambda: (None, result_2))
-            return (branch_2[1],)
-        carry_init = (result,)
-        loop_carry = jax.lax.fori_loop(1, left.shape[0] + 1, loop_body, carry_init) if 1 <= left.shape[0] else carry_init
-        return loop_carry[0]
+        candidate_moments = _candidate_moments(left)
+        a = candidate_moments[0]
+        candidate_moments_2 = _candidate_moments(right)
+        b = candidate_moments_2[0]
+        take_right = (b[0] > 0) & (a[0] == 0)
+        combine = (b[0] > 0) & (a[0] != 0)
+        weight = a[0] + b[0]
+        fraction = jnp.where(combine, b[0] / weight, 0.0)
+        dq = b[1] - a[1]
+        dg = b[2] - a[2]
+        correction = a[0] * fraction
+        merged_field = _merged_field(combine, take_right, weight, b[0], a[0])
+        merged_field_2 = _merged_field(combine, take_right, a[1] + fraction * dq, b[1], a[1])
+        merged_field_3 = _merged_field(combine, take_right, a[2] + fraction * dg, b[2], a[2])
+        merged_field_4 = _merged_field(combine, take_right, a[3] + b[3] + correction * dq * dq, b[3], a[3])
+        merged_field_5 = _merged_field(combine, take_right, a[4] + b[4] + correction * dg * dg, b[4], a[4])
+        merged_field_6 = _merged_field(combine, take_right, a[5] + b[5] + correction * dq * dg, b[5], a[5])
+        merged_field_7 = _merged_field(combine, take_right, a[6] + fraction * (b[6] - a[6]), b[6], a[6])
+        merged_field_8 = _merged_field(combine, take_right, a[7] + b[7], b[7], a[7])
+        merged = (merged_field, merged_field_2, merged_field_3, merged_field_4, merged_field_5, merged_field_6, merged_field_7, merged_field_8)
+        def _candidate_matrix() -> jax.Array:
+            """Compute `_candidate_matrix` from its authored source."""
+            result = left
+            if not ((1) >= 1 and (1) <= result.shape[1]): _rk_check(((1 >= 1) & (1 <= result.shape[1])), "BoundsError: index outside array axis 2")
+            result_2 = result.at[:, 0].set(merged[0])
+            if not ((2) >= 1 and (2) <= result_2.shape[1]): _rk_check(((2 >= 1) & (2 <= result_2.shape[1])), "BoundsError: index outside array axis 2")
+            result_3 = result_2.at[:, 1].set(merged[1])
+            if not ((3) >= 1 and (3) <= result_3.shape[1]): _rk_check(((3 >= 1) & (3 <= result_3.shape[1])), "BoundsError: index outside array axis 2")
+            result_4 = result_3.at[:, 2].set(merged[2])
+            if not ((4) >= 1 and (4) <= result_4.shape[1]): _rk_check(((4 >= 1) & (4 <= result_4.shape[1])), "BoundsError: index outside array axis 2")
+            result_5 = result_4.at[:, 3].set(merged[3])
+            if not ((5) >= 1 and (5) <= result_5.shape[1]): _rk_check(((5 >= 1) & (5 <= result_5.shape[1])), "BoundsError: index outside array axis 2")
+            result_6 = result_5.at[:, 4].set(merged[4])
+            if not ((6) >= 1 and (6) <= result_6.shape[1]): _rk_check(((6 >= 1) & (6 <= result_6.shape[1])), "BoundsError: index outside array axis 2")
+            result_7 = result_6.at[:, 5].set(merged[5])
+            if not ((7) >= 1 and (7) <= result_7.shape[1]): _rk_check(((7 >= 1) & (7 <= result_7.shape[1])), "BoundsError: index outside array axis 2")
+            result_8 = result_7.at[:, 6].set(merged[6])
+            if not ((8) >= 1 and (8) <= result_8.shape[1]): _rk_check(((8 >= 1) & (8 <= result_8.shape[1])), "BoundsError: index outside array axis 2")
+            result_9 = result_8.at[:, 7].set(merged[7])
+            return result_9
+        candidate_matrix = _candidate_matrix()
+        return candidate_matrix
 
 
     def kernel(left: ArrayLike, right: ArrayLike) -> jax.Array:
@@ -247,6 +319,8 @@ merge = _kernel_5
 
 def _build_kernel_6():
     """Generated by ReactiveKernels.jax_source; do not edit."""
+    import numpy as np
+    import scipy.special as ssp
     from typing import Any
 
     import jax
@@ -258,23 +332,55 @@ def _build_kernel_6():
     jax.config.update("jax_enable_x64", True)
 
 
+    def _rk_check(valid: ArrayLike, message: str) -> None:
+        # ReactiveKernels._runtime_check: raises when the program runs on values
+        # that fail the check.
+        def check(v):
+            import numpy as np
+            if not np.all(v):
+                raise ValueError(message)
+        # A plate checks all active lanes together. Re-entering checked
+        # batches outer vmap axes too; an empty axis executes no checks.
+        @jax.custom_batching.custom_vmap
+        def checked(v):
+            # Keep a successful check on the device, including inside scans.
+            jax.lax.cond(jnp.all(v), lambda: None, lambda: jax.debug.callback(check, v))
+            return ()
+        @checked.def_vmap
+        def checked_batch(axis_size, in_batched, v):
+            if axis_size:
+                checked(jnp.all(v))
+            return (), ()
+        # Indexed reads may batch this call: every lane shares its failure guard.
+        checked_batch._rk_checks_all_lanes = True
+        checked(valid)
+
+
+    def _candidate_moments(acc: ArrayLike) -> tuple:
+        """Compute `_candidate_moments` from its authored source."""
+        if not ((1) >= 1 and (1) <= acc.shape[1]): _rk_check(((1 >= 1) & (1 <= acc.shape[1])), "BoundsError: index outside array axis 2")
+        if not ((2) >= 1 and (2) <= acc.shape[1]): _rk_check(((2 >= 1) & (2 <= acc.shape[1])), "BoundsError: index outside array axis 2")
+        if not ((3) >= 1 and (3) <= acc.shape[1]): _rk_check(((3 >= 1) & (3 <= acc.shape[1])), "BoundsError: index outside array axis 2")
+        if not ((4) >= 1 and (4) <= acc.shape[1]): _rk_check(((4 >= 1) & (4 <= acc.shape[1])), "BoundsError: index outside array axis 2")
+        if not ((5) >= 1 and (5) <= acc.shape[1]): _rk_check(((5 >= 1) & (5 <= acc.shape[1])), "BoundsError: index outside array axis 2")
+        if not ((6) >= 1 and (6) <= acc.shape[1]): _rk_check(((6 >= 1) & (6 <= acc.shape[1])), "BoundsError: index outside array axis 2")
+        if not ((7) >= 1 and (7) <= acc.shape[1]): _rk_check(((7 >= 1) & (7 <= acc.shape[1])), "BoundsError: index outside array axis 2")
+        if not ((8) >= 1 and (8) <= acc.shape[1]): _rk_check(((8 >= 1) & (8 <= acc.shape[1])), "BoundsError: index outside array axis 2")
+        return ((acc[:, 0], acc[:, 1], acc[:, 2], acc[:, 3], acc[:, 4], acc[:, 5], acc[:, 6], acc[:, 7]),)
+
+
     def _candidate_losses(acc: ArrayLike, variance_weight: ArrayLike) -> jax.Array:
         """Compute `_candidate_losses` from its authored source."""
-        losses = jnp.zeros((acc.shape[0],), dtype=jnp.float64)
-        def loop_body(i, carry):
-            (losses_2,) = carry
-            loss = jnp.nan
-            def then_arm():
-                variance_q = acc[i - 1, 3] / acc[i - 1, 0]
-                correlation = acc[i - 1, 5] / jnp.sqrt(acc[i - 1, 3] * acc[i - 1, 4])
-                loss_2 = variance_weight * (-acc[i - 1, 6] + 0.5 * jnp.log(variance_q)) + (1 - variance_weight) * correlation
-                return (None, jnp.asarray(loss_2, dtype=jnp.float64))
-            branch = jax.lax.cond(acc[i - 1, 7] > 2, then_arm, lambda: (None, jnp.asarray(loss, dtype=jnp.float64)))
-            losses_3 = losses_2.at[i - 1].set(branch[1])
-            return (losses_3,)
-        carry_init = (losses,)
-        loop_carry = jax.lax.fori_loop(1, losses.shape[0] + 1, loop_body, carry_init) if 1 <= losses.shape[0] else carry_init
-        return loop_carry[0]
+        candidate_moments = _candidate_moments(acc)
+        m = candidate_moments[0]
+        scored = m[7] > 2
+        variance_q = m[3] / m[0]
+        _rk_check(jnp.all(jnp.logical_not((m[3] * m[4]) < 0)), "DomainError: sqrt of a negative real value")
+        correlation = m[5] / jnp.sqrt(m[3] * m[4])
+        _rk_check(jnp.all(jnp.logical_not(jnp.where(scored, variance_q, 1.0) < 0)), "DomainError: log of a negative real value")
+        log_variance = jnp.log(jnp.where(scored, variance_q, 1.0))
+        loss = variance_weight * (-m[6] + log_variance / 2) + (1 - variance_weight) * correlation
+        return jnp.where(scored, loss, jnp.nan)
 
 
     def kernel(acc: ArrayLike, variance_weight: ArrayLike) -> jax.Array:
@@ -292,6 +398,8 @@ losses = _kernel_6
 
 def _build_kernel_7():
     """Generated by ReactiveKernels.jax_source; do not edit."""
+    import numpy as np
+    import scipy.special as ssp
     from typing import Any
 
     import jax
@@ -303,27 +411,45 @@ def _build_kernel_7():
     jax.config.update("jax_enable_x64", True)
 
 
+    def _rk_check(valid: ArrayLike, message: str) -> None:
+        # ReactiveKernels._runtime_check: raises when the program runs on values
+        # that fail the check.
+        def check(v):
+            import numpy as np
+            if not np.all(v):
+                raise ValueError(message)
+        # A plate checks all active lanes together. Re-entering checked
+        # batches outer vmap axes too; an empty axis executes no checks.
+        @jax.custom_batching.custom_vmap
+        def checked(v):
+            # Keep a successful check on the device, including inside scans.
+            jax.lax.cond(jnp.all(v), lambda: None, lambda: jax.debug.callback(check, v))
+            return ()
+        @checked.def_vmap
+        def checked_batch(axis_size, in_batched, v):
+            if axis_size:
+                checked(jnp.all(v))
+            return (), ()
+        # Indexed reads may batch this call: every lane shares its failure guard.
+        checked_batch._rk_checks_all_lanes = True
+        checked(valid)
+
+
     def _select_controls(losses: ArrayLike, candidates: ArrayLike, current: ArrayLike) -> jax.Array:
         """Compute `_select_controls` from its authored source."""
         selected = current
-        def loop_body(cell, carry):
-            (selected_2,) = carry
-            best = jnp.inf
-            def loop_body_2(candidate, carry_2):
-                (best_2, selected_3) = carry_2
-                loss = losses[cell - 1, candidate - 1]
-                def then_arm():
-                    best_3 = loss
-                    selected_4 = selected_3.at[cell - 1].set(candidates[candidate - 1])
-                    return (None, jnp.asarray(best_3, dtype=jnp.float64), selected_4)
-                branch = jax.lax.cond(jnp.logical_and(jnp.isfinite(loss), loss < best_2), then_arm, lambda: (None, jnp.asarray(best_2, dtype=jnp.float64), selected_3))
-                return (branch[1], branch[2])
-            carry_init = (jnp.asarray(best, dtype=jnp.float64), selected_2)
-            loop_carry = jax.lax.fori_loop(1, candidates.shape[0] + 1, loop_body_2, carry_init) if 1 <= candidates.shape[0] else carry_init
-            return (loop_carry[1],)
-        carry_init = (selected,)
-        loop_carry = jax.lax.fori_loop(1, current.shape[0] + 1, loop_body, carry_init) if 1 <= current.shape[0] else carry_init
-        return loop_carry[0]
+        best = jnp.full((current.size,), jnp.inf, dtype=jnp.float64)
+        def loop_body(k, carry):
+            (best_2, selected_2) = carry
+            if not ((1) >= 1 and (candidates.shape[0]) <= losses.shape[1]): _rk_check(((k >= 1) & (k <= losses.shape[1])), "BoundsError: index outside array axis 2")
+            loss = losses[:, k - 1]
+            better = jnp.isfinite(loss) & (loss < best_2)
+            best_3 = jnp.where(better, loss, best_2)
+            selected_3 = jnp.where(better, candidates[k - 1], selected_2)
+            return (best_3, selected_3)
+        carry_init = (best, selected)
+        loop_carry = jax.lax.fori_loop(1, candidates.shape[0] + 1, loop_body, carry_init) if 1 <= candidates.shape[0] else carry_init
+        return loop_carry[1]
 
 
     def kernel(losses: ArrayLike, candidates: ArrayLike, current: ArrayLike) -> jax.Array:

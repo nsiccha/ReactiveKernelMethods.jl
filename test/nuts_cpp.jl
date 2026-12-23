@@ -125,6 +125,11 @@ const MODEL_VARIANTS = vcat([(:gaussian, rule, metric) for rule in (:dynamichmc,
     all_cases = cases(metric; model)
     exemplar = reactive_nuts_prototypes(graph; all_cases[end]...)
     lowered = prepare(resolved_kernel(program, exemplar); want=:result)
+    # The target's value and gradient are two results of one call, which the
+    # method keeps under one name and reads through its fields. The kernel is
+    # built from a form that has them as two names, without a tuple.
+    form = RKM.resolved_procedure(program, exemplar).procedure
+    @test !any(c -> startswith(String(RKM.Procedures.callee_name(c)), "tuple_of"), RKM.Procedures.callees(form))
     # The public kernel of the portable entry, as another closed method binds it.
     kernel = nuts_transition_kernel(graph; all_cases[end]...)
     @test kernel isa PureKernel && kernel.have == ENTRY && kernel.want === :result

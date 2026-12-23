@@ -55,76 +55,29 @@ against scipy's `norm.ppf`.
 end
 
 """
-    heap_sortperm(v, n)
+    prefix_sortperm(v, n)
 
-The order that sorts `v[1:n]` ascending, as a vector of `length(v)` indices of which the first `n` count: a heap
-sort of the indices, written out because traced JAX has no stable `sortperm` yet.
+The order that sorts `v[1:n]` ascending, as a vector of `length(v)` indices of which the first `n` count. Equal
+values keep the order they have in `v` (a stable sort, as `sortperm`'s), and `-0.0` and `0.0` count as equal. `n`
+is a run-time number: the entries of `v` after it take no part, and their indices follow the first `n` in the
+result.
 
-Tied values come in no particular order, where `sortperm` keeps them in place. The ranks, quantiles, effective
-sample sizes and R-hat built on it here do not depend on that order; see [`psis_log_weights`](@ref) for what does.
-This function is replaced when ReactiveKernels translates a stable `sortperm` to JAX.
+It is `sortperm` of a copy of `v` in which every entry after `n` is NaN, which sorts last. ReactiveKernels
+translates that to JAX from 0.2.258 on, and to C++. The copy holds `0.0` for a zero of either sign, written as a
+choice: a compiled JAX function reduces `x + 0.0` to `x` and would keep the sign, and `sortperm` puts `-0.0` first.
 """
-@traceable function heap_sortperm(v, n)
-    o = fill(0, length(v))
-    for i in 1:n
-        o[i] = i
+@traceable function prefix_sortperm(v, n)
+    key = zeros(length(v))
+    for i in 1:length(v)
+        key[i] = ifelse(i <= n, ifelse(v[i] == 0.0, 0.0, v[i] + 0.0), NaN)
     end
-    for kk in 1:n
-        k = n + 1 - kk
-        root = k
-        searching = true
-        while searching
-            child = 2 * root
-            if child > n
-                searching = false
-            else
-                if (child + 1 <= n) && (v[o[child + 1]] > v[o[child]])
-                    child = child + 1
-                end
-                if v[o[child]] > v[o[root]]
-                    tmp = o[root]
-                    o[root] = o[child]
-                    o[child] = tmp
-                    root = child
-                else
-                    searching = false
-                end
-            end
-        end
-    end
-    for ee in 1:n-1
-        e = n + 1 - ee
-        tmp = o[1]
-        o[1] = o[e]
-        o[e] = tmp
-        root = 1
-        searching = true
-        while searching
-            child = 2 * root
-            if child > e - 1
-                searching = false
-            else
-                if (child + 1 <= e - 1) && (v[o[child + 1]] > v[o[child]])
-                    child = child + 1
-                end
-                if v[o[child]] > v[o[root]]
-                    tmp = o[root]
-                    o[root] = o[child]
-                    o[child] = tmp
-                    root = child
-                else
-                    searching = false
-                end
-            end
-        end
-    end
-    o
+    sortperm(key)
 end
 
 """
     average_ranks(v, o, n)
 
-The ranks of `v[1:n]`, given the order `o` that sorts it ([`heap_sortperm`](@ref)): tied values share the mean of
+The ranks of `v[1:n]`, given the order `o` that sorts it ([`prefix_sortperm`](@ref)): tied values share the mean of
 their positions, as `scipy.stats.rankdata` with method "average".
 """
 @traceable function average_ranks(v, o, n)
@@ -389,7 +342,8 @@ end
     linear_quantile(v, o, q, n)
 
 The quantile at `q` of `v[1:n]`, given the order `o` that sorts it, as numpy's `quantile` with method "linear":
-the values on either side of position `(n - 1) q`, mixed as numpy's `_lerp` mixes them.
+the values on either side of position `(n - 1) q`, mixed as numpy's `_lerp` mixes them. A `Float32` value is made
+a `Float64` before the two are mixed.
 """
 @traceable function linear_quantile(v, o, q, n)
     at = (n - 1) * q
@@ -402,8 +356,8 @@ the values on either side of position `(n - 1) q`, mixed as numpy's `_lerp` mixe
     gamma = at - below
     i = below + 1
     j = min(i + 1, n)
-    a = v[o[i]]
-    b = v[o[j]]
+    a = 1.0 * v[o[i]]
+    b = 1.0 * v[o[j]]
     diff = b - a
     ifelse(gamma >= 0.5, b - diff * (1.0 - gamma), a + diff * gamma)
 end
@@ -422,10 +376,13 @@ those are not read, and one chain alone (`m = 1`) is allowed.
 
 Each is NaN where its parts are, as for a constant coordinate. The values of `V[1:m n]` must be finite; see
 [`worst_ess_rhat`](@ref) for input that may not be.
+
+`V` holds `Float64` or `Float32` values. The arithmetic is `Float64` for both, so `Float32` values give the result
+of the same values as `Float64`.
 """
 @traceable function coordinate_ess_rhat(V, m, n)
     N = m * n
-    o = heap_sortperm(V, N)
+    o = prefix_sortperm(V, N)
     z = rank_normal_scores(V, o, N)
     bulk = effective_sample_size(z, m, n)
     lo = linear_quantile(V, o, 0.05, N)
@@ -440,14 +397,14 @@ Each is NaN where its parts are, as for a constant coordinate. The values of `V[
     tail_hi = effective_sample_size(above, m, n)
     tail = ifelse(isnan(tail_lo) | isnan(tail_hi), NaN, min(tail_lo, tail_hi))
     h = div(N, 2)
-    a = V[o[max(h, 1)]]
-    b = V[o[h + 1]]
+    a = 1.0 * V[o[max(h, 1)]]
+    b = 1.0 * V[o[h + 1]]
     middle = ifelse(2 * h == N, (a + b) / 2, b)
     folded = zeros(length(V))
     for i in 1:N
         folded[i] = abs(V[i] - middle)
     end
-    fo = heap_sortperm(folded, N)
+    fo = prefix_sortperm(folded, N)
     zf = rank_normal_scores(folded, fo, N)
     r1 = split_rhat(z, m, n)
     r2 = split_rhat(zf, m, n)
@@ -466,7 +423,8 @@ finite.
 chains and `capacity = size(draws, 2) ÷ C` columns a chain, chain `c`'s draws are columns
 `(c - 1) capacity + 1, …`. Only the first `n` draws of each chain `c` with `counted[c]` are read, one entry at a
 time, so `draws` can be a lazy view over a longer history, and the working memory is that of one coordinate. `n` is
-a run-time number.
+a run-time number. The entries are `Float64` or `Float32`; each is made a `Float64` as it is read, so `Float32`
+draws give the result of the same values as `Float64`.
 
 `bulk` and `tail` are NaN if any coordinate's is (numpy's `min`); `rhat` is the largest over the coordinates where
 it is a number (numpy's `nanmax`) and NaN if none is. A value that is not finite is reported, not judged: `finite`
@@ -517,9 +475,6 @@ chains count, how short a chain may be and what a non-finite value means are the
     (ifelse(bulk_nan, NaN, bulk), ifelse(tail_nan, NaN, tail), ifelse(rhat_any, rhat, NaN), finite)
 end
 
-# `worst_ess_rhat` as a kernel, from the inputs `draws`, `counted` and `n` to the outputs `ess_bulk`, `ess_tail`,
-# `rhat` and `finite`: what test/diagnostics.jl emits to JAX, C++ and wasm32. Not exported and not documented: its
-# public name is decided with the method that wraps it.
 @kernel ess_rhat_point(draws, counted, n) = begin
     got = worst_ess_rhat(draws, counted, n)
     ess_bulk = got[1] + 0.0
@@ -527,3 +482,25 @@ end
     rhat = got[3] + 0.0
     finite = got[4] & true
 end
+
+"""
+    ess_rhat_point
+
+[`worst_ess_rhat`](@ref) as a kernel: saved draws as a state, with the inputs `draws`, `counted` and `n` as that
+function takes them, and the fields `ess_bulk`, `ess_tail`, `rhat` and `finite` that it gives for them.
+
+- [`ess_rhat_method`](@ref) is the method on it.
+- ReactiveKernels emits it on its own, with `have = (:draws, :counted, :n)` and the four fields as the results of
+  `jax_source` or `cpp_source`.
+- A state of your own holds it under a name in its equations, `look = ess_rhat_point(draws, counted, n)`, and
+  reads `look.rhat` there. `compile_state_transition` of that state needs the hint
+  `hints = (; look = (; got = (0.0, 0.0, 0.0, true)))`; without it the method is not built, and the error asks
+  for a hint. The numbers are computed again only after `draws`, `counted` or `n` changed and something reads them.
+- Why the hint: `got` is the field of this kernel that holds the four results of [`worst_ess_rhat`](@ref). The
+  layout of a state is found from its equations without running them, and a call of a function that takes arrays
+  tells it nothing, so that field needs an example. The four fields above follow from it.
+- A state can also call the function in an equation of its own, as this kernel does:
+  `look = worst_ess_rhat(draws, counted, n)`, with `look[1]` to `look[4]` for the results. Its hint is under the
+  state's own name, `hints = (; look = (0.0, 0.0, 0.0, true))`, and names nothing of this kernel.
+"""
+ess_rhat_point

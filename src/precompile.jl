@@ -3,7 +3,113 @@
 # compiling ReactiveKernelMethods or the ReactiveKernels code it calls. This
 # workload builds one small driver with each kind of statement and result. It
 # runs no driver, whose code belongs to its own method.
+#
+# The same holds for a method as one kernel (`resolved_kernel`): the converter
+# and the code of ReactiveKernels' method form that it calls are compiled once
+# for every method. The workload builds the kernel of one small closed method
+# with each kind of step, and prepares no such kernel. The kernels it made
+# callees of are not kept: the image holds no prepared kernel of the workload.
 using PrecompileTools: @setup_workload, @compile_workload
+using Preferences: @load_preference
+
+# A first NUTS in a fresh process. The builders of the NUTS method, of its
+# resolved program, of its compiled driver and of its JAX text are the same
+# code for every target, so the package image can hold them compiled. This
+# block goes through a first use on a small closed target with a fixed key:
+# the method, its program, its driver and one transition under both stopping
+# rules, the JAX text with a diagonal and a dense metric, an adapting segment
+# as a prepared method and the warm-up method with its JAX text. It needs no
+# Python and writes no file. It comes before the workload below, and it
+# empties the one table it fills.
+#
+# Where it runs. The block makes the build of the image several times as long
+# and the image several times as large, so a build runs it only where a user
+# gains from it. The package's preference `nuts_workload` decides: `true` runs
+# it, `false` leaves it out. Where no environment sets the preference, an
+# installed package runs the block and a git checkout does not: whoever edits
+# the source builds the image after every change. A first use timed in a
+# checkout is therefore slower than a user's. The workload below is not this
+# preference's: it runs wherever PrecompileTools runs workloads, whose own
+# preference `precompile_workload` switches off every workload of a package.
+
+"""Whether this image was built with the NUTS workload of `src/precompile.jl`."""
+const _NUTS_WORKLOAD = Ref(false)
+
+"""The package's preference `nuts_workload`, or `nothing` where no environment sets it."""
+_nuts_preference() = @load_preference("nuts_workload", nothing)
+
+function _precompile_nuts(setting, checkout::Bool)
+    setting === nothing && return !checkout
+    setting isa Bool || throw(ArgumentError(
+        "the preference `nuts_workload` of ReactiveKernelMethods is `true` or `false`, not $(repr(setting))"))
+    setting
+end
+_precompile_nuts() = _precompile_nuts(_nuts_preference(), ispath(joinpath(dirname(@__DIR__), ".git")))
+
+@kernel _precompile_gaussian(position, control) = begin
+    logdensity = -dot(position, control .* position) / 2
+    gradient = -(control .* position)
+end
+
+function _precompile_filled!(gradient, position, control)
+    gradient .= .-position
+    -sum(abs2, position) / 2
+end
+
+_precompile_destination(x::AbstractArray) = similar(x)
+_precompile_destination(x::Union{Tuple,NamedTuple}) = map(_precompile_destination, x)
+_precompile_destination(x) = nothing
+
+@setup_workload begin
+    if _precompile_nuts()
+        # A block of its own: PrecompileTools before 1.3 gives the setup no scope.
+        let q = [-0.4, 0.1, 0.3], d = length(q), value = -sum(abs2, q) / 2,
+                outputs = (:position, :logdensity, :gradient, :n_states, :diverged),
+                black_box = BlackBoxKernel(:eval; native=NativeBinding((q, control) -> (-sum(abs2, q) / 2, -q)),
+                    jax=JAXBinding("rkm_nuts", "value_gradient"))
+            @compile_workload begin
+                for rule in (:dynamichmc, :blackjax)
+                    method = reactive_nuts_method(; value_and_gradient=black_box, rule)
+                    prototypes = reactive_nuts_prototypes(method; key=UInt64(97), position=q, control=0.0,
+                        step_size=0.25, inverse_mass=ones(d), max_depth=3, logdensity=value, gradient=-q)
+                    inputs = nuts_inputs(method)
+                    program = resolve_method(method; valid=inputs, outputs)
+                    workspace = prepare_julia(program, prototypes; gradient=:eval)
+                    arguments = resolved_inputs(NamedTuple{inputs}(prototypes),
+                        (; key=UInt64(98), position=q, logdensity=value, gradient=-q))
+                    transition!(workspace, map(n -> _precompile_destination(prototypes[n]), outputs),
+                        _precompile_filled!; inputs=arguments)
+                end
+                for metric in (:diagonal, :dense)
+                    jax_nuts_source(reactive_nuts_method(; value_and_gradient=black_box, rule=:blackjax, metric))
+                end
+                let target = PureKernel(_precompile_gaussian; have=(:position, :control),
+                        want=(:logdensity, :gradient))
+                    method = nuts_segment_method(; value_and_gradient=target, rule=:dynamichmc)
+                    inputs, results = nuts_segment_inputs(method), nuts_segment_outputs(method)
+                    program = resolve_method(method; valid=inputs, outputs=results)
+                    prototypes = nuts_segment_prototypes(method; variates=nuts_variates(20261223, 1, 2, d, 2),
+                        position=q, logdensity=value, gradient=-q, step_size=0.25, inverse_mass=ones(d),
+                        adaptation=dual_averaging_state(0.25), control=ones(d), n_transitions=2, max_depth=2,
+                        divergence_threshold=1000.0)
+                    workspace = prepare_julia(program, prototypes)
+                    transition!(workspace, map(n -> _precompile_destination(prototypes[n]), results), nothing;
+                        inputs=map(n -> prototypes[n], inputs))
+                end
+                let prototype = warmuphmc_prototype(Float64, d; n_draws=1000, segment_evaluations=256,
+                        segment_length=64, max_tree_depth=8)
+                    warmup = warmuphmc_method(; prototype, value_and_gradient=BlackBoxKernel(:value_and_gradient;
+                        native=NativeBinding((q, control) -> (-sum(abs2, q) / 2, -q))))
+                    jax_source(warmup, warmuphmc_carried(warmup))
+                end
+            end
+        end
+        # `nuts_variates` keeps its prepared kernel: a session makes it again at
+        # its first call.
+        _NUTS_VARIATES[] = nothing
+        _NUTS_WORKLOAD[] = true
+    end
+end
 
 @traceable _precompile_record(x, n) = (x .* 2.0, n + 1)
 
@@ -44,6 +150,53 @@ end
     return c
 end
 
+@kernel _precompile_spring(q, stiffness) = begin
+    energy = stiffness * q * q / 2
+    force = -stiffness * q
+end
+@kernel _precompile_add(x, delta) = begin
+    result = x + delta
+end
+@kernel _precompile_scale(row, scale) = begin
+    result = row .* scale
+end
+@kernel _precompile_under(x, limit) = begin
+    result = x < limit
+end
+
+# A method with two results kept under one name and read through their fields,
+# a counted loop that reads and replaces a row, a literal, a loop with a test,
+# and a branch that swaps two values.
+function _precompile_method()
+    spring = PureKernel(_precompile_spring; have=(:q, :stiffness), want=(:energy, :force))
+    add = PureKernel(_precompile_add; have=(:x, :delta), want=:result)
+    scale = PureKernel(_precompile_scale; have=(:row, :scale), want=:result)
+    under = PureKernel(_precompile_under; have=(:x, :limit), want=:result)
+    graph = MethodGraph(Quantity[Quantity(n) for n in (:bank, :q, :stiffness, :count, :limit, :take, :joint,
+        :force, :energy, :row, :i, :tries, :running)])
+    pass = ResolvedSequence(
+        ResolvedCall((:force,), _tuple_part(2), (:joint,)),
+        ResolvedCall((:q,), add, (:q, :force)),
+        ResolvedCall((:row,), _ReadSlice{1}(1), (:bank, :i)),
+        ResolvedCall((:row,), scale, (:row, :q)),
+        ResolvedCall((:bank,), _ReplaceSlice{1}(1), (:bank, :i, :row)),
+        ResolvedCall((:joint,), spring, (:q, :stiffness)))
+    again = ResolvedWhile(ResolvedSequence(ResolvedCall((:running,), under, (:energy, :limit))), :running,
+        ResolvedSequence(ResolvedCall((:energy,), add, (:energy, :stiffness)),
+            ResolvedCall((:tries,), add, (:tries, :count))),
+        (:energy, :tries))
+    swap = ResolvedIf(:take, ResolvedSequence(ResolvedPublish((:q, :energy), (:energy, :q))), ResolvedSequence(),
+        (:q, :energy))
+    ResolvedMethod(graph, (:bank, :q, :stiffness, :count, :limit, :take), (:bank, :energy, :q, :tries),
+        ResolvedSequence(
+            ResolvedCall((:joint,), spring, (:q, :stiffness)),
+            ResolvedRepeat(:count, :i, pass, (:bank, :q, :joint)),
+            ResolvedCall((:energy,), _tuple_part(1), (:joint,)),
+            ResolvedConst(:tries, 0),
+            again,
+            swap))
+end
+
 @setup_workload begin
     target = BlackBoxKernel(:target; native=NativeBinding(x -> (-sum(abs2, x) / 2, -x)))
     inputs = (; x=[1.0, 2.0], M=[1.0 0.5; 0.5 2.0], bank=zeros(2, 3), slot=1, n=2, flag=false,
@@ -54,5 +207,11 @@ end
             outputs=(:x, :M, :bank, :n, :flag, :c), bindings=(; target), hints)
         prepare_julia(transition)
         prepare_julia(transition.program, transition.prototypes; gradient=:target, data=(:limit,))
+        resolved_kernel(_precompile_method(),
+            (; bank=zeros(2, 3), q=0.0, stiffness=1.0, count=2, limit=1.0, take=true))
     end
+    # The callees of the package's own kernels are made again where a session
+    # needs them.
+    lock(() -> empty!(_OWN_CALLEES), _OWN_CALLEES_LOCK)
+    lock(() -> empty!(_TUPLE_PARTS_PAST), _TUPLE_PARTS_LOCK)
 end

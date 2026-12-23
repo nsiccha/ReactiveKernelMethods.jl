@@ -12,38 +12,73 @@ function traced(log, name, f)
     end)
 end
 
+# The calls of a run with their arguments, without their order.
+unordered_calls(log) = sort!(map(repr, log))
+
+# A pure kernel that writes each evaluation to `log`, as `traced` does for a
+# black box. `differential` then also holds a scheduled program to the number
+# of evaluations the method makes.
+traced_pure(log, name, kernel) = R.PureKernel(kernel.spec, (args...) -> begin
+        push!(log, (name, args))
+        kernel.prepared(args...)
+    end, kernel.have, kernel.want, kernel.types)
+
 # Construct the exact signature in one publication, including a valid child
-# whose parent is invalid. Compare call order and arguments as well as values.
-function differential(m, inputs, outputs, log)
+# whose parent is invalid. A scheduled program makes the calls of the method
+# with the same arguments, in an order of its own: compare values, and the
+# calls as a collection.
+#
+# `program` takes a program scheduled before. `evaluated` is the log of a
+# `traced_pure` kernel: the program may evaluate it `more` times more than the
+# method does, and no more. `statements` names kernels that only statements
+# call: the program makes their calls in the order of the method.
+function differential(m, inputs, outputs, log; program=nothing, evaluated=nothing, more=0, statements=())
     names, args = keys(inputs), values(inputs)
     empty!(log)
-    program = resolve_method(m; valid=names, outputs)
+    isnothing(program) && (program = resolve_method(m; valid=names, outputs))
     @test isempty(log)
+    isnothing(evaluated) || empty!(evaluated)
     state = MethodState(m.graph, Any[nothing for _ in m.graph.quantities], falses(length(m.graph.quantities)))
     assign!(state, names, args)
     run!(state, m)
     expected = map(n -> read!(state, n), outputs)
     trace = copy(log)
+    by_method = isnothing(evaluated) ? 0 : length(evaluated)
     empty!(log)
     @test isequal(run_resolved(program, args...), expected)
-    @test isequal(log, trace)
+    @test unordered_calls(log) == unordered_calls(trace)
+    isempty(statements) || @test filter(call -> first(call) in statements, log) == filter(call -> first(call) in statements, trace)
+    isnothing(evaluated) || @test length(evaluated) - by_method <= by_method + more
     program
 end
 
-@testset "ordered reads, entry overrides and guarded effects" begin
+# The quantities that the strict check reports as computed where they are current.
+strict_faults(program) = try
+    check_program(program; strict=true)
+    Symbol[]
+catch err
+    err isa ProgramCheckError || rethrow()
+    [q.quantity for q in err.problems if q.rule === :computes_current]
+end
+
+@testset "reads on every path, entry overrides and guarded effects" begin
     log = []
     g = MethodGraph([Quantity(:x), Quantity(:guard), Quantity(:guard2), Quantity(:draw),
         Quantity(:a, (:x,), traced(log, :a, x -> x + 1)),
         Quantity(:b, (:a,), traced(log, :b, x -> 2x)),
         Quantity(:root, (:x,), traced(log, :sqrt, sqrt)),
-        Quantity(:memo, (), traced(log, :memo, () -> length(log)))])
-    take = traced(log, :draw, () -> length(log))
-    for first in (false, true), last in (false, true)
-        inputs = (b=99, x=-1, guard=first, draw=0, guard2=last)
+        Quantity(:memo, (), traced(log, :memo, () -> 7))])
+    take = traced(log, :draw, () -> 3)
+    for early in (false, true), late in (false, true)
+        inputs = (b=99, x=-1, guard=early, draw=0, guard2=late)
         m = MethodSpec(g, Sequence(Choose(:guard, Materialize(:memo), Sequence()),
             Transition(:draw, take, ()), Choose(:guard2, Materialize(:memo), Sequence())))
-        differential(m, inputs, (:draw, :memo, :b, :a, :b), log)
-        @test [n for (n, _) in log][1:2] == (first ? [:memo, :draw] : [:draw, :memo])
+        p = differential(m, inputs, (:draw, :memo, :b, :a, :b), log)
+        @test count(==(:memo), first.(log)) == 1 && count(==(:draw), first.(log)) == 1
+        # The outputs read `memo` on every path. It is computed once, ahead of
+        # the branches, and neither branch nor a copy of the draw remains.
+        @test !any(i -> i isa R.ResolvedIf, p.body.instructions)
+        @test [s.kernel for s in resolved_kernel_sites(p)] == [:memo, :draw, :a]
     end
     m = MethodSpec(g, Sequence(Choose(:guard, Materialize(:root), Sequence()),
         Choose(:guard2, Materialize(:root), Sequence())))
@@ -165,6 +200,545 @@ end
     end
 end
 
+@testset "a quantity that every path reads is computed once, ahead of the branches" begin
+    # Each of `k` branches computes one term of a sum on one arm only, and the
+    # sum is read after them. Every path computes every term, so each has one
+    # place in the program. A copy of all that follows in both arms of every
+    # branch held 5, 14, 34, 78, 174, 382 instructions for `k` up to 6.
+    for k in 1:12
+        log = []
+        conditions, terms = [Symbol(:c, j) for j in 1:k], [Symbol(:a, j) for j in 1:k]
+        g = MethodGraph([Quantity(:x), Quantity.(conditions)...,
+            (Quantity(a, (:x,), traced(log, a, x -> x + j)) for (j, a) in enumerate(terms))...,
+            Quantity(:b, terms, traced(log, :sum, +))])
+        m = MethodSpec(g, Sequence((Choose(c, Materialize(a), Sequence()) for (c, a) in zip(conditions, terms))...,
+            Materialize(:b)))
+        local program
+        for bits in (k <= 6 ? (0:2^k-1) : (0, 2^k - 1, 0x555 % 2^k))
+            taken = [isodd(bits >> (j - 1)) for j in 1:k]
+            program = differential(m, (; x=1, zip(conditions, taken)...), (:b,), log)
+            @test length(log) == k + 1
+        end
+        instructions = Ref(0)
+        R._each_instruction(_ -> instructions[] += 1, program.body)
+        @test instructions[] == k + 1
+        @test length(resolved_kernel_sites(program)) == k + 1
+    end
+end
+
+@testset "a quantity that every path reads is computed at one place: an arm's end, after a branch, before a loop" begin
+    log = []
+    use = traced(log, :use, (y, a) -> y + a)
+    other = traced(log, :other, (z, a) -> z - a)
+    graph = MethodGraph([Quantity(:x), Quantity(:y), Quantity(:z), Quantity(:c), Quantity(:n),
+        Quantity(:a, (:x,), traced(log, :a, x -> x + 1))])
+    sites(program, kernel) = [s.regions for s in resolved_kernel_sites(program) if s.kernel === kernel]
+
+    # One arm writes what `a` is computed from and the other computes `a`, and
+    # every path reads it after the branch. It is computed at the end of the
+    # arm that lacks it, and the read after the branch stands once, not in
+    # both arms.
+    m = MethodSpec(graph, Sequence(
+        Choose(:c, Transition(:x, traced(log, :move, x -> x + 2), (:x,)),
+            Sequence(Materialize(:a), Transition(:z, other, (:z, :a)))),
+        Transition(:y, use, (:y, :a))))
+    for c in (false, true)
+        program = differential(m, (x=1, y=0, z=0, c=c, n=0), (:y, :z), log)
+        @test sites(program, :use) == [()]
+        @test sort(map(regions -> first(only(regions)), sites(program, :a))) == [:if_false, :if_true]
+    end
+
+    # Both arms compute `a` last: it is computed once, after the branch.
+    m = MethodSpec(graph, Choose(:c,
+        Sequence(Transition(:y, traced(log, :left, y -> y + 1), (:y,)), Materialize(:a)),
+        Sequence(Transition(:y, traced(log, :right, y -> y - 1), (:y,)), Materialize(:a))))
+    for c in (false, true)
+        program = differential(m, (x=1, y=0, z=0, c=c, n=0), (:y, :a), log)
+        @test sites(program, :a) == [()]
+    end
+
+    # Every round of a loop reads `a`, the loop leaves what `a` is computed from
+    # alone, and `a` is read after the loop: it is computed once, before the loop.
+    m = MethodSpec(graph, Sequence(Repeat(:n, Transition(:y, use, (:y, :a))), Transition(:z, other, (:z, :a))))
+    for n in 0:3
+        program = differential(m, (x=1, y=0, z=0, c=false, n=n), (:y, :z), log)
+        @test sites(program, :a) == [()]
+        @test count(==(:a), first.(log)) == 1
+    end
+end
+
+@testset "a copy of fields sees which fields are current" begin
+    # Every path reads `t` at the end, and computing `t` computes `a`. Ahead
+    # of the copy, on the path that lacks them, `a` would be current there and
+    # copied to `a2`, which the method leaves to its own equation on that path.
+    log = []
+    plus = traced(log, :a, x -> x + 1)
+    g = MethodGraph([Quantity(:x), Quantity(:x2), Quantity(:c), Quantity(:a, (:x,), plus),
+        Quantity(:a2, (:x2,), plus), Quantity(:t, (:a,), traced(log, :t, a -> 2a))])
+    m = MethodSpec(g, Sequence(Choose(:c, Sequence(), Materialize(:t)), R.CopyFields((:a2,), (:a,)), Materialize(:t)))
+    for c in (false, true)
+        differential(m, (x=1, x2=10, c=c), (:a2, :t), log)
+    end
+    # A program without cache flags copies only what is current, so the
+    # reference interpreter stops at a copy of a quantity that has no value. A
+    # program with flags copies such a field with the flag that says so.
+    copied = R.ResolvedSequence(R.ResolvedPublish((:a2,), (:a,)))
+    @test_throws UndefRefError run_resolved(R.ResolvedMethod(g, (:x, :x2, :c), (:x,), copied), 1, 10, true)
+    flag = Symbol("#current#4#a")
+    @test run_resolved(R.ResolvedMethod(g, (:x, :x2, :c), (:x,), copied, (flag,)), 1, 10, true) == (1,)
+end
+
+@testset "a pure field read in a loop is evaluated as often as the method evaluates it" begin
+    log = []
+    double = PureKernel(double_value; have=(:x,), want=:result)
+    step = traced(log, :step, (y, p) -> y + p)
+    evaluations(name) = count(==(name), first.(log))
+
+    # `p` is stale on entry and no round writes what it reads: the method
+    # evaluates it in the first round and never again. The first round stands
+    # apart from the loop, and the rounds after it find `p` current.
+    graph = MethodGraph([Quantity(:x), Quantity(:y), Quantity(:n), Quantity(:p, (:x,), traced_pure(log, :p, double))])
+    m = MethodSpec(graph, Repeat(:n, Transition(:y, step, (:y, :p))))
+    for n in 0:4
+        program = differential(m, (x=1, y=0, n=n), (:y,), log)
+        @test evaluations(:p) == min(n, 1)
+        @test evaluations(:step) == n
+        @test only(program.body.instructions) isa R.ResolvedPeelRepeat
+    end
+
+    # `v` is current on entry and stale after every round: the method evaluates
+    # it in every round but the first. Here too the first round stands apart.
+    graph = MethodGraph([Quantity(:x), Quantity(:n), Quantity(:v, (:x,), traced_pure(log, :v, double)),
+        Quantity(:go, (:n,), traced(log, :positive, n -> n > 0))])
+    loop = While(:go, Sequence(Materialize(:v), Transition(:x, traced(log, :step, (x, v) -> x + v), (:x, :v)),
+        Transition(:n, traced(log, :decrement, n -> n - 1), (:n,))))
+    m = MethodSpec(graph, Sequence(Materialize(:v), loop))
+    for n in (0, 1, 3)
+        program = differential(m, (x=1, n=n), (:x,), log)
+        @test evaluations(:v) == max(n, 1)
+        @test count(s -> s.kernel === :step, resolved_kernel_sites(program)) == 2
+    end
+
+    # A branch in a round, of which one arm computes `v`, and a later read in
+    # one arm of another: in a loop what follows the first branch is copied
+    # into its arms, as before, and no round evaluates `v` a second time.
+    graph = MethodGraph([Quantity(:x), Quantity(:y), Quantity(:n), Quantity(:c), Quantity(:d),
+        Quantity(:v, (:x,), traced_pure(log, :v, double))])
+    round = Sequence(Choose(:c, Materialize(:v), Sequence()), Choose(:d, Transition(:y, step, (:y, :v)), Sequence()),
+        Transition(:x, traced(log, :move, x -> x + 1), (:x,)))
+    m = MethodSpec(graph, Repeat(:n, round))
+    for n in 0:3, c in (false, true), d in (false, true)
+        differential(m, (x=1, y=0, n=n, c=c, d=d), (:y,), log)
+        @test evaluations(:v) == n * (c || d)
+    end
+
+    # A loop on a flag whose rounds read `v` in one arm of a branch and leave
+    # alone what `v` is computed from: the method evaluates `v` in the first
+    # round that takes the arm and never again. The first round stands apart,
+    # and its branch is at the level of the method. The rounds after it are
+    # copied into both arms of that branch, as before. Computing `v` again in
+    # them, as after a branch that no loop follows, would run in every round.
+    graph = MethodGraph([Quantity(:x), Quantity(:y), Quantity(:k), Quantity(:c), Quantity(:more),
+        Quantity(:v, (:x,), traced_pure(log, :v, double)), Quantity(:done, (:k,), traced(log, :done, k -> k <= 0))])
+    round = Sequence(Choose(:c, Sequence(), Transition(:y, step, (:y, :v))),
+        Transition(:k, traced(log, :countdown, k -> k - 1), (:k,)), Choose(:done, SetValue(:more, false), Sequence()))
+    m = MethodSpec(graph, Sequence(SetValue(:more, true), While(:more, round)))
+    for k in 1:4, c in (false, true)
+        differential(m, (x=1, y=0, k=k, c=c, more=false), (:y,), log)
+        @test evaluations(:v) == !c
+    end
+    # Known defect, from 0.1.91's rule for a remaining loop. In two nested loops
+    # the read of `p` after the first outer round is in reach of no split. The
+    # rule then marks `p` for the whole method, and every round of the inner
+    # loop evaluates it. The method evaluates it once.
+    graph = MethodGraph([Quantity(:x), Quantity(:y), Quantity(:n), Quantity(:m), Quantity(:p, (:x,), traced_pure(log, :p, double))])
+    nested = MethodSpec(graph, Repeat(:n, Repeat(:m, Transition(:y, step, (:y, :p)))))
+    program = resolve_method(nested; valid=(:x, :y, :n, :m), outputs=(:y,))
+    empty!(log)
+    @test run_resolved(program, 1, 0, 2, 3) == (12,)
+    @test evaluations(:step) == 6
+    @test_broken evaluations(:p) == 1
+    # The strict check reports it: a computation of a current field in a loop.
+    found = try
+        check_program(program; strict=true)
+        []
+    catch err
+        err isa ProgramCheckError || rethrow()
+        err.problems
+    end
+    @test !isempty(found)
+    @test all(q -> q.rule === :computes_current && q.quantity === :p && occursin(".body[", q.at), found)
+    # The same defect in its plainest shape: a counted loop whose rounds read
+    # `p` in one arm of a branch. After the first round `p` is current on some
+    # paths only, and no split of the loop sets those paths apart.
+    graph = MethodGraph([Quantity(:x), Quantity(:y), Quantity(:n), Quantity(:d), Quantity(:p, (:x,), traced_pure(log, :p, double))])
+    conditional = MethodSpec(graph, Repeat(:n, Choose(:d, Transition(:y, step, (:y, :p)), Sequence())))
+    program = resolve_method(conditional; valid=(:x, :y, :n, :d), outputs=(:y,))
+    empty!(log)
+    @test run_resolved(program, 1, 0, 3, true) == (6,)
+    @test evaluations(:step) == 3
+    @test_broken evaluations(:p) == 1
+end
+
+@testset "after a branch outside every loop a pure field is computed again in place of a copy" begin
+    # One arm computes `v`, and one arm of a later branch reads it: no one
+    # place computes it for exactly the paths that read it. The read computes
+    # it, also where the first branch did. That is one evaluation more on that
+    # path and no copy of the second branch in both arms of the first.
+    log, evaluated = [], []
+    double = PureKernel(double_value; have=(:x,), want=:result)
+    step = traced(log, :step, (y, v) -> y + v)
+    reads(v) = Sequence(Choose(:c, Materialize(v), Sequence()), Choose(:d, Transition(:y, step, (:y, v)), Sequence()))
+    graph = MethodGraph([Quantity(:x), Quantity(:y), Quantity(:c), Quantity(:d),
+        Quantity(:v, (:x,), traced_pure(evaluated, :v, double)), Quantity(:w, (:x,), traced(log, :w, x -> 2x))])
+    for c in (false, true), d in (false, true)
+        empty!(evaluated)
+        program = differential(MethodSpec(graph, reads(:v)), (x=1, y=0, c=c, d=d), (:y,), log)
+        # The method evaluates `v` once if either arm runs, the program once in each.
+        @test length(evaluated) == (c || d) + c + d
+        @test count(s -> s.kernel === :step, resolved_kernel_sites(program)) == 1
+        @test length(program.body.instructions) == 2
+        # The strict check knows this computation: a pure field that holds what
+        # its equation gives, in no loop, where a path arrives without it.
+        @test check_program(program; strict=true) === program
+
+        # A black box in its place is never called a second time: the second
+        # branch stands in both arms of the first.
+        program = differential(MethodSpec(graph, reads(:w)), (x=1, y=0, c=c, d=d), (:y,), log)
+        @test count(==(:w), first.(log)) == (c || d)
+        @test count(s -> s.kernel === :step, resolved_kernel_sites(program)) == 2
+        @test check_program(program; strict=true) === program
+    end
+
+    # Each later branch that reads `v` in one arm computes it again: the fact
+    # after a reading branch is again that some paths hold it. With all three
+    # conditions true the method evaluates `v` once and the program three
+    # times, in a program that grows by one instruction for each branch. The
+    # notes of the program name each of these computations with its place.
+    reading(v) = Choose(:e, Transition(:y, step, (:y, v)), Sequence())
+    wide = MethodGraph([Quantity(:x), Quantity(:y), Quantity(:c), Quantity(:d), Quantity(:e),
+        Quantity(:v, (:x,), traced_pure(evaluated, :v, double))])
+    for c in (false, true), d in (false, true), e in (false, true)
+        empty!(evaluated)
+        program = differential(MethodSpec(wide, Sequence(reads(:v), reading(:v))), (x=1, y=0, c=c, d=d, e=e), (:y,), log)
+        @test length(evaluated) == (c || d || e) + c + d + e
+        @test length(program.body.instructions) == 3
+        @test count(s -> s.kernel === :step, resolved_kernel_sites(program)) == 2
+        @test check_program(program; strict=true) === program
+        notes = program_notes(program)
+        @test [(note.rule, note.quantity, note.at) for note in notes] ==
+            [(:computed_again, :v, "program[2].then[1]"), (:computed_again, :v, "program[3].then[1]")]
+        @test all(note -> occursin("once at most", note.message), notes)
+    end
+    # A program without such a computation has no note, and one that is many
+    # times the size of its method has one when the method is given.
+    plain = resolve_method(MethodSpec(wide, Materialize(:v)); valid=(:x, :y, :c, :d, :e), outputs=(:v,))
+    @test isempty(program_notes(plain))
+    @test isempty(program_notes(plain; method=MethodSpec(wide, Materialize(:v))))
+    @test only(program_notes(plain; method=MethodSpec(wide, Materialize(:v)), factor=0.5)).rule === :larger_than_method
+    # The method must be the program's own, and one without an instruction
+    # gets no note on size. Where the strict check cannot follow the program to
+    # the end, the notes say that instead of what they could not find.
+    other = MethodGraph([Quantity(:x), Quantity(:v, (:x,), double)])
+    @test_throws ArgumentError program_notes(plain; method=MethodSpec(other, Materialize(:v)))
+    @test isempty(program_notes(plain; method=MethodSpec(wide, Sequence()), factor=0))
+    branches = resolve_method(MethodSpec(wide, Sequence(reads(:v), reading(:v))); valid=(:x, :y, :c, :d, :e), outputs=(:y,))
+    @test_throws ArgumentError check_program(branches; strict=true, limit=1)
+    @test only(program_notes(branches; limit=1)).rule === :not_followed
+    @test occursin("check_program stopped at", only(program_notes(branches; limit=1)).message)
+
+    # Two branches on one Boolean: every path that reads `v` in the second has
+    # computed it in the first, so no path needs it computed again. The
+    # scheduler joins the facts of both arms and would grant the repeat; the
+    # strict check follows the Boolean and would report it. So the scheduler
+    # asks the check and takes the repeat back: the second branch stands in
+    # both arms of the first, as in 0.1.91, and `v` is evaluated once.
+    twice = Sequence(Choose(:c, Materialize(:v), Sequence()), Choose(:c, Transition(:y, step, (:y, :v)), Sequence()))
+    for c in (false, true)
+        empty!(evaluated)
+        program = differential(MethodSpec(wide, twice), (x=1, y=0, c=c, d=false, e=false), (:y,), log)
+        @test length(evaluated) == 2c
+        @test check_program(program; strict=true) === program
+        @test isempty(program_notes(program))
+        @test count(s -> s.kernel === :step, resolved_kernel_sites(program)) == 2
+    end
+    # A row of `k` such branches on that Boolean is then 0.1.91's program, of
+    # 7, 14, 23, 34, 47 and 62 instructions, with no computation made on purpose.
+    for (k, size) in enumerate((7, 14, 23, 34, 47, 62))
+        row = Sequence(Choose(:c, Materialize(:v), Sequence()),
+            (Choose(:c, Transition(:y, step, (:y, :v)), Sequence()) for _ in 1:k)...)
+        program = resolve_method(MethodSpec(wide, row); valid=(:x, :y, :c, :d, :e), outputs=(:y,))
+        @test R._program_size(program).instructions == size
+        @test check_program(program; strict=true) === program
+        @test isempty(program_notes(program))
+    end
+
+    # What the strict check still reports of a pure field outside every loop.
+    compute, copy = R.ResolvedCompute, R.ResolvedPublish
+    programmed(inputs, steps...) = R.ResolvedMethod(graph, inputs, (:v,), R.ResolvedSequence(steps...))
+    branch = R.ResolvedIf(:c, R.ResolvedSequence(compute(:v)), R.ResolvedSequence(), ())
+    @test isempty(strict_faults(programmed((:x, :c), branch, compute(:v))))
+    # Every path arrives with it: the kernel runs for nothing.
+    @test strict_faults(programmed((:x, :c), compute(:v), compute(:v))) == [:v]
+    # A value that was assigned would be replaced: an input, a copy from a
+    # stored quantity, and a black box whatever the paths.
+    moved = R.ResolvedIf(:c, R.ResolvedSequence(R.ResolvedConst(:x, 3)), R.ResolvedSequence(), (:x,))
+    @test strict_faults(programmed((:x, :c, :v), moved, compute(:v))) == [:v]
+    assigned = R.ResolvedIf(:c, R.ResolvedSequence(copy((:v,), (:y,))), R.ResolvedSequence(), (:v,))
+    @test strict_faults(programmed((:x, :y, :c), assigned, compute(:v))) == [:v]
+    opaque = R.ResolvedIf(:c, R.ResolvedSequence(compute(:w)), R.ResolvedSequence(), ())
+    @test strict_faults(R.ResolvedMethod(graph, (:x, :c), (:w,), R.ResolvedSequence(opaque, compute(:w)))) == [:w]
+    # The same branch and read in a loop, where every round would run it.
+    looped = R.ResolvedRepeat(:y, nothing, R.ResolvedSequence(branch, compute(:v), R.ResolvedConst(:x, 3)), (:x,))
+    @test strict_faults(programmed((:x, :y, :c), looped, compute(:v))) == [:v]
+    # Only the paths that arrive count. A value that is assigned to the field
+    # after the computation, as where a sampler restores the state before a
+    # rejected proposal, makes it no fault.
+    @test isempty(strict_faults(programmed((:x, :y, :c), branch, compute(:v), copy((:v,), (:y,)))))
+    # A copy hands `q` the value of `p` and writes `x`, which their shared
+    # input `a` is computed from: `q` then holds what the equation gave for the
+    # `a` before the copy, and computing it again gives another value.
+    below = MethodGraph([Quantity(:x), Quantity(:x0), Quantity(:c), Quantity(:a, (:x,), traced(log, :g, x -> x + 1)),
+        Quantity(:p, (:a,), double), Quantity(:q, (:a,), double)])
+    handed = R.ResolvedIf(:c, R.ResolvedSequence(compute(:a), compute(:p), copy((:x, :q), (:x0, :p))),
+        R.ResolvedSequence(copy((:x,), (:x0,))), (:x, :q))
+    @test strict_faults(R.ResolvedMethod(below, (:x, :x0, :c), (:q,),
+        R.ResolvedSequence(handed, compute(:a), compute(:q)))) == [:q]
+end
+
+@testset "a field copied without what its equation reads keeps the copied value" begin
+    # `p2` takes the value of `p`, computed from `x`, while its own equation
+    # reads `x2`. Whether `p` is current depends on a join that no copy of the
+    # program can split, and computing `p2` again there would give another value.
+    log = []
+    pure = PureKernel(double_value; have=(:x,), want=:result)
+    graph = MethodGraph([Quantity(:x), Quantity(:x2), Quantity(:s), Quantity(:n),
+        Quantity(:p, (:x,), pure), Quantity(:p2, (:x2,), pure)])
+    loops = Repeat(:n, Repeat(:n, Materialize(:p)))
+    inputs(n) = (x=1, x2=10, s=0, n=n)
+    alone = MethodSpec(graph, Sequence(loops, R.CopyFields((:p2,), (:p,)), Assign(:s, :p2)))
+    # The refusal names the copy as the cause, and the two ways out.
+    refusal = try
+        resolve_method(alone; valid=keys(inputs(0)), outputs=(:s,))
+    catch err
+        err
+    end
+    @test refusal isa ArgumentError
+    message = sprint(showerror, refusal)
+    @test occursin("validity of p2 depends on the incoming path", message)
+    @test occursin("`p2` takes the value of `p` in a copy of fields that does not copy what the equation of `p2` reads " *
+        "(`x2`, where `p` reads `x`)", message)
+    @test occursin("Either copy `x2` from `x` in the same instruction, or pass `cache_mode=:auto`", message)
+    flagged = resolve_method(alone; valid=keys(inputs(0)), outputs=(:s,), cache_mode=:auto)
+    @test !isempty(flagged.cache_flags)
+    for n in (0, 1, 2)
+        state = MethodState(graph, Any[nothing for _ in graph.quantities], falses(length(graph.quantities)))
+        assign!(state, keys(inputs(n)), values(inputs(n)))
+        run!(state, alone)
+        @test read!(state, :s) == (n == 0 ? 20 : 2)
+        @test run_resolved(flagged, values(inputs(n))...) == (read!(state, :s),)
+    end
+    # Copied with what its equation reads, the copy is the value of the equation.
+    whole = MethodSpec(graph, Sequence(loops, R.CopyFields((:x2, :p2), (:x, :p)), Assign(:s, :p2)))
+    for n in (0, 1, 2)
+        differential(whole, inputs(n), (:s,), log)
+    end
+
+    # `p` and `q` have one equation and read the same `x`, and the copy that
+    # hands `q` the value of `p` writes `x` too. `q` then holds what the
+    # equation gave for the `x` before the copy: 2, where computing it again
+    # gives 20.
+    shared = MethodGraph([Quantity(:x), Quantity(:x0), Quantity(:c), Quantity(:c2), Quantity(:s),
+        Quantity(:p, (:x,), pure), Quantity(:q, (:x,), pure)])
+    overwritten = MethodSpec(shared, Sequence(Choose(:c, Materialize(:p), Sequence()),
+        R.CopyFields((:x, :q), (:x0, :p)), Choose(:c2, Assign(:s, :q), Sequence())))
+    for c in (false, true), c2 in (false, true)
+        program = differential(overwritten, (x=1, x0=10, c=c, c2=c2, s=0), (:s,), log)
+        @test only(run_resolved(program, 1, 10, c, c2, 0)) == (c2 ? (c ? 2 : 20) : 0)
+    end
+
+    # The same one level down, and two: `p` and `q` read `a`, which the copy
+    # does not write. It writes `x`, which `a` is computed from, so `a` is not
+    # current after the copy while `q` holds what the equation gave for the `a`
+    # before it. Computing `q` again there would call the black box behind `a`
+    # a second time, with the new `x`, and give another value.
+    for deeper in (false, true)
+        g, h = traced(log, :g, x -> x + 1), traced(log, :h, a -> 3a)
+        between = deeper ? [Quantity(:a0, (:x,), g), Quantity(:a, (:a0,), h)] : [Quantity(:a, (:x,), g)]
+        fields = [between; Quantity(:p, (:a,), pure); Quantity(:q, (:a,), pure)]
+        copied = R.CopyFields((:x, :q), (:x0, :p))
+        stale = MethodSpec(MethodGraph([Quantity(:x); Quantity(:x0); Quantity(:c); Quantity(:c2); Quantity(:s); fields]),
+            Sequence(Choose(:c, Materialize(:p), Sequence()), copied, Choose(:c2, Assign(:s, :q), Sequence())))
+        value(x) = 2 * (deeper ? 3 * (x + 1) : x + 1)
+        for c in (false, true), c2 in (false, true)
+            program = differential(stale, (x=1, x0=10, c=c, c2=c2, s=0), (:s,), log)
+            # The black boxes run once on every path that reads `q` or `p`.
+            @test count(==(:g), first.(log)) == (c || c2)
+            @test only(run_resolved(program, 1, 10, c, c2, 0)) == (c2 ? value(c ? 1 : 10) : 0)
+        end
+        # Where no copy of the program can tell the paths apart, the refusal
+        # names the input that the copy makes stale and what it overwrites.
+        below = MethodGraph([Quantity(:x); Quantity(:x0); Quantity(:s); Quantity(:n); fields])
+        apart = MethodSpec(below, Sequence(Materialize(:a), Repeat(:n, Repeat(:n, Materialize(:p))), copied, Assign(:s, :q)))
+        refusal = try
+            resolve_method(apart; valid=(:x, :x0, :s, :n), outputs=(:s,))
+        catch err
+            err
+        end
+        @test refusal isa ArgumentError
+        message = sprint(showerror, refusal)
+        @test occursin("`q` takes the value of `p` in a copy of fields that does not copy what the equation of `q` reads " *
+            "(`a`, which the same copy makes stale by overwriting `x`)", message)
+        @test occursin("Either write `x` in an instruction of its own, or pass `cache_mode=:auto`", message)
+        flagged = resolve_method(apart; valid=(:x, :x0, :s, :n), outputs=(:s,), cache_mode=:auto)
+        for n in (0, 1, 2)
+            state = MethodState(below, Any[nothing for _ in below.quantities], falses(length(below.quantities)))
+            assign!(state, (:x, :x0, :s, :n), (1, 10, 0, n))
+            run!(state, apart)
+            @test read!(state, :s) == value(n == 0 ? 10 : 1)
+            @test run_resolved(flagged, 1, 10, 0, n) == (read!(state, :s),)
+        end
+    end
+end
+
+@testset "a copy of fields hands the open question of its source to its destination" begin
+    # `a` is current on one path out of the branch only, and on that path alone
+    # the copy gives `a2` its value. `a2` itself was current on both paths into
+    # the join, so computing it earlier answers nothing: the scheduler asked
+    # again without end. What follows the branch is copied into its arms.
+    log = []
+    k = traced(log, :k, y -> y + 1)
+    g = MethodGraph([Quantity(:y), Quantity(:y2), Quantity(:c), Quantity(:a, (:y,), k), Quantity(:a2, (:y2,), k)])
+    m = MethodSpec(g, Sequence(Materialize(:a2), Choose(:c, Materialize(:a), Sequence()), Materialize(:a2),
+        R.CopyFields((:y2, :a2), (:y, :a)), Materialize(:a2)))
+    for c in (false, true)
+        program = differential(m, (y=1, y2=10, c=c), (:a2, :y2), log)
+        @test length(log) == 2
+        @test only(i for i in program.body.instructions if i isa R.ResolvedIf).condition === :c
+    end
+end
+
+@testset "a loop whose test reads a quantity and then writes what it is computed from" begin
+    # The test reads `v` on entry and after every body, then steps `x`, which
+    # `v` is computed from. After a body `v` is not current. Both ways into the
+    # test need it, so it is computed at one place, the start of the test, and
+    # the test with its step stands once.
+    log = []
+    graph = MethodGraph([Quantity(:x), Quantity(:n), Quantity(:v, (:x,), traced(log, :v, x -> 2x)),
+        Quantity(:go, (:n,), traced(log, :positive, n -> n > 0))])
+    test = Sequence(Materialize(:v), Transition(:x, traced(log, :step, (x, v) -> x + v), (:x, :v)))
+    loop = While(:go, Transition(:n, traced(log, :decrement, n -> n - 1), (:n,)), test)
+    m = MethodSpec(graph, Sequence(Materialize(:v), loop))
+    for n in (0, 1, 3)
+        program = differential(m, (x=1, n=n), (:x,), log)
+        @test count(==(:v), first.(log)) == n + 1
+        @test count(s -> s.kernel === :step, resolved_kernel_sites(program)) == 1
+        @test count(s -> s.kernel === :v, resolved_kernel_sites(program)) == 1
+        loops = filter(i -> i isa R.ResolvedWhile, program.body.instructions)
+        @test length(loops) == 1
+        @test first(only(loops).test.instructions) === R.ResolvedCompute(:v)
+    end
+end
+
+@testset "a loop that is split computes what its test reads at one place" begin
+    # `t` is current on entry and not after a body, and the test reads it. The
+    # body writes `p`, which is read after the loop, so the first pass is split
+    # off. The passes that remain compute `t` in their test: one call site,
+    # where a computation at the end of the body would stand in both copies.
+    log = []
+    graph = MethodGraph([Quantity(:x), Quantity(:a), Quantity(:more),
+        Quantity(:t, (:a, :x), traced(log, :t, (a, x) -> a > x)),
+        Quantity(:p, (:x,), traced(log, :p, x -> 10x))])
+    body = Sequence(Transition(:x, traced(log, :step, x -> x + 1), (:x,)), Assign(:p, :a))
+    m = MethodSpec(graph, Sequence(While(:more, body, Assign(:more, :t)), Materialize(:p)))
+    for a in (1, 2, 4)
+        program = differential(m, (x=1, a=a, more=true, t=a > 1), (:x, :p), log)
+        @test count(==(:t), first.(log)) == a - 1
+        @test count(==(:p), first.(log)) == (a == 1)
+        @test count(s -> s.kernel === :t, resolved_kernel_sites(program)) == 1
+        @test count(s -> s.kernel === :p, resolved_kernel_sites(program)) == 1
+    end
+end
+
+@testset "a loop whose test computes nothing keeps an empty test" begin
+    # A local Boolean runs the loop. `a` is current when the loop is entered,
+    # every round reads it and then writes what it is computed from, and it is
+    # read after the loop: it is computed before the loop and at the end of the
+    # body. A loop with a test has both in its test; here they stay.
+    log = []
+    graph = MethodGraph([Quantity(:x), Quantity(:y), Quantity(:more), Quantity(:a, (:x,), traced(log, :a, x -> x + 1)),
+        Quantity(:done, (:x,), traced(log, :done, x -> x >= 3))])
+    use = traced(log, :use, (y, a) -> y + a)
+    body = Sequence(Transition(:y, use, (:y, :a)), Transition(:x, traced(log, :step, x -> x + 1), (:x,)),
+        Choose(:done, SetValue(:more, false), Sequence()))
+    m = MethodSpec(graph, Sequence(Materialize(:a), While(:more, body), Transition(:y, use, (:y, :a))))
+    for more in (false, true)
+        program = differential(m, (x=1, y=0, more=more), (:x, :y), log)
+        loop = only(filter(i -> i isa R.ResolvedWhile, program.body.instructions))
+        @test isempty(loop.test.instructions)
+        @test count(s -> s.kernel === :a, resolved_kernel_sites(program)) == 2
+        @test count(==(:a), first.(log)) == 1 + 2more
+    end
+end
+
+@testset "a loop on a Boolean that is known not to hold is left out" begin
+    # The first loop ends only once `more` is false, so the second loop, which
+    # the same Boolean runs, makes no round. The program holds one loop, and
+    # the second loop's step is called at no place.
+    log = []
+    graph = MethodGraph([Quantity(:x), Quantity(:more), Quantity(:done, (:x,), traced(log, :done, x -> x >= 3))])
+    first_loop = While(:more, Sequence(Transition(:x, traced(log, :step, x -> x + 1), (:x,)),
+        Choose(:done, SetValue(:more, false), Sequence())))
+    second_loop = While(:more, Transition(:x, traced(log, :other, x -> 10x), (:x,)))
+    m = MethodSpec(graph, Sequence(first_loop, second_loop))
+    for more in (false, true)
+        program = differential(m, (x=1, more=more), (:x,), log)
+        @test count(==(:step), first.(log)) == 2more
+        @test count(s -> s.kernel === :other, resolved_kernel_sites(program)) == 0
+        @test count(i -> i isa R.ResolvedWhile, program.body.instructions) == 1
+    end
+end
+
+@testset "after a loop on a Boolean that may make no round a pure field is computed again, as in 0.1.91" begin
+    # `converged && break` with a field computed at the break, inside a counted
+    # loop. Whether the inner loop makes a round is a black box's answer. `v` is
+    # stale before the inner loop and only its last round computes it, so after
+    # the loop the scheduler counts it as stale: the read by `step` computes it,
+    # also where a round ran. That is 0.1.91's rule, kept as it is, and the
+    # program is 0.1.91's. Inside the outer loop it is one evaluation more for
+    # every outer round in which the inner loop ran. The strict check reports
+    # the instruction and the notes list it; the first pass schedules the
+    # method, so this is a program of the first pass that the check reports.
+    log, evaluated = [], []
+    graph = MethodGraph([Quantity(:x), Quantity(:y), Quantity(:k), Quantity(:n), Quantity(:more), Quantity(:done),
+        Quantity(:v, (:x,), traced_pure(evaluated, :v, PureKernel(double_value; have=(:x,), want=:result)))])
+    inner = While(:more, Sequence(Transition(:k, traced(log, :countdown, k -> k - 1), (:k,)),
+        Transition(:done, traced(log, :finished, k -> k <= 0), (:k,)),
+        Choose(:done, Sequence(Materialize(:v), SetValue(:more, false)), Sequence())))
+    m = MethodSpec(graph, Repeat(:n, Sequence(Transition(:x, traced(log, :update, x -> x + 1), (:x,)),
+        Transition(:more, traced(log, :test, isodd), (:x,)), inner,
+        Transition(:y, traced(log, :step, (y, v) -> y + v), (:y, :v)))))
+    valid, outputs = (:x, :y, :k, :n, :more, :done), (:y,)
+    program = resolve_method(m; valid, outputs)
+    @test !R._resolve_schedule(m, valid, outputs).copies_alone
+    @test program_text(program) ==
+        program_text(R._resolve_program(m, valid, outputs, :static, (), R._Scheduling(Set{Symbol}(), true)))
+    @test strict_faults(program) == [:v]
+    note = only(program_notes(program))
+    @test (note.rule, note.quantity) == (:reported_by_strict, :v)
+    @test occursin(".body[", note.at)
+    for n in 0:4
+        differential(m, (x=0, y=0, k=2, n=n, more=false, done=false), outputs, log; program,
+            statements=(:update, :test, :countdown, :finished, :step))
+        # The method evaluates `v` once in every outer round. `x` is odd in
+        # every other round, and there the inner loop runs.
+        empty!(evaluated)
+        run_resolved(program, 0, 0, 2, n, false, false)
+        @test length(evaluated) == n + cld(n, 2)
+        n > 0 && @test_broken length(evaluated) == n
+    end
+end
+
 @testset "random small reactive programs" begin
     rng = Xoshiro(0x726573)
     log = []
@@ -186,6 +760,292 @@ end
         outputs = Tuple(rand(rng, names, 3))
         for l in (false, true), r in (false, true)
             differential(m, (x=1, y=-1, left=l, right=r, b=99), outputs, log)
+        end
+    end
+end
+
+@testset "random methods with loops, copies of fields and pure fields" begin
+    rng = Xoshiro(0x6c6f6f70)
+    log, evaluated = [], []
+    # Two records with the same equations, so that a copy of fields can hand a
+    # field of one to the other, with or without what its equation reads:
+    # `a` is a black box of `x`, `p` a pure field of `a`, `t` a black box of `p`,
+    # and `w` a pure field of `x` alone: the one that can be computed again
+    # where it is current, because no black box stands between it and a source.
+    a, t = traced(log, :a, x -> x + 1), traced(log, :t, (p, y) -> p - y)
+    p = traced_pure(evaluated, :p, PureKernel(double_value; have=(:x,), want=:result))
+    w = traced_pure(evaluated, :w, PureKernel(double_value; have=(:x,), want=:result))
+    graph = MethodGraph([Quantity(:x), Quantity(:x2), Quantity(:y), Quantity(:s), Quantity(:n), Quantity(:k),
+        Quantity(:c1), Quantity(:c2), Quantity(:more),
+        Quantity(:a, (:x,), a), Quantity(:p, (:a,), p), Quantity(:t, (:p, :y), t), Quantity(:w, (:x,), w),
+        Quantity(:a2, (:x2,), a), Quantity(:p2, (:a2,), p), Quantity(:t2, (:p2, :y), t), Quantity(:w2, (:x2,), w),
+        Quantity(:done, (:k,), traced(log, :done, k -> k <= 0)), Quantity(:go, (:k,), traced(log, :go, k -> k > 0))])
+    sources, fields = [:x, :x2, :y, :s], [:a, :p, :t, :w, :a2, :p2, :t2, :w2]
+    values = vcat(sources, fields)
+    first_record, second_record = [:x, :a, :p, :t, :w], [:x2, :a2, :p2, :t2, :w2]
+    # What a method can make stale with no instruction of its program to say
+    # so, which is where the strict check reports a computation that is needed
+    # (`check_program`). A copy of fields leaves out a field whose source is not
+    # current, and its destination is stale then. An assignment of a quantity
+    # to itself is left out too. `below` names what is stale with a quantity.
+    unseen = Set{Symbol}()
+    below(record, i) = i == 1 ? record[2:5] : i == 5 ? record[5:5] : record[i:4]
+    below(source) = source === :x ? below(first_record, 1) : source === :x2 ? below(second_record, 1) :
+        source === :y ? [:t, :t2] : Symbol[]
+    update = traced(log, :update, v -> (3v + 1) % 1000)
+    countdown = Transition(:k, traced(log, :countdown, k -> k - 1), (:k,))
+    # Every loop counts `k` down and ends when it reaches zero, and no other
+    # instruction writes `k` or `more`, so every method ends. One loop on
+    # `more` in four does not set it first: it makes no round where `more` is
+    # false, which the scheduler cannot know. After such a loop 0.1.91's rule
+    # computes a pure field that only a round computes, also where a round
+    # ran; `open_loop` says that the method has one.
+    open_loop = Ref(false)
+    function loop(depth)
+        rounds, body = SetValue(:k, rand(rng, 0:2)), instruction(depth - 1)
+        rand(rng, Bool) && return Sequence(rounds, While(:go, Sequence(body, countdown)))
+        run = While(:more, Sequence(body, countdown, Choose(:done, SetValue(:more, false), Sequence())))
+        rand(rng) < 0.25 && return (open_loop[] = true; Sequence(rounds, run))
+        Sequence(rounds, SetValue(:more, true), run)
+    end
+    function instruction(depth)
+        r = rand(rng) * (depth > 0 ? 1.0 : 0.6)
+        r < 0.20 && return Materialize(rand(rng, fields))
+        if r < 0.30
+            to, from = rand(rng, sources), rand(rng, values)
+            to === from && union!(unseen, below(to))
+            return Assign(to, from)
+        end
+        r < 0.36 && return SetValue(rand(rng, sources), rand(rng, -3:3))
+        r < 0.50 && return Transition(rand(rng, sources), update, (rand(rng, values),))
+        if r < 0.60
+            keep = sort!(randperm(rng, 5)[1:rand(rng, 1:5)])
+            from, to = rand(rng, Bool) ? (first_record, second_record) : (second_record, first_record)
+            foreach(i -> i > 1 && union!(unseen, below(to, i)), keep)
+            return R.CopyFields(Tuple(to[keep]), Tuple(from[keep]))
+        end
+        r < 0.76 && return Choose(rand(rng, (:c1, :c2)), instruction(depth - 1),
+            rand(rng, Bool) ? Sequence() : instruction(depth - 1))
+        r < 0.84 && return Repeat(:n, instruction(depth - 1))
+        r < 0.94 && return loop(depth)
+        Sequence((instruction(depth - 1) for _ in 1:rand(rng, 2:3))...)
+    end
+    # Without run-time flags some methods cannot be scheduled; that is a
+    # refusal with its reason, not a fault. Any other error is one: the limit
+    # on replays among them, which no method here may reach.
+    function schedule(f)
+        try
+            f()
+        catch err
+            err isa ArgumentError && occursin("depends on the incoming path", err.msg) || rethrow()
+            nothing
+        end
+    end
+    scheduled = refused = refused_by_copies = noted = marked = unseen_faults = after_loops = opened = 0
+    for _ in 1:300
+        empty!(unseen)
+        open_loop[] = false
+        m = MethodSpec(graph, Sequence((instruction(3) for _ in 1:rand(rng, 3:5))...))
+        outputs = Tuple(rand(rng, values, 3))
+        entry(c1, c2, n, more) = (x=1, x2=5, y=-1, s=0, n=n, k=0, c1=c1, c2=c2, more=more)
+        valid = keys(entry(false, false, 0, false))
+        program = schedule(() -> resolve_method(m; valid, outputs))
+        # The pass with copies alone, which is what 0.1.91 schedules by.
+        copies = schedule(() -> R._resolve_program(m, valid, outputs, :static, (), R._Scheduling(Set{Symbol}(), true)))
+        refused_by_copies += isnothing(copies)
+        # No method is refused that the pass with copies alone schedules.
+        @test !isnothing(program) || isnothing(copies)
+        if isnothing(program)
+            refused += 1
+            # The refusal is that of the first schedule. A schedule made anew,
+            # with a computation taken back that the strict check reports,
+            # never turns a program into a refusal.
+            @test isnothing(schedule(() -> R._resolve_schedule(m, valid, outputs)))
+            continue
+        end
+        scheduled += 1
+        opened += open_loop[]
+        # The scheduler makes no program that its own strict check calls a
+        # fault: no computation made on purpose stands where every path
+        # arrives with the field, as it would for two branches on one Boolean.
+        # Three kinds of program are reported all the same. That of the pass
+        # with copies alone is 0.1.91's, whose rule for a loop that no copy
+        # sets apart computes a pure field again in the loop. After a loop on
+        # a Boolean that may make no round, 0.1.91's other rule computes a pure
+        # field again, and the check reports that inside another loop. And the
+        # check does not see what the method makes stale with no instruction.
+        # What this assertion holds is less than that sentence. It is by field
+        # and not by place: a report passes if it names a pure field in a
+        # method with such a loop, or a field that some copy or
+        # self-assignment of the method can make stale anywhere, whatever
+        # made the report. A program with the text of the pass with copies
+        # alone passes with any report.
+        faults = strict_faults(program)
+        like_copies = !isnothing(copies) && program_text(program) == program_text(copies)
+        after_loop = open_loop[] ? filter(in((:p, :w, :p2, :w2)), faults) : Symbol[]
+        @test like_copies || issubset(setdiff(faults, after_loop), unseen)
+        marked += like_copies && !issubset(faults, unseen)
+        unseen_faults += !like_copies && !isempty(setdiff(faults, after_loop))
+        after_loops += !like_copies && !isempty(after_loop)
+        # A program that is not 0.1.91's, or that passes the strict check,
+        # evaluates the pure kernels once more at most for each computation
+        # made on purpose that its notes name. The rule after a loop has no
+        # such bound: inside another loop it is one evaluation more for every
+        # round of that loop.
+        notes = program_notes(program)
+        @test issubset(strict_faults(program), [note.quantity for note in notes if note.rule === :reported_by_strict])
+        more = (like_copies && !isempty(faults)) || !isempty(after_loop) ? nothing :
+            count(note -> note.rule === :computed_again, notes)
+        noted += something(more, 0) > 0
+        for _ in 1:4
+            inputs = entry(rand(rng, Bool), rand(rng, Bool), rand(rng, 0:2), rand(rng, Bool))
+            # Only computations of equations move: the statements are called
+            # in the order of the method.
+            if isnothing(more)
+                differential(m, inputs, outputs, log; program, statements=(:update, :countdown))
+            else
+                differential(m, inputs, outputs, log; program, evaluated, more, statements=(:update, :countdown))
+            end
+        end
+    end
+    @test scheduled + refused == 300
+    @test refused <= refused_by_copies
+    # The test reaches these kinds: programs with a computation made on
+    # purpose, programs with 0.1.91's mark, programs with a fault that the
+    # check cannot see through, methods with a loop that may make no round,
+    # and refusals. None of these methods has a report after such a loop; the
+    # test set above builds one.
+    @test noted > 0 && marked > 0 && unseen_faults > 0 && opened > 0 && refused > 0
+    @test after_loops == 0
+end
+
+@kernel sum_of_six(u1, u2, u3, u4, u5, u6) = begin
+    result = u1 + u2 + u3 + u4 + u5 + u6
+end
+
+# The loop over a list of parts that a stochastic variational iteration runs,
+# as a method has it today: for each part `j` a Boolean `c_j` from the part's
+# mask, and under `if c_j` the step of the part's state `x_j` and its
+# contribution `e`. Before the row each part's terms `t_j` are computed, and
+# after it the shared state `g` takes them. `k` parts give `k` branches after
+# one another, which is where a schedule by copies doubles with each part.
+# What makes the two arms of a branch differ is an equation, so the shapes
+# differ in which equation there is and who reads it.
+@testset "a row of k parts that a mask can skip: instructions, and which pass schedules it" begin
+    log, evaluated = [], []
+    double = traced_pure(evaluated, :double, PureKernel(double_value; have=(:x,), want=:result))
+    total = traced_pure(evaluated, :total, PureKernel(sum_of_six; have=(:u1, :u2, :u3, :u4, :u5, :u6), want=:result))
+    x(j) = Symbol(:x, j)
+    m(j) = Symbol(:m, j)
+    t(j) = Symbol(:t, j)
+    c(j) = Symbol(:c, j)
+    d(j) = Symbol(:d, j)
+    z(j) = Symbol(:z, j)
+    update(target, sources...) =
+        Transition(target, traced(log, Symbol(:to_, target), (args...) -> (3 * sum(args) + 1) % 1000), sources)
+    function row(shape, k, looped)
+        quantities = Quantity.([:g, :e, :T, :history, :out])
+        for j in 1:k
+            append!(quantities, Quantity.([x(j), m(j), t(j), c(j)]))
+        end
+        reads_own = shape in (:own_after, :own_next, :own_guard)
+        makes_own = shape in (:step_makes, :step_guard)
+        (reads_own || makes_own) && append!(quantities, [Quantity(d(j), (x(j),), double) for j in 1:k])
+        shape === :shared_pure && push!(quantities, Quantity(:h, (:g,), double))
+        shape === :shared_box && push!(quantities, Quantity(:h, (:g,), traced(log, :shared, g -> g + 1)))
+        # One equation over all parts, filled up to six inputs by stored values.
+        shape === :holder && append!(quantities, [Quantity.(z.(k+1:6));
+            Quantity(:h, (x.(1:k)..., z.(k+1:6)...), total)])
+        ahead, parts, after = [], [], []
+        shape === :holder && push!(ahead, update(:out, :h, :g))
+        for j in 1:k
+            push!(ahead, reads_own ? update(t(j), :g, x(j), m(j), d(j)) : update(t(j), :g, x(j), m(j)))
+        end
+        for j in 1:k
+            step = reads_own ? update(x(j), x(j), t(j), d(j)) :
+                shape in (:shared_pure, :shared_box) ? update(x(j), x(j), t(j), :h) : update(x(j), x(j), t(j))
+            gain = makes_own ? update(:e, :e, d(j)) : update(:e, :e, x(j))
+            push!(parts, Transition(c(j), traced(log, c(j), mask -> mask > 0), (m(j),)),
+                Choose(c(j), Sequence(step, gain), Sequence()))
+        end
+        shape in (:own_after, :step_makes) && push!(after, update(:out, d.(1:k)...))
+        shape in (:own_guard, :step_guard) && push!(after, Choose(:history, update(:out, d.(1:k)...), Sequence()))
+        shape === :holder && push!(after, update(:out, :h, :g))
+        push!(after, update(:g, :g, t.(1:k)...))
+        iteration = Sequence(ahead..., parts..., after...)
+        method = MethodSpec(MethodGraph(quantities), looped ? Repeat(:T, iteration) : iteration)
+        valid = (:g, :e, :T, :history, :out, x.(1:k)..., m.(1:k)..., (shape === :holder ? z.(k+1:6) : ())...)
+        (; method, valid, outputs=(:g, :e, :out, x.(1:k)...), locals=(t.(1:k)..., c.(1:k)...))
+    end
+    # The instructions of the scheduled program, and whether the pass that
+    # avoids copies made it (`:first`) or the pass with copies alone (`:second`).
+    function scheduled(shape, k, looped)
+        (; method, valid, outputs, locals) = row(shape, k, looped)
+        program = resolve_method(method; valid, outputs, locals)
+        pass = R._resolve_schedule(method, valid, outputs).copies_alone ? :second : :first
+        (R._program_size(program).instructions, pass)
+    end
+    sizes(shape, looped) = [scheduled(shape, k, looped) for k in 1:6]
+    linear(a, b, pass) = [(a * k + b, pass) for k in 1:6]
+
+    # Stored fields only, which is the text of the iteration as it stands: no
+    # read depends on the path, and the program is the method.
+    @test sizes(:stored, false) == linear(5, 1, :first)
+    @test sizes(:stored, true) == linear(5, 2, :first)
+    # Each part has an equation of its state. The terms and the step read it,
+    # and a statement after the row reads all of them.
+    @test sizes(:own_after, false) == linear(7, 2, :first)
+    @test sizes(:own_after, true) == linear(13, 5, :first)
+    # The same, read only by the terms of the next iteration.
+    @test sizes(:own_next, false) == linear(6, 1, :first)
+    @test sizes(:own_next, true) == linear(6, 2, :second)
+    # The same, read after the row under a condition.
+    @test sizes(:own_guard, false) == linear(7, 3, :first)
+    @test sizes(:own_guard, true) == linear(7, 4, :second)
+    # The step computes its part's equation after it writes the state, and a
+    # statement after the row reads all of them.
+    @test sizes(:step_makes, false) == linear(7, 2, :first)
+    @test sizes(:step_makes, true) == linear(13, 5, :first)
+    # The same, read after the row under a condition.
+    @test sizes(:step_guard, false) == linear(7, 3, :first)
+    @test sizes(:step_guard, true) == linear(7, 4, :second)
+    # An equation of what all parts share, read only inside the steps: a pure
+    # one is computed again in each step that runs, a black box is not.
+    @test sizes(:shared_pure, false) == linear(6, 1, :first)
+    @test sizes(:shared_box, false) == [(2 * (k + 1)^2 - 1, :first) for k in 1:6]
+    @test sizes(:shared_box, true) == [(2 * (k + 1)^2, :first) for k in 1:6]
+    # An equation of the holder over all parts, read before the row and after it.
+    @test sizes(:holder, false) == linear(5, 5, :first)
+
+    # Known limits. Inside a loop a read is never answered by computing a
+    # field again, since that would be one evaluation for every round, and two
+    # shapes are then scheduled by copies as in 0.1.91: the pure equation that
+    # the steps share, and the equation over all parts. The program is not the
+    # one of a single iteration with the loop around it. A stored field that a
+    # statement updates in place of the equation needs no copy (`:stored`).
+    @test sizes(:shared_pure, true) == [(2 * (k + 1)^2, :first) for k in 1:6]
+    @test sizes(:holder, true) == tuple.([20, 35, 58, 97, 168, 303], :first)
+    @test_broken first(scheduled(:shared_pure, 3, true)) <= first(scheduled(:shared_pure, 3, false)) + 1
+    @test_broken first(scheduled(:holder, 3, true)) <= first(scheduled(:holder, 3, false)) + 1
+
+    # Every shape gives the values of the method and calls each black box as
+    # often, and a program of the first pass evaluates the pure equations once
+    # more at most for each computation that its notes name.
+    for shape in (:stored, :own_after, :own_next, :own_guard, :step_makes, :step_guard, :shared_pure, :shared_box, :holder),
+            looped in (false, true)
+        (; method, valid, outputs, locals) = row(shape, 2, looped)
+        program = resolve_method(method; valid, outputs, locals)
+        first_pass = !R._resolve_schedule(method, valid, outputs).copies_alone
+        more = count(note -> note.rule === :computed_again, program_notes(program))
+        for masks in ((1, 1), (1, -1), (-1, 1), (-1, -1)), history in (false, true), rounds in (0, 2)
+            given = Dict{Symbol,Any}(:g => 1, :e => 0, :T => rounds, :history => history, :out => 0,
+                :x1 => 1, :x2 => 2, :m1 => masks[1], :m2 => masks[2], (z(j) => j for j in 3:6)...)
+            inputs = NamedTuple{valid}(map(n -> given[n], valid))
+            if first_pass
+                differential(method, inputs, outputs, log; program, evaluated, more)
+            else
+                differential(method, inputs, outputs, log; program)
+            end
         end
     end
 end

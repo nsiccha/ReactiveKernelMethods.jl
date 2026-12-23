@@ -94,6 +94,7 @@ function _sampler_emission(s::SamplerTransition{Names}; outputs=Names, kwargs...
     end
     (; outputs=slots, output_names=selected, kwargs...)
 end
+resolved_procedure(s::SamplerTransition; kwargs...) = resolved_procedure(s.program,s.prototypes; _sampler_emission(s; kwargs...)...)
 resolved_kernel(s::SamplerTransition; kwargs...) = resolved_kernel(s.program,s.prototypes; _sampler_emission(s; kwargs...)...)
 cpp_source(s::SamplerTransition; kwargs...) = cpp_source(s.program,s.prototypes; _sampler_emission(s; kwargs...)...)
 cpp_header(s::SamplerTransition; kwargs...) = cpp_header(s.program,s.prototypes; _sampler_emission(s; kwargs...)...)
@@ -317,7 +318,7 @@ julia_expr(p::_PreparedSampler) = julia_expr(p.workspace)
 
 function _sampler_precision(inputs)
     for x in inputs
-        T = x isa AbstractArray ? eltype(x) : typeof(x)
+        T = x isa AbstractArray ? eltype(typeof(x)) : typeof(x)
         T in (Float32, Float64) && return T
     end
     Float64

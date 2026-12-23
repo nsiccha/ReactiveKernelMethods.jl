@@ -1,0 +1,71 @@
+{
+  "settings": {
+    "output": "speed-out/jax-cpu/cold_diagonal_blackjax.json",
+    "factory": [
+      "blackjax:nuts"
+    ],
+    "metric": "diagonal",
+    "dimension": 100,
+    "chains": 512,
+    "max_depth": 8,
+    "step_size": 0.01,
+    "rounds": 1,
+    "calls": 2,
+    "seed": 731
+  },
+  "environment": {
+    "python": "3.14.4",
+    "device": "cpu:0",
+    "device_kind": "cpu",
+    "precision": "float64",
+    "cpu_affinity": 8,
+    "pjrt_nproc": "1",
+    "xla_flags": null,
+    "load_at_start": [
+      11.12353515625,
+      10.18408203125,
+      8.46142578125
+    ],
+    "load_at_end": [
+      10.712890625,
+      10.1142578125,
+      8.44775390625
+    ],
+    "gpu_slot_shared": null,
+    "versions": {
+      "jax": "0.12.1.dev20261202+d8e9d3cf8",
+      "jaxlib": "0.12.1+nsiccha.zeta1",
+      "blackjax": "1.7.1"
+    }
+  },
+  "import_seconds": 0.5885402113199234,
+  "arms": [
+    {
+      "factory": "blackjax:nuts",
+      "trace_and_lower_seconds": 0.22228633984923363,
+      "compile_seconds": 2.2266457341611385,
+      "first_call_seconds": 0.2313279928639531,
+      "calls": [
+        {
+          "round": 0,
+          "call": 0,
+          "seconds": 0.22447843570262194,
+          "process_cpu_seconds": 0.2046516589999996,
+          "steps": 130560,
+          "longest": 255,
+          "divergences": 0
+        },
+        {
+          "round": 0,
+          "call": 1,
+          "seconds": 0.20609648991376162,
+          "process_cpu_seconds": 0.18682952899999972,
+          "steps": 130560,
+          "longest": 255,
+          "divergences": 0
+        }
+      ],
+      "largest_difference_from_first_arm": 0.0
+    }
+  ]
+}

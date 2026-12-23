@@ -1,0 +1,19 @@
+host=ubuntu date=2026-12-23T10:21:15+00:00 kb_cpus=1 pin='taskset -c 7' parts='before candidate after' candidate=.speed/precompile_candidate.jl
+CPU(s):                                  8
+Model name:                              AMD EPYC-Milan Processor
+load_start=6.32 6.19 6.46 10/831 2700413
+build_before exit=0 seconds=103.0 load=7.41 6.69 6.62
+before_nuts exit=0 seconds=20 load=7.03 6.65 6.61
+before_trace_jax_nuts exit=0 seconds=118 load=6.23 6.68 6.64
+before_trace_nuts exit=0 seconds=42 load=7.33 6.90 6.71
+build_candidate exit=0 seconds=550.5 load=11.71 11.33 9.22
+IMAGE 982924 Dec 23 10:24 yf98d_b5xiG_2af7d483835275c1.ji
+IMAGE 989809 Dec 23 10:35 yf98d_150tF_7c48a6eb7792d6fb.ji
+IMAGE 212766488 Dec 23 10:35 yf98d_150tF_7c48a6eb7792d6fb.so
+IMAGE 4096 Dec 23 10:35 .
+after_nuts exit=0 seconds=8 load=11.29 11.25 9.22
+after_segment exit=0 seconds=18 load=11.09 11.20 9.25
+after_emit exit=0 seconds=63 load=11.66 11.42 9.45
+after_trace_jax_nuts exit=0 seconds=8 load=11.41 11.37 9.46
+after_trace_nuts exit=0 seconds=12 load=10.89 11.26 9.44
+load_end=10.89 11.26 9.44 17/853 2867149

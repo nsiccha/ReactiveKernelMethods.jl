@@ -1,0 +1,20 @@
+definitions 0.014
+nuts_dynamichmc_method 15.753
+nuts_dynamichmc_resolve 3.193
+nuts_dynamichmc_prepare 7.977
+nuts_dynamichmc_transition 0.88
+nuts_blackjax_method 1.188
+nuts_blackjax_resolve 0.528
+nuts_blackjax_prepare 0.405
+nuts_blackjax_transition 0.22
+jax_nuts_diagonal 45.513
+jax_nuts_dense 0.791
+segment_method 1.626
+segment_resolve 1.504
+segment_prepare 2.481
+segment_first 0.658
+FAILED_segment Evaluation into the closed module `RKMResolvedKernel` breaks incremental compilation because the side effects will not be permanent. This is likely due to some other module mutating `RKMResolvedKernel` with `eval` during precompilation - don't do this. 2.051
+warmup_method 5.852
+warmup_text 66.018
+emptied 0.649
+existing_workload 5.504

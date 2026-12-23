@@ -84,6 +84,18 @@ end
         initial = cached ? target(q,()) : nothing
         m = hamiltonian_monte_carlo(target; position=q,momentum=p,uniform=T(.5),
             step_size=T(.2),n_steps=3,inverse_mass=A,cached=initial)
+        # The acceptance test follows the leapfrog loop once, not once for a
+        # loop that ran and once for one that did not (0.1.91: 28 instructions
+        # and three call sites of the target without a cached density). The
+        # path with no leapfrog step arrives with `velocity`, `logdensity` and
+        # `energy` current, so the program computes these three pure fields
+        # again after the loop, and its notes say so.
+        scheduled = getfield(m, :program)
+        @test ReactiveKernelMethods._program_size(scheduled).instructions == (cached ? 25 : 21)
+        @test length(resolved_kernel_sites(scheduled)) == 2
+        @test [(note.rule, note.quantity) for note in program_notes(m)] ==
+            (cached ? [] : [(:computed_again, :velocity), (:computed_again, :logdensity), (:computed_again, :energy)])
+        @test check_program(m; strict=true) === m
         prepared = prepare_julia(m; oracle!)
         for n in (0,1,4), eps in T[.25,2], u in T[0,.999], evaluate in (run!,transition!)
             expected = hmc_reference(q,p,A,eps,n,u)

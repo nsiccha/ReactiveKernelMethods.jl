@@ -32,10 +32,12 @@ def assert_tree(actual, expected):
 
 
 def test_quorum(module):
-    initial = module.initialize(x=jnp.float32([3.5, 1, 0, 0, 0, 1]),
+    # A summary row has nine entries and the thresholds six
+    # (`CHAIN_VERDICT_DEFAULTS`): no step-size rule, no score rule.
+    initial = module.initialize(x=jnp.float32([3.5, 1, 0, 0, 0, 1, 0, 0, 0]),
                                 verdict=jnp.zeros(4, dtype=jnp.float32))
     states = jax.tree.map(lambda value: value[None], initial)
-    thresholds = jnp.float32([np.inf, 1, np.inf])
+    thresholds = jnp.float32([np.inf, 1, np.inf, 4, 10, 1])
     carry = jax.jit(module.begin_quorum)(states, 1, thresholds)
     assert not carry.finished and not carry.pending and carry.rounds == 0
     pending = jax.jit(module.round_quorum)(carry)

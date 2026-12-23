@@ -1,0 +1,41 @@
+{
+  "arm": "blackjax",
+  "settings": {
+    "output": "speed-out/jax-gpu/warmup_blackjax.json",
+    "arm": "blackjax",
+    "modules": "None",
+    "dimension": "100",
+    "chains": "512",
+    "max_depth": "8",
+    "transitions": "32",
+    "seed": "731"
+  },
+  "import_seconds": 1.9164521992206573,
+  "module_and_state_seconds": 0.5167247019708157,
+  "trace_and_lower_seconds": 0.4429632481187582,
+  "compile_seconds": 5.188634766731411,
+  "first_call_seconds": 0.7237017969600856,
+  "first_call_process_cpu_seconds": 0.5518272950000007,
+  "second_call": {
+    "seconds": 0.6939293299801648,
+    "process_cpu_seconds": 0.547362841
+  },
+  "evaluations_after_first": 208102,
+  "environment": {
+    "device": "cuda:0",
+    "device_kind": "NVIDIA GeForce RTX 5060 Ti",
+    "pjrt_nproc": "4",
+    "xla_flags": null,
+    "load": [
+      57.5009765625,
+      54.9248046875,
+      46.69873046875
+    ],
+    "gpu_slot_shared": "0",
+    "versions": {
+      "jax": "0.12.1.dev20261202+d8e9d3cf8",
+      "jaxlib": "0.12.1+nsiccha.zeta1",
+      "blackjax": "1.7.1"
+    }
+  }
+}

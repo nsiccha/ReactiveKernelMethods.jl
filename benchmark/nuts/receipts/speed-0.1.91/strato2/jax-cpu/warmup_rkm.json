@@ -1,0 +1,42 @@
+{
+  "arm": "rkm",
+  "settings": {
+    "output": "speed-out/jax-cpu/warmup_rkm.json",
+    "arm": "rkm",
+    "modules": "<worktree>/speed-out/modules",
+    "dimension": "100",
+    "chains": "512",
+    "max_depth": "8",
+    "transitions": "32",
+    "seed": "731"
+  },
+  "import_seconds": 0.867630809545517,
+  "module_and_state_seconds": 12.42136144451797,
+  "trace_and_lower_seconds": 0.9263911293819547,
+  "compile_seconds": 8.41800793260336,
+  "first_call_seconds": 3.8061712365597486,
+  "first_call_process_cpu_seconds": 3.8013939650000026,
+  "second_call": {
+    "seconds": 0.024863104335963726,
+    "process_cpu_seconds": 0.024908232000001362,
+    "evaluations_after": 127212
+  },
+  "evaluations_after_first": 127212,
+  "environment": {
+    "device": "cpu:0",
+    "device_kind": "cpu",
+    "pjrt_nproc": "1",
+    "xla_flags": null,
+    "load": [
+      9.955078125,
+      10.18505859375,
+      8.5966796875
+    ],
+    "gpu_slot_shared": null,
+    "versions": {
+      "jax": "0.12.1.dev20261202+d8e9d3cf8",
+      "jaxlib": "0.12.1+nsiccha.zeta1",
+      "blackjax": "1.7.1"
+    }
+  }
+}

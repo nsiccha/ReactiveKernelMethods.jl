@@ -1,0 +1,19 @@
+INVALID jax_nuts after loading JSON: 1299 method instances
+INVALID jax_nuts owner	ReactiveKernels	1211
+INVALID jax_nuts owner	other packages and Base	83
+INVALID jax_nuts owner	other packages and Base, for a type of ReactiveKernels	2
+INVALID jax_nuts owner	other packages and Base, for a type of this package	3
+INVALID jax_nuts by	JSON: Tuple{typeof(foreach), Any, Union{JSON.LazyArray{T}, JSON.LazyObject{T}, JSON.LazyValue{T}} where T}
+INVALID jax_nuts by	JSON: Tuple{typeof(lastindex), Union{JSON.LazyArray{T}, JSON.LazyObject{T}, JSON.LazyValue{T}} where T}
+INVALID jax_nuts direct	ReactiveKernels	#_jax_plan!#10699 (jax.jl:12422)	1
+INVALID jax_nuts direct	ReactiveKernels	_jax_dense_constructor (jax_independent_maps.jl:39)	1
+INVALID jax_nuts direct	ReactiveKernels	_jax_write_target! (jax.jl:11195)	1
+case	owner	inference_seconds	frames	codegen_seconds	signatures
+jax_nuts	ReactiveKernelMethods	0.074	162	0.056	8
+jax_nuts	ReactiveKernels	1.72	1439	0.38	26
+jax_nuts	other packages and Base	0.767	8195	0.507	109
+jax_nuts	other packages and Base, for a type of ReactiveKernels	0.27	8402	10.765	92
+jax_nuts	other packages and Base, for a type of this package	0.032	594	0.151	11
+jax_nuts	all	2.862	18792	11.86	246
+jax_nuts	wall time of the first use, with the timers on	15.31	0	0.0	0
+TRACE jax_nuts seconds=15.31 result=39225 load=[9.96, 10.36, 9.74]

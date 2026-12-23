@@ -1,0 +1,110 @@
+  Activating new project at `<tmp>/jl_d1d8rh`
+     Cloning git-repo `https://github.com/nsiccha/LogExpFunctions.jl.git`
+     Cloning git-repo `https://github.com/nsiccha/MutatingFunctions.jl.git`
+     Cloning git-repo `https://github.com/nsiccha/ReactiveKernels.jl.git`
+     Cloning git-repo `https://github.com/nsiccha/SpecialFunctions.jl.git`
+    Updating git-repo `https://github.com/nsiccha/SpecialFunctions.jl.git`
+     Cloning git-repo `https://github.com/nsiccha/Treebars.jl.git`
+     Cloning git-repo `https://github.com/nsiccha/OutputSignatures.jl.git`
+   Resolving package versions...
+    Updating `<tmp>/jl_d1d8rh/Project.toml`
+  [2ab3a3ac] + LogExpFunctions v1.0.6 `https://github.com/nsiccha/LogExpFunctions.jl.git#e6105c2`
+  [8a4c2d94] + MutatingFunctions v0.1.11 `https://github.com/nsiccha/MutatingFunctions.jl.git#31ea190`
+  [86cfaae4] + OutputSignatures v0.2.0 `https://github.com/nsiccha/OutputSignatures.jl.git#3c8788e`
+  [78e9f072] + ReactiveKernels v0.2.242 `https://github.com/nsiccha/ReactiveKernels.jl.git#540f2f5`
+  [276daf66] + SpecialFunctions v2.9.2 `https://github.com/nsiccha/SpecialFunctions.jl.git#dogfood`
+  [e1e568c4] + Treebars v0.1.14 `https://github.com/nsiccha/Treebars.jl.git#36a2426`
+    Updating `<tmp>/jl_d1d8rh/Manifest.toml`
+  [47edcb42] + ADTypes v1.25.1
+  [79e6a3ab] + Adapt v4.8.1
+  [4fba245c] + ArrayInterface v7.31.0
+  [2a0fbf3d] + CPUSummary v0.2.7
+  [f70d9fcc] + CommonWorldInvalidations v1.2.3
+  [34da2185] + Compat v4.18.1
+  [adafc99b] + CpuId v0.3.3
+  [b552c78f] + DiffRules v1.18.1
+  [a0c0ee7d] + DifferentiationInterface v0.7.22
+  [ffbed154] + DocStringExtensions v0.10.2
+  [f151be2c] + EnzymeCore v0.8.30
+  [e2ba6199] + ExprTools v0.1.11
+  [3e5b6fbb] + HostCPUFeatures v0.1.18
+  [615f187c] + IfElse v0.1.1
+  [3587e190] + InverseFunctions v0.1.18
+  [92d709cd] + IrrationalConstants v0.2.7
+  [692b3bcd] + JLLWrappers v1.8.0
+  [682c06a0] + JSON v1.14.0
+  [10f19ff3] + LayoutPointers v0.1.17
+  [2ab3a3ac] + LogExpFunctions v1.0.6 `https://github.com/nsiccha/LogExpFunctions.jl.git#e6105c2`
+  [d125e4d3] + ManualMemory v0.1.8
+  [8a4c2d94] + MutatingFunctions v0.1.11 `https://github.com/nsiccha/MutatingFunctions.jl.git#31ea190`
+  [77ba4419] + NaNMath v1.2.0
+  [bac558e1] + OrderedCollections v2.0.3
+  [86cfaae4] + OutputSignatures v0.2.0 `https://github.com/nsiccha/OutputSignatures.jl.git#3c8788e`
+  [69de0a69] + Parsers v3.0.6
+⌅ [aea7be01] + PrecompileTools v1.2.1
+  [21216c6a] + Preferences v1.6.1
+  [e6cf234a] + RandomNumbers v1.6.0
+  [78e9f072] + ReactiveKernels v0.2.242 `https://github.com/nsiccha/ReactiveKernels.jl.git#540f2f5`
+  [7e49a35a] + RuntimeGeneratedFunctions v0.5.28
+  [94e857df] + SIMDTypes v0.1.0
+  [476501e8] + SLEEFPirates v0.6.46
+  [431bcebd] + SciMLPublic v1.3.1
+  [276daf66] + SpecialFunctions v2.9.2 `https://github.com/nsiccha/SpecialFunctions.jl.git#dogfood`
+  [aedffcd0] + Static v1.4.7
+  [0d7ed370] + StaticArrayInterface v1.10.0
+  [ec057cc2] + StructUtils v2.12.1
+  [e1e568c4] + Treebars v0.1.14 `https://github.com/nsiccha/Treebars.jl.git#36a2426`
+  [3d5dd08c] + VectorizationBase v0.21.74
+  [efe28fd5] + OpenSpecFun_jll v0.5.6+0
+  [56f22d72] + Artifacts
+  [2a0f44e3] + Base64
+  [ade2ca70] + Dates
+  [b77e0a4c] + InteractiveUtils
+  [8f399da3] + Libdl
+  [37e2e46d] + LinearAlgebra
+  [56ddb016] + Logging
+  [d6f4376e] + Markdown
+  [de0858da] + Printf
+  [9abbd945] + Profile
+  [9a3f8284] + Random
+  [ea8e919c] + SHA v0.7.0
+  [9e88b42a] + Serialization
+  [2f01184e] + SparseArrays v1.10.0
+  [10745b16] + Statistics v1.10.0
+  [fa267f1f] + TOML v1.0.3
+  [cf7118a7] + UUIDs
+  [4ec0a83e] + Unicode
+  [e66e0078] + CompilerSupportLibraries_jll v1.1.2+1
+  [4536629a] + OpenBLAS_jll v0.3.34+1
+  [bea87d4a] + SuiteSparse_jll v7.2.1+1
+  [8e850b90] + libblastrampoline_jll v5.11.0+0
+        Info Packages marked with ⌅ have new versions available but compatibility constraints restrict them from upgrading. To see why use `status --outdated -m`
+     Cloning git-repo `https://github.com/nsiccha/ReactiveKernelMethods.jl.git`
+    Updating git-repo `https://github.com/nsiccha/ReactiveKernelMethods.jl.git`
+   Resolving package versions...
+ERROR: LoadError: Unsatisfiable requirements detected for package ReactiveKernels [78e9f072]:
+ ReactiveKernels [78e9f072] log:
+ ├─possible versions are: 0.2.242 or uninstalled
+ ├─restricted to versions * by project [13e738cb], leaving only versions: 0.2.242
+ │ └─project [13e738cb] log:
+ │   ├─possible versions are: 0.0.0 or uninstalled
+ │   └─project [13e738cb] is fixed to version 0.0.0
+ ├─ReactiveKernels [78e9f072] is fixed to version 0.2.242
+ └─restricted to versions 0.2.261-0.2 by ReactiveKernelMethods [5337a054] — no versions left
+   └─ReactiveKernelMethods [5337a054] log:
+     ├─possible versions are: 0.1.92 or uninstalled
+     └─ReactiveKernelMethods [5337a054] is fixed to version 0.1.92
+Stacktrace:
+in expression starting at string:11
+using Pkg
+Pkg.activate("<tmp>/jl_d1d8rh")
+Pkg.add([
+    PackageSpec(url="https://github.com/nsiccha/LogExpFunctions.jl.git", rev="e6105c2f6238776e6e78883deea2820479eb267b"),
+    PackageSpec(url="https://github.com/nsiccha/MutatingFunctions.jl.git", rev="31ea1909c532e862aa33282159eb37fec378ee9e"),
+    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="540f2f5480588f2c5fc93d566059f3c89d2d6291"),
+    PackageSpec(url="https://github.com/nsiccha/SpecialFunctions.jl.git", rev="dogfood"),
+    PackageSpec(url="https://github.com/nsiccha/Treebars.jl.git", rev="36a242687ea8c7634c3d89431e7c5b2aba017191"),
+    PackageSpec(url="https://github.com/nsiccha/OutputSignatures.jl.git", rev="3c8788e3aaed0a7b2ad2c73181e5af6bbb4e0b3b"),
+])
+Pkg.add(url="https://github.com/nsiccha/ReactiveKernelMethods.jl.git")
+

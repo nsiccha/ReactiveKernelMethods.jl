@@ -141,7 +141,7 @@ import ReactiveKernelMethods as RKM
     qm32 = QuorumMethod(MethodSpec(qg32, Transition((:x,), pk_step32, (:x,))),
         RKM._centering_admission(Float32); summary=:summary, verdict=:verdict,
         phases=["run"], statuses=["running", "done"],
-        prototypes=(x=zeros(Float32, 6), verdict=zeros(Float32, 4), summary=zeros(Float32, 6)))
+        prototypes=(x=zeros(Float32, 9), verdict=zeros(Float32, 4), summary=zeros(Float32, 9)))
     qsrc32 = jax_source(qm32, (:x, :verdict))
     @test !occursin("jax_enable_x64", qsrc32)
     @test !occursin("float64", qsrc32)

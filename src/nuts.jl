@@ -267,7 +267,9 @@ end
     end_transition!() = begin
         copy!(z, proposal)
         depth = num_joined
-        acceptance_rate = exp(sum_log_accept) / n_states
+        # A mean of probabilities. Summed as logarithms it can round to more
+        # than 1, and DynamicHMC limits it here.
+        acceptance_rate = min(exp(sum_log_accept) / n_states, one(step_size))
     end
 end
 
@@ -382,6 +384,8 @@ end
     end_transition!() = begin
         copy!(z, proposal)
         depth = num_doublings
+        # BlackJAX returns this quotient as it is, also where it rounds to more
+        # than 1.
         acceptance_rate = exp(sum_log_accept) / n_states
     end
 end
@@ -411,6 +415,10 @@ initial log density and gradient, it runs once per visited leaf.
 `rule` is `:dynamichmc`, `:stan` or `:blackjax`, and `metric` is `:diagonal` or
 `:dense`. `:stan` makes the three turn tests of `:dynamichmc` and also counts
 a dot product of exactly zero as a turn, as Stan does.
+The output `acceptance_rate` is the mean acceptance probability of the visited
+leaves. Under `:dynamichmc` and `:stan` it is at most 1, as in DynamicHMC. Under
+`:blackjax` it is BlackJAX's quotient, which can exceed 1 by a few units in the
+last place.
 With recording enabled the leaf tape starts at the initial point, followed
 by leapfrog evaluation order. Its valid prefix has `n_states + 1` rows.
 """

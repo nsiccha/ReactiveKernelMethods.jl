@@ -54,8 +54,9 @@ def load_panel(panel):
 
 def prepare_step(factory, settings, point, logdensity):
     panel = settings["panel"]
-    sampler = factory(logdensity, panel["step_size"], jnp.ones_like(point),
-                      max_num_doublings=settings["max_depth"])
+    # The harness's metric is the identity: as a vector, or with `--metric dense` as a matrix.
+    mass = jnp.eye(point.size) if settings.get("metric") == "dense" else jnp.ones_like(point)
+    sampler = factory(logdensity, panel["step_size"], mass, max_num_doublings=settings["max_depth"])
     initial = jax.block_until_ready(jax.jit(sampler.init)(point))
     key = jax.random.key(0)
     started = perf_counter()
@@ -134,6 +135,8 @@ def main():
                         help="Factory with the blackjax.nuts init/step interface")
     parser.add_argument("--pair", nargs=2, metavar=("MODULE:CALLABLE", "OUTPUT"),
                         help="alternate the two factories by seed in one process")
+    parser.add_argument("--metric", choices=("diagonal", "dense"), default="diagonal",
+                        help="pass the identity metric as a vector (default) or as a matrix")
     args = parser.parse_args()
     arms = [(args.factory, args.output)]
     if args.pair:
@@ -143,7 +146,7 @@ def main():
         module, name = spec.split(":")
         factories.append(getattr(importlib.import_module(module), name))
     with Path(__file__).with_name("settings.toml").open("rb") as f:
-        results = benchmark_factories(factories, tomllib.load(f))
+        results = benchmark_factories(factories, tomllib.load(f) | dict(metric=args.metric))
     for (spec, output), result in zip(arms, results):
         result["factory"] = spec
         if args.pair:

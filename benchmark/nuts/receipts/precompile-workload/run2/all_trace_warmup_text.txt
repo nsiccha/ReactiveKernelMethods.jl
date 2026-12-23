@@ -1,0 +1,1 @@
+TRACE warmup_text seconds=5.517 result=272811 load=[10.84, 10.89, 9.9]

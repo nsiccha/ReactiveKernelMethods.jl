@@ -140,7 +140,7 @@ Throughput is the median of nine batches in thousands of **actual gradient calls
 | AR(1) | 3,421 | 2,138 | 2,972 | 1.52 [1.32, 1.71] | 1.13 [0.80, 1.38] |
 | BRM panel | 67.6 | 61.6 | 62.4 | 1.07 [0.97, 1.24] | 1.08 [0.97, 1.19] |
 
-Mean Julia heap allocations per transition include the shared gradient function. The candidate recorded two allocations per analytic gradient plus two allocations per timed batch. Its Gaussian, AR(1) and panel bytes per transition were 2,106, 1,309 and 579,053, respectively. The raw gradients and integration steps are stored separately. On the panel the candidate counted 24,424 calls, DynamicHMC 24,776 and AdvancedHMC 32,040. AdvancedHMC made one extra target call per transition beyond its 30,888 integration steps. [Native samples](indexed/julia.json)
+Mean Julia heap allocations per transition include the shared gradient function. The candidate recorded two allocations per analytic gradient plus two allocations per timed batch. One of the two per gradient was the adapter's and not the gradient function's: `candidate.jl` boxed two variables until 23 December 2026, which also cost the candidate time in every comparison of this file ([measured](speed-0.1.91/README.md)). Its Gaussian, AR(1) and panel bytes per transition were 2,106, 1,309 and 579,053, respectively. The raw gradients and integration steps are stored separately. On the panel the candidate counted 24,424 calls, DynamicHMC 24,776 and AdvancedHMC 32,040. AdvancedHMC made one extra target call per transition beyond its 30,888 integration steps. [Native samples](indexed/julia.json)
 
 | Target | Candidate | DynamicHMC | AdvancedHMC |
 | --- | ---: | ---: | ---: |

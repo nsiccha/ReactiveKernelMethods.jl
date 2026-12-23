@@ -1,15 +1,20 @@
-"""When `settle_quorums` judges a fit and when it freezes one, on a host admission rule.
+"""When `settle_quorums` judges a fit and when it freezes one, on a host admission rule,
+which admission device a process is refused for, and which compiler options a
+dense bundle's admission gets on a device.
 
-Usage: python test/quorum_settling.py
+Usage: PYTHONPATH=python python test/quorum_settling.py (`test/quorum.jl` runs it)
 """
 import sys
 from types import SimpleNamespace
 import unittest
+from unittest import mock
 
 sys.dont_write_bytecode = True
+import jax
 import numpy as np
 
-from rkm_lanes import Commits, settle_quorums
+from rkm_jax import compiler_options
+from rkm_lanes import Commits, admission_device, admission_options, settle_quorums
 
 WAITING, ADMITTED, UNFINISHED = 0, 2, 7
 
@@ -27,7 +32,7 @@ def admit(summaries, verdicts, settle, thresholds):
 
 class SettlingTest(unittest.TestCase):
     executables = SimpleNamespace(admit=admit)
-    bundle = SimpleNamespace(min_completed=2, thresholds=np.zeros(3))
+    bundle = SimpleNamespace(min_completed=2, thresholds=np.zeros(6))
 
     def settle(self, phases, verdicts, settled):
         summaries = np.asarray(phases, dtype=float)[..., None]
@@ -46,6 +51,33 @@ class SettlingTest(unittest.TestCase):
         np.testing.assert_array_equal(final[[0, 2]], verdicts[[0, 2]])
         np.testing.assert_array_equal(final[1, :, 0], [ADMITTED, ADMITTED, UNFINISHED])
         self.assertTrue(settled.all())
+
+
+class AdmissionDeviceTest(unittest.TestCase):
+    def test_a_platform_this_jax_lacks_is_refused_with_both_remedies(self):
+        self.assertIsNone(admission_device(None))
+        self.assertEqual(admission_device("cpu"), "cpu")
+        with self.assertRaises(RuntimeError) as refused:
+            admission_device("no-such-platform")
+        message = str(refused.exception)
+        # JAX's own error lists the platforms the process has.
+        self.assertIn(str(refused.exception.__cause__), message)
+        for part in ("ADMISSION_DEVICE = 'no-such-platform'", "Add 'no-such-platform' to JAX_PLATFORMS",
+                     "rkm_lanes.ADMISSION_DEVICE = None"):
+            self.assertIn(part, message)
+
+    def test_a_dense_admission_gets_the_options_of_its_devices_platform(self):
+        # The CPU has none, and None is JAX's default device.
+        self.assertEqual(admission_options("cpu"), {})
+        self.assertEqual(admission_options(None), compiler_options())
+        # A card reports the platform "gpu" under either of its names (the
+        # stack's run prints it on one). No card is needed here: a stand-in
+        # for `jax.devices` reports it. Read from the name, "cuda" got none.
+        determinism = compiler_options("gpu")
+        self.assertTrue(determinism)
+        with mock.patch.object(jax, "devices", lambda name=None: [SimpleNamespace(platform="gpu")]):
+            for name in ("cuda", "gpu"):
+                self.assertEqual(admission_options(name), determinism)
 
 
 class CommitsTest(unittest.TestCase):

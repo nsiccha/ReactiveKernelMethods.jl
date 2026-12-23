@@ -1,0 +1,15 @@
+host=ubuntu date=2026-12-23T08:29:10+00:00 kind=cpu kb_cpus=1 pjrt_nproc=1 xla_flags=unset gpu_shared=unset
+CPU(s):                                  8
+Model name:                              AMD EPYC-Milan Processor
+load_start=11.03 10.12 8.42 5/913 805290
+batched_diagonal exit=0 seconds=11 load=11.12 10.18 8.46
+cold_diagonal_blackjax exit=0 seconds=5 load=10.71 10.11 8.45
+cold_diagonal_reactive_nuts_candidate exit=0 seconds=5 load=10.74 10.13 8.46
+batched_dense exit=0 seconds=20 load=11.46 10.35 8.57
+cold_dense_blackjax exit=0 seconds=7 load=12.06 10.49 8.63
+cold_dense_reactive_nuts_candidate exit=0 seconds=7 load=12.28 10.59 8.68
+warmup_rkm exit=0 seconds=27 load=9.95 10.18 8.60
+warmup_blackjax exit=0 seconds=13 load=9.58 10.08 8.59
+panel_diagonal exit=0 seconds=17 load=9.04 9.94 8.57
+panel_dense exit=0 seconds=20 load=8.85 9.82 8.56
+load_end=8.85 9.82 8.56 19/889 899298

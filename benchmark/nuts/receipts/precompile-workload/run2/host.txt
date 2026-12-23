@@ -1,0 +1,23 @@
+host=ubuntu date=2026-12-23T10:43:57+00:00 kb_cpus=1 pin='taskset -c 4' sets='before=before core=.speed/precompile_core.jl all=.speed/precompile_all.jl'
+CPU(s):                                  8
+Model name:                              AMD EPYC-Milan Processor
+load_start=5.44 7.21 8.29 4/791 2919423
+before_build exit=1 wall=99.7 cpu=96.8 maxrss_mib=1765 load=8.67 7.69 8.34
+before_image bytes=66048328 file=yf98d_150tF_ad9ce0850d6cd643.so
+before_nuts exit=0 wall=20.7 cpu=19.2 maxrss_mib=688 load=8.82 7.79 8.36
+before_segment exit=0 wall=45.1 cpu=40.2 maxrss_mib=730 load=9.73 8.17 8.46
+core_build exit=1 wall=294.9 cpu=256.6 maxrss_mib=3198 load=10.24 9.41 8.93
+core_image bytes=140229264 file=yf98d_150tF_48ec2cf7b2ad6445.so
+core_nuts exit=0 wall=7.3 cpu=6.3 maxrss_mib=701 load=10.14 9.41 8.93
+core_segment exit=0 wall=31.3 cpu=29.1 maxrss_mib=848 load=9.28 9.29 8.91
+core_emit exit=0 wall=127.6 cpu=111.6 maxrss_mib=997 load=11.64 9.94 9.18
+core_trace_jax_nuts_json exit=0 wall=25.7 cpu=23.6 maxrss_mib=780 load=10.97 9.93 9.20
+all_build exit=1 wall=504.5 cpu=445.6 maxrss_mib=4259 load=13.00 11.01 9.77
+all_image bytes=209483744 file=yf98d_150tF_cf01c2d2ce287b18.so
+all_nuts exit=0 wall=6.8 cpu=6.3 maxrss_mib=757 load=12.31 10.93 9.76
+all_segment exit=0 wall=19.4 cpu=18.0 maxrss_mib=838 load=12.51 11.02 9.80
+all_emit exit=0 wall=17.1 cpu=14.5 maxrss_mib=810 load=11.65 10.92 9.80
+all_trace_jax_nuts_json exit=0 wall=29.8 cpu=26.4 maxrss_mib=857 load=12.08 11.08 9.88
+all_emit_json_first exit=0 wall=57.5 cpu=53.3 maxrss_mib=888 load=10.41 10.81 9.86
+all_trace_warmup_text exit=0 wall=11.8 cpu=10.8 maxrss_mib=736 load=10.84 10.89 9.90
+load_end=10.84 10.89 9.90 11/930 3198965

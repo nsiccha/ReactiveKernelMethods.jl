@@ -36,6 +36,9 @@ _keep_common!(same, other) = filter!(((copy, original),) -> get(other, copy, not
 _forward!(x, same, node::ResolvedSequence) =
     ResolvedSequence(ResolvedInstruction[_forward!(x, same, i) for i in node.instructions])
 
+# Does a call replace one slice of the array it reads, under the array's name?
+_updates_array(kernel, inputs, outputs) = kernel isa _ReplaceSlice && outputs == (first(inputs),)
+
 function _forward!(x, same, node::_ResolvedCalling)
     call = _resolved_call(x.graph, node)
     inputs = _originals(same, call.inputs)

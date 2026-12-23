@@ -1,0 +1,181 @@
+ERROR: LoadError: Some tests did not pass: 31 passed, 4 failed, 0 errored, 0 broken.
+in expression starting at test/image_invalidation.jl:230
+=== IMAGE INVALIDATION nuts_workload=false shapes=16 functions_dropped=571 own_calls=45 calls_through_other_packages=132
+=== SHAPE CategoricalArrays convert: recorded=0 not_reached=0 dropped=38 own_calls=1 calls_through_other_packages=20
+=== SHAPE CategoricalArrays similar: recorded=322 not_reached=0 dropped=336 own_calls=27 calls_through_other_packages=57
+=== SHAPE DataStructures zip: recorded=0 not_reached=0 dropped=0 own_calls=0 calls_through_other_packages=0
+=== SHAPE JSON foreach: recorded=0 not_reached=0 dropped=0 own_calls=0 calls_through_other_packages=0
+=== SHAPE JSON lastindex: recorded=0 not_reached=0 dropped=0 own_calls=0 calls_through_other_packages=0
+=== SHAPE LLVM convert(Ptr): recorded=19 not_reached=0 dropped=33 own_calls=0 calls_through_other_packages=11
+=== SHAPE LLVM convert(String): recorded=0 not_reached=0 dropped=33 own_calls=0 calls_through_other_packages=11
+=== SHAPE OrderedCollections merge: recorded=0 not_reached=0 dropped=0 own_calls=0 calls_through_other_packages=0
+=== SHAPE RuntimeGeneratedFunctions tag: recorded=0 not_reached=0 dropped=33 own_calls=0 calls_through_other_packages=11
+=== SHAPE SparseArrays _all: recorded=0 not_reached=0 dropped=0 own_calls=0 calls_through_other_packages=0
+=== SHAPE SparseArrays _any: recorded=0 not_reached=0 dropped=0 own_calls=0 calls_through_other_packages=0
+=== SHAPE SparseArrays eltype: recorded=60 not_reached=0 dropped=60 own_calls=16 calls_through_other_packages=2
+=== SHAPE SparseArrays resize!: recorded=0 not_reached=0 dropped=0 own_calls=0 calls_through_other_packages=0
+=== SHAPE SparseArrays vcat: recorded=0 not_reached=0 dropped=0 own_calls=0 calls_through_other_packages=0
+=== SHAPE StaticArrays convert(Array): recorded=11 not_reached=0 dropped=38 own_calls=1 calls_through_other_packages=20
+=== SHAPE control: recorded=1 not_reached=0 dropped=1 own_calls=1 calls_through_other_packages=0
+=== OWN control: _image_probe_control (none:20) makes the call, as Tuple{typeof(_image_probe_control), typeof(guard_predicate), Vector{Any}}
+=== OWN SparseArrays eltype: _array_example (source_layout.jl:125) calls SparseArrays: Tuple{typeof(eltype), SparseArrays.ReadOnly}, which makes the call
+=== OWN SparseArrays eltype: _array_example (source_layout.jl:125) makes the call, as Tuple{typeof(_array_example), Any, Tuple, Tuple{Any, AbstractArray}}
+=== OWN SparseArrays eltype: _array_example (source_layout.jl:125) makes the call, as Tuple{typeof(_array_example), Any, Tuple{Any}, Tuple{Any}}
+=== OWN SparseArrays eltype: _array_example (source_layout.jl:125) makes the call, as Tuple{typeof(_array_example), DataType, Any, Vector{Any}}
+=== OWN SparseArrays eltype: _array_example (source_layout.jl:125) makes the call, as Tuple{typeof(_array_example), Nothing, Any, Vector{Any}}
+=== OWN SparseArrays eltype: _array_example (source_layout.jl:125) makes the call, as Tuple{typeof(_array_example), Type, Tuple{Base.OneTo{Int64}, Base.OneTo{Int64}}, Vector{Any}}
+=== OWN SparseArrays eltype: _array_example (source_layout.jl:125) makes the call, as Tuple{typeof(_array_example), Type, Tuple{Base.OneTo{Int64}}, Vector{Any}}
+=== OWN SparseArrays eltype: _array_example (source_layout.jl:125) makes the call, as Tuple{typeof(_array_example), Type{<:Number}, Any, Any}
+=== OWN SparseArrays eltype: _array_example (source_layout.jl:125) makes the call, as Tuple{typeof(_array_example), Type{Float64}, Tuple{Any}, Tuple{AbstractArray}}
+=== OWN SparseArrays eltype: _layout_eltype (source_layout.jl:132) calls SparseArrays: Tuple{typeof(eltype), SparseArrays.ReadOnly}, which makes the call
+=== OWN SparseArrays eltype: _layout_eltype (source_layout.jl:132) makes the call, as Tuple{typeof(_layout_eltype), Any}
+=== OWN SparseArrays eltype: _layout_expr (source_layout.jl:273) calls SparseArrays: Tuple{typeof(eltype), SparseArrays.ReadOnly}, which makes the call
+=== OWN SparseArrays eltype: _layout_expr (source_layout.jl:273) makes the call, as Tuple{typeof(_layout_expr), Any, Dict{Symbol, Any}, Module}
+=== OWN SparseArrays eltype: _same_layout (source_layout.jl:35) calls SparseArrays: Tuple{typeof(eltype), SparseArrays.ReadOnly}, which makes the call
+=== OWN SparseArrays eltype: _same_layout (source_layout.jl:35) makes the call, as Tuple{typeof(_same_layout), Any, Any}
+=== OWN SparseArrays eltype: _same_layout (source_layout.jl:35) makes the call, as Tuple{typeof(_same_layout), Any, Vector{Float64}}
+=== OWN StaticArrays convert(Array): Sequence (program.jl:22) makes the call, as Tuple{Type{Sequence}, Any}
+=== OWN CategoricalArrays convert: Sequence (program.jl:22) makes the call, as Tuple{Type{Sequence}, Any}
+=== OWN CategoricalArrays similar: #1295 (resolve_method.jl:184) calls Base: Tuple{typeof(collect), Base.Generator{I, var"#1296#1298"{_PathCase, var"#1301#1302"{Transition}}} where I<:(Base.Iterators.Enumerate{I} where I<:(Tuple{Vararg{Symbol, N}} where N))}, and through it Base: setindex_widen_up_to (array.jl:878)
+=== OWN CategoricalArrays similar: #_kernel_entry#179 (kernel_methods.jl:425) calls Base: Tuple{typeof(getindex), Tuple, UnitRange{Int64}}, and through it Base: setindex_widen_up_to (array.jl:878)
+=== OWN CategoricalArrays similar: #_kr_routine#298 (kernel_methods.jl:1135) calls Base: Tuple{typeof(map), Function, Vector{Pair{Symbol, Any}}}, and through it Base: setindex_widen_up_to (array.jl:878)
+=== OWN CategoricalArrays similar: #_kr_routine#298 (kernel_methods.jl:1135) calls Base: Tuple{typeof(map), var"#299#303"{Set{Symbol}, Set{Symbol}, Module, Vector{Symbol}, Vector{Symbol}, Vector{Symbol}, Vector{Symbol}}, Vector{Pair{Symbol, Any}}}, and through it Base: similar (abstractarray.jl:838)
+=== OWN CategoricalArrays similar: #_lower_method#123 (kernel_syntax.jl:711) calls Base: Tuple{typeof(collect), Base.Generator{Vector{Vector{Any}}, var"#125#128"{Int64}}}, and through it Base: setindex_widen_up_to (array.jl:878)
+=== OWN CategoricalArrays similar: #_lower_method#123 (kernel_syntax.jl:711) calls Base: Tuple{typeof(first), Vector, Int64}, and through it Base: similar (abstractarray.jl:830)
+=== OWN CategoricalArrays similar: _expand_maps (kernel_syntax.jl:267) calls Base: Tuple{typeof(map), typeof(_expand_maps), Vector{Any}}, and through it Base: setindex_widen_up_to (array.jl:878)
+=== OWN CategoricalArrays similar: _julia_math_operation (julia_math.jl:81) calls Base: Tuple{Type{Tuple}, Base.Generator{Vector{Union{Nothing, _JuliaMathTerm}}, var"#1150#1160"}}, and through it Base: setindex_widen_up_to (array.jl:878)
+=== OWN CategoricalArrays similar: _julia_math_operation (julia_math.jl:81) calls Base: Tuple{typeof(map), var"#1149#1159", Vector{Union{Nothing, _JuliaMathTerm}}}, and through it Base: setindex_widen_up_to (array.jl:878)
+=== OWN CategoricalArrays similar: _julia_math_operation (julia_math.jl:81) calls Base: Tuple{typeof(map), var"#1153#1163", Vector{Union{Nothing, _JuliaMathTerm}}}, and through it Base: setindex_widen_up_to (array.jl:878)
+=== OWN CategoricalArrays similar: _julia_unwrap_source (julia_math.jl:137) calls Base: Tuple{typeof(getindex), Vector, UnitRange{Int64}}, and through it Base: similar (abstractarray.jl:830)
+=== OWN CategoricalArrays similar: _kr_assign_leaf (kernel_methods.jl:760) calls Base: Tuple{typeof(map), Function, Vector{Any}}, and through it Base: setindex_widen_up_to (array.jl:878)
+=== OWN CategoricalArrays similar: _kr_assign_leaf (kernel_methods.jl:760) calls Base: Tuple{typeof(map), var"#232#235"{LineNumberNode, _A, Bool, Vector{Any}, Vector{Symbol}, Symbol} where _A, Vector{Any}}, and through it Base: similar (abstractarray.jl:838)
+=== OWN CategoricalArrays similar: _kr_assign_leaf (kernel_methods.jl:760) calls Base: Tuple{typeof(map), var"#232#235"{_A, Module, Bool, Vector{Any}, Vector{Symbol}, Symbol} where _A, Vector{Any}}, and through it Base: similar (abstractarray.jl:838)
+=== OWN CategoricalArrays similar: _kr_assign_leaf (kernel_methods.jl:760) calls Base: Tuple{typeof(map), var"#232#235"{_A, _B, Bool, Vector{Any}, Vector{Symbol}, Symbol} where {_A, _B}, Vector{Any}}, and through it Base: similar (abstractarray.jl:838)
+=== OWN CategoricalArrays similar: _kr_assign_leaf (kernel_methods.jl:760) calls Base: Tuple{typeof(map), var"#232#235"{_A, _B, _C, Vector{Any}, Vector{Symbol}, Symbol} where {_A, _B, _C}, Vector{Any}}, and through it Base: similar (abstractarray.jl:838)
+=== OWN CategoricalArrays similar: _lift! (kernel_syntax.jl:167) calls Base: Tuple{typeof(map), Function, Vector{Any}}, and through it Base: setindex_widen_up_to (array.jl:878)
+=== OWN CategoricalArrays similar: _lower_statements! (kernel_syntax.jl:300) calls Base: Tuple{typeof(getindex), Array, UnitRange{Int64}}, and through it Base: similar (abstractarray.jl:830)
+=== OWN CategoricalArrays similar: _lower_statements! (kernel_syntax.jl:300) calls Base: Tuple{typeof(map), Function, Vector{Any}}, and through it Base: setindex_widen_up_to (array.jl:878)
+=== OWN CategoricalArrays similar: _lower_statements! (kernel_syntax.jl:300) calls Base: Tuple{typeof(map), var"#64#68"{_SyntaxScope, Nothing, Vector{Any}}, Vector{Any}}, and through it Base: setindex_widen_up_to (array.jl:878)
+=== OWN CategoricalArrays similar: _lower_statements! (kernel_syntax.jl:300) calls Base: Tuple{typeof(map), var"#64#68"{_SyntaxScope, Nothing}, Vector{Any}}, and through it Base: setindex_widen_up_to (array.jl:878)
+=== OWN CategoricalArrays similar: _lower_statements! (kernel_syntax.jl:300) calls Base: Tuple{typeof(map), var"#64#68"{_SyntaxScope, _SyntaxLoop, Vector{Any}}, Vector{Any}}, and through it Base: setindex_widen_up_to (array.jl:878)
+=== OWN CategoricalArrays similar: _lower_statements! (kernel_syntax.jl:300) calls Base: Tuple{typeof(map), var"#64#68"{_SyntaxScope, _SyntaxLoop}, Vector{Any}}, and through it Base: setindex_widen_up_to (array.jl:878)
+=== OWN CategoricalArrays similar: _src_math (authoring.jl:267) calls Base: Tuple{typeof(collect), Base.Generator{Base.OneTo{Int64}, F} where F<:(var"#935#939"{_A, Set{Symbol}} where _A)}, and through it Base: setindex_widen_up_to (array.jl:878)
+=== OWN CategoricalArrays similar: _src_math (authoring.jl:267) calls Base: Tuple{typeof(collect), Base.Generator{Base.OneTo{Int64}, var"#935#939"{Tuple{QuoteNode}, Set{Symbol}}}}, and through it Base: setindex_widen_up_to (array.jl:878)
+=== OWN CategoricalArrays similar: _src_math (authoring.jl:267) calls Base: Tuple{typeof(collect), Base.Generator{Vector{Any}, F} where F<:(var"#934#938"{_A, Set{Symbol}, Vector{Symbol}, Vector{Any}} where _A)}, and through it Base: setindex_widen_up_to (array.jl:878)
+=== OWN CategoricalArrays similar: _src_math (authoring.jl:267) calls Base: Tuple{typeof(collect), Base.Generator{Vector{Any}, var"#934#938"{Module, Set{Symbol}, Vector{Symbol}, Vector{Any}}}}, and through it Base: setindex_widen_up_to (array.jl:878)
+=== THROUGH SparseArrays eltype: 1 through Base: all (reducedim.jl:1025)
+=== THROUGH SparseArrays eltype: 1 through Base: collect (array.jl:694)
+=== THROUGH LLVM convert(Ptr): 4 through Base: Dict (dict.jl:80)
+=== THROUGH LLVM convert(Ptr): 1 through Base: get! (dict.jl:473)
+=== THROUGH LLVM convert(Ptr): 1 through ReactiveKernels: _kernel_eval_definition (authoring.jl:6714)
+=== THROUGH LLVM convert(Ptr): 5 through ReactiveKernels: _kernel_source_function (authoring.jl:4600)
+=== THROUGH LLVM convert(String): 4 through Base: Dict (dict.jl:80)
+=== THROUGH LLVM convert(String): 1 through Base: get! (dict.jl:473)
+=== THROUGH LLVM convert(String): 1 through ReactiveKernels: _kernel_eval_definition (authoring.jl:6714)
+=== THROUGH LLVM convert(String): 5 through ReactiveKernels: _kernel_source_function (authoring.jl:4600)
+=== THROUGH StaticArrays convert(Array): 4 through Base: Dict (dict.jl:80)
+=== THROUGH StaticArrays convert(Array): 1 through Base: get! (dict.jl:473)
+=== THROUGH StaticArrays convert(Array): 1 through ReactiveKernels: _kernel_eval_definition (authoring.jl:6714)
+=== THROUGH StaticArrays convert(Array): 5 through ReactiveKernels: _kernel_source_function (authoring.jl:4600)
+=== THROUGH StaticArrays convert(Array): 6 through ReactiveKernels: _kernel_synthesize_inverse_edges! (inverse_edges.jl:34)
+=== THROUGH StaticArrays convert(Array): 3 through ReactiveKernels: _recipe_source_names (codegen.jl:13927)
+=== THROUGH CategoricalArrays convert: 4 through Base: Dict (dict.jl:80)
+=== THROUGH CategoricalArrays convert: 1 through Base: get! (dict.jl:473)
+=== THROUGH CategoricalArrays convert: 1 through ReactiveKernels: _kernel_eval_definition (authoring.jl:6714)
+=== THROUGH CategoricalArrays convert: 5 through ReactiveKernels: _kernel_source_function (authoring.jl:4600)
+=== THROUGH CategoricalArrays convert: 6 through ReactiveKernels: _kernel_synthesize_inverse_edges! (inverse_edges.jl:34)
+=== THROUGH CategoricalArrays convert: 3 through ReactiveKernels: _recipe_source_names (codegen.jl:13927)
+=== THROUGH CategoricalArrays similar: 46 through Base: collect (array.jl:827)
+=== THROUGH CategoricalArrays similar: 2 through Base: iterate (generator.jl:42)
+=== THROUGH CategoricalArrays similar: 9 through Base: map (abstractarray.jl:3286)
+=== THROUGH RuntimeGeneratedFunctions tag: 4 through Base: Dict (dict.jl:80)
+=== THROUGH RuntimeGeneratedFunctions tag: 1 through Base: get! (dict.jl:473)
+=== THROUGH RuntimeGeneratedFunctions tag: 1 through ReactiveKernels: _kernel_eval_definition (authoring.jl:6714)
+=== THROUGH RuntimeGeneratedFunctions tag: 5 through ReactiveKernels: _kernel_source_function (authoring.jl:4600)
+=== MADE THE CALL LLVM convert(String): ReactiveKernels: _CodeCall (type_stability_audit.jl:46)
+=== MADE THE CALL LLVM convert(String): ReactiveKernels: _CodeFinding (type_stability_audit.jl:63)
+=== MADE THE CALL StaticArrays convert(Array): ReactiveKernels: Graph (core.jl:2863)
+=== MADE THE CALL StaticArrays convert(Array): ReactiveKernels: KernelSpec (authoring.jl:120)
+=== MADE THE CALL StaticArrays convert(Array): ReactiveKernels: Plan (planner.jl:28)
+=== MADE THE CALL StaticArrays convert(Array): ReactiveKernels: _CellForm (cell_windows.jl:935)
+=== MADE THE CALL StaticArrays convert(Array): ReactiveKernels: _CellPositionMap (cell_position_maps.jl:54)
+=== MADE THE CALL StaticArrays convert(Array): ReactiveKernels: _CodeCall (type_stability_audit.jl:46)
+=== MADE THE CALL StaticArrays convert(Array): ReactiveKernels: _CodeFinding (type_stability_audit.jl:63)
+=== MADE THE CALL StaticArrays convert(Array): ReactiveKernels: _LSLinearForm (bound_statistics.jl:1037)
+=== MADE THE CALL StaticArrays convert(Array): ReactiveKernels: _LSPendingStatistics (weighted_least_squares.jl:450)
+=== MADE THE CALL StaticArrays convert(Array): ReactiveKernels: _PlateBatchStep (plate_batching.jl:118)
+=== MADE THE CALL StaticArrays convert(Array): ReactiveKernels: _PlateLanes (codegen.jl:8696)
+=== MADE THE CALL StaticArrays convert(Array): ReactiveKernels: _SweepLink (nonallocating.jl:4760)
+=== MADE THE CALL StaticArrays convert(Array): ReactiveKernels: _recipe_source_names (codegen.jl:13927)
+=== MADE THE CALL CategoricalArrays convert: ReactiveKernels: Graph (core.jl:2863)
+=== MADE THE CALL CategoricalArrays convert: ReactiveKernels: KernelSpec (authoring.jl:120)
+=== MADE THE CALL CategoricalArrays convert: ReactiveKernels: Plan (planner.jl:28)
+=== MADE THE CALL CategoricalArrays convert: ReactiveKernels: _CellForm (cell_windows.jl:935)
+=== MADE THE CALL CategoricalArrays convert: ReactiveKernels: _CellPositionMap (cell_position_maps.jl:54)
+=== MADE THE CALL CategoricalArrays convert: ReactiveKernels: _CodeCall (type_stability_audit.jl:46)
+=== MADE THE CALL CategoricalArrays convert: ReactiveKernels: _CodeFinding (type_stability_audit.jl:63)
+=== MADE THE CALL CategoricalArrays convert: ReactiveKernels: _LSLinearForm (bound_statistics.jl:1037)
+=== MADE THE CALL CategoricalArrays convert: ReactiveKernels: _LSPendingStatistics (weighted_least_squares.jl:450)
+=== MADE THE CALL CategoricalArrays convert: ReactiveKernels: _PlateBatchStep (plate_batching.jl:118)
+=== MADE THE CALL CategoricalArrays convert: ReactiveKernels: _PlateLanes (codegen.jl:8696)
+=== MADE THE CALL CategoricalArrays convert: ReactiveKernels: _SweepLink (nonallocating.jl:4760)
+=== MADE THE CALL CategoricalArrays convert: ReactiveKernels: _recipe_source_names (codegen.jl:13927)
+=== MADE THE CALL OrderedCollections merge: ReactiveKernels: #_lower_authored_scan_slice_native!#481 (codegen.jl:1477)
+=== MADE THE CALL OrderedCollections merge: ReactiveKernels: _cell_locality (plate_partition.jl:142)
+=== MADE THE CALL OrderedCollections merge: Treebars: _plain_for_expr (macro_loops.jl:134)
+=== MADE THE CALL RuntimeGeneratedFunctions tag: ReactiveKernels: #_compile#1686 (codegen.jl:11062)
+=== MADE THE CALL RuntimeGeneratedFunctions tag: ReactiveKernels: _image_program (codegen.jl:11688)
+other packages' methods drop no code of this package's making from the image: Test Failed at test/image_invalidation.jl:257
+  Expression: (name, shape[4]) == (name, 0)
+   Evaluated: ("CategoricalArrays convert", 1) == ("CategoricalArrays convert", 0)
+
+Stacktrace:
+ [1] macro expansion
+   @ <julia>/share/julia/stdlib/v1.10/Test/src/Test.jl:673 [inlined]
+ [2] macro expansion
+   @ test/image_invalidation.jl:257 [inlined]
+ [3] macro expansion
+   @ <julia>/share/julia/stdlib/v1.10/Test/src/Test.jl:1582 [inlined]
+ [4] top-level scope
+   @ test/image_invalidation.jl:232
+other packages' methods drop no code of this package's making from the image: Test Failed at test/image_invalidation.jl:257
+  Expression: (name, shape[4]) == (name, 0)
+   Evaluated: ("StaticArrays convert(Array)", 1) == ("StaticArrays convert(Array)", 0)
+
+Stacktrace:
+ [1] macro expansion
+   @ <julia>/share/julia/stdlib/v1.10/Test/src/Test.jl:673 [inlined]
+ [2] macro expansion
+   @ test/image_invalidation.jl:257 [inlined]
+ [3] macro expansion
+   @ <julia>/share/julia/stdlib/v1.10/Test/src/Test.jl:1582 [inlined]
+ [4] top-level scope
+   @ test/image_invalidation.jl:232
+other packages' methods drop no code of this package's making from the image: Test Failed at test/image_invalidation.jl:257
+  Expression: (name, shape[4]) == (name, 0)
+   Evaluated: ("SparseArrays eltype", 16) == ("SparseArrays eltype", 0)
+
+Stacktrace:
+ [1] macro expansion
+   @ <julia>/share/julia/stdlib/v1.10/Test/src/Test.jl:673 [inlined]
+ [2] macro expansion
+   @ test/image_invalidation.jl:257 [inlined]
+ [3] macro expansion
+   @ <julia>/share/julia/stdlib/v1.10/Test/src/Test.jl:1582 [inlined]
+ [4] top-level scope
+   @ test/image_invalidation.jl:232
+other packages' methods drop no code of this package's making from the image: Test Failed at test/image_invalidation.jl:257
+  Expression: (name, shape[4]) == (name, 0)
+   Evaluated: ("CategoricalArrays similar", 27) == ("CategoricalArrays similar", 0)
+
+Stacktrace:
+ [1] macro expansion
+   @ <julia>/share/julia/stdlib/v1.10/Test/src/Test.jl:673 [inlined]
+ [2] macro expansion
+   @ test/image_invalidation.jl:257 [inlined]
+ [3] macro expansion
+   @ <julia>/share/julia/stdlib/v1.10/Test/src/Test.jl:1582 [inlined]
+ [4] top-level scope
+   @ test/image_invalidation.jl:232
+Test Summary:                                                                | Pass  Fail  Total  Time
+other packages' methods drop no code of this package's making from the image |   31     4     35  5.3s

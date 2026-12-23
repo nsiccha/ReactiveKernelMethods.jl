@@ -1,0 +1,11 @@
+host=ubuntu date=2026-12-23T13:15:30+00:00 kb_cpus=1 pin='taskset -c 5' commit=a4479803c54e900c6c96d59d2e3a169af70193d3 checkout_has_git=yes
+CPU(s):                                  8
+Model name:                              AMD EPYC-Milan Processor
+load_start=5.99 7.64 8.11 6/785 1174786
+off_build exit=0 wall=76.5 cpu=75.3 maxrss_mib=1484 load=7.33 7.65 8.08
+IMAGE workload=false nuts_workload=unset checkout=true version=0.1.93 file=yf98d_oJ8vh_51ff8e3bc753c9ff.ji
+off_image bytes=64215360
+invalidation_off exit=1 wall=7.7 cpu=7.5 maxrss_mib=753 load=7.42 7.66 8.08
+python=kb-jax-python (the emitted JAX modules run)
+tests exit=1 wall=393.6 cpu=391.0 maxrss_mib=2305 load=5.32 5.79 7.06
+load_end=5.32 5.79 7.06 7/801 1305131

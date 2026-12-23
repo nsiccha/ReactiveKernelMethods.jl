@@ -94,16 +94,12 @@ end
     counted = _count_at_value(counts, depth)
 end
 
-# Summary row for the quorum: phase, step size, divergent fraction of the
-# retained draws, log mass, its standard error, whether the chain keeps draws.
-@traceable function _whmc_summary_value(phase, step_size, divergences, count, estimate)
-    T = eltype(estimate)
-    keeps = ifelse((phase == 4) | ((phase == 3) & (count > 0)), one(T), zero(T))
-    fraction = ifelse(count > 0, convert(T, divergences) / convert(T, max(count, 1)), zero(T))
-    [convert(T, phase), convert(T, step_size), fraction, estimate[1], estimate[2], keeps]
-end
-@kernel _whmc_summary(phase, step_size, divergences, count, estimate) = begin
-    summary = _whmc_summary_value(phase, step_size, divergences, count, estimate)
+# Whether the quorum left the chain out while it ran (`_admit`'s early stop,
+# status `stuck_stepsize`). Natively such a chain evaluates nothing more. In a
+# batched JAX round that keeps its lane, the lane still computes and the result
+# is dropped.
+@kernel _whmc_left_out(verdict) = begin
+    stopped = verdict[1] == 4
 end
 
 # WarmupHMC's halo recorder (`record!` with `LimitedRecorder2`): one good leaf
@@ -206,12 +202,15 @@ end
 end
 
 @kernel _whmc_chain(point, ring, left, key, chain_key, control, inverse_mass, step_size) = begin
-    active = phase <= 3
+    stopped = left_out(verdict)
+    active = (phase <= 3) & !stopped
     retains = (epoch_transitions + 1) > stepsize_adaptation_limit
     starting = !in_transition & !(retains & ((restarts != trace_epoch) | (trace_count >= segment_length)))
     searching = (phase == 2) & !crossed & (search_iterations < max_search_iterations)
-    mass = stream_mass(sample_moments, density_sum, draw_index, n_draws, mass_prefix, mass_prefix_count)
-    summary = summarize(phase, step_size, sampling_divergences, draw_index, mass)
+    mass = stream_mass(block_means, block_squares, block_range, density_means, density_squares,
+        density_max, draw_index, n_draws, mass_min_blocks, mass_block_ratio, mass_growth_cap)
+    summary = summarize(phase, step_size, sampling_divergences, draw_index, mass, window_step,
+        previous_window_step)
     # Stan's dual averaging of the step size, as DynamicHMC and WarmupHMC run it
     # (`fit!`): a restart is iteration one, and the average takes the step each
     # update proposes. BlackJAX's warm-up in `fixed.jl` differs in both (`fit_used!`).
@@ -312,11 +311,9 @@ end
                 rise_second += point.logdensity
             end
         end
-        (log_densities, trace_prefix, trace_divergent, trace_count, draw_index,
-            sampling_divergences, sample_moments, density_sum) =
-            record_counts(log_densities, trace_prefix, trace_divergent, trace_count,
-                draw_index, n_draws, sampling_divergences, sample_moments, density_sum,
-                model_position, point.logdensity, model_jacobian, diverged)
+        (log_densities, trace_divergent, trace_count, draw_index, sampling_divergences) =
+            record_counts(log_densities, trace_divergent, trace_count, draw_index, n_draws,
+                sampling_divergences, point.logdensity, model_jacobian, diverged)
         # A draw that the round's trace took is its next column.
         if trace_count == draw_slot
             draws[:, draw_slot] = model_position
@@ -326,13 +323,12 @@ end
 
     # A restart (`_finish_outer_iteration!`): drop the epoch's draws, restart
     # dual averaging from its averaged step size, refit the diagonal metric
-    # from the halo and empty the halo.
+    # from the halo and empty the halo. The dropped draws leave the chain's
+    # blocks at the end of the round (`join_blocks!`).
     restart_epoch!() = begin
         restarts += 1
         draw_index = 0
         sampling_divergences = 0
-        sample_moments = zero(sample_moments)
-        density_sum = zero(density_sum)
         rise_first = zero(rise_first)
         rise_second = zero(rise_second)
         phase = 1
@@ -545,6 +541,24 @@ end
                 phase = 5
             end
         end
+        # The step size at the chain's last two window ends, after any restart:
+        # what WarmupHMC publishes at a window boundary (`_report_boundary!`
+        # with `window=true`), and what the quorum's early stop compares.
+        previous_window_step = window_step
+        window_step = step_size
+    end
+
+    # The round's draws join the chain's blocks once, here, and not where each
+    # is recorded: under `vmap` that branch's outputs are selected whole at
+    # every evaluation. A round holds draws of one epoch. A restart during the
+    # round dropped that epoch, and the blocks are emptied instead.
+    join_blocks!() = begin
+        same_epoch = restarts == trace_epoch
+        if (trace_count > 0) | (!same_epoch & (trace_start > 0))
+            (block_means, block_squares, block_range, density_means, density_squares, density_max) =
+                stream_blocks(block_means, block_squares, block_range, density_means, density_squares,
+                    density_max, draws, log_densities, trace_count, trace_start, n_draws, same_epoch)
+        end
     end
 
     # The warm-up's work at the end of one NUTS transition (`run_outer_iteration!`):
@@ -625,7 +639,7 @@ end
         trace_epoch = restarts
         trace_start = draw_index
         trace_transition_start = transitions
-        if phase == 2
+        if (phase == 2) & !stopped
             search_stepsize!()
         end
         for _ in 1:segment_evaluations
@@ -639,6 +653,7 @@ end
                 end
             end
         end
+        join_blocks!()
     end
 end
 
@@ -849,7 +864,8 @@ function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, 
        halo_sum_q=vec(), halo_sum_qq=vec(), halo_sum_g=vec(), halo_sum_gg=vec(),
        halo_above_g=zeros(Int, d), halo_below_g=zeros(Int, d),
        draws=zeros(T, d, S),
-       log_densities=zeros(T, S), _stream_initial(T, d, S)...,
+       log_densities=zeros(T, S), _stream_initial(T, d, S)..., _score_initial(T, d)...,
+       window_step=T(NaN), previous_window_step=T(NaN),
        initial_step=zero(T), verdict=T[0, NaN, NaN, NaN],
        (record_leaves ? (; leaf_positions=zeros(T, 1 << D, d), leaf_gradients=zeros(T, 1 << D, d),
            energy_errors=zeros(T, 1 << D), leaf_weights=zeros(T, 1 << D)) : (;))...)
@@ -911,7 +927,8 @@ function _warmuphmc_frame(prototype, to_model, centering, retired)
         "with `centering=k` the map is the frame's `k.map`: leave `to_model` out"))
     haskey(centering, :score) || throw(ArgumentError(
         "the centring frame has no field `score`, its leaf score where a block has more than one " *
-        "cell. Write `score=nothing` if every block has one cell"))
+        "cell or a cell is an HSGP weight. Write `score=nothing` if every block has one cell and " *
+        "none is an HSGP weight"))
     for name in (:map, :from_model, :geometry)
         get(centering, name, nothing) isa PureKernel || throw(ArgumentError(
             "the centring frame needs the kernel `$name`"))
@@ -947,7 +964,7 @@ that the control of no other cell of its block enters. The control of a cell in
 another block still enters if that cell's location contains this one. Where
 `k.score` is `nothing` every cell is scored as a block of one. A frame written by hand is a named tuple of the same
 fields, and one without `score` is refused: write `score=nothing` if every
-block has one cell. At restarts level walks
+block has one cell and none is an HSGP weight. At restarts level walks
 use retained halo rows for slope and scale selection and whole-chain checks.
 
 A prototype that adapts its centring also names `ad_backend`, the
@@ -961,6 +978,18 @@ with fixed controls does not read `ad_backend`.
 
 The NUTS is the reactive NUTS with DynamicHMC's
 stopping rule, observing every leaf for the halo.
+
+A frame with HSGP cells brings `k.score` too, also where every block has one
+cell: an HSGP cell on its scale floor (spectral log scale at or below -110) is
+scored with scale 1 and location 0 for every candidate, as
+BayesianRegressionModels scores it. A cell that stays on the floor then goes
+to `c = 0` at the first selection after more than two trajectories scored it.
+A frame written by hand for such cells should bring that score:
+`score=nothing` is right only for a frame without HSGP cells. Nothing checks
+this. With `score=nothing` the method takes the frame and scores its HSGP
+cells without the rule. In single precision the rule needs
+`c * |log scale|` below 88.7 (a control below 0.6 at -150, below 0.9 at -110);
+past that the cell has no finite loss and keeps its control.
 
 Of the rules that WarmupHMC changed or added after 0.3.14 the method has these,
 and no others:
@@ -1028,16 +1057,18 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
     condition = rk(_halo_condition, :condition; n=Int, sum_q=V, sum_qq=V, sum_g=V, sum_gg=V, inverse_mass=V)
     refit = rk(_halo_refit, :refit; n=Int, sum_q=V, sum_qq=V, sum_g=V, sum_gg=V, shift_g=V,
         above_g=Vector{Int}, below_g=Vector{Int}, inverse_mass=V)
-    summarize = rk(_whmc_summary, :summary; phase=Int, step_size=T, divergences=Int, count=Int, estimate=V)
+    summarize = rk(_chain_summary, :summary; phase=Int, step_size=T, divergences=Int, count=Int, estimate=V,
+        window_step=T, previous_window_step=T)
+    left_out = rk(_whmc_left_out, :stopped; verdict=V)
     count_depth = rk(_count_at, :counted; counts=Vector{Int}, depth=Int)
     density_rise = rk(_whmc_rise, :rise; first_sum=T, second_sum=T, limit=Int, position=V)
     bindings = (; target=value_and_gradient, kinetic_velocity=k.velocity, drift=k.drift_velocity,
         hamiltonian_difference=k.energy_error, uturn=k.turn, k.logaddexp, randomness...,
-        record_counts=stream.record_counts, stream_mass=stream.mass,
-        summarize, halo_condition=condition, halo_refit=refit, count_depth, density_rise)
+        record_counts=stream.record_counts, stream_blocks=stream.blocks, stream_mass=stream.mass,
+        summarize, left_out, halo_condition=condition, halo_refit=refit, count_depth, density_rise)
     mapped && (bindings = (; bindings..., to_model))
     if adapt_centering
-        # A frame in which a block has more than one cell brings its own score.
+        # A frame with a block of more than one cell or with HSGP cells brings its own score.
         score_observation = isnothing(score) ?
             _leaf_score_kernel(T, adapt_chains ? _cdar_score_pairs : _score_leaf) : score
         n = length(prototype.control)
@@ -1056,7 +1087,7 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
     end
     z = zero(T)
     hints = (; momentum=zeros(T, d), logdensity=z, gradient=zeros(T, d), velocity=zeros(T, d),
-        momentum0=zeros(T, d), _whmc_key_hints(prototype.key)..., mass=zeros(T, 2), summary=zeros(T, 6),
+        momentum0=zeros(T, d), _whmc_key_hints(prototype.key)..., mass=zeros(T, 3), summary=zeros(T, 9),
         model_position=zeros(T, d), model_jacobian=z, forward=false, signed_step=z,
         halo_q_delta=zeros(T, d), halo_g_delta=zeros(T, d), halo_q_added=zeros(T, d), halo_g_added=zeros(T, d),
         halo_q_dropped=zeros(T, d), halo_g_dropped=zeros(T, d),

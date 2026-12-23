@@ -1,0 +1,243 @@
+{
+  "settings": {
+    "output": "speed-out/jax-cpu/batched_dense.json",
+    "factory": [
+      "blackjax:nuts",
+      "reactive_nuts_candidate:nuts"
+    ],
+    "metric": "dense",
+    "dimension": 100,
+    "chains": 512,
+    "max_depth": 8,
+    "step_size": 0.01,
+    "rounds": 2,
+    "calls": 5,
+    "seed": 731
+  },
+  "environment": {
+    "python": "3.14.4",
+    "device": "cpu:0",
+    "device_kind": "cpu",
+    "precision": "float64",
+    "cpu_affinity": 8,
+    "pjrt_nproc": "1",
+    "xla_flags": null,
+    "load_at_start": [
+      10.736328125,
+      10.12939453125,
+      8.4619140625
+    ],
+    "load_at_end": [
+      11.4560546875,
+      10.345703125,
+      8.56982421875
+    ],
+    "gpu_slot_shared": null,
+    "versions": {
+      "jax": "0.12.1.dev20261202+d8e9d3cf8",
+      "jaxlib": "0.12.1+nsiccha.zeta1",
+      "blackjax": "1.7.1"
+    }
+  },
+  "import_seconds": 0.6911380579695106,
+  "arms": [
+    {
+      "factory": "blackjax:nuts",
+      "trace_and_lower_seconds": 0.25888182036578655,
+      "compile_seconds": 2.6618468975648284,
+      "first_call_seconds": 0.7771096937358379,
+      "calls": [
+        {
+          "round": 0,
+          "call": 0,
+          "seconds": 0.5783289736136794,
+          "process_cpu_seconds": 0.46284063400000086,
+          "steps": 130560,
+          "longest": 255,
+          "divergences": 0
+        },
+        {
+          "round": 0,
+          "call": 1,
+          "seconds": 0.4754806589335203,
+          "process_cpu_seconds": 0.4478198829999993,
+          "steps": 130560,
+          "longest": 255,
+          "divergences": 0
+        },
+        {
+          "round": 0,
+          "call": 2,
+          "seconds": 0.4068017266690731,
+          "process_cpu_seconds": 0.4010003700000002,
+          "steps": 130560,
+          "longest": 255,
+          "divergences": 0
+        },
+        {
+          "round": 0,
+          "call": 3,
+          "seconds": 0.46961166709661484,
+          "process_cpu_seconds": 0.4371809949999985,
+          "steps": 130560,
+          "longest": 255,
+          "divergences": 0
+        },
+        {
+          "round": 0,
+          "call": 4,
+          "seconds": 0.5214050402864814,
+          "process_cpu_seconds": 0.42727331100000043,
+          "steps": 130560,
+          "longest": 255,
+          "divergences": 0
+        },
+        {
+          "round": 1,
+          "call": 5,
+          "seconds": 0.4986052140593529,
+          "process_cpu_seconds": 0.4495922410000013,
+          "steps": 130560,
+          "longest": 255,
+          "divergences": 0
+        },
+        {
+          "round": 1,
+          "call": 6,
+          "seconds": 0.5465103276073933,
+          "process_cpu_seconds": 0.4613414779999996,
+          "steps": 130560,
+          "longest": 255,
+          "divergences": 0
+        },
+        {
+          "round": 1,
+          "call": 7,
+          "seconds": 0.46585974749177694,
+          "process_cpu_seconds": 0.42892361400000034,
+          "steps": 130560,
+          "longest": 255,
+          "divergences": 0
+        },
+        {
+          "round": 1,
+          "call": 8,
+          "seconds": 0.48020958714187145,
+          "process_cpu_seconds": 0.42065088100000025,
+          "steps": 130560,
+          "longest": 255,
+          "divergences": 0
+        },
+        {
+          "round": 1,
+          "call": 9,
+          "seconds": 0.47967249620705843,
+          "process_cpu_seconds": 0.43307045699999946,
+          "steps": 130560,
+          "longest": 255,
+          "divergences": 0
+        }
+      ],
+      "largest_difference_from_first_arm": 0.0
+    },
+    {
+      "factory": "reactive_nuts_candidate:nuts",
+      "trace_and_lower_seconds": 0.27360996417701244,
+      "compile_seconds": 2.5724956756457686,
+      "first_call_seconds": 0.6310668988153338,
+      "calls": [
+        {
+          "round": 0,
+          "call": 0,
+          "seconds": 0.5412573060020804,
+          "process_cpu_seconds": 0.4856212640000006,
+          "steps": 130560,
+          "longest": 255,
+          "divergences": 0
+        },
+        {
+          "round": 0,
+          "call": 1,
+          "seconds": 0.628113972954452,
+          "process_cpu_seconds": 0.5205760949999991,
+          "steps": 130560,
+          "longest": 255,
+          "divergences": 0
+        },
+        {
+          "round": 0,
+          "call": 2,
+          "seconds": 0.5536827286705375,
+          "process_cpu_seconds": 0.4792824700000011,
+          "steps": 130560,
+          "longest": 255,
+          "divergences": 0
+        },
+        {
+          "round": 0,
+          "call": 3,
+          "seconds": 0.6193295149132609,
+          "process_cpu_seconds": 0.4989828789999997,
+          "steps": 130560,
+          "longest": 255,
+          "divergences": 0
+        },
+        {
+          "round": 0,
+          "call": 4,
+          "seconds": 0.518777571618557,
+          "process_cpu_seconds": 0.48541929199999956,
+          "steps": 130560,
+          "longest": 255,
+          "divergences": 0
+        },
+        {
+          "round": 1,
+          "call": 5,
+          "seconds": 0.6107938010245562,
+          "process_cpu_seconds": 0.5066354949999994,
+          "steps": 130560,
+          "longest": 255,
+          "divergences": 0
+        },
+        {
+          "round": 1,
+          "call": 6,
+          "seconds": 0.5371350850909948,
+          "process_cpu_seconds": 0.49555873600000133,
+          "steps": 130560,
+          "longest": 255,
+          "divergences": 0
+        },
+        {
+          "round": 1,
+          "call": 7,
+          "seconds": 0.5182947749271989,
+          "process_cpu_seconds": 0.4844721130000007,
+          "steps": 130560,
+          "longest": 255,
+          "divergences": 0
+        },
+        {
+          "round": 1,
+          "call": 8,
+          "seconds": 0.5970977442339063,
+          "process_cpu_seconds": 0.534502131,
+          "steps": 130560,
+          "longest": 255,
+          "divergences": 0
+        },
+        {
+          "round": 1,
+          "call": 9,
+          "seconds": 0.5288921650499105,
+          "process_cpu_seconds": 0.49802129699999753,
+          "steps": 130560,
+          "longest": 255,
+          "divergences": 0
+        }
+      ],
+      "largest_difference_from_first_arm": 0.0
+    }
+  ]
+}

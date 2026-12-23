@@ -37,9 +37,12 @@ function prepare_brm_method(rk; streaming=false, kind=nothing,
     rows = adaptive_centering_frame(rk; centering_options...)
     kind === :warmuphmc && return prepare_brm_warmuphmc(rk, problem, backend, rows, centering_options, T; warmuphmc...)
     # The native reference checkpoint always runs in Float64. `kernels` and the
-    # method carry the exported precision.
-    native_kernels = centering_kernels(rows)
-    kernels = T === Float64 ? native_kernels : centering_kernels(rows; float_type=T)
+    # method carry the exported precision. The dense method samples the model's
+    # own coordinates: a model without centring cells has no frame to build.
+    cell_free = isempty(brm_cells(rows))
+    native_kernels = cell_free ? nothing : centering_kernels(rows)
+    kernels = cell_free ? (; indices=Int[]) :
+        T === Float64 ? native_kernels : centering_kernels(rows; float_type=T)
     value_and_gradient = BlackBoxKernel(:value_and_gradient;
         native=NativeBinding((q, control) -> LogDensityProblems.logdensity_and_gradient(problem, q)))
     prototype = fixed_dense_prototype(T, LogDensityProblems.dimension(problem))
@@ -184,19 +187,24 @@ function brm_native_checkpoint(rk, prepared, start; settings=brm_checkpoint_sett
         direction_checks=4, progress=nothing)
     (; backend, problem, centering_options) = prepared
     kernels = prepared.native_kernels
-    control = rand(Xoshiro(71), length(kernels.indices))
+    # A model without centring cells is checked in its own coordinates: there
+    # is no control, no map and no wrapper to compare with.
+    cell_free = isnothing(kernels)
+    control = cell_free ? Float64[] : rand(Xoshiro(71), length(kernels.indices))
     model_point = start .+ 0.1randn(Xoshiro(72), length(start))
-    point = invoke_kernel(kernels.from_model, model_point, control)
-    adaptive = adaptive_centering_problem(rk, problem, backend;
+    point = cell_free ? model_point : invoke_kernel(kernels.from_model, model_point, control)
+    adaptive = cell_free ? problem : adaptive_centering_problem(rk, problem, backend;
         centeredness=control, centering_options...)
     value, gradient = with_progress(progress; description="Native density and gradient") do _
         LogDensityProblems.logdensity_and_gradient(adaptive, point)
     end
     all(isfinite, gradient) && isfinite(value) || error("nonfinite native reference checkpoint")
-    agreement = brm_map_check(kernels, adaptive, problem, point, model_point, control, value, progress)
+    agreement = cell_free ? (;) :
+        brm_map_check(kernels, adaptive, problem, point, model_point, control, value, progress)
     # Differentiate the actual RK-composed density independently of the
     # native wrapper's AD, without one finite difference per model coordinate.
     target(v) = begin
+        cell_free && return LogDensityProblems.logdensity(problem, v)
         u, lj = invoke_kernel(kernels.map, v, control)
         LogDensityProblems.logdensity(problem, u) + lj
     end
@@ -279,7 +287,11 @@ at fixed centring controls, for a model with or without centring cells; its
 `warmuphmc = (; n_draws, segment_length, ...)` settings go to
 `warmuphmc_prototype`, whose halo is online (no halo rows) unless the settings
 ask for `centering=:adapt` or `halo=:ring`. `kind = :fixed_dense` uses evaluation-stepped
-NUTS with per-chain window adaptation and a shared dense sampling metric. `float_type` sets the precision of the emitted model, kernels and
+NUTS with per-chain window adaptation and a shared dense sampling metric. It
+samples the model's own coordinates, for a model with or without centring
+cells: the centring kernels enter only its native checkpoint, which for a
+model without cells checks the density and gradient in the model's own
+coordinates and records no `log_jacobian`. `float_type` sets the precision of the emitted model, kernels and
 method (`export.json["dtype"]`); the native reference checkpoint stays Float64.
 `checkpoint=(; step=1e-5, atol=1e-4, rtol=1e-4)` sets the central-difference
 step and slope tolerances for the four directional gradient checks. Supply

@@ -1,0 +1,41 @@
+{
+  "arm": "blackjax",
+  "settings": {
+    "output": "speed-out/jax-cpu/warmup_blackjax.json",
+    "arm": "blackjax",
+    "modules": "None",
+    "dimension": "100",
+    "chains": "512",
+    "max_depth": "8",
+    "transitions": "32",
+    "seed": "731"
+  },
+  "import_seconds": 0.826499667018652,
+  "module_and_state_seconds": 0.3407034473493695,
+  "trace_and_lower_seconds": 0.3113516569137573,
+  "compile_seconds": 2.827590369619429,
+  "first_call_seconds": 3.67917612940073,
+  "first_call_process_cpu_seconds": 3.6033936239999997,
+  "second_call": {
+    "seconds": 4.072152009233832,
+    "process_cpu_seconds": 3.9115273150000007
+  },
+  "evaluations_after_first": 208102,
+  "environment": {
+    "device": "cpu:0",
+    "device_kind": "cpu",
+    "pjrt_nproc": "1",
+    "xla_flags": null,
+    "load": [
+      9.58447265625,
+      10.08056640625,
+      8.5869140625
+    ],
+    "gpu_slot_shared": null,
+    "versions": {
+      "jax": "0.12.1.dev20261202+d8e9d3cf8",
+      "jaxlib": "0.12.1+nsiccha.zeta1",
+      "blackjax": "1.7.1"
+    }
+  }
+}

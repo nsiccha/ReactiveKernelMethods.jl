@@ -24,6 +24,7 @@ from rkm_bundle import ExportBundle, FitJob
 from rkm_fits import admitted_draws, run_fits, sample_fits, finalize_fit_diagnostics, fit_key, fit_ledger, fingerprint
 from rkm_storage import Store, output_lock
 from rkm_lanes import LaneExecutables
+from rkm_trace import TraceIndex
 
 parser = argparse.ArgumentParser()
 parser.add_argument("output", type=Path)
@@ -250,6 +251,15 @@ with tb.with_progress("state", description="RKM storage and allocation edges") a
     assert fit["diagnostics"]["status"] == "unavailable" and not fit["diagnostics"]["admitted_chains"]
     assert all(o["status"] == "stuck_divergence" and o["retained_draws"] == 5 for o in fit["outcomes"])
     assert sum(int(np.sum(store.read_arrays(t)["count"])) for t in fit["traces"]) == 10
+
+    # A chain is judged only on draws that its committed trace holds. Here the
+    # run's trace index learns of no block, so the first chain whose state
+    # holds draws is refused before the quorum reads its summary. The bundle's
+    # compiled programs are those of the run above.
+    with patch.object(TraceIndex, "append", lambda self, block: None):
+        with np.testing.assert_raises_regex(ValueError, "trace does not match the carry's current epoch"):
+            sample_fits(excluded, jobs[:1], args.output / "trace-mismatch", batch_size=1, segment_draws=20)
+    tb.update_progress(progress, "A chain whose trace does not hold its state's draws is refused")
 
     # Older roots marked a reported fit complete even when it missed quorum.
     # Recover its verdict from outcomes without reading traces or rerunning diagnostics.

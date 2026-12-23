@@ -84,6 +84,14 @@ end
 chain_position(z::DH.EvaluatedLogDensity) = z.q
 chain_position(z::AH.PhasePoint) = z.θ
 
+# CPU time of the calling thread (CLOCK_THREAD_CPUTIME_ID on Linux). On a shared
+# host it leaves out the time the thread was descheduled.
+function thread_cpu_seconds()
+    spec = Ref((0, 0))
+    ccall(:clock_gettime, Cint, (Cint, Ptr{NTuple{2,Int}}), 3, spec) == 0 || error("clock_gettime failed")
+    spec[][1] + spec[][2] / 1e9
+end
+
 function measure(sampler, problem, q, config, seed)
     target = CountedTarget(problem, length(q), 0)
     transition, state = initialize(sampler, Xoshiro(seed), target, q, config["step_size"])
@@ -93,12 +101,14 @@ function measure(sampler, problem, q, config, seed)
     # Discard garbage from setup and from the previous arm before sharing the heap.
     GC.gc()
     target.gradients = 0
+    cpu = thread_cpu_seconds()
     timed = @timed batch(transition, warm.state, n)
+    cpu = thread_cpu_seconds() - cpu
     (; steps, divergences, state) = timed.value
     all(isfinite, chain_position(state)) || error("nonfinite final position")
     chain_position(state) != start_position || error("no movement in timed batch")
     target.gradients >= steps > 0 || error("invalid gradient count")
-    (; seed, seconds=timed.time, gc_seconds=timed.gctime, bytes=timed.bytes,
+    (; seed, seconds=timed.time, cpu_seconds=cpu, gc_seconds=timed.gctime, bytes=timed.bytes,
         allocations=Base.gc_alloc_count(timed.gcstats), gradients=target.gradients,
         steps, divergences, transitions=config["transitions"])
 end

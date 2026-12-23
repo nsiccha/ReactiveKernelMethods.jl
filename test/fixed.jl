@@ -16,7 +16,7 @@ end
         summary=:summary, verdict=:verdict, phases=CENTERING_PHASES, statuses=CENTERING_STATUSES,
         synchronize=Transition((:y, :x), sync, (:x,)), synchronize_when=:ready)
     states = [MethodState(graph; x=Float64(i), ready=true,
-        summary=[4., 1, 0, 0, 0, 1], verdict=[0., NaN, NaN, NaN]) for i in 1:2]
+        summary=[4., 1, 0, 0, 0, 1, 0, NaN, NaN], verdict=[0., NaN, NaN, NaN]) for i in 1:2]
     ReactiveKernelMethods._synchronize!(states, method)
     @test all(s -> isvalid(s, :y), states)
     @test read!.(states, :x) == [2., 3.]

@@ -1,0 +1,17 @@
+=== FILE julia.jl secs=28.3
+=== FILE resolve_method.jl secs=31.4
+=== FILE resolved_jax.jl secs=66.7
+=== FILE update_syntax.jl secs=152.2
+=== FILE kernel_methods.jl secs=11.5
+documented sampler programs match the compiler: Test Failed at test/sampler_programs.jl:12
+  Expression: isempty(stale)
+   Evaluated: isempty(["methods/nuts_advance.txt", "programs/nuts_advance.txt"])
+=== FILE sampler_programs.jl secs=100.1
+Test Summary:                                                              |  Pass  Fail  Broken  Total     Time
+the builders the repair touched                                            | 10653     1       9  10663  6m30.3s
+  julia.jl                                                                 |   557                  557    28.3s
+  resolve_method.jl                                                        |  9666             8   9674    31.4s
+  resolved_jax.jl                                                          |    42                   42  1m06.7s
+  update_syntax.jl                                                         |   314                  314  2m32.2s
+  kernel_methods.jl                                                        |    33                   33    11.5s
+  sampler_programs.jl                                                      |    41     1       1     43  1m40.1s

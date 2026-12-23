@@ -1,0 +1,11 @@
+host=ubuntu date=2026-12-23T08:23:38+00:00 kb_cpus=1 pin='taskset -c 4'
+CPU(s):                                  8
+Model name:                              AMD EPYC-Milan Processor
+load_start=6.77 8.20 7.34 5/822 574883
+profile exit=0 seconds=59 load=8.36 8.43 7.47
+startup_nuts exit=0 seconds=18 load=7.90 8.34 7.46
+startup_segment exit=0 seconds=43 load=10.79 8.98 7.71
+startup_dynamichmc exit=0 seconds=4 load=10.49 8.95 7.71
+startup_advancedhmc exit=0 seconds=3 load=10.29 8.93 7.71
+startup_nuts exit=0 seconds=19 load=9.81 8.91 7.73
+emit_jax exit=0 seconds=186 load=11.03 10.12 8.42

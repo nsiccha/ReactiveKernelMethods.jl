@@ -2,7 +2,8 @@
 
 All coordinates are in the exported model frame. A later epoch invalidates an
 earlier epoch for posterior use, but every recorded draw remains in its block.
-Density prefixes are produced by the emitted method, never re-summed here.
+A chain's score is summed up by the emitted method on the device, in blocks of
+its draws. The host keeps no sums of its own.
 """
 import numpy as np
 from rkm_state import value
@@ -10,18 +11,19 @@ from rkm_state import value
 
 def trace_block(method, states):
     """Copy one fit's bounded output (chains × coordinates × capacity)."""
-    fields = dict(draws="draws", log_density="log_densities", prefix="trace_prefix",
+    fields = dict(draws="draws", log_density="log_densities",
                   divergent="trace_divergent", count="trace_count", epoch="trace_epoch",
                   start="trace_start", transition_start="trace_transition_start",
                   phase_after_round="phase", verdict_before_judging="verdict")
     return {name: np.asarray(value(method, states, quantity)) for name, quantity in fields.items()}
 
 
-class PrefixIndex:
-    """A host-only index of device-produced prefixes, rebuilt from committed blocks.
+class TraceIndex:
+    """How many draws the committed blocks hold, per chain and epoch.
 
-    Lists grow with total draws on the host. Device state is independent of the
-    total target count. Each chain's epochs have separate prefix sequences.
+    Host only, and rebuilt from the committed blocks. A block must continue
+    its chain's epoch where the block before it ended: a gap or a repeat means
+    that a round's trace was lost or written twice.
     """
     def __init__(self, chains):
         self.chains = [dict() for _ in range(chains)]
@@ -36,25 +38,19 @@ class PrefixIndex:
             epoch, start = int(block["epoch"][chain]), int(block["start"][chain])
             if count < 0 or count > block["draws"].shape[-1] or start < 0 or epoch < 0:
                 raise ValueError("invalid trace offsets")
-            prefixes = epochs.setdefault(epoch, [block["prefix"].dtype.type(0)])
-            if start != len(prefixes) - 1:
+            recorded = epochs.get(epoch, 0)
+            if start != recorded:
                 raise ValueError("non-contiguous or duplicate committed trace")
-            prefixes.extend(block["prefix"][chain, :count])
+            epochs[epoch] = recorded + count
 
-    def endpoints(self, epochs, counts, dtype):
-        result = np.zeros((len(self.chains), 21), dtype=dtype)
-        for chain, (epoch, count) in enumerate(zip(epochs, counts)):
-            count = int(count)
-            if not count:
-                continue
-            prefixes = self.chains[chain].get(int(epoch))
-            if prefixes is None or len(prefixes) - 1 != count:
-                raise ValueError("trace does not match the carry's current epoch")
-            size = max(1, count // 20)
-            batches = min(20, count // size)
-            for b in range(batches + 1):
-                result[chain, b] = prefixes[b * size]
-        return result
+    def check(self, chain, epoch, count):
+        """Refuse a chain whose state holds `count` draws of `epoch` while its
+        committed blocks hold another number. A chain is scored from what its
+        state carries, so this is the last point before a verdict where a
+        lost or foreign round of its trace can be seen."""
+        count = int(count)
+        if count and self.chains[chain].get(int(epoch), 0) != count:
+            raise ValueError("trace does not match the carry's current epoch")
 
 
 def posterior_blocks(store, manifest, *, include_excluded=False):

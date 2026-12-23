@@ -1,0 +1,35 @@
+=== IMAGE INVALIDATION nuts_workload=false shapes=16 functions_dropped=6 own_calls=0 calls_through_other_packages=8
+=== SHAPE CategoricalArrays convert: recorded=0 not_reached=0 dropped=2 own_calls=0 calls_through_other_packages=2
+=== SHAPE CategoricalArrays similar: recorded=2 not_reached=0 dropped=2 own_calls=0 calls_through_other_packages=4
+=== SHAPE DataStructures zip: recorded=0 not_reached=0 dropped=0 own_calls=0 calls_through_other_packages=0
+=== SHAPE JSON foreach: recorded=0 not_reached=0 dropped=0 own_calls=0 calls_through_other_packages=0
+=== SHAPE JSON lastindex: recorded=0 not_reached=0 dropped=0 own_calls=0 calls_through_other_packages=0
+=== SHAPE LLVM convert(Ptr): recorded=0 not_reached=0 dropped=0 own_calls=0 calls_through_other_packages=0
+=== SHAPE LLVM convert(String): recorded=0 not_reached=0 dropped=0 own_calls=0 calls_through_other_packages=0
+=== SHAPE OrderedCollections merge: recorded=0 not_reached=0 dropped=0 own_calls=0 calls_through_other_packages=0
+=== SHAPE RuntimeGeneratedFunctions tag: recorded=0 not_reached=0 dropped=0 own_calls=0 calls_through_other_packages=0
+=== SHAPE SparseArrays _all: recorded=0 not_reached=0 dropped=0 own_calls=0 calls_through_other_packages=0
+=== SHAPE SparseArrays _any: recorded=0 not_reached=0 dropped=0 own_calls=0 calls_through_other_packages=0
+=== SHAPE SparseArrays eltype: recorded=0 not_reached=0 dropped=0 own_calls=0 calls_through_other_packages=0
+=== SHAPE SparseArrays resize!: recorded=0 not_reached=0 dropped=0 own_calls=0 calls_through_other_packages=0
+=== SHAPE SparseArrays vcat: recorded=0 not_reached=0 dropped=0 own_calls=0 calls_through_other_packages=0
+=== SHAPE StaticArrays convert(Array): recorded=2 not_reached=0 dropped=2 own_calls=0 calls_through_other_packages=2
+=== SHAPE control: recorded=1 not_reached=0 dropped=1 own_calls=1 calls_through_other_packages=0
+=== OWN control: _image_probe_control (none:20) makes the call, as Tuple{typeof(_image_probe_control), typeof(guard_predicate), Vector{Any}}
+=== THROUGH StaticArrays convert(Array): 2 through ReactiveKernels: KernelSpec (procedure_kernels.jl:147)
+=== THROUGH CategoricalArrays convert: 2 through ReactiveKernels: KernelSpec (procedure_kernels.jl:147)
+=== THROUGH CategoricalArrays similar: 2 through ReactiveKernels: KernelSpec (procedure_kernels.jl:147)
+=== THROUGH CategoricalArrays similar: 2 through ReactiveKernels: update_in_place (procedure_in_place.jl:257)
+=== MADE THE CALL StaticArrays convert(Array): ReactiveKernels: Procedure (procedure_form.jl:535)
+=== MADE THE CALL StaticArrays convert(Array): ReactiveKernels: _PRFactored (plate_reverse.jl:1441)
+=== MADE THE CALL StaticArrays convert(Array): ReactiveKernels: _PRTerm (plate_reverse.jl:1435)
+=== MADE THE CALL StaticArrays convert(Array): ReactiveKernels: _SweepLink (nonallocating.jl:4799)
+=== MADE THE CALL CategoricalArrays convert: ReactiveKernels: Procedure (procedure_form.jl:535)
+=== MADE THE CALL CategoricalArrays convert: ReactiveKernels: _PRFactored (plate_reverse.jl:1441)
+=== MADE THE CALL CategoricalArrays convert: ReactiveKernels: _PRTerm (plate_reverse.jl:1435)
+=== MADE THE CALL CategoricalArrays convert: ReactiveKernels: _SweepLink (nonallocating.jl:4799)
+=== MADE THE CALL DataStructures zip: ReactiveKernels: _pr_expression_cut (plate_reverse.jl:882)
+=== MADE THE CALL DataStructures zip: ReactiveKernels: _pr_fused_loop (plate_reverse.jl:3028)
+=== MADE THE CALL OrderedCollections merge: Treebars: _plain_for_expr (macro_loops.jl:134)
+Test Summary:                                                                | Pass  Total  Time
+other packages' methods drop no code of this package's making from the image |   35     35  5.2s

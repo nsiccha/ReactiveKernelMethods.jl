@@ -1,3 +1,17 @@
+# A method that another package defines for its own type drops, from the package
+# image, every function that made the same call on a value inference could not
+# type, and with it every function that calls it (`test/image_invalidation.jl`).
+# The session then compiles them again. Where this package made such a call it
+# now states the type it works on. A constructor cannot: its argument is whatever
+# the caller has, and `convert` is what other packages extend most.
+
+"""
+`x` as a struct field of type `T`, converted at run time and only when it has
+another type, so that the constructor depends on no method of `convert`.
+ReactiveKernels has the same helper.
+"""
+_field(::Type{T}, x) where {T} = x isa T ? x : Base.inferencebarrier(convert)(T, x)::T
+
 # The builder is ordinary Julia code that handles values and kernels of as many
 # types as the method has kernels. Compiled once per type, it took a hundred
 # times its own work in a fresh process (snag prepare-julia-re-708d9545), so a
@@ -53,7 +67,7 @@ struct JAXBinding
             throw(ArgumentError("invalid Python module name: $module_name"))
         occursin(identifier, function_name) ||
             throw(ArgumentError("invalid Python function name: $function_name"))
-        new(module_name, function_name)
+        new(_field(String, module_name), _field(String, function_name))
     end
 end
 
@@ -78,6 +92,16 @@ target_binding(k::BlackBoxKernel, ::Val{:native}) = k.native
 target_binding(k::BlackBoxKernel, ::Val{:jax}) = k.jax
 invoke_kernel(k::BlackBoxKernel, args...) = k.native.callable(args...)
 
+# Where a kernel keeps what is made from it once and then reused. Two tasks
+# that fill it at the same time each make a value, and either one is kept.
+# The slot is part of the kernel's identity: two kernels are the same (`===`)
+# only with the same slot. A copy of a kernel that differs in nothing the slot
+# depends on takes the slot of the original, so copies stay the same kernel.
+mutable struct _CalleeSlot
+    @atomic callee::Any
+    _CalleeSlot() = new(nothing)
+end
+
 """An RK specification prepared once for a method quantity."""
 struct PureKernel{S, P}
     spec::S
@@ -85,10 +109,18 @@ struct PureKernel{S, P}
     have::Tuple
     want
     types
-    # One constructor for every specification and prepared kernel.
+    # The kernel as a callee of ReactiveKernels' method form, made at its first
+    # use in a procedure and kept for every later one (`_kernel_callee`,
+    # resolved_procedure.jl). It depends on `spec`, `have` and `want` alone.
+    callee::_CalleeSlot
+    # One constructor for every specification and prepared kernel, and one
+    # that takes the slot of the kernel it copies.
     PureKernel(@nospecialize(spec), @nospecialize(prepared), @nospecialize(have::Tuple), @nospecialize(want),
             @nospecialize(types)) =
-        new{typeof(spec),typeof(prepared)}(spec, prepared, have, want, types)
+        new{typeof(spec),typeof(prepared)}(spec, prepared, have, want, types, _CalleeSlot())
+    PureKernel(@nospecialize(spec), @nospecialize(prepared), @nospecialize(have::Tuple), @nospecialize(want),
+            @nospecialize(types), callee::_CalleeSlot) =
+        new{typeof(spec),typeof(prepared)}(spec, prepared, have, want, types, callee)
 end
 PureKernel(@nospecialize(spec); have, want, types=nothing) = _pure_kernel(spec, Tuple(have), want, types)
 Base.@nospecializeinfer function _pure_kernel(@nospecialize(spec), @nospecialize(have::Tuple), @nospecialize(want), @nospecialize(types))

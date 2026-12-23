@@ -150,6 +150,69 @@ end
     @test calls[] == 0
 end
 
+# ReactiveKernels 0.2.242 wrote a called kernel's values into its caller
+# where the names were equal, if the call sat in a loop or a branch and the
+# called kernel declared a type. The one kernel built here calls every child
+# inside the program's loops and branches, and keeps the method's names. So a
+# child's untyped value could replace any value of the method that has its
+# name and that the call does not pass; in both cases below that value is an
+# entry port. The interpreter does not go through that source.
+@kernel port_moved(x::Vector{Float64}, h::Float64) = begin
+    w = x .+ h
+end
+@kernel port_total(z, w) = begin
+    result = sum(z) + w
+end
+@kernel port_refit(a::Vector{Float64}) = begin
+    values = 2 .* a
+    result = sum(values)
+end
+@kernel port_slot(values, j, scale, total) = begin
+    result = total + scale * values[j]
+end
+
+@testset "a child's value does not replace an entry port of the same name" begin
+    # The port `w` is a number, the child's `w` a vector.
+    @testset "a number beside a vector" begin
+        moved = PureKernel(port_moved; have=(:x,:h), want=:w)
+        graph = MethodGraph(Quantity[Quantity(n) for n in (:z,:h,:w,:count,:result)])
+        loop = RKM.ResolvedRepeat(:count,nothing,seq(call((:z,),moved,(:z,:h))),(:z,))
+        p = RKM.ResolvedMethod(graph,(:z,:h,:w,:count),(:result,),
+            seq(loop,call((:result,),pure(port_total,(:z,:w)),(:z,:w))))
+        proto = (; z=zeros(2),h=0.0,w=0.0,count=0,result=0.0)
+        args = ([1.5,3.0],1.0,150.0,2)
+        @test only(run_resolved(p,args...)) == 158.5
+        @test native_closed(p,proto,args...) == 158.5
+        compiled(p,proto) do f, _
+            out = Ref(-999.0)
+            @test ccall(f,Cint,(Ptr{Cdouble},Int64,Cdouble,Cdouble,Int64,Ref{Cdouble}),
+                args[1],2,args[2],args[3],args[4],out) == 0
+            @test out[] == 158.5
+        end
+    end
+
+    # The port and the child's value are both vectors, of other lengths, and the
+    # next pass reads the port again. With the port replaced the result is 36.
+    @testset "two vectors of other lengths" begin
+        refit = pure(port_refit,(:a,))
+        slot = pure(port_slot,(:values,:j,:scale,:total))
+        graph = MethodGraph(Quantity[Quantity(n) for n in (:values,:a,:total,:count,:j,:scale)])
+        body = seq(call((:scale,),refit,(:a,)),call((:total,),slot,(:values,:j,:scale,:total)))
+        loop = RKM.ResolvedRepeat(:count,:j,body,(:j,:scale,:total))
+        p = RKM.ResolvedMethod(graph,(:values,:a,:total,:count),(:total,),seq(loop))
+        proto = (; values=zeros(3),a=zeros(2),total=0.0,count=0,j=0,scale=0.0)
+        args = ([10.0,20.0,30.0],[1.0,2.0],0.0,2)
+        @test only(run_resolved(p,args...)) == 180.0
+        @test native_closed(p,proto,args...) == 180.0
+        compiled(p,proto) do f, _
+            out = Ref(-999.0)
+            @test ccall(f,Cint,(Ptr{Cdouble},Int64,Ptr{Cdouble},Int64,Cdouble,Int64,Ref{Cdouble}),
+                args[1],3,args[2],2,args[3],args[4],out) == 0
+            @test out[] == 180.0
+        end
+    end
+end
+
 module AuthoredPortableMethod
 using Test
 using ReactiveKernelMethods
@@ -226,6 +289,7 @@ end
 module PortableRecordStorage
 using Test
 using ReactiveKernelMethods
+import ReactiveKernels
 using ReactiveKernels: @kernel, prepare
 const RKM = ReactiveKernelMethods
 
@@ -300,6 +364,9 @@ int main(void) {
     @test bank == [1.0 2 3; 4 5 6]
     @test_throws ArgumentError f(bank, 2, 2.0)
     @test_throws BoundsError run_resolved(p, bank, 2, 2.0)
+    # A device runs one step per pass of a loop, so a row is read and written
+    # as one slice: the JAX module of this kernel has no loop.
+    @test !occursin("_loop", string(ReactiveKernels.jax_source(resolved_kernel(p, proto); want=:result)))
     source = cpp_source(p, proto; name=:storage)
     @test source == cpp_source(p, (; bank=ones(7, 4), level=3, scale=9.0, row=ones(4), total=1.0); name=:storage)
     cc, cxx = Sys.which("cc"), something(Sys.which("clang++-21"), Sys.which("c++"))
@@ -345,8 +412,9 @@ module InPlaceStorage
 using Test
 import ..compiled
 using ReactiveKernelMethods
-using ReactiveKernelMethods: PureKernel, MethodGraph, Quantity, resolved_kernel, run_resolved, cpp_source
-using ReactiveKernels: @kernel, prepare
+using ReactiveKernelMethods: PureKernel, MethodGraph, Quantity, resolved_kernel, resolved_procedure, run_resolved,
+    cpp_source
+using ReactiveKernels: @kernel, prepare, Procedures
 const RKM = ReactiveKernelMethods
 
 @kernel scaled(col, s) = begin
@@ -393,8 +461,26 @@ const PROTO = (; col=COL, n=2, i=1, buf=zeros(4, 2), other=zeros(4, 2), tmp=COL,
     flat=zeros(8), late=zeros(8), rec=(; buf=zeros(4, 2), total=0.0), k=1)
 program(outputs, body...) = RKM.ResolvedMethod(MethodGraph(Quantity[Quantity(n) for n in keys(PROTO)]),
     (:col, :n), outputs, block(body...))
-storage(p) = RKM._resolved_inplace(p, RKM._resolved_storage_graph(p), PROTO)
-copied(p) = sort!(reduce(vcat, (collect(v) for v in values(storage(p).copied)); init=Symbol[]))
+# What ReactiveKernels decides for the method's structured form, which the
+# kernel is built from: the arrays whose slice updates it writes in place, the
+# other values it copies so that no later read sees such a write, and the
+# arrays it leaves with a copy per write.
+function each_step!(steps, block)
+    for s in block
+        push!(steps, s)
+        foreach(inner -> each_step!(steps, inner), Procedures.blocks(s))
+    end
+    steps
+end
+function storage(p)
+    form = resolved_procedure(p, PROTO).procedure
+    steps = each_step!(Procedures.Step[], Procedures.update_in_place(form).body)
+    inplace = Set{Symbol}(s.array for s in steps if s isa Procedures.ReplaceSlice && s.in_place)
+    copied = sort!(unique!(Symbol[s.destination for s in steps if s isa Procedures.Copy && !(s.destination in inplace)]))
+    (; inplace, copied, kept=Symbol[first(c) for c in Procedures.slice_copies(form)])
+end
+decided(; inplace=(), copied=(), kept=()) =
+    (; inplace=Set{Symbol}(inplace), copied=collect(Symbol, copied), kept=collect(Symbol, kept))
 plain(x) = x isa NamedTuple ? map(plain, x) : x
 # The recipe's results, which must be the reference interpreter's, and what
 # filling `n` columns allocates at two sizes.
@@ -416,12 +502,12 @@ const SUM = call((:total,), TOTAL, (:buf,))
 @testset "an array read by other calls is still written in place" begin
     # Snag resolved-kernel-8d4361ba: a read after the loop made each write copy.
     after = program((:buf, :total), START, repeat_i(FILL...), SUM)
-    @test storage(after).inplace == Set([:buf]) && isempty(copied(after))
+    @test storage(after) == decided(inplace=(:buf,))
     @test linear(check(after))
     # Read between the writes: every pass must see the columns written so far.
     between = program((:buf, :total), START, SUM, repeat_i(SUM, call((:sum,), PLUS, (:total, :i)),
         call((:tmp,), SCALED, (:col, :sum)), write_column(:buf, :i, :tmp)))
-    @test storage(between).inplace == Set([:buf]) && isempty(copied(between))
+    @test storage(between) == decided(inplace=(:buf,))
     @test linear(check(between))
     # One call that gives several outputs starts the array.
     several = program((:buf, :k), call((:buf, :k), ZEROS_COUNT, (:col, :n)), repeat_i(FILL...))
@@ -433,34 +519,34 @@ end
     # `flat` is the array's own storage. Read after more writes, it keeps its value.
     kept = program((:buf, :flat), START, repeat_i(FILL...), call((:flat,), FLAT, (:buf,)),
         repeat_i(call((:tmp,), SCALED, (:col, :n)), write_column(:buf, :i, :tmp)))
-    @test storage(kept).inplace == Set([:buf]) && copied(kept) == [:flat]
+    @test storage(kept) == decided(inplace=(:buf,), copied=(:flat,))
     @test linear(check(kept))
     # Read only before the next write, it needs no copy.
     unread = program((:buf, :total), START, repeat_i(FILL...), call((:flat,), FLAT, (:buf,)),
         call((:total,), TOTAL, (:flat,)), write_column(:buf, :n, :col))
-    @test storage(unread).inplace == Set([:buf]) && isempty(copied(unread))
+    @test storage(unread) == decided(inplace=(:buf,))
     check(unread)
     # Held by a record, and by a value taken from one that shares it.
     held = program((:buf, :total), START, call((:total,), TOTAL, (:buf,)), repeat_i(FILL...),
         call((:rec,), RECORD, (:buf, :total)), write_column(:buf, :n, :col), call((:total,), RECORD_SUM, (:rec,)))
-    @test storage(held).inplace == Set([:buf]) && copied(held) == [:rec]
+    @test storage(held) == decided(inplace=(:buf,), copied=(:rec,))
     @test linear(check(held))
     chained = program((:buf, :late), START, repeat_i(FILL...), call((:flat,), FLAT, (:buf,)),
         call((:late,), FLAT, (:flat,)), write_column(:buf, :n, :col))
-    @test copied(chained) == [:flat]
+    @test storage(chained).copied == [:flat]
     check(chained)
     # Borrowed in one pass of a loop and read in the next, after the write.
     carried = program((:buf, :total), START, call((:flat,), FLAT, (:buf,)), call((:total,), TOTAL, (:buf,)),
         repeat_i(call((:sum,), TOTAL, (:flat,)), call((:total,), PLUS, (:total, :sum)),
             call((:flat,), FLAT, (:buf,)), FILL...))
-    @test storage(carried).inplace == Set([:buf]) && copied(carried) == [:flat]
+    @test storage(carried) == decided(inplace=(:buf,), copied=(:flat,))
     check(carried)
 end
 
 @testset "what one copy cannot separate keeps the copy per write" begin
     # Another name for the array, read after a write.
     renamed = program((:buf, :other), START, RKM.ResolvedPublish((:other,), (:buf,)), repeat_i(FILL...))
-    @test isempty(storage(renamed).inplace)
+    @test storage(renamed) == decided(kept=(:buf,))
     check(renamed)
     # Read before the next write, the second name changes nothing.
     passing = program((:buf, :total), START, repeat_i(FILL...), RKM.ResolvedPublish((:other,), (:buf,)),
@@ -471,7 +557,7 @@ end
     branched = program((:buf, :other), START, repeat_i(FILL...), call((:tmp,), SCALED, (:col, :n)),
         call((:other,), RKM._ReplaceSlice{2}(1), (:buf, :n, :col)), write_column(:other, :n, :tmp),
         write_column(:buf, :n, :tmp))
-    @test storage(branched).inplace == Set([:buf, :other]) && isempty(copied(branched))
+    @test storage(branched) == decided(inplace=(:buf, :other))
     check(branched)
 end
 
@@ -480,7 +566,7 @@ end
     n, d = 5, length(COL)
     kept = program((:flat,), START, repeat_i(FILL...), call((:flat,), FLAT, (:buf,)),
         write_column(:buf, :n, :col), call((:total,), TOTAL, (:buf,)))
-    @test copied(kept) == [:flat]
+    @test storage(kept).copied == [:flat]
     compiled(kept, PROTO) do f, _
         out, len = fill(-9.0, d * n), Ref{Int64}(-1)
         @test ccall(f, Cint, (Ptr{Cdouble}, Int64, Int64, Ptr{Cdouble}, Int64, Ref{Int64}),
@@ -490,7 +576,7 @@ end
     carried = program((:total,), START, call((:flat,), FLAT, (:buf,)), call((:total,), TOTAL, (:buf,)),
         repeat_i(FILL..., call((:sum,), TOTAL, (:flat,)), call((:total,), PLUS, (:total, :sum)),
             call((:flat,), FLAT, (:buf,))))
-    @test copied(carried) == [:flat]
+    @test storage(carried).copied == [:flat]
     compiled(carried, PROTO) do f, _
         out = Ref(-9.0)
         @test ccall(f, Cint, (Ptr{Cdouble}, Int64, Int64, Ref{Cdouble}), COL, d, n, out) == 0
@@ -534,7 +620,25 @@ int main(void) {
     @test closed(1.0, 3) == transition!(native) == (; accepted=true, tries=3, step=0.125)
     header = cpp_header(s; name=:names)
     @test occursin("bool rk_accepted;", header) && occursin("int64_t rk_tries;", header)
-    @test !occursin("halve_local", header) && !occursin("halve_local", cpp_source(s; name=:names))
+    # No field of either record is named by an internal slot of the resolved
+    # program. Before 9cb4167 the exported local `tries` was the field
+    # `rk__halve_local__3_tries_6`. The header holds the two records and the
+    # entry points' declarations and no function body, so it must not say the
+    # name at all. The source also holds the C++ function, whose locals keep
+    # the names the method's text gives them (`rk__v__halve_local__3_tries`).
+    # There the name is looked for only where a field stands: in a record's
+    # declaration, and behind `.` or `->`.
+    @test !occursin("halve_local", header)
+    source = cpp_source(s; name=:names)
+    declared(name) = Regex("typedef struct \\w+ \\{[^}]*\\brk_\\w*$(name)\\w*;[^}]*\\}")
+    accessed(name) = Regex("(?:\\.|->)rk_\\w*$(name)")
+    @test !occursin(declared("halve_local"), source) && !occursin(accessed("halve_local"), source)
+    # The two patterns find such a field where there is one: the same source
+    # with `rk_tries` named as it was before 9cb4167. If records are ever
+    # written another way, this fails, and the line above is not left passing
+    # unasked.
+    renamed = replace(source, "rk_tries" => "rk__halve_local__3_tries_6")
+    @test occursin(declared("halve_local"), renamed) && occursin(accessed("halve_local"), renamed)
     # Outputs are selected by the same public names; internal slots are not names.
     subset = cpp_header(s; outputs=(:tries, :step), name=:names)
     @test occursin("rk_tries;", subset) && !occursin("rk_accepted", subset)

@@ -1,0 +1,9 @@
+INVALID jax_nuts after loading JSON: 1327 method instances
+INVALID jax_nuts owner	ReactiveKernelMethods	24
+INVALID jax_nuts owner	ReactiveKernels	1211
+INVALID jax_nuts owner	other packages and Base	83
+INVALID jax_nuts owner	other packages and Base, for a type of ReactiveKernels	2
+INVALID jax_nuts owner	other packages and Base, for a type of this package	7
+INVALID jax_nuts by	JSON: Tuple{typeof(foreach), Any, Union{JSON.LazyArray{T}, JSON.LazyObject{T}, JSON.LazyValue{T}} where T}
+INVALID jax_nuts by	JSON: Tuple{typeof(lastindex), Union{JSON.LazyArray{T}, JSON.LazyObject{T}, JSON.LazyValue{T}} where T}
+TRACE jax_nuts seconds=17.371 result=39225 load=[12.08, 11.08, 9.88]

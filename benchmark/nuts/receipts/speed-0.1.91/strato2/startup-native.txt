@@ -1,0 +1,47 @@
+STAGE nuts load_standard_libraries 0.0158
+STAGE nuts load_package 1.7891
+STAGE nuts build_method 8.2566
+STAGE nuts resolve_method 3.7315
+STAGE nuts prepare_julia 1.6067
+STAGE nuts first_transition 2.2295
+STAGE nuts second_transition 0.0
+RESULT nuts leaves=15
+PROCESS nuts elapsed=17.92 user=17.21 sys=0.48 maxrss_kb=703372
+STAGE segment load_standard_libraries 0.0147
+STAGE segment load_package 1.6049
+STAGE segment build_method 12.1448
+STAGE segment resolve_method 5.1337
+STAGE segment prepare_julia 4.5733
+STAGE segment first_segment 3.1449
+STAGE segment second_segment 0.0
+RESULT segment prepared gradients=38
+STAGE segment segment_kernel 14.7755
+STAGE segment first_kernel_segment 1.8723
+STAGE segment second_kernel_segment 0.0
+RESULT segment kernel gradients=38
+PROCESS segment elapsed=43.56 user=39.43 sys=0.65 maxrss_kb=748672
+STAGE dynamichmc load_standard_libraries 0.0163
+STAGE dynamichmc load_package 0.6251
+STAGE dynamichmc build_method 0.4114
+STAGE dynamichmc first_transition 0.5884
+STAGE dynamichmc second_transition 0.0
+STAGE dynamichmc first_warmup_and_100_draws 1.7961
+STAGE dynamichmc second_warmup_and_100_draws 0.0104
+PROCESS dynamichmc elapsed=3.64 user=3.18 sys=0.21 maxrss_kb=420404
+STAGE advancedhmc load_standard_libraries 0.0179
+STAGE advancedhmc load_package 0.2874
+STAGE advancedhmc build_method 0.6521
+STAGE advancedhmc first_transition 0.4043
+STAGE advancedhmc second_transition 0.0001
+STAGE advancedhmc first_warmup_and_100_draws 1.8551
+STAGE advancedhmc second_warmup_and_100_draws 0.0245
+PROCESS advancedhmc elapsed=3.44 user=3.12 sys=0.22 maxrss_kb=355124
+STAGE nuts load_standard_libraries 0.0179
+STAGE nuts load_package 1.7011
+STAGE nuts build_method 8.3996
+STAGE nuts resolve_method 3.9957
+STAGE nuts prepare_julia 1.889
+STAGE nuts first_transition 2.6582
+STAGE nuts second_transition 0.0
+RESULT nuts leaves=15
+PROCESS nuts elapsed=18.97 user=17.71 sys=0.43 maxrss_kb=705504

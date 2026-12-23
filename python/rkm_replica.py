@@ -11,13 +11,13 @@ import numpy as np
 
 from rkm_bundle import WarmupHMCBundle
 from rkm_checks import unchecked
-from rkm_jax import STREAM_MOMENTS, load_module
+from rkm_jax import load_module
 from rkm_lanes import (Commits, LaneExecutables, settle_quorums, _WAITING, _reference, _round_blocks,
                        _verdict_report)
 from rkm_nuts_random import momentum_and_tree
 from rkm_replica_memory import TUNING_FIELDS, replica_lane_plan
 from rkm_storage import carry_arrays, carry_from_arrays, file_digest
-from rkm_trace import PrefixIndex
+from rkm_trace import TraceIndex
 
 
 class ReplicaExchangeBundle(WarmupHMCBundle):
@@ -114,11 +114,11 @@ def _sample_segments(bundle):
     lanes, compiled = bundle.checks.lanes, bundle.checks.compiled
     edge_offsets = 2 * jnp.arange(levels // 2)
 
-    def segment(data, q, control, metric, epsilon, key, labels, moments, density_sum, start, width):
+    def segment(data, q, control, metric, epsilon, key, labels, blocks, start, width):
         pair = bundle.pair.bind(to_model=bundle.to_model, from_model=bundle.from_model,
             likelihood=lambda x: bundle.model.log_likelihood(x, **data)).transition
         def step(carry, index):
-            q, labels, moments, density_sum = carry
+            q, labels = carry
             local_key, pair_key = jax.random.split(jax.random.fold_in(key, index))
             q, divergent = lanes(lambda x, c, m, e, b, k: _local(bundle, data, x, c, m, e, b, k))(
                 q, control, metric, epsilon, betas, jax.random.split(local_key, levels))
@@ -141,15 +141,24 @@ def _sample_segments(bundle):
             accepts = jnp.zeros_like(attempts).at[left].set(accepted, mode="drop")
             cold, _ = bundle.to_model(q[-1], control[-1])
             density = bundle.model.log_density(cold, **data)
-            # Keep the same online moments and batch-means input as ordinary cold chains.
-            empty = jnp.zeros(1, dtype=q.dtype)
-            _, prefix, _, _, _, _, moments, density_sum = bundle.kernels.record_counts(
-                empty, empty, jnp.zeros(1, bool), 0, index, bundle.draws, 0, moments, density_sum,
-                cold, density, jnp.zeros((), q.dtype), divergent[-1])
-            return (q, labels, moments, density_sum), (cold, density, prefix[0], divergent,
-                attempts, accepts, labels[0], labels[-1])
-        return jax.lax.scan(step, (q, labels, moments, density_sum), start + jnp.arange(width))
-    return compiled(lanes(segment, in_axes=(0, 0, 0, 0, 0, 0, 0, 0, 0, None, None)), static_argnums=10)
+            return (q, labels), (cold, density, divergent, attempts, accepts, labels[0], labels[-1])
+        (q, labels), events = jax.lax.scan(step, (q, labels), start + jnp.arange(width))
+        # The segment's cold draws join the ladder's blocks, as a round's draws
+        # join an ordinary chain's: the same emitted kernel sums them up.
+        blocks = bundle.kernels.blocks(*blocks, events[0].T, events[1], width, start, bundle.draws, True)
+        return (q, labels, blocks), events
+    return compiled(lanes(segment, in_axes=(0, 0, 0, 0, 0, 0, 0, 0, None, None)), static_argnums=9)
+
+
+# A cold chain's blocks, in the order of the emitted kernels' arguments
+# (`_stream_blocks` and `_stream_mass` in src/streaming.jl).
+_BLOCKS = ("block_means", "block_squares", "block_range", "density_means", "density_squares", "density_max")
+
+
+def _empty_blocks(bundle, size, dimension, dtype):
+    count = bundle.kernels.SCORE["blocks"]
+    shapes = ((dimension, count), (dimension, count), (dimension, 2), (count,), (count,), ())
+    return {name: jnp.zeros((size, *shape), dtype) for name, shape in zip(_BLOCKS, shapes)}
 
 
 @jax.jit
@@ -311,7 +320,7 @@ def _record_visits(stages, trips, hot_labels, cold_labels):
 
 
 _COUNTERS = ("sparse_rounds", "ladder", "temperature", "need")
-_CHUNK = ("q", "labels", "moments", "density_sum", "attempts", "accepts", "divergences", "trips", "stages")
+_CHUNK = ("q", "labels", *_BLOCKS, "attempts", "accepts", "divergences", "trips", "stages")
 
 
 def run_replica_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, store,
@@ -329,11 +338,14 @@ def run_replica_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_
     if lanes < levels:
         raise ValueError(f"replica exchange requires at least {levels} physical lanes for one ladder")
     ids = [j.fit_id for j in jobs]
-    indices = [PrefixIndex(chains) for _ in ids]
+    indices = [TraceIndex(chains) for _ in ids]
     reports = {i: [dict(chain=c + 1, started=False, status="not_started") for c in range(chains)] for i in ids}
     traces = {i: [] for i in ids}
     summaries = np.tile(np.asarray(_WAITING, bundle.dtype), (len(ids), chains, 1))
     verdicts = np.tile(np.asarray([0, np.nan, np.nan, np.nan], bundle.dtype), (len(ids), chains, 1))
+    # A ladder that failed its tuning: exhausted, without draws, a score or a window end.
+    failed = np.asarray(_WAITING, bundle.dtype)
+    failed[:2] = (5, 0)
     settled = np.zeros(len(ids), bool)
     timing = dict(warmup=0., sampling=0., checkpoint=0.)
     if not ids:
@@ -352,8 +364,13 @@ def run_replica_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_
         if plan["physical_lanes"] < capacity:
             raise MemoryError(f"this device fits {plan['physical_lanes']} physical replica lanes; the batch "
                               f"started on {capacity}: resume it on a device with as much memory")
-    stats = bundle.checks.compiled(lambda m, total, n, p, eps, div: bundle.kernels.summary(
-        4, eps, div, n, bundle.kernels.mass(m, total, n, n, p, n)))
+    # A finished cold chain's summary row. Its score is the emitted kernel's, with
+    # the constants the kernels were written with. A ladder has no warm-up windows.
+    score = bundle.kernels.SCORE
+    stats = bundle.checks.compiled(lambda blocks, n, eps, div: bundle.kernels.summary(
+        4, eps, div, n, bundle.kernels.mass(*blocks, n, n, score["min_blocks"],
+            jnp.asarray(score["block_ratio"], bundle.dtype), jnp.asarray(score["growth_cap"], bundle.dtype)),
+        jnp.asarray(np.nan, bundle.dtype), jnp.asarray(np.nan, bundle.dtype)))
     calibration = _Calibration(len(ids), min(capacity, len(ids) * chains * levels))
     # The admission group being sampled: its ladders, their tuning, the first
     # row of the chunk on the lanes and that chunk's state between segments.
@@ -416,7 +433,7 @@ def run_replica_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_
                             tuning={k[len("tuning_"):]: v for k, v in host.items() if k.startswith("tuning_")})
             if record["start"] is not None:
                 chunk = {k: host[f"chunk_{k}"] for k in _CHUNK}
-                for k in ("q", "labels", "moments", "density_sum"):
+                for k in ("q", "labels", *_BLOCKS):
                     chunk[k] = jnp.asarray(chunk[k])
                 sampling["chunk"] = dict(chunk, start=record["start"])
         count_rounds = int(saved["rounds"])
@@ -448,7 +465,7 @@ def run_replica_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_
             reports[ids[f]][c].update(started=True, phase="complete" if good[row] else "failed",
                 step_size=report["step_size"][-1], retained_draws=0, restarts=0, warmup=report)
             if not good[row]:
-                summaries[f, c] = [5, 0, 0, np.nan, np.nan, 0]
+                summaries[f, c] = failed
         good_rows = np.flatnonzero(good)
         if not len(good_rows):
             return None
@@ -458,7 +475,7 @@ def run_replica_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_
         stages = np.zeros_like(divergences)
         stages[:, -1] = 1
         return dict(start=0, q=jnp.asarray(q), labels=jnp.tile(jnp.arange(levels), (size, 1)),
-                    moments=jnp.zeros((size, q.shape[-1], STREAM_MOMENTS), q.dtype), density_sum=jnp.zeros(size, q.dtype),
+                    **_empty_blocks(bundle, size, q.shape[-1], q.dtype),
                     attempts=np.zeros((size, levels - 1), int), accepts=np.zeros((size, levels - 1), int),
                     divergences=divergences, trips=np.zeros_like(divergences), stages=stages)
 
@@ -477,10 +494,11 @@ def run_replica_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_
             start = chunk["start"]
             length = min(segment_draws, bundle.draws - start)
             t0 = time.perf_counter()
-            (chunk["q"], chunk["labels"], chunk["moments"], chunk["density_sum"]), events = sample(
+            (chunk["q"], chunk["labels"], blocks), events = sample(
                 active_data, chunk["q"], control, metric, epsilon, sampling_keys, chunk["labels"],
-                chunk["moments"], chunk["density_sum"], start, length)
-            draws, density, prefix, div, tried, accepted, hot, cold = jax.device_get(events)
+                tuple(chunk[name] for name in _BLOCKS), start, length)
+            chunk.update(zip(_BLOCKS, blocks))
+            draws, density, div, tried, accepted, hot, cold = jax.device_get(events)
             del events
             chunk["attempts"] += tried.sum(axis=1)
             chunk["accepts"] += accepted.sum(axis=1)
@@ -493,8 +511,7 @@ def run_replica_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_
             fields = dict(trace_count=np.full(size, length), trace_epoch=np.zeros(size, int),
                 trace_start=np.full(size, start), trace_transition_start=np.full(size, start),
                 phase=np.full(size, phase))
-            big = dict(draws=draws.swapaxes(1, 2), log_densities=density, trace_prefix=prefix,
-                       trace_divergent=div[:, :, -1])
+            big = dict(draws=draws.swapaxes(1, 2), log_densities=density, trace_divergent=div[:, :, -1])
             fits, chains_in_fit = np.asarray(active).T
             blocks = _round_blocks(ids, indices, fits, chains_in_fit, range(size), fields, big, verdicts)
             for i, ref in store.write_round(blocks).items():
@@ -507,11 +524,10 @@ def run_replica_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_
             commit()
         attempts, accepts, divergences, trips = (chunk[k] for k in ("attempts", "accepts", "divergences", "trips"))
         for k, (f, c) in enumerate(active):
-            counts = np.zeros(chains, int)
-            counts[c] = bundle.draws
-            ends = indices[f].endpoints(np.zeros(chains, int), counts, bundle.dtype)[c]
-            summaries[f, c] = np.asarray(stats(chunk["moments"][k], chunk["density_sum"][k], bundle.draws,
-                ends, epsilon[k, -1], divergences[k, -1]))
+            # The cold chain's committed trace must hold the draws its blocks summed.
+            indices[f].check(c, 0, bundle.draws)
+            summaries[f, c] = np.asarray(stats(tuple(chunk[name][k] for name in _BLOCKS), bundle.draws,
+                epsilon[k, -1], divergences[k, -1]))
             reports[ids[f]][c].update(retained_draws=bundle.draws,
                 sampling_divergences=int(divergences[k, -1]), replica_exchange=dict(
                     pair_attempts=attempts[k].tolist(), pair_accepts=accepts[k].tolist(),

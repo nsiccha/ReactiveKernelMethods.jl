@@ -1,0 +1,28 @@
+  Activating new project at `<tmp>/jl_gSFsFG`
+     Cloning git-repo `https://github.com/nsiccha/LogExpFunctions.jl.git`
+     Cloning git-repo `https://github.com/nsiccha/MutatingFunctions.jl.git`
+     Cloning git-repo `https://github.com/nsiccha/ReactiveKernels.jl.git`
+     Cloning git-repo `https://github.com/nsiccha/SpecialFunctions.jl.git`
+    Updating git-repo `https://github.com/nsiccha/SpecialFunctions.jl.git`
+     Cloning git-repo `https://github.com/nsiccha/Treebars.jl.git`
+     Cloning git-repo `https://github.com/nsiccha/OutputSignatures.jl.git`
+   Resolving package versions...
+    Updating `<tmp>/jl_gSFsFG/Project.toml`
+    Updating `<tmp>/jl_gSFsFG/Manifest.toml`
+        Info Packages marked with ⌅ have new versions available but compatibility constraints restrict them from upgrading. To see why use `status --outdated -m`
+     Cloning git-repo `https://github.com/nsiccha/ReactiveKernelMethods.jl.git`
+    Updating git-repo `https://github.com/nsiccha/ReactiveKernelMethods.jl.git`
+   Resolving package versions...
+    Updating `<tmp>/jl_gSFsFG/Project.toml`
+    Updating `<tmp>/jl_gSFsFG/Manifest.toml`
+ERROR: KeyError: key "version" not found
+Stacktrace:
+RESOLVED ReactiveKernels 0.2.261 https://github.com/nsiccha/ReactiveKernels.jl.git 0a1006016f2abb69f414a25516843863b4431fcc tree=67325a1a3546f261bac76cc0a538afe4234d0a8a
+RESOLVED SpecialFunctions 2.9.2 https://github.com/nsiccha/SpecialFunctions.jl.git dogfood tree=90bb62dff273f8acc198abc77b510d4f885506e2
+RESOLVED MutatingFunctions 0.1.12 https://github.com/nsiccha/MutatingFunctions.jl.git 79aec33abe42ad51ec462378f7598715543100e5 tree=324177f18bba9fe0cafd642d75be48220c61683b
+RESOLVED OutputSignatures 0.2.0 https://github.com/nsiccha/OutputSignatures.jl.git 3c8788e3aaed0a7b2ad2c73181e5af6bbb4e0b3b tree=fe7055ba58d8ad1a86dfc826924dbac81e121c12
+RESOLVED LogExpFunctions 1.0.6 https://github.com/nsiccha/LogExpFunctions.jl.git e6105c2f6238776e6e78883deea2820479eb267b tree=cb430e6de5d69f7fd33a309dfc0375f2ce18ba08
+RESOLVED Treebars 0.1.14 https://github.com/nsiccha/Treebars.jl.git 36a242687ea8c7634c3d89431e7c5b2aba017191 tree=dc8fcb3ec130b6d90c196e4ec12bc6150f30af07
+RESOLVED ReactiveKernelMethods 0.1.92 https://github.com/nsiccha/ReactiveKernelMethods.jl.git master tree=3eac19e9ba2b54e030c8fcb8aacda45465e74e2e
+INSTALLED ReactiveKernelMethods 0.1.92 has_git=false
+INSTALLED ReactiveKernelMethods 0.1.0 has_git=false

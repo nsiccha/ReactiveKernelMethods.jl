@@ -1,0 +1,32 @@
+host=ubuntu date=2026-12-23T12:10:29+00:00 kb_cpus=1 pin='taskset -c 5' commit=9b5b0bcd94f2a350c2582b94b746bb683cb8fb03 checkout_has_git=yes
+CPU(s):                                  8
+Model name:                              AMD EPYC-Milan Processor
+load_start=10.51 9.45 8.47 13/857 4184544
+off_build exit=0 wall=121.5 cpu=102.7 maxrss_mib=1756 load=11.10 10.09 8.83
+off_image bytes=65095976 file=yf98d_tjLWQ_44f30e252359a719.so
+on_build exit=0 wall=499.1 cpu=444.1 maxrss_mib=4297 load=10.53 10.64 9.57
+on_image bytes=202453680 file=yf98d_huywp_48d74f286892afe9.so
+off_again exit=0 wall=2.6 cpu=2.3 maxrss_mib=497 load=10.40 10.61 9.57
+on_again exit=0 wall=4.2 cpu=3.3 maxrss_mib=612 load=10.29 10.58 9.57
+IMAGE workload=false preference=unset checkout=true nuts_variates=nothing advance_examples=0 file=yf98d_tjLWQ_44f30e252359a719.ji
+GLOBALS 
+IMAGE workload=true preference=true checkout=true nuts_variates=nothing advance_examples=0 file=yf98d_huywp_48d74f286892afe9.ji
+GLOBALS 
+IMAGE workload=false preference=unset checkout=true nuts_variates=nothing advance_examples=0 file=yf98d_tjLWQ_44f30e252359a719.ji
+GLOBALS 
+IMAGE workload=true preference=true checkout=true nuts_variates=nothing advance_examples=0 file=yf98d_huywp_48d74f286892afe9.ji
+GLOBALS 
+load_after_loading=10.55 10.62 9.60
+invalidation_off exit=1 wall=8.5 cpu=7.8 maxrss_mib=665 load=10.31 10.57 9.59
+invalidation_on exit=1 wall=11.4 cpu=10.1 maxrss_mib=786 load=9.95 10.48 9.57
+on_nuts exit=0 wall=6.3 cpu=6.0 maxrss_mib=750 load=9.63 10.41 9.55
+on_segment exit=0 wall=19.9 cpu=18.7 maxrss_mib=832 load=9.37 10.28 9.53
+on_emit exit=0 wall=16.0 cpu=14.7 maxrss_mib=787 load=9.49 10.25 9.54
+texts=same_as_before
+builders exit=0 wall=15.6 cpu=13.7 maxrss_mib=747 load=10.73 10.47 9.62
+sampler_programs exit=0 wall=106.9 cpu=95.8 maxrss_mib=1367 load=10.77 10.48 9.71
+on_emit_json_first exit=0 wall=55.3 cpu=53.2 maxrss_mib=898 load=9.83 10.35 9.71
+on_trace_jax_nuts_json exit=0 wall=25.6 cpu=24.3 maxrss_mib=842 load=9.96 10.36 9.74
+consumer_check exit=1 wall=54.0 cpu=48.6 maxrss_mib=823 load=10.28 10.44 9.80
+readme_route exit=1
+load_end=13.01 11.63 10.34 12/870 308058

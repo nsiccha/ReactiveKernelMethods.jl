@@ -53,7 +53,9 @@ def main(directory, replicas=64, rounds=10):
     states = [method.initialize(**{n: value(v) for n, v in chain.items()}) for chain in case["initial"]]
     batch = jax.tree.map(lambda *xs: jnp.concatenate([jnp.stack(xs)] * replicas), *states)
     lanes = len(states) * replicas
-    thresholds = jnp.asarray([10.0, 0.1, 25.0])
+    # In `CHAIN_VERDICT_DEFAULTS`' order. A round reads none of them, so an
+    # earlier tree, whose verdict took only the first three, is timed alike.
+    thresholds = jnp.asarray([10.0, 0.1, 25.0, 4.0, 10.0, 1.0])
     step = jax.jit(method.round_quorum)
     carry = jax.jit(method.begin_quorum, static_argnums=1)(batch, lanes - 1, thresholds)
     start = time.perf_counter()
