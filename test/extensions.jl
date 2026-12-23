@@ -700,6 +700,83 @@ end
         refused)
 end
 
+# ---- The names that the lowering of an equation makes -----------------------
+#
+# An equation of a state that takes two results of one call, or that reads an
+# entry inside a larger expression, becomes several: the joint result, the
+# entry and its index get names that the lowering makes (`_kernel_scratch!`).
+# The text of an extension is asked about every name it reads, and these are
+# no names of its text.
+
+# A method of two texts: a state with one point, and what listens there.
+@kernel paces(k) = begin
+    pace!() = begin
+        at = k + 1
+        after_pace!(; at)
+    end
+end
+# The equations of `given_draws` (test/update_syntax.jl) in an observer: an
+# entry at a computed index, and two entries inside a larger expression.
+# `draws` is a record of arrays that the method's caller gives.
+@kernel weighs(draws, k) = begin
+    before = draws[k - 1].weight
+    joined = 2 .* draws[k].position .+ before * draws[k + 1].weight
+    after_pace!(; at) = begin
+        noted = joined ./ at
+    end
+end
+# Two results of one call, in an observer and in a state alone. An extension
+# calls no function of `bindings`, so the call is of a function of Julia.
+@kernel splits(k) = begin
+    half, rest = divrem(k, 2)
+    after_pace!(; at) = begin
+        folded = 100 * half + 10 * rest + at
+    end
+end
+@kernel splits_alone(k) = begin
+    half, rest = divrem(k, 2)
+    go!() = begin
+        folded = 100 * half + 10 * rest
+    end
+end
+
+@testset "a name that the lowering of an equation made is not asked of an extension" begin
+    stems(ctx) = Set(String(first(split(String(n), '#'; keepempty=false))) for n in ctx.build.scratch)
+    pieces = R._KernelPieces((paces,); points=(:after_pace!,))
+    built(inputs, observer, outputs) = begin
+        ctx = R.MethodSource(; inputs)
+        method = R.kernel_method(ctx, merge(pieces, observer), :pace!)
+        (; ctx, out=R.run!(R._sampler_transition(method, R.method_prototypes(ctx), keys(inputs), outputs)))
+    end
+
+    # The rule itself, in a scope that reads for an extension: a name that the
+    # build keeps is passed, and any other name that begins with `#` is refused.
+    ctx = R.MethodSource(; inputs=(; k=2))
+    scope = R._KernelScope(ctx, (;), (;), (;), (;), Dict{Symbol,Any}())
+    reading = R._kernel_reading(scope, R._KernelReader(weighs, Dict{Symbol,Symbol}(), nothing, ()))
+    kept, other = Symbol("##joint#0"), Symbol("##joint#1")
+    R._kernel_scratch!(scope, (kept,))
+    @test R._kernel_ref(reading, kept) === kept
+    @test_throws "names `$other`, which it does not take: a name that begins with `#` is a scratch value of the method" R._kernel_ref(reading, other)
+
+    # An entry and its index. 2 [2, 20] + 1 * 3 = [7, 43], over `at` = 3.
+    draws = (; position=[1.0 10.0; 2.0 20.0; 3.0 30.0], weight=[1.0, 2.0, 3.0])
+    entries = built((; draws, k=2), weighs, (:at, :noted))
+    @test stems(entries.ctx) == Set(["entry", "index"])
+    @test entries.out.at == 3
+    @test entries.out.noted ≈ [7.0, 43.0] ./ 3
+
+    # A joint result. First in a state alone, which no reader checks: if this
+    # line fails, an equation does not take two results of a function of Julia
+    # at all, and the case below says nothing about an extension.
+    alone = compile_state_transition(splits_alone, :go!, (; k=5); outputs=(:folded,))
+    @test only(values(run!(alone))) == 210
+    joint = built((; k=5), splits, (:at, :folded))
+    @test stems(joint.ctx) == Set(["joint"])
+    @test joint.out.at == 6
+    @test joint.out.folded == 216
+end
+
 # ---- What an extension reads: its arguments, its own fields, its header -----
 
 # Reads a field of the method by its name.

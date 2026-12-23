@@ -142,8 +142,10 @@ mutable struct _BuildFacts
     rebound::Set{Symbol}             # the quantities of names that held `nothing` and then took a value
     renamed::Any                     # a quantity => the one that stands for it after copies were merged
     assigned::Set{Symbol}            # the names that the texts of the method's states assign (`_kernel_is_function`)
+    scratch::Set{Symbol}             # the names that the lowering of an equation gave quantities of its own (`_kernel_scratch!`)
 end
-_BuildFacts() = _BuildFacts(_BuildFrame(), Dict{Any,Symbol}(), Any[], Any[], 0, Set{Symbol}(), identity, Set{Symbol}())
+_BuildFacts() = _BuildFacts(_BuildFrame(), Dict{Any,Symbol}(), Any[], Any[], 0, Set{Symbol}(), identity, Set{Symbol}(),
+    Set{Symbol}())
 
 # The arguments are a dictionary, since each call and each lifted operand adds
 # names: a `NamedTuple` of them would be a new type, and new code, every time.
@@ -180,7 +182,8 @@ _kernel_subscope(s, args::Dict{Symbol,Any}) =
     _KernelScope(s.source, s.bindings, s.constants, s.groups, s.methods, args, s.records, s.members, s.prologue, s.active, s.reader)
 function _kernel_ref(s, n::Symbol)
     haskey(s.arguments, n) && return s.arguments[n]
-    isnothing(s.reader) || _kernel_reads(s, n)
+    # A name that the lowering of an equation made (`_kernel_scratch!`) is no name of the text, so the reader is not asked.
+    isnothing(s.reader) || _kernel_is_scratch(s, n) || _kernel_reads(s, n)
     haskey(s.records, n) && return s.records[n]
     haskey(s.members, n) && return s.members[n].record
     _record_get(s.groups, n, n === :__self__ ? :self : n)
@@ -1005,6 +1008,19 @@ Base.@nospecializeinfer function _kernel_map(s, @nospecialize(dest), name::Symbo
     _source_recipe(ctx,false,dest,MappedKernel(kernel; mapped),args)
 end
 
+# The lowering of an equation of a state gives some quantities of its own a
+# scratch name: the joint result of `(a, b) = f(x)`, and an entry and its index
+# that are read inside a larger expression (`_kr_name_entries!`). They are
+# quantities of the state like those that its text names, and a record can
+# stand under such a name, so they are arguments of no scope, unlike the names
+# of a block (`_kernel_temps`). The build keeps the names: a scope that asks of
+# every name a text reads whose it is can tell them from the names of another text.
+Base.@nospecializeinfer function _kernel_scratch!(s,@nospecialize(names::Tuple))
+    union!(s.source.build.scratch,_julia_names(names))
+    nothing
+end
+_kernel_is_scratch(s,name::Symbol) = name in s.source.build.scratch
+
 Base.@nospecializeinfer function _kernel_temps(@nospecialize(f),s,@nospecialize(names::Tuple),@nospecialize(callees::Tuple))
     prefix = Symbol("#call_",length(s.source.index)+1,"_")
     slots = Symbol[Symbol(prefix,i) for i in 1:nfields(names)]
@@ -1099,6 +1115,7 @@ function _kr_assign(lhs, rhs, env, line, caller, derived)
             return quote
                 $(_kr_call(:_layout_rule!,_src_ref(:_layout_tuple),ctx,
                     QuoteNode((t,)),_src_name(l)))
+                $(_kr_call(:_kernel_scratch!,env,QuoteNode((t,))))
                 $equations
             end
         end
@@ -1111,7 +1128,10 @@ function _kr_assign(lhs, rhs, env, line, caller, derived)
     else
         lifted = _kr_temp_block(eqs,callees,lhs,result,env,line,caller,derived)
         # A call inside the expression can also be given a bound function, as in `2 * g(x, f)`.
-        given = derived ? Symbol[] : Symbol[a for (_,call) in eqs for a in call.args[2:end] if a isa Symbol]
+        # The names that the lift gave the inner calls are no names of the text:
+        # they are arguments of the block's scope (`_kernel_temps`), and of none before it.
+        made = first.(eqs)
+        given = derived ? Symbol[] : Symbol[a for (_,call) in eqs for a in call.args[2:end] if a isa Symbol && a ∉ made]
         test = _kr_call(:_kernel_uses_binding,env,QuoteNode(Tuple(unique(callees))),QuoteNode(Tuple(unique(given))))
         :($test ? $lifted : $fallback)
     end
@@ -1528,7 +1548,15 @@ function _kr_block(x, env, line, caller, derived)
             if derived
                 eqs = Any[]
                 rhs = _kr_name_entries!(eqs, x.args[2]; whole=true)
-                isempty(eqs) || return _kr_block(Expr(:block, eqs..., Expr(x.head, x.args[1], rhs)), env, line, caller, true)
+                if !isempty(eqs)
+                    # One by one: a comprehension over `eqs` is a call on values of unknown type.
+                    made = Symbol[]
+                    for eq in eqs
+                        push!(made, first((eq::Expr).args)::Symbol)
+                    end
+                    return Expr(:block, _kr_call(:_kernel_scratch!, env, QuoteNode(Tuple(made))),
+                        _kr_block(Expr(:block, eqs..., Expr(x.head, x.args[1], rhs)), env, line, caller, true))
+                end
             end
             function plain()
                 whole = _kr_names_assignment(x.args...,env,line,caller,derived)
