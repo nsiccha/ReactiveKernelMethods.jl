@@ -524,6 +524,8 @@ def run_replica_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_
             commit()
         attempts, accepts, divergences, trips = (chunk[k] for k in ("attempts", "accepts", "divergences", "trips"))
         for k, (f, c) in enumerate(active):
+            # The cold chain's committed trace must hold the draws its blocks summed.
+            indices[f].check(c, 0, bundle.draws)
             summaries[f, c] = np.asarray(stats(tuple(chunk[name][k] for name in _BLOCKS), bundle.draws,
                 epsilon[k, -1], divergences[k, -1]))
             reports[ids[f]][c].update(retained_draws=bundle.draws,

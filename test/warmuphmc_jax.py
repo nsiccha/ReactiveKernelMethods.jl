@@ -23,7 +23,7 @@ jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp
 import numpy as np
 
-from rkm_state import quorum_thresholds
+from rkm_state import quorum_thresholds, value as value_of
 from rkm_trace import TraceIndex, trace_block
 
 DTYPES = {"Float64": jnp.float64, "Float32": jnp.float32, "Int64": jnp.int64, "Bool": jnp.bool_,
@@ -83,6 +83,9 @@ def main(directory):
         block = trace_block(module, host)
         if np.any(block["count"]):
             index.append(block)
+        epochs, counts = (np.asarray(value_of(module, host, name)) for name in ("restarts", "draw_index"))
+        for chain in range(case["chains"]):
+            index.check(chain, epochs[chain], counts[chain])
         carry = judge(carry)
         rounds += 1
     if rounds != case["rounds"]:

@@ -362,7 +362,8 @@ def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, s
     timing["compile"] += time.perf_counter() - t0
     if saved is None:
         commit(states, force=True)
-    small = ("trace_count", "trace_epoch", "trace_start", "trace_transition_start", "phase", "verdict")
+    small = ("trace_count", "trace_epoch", "trace_start", "trace_transition_start", "phase",
+             "draw_index", "restarts", "verdict")
     # The status of a chain the quorum left out while it ran (`_admit` in src/quorum.jl).
     stopped = bundle.module.STATUSES.index("stuck_stepsize")
     if executables.sync_flag is not None:
@@ -408,6 +409,10 @@ def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, s
             for fit_id, reference in store.write_round(blocks).items():
                 traces[fit_id].append(reference)
             timing["checkpoint"] += time.perf_counter() - t0
+        # A chain is judged on what its state carries. Its committed trace must
+        # hold the same draws of its current epoch.
+        for l in np.flatnonzero(busy):
+            indices[lane_fit[l]].check(lane_chain[l], fields["restarts"][l], fields["draw_index"][l])
         # Every busy lane's summary row, from the blocks its chain carries, then every fit's quorum.
         t0 = time.perf_counter()
         rows = np.asarray(jax.device_get(executables.judge(states)))

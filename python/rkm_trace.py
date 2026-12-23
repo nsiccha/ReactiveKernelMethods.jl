@@ -43,6 +43,15 @@ class TraceIndex:
                 raise ValueError("non-contiguous or duplicate committed trace")
             epochs[epoch] = recorded + count
 
+    def check(self, chain, epoch, count):
+        """Refuse a chain whose state holds `count` draws of `epoch` while its
+        committed blocks hold another number. A chain is scored from what its
+        state carries, so this is the last point before a verdict where a
+        lost or foreign round of its trace can be seen."""
+        count = int(count)
+        if count and self.chains[chain].get(int(epoch), 0) != count:
+            raise ValueError("trace does not match the carry's current epoch")
+
 
 def posterior_blocks(store, manifest, *, include_excluded=False):
     """Yield unthinned current-epoch draws, with explicit admitted-chain selection.

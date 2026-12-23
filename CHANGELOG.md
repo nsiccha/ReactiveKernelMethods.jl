@@ -185,8 +185,12 @@ an HSGP cell on its floor, and in every fit the set of chains that is kept.
   `n_draws` has no such difference.
 - **Breaking:** export every method again, and start fits anew. A module
   exported by 0.1.91 must not run with this runtime: its summaries read host
-  sums that nothing writes any more. A checkpoint written by 0.1.91 cannot be
-  resumed.
+  sums that nothing writes any more. An export does not record the version
+  that wrote it, so such a module is not refused by name. Its first fit fails
+  on a name or a shape that does not fit: its summary rows have six columns
+  where the runner keeps nine. A checkpoint written by 0.1.91 cannot be
+  resumed: `run_fits(..., resume=True)` refuses it with "restart identity
+  mismatch".
   - A chain's state has `block_means`, `block_squares`, `block_range`,
     `density_means`, `density_squares`, `density_max`, `mass_min_blocks`,
     `mass_block_ratio`, `mass_growth_cap`, `window_step` and
@@ -198,7 +202,11 @@ an HSGP cell on its floor, and in every fit the set of chains that is kept.
     threshold vector has six entries, in `CHAIN_VERDICT_DEFAULTS`' order.
   - A stored trace block has no `prefix` field. `rkm_trace.PrefixIndex` is
     `TraceIndex`, which checks that a chain's stored blocks continue each
-    other and has no `endpoints`. `rkm_jax.STREAM_MOMENTS` is gone.
+    other and has no `endpoints`. Its `check` keeps the refusal that
+    `endpoints` made at every round, before a chain is judged: a chain whose
+    state holds another number of draws of its current epoch than its stored
+    blocks stops the fit with "trace does not match the carry's current
+    epoch". `rkm_jax.STREAM_MOMENTS` is gone.
   - `replica_kernels.py` has no `record_counts`.
 
 ## 0.1.91
