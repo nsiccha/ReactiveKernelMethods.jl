@@ -1155,9 +1155,10 @@ refusals are new; they are the lines marked **Breaking** below.
   `ReactiveKernels.KernelSpec` of the procedure after
   `Procedures.update_in_place`. `cpp_source`, `cpp_header`, the NUTS kernels
   and the C++ and wasm sources follow. Arguments, ports, record fields and
-  results are unchanged. The package no longer prints a kernel text and
-  evaluates it, and ReactiveKernels decides which arrays are written in
-  place.
+  results are unchanged by position, and by name where the name is a plain
+  identifier; a **Breaking** entry below says what another name becomes. The
+  package no longer prints a kernel text and evaluates it, and
+  ReactiveKernels decides which arrays are written in place.
 - A kernel is prepared as a callee of the form once, at its first use, and
   keeps it (`PureKernel` has a field for it). Until ReactiveKernels takes a
   kernel that is prepared already, that is one preparation and one inference
@@ -1189,7 +1190,8 @@ refusals are new; they are the lines marked **Breaking** below.
   runs it as a loop over the slices on every target. A mapped kernel that
   keeps several results as one tuple is lowered for native Julia only.
 - The emitted C++ names its locals as the method does, where they were
-  `value_<k>`. Record fields are unchanged.
+  `value_<k>`. Record fields are unchanged by position, and by name where
+  the name is a plain identifier.
 - **Breaking:** `resolved_kernel` refuses an input named `callee_<k>`; rename
   it. Inputs named `value_<k>`, `temporary_<k>` and `child_<k>` are accepted
   now. An input whose name is no plain identifier has the port name that
