@@ -30,6 +30,12 @@ this file. An entry that breaks something a dependant relies on says
     After that it returns its draws and its state says `still_rising`, where
     WarmupHMC warns. `rising_restarts` counts the restarts, and `run_fits`
     reports both for every chain.
+  - **Round-trip check of a centring update** (0.3.19). A centring update moves
+    the halo's rows and the current point into the new frame. It is now refused
+    when the model coordinates of a row or of the point do not come back from
+    that frame within `sqrt(eps)`, absolutely or relative to the coordinate.
+    Before, only a moved value that was not finite refused it. A refused update
+    counts in `centering_rejections`, and the chain keeps its controls.
 
 ## 0.1.91
 

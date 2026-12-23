@@ -56,13 +56,17 @@ end
     refit = _halo_refit_value(n, sum_q, sum_qq, sum_g, sum_gg, shift_g, above_g, below_g, inverse_mass)
 end
 
-# Whether a centring selection changed any control, and whether a moved state
-# is usable (finite position and gradient).
+# Whether a centring selection changed any control, whether a moved state is
+# usable (finite position and gradient), and whether a point's model coordinates
+# came back from the new frame (`_roundtrip_holds`, `src/adaptation.jl`).
 @kernel _controls_changed(selected, control) = begin
     changed = any(selected .!= control)
 end
 @kernel _all_finite(position, gradient) = begin
     finite = all(isfinite.(position)) & all(isfinite.(gradient))
+end
+@kernel _roundtrip(before, after, tolerance) = begin
+    holds = _roundtrip_holds(before, after, tolerance)
 end
 
 # The rise of the log density over the `limit` draws a chain returns
@@ -380,7 +384,9 @@ end
     # gives it to rounding), and the moved rows only feed the metric refit, as
     # WarmupHMC empties the halo after it, so their running sums are formed
     # here and nothing is overwritten until the update is accepted. A nonfinite
-    # moved row, point, density or gradient keeps the previous controls.
+    # moved row, point, density or gradient keeps the previous controls, and so
+    # does a row or point whose model coordinates do not come back from the new
+    # frame (`_pool_roundtrip_rejection`, `_checked_centering_point`).
     transport!() = begin
         if adapt_chains
             if halo.size > 2
@@ -452,6 +458,7 @@ end
 
     move_rows!() = begin
         moved_finite = true
+        moved_returns = true
         empty!(moved_q)
         empty!(moved_g)
         empty!(moved_signs)
@@ -459,6 +466,8 @@ end
             row_position = ring[row].position
             row_model, row_jacobian = to_model(row_position, control)
             moved_position = from_model(row_model, pending_control)
+            moved_model, moved_jacobian = to_model(moved_position, pending_control)
+            moved_returns = moved_returns & roundtrip_holds(row_model, moved_model, roundtrip_tolerance)
             moved_value, moved_gradient = target(moved_position, pending_control)
             moved_finite = moved_finite & all_finite(moved_position, moved_gradient)
             if row == 1
@@ -471,9 +480,11 @@ end
         end
         current_model, current_jacobian = to_model(point.position, control)
         moved_point = from_model(current_model, pending_control)
+        recovered_model, recovered_jacobian = to_model(moved_point, pending_control)
+        point_returns = roundtrip_holds(current_model, recovered_model, roundtrip_tolerance)
         point_value, point_gradient = target(moved_point, pending_control)
         point_finite = all_finite(moved_point, point_gradient) & isfinite(point_value)
-        if moved_finite & point_finite
+        if moved_finite & point_finite & moved_returns & point_returns
             control = pending_control
             point.position = moved_point
             halo.shift_q = moved_shift_q
@@ -786,7 +797,7 @@ function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, 
     adapt = centering === :adapt ? (; centering_acc=zeros(T, (n_cells - n_states) * 11, 8),
         centering_candidates=T.(collect(0.0:0.1:1.0)), centering_indices=Int.(collect(indices)[1:n_cells-n_states]),
         centering_recorded=false, transport_pending=false, pending_control=copy(inputs.control),
-        centering_updates=0, centering_rejections=0) : (;)
+        centering_updates=0, centering_rejections=0, roundtrip_tolerance=sqrt(eps(T))) : (;)
     (; control=inputs.control, inverse_mass=inputs.inverse_mass, key, chain_key, step_size=one(T),
        max_depth=D, divergence_threshold=T(1000), position=inputs.position,
        phase=2, segment_evaluations=Int(segment_evaluations), segment_length=S, in_transition=false,
@@ -914,7 +925,9 @@ and no others:
 - the one-sided limit of the diagonal scale (0.3.20): where the recorded
   gradients of a coordinate all have one sign, its scale is at most `sqrt(2)`
   over the size of their mean;
-- the rising log-density gate (0.3.31), set by `max_log_density_rise`.
+- the rising log-density gate (0.3.31), set by `max_log_density_rise`;
+- the round-trip check of a centring update (0.3.19): an update is refused when
+  a recorded point's model coordinates do not come back from the new frame.
 
 The tests compare with WarmupHMC's own code from a diagonal start and without
 reflections.
@@ -960,7 +973,8 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
         bindings = (; bindings..., model_geometry=geometry, score_observation, from_model,
             select_window=rk(adapt_chains ? _cdar_select_pairs : _select_window, :selected; acc=Matrix{T}, control=V, candidates=V),
             controls_changed=rk(_controls_changed, :changed; selected=V, control=V),
-            all_finite=rk(_all_finite, :finite; position=V, gradient=V))
+            all_finite=rk(_all_finite, :finite; position=V, gradient=V),
+            roundtrip_holds=rk(_roundtrip, :holds; before=V, after=V, tolerance=T))
     end
     if adapt_chains
         bindings = (; bindings..., _cdar_selection_kernels(level, T)...)
@@ -983,6 +997,8 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
             leaf_log_scale=zeros(T, length(prototype.control)-ns), leaf_group=z,
             row_position=zeros(T, d), row_model=zeros(T, d), row_jacobian=z,
             moved_position=zeros(T, d), moved_value=z, moved_gradient=zeros(T, d),
+            moved_model=zeros(T, d), moved_jacobian=z, moved_returns=false,
+            recovered_model=zeros(T, d), recovered_jacobian=z, point_returns=false,
             moved_shift_q=zeros(T, d), moved_shift_g=zeros(T, d), moved_q_delta=zeros(T, d),
             moved_g_delta=zeros(T, d), moved_sum_q=zeros(T, d), moved_sum_qq=zeros(T, d),
             moved_sum_g=zeros(T, d), moved_sum_gg=zeros(T, d), moved_above_g=zeros(Int, d),

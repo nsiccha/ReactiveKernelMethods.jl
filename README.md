@@ -586,10 +586,11 @@ method with the reactive NUTS, for batched GPU fits: budgeted windows,
 DynamicHMC's step-size search and dual averaging, the halo, the restart test,
 the diagonal refit and the divergence gate, with fixed or adaptive centring
 controls. It has no reflection or low-rank metric. Of the rules that WarmupHMC
-changed or added after 0.3.14 it has three: the whole-chain check of level
-walks (0.3.46), the one-sided limit of the diagonal scale (0.3.20) and the
-rising log-density gate (0.3.31, `max_log_density_rise`). It has no other, so
-its draws are not those of a current WarmupHMC. Each
+changed or added after 0.3.14 it has four: the whole-chain check of level walks
+(0.3.46), the one-sided limit of the diagonal scale (0.3.20), the rising
+log-density gate (0.3.31, `max_log_density_rise`) and the round-trip check of a
+centring update (0.3.19). It has no other, so its draws are not those of a
+current WarmupHMC. Each
 chain steps one gradient evaluation at a time on its own tree, so a round is a
 number of gradient evaluations per lane. `design/warmuphmc-jax.md` maps it to
 WarmupHMC's and DynamicHMC's code. `export_brm_method(...; kind=:warmuphmc)`
