@@ -120,7 +120,7 @@ function nuts_case(d; rule, dense=false, max_depth=3)
     logdensity, gradient = gaussian(position, control)
     prototypes = reactive_nuts_prototypes(method; key=UInt64(97), position, control, step_size=0.25,
         inverse_mass=dense ? dense_inverse_mass(d) : ones(d), max_depth, logdensity, gradient)
-    program_case(method, nuts_inputs(method), nuts_outputs(method), prototypes)
+    program_case(method, nuts_inputs(method), nuts_outputs(method), prototypes; locals=nuts_locals(method))
 end
 
 # `n` transitions with dual-averaged step sizes on supplied variates.
@@ -134,7 +134,8 @@ function segment_case(d; rule, metric, keep_velocities=false, n=4, max_depth=3)
         control, step_size, inverse_mass=0.5 .+ rand(rng, d),
         adaptation=dual_averaging_state(step_size), n_transitions=n, max_depth,
         divergence_threshold=1000.0, logdensity, gradient, metric_arguments(rng, d, metric)...)
-    program_case(method, nuts_segment_inputs(method), nuts_segment_outputs(method), prototypes)
+    program_case(method, nuts_segment_inputs(method), nuts_segment_outputs(method), prototypes;
+        locals=nuts_segment_locals(method))
 end
 
 # One leaf of a transition: the first call on a fresh tree.
@@ -146,7 +147,8 @@ function advance_case(d; rule, metric, max_depth=3)
     prototypes = nuts_advance_prototypes(method; variates=replay_variates(rng, d, max_depth, 2), position,
         control, step_size=0.25, inverse_mass=0.5 .+ rand(rng, d), max_depth, logdensity, gradient,
         metric_arguments(rng, d, metric)...)
-    program_case(method, nuts_advance_inputs(method), nuts_advance_outputs(method), prototypes)
+    program_case(method, nuts_advance_inputs(method), nuts_advance_outputs(method), prototypes;
+        locals=nuts_advance_locals(method))
 end
 
 # The initial step-size search.

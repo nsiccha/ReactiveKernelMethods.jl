@@ -44,7 +44,7 @@ cases(; model=GAUSSIAN) = (rng = Xoshiro(20261205);
 # The segment as a resolved program, run natively.
 function native(m, args)
     inputs = nuts_segment_inputs(m)
-    program = resolve_method(m; valid=inputs, outputs=nuts_segment_outputs(m))
+    program = resolve_method(m; valid=inputs, outputs=nuts_segment_outputs(m), locals=nuts_segment_locals(m))
     values = nuts_segment_prototypes(m; args...)
     NamedTuple{nuts_segment_outputs(m)}(run_resolved(program, map(n -> values[n], inputs)...))
 end
@@ -65,7 +65,7 @@ end
 # low-rank tests pass a dense transition, its inverse mass and their momentum map.
 function reference(rule, args; m=single(rule), inverse_mass=args.inverse_mass,
         momentum=z -> z ./ sqrt.(args.inverse_mass))
-    program = resolve_method(m; valid=nuts_inputs(m), outputs=nuts_outputs(m))
+    program = resolve_method(m; valid=nuts_inputs(m), outputs=nuts_outputs(m), locals=nuts_locals(m))
     q, lp, g, eps, a = args.position, args.logdensity, args.gradient, args.step_size, args.adaptation
     n, v = args.n_transitions, args.variates
     trace = (positions=zeros(length(q), n), gradients=zeros(length(q), n), logdensities=zeros(n),
@@ -978,12 +978,14 @@ rounding_equal(got, want) = isequal(got, want)
 
 @testset "NUTS segment, low-rank metric, native: $rule" for rule in (:dynamichmc, :blackjax)
     m, diagonal = lowrank_segment(rule), segment(rule)
-    # The low-rank method takes two more inputs, after the diagonal part. A
-    # value the compiler names itself is numbered by where its call stands,
-    # so those names differ between the two texts.
+    # The low-rank method takes two more inputs, after the diagonal part, and
+    # has the same workspace. A value the compiler names itself is numbered by
+    # where its call stands, so those names differ between the two texts.
     named(entry) = filter(n -> !startswith(String(n), "#"), entry)
-    @test named(nuts_segment_inputs(m)) == after_inverse_mass(named(nuts_segment_inputs(diagonal)))
-    @test length(nuts_segment_inputs(m)) == length(nuts_segment_inputs(diagonal)) + 2
+    workspace(x) = (nuts_segment_inputs(x)..., nuts_segment_locals(x)...)
+    @test nuts_segment_inputs(m) == after_inverse_mass(nuts_segment_inputs(diagonal))
+    @test named(nuts_segment_locals(m)) == named(nuts_segment_locals(diagonal))
+    @test length(nuts_segment_locals(m)) == length(nuts_segment_locals(diagonal))
     # The phase point takes its velocity from the low-rank metric.
     @test :lowrank_metric in dependencies(m.graph, :velocity)
     kernel = nuts_segment_kernel(m; lowrank_cases(3)[end]...)
@@ -1014,10 +1016,12 @@ rounding_equal(got, want) = isequal(got, want)
         @test all(n -> isequal(got[n], want[n]) && isequal(e[n], want[n]), keys(want))
     end
     # `keep_velocities`: the waiting runs keep the velocities at their ends.
-    # A caller sees the same segment: the same entry, outputs and state to
-    # continue from, and the same results to rounding. Only the workspace
-    # that `nuts_segment_prototypes` makes differs: it has the velocities at
-    # the two ends of the four runs of the text.
+    # A caller sees the same segment: the same arguments of its kernel, the
+    # same outputs and state to continue from, and the same results to
+    # rounding. Only the workspace that `nuts_segment_prototypes` makes
+    # differs: it has the velocities at the two ends of the four runs of the
+    # text. Those of the runs that wait are arrays that the method fills one
+    # height at a time, so a resolve takes them at entry.
     keeping(metric) = nuts_segment_method(; value_and_gradient=TARGET, rule, metric, keep_velocities=true)
     if rule === :blackjax
         @test_throws ArgumentError keeping(:lowrank)
@@ -1026,9 +1030,10 @@ rounding_equal(got, want) = isequal(got, want)
         velocities = Tuple(Symbol(run, :_v_, at) for run in (:path, :pending, :half, :waiting), at in (:first, :last))
         @test nuts_segment_outputs(kept) == nuts_segment_outputs(m)
         @test nuts_segment_kernel(kept; lowrank_cases(3)[end]...).have == LOWRANK_ENTRY
-        @test isdisjoint(velocities, nuts_segment_inputs(m))
-        @test issubset(named(nuts_segment_inputs(m)), named(nuts_segment_inputs(kept)))
-        @test Set(setdiff(named(nuts_segment_inputs(kept)), named(nuts_segment_inputs(m)))) == Set(velocities)
+        @test isdisjoint(velocities, workspace(m))
+        @test issubset(named(workspace(m)), named(workspace(kept)))
+        @test Set(setdiff(named(workspace(kept)), named(workspace(m)))) == Set(velocities)
+        @test Tuple(setdiff(nuts_segment_inputs(kept), nuts_segment_inputs(m))) == (:pending_v_first, :pending_v_last)
         for a in lowrank_cases(3)
             got, want = native(kept, a), native(m, a)
             @test keys(got) == keys(want) && all(n -> rounding_equal(got[n], want[n]), keys(want))

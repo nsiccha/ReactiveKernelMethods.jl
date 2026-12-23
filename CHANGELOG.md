@@ -135,6 +135,74 @@ this file. An entry that breaks something a dependant relies on says
   for BlackJAX's rule with a dense metric, and the cases `dense`, `dense_d5`
   and `dense_d2_f32` of `benchmark/warmup_replay`, whose `compare.py` needs
   both outputs frozen with this version or later.
+- **Breaking:** `nuts_inputs`, `nuts_advance_inputs` and `nuts_segment_inputs`
+  list what a program reads at entry, where they listed every source of the
+  method. `nuts_locals`, `nuts_advance_locals` and `nuts_segment_locals` are
+  new and list the rest, the workspace that a method writes before it reads
+  it. The draws and every result are unchanged: the scheduled program is line
+  for line the one it was, without the inputs it never read.
+
+  | Form | Rule | Metric | Inputs before | Inputs now |
+  | :-- | :-- | :-- | --: | --: |
+  | `reactive_nuts_method` | DynamicHMC's, Stan's | diagonal | 194 | 14 |
+  | | | dense | 196 | 16 |
+  | | BlackJAX's | diagonal, dense | 72 | 13 |
+  | `nuts_advance_method` | DynamicHMC's, Stan's | diagonal | 194 | 49 |
+  | | | low-rank | 196 | 51 |
+  | | BlackJAX's | diagonal | 72 | 46 |
+  | | | low-rank | 74 | 48 |
+  | `nuts_segment_method` | DynamicHMC's, Stan's | diagonal | 205 | 23 |
+  | | | low-rank | 207 | 25 |
+  | | | low-rank, `keep_velocities=true` | 209 | 27 |
+  | | BlackJAX's | diagonal | 83 | 22 |
+  | | | low-rank | 85 | 24 |
+
+  A transition by DynamicHMC's rule with a diagonal metric had 73 inputs in
+  0.1.89 and 197 in 0.1.91. Its 14 are `key`, `position`, `inverse_mass`,
+  `control`, `step_size`, `max_depth`, `divergence_threshold`, `logdensity`
+  and `gradient`, and five values of the tree that the schedule cannot show
+  to be written first: `pending_first`, `pending_last` and `pending_rho`,
+  arrays that the method fills one height at a time, and `half_weight` and
+  `half_accept`, which it writes in a loop and reads after it. The one-step
+  form takes its arguments, the fields of its tree, and `turning`, `depth`
+  and `acceptance_rate` from the prototypes; the segment takes its arguments
+  and the arrays of its trace beside those five.
+
+  What to change: give a resolve the workspace as `locals`,
+  `resolve_method(method; valid=nuts_inputs(method), outputs=nuts_outputs(method),
+  locals=nuts_locals(method))`, and likewise with the lists of the other two
+  forms. Without `locals` the resolve raises `missing source quantity` and
+  names the first one. Take the values of the inputs from the prototypes by
+  name, as before, and pass the prototypes whole to `prepare_julia` and
+  `resolved_kernel`: they give the layout of every value, an input or not.
+  Each list is for the outputs of its form or any part of them.
+  - A caller that still lists every source as `valid` gets the same program
+    with the same results. An entry value that the method does not read is
+    checked against its example at each call and not used, which is what
+    `compile_state_transition` does with an input that no update reads.
+  - `reactive_nuts_state` holds a value for every source, as the interpreter
+    needs, and `resolve_method(method, state; outputs)` resolves for all of
+    them as before. `resolved_inputs(program, state)` refuses a program that
+    was resolved with `nuts_inputs`, since the state has more values than the
+    program takes; take them by name, `map(name -> read!(state, name),
+    program.inputs)`.
+  - The module of `jax_nuts_source` has the same names in `INPUTS`, and its
+    `pack_inputs` makes the five values of the tree. `bind_nuts` needs no
+    change. A kernel from `resolved_kernel` and the input record of
+    `cpp_source` for such a program have these inputs only. The portable
+    entries (`nuts_transition_kernel`, `nuts_segment_kernel`,
+    `nuts_advance_kernel` and the C++ sources) keep their arguments.
+  - A prepared call in compiled Julia allocates nothing with either list
+    where the caller knows the types of its inputs. From untyped code a warm
+    transition by DynamicHMC's rule allocates 368 bytes where it allocated
+    1,872, a low-rank segment 608 where it allocated 2,080, and a call of the
+    one-step form 992 where it allocated 2,176 (20 dimensions; the tuple of
+    inputs is 112, 304 and 432 bytes where it was 1,488, 1,776 and 1,608).
+    No time was measured.
+  - The first call of a list for a method schedules it once, 0.02 to 0.6
+    seconds in a warm session. The 32 lists asked last are kept, under
+    references that keep neither a method nor its target alive, and a call
+    after the first takes microseconds.
 
 ## 0.1.91
 

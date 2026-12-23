@@ -176,11 +176,117 @@ _lowrank_checks(graph::MethodGraph, d) = _nuts_metric_of(graph) === :lowrank ? q
     end
 end : quote end
 
-"""Ordered arguments to resolve_method for a cold or cached NUTS transition."""
-function nuts_inputs(method::MethodSpec; cached=true)
+# Every value a NUTS method could be given at entry: its sources, and the
+# target's value and gradient at the start when they are `cached`.
+function _nuts_sources(method::MethodSpec, cached)
     sources = Tuple(q.name for q in method.graph.quantities if q.kernel === nothing)
     cached ? (sources..., :logdensity, :gradient) : sources
 end
+
+# The entry of a NUTS method for `outputs`: of the values it could be given,
+# those its schedule reads before it writes them on some path, and the outputs
+# it does not write on every path. A loop may make no pass, so a value that is
+# written only in a loop and read after it stays, and so does an array that is
+# filled slice by slice, since a slice write reads its array. The schedule is
+# the one before the steps that nothing uses are taken out: their inputs have
+# to exist where they are scheduled (`_entry_reads`), so the method resolves
+# with this entry and every other source as a local.
+function _nuts_entry_list(method::MethodSpec, outputs, cached)
+    foreach(n -> _require_quantity(method.graph, n), outputs)
+    every = _nuts_sources(method, cached)
+    foreach(n -> _require_quantity(method.graph, n), every)
+    found = _resolve_schedule(method, every, outputs)
+    flow = _flow!(IdDict{ResolvedInstruction,_ValueFlow}(), found.storage, found.body)
+    live = _live_in(flow, Set{Symbol}(outputs))
+    Tuple(n for n in every if n in live)
+end
+
+# Reading the entry off the schedule takes a resolve, and callers ask for the
+# list at every call of a transition. Keep the lists asked last. A list is
+# kept under what its method is made of and not under the method, which holds
+# the caller's target: the vector of the graph's quantities and the vector of
+# the body's instructions, each by a reference that does not keep it alive,
+# and the loops around those instructions. Two methods of one text have each
+# their own vectors. A body of another form has no such name, and its entry
+# is read off its schedule at every call.
+struct _NutsEntry
+    quantities::WeakRef
+    instructions::WeakRef
+    around::Tuple
+    outputs::Tuple{Vararg{Symbol}}
+    cached::Bool
+    entry::Tuple{Vararg{Symbol}}
+end
+const _NUTS_ENTRIES = _NutsEntry[]
+const _NUTS_ENTRIES_LOCK = ReentrantLock()
+const _NUTS_ENTRIES_KEPT = 32
+_body_identity(x::Sequence) = (x.instructions, ())
+function _body_identity(x::Repeat)
+    inner = _body_identity(x.body)
+    isnothing(inner) ? nothing : (inner[1], (:repeat, x.count, x.index, inner[2]...))
+end
+_body_identity(::MethodInstruction) = nothing
+function _nuts_entry(method::MethodSpec, outputs::Tuple{Vararg{Symbol}}, cached::Bool)
+    identity = _body_identity(method.body)
+    isnothing(identity) && return _nuts_entry_list(method, outputs, cached)
+    instructions, around = identity
+    quantities = method.graph.quantities
+    lock(_NUTS_ENTRIES_LOCK) do
+        filter!(e -> !isnothing(e.quantities.value) && !isnothing(e.instructions.value), _NUTS_ENTRIES)
+        i = findfirst(e -> e.quantities.value === quantities && e.instructions.value === instructions &&
+            e.around === around && e.outputs === outputs && e.cached === cached, _NUTS_ENTRIES)
+        if isnothing(i)
+            entry = _nuts_entry_list(method, outputs, cached)
+            length(_NUTS_ENTRIES) < _NUTS_ENTRIES_KEPT || popfirst!(_NUTS_ENTRIES)
+            push!(_NUTS_ENTRIES, _NutsEntry(WeakRef(quantities), WeakRef(instructions), around, outputs, cached, entry))
+            return entry
+        end
+        found = _NUTS_ENTRIES[i]
+        # The list asked last is the last to go.
+        i == lastindex(_NUTS_ENTRIES) || push!(_NUTS_ENTRIES, popat!(_NUTS_ENTRIES, i))
+        found.entry
+    end
+end
+# The sources that are not in an entry: what a resolve takes as `locals`.
+_nuts_rest(method::MethodSpec, entry) =
+    Tuple(q.name for q in method.graph.quantities if q.kernel === nothing && q.name ∉ entry)
+
+"""
+    nuts_inputs(method; cached=true)
+
+Ordered arguments to resolve_method for a NUTS transition: the values the
+transition reads at entry, in the order of the method's sources, then the
+target's `logdensity` and `gradient` at the start when `cached`. These are
+the chain state and the controls (`key`, `position`, `inverse_mass`,
+`control`, `step_size`, `max_depth`, `divergence_threshold`) and what the
+schedule cannot show to be written first: the arrays of the runs that wait,
+which the method fills one height at a time (`pending_...`), and the two sums
+of a half (`half_weight`, `half_accept`), which it writes in a loop and reads
+after it. The other names follow the sampler's text and can change with it.
+Take the names from this list and their values from
+[`reactive_nuts_prototypes`](@ref).
+
+Every other source of the method is workspace that it writes before it reads
+it, [`nuts_locals`](@ref), and a resolve takes those as `locals`:
+`resolve_method(method; valid=nuts_inputs(method), outputs=nuts_outputs(method),
+locals=nuts_locals(method))`. Without them that resolve raises `missing source
+quantity`. The list is for `nuts_outputs(method)` or any part of them.
+
+A caller that lists every source as `valid` instead, as this function did
+before, still gets the same program: an entry value the method does not read
+is checked against its example at each call and not used.
+"""
+nuts_inputs(method::MethodSpec; cached=true) = _nuts_entry(method, nuts_outputs(method), cached)
+
+"""
+    nuts_locals(method; cached=true)
+
+The workspace of a NUTS transition: every source of the method that is not
+among [`nuts_inputs`](@ref). The transition writes each before it reads it,
+so a resolve takes them as `locals` and they need no entry values. Their
+layouts come from the prototypes, which name every value of the method.
+"""
+nuts_locals(method::MethodSpec; cached=true) = _nuts_rest(method, nuts_inputs(method; cached))
 
 _nuts_end(side) = map(n -> Symbol(side, :_, n), (:position, :momentum, :logdensity, :gradient))
 
@@ -250,6 +356,7 @@ end
 """Initialize the interpreter. Supplying logdensity and gradient reuses both."""
 function reactive_nuts_state(method::MethodSpec; logdensity=nothing, gradient=nothing, kwargs...)
     values = reactive_nuts_prototypes(method; logdensity, gradient, kwargs...)
-    inputs = nuts_inputs(method; cached=logdensity !== nothing)
+    # The interpreter's state holds a value for every source.
+    inputs = _nuts_sources(method, logdensity !== nothing)
     MethodState(method.graph; (n => getproperty(values, n) for n in inputs)...)
 end

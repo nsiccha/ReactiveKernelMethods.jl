@@ -24,7 +24,7 @@ function initialize(::Val{:Candidate}, rng, target, q, step_size)
         control=0.0, step_size, inverse_mass=ones(length(q)), max_depth=SETTINGS["max_depth"],
         logdensity=value, gradient)
     inputs = RKM.nuts_inputs(method)
-    program = RKM.resolve_method(method; valid=inputs,
+    program = RKM.resolve_method(method; valid=inputs, locals=RKM.nuts_locals(method),
         outputs=(:position, :logdensity, :gradient, :n_states, :diverged))
     workspace = RKM.prepare_julia(program, prototypes; gradient=:eval)
     template = NamedTuple{inputs}(prototypes)

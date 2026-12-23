@@ -264,9 +264,38 @@ function _replay_method(::Type{T}, rule, metric, value_and_gradient, driver, ent
         phases=(; z=euclidean_phasepoint), groups=(; point=_POINT, _metric_groups(metric)...))
 end
 
-"""Ordered arguments to resolve_method for a segment; `cached` supplies the
-start's log density and gradient."""
-nuts_segment_inputs(method::MethodSpec; cached=true) = nuts_inputs(method; cached)
+"""
+    nuts_segment_inputs(method; cached=true)
+
+Ordered arguments to resolve_method for a segment: the values the segment
+reads at entry, in the order of the method's sources, then the start's
+`logdensity` and `gradient` when `cached`. They are the segment's arguments
+(`variates`, `position`, `step_size`, the metric, `adaptation`, `control`,
+`n_transitions`, `max_depth`, `divergence_threshold`), the arrays of its
+trace, which it fills one transition at a time, and the values of the tree
+that the schedule cannot show to be written first (`pending_...`,
+`half_weight`, `half_accept`). Take the names from this list and their values
+from [`nuts_segment_prototypes`](@ref).
+
+Every other source of the method is workspace that the segment writes before
+it reads it, [`nuts_segment_locals`](@ref), and a resolve takes those as
+`locals`: `resolve_method(method; valid=nuts_segment_inputs(method),
+outputs=nuts_segment_outputs(method), locals=nuts_segment_locals(method))`.
+The list is for `nuts_segment_outputs(method)` or any part of them. A caller
+that lists every source as `valid` instead, as this function did before,
+still gets the same program.
+"""
+nuts_segment_inputs(method::MethodSpec; cached=true) = _nuts_entry(method, nuts_segment_outputs(method), cached)
+
+"""
+    nuts_segment_locals(method; cached=true)
+
+The workspace of a segment: every source of the method that is not among
+[`nuts_segment_inputs`](@ref). The segment writes each before it reads it,
+so a resolve takes them as `locals` and they need no entry values. Without
+them the resolve raises `missing source quantity`.
+"""
+nuts_segment_locals(method::MethodSpec; cached=true) = _nuts_rest(method, nuts_segment_inputs(method; cached))
 
 """
     nuts_segment_outputs(method)
@@ -356,7 +385,7 @@ function _nuts_segment_cpp_spec(method::MethodSpec; cached::Bool=true, bindings:
     graph = method.graph
     inputs = nuts_segment_inputs(method; cached)
     outputs = nuts_segment_outputs(method)
-    program = resolve_method(method; valid=inputs, outputs)
+    program = resolve_method(method; valid=inputs, outputs, locals=nuts_segment_locals(method; cached))
     values = nuts_segment_prototypes(method; prototypes...)
     segment = resolved_kernel(program, values; bindings, outputs)
     T = eltype(values.position)
@@ -424,7 +453,8 @@ Every workspace and the trace's buffers are created inside the call, sized by
 the arguments. Shape errors throw natively and are status 1 when emitted.
 `prototypes` are [`nuts_segment_prototypes`](@ref)'s keywords; they fix types
 only. The segment resolved with `valid=nuts_segment_inputs(method)` is not
-this kernel: it takes every source of the method, workspaces included.
+this kernel: its inputs include the arrays of the trace and of the tree,
+which this kernel makes inside the call.
 
 An update of [`compile_state_transition`](@ref) calls it by its binding name,
 `seg = segment(variates, position, ...)`, and reads the result by position

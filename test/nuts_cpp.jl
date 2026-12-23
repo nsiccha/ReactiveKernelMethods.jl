@@ -50,7 +50,7 @@ const ENTRY = (:key, :position, :logdensity, :gradient, :step_size, :inverse_mas
 
 # Native reference: the resolved schedule of the same closed method.
 function native(m, args)
-    program = resolve_method(m; valid=nuts_inputs(m), outputs=nuts_outputs(m))
+    program = resolve_method(m; valid=nuts_inputs(m), outputs=nuts_outputs(m), locals=nuts_locals(m))
     values = reactive_nuts_prototypes(m; args...)
     NamedTuple{nuts_outputs(m)}(run_resolved(program, map(n -> values[n], nuts_inputs(m))...))
 end
@@ -121,7 +121,7 @@ const MODEL_VARIANTS = vcat([(:gaussian, rule, metric) for rule in (:dynamichmc,
     model = MODELS[name]
     graph = method(rule, metric, :injected_graph; model)
     reference = method(rule, metric, :injected; model)
-    program = resolve_method(graph; valid=nuts_inputs(graph), outputs=nuts_outputs(graph))
+    program = resolve_method(graph; valid=nuts_inputs(graph), outputs=nuts_outputs(graph), locals=nuts_locals(graph))
     all_cases = cases(metric; model)
     exemplar = reactive_nuts_prototypes(graph; all_cases[end]...)
     lowered = prepare(resolved_kernel(program, exemplar); want=:result)

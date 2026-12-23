@@ -34,13 +34,14 @@ _entry_start(x::_Zeros, key) = :(zeros($(x.eltype), $(map(_entry_axis, x.dims)..
 _entry_start(x::_KeyStart, key) = x.role === :tree ? :key : x.role === :leaves ? :((key[3], 1)) : zero(eltype(key[4]))
 
 # A portable entry for one NUTS transition: the caller passes chain state and
-# controls; every workspace is created inside the call, as jax_nuts_source's
-# pack_inputs does. The transition itself is the resolved method, unchanged.
+# controls; the arrays of the tree that the method takes as inputs are created
+# inside the call, as jax_nuts_source's pack_inputs does. The transition
+# itself is the resolved method, unchanged.
 function _nuts_cpp_spec(method::MethodSpec; cached::Bool=true, bindings::NamedTuple=(;), prototypes...)
     graph = method.graph
     inputs = nuts_inputs(method; cached)
     outputs = nuts_outputs(method)
-    program = resolve_method(method; valid=inputs, outputs)
+    program = resolve_method(method; valid=inputs, outputs, locals=nuts_locals(method; cached))
     values = reactive_nuts_prototypes(method; prototypes...)
     values.key isa Tuple{AbstractVector,AbstractVector{Bool},AbstractVector,AbstractVector} ||
         throw(ArgumentError("portable NUTS takes supplied randomness: key=(momentum, directions, leaf uniforms, doubling uniforms) with nuts_randomness(:injected_graph)"))

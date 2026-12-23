@@ -100,7 +100,7 @@ function initialize(::Val{:RKM}, rng, target, q, step_size, inverse_mass)
     prototypes = RKM.reactive_nuts_prototypes(method; key=zero(UInt64), position=q,
         control=0.0, step_size, inverse_mass, max_depth=MAX_DEPTH, logdensity=value, gradient)
     inputs = RKM.nuts_inputs(method)
-    program = RKM.resolve_method(method; valid=inputs,
+    program = RKM.resolve_method(method; valid=inputs, locals=RKM.nuts_locals(method),
         outputs=(:position, :logdensity, :gradient, :n_states, :diverged, :acceptance_rate, :depth))
     workspace = RKM.prepare_julia(program, prototypes; gradient=:eval)
     template = NamedTuple{inputs}(prototypes)

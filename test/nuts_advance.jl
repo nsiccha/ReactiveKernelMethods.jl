@@ -23,7 +23,8 @@ end
 function whole(rule, metric, a, adaptation)
     m = nuts_segment_method(; value_and_gradient=TARGET, rule, metric)
     p = nuts_segment_prototypes(m; a..., adaptation, n_transitions=size(a.variates[1], 2))
-    program = resolve_method(m; valid=nuts_segment_inputs(m), outputs=nuts_segment_outputs(m))
+    program = resolve_method(m; valid=nuts_segment_inputs(m), outputs=nuts_segment_outputs(m),
+        locals=nuts_segment_locals(m))
     NamedTuple{program.outputs}(run_resolved(program, map(n -> p[n], program.inputs)...))
 end
 
@@ -129,7 +130,8 @@ end
     a = example(0.01)
     method = nuts_advance_method(; value_and_gradient=target, rule, metric=:lowrank)
     p = nuts_advance_prototypes(method; a...)
-    program = resolve_method(method; valid=nuts_advance_inputs(method), outputs=nuts_advance_outputs(method))
+    program = resolve_method(method; valid=nuts_advance_inputs(method), outputs=nuts_advance_outputs(method),
+        locals=nuts_advance_locals(method))
     @test resolved_kernel_sites(program) == [(; kernel=:counted, regions=())]
     @test calls[] == 0
     values = p
@@ -188,7 +190,8 @@ function native(rule, metric, a)
         rule, metric)
     p = nuts_advance_prototypes(method; a...)
     outputs = nuts_advance_outputs(method)
-    ws = prepare_julia(resolve_method(method; valid=nuts_advance_inputs(method), outputs), p; gradient=:eval)
+    ws = prepare_julia(resolve_method(method; valid=nuts_advance_inputs(method), outputs,
+        locals=nuts_advance_locals(method)), p; gradient=:eval)
     buffer() = map(n -> p[n] isa AbstractArray ? similar(p[n]) : nothing, outputs)
     names = filter(!=(:tree), keys(start(a, rule)))
     Native(method, ws, p, names, (buffer(), buffer()), Ref(1))

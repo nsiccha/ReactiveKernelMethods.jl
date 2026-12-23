@@ -131,8 +131,8 @@ _advance_slots(method::MethodSpec) =
 The leapfrog step of [`nuts_advance_kernel`](@ref) as a method. Use it when
 the target is a Julia function, a `BlackBoxKernel` with a `NativeBinding`,
 which the kernel cannot emit. Resolve it with
-`valid=nuts_advance_inputs(method)` and `outputs=nuts_advance_outputs(method)`,
-prepare it with `prepare_julia(program, nuts_advance_prototypes(method; ...);
+`valid=nuts_advance_inputs(method)`, `outputs=nuts_advance_outputs(method)` and
+`locals=nuts_advance_locals(method)`, prepare it with `prepare_julia(program, nuts_advance_prototypes(method; ...);
 gradient=:eval)`, naming the target binding, and run it with `transition!`.
 Each call evaluates the target once and gives the kernel's result through
 [`nuts_advance_result`](@ref). The rules, metrics and variates are the
@@ -153,13 +153,33 @@ end
 """
     nuts_advance_inputs(method)
 
-The resolve entry of [`nuts_advance_method`](@ref): every source of the
-method, then the cached `logdensity` and `gradient`. They include the fields
-of the tree from `nuts_advance_state(method, position, max_depth)`, by name,
-the kernel's arguments and the method's workspace. Take the workspace from
-[`nuts_advance_prototypes`](@ref) unchanged on every call.
+The resolve entry of [`nuts_advance_method`](@ref): the values a call reads
+at entry, in the order of the method's sources, then the cached `logdensity`
+and `gradient`. They are the kernel's arguments, the fields of the tree from
+`nuts_advance_state(method, position, max_depth)`, by name, and three values
+to take from [`nuts_advance_prototypes`](@ref) unchanged on every call:
+`turning`, which is false whenever a call begins, and `depth` and
+`acceptance_rate`, which a call returns as it found them while a tree is not
+done.
+
+Every other source of the method is workspace that a call writes before it
+reads it, [`nuts_advance_locals`](@ref), and a resolve takes those as
+`locals`. The list is for `nuts_advance_outputs(method)` or any part of
+them. A caller that lists every source as `valid` instead, as this function
+did before, still gets the same program.
 """
-nuts_advance_inputs(method::MethodSpec) = (_advance_rule(method); nuts_inputs(method))
+nuts_advance_inputs(method::MethodSpec) =
+    (_advance_rule(method); _nuts_entry(method, nuts_advance_outputs(method), true))
+
+"""
+    nuts_advance_locals(method)
+
+The workspace of [`nuts_advance_method`](@ref): every source of the method
+that is not among [`nuts_advance_inputs`](@ref). A call writes each before it
+reads it, so a resolve takes them as `locals` and they need no entry values.
+Without them the resolve raises `missing source quantity`.
+"""
+nuts_advance_locals(method::MethodSpec) = _nuts_rest(method, nuts_advance_inputs(method))
 
 """
     nuts_advance_outputs(method)
@@ -254,7 +274,8 @@ function nuts_advance_kernel(; value_and_gradient, rule=:dynamichmc, metric=:dia
     method = nuts_advance_method(; value_and_gradient, rule, metric, float_type)
     prototypes = nuts_advance_prototypes(method; variates, position, logdensity, gradient, step_size,
         inverse_mass, control, max_depth, divergence_threshold, metric_directions, metric_variances)
-    program = resolve_method(method; valid=nuts_advance_inputs(method), outputs=nuts_advance_outputs(method))
+    program = resolve_method(method; valid=nuts_advance_inputs(method), outputs=nuts_advance_outputs(method),
+        locals=nuts_advance_locals(method))
     graph, inputs = program.graph, program.inputs
     tree = nuts_advance_state(method, position, max_depth)
     slots = keys(tree)
