@@ -1027,7 +1027,13 @@ function _kr_entry_write(lhs,rhs,env,line,caller)
     _kr_isfield(rhs) || (rhs = named(rhs,:value))
     isempty(eqs) && return nothing
     scope = gensym(:entry)
-    steps = [_kr_assign_leaf(n,v,scope,line,caller,false) for (n,v) in Any[eqs; entry => rhs]]
+    # The steps are pushed one by one: `Any[eqs; entry => rhs]` and a comprehension over it are calls
+    # on values of unknown type, which another package's `similar` takes out of the package image.
+    steps = Any[]
+    for (n,v) in eqs
+        push!(steps,_kr_assign_leaf(n,v,scope,line,caller,false))
+    end
+    push!(steps,_kr_assign_leaf(entry,rhs,scope,line,caller,false))
     _kr_call(:_kernel_temps,Expr(:->,scope,_kr_call(:Sequence,steps...)),env,
         QuoteNode(Tuple(first.(eqs))),QuoteNode(ntuple(_ -> nothing,length(eqs))))
 end

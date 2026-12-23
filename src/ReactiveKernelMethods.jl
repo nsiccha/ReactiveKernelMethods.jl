@@ -126,7 +126,10 @@ include("program_check.jl")
 function brm_centering_kernels end
 
 # A `MethodError` of any function that is given a state says what a state is (kernel_methods.jl).
-__init__() = Base.Experimental.register_error_hint(_state_error_hint, MethodError)
+# The hint is registered by a call that the compiler does not resolve. `register_error_hint` stores
+# into a table of Base whose `setindex!` converts a value of unknown type, and a `convert` method of
+# another package takes every compiled caller of that out of this package's image.
+__init__() = Base.invokelatest(Base.Experimental.register_error_hint, _state_error_hint, MethodError)
 
 include("precompile.jl")
 
