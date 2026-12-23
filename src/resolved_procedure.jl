@@ -624,6 +624,9 @@ function _resolved_procedure(entry::Symbol, program::ResolvedMethod, prototypes:
     # One procedure goes to every printer of ReactiveKernels, JAX among them,
     # and the method form of the pinned ReactiveKernels has no word for a
     # guard, so the statements under an `only_saves_work` run always here.
+    # One kind of guard stays a branch that the form tests as an ordinary
+    # `If`: one around a call that no target sees into, as a rule the model
+    # (the docstring of `only_saves_work`, `_stays_tested`).
     # ReactiveKernels has written that word (`if only_saves_work(c) ... end`
     # in a kernel's text: its JAX printer runs the first arm, every other
     # printer tests). When the floor of ReactiveKernels has it, drop this
