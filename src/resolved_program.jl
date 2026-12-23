@@ -91,6 +91,14 @@ struct ResolvedMethod
 end
 ResolvedMethod(graph, inputs, outputs, body) = ResolvedMethod(graph, inputs, outputs, body, ())
 
+# The place among the program's inputs of an entry whose size decided a branch.
+function _entry_index(program::ResolvedMethod, name::Symbol)
+    i = findfirst(==(name), program.inputs)
+    isnothing(i) && throw(ArgumentError(
+        "a size of $name decided a branch when the method was built, and $name is no input of this program"))
+    i
+end
+
 # Compiler-owned Boolean slots never become authored graph quantities or public
 # inputs. Only the resolved storage/emission views include them.
 function _resolved_storage_graph(program::ResolvedMethod)

@@ -11,7 +11,10 @@
 #      `bucket.structured`, and the other fields of an input `bucket` stay
 #      values of the run. A `Symbol` names a field: `values[family.scale]`;
 #   2. `isnothing(x)` and `x isa T`: every quantity has one type, that of its example;
-#   3. a comparison of sizes with integers: `size(x, d) > 0`, `length(x) == 0`;
+#   3. a size compared with an integer or with another size: `size(x, d) > 0`,
+#      `length(x) == 0`, `length(rows) < length(gradient)`.
+#      What 2 and 3 decide holds for the example. The method tests at entry
+#      that what it is given decides the same way (`_entry_conditions`);
 #   4. a literal `true`, `false` or `nothing` handed to a method that does not assign it;
 #   5. `!`, `&&` and `||` of these, and a name whose only assignment in its
 #      method is one of these or a size.
@@ -91,15 +94,32 @@ function _static_or(@nospecialize(a), @nospecialize(b))
     a === false && b === false ? false : _not_built
 end
 
+# `x isa type` as it was at the example when the build asked, for the value
+# `fields` of the quantity `root`; `isnothing(x)` is `x isa Nothing`. Like a
+# comparison of sizes, it is kept where it decides a branch (`_keep_sizes!`),
+# for the method to test at entry.
+struct _TypeTest
+    root::Symbol
+    fields::Tuple{Vararg{Symbol}}
+    type::Type
+    holds::Bool
+end
+Base.@nospecializeinfer function _example_isa(s, x::_Example, @nospecialize(T))
+    holds = x.value isa T
+    push!(s.source.build.reading, _TypeTest(x.root, x.fields, T, holds))
+    holds
+end
+
 Base.@nospecializeinfer function _static_isnothing(s, @nospecialize(x))
     x === () && return _not_built                          # a local, while collecting what an update can write
     x isa Union{NamedTuple,Tuple} && return false          # a record is there
-    x isa Union{_Example,_Built} && return isnothing(x.value)
+    x isa _Built && return isnothing(x.value)
+    x isa _Example && return _example_isa(s, x, Nothing)
     x isa Symbol || return _not_built
     value = _kernel_static(s, x)
     value === _not_built || return isnothing(value)
     example = _known_example(s, x)
-    example isa _Example ? isnothing(example.value) : _not_built
+    example isa _Example ? _example_isa(s, example, Nothing) : _not_built
 end
 
 Base.@nospecializeinfer function _static_isa(s, @nospecialize(x), @nospecialize(T))
@@ -109,27 +129,52 @@ Base.@nospecializeinfer function _static_isa(s, @nospecialize(x), @nospecialize(
         S = x isa NamedTuple ? NamedTuple{fieldnames(typeof(x))} : NTuple{nfields(x),Any}
         return S <: T ? true : typeintersect(S, T) === Union{} ? false : _not_built
     end
-    x isa Union{_Example,_Built} && return x.value isa T
+    x isa _Built && return x.value isa T
+    x isa _Example && return _example_isa(s, x, T)
     x isa Symbol || return _not_built
     value = _kernel_static(s, x)
-    value === _not_built || return value isa T
+    value === _not_built || return _size_number(value) isa T
     example = _known_example(s, x)
-    example isa _Example ? example.value isa T : _not_built
+    example isa _Example ? _example_isa(s, example, T) : _not_built
 end
 
-# `size(x, axis)`, and `length(x)` as axis 0, of an array of the run. The size
-# is that of the example. A branch it decides is right for that size only, so
-# the method checks it at entry (`facts.sizes`).
+# `size(x, axis)`, and `length(x)` as axis 0, of an array of the run, at the
+# example: of the quantity `root`, or of the field `fields` of the named tuple
+# it holds. The number goes nowhere into the program: a name assigned from a
+# size reads it from the array when the method runs. The build only compares
+# it, and keeps each comparison that decided a branch as it held
+# (`_SizeTest`), for the method to test at entry.
+struct _BuiltSize
+    n::Int
+    root::Symbol
+    fields::Tuple{Vararg{Symbol}}
+    axis::Int
+end
+# `op(left, right)` held when the build decided by it. A side is an integer or a size.
+struct _SizeTest
+    op::Symbol
+    left::Union{Int,_BuiltSize}
+    right::Union{Int,_BuiltSize}
+end
+const _SIZE_OPPOSITES = Dict(:(==) => :(!=), :(!=) => :(==), :< => :(>=), :(>=) => :<, :> => :(<=), :(<=) => :>)
+_size_number(@nospecialize(x)) = x isa _BuiltSize ? x.n : x
+
 Base.@nospecializeinfer function _static_size(s, @nospecialize(x), axis::Int)
     x isa Symbol && (x = _known_example(s, x))
-    x isa _Example && x.value isa AbstractArray && axis <= ndims(x.value) || return _not_built
-    n = axis == 0 ? length(x.value) : size(x.value, axis)
-    push!(s.source.build.reading, (x.root, x.fields, axis) => n)
-    n
+    x isa _Example && x.value isa AbstractArray && 0 <= axis <= ndims(x.value) || return _not_built
+    _BuiltSize(axis == 0 ? length(x.value) : size(x.value, axis), x.root, x.fields, axis)
 end
 
-Base.@nospecializeinfer function _static_compare(op, @nospecialize(a), @nospecialize(b))
+Base.@nospecializeinfer function _static_compare(s, op, @nospecialize(a), @nospecialize(b))
     (a === _not_built || b === _not_built) && return _not_built
+    if a isa _BuiltSize || b isa _BuiltSize
+        sized(x) = x isa _BuiltSize || (x isa Integer && !(x isa Bool))
+        sized(a) && sized(b) || return _not_built
+        holds = op(_size_number(a), _size_number(b))::Bool
+        side(x) = x isa _BuiltSize ? x : Int(x)
+        push!(s.source.build.reading, _SizeTest(holds ? nameof(op) : _SIZE_OPPOSITES[nameof(op)], side(a), side(b)))
+        return holds
+    end
     a isa Integer && b isa Integer && return op(a, b)::Bool
     (op === (==) || op === (!=)) && a isa _BuiltValue && b isa _BuiltValue && return op(a, b)::Bool
     _not_built
@@ -138,12 +183,172 @@ end
 _static_is_name(s, @nospecialize(x)) = _kernel_static(s, x) isa Symbol
 _kernel_symbol(s, @nospecialize(x)) = _kernel_static(s, x)::Symbol
 
+# The comparisons of sizes and the tests of a type that the condition just decided were made of.
 function _keep_sizes!(facts::_BuildFacts)
-    for (key, n) in facts.reading
-        facts.sizes[key] = n
+    for test in facts.reading
+        test in facts.sizes || push!(facts.sizes, test)
     end
     empty!(facts.reading)
     nothing
+end
+
+# ---- What holds at entry -------------------------------------------------------
+
+# For each quantity that an instruction gives a new value: what that value is
+# made from. A write of one slice keeps the shape of its array and is left out.
+Base.@nospecializeinfer function _shape_writes!(writes, @nospecialize(x))
+    from!(d, sources) = append!(get!(Vector{Symbol}, writes, d), sources)
+    if x isa Sequence
+        foreach(i -> _shape_writes!(writes, i), x.instructions)
+    elseif x isa Assign
+        from!(x.destination, (x.source,))
+    elseif x isa Transition
+        x.kernel isa _ReplaceSlice && x.outputs == (first(x.inputs),) || foreach(o -> from!(o, x.inputs), x.outputs)
+    elseif x isa Union{Publish,CopyFields}
+        foreach((d, n) -> from!(d, (n,)), x.destinations, x.sources)
+    elseif x isa Supply
+        from!(x.quantity, (x.second,))
+    elseif x isa SetValue
+        from!(x.destination, ())
+    elseif x isa Choose
+        _shape_writes!(writes, x.yes)
+        _shape_writes!(writes, x.no)
+    elseif x isa Repeat
+        isnothing(x.index) || from!(x.index, ())
+        _shape_writes!(writes, x.body)
+    elseif x isa While
+        isnothing(x.test) || _shape_writes!(writes, x.test)
+        _shape_writes!(writes, x.body)
+    end
+    writes
+end
+
+"""
+What the entries have to satisfy for the branches that the build of `s`
+decided by a size or by a type (`isnothing`, `isa`). `bodies` are the
+instructions of its methods.
+
+A size of an entry, or of a field of an entry that is a named tuple, is the
+same at every point of the method unless an instruction gives that array a new
+value (a write of one slice does not). Its comparison is tested at entry as it
+was written, so a method built at 2 for `size(x, 1) > 0` takes 3 and refuses 0.
+The type of such a value is tested in the same way: built with `nothing`, the
+method refuses a value there, and the other way round.
+
+Any other size or type is that of a value that the method computes. Its test
+cannot be made before the method runs, so every array of an entry that the
+value is made from has to have the size of the example, and for a type every
+value of an entry that it is made from the type of the example. That is right
+for a size that follows from the sizes of the entries, and for a type that
+follows from their types. A length that follows from their values, as that of
+a filtered array does, the build cannot tell apart, and no condition covers it.
+"""
+function _entry_conditions(s, bodies)
+    out = _EntryCondition[]
+    tests = s.build.sizes
+    isempty(tests) && return out
+    renamed = s.build.renamed
+    writes = Dict{Symbol,Vector{Symbol}}()
+    foreach(body -> _shape_writes!(writes, body), bodies)
+    entries = Set{Symbol}(renamed(n) for n in s.entries)
+    quantity(n) = s.quantities[s.index[n]]
+    example(n) = s.layouts.values[n]
+    # A field of a record: its quantity => the record and the field.
+    parent = Dict{Symbol,Pair{Symbol,Symbol}}()
+    for ((x, field), name) in s.projections
+        x, name = renamed(x), renamed(name)
+        haskey(s.index, name) && quantity(name).dependencies == (x,) && (parent[name] = x => field)
+    end
+    function array(name, fields)
+        value, places = example(name), Int[]
+        for f in fields
+            push!(places, f isa Int ? f : findfirst(==(f), fieldnames(typeof(value)))::Int)
+            value = getfield(value, f)
+        end
+        _EntryPath(name, Tuple(fields), Tuple(places)), value
+    end
+    # The value `fields` of the quantity `root` as one of an entry, with its
+    # example, where no instruction gives a new value to it or to a record
+    # that holds it.
+    function place(root, fields)
+        q, fields = renamed(root), Any[fields...]
+        while !(q in entries)
+            (haskey(writes, q) || !haskey(parent, q)) && return nothing
+            q, field = parent[q]
+            pushfirst!(fields, field)
+        end
+        haskey(writes, q) ? nothing : array(q, fields)
+    end
+    function direct(side)
+        found = place(side.root, side.fields)
+        isnothing(found) && return nothing
+        a, value = found
+        value isa AbstractArray ? _EntrySize(a, side.axis, side.n) : nothing
+    end
+    # The arrays of a value of an entry, or with `every` each of its values that is no record.
+    function leaves!(found, name, fields, @nospecialize(value), every)
+        if value isa Union{NamedTuple,Tuple}
+            for i in 1:nfields(value)
+                leaves!(found, name, Any[fields..., value isa NamedTuple ? fieldname(typeof(value), i) : i],
+                    getfield(value, i), every)
+            end
+        elseif every || value isa AbstractArray
+            a = first(array(name, fields))
+            a in found || push!(found, a)
+        end
+        found
+    end
+    # Every array (with `every`, every value) of an entry that the value of `q` is made from.
+    function made_from!(found, q, seen, every)
+        (q in seen || !haskey(s.index, q)) && return found
+        push!(seen, q)
+        foreach(n -> made_from!(found, n, seen, every), get(writes, q, ()))
+        if q in entries
+            leaves!(found, q, Any[], example(q), every)
+        elseif haskey(parent, q)
+            # Of the record that holds it, this field alone.
+            fields = Any[]
+            while haskey(parent, q) && !(q in entries)
+                q, field = parent[q]
+                pushfirst!(fields, field)
+                foreach(n -> made_from!(found, n, seen, every), get(writes, q, ()))
+            end
+            q in entries ? leaves!(found, q, fields, foldl(getfield, fields; init=example(q)), every) :
+                made_from!(found, q, seen, every)
+        elseif !isnothing(quantity(q).kernel)
+            foreach(n -> made_from!(found, n, seen, every), quantity(q).dependencies)
+        end
+        found
+    end
+    keep!(c) = c in out || push!(out, c)
+    for test in tests
+        if test isa _TypeTest
+            found = place(test.root, test.fields)
+            if isnothing(found)
+                root = renamed(test.root)
+                for a in made_from!(_EntryPath[], root, Set{Symbol}(), true)
+                    keep!(_EntryKind(a, typeof(_entry_value(a, example)), root))
+                end
+            else
+                keep!(_EntryType(first(found), test.type, test.holds, typeof(last(found))))
+            end
+            continue
+        end
+        sides = (test.left, test.right)
+        entry = map(x -> x isa _BuiltSize ? direct(x) : x, sides)
+        if !any(isnothing, entry)
+            keep!(_EntryComparison(test.op, entry...))
+            continue
+        end
+        for side in sides
+            side isa _BuiltSize || continue
+            root = renamed(side.root)
+            for a in made_from!(_EntryPath[], root, Set{Symbol}(), false)
+                keep!(_EntryShape(a, size(_entry_value(a, example)), root))
+            end
+        end
+    end
+    out
 end
 
 # ---- The condition as written -------------------------------------------------
@@ -184,7 +389,7 @@ function _kr_static(x, env)
         elseif f in _STATIC_COMPARISONS && length(args) == 2
             a, b = _kr_static(args[1], env), _kr_static(args[2], env)
             (_is_not_built(a) || _is_not_built(b)) && return unknown
-            return _kr_call(:_static_compare, GlobalRef(Base, f), a, b)
+            return _kr_call(:_static_compare, env, GlobalRef(Base, f), a, b)
         end
     elseif x.head in (:&&, :||)
         a, b = _kr_static(x.args[1], env), _kr_static(x.args[2], env)
@@ -282,8 +487,8 @@ Base.@nospecializeinfer function _kernel_noted(s, name::Symbol, @nospecialize(va
     sizes = copy(facts.reading)
     empty!(facts.reading)
     step = written()
-    if value isa Integer
-        # A size is read when the method runs. A branch on it is decided for the size of the example.
+    if value isa Union{Integer,_BuiltSize}
+        # A size is read when the method runs. A branch on it is decided by a comparison, which is tested at entry.
         slot = _kernel_ref(s, name)
         slot isa Symbol && (known[slot] = value => sizes)
     end

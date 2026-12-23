@@ -84,6 +84,9 @@ Experimental: see `benchmark/c_emission/README.md` for the validated scope.
 """
 function resolved_kernel(program::ResolvedMethod, prototypes::NamedTuple;
         bindings::NamedTuple=(;), outputs=program.outputs, output_names=outputs)
+    isempty(program.graph.conditions) || throw(ArgumentError(
+        "this method decided a branch when it was built by what it was given ($(_entry_text(first(program.graph.conditions)))), " *
+        "and the route to one kernel does not test that at entry yet; run it on the interpreter, as native Julia or as JAX"))
     outputs, output_names = _resolved_selection(:resolved_kernel, program, outputs, output_names)
     foreach(_resolved_port_name, program.inputs)
     lowered = _resolved_procedure(:resolved_kernel, program, prototypes; bindings, outputs, output_names,

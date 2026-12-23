@@ -49,9 +49,12 @@ function MethodSource(; inputs::NamedTuple, hints::NamedTuple=(;), quantities=Qu
     end
     s
 end
-function method_graph(s::MethodSource)
+# `bodies` are the instructions of the methods built from `s`. They say which
+# sizes that decided a branch are sizes of the entries (`_entry_conditions`).
+function method_graph(s::MethodSource, bodies...)
     _resolve_layouts!(s)
-    MethodGraph(s.quantities; implicit=s.predicates, s.seconds, layouts=method_layouts(s))
+    MethodGraph(s.quantities; implicit=s.predicates, s.seconds, layouts=method_layouts(s),
+        conditions=_entry_conditions(s, bodies))
 end
 
 function _source_slot(s, n::Symbol)
