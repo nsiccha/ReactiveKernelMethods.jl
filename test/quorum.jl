@@ -153,3 +153,28 @@ end
         end
     end
 end
+
+@testset "the emitted JAX admission judges the scripted chains the same" begin
+    python = get(ENV, "RK_JAX_PYTHON", "")
+    if isempty(python)
+        @test_skip "set RK_JAX_PYTHON to run the emitted admission"
+    else
+        literal(x) = isnan(x) ? "nan" : isinf(x) ? (x > 0 ? "inf" : "-inf") : repr(x)
+        rows(xs) = "[" * join(("[" * join(literal.(x), ", ") * "]" for x in xs), ", ") * "]"
+        mktempdir() do dir
+            write(joinpath(dir, "scripted.py"), jax_source(SCRIPTED))
+            open(joinpath(dir, "cases.py"), "w") do io
+                println(io, "from math import inf, nan\nCASES = [")
+                for case in QUORUM_CASES
+                    states = [scripted_chain(; chain...) for chain in case.chains]
+                    scripts = [read!(s, :script) for s in states]
+                    run!(states, SCRIPTED; min_completed=case.min_completed)
+                    println(io, "    (\"", case.name, "\", ", case.min_completed, ", ", rows(scripts), ", ",
+                        rows([read!(s, :verdict) for s in states]), ", ", [read!(s, :clock) for s in states], "),")
+                end
+                println(io, "]")
+            end
+            @test success(pipeline(`$python $(joinpath(@__DIR__, "quorum.py")) $dir`; stdout, stderr))
+        end
+    end
+end
