@@ -244,4 +244,108 @@ end
         indices=[1]).roundtrip_tolerance == sqrt(eps())
 end
 
+# `_centering_loss_gap`, `src/adaptive_warmup_mcmc.jl` line 1872: one row per
+# cell, one column per candidate.
+@testset "the centring gap of a table of losses" begin
+    candidates = [0.0, 0.5, 1.0]
+    gap(losses, current) = RKM._centering_loss_gap(losses, candidates, current, 1e-12)
+    table = [0.3 0.1 NaN; NaN 0.45 0.2]
+    # The first cell is 0.2 worse at 0.0 than at 0.5, the second 0.25 worse at 0.5 than at 1.0.
+    @test gap(table, [0.0, 0.5]) ≈ 0.25
+    @test gap(table, [0.0, 1.0]) ≈ 0.2
+    # A control at the best candidate has no gap.
+    @test gap(table, [0.5, 1.0]) == 0.0
+    # A control that is no candidate, or whose candidate has no finite loss, is left out.
+    @test gap(table, [0.25, 1.0]) == 0.0
+    @test gap(table, [1.0, 0.0]) == 0.0
+    @test gap(fill(NaN, 2, 3), [0.0, 0.5]) == 0.0
+    # The candidate is matched within the tolerance.
+    @test gap(table, [1e-13, 1.0]) ≈ 0.2
+    @test gap(table, [1e-11, 1.0]) == 0.0
+    adapt = (; n_cells=1, control=[0.0], centering=:adapt, indices=[1])
+    @test warmuphmc_prototype(Float64, 3; adapt...).centering_restart_gap == 0.1
+    @test warmuphmc_prototype(Float64, 3; adapt..., centering_restart_gap=Inf).centering_restart_gap == Inf
+    @test_throws ArgumentError warmuphmc_prototype(Float64, 3; adapt..., centering_restart_gap=0)
+end
+
+# The gap a window computes against WarmupHMC's own, from WarmupHMC's online
+# recorder fed the method's leaves of its first window. With the test switched
+# off the window's evidence is still there when the window has ended.
+@testset "a window's centring gap is WarmupHMC's" begin
+    m = OneCellFunnel(1.5, 0.5)
+    k = one_cell_kernels()
+    gaps = map((0.0, 1.0)) do c
+        proto = warmuphmc_prototype(Float64, 3; n_cells=1, control=[c], centering=:adapt, indices=[1],
+            n_draws=200, record_leaves=true, centering_restart_gap=Inf)
+        method = warmuphmc_method(; value_and_gradient=one_cell_target(m), prototype=proto, centering=k)
+        state = warmuphmc_state(method, proto; key=UInt64(5), position=[0.1, 0.2, -0.3], inverse_mass=ones(3))
+        assign!(state, :segment_evaluations, 1)
+        run = recorded_run(method, state; max_rounds=20_000, stop=s -> read!(s, :window_index) > 0)
+        @test read!(state, :window_index) == 1
+        @test read!(state, :centering_restarts) == 0
+        rp = WH.ReparametrizedProblem(WH.IndexedReparametrization([
+            1 => WH.Reparametrization(WH.PartiallyCentered(0.0), WH.PartiallyCentered(c), x -> x[2], x -> x[3])]), m)
+        recorder = WH.NonlinearRecorder(rp; mode=:all_good_leaves, trajectory_weighting=:unit,
+            good_leaf_threshold=log(1e-2))
+        leaves = WH.NUTSLeaves(3)
+        for t in run.rounds
+            WH.reset!(leaves)
+            for i in eachindex(t.dH)
+                WH.record_leaf!(leaves, t.leaves_q[:, i], t.leaves_g[:, i], t.dH[i])
+            end
+            WH.record_nonlinear!(recorder, rp, leaves, t.step_size_after)
+        end
+        theirs = WH._centering_loss_gap(WH._indexed_map(WH.reparametrizer(rp)), WH.candidate_scoring_losses(recorder))
+        acc = read!(state, :centering_acc)
+        @test acc[1, 8] > 2
+        ours = RKM._centering_loss_gap(reshape(RKM._candidate_losses(acc, 0.0), 1, 11),
+            read!(state, :centering_candidates), [c], 1e-12)
+        @test ours ≈ theirs atol=1e-12
+        @test read!(state, :centering_gap) ≈ theirs atol=1e-12
+        theirs
+    end
+    # Both ends of the grid cannot be the best candidate.
+    @test maximum(gaps) > 0
+end
+
+# `_centering_restart`, line 1849, in WarmupHMC's window code with centring
+# adaptation. The gap is so small that a window restarts whenever its evidence
+# prefers another candidate than the control.
+@testset "the centring part of the restart test restarts where WarmupHMC's does" begin
+    k = one_cell_kernels()
+    gap = 1e-6
+    restarts = 0
+    for (sigma, seed, c) in ((0.5, 5, 0.4), (0.2, 2, 1.0), (0.1, 2, 1.0), (0.3, 3, 0.7))
+        m = OneCellFunnel(1.5, sigma)
+        proto = warmuphmc_prototype(Float64, 3; n_cells=1, control=[c], centering=:adapt, indices=[1],
+            n_draws=300, segment_evaluations=1, record_leaves=true, centering_restart_gap=gap)
+        method = warmuphmc_method(; value_and_gradient=one_cell_target(m), prototype=proto, centering=k)
+        q0 = 0.5 .* randn(Xoshiro(seed), 3)
+        state = warmuphmc_state(method, proto; key=UInt64(seed), position=q0, inverse_mass=ones(3))
+        run = recorded_run(method, state; max_rounds=400_000)
+        @test read!(state, :phase) == 4
+        rp = WH.ReparametrizedProblem(WH.IndexedReparametrization([
+            1 => WH.Reparametrization(WH.PartiallyCentered(0.0), WH.PartiallyCentered(c), x -> x[2], x -> x[3])]),
+            m, DI.AutoEnzyme())
+        replay = ReplayNUTS(run.rounds, 1, Float64[], Vector{Float64}[])
+        oracle = oracle_state(rp, q0, ones(3), run.initial, replay; n_draws=300, nonlinear_adapt=true,
+            nonlinear_evidence=:all_good_leaves, centering_restart_gap=gap)
+        windows = oracle_windows!(oracle, 300)
+        @test replay.next - 1 == length(run.rounds)
+        @test [getfield(last(only(WH.reparam_sources(rp))), 1)] ≈ read!(state, :control) atol=1e-12
+        @test windows == read!(state, :window_index) + 1
+        @test oracle.total_evaluation_counter == read!(state, :evaluations)
+        @test oracle.stepsize ≈ read!(state, :step_size) rtol=1e-8
+        @test diag(oracle.scale_options.diagonal) .^ 2 ≈ read!(state, :inverse_mass) rtol=1e-8
+        @test size(oracle.recording_lpdf.posterior_position, 2) == read!(state, :draw_index)
+        @test all(i -> isapprox(replay.seen_positions[i], run.rounds[i].leaves_q[:, 1]; rtol=1e-10, atol=1e-12),
+            eachindex(run.rounds))
+        @test read!(state, :centering_rejections) == 0
+        @test read!(state, :centering_restarts) <= read!(state, :restarts)
+        restarts += read!(state, :centering_restarts)
+    end
+    @test restarts > 0
+    @info "centring restarts over four runs" restarts
+end
+
 end

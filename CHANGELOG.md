@@ -36,6 +36,16 @@ this file. An entry that breaks something a dependant relies on says
     that frame within `sqrt(eps)`, absolutely or relative to the coordinate.
     Before, only a moved value that was not finite refused it. A refused update
     counts in `centering_rejections`, and the chain keeps its controls.
+  - **Centring part of the restart test** (0.3.44, as 0.3.54 runs it).
+    `warmuphmc_prototype` takes `centering_restart_gap`, 0.1 by default and
+    `Inf` for off. Under `centering=:adapt` a window whose scales fit restarts
+    anyway when the control of a pair cell scores worse than the cell's best
+    candidate by more than this, so that the restart can move the control.
+    The window that returns the draws is not tested. `centering_restarts`
+    counts these restarts, and `run_fits` reports the count. WarmupHMC leaves
+    the test out for a model with a window selection plan. This package has no
+    such plan, so every frame with pair cells is tested, and the states of a
+    level walk are not.
 
 ## 0.1.91
 
