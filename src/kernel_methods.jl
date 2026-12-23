@@ -1444,8 +1444,13 @@ _kr_looped(body, env) = _kr_call(:_kernel_looped,env,_kr_call(:_kernel_enter,env
 # value by what it writes into the scope, and what the equations return is
 # dropped where a state is set up (`kernel_method`, `_kernel_instance!`). A call
 # that no name takes, or a loop, would be built there and never run.
-_kr_no_step(what, write) = throw(ArgumentError("$what among the equations of a state, where nothing runs: " *
-    "an equation gives a name its value, and this would be built and never run. $write"))
+#
+# The words advise one form, the step inside an update. An equation that takes
+# the call's result is none for the update of a held state: `y = clear!(inner)`
+# among the equations calls a function of `bindings` or of the module that has
+# the name `clear!`, with the record of `inner`, and not the state's update.
+_kr_no_step(what, step) = throw(ArgumentError("$what among the equations of a state, where nothing runs: " *
+    "an equation gives a name its value, and this would be built and never run. Write the $step inside an update of the state"))
 
 function _kr_block(x, env, line, caller, derived)
     ctx = _kr_scope_field(env,:source)
@@ -1517,10 +1522,10 @@ function _kr_block(x, env, line, caller, derived)
             Expr(:tuple,(Expr(:tuple,_kr_static(leaf,env),negated(leaf),tested(leaf)) for leaf in leaves)...))
         return _kr_call(:_kernel_decide,arguments...)
     elseif x.head === :while
-        derived && _kr_no_step("a `while` loop stands", "Write the loop inside an update of the state")
+        derived && _kr_no_step("a `while` loop stands", "loop")
         return _kr_call(:While,_kr_test(x.args[1],env,line,caller),_kr_looped(_kr_block(x.args[2],env,line,caller,derived),env))
     elseif x.head === :for
-        derived && _kr_no_step("a `for` loop stands", "Write the loop inside an update of the state")
+        derived && _kr_no_step("a `for` loop stands", "loop")
         (i, range), body = x.args[1].args,x.args[2]
         Meta.isexpr(range,:call,3) && range.args[1] === :(:) && range.args[2] === 1 ||
             throw(ArgumentError("expected a counted 1:n kernel loop"))
@@ -1531,8 +1536,7 @@ function _kr_block(x, env, line, caller, derived)
         index = i === :_ ? nothing : _kr_call(:_source_index,ctx,named,count)
         return _kr_call(:Repeat,_kr_call(:_source_slot,ctx,count),_kr_looped(_kr_block(body,env,line,caller,derived),env),index)
     elseif x.head === :call
-        derived && _kr_no_step("`$x` stands by itself",
-            "Write the call inside an update of the state, or write an equation that takes its result")
+        derived && _kr_no_step("`$x` stands by itself", "call")
         return _kr_invoke(x,env,caller)
     end
     throw(ArgumentError("unsupported reactive method statement $x"))

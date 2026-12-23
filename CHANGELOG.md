@@ -17,7 +17,7 @@ this file. An entry that breaks something a dependant relies on says
   `clear!(inner)`, and a `for` or `while` loop were built there and never
   ran, up to 0.1.94, with no word from the build. Both are refused now where
   the text is read, also inside a branch. Write the call or the loop inside
-  an update of the state, or write an equation that takes the call's result.
+  an update of the state.
 
 ## 0.1.94
 

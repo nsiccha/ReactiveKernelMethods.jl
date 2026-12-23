@@ -2192,10 +2192,11 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     # Among the equations of a state nothing runs: each gives a name its value, and what the equations
     # return is dropped where the state is set up. A call that no name takes and a loop were built there
     # and never ran. Each is refused where the text is read, also in a branch, with the form to write.
-    no_step(what, write) = "$what among the equations of a state, where nothing runs: an equation gives a name its " *
-        "value, and this would be built and never run. $write"
-    in_update = "Write the call inside an update of the state, or write an equation that takes its result"
-    @test_throws no_step("`one_more!(inner)` stands by itself", in_update) macroexpand(S,
+    # The form that the words advise is the text of `sized_holding`: the same state held, and its update
+    # called inside an update of the holder. It builds and the call runs (`assigned_by_a_held_state` above).
+    no_step(what, step) = "$what among the equations of a state, where nothing runs: an equation gives a name its " *
+        "value, and this would be built and never run. Write the $step inside an update of the state"
+    @test_throws no_step("`one_more!(inner)` stands by itself", "call") macroexpand(S,
         :(@kernel counted_at_setup(a, n) = begin
             inner = counts_up(; n)
             one_more!(inner)
@@ -2203,7 +2204,7 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
                 a += 1
             end
         end))
-    @test_throws no_step("`one_more!(inner)` stands by itself", in_update) macroexpand(S,
+    @test_throws no_step("`one_more!(inner)` stands by itself", "call") macroexpand(S,
         :(@kernel counted_in_a_branch(a, n, fresh) = begin
             inner = counts_up(; n)
             if fresh
@@ -2214,7 +2215,7 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             end
         end))
     for loop in (:(for i in 1:3; one_more!(inner); end), :(while a < 3; one_more!(inner); end))
-        @test_throws no_step("a `$(loop.head)` loop stands", "Write the loop inside an update of the state") macroexpand(S,
+        @test_throws no_step("a `$(loop.head)` loop stands", "loop") macroexpand(S,
             :(@kernel counted_in_a_loop(a, n) = begin
                 inner = counts_up(; n)
                 $loop
