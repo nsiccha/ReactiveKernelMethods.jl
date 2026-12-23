@@ -135,14 +135,29 @@ end
 # the phase point (`euclidean_refresh`).
 @kernel nuts(z, step_size, max_depth, divergence_threshold) = begin
     # A run of consecutive states: the momenta at its two ends and their sum
-    # over the run.
-    span() = (; first=z.momentum, last=z.momentum, rho=z.momentum)
-    reversed(a) = (; first=a.last, last=a.first, a.rho)
-
-    # A run with the velocities at its ends, which a join needs. A run that
-    # waits is kept without them.
-    moving(a) = (; a.first, a.last, a.rho, v_first=velocity_of(a.first), v_last=velocity_of(a.last))
-    kept(a) = (; a.first, a.last, a.rho)
+    # over the run. A join also needs the velocities at the two ends, and the
+    # run that grows carries them.
+    #
+    # A run that waits has one of two forms. The metric decides which, when the
+    # method is built (`keep_velocities`). Where a velocity is a product with a
+    # matrix the run keeps its velocities: then no join computes one, and a
+    # chain carries two more vectors for every height of the tree. Where a
+    # velocity is one multiplication per coordinate the run keeps its momenta
+    # only, and `moving` computes the two velocities for a join. These four
+    # functions are all that knows the form.
+    #
+    # The run of the one state z, as it waits.
+    span() = keep_velocities ?
+        (; first=z.momentum, last=z.momentum, rho=z.momentum, v_first=z.velocity, v_last=z.velocity) :
+        (; first=z.momentum, last=z.momentum, rho=z.momentum)
+    # A run with its velocities as it waits, and a waiting run with its velocities.
+    kept(a) = keep_velocities ? a : (; a.first, a.last, a.rho)
+    moving(a) = keep_velocities ? a :
+        (; a.first, a.last, a.rho, v_first=velocity_of(a.first), v_last=velocity_of(a.last))
+    # A run as it waits, seen from its other end.
+    reversed(a) = keep_velocities ?
+        (; first=a.last, last=a.first, a.rho, v_first=a.v_last, v_last=a.v_first) :
+        (; first=a.last, last=a.first, a.rho)
     velocity_of(p) = kinetic_velocity(z.inverse_mass, p)
 
     # Does a run whose momenta sum to rho move against the velocity u or v at
@@ -267,7 +282,9 @@ end
     end_transition!() = begin
         copy!(z, proposal)
         depth = num_joined
-        acceptance_rate = exp(sum_log_accept) / n_states
+        # A mean of probabilities. Summed as logarithms it can round to more
+        # than 1, and DynamicHMC limits it here.
+        acceptance_rate = min(exp(sum_log_accept) / n_states, one(step_size))
     end
 end
 
@@ -278,11 +295,15 @@ end
 # against the velocity at an end or across it (`<=`), tested on the sum without
 # half of each end momentum, and only for the run as a whole. A state that
 # diverged still joins, and a half that stopped early still extends the
-# trajectory. The position moves along the gradient of the kinetic energy as
-# BlackJAX sums it (`drift`).
+# trajectory. The position moves along the gradient of the kinetic energy
+# (`drift`), which is the velocity.
 #
 # This text keeps BlackJAX's arithmetic for the same-key comparison, so it is
 # written for a Euclidean phase point: it reads the metric `z.inverse_mass`.
+# With a diagonal metric the values are BlackJAX's bit for bit. With a dense
+# metric they agree to rounding, and bit for bit where the products are summed
+# in the same order: BlackJAX sums two halved products for the drift where
+# this text has one.
 @kernel blackjax_nuts(z, step_size, max_depth, divergence_threshold) = begin
     # Does the run from the state with momentum p to z, whose momenta sum to rho, turn?
     turns(p, rho) = begin
@@ -382,6 +403,8 @@ end
     end_transition!() = begin
         copy!(z, proposal)
         depth = num_doublings
+        # BlackJAX returns this quotient as it is, also where it rounds to more
+        # than 1.
         acceptance_rate = exp(sum_log_accept) / n_states
     end
 end
@@ -399,7 +422,8 @@ const _NUTS_RULES = (:dynamichmc, :stan, :blackjax)
 _nuts_rule(rule) = rule in _NUTS_RULES ? rule : throw(ArgumentError("unknown stopping rule $rule"))
 _nuts_states(rule) = (nuts_trajectory, rule === :blackjax ? blackjax_nuts : nuts, euclidean_refresh)
 # What the text of a rule takes as fixed when a method is built from it.
-_nuts_constants(rule; record, observe) = (; record, observe, zero_turns=rule === :stan)
+_nuts_constants(rule, metric; record, observe) =
+    (; record, observe, zero_turns=rule === :stan, keep_velocities=_nuts_keeps_velocities(metric))
 # Where added code may listen: at the first state of a transition, and at every
 # state a leapfrog step adds, after it is weighed. Both pass the phase point `z`;
 # a leaf also its `energy_error` and its `index`, the number of the state. A
@@ -445,6 +469,10 @@ initial log density and gradient, it runs once per visited leaf.
 `rule` is `:dynamichmc`, `:stan` or `:blackjax`, and `metric` is `:diagonal` or
 `:dense`. `:stan` makes the three turn tests of `:dynamichmc` and also counts
 a dot product of exactly zero as a turn, as Stan does.
+The output `acceptance_rate` is the mean acceptance probability of the visited
+leaves. Under `:dynamichmc` and `:stan` it is at most 1, as in DynamicHMC. Under
+`:blackjax` it is BlackJAX's quotient, which can exceed 1 by a few units in the
+last place.
 With recording enabled the leaf tape starts at the initial point, followed
 by leapfrog evaluation order. Its valid prefix has `n_states + 1` rows.
 """
@@ -460,6 +488,6 @@ function reactive_nuts_method(; value_and_gradient, rule=:dynamichmc, metric=:di
     pieces = _with_extensions(pieces; layers, observers)
     kernel_method(_nuts_source(T, metric, record_leaves; inputs), pieces, :step!;
         bindings=_nuts_bindings(T, family, metric, value_and_gradient, randomness),
-        constants=_nuts_constants(family; record=record_leaves, observe=_listens(pieces)),
+        constants=_nuts_constants(family, metric; record=record_leaves, observe=_listens(pieces)),
         phases=(; z=euclidean_phasepoint))
 end

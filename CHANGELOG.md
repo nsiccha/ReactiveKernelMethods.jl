@@ -9,6 +9,82 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.92
+
+- The acceptance rate of a NUTS transition by DynamicHMC's and by Stan's
+  rule is at most 1: `acceptance_rate`, and the `acceptance_rates` of a
+  segment or a warm-up. It is a mean of probabilities that are summed as
+  logarithms, and came out as `1.0000000000000004` where every state of a
+  tree of 1,023 was accepted. DynamicHMC limits it at the same place, and its
+  dual averaging refuses a rate above 1. No other value changes. Under
+  `rule=:blackjax` the rate stays as BlackJAX returns it, without the limit;
+  the docstring of `reactive_nuts_method` says so.
+- NUTS by DynamicHMC's and by Stan's rule keeps the velocities at the two ends
+  of a run that waits when the metric is dense or low-rank. A join then makes
+  no product with the metric, where it made up to four. The draws, the counts
+  and every reported value are those of 0.1.91. In compiled Julia on a target
+  that costs almost nothing a transition takes 0.84 times as long with a dense
+  metric at 20 dimensions and 0.71 times at 100, and 0.68 and 0.64 times with
+  a low-rank metric (one process on a loaded machine, the versions timed in
+  turn). A chain carries two more vectors for every height of the tree. With
+  a diagonal metric nothing changes, and its programs are those of 0.1.91: a
+  velocity there is one multiplication per coordinate, and keeping it made a
+  transition on a GPU slower. The text of `nuts` holds both forms in four
+  small functions, and a function of the metric chooses one when a method is
+  built (`_nuts_keeps_velocities`, one method per metric that keeps them).
+  BlackJAX's rule is unchanged.
+  **Breaking:** under `rule=:dynamichmc` and `rule=:stan` the tree of the
+  one-step form has four more fields with `metric=:lowrank`: `path_v_first`,
+  `path_v_last`, `pending_v_first` and `pending_v_last`. Code that reads the
+  fields of a tree by name is not affected. A dense method of
+  `reactive_nuts_method` by these two rules has the same four quantities more
+  among its inputs and outputs, and so has its JAX module. State made with
+  the package's builders, and `bind_nuts`, need no change. A low-rank tree
+  that 0.1.91 saved inside a transition cannot be continued: it lacks the
+  four fields. Between transitions a fresh tree replaces a saved one, with
+  the same transitions after it.
+  **Breaking:** `nuts_advance_state` no longer has a default for `metric`, nor
+  for `rule`. A call without either throws an `UndefKeywordError` that names
+  the keyword, so a package that makes a tree while it loads, without both,
+  no longer loads. With a method from `nuts_advance_method` write the new form
+  `nuts_advance_state(method, position, max_depth)`, which reads the tree's
+  layout off the method and cannot disagree with it; otherwise write
+  `nuts_advance_state(position, max_depth; rule, metric)` with the rule and
+  metric of the kernel or method. The reason is a caller that passes its tree
+  to a native method by name and keeps its own list of the names: with the 36
+  names of a diagonal tree a low-rank method ran without any error, with the
+  four velocities at zero in every call, and made 120 leapfrog steps where
+  the segment makes 56 (12 of 16 transitions differed). A wrong rule is
+  louder: BlackJAX's tree and DynamicHMC's each have fields the other lacks,
+  so a caller that takes its next tree whole by its list gets an error for a
+  missing field at the first call, and only one that keeps the names both
+  rules share is not told. Without a default a call that names no rule now
+  fails at the call. Take the names from
+  the tree of the method, or from `nuts_advance_result`. The kernel of
+  `nuts_advance_kernel` refuses a tree of another layout by the type of its
+  argument `tree`, with a `MethodError`.
+- NUTS by BlackJAX's rule with a dense metric makes one product with the
+  metric for the drift of a leapfrog step, where it made two: BlackJAX
+  differentiates `dot(M⁻¹ p, p) / 2` in both occurrences of `p` and sums two
+  halved products, which for a symmetric `M⁻¹` is the velocity `M⁻¹ p`. This
+  affects `reactive_nuts_method(; rule=:blackjax, metric=:dense)` and the
+  dense warm-up of `fixed_dense_method`. The counts and flags are unchanged.
+  The floats agree with BlackJAX's to rounding, no longer by construction in
+  every bit: in compiled Julia they moved by at most 1.2e-15 of the larger of
+  1 and their size in one transition at 20 and at 100 dimensions, and in JAX
+  on the CPU the oracle's 72 dense transitions (36 in each precision) still
+  equal BlackJAX's in every bit. `test/blackjax_oracle.py` compares a dense metric
+  with exact counts and flags and floats within 1e-3 (single precision) and
+  1e-9 (double precision) of the larger of 1 and the value; a diagonal metric
+  stays bit for bit. In compiled Julia on a target that costs almost nothing
+  a transition takes 0.83 times as long at 20 dimensions and 0.87 times at
+  100 (one process, the two forms timed in turn). Two benchmarks compare
+  versions value for value and will report these cases as different from an
+  earlier version's, in the last digits: the lines of `benchmark/nuts/bits.jl`
+  for BlackJAX's rule with a dense metric, and the cases `dense`, `dense_d5`
+  and `dense_d2_f32` of `benchmark/warmup_replay`, whose `compare.py` needs
+  both outputs frozen with this version or later.
+
 ## 0.1.91
 
 - NUTS is written once, as a loop over leapfrog steps (`src/nuts.jl`), and

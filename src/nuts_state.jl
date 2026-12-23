@@ -90,14 +90,16 @@ function _nuts_kept(graph::MethodGraph)
 end
 
 # Those values for positions of length d and trees of at most `depth`
-# doublings. `more` maps further sizes of the example.
-function _nuts_workspace(graph::MethodGraph, d, depth, more::Pair{Int,Int}...)
+# doublings. `more` maps further sizes of the example. With `only`, the values
+# of those names alone.
+function _nuts_workspace(graph::MethodGraph, d, depth, more::Pair{Int,Int}...; only=nothing)
     # An axis of 2^max_depth has one entry per state of the longest trajectory,
     # as the tape has and as an observer's array may have.
     sizes = Dict{Int,Int}(1 => 1, _NUTS_EXAMPLE.dimension => d, _NUTS_EXAMPLE.max_depth => depth,
         1 << _NUTS_EXAMPLE.max_depth => 1 << depth, more...)
     made = Dict{Any,Any}()
-    Dict{Symbol,Any}(n => _nuts_sized(x, sizes, made) for (n, x) in _nuts_kept(graph))
+    Dict{Symbol,Any}(n => _nuts_sized(x, sizes, made) for (n, x) in _nuts_kept(graph)
+        if isnothing(only) || n in only)
 end
 
 # What each input of the resolved transition is at entry, for an entry that
