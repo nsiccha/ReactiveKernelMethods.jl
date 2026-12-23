@@ -290,6 +290,8 @@ end
     tuned = tune(11)
     @test isfinite(tuned.step_size) && tuned.step_size > 0
     @test isfinite(tuned.decoherence_length) && tuned.decoherence_length > 0
+    # Stage 3 measured the length: it is no longer the sqrt(d) that stage 2 leaves.
+    @test abs(tuned.decoherence_length - sqrt(D)) > 1e-6
     @test norm(tuned.direction) ≈ 1 atol = 1e-12
     # Stage 2 finds each coordinate's standard deviation.
     @test all(abs.(tuned.scale ./ SCALES .- 1) .< 0.3)
