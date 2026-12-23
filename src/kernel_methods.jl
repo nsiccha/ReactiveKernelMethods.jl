@@ -111,7 +111,10 @@ end
 # reader: an extension's, or that of a state which is held (`_held_reader`). A
 # state held in place of a state of the method has none. `keeps` are the slots
 # in which a held state keeps values, noted where it is held: a state that it
-# holds in turn may be given one of them to write (`_note_keeps!`).
+# holds in turn may be given one of them to write (`_note_keeps!`). `lent` are
+# the slots that the text gave a state it holds to write and that an update of
+# that state writes, each with the name under which the text holds the state:
+# no two states of one text write the same one (`_check_shared`).
 struct _KernelReader
     owner::Union{_KernelState,_KernelRoutine}
     theirs::Dict{Symbol,Symbol}
@@ -121,9 +124,10 @@ struct _KernelReader
     read::Set{Symbol}
     holder::Union{Nothing,_KernelReader}
     keeps::Set{Symbol}
+    lent::Dict{Symbol,Symbol}
 end
 _KernelReader(owner, theirs, held, offered, named, read, holder) =
-    _KernelReader(owner, theirs, held, offered, named, read, holder, Set{Symbol}())
+    _KernelReader(owner, theirs, held, offered, named, read, holder, Set{Symbol}(), Dict{Symbol,Symbol}())
 _KernelReader(owner, theirs, held, offered, named, read) = _KernelReader(owner, theirs, held, offered, named, read, nothing)
 _KernelReader(owner, theirs, held, offered, named) = _KernelReader(owner, theirs, held, offered, named, Set{Symbol}())
 _KernelReader(owner, theirs, held, offered) = _KernelReader(owner, theirs, held, offered, Any[])
