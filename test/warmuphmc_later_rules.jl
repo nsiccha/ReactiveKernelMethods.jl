@@ -168,7 +168,9 @@ end
         # WarmupHMC's first window, with its restart and refit.
         WH.run_outer_iteration!(oracle)
         @test replay.next - 1 == length(run.rounds)
-        @test diag(oracle.scale_options.diagonal) .^ 2 ≈ read!(state, :inverse_mass) rtol=1e-10
+        # Coordinate by coordinate: `≈` on the vectors compares norms, which the
+        # widest coordinates dominate, and the limit acts on single coordinates.
+        @test all(isapprox.(diag(oracle.scale_options.diagonal) .^ 2, read!(state, :inverse_mass); rtol=1e-10))
         positions, gradients = halo[]
         limits = fill(false, d)
         WH.update_loss!(Diagonal(ones(d)), positions, gradients; tail_limits=limits)

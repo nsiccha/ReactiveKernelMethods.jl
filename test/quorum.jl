@@ -27,9 +27,9 @@ const SCRIPTED = let
         ReactiveKernelMethods._centering_admission(Float64);
         summary=:summary, verdict=:verdict, phases=CENTERING_PHASES, statuses=CENTERING_STATUSES)
 end
-scripted_chain(; completes=2, exhausts=0, step_size=0.5, divergent=0.0, log_mass=0.0, error=0.1,
+scripted_chain(; clock=0, completes=2, exhausts=0, step_size=0.5, divergent=0.0, log_mass=0.0, error=0.1,
         ceiling=log_mass + 1, window_steps=(NaN, NaN), samples=0) =
-    MethodState(SCRIPTED.method.graph; clock=0,
+    MethodState(SCRIPTED.method.graph; clock,
         script=Float64[completes, exhausts, step_size, divergent, log_mass, error, ceiling,
             window_steps..., samples],
         verdict=[0.0, NaN, NaN, NaN])
@@ -88,6 +88,11 @@ const QUORUM_CASES = [
             (; completes=0, exhausts=9, step_size=1e-6, window_steps=(1e-6, 1e-6), samples=2),
             (; completes=0, exhausts=9, step_size=0.02, window_steps=(0.008, 0.008), samples=2)],
         statuses=["admitted", "admitted", "stuck_stepsize", "stuck_stepsize", "stuck_stepsize"]),
+    # Every chain that waits is left out in the first pass: the third chain
+    # ends a round after its siblings were admitted and is judged against
+    # their median. The next pass has nobody to judge.
+    (name="last_waiting", min_completed=3, chains=[(;), (;), (; completes=3, step_size=1e-3)],
+        statuses=["admitted", "admitted", "stuck_stepsize"]),
 ]
 
 @testset "quorum: admission of scripted chains" begin
@@ -154,6 +159,8 @@ const QUORUM_CASES = [
     @test verdicts("shielded")[2][2] == 1.0
     @test verdicts("warming_shielded")[5][2] == 1.0
     @test read!.(finished["warming_shielded"], :clock) == fill(2, 5)
+    @test verdicts("last_waiting")[3][2] == 0.5
+    @test read!.(finished["last_waiting"], :clock) == [3, 3, 3]
     # With the early stop off, the collapsed chain runs to its budget.
     states = [scripted_chain(; chain...) for chain in QUORUM_CASES[7].chains]
     run!(states, SCRIPTED; min_completed=3, warmup_stepsize_margin=Inf)
@@ -419,18 +426,56 @@ end
     else
         literal(x) = isnan(x) ? "nan" : isinf(x) ? (x > 0 ? "inf" : "-inf") : repr(x)
         rows(xs) = "[" * join(("[" * join(literal.(x), ", ") * "]" for x in xs), ", ") * "]"
+        matrix(m) = rows(collect(eachrow(m)))
+        thresholds_of(; kwargs...) =
+            ReactiveKernelMethods._quorum_thresholds(values((; CHAIN_VERDICT_DEFAULTS..., kwargs...))...)
+        # A case as the native run judges it, under `run!`'s keywords.
+        function record(io, name, case; kwargs...)
+            states = [scripted_chain(; chain...) for chain in case.chains]
+            scripts = [read!(s, :script) for s in states]
+            run!(states, SCRIPTED; min_completed=case.min_completed, kwargs...)
+            println(io, "    (\"", name, "\", ", case.min_completed, ", ", rows(scripts), ", ",
+                rows([read!(s, :verdict) for s in states]), ", ", [read!(s, :clock) for s in states], ", [",
+                join(literal.(thresholds_of(; kwargs...)), ", "), "]),")
+            states
+        end
+        case_named(name) = QUORUM_CASES[findfirst(c -> c.name == name, QUORUM_CASES)]
         mktempdir() do dir
             write(joinpath(dir, "scripted.py"), jax_source(SCRIPTED))
+            # The admission alone, with the checks `run_fits` compiles it with.
+            write(joinpath(dir, "admission.py"),
+                jax_kernels((; admit=ReactiveKernelMethods._centering_admission(Float64)); runtime_checks=:checkify))
             open(joinpath(dir, "cases.py"), "w") do io
                 println(io, "from math import inf, nan\nCASES = [")
                 for case in QUORUM_CASES
-                    states = [scripted_chain(; chain...) for chain in case.chains]
-                    scripts = [read!(s, :script) for s in states]
-                    run!(states, SCRIPTED; min_completed=case.min_completed)
-                    println(io, "    (\"", case.name, "\", ", case.min_completed, ", ", rows(scripts), ", ",
-                        rows([read!(s, :verdict) for s in states]), ", ", [read!(s, :clock) for s in states], "),")
+                    record(io, case.name, case)
                 end
+                # A rule that is switched off: both step-size verdicts, then
+                # the early stop alone. JAX traces the arm of a rule that is
+                # off at every compilation; these cases execute it.
+                off = record(io, "stepsize_off", case_named("stepsize"); stuck_stepsize_ratio=Inf)
+                @test status.(off) == fill("admitted", 4)
+                late = record(io, "collapsed_late", case_named("collapsed"); warmup_stepsize_margin=Inf)
+                @test status.(late) == ["admitted", "admitted", "unconverged"]
                 println(io, "]")
+                # Two fits for one mapped admission, as the chains stand in the
+                # round they end in: `shielded`, whose waiting chains take three
+                # passes, and five healthy chains, which take one.
+                shielded = case_named("shielded").chains
+                summaries = map((shielded, [(;) for _ in shielded])) do chains
+                    states = [scripted_chain(; chain..., clock=2) for chain in chains]
+                    reduce(vcat, permutedims.(read!.(states, :summary)))
+                end
+                fresh = repeat([0.0 NaN NaN NaN], length(shielded))
+                judged = [ReactiveKernelMethods._admit(s, fresh, false, thresholds_of()) for s in summaries]
+                settled = [ReactiveKernelMethods._admit(s, j[1], true, thresholds_of())
+                    for (s, j) in zip(summaries, judged)]
+                @test judged[1][1][:, 1] == [4, 4, 2, 2, 4]
+                @test judged[2][1][:, 1] == fill(2, 5)
+                pass(results) = "[" * join(("(" * matrix(r[1]) * ", " * string(r[2]) * ", " *
+                    (r[3] ? "True" : "False") * ")" for r in results), ", ") * "]"
+                println(io, "MAPPED = dict(summaries=[", join(matrix.(summaries), ", "), "], judged=", pass(judged),
+                    ", settled=", pass(settled), ")")
             end
             @test success(pipeline(`$python $(joinpath(@__DIR__, "quorum.py")) $dir`; stdout, stderr))
         end
