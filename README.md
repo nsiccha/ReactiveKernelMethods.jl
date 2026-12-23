@@ -55,7 +55,7 @@ before the first `using`:
 
 ```toml
 [preferences.ReactiveKernelMethods]
-precompile_workload = true
+nuts_workload = true
 ```
 
 Python emission is optional. To execute the emitted examples, use a Python
@@ -1320,13 +1320,20 @@ change. `Pkg.develop` of the package counts as a checkout, because its
 directory holds `.git`. A package taken from a registry or by `url` and `rev`
 is installed and builds with the workload.
 
-The package's preference `precompile_workload` decides otherwise: `true` builds
-a checkout with the workload, `false` builds an installed package without any
-workload. Set it in a `[preferences.ReactiveKernelMethods]` table of a project
-that names the package, as the projects of this repository do with `false`, or
-with `Preferences.set_preferences!`. Julia keeps one image for each value, so
-changing it back costs no second build. A first use timed in a checkout is
-therefore not a user's: time it with the preference set to `true`.
+Two preferences of the package decide otherwise:
+
+| Preference | What it switches | Where no environment sets it |
+| :-- | :-- | :-- |
+| `nuts_workload` | The precompile workload for NUTS. `true` builds it into a checkout too, `false` leaves it out of an installed package too. | An installed package builds it, a git checkout does not. |
+| `precompile_workload` | Every precompile workload of the package, this one and the small one for a first compiled driver. It is PrecompileTools' switch: `false` builds the image without any. | Each workload runs where the row above lets it. |
+
+Set one in a `[preferences.ReactiveKernelMethods]` table of a project that names
+the package, or with `Preferences.set_preferences!`. The root, test and
+documentation projects of this repository set `nuts_workload = false` and
+nothing else, so that a tree without `.git` builds like a checkout there. Julia
+keeps one image for each value, so changing it back costs no second build. A
+first use timed in a checkout is therefore not a user's: time it with
+`nuts_workload` set to `true`.
 `test/precompile_consumer/runtests.jl` is the one check that builds the image
 with the workload on, and `benchmark/nuts/receipts/precompile-workload` holds
 what each part costs and saves.

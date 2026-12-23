@@ -74,13 +74,19 @@ Loading is the median of five fresh processes for each image, taken in turn.
 
 ## Where the workload runs
 
-The package's preference `precompile_workload` decides: `true` runs the NUTS
-block, `false` runs no workload at all (PrecompileTools reads the same
-preference). Where no environment sets it, an installed package runs the block
-and a git checkout does not, so that editing the source does not cost the long
-build after every change. `Pkg.develop` of the package counts as a checkout.
+The package's preference `nuts_workload` decides: `true` runs the NUTS block,
+`false` leaves it out. Where no environment sets it, an installed package runs
+the block and a git checkout does not, so that editing the source does not cost
+the long build after every change. `Pkg.develop` of the package counts as a
+checkout.
 
-| Where | Preference | `.git` beside `src` | NUTS workload |
+The runs of this directory are older than that preference. They switched the
+block with PrecompileTools' `precompile_workload`, which the block read then
+(`jobs/`), and which at `false` also switches off the small workload for a
+first compiled driver. None of them built with `false`: "without the NUTS
+workload" is a checkout with no preference set, which has the small workload.
+
+| Where | `nuts_workload` | `.git` beside `src` | NUTS workload |
 | :-- | :-- | :-- | :-- |
 | A lane's worktree, a GitHub runner's checkout, `Pkg.develop` | unset | yes | off |
 | The root, test and documentation projects of the repository | `false` | either | off |

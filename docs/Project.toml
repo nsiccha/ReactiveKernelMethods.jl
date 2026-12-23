@@ -11,7 +11,7 @@ SpecialFunctions = "276daf66-3868-5448-9aa4-cd146d93841b"
 # The package's precompile workload for NUTS takes minutes to build. The documentation
 # builds from a checkout and does not need it (see `src/precompile.jl`).
 [preferences.ReactiveKernelMethods]
-precompile_workload = false
+nuts_workload = false
 
 [compat]
 Documenter = "1.20.0"

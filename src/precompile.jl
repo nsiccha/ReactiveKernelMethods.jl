@@ -10,6 +10,7 @@
 # with each kind of step, and prepares no such kernel. The kernels it made
 # callees of are not kept: the image holds no prepared kernel of the workload.
 using PrecompileTools: @setup_workload, @compile_workload
+using Preferences: @load_preference
 
 # A first NUTS in a fresh process. The builders of the NUTS method, of its
 # resolved program, of its compiled driver and of its JAX text are the same
@@ -23,20 +24,27 @@ using PrecompileTools: @setup_workload, @compile_workload
 #
 # Where it runs. The block makes the build of the image several times as long
 # and the image several times as large, so a build runs it only where a user
-# gains from it. The package's preference `precompile_workload` decides:
-# `true` runs it, `false` runs no workload of this file (PrecompileTools reads
-# the same preference). Where no environment sets the preference, an installed
-# package runs the block and a git checkout does not: whoever edits the source
-# builds the image after every change. A first use timed in a checkout is
-# therefore slower than a user's.
+# gains from it. The package's preference `nuts_workload` decides: `true` runs
+# it, `false` leaves it out. Where no environment sets the preference, an
+# installed package runs the block and a git checkout does not: whoever edits
+# the source builds the image after every change. A first use timed in a
+# checkout is therefore slower than a user's. The workload below is not this
+# preference's: it runs wherever PrecompileTools runs workloads, whose own
+# preference `precompile_workload` switches off every workload of a package.
 
 """Whether this image was built with the NUTS workload of `src/precompile.jl`."""
 const _NUTS_WORKLOAD = Ref(false)
 
-_precompile_nuts(setting, checkout::Bool) = setting isa Bool ? setting : !checkout
-_precompile_nuts() = _precompile_nuts(
-    get(Base.get_preferences(Base.PkgId(@__MODULE__).uuid), "precompile_workload", nothing),
-    ispath(joinpath(dirname(@__DIR__), ".git")))
+"""The package's preference `nuts_workload`, or `nothing` where no environment sets it."""
+_nuts_preference() = @load_preference("nuts_workload", nothing)
+
+function _precompile_nuts(setting, checkout::Bool)
+    setting === nothing && return !checkout
+    setting isa Bool || throw(ArgumentError(
+        "the preference `nuts_workload` of ReactiveKernelMethods is `true` or `false`, not $(repr(setting))"))
+    setting
+end
+_precompile_nuts() = _precompile_nuts(_nuts_preference(), ispath(joinpath(dirname(@__DIR__), ".git")))
 
 @kernel _precompile_gaussian(position, control) = begin
     logdensity = -dot(position, control .* position) / 2
