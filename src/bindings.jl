@@ -99,9 +99,13 @@ struct PureKernel{S, P}
     # use in a procedure and kept for every later one (`_kernel_callee`,
     # resolved_procedure.jl). It depends on `spec`, `have` and `want` alone.
     callee::_CalleeSlot
-    # One constructor for every specification and prepared kernel.
+    # One constructor for every specification and prepared kernel, and one
+    # that takes the slot of the kernel it copies.
     PureKernel(@nospecialize(spec), @nospecialize(prepared), @nospecialize(have::Tuple), @nospecialize(want),
-            @nospecialize(types), callee::_CalleeSlot=_CalleeSlot()) =
+            @nospecialize(types)) =
+        new{typeof(spec),typeof(prepared)}(spec, prepared, have, want, types, _CalleeSlot())
+    PureKernel(@nospecialize(spec), @nospecialize(prepared), @nospecialize(have::Tuple), @nospecialize(want),
+            @nospecialize(types), callee::_CalleeSlot) =
         new{typeof(spec),typeof(prepared)}(spec, prepared, have, want, types, callee)
 end
 PureKernel(@nospecialize(spec); have, want, types=nothing) = _pure_kernel(spec, Tuple(have), want, types)
