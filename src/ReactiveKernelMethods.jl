@@ -69,6 +69,7 @@ include("program.jl")
 include("source_layout.jl")
 include("authoring.jl")
 include("kernel_records.jl")
+include("stored_outside.jl")
 include("resolved_program.jl")
 # Before julia.jl, whose plans keep the value flows it computes.
 include("resolve_liveness.jl")

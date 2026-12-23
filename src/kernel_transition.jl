@@ -259,7 +259,7 @@ end
 
 """
     compile_state_transition(state, update!, inputs; outputs, bindings=(;), hints=(;))
-    compile_state_transition(state, :method!, inputs; outputs, bindings=(;), hints=(;), constants=(;))
+    compile_state_transition(state, :method!, inputs; outputs, bindings=(;), hints=(;), constants=(;), stored_outside=())
 
 Compile a pure RK state definition and a free update kernel into one
 `SamplerTransition`. The first argument of the update method is the state.
@@ -291,6 +291,16 @@ field of the values is one array whose first axis counts the values, and these
 arrays are entry values of the transition after `inputs`, named after the
 bank and the field (`pending_first`). The transition holds arrays of the
 example's size.
+
+`stored_outside=(:rows,)` names arrays that an update of the state writes one
+entry at a time inside a branch, as in `if picked; rows[slot] = point; end`.
+Under JAX `vmap` a branch selects each array it writes whole, for every chain.
+For a named array the branch only notes the index and the entry, and one store
+follows the outermost branch, so the branch selects an index and an entry. The
+values are the same when the array holds at least one entry, every path
+through the branch writes it at most once, by index, and nothing in the branch
+reads it after the write. A text for which that does not hold is refused, with
+the write named. An array that is not named is written where the text says.
 
 Bind callable fields by name. Supply shape examples in `hints` for opaque
 results, including storage for currently unavailable cached values. Building
@@ -369,7 +379,7 @@ function _update_method(state, update!, inputs, selected; bindings, hints)
 end
 
 function compile_state_transition(state::_KernelState, update::Symbol, inputs::NamedTuple;
-        outputs, bindings=(;), hints=(;), constants=(;), cache_mode=:auto)
+        outputs, bindings=(;), hints=(;), constants=(;), cache_mode=:auto, stored_outside=())
     phases = NamedTuple{filter(n -> inputs[n] isa ReactiveKernels.KernelSpec,keys(inputs))}(inputs)
     inputs = Base.structdiff(inputs,phases)
     for (name,spec) in pairs(phases), n in spec.have_names
@@ -386,7 +396,8 @@ function compile_state_transition(state::_KernelState, update::Symbol, inputs::N
     isempty(intersect(keys(bindings),keys(constants))) || throw(ArgumentError("a name has both a binding and a constant"))
     ctx = MethodSource(; inputs, hints)
     kernels = (; (name => _sampler_binding(name,f) for (name,f) in pairs(bindings))...)
-    (body,), records, storage = _kernel_bodies(ctx, (state,), (update,), kernels, constants, (;); phases)
+    (body,), records, storage = _kernel_bodies(ctx, (state,), (update,), kernels, constants, (;); phases,
+        stored_outside=_name_tuple(stored_outside))
     method = MethodSpec(method_graph(ctx), body)
     selected = _name_tuple(outputs)
     slots = map(n -> get(records,n,n), selected)

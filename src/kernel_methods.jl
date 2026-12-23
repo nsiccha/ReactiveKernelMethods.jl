@@ -338,16 +338,18 @@ Boolean `constants` choose construction-time branches. Optional `groups`
 map structured fields or individual inputs onto existing quantities.
 Optional `phases` name the phase points that the states take as records, as
 in `phases=(; z=euclidean_phasepoint)`.
+`stored_outside` names arrays whose indexed writes are stored after the
+outermost branch that holds them (`stored_outside.jl`).
 The same input names apply to imported equations and state updates."""
 function kernel_method(ctx, states::Tuple, entries::Tuple;
-        bindings=(;), constants=(;), groups=(;), phases=(;))
-    bodies, _ = _kernel_bodies(ctx, states, entries, bindings, constants, groups; phases)
+        bindings=(;), constants=(;), groups=(;), phases=(;), stored_outside=())
+    bodies, _ = _kernel_bodies(ctx, states, entries, bindings, constants, groups; phases, stored_outside)
     graph = method_graph(ctx)
     NamedTuple{entries}(Tuple(MethodSpec[MethodSpec(graph,body) for body in bodies]))
 end
 function _kernel_bodies(ctx, @nospecialize(states::Tuple), @nospecialize(entries::Tuple),
         @nospecialize(bindings::NamedTuple), @nospecialize(constants::NamedTuple), @nospecialize(groups::NamedTuple);
-        @nospecialize(phases::NamedTuple=(;)))
+        @nospecialize(phases::NamedTuple=(;)), @nospecialize(stored_outside::Tuple=()))
     members = (;)
     for i in 1:nfields(states)
         spec = getfield(states, i)
@@ -405,6 +407,7 @@ function _kernel_bodies(ctx, @nospecialize(states::Tuple), @nospecialize(entries
         push!(bodies, _kernel_invoke(env, method, Tuple(positional), NamedTuple{method.keywords}(Tuple(keywords))))
     end
     isempty(env.prologue) || map!(body -> Sequence(env.prologue..., body), bodies, bodies)
+    _store_outside!(ctx, bodies, stored_outside)
     # A record of the state is returned as one named tuple.
     outputs = Dict{Symbol,Any}(n => _pack!(ctx, record) for (n, record) in env.records if !(record isa _KernelBank))
     bodies, rename = _merge_copies!(ctx, bodies)

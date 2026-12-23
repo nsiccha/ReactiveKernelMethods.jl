@@ -515,6 +515,86 @@ end
     end
 end
 
+# ---- arrays stored outside their branches --------------------------------
+# A ring of rows and a matrix of columns, each written where the rule says so.
+@kernel stored(rows, draws, slot, x, picked, n, count) = begin
+    # One row. The slot moves on after the write.
+    keep!() = begin
+        if picked
+            rows[slot] = x
+            slot = 1 + mod(slot, count)
+        end
+    end
+    # The row is read before it is written.
+    add!() = begin
+        if picked
+            old = rows[slot]
+            value = old .+ x
+            rows[slot] = value
+        end
+    end
+    # Two paths, with one write on each.
+    either!() = begin
+        if picked
+            if slot > 1
+                rows[slot] = x
+            else
+                value = 2 .* x
+                rows[count] = value
+            end
+        end
+    end
+    # A column in every other pass of a loop.
+    columns!() = begin
+        for k in 1:n
+            if isodd(k)
+                column = k .* x
+                draws[:, k] = column
+            end
+        end
+    end
+    # After an early exit, and after a pass that is skipped.
+    leave!() = begin
+        picked || return
+        rows[slot] = x
+    end
+    skip!() = begin
+        for k in 1:n
+            k == slot && continue
+            column = k .* x
+            draws[:, k] = column
+        end
+    end
+    # Refused when stored outside: two writes on one path, a read between the
+    # write and the store, a loop inside the branch, and another assignment.
+    twice!() = begin
+        if picked
+            rows[slot] = x
+            rows[count] = x
+        end
+    end
+    read_after!() = begin
+        if picked
+            rows[slot] = x
+            x = rows[count]
+        end
+    end
+    loop_inside!() = begin
+        if picked
+            for k in 1:n
+                rows[k] = x
+            end
+        end
+    end
+    whole!() = begin
+        if picked
+            rows[slot] = x
+        else
+            rows = zero(rows)
+        end
+    end
+end
+
 # ---- operators that end in an exclamation mark ----------------------------
 @kernel negated(flags, done) = begin
     turn!() = begin
@@ -664,6 +744,12 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     xs = [0.5, -1.25, 2.0, 0.125, 3.0, -0.75, 1.5, 0.25]
     bank = (; a=0.75, x=xs, v=q, depth=3, heights=4)
     draws = (; position=[1.0 10.0; 2.0 20.0; 3.0 30.0], weight=[1.0, 2.0, 3.0])
+    rows, columns, x = [1.0 2.0; 3.0 4.0; 5.0 6.0], zeros(2, 4), [10.0, 20.0]
+    ring = (; rows, draws=columns, slot=2, x, picked=true, n=4, count=3)
+    with_row(i, v) = (r = copy(rows); r[i, :] = v; r)
+    with_columns(ks) = (d = copy(columns); foreach(k -> d[:, k] = k .* x, ks); d)
+    stored(update, inputs, outputs) = compile_state_transition(S.stored, update, inputs; outputs,
+        stored_outside=(:rows, :draws))
     # name => (compiled transition, expected outputs, target calls)
     owned(state, update, inputs, outputs) = compile_state_transition(state, update, inputs; outputs)
     free(update, inputs, outputs; more=(;)) = compile_state_transition(S.point, update, inputs;
@@ -758,6 +844,15 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             (1.0, 5.0, 1.0), 0),
         "member_of_member" => (owned(S.holder_of_holder, :deep!, (; x=3.0, held_inside_n=0.0, held_inside_total=1.0),
             (:held_inside_n, :held_inside_total)), (2.0, 13.0), 0),
+        "stored_row" => (stored(:keep!, ring, (:rows, :slot)), (with_row(2, x), 3), 0),
+        "stored_row_skipped" => (stored(:keep!, (; ring..., picked=false), (:rows, :slot)), (rows, 2), 0),
+        "stored_row_read_first" => (stored(:add!, ring, (:rows,)), (with_row(2, [13.0, 24.0]),), 0),
+        "stored_either_high" => (stored(:either!, ring, (:rows,)), (with_row(2, x),), 0),
+        "stored_either_low" => (stored(:either!, (; ring..., slot=1), (:rows,)), (with_row(3, 2 .* x),), 0),
+        "stored_columns" => (stored(:columns!, ring, (:draws,)), (with_columns((1, 3)),), 0),
+        "stored_after_return" => (stored(:leave!, ring, (:rows,)), (with_row(2, x),), 0),
+        "stored_returned_early" => (stored(:leave!, (; ring..., picked=false), (:rows,)), (rows,), 0),
+        "stored_after_continue" => (stored(:skip!, ring, (:draws,)), (with_columns((1, 3, 4)),), 0),
         "negation" => (owned(S.negated, :turn!, (; flags=[true, false, true], done=false), (:flags, :done)),
             ([false, true, false], true), 0),
     ]
@@ -819,6 +914,54 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             end
         end
     end
+end
+
+# Where a method writes `name` by index: `true` for a write inside a branch.
+function indexed_writes(x, name, inside=false, found=Bool[])
+    RKM = ReactiveKernelMethods
+    if x isa RKM.Sequence
+        foreach(i -> indexed_writes(i, name, inside, found), x.instructions)
+    elseif x isa RKM.Choose
+        indexed_writes(x.yes, name, true, found)
+        indexed_writes(x.no, name, true, found)
+    elseif x isa RKM.Repeat
+        indexed_writes(x.body, name, inside, found)
+    elseif x isa RKM.While
+        isnothing(x.test) || indexed_writes(x.test, name, inside, found)
+        indexed_writes(x.body, name, inside, found)
+    elseif x isa RKM.Transition && x.kernel isa RKM._ReplaceSlice && x.outputs == (name,)
+        push!(found, inside)
+    end
+    found
+end
+
+@testset "Indexed writes stored outside their branches" begin
+    S = UpdateSyntax
+    ring = (; rows=[1.0 2.0; 3.0 4.0; 5.0 6.0], draws=zeros(2, 4), slot=2, x=[10.0, 20.0], picked=true, n=4, count=3)
+    build(update, array; kw...) = compile_state_transition(S.stored, update, ring; outputs=(array,), kw...)
+    # As written, the write stands in its branch. Stored outside, each array
+    # has one store, after the outermost branch, and the same result.
+    @testset "$update" for (update, array, written) in ((:keep!, :rows, 1), (:add!, :rows, 1), (:either!, :rows, 2),
+            (:columns!, :draws, 1), (:leave!, :rows, 1), (:skip!, :draws, 1))
+        plain, outside = build(update, array), build(update, array; stored_outside=(:rows, :draws))
+        @test indexed_writes(plain.method.body, array) == fill(true, written)
+        @test indexed_writes(outside.method.body, array) == [false]
+        @test only(values(run!(plain))) == only(values(run!(outside)))
+    end
+    # An array that is not named keeps its write where it stands.
+    @test indexed_writes(build(:keep!, :rows; stored_outside=(:draws,)).method.body, :rows) == [true]
+    # What cannot be stored after the branch is refused, and builds as written.
+    @testset "$update is refused" for (update, message) in (
+            (:twice!, "two writes to it can run before the store: the write of `x` to `rows` at index `slot` and " *
+                "the write of `x` to `rows` at index `count`"),
+            (:read_after!, "the statement that assigns `x` reads `rows` before that"),
+            (:loop_inside!, "the write of `x` to `rows` at index `k` is in a loop inside the branch"),
+            (:whole!, "the branch also assigns `rows` as a whole"))
+        @test build(update, :rows) isa SamplerTransition
+        @test_throws message build(update, :rows; stored_outside=(:rows, :draws))
+    end
+    @test_throws "`stored_outside` names `absent`, which is no quantity of this method" build(:keep!, :rows;
+        stored_outside=(:absent,))
 end
 
 @testset "Calls with keywords and anonymous functions" begin
