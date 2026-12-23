@@ -436,7 +436,8 @@ def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, s
         # Release lanes whose chain ended or whose fit settled, with each chain's report.
         release = busy & ((fields["phase"] >= 4) | settled[lane_fit])
         if np.any(release):
-            names = _REPORT + tuple(n for n in _CENTRING_REPORT if n in bundle.module.QUANTITIES)
+            names = _REPORT + tuple(n for n in _CENTRING_REPORT + _RISING_REPORT
+                                    if n in bundle.module.QUANTITIES)
             report = {k: np.asarray(v) for k, v in jax.device_get(executables.read(states, names)).items()}
             for l in np.flatnonzero(release):
                 f, c = lane_fit[l], lane_chain[l]
@@ -474,14 +475,20 @@ def _verdict_report(module, verdict):
 
 
 # Reported when the method carries them: the warm-up's centring controls and
-# how many centring updates it accepted and rejected.
+# how many centring updates it accepted and rejected, and what the rising
+# log-density gate did (a module exported before 0.1.92 does not say).
 _CENTRING_REPORT = ("control", "centering_updates", "centering_rejections")
+_RISING_REPORT = ("rising_restarts", "still_rising")
 
 
 def _chain_report(module, report, lane, verdict):
     centring = {n: (report[n][lane].tolist() if n == "control" else int(report[n][lane]))
                 for n in _CENTRING_REPORT if n in report}
-    return dict(_verdict_report(module, verdict), **centring, phase=module.PHASES[int(report["phase"][lane]) - 1],
+    # A chain that returned draws whose log density still rose says so.
+    rising = {n: (bool(report[n][lane]) if n == "still_rising" else int(report[n][lane]))
+              for n in _RISING_REPORT if n in report}
+    return dict(_verdict_report(module, verdict), **centring, **rising,
+        phase=module.PHASES[int(report["phase"][lane]) - 1],
         windows=int(report["window_index"][lane]), retained_draws=int(report["draw_index"][lane]),
         restarts=int(report["restarts"][lane]), gate_restarts=int(report["gate_restarts"][lane]),
         warmup_divergences=int(report["warmup_divergences"][lane]),

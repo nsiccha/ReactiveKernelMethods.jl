@@ -65,6 +65,14 @@ end
     finite = all(isfinite.(position)) & all(isfinite.(gradient))
 end
 
+# The rise of the log density over the `limit` draws a chain returns
+# (`_log_density_rise`, `src/adaptation.jl`), from its sum over the first
+# `limit ÷ 2` of them and its sum over the others.
+@kernel _whmc_rise(first_sum, second_sum, limit, position) = begin
+    half = div(limit, 2)
+    rise = _log_density_rise(first_sum / half, second_sum / (limit - half), length(position))
+end
+
 # How many transitions ended at each tree depth (index depth + 1).
 @traceable function _count_at_value(counts, depth)
     result = copy(counts)
@@ -291,6 +299,15 @@ end
         # The column itself is stored by `store_draw!`, outside every branch, as
         # the halo's rows are: under `vmap` a branch's outputs are selected whole.
         draw_pending_slot = min(trace_count + 1, segment_length)
+        # The rising gate reads the log density in the sampling frame, summed
+        # over each half of the draws the chain returns.
+        if draw_index < div(n_draws, 2)
+            rise_first += point.logdensity
+        else
+            if draw_index < n_draws
+                rise_second += point.logdensity
+            end
+        end
         (log_densities, trace_prefix, trace_divergent, trace_count, draw_index,
             sampling_divergences, sample_moments, density_sum) =
             record_counts(log_densities, trace_prefix, trace_divergent, trace_count,
@@ -316,6 +333,8 @@ end
         sampling_divergences = 0
         sample_moments = zero(sample_moments)
         density_sum = zero(density_sum)
+        rise_first = zero(rise_first)
+        rise_second = zero(rise_second)
         phase = 1
         final_step = da.average
         restart!(da, final_step)
@@ -476,10 +495,24 @@ end
             # WarmupHMC's divergence gate (`_divergence_gate!`).
             gate = (sampling_divergences > max_divergent_fraction * draw_index) &
                 (gate_restarts < max_gate_restarts)
+            # WarmupHMC's rising log-density gate (`_rising_gate!`), read when the
+            # divergence gate does not restart: a chain whose draws still climb
+            # has not reached the bulk of the posterior, and warm-up restarts
+            # where it is, at most `max_rising_restarts` times. After that the
+            # draws are returned and `still_rising` says so.
+            log_density_rise = density_rise(rise_first, rise_second, n_draws, point.position)
+            rising = (n_draws >= 4) & (log_density_rise > max_log_density_rise)
+            rising_gate = !gate & rising & (rising_restarts < max_rising_restarts)
             if gate
                 gate_restarts += 1
+            end
+            if rising_gate
+                rising_restarts += 1
+            end
+            if gate | rising_gate
                 restart = true
             else
+                still_rising = rising
                 finished = true
                 phase = 4
             end
@@ -667,8 +700,8 @@ end
 # `InitialStepsizeSearch` and `DualAveraging`).
 const WARMUPHMC_DEFAULTS = (; n_draws=1000, n_evaluations=1000, recording_target=1000,
     stepsize_adaptation_limit=50, target_acceptance_rate=0.8, max_tree_depth=10,
-    variance_cond_target=2.0, max_divergent_fraction=0.5, max_windows=16,
-    segment_evaluations=256, segment_length=128)
+    variance_cond_target=2.0, max_divergent_fraction=0.5, max_log_density_rise=50.0,
+    max_windows=16, segment_evaluations=256, segment_length=128)
 
 """
     warmuphmc_prototype(T, dimension; n_cells=0, kwargs...)
@@ -695,6 +728,13 @@ picked leaves, two `recording_target × dimension` matrices per chain. Both pick
 the same leaves; the statistics differ from WarmupHMC's only when a window picks
 more or fewer than `recording_target`. The default is `:online`, and `:ring`
 under `centering=:adapt`, which moves the halo's rows into a new centring frame.
+
+`max_log_density_rise` (50) sets the rising log-density gate. A chain that
+has its `n_draws` draws restarts its warm-up where it is when their log density
+rises by more than this from the mean of their first half to the mean of their
+second, in units of `sqrt(dimension / 2)`. It does so at most twice. After
+that it returns its draws, and its state says `still_rising`. `Inf` switches
+the gate off.
 """
 function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, key=UInt64(0),
         chain_key=key,
@@ -706,6 +746,7 @@ function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, 
         max_tree_depth=WARMUPHMC_DEFAULTS.max_tree_depth,
         variance_cond_target=WARMUPHMC_DEFAULTS.variance_cond_target,
         max_divergent_fraction=WARMUPHMC_DEFAULTS.max_divergent_fraction,
+        max_log_density_rise=WARMUPHMC_DEFAULTS.max_log_density_rise,
         max_windows=WARMUPHMC_DEFAULTS.max_windows,
         segment_evaluations=WARMUPHMC_DEFAULTS.segment_evaluations,
         segment_length=WARMUPHMC_DEFAULTS.segment_length, centering::Symbol=:fixed,
@@ -725,6 +766,8 @@ function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, 
         throw(ArgumentError("invalid warm-up counts"))
     0 < target_acceptance_rate < 1 || throw(ArgumentError("target_acceptance_rate must lie in (0, 1)"))
     0 <= max_divergent_fraction <= 1 || throw(ArgumentError("max_divergent_fraction must lie in [0, 1]"))
+    max_log_density_rise > 0 || throw(ArgumentError(
+        "max_log_density_rise must be positive, in units of sqrt(dimension / 2); Inf switches the rising log-density gate off"))
     variance_cond_target >= 1 || throw(ArgumentError("variance_cond_target must be at least 1"))
     halo in (:ring, :online) || throw(ArgumentError("halo must be :ring or :online"))
     centering in (:fixed, :adapt) || throw(ArgumentError("centering must be :fixed or :adapt"))
@@ -750,6 +793,8 @@ function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, 
        warmup_depths=zeros(Int, D + 1), sampling_depths=zeros(Int, D + 1), n_draws=Int(n_draws), stepsize_adaptation_limit=Int(stepsize_adaptation_limit),
        recording_target=R, variance_cond_target=T(variance_cond_target),
        max_divergent_fraction=T(max_divergent_fraction), max_gate_restarts=2, max_windows=Int(max_windows),
+       max_log_density_rise=T(max_log_density_rise), max_rising_restarts=2, rising_restarts=0,
+       still_rising=false, rise_first=zero(T), rise_second=zero(T), log_density_rise=zero(T),
        target_acceptance=T(target_acceptance_rate), da_gamma=T(0.05), da_kappa=T(0.75), da_t0=10,
        initial_step_size=T(0.1), log_acceptance_threshold=T(log(0.8)), max_search_iterations=400, search_iterations=0,
        good_leaf_threshold=T(log(1e-2)),
@@ -868,7 +913,8 @@ and no others:
 - the whole-chain check of level walks (WarmupHMC 0.3.46);
 - the one-sided limit of the diagonal scale (0.3.20): where the recorded
   gradients of a coordinate all have one sign, its scale is at most `sqrt(2)`
-  over the size of their mean.
+  over the size of their mean;
+- the rising log-density gate (0.3.31), set by `max_log_density_rise`.
 
 The tests compare with WarmupHMC's own code from a diagonal start and without
 reflections.
@@ -900,10 +946,11 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
         above_g=Vector{Int}, below_g=Vector{Int}, inverse_mass=V)
     summarize = rk(_whmc_summary, :summary; phase=Int, step_size=T, divergences=Int, count=Int, estimate=V)
     count_depth = rk(_count_at, :counted; counts=Vector{Int}, depth=Int)
+    density_rise = rk(_whmc_rise, :rise; first_sum=T, second_sum=T, limit=Int, position=V)
     bindings = (; target=value_and_gradient, kinetic_velocity=k.velocity, drift=k.drift_velocity,
         hamiltonian_difference=k.energy_error, uturn=k.turn, k.logaddexp, randomness...,
         record_counts=stream.record_counts, stream_mass=stream.mass,
-        summarize, halo_condition=condition, halo_refit=refit, count_depth)
+        summarize, halo_condition=condition, halo_refit=refit, count_depth, density_rise)
     mapped && (bindings = (; bindings..., to_model))
     if adapt_centering
         # A frame in which a block has more than one cell brings its own score.
