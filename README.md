@@ -17,8 +17,8 @@ using Pkg
 Pkg.activate("rkm-env")
 Pkg.add([
     PackageSpec(url="https://github.com/nsiccha/LogExpFunctions.jl.git", rev="e6105c2f6238776e6e78883deea2820479eb267b"),
-    PackageSpec(url="https://github.com/nsiccha/MutatingFunctions.jl.git", rev="31ea1909c532e862aa33282159eb37fec378ee9e"),
-    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="540f2f5480588f2c5fc93d566059f3c89d2d6291"),
+    PackageSpec(url="https://github.com/nsiccha/MutatingFunctions.jl.git", rev="ec7c2c24103eaf4f298c5925c204c8e6a492bf6d"),
+    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="025100747ceb1b6d9dca056c45c3b4ffb0adf3cd"),
     PackageSpec(url="https://github.com/nsiccha/SpecialFunctions.jl.git", rev="dogfood"),
     PackageSpec(url="https://github.com/nsiccha/Treebars.jl.git", rev="36a242687ea8c7634c3d89431e7c5b2aba017191"),
     PackageSpec(url="https://github.com/nsiccha/OutputSignatures.jl.git", rev="3c8788e3aaed0a7b2ad2c73181e5af6bbb4e0b3b"),
@@ -302,7 +302,49 @@ fault, for example `at program[4].first[3]`. The faults are
 `check_program(step; readonly=(:control,))` also refuses a write to a listed
 input. `check_program(step; strict=true)` also refuses an instruction that
 computes a quantity from its equation where a path arrives with it already
-current.
+current. It lets one such instruction pass, the one the scheduler makes on
+purpose: where a pure field is current on some paths only after a branch, the
+scheduler computes the field again at a read that stands in no loop. That
+costs one evaluation more at most for each later branch that reads it in one
+arm, each time the program runs, and it keeps the scheduler from copying
+everything after the first branch into both arms. `program_notes(step)` lists
+these computations with their places; a field that is costly to evaluate is
+better read before the branch that leaves it current on some paths only. The
+strict check accepts the computation under the same conditions: a pure field
+that holds what its equation gives on every path that arrives with it, an
+instruction in no loop, and a path that arrives without the field. It reports
+every other repeated computation: one in the body or the test of a loop, one
+of a black box, and one that every path reaches with the quantity current.
+
+The scheduler still makes an instruction that the strict check reports, in
+three ways, and `program_notes(step)` lists each as `:reported_by_strict`. Two
+are rules kept from 0.1.91, which compute a pure field again inside a loop.
+After a loop on a Boolean that may make no round, a field that only a round
+computes is computed at the next read, also where a round ran; inside another
+loop that is one evaluation more for every outer round (NUTS computes
+`velocity` so at two places). And a method with a loop that no copy sets apart
+is scheduled with copies alone, which computes a pure field at every read
+that finds it current on some paths only (the Riemannian sampler, at twelve
+places, ten of them in loops). The third is rare: where the strict check
+reports a computation that the scheduler made on purpose, the scheduler takes
+it back, and if the method cannot be scheduled without it, the program keeps
+that one evaluation in place of a refusal. The check also reports a
+computation that is needed, because it cannot see what a method makes stale
+with no instruction: an assignment of a quantity to itself, or a copy of
+fields that reaches a field whose source is not current.
+
+Inside a loop the new rule never computes a field again, because that would
+be one evaluation for every round: there a copy answers the read, as before.
+Two shapes of a round with a row of `k` branches after one another are
+therefore still scheduled far larger than they are written. A pure equation
+of what the round writes at its end, read only inside the arms of the
+branches, gives `2(k+1)^2` instructions. An equation over what each arm
+writes, read before the row and after it, gives 20, 35, 58, 97, 168 and 303
+instructions for one to six branches. Write such a quantity as a stored field
+that a statement updates, and the program is as large as the method. Outside
+a loop both shapes are that already. `program_notes(step)` says when the
+program has more than four times the instructions of its method; for a
+program of `resolve_method`, pass the method as `program_notes(program; method)`.
 
 `generated/samplers/methods/` and `generated/samplers/programs/` hold both
 texts for every example, and the NUTS leaf step as `nuts_advance.txt`. The
@@ -521,6 +563,14 @@ effective = kish_effective_size(log_weights, n)
 - An array holds its values in its first `n` entries, and `n` is a run-time
   number. Array sizes never depend on it, so one compiled JAX program serves
   every `n`.
+- The values may be `Float32`. In Julia each is made a `Float64` where it is
+  read, so the result is that of the same values as `Float64`. A JAX module
+  emitted for `Float32` (`float_type = Float32`, which `jax_source` of an
+  `ess_rhat_method` with `Float32` draws chooses) computes every float in
+  single precision; the test holds its numbers within 1e-3 of the `Float64`
+  ones. The method's module for `Float32` and the PSIS kernel's run without
+  JAX's 64-bit mode. With that mode on the method's floats stay single
+  precision, and `n` has to be a 64-bit integer.
 - The estimators are numpyro's, and other libraries' give other numbers for
   the same draws. `effective_sample_size(Z, m, n)` is taken on unsplit chains,
   where Stan, ArviZ and MCMCDiagnosticTools split each chain in two first.
@@ -543,17 +593,43 @@ effective = kish_effective_size(log_weights, n)
   ```
 
 - Their parts are documented and not exported; reach them as
-  `ReactiveKernelMethods.<name>`: `heap_sortperm`, `average_ranks`,
+  `ReactiveKernelMethods.<name>`: `prefix_sortperm`, `average_ranks`,
   `rank_normal_scores`, `normal_quantile` (Wichura's AS 241),
   `linear_quantile`, `chain_variances`, `chain_autocovariance`,
   `chain_autocovariances`, and for PSIS `psis_tail_length`,
   `generalized_pareto_fit` and `normalized_log_weights`.
+- `ess_rhat_method` is the look at saved draws as a method, on the kernel
+  `ReactiveKernelMethods.ess_rhat_point`. Its inputs are `draws`, `counted`
+  and `n`, its outputs `ess_bulk`, `ess_tail`, `rhat` and `finite`. The
+  examples give the sizes and the element type of `draws`:
 
-`heap_sortperm` is a heap sort written out, with ties in no particular order,
-because traced JAX has no stable `sortperm` yet. Ranks, quantiles, ESS and
-R-hat do not depend on that order. PSIS depends on it only in which of
-several equal ratios receives which smoothed weight. The function is replaced
-when ReactiveKernels translates a stable `sortperm` to JAX.
+  ```julia
+  look = ess_rhat_method(; draws, counted)
+  run!(look; n=100).rhat                                  # interpreted
+  prepared = prepare_julia(look)
+  transition!(prepared; draws=later, n=250).ess_bulk      # compiled Julia
+  jax_source(look)                                        # as a JAX module
+  cpp_source(look; name=:ess_rhat)                        # as portable C++
+  ```
+
+  A state of your own holds the kernel under a name in its equations,
+  `look = ess_rhat_point(draws, counted, n)`, and reads `look.rhat`. The
+  numbers are computed again only after `draws`, `counted` or `n` changed.
+  `compile_state_transition` of that state needs the hint
+  `hints = (; look = (; got = (0.0, 0.0, 0.0, true)))`: `got` is the kernel's
+  field with the four results. A state that calls `worst_ess_rhat` in an
+  equation of its own, `look = worst_ess_rhat(draws, counted, n)`, gives the
+  hint under its own name, `hints = (; look = (0.0, 0.0, 0.0, true))`.
+
+`prefix_sortperm(v, n)` is the stable order of the first `n` values:
+`sortperm` of a copy in which every later entry is NaN, which ReactiveKernels
+translates to JAX from 0.2.258 on. Equal values keep the order of the draws.
+Ranks, quantiles, ESS and R-hat do not depend on the order of equal values.
+PSIS does, in which of several draws with equal ratios receives which
+smoothed weight: the earlier draw receives the smaller one, and of a tie
+across the start of the tail the later draws are smoothed. arviz-stats
+leaves that to numpy's `argsort`, which is not stable; the Pareto shape and
+the weights as a set are the same either way.
 
 The functions were moved from PreWarmupHMC with their arithmetic unchanged;
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) names the projects they
@@ -575,7 +651,8 @@ produce an unavailable (`NaN`) loss. No observations are silently filtered.
 
 The losses match WarmupHMC's `candidate_scoring_losses` on identical weighted
 observations. The candidate observations are those of a block with one cell;
-a frame with larger blocks has its own leaf score (see BRM integration).
+a frame with larger blocks or with HSGP cells has its own leaf score (see BRM
+integration).
 
 ## Quorum
 
@@ -583,19 +660,83 @@ A warm-up is a `QuorumMethod`: one chain's round, run in lockstep over a batch
 of chains. `run!(states, method; min_completed)` runs rounds until
 `min_completed` chains are admitted or none is active, then settles the rest.
 Admission is WarmupHMC's
-completion quorum (`completion_warmup_mcmc`), with its defaults: at most 10 %
-of the retained draws divergent; a step size at least a tenth of the median of
-the siblings that keep draws; and an estimated log mass (mean model-frame log
-density plus the sum of log coordinate standard deviations, corrected for slow
-mixing as WarmupHMC's is since 0.3.32) not more than
-25 nats and 4 combined standard errors below the best sibling's. Statuses are
+completion quorum (`completion_warmup_mcmc`, WarmupHMC 0.3.53), with its
+defaults, which `CHAIN_VERDICT_DEFAULTS` names:
+
+- At most 10 % of a chain's retained draws are divergent.
+- Its step size is at least a tenth of the median of the siblings that keep
+  draws.
+- Its score is not both more than 25 nats and more than 4 combined standard
+  errors below the reference. The score is the estimated log mass: the mean
+  model-frame log density plus the sum of log coordinate standard deviations,
+  corrected for slow mixing. The reference is the highest score that has an
+  error.
+- A chain whose score has no error is read at its ceiling, the highest score
+  any weighting of its draws can reach, against the reference 4 of the
+  reference's errors low. It is left out when even that gap exceeds 25 nats.
+- A chain that still runs is left out when its step size at each of its last
+  two window ends is 100 times below that median. Such a chain's step size
+  has collapsed, and its remaining windows would cost far more than its
+  siblings'. Its state and its counters stay as they are from then on, and
+  `run_fits` gives its lane to the next chain.
+
+Scores are judged again at every pass until the fit settles. A chain left out
+for its score comes back when a later reference has a larger error, and an
+admitted chain is left out when a far better sibling finishes. Statuses are
 `CENTERING_STATUSES`: `admitted`, `stuck_divergence`, `stuck_stepsize`,
 `stuck_low_mass`, `unconverged` (budget spent), `unfinished` (still running at
-quorum), plus the transient `running` and `awaiting_reference`. Two details
-differ from WarmupHMC: the batch is judged after each lockstep round, each
-waiting chain against the statuses at the start of that pass; and the log
-mass's standard error comes from batch means (at most 20 batches) instead of
-the log density's ESS. The admission kernel is linear in the number of chains.
+quorum), plus the transient `running` and `awaiting_reference`.
+
+Three details differ from WarmupHMC:
+
+- The batch is judged after each lockstep round, so many chains can come up
+  for a step-size verdict at once. They are judged together, and then again
+  without the ones just left out, until nobody more is left out: a chain that
+  was just left out is no sibling of the others. The verdict does not depend
+  on the order of the chains. WarmupHMC judges its chains one after the other
+  in the order of its slots, so its verdict can. The two agree when
+  WarmupHMC's slots come in ascending order of the step size that is judged.
+  In another order WarmupHMC can keep a chain that is left out here: with
+  step sizes of 1e-6, 0.06, 1, 1 and 1e-6 the 0.06 chain is left out here,
+  against a median of 1, and WarmupHMC admits it when its slot comes first,
+  while both collapsed chains still pull its median down to 0.5. One case
+  falls outside that agreement: a running chain whose window steps collapsed
+  while its own step size did not still counts as a sibling in the pass that
+  leaves it out.
+- A chain that still runs can be the reference of a score once it has an
+  error (`running_reference`, on by default). WarmupHMC compares finished
+  chains only; `running_reference=false` does the same.
+- A score's error is WarmupHMC's block jackknife on 16 equal blocks of the
+  chain's `n_draws` draws and on the 8 pairs of neighbouring blocks: the larger
+  of the two. Each counts only where at least 8 of its blocks hold draws and
+  the blocks are at least the square root of the number of draws wide, as in
+  WarmupHMC, and at least two correlation times of the log density. A chain
+  therefore has no error below 64 draws, and none while neither counts. The
+  width is the average of the blocks that hold draws. In a finished chain every
+  block has it. The last block of a chain that still samples can be far
+  narrower: with `n_draws = 1000` and 440 draws the eighth block holds 3
+  draws, and the chain has an error.
+  WarmupHMC sizes its blocks from the largest of three correlation times: the
+  log density's, that of the volume's fluctuation, and that of both together.
+  The blocks here hold what the first needs only. So a chain whose log density
+  mixes quickly while its coordinates mix slowly has an error here, from
+  blocks that are too narrow, and none in WarmupHMC.
+
+A chain sums its draws up in those blocks once per round (`CHAIN_SCORE_DEFAULTS`
+names the constants), so judging a chain again reads no draws. For an odd
+`n_draws` the middle draw counts in the second half of the correction for slow
+mixing; WarmupHMC leaves it out of both halves. A chain that mixes slowly then
+scores lower here than there, by `d / (2n)` nats on average for a random walk
+in `d` coordinates over `n` draws. That is no bound: one coordinate differs by
+about `(z^2 - 1) / (2n)`, where `z` is the middle draw's distance from the
+mean of the second half in its standard deviations. An even `n_draws` has no
+such difference. Natively one pass of the admission kernel over a fit's chains
+sorts their step sizes once and is otherwise linear in their number. Each of
+the two step-size verdicts takes one pass when it leaves nobody out, and one
+more for every pass that leaves a chain out. In emitted JAX under the map over
+fits, as `run_fits` runs it, every chain's verdict selects the fit's whole
+verdict arrays, so a pass moves a number of values that grows with the square
+of the number of chains.
 An emitted JAX module has the same loop as `run_quorum(states, min_completed,
 thresholds)`, one `jax.lax.while_loop` over `jax.vmap` rounds;
 `quorum_thresholds` in `python/rkm_state.py` builds the thresholds. Under
@@ -612,9 +753,13 @@ schedule chains on their own lanes and have no such limit.
 method with the reactive NUTS, for batched GPU fits: budgeted windows,
 DynamicHMC's step-size search and dual averaging, the halo, the restart test,
 the diagonal refit and the divergence gate, with fixed or adaptive centring
-controls. It has no reflection or low-rank metric. Rules that WarmupHMC changed
-or added after 0.3.14 are not in it, except the whole-chain check of level walks
-(0.3.46), so its draws are not those of a current WarmupHMC. Each
+controls. It has no reflection or low-rank metric. Of the rules that WarmupHMC
+changed or added after 0.3.14 it has five: the whole-chain check of level walks
+(0.3.46), the one-sided limit of the diagonal scale (0.3.20), the rising
+log-density gate (0.3.31, `max_log_density_rise`), the round-trip check of a
+centring update (0.3.19) and the centring part of the restart test (0.3.44 as
+0.3.54 runs it, `centering_restart_gap`). It has no other, so its draws are not
+those of a current WarmupHMC. Each
 chain steps one gradient evaluation at a time on its own tree, so a round is a
 number of gradient evaluations per lane. `design/warmuphmc-jax.md` maps it to
 WarmupHMC's and DynamicHMC's code. `export_brm_method(...; kind=:warmuphmc)`
@@ -651,6 +796,30 @@ by hand is a named tuple with `map`, `from_model`, `geometry` and `score`;
 one without `score` is refused. A prototype with fixed centring takes the
 frame's map only, `to_model=k.map`.
 
+An HSGP cell reads its spectral log scale as it is above -110 and floored
+smoothly at -150 below. A cell on that floor (spectral log scale at or below
+-110) is scored with scale 1 and location 0 for every candidate: each
+candidate sees the cell's innovation, the gradient with respect to it and no
+change in log-Jacobian. This is BRM's rule for such a cell. Near -150 the
+floored scale is practically constant, so without the rule the candidates'
+losses tie up to rounding and rounding picks the control, and a control above
+0 picked that way is a funnel once the length scale shortens. Between -110 and
+about -145 the floored scale still follows the raw one; the rule starts at
+-110 all the same, as BRM's does. With the rule the losses of a cell that
+stays on the floor are equal bit for bit, and once more than two trajectories
+have scored the cell in the window the selection keeps the first candidate,
+`c = 0`. The map and the geometry keep the floored scale, and a cell above
+-110 is scored as before. The rule holds for basis weights and for the levels
+of a grouped term, where a level is on the floor by its spectral scale. A
+frame with HSGP cells brings it as `score`, also where every block has one
+cell.
+
+In single precision the rule has a limit: the innovation `x / s^c` needs
+`c * |log scale|` below 88.7, the log of the largest `Float32`. A cell at -150
+with a control of 0.6 or more, or at -110 with a control of 0.9 or more, gets
+an infinite innovation, no finite loss, and keeps its control. Its sampler
+coordinate and the gradient there leave the `Float32` range at the same point.
+
 On the native path a block's score copies the gradient once per scored leaf:
 80 bytes at two coordinates in Float64. A warm native round with a centring
 frame allocates under either score, most of it in the leaf score that every
@@ -659,6 +828,9 @@ every cell scored as a block of one, and 4880 to 5120 bytes more with the
 block's score (one block of two cells, Float64, the first window's six
 rounds). Without a frame the same rounds allocate nothing in four of six and
 29440 bytes in two. `benchmark/centering/round_bytes.jl` measures all three.
+The score of a frame with HSGP cells copies the leaf's position, gradient,
+location and log scale once more per scored leaf, and computes each cell's
+spectral log scale once more; that benchmark has no such frame.
 
 ## BRM integration
 
@@ -668,7 +840,8 @@ RKBRMI model. The extension consumes BRM's public `adaptive_centering_frame`.
 Both return `indices`, `map`, `to_model`, `log_jacobian`, `from_model`,
 `geometry` and `score`. `invoke_kernel(kernels.map, position, control)` returns
 the model-frame point and the log absolute Jacobian. `score` is the leaf score
-of a frame in which a block has more than one cell, and `nothing` otherwise.
+of a frame in which a block has more than one cell or a cell is an HSGP
+weight, and `nothing` otherwise.
 
 Metadata is captured once; the numerical map, inverse and hierarchical geometry
 are RK kernels. They include correlated, nested, Student-t, known-scale,
@@ -696,8 +869,8 @@ random-effect cells.
 
 The kernels follow the model coverage of BRM’s native wrapper.
 
-The optional integration requires BRM 0.3.124 or later in the 0.3 series.
-BRM 0.3.124 requires ReactiveKernels 0.2.196 or later in the 0.2 series.
+The optional integration requires BRM 0.3.151 or later in the 0.3 series.
+BRM 0.3.151 requires ReactiveKernels 0.2.235 or later in the 0.2 series.
 BRM reads model code outside formulas as plain Julia. Write one observation
 per row as `y .~ Normal.(mu, sigma)`.
 
@@ -892,22 +1065,21 @@ Julia callers can construct a `fixed_dense_prototype`, pass it with
 
 Device buffers hold one segment plus sampler/adaptation state. Every sampling
 draw is written without thinning, including partial excluded chains and epochs
-later invalidated by a centring restart. Host prefix indexes and disk storage
-grow with the trace. Blocks record chain rows, model-frame draws and densities,
+later invalidated by a centring restart. Disk storage grows with the trace;
+the host keeps only how many draws each chain's epochs hold. Blocks record chain rows, model-frame draws and densities,
 divergence flags, epoch, draw offsets, transition offsets, the phase after the
 round and the verdict before that round's admission pass. The group manifest
 maps rows to fit IDs and coordinates and records final outcomes for every chain.
 Transition offsets are zero-based: a block's first draw is at
 `transition_start`; successive draws increment it by one.
 
-Streaming preserves the log-mass definition and its variable batch-mean
-boundaries. Online coordinate moments and subtraction of sequential density
-prefixes change floating-point rounding relative to full-buffer reductions.
-Values exactly at an admission boundary can therefore differ from the old
-full-buffer mode; exact restart is checked within the streaming executable.
-The streamed method needs stored prefix endpoints between its round and
-judgement operations. Use `run_fits` for it, rather than a monolithic
-`run_quorum` call. The default full-buffer method still supports that call.
+A chain's score comes from blocks the chain carries: 16 equal blocks of its
+`n_draws` draws, summed up once per round from that round's buffer. Judging
+needs nothing from the host. Sums in blocks round differently from one pass
+over all draws, so a value exactly at an admission boundary can differ. The
+next round reuses a streamed method's buffer. Use `run_fits`, which stores
+every round, rather than a monolithic `run_quorum` call, which returns only
+the last round's draws. The default full-buffer method still supports that call.
 
 SHA256-derived keys belong to stable fit IDs, chain indices and purpose domains,
 independently of order or batching. Centring has one continuous method stream
@@ -1209,6 +1381,14 @@ NUTS transitions and compares every step size, window, budget, halo, restart,
 metric and draw, and it compares outcomes over seeds with native WarmupHMC.
 WarmupHMC runs from a diagonal start and without reflections there, on targets
 where its later rules do not act, so a pass does not show agreement with those.
+`test/warmuphmc_later_rules.jl` checks four of the later rules the method has:
+the one-sided limit, the rising gate, the round-trip check and the centring
+part of the restart test. Each is compared with WarmupHMC's own function. The
+limit, the gate and the centring part are also compared with WarmupHMC's
+window code in runs where the rule acts. The round-trip check has no such
+run: its test shows an update refused with an inverse that is made wrong for
+the test. The whole-chain check of level walks is tested with the level
+frames, not in this file. The tests need WarmupHMC 0.3.53 or later.
 `test/warmuphmc_jax.py` replays the same variates in the emitted module and
 compares every carried value of every chain with the native run; set
 `XLA_FLAGS=--xla_gpu_autotune_level=0` for CUDA. The Pathfinder pair compares

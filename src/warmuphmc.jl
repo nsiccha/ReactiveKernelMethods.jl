@@ -1,9 +1,11 @@
 # The adaptive warm-up of WarmupHMC 0.3.14 (`adaptive_warmup_mcmc`) as one
 # reactive state composed with the reactive NUTS tree. The metric is WarmupHMC's
 # `:diagonal` candidate, without reflections or a low-rank factor. Centring
-# controls stay as given or adapt. Rules that WarmupHMC changed or added after
-# 0.3.14 are not here, except the whole-chain check of level walks (0.3.46).
-# design/warmuphmc-jax.md maps every step to its WarmupHMC and DynamicHMC source.
+# controls stay as given or adapt. Of the rules that WarmupHMC changed or added
+# after 0.3.14 it has the ones that the documentation of `warmuphmc_method`
+# lists, and no others.
+# design/warmuphmc-jax.md maps every step to its WarmupHMC and DynamicHMC
+# source, and so the four later rules that were written from WarmupHMC 0.3.54.
 
 # Phase codes of one chain; the quorum's admission reads codes 4 and 5.
 const WARMUPHMC_PHASES = ("warming", "initializing", "sampling", "completed", "exhausted")
@@ -26,6 +28,14 @@ end
 # in the frame of the active diagonal metric each coordinate's scale is
 # sqrt(sd(q) / sd(g)); the condition is the largest over the smallest scale,
 # and Inf when any scale is not finite and positive.
+#
+# A halo that holds fewer than two leaves has no spread, so its condition is Inf
+# and the window restarts. This differs from WarmupHMC, which does not restart
+# there. It reads the spreads from OnlineStats' `Variance`, which reports 1
+# below two observations, so its scales are 1 and its condition is 1
+# (`_halo_restart_scales!`, lines 1409 to 1423 at WarmupHMC 0.3.54, the same at
+# 0.3.14). WarmupHMC's own rule sends every other window without a finite
+# positive scale to a restart (`_linear_restart_condition`, line 1439).
 @traceable function _halo_condition_value(n, sum_q, sum_qq, sum_g, sum_gg, inverse_mass)
     T = eltype(sum_q)
     spreads = _halo_spreads(n, sum_q, sum_qq, sum_g, sum_gg)
@@ -39,34 +49,43 @@ end
     condition = _halo_condition_value(n, sum_q, sum_qq, sum_g, sum_gg, inverse_mass)
 end
 
-# WarmupHMC's diagonal refit (`update_loss!(::Diagonal, …)` on the halo): the
-# scale sqrt(sd(q) / sd(g)) per coordinate; a constant gradient assumes a
-# Laplace scale, positions that never moved size the coordinate from the
-# gradient spread, and an unusable estimate keeps the previous scale.
-@traceable function _halo_refit_value(n, sum_q, sum_qq, sum_g, sum_gg, shift_g, inverse_mass)
+# WarmupHMC's diagonal refit (`update_loss!(::Diagonal, …)` on the halo): each
+# coordinate's scale by `_diagonal_scale` (`src/adaptation.jl`), from the halo's
+# running sums and the sign counts of its gradients. A coordinate without a
+# usable estimate keeps its inverse mass.
+@traceable function _halo_refit_value(n, sum_q, sum_qq, sum_g, sum_gg, shift_g, above_g, below_g, inverse_mass)
     T = eltype(sum_q)
     spreads = _halo_spreads(n, sum_q, sum_qq, sum_g, sum_gg)
-    s1 = spreads[1]
-    s2 = spreads[2]
-    old = sqrt.(inverse_mass)
     mean_g = shift_g .+ sum_g ./ convert(T, n)
-    ratio = sqrt.(s1 ./ s2)
-    moved = ifelse.(s1 .== 0, max.(old, 1 ./ s2), ratio)
-    scale = ifelse.(s2 .== 0, sqrt(convert(T, 2)) ./ abs.(mean_g), moved)
-    usable = isfinite.(scale) .& (scale .>= floatmin(T))
-    ifelse.(usable, scale .* scale, inverse_mass)
+    fit = _diagonal_scale(spreads[1], spreads[2], mean_g, above_g, below_g, sqrt.(inverse_mass),
+        sqrt(convert(T, 2)))
+    ifelse.(fit.usable, fit.scale .* fit.scale, inverse_mass)
 end
-@kernel _halo_refit(n, sum_q, sum_qq, sum_g, sum_gg, shift_g, inverse_mass) = begin
-    refit = _halo_refit_value(n, sum_q, sum_qq, sum_g, sum_gg, shift_g, inverse_mass)
+@kernel _halo_refit(n, sum_q, sum_qq, sum_g, sum_gg, shift_g, above_g, below_g, inverse_mass) = begin
+    refit = _halo_refit_value(n, sum_q, sum_qq, sum_g, sum_gg, shift_g, above_g, below_g, inverse_mass)
 end
 
-# Whether a centring selection changed any control, and whether a moved state
-# is usable (finite position and gradient).
+# Whether a centring selection changed any control, whether a moved state is
+# usable (finite position and gradient), and whether a point's model coordinates
+# came back from the new frame (`_roundtrip_holds`, `src/adaptation.jl`).
 @kernel _controls_changed(selected, control) = begin
     changed = any(selected .!= control)
 end
 @kernel _all_finite(position, gradient) = begin
     finite = all(isfinite.(position)) & all(isfinite.(gradient))
+end
+@kernel _roundtrip(before, after, tolerance) = begin
+    holds = _roundtrip_holds(before, after, tolerance)
+end
+
+# The rise of the log density over the `limit` draws a chain returns
+# (`_log_density_rise`, `src/adaptation.jl`), from its sum over the first
+# `limit ÷ 2` of them and its sum over the others.
+@kernel _whmc_rise(first_sum, second_sum, limit, position) = begin
+    half = div(limit, 2)
+    first_mean = first_sum / oftype(first_sum, half)
+    second_mean = second_sum / oftype(second_sum, limit - half)
+    rise = _log_density_rise(first_mean, second_mean, length(position))
 end
 
 # How many transitions ended at each tree depth (index depth + 1).
@@ -79,27 +98,25 @@ end
     counted = _count_at_value(counts, depth)
 end
 
-# Summary row for the quorum: phase, step size, divergent fraction of the
-# retained draws, log mass, its standard error, whether the chain keeps draws.
-@traceable function _whmc_summary_value(phase, step_size, divergences, count, estimate)
-    T = eltype(estimate)
-    keeps = ifelse((phase == 4) | ((phase == 3) & (count > 0)), one(T), zero(T))
-    fraction = ifelse(count > 0, convert(T, divergences) / convert(T, max(count, 1)), zero(T))
-    [convert(T, phase), convert(T, step_size), fraction, estimate[1], estimate[2], keeps]
-end
-@kernel _whmc_summary(phase, step_size, divergences, count, estimate) = begin
-    summary = _whmc_summary_value(phase, step_size, divergences, count, estimate)
+# Whether the quorum left the chain out while it ran (`_admit`'s early stop,
+# status `stuck_stepsize`). Natively such a chain evaluates nothing more. In a
+# batched JAX round that keeps its lane, the lane still computes and the result
+# is dropped.
+@kernel _whmc_left_out(verdict) = begin
+    stopped = verdict[1] == 4
 end
 
 # WarmupHMC's halo recorder (`record!` with `LimitedRecorder2`): one good leaf
 # drawn uniformly from each block of `thin` leaf visits. `pick` says whether the
 # leaf being visited is its block's draw. The running sums of the recorded
-# positions and gradients follow every change, and they restart whenever the
+# positions and gradients follow every change, and so do the counts of the
+# recorded gradients above and below zero. All of them restart whenever the
 # recorder is emptied.
-@kernel leaf_recorder(size, slot, inner, triggered, written, shift_q, sum_q, sum_qq, shift_g, sum_g, sum_gg;
-        point, rows, thin, capacity, pick, online) = begin
+@kernel leaf_recorder(size, slot, inner, triggered, written, shift_q, sum_q, sum_qq, shift_g, sum_g, sum_gg,
+        above_g, below_g; point, rows, thin, capacity, pick, online) = begin
     q = shifted_sums(shift_q, sum_q, sum_qq)
     g = shifted_sums(shift_g, sum_g, sum_gg)
+    signs = sign_counts(above_g, below_g)
 
     visit!(good) = begin
         write = good & !triggered
@@ -127,6 +144,7 @@ end
                 end
                 add!(q, block_q)
                 add!(g, block_g)
+                add!(signs, block_g)
                 size += 1
             end
             inner = 0
@@ -146,6 +164,7 @@ end
         end
         replace!(q, point.position, write, old_position, replaces)
         replace!(g, point.gradient, write, old_gradient, replaces)
+        replace!(signs, point.gradient, write, old_gradient, replaces)
         # The row itself is stored by `store!`, outside every branch: under
         # `vmap` a branch's outputs are selected whole, and the ring is large.
         pending = write
@@ -184,6 +203,7 @@ end
         size = 0
         empty!(q)
         empty!(g)
+        empty!(signs)
     end
     # Forget them and begin with a new block at the first row.
     restart!() = begin
@@ -196,12 +216,15 @@ end
 end
 
 @kernel _whmc_chain(point, ring, left, key, chain_key, control, inverse_mass, step_size) = begin
-    active = phase <= 3
+    stopped = left_out(verdict)
+    active = (phase <= 3) & !stopped
     retains = (epoch_transitions + 1) > stepsize_adaptation_limit
     starting = !in_transition & !(retains & ((restarts != trace_epoch) | (trace_count >= segment_length)))
     searching = (phase == 2) & !crossed & (search_iterations < max_search_iterations)
-    mass = stream_mass(sample_moments, density_sum, draw_index, n_draws, mass_prefix, mass_prefix_count)
-    summary = summarize(phase, step_size, sampling_divergences, draw_index, mass)
+    mass = stream_mass(block_means, block_squares, block_range, density_means, density_squares,
+        density_max, draw_index, n_draws, mass_min_blocks, mass_block_ratio, mass_growth_cap)
+    summary = summarize(phase, step_size, sampling_divergences, draw_index, mass, window_step,
+        previous_window_step)
     # Stan's dual averaging of the step size, as DynamicHMC and WarmupHMC run it
     # (`fit!`): a restart is iteration one, and the average takes the step each
     # update proposes. BlackJAX's warm-up in `fixed.jl` differs in both (`fit_used!`).
@@ -216,6 +239,7 @@ end
     # The halo's sums in a new centring frame, while its rows are moved there.
     moved_q = shifted_sums(moved_shift_q, moved_sum_q, moved_sum_qq)
     moved_g = shifted_sums(moved_shift_g, moved_sum_g, moved_sum_gg)
+    moved_signs = sign_counts(moved_above_g, moved_below_g)
 
     observe_initial!() = begin
         leaf_good = false
@@ -246,11 +270,16 @@ end
     # DynamicHMC's `find_initial_stepsize(InitialStepsizeSearch(), A)` with
     # `local_log_acceptance_ratio`: one momentum draw, one leapfrog step per
     # trial step size, doubling or halving from `initial_step_size` until the
-    # log acceptance ratio crosses `log_acceptance_threshold`.
+    # log acceptance ratio crosses `log_acceptance_threshold`. A trial that
+    # ends where the log density is +Inf fails, as one that ends at NaN does:
+    # DynamicHMC reads every log density that is not finite as -Inf
+    # (`evaluate_ℓ`), so the search halves there.
     trial_step!(trial) = begin
         copy!!(point, left)
         leapfrog!(point; step_size=trial)
         acceptance_ratio = hamiltonian_difference(search_energy, energy)
+        acceptance_ratio = ifelse(point.logdensity == oftype(point.logdensity, Inf),
+            oftype(acceptance_ratio, -Inf), acceptance_ratio)
     end
     search_stepsize!() = begin
         point.position = point.position
@@ -289,11 +318,18 @@ end
         # The column itself is stored by `store_draw!`, outside every branch, as
         # the halo's rows are: under `vmap` a branch's outputs are selected whole.
         draw_pending_slot = min(trace_count + 1, segment_length)
-        (log_densities, trace_prefix, trace_divergent, trace_count, draw_index,
-            sampling_divergences, sample_moments, density_sum) =
-            record_counts(log_densities, trace_prefix, trace_divergent, trace_count,
-                draw_index, n_draws, sampling_divergences, sample_moments, density_sum,
-                model_position, point.logdensity, model_jacobian, diverged)
+        # The rising gate reads the log density in the sampling frame, summed
+        # over each half of the draws the chain returns.
+        if draw_index < div(n_draws, 2)
+            rise_first += point.logdensity
+        else
+            if draw_index < n_draws
+                rise_second += point.logdensity
+            end
+        end
+        (log_densities, trace_divergent, trace_count, draw_index, sampling_divergences) =
+            record_counts(log_densities, trace_divergent, trace_count, draw_index, n_draws,
+                sampling_divergences, point.logdensity, model_jacobian, diverged)
         draw_pending = trace_count == draw_pending_slot
         draw_pending_column = model_position
         phase = 3
@@ -307,13 +343,14 @@ end
 
     # A restart (`_finish_outer_iteration!`): drop the epoch's draws, restart
     # dual averaging from its averaged step size, refit the diagonal metric
-    # from the halo and empty the halo.
+    # from the halo and empty the halo. The dropped draws leave the chain's
+    # blocks at the end of the round (`join_blocks!`).
     restart_epoch!() = begin
         restarts += 1
         draw_index = 0
         sampling_divergences = 0
-        sample_moments = zero(sample_moments)
-        density_sum = zero(density_sum)
+        rise_first = zero(rise_first)
+        rise_second = zero(rise_second)
         phase = 1
         final_step = da.average
         restart!(da, final_step)
@@ -329,7 +366,7 @@ end
     # and `reset!(recording_lpdf)`), after any centring update moved the halo.
     finish_restart!() = begin
         inverse_mass = halo_refit(halo.size, halo.sum_q, halo.sum_qq, halo.sum_g, halo.sum_gg,
-            halo.shift_g, inverse_mass)
+            halo.shift_g, halo.above_g, halo.below_g, inverse_mass)
         restart!(halo)
     end
     # WarmupHMC's centring selection at a restart (`find_reparametrization!`
@@ -359,7 +396,9 @@ end
     # gives it to rounding), and the moved rows only feed the metric refit, as
     # WarmupHMC empties the halo after it, so their running sums are formed
     # here and nothing is overwritten until the update is accepted. A nonfinite
-    # moved row, point, density or gradient keeps the previous controls.
+    # moved row, point, density or gradient keeps the previous controls, and so
+    # does a row or point whose model coordinates do not come back from the new
+    # frame (`_pool_roundtrip_rejection`, `_checked_centering_point`).
     transport!() = begin
         if adapt_chains
             if halo.size > 2
@@ -431,12 +470,17 @@ end
 
     move_rows!() = begin
         moved_finite = true
+        moved_returns = true
         empty!(moved_q)
         empty!(moved_g)
+        empty!(moved_signs)
         for row in 1:halo.size
             row_position = ring[row].position
             row_model, row_jacobian = to_model(row_position, control)
             moved_position = from_model(row_model, pending_control)
+            moved_model, moved_jacobian = to_model(moved_position, pending_control)
+            row_returns = roundtrip_holds(row_model, moved_model, roundtrip_tolerance)
+            moved_returns = moved_returns & row_returns
             moved_value, moved_gradient = target(moved_position, pending_control)
             moved_finite = moved_finite & all_finite(moved_position, moved_gradient)
             if row == 1
@@ -445,12 +489,15 @@ end
             end
             add!(moved_q, moved_position)
             add!(moved_g, moved_gradient)
+            add!(moved_signs, moved_gradient)
         end
         current_model, current_jacobian = to_model(point.position, control)
         moved_point = from_model(current_model, pending_control)
+        recovered_model, recovered_jacobian = to_model(moved_point, pending_control)
+        point_returns = roundtrip_holds(current_model, recovered_model, roundtrip_tolerance)
         point_value, point_gradient = target(moved_point, pending_control)
         point_finite = all_finite(moved_point, point_gradient) & isfinite(point_value)
-        if moved_finite & point_finite
+        if moved_finite & point_finite & moved_returns & point_returns
             control = pending_control
             point.position = moved_point
             halo.shift_q = moved_shift_q
@@ -459,6 +506,8 @@ end
             halo.sum_qq = moved_sum_qq
             halo.sum_g = moved_sum_g
             halo.sum_gg = moved_sum_gg
+            halo.above_g = moved_above_g
+            halo.below_g = moved_below_g
             centering_updates += 1
         else
             centering_rejections += 1
@@ -470,10 +519,24 @@ end
             # WarmupHMC's divergence gate (`_divergence_gate!`).
             gate = (sampling_divergences > max_divergent_fraction * draw_index) &
                 (gate_restarts < max_gate_restarts)
+            # WarmupHMC's rising log-density gate (`_rising_gate!`), read when the
+            # divergence gate does not restart: a chain whose draws still climb
+            # has not reached the bulk of the posterior, and warm-up restarts
+            # where it is, at most `max_rising_restarts` times. After that the
+            # draws are returned and `still_rising` says so.
+            log_density_rise = density_rise(rise_first, rise_second, n_draws, point.position)
+            rising = (n_draws >= 4) & (log_density_rise > max_log_density_rise)
+            rising_gate = !gate & rising & (rising_restarts < max_rising_restarts)
             if gate
                 gate_restarts += 1
+            end
+            if rising_gate
+                rising_restarts += 1
+            end
+            if gate | rising_gate
                 restart = true
             else
+                still_rising = rising
                 finished = true
                 phase = 4
             end
@@ -493,6 +556,24 @@ end
             if window_index >= max_windows
                 phase = 5
             end
+        end
+        # The step size at the chain's last two window ends, after any restart:
+        # what WarmupHMC publishes at a window boundary (`_report_boundary!`
+        # with `window=true`), and what the quorum's early stop compares.
+        previous_window_step = window_step
+        window_step = step_size
+    end
+
+    # The round's draws join the chain's blocks once, here, and not where each
+    # is recorded: under `vmap` that branch's outputs are selected whole at
+    # every evaluation. A round holds draws of one epoch. A restart during the
+    # round dropped that epoch, and the blocks are emptied instead.
+    join_blocks!() = begin
+        same_epoch = restarts == trace_epoch
+        if (trace_count > 0) | (!same_epoch & (trace_start > 0))
+            (block_means, block_squares, block_range, density_means, density_squares, density_max) =
+                stream_blocks(block_means, block_squares, block_range, density_means, density_squares,
+                    density_max, draws, log_densities, trace_count, trace_start, n_draws, same_epoch)
         end
     end
 
@@ -522,6 +603,20 @@ end
             variance_cond = halo_condition(halo.size, halo.sum_q, halo.sum_qq, halo.sum_g,
                 halo.sum_gg, inverse_mass)
             restart = variance_cond >= variance_cond_target
+            if score_pairs
+                # WarmupHMC's centring part of the restart test
+                # (`_centering_restart`): the scales fit, but the window's
+                # evidence would move a pair's centring by more than
+                # `centering_restart_gap`. The window that returns the draws
+                # is not tested.
+                centering_gap = centering_loss_gap(centering_acc, control, centering_candidates,
+                    candidate_tolerance)
+                poor_centering = !restart & (draw_index < n_draws) & (centering_gap > centering_restart_gap)
+                if poor_centering
+                    centering_restarts += 1
+                    restart = true
+                end
+            end
         end
         if (draw_index >= n_draws) | (window_evaluations >= window_budget)
             finish_window!()
@@ -560,7 +655,7 @@ end
         trace_epoch = restarts
         trace_start = draw_index
         trace_transition_start = transitions
-        if phase == 2
+        if (phase == 2) & !stopped
             search_stepsize!()
         end
         for _ in 1:segment_evaluations
@@ -576,6 +671,7 @@ end
             store!(halo)
             store_draw!()
         end
+        join_blocks!()
     end
 end
 
@@ -661,8 +757,8 @@ end
 # `InitialStepsizeSearch` and `DualAveraging`).
 const WARMUPHMC_DEFAULTS = (; n_draws=1000, n_evaluations=1000, recording_target=1000,
     stepsize_adaptation_limit=50, target_acceptance_rate=0.8, max_tree_depth=10,
-    variance_cond_target=2.0, max_divergent_fraction=0.5, max_windows=16,
-    segment_evaluations=256, segment_length=128)
+    variance_cond_target=2.0, max_divergent_fraction=0.5, max_log_density_rise=50.0,
+    centering_restart_gap=0.1, max_windows=16, segment_evaluations=256, segment_length=128)
 
 """
     warmuphmc_prototype(T, dimension; n_cells=0, kwargs...)
@@ -689,6 +785,24 @@ picked leaves, two `recording_target × dimension` matrices per chain. Both pick
 the same leaves; the statistics differ from WarmupHMC's only when a window picks
 more or fewer than `recording_target`. The default is `:online`, and `:ring`
 under `centering=:adapt`, which moves the halo's rows into a new centring frame.
+
+`max_log_density_rise` (50) sets the rising log-density gate. The gate is read
+when a chain has its `n_draws` draws, if these are four or more and the
+divergence gate does not restart the chain. The chain then restarts its
+warm-up where it is when the log density of the draws rises by more than this
+from the mean of their first half to the mean of their second, in units of
+`sqrt(dimension / 2)`. It does so at most twice. After that it returns its
+draws, and its state says `still_rising`. `Inf` switches the gate off.
+
+`centering_restart_gap` (0.1) sets the centring part of the restart test under
+`centering=:adapt`. A window whose scales fit restarts anyway when the control
+of a pair cell scores worse than the cell's best candidate by more than this.
+The score is the correlation of position and gradient that the selection reads.
+A cell is tested only while its control is one of the eleven candidates
+`0:0.1:1` and that candidate has a finite score: a cell that starts at
+`control=[0.55]` is not tested until a restart has selected a candidate for
+it. The window that returns the draws is not tested. `Inf` switches the test
+off.
 """
 function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, key=UInt64(0),
         chain_key=key,
@@ -700,6 +814,8 @@ function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, 
         max_tree_depth=WARMUPHMC_DEFAULTS.max_tree_depth,
         variance_cond_target=WARMUPHMC_DEFAULTS.variance_cond_target,
         max_divergent_fraction=WARMUPHMC_DEFAULTS.max_divergent_fraction,
+        max_log_density_rise=WARMUPHMC_DEFAULTS.max_log_density_rise,
+        centering_restart_gap=WARMUPHMC_DEFAULTS.centering_restart_gap,
         max_windows=WARMUPHMC_DEFAULTS.max_windows,
         segment_evaluations=WARMUPHMC_DEFAULTS.segment_evaluations,
         segment_length=WARMUPHMC_DEFAULTS.segment_length, centering::Symbol=:fixed,
@@ -719,6 +835,10 @@ function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, 
         throw(ArgumentError("invalid warm-up counts"))
     0 < target_acceptance_rate < 1 || throw(ArgumentError("target_acceptance_rate must lie in (0, 1)"))
     0 <= max_divergent_fraction <= 1 || throw(ArgumentError("max_divergent_fraction must lie in [0, 1]"))
+    max_log_density_rise > 0 || throw(ArgumentError(
+        "max_log_density_rise must be positive, in units of sqrt(dimension / 2); Inf switches the rising log-density gate off"))
+    centering_restart_gap > 0 || throw(ArgumentError(
+        "centering_restart_gap must be positive, a difference of two candidate losses; Inf switches the centring restart test off"))
     variance_cond_target >= 1 || throw(ArgumentError("variance_cond_target must be at least 1"))
     halo in (:ring, :online) || throw(ArgumentError("halo must be :ring or :online"))
     centering in (:fixed, :adapt) || throw(ArgumentError("centering must be :fixed or :adapt"))
@@ -737,13 +857,17 @@ function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, 
     adapt = centering === :adapt ? (; centering_acc=zeros(T, (n_cells - n_states) * 11, 8),
         centering_candidates=T.(collect(0.0:0.1:1.0)), centering_indices=Int.(collect(indices)[1:n_cells-n_states]),
         centering_recorded=false, transport_pending=false, pending_control=copy(inputs.control),
-        centering_updates=0, centering_rejections=0) : (;)
+        centering_updates=0, centering_rejections=0, roundtrip_tolerance=sqrt(eps(T)),
+        centering_restart_gap=T(centering_restart_gap), candidate_tolerance=T(1e-12),
+        centering_gap=zero(T), centering_restarts=0) : (;)
     (; control=inputs.control, inverse_mass=inputs.inverse_mass, key, chain_key, step_size=one(T),
        max_depth=D, divergence_threshold=T(1000), position=inputs.position,
        phase=2, segment_evaluations=Int(segment_evaluations), segment_length=S, in_transition=false,
        warmup_depths=zeros(Int, D + 1), sampling_depths=zeros(Int, D + 1), n_draws=Int(n_draws), stepsize_adaptation_limit=Int(stepsize_adaptation_limit),
        recording_target=R, variance_cond_target=T(variance_cond_target),
        max_divergent_fraction=T(max_divergent_fraction), max_gate_restarts=2, max_windows=Int(max_windows),
+       max_log_density_rise=T(max_log_density_rise), max_rising_restarts=2, rising_restarts=0,
+       still_rising=false, rise_first=zero(T), rise_second=zero(T), log_density_rise=zero(T),
        target_acceptance=T(target_acceptance_rate), da_gamma=T(0.05), da_kappa=T(0.75), da_t0=10,
        initial_step_size=T(0.1), log_acceptance_threshold=T(log(0.8)), max_search_iterations=400, search_iterations=0,
        good_leaf_threshold=T(log(1e-2)),
@@ -757,8 +881,10 @@ function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, 
        halo_inner=0, halo_triggered=false, halo_written=false, halo_pending=false, halo_pending_slot=1,
        halo_pending_q=vec(), halo_pending_g=vec(), halo_shift_q=vec(), halo_shift_g=vec(),
        halo_sum_q=vec(), halo_sum_qq=vec(), halo_sum_g=vec(), halo_sum_gg=vec(),
+       halo_above_g=zeros(Int, d), halo_below_g=zeros(Int, d),
        draws=zeros(T, d, S), draw_pending=false, draw_pending_slot=1, draw_pending_column=vec(),
-       log_densities=zeros(T, S), _stream_initial(T, d, S)...,
+       log_densities=zeros(T, S), _stream_initial(T, d, S)..., _score_initial(T, d)...,
+       window_step=T(NaN), previous_window_step=T(NaN),
        initial_step=zero(T), verdict=T[0, NaN, NaN, NaN],
        (record_leaves ? (; leaf_positions=zeros(T, 1 << D, d), leaf_gradients=zeros(T, 1 << D, d),
            energy_errors=zeros(T, 1 << D), leaf_weights=zeros(T, 1 << D)) : (;))...)
@@ -780,11 +906,17 @@ or adapts them from WarmupHMC's online leaf evidence (`:adapt`).
 warmuphmc_centering(prototype::NamedTuple) = haskey(prototype, :centering_acc) ? :adapt : :fixed
 
 # A prototype's settings as an exported bundle records them in `export.json`,
-# where `WarmupHMCBundle` reads them (`python/rkm_bundle.py`).
+# where `WarmupHMCBundle` reads them (`python/rkm_bundle.py`). The two
+# thresholds of the later rules can be `Inf`, which JSON has no number for:
+# they are written as the state's floats are (`_whmc_json_float`).
+# `centering_restart_gap` belongs to a prototype that adapts its centring.
 _warmuphmc_settings(prototype::NamedTuple) = (; (n => getproperty(prototype, n) for n in (:n_draws,
         :segment_evaluations, :segment_length, :recording_target, :stepsize_adaptation_limit, :target_acceptance,
         :max_depth, :variance_cond_target, :max_divergent_fraction, :max_windows, :window_budget))...,
-    halo=String(warmuphmc_halo(prototype)), centering=String(warmuphmc_centering(prototype)))
+    halo=String(warmuphmc_halo(prototype)), centering=String(warmuphmc_centering(prototype)),
+    max_log_density_rise=_whmc_json_float(prototype.max_log_density_rise),
+    (haskey(prototype, :centering_restart_gap) ?
+        (; centering_restart_gap=_whmc_json_float(prototype.centering_restart_gap)) : (;))...)
 
 # Layouts of the keys NUTS derives from a transition key.
 _whmc_key_hints(key::UInt64) = (; tree_key=key, subtree_key=key, choice_key=key)
@@ -814,7 +946,8 @@ function _warmuphmc_frame(prototype, to_model, centering, retired)
         "with `centering=k` the map is the frame's `k.map`: leave `to_model` out"))
     haskey(centering, :score) || throw(ArgumentError(
         "the centring frame has no field `score`, its leaf score where a block has more than one " *
-        "cell. Write `score=nothing` if every block has one cell"))
+        "cell or a cell is an HSGP weight. Write `score=nothing` if every block has one cell and " *
+        "none is an HSGP weight"))
     for name in (:map, :from_model, :geometry)
         get(centering, name, nothing) isa PureKernel || throw(ArgumentError(
             "the centring frame needs the kernel `$name`"))
@@ -850,14 +983,59 @@ that the control of no other cell of its block enters. The control of a cell in
 another block still enters if that cell's location contains this one. Where
 `k.score` is `nothing` every cell is scored as a block of one. A frame written by hand is a named tuple of the same
 fields, and one without `score` is refused: write `score=nothing` if every
-block has one cell. At restarts level walks
+block has one cell and none is an HSGP weight. At restarts level walks
 use retained halo rows for slope and scale selection and whole-chain checks.
 The NUTS is the reactive NUTS with DynamicHMC's
 stopping rule, observing every leaf for the halo.
 
-Rules that WarmupHMC changed or added after 0.3.14 are not included, except the
-whole-chain check of level walks (0.3.46). The tests compare with WarmupHMC's
-own code from a diagonal start and without reflections.
+A frame with HSGP cells brings `k.score` too, also where every block has one
+cell: an HSGP cell on its scale floor (spectral log scale at or below -110) is
+scored with scale 1 and location 0 for every candidate, as
+BayesianRegressionModels scores it. A cell that stays on the floor then goes
+to `c = 0` at the first selection after more than two trajectories scored it.
+A frame written by hand for such cells should bring that score:
+`score=nothing` is right only for a frame without HSGP cells. Nothing checks
+this. With `score=nothing` the method takes the frame and scores its HSGP
+cells without the rule. In single precision the rule needs
+`c * |log scale|` below 88.7 (a control below 0.6 at -150, below 0.9 at -110);
+past that the cell has no finite loss and keeps its control.
+
+Of the rules that WarmupHMC changed or added after 0.3.14 the method has these,
+and no others:
+
+- the whole-chain check of level walks (WarmupHMC 0.3.46);
+- the one-sided limit of the diagonal scale (0.3.20): where the recorded
+  gradients of a coordinate all have one sign, the refit takes `sqrt(2)` over
+  the size of their mean when that is smaller than `sqrt(sd(q) / sd(g))`. A
+  coordinate whose positions did not move, and one whose estimate is not
+  usable, are refitted as before;
+- the rising log-density gate (0.3.31), set by `max_log_density_rise` and read
+  when the divergence gate does not restart a chain that returns four draws or
+  more;
+- the round-trip check of a centring update (0.3.19): an update is refused when
+  a recorded point's model coordinates do not come back from the new frame;
+- the centring part of the restart test (0.3.44, as 0.3.54 runs it), set by
+  `centering_restart_gap`. A cell whose control is none of the eleven
+  candidates is not tested.
+
+Known differences from WarmupHMC 0.3.14 in the rules the method has:
+
+- A window whose halo holds fewer than two leaves restarts, because such a
+  halo has no spread to judge the scales by. WarmupHMC finds the scales fitting
+  there and does not restart, because OnlineStats reports a variance of 1 below
+  two observations. A halo is that small with `recording_target=1`, or when at
+  most one leaf of a window has an energy error above `log(0.01)`.
+- The online halo (`halo=:online`) keeps sums over the leaves picked in the
+  current window, where WarmupHMC keeps the last `recording_target` picked
+  leaves. Its statistics differ from WarmupHMC's when a window picks more or
+  fewer than `recording_target`.
+- A chain ends as `exhausted` when it has not returned its draws after
+  `max_windows` windows, or when its step-size search has not crossed its
+  threshold after 400 trials. WarmupHMC does not bound the number of windows,
+  and DynamicHMC raises an error where the search runs out.
+
+The tests compare with WarmupHMC's own code from a diagonal start and without
+reflections.
 """
 function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::NamedTuple,
         to_model::Union{Nothing,PureKernel}=nothing, centering::Union{Nothing,NamedTuple}=nothing,
@@ -882,30 +1060,37 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
     V = Vector{T}
     rk = _typed_kernel
     condition = rk(_halo_condition, :condition; n=Int, sum_q=V, sum_qq=V, sum_g=V, sum_gg=V, inverse_mass=V)
-    refit = rk(_halo_refit, :refit; n=Int, sum_q=V, sum_qq=V, sum_g=V, sum_gg=V, shift_g=V, inverse_mass=V)
-    summarize = rk(_whmc_summary, :summary; phase=Int, step_size=T, divergences=Int, count=Int, estimate=V)
+    refit = rk(_halo_refit, :refit; n=Int, sum_q=V, sum_qq=V, sum_g=V, sum_gg=V, shift_g=V,
+        above_g=Vector{Int}, below_g=Vector{Int}, inverse_mass=V)
+    summarize = rk(_chain_summary, :summary; phase=Int, step_size=T, divergences=Int, count=Int, estimate=V,
+        window_step=T, previous_window_step=T)
+    left_out = rk(_whmc_left_out, :stopped; verdict=V)
     count_depth = rk(_count_at, :counted; counts=Vector{Int}, depth=Int)
+    density_rise = rk(_whmc_rise, :rise; first_sum=T, second_sum=T, limit=Int, position=V)
     bindings = (; target=value_and_gradient, kinetic_velocity=k.velocity, drift=k.drift_velocity,
         hamiltonian_difference=k.energy_error, uturn=k.turn, k.logaddexp, randomness...,
-        record_counts=stream.record_counts, stream_mass=stream.mass,
-        summarize, halo_condition=condition, halo_refit=refit, count_depth)
+        record_counts=stream.record_counts, stream_blocks=stream.blocks, stream_mass=stream.mass,
+        summarize, left_out, halo_condition=condition, halo_refit=refit, count_depth, density_rise)
     mapped && (bindings = (; bindings..., to_model))
     if adapt_centering
-        # A frame in which a block has more than one cell brings its own score.
+        # A frame with a block of more than one cell or with HSGP cells brings its own score.
         score_observation = isnothing(score) ?
             _leaf_score_kernel(T, adapt_chains ? _cdar_score_pairs : _score_leaf) : score
         n = length(prototype.control)
         bindings = (; bindings..., model_geometry=geometry, score_observation, from_model,
             select_window=rk(adapt_chains ? _cdar_select_pairs : _select_window, :selected; acc=Matrix{T}, control=V, candidates=V),
             controls_changed=rk(_controls_changed, :changed; selected=V, control=V),
-            all_finite=rk(_all_finite, :finite; position=V, gradient=V))
+            all_finite=rk(_all_finite, :finite; position=V, gradient=V),
+            roundtrip_holds=rk(_roundtrip, :holds; before=V, after=V, tolerance=T),
+            centering_loss_gap=rk(_centering_gap, :gap; acc=Matrix{T}, control=V, candidates=V,
+                tolerance=T))
     end
     if adapt_chains
         bindings = (; bindings..., _cdar_selection_kernels(level, T)...)
     end
     z = zero(T)
     hints = (; momentum=zeros(T, d), logdensity=z, gradient=zeros(T, d), velocity=zeros(T, d),
-        momentum0=zeros(T, d), _whmc_key_hints(prototype.key)..., mass=zeros(T, 2), summary=zeros(T, 6),
+        momentum0=zeros(T, d), _whmc_key_hints(prototype.key)..., mass=zeros(T, 3), summary=zeros(T, 9),
         model_position=zeros(T, d), model_jacobian=z, forward=false, signed_step=z,
         halo_q_delta=zeros(T, d), halo_g_delta=zeros(T, d), halo_q_added=zeros(T, d), halo_g_added=zeros(T, d),
         halo_q_dropped=zeros(T, d), halo_g_dropped=zeros(T, d),
@@ -921,9 +1106,12 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
             leaf_log_scale=zeros(T, length(prototype.control)-ns), leaf_group=z,
             row_position=zeros(T, d), row_model=zeros(T, d), row_jacobian=z,
             moved_position=zeros(T, d), moved_value=z, moved_gradient=zeros(T, d),
+            moved_model=zeros(T, d), moved_jacobian=z, row_returns=false, moved_returns=false,
+            recovered_model=zeros(T, d), recovered_jacobian=z, point_returns=false,
             moved_shift_q=zeros(T, d), moved_shift_g=zeros(T, d), moved_q_delta=zeros(T, d),
             moved_g_delta=zeros(T, d), moved_sum_q=zeros(T, d), moved_sum_qq=zeros(T, d),
-            moved_sum_g=zeros(T, d), moved_sum_gg=zeros(T, d), moved_finite=false,
+            moved_sum_g=zeros(T, d), moved_sum_gg=zeros(T, d), moved_above_g=zeros(Int, d),
+            moved_below_g=zeros(Int, d), moved_finite=false,
             current_model=zeros(T, d), current_jacobian=z, moved_point=zeros(T, d),
             point_value=z, point_gradient=zeros(T, d), point_finite=false) : (;))...)
     ctx = MethodSource(; inputs=prototype, hints)

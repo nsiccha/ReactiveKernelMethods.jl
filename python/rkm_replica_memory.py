@@ -4,8 +4,8 @@ import math
 import jax
 import numpy as np
 
-from rkm_jax import STREAM_MOMENTS, allocation_error, allocator_budget
-from rkm_lanes import BETWEEN
+from rkm_jax import allocation_error, allocator_budget
+from rkm_lanes import BETWEEN, _WAITING
 
 
 TUNING_FIELDS = ("position", "control", "inverse_mass", "step_size", "evaluations", "transitions",
@@ -63,10 +63,12 @@ def _stage_bytes(bundle, warmup, sample, state, data, initial, key, width, segme
     prod = _batched(initial, ladders, levels)
     labels = _batched(index, ladders, levels)
     epsilon = jax.ShapeDtypeStruct(labels.shape, bundle.dtype)
-    moments = jax.ShapeDtypeStruct((ladders, len(bundle.coordinates), STREAM_MOMENTS), bundle.dtype)
-    sums = jax.ShapeDtypeStruct((ladders,), bundle.dtype)
+    # One ladder's blocks, in the order of `_BLOCKS` in rkm_replica.py.
+    dimension, count = len(bundle.coordinates), bundle.kernels.SCORE["blocks"]
+    blocks = tuple(jax.ShapeDtypeStruct((ladders, *shape), bundle.dtype) for shape in (
+        (dimension, count), (dimension, count), (dimension, 2), (count,), (count,), ()))
     args = (_batched(data, ladders), prod["position"], prod["control"], prod["inverse_mass"],
-            epsilon, _batched(key, ladders), labels, moments, sums, index)
+            epsilon, _batched(key, ladders), labels, blocks, index)
     # A suspended warm-up may retain look-ahead state during production.
     # Include the transfer of inputs selected from this chunk alongside it.
     size = min(segment, bundle.draws)
@@ -90,7 +92,7 @@ def replica_lane_plan(bundle, warmup, sample, data, initials, key, lanes, nfits,
     # Keys for queued temperatures live across chunks. Admission processes
     # summaries for the whole batch even if the physical pool is small.
     fixed = nfits * bundle.chains * key.dtype.itemsize * (levels + 1)
-    summaries = jax.ShapeDtypeStruct((nfits, bundle.chains, 6), bundle.dtype)
+    summaries = jax.ShapeDtypeStruct((nfits, bundle.chains, len(_WAITING)), bundle.dtype)
     verdicts = jax.ShapeDtypeStruct((nfits, bundle.chains, 4), bundle.dtype)
     admission_inputs = _bytes((summaries, verdicts, bundle.thresholds))
     admission = max(_working_bytes(warmup.admit.lower(summaries, verdicts, settle, bundle.thresholds),

@@ -101,14 +101,14 @@ const EMITTER_FALLBACKS = Dict{String,Any}(
             :take, :v_a, :velocity],
         jax = "refused: ArgumentError"),
     "warmuphmc window" => (;
-        julia = [:halo_sum_g, :halo_sum_gg, :halo_sum_q, :halo_sum_qq, :inverse_mass, :log_densities, :sample_moments,
+        julia = [:halo_sum_g, :halo_sum_gg, :halo_sum_q, :halo_sum_qq, :inverse_mass, :log_densities,
             :sampling_depths, :variance_cond, :warmup_depths],
         jax = [Symbol("#condition7"), :da_log_step, :da_log_step_bar, :da_mu, :gradient, :half_size, :half_weight,
             :inverse_mass, :log_densities, :logdensity, :mass, :sampling_depths, :summary, :thin, :variance_cond]),
     "warmuphmc window, adaptive centring" => (;
         julia = [:centering_acc, :halo_g_added, :halo_g_dropped, :halo_q_added, :halo_q_dropped, :halo_sum_g,
             :halo_sum_gg, :halo_sum_q, :halo_sum_qq, :inverse_mass, :leaf_location, :leaf_model, :log_densities,
-            :model_position, :pending_control, :sample_moments, :sampling_depths, :transport_pending, :variance_cond,
+            :model_position, :pending_control, :sampling_depths, :transport_pending, :variance_cond,
             :warmup_depths],
         jax = [Symbol("#condition8"), :centering_acc, :da_log_step, :da_log_step_bar, :da_mu, :gradient, :half_size,
             :half_weight, :halo_slot, :inverse_mass, :leaf_location, :leaf_model, :log_densities, :logdensity, :mass,

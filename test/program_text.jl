@@ -246,15 +246,15 @@ include("program_form_fixture.jl")
             method_text(method)
     end
 
-    # A known defect of the scheduler, recorded with its numbers of today so
-    # that nobody makes it worse unnoticed, and so that its repair has to change
-    # them. A branch that leaves a quantity current on one arm only makes
+    # A branch that leaves a quantity current on one arm only once made
     # `resolve_method` copy the rest of the block into both arms. A branch in
-    # that rest is copied with it and then split again, so `k` such branches in
-    # a row give a program that doubles with every branch. Each path through it
-    # computes every quantity once: the program is correct, and far larger than
-    # its method.
-    @testset "known defect: a scheduled program doubles with every branch of its method" begin
+    # that rest was copied with it and split again, so `k` such branches in a
+    # row gave a program that doubled with every branch: 5, 14, 34, 78, 174, 382
+    # instructions for `k` from 1 to 6, with the last kernel, `sum`, called at
+    # 2^k places. Every path reads every term, so each is now computed once,
+    # ahead of the branches, and the program has one instruction more than
+    # there are branches.
+    @testset "branches in a row leave a program as large as its method" begin
         function branches_in_a_row(k)
             conditions, values = [Symbol(:c, j) for j in 1:k], [Symbol(:a, j) for j in 1:k]
             graph = MethodGraph([Quantity(:x); Quantity.(conditions);
@@ -267,19 +267,17 @@ include("program_form_fixture.jl")
         cases = [branches_in_a_row(k) for k in 1:6]
         sizes = [R._program_size(program) for (_, program) in cases]
         @test [R._method_size(method.body) for (method, _) in cases] == [3, 5, 7, 9, 11, 13]
-        # Today. The last kernel, `sum`, is called at 2^k places.
-        @test [counted.instructions for counted in sizes] == [5, 14, 34, 78, 174, 382]
-        @test [last(last(counted.sites)) for counted in sizes] == [2, 4, 8, 16, 32, 64]
-        @test sizes[3].sites == ["f1()" => 5, "f2()" => 6, "f3()" => 8, "sum()" => 8]
-        # What the method needs: a few instructions for each branch.
-        @test_broken all(sizes[k].instructions <= 5k for k in 1:6)
+        # Every kernel is called at one place.
+        @test [counted.instructions for counted in sizes] == [2, 3, 4, 5, 6, 7]
+        @test [last(last(counted.sites)) for counted in sizes] == [1, 1, 1, 1, 1, 1]
+        @test sizes[3].sites == ["f1()" => 1, "f2()" => 1, "f3()" => 1, "sum()" => 1]
         # Both first lines show it.
         @test startswith(method_text(first(cases[2])), "method: 5 instructions\n")
         @test startswith(program_text(last(cases[2])), """
-            scheduled program: 14 instructions
+            scheduled program: 3 instructions
               inputs: x, c1, c2
               outputs: b
-              call sites: f1() 3, f2() 4, sum() 4
+              call sites: f1() 1, f2() 1, sum() 1
             """)
         # Every one of these programs is correct on every path.
         for (k, (_, program)) in enumerate(cases)

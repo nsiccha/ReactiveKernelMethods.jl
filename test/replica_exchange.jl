@@ -54,3 +54,23 @@ end
     @test abs(sum(abs2,cold)/length(cold) - (1+a^2)) < 0.7
     @test abs(sum(abs2,hot)/length(hot) - 1) < 0.12
 end
+
+@testset "the replica modules are written as text and carry the score's constants" begin
+    # No Python is needed: the files are read back as bytes.
+    mktempdir() do directory
+        @test write_replica_exchange(directory, Float64) == directory
+        for name in ("replica_hmc.py", "replica_pair.py", "replica_kernels.py")
+            bytes = read(joinpath(directory, name))
+            # A number handed to `write` beside strings goes out as raw bytes,
+            # and Python refuses a module that holds a null byte.
+            @test !any(iszero, bytes)
+            @test isvalid(String, bytes)
+        end
+        lines = split(read(joinpath(directory, "replica_kernels.py"), String), '\n')
+        @test "DTYPE = \"float64\"" in lines
+        score = only(filter(startswith("SCORE = {"), lines))
+        @test endswith(score, "}")
+        found = Dict(m[1] => parse(Float64, m[2]) for m in eachmatch(r"\"(\w+)\": ([^,}]+)", score))
+        @test found == Dict(string(name) => Float64(value) for (name, value) in pairs(CHAIN_SCORE_DEFAULTS))
+    end
+end
