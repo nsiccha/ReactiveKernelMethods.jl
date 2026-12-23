@@ -177,17 +177,41 @@ function _count_guards(program::ResolvedMethod)
     guards
 end
 
-# The program of a target that does not test a guard: the guarded statements
-# run always. The scheduler has written them as the first arm of a branch that
-# is right whichever arm runs, so that arm takes the branch's place. Nothing
-# else reads the guard's condition (`check_program`), so its equation goes too.
-function _run_guarded(program::ResolvedMethod)
-    iszero(_count_guards(program)) && return program
-    body = _rebuild(program.body) do i
-        _guards(i) ? i.yes.instructions :
-        i isa ResolvedCompute && _is_guard(i.quantity) ? ResolvedInstruction[] : ResolvedInstruction[i]
+# The calls under `x` that no target sees into: those of a `BlackBoxKernel`,
+# which as a rule is the model.
+function _opaque_calls(graph, x)
+    found = 0
+    _each_instruction(x) do i
+        i isa _ResolvedCalling && _step_call(graph, i).kernel isa BlackBoxKernel && (found += 1)
     end
-    body = _resolve_liveness(_resolved_storage_graph(program), body, program.outputs)
+    found
+end
+# Whether a target that does not test guards runs the statements of this one
+# always. It does not where they make a call that no target sees into: every
+# chain would pay for that call, and where chains wait for the model together,
+# every chain would wait for a call it does not need. Such a guard stays a
+# branch that every target tests. The other arm counts against the first: the
+# scheduler may have moved what follows the branch into both.
+_runs_always(graph, x::ResolvedInstruction) = _guards(x) && _opaque_calls(graph, x.yes) <= _opaque_calls(graph, x.no)
+
+# The program of a target that does not test a guard: the guarded statements
+# run always (`every`: also those that call the model, for the check of the
+# claim). The scheduler has written them as the first arm of a branch that is
+# right whichever arm runs, so that arm takes the branch's place. Nothing else
+# reads the guard's condition (`check_program`), so its equation goes too,
+# unless a branch that stays still tests it.
+function _run_guarded(program::ResolvedMethod; every::Bool=false)
+    iszero(_count_guards(program)) && return program
+    graph = _resolved_storage_graph(program)
+    unfolded = _rebuild(program.body) do i
+        _guards(i) && (every || _runs_always(graph, i)) ? i.yes.instructions : ResolvedInstruction[i]
+    end
+    tested = Set{Symbol}()
+    _each_instruction(i -> _guards(i) && push!(tested, i.condition), unfolded)
+    body = _rebuild(unfolded) do i
+        i isa ResolvedCompute && _is_guard(i.quantity) && !(i.quantity in tested) ? ResolvedInstruction[] : ResolvedInstruction[i]
+    end
+    body = _resolve_liveness(graph, body, program.outputs)
     ResolvedMethod(program.graph, program.inputs, program.outputs, body, program.cache_flags)
 end
 
@@ -197,7 +221,16 @@ struct _CountSkipped <: ResolvedInstruction
 end
 _execute_resolved!(values, graph, node::_CountSkipped) = (node.count[] += 1; nothing)
 
-"""
+# ReactiveKernels has the same mark for the text of a kernel, and it owns the
+# name from the version that has it. Two packages must not export two
+# functions of one name, so this one exists only where ReactiveKernels has
+# none; where it has one, the name exported here is that binding. A method's
+# text is read by name, so it does not matter which of the two it is. When the
+# floor of ReactiveKernels has the mark, only the `using` stays.
+@static if isdefined(ReactiveKernels, :only_saves_work)
+    using ReactiveKernels: only_saves_work
+else
+    @doc """
     if only_saves_work(condition)
         statements
     end
@@ -209,6 +242,10 @@ of the method when `condition` is false: skipping them only saves work.
 - Emitted JAX does not test it and runs the statements always. A branch there
   costs more than these statements, above all with many chains.
 - C, C++ and WebAssembly run the statements always as well.
+- Statements that call a kernel no target sees into (a `BlackBoxKernel`, as a
+  rule the model) are the exception: run always, every chain would pay for
+  that call. Every target tests such a guard as an ordinary `if`, and the
+  printed program says so on the line of the branch.
 
 No emitter can check the claim. [`check_only_saves_work`](@ref) runs a program
 both ways and compares every output with `isequal`; run it on entry values on
@@ -219,8 +256,8 @@ target tests.
 The form is fixed: no `else`, no `return`, `break` or `continue` in the
 statements, and no other use of the name in a method. In ordinary Julia
 `only_saves_work(condition)` returns `condition`.
-"""
-only_saves_work(condition::Bool) = condition
+""" only_saves_work(condition::Bool) = condition
+end
 
 """
     check_only_saves_work(program, args...) -> (; guards, skipped, differ)
@@ -251,7 +288,7 @@ function check_only_saves_work(program::ResolvedMethod, args...)
     end
     tested = run_resolved(ResolvedMethod(program.graph, program.inputs, program.outputs, counting, program.cache_flags),
         map(deepcopy, args)...)
-    always = run_resolved(_run_guarded(program), map(deepcopy, args)...)
+    always = run_resolved(_run_guarded(program; every=true), map(deepcopy, args)...)
     differ = Symbol[n for (n, a, b) in zip(program.outputs, tested, always) if !isequal(a, b)]
     (; guards, skipped=skipped[], differ)
 end

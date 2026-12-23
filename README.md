@@ -161,7 +161,12 @@ end
 | :-- | :-- |
 | Compiled Julia (`prepare_julia`) and the interpreters | Tests the condition and skips the statements. |
 | Emitted JAX (`jax_source`, `jax_nuts_source`) | Runs the statements always. The module has no branch for the guard. |
-| C, C++, WebAssembly and the JAX form of `resolved_kernel` | Run the statements always: one kernel text goes to all of ReactiveKernels' printers. |
+| C, C++, WebAssembly and the JAX form of `resolved_kernel` | Run the statements always: one kernel text goes to all of ReactiveKernels' printers, and its kernel language has no such mark yet. |
+
+Statements that call a kernel no target sees into (a `BlackBoxKernel`, as a
+rule the model) are the exception. Run always, every chain would pay for that
+call, so every target tests such a guard as an ordinary `if`. `program_text`
+says on the line of each guarded branch which of the two it is.
 
 The claim is the author's, and no emitter can check it. Check it in your own
 tests: `check_only_saves_work(program, entry values...)` runs a scheduled

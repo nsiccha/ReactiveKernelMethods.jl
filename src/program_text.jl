@@ -323,12 +323,13 @@ end
 # --- scheduled programs -------------------------------------------------------------
 
 # The mark of an `only_saves_work` on the line of its branch.
-_guard_note(condition) = condition isa Symbol && _is_guard(condition) ?
-    "  # only_saves_work: a target that does not test it runs `then` always" : ""
-function _control_header(names, @nospecialize(step), kind)
+_guard_note(condition, tested::Bool=false) = !(condition isa Symbol && _is_guard(condition)) ? "" :
+    tested ? "  # only_saves_work: `then` calls a kernel that no target sees into, so every target tests it" :
+    "  # only_saves_work: a target that does not test it runs `then` always"
+function _control_header(names, @nospecialize(step), kind, tested::Bool=false)
     guard, index = _printed(names, _step_guard(step)), kind in (:repeat, :peel_repeat) ? _step_index(step) : nothing
     counted = isnothing(index) ? "" : string(", ", _printed(names, index), " = 1, 2, ...")
-    kind === :if ? string("if ", guard, _guard_note(_step_guard(step))) :
+    kind === :if ? string("if ", guard, _guard_note(_step_guard(step), tested)) :
     kind === :while ? string("while ", guard) :
     kind === :repeat ? string("repeat ", guard, " times", counted) :
         string("repeat ", guard, " times, the first one apart", counted)
@@ -388,7 +389,8 @@ Base.@nospecializeinfer function _step_lines!(lines, graph, names, @nospecialize
         _statement_lines!(lines, pad, kind === :compute ? "compute" : "update",
             _call_lines(call.outputs, call.kernel, call.inputs))
     elseif kind in (:if, :repeat, :peel_repeat, :while)
-        push!(lines, pad * _control_header(names, step, kind))
+        tested = step isa ResolvedIf && _guards(step) && !_runs_always(graph, step)
+        push!(lines, pad * _control_header(names, step, kind, tested))
         carried, merged = _step_carried(step), _step_merged(step)
         isempty(carried) || _list_lines!(lines, pad * "  ", "carried:", _printed(names, carried))
         isempty(merged) || _list_lines!(lines, pad * "  ", "merged:", _printed(names, merged))
@@ -528,7 +530,9 @@ Base.@nospecializeinfer function _method_lines!(lines, names, @nospecialize(x), 
             _method_region!(lines, names, pad, :while_test, x.test, depth, _region_note(:while_test, shown(x.condition)))
         _method_region!(lines, names, pad, :while_body, x.body, depth)
     elseif x isa Choose
-        push!(lines, string(pad, "if ", shown(x.condition), _guard_note(x.condition)))
+        # What a target does with a guard is decided on the scheduled program, so a method says the claim only.
+        push!(lines, string(pad, "if ", shown(x.condition),
+            _is_guard(x.condition) ? "  # only_saves_work: skipping `then` only saves work" : ""))
         _method_region!(lines, names, pad, :if_true, x.yes, depth)
         _method_region!(lines, names, pad, :if_false, x.no, depth)
     else

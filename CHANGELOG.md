@@ -32,6 +32,15 @@ this file. An entry that breaks something a dependant relies on says
   no `else`, no `return`, `break` or `continue` under it, and no other use of
   the name in a method; each refusal names the form and the check. Results
   that agree only to rounding are not this construct.
+  - Guarded statements that call a kernel no target sees into (a
+    `BlackBoxKernel`, as a rule the model) are not run always: every chain
+    would pay for that call. Every target tests such a guard as an ordinary
+    `if`, and the printed program says so on the line of the branch.
+  - ReactiveKernels is to have the same mark, under the same name, for the
+    text of a kernel. This package defines `only_saves_work` only where the
+    loaded ReactiveKernels has none, and exports that package's binding where
+    it has one, so that both can be loaded with `using`. A method's text is
+    read by name, with or without a module before it.
 - A join of NUTS by DynamicHMC's and by Stan's rule makes its two further
   turn tests under `only_saves_work(height > 0)`. For two single states they
   repeat the first test on the same numbers. Every value is unchanged. In

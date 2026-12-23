@@ -288,7 +288,9 @@ _either(a::_Exits, b::_Exits) = _Exits(a.falls | b.falls, a.leaves | b.leaves, a
 # out of its statements, and no other use of the name.
 const _GUARD_FORM = "write `if only_saves_work(c) ... end` around statements that change no result " *
     "when `c` is false, and test that claim with `check_only_saves_work`"
-_is_guard_call(x) = Meta.isexpr(x, :call) && first(x.args) === :only_saves_work
+# The name may be written with a module (`ReactiveKernels.only_saves_work`).
+_guard_name(f) = f === :only_saves_work || (Meta.isexpr(f, :., 2) && f.args[2] === QuoteNode(:only_saves_work))
+_is_guard_call(x) = Meta.isexpr(x, :call) && _guard_name(first(x.args))
 function _check_guards(x)
     x isa Expr || return nothing
     if x.head === :if && _is_guard_call(_strip_block(x.args[1]))

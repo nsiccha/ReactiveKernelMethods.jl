@@ -27,6 +27,12 @@ using ReactiveKernelMethods: @kernel, only_saves_work
             a += b * n
         end
     end
+    # The name written with its module.
+    qualified!() = begin
+        if ReactiveKernelMethods.only_saves_work(n > 0)
+            a += b * n
+        end
+    end
     # The condition is a field, and an ordinary `if` tests the same field.
     field!() = begin
         positive = n > 0
@@ -35,6 +41,22 @@ using ReactiveKernelMethods: @kernel, only_saves_work
         end
         if positive
             a += 1
+        end
+    end
+end
+# `doubled` is computed by a kernel that no target sees into, as a model is.
+@kernel modelled(a, b, n) = begin
+    doubled = model(b)
+    # The guarded statement is the only reader of `doubled`, so the call of
+    # the model stands under the guard.
+    guarded!() = begin
+        if only_saves_work(n > 0)
+            a += doubled * n
+        end
+    end
+    plain!() = begin
+        if n > 0
+            a += doubled * n
         end
     end
 end
@@ -53,6 +75,9 @@ end
 
     @testset "the form" begin
         @test only_saves_work(true) && !only_saves_work(false)      # in ordinary Julia it is its argument
+        # One binding of the name, whichever package defines it.
+        @test isdefined(ReactiveKernels, :only_saves_work) ? only_saves_work === ReactiveKernels.only_saves_work :
+            parentmodule(only_saves_work) === ReactiveKernelMethods
         refused(x) = try
             R._check_guards(x)
             ""
@@ -102,7 +127,8 @@ end
     @testset "what each target does, and the check of the claim" begin
         # update, n, the value where the guard is tested, the value where its statements run always
         for (update, n, tested, always) in ((:holds!, 0, 1.0, 1.0), (:holds!, 3, 2.5, 2.5),
-                (:fails!, 0, 1.0, 1.5), (:fails!, 3, 1.5, 1.5), (:field!, 0, 1.0, 1.0), (:field!, 3, 3.5, 3.5))
+                (:fails!, 0, 1.0, 1.5), (:fails!, 3, 1.5, 1.5), (:field!, 0, 1.0, 1.0), (:field!, 3, 3.5, 3.5),
+                (:qualified!, 0, 1.0, 1.0), (:qualified!, 3, 2.5, 2.5))
             s = build(update, n)
             @test run!(s).a == tested                           # the interpreter tests the guard,
             @test transition!(prepare_julia(s)).a == tested     # and so does compiled Julia
@@ -120,5 +146,31 @@ end
         @test (result isa NamedTuple ? only(values(result)) : result) == 1.5
         # A program without a guard is not run.
         @test check_only_saves_work(build(:plain!, 0).program) == (; guards=0, skipped=0, differ=Symbol[])
+    end
+
+    @testset "a guard around a call of the model stays a branch that every target tests" begin
+        calls = Ref(0)
+        model = BlackBoxKernel(:model; native=NativeBinding(x -> (calls[] += 1; 2x)))
+        modelled(update, n) = compile_state_transition(S.modelled, update, (; a=1.0, b=0.5, n);
+            outputs=(:a,), bindings=(; model), hints=(; doubled=1.0))
+        called(f) = (calls[] = 0; f(); calls[])
+        s = modelled(:guarded!, 0)
+        always = R._run_guarded(s.program)                  # what emitted JAX and the kernel text get
+        @test R._count_guards(s.program) == 1 == R._count_guards(always)
+        @test check_program(always) === always              # the guard's condition is still computed for its branch
+        @test R._count_guards(R._run_guarded(s.program; every=true)) == 0
+        @test called(() -> @test run!(s).a == 1.0) == 0
+        @test called(() -> @test transition!(prepare_julia(s)).a == 1.0) == 0
+        @test called(() -> @test only(run_resolved(always, entry(s)...)) == 1.0) == 0
+        # The check of the claim runs the statements always all the same: the claim is the author's.
+        @test called(() -> @test check_only_saves_work(s.program, entry(s)...) == (; guards=1, skipped=1, differ=Symbol[])) == 1
+        line = only(l for l in split(program_text(s.program), '\n') if occursin("only_saves_work:", l))
+        @test occursin("every target tests it", line)
+        @test occursin("only_saves_work: skipping `then` only saves work", method_text(s.method))   # a method says the claim only
+        # Emitted JAX has the branch of an ordinary `if` there.
+        branches_of(update) = count("jax.lax.cond(", jax_source(modelled(update, 3)))
+        @test branches_of(:guarded!) == branches_of(:plain!) > 0
+        t = modelled(:guarded!, 3)
+        @test called(() -> @test transition!(prepare_julia(t)).a == 4.0) == 1
     end
 end

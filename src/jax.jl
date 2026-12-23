@@ -146,8 +146,18 @@ end
 function _state_body!(e,out,indent,x::SetValue)
     _state_write(e,out,indent,x.destination,"jnp.asarray(" * _python_literal(x.value) * ")")
 end
+# Whether statements of a method call a kernel that no target sees into (see
+# `_runs_always` for the scheduled program).
+_calls_opaque(g, x::Transition) = x.kernel isa BlackBoxKernel
+_calls_opaque(g, x::Materialize) = haskey(g.index, x.quantity) && g.quantities[g.index[x.quantity]].kernel isa BlackBoxKernel
+_calls_opaque(g, x::Sequence) = any(i -> _calls_opaque(g, i), x.instructions)
+_calls_opaque(g, x::Choose) = _calls_opaque(g, x.yes) || _calls_opaque(g, x.no)
+_calls_opaque(g, x::Repeat) = _calls_opaque(g, x.body)
+_calls_opaque(g, x::While) = (!isnothing(x.test) && _calls_opaque(g, x.test)) || _calls_opaque(g, x.body)
+_calls_opaque(g, ::MethodInstruction) = false
 function _state_body!(e,out,indent,x::Choose)
-    _is_guard(x.condition) && return _state_body!(e,out,indent,x.yes)   # `only_saves_work`: not tested in JAX
+    # `only_saves_work`: not tested in JAX, unless its statements call the model.
+    _is_guard(x.condition) && !_calls_opaque(e.graph, x.yes) && return _state_body!(e,out,indent,x.yes)
     condition = e.fields[x.condition]
     _state_read(e,out,indent,x.condition)
     yes = _state_block!(e,out,indent,"when_" * condition,x.yes)

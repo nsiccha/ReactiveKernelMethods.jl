@@ -554,7 +554,7 @@ function _kr_condition(x)
     only(parts)
 end
 
-_kr_guarded(x) = Meta.isexpr(x,:call,2) && x.args[1] === :only_saves_work
+_kr_guarded(x) = Meta.isexpr(x,:call,2) && _guard_name(x.args[1])
 function _kr_static(x, env)
     x = _kr_condition(x)
     _kr_guarded(x) && return _kr_static(x.args[2],env)
