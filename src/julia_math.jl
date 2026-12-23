@@ -110,9 +110,10 @@ function _julia_math_operation(p,@nospecialize(f),args,broadcasted)
             if !broadcasted
                 # Undotted linear vector-space operations (+, -, scalar *, array / scalar)
                 # fuse identically to broadcasts; matrix-vector/matrix * stays linear algebra.
-                # `zero` of an array held under a name is the zero of each of its cells. It
-                # reads the array's axes and element type and none of its values, so a result
-                # that is the same name's next value needs no staging.
+                # `zero` of an array held under a name, or of an array that is a field of a
+                # record held under one, is the zero of each of its cells. It reads the array's
+                # axes and element type and none of its values, so a result that is the same
+                # name's next value needs no staging.
                 allowed = (f in ((+), (-)) && (length(args) == 1 || length(arrays) == length(args))) ||
                           (f === (*) && length(args) == 2 && length(arrays) == 1) ||
                           (f === (/) && length(args) == 2 && length(arrays) == 1 && args[1].axes !== nothing) ||

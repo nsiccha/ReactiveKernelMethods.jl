@@ -80,6 +80,14 @@ const KNOWN_UNPREPARED = Set{String}()
 #   function, which RK writes as a second one. `stopped` reads `verdict[1]`,
 #   and RK's source checks that index with a function of its own (`_rk_check`),
 #   called on a line that is no assignment.
+# - The sums a recorder empties or replaces (`halo_sum_*`, `moved_sum_*`,
+#   `halo_*_added`, `halo_*_dropped`) are in neither list. For Julia that rests
+#   on RK 0.2.267 writing `zero(x)` of an array as a plain call of `zero`. If a
+#   later RK gives that call a step with a buffer of its own, the Julia driver
+#   passes on the kernels that have the zeros among the operands of `ifelse.`
+#   (`replace!` of `shifted_sums`), and `halo_*_added` and `halo_*_dropped`
+#   come back with adaptive centring: `_julia_math_fused` joins such a buffer
+#   to a loop under `+`, `-`, `*` and `/` only.
 const EMITTER_FALLBACKS = Dict{String,Any}(
     "metropolis" => (;
         julia = Symbol[],

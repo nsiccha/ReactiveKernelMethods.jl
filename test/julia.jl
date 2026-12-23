@@ -603,6 +603,12 @@ end
 @kernel inline_zero_product(M, p) = begin
     v = M * zero(p)
 end
+@kernel inline_zero_field(sums) = begin
+    cleared = zero(sums.total)
+end
+@kernel inline_zero_undotted(total, scale) = begin
+    same = total - zero(total) + scale * zero(total)
+end
 @kernel inline_sum_two(a, b) = begin
     both = a .+ b
 end
@@ -615,20 +621,24 @@ end
         sources(unique((ins..., outs...))...), ins, outs,
         sequence(R.ResolvedCall(outs, k, ins)))
     clear = PureKernel(inline_zero_fill; have=(:total,), want=:cleared)
-    for T in (Float64, Float32, Int)
-        total = T[3, -1, 2]
+    # Ones, so that every cell must change and `Bool` and `UInt8` can hold the values.
+    for T in (Float64, Float32, Float16, Int, Int8, UInt8, Bool)
+        total = ones(T, 3)
         dest = similar(total)
         ws = prepare_julia(single_method(clear, (:total,), (:cleared,)), (total=total, cleared=total))
         @test isempty(ws.kernels)
         @test transition!(ws, (dest,), nothing, total) == (zero(total),)
-        @test total == T[3, -1, 2]
+        @test total == ones(T, 3)
         @test warmbytes(ws, (dest,), nothing, (total,)) == 0
         # The name's own next value, `total = zero(total)`, leaves the caller's array as it was.
         ws_self = prepare_julia(single_method(clear, (:total,), (:total,)), (total=total,))
         @test isempty(ws_self.kernels)
         @test transition!(ws_self, (dest,), nothing, total) == (zero(total),)
-        @test total == T[3, -1, 2]
+        @test total == ones(T, 3)
         @test warmbytes(ws_self, (dest,), nothing, (total,)) == 0
+        # A view as the caller's argument is read cell by cell, and its parent keeps its values.
+        @test transition!(ws_self, (dest,), nothing, view(total, 3:-1:1)) == (zero(total),)
+        @test total == ones(T, 3)
     end
     # A sum that holds Inf or NaN is emptied too, which a sum less itself would not be.
     broken = [Inf, NaN, -Inf, 1.0]
@@ -669,13 +679,43 @@ end
     @test total == [3.0, -1.0, 2.0]
     @test warmbytes(ws, (dest,), nothing, (total,)) == 0
 
-    # Among a broadcast's operands the zeros join its loop.
+    # A name that borrows declared data and is then emptied: the fill writes the
+    # name's own bank, and the data keep their values.
+    body = sequence(R.ResolvedPublish((:total,), (:given,)), R.ResolvedCall((:total,), clear, (:total,)))
+    ws = prepare_julia(R.ResolvedMethod(sources(:given, :total), (:given,), (:total,), body),
+        (given=total, total=total); data=(:given,))
+    @test isempty(ws.kernels)
+    @test transition!(ws, (dest,), nothing, total) == (zero(total),)
+    @test total == [3.0, -1.0, 2.0]
+
+    # An array that is a field of a record is held under the record's name. The
+    # fill reads the field and writes the result's bank, never the record.
+    sums = (total=total, count=3)
+    field = PureKernel(inline_zero_field; have=(:sums,), want=:cleared)
+    ws = prepare_julia(single_method(field, (:sums,), (:cleared,)), (sums=sums, cleared=total))
+    @test isempty(ws.kernels)
+    @test transition!(ws, (dest,), nothing, sums) == (zero(total),)
+    @test total == [3.0, -1.0, 2.0]
+    @test warmbytes(ws, (dest,), nothing, (sums,)) == 0
+
+    # Among a broadcast's operands the zeros join its loop. This rests on
+    # ReactiveKernels writing `zero(shift)` as a plain call of `zero`, as 0.2.267
+    # does. Were it a step with a buffer of its own, the driver would join it to a
+    # loop under `+`, `-`, `*` and `/` only (`_julia_math_fused`), and pass this
+    # kernel on.
     x, shift, adds = [1.0, 2.0, 3.0], [0.5, 0.5, 0.5], [true, false, true]
     operand = PureKernel(inline_zero_operand; have=(:x, :shift, :adds), want=:added)
     ws = prepare_julia(single_method(operand, (:x, :shift, :adds), (:added,)), (x=x, shift=shift, adds=adds, added=x))
     @test isempty(ws.kernels)
     @test transition!(ws, (dest,), nothing, x, shift, adds) == ([0.5, 0.0, 2.5],)
     @test warmbytes(ws, (dest,), nothing, (x, shift, adds)) == 0
+
+    # Under an undotted minus and in a product with a scalar the zeros join the loop too.
+    undotted = PureKernel(inline_zero_undotted; have=(:total, :scale), want=:same)
+    ws = prepare_julia(single_method(undotted, (:total, :scale), (:same,)), (total=total, scale=2.0, same=total))
+    @test isempty(ws.kernels)
+    @test transition!(ws, (dest,), nothing, total, 2.0) == (total,)
+    @test warmbytes(ws, (dest,), nothing, (total, 2.0)) == 0
 
     # A matrix product reads an array and not a loop's cells: its zeros stay
     # ReactiveKernels' own array, and the kernel is passed on whole.
