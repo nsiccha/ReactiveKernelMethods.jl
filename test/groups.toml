@@ -16,7 +16,14 @@
 # The seconds are those of one process that ran every file in the order of
 # test/runtests.jl (23 December 2026, Julia 1.10.12, one thread, JAX parts on,
 # on a busy machine), so a file that starts a group pays here for compilation
-# that an earlier file paid for there.
+# that an earlier file paid for there. They were taken before
+# builder_specializations.jl went to the front of the runner and before
+# nuts_cpp.jl, nuts_segment.jl, diagnostics.jl and sampler_forms.jl went under
+# [local]: `nuts` and `claims` hold less than their seconds say, and the group
+# `rest` (seven files at 0.1.94) has no seconds yet.
+#
+# The Python checks under test/ (`*.py`) run in no group either. Most read what
+# a Julia script of [local] wrote, and they run on our hosts after it.
 
 [groups]
 
@@ -49,17 +56,11 @@ samplers = [
 # 443 s
 programs = ["prepared_storage.jl", "bank_sharing.jl", "sampler_programs.jl", "resolved_kernel.jl"]
 
-# 889 s
-nuts = ["reactive_nuts.jl", "nuts_reference.jl", "nuts_cpp.jl", "nuts_advance.jl"]
+# 889 s with nuts_cpp.jl
+nuts = ["reactive_nuts.jl", "nuts_reference.jl", "nuts_advance.jl"]
 
-# 1080 s (573 s the day before, on a quieter machine)
-nuts-segment = ["nuts_segment.jl"]
-
-# 735 s
-claims = [
-    "wasm_sources.jl", "diagnostics.jl", "claims_guards.jl", "claims_samplers.jl",
-    "sampler_forms.jl", "direct_jax.jl",
-]
+# 735 s with diagnostics.jl and sampler_forms.jl
+claims = ["wasm_sources.jl", "claims_guards.jl", "claims_samplers.jl", "direct_jax.jl"]
 
 # 978 s, in a process of its own. Outside test/runtests.jl.
 brm = ["brm_centering.jl"]
@@ -68,15 +69,39 @@ brm = ["brm_centering.jl"]
 # other two stand outside it.
 brm-export = ["python_imports.jl", "brm_export.jl", "panel_export.jl"]
 
-# What a CPU run skips: the test sets behind RKM_ENZYME_PLUGIN (Enzyme built
-# for clang), RKM_ISYSTEM (wasm32) and RKM_GPU_TESTS.
+# No file of a group may skip a test at this commit. The files whose test sets
+# stand behind RKM_ENZYME_PLUGIN (Enzyme built for clang), RKM_ISYSTEM (wasm32)
+# or RKM_GPU_TESTS are under [local] and run once, where those are.
 [skipped]
-"nuts_cpp.jl" = 2
-"nuts_segment.jl" = 2
-"diagnostics.jl" = 2
-"sampler_forms.jl" = 1
 
 [local]
+# The card.
 "brm_svi_iteration.jl" = "the GPU process (RKM_GPU_TESTS): 21 minutes on the card"
 "brm_gpu_svi.jl" = "the GPU process (RKM_GPU_TESTS): a CUDA build of JAX"
 "brm_gpu_fixed_hyper.jl" = "the GPU process (RKM_GPU_TESTS): a CUDA build of JAX"
+"sampler_forms.jl" = "its SVI row needs the card (RKM_GPU_TESTS); without it the file skips that row"
+
+# Enzyme built for clang, and wasm32.
+"nuts_cpp.jl" = "two compiled checks of the AD target need RKM_ENZYME_PLUGIN"
+"nuts_segment.jl" = "two compiled checks of the AD target need RKM_ENZYME_PLUGIN"
+"diagnostics.jl" = "its wasm32 sets need RKM_ENZYME_PLUGIN, RKM_ISYSTEM and the wasi-sdk"
+
+# Checks outside test/runtests.jl, each run by hand as its first lines say.
+"precompile_consumer/runtests.jl" = "a process of its own that builds the package image with the NUTS workload on"
+"dhmc_replay/candidate.jl" = "the replay of DynamicHMC's stored transitions, with test/dhmc_replay/replay.jl"
+"dhmc_replay/reference.jl" = "an environment of its own with DynamicHMC (test/dhmc_replay/Project.toml)"
+"dhmc_replay/cross_target.jl" = "writes modules and reference values for test/dhmc_replay/cross_target.py"
+"logexp/runtests.jl" = "an environment of its own (test/logexp/Project.toml)"
+"fit_diagnostics.jl" = "run by hand beside the Python fit checks"
+"warmuphmc_emit.jl" = "writes the replay cases that test/warmuphmc_jax.py reads"
+"fixed_dense_emit.jl" = "writes the dense replay case that test/warmuphmc_jax.py reads"
+"warmuphmc_bundle.jl" = "writes the bundles that test/warmuphmc_lanes.py reads"
+"warmuphmc_ode_bundle.jl" = "writes the exports that test/warmuphmc_ode_bundle.py reads"
+"warmuphmc_pathfinder.jl" = "the comparison for test/warmuphmc_pathfinder.py, with its targets"
+"orchestration_export.jl" = "writes bundles for the public runner"
+
+# The SVI port's texts that nothing loads yet (CHANGELOG, 0.1.94). Their test
+# files have not run as a whole on any machine.
+"svi_field_source.jl" = "tests a text that the package does not load yet"
+"svi_iteration_cases.jl" = "tests a text that the package does not load yet"
+"svi_station_terms.jl" = "tests a text that the package does not load yet"

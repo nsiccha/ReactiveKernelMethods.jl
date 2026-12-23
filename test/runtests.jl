@@ -2,12 +2,12 @@ using Test
 using ReactiveKernelMethods
 using ReactiveKernels: @kernel
 
+include("builder_specializations.jl")
 include("state.jl")
 include("program.jl")
 include("julia.jl")
 include("julia_data.jl")
 include("wide_records.jl")
-include("builder_specializations.jl")
 include("dense_arithmetic.jl")
 include("resolved_program.jl")
 include("program_text.jl")
