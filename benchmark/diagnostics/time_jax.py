@@ -5,8 +5,9 @@ Usage: python benchmark/diagnostics/time_jax.py <directory written by time.jl>
 For the module for Float64 and the one for Float32: the first call, which traces and compiles, and of five later
 calls the fastest. It runs on the device this Python's JAX uses, a GPU where it has one, and prints which.
 
-JAX's 64-bit mode is on for both modules. The module for Float32 needs it today (ReactiveKernels' snag
-jax-float32-modu-3086c326), and its floats stay single precision; the dtype of its outputs is printed.
+JAX's 64-bit mode is on for both modules, and `n` is a 64-bit integer. The floats of the module for Float32 stay
+single precision there; the dtype of its outputs is printed. That module also runs without the mode, which
+test/diagnostics.jl holds and this script does not time.
 
 Nothing is held to a recorded value here; test/diagnostics.jl does that.
 """

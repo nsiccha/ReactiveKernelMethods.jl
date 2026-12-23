@@ -61,7 +61,8 @@ counted = fill(true, CHAINS)
 println("Julia ", VERSION, ", ", Threads.nthreads(), " thread, BLAS threads ", LinearAlgebra.BLAS.get_num_threads(),
     ", ", Sys.CPU_NAME)
 println("ReactiveKernelMethods ", pkgversion(ReactiveKernelMethods), ", ReactiveKernels ", pkgversion(ReactiveKernels),
-    ", MCMCDiagnosticTools ", pkgversion(MCMCDiagnosticTools))
+    ", MutatingFunctions ", pkgversion(ReactiveKernelMethods.MutatingFunctions), ", MCMCDiagnosticTools ",
+    pkgversion(MCMCDiagnosticTools))
 println(CHAINS, " chains of ", DRAWS, " draws in ", COORDINATES, " coordinates, Float64")
 println()
 

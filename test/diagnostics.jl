@@ -5,8 +5,8 @@
 # (`ess_rhat_method`, src/diagnostics_method.jl) is held to the same values interpreted, as compiled Julia and as its
 # own JAX, C++ and wasm32 programs. `Float32` values are held to this package's `Float64` result for the same
 # values: natively, as C++, and as JAX with 64-bit mode. A JAX module emitted for `Float32` is held at a
-# single-precision tolerance: the PSIS kernel's in a process without 64-bit mode, the method's with that mode on,
-# because it does not run without it today (`NOT_RUN_WITHOUT_X64`). Needs no model, and of Python only JAX.
+# single-precision tolerance: the PSIS kernel's and the method's in a process without 64-bit mode, and the method's
+# with that mode on too. Needs no model, and of Python only JAX.
 #
 # The emitted programs run where their tools are, and are skipped with a message where not:
 #
@@ -580,16 +580,6 @@ function run_jax(python, sources, ess, psis, mode...)
     end
 end
 
-# A module that is emitted and does not run in a process without JAX's 64-bit mode today: its name, the start of
-# its error, and the row that tracks it. Its values are not held there, any other error fails, and `@test_broken`
-# says so on the day it runs.
-#
-#   method_single   The kernel divides by a number of the run, `div(width, 2 * half)` in `chain_autocovariances`.
-#                   ReactiveKernels writes the check of such a division with the smallest `Int64` as a literal,
-#                   and JAX cannot compare a 32-bit integer with it (ReactiveKernels' snag
-#                   `jax-float32-modu-3086c326`). The module is held with the 64-bit mode on instead.
-const NOT_RUN_WITHOUT_X64 = Dict("method_single" => "OverflowError: An overflow was encountered while parsing")
-
 @testset "ESS, R-hat and PSIS, JAX" begin
     ess = emitted(:ess_rhat_point, :jax) do
         jax_source(ess_rhat_point; have=ESS_HAVE, functions=(; ess_rhat=ESS_WANT), types=ESS_TYPES)
@@ -668,24 +658,20 @@ end
                     report="JAX for Float32 with the 64-bit mode on, method_single")
             end
         end
-        # A process of its own, in which nothing has turned on JAX's 64-bit mode.
+        # A process of its own, in which nothing has turned on JAX's 64-bit mode. An integer is 32 bits wide there,
+        # and no module may raise: a failure shows the error's line of each that did.
         got = run_jax(python, ("method_single" => method_single, "psis_single" => psis_single), ess_inputs,
             psis_inputs, "single")
+        @test got.ok
+        @test isempty(got.raised)
         for (name, source, hold, cases) in (("method_single", method_single, hold_ess, ess_inputs),
                 ("psis_single", psis_single, hold_psis, psis_inputs))
             source === nothing && continue
-            if haskey(NOT_RUN_WITHOUT_X64, name)
-                @test_broken haskey(got.ran, name)
-                @test startswith(get(got.raised, name, ""), NOT_RUN_WITHOUT_X64[name])
-                continue
-            end
             @test haskey(got.ran, name)
             haskey(got.ran, name) || continue
             @test got.ran[name].floats == "float32 x64=False"
             hold(got.ran[name].lines, cases; tolerance=SINGLE_TOLERANCE, report="JAX for Float32, $name")
         end
-        # No other module raised there.
-        @test issubset(keys(got.raised), keys(NOT_RUN_WITHOUT_X64))
     end
 end
 

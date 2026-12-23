@@ -19,9 +19,8 @@ or `Float32`, and it keeps copies of them and `n` as the values of an input that
 With `Float32` draws the Julia forms compute in `Float64`, as [`worst_ess_rhat`](@ref) does, and give the result of
 the same values as `Float64`. `jax_source` then emits a module for `Float32`, in which every float is single
 precision and the results carry its rounding; `jax_source(look; float_type = Float64)` emits the module for
-`Float64`. The module for `Float32` needs JAX's 64-bit mode on today, and its floats stay single precision there.
-Without that mode JAX raises an `OverflowError` when it traces the module, at the check that ReactiveKernels writes
-for the division by a run-time number in the autocovariances.
+`Float64`. The module for `Float32` runs in a process without JAX's 64-bit mode. With that mode on its floats stay
+single precision, and `n` has to be a 64-bit integer.
 
     look = ess_rhat_method(; draws, counted)
     run!(look; n = 100).rhat                                  # interpreted

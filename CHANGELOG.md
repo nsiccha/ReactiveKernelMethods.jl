@@ -11,8 +11,9 @@ this file. An entry that breaks something a dependant relies on says
 
 ## Unreleased: the ESS and R-hat method, a stable order, and `Float32` values
 
-The version number is set when this lands. It needs ReactiveKernels 0.2.258,
-the first that translates a stable `sortperm` to JAX.
+The version number is set when this lands. It needs ReactiveKernels 0.2.267:
+a stable `sortperm` is translated to JAX from 0.2.258, and the method's JAX
+module for `Float32` runs without JAX's 64-bit mode from 0.2.267.
 
 - New public API: `ess_rhat_method(; draws, counted, n)` is the look at saved
   draws as a method. It returns a `SamplerTransition` with the inputs `draws`,
@@ -76,21 +77,18 @@ the first that translates a stable `sortperm` to JAX.
 - `ess_rhat_method` takes `Float32` example draws. Its Julia forms compute in
   `Float64`. Its `jax_source` is then a module for `Float32`, in which every
   float is single precision; `float_type = Float64` gives the other module.
-  The module for `Float32` needs JAX's 64-bit mode on today, and its floats
-  stay single precision there. Without that mode JAX raises an
-  `OverflowError` when it traces the module: ReactiveKernels writes the check
-  of the division by a run-time number in the autocovariances with the
-  smallest `Int64` as a literal. The PSIS kernel has no such division, and
-  its module for `Float32` runs without the 64-bit mode.
+  The module for `Float32` runs without JAX's 64-bit mode, as the PSIS
+  kernel's does. With that mode on its floats stay single precision, and `n`
+  has to be a 64-bit integer.
 - `test/diagnostics.jl` holds `Float32` values to this package's `Float64`
   result for the same values, at the tolerances of the recorded cases (1e-9
   and 1e-12): the functions, their parts, the kernels and the method in
   Julia, the kernels as C++, and the kernels as JAX modules for `Float64`.
   The JAX modules for `Float32` are held within 1e-3, and the test logs their
-  largest distance: the PSIS kernel's (`float_type = Float32`) in a process
-  without JAX's 64-bit mode, the method's with that mode on. Without it the
-  test holds the method's module to the error above and reports the day it
-  runs. Not covered for `Float32`: wasm32, and the method as C++.
+  largest distance: the PSIS kernel's (`float_type = Float32`) and the
+  method's in a process without JAX's 64-bit mode, where no module may raise,
+  and the method's with that mode on too. Not covered for `Float32`: wasm32,
+  and the method as C++.
 
 ## 0.1.91
 
