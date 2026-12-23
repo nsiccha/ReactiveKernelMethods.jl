@@ -11,6 +11,48 @@ this file. An entry that breaks something a dependant relies on says
 
 ## 0.1.95
 
+- `warmuphmc_randomness(:stream)` gives `warmuphmc_method` and
+  `fixed_dense_method` their random draws as kernels of the package: the key
+  of a transition, the momentum, the direction of each doubling, the choices
+  of the tree and the halo's leaves are equations over ReactiveKernels'
+  counter-based draws, each named by its transition, its purpose and its
+  position under the chain's key. The dense warm-up's factor of its metric is
+  then a kernel too. The target is the only function of the host that a round
+  calls (`resolved_kernel_sites` lists it alone), so the round of
+  `warmuphmc_method` builds as one kernel (`generated/sampler_forms.md`).
+  Build the prototype with an `Int64` key,
+  `warmuphmc_prototype(T, d; key=0)` or `fixed_dense_prototype(T, d; key=0)`,
+  and give each chain its own key. A draw has one definition for the
+  interpreter, compiled Julia and an emitted JAX module, so one key gives the
+  same chain on each, up to the rounding of each target's arithmetic. The
+  dense warm-up takes a second key for a chain's draws: give it
+  `sampling_key = random_fold(key, 0)`, under which the warm-up never draws.
+  The modes `:native` and `:replay` and their numbers are unchanged. The draws
+  of `:stream` are other numbers.
+- `warmuphmc_state_spec` names the keys of such a method `stream_key`, and
+  `rkm_warmuphmc.warmuphmc_state` takes an integer `key` for them. The JAX
+  state needs JAX's 64-bit mode.
+- Limits of `:stream`, stated with their measurements in
+  `docs/src/samplers/warmup.md`. Under `jax.vmap` a batch of
+  `fixed_dense_method` factors every chain's metric at every evaluation, where
+  a chain needs a new factor seven times in a fit with 1,000 warm-up
+  transitions: with four chains on a CPU, 1.15 times the time of `:native` at
+  dimension 20 and 3.9 times at 100; one chain alone takes about the time of
+  `:native`. In compiled Julia a round of either warm-up takes the time of
+  `:native`. Neither round is emitted as C++ source with ReactiveKernels
+  0.2.267: it has no C++ translation of a minimum over one dimension of a
+  matrix, which `warmuphmc_method` takes of each block of draws, nor of the
+  identity matrix in `fixed_dense_method`'s factor, which 0.2.268 adds.
+- `hamiltonian_monte_carlo` and `metropolis_hastings` take a stream,
+  `rng = random_stream(key)`, with a `Float32` position. A vector of draws as
+  long as a `Float32` vector is `Float32`: `randn(rng, length(x))` gives the
+  64-bit normal numbers rounded, and `rand(rng, length(x))` the 64-bit uniform
+  numbers rounded toward zero. A single draw stays a 64-bit number. An emitted
+  JAX module of such a step runs without JAX's 64-bit mode and agrees with
+  compiled Julia to `Float32` rounding. `Float64` steps are unchanged.
+- A step of `hamiltonian_monte_carlo` with a stream and a matrix as inverse
+  mass allocates nothing in compiled Julia.
+
 ### A copy of fields reads a field that has no equation
 
 - `resolve_method` refuses a method that copies a source without a value into

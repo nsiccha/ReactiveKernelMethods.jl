@@ -37,8 +37,8 @@ Supply both to replay a step, or pass an RNG to `transition!(prepared, rng)`.
 With a stream, `rng = random_stream(key)`, the step draws both inside its
 method, and every target computes the draws from the same key by the same
 definition ([`random_stream`](@ref) says how far they agree). The result then
-also holds `rng`, the stream after the step's draws. A stream needs a `Float64`
-position.
+also holds `rng`, the stream after the step's draws. A `Float32` position
+takes the stream's normal numbers rounded to `Float32`.
 A general `proposal(position, noise, scale,
 control)` returns the proposed position and `log q(old | new) - log q(new | old)`.
 The optional `in_support(candidate, control)` guards evaluation of the proposed

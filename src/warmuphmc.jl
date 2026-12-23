@@ -695,6 +695,20 @@ _whmc_replay_key(tapes, t) = (tapes[1][t + 1, :], tapes[2][t + 1, :], tapes[3][t
 _whmc_replay_uniform(key, leaf) = key[5][leaf + 1]
 _whmc_replay_momentum(key, position, inverse_mass) = (key[1] ./ sqrt.(inverse_mass), key)
 
+# The same two as kernels of a stream, beside NUTS's four (nuts_random.jl): the
+# key of transition t is the chain's key with t folded in, and the halo's
+# uniform of a state is purpose 4 under the transition's key, at the state's
+# counter.
+@kernel _stream_transition_key(chain_key, transition) = begin
+    key = random_fold(chain_key, transition)
+end
+@kernel _stream_halo_uniform(key, leaf) = begin
+    uniform = random_uniform(random_fold(key, 4), leaf)
+end
+const _WHMC_STREAM_DRAWS = (; _NUTS_STREAM_DRAWS...,
+    transition_key=_StreamDraw(_stream_transition_key, :key, T -> (; chain_key=Int64, transition=Int)),
+    halo_uniform=_StreamDraw(_stream_halo_uniform, :uniform, T -> (; key=Int64, leaf=Int)))
+
 """
     warmuphmc_randomness(mode=:native)
 
@@ -703,8 +717,30 @@ halo's reservoir uniforms. `:native` derives everything from a chain key (a
 UInt64 seed natively, a JAX PRNG key in JAX). `:replay` reads pre-drawn variates
 from a chain key that is a tape tuple (see [`warmuphmc_replay_tapes`](@ref)),
 the same on both targets.
+
+With `:stream` every draw is a kernel of the package, an equation over
+ReactiveKernels' counter-based draws, so the target is the only function of the
+host that a round calls. The chain key is the `Int64` key of a stream
+([`random_stream`](@ref)) on every target: build the prototype with an `Int64`
+key, `warmuphmc_prototype(T, d; key=0)`, and give each chain its own,
+`warmuphmc_state(method, prototype; key=17, ...)`. Each draw is named by its
+transition, its purpose and its position under the chain's key, so compiled
+Julia, the interpreter and JAX compute it from one definition. For `Float64`
+the directions and the uniform numbers have the same bits on every target,
+and the normal numbers agree to the last places. For `Float32` a chain in
+Julia takes the 64-bit normal numbers rounded and compares the 64-bit uniform
+numbers, and a 32-bit JAX module draws the uniform numbers cut to `Float32`.
+The draws are not those of `:native`.
+
+`fixed_dense_method` takes two keys for a chain, `key` for its warm-up and
+`sampling_key` for its draws. Transition `t` of either part draws under
+`random_fold(root, t)` of its root, with `t` counted from 1, so the same
+integer for both would give the draws the random numbers of the warm-up. Take
+`sampling_key = random_fold(key, 0)`, which no transition of the warm-up
+uses: `fixed_dense_state(method, prototype; key=17, sampling_key=ReactiveKernels.random_fold(17, 0), ...)`.
 """
 function warmuphmc_randomness(mode=:native)
+    mode === :stream && return _WHMC_STREAM_DRAWS
     if mode === :native
         nuts = nuts_randomness(:native)
         key, uniform = (_whmc_transition_key, "transition_key"), (_whmc_halo_uniform, "halo_uniform")
@@ -926,8 +962,26 @@ _warmuphmc_settings(prototype::NamedTuple) = (; (n => getproperty(prototype, n) 
         (; centering_restart_gap=_whmc_json_float(prototype.centering_restart_gap)) : (;))...)
 
 # Layouts of the keys NUTS derives from a transition key.
-_whmc_key_hints(key::UInt64) = (; tree_key=key, subtree_key=key, choice_key=key)
+_whmc_key_hints(key::Union{UInt64,Int64}) = (; tree_key=key, subtree_key=key, choice_key=key)
 _whmc_key_hints(key::Tuple) = (; tree_key=key, subtree_key=(key[3], 0), choice_key=zero(eltype(key[4])))
+
+# The random bindings of a warm-up, each draw of a stream typed for the chain.
+# A stream's key is an `Int64`, and no other mode reads one.
+function _whmc_randomness(randomness::NamedTuple, prototype::NamedTuple)
+    if _draws_from_stream(randomness)
+        prototype.key isa Int64 || throw(ArgumentError(
+            "the draws of `warmuphmc_randomness(:stream)` read an `Int64` key, and the prototype's key is a " *
+            "$(typeof(prototype.key)): build the prototype with `key=0`"))
+    elseif prototype.key isa Int64
+        throw(ArgumentError("the prototype's key is an `Int64`, the key of a stream: pass " *
+            "`randomness=warmuphmc_randomness(:stream)`, or build the prototype without `key`"))
+    end
+    _typed_randomness(randomness, eltype(prototype.position))
+end
+# A chain's root key as its prototype holds it: a stream's key is the `Int64`
+# with the bits of the integer given, as `random_stream` reads it.
+_whmc_root_key(::Int64, key::Integer) = key % Int64
+_whmc_root_key(_, key) = key
 
 # The centring frame of an adaptive warm-up, checked: what `centering_kernels`
 # or `brm_centering_kernels` returns, or a named tuple of the same kernels. A
@@ -1048,6 +1102,7 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
         to_model::Union{Nothing,PureKernel}=nothing, centering::Union{Nothing,NamedTuple}=nothing,
         randomness=warmuphmc_randomness(), retired...)
     (; to_model, from_model, geometry, score, level) = _warmuphmc_frame(prototype, to_model, centering, retired)
+    randomness = _whmc_randomness(randomness, prototype)
     T = eltype(prototype.position)
     d = length(prototype.position)
     record = haskey(prototype, :leaf_positions)
@@ -1155,7 +1210,7 @@ function warmuphmc_state(method::QuorumMethod, prototype::NamedTuple; key, posit
         position, inverse_mass, control)
     graph = method.method.graph
     # Local workspace starts at zero; every local is written before it is read.
-    values = merge(_whmc_workspace(method), prototype, inputs, (; chain_key=key))
+    values = merge(_whmc_workspace(method), prototype, inputs, (; chain_key=_whmc_root_key(prototype.chain_key, key)))
     sources = (q.name for q in graph.quantities if q.kernel === nothing)
     MethodState(graph; (n => deepcopy(values[n]) for n in sources)...)
 end
@@ -1166,6 +1221,9 @@ _whmc_workspace(method::QuorumMethod) = map(_whmc_zero, method.prototypes)
 _whmc_zero(x::Union{Number,AbstractArray{<:Number}}) = zero(x)
 _whmc_zero(x) = x
 
+# The keys of a chain that draws from a stream are `Int64`, as its counts are,
+# so the spec knows them by name.
+const _WHMC_STREAM_KEYS = (:key, :chain_key, :sampling_key, :tree_key, :subtree_key, :choice_key)
 _whmc_spec_value(x::UInt64) = (; kind="key")
 _whmc_spec_value(x::Bool) = (; kind="bool", value=x)
 _whmc_spec_value(x::Integer) = (; kind="int", value=Int(x))
@@ -1184,14 +1242,16 @@ _whmc_json_float(x) = isfinite(x) ? Float64(x) : isnan(x) ? "nan" : x > 0 ? "inf
 
 A JSON-ready description of every carried quantity of `method`, in order, with
 `prototype`'s values where it has them:
-its kind (`key`, `bool`, `int`, `float`), shape and value (`fill` for a constant
-array, `values` in row-major order otherwise). Python's
+its kind (`key`, `stream_key`, `bool`, `int`, `float`), shape and value (`fill` for a constant
+array, `values` in row-major order otherwise). A `stream_key` is the `Int64` key
+of a chain whose draws are kernels (`warmuphmc_randomness(:stream)`). Python's
 `rkm_warmuphmc.warmuphmc_state` builds a chain's state from it, so the Julia
 prototype stays the one source of the warm-up's settings.
 """
 warmuphmc_state_spec(method::QuorumMethod, prototype::NamedTuple) =
-    let workspace = _whmc_workspace(method)
-        [merge((; name=String(n)), _whmc_spec_value(n in keys(prototype) ? prototype[n] : workspace[n]))
+    let workspace = _whmc_workspace(method), stream = prototype.key isa Int64
+        [merge((; name=String(n)), stream && n in _WHMC_STREAM_KEYS ? (; kind="stream_key") :
+            _whmc_spec_value(n in keys(prototype) ? prototype[n] : workspace[n]))
          for n in warmuphmc_carried(method)]
     end
 
