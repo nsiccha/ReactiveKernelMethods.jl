@@ -135,14 +135,29 @@ end
 # the phase point (`euclidean_refresh`).
 @kernel nuts(z, step_size, max_depth, divergence_threshold) = begin
     # A run of consecutive states: the momenta at its two ends and their sum
-    # over the run.
-    span() = (; first=z.momentum, last=z.momentum, rho=z.momentum)
-    reversed(a) = (; first=a.last, last=a.first, a.rho)
-
-    # A run with the velocities at its ends, which a join needs. A run that
-    # waits is kept without them.
-    moving(a) = (; a.first, a.last, a.rho, v_first=velocity_of(a.first), v_last=velocity_of(a.last))
-    kept(a) = (; a.first, a.last, a.rho)
+    # over the run. A join also needs the velocities at the two ends, and the
+    # run that grows carries them.
+    #
+    # A run that waits has one of two forms. The metric decides which, when the
+    # method is built (`keep_velocities`). Where a velocity is a product with a
+    # matrix the run keeps its velocities: then no join computes one, and a
+    # chain carries two more vectors for every height of the tree. Where a
+    # velocity is one multiplication per coordinate the run keeps its momenta
+    # only, and `moving` computes the two velocities for a join. These four
+    # functions are all that knows the form.
+    #
+    # The run of the one state z, as it waits.
+    span() = keep_velocities ?
+        (; first=z.momentum, last=z.momentum, rho=z.momentum, v_first=z.velocity, v_last=z.velocity) :
+        (; first=z.momentum, last=z.momentum, rho=z.momentum)
+    # A run with its velocities as it waits, and a waiting run with its velocities.
+    kept(a) = keep_velocities ? a : (; a.first, a.last, a.rho)
+    moving(a) = keep_velocities ? a :
+        (; a.first, a.last, a.rho, v_first=velocity_of(a.first), v_last=velocity_of(a.last))
+    # A run as it waits, seen from its other end.
+    reversed(a) = keep_velocities ?
+        (; first=a.last, last=a.first, a.rho, v_first=a.v_last, v_last=a.v_first) :
+        (; first=a.last, last=a.first, a.rho)
     velocity_of(p) = kinetic_velocity(z.inverse_mass, p)
 
     # Does a run whose momenta sum to rho move against the velocity u or v at
@@ -403,7 +418,8 @@ const _NUTS_RULES = (:dynamichmc, :stan, :blackjax)
 _nuts_rule(rule) = rule in _NUTS_RULES ? rule : throw(ArgumentError("unknown stopping rule $rule"))
 _nuts_states(rule) = (nuts_trajectory, rule === :blackjax ? blackjax_nuts : nuts, euclidean_refresh)
 # What the text of a rule takes as fixed when a method is built from it.
-_nuts_constants(rule; record, observe) = (; record, observe, zero_turns=rule === :stan)
+_nuts_constants(rule, metric; record, observe) =
+    (; record, observe, zero_turns=rule === :stan, keep_velocities=_nuts_keeps_velocities(metric))
 
 """
     reactive_nuts_method(; value_and_gradient, rule=:dynamichmc, metric=:diagonal,
@@ -428,5 +444,5 @@ function reactive_nuts_method(; value_and_gradient, rule=:dynamichmc, metric=:di
     metric in (:diagonal, :dense) || throw(ArgumentError("unknown metric $metric"))
     kernel_method(_nuts_source(T, metric, record_leaves), _nuts_states(rule), :step!;
         bindings=_nuts_bindings(T, rule, metric, value_and_gradient, randomness),
-        constants=_nuts_constants(rule; record=record_leaves, observe=false), phases=(; z=euclidean_phasepoint))
+        constants=_nuts_constants(rule, metric; record=record_leaves, observe=false), phases=(; z=euclidean_phasepoint))
 end

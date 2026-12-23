@@ -27,7 +27,10 @@ function whole(rule, metric, a, adaptation)
     NamedTuple{program.outputs}(run_resolved(program, map(n -> p[n], program.inputs)...))
 end
 
-start(a, rule) = (; a..., tree=nuts_advance_state(a.position, a.max_depth; rule), transition=1)
+# A fresh tree in the form of the example's metric: a low-rank example carries
+# its directions.
+metric_of(a) = haskey(a, :metric_directions) ? :lowrank : :diagonal
+start(a, rule) = (; a..., tree=nuts_advance_state(a.position, a.max_depth; rule, metric=metric_of(a)), transition=1)
 leaf(kernel, a) = invoke_kernel(kernel, map(n -> a[n], kernel.have)...)
 
 # Replay exactly the number of leaves the existing segment visited. A split
@@ -82,6 +85,18 @@ end
     @test all(n -> getfield(tree, n) isa Integer, counters)
     @test all(n -> getfield(tree, n) isa Float64, numbers)
     @test all(n -> getfield(tree, n) isa Vector{Float64} && length(getfield(tree, n)) == d, vectors)
+end
+
+# Under a low-rank metric a run that waits keeps the velocities at its ends,
+# so the tree has four more fields. BlackJAX's rule has one form.
+@testset "the tree's form follows the metric" begin
+    d, max_depth = 3, 4
+    plain = nuts_advance_state(zeros(d), max_depth)
+    kept = nuts_advance_state(zeros(d), max_depth; metric=:lowrank)
+    @test setdiff(keys(kept), keys(plain)) == [:path_v_first, :path_v_last, :pending_v_first, :pending_v_last]
+    @test size(kept.path_v_first) == (d,) && size(kept.pending_v_first) == (max_depth, d)
+    @test keys(nuts_advance_state(zeros(d), max_depth; rule=:blackjax, metric=:lowrank)) ==
+        keys(nuts_advance_state(zeros(d), max_depth; rule=:blackjax))
 end
 
 # The target call has to be outside all branches and loops. Under vmap,

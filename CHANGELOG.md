@@ -19,6 +19,28 @@ this file. An entry that breaks something a dependant relies on says
   dual averaging refuses a rate above 1. No other value changes. Under
   `rule=:blackjax` the rate stays as BlackJAX returns it, without the limit;
   the docstring of `reactive_nuts_method` says so.
+- NUTS by DynamicHMC's and by Stan's rule keeps the velocities at the two ends
+  of a run that waits when the metric is dense or low-rank. A join then makes
+  no product with the metric, where it made up to four. The draws, the counts
+  and every reported value are those of 0.1.91. In compiled Julia on a target
+  that costs almost nothing a transition takes 0.84 times as long with a dense
+  metric at 20 dimensions and 0.71 times at 100, and 0.68 and 0.64 times with
+  a low-rank metric (one process on a loaded machine, the versions timed in
+  turn). A chain carries two more vectors for every height of the tree. With
+  a diagonal metric nothing changes, and its programs are those of 0.1.91: a
+  velocity there is one multiplication per coordinate, and keeping it made a
+  transition on a GPU slower. The text of `nuts` holds both forms in four
+  small functions, and a function of the metric chooses one when a method is
+  built (`_nuts_keeps_velocities`, one method per metric that keeps them).
+  BlackJAX's rule is unchanged.
+  **Breaking:** under `rule=:dynamichmc` and `rule=:stan` the tree of the
+  one-step form has four more fields with `metric=:lowrank`: `path_v_first`,
+  `path_v_last`, `pending_v_first` and `pending_v_last`.
+  `nuts_advance_state` takes the metric, so write
+  `nuts_advance_state(position, max_depth; rule, metric=:lowrank)` for a
+  low-rank `nuts_advance_kernel` or `nuts_advance_method`. A tree made without
+  it does not fit, and the kernel refuses it with a `MethodError`.
+  Code that reads the fields of a tree by name is not affected.
 
 ## 0.1.91
 

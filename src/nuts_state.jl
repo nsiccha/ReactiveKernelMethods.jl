@@ -90,11 +90,13 @@ function _nuts_kept(graph::MethodGraph)
 end
 
 # Those values for positions of length d and trees of at most `depth`
-# doublings. `more` maps further sizes of the example.
-function _nuts_workspace(graph::MethodGraph, d, depth, more::Pair{Int,Int}...)
+# doublings. `more` maps further sizes of the example. With `only`, the values
+# of those names alone.
+function _nuts_workspace(graph::MethodGraph, d, depth, more::Pair{Int,Int}...; only=nothing)
     sizes = Dict{Int,Int}(1 => 1, _NUTS_EXAMPLE.dimension => d, _NUTS_EXAMPLE.max_depth => depth, more...)
     made = Dict{Any,Any}()
-    Dict{Symbol,Any}(n => _nuts_sized(x, sizes, made) for (n, x) in _nuts_kept(graph))
+    Dict{Symbol,Any}(n => _nuts_sized(x, sizes, made) for (n, x) in _nuts_kept(graph)
+        if isnothing(only) || n in only)
 end
 
 # What each input of the resolved transition is at entry, for an entry that

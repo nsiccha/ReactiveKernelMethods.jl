@@ -87,11 +87,7 @@ const EMITTER_FALLBACKS = Dict{String,Any}(
         julia = [:choice_key, :forward, :key, :momentum0, :step_size, :subtree_key, :take],
         jax = "refused: ArgumentError"),
     "nuts segment of 4, dynamichmc, lowrank" => (;
-        julia = [Symbol("#velocity_of_134_result"), Symbol("#velocity_of_136_result"),
-            Symbol("#velocity_of_148_result"), Symbol("#velocity_of_150_result"), Symbol("#velocity_of_179_result"),
-            Symbol("#velocity_of_181_result"), Symbol("#velocity_of_193_result"), Symbol("#velocity_of_195_result"),
-            Symbol("#velocity_of_93_result"), Symbol("#velocity_of_95_result"), :choice_key, :forward, :key,
-            :lowrank_metric, :momentum0, :step_size, :subtree_key, :take, :velocity],
+        julia = [:choice_key, :forward, :key, :lowrank_metric, :momentum0, :step_size, :subtree_key, :take, :velocity],
         jax = "refused: ArgumentError"),
     "nuts segment of 4, blackjax, diagonal" => (;
         julia = [:choice_key, :forward, :key, :momentum0, :step_size, :subtree_key, :take],

@@ -25,7 +25,7 @@ The new half is a binary tree over its states in the order of integration. A sub
 code("src/nuts.jl"; from=r"^\s*join_pending!\(leaf\) = begin", to=r"^    end$")
 ```
 
-A run of states is a record: the momenta at its two ends and the sum of all its momenta. The velocity at an end follows from the momentum there. Only the run that grows carries its velocities, because every join needs them. A run that waits is kept without them. `pending` holds one record per height. The compiler stores it as one array per field with one row per height. The method can also record one row per leaf when `record_leaves=true`.
+A run of states is a record: the momenta at its two ends and the sum of all its momenta. A join also needs the velocities at the ends, and the run that grows carries them. A run that waits has one of two forms, and the metric decides which when the method is built. With a diagonal metric a velocity is one multiplication per coordinate: the waiting run keeps its momenta only, and a join computes the two velocities. With a dense or a low-rank metric a velocity is a product with a matrix: the waiting run keeps its velocities, and no join computes one. The text has both forms in four small functions (`span`, `kept`, `moving`, `reversed`), and a built method holds one of them. `pending` holds one record per height. The compiler stores it as one array per field with one row per height. The method can also record one row per leaf when `record_leaves=true`.
 
 The tests keep the doubling recursion as ordinary Julia, and the compiled loop must give its draws.
 

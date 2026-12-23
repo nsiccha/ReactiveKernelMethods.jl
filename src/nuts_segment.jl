@@ -230,7 +230,7 @@ function _replay_method(::Type{T}, rule, metric, value_and_gradient, driver, ent
         source.types[name] = type
     end
     kernel_method(source, (_nuts_states(rule)..., driver), entry; bindings,
-        constants=_nuts_constants(rule; record=false, observe=false), phases=(; z=euclidean_phasepoint),
+        constants=_nuts_constants(rule, metric; record=false, observe=false), phases=(; z=euclidean_phasepoint),
         groups=(; point=_POINT, _metric_groups(metric)...))
 end
 

@@ -185,7 +185,7 @@ function advance_part()
             a = merge(a, (; step_size=step, divergence_threshold=i == 5 ? 0.0 : 1000.0))
             entry = Base.structdiff(a, (; adaptation=0, n_transitions=0))
             k = nuts_advance_kernel(; value_and_gradient=TARGET, metric, rule, entry...)
-            current = (; entry..., tree=nuts_advance_state(a.position, a.max_depth; rule), transition=1)
+            current = (; entry..., tree=nuts_advance_state(a.position, a.max_depth; rule, metric), transition=1)
             leaves = 0
             while current.transition <= n && leaves < 4000
                 out = invoke_kernel(k, map(x -> current[x], k.have)...)

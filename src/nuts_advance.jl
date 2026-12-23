@@ -21,11 +21,16 @@ end
 # text: the counters and weights, the momentum of the integrator's point, the
 # ends of the trajectory, the draw, and the subtrees that wait to be joined.
 # The caller passes the point separately so it can also replace the chart and
-# its cached evaluation at a transition boundary.
-function _advance_slots(rule)
+# its cached evaluation at a transition boundary. A waiting run has the fields
+# its text gives it: under BlackJAX's rule two, else the momenta at its ends and
+# their sum, and with `keeps` (`_nuts_keeps_velocities`) the velocities at its
+# ends too.
+_advance_slots(rule, metric::Symbol) = _advance_slots(rule, rule !== :blackjax && _nuts_keeps_velocities(metric))
+function _advance_slots(rule, keeps::Bool)
     point = (:position, :momentum, :logdensity, :gradient)
     kept(stem, fields) = map(n -> Symbol(stem, :_, n), fields)
-    run = rule === :blackjax ? (:first, :sum) : (:first, :last, :rho)
+    run = rule === :blackjax ? (:first, :sum) :
+        keeps ? (:first, :last, :rho, :v_first, :v_last) : (:first, :last, :rho)
     (:in_transition, :n_states, :num_doublings, :half_size, :leaf, :energy0, :weight, :sum_log_accept,
         :half_weight, :half_accept, :momentum,
         kept(:left, point)..., kept(:right, point)...,
@@ -34,26 +39,27 @@ function _advance_slots(rule)
         kept(:pending, run)...)
 end
 
-# The layouts of the sampler's values for a rule and a number type, read from a
-# method built on a target that is never called.
-const _ADVANCE_EXAMPLES = Dict{Tuple{DataType,Symbol},MethodGraph}()
+# The layouts of the sampler's values for a rule, a metric and a number type,
+# read from a method built on a target that is never called.
+const _ADVANCE_EXAMPLES = Dict{Tuple{DataType,Symbol,Symbol},MethodGraph}()
 const _ADVANCE_EXAMPLES_LOCK = ReentrantLock()
-function _advance_example(::Type{T}, rule) where {T}
+function _advance_example(::Type{T}, rule, metric) where {T}
     lock(_ADVANCE_EXAMPLES_LOCK) do
-        get!(_ADVANCE_EXAMPLES, (T, rule)) do
+        get!(_ADVANCE_EXAMPLES, (T, rule, metric)) do
             target = BlackBoxKernel(:eval; native=NativeBinding((q, control) -> (zero(eltype(q)), q)))
-            nuts_advance_method(; value_and_gradient=target, rule, float_type=T).graph
+            nuts_advance_method(; value_and_gradient=target, rule, metric, float_type=T).graph
         end
     end
 end
 
 """
-    nuts_advance_state(position, max_depth; rule=:dynamichmc)
+    nuts_advance_state(position, max_depth; rule=:dynamichmc, metric=:diagonal)
 
 Initial tree for [`nuts_advance_kernel`](@ref). Supply this once per
 chain, then carry the returned tree even across transitions. Its layout
-depends on the rule, dimension, positive depth limit and floating-point type.
-No target or random inputs are needed.
+depends on the rule, the metric, dimension, positive depth limit and
+floating-point type, so pass the `rule` and `metric` of the kernel or method
+that takes the tree. No target or random inputs are needed.
 
 Under every rule the tree has these fields, and they keep their names:
 `in_transition`, `n_states`, `num_doublings`, `energy0`, `weight`,
@@ -62,17 +68,22 @@ Under every rule the tree has these fields, and they keep their names:
 and the draw `proposal_position`, `proposal_momentum`, `proposal_logdensity`,
 `proposal_gradient`, `proposal_energy`. The other fields follow the sampler's
 text and can change with it. Take their names, and the order of all fields,
-from `keys` of the tree.
+from `keys` of the tree. Under `:dynamichmc` and `:stan` a `:lowrank` tree has
+four fields more than a `:diagonal` one: the velocities at the ends of the
+runs that wait.
 """
 function nuts_advance_state(position::AbstractVector{T}, max_depth::Integer;
-        rule=:dynamichmc) where {T<:AbstractFloat}
+        rule=:dynamichmc, metric=:diagonal) where {T<:AbstractFloat}
     _nuts_rule(rule)
     1 <= max_depth < 8sizeof(Int) - 1 || throw(ArgumentError("invalid advance depth limit"))
     d = length(position)
     d > 0 || throw(ArgumentError("NUTS requires a nonempty position"))
-    values = _nuts_workspace(_advance_example(T, rule), d, Int(max_depth))
+    # Only the tree's own fields: a low-rank method also keeps arrays whose
+    # size is the number of directions, which a tree does not have.
+    slots = _advance_slots(rule, metric)
+    values = _nuts_workspace(_advance_example(T, rule, metric), d, Int(max_depth); only=slots)
     values[:in_transition] = false
-    (; (n => values[n] for n in _advance_slots(rule))...)
+    (; (n => values[n] for n in slots)...)
 end
 
 const _ADVANCE_OUTPUTS = (:position, :logdensity, :gradient, :depth, :diverged, :acceptance_rate)
@@ -94,6 +105,10 @@ function _advance_rule(method::MethodSpec)
         throw(ArgumentError("expected a method from nuts_advance_method"))
     haskey(method.graph.index, :pending_last) ? :dynamichmc : :blackjax
 end
+# The fields of the method's tree: by its rule, and by whether its waiting
+# runs keep their velocities.
+_advance_slots(method::MethodSpec) =
+    _advance_slots(_advance_rule(method), haskey(method.graph.index, :pending_v_first))
 
 """
     nuts_advance_method(; value_and_gradient, rule=:dynamichmc, metric=:diagonal, float_type=Float64)
@@ -133,7 +148,7 @@ nuts_advance_inputs(method::MethodSpec) = (_advance_rule(method); nuts_inputs(me
 `resolve_method`, and pass the values `transition!` returns to
 [`nuts_advance_result`](@ref).
 """
-nuts_advance_outputs(method::MethodSpec) = (_ADVANCE_OUTPUTS..., _advance_slots(_advance_rule(method))...)
+nuts_advance_outputs(method::MethodSpec) = (_ADVANCE_OUTPUTS..., _advance_slots(method)...)
 
 """
     nuts_advance_prototypes(method; variates, position, logdensity, gradient, step_size,
@@ -170,11 +185,14 @@ The result of [`nuts_advance_kernel`](@ref) from the values of
 `acceptance_rate`. The tree and point share the arrays `transition!` wrote.
 """
 nuts_advance_result(method::MethodSpec, outputs::Tuple) = _advance_rule(method) === :blackjax ?
-    _advance_record(Val(:blackjax), outputs) : _advance_record(Val(:dynamichmc), outputs)
-# The rules have different numbers of outputs, so the tuple's type leaves one
-# branch above, and the record's field names and types are known when compiling.
-@generated function _advance_record(::Val{rule}, outputs::Tuple) where rule
-    slots = _advance_slots(rule)
+    _advance_record(Val(:blackjax), Val(false), outputs) :
+    haskey(method.graph.index, :pending_v_first) ? _advance_record(Val(:dynamichmc), Val(true), outputs) :
+    _advance_record(Val(:dynamichmc), Val(false), outputs)
+# The forms of a tree have different numbers of outputs, so the tuple's type
+# leaves one branch above, and the record's field names and types are known
+# when compiling.
+@generated function _advance_record(::Val{rule}, ::Val{keeps}, outputs::Tuple) where {rule, keeps}
+    slots = _advance_slots(rule, keeps)
     n = length(_ADVANCE_OUTPUTS) + length(slots)
     fieldcount(outputs) == n || return :(throw(ArgumentError($("expected the $n values of nuts_advance_outputs"))))
     _advance_result(:outputs, slots)
@@ -191,8 +209,9 @@ stopping rule of [`nuts_segment_method`](@ref). Prototypes fix types only.
 Pass, in order, `tree`, `variates`, `transition` (one-based column), `position`,
 `logdensity`, `gradient`, `step_size`, `inverse_mass`, then for `:lowrank` only
 `metric_directions` and `metric_variances`, then `control`, `max_depth` (positive)
-and `divergence_threshold`. Start with [`nuts_advance_state`](@ref) and a cached
-value and gradient. Every call evaluates the target once.
+and `divergence_threshold`. Start with [`nuts_advance_state`](@ref) for the
+same `rule` and `metric`, and a cached value and gradient. Every call evaluates
+the target once.
 
 The one result has fields, in order, `tree`, `position`, `logdensity`, `gradient`,
 `done`, `n_states`, `depth`, `diverged`, `acceptance_rate`. Feed the first four
@@ -215,7 +234,7 @@ function nuts_advance_kernel(; value_and_gradient, rule=:dynamichmc, metric=:dia
         inverse_mass, control, max_depth, divergence_threshold, metric_directions, metric_variances)
     program = resolve_method(method; valid=nuts_advance_inputs(method), outputs=nuts_advance_outputs(method))
     graph, inputs = program.graph, program.inputs
-    tree = nuts_advance_state(position, max_depth; rule)
+    tree = nuts_advance_state(position, max_depth; rule, metric)
     slots = keys(tree)
     advance = resolved_kernel(program, prototypes; bindings)
     entry = (:tree, :variates, :transition, :position, :logdensity, :gradient, :step_size,

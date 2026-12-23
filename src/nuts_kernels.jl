@@ -60,6 +60,14 @@ _nuts_metric_type(::Type{T}, ::Val{:dense}) where {T} = Matrix{T}
 _nuts_metric_type(::Type{T}, ::Val{:lowrank}) where {T} = Tuple{Vector{T},Matrix{T},Vector{T}}
 _nuts_metric_type(::Type{T}, ::Val{M}) where {T,M} = throw(ArgumentError("unknown metric $M"))
 
+# Whether a run of the tree that waits keeps the velocities at its ends
+# (`nuts`). One method for each metric whose velocity is a product with a
+# matrix. Under any other metric a waiting run keeps its momenta only.
+_nuts_keeps_velocities(metric::Symbol) = _nuts_keeps_velocities(Val(metric))
+_nuts_keeps_velocities(::Val) = false
+_nuts_keeps_velocities(::Val{:dense}) = true
+_nuts_keeps_velocities(::Val{:lowrank}) = true
+
 function _nuts_kernels(::Type{T}, metric, rule) where {T}
     V = Vector{T}
     K = _nuts_metric_type(T, metric)
