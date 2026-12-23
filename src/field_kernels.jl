@@ -1,3 +1,21 @@
+# The names of the numbers that BRM's kernels return, for the kernels that
+# return several. The source of the SVI fields (`svi_fields.jl`, `svi_sweep.jl`)
+# reads a result by these names, so each of these kernels is bound there as a
+# kernel that returns a record.
+const _SVI_FIELD_RESULTS = (;
+    field_length=(:value, :slope),
+    field_system=(:weights, :variance, :factor, :pivot),
+    sweep_correlation=(:value, :spatial_slope, :temporal_slope),
+    field_score=(:square, :score),
+    field_parent=(:parent_bar, :weight_bar),
+    field_density=(:density, :variance_bar),
+    sweep_logsd=(:logsd, :partials),
+    sweep_map=(:D, :H, :logD),
+    sweep_parent=(:x, :x_bar, :raw_bar, :control_bar),
+    sweep_control=(:control_bar, :logsd_bar),
+    sweep_prior=(:density, :score, :logsd_bar),
+    sweep_objective=(:own, :neighbour))
+
 function _svi_field_kernels(K; sweep=false)
     T, V, M, I, B = Float64, Vector{Float64}, Matrix{Float64}, Int, Bool
     types = (;

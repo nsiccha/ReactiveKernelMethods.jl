@@ -13,6 +13,134 @@ end
 Quantity(name::Symbol) = Quantity(name, (), nothing)
 Quantity(name::Symbol, deps, kernel) = Quantity(name, Tuple(deps), kernel)
 
+# ---- What holds at entry -------------------------------------------------------
+#
+# A branch that the build decided by a size, by `isnothing` or by `isa` of an
+# example is right for every value that decides it the same way. The method
+# keeps each such test as it held at the example, and every way of running the
+# method tests it on what it is given (`_check_entry`, `_entry_check`,
+# `_entry_python`).
+
+# A value of an entry: the entry `name`, or the field `fields` of the named
+# tuple or tuple it holds. `places` are the positions of those fields, for a
+# target that takes a record by position.
+struct _EntryPath
+    name::Symbol
+    fields::Tuple{Vararg{Union{Symbol,Int}}}
+    places::Tuple{Vararg{Int}}
+end
+# `size(array, axis)`, or `length(array)` for axis 0, and its value at the example.
+struct _EntrySize
+    array::_EntryPath
+    axis::Int
+    example::Int
+end
+# `op(left, right)` held at the example, and the build decided a branch by it.
+struct _EntryComparison
+    op::Symbol
+    left::Union{Int,_EntrySize}
+    right::Union{Int,_EntrySize}
+end
+# The array has the size it had at the example. A size of `of`, a value that
+# the method computes from it, decided a branch: only the rule that gives that
+# size could say which other sizes decide the same way.
+struct _EntryShape
+    array::_EntryPath
+    size::Tuple{Vararg{Int}}
+    of::Symbol
+end
+# `value isa type` was `holds` at the example, and the build decided a branch
+# by it; `isnothing(value)` is `value isa Nothing`. `example` is the type of
+# the example, for a target that cannot ask for a type of Julia.
+struct _EntryType
+    value::_EntryPath
+    type::Type
+    holds::Bool
+    example::Type
+end
+# The value has the type it had at the example. The type of `of`, a value that
+# the method computes from it, decided a branch.
+struct _EntryKind
+    value::_EntryPath
+    type::Type
+    of::Symbol
+end
+const _EntryCondition = Union{_EntryComparison,_EntryShape,_EntryType,_EntryKind}
+
+_entry_text(a::_EntryPath) = string(a.name, (f isa Symbol ? ".$f" : "[$f]" for f in a.fields)...)
+_entry_text(x::Int) = string(x)
+_entry_text(s::_EntrySize) = s.axis == 0 ? "length($(_entry_text(s.array)))" : "size($(_entry_text(s.array)), $(s.axis))"
+_entry_text(c::_EntryComparison) = string(_entry_text(c.left), " ", c.op, " ", _entry_text(c.right))
+_entry_text(c::_EntryShape) = string("size(", _entry_text(c.array), ") == ", c.size)
+function _entry_text(c::_EntryType)
+    x = _entry_text(c.value)
+    c.type === Nothing && return string(c.holds ? "" : "!", "isnothing(", x, ")")
+    c.holds ? "$x isa $(c.type)" : "!($x isa $(c.type))"
+end
+_entry_text(c::_EntryKind) = string("typeof(", _entry_text(c.value), ") == ", c.type)
+
+const _ENTRY_ADVICE = "build the method with an example of the sizes it runs at"
+const _ENTRY_TYPE_ADVICE = "build the method with an example of what it runs on (`nothing` or a value, and its type)"
+function _entry_message(c::_EntryComparison)
+    examples = join(("$(_entry_text(s)) was $(s.example)" for s in (c.left, c.right) if s isa _EntrySize), " and ")
+    "this method was built for $(_entry_text(c)), which decided a branch when it was built ($examples at its example); " *
+        _ENTRY_ADVICE
+end
+_entry_message(c::_EntryShape) = "this method was built for $(_entry_text(c)): a size of $(c.of), which the method " *
+    "computes, decided a branch when it was built; " * _ENTRY_ADVICE
+_entry_message(c::_EntryType) = "this method was built for $(_entry_text(c)), which decided a branch when it was built; " *
+    _ENTRY_TYPE_ADVICE
+_entry_message(c::_EntryKind) = "this method was built for $(_entry_text(c)): the type of $(c.of), which the method " *
+    "computes, decided a branch when it was built; " * _ENTRY_TYPE_ADVICE
+# A size that does not fit is a `DimensionMismatch`, a value of another kind an `ArgumentError`.
+_entry_error(::Union{_EntryComparison,_EntryShape}) = DimensionMismatch
+_entry_error(::Union{_EntryType,_EntryKind}) = ArgumentError
+
+# On values: `get(name)` gives the value of an entry. A record that does not
+# hold the field gives `_EntryMissing()`, with which no condition holds.
+struct _EntryMissing end
+function _entry_value(a::_EntryPath, get)
+    value = get(a.name)
+    for f in a.fields
+        (f isa Symbol ? value isa NamedTuple && haskey(value, f) : value isa Tuple && f <= length(value)) ||
+            return _EntryMissing()
+        value = getfield(value, f)
+    end
+    value
+end
+_entry_number(x::Int, get) = x
+function _entry_number(s::_EntrySize, get)
+    x = _entry_value(s.array, get)
+    x isa AbstractArray && s.axis <= ndims(x) || return nothing
+    s.axis == 0 ? length(x) : size(x, s.axis)
+end
+function _entry_holds(c::_EntryComparison, get)
+    left, right = _entry_number(c.left, get), _entry_number(c.right, get)
+    !isnothing(left) && !isnothing(right) && getfield(Base, c.op)(left, right)::Bool
+end
+_entry_holds(c::_EntryShape, get) = (x = _entry_value(c.array, get); x isa AbstractArray && size(x) == c.size)
+_entry_holds(c::_EntryType, get) = (x = _entry_value(c.value, get); !(x isa _EntryMissing) && (x isa c.type) == c.holds)
+_entry_holds(c::_EntryKind, get) = typeof(_entry_value(c.value, get)) === c.type
+function _check_entry(conditions, get)
+    for c in conditions
+        _entry_holds(c, get) || throw(_entry_error(c)(_entry_message(c)))
+    end
+    nothing
+end
+
+# As Julia code, for a call whose records were checked against their
+# prototypes: `access(name)` is the code that gives the value of an entry.
+_entry_expr(a::_EntryPath, access) = foldl((x, f) -> :(getfield($x, $(QuoteNode(f)))), a.fields; init=access(a.name))
+_entry_expr(x::Int, access) = x
+_entry_expr(s::_EntrySize, access) = s.axis == 0 ? :(length($(_entry_expr(s.array, access)))) :
+    :(size($(_entry_expr(s.array, access)), $(s.axis)))
+_entry_expr(c::_EntryComparison, access) = Expr(:call, c.op, _entry_expr(c.left, access), _entry_expr(c.right, access))
+_entry_expr(c::_EntryShape, access) = :(size($(_entry_expr(c.array, access))) == $(c.size))
+_entry_expr(c::_EntryType, access) = :(($(_entry_expr(c.value, access)) isa $(c.type)) == $(c.holds))
+_entry_expr(c::_EntryKind, access) = :(typeof($(_entry_expr(c.value, access))) === $(c.type))
+_entry_check(c::_EntryCondition, access) =
+    :($(_entry_expr(c, access)) || throw($(_entry_error(c))($(_entry_message(c)))))
+
 struct MethodGraph
     quantities::Vector{Quantity}
     index::Dict{Symbol, Int}
@@ -23,10 +151,13 @@ struct MethodGraph
     # The layout of each value that is not an entry, at the example a source
     # with example inputs was built at (`method_layouts`).
     layouts::Union{Nothing,Dict{Symbol,Any}}
+    # What the sizes of the entries have to satisfy, for the branches that the
+    # build decided by a size.
+    conditions::Vector{_EntryCondition}
 end
 
 function MethodGraph(quantities::AbstractVector{Quantity}; implicit=Dict{Symbol,Any}(), seconds=Dict{Symbol,Symbol}(),
-        layouts=nothing)
+        layouts=nothing, conditions=_EntryCondition[])
     qs = copy(quantities)
     index = Dict(q.name => i for (i, q) in enumerate(qs))
     length(index) == length(qs) || throw(ArgumentError("quantity names must be unique"))
@@ -51,7 +182,7 @@ function MethodGraph(quantities::AbstractVector{Quantity}; implicit=Dict{Symbol,
         cursor += 1
     end
     length(order) == length(qs) || throw(ArgumentError("method dependencies contain a cycle"))
-    MethodGraph(qs, index, dependents, order, implicit, seconds, layouts)
+    MethodGraph(qs, index, dependents, order, implicit, seconds, layouts, conditions)
 end
 
 dependencies(graph::MethodGraph, name::Symbol) = graph.quantities[graph.index[name]].dependencies

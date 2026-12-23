@@ -407,7 +407,7 @@ function _without_unread_values(method::MethodSpec)
     foreach(q -> union!(read, q.dependencies), graph.quantities)
     unread(q) = !isnothing(q.kernel) && first(String(q.name)) == '#' && q.name ∉ read
     any(unread, graph.quantities) || return graph
-    MethodGraph(filter(!unread, graph.quantities); graph.implicit, graph.seconds, graph.layouts)
+    MethodGraph(filter(!unread, graph.quantities); graph.implicit, graph.seconds, graph.layouts, graph.conditions)
 end
 
 function _jax_module(method::MethodSpec, quorum; float_type, runtime_checks=:raise)
@@ -415,6 +415,12 @@ function _jax_module(method::MethodSpec, quorum; float_type, runtime_checks=:rai
     e = _StatefulJAXEmitter(_without_unread_values(method))
     run = IOBuffer()
     println(run, "def run(state):")
+    # A branch that the build decided by a size or a type: what this trace
+    # holds for the entries decides it the same way, as in the module of a
+    # resolved program (resolved_jax.jl).
+    for condition in e.graph.conditions
+        _entry_python_check(run, "    ", condition, name -> "state[0][$(e.graph.index[name] - 1)]")
+    end
     _state_body!(e,run,"    ",method.body)
     println(run, "    return state\n")
     for q in e.graph.quantities

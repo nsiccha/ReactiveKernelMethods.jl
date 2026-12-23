@@ -1228,6 +1228,56 @@ function _jax_prepare_data!(out, e, data, runtime_data)
     println(out, "    return ", _jax_pack(entries, "    "; open="{", close="}", single_comma=false))
 end
 
+# A condition at entry as Python, on the shapes that the trace sees. A record
+# comes as a dictionary or as a tuple in the order of its fields.
+function _entry_python(a::_EntryPath, read)
+    x = read(a.name)
+    for (f, i) in zip(a.fields, a.places)
+        x = f isa Symbol ? "($x[$(_jax_name(f))] if isinstance($x, dict) else $x[$(i - 1)])" : "$x[$(i - 1)]"
+    end
+    x
+end
+_entry_python(x::Int, read) = string(x)
+_entry_python(s::_EntrySize, read) = s.axis == 0 ? "jnp.size($(_entry_python(s.array, read)))" :
+    "jnp.shape($(_entry_python(s.array, read)))[$(s.axis - 1)]"
+_entry_python(c::_EntryComparison, read) = string(_entry_python(c.left, read), " ", c.op, " ", _entry_python(c.right, read))
+_entry_python(c::_EntryShape, read) = string("tuple(jnp.shape(", _entry_python(c.array, read), ")) == ", c.size)
+# The trace has one kind of array and no type of Julia. What it can tell of a
+# value is its kind: `None`, a record, or a number or an array by the number
+# of its axes and by its elements being Booleans, integers or reals.
+_entry_python_axes(x, test) = "$x is not None and not isinstance($x, (dict, tuple)) and jnp.ndim($x) $test"
+function _entry_python_kind(x, T::Type)
+    T === Nothing && return "$x is None"
+    T <: Union{NamedTuple,Tuple} && return "isinstance($x, (dict, tuple))"
+    T <: Union{Number,AbstractArray} || return "$x is not None"
+    E = T <: AbstractArray ? eltype(T) : T
+    class = E === Bool ? " and jnp.result_type($x) == jnp.bool_" :
+        E <: Integer ? " and jnp.issubdtype(jnp.result_type($x), jnp.integer)" :
+        E <: AbstractFloat ? " and jnp.issubdtype(jnp.result_type($x), jnp.floating)" : ""
+    _entry_python_axes(x, "== $(T <: AbstractArray ? ndims(T) : 0)") * class
+end
+# `isnothing` and the types that only count axes are tested as written. Any
+# other type is tested as the kind of the example, which decides the same way
+# and refuses more.
+function _entry_python(c::_EntryType, read)
+    x, T = _entry_python(c.value, read), c.type
+    test = T === Nothing ? "$x is None" : T === Number ? _entry_python_axes(x, "== 0") :
+        T === AbstractArray ? _entry_python_axes(x, "> 0") : T === AbstractVector ? _entry_python_axes(x, "== 1") :
+        T === AbstractMatrix ? _entry_python_axes(x, "== 2") : nothing
+    isnothing(test) ? _entry_python_kind(x, c.example) : c.holds ? test : "not ($test)"
+end
+_entry_python(c::_EntryKind, read) = _entry_python_kind(_entry_python(c.value, read), c.type)
+# The test of one condition at the head of a traced function. `read` gives
+# the Python expression of an entry.
+function _entry_python_check(io, indent, condition, read)
+    println(io, indent, "try:")
+    println(io, indent, "    _entry_holds = ", _entry_python(condition, read))
+    println(io, indent, "except (TypeError, KeyError, IndexError):")
+    println(io, indent, "    _entry_holds = False")
+    println(io, indent, "if not _entry_holds:")
+    println(io, indent, "    raise ValueError(", _jax_name(_entry_message(condition)), ")")
+end
+
 # The module body of a resolved program, before `bind` wraps it; a resolved
 # quorum module composes two of them.
 function _resolved_jax_body(program::ResolvedMethod; float_type=Float64, output_names=program.outputs, prototypes=(;),
@@ -1250,6 +1300,12 @@ function _resolved_jax_body(program::ResolvedMethod; float_type=Float64, output_
         vector = _jax_read(env, name)
         println(code, "    if jnp.ndim($position) != 1 or jnp.shape($vector) != jnp.shape($position):")
         println(code, "        raise ValueError('$name must be a vector matching position')")
+    end
+    # A branch that the build decided by a size or a type: what this trace is
+    # given decides it the same way. A record that is not there, or an array
+    # without the axis, does not.
+    for condition in program.graph.conditions
+        _entry_python_check(code, "    ", condition, name -> (_entry_index(program, name); _jax_read(env, name)))
     end
     _resolved_jax!(e, code,"    ", env, program.body)
     println(code,"    return ", _jax_return(env, program.outputs,"    "))

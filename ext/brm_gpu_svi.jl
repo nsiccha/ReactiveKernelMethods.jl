@@ -61,6 +61,30 @@ function _svi_coupling_metadata(q, problem, c)
        trust=scaled ? problem.coupling_trust : problem.unit_mean_trust)
 end
 
+# The update of one station's coupling, from the first station of the bucket
+# as the example of every value.
+function _svi_coupling_step(q, problem)
+    h = q.coupling
+    scaled = hasproperty(h, :noise)
+    V, Λ = first(h.V), first(q.Λ)
+    factor = _svi_structured(q) ? (; log_scale=Λ.factor.ρ, low_rank=Λ.factor.Β) :
+        (; root=Matrix(first(q.U)), precision=Matrix(Λ))
+    RKM.station_coupling_step(problem.kernels; loading=V, noise=scaled ? first(h.noise) : zeros(size(V, 1)),
+        updates=scaled ? first(h.updates) : 0, rows=Int.(first(h.rows)), gradient=zero(first(q.M)),
+        zeta=zeros(size(V, 2)), factor, rate=1.0, trust=scaled ? problem.coupling_trust : problem.unit_mean_trust, scaled)
+end
+
+# The Newton copies of a batch of the bucket, with zeros as the example of every value.
+function _svi_newton_copies(q, problem, c; centered, sweep)
+    D, d, B = length(q.μ), length(first(q.M)), c.batch_size
+    slots(n...) = zeros(n..., B)
+    neighbors = sweep ? (; neighbor_plus=slots(d), neighbor_minus=slots(d)) : (;)
+    RKM.newton_copies(problem.kernels, _svi_device_only; scores=slots(D), g=zeros(D), batch=ones(Int, B),
+        mask=fill(true, B), means=slots(d), roots=slots(d, d), values=slots(), gradients=slots(d),
+        curvatures=slots(d, d), positive=true, normals=zeros(B, BRM._brm_svi_unit_reoptimize(c), d, d),
+        logits=slots(centered ? length(first(q.centering.x)) : 0), neighbors...)
+end
+
 _svi_device_only(args...) = error("the device SVI method binds its station and global terms in JAX")
 
 function _svi_compile(py, problem, run, c, dir)
@@ -128,16 +152,20 @@ function _svi_bind(py, model, raw, owners, problem, run, c, dir)
             end
         end
         step = load("step_$i", jax_source(program))
-        helpers = load("helpers_$i", RKM._svi_auxiliary_source(problem.kernels; structured, sites, streaming, copies))
+        helpers = load("helpers_$i", RKM._svi_auxiliary_source(problem.kernels; sites, streaming))
+        coupling_step = _svi_coupled(q) ? load("coupling_$i", jax_source(_svi_coupling_step(q, problem))) : nothing
+        newton = copies ? load("newton_$i", jax_source(_svi_newton_copies(q, problem, c; centered, sweep=!isnothing(sweep)))) : nothing
         metadata = _svi_centering_metadata(problem, ids)
         block = runtime.bind(model, step, raw, owners, py.np.asarray(problem.point),
             py.np.asarray(problem.globals .- 1), py.np.asarray(permutedims(stack(problem.units[ids])) .- 1),
             _input(py.np, metadata), _input(py.np, _svi_coupling_metadata(q, problem, c)), helpers, structured,
-            py.np.asarray(ids), partial; data, frozen, carried=_input(py.np, _svi_carried(prior, ids)))
+            py.np.asarray(ids), partial; data, frozen, carried=_input(py.np, _svi_carried(prior, ids)),
+            coupling_step, newton)
         partial || return block
         push!(methods, block)
     end
     layout = sites ? _input(py.np, _svi_site_layout(problem)) : nothing
+    visit = sites ? load("sites", jax_source(_svi_site_visits(problem, run.q, c.batch_size))) : nothing
     field_data = limits = field_kernels = nothing
     if !isnothing(sweep)
         limits = _svi_sweep_limits(sweep, something(fields, problem.field_geometry), buckets, c.batch_size)
@@ -150,7 +178,7 @@ function _svi_bind(py, model, raw, owners, problem, run, c, dir)
         kernels = RKM._svi_field_kernels(problem.kernels; sweep=!isnothing(sweep))
         field_kernels = load("field_kernels", RKM.jax_kernels(kernels))
     end
-    block = runtime.bind_buckets(shared, pytuple(methods), helpers; sites=layout, fields=field_data,
+    block = runtime.bind_buckets(shared, pytuple(methods), helpers; sites=layout, visit, fields=field_data,
         field_kernels, sweep=!isnothing(sweep), authored=!isnothing(fields))
     (; block, buckets, limits)
 end
@@ -165,15 +193,29 @@ function _svi_moments(q, a, whiten)
     vcat(a.m, zeros(r)), vcat(a.v, zeros(r))
 end
 
+# The device state never shares memory with an array that the host keeps. A
+# GPU copies on transfer; CPU JAX may keep the buffer it is given, and the
+# host writes into its own arrays when it synchronizes a block.
+#
+# `_svi_put_own` uploads a copy. It is for an array of the host's state and
+# for one that may be it: the globals, the Adam moments, the per-unit entropy
+# and counters. They are the small arrays. `_svi_put` uploads an array that
+# was made for this upload and that nothing else holds (a `stack` over the
+# units, a comprehension), as it is. Those are the large ones, the factors of
+# every unit among them, and a second copy of them on the host bought nothing.
+_svi_put(py, x) = py.jax.device_put(py.np.asarray(x))
+_svi_put_own(py, x) = py.jax.device_put(py.np.array(x))
+
 function _svi_upload(py, run, whiten)
     q, a = run.q, run.adam
     moment, variance = _svi_moments(q, a, whiten)
-    put(x) = py.jax.device_put(py.np.asarray(x))
+    put(x) = _svi_put(py, x)
+    own(x) = _svi_put_own(py, x)
     structured = _svi_structured(q)
     factors = structured ? (stack(x.factor.ρ for x in q.Λ), stack(x.factor.Β for x in q.Λ)) :
         (stack(q.U), stack(q.Λ))
-    state = map(put, (q.μ, q.ρ, q.Β, moment, variance, a.t, a.clipped, stack(q.M), factors...,
-        run.unit_entropy, run.entropy_sum))
+    state = (map(own, (q.μ, q.ρ, q.Β, moment, variance, a.t, a.clipped))..., put(stack(q.M)), map(put, factors)...,
+        own(run.unit_entropy), own(run.entropy_sum))
     unit_opt = structured ? map(put, (stack(o.m for o in q.unit_opt), stack(o.v for o in q.unit_opt),
         [o.t for o in q.unit_opt], [o.clipped for o in q.unit_opt])) : ()
     center = if hasproperty(q, :centering)
@@ -187,7 +229,7 @@ function _svi_upload(py, run, whiten)
         h = q.coupling
         scaled = hasproperty(h, :noise)
         noise = scaled ? stack(h.noise) : zeros(size(first(h.V),1), length(h.V))
-        map(put, (stack(h.V), noise, scaled ? h.updates : zeros(Int,length(h.V))))
+        (put(stack(h.V)), put(noise), scaled ? own(h.updates) : put(zeros(Int,length(h.V))))
     else
         ()
     end
@@ -197,7 +239,7 @@ function _svi_upload(py, run, whiten)
         a = run.average
         factors = structured ? (put(stack(x.factor.ρ for x in a.Λ)), put(stack(x.factor.Β for x in a.Λ))) :
             (put(stack(a.Λ)),)
-        (pytuple(map(put, (a.μ,a.ρ,a.Β))), put(stack(a.M)), pytuple(factors), put(run.averaged_through),
+        (pytuple(map(own, (a.μ,a.ρ,a.Β))), put(stack(a.M)), pytuple(factors), own(run.averaged_through),
             _svi_coupled(q) ? put(stack(a.coupling.V)) : put(Float64[]))
     end
     pytuple(map(pytuple, (state, center, coupled, averages, unit_opt)))
@@ -412,7 +454,7 @@ function _svi_advance(advance, block, py, problem, run, c)
                 current = if device === nothing
                     states = [_svi_upload(py, _svi_bucket_run(run, b.ids), whiten) for b in buckets]
                     sites = isnothing(run.sites) ? () : (_svi_upload_sites(py, run.sites),)
-                    pytuple((pytuple(states), py.jax.device_put(py.np.asarray(run.entropy_sum)), sites...))
+                    pytuple((pytuple(states), _svi_put_own(py, run.entropy_sum), sites...))
                 else
                     device
                 end

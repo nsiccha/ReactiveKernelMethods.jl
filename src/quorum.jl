@@ -148,8 +148,12 @@ verdicts; reaching the budget leaves the carry resumable without re-judging.
 """
 function advance!(carry::QuorumState, max_rounds::Integer=typemax(Int))
     max_rounds >= 0 || throw(ArgumentError("max_rounds must be nonnegative"))
+    conditions = carry.method.method.graph.conditions
     for _ in 1:max_rounds
         carry.finished && break
+        # A branch that the build decided by a size or a type: what each chain
+        # holds at the start of a round decides it the same way, as `run!` tests it.
+        isempty(conditions) || foreach(s -> _check_entry(conditions, name -> s.values[s.graph.index[name]]), carry.states)
         foreach(s -> _run!(s, carry.method.method.body), carry.states)
         foreach(s -> _between!(s, carry.method), carry.states)
         _finish_round!(carry)

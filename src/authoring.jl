@@ -22,12 +22,14 @@ mutable struct MethodSource
     packed::Dict{Any,Symbol}
     instances::Dict{Any,Any}
     seconds::Dict{Symbol,Symbol}
+    # What the build has decided: the values it knows and the sizes that chose a branch (kernel_static.jl).
+    build::_BuildFacts
 end
 function MethodSource(types; quantities=Quantity[], groups=(;))
     qs = collect(Quantity, quantities)
     MethodSource(Dict{Symbol,Any}(pairs(types)), qs, Dict(q.name=>i for (i,q) in enumerate(qs)),
         groups, Dict{Symbol,Any}(), nothing, Set{Symbol}(), Set{Symbol}(), Dict{Pair{Symbol,Symbol},Symbol}(),
-        Dict{Any,Symbol}(), Dict{Any,Symbol}(), Dict{Any,Any}(), Dict{Symbol,Symbol}())
+        Dict{Any,Symbol}(), Dict{Any,Symbol}(), Dict{Any,Any}(), Dict{Symbol,Symbol}(), _BuildFacts())
 end
 """
     MethodSource(; inputs, hints=(;), quantities=Quantity[], groups=(;))
@@ -47,9 +49,12 @@ function MethodSource(; inputs::NamedTuple, hints::NamedTuple=(;), quantities=Qu
     end
     s
 end
-function method_graph(s::MethodSource)
+# `bodies` are the instructions of the methods built from `s`. They say which
+# sizes that decided a branch are sizes of the entries (`_entry_conditions`).
+function method_graph(s::MethodSource, bodies...)
     _resolve_layouts!(s)
-    MethodGraph(s.quantities; implicit=s.predicates, s.seconds, layouts=method_layouts(s))
+    MethodGraph(s.quantities; implicit=s.predicates, s.seconds, layouts=method_layouts(s),
+        conditions=_entry_conditions(s, bodies))
 end
 
 function _source_slot(s, n::Symbol)
@@ -196,7 +201,7 @@ function _src_port_hint(x)
     _src_splice(x) && return _src_port_hint(only(x.args))
     Meta.isexpr(x, :call) || return nothing
     op = first(x.args)
-    op in (_src_ref(:_kernel_slots), _src_ref(:_kernel_operand)) && return _src_port_hint(last(x.args))
+    op in (_src_ref(:_kernel_slots), _src_ref(:_kernel_operand), _src_ref(:_kernel_target)) && return _src_port_hint(last(x.args))
     op in (_src_ref(:_kernel_field), _src_ref(:_kernel_ref)) || return nothing
     _src_port_hint(last(x.args))
 end
@@ -309,15 +314,15 @@ function _src_assignment(ctx,lhs,rhs,derived,line,caller)
         derived && throw(ArgumentError("indexed writes cannot declare a recipe"))
         d,o,array,i=selection
         kernel = Expr(:call,Expr(:curly,_src_ref(:_ReplaceSlice),d),o)
-        return _src_call(:_source_recipe,ctx,false,_src_name(array),kernel,
-            Expr(:tuple,_src_name(array),_src_name(i),_src_name(rhs)))
+        return _src_call(:_source_write,ctx,_src_name(array),kernel,
+            Expr(:tuple,_src_name(array),_src_name(i),_src_name(rhs)),length(lhs.args)-1)
     end
     dest = _src_name(lhs)
     selection = _src_selection(rhs)
     if !isnothing(selection)
         d,o,array,i=selection
         kernel = Expr(:call,Expr(:curly,_src_ref(:_ReadSlice),d),o)
-        return _src_call(:_source_recipe,ctx,derived,dest,kernel,Expr(:tuple,_src_name(array),_src_name(i)))
+        return _src_call(:_source_read,ctx,derived,dest,kernel,Expr(:tuple,_src_name(array),_src_name(i)),length(rhs.args)-1)
     end
     callee = Meta.isexpr(rhs,:call) ? first(rhs.args) : nothing
     qualified = Meta.isexpr(callee,:.,2)
@@ -340,6 +345,77 @@ function _src_assignment(ctx,lhs,rhs,derived,line,caller)
         rhs isa Union{Bool,Int,Float64} && return _src_call(:_source_literal,ctx,dest,rhs)
     end
     _src_math(ctx,dest,rhs,derived,line,caller)
+end
+
+# `x[i]` reads one slice of `x`. With a vector of indices, as in `x[rows]` or
+# `A[rows, :]`, the read is an ordinary array expression, which ReactiveKernels
+# compiles for every target. `rank` is the number of indices as written.
+Base.@nospecializeinfer function _source_read(s, derived, @nospecialize(dest), kernel::_ReadSlice{D},
+        @nospecialize(operands::Tuple), rank::Int) where D
+    array, index = operands
+    at = kernel.origin == 1 && array isa Symbol && index isa Symbol ? _layout_so_far(s, index) : nothing
+    if at isa AbstractVector{<:Integer} && !(at isa AbstractVector{Bool})
+        ports = [:x, :i]
+        value = Expr(:ref, :x, (k == D ? :i : :(:) for k in 1:rank)...)
+        _layout_rule!(_MathLayout(ports, Any[value], @__MODULE__), s, _source_names(s, dest), operands)
+        return _source_recipe(s, derived, dest, _record_equation(s, ports, value, operands), operands)
+    end
+    _source_recipe(s, derived, dest, kernel, operands)
+end
+
+# `x[i] = v` replaces one slice of `x`. With a vector of indices, as in
+# `x[rows] = v` or `A[rows, :] = V`, it replaces those entries, rows or
+# columns one after another, so the last of two writes to one place stands, as
+# in Julia. That is an ordinary equation over a helper with a loop, which
+# ReactiveKernels compiles for every target. `rank` is the number of indices
+# as written.
+Base.@nospecializeinfer function _source_write(s, @nospecialize(dest), kernel::_ReplaceSlice{D},
+        @nospecialize(operands::Tuple), rank::Int) where D
+    array, index, value = operands
+    at = kernel.origin == 1 && array isa Symbol && index isa Symbol && value isa Symbol ?
+        _layout_so_far(s, index) : nothing
+    if at isa AbstractVector{<:Integer} && !(at isa AbstractVector{Bool})
+        rank <= 2 || throw(ArgumentError(
+            "a write at a vector of indices takes the entries of a vector, or the rows or columns of a matrix"))
+        replace = rank == 1 ? :_replace_entries : D == 1 ? :_replace_rows : :_replace_columns
+        _layout_rule!(s, _source_names(s, dest), operands) do layouts
+            x, i, v = layouts
+            x isa AbstractArray && ndims(x) == rank || throw(ArgumentError(
+                "$array is written with $rank $(rank == 1 ? "index" : "indices"), which is not its number of axes"))
+            expected = ntuple(k -> k == D ? axes(i, 1) : axes(x, k), rank)
+            v isa AbstractArray && axes(v) == expected || throw(DimensionMismatch(
+                "$array at $(length(i)) indices takes an array of size $(map(length, expected)); $value has $(v isa AbstractArray ? "size $(size(v))" : "no axes")"))
+            x
+        end
+        ports = [:x, :i, :v]
+        equation = Expr(:call, replace, ports...)
+        return _source_recipe(s, false, dest, _record_equation(s, ports, equation, operands), operands)
+    end
+    _source_recipe(s, false, dest, kernel, operands)
+end
+@traceable function _replace_entries(x, i, v)
+    result = copy(x)
+    for k in eachindex(i)
+        j = i[k]
+        result[j] = v[k]
+    end
+    result
+end
+@traceable function _replace_rows(x, i, v)
+    result = copy(x)
+    for k in eachindex(i)
+        j = i[k]
+        result[j, :] = v[k, :]
+    end
+    result
+end
+@traceable function _replace_columns(x, i, v)
+    result = copy(x)
+    for k in eachindex(i)
+        j = i[k]
+        result[:, j] = v[:, k]
+    end
+    result
 end
 
 function _source_literal(s,n,value)

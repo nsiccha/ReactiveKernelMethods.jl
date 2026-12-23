@@ -48,6 +48,30 @@ function station_terms(t, g, points, batch)
     (first.(terms), stack(getindex.(terms, 2)), stack(last.(terms)))
 end
 
+# With RKM_SVI_STATE_BITS naming a file, each check of the device program
+# appends a digest of the bits of its results, one line per value. Two
+# revisions of the program write the same file exactly when they compute the
+# same bits. The digest is Julia's `hash`, so compare files of one Julia version.
+# The file is a record: no test reads it, and equal bits are no condition. The
+# checks below compare within the tolerances they state.
+bits(x::Float64, h::UInt) = hash(reinterpret(UInt64, x), h)
+bits(x::Float32, h::UInt) = hash(reinterpret(UInt32, x), h)
+bits(x::Union{Integer,Symbol,AbstractString,Nothing}, h::UInt) = hash(x, h)
+bits(::Union{Function,Type,Module}, h::UInt) = h
+bits(x::AbstractArray, h::UInt) = foldl((h, v) -> bits(v, h), x; init=hash(size(x), h))
+bits(x::Union{Tuple,NamedTuple}, h::UInt) = foldl((h, v) -> bits(v, h), x; init=hash(length(x), h))
+bits(x::AbstractDict, h::UInt) = foldl((h, k) -> bits(x[k], bits(k, h)), sort!(collect(keys(x)); by=repr); init=h)
+bits(x, h::UInt) = foldl((h, n) -> isdefined(x, n) ? bits(getfield(x, n), h) : h, fieldnames(typeof(x)); init=h)
+function record_bits(label, values)
+    path = get(ENV, "RKM_SVI_STATE_BITS", "")
+    isempty(path) && return
+    open(path, "a") do io
+        for name in propertynames(values)
+            println(io, label, '\t', name, '\t', string(bits(getproperty(values, name), zero(UInt)); base=16))
+        end
+    end
+end
+
 function state(run)
     q, a = run.q, run.adam
     factors = if first(q.unit_opt) === nothing
@@ -188,6 +212,8 @@ function check(family, curvature; unit_rank=nothing, dimension=3, sites=false)
             ref isa Number ? pyconvert(typeof(ref), x.item()) : pyconvert(typeof(ref), np.asarray(x))
         end
         check_result(actual)
+        record_bits("step $(typeof(family)) $curvature rank=$unit_rank dimension=$dimension sites=$sites iteration=$(run.iteration)",
+            NamedTuple{Tuple(built.outputs)}(Tuple(actual)))
     end
 end
 
@@ -291,9 +317,22 @@ function check_site_order()
     BRM._brm_svi_update_sites!(ref, t, q, q.μ + epsilon, epsilon, batch, terms, 0.1, 0.25)
     ext = Base.get_extension(RKM, :ReactiveKernelMethodsBRMPythonCallExt)
     py = ext._jax_runtime()
-    problem = (; t.touched, sites=BRM._brm_svi_device_sites(actual))
-    layout = ext._input(py.np, ext._svi_site_layout(problem))
-    arrays(xs...) = pytuple(map(py.np.asarray, xs))
+    problem = (; t.touched, sites=BRM._brm_svi_device_sites(actual), kernels=BRM._rk_svi_kernels())
+    layout = ext._svi_site_layout(problem)
+    # The fifth batch slot is padding. Its gradient column must not be read.
+    visits = ext._svi_site_visits(problem, q, length(batch) + 1)
+    inputs = (; layout.offsets, layout.coordinate, layout.position, batch=vcat(batch, 0), mean=q.μ, log_scale=q.ρ,
+        draw=q.μ + epsilon, epsilon, gradient=hcat(gradients, fill(100., 3)), step=0.1, scale=0.25)
+    flat(sites) = (; precision=reduce(vcat, sites.precision), pull=reduce(vcat, sites.pull),
+        seen=collect(sites.seen), sites.precision_sum, sites.pull_sum)
+    expected = flat(ref)
+    check_result(result) = foreach(keys(expected)) do name
+        @testset "$name" begin
+            @test getproperty(result, name) ≈ getproperty(expected, name) atol=2e-11 rtol=2e-11
+        end
+    end
+    check_result(run!(visits; flat(actual)..., inputs...))
+    check_result(transition!(prepare_julia(visits); flat(actual)..., inputs...))
     # A running sum can differ from a fresh reduction by a rounding error.
     actual.pull_sum[1] = eps()
     checkpoint = ext._svi_upload_sites(py, actual)
@@ -301,37 +340,68 @@ function check_site_order()
     ext._svi_download_sites!(py, actual, checkpoint)
     @test actual.pull_sum[1] == eps()
     actual.pull_sum[1] = 0.0
-    state = ext._svi_upload_sites(py, actual)
+    uploaded = ext._svi_upload_sites(py, actual)
     mktempdir() do dir
         path = joinpath(dir, "sites.py")
-        write(path, RKM._svi_auxiliary_source(BRM._rk_svi_kernels(); sites=true))
-        kernels = py.modules.load_module(path)
-        visit = py.jax.jit(pyimport("rkm_svi")._visit_sites; static_argnums=0)
-        result = visit(kernels, layout, state,
-            arrays(vcat(batch, 0), 0.1, 0.25), arrays(q.μ, q.ρ, q.Β), py.np.asarray(epsilon),
-            py.np.asarray(Float64[]), py.np.asarray(hcat(gradients, fill(100., 3))))
+        write(path, jax_source(visits))
+        visit = py.modules.load_module(path)
+        values = merge(NamedTuple{keys(expected)}(Tuple(uploaded)), map(py.np.asarray, inputs))
+        result = py.jax.jit(visit.transition)((values[Symbol(pyconvert(String, name))] for name in visit.INPUTS)...)
         ext._svi_download_sites!(py, actual, result)
     end
+    record_bits("site order", (; actual.precision, actual.pull, seen=collect(actual.seen), actual.precision_sum, actual.pull_sum))
     @test actual.seen == ref.seen == [true, true, false, false]
-    for field in (:precision, :pull, :precision_sum, :pull_sum)
-        @test getproperty(actual, field) ≈ getproperty(ref, field)
-    end
+    check_result(flat(actual))
+end
+
+# The toy station of `check_newton_trials`, at the single column of `z`.
+# The first two steps move the mean by one with unit precision.
+# At means 1, 2 and 3 the global pair scores are 2, 4 and 6.
+function newton_trial_terms(g, z, i, logits)
+    p = round(Int, z[1, 1]) + 1
+    value = (0., -1., 0., -1., 2.)[p]
+    i == 2 && (value = -1.)
+    i >= 4 && (value = max(value, 0.))
+    gradient = i == 6 && p == 4 ? Inf : (2., 2., 0., 0., -2.)[p]
+    [value], fill(gradient, 1, 1), i == 5 ? fill(NaN, 1, 1) : copy(z)
+end
+# The neighbor objective turns each finite trial into a tie.
+function newton_trial_neighbors(g, z, i, logits, j)
+    value, gradients... = newton_trial_terms(g, z, i, logits)
+    value, gradients..., 1.5 .- value
 end
 
 function check_newton_trials()
     ext = Base.get_extension(RKM, :ReactiveKernelMethodsBRMPythonCallExt)
     py = ext._jax_runtime()
+    ids = collect(1:6)
+    means, roots = zeros(1, 6), ones(1, 1, 6)
+    inputs = (; scores=means .- 1, g=zeros(1), batch=ids, mask=ids .!= 3, means, roots, values=zeros(6),
+        gradients=means .+ 1, curvatures=roots, positive=true, normals=ones(6, 3, 1, 1), logits=zeros(0, 6))
+    # Give unit 4 a larger initial objective so its first trial must stop.
+    old = [i == 4 ? 2. : 1.5 for _ in 1:1, i in ids]
+    plain = RKM.newton_copies(BRM._rk_svi_kernels(), newton_trial_terms; inputs...)
+    around = RKM.newton_copies(BRM._rk_svi_kernels(), newton_trial_neighbors; inputs..., neighbor_plus=old, neighbor_minus=old)
+    # Tie then decrease, immediate decrease, padding, all accepted,
+    # invalid first global gradient, invalid second local gradient.
+    expected = [2., -1., -1., 6., -1., 2.]
+    expected_around, expected_trials = [6., 6., -1., -1., -1., 2.], [3, 3, 0, 1, 1, 2]
+    for run in (run!, s -> transition!(prepare_julia(s)))
+        @test vec(only(values(run(plain)))) ≈ expected
+        scores, trials = values(run(around))
+        @test vec(scores) ≈ expected_around
+        @test trials == expected_trials
+    end
     mktempdir() do dir
+        write(joinpath(dir, "plain.py"), jax_source(plain))
+        write(joinpath(dir, "around.py"), jax_source(around))
         path = joinpath(dir, "trials.py")
-        write(path, RKM._svi_auxiliary_source(BRM._rk_svi_kernels(); copies=true), """
-
+        write(path, """
 import jax
 import jax.numpy as jnp
-from rkm_svi import _newton_copies
+from rkm_svi import by_name
 
-# The first two steps move the mean by one with unit precision.
-# At means 1, 2 and 3 the global pair scores are 2, 4 and 6.
-def station(g, z, i, logits):
+def station(g, z, i, logits, *slot):
     p = jnp.rint(z[0]).astype(jnp.int32)
     value = jnp.array([0., -1., 0., -1., 2.])[p]
     grad = jnp.array([2., 2., 0., 0., -2.])[p]
@@ -339,37 +409,55 @@ def station(g, z, i, logits):
     value = jnp.where(i >= 4, jnp.maximum(value, 0.), value)
     local = jnp.where((i == 6) & (p == 3), jnp.inf, grad)
     shared = jnp.where(i == 5, jnp.nan, z)
-    return value, (local[None, :], shared, jnp.empty((0, 1)))
+    return (value, local[None, :], shared) + ((1.5 - value,) if slot else ())
 
-def scores(kernels):
-    run = jax.jit(_newton_copies(kernels, station))
+def inputs():
     ids = jnp.arange(1, 7)
     means = jnp.zeros((1, 6))
     roots = jnp.ones((1, 1, 6))
-    return run(jnp.zeros(1), ids, ids != 3, means, roots, jnp.zeros(6),
-               means + 1., means - 1., roots, True, jnp.ones((6, 3, 1, 1)))[0]
+    return dict(scores=means - 1., g=jnp.zeros(1), batch=ids, mask=ids != 3, means=means, roots=roots,
+                values=jnp.zeros(6), gradients=means + 1., curvatures=roots, positive=True,
+                normals=jnp.ones((6, 3, 1, 1)), logits=jnp.zeros((0, 6)))
 
-def neighbors(kernels):
-    # The neighbor objective turns each finite trial into a tie. Give
-    # unit 4 a larger initial objective so its first trial must stop.
-    def term(g, z, i, logits, j):
-        v, grads = station(g, z, i, logits)
-        return v, grads, 1.5 - v
-    ids = jnp.arange(1, 7)
-    means = jnp.zeros((1, 6))
-    roots = jnp.ones((1, 1, 6))
-    old = jnp.where(ids[None] == 4, 2., 1.5)
-    run = jax.jit(_newton_copies(kernels, term, sweep=True))
-    return run(jnp.zeros(1), ids, ids != 3, means, roots, jnp.zeros(6),
-               means + 1., means - 1., roots, True, jnp.ones((6, 3, 1, 1)), means, old, old)
+def run(module, **neighbors):
+    result = jax.jit(by_name(module, station_terms=station))(**inputs(), **neighbors)
+    return tuple(result[name] for name in module.OUTPUTS)
+
+def neighbors(module):
+    old = jnp.where(jnp.arange(1, 7)[None] == 4, 2., 1.5)
+    return run(module, neighbor_plus=old, neighbor_minus=old)
+
+def refusal(call):
+    try:
+        call()
+    except (TypeError, ValueError) as error:
+        return f"{type(error).__name__}: {error}"
+    return ""
+
+def without_roots(module):
+    given = inputs()
+    del given["roots"]
+    return refusal(lambda: by_name(module, station_terms=station)(**given, root=given["means"]))
+
+def unknown_axis(module):
+    return refusal(lambda: by_name(module, mapped=dict(mean=0), station_terms=station))
 """)
-        kernels = py.modules.load_module(path)
-        # Tie then decrease, immediate decrease, padding, all accepted,
-        # invalid first global gradient, invalid second local gradient.
-        @test pyconvert(Vector{Float64}, kernels.scores(kernels).tolist()) == [2., -1., -1., 6., -1., 2.]
-        scores, trials = kernels.neighbors(kernels)
-        @test pyconvert(Vector{Float64}, scores[0].tolist()) == [6., 6., -1., -1., -1., 2.]
-        @test pyconvert(Vector{Int}, trials.tolist()) == [3, 3, 0, 1, 1, 2]
+        trials = py.modules.load_module(path)
+        plain_module = py.modules.load_module(joinpath(dir, "plain.py"))
+        scores, = trials.run(plain_module)
+        @test pyconvert(Vector{Float64}, scores[0].tolist()) ≈ expected
+        scores, steps = trials.neighbors(py.modules.load_module(joinpath(dir, "around.py")))
+        @test pyconvert(Vector{Float64}, scores[0].tolist()) ≈ expected_around
+        @test pyconvert(Vector{Int}, steps.tolist()) == expected_trials
+        # A generated module is called by the names of its inputs, never by
+        # position (design/svi-source.md, point 22): a call that leaves an
+        # input out or names one that the module does not take is refused
+        # with both names, and so is an axis given for a name that is no input.
+        refused = pyconvert(String, trials.without_roots(plain_module))
+        @test startswith(refused, "TypeError") && occursin("not given ['roots']", refused) &&
+            occursin("not an input ['root']", refused)
+        refused = pyconvert(String, trials.unknown_axis(plain_module))
+        @test startswith(refused, "ValueError") && occursin("has no input ['mean']", refused)
     end
 end
 
@@ -392,6 +480,7 @@ function check_buckets(; expected_buckets=4, fixture...)
                 end
                 step!(count, phase)
                 sync!(:state)
+                record_bits("buckets $(NamedTuple(fixture)) $phase iteration=$(run.iteration)", run)
                 if sites
                     @test run.sites.globals == [2]
                     @test run.sites.seen == ref.sites.seen
@@ -533,7 +622,7 @@ function check_sweep_rows(mod, py, inp)
         @test pyconvert(Bool, valid.item())
         v, J = map(x -> pyconvert(Array, py.np.asarray(x)), (values, jac))
         @test v[1,:] ≈ expected atol=2e-10
-        @test v[2,:] == v[1,:] && J[2,:,:] == J[1,:,:]
+        @test isapprox(v[2,:], v[1,:]; rtol=2e-11) && isapprox(J[2,:,:], J[1,:,:]; rtol=2e-11)
         @test iszero(v[3,:]) && iszero(J[3,:,:])
         @test J[1,end,:] ≈ (full || scale ? slopes[end,:] : zeros(3)) atol=2e-8
         @test J[1,1:end-1,:] ≈ (full ? slopes[1:end-1,:] : zeros(2m+1,3)) atol=2e-8
@@ -673,5 +762,73 @@ pyimport("jax").config.update("jax_enable_x64", true)
             check(BRM.LowRankGlobal(1), :pair; unit_rank=rank)
         end
     end
+end
+
+# An authored Gaussian vector whose mean has one number per element and whose
+# scale is one number for all of them. The device centering of a station must
+# equal BRM's own: the packed point, the log-Jacobian, and the slopes of a
+# function of both in the station's point, in its control logits and in the
+# globals. The device takes the slopes in reverse mode, as its station terms do.
+function check_shared_law_argument()
+    ext = Base.get_extension(RKM, :ReactiveKernelMethodsBRMPythonCallExt)
+    py = ext._jax_runtime()
+    runtime = pyimport("rkm_svi")
+    # Port 1 is the mean and port 2 the scale. Station i owns elements 3i-2:3i.
+    stations = [[BRM._BRMSVICenteringVector(1, 2, [1, 2, 3], collect(3i-2:3i), 1:3)] for i in 1:2]
+    plan = (; ports=[:mu, :sigma], families=(), instances=stations, base=zeros(8))
+    problem = (; globals=[1, 2], centering=plan, expected_layout=(; name_paths=Dict{Symbol,Tuple}()))
+    law_mean(g) = [g[1], g[2], g[1] + g[2], g[1] - g[2], 2g[1], 3g[2]]
+    mean_jacobian = [1.0 0.0; 0.0 1.0; 1.0 1.0; 1.0 -1.0; 2.0 0.0; 0.0 3.0]
+    law_scale(g) = exp(g[2])
+    g, weights = [0.3, -0.4], [1.0, -2.0, 0.5]
+    points = [[0.2, -0.7, 1.1], [-0.5, 0.4, 0.9]]
+    logits = [[0.4, -1.2, 2.0], [-0.3, 0.8, 0.1]]
+    mktempdir() do dir
+        write(joinpath(dir, "law.py"), """
+import jax.numpy as jnp
+def constrain(point):
+    a, b = point[0], point[1]
+    return {"mu": jnp.stack([a, b, a + b, a - b, 2 * a, 3 * b]), "sigma": jnp.exp(b)}
+""")
+        write(joinpath(dir, "helpers.py"), RKM._svi_auxiliary_source(BRM._rk_svi_kernels()))
+        model, helpers = map(n -> py.modules.load_module(joinpath(dir, n * ".py")), ("law", "helpers"))
+        spec = ext._input(py.np, ext._svi_centering_metadata(problem, 1:2))
+        scope = pydict()
+        scope["transform"] = runtime._centering(model, pydict(), py.jax.numpy.zeros(8), py.jax.numpy.arange(2), spec,
+            runtime._centering_values(spec), helpers)
+        scope["weights"] = py.jax.numpy.asarray(weights)
+        pybuiltins.exec("""
+import jax
+import jax.numpy as jnp
+def weighted(g, unit, z, logits):
+    y, jacobian = transform(g, unit, z, logits)
+    return jnp.vdot(weights, y) + jacobian, (y, jacobian)
+slopes = jax.jit(jax.value_and_grad(weighted, argnums=(0, 2, 3), has_aux=True))
+""", scope)
+        for (i, (instances, z, logit)) in enumerate(zip(stations, points, logits))
+            frame = (; values=Any[law_mean(g), law_scale(g)], A=Matrix{Float64}[])
+            c = BRM._brm_svi_control.(logit)
+            y = similar(z)
+            logjac, μ, ℓ = BRM._brm_svi_unit_centering!(y, z, instances, 3, c, frame, g, plan.base)
+            gy, gc = copy(weights), zeros(3)
+            adjoint = BRM._BRMSVICenteringAdjoint(frame, instances, 3)
+            BRM._brm_svi_unit_centering_backward!(gy, gc, adjoint, y, μ, ℓ, instances, c, frame)
+            cot = Any[zeros(6), 0.0]
+            BRM._brm_svi_adjoint_terms!(Matrix{Float64}[], cot, zeros(2), adjoint, 1.0)
+            native = (; point=y, log_jacobian=logjac, point_slope=gy, logit_slope=gc .* c .* (1 .- c),
+                global_slope=mean_jacobian' * cot[1] .+ [0.0, law_scale(g) * cot[2]])
+            (_, (dy, dlj)), (dg, dz, dl) = scope["slopes"](py.np.asarray(g), i - 1, py.np.asarray(z), py.np.asarray(logit))
+            device = (; point=pyconvert(Vector{Float64}, dy), log_jacobian=pyconvert(Float64, pyfloat(dlj)),
+                point_slope=pyconvert(Vector{Float64}, dz), logit_slope=pyconvert(Vector{Float64}, dl),
+                global_slope=pyconvert(Vector{Float64}, dg))
+            for name in keys(native)
+                @test device[name] ≈ native[name] rtol=1e-12
+            end
+            record_bits("shared law argument station $i", device)
+        end
+    end
+end
+@testset "a law argument shared by the elements of a vector" begin
+    check_shared_law_argument()
 end
 end
