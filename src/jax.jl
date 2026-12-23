@@ -73,8 +73,10 @@ function _state_mark_valid(e,out,indent,outputs)
     # earlier one. A single write already set its own valid flag.
     length(outputs) == 1 && return
     indices = [e.graph.index[n]-1 for n in outputs]
-    println(out,indent,"state = (state[0], state[1].at[jnp.array(",repr(indices),")].set(True))")
+    println(out,indent,"state = (state[0], state[1].at[jnp.array(",_python_list(indices),")].set(True))")
 end
+# `repr` writes an empty list as `Int64[]`.
+_python_list(indices) = "[" * join(indices, ", ") * "]"
 function _state_body!(e,out,indent,x::Sequence)
     foreach(child -> _state_body!(e,out,indent,child),x.instructions)
 end
@@ -106,8 +108,8 @@ function _state_body!(e,out,indent,x::CopyFields)
     for (d,n) in zip(x.destinations,x.sources)
         isnothing(quantities[index[d]].kernel) && _state_read(e,out,indent,n; variable="_")
     end
-    positions(names) = repr(Int[index[n]-1 for n in names])
-    stale = repr(Int[i-1 for i in _dependent_indices(e.graph, Int[index[d] for d in x.destinations])])
+    positions(names) = _python_list(index[n]-1 for n in names)
+    stale = _python_list(i-1 for i in _dependent_indices(e.graph, Int[index[d] for d in x.destinations]))
     println(out,indent,"state = _copy_fields(state, ",positions(x.destinations),", ",positions(x.sources),", ",stale,")")
 end
 function _state_body!(e,out,indent,x::Supply)
