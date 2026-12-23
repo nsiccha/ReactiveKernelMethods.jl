@@ -2398,7 +2398,9 @@ end
         fit!(moments, z.position)
     end
 end
-# Dual averaging of the acceptance rates that the leaves' energy errors give.
+# Dual averaging of the leaves' acceptance rates towards `aim`. The energy error that a leaf's point
+# passes is the energy at the start of the transition less the leaf's, so a leaf is accepted with
+# probability `exp(min(energy_error, 0))`.
 @kernel leaf_averaging(aim, step_size) = begin
     averaging = dual_averaging(pace_mu, pace_m, pace_hbar, pace_log, pace_log_bar; target=aim)
     observe_initial!() = begin
@@ -2410,7 +2412,7 @@ end
         restart!(averaging, step_size)
     end
     observe_leaf!(; energy_error) = begin
-        rate = min(one(energy_error), exp(-energy_error))
+        rate = exp(min(energy_error, zero(energy_error)))
         fit!(averaging, rate)
     end
 end
@@ -2536,7 +2538,7 @@ end
     for e in read!(state, :energy_errors)[2:n + 1]
         m += 1
         t = Float64(m)
-        hbar += (aim - min(1.0, exp(-e)) - hbar) / (t + 10)
+        hbar += (aim - exp(min(e, 0.0)) - hbar) / (t + 10)
         log_step = mu - sqrt(t) / 0.05 * hbar
         log_bar += t^(-0.75) * (log_step - log_bar)
     end
