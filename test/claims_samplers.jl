@@ -35,20 +35,26 @@ const DIMENSIONS = (2, 5)
 # ReactiveKernels 0.2.267 (23 December 2026). The NUTS segment allocates
 # nothing in all eight cases and has no entry, and neither has a Metropolis or
 # HMC step whose draws are given. A step with fresh draws makes the arrays it
-# draws. The rounds that adapt the centring allocate in the leaf score, some kB
-# for every evaluation. A window's number is the sum over its rounds. A window
+# draws. The rounds that adapt the centring allocate for every evaluation, in
+# the leaf score and in the cells' own maps. The four rows with adaptive
+# centring were measured before 0.1.94 wrote the leaf score's text anew (the
+# moments' matrix by `hcat`, the candidate frames as a column of cells against
+# a row of candidates), which takes a leaf score prepared alone from 5,248
+# bytes to 336 at 2 cells: those rows are upper bounds until a run of this
+# file sets them. A window's number is the sum over its rounds. A window
 # with a fixed centring allocates nothing and has no entry. No round of that
 # window holds a draw. The rounds that do are a case of their own, "rounds with
 # draws", whose number is the sum over those rounds alone. With a fixed
 # centring it is 592 bytes a round, all of them made in the kernel of the
 # chain's blocks (`_stream_block_update`), whatever the round holds: 12 small
-# objects, five of them the array headers that `permutedims` of a held vector
-# makes. ReactiveKernels is asked to reuse such a header as it does for
-# `reshape` and `vec`, so these bytes are not to be removed by writing the
-# kernel another way. The round of a restart counts too. With adaptive
-# centring the leaf score adds its bytes, and the rounds are those of the
-# chain's first epoch alone: the measurement ends where a restart selects
-# another control.
+# objects, all made by the six `permutedims` of a held vector in that text (a
+# header and its shape for five of them, a bit matrix for the one of a
+# `BitVector`). ReactiveKernels is asked to keep them from one call to the
+# next, as it keeps a header for `reshape` and `vec`, so these bytes are not to
+# be removed by writing the kernel another way. The round of a restart counts
+# too. With adaptive centring the leaf score adds its bytes, and the rounds
+# are those of the chain's first epoch alone: the measurement ends where a
+# restart selects another control.
 const KNOWN_ALLOCATIONS = Dict{String,Int}(
     "metropolis, d=2, step with fresh draws" => 80,
     "metropolis, d=5, step with fresh draws" => 96,
