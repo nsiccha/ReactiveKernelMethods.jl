@@ -123,8 +123,9 @@ end
 
 function _svi_upload_sites(py, sites)
     put(x) = _svi_put(py, x)
-    pytuple(map(put, (reduce(vcat, sites.precision), reduce(vcat, sites.pull),
-        collect(sites.seen), sites.precision_sum, sites.pull_sum)))
+    own(x) = _svi_put_own(py, x)
+    pytuple((put(reduce(vcat, sites.precision)), put(reduce(vcat, sites.pull)),
+        put(collect(sites.seen)), own(sites.precision_sum), own(sites.pull_sum)))
 end
 
 function _svi_download_sites!(py, sites, state)

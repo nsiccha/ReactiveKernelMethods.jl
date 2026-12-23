@@ -193,20 +193,29 @@ function _svi_moments(q, a, whiten)
     vcat(a.m, zeros(r)), vcat(a.v, zeros(r))
 end
 
-# The device state never shares memory with the host's arrays. A GPU copies
-# on transfer; CPU JAX may keep the buffer it is given, and the host writes
-# into its own arrays when it synchronizes a block.
-_svi_put(py, x) = py.jax.device_put(py.np.array(x))
+# The device state never shares memory with an array that the host keeps. A
+# GPU copies on transfer; CPU JAX may keep the buffer it is given, and the
+# host writes into its own arrays when it synchronizes a block.
+#
+# `_svi_put_own` uploads a copy. It is for an array of the host's state and
+# for one that may be it: the globals, the Adam moments, the per-unit entropy
+# and counters. They are the small arrays. `_svi_put` uploads an array that
+# was made for this upload and that nothing else holds (a `stack` over the
+# units, a comprehension), as it is. Those are the large ones, the factors of
+# every unit among them, and a second copy of them on the host bought nothing.
+_svi_put(py, x) = py.jax.device_put(py.np.asarray(x))
+_svi_put_own(py, x) = py.jax.device_put(py.np.array(x))
 
 function _svi_upload(py, run, whiten)
     q, a = run.q, run.adam
     moment, variance = _svi_moments(q, a, whiten)
     put(x) = _svi_put(py, x)
+    own(x) = _svi_put_own(py, x)
     structured = _svi_structured(q)
     factors = structured ? (stack(x.factor.ρ for x in q.Λ), stack(x.factor.Β for x in q.Λ)) :
         (stack(q.U), stack(q.Λ))
-    state = map(put, (q.μ, q.ρ, q.Β, moment, variance, a.t, a.clipped, stack(q.M), factors...,
-        run.unit_entropy, run.entropy_sum))
+    state = (map(own, (q.μ, q.ρ, q.Β, moment, variance, a.t, a.clipped))..., put(stack(q.M)), map(put, factors)...,
+        own(run.unit_entropy), own(run.entropy_sum))
     unit_opt = structured ? map(put, (stack(o.m for o in q.unit_opt), stack(o.v for o in q.unit_opt),
         [o.t for o in q.unit_opt], [o.clipped for o in q.unit_opt])) : ()
     center = if hasproperty(q, :centering)
@@ -220,7 +229,7 @@ function _svi_upload(py, run, whiten)
         h = q.coupling
         scaled = hasproperty(h, :noise)
         noise = scaled ? stack(h.noise) : zeros(size(first(h.V),1), length(h.V))
-        map(put, (stack(h.V), noise, scaled ? h.updates : zeros(Int,length(h.V))))
+        (put(stack(h.V)), put(noise), scaled ? own(h.updates) : put(zeros(Int,length(h.V))))
     else
         ()
     end
@@ -230,7 +239,7 @@ function _svi_upload(py, run, whiten)
         a = run.average
         factors = structured ? (put(stack(x.factor.ρ for x in a.Λ)), put(stack(x.factor.Β for x in a.Λ))) :
             (put(stack(a.Λ)),)
-        (pytuple(map(put, (a.μ,a.ρ,a.Β))), put(stack(a.M)), pytuple(factors), put(run.averaged_through),
+        (pytuple(map(own, (a.μ,a.ρ,a.Β))), put(stack(a.M)), pytuple(factors), own(run.averaged_through),
             _svi_coupled(q) ? put(stack(a.coupling.V)) : put(Float64[]))
     end
     pytuple(map(pytuple, (state, center, coupled, averages, unit_opt)))
@@ -445,7 +454,7 @@ function _svi_advance(advance, block, py, problem, run, c)
                 current = if device === nothing
                     states = [_svi_upload(py, _svi_bucket_run(run, b.ids), whiten) for b in buckets]
                     sites = isnothing(run.sites) ? () : (_svi_upload_sites(py, run.sites),)
-                    pytuple((pytuple(states), _svi_put(py, run.entropy_sum), sites...))
+                    pytuple((pytuple(states), _svi_put_own(py, run.entropy_sum), sites...))
                 else
                     device
                 end
