@@ -870,7 +870,7 @@ own code from a diagonal start and without reflections.
 """
 function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::NamedTuple,
         to_model::Union{Nothing,PureKernel}=nothing, centering::Union{Nothing,NamedTuple}=nothing,
-        randomness=warmuphmc_randomness(), pieces=nothing, layers=(), observers=(),
+        randomness=warmuphmc_randomness(), pieces=nothing, layers=(), observers=(), inputs=(),
         step_size_rule=dual_averaging, retired...)
     (; to_model, from_model, geometry, score, level) = _warmuphmc_frame(prototype, to_model, centering, retired)
     T = eltype(prototype.position)
@@ -951,16 +951,20 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
     groups = (; point=_POINT, left=_SEARCH_START, ring=(; position=:halo_positions, gradient=:halo_gradients))
     # The chain listens at the two points of NUTS (`observe_initial!`, `observe_leaf!`),
     # before any extension does. An input that an extension adds is a field of
-    # the prototype.
-    specs = _nuts_method_pieces(:dynamichmc, :diagonal, (_whmc_chain,); pieces, layers, observers)
+    # the prototype, which `inputs` names. Every other field of the prototype is
+    # the chain's state, of which a header names only what the chain offers: what
+    # it offers its step-size rule.
+    specs = _nuts_method_pieces(:dynamichmc, :diagonal, (_whmc_chain,); pieces, layers, observers,
+        offered=_STEP_SIZE_RULE.offered)
+    kept = _kept_inputs(prototype, inputs, specs, groups)
     constants = (; _nuts_constants(:dynamichmc, :diagonal; record, observe=true)...,
         mapped, online_halo, adapt_centering, score_pairs, adapt_chains)
     phases = (; z=euclidean_phasepoint)
     # A centring update moves the halo between rounds (`transport!`), for the
     # chains whose `transport_pending` is set.
     round, between = adapt_centering ?
-        kernel_method(ctx, specs, (:round!, :transport!); bindings, groups, constants, phases) :
-        (kernel_method(ctx, specs, :round!; bindings, groups, constants, phases), nothing)
+        kernel_method(ctx, specs, (:round!, :transport!); bindings, groups, constants, phases, kept) :
+        (kernel_method(ctx, specs, :round!; bindings, groups, constants, phases, kept), nothing)
     QuorumMethod(round, _centering_admission(T); summary=:summary, verdict=:verdict,
         phases=WARMUPHMC_PHASES, statuses=CENTERING_STATUSES, prototypes=method_prototypes(ctx),
         between, between_when=isnothing(between) ? nothing : :transport_pending)

@@ -208,7 +208,7 @@ Stan windows and continues step-size adaptation until the fit can freeze
 its mean inverse mass and minimum averaged step. All chains contribute.
 """
 function fixed_dense_method(; value_and_gradient, prototype, randomness=warmuphmc_randomness(),
-        pieces=nothing, layers=(), observers=())
+        pieces=nothing, layers=(), observers=(), inputs=())
     T, d = eltype(prototype.position), length(prototype.position)
     k = _nuts_kernels(T, :dense, :blackjax)
     V, M = Vector{T}, Matrix{T}
@@ -227,11 +227,13 @@ function fixed_dense_method(; value_and_gradient, prototype, randomness=warmuphm
         noise=zeros(T,d), momentum0=zeros(T,d), _whmc_key_hints(prototype.key)..., summary=zeros(T,6),
         forward=false, signed_step=z)
     ctx = MethodSource(; inputs=prototype, hints)
-    # An input that an extension adds is a field of the prototype.
+    # An input that an extension adds is a field of the prototype, which `inputs`
+    # names. Every other field of the prototype is the chain's state.
     texts = _nuts_method_pieces(:blackjax, :dense, (_dense_chain,); pieces, layers, observers)
+    groups = (; point=_POINT)
     round = kernel_method(ctx, texts, :round!;
-        bindings, groups=(; point=_POINT), constants=(; record=false, observe=_listens(texts)),
-        phases=(; z=euclidean_phasepoint))
+        bindings, groups, constants=(; record=false, observe=_listens(texts)),
+        phases=(; z=euclidean_phasepoint), kept=_kept_inputs(prototype, inputs, texts, groups))
     share = rk(_freeze_dense, (:steps, :masses, :phases, :cleared, :stopped, :changed, :positions, :densities, :gradients);
         averages=V, metrics=Array{T,3}, draws=Vector{Int}, positions=M, densities=V, gradients=M)
     sync = Transition((:step_size, :inverse_mass, :phase, :ready, :in_transition, :metric_changed,

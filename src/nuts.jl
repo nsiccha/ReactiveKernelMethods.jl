@@ -471,7 +471,7 @@ nuts_family(::BlackJAXRule) = :blackjax
 # metric, or the `pieces` it was given; the builder's own states behind them;
 # and then the extensions given by keyword. `layers` are states that replace a
 # routine of `_NUTS_OPEN`, and `observers` are states that listen at `_NUTS_POINTS`.
-function _nuts_method_pieces(rule, metric, more::Tuple=(); pieces=nothing, layers=(), observers=())
+function _nuts_method_pieces(rule, metric, more::Tuple=(); pieces=nothing, layers=(), observers=(), offered=())
     pieces = isnothing(pieces) ? nuts_pieces(rule, metric) : pieces
     # The kernels and what is fixed follow the rule's family, and the texts
     # follow the pieces: the two have to be of one family.
@@ -484,7 +484,9 @@ function _nuts_method_pieces(rule, metric, more::Tuple=(); pieces=nothing, layer
         "`$(repr(rule))`. A method takes its kernels and what it holds fixed from its rule and its texts from the " *
         "pieces, so the two are of one rule: build the pieces with `nuts_pieces` on that rule, or on a rule type " *
         "whose `nuts_family` it is"))
-    isempty(more) || (pieces = _pieces(pieces; states=(pieces.states..., more...)))
+    # The builder's own states come with what their author offers for reading.
+    isempty(more) || (pieces = _pieces(pieces; states=(pieces.states..., more...),
+        offered=(pieces.offered..., (n for n in offered if n ∉ pieces.offered)...)))
     _with_extensions(pieces; layers, observers)
 end
 

@@ -526,7 +526,24 @@ end
 end
 @kernel grabs_ring(ring) = begin
     observe_leaf!() = begin
-        last = ring.momentum
+        last = ring.position
+    end
+end
+# A field of the chain's state by its name.
+@kernel reads_phase(phase) = begin
+    observe_leaf!() = begin
+        last = phase
+    end
+end
+# What the warm-up offers, and an input of its own.
+@kernel paced_count(epoch_transitions, restarts, limit) = begin
+    observe_initial!() = begin
+        large = 0
+    end
+    observe_leaf!(; energy_error) = begin
+        if (abs(energy_error) > limit) & (epoch_transitions + restarts >= 0)
+            large += 1
+        end
     end
 end
 # In the routine it replaces, a layer writes a field of the method through the
@@ -813,8 +830,10 @@ end
     for (name, build) in pairs(builders)
         @testset "$name" begin
             text = refused(() -> build(observers=(grabs,)))
-            @test occursin("the observer `grabs` takes `point` in its header, which is no input of this method: " *
-                "it stands for values that the method computes", text)
+            # The two builders that take a prototype keep the point's position in it.
+            @test occursin("the observer `grabs` takes `point` in its header, which " * (name in (:fixed, :warmup) ?
+                "stands for state that this method keeps between its calls, `position` among it" :
+                "is no input of this method: it stands for values that the method computes"), text)
             text = refused(() -> build(observers=(reads_self,)))
             @test occursin("the observer `reads_self` names `n_states`, which it does not take", text)
             text = refused(() -> build(observers=(holds_reader,)))
@@ -824,11 +843,32 @@ end
     text = refused(() -> builders.warmup(observers=(grabs_left,)))
     @test occursin("the observer `grabs_left` takes `left` in its header, which is no input of this method: " *
         "it stands for values that the method computes", text)
-    # The warm-up's halo is another matter: the prototype carries its rows, so
-    # `ring` stands for inputs alone, as a low-rank `inverse_mass` does, and a
-    # header may name it. It holds positions and gradients, and no momentum.
+
+    # The warm-up and the fixed-metric chain keep their state among their
+    # inputs, as the fields of a prototype. A header names none of it: not the
+    # halo, whose rows the prototype has, and not a field by its name.
     text = refused(() -> builders.warmup(observers=(grabs_ring,)))
-    @test occursin("no reactive field momentum declared by the state kernel; available fields: (:position, :gradient)", text)
+    @test occursin("the observer `grabs_ring` takes `ring` in its header, which stands for state that this method " *
+        "keeps between its calls, `halo_gradients` among it", text)
+    for name in (:warmup, :fixed)
+        text = refused(() -> builders[name](observers=(reads_phase,)))
+        @test occursin("the observer `reads_phase` takes `phase` in its header, which is state that this method keeps " *
+            "between its calls. Nobody promised the names of that state", text)
+    end
+    @test occursin("which are (:num_doublings, :epoch_transitions, :restarts)", refused(() -> builders.warmup(observers=(reads_phase,))))
+    # What the warm-up offers its step-size rule it offers an extension, and an
+    # input of the extension's own is a field that the caller adds to the
+    # prototype and names to the builder.
+    limited = merge(prototype, (; limit=0.5))
+    paced = warmuphmc_method(; value_and_gradient=unit, prototype=limited, observers=(paced_count,), inputs=(:limit,))
+    @test occursin("large", method_text(paced.method)) && occursin("epoch_transitions", method_text(paced.method))
+    @test occursin("`inputs` names `limit`, which is no field of the prototype",
+        refused(() -> builders.warmup(observers=(paced_count,), inputs=(:limit,))))
+    # The caller cannot call the chain's state an input of an extension.
+    @test occursin("`inputs` names `phase`, which belongs to `_whmc_chain` of this method",
+        refused(() -> builders.warmup(observers=(reads_phase,), inputs=(:phase,))))
+    @test occursin("`inputs` names `halo_positions`, which belongs to `ring` of this method",
+        refused(() -> builders.warmup(observers=(reads_phase,), inputs=(:halo_positions,))))
 
     # The texts and the rule are of one family: the kernels follow the rule.
     text = refused(() -> builders.segment(rule=:blackjax, pieces=R.nuts_pieces(R.DynamicHMCRule(), :diagonal)))

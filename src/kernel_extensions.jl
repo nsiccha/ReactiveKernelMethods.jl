@@ -55,6 +55,12 @@
 #     pieces), as `num_doublings` of NUTS;
 #   - an input of the extension's own, of which the builder takes an example.
 #
+# A method that is called again and again keeps its state among its inputs:
+# the warm-up and the fixed-metric chain take theirs as a prototype. Nobody
+# promised the names of that state, so a header names none of it but what the
+# method offers. An input of the extension's own is there a field that the
+# builder's caller adds to the prototype and names to the builder (`_check_kept`).
+#
 # The header is therefore the list of what an extension depends on besides the
 # points and routines it is written for. Every other value that the method
 # computes reaches it only as an argument.
@@ -88,8 +94,8 @@ end
 _KernelPieces(states::Tuple; points=(), open=(), offered=()) =
     _KernelPieces(states, Tuple(points), Tuple(open), Tuple(offered), ())
 # The same pieces with other states or other extensions.
-_pieces(p::_KernelPieces; states=p.states, extensions=p.extensions) =
-    _KernelPieces(states, p.points, p.open, p.offered, extensions)
+_pieces(p::_KernelPieces; states=p.states, extensions=p.extensions, offered=p.offered) =
+    _KernelPieces(states, p.points, p.open, Tuple(offered), extensions)
 
 _extension_names(state::_KernelState) = _julia_names(fieldnames(typeof(getfield(state, :methods))))
 _replaced(state::_KernelState) = Symbol[first(pair) for pair in state.replaces]
@@ -537,6 +543,60 @@ function _check_header(s, reader::_KernelReader)
             "value that the method computes reaches an extension as an argument: at a point, or of the routine it replaces"))
     end
 end
+# The inputs in which a method that takes a prototype keeps its state: every
+# field of the prototype but the ones that the builder's caller added for an
+# extension and named to the builder. Such a name is a field of the prototype,
+# so that every chain's state carries its value, and is no name of the method's:
+# no field or header input of one of its states, and nothing a group stands for.
+function _kept_inputs(prototype::NamedTuple, inputs, pieces::_KernelPieces, @nospecialize(groups::NamedTuple))
+    inputs isa Tuple{Vararg{Symbol}} || throw(ArgumentError(
+        "`inputs` names the fields that the caller added to the prototype for an extension, as in `inputs=(:limit,)` " *
+        "beside `prototype=merge(prototype, (; limit=0.5))`; it is a `$(typeof(inputs))`"))
+    theirs = Dict{Symbol,Symbol}()
+    for state in pieces.states
+        state isa _KernelState && _note_names!(theirs, state)
+    end
+    for name in fieldnames(typeof(groups))
+        slots = Symbol[]
+        _kernel_write!(slots, getfield(groups, name))
+        foreach(slot -> get!(theirs, slot, name), slots)
+        theirs[name] = name
+    end
+    for name in inputs
+        haskey(prototype, name) || throw(ArgumentError(
+            "`inputs` names `$name`, which is no field of the prototype. An input of an extension is carried by " *
+            "every chain's state: add it to the prototype, as in `merge(prototype, (; $name=...))`"))
+        haskey(theirs, name) && throw(ArgumentError(
+            "`inputs` names `$name`, which belongs to `$(theirs[name])` of this method: it is no input of an " *
+            "extension's own. A header names of the method's state what the method offers for reading, which is $(pieces.offered)"))
+    end
+    Tuple(n for n in keys(prototype) if n ∉ inputs)
+end
+
+# What a header may not name on a method that keeps its state among its inputs.
+function _check_kept(pieces::_KernelPieces, kept, @nospecialize(groups::NamedTuple))
+    isempty(kept) && return
+    for state in pieces.extensions, name in _julia_names(state.inputs)
+        name in pieces.offered && continue
+        what = if name in kept
+            "which is state that this method keeps between its calls"
+        elseif isdefined(groups, name)
+            slots = Symbol[]
+            _kernel_write!(slots, getfield(groups, name))
+            sort!(filter!(in(kept), slots))
+            isempty(slots) && continue
+            "which stands for state that this method keeps between its calls, `$(first(slots))` among it"
+        else
+            continue
+        end
+        throw(ArgumentError(
+            "the $(_extension_kind(state)) `$(state.name)` takes `$name` in its header, $what. Nobody promised the " *
+            "names of that state. A header on this method names a field that the method offers for reading, which " *
+            "are $(pieces.offered), or an input of the extension's own: a field that the caller adds to the " *
+            "prototype and names to the builder, as in `inputs=(:limit,)`"))
+    end
+end
+
 # The quantities that a group of the method stands for and that are no input of it.
 function _computed_slots(s, name::Symbol)
     slots = Symbol[]
@@ -683,7 +743,8 @@ end
 """Build a method from pieces: as from the states alone, with every layer in
 front of the routine it replaces and every listener at its point."""
 function kernel_method(ctx, pieces::_KernelPieces, entries::Tuple;
-        bindings=(;), constants=(;), groups=(;), phases=(;))
+        bindings=(;), constants=(;), groups=(;), phases=(;), kept=())
+    _check_kept(pieces, kept, groups)
     # What a builder bound in place of a part of the method learns what belongs to the method.
     _note_bound!(bindings, pieces.states)
     bodies, _ = _kernel_bodies(ctx, pieces.states, entries, bindings, constants, groups; phases, pieces)
