@@ -229,12 +229,14 @@ end
 
 # With a momentum, a chain on the flat target keeps the energy of its start, so every state is
 # accepted with probability 1. The mean of 1,023 such probabilities, summed as logarithms,
-# rounds to 1.0000000000000004. DynamicHMC limits the rate to 1. BlackJAX returns it.
+# can round to more than 1 (to 1.0000000000000004 where this was written). DynamicHMC limits
+# the rate to 1. BlackJAX returns the quotient, so its side of 1 is not tested.
 @testset "the acceptance rate is at most 1 as DynamicHMC and Stan stop" begin
     for rule in (:dynamichmc, :stan, :blackjax)
         out = one_transition(flat, rule, [1.0, -2.0], 10)
         @test (out.n_states, out.depth) == (2^10 - 1, 10)
-        @test out.acceptance_rate == (rule === :blackjax ? 1.0000000000000004 : 1)
+        @test out.acceptance_rate ≈ 1
+        rule === :blackjax || @test out.acceptance_rate <= 1
     end
 end
 
