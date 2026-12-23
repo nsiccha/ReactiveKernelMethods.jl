@@ -436,6 +436,16 @@ const _NUTS_OPEN = (:turns,)
 # doublings done, 0 while the first tree is built. A tree of `num_doublings`
 # doublings has `2^num_doublings` states.
 const _NUTS_OFFERED = (:num_doublings,)
+# What a chain that runs this transition offers besides. On the single
+# transition these two are inputs, which a header names anyway; a chain keeps
+# them in its state, and offers them so that an observer written for the
+# transition runs on the chain. At both points the value is the one that the
+# transition under way uses: the warm-up assigns `step_size` in its first search,
+# before any transition, and after a transition's last leaf; the fixed-metric
+# chain after a transition's last leaf, and between rounds when it freezes the
+# metric, where it ends every transition that is under way. Neither assigns
+# `max_depth`. `inverse_mass` is not offered: its form differs by metric.
+const _NUTS_CHAIN_OFFERED = (:step_size, :max_depth)
 
 # Which texts make up a NUTS method (kernel_extensions.jl). Beside the Symbols,
 # a rule can be a value of a type that describes it, and an ordinary Julia

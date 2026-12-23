@@ -535,6 +535,12 @@ end
         last = phase
     end
 end
+# Written for the single transition: its step size and its depth limit.
+@kernel step_watch(step_size, max_depth) = begin
+    observe_leaf!() = begin
+        reach = step_size * max_depth
+    end
+end
 # What the leaf step keeps between its calls.
 @kernel reads_flag(in_transition) = begin
     observe_leaf!() = begin
@@ -861,7 +867,14 @@ end
         @test occursin("the observer `reads_phase` takes `phase` in its header, which is state that this method keeps " *
             "between its calls. Nobody promised the names of that state", text)
     end
-    @test occursin("which is (:num_doublings, :epoch_transitions, :restarts)", refused(() -> builders.warmup(observers=(reads_phase,))))
+    @test occursin("which is (:num_doublings, :step_size, :max_depth, :epoch_transitions, :restarts)",
+        refused(() -> builders.warmup(observers=(reads_phase,))))
+    # An observer written for the single transition, where the step size and
+    # the depth limit are inputs, runs on the two chains that run that
+    # transition: they offer the two.
+    stepped = (reactive_nuts_method(; value_and_gradient=target, observers=(step_watch,)),
+        builders.warmup(observers=(step_watch,)).method, builders.fixed(observers=(step_watch,)).method)
+    @test all(method -> occursin("reach", method_text(method)), stepped)
     # The leaf step is told whether a transition is under way, and keeps that.
     @test occursin("the observer `reads_flag` takes `in_transition` in its header, which is state that this method keeps " *
         "between its calls", refused(() -> builders.leaf(observers=(reads_flag,))))
@@ -873,6 +886,12 @@ end
     @test occursin("large", method_text(paced.method)) && occursin("epoch_transitions", method_text(paced.method))
     @test occursin("`inputs` names `limit`, which is no field of the prototype",
         refused(() -> builders.warmup(observers=(paced_count,), inputs=(:limit,))))
+    # A chain's state takes every input from the prototype. One that lacks the
+    # extension's input would start it at zero, and is refused by name.
+    start = (; key=UInt64(5), position=[0.25, -0.5], inverse_mass=ones(2))
+    @test occursin("the prototype has no `limit`, which is an input of this method",
+        refused(() -> warmuphmc_state(paced, prototype; start...)))
+    @test read!(warmuphmc_state(paced, limited; start...), :limit) == 0.5
     # The caller cannot call the chain's state an input of an extension.
     @test occursin("`inputs` names `phase`, which belongs to `_whmc_chain` of this method",
         refused(() -> builders.warmup(observers=(reads_phase,), inputs=(:phase,))))

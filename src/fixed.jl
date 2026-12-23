@@ -229,7 +229,8 @@ function fixed_dense_method(; value_and_gradient, prototype, randomness=warmuphm
     ctx = MethodSource(; inputs=prototype, hints)
     # An input that an extension adds is a field of the prototype, which `inputs`
     # names. Every other field of the prototype is the chain's state.
-    texts = _nuts_method_pieces(:blackjax, :dense, (_dense_chain,); pieces, layers, observers)
+    texts = _nuts_method_pieces(:blackjax, :dense, (_dense_chain,); pieces, layers, observers,
+        offered=_NUTS_CHAIN_OFFERED)
     groups = (; point=_POINT)
     round = kernel_method(ctx, texts, :round!;
         bindings, groups, constants=(; record=false, observe=_listens(texts)),
@@ -253,6 +254,7 @@ function fixed_dense_state(method, prototype; key, sampling_key, position=protot
         isfinite(step_size) && step_size > 0 && size(inverse_mass) == size(prototype.inverse_mass) &&
         LinearAlgebra.issymmetric(inverse_mass) && LinearAlgebra.isposdef(inverse_mass) ||
         throw(ArgumentError("invalid dense chain start"))
+    _whmc_check_inputs(method, prototype)
     values = merge(_whmc_workspace(method), prototype, (; chain_key=key, sampling_key,
         position, step_size, inverse_mass))
     graph = method.method.graph

@@ -952,10 +952,11 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
     # The chain listens at the two points of NUTS (`observe_initial!`, `observe_leaf!`),
     # before any extension does. An input that an extension adds is a field of
     # the prototype, which `inputs` names. Every other field of the prototype is
-    # the chain's state, of which a header names only what the chain offers: what
-    # it offers its step-size rule.
+    # the chain's state, of which a header names only what the chain offers: the
+    # step size and the depth limit of the transition under way, and what the
+    # chain offers its step-size rule.
     specs = _nuts_method_pieces(:dynamichmc, :diagonal, (_whmc_chain,); pieces, layers, observers,
-        offered=_STEP_SIZE_RULE.offered)
+        offered=(_NUTS_CHAIN_OFFERED..., _STEP_SIZE_RULE.offered...))
     kept = _kept_inputs(prototype, inputs, specs, groups)
     constants = (; _nuts_constants(:dynamichmc, :diagonal; record, observe=true)...,
         mapped, online_halo, adapt_centering, score_pairs, adapt_chains)
@@ -987,6 +988,7 @@ function warmuphmc_state(method::QuorumMethod, prototype::NamedTuple; key, posit
         position, inverse_mass, control)
     graph = method.method.graph
     # Local workspace starts at zero; every local is written before it is read.
+    _whmc_check_inputs(method, prototype)
     values = merge(_whmc_workspace(method), prototype, inputs, (; chain_key=key))
     sources = (q.name for q in graph.quantities if q.kernel === nothing)
     MethodState(graph; (n => deepcopy(values[n]) for n in sources)...)
@@ -995,6 +997,23 @@ end
 # The method's layout exemplars, zeroed: they may hold uninitialized memory, and
 # an export must not depend on it.
 _whmc_workspace(method::QuorumMethod) = map(_whmc_zero, method.prototypes)
+
+# A chain's values are the prototype's, over that zeroed workspace. An input of
+# the method that the prototype lacks would therefore start at zero without a
+# word. The inputs are the fields of the prototype that the method was built
+# with, one that the caller added for an extension among them; the graph keeps
+# a layout for every other value.
+function _whmc_check_inputs(method::QuorumMethod, prototype::NamedTuple)
+    graph = method.method.graph
+    isnothing(graph.layouts) && return
+    lacking = Symbol[q.name for q in graph.quantities
+        if q.kernel === nothing && !haskey(graph.layouts, q.name) && !haskey(prototype, q.name)]
+    isempty(lacking) || throw(ArgumentError(
+        "the prototype has no `$(first(lacking))`, which is an input of this method. A chain's state takes every " *
+        "input from the prototype, and what the prototype lacks would start at zero: give the prototype that the " *
+        "method was built with. An input that an extension added is a field of it, as in " *
+        "`merge(prototype, (; $(first(lacking))=...))`"))
+end
 _whmc_zero(x::Union{Number,AbstractArray{<:Number}}) = zero(x)
 _whmc_zero(x) = x
 
@@ -1022,7 +1041,7 @@ array, `values` in row-major order otherwise). Python's
 prototype stays the one source of the warm-up's settings.
 """
 warmuphmc_state_spec(method::QuorumMethod, prototype::NamedTuple) =
-    let workspace = _whmc_workspace(method)
+    let workspace = (_whmc_check_inputs(method, prototype); _whmc_workspace(method))
         [merge((; name=String(n)), _whmc_spec_value(n in keys(prototype) ? prototype[n] : workspace[n]))
          for n in warmuphmc_carried(method)]
     end
