@@ -6,20 +6,12 @@
 # (`prepare_nonallocating`).
 #
 #   julia --project=<env> benchmark/single_route/native.jl <output directory> [dimensions...]
-#
-# With ENV["RK_PROCEDURES"] set to the `src/procedures.jl` of a ReactiveKernels
-# that has the structured method form, the same program also runs through a
-# draft converter to that form and its ordinary Julia (`form.jl`).
 include(joinpath(@__DIR__, "cases.jl"))
 using Statistics
-
-const PROCEDURES = get(ENV, "RK_PROCEDURES", "")
-isempty(PROCEDURES) || include(joinpath(@__DIR__, "form.jl"))
 
 const SEEDS = 1:20
 const EMITTER, DEFAULT, REUSED = "RKM emitter (`prepare_julia`)", "kernel, default form (`prepare`)",
     "kernel, reused buffers (`prepare_nonallocating`)"
-const FORM = "structured form, ordinary Julia (draft converter)"
 
 function attempt(f, label)
     try
@@ -77,7 +69,7 @@ end
 
 # Every native form of one case. The kernel and its default form do not depend
 # on the dimension, so `shared` carries them from one dimension to the next.
-function routes_of(case, label, shared; out=nothing)
+function routes_of(case, label, shared)
     routes = Pair{String,Any}[]
     add!(name, route) = route === nothing || push!(routes, name => route)
     add!(EMITTER, attempt(() -> rkm_route(case), "$label $EMITTER"))
@@ -86,16 +78,15 @@ function routes_of(case, label, shared; out=nothing)
         add!(DEFAULT, get!(() -> attempt(() -> single_route(spec, case.entry(0)), "$label $DEFAULT"), shared, :default))
         add!(REUSED, attempt(() -> single_route(spec, case.entry(0); nonallocating=true), "$label $REUSED"))
     end
-    isempty(PROCEDURES) || add!(FORM, attempt(() -> form_route(case; out), "$label $FORM"))
     routes
 end
 
 # A form's function may have been evaluated just now, so everything that calls
 # a route runs in a later world.
-function compare!(rows, build, d, shared; count=false, out=nothing)
+function compare!(rows, build, d, shared; count=false)
     case = first(build(d))
     label = "$(case.name) d=$d"
-    routes = routes_of(case, label, shared; out)
+    routes = routes_of(case, label, shared)
     Base.invokelatest(measure!, rows, build, d, case, label, routes; count)
 end
 
@@ -147,16 +138,6 @@ end
 
 calls(c) = c === nothing ? "" : "$(c.value) / $(c.gradient)"
 
-# The commit the structured form was read from: of the checkout that holds it,
-# or ENV["RK_PROCEDURES_COMMIT"] for a copy outside one.
-form_commit() = get(ENV, "RK_PROCEDURES_COMMIT") do
-    try
-        readchomp(`git -C $(dirname(PROCEDURES)) log -1 --format=%h\ %s`)
-    catch
-        "an unversioned copy"
-    end
-end
-
 function table(rows)
     io = IOBuffer()
     println(io, "| case | d | form | bits vs. interpreter, $(length(SEEDS)) inputs | value / gradient evaluations ",
@@ -176,12 +157,10 @@ function main(out, dimensions; cases=(hmc_case, nuts_case))
     for build in cases
         shared = Dict{Symbol,Any}()
         for (i, d) in enumerate(dimensions)
-            compare!(rows, build, d, shared; count=i == 1, out=i == 1 ? out : nothing)
+            compare!(rows, build, d, shared; count=i == 1)
         end
     end
     text = table(rows)
-    # The structured form is not in a pinned ReactiveKernels yet: name the commit it was read from.
-    isempty(PROCEDURES) || (text *= "\nStructured form read from `" * form_commit() * "`.\n")
     write(joinpath(out, "native.md"), text)
     print(text)
     rows

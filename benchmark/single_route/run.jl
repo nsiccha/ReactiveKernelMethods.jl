@@ -3,8 +3,7 @@
 # The native comparison of each case (`native.jl`), the instructions and call
 # sites of each scheduled program, whether a form prepared at one size accepts
 # another, then the emitted sources (`emit.jl`). A part that throws is printed
-# and the others still run. ENV["RK_PROCEDURES"] adds the structured form, as
-# `native.jl` describes. ENV["SINGLE_ROUTE_CASES"] (comma-separated, default
+# and the others still run. ENV["SINGLE_ROUTE_CASES"] (comma-separated, default
 # all of `hmc,nuts,metropolis,riemannian,replica`) and ENV["SINGLE_ROUTE_PARTS"]
 # (default `native,statistics,sizes,emit`) select what runs.
 const OUT = abspath(ARGS[1])
