@@ -327,6 +327,77 @@ function _layout_entry(@nospecialize(f::Expr), arrays::Vector{Any}, env, author)
     value isa Number ? value : _unknown_layout
 end
 
+# One element of what a generator runs over: an index of `eachindex(x)` or of
+# `axes(x, d)`, a number of `a:b`, or an entry of an array of numbers.
+function _layout_range_entry(@nospecialize(range), env::Dict{Symbol,Any}, author::Module)
+    over = _unknown_layout
+    if Meta.isexpr(range, :call) && range.args[1] isa Symbol && !haskey(env, range.args[1]) &&
+            isdefined(author, range.args[1]) && isdefined(Base, range.args[1]) &&
+            getglobal(author, range.args[1]) === getglobal(Base, range.args[1])
+        f, operands = range.args[1], range.args[2:end]
+        values = Any[_layout_expr(a, env, author) for a in operands]
+        if f === :eachindex && length(values) == 1 && only(values) isa AbstractArray
+            over = eachindex(only(values))
+        elseif f === :axes && length(values) == 2 && first(values) isa AbstractArray && last(operands) isa Integer
+            over = axes(first(values), last(operands))
+        elseif f === :(:) && length(values) in (2, 3) && all(v -> v isa Real, values)
+            R = Base.promote_op(:, map(typeof, values)...)
+            return isconcretetype(R) && R <: AbstractRange && isbitstype(eltype(R)) ? zero(eltype(R)) : _unknown_layout
+        end
+    end
+    over === _unknown_layout && (over = _layout_expr(range, env, author))
+    over isa AbstractArray && eltype(over) <: Number && isbitstype(eltype(over)) ? zero(eltype(over)) : _unknown_layout
+end
+
+# What a sum starts from. `zero(eltype(x))` and `one(eltype(x))` are numbers of
+# the type of the entries of `x`; the value of a call does not tell that, since
+# `eltype(x)` is no number.
+function _layout_start(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
+    value = _layout_expr(x, env, author)
+    value === _unknown_layout && Meta.isexpr(x, :call, 2) && x.args[1] in (:zero, :one) || return value
+    inner = x.args[2]
+    Meta.isexpr(inner, :call, 2) && inner.args[1] === :eltype || return value
+    all(f -> !haskey(env, f) && isdefined(author, f) && getglobal(author, f) === getglobal(Base, f), (x.args[1], :eltype)) || return value
+    of = _layout_expr(inner.args[2], env, author)
+    of === _unknown_layout && return value
+    T = _layout_eltype(of)
+    T <: Number && isbitstype(T) ? zero(T) : value
+end
+
+# `sum(term for k in range; init=v)`: a number of the type that Julia's sum has
+# for the term at one element of every range, started from `v` where it is given.
+function _layout_generator_sum(operands::Vector{Any}, env::Dict{Symbol,Any}, author::Module)
+    generator, start = nothing, nothing
+    for a in operands, part in (Meta.isexpr(a, :parameters) ? a.args : Any[a])
+        if Meta.isexpr(part, :generator) && isnothing(generator)
+            generator = part
+        elseif Meta.isexpr(part, :kw, 2) && part.args[1] === :init && isnothing(start)
+            start = Some{Any}(_layout_start(part.args[2], env, author))
+        else
+            return _unknown_layout
+        end
+    end
+    generator isa Expr || return _unknown_layout
+    term, _, variables, ranges = _generator_parts(generator)
+    inner = copy(env)
+    for i in eachindex(variables)
+        variable, entry = variables[i], _layout_range_entry(ranges[i], env, author)
+        variable isa Symbol && entry isa Number || return _unknown_layout
+        inner[variable] = entry
+    end
+    value = _layout_expr(term, inner, author)
+    value isa Number && isbitstype(typeof(value)) || return _unknown_layout
+    from = isnothing(start) ? value : something(start)
+    from isa Number || return _unknown_layout
+    T = Base.promote_op(Base.add_sum, typeof(from), typeof(value))
+    isconcretetype(T) && isbitstype(T) && T <: Number || return _unknown_layout
+    # Over an empty range the sum is `init` itself.
+    isnothing(start) || typeof(from) === T || throw(ArgumentError(
+        "the sum over a generator starts from an `init` of type $(typeof(from)) and has the type $T where its range is not empty; " *
+        "give `init` that type, as in `init=zero($T)`"))
+    zero(T)
+end
+
 function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
     x isa Number && return x
     x isa QuoteNode && return x.value
@@ -405,6 +476,10 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
         f === :map && return all(a -> axes(a) == ax, arrays) ? _array_example(typeof(value), ax, arrays) : _unknown_layout
         T = Base.promote_op(getglobal(Base,f), Array{typeof(value),length(ax)})
         return isconcretetype(T) && T <: Number ? zero(T) : _unknown_layout
+    end
+    if !dotted && f === :sum && any(a -> Meta.isexpr(a, :generator), operands) &&
+            isdefined(scope, f) && getglobal(scope, f) === getglobal(Base, f)
+        return _layout_generator_sum(Any[operands...], env, author)
     end
     if !dotted && f in (:sum,:prod,:maximum,:minimum,:all,:any) && length(operands) == 2
         mapper, collection = operands

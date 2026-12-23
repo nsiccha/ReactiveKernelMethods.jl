@@ -5,7 +5,7 @@ module ResolvedFrontEndTests
 # method form (`resolved_procedure`), which the form's interpreter runs against
 # the stated value, and once as the kernel of that form (`resolved_kernel`)
 # printed as C++ text. The text is not compiled, and only the cases that say so
-# compile the kernel for native Julia (four do). Each case builds and reports
+# compile the kernel for native Julia (five do). Each case builds and reports
 # alone, so a form that the converter or a printer does not take shows under
 # its name.
 #
@@ -320,6 +320,9 @@ end
 # The words with which ReactiveKernels' C++ printer refuses a kernel that calls
 # a prepared kernel it was handed as a value, which is what a filled call makes.
 const NO_CPP_TEXT_YET = "has no C++ translation or captured source yet"
+# And those for a kernel that holds a generator: Julia owns its body, and the
+# kernel of the form carries no source of it for the printer.
+const NO_CPP_BODY_YET = "has no generated body, and no recipe source reached it"
 
 # With `refused`, the C++ text of the case is expected to be refused with those
 # words. The case then fails as soon as the printer gives a text, so the mark
@@ -426,12 +429,8 @@ owned(state, update, inputs, outputs; kwargs...) = compile_state_transition(stat
     on_route("and_or_update", (1.0,)) do
         owned(flow, :every_and_some!, (; a=0.0, go=true, n=2), (:a,))
     end
-    # A `sum` over a generator is not taken in an update yet: the front end reads the generator's own variable
-    # as a quantity of the method, and the build ends with "cannot infer sampler layout for a, k". The case is
-    # marked broken, so it reports as soon as the text builds; then it is held like every other:
-    # `on_route("sum_with_init", (16.0,)) do ... end` with this build.
-    @testset "sum_with_init" begin
-        @test_broken owned(summed, :weigh_columns!, (; total=0.0, A=X, v=[1.0, 2.0]), (:total,)) isa Any
+    on_route("sum_with_init", (16.0,); native=true, refused=NO_CPP_BODY_YET) do
+        owned(summed, :weigh_columns!, (; total=0.0, A=X, v=[1.0, 2.0]), (:total,))
     end
 
     # `part` is an input of the form with the type `Nothing`.

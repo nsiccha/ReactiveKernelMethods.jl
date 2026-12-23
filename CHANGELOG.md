@@ -22,7 +22,8 @@ All of this is for the text of a method of a state or of a free update
 on the reference interpreter and as compiled Julia; the JAX printer and the
 route to one kernel take the forms they held before, and
 `test/resolved_front_end.jl` holds each new one on the route to one kernel,
-with the one exception named under "A function given to a kernel".
+with the two exceptions named under "A function given to a kernel" and "A sum
+over a generator".
 
 - **Read and write at a vector of indices.** `x[rows]`, `A[rows, :]`,
   `A[:, columns]` and `record.field[rows]` with a vector of integers read
@@ -70,6 +71,29 @@ with the one exception named under "A function given to a kernel".
   `[t.value for t in terms]` reads one result over all slices where a cell
   gives one number, and `stack(t.slope for t in terms)` where it gives an
   array. Only the results that are read are computed.
+- **A sum over a generator.** `total = sum(v[k] * k for k in eachindex(v);
+  init=0.5)` adds the terms to `init` and gives `init` over an empty range.
+  The generator can have a condition (`for k in eachindex(v) if k > 1`) and
+  several ranges (`for a in axes(A, 1), k in eachindex(v)`). Its variables are
+  its own: in the term and the condition they are no quantities of the method,
+  also where one has the name of an input. The form runs under JAX too.
+  - The term is evaluated for every element of the range, so it holds no step.
+    A method of the state, a draw or the field of an entry (`rows[k].weight`)
+    there is refused, with the loop to write instead.
+  - Where the sum makes a new value, the build has its type from the term at
+    one element of every range and from `init`. It knows the element of
+    `eachindex(x)`, `axes(x, d)`, `a:b` and an array of numbers, and an `init`
+    written as `zero(eltype(x))`. For another range, and for another reduction
+    over a generator (`maximum(... for ...)`), the new value takes its example
+    from `hints`.
+  - An `init` of another type than the sum's is refused when the method is
+    built: over an empty range the sum would be `init` itself.
+  - A function of `bindings` is not called in the term; the build refuses it
+    with the sentence it has for such a call inside an anonymous function.
+  - At ReactiveKernels 0.2.267 the C++ text of such a method on the route to
+    one kernel is refused ("has no generated body, and no recipe source reached
+    it"). The form on that route, the form's interpreter and the kernel in
+    native Julia are built and give the expected value.
 - **A branch that the build decides.** A condition is decided when the method
   is built where the build knows it: `isnothing(x)`, `x isa T`, a comparison
   of `size(x, d)` or `length(x)`, a `Bool`, an integer or a `Symbol` of

@@ -471,7 +471,8 @@ end
         y += r.value
     end
 end
-# `init` is Julia's keyword of a sum over a generator: what an empty range
+# A sum over a generator. Its variables are names of the generator's own: `k`
+# is no quantity of the method. `init` is Julia's keyword: what an empty range
 # gives, and the value the terms are added to.
 @kernel summed(total, A, v) = begin
     weigh!() = begin
@@ -480,6 +481,34 @@ end
     # Over two ranges, with a zero of the terms' type.
     weigh_columns!() = begin
         total = sum(A[a, k] * v[k] for a in axes(A, 1), k in eachindex(v); init=zero(eltype(v)))
+    end
+    # Only the terms that pass the condition.
+    weigh_later!() = begin
+        total = sum(v[k] * k for k in eachindex(v) if k > 1; init=0.5)
+    end
+    # The variable has the name of an input. In the term it is the variable,
+    # and in the range, which Julia reads first, it would be the input.
+    first_column!() = begin
+        total = sum(A[v, 1] for v in axes(A, 1); init=0.0)
+    end
+    # A value that the sum makes: the build has its type from the term at one
+    # element of the range, and from `init`.
+    halved!() = begin
+        half = sum(v[k] / 2 for k in 1:length(v); init=0.0)
+        total = half + 1
+    end
+    # A value that starts from a zero of the terms' type.
+    centred!() = begin
+        mean = sum(v[k] for k in eachindex(v); init=zero(eltype(v))) / length(v)
+        total = sum(abs(x - mean) for x in v; init=zero(mean))
+    end
+    # Over an empty range this sum would be the integer.
+    from_integer!() = begin
+        total = sum(v[k] for k in eachindex(v); init=0)
+    end
+    # A function of `bindings` is called by the build, which a term is not.
+    through_function!() = begin
+        total = sum(curve(v[k]) for k in eachindex(v); init=0.0)
     end
 end
 @kernel given_to_julia(x, y) = begin
@@ -1675,6 +1704,19 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         "kernel_path_argument" => (owned(S.recorded, :path!, recorded, (:y,)), (2 * exp(0.5),), 0),
         "kernel_slice_argument" => (owned(S.recorded, :slice!, recorded, (:y,)), (4 * exp(0.75),), 0),
         "kernel_called_twice" => (owned(S.recorded, :twice!, recorded, (:y,)), (exp(0.75) + exp(1.5),), 0),
+        # 0.5 + 1 * 1 + 2 * 2, and 0.5 alone over an empty range
+        "sum_with_init" => (owned(S.summed, :weigh!, (; total=0.0, A=X, v=[1.0, 2.0]), (:total,)), (5.5,), 0),
+        "sum_with_init_empty" => (owned(S.summed, :weigh!, (; total=1.0, A=zeros(2, 0), v=zeros(0)), (:total,)), (0.5,), 0),
+        # (1 + 3) * 1 + (2 + 4) * 2, and the zero over an empty range
+        "sum_with_init_two_ranges" => (owned(S.summed, :weigh_columns!, (; total=0.0, A=X, v=[1.0, 2.0]), (:total,)), (16.0,), 0),
+        "sum_with_init_two_ranges_empty" => (owned(S.summed, :weigh_columns!, (; total=1.0, A=zeros(2, 0), v=zeros(0)), (:total,)),
+            (0.0,), 0),
+        # 0.5 + 2 * 2; the first column of X; (1 + 2) / 2 + 1
+        "sum_with_condition" => (owned(S.summed, :weigh_later!, (; total=0.0, A=X, v=[1.0, 2.0]), (:total,)), (4.5,), 0),
+        "sum_variable_named_as_input" => (owned(S.summed, :first_column!, (; total=0.0, A=X, v=[1.0, 2.0]), (:total,)), (4.0,), 0),
+        "sum_makes_value" => (owned(S.summed, :halved!, (; total=0.0, A=X, v=[1.0, 2.0]), (:total,)), (2.5,), 0),
+        # the mean is 1.5, and both entries are 0.5 away from it
+        "sum_from_zero_of_terms" => (owned(S.summed, :centred!, (; total=0.0, A=X, v=[1.0, 2.0]), (:total,)), (1.0,), 0),
         "same_value_twice" => (owned(S.swapped, :ends!, (; a=[1.0, 2.0], b=[3.0, 4.0]), (:total,)), ([4.0, 6.0],), 0),
         "old_values" => (owned(S.dependent, :old_total!, (; a=[1.0, 2.0], c=5.0, d=[3.0, 4.0]), (:a, :c, :total)), ([6.0, 8.0], 4.0, 14.0), 0),
         "written_field" => (owned(S.dependent, :set_total!, (; a=[1.0, 2.0], c=5.0, d=[3.0, 4.0]), (:a, :total)), ([6.0, 8.0], 10.0), 0),
@@ -1728,19 +1770,11 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         @test all(map(isapprox_record, result isa NamedTuple ? values(result) : (result,), expected))
     end
     @test_throws r"start!.*(recursi|calls itself)" compile_state_transition(S.endless, :step!, (; a=1.0); outputs=(:a,))
-    # A `sum` over a generator is not taken in an update yet: the front end reads the generator's own variable
-    # as a quantity of the method, and the build ends with "cannot infer sampler layout for k". The four cases
-    # of `summed` wait for that. Each is marked broken, so it reports as soon as its text builds and gives its
-    # value, and then it belongs in `cases`.
-    @testset "a sum over a generator waits for the front end: $name" for (name, update, given, expected) in (
-            # 0.5 + 1 * 1 + 2 * 2, and 0.5 alone over an empty range
-            ("sum_with_init", :weigh!, (; total=0.0, A=X, v=[1.0, 2.0]), 5.5),
-            ("sum_with_init_empty", :weigh!, (; total=1.0, A=zeros(2, 0), v=zeros(0)), 0.5),
-            # (1 + 3) * 1 + (2 + 4) * 2, and the zero over an empty range
-            ("sum_with_init_two_ranges", :weigh_columns!, (; total=0.0, A=X, v=[1.0, 2.0]), 16.0),
-            ("sum_with_init_two_ranges_empty", :weigh_columns!, (; total=1.0, A=zeros(2, 0), v=zeros(0)), 0.0))
-        @test_broken only(values(run!(owned(S.summed, update, given, (:total,))))) == expected
-    end
+    # Over an empty range a sum is its `init`, so an `init` of another type than the sum's is named at the build.
+    @test_throws "the sum over a generator starts from an `init` of type Int64 and has the type Float64 where its range is not empty; " *
+        "give `init` that type, as in `init=zero(Float64)`" owned(S.summed, :from_integer!, (; total=0.0, A=X, v=[1.0, 2.0]), (:total,))
+    @test_throws "write the bound call to curve as a direct field equation or inside an if statement" compile_state_transition(
+        S.summed, :through_function!, (; total=0.0, A=X, v=[1.0, 2.0]); outputs=(:total,), bindings=(; curve=x -> 2x))
     # One value per index: three values do not go to two entries.
     @test_throws DimensionMismatch run!(owned(S.placed, :place!, (; point=[1.0, 2.0, 3.0, 4.0], entries=[4, 2],
         values=[10.0, 20.0, 30.0], shift=[1.0, 0.5]), (:point,)))
@@ -1910,6 +1944,37 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
                     terms = [projection(X[:, j], w) for j in axes(X, 1)]
                     values = [t.value for t in terms]
                     return values
+                end
+            end)),
+        # The term of a generator is evaluated for every element of its range, so a step has no place in it.
+        "a method of the state in a generator" => ("a method, a draw or the field of an entry inside a generator; write a loop over its range and " *
+            "make each of them a statement there",
+            :(@kernel stepped(total, v) = begin
+                add!(k) = begin
+                    total += v[k]
+                end
+                all!() = begin
+                    total = sum(add!(k) for k in eachindex(v); init=0.0)
+                end
+            end)),
+        "a draw in a generator" => ("a method, a draw or the field of an entry inside a generator",
+            :(@kernel drawn_terms(total, rng, v) = begin
+                all!() = begin
+                    total = sum(randn(rng) * v[k] for k in eachindex(v); init=0.0)
+                end
+            end)),
+        "the field of an entry in a generator of an equation" => ("`(rows[k]).weight` reads the field of an entry inside a function or a generator; " *
+            "read the entries in a loop of a method, as in `entry = rows[i]` there",
+            :(@kernel entries_summed(rows) = begin
+                energy = sum(rows[k].weight for k in 1:2; init=0.0)
+                double!() = begin
+                    rows.weight = 2 .* rows.weight
+                end
+            end)),
+        "a variable of a generator that is no name" => ("write the variable of `for v[1] in ...` in a generator as a name, or as names in a tuple",
+            :(@kernel indexed_variable(total, v) = begin
+                all!() = begin
+                    total = sum(v[1] for v[1] in v; init=0.0)
                 end
             end)),
         "results that nothing reads" => ("the comprehension `terms` without a read of its results; read each result by name, as in `[t.value for t in terms]` " *

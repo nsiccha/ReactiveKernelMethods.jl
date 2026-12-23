@@ -622,13 +622,15 @@ end
 _kr_root(x) = Meta.isexpr(x,(:.,:ref,:kr_at)) ? _kr_root(first(x.args)) : x
 _kernel_nested_entry(what) = throw(ArgumentError(
     "$what stands inside a larger expression; give the entry a name first, as in `entry = rows[i]`"))
+_kernel_inner_entry(what) = throw(ArgumentError(
+    "$what reads the field of an entry inside a function or a generator; read the entries in a loop of a method, as in `entry = rows[i]` there"))
 
 # An equation that reads `rows[i].moment` in a larger expression, or at a
 # computed index, becomes several: the entry and its index get names of their
 # own, as `_entry_field!` gives them in an update. A read under a condition stays,
 # because taking the entry first would read it on every path.
 function _kr_name_entries!(eqs, x; whole=false)
-    x isa Expr && x.head ∉ (:->, :quote, :if, :&&, :||) || return x
+    x isa Expr && x.head ∉ (:->, :generator, :quote, :if, :&&, :||) || return x
     name(value, stem) = (push!(eqs, Expr(:(=), gensym(stem), value)); first(last(eqs).args))
     if _is_entry_field(x)
         bank, i = x.args[1].args
@@ -641,12 +643,14 @@ function _kr_name_entries!(eqs, x; whole=false)
     Expr(x.head, (_kr_name_entries!(eqs, a; whole=whole && x.head in (:tuple, :parameters, :kw, :(=))) for a in x.args)...)
 end
 
-# `own` are the names that belong to the anonymous functions around `x`. With
-# `target`, `x` is the left side of an assignment: the quantities it writes.
+# `own` are the names that belong to the anonymous functions and the generators
+# around `x`. With `target`, `x` is the left side of an assignment: the
+# quantities it writes.
 function _kr_expr(x, env, caller, own=(); target=false)
     x isa Union{Symbol,Expr} && _kr_isfield(x) && _kr_root(x) in own && return x
-    # Such a field has a name by now (`_entry_field!`, `_kr_name_entries!`).
-    _is_entry_field(x) && _kr_root(x) ∉ own && _kernel_nested_entry("`$x`")
+    # Such a field has a name by now (`_entry_field!`, `_kr_name_entries!`),
+    # which it cannot get inside a function or a generator.
+    _is_entry_field(x) && _kr_root(x) ∉ own && (isempty(own) ? _kernel_nested_entry("`$x`") : _kernel_inner_entry("`$x`"))
     _kr_root(x) in own || (x = _kr_bank(x))
     x isa QuoteNode && return x
     x isa Symbol && x in (:Inf,:NaN,:π,:nothing,:missing,Symbol(":")) && return x
@@ -670,6 +674,7 @@ function _kr_expr(x, env, caller, own=(); target=false)
         header, body = x.args
         return Expr(:->,header,_kr_expr(body,env,caller,(own...,_kr_own_names(header)...)))
     end
+    x.head === :generator && return _walk_generator((part,names) -> _kr_expr(part,env,caller,(own...,names...)),x)
     if x.head === :call || (x.head === :. && Meta.isexpr(last(x.args), :tuple))
         f, args... = x.args
         ys = Any[operand(a) for a in args]
@@ -923,7 +928,7 @@ end
 # that expression actually uses a binding. Keep ordinary RK recipes intact.
 function _kr_lift_calls!(eqs, callees, x; top=false)
     x isa Expr || return x
-    x.head in (:if,:&&,:||,:->) && return x
+    x.head in (:if,:&&,:||,:->,:generator) && return x
     if x.head === :call
         f, args... = x.args
         call = Expr(:call,f,(_kr_lift_calls!(eqs,callees,a) for a in args)...)
@@ -943,7 +948,7 @@ end
 # Reject these uses explicitly until they have corresponding instructions.
 function _kr_unsupported_bindings!(names,x,lazy=false)
     x isa Expr || return
-    lazy |= x.head in (:if,:&&,:||,:->)
+    lazy |= x.head in (:if,:&&,:||,:->,:generator)
     if x.head === :call
         f = first(x.args)
         lazy && f isa Symbol && push!(names,f)
@@ -1548,7 +1553,7 @@ function _kr_plain_signature(def)
         "for the example it is built from")
 end
 function _kernel_locals!(names, x)
-    x isa Expr || return
+    x isa Expr && x.head !== :generator || return
     if x.head === :(=) || haskey(_kr_updates,x.head)
         lhs = first(x.args)
         for field in (Meta.isexpr(lhs,:tuple) ? lhs.args : (lhs,))
@@ -1607,7 +1612,7 @@ end
 # instance of the state inside another one holds them under its own name.
 function _state_fields(equations, defs, inputs)
     function assigned!(names, x)
-        x isa Expr && x.head !== :-> || return names
+        x isa Expr && x.head ∉ (:->,:generator) || return names
         if x.head in (:(=),:.=) || haskey(_kr_updates,x.head)
             lhs = first(x.args)
             for t in (Meta.isexpr(lhs,:tuple) ? lhs.args : (lhs,))
@@ -1632,7 +1637,7 @@ end
 function _state_records(bodies, inputs)
     names, links = Set{Symbol}(), Pair{Symbol,Symbol}[]
     function visit(x)
-        x isa Expr || return
+        x isa Expr && x.head !== :generator || return
         if x.head === :(=)
             lhs, rhs = x.args
             targets = Meta.isexpr(lhs,:tuple) ? lhs.args : Any[lhs]
@@ -1661,7 +1666,7 @@ end
 # The names that `x` assigns, each as often as it is assigned: also the name
 # whose field or entry is assigned, and every name of `(a, b)` and `(; a, b)`.
 function _assignments!(counts::Dict{Symbol,Int}, x)
-    x isa Expr && x.head ∉ (:->,:quote) || return counts
+    x isa Expr && x.head ∉ (:->,:generator,:quote) || return counts
     targets = x.head in (:(=),:.=) || haskey(_kr_updates,x.head) ? (first(x.args),) :
         x.head === :kr_call ? first(x.args) : ()
     function name!(t)
@@ -1679,7 +1684,7 @@ end
 # how `f(x, true)` reaches `f`: a name of the author's with `leaf = 0` is a
 # value of the run.
 function _kr_mark_known(x, names, added, env)
-    x isa Expr && x.head ∉ (:->,:quote) || return x
+    x isa Expr && x.head ∉ (:->,:generator,:quote) || return x
     x.head === :for && return Expr(:for,x.args[1],_kr_mark_known(x.args[2],names,added,env))
     if x.head === :(=) && first(x.args) isa Symbol
         name, rhs = x.args
