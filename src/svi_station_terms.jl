@@ -170,28 +170,6 @@ end
     logit_slopes = stack(t.slope.logits for t in terms)
 end
 
-# The station of every slot of a batch at each of its design points.
-# `points[:, j, k]` is design point j of slot k, `batch[k]` the station of that
-# slot and `logits[:, k]` its control logits. The last axis of each result is
-# the slot. A padding slot holds a station as well, and gets its terms like any
-# other slot.
-#
-# The stations run one after another. A step then holds the derivative of one
-# station at its design points, and not of every station of the batch.
-@kernel _station_terms(globals, points, batch, logits) = begin
-    values = zeros(eltype(points), size(points, 2), length(batch))
-    point_slopes = zero(points)
-    global_slopes = zeros(eltype(points), length(globals), size(points, 2), length(batch))
-    logit_slopes = zeros(eltype(points), size(logits, 1), size(points, 2), length(batch))
-    for k in eachindex(batch)
-        terms = _station_point_terms(globals, points[:, :, k], batch[k], logits[:, k])
-        values[:, k] = terms.values
-        point_slopes[:, :, k] = terms.point_slopes
-        global_slopes[:, :, k] = terms.global_slopes
-        logit_slopes[:, :, k] = terms.logit_slopes
-    end
-end
-
 # ---- The baseline of the coupling update -----------------------------------
 
 # The slope of a station's term in its point (`station_point_slope`, the
@@ -200,14 +178,4 @@ end
 @kernel _station_baseline(globals, point, station, logits) = begin
     value, slope = station_point_slope(globals, point, station, logits)
     baseline = coupling_baseline(value, slope)
-end
-
-# The baseline of the station of every slot at its mean, `means[:, k]`. The
-# stations run one after another, as in the station terms.
-@kernel _station_baselines(globals, means, batch, logits) = begin
-    baselines = zero(means)
-    for k in eachindex(batch)
-        (; baseline) = _station_baseline(globals, means[:, k], batch[k], logits[:, k])
-        baselines[:, k] = baseline
-    end
 end
