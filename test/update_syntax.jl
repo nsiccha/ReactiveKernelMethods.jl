@@ -92,6 +92,13 @@ end
             a += i
         end
     end
+    # Over several ranges `continue` goes to the next round of the last one, as in Julia.
+    skip_in_nest!() = begin
+        for i in 1:n, j in 1:3
+            go && iseven(i + j) || continue
+            a += i * j
+        end
+    end
     leave_loop!() = begin
         for i in 1:n
             a += i
@@ -848,6 +855,9 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         "break_between_at_once" => (owned(S.flow, :stop_between!, (; flow..., a=4.0), (:a,)), (5.0,), 0),
         "continue_and_break" => (owned(S.flow, :skip_and_stop!, (; flow..., n=9), (:a,)), (6.0,), 0),
         "continue" => (owned(S.flow, :skip!, (; flow..., n=5), (:a,)), (6.0,), 0),
+        # (1, 1), (1, 3) and (2, 2) are added: 1 + 3 + 4. Skipping the rest of round i would leave 1.
+        "continue_in_nest" => (owned(S.flow, :skip_in_nest!, (; flow..., n=2), (:a,)), (8.0,), 0),
+        "continue_in_nest_always" => (owned(S.flow, :skip_in_nest!, (; flow..., go=false, n=2), (:a,)), (0.0,), 0),
         "return_in_loop" => (owned(S.flow, :leave_loop!, flow, (:a,)), (6.0,), 0),
         "return_after_loop" => (owned(S.flow, :leave_loop!, (; flow..., n=2), (:a,)), (-3.0,), 0),
         "range_from_two" => (owned(S.flow, :tail!, (; flow..., n=4), (:a,)), (9.0,), 0),
@@ -978,6 +988,16 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         values=[10.0, 20.0, 30.0], shift=[1.0, 0.5]), (:point,)))
     @test_throws r"curve returns the record \(; value, slope\); give it a name of its own" traced(:in_expression!)
     @test_throws r"tangent is given a function of `bindings`; give its other arguments by name" traced(:unnamed_argument!)
+    # `break` would leave every range in Julia, so it stays refused there, with the form to write.
+    @test_throws r"`break` or `return` in a loop over several ranges; write the loops one inside the other" macroexpand(S,
+        :(@kernel nest(a, n) = begin
+            stop!() = begin
+                for i in 1:n, j in 1:3
+                    a > 3 && break
+                    a += i * j
+                end
+            end
+        end))
     @test P.tree(xs, q).value != P.tree(reverse(xs), q).value
     @test_throws r"bank kept must hold values" compile_state_transition(S.banked_points, :keep!, (; phase..., n=2);
         bindings, hints, outputs=(:q,))
