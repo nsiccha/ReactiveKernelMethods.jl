@@ -257,6 +257,8 @@ name.
 | `finite_start_method` | The same target. A start drawn uniformly around zero, again until the value and the gradient are finite there. |
 | `pathfinder_method` | The same target. One path of Pathfinder: a Gaussian at every iterate of the L-BFGS path, its ELBO from draws, and draws from the best Gaussian with their smoothed importance weights and resampled columns. |
 | `importance_resampling_method` | Log ratios of draws. Their Pareto-smoothed weights with the Pareto shape and the effective size, and systematic resampling with one uniform number. |
+| `mclmc_method` | Joint log density and gradient. One step of microcanonical Langevin Monte Carlo: a position and a unit direction, a splitting from `SYMMETRIC_SPLITTINGS`, a partial refresh of the direction, and no accept step. The chain is biased by its step size. |
+| `mclmc_tuning_method` | The same target. MCLMC's tuning as one call of three stages: the step size from the variance of the energy error per dimension, a diagonal scale, and the decoherence length from the effective sample size. |
 
 ```julia
 using Random
