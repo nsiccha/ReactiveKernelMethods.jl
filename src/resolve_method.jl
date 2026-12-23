@@ -11,7 +11,7 @@ mutable struct _ValidityJoin
     repeats::Vector{Symbol}
 end
 const _NO_REPEATS = Symbol[]
-_ValidityJoin(site) = _ValidityJoin(site, BitSet(), _NO_REPEATS)
+_ValidityJoin(site::String) = _ValidityJoin(site, BitSet(), _NO_REPEATS)
 const _ValidityFact = Union{Bool,_ValidityJoin}
 
 struct _PathDependentRead <: Exception
@@ -276,7 +276,7 @@ function _schedule!(s, x::CopyFields, _)
     s.valid[to] = facts
 end
 
-function _join_facts(left, right, join)
+function _join_facts(left::Vector{_ValidityFact}, right::Vector{_ValidityFact}, join)
     facts = Vector{_ValidityFact}(undef, length(left))
     for (i, (a, b)) in enumerate(zip(left, right))
         a === b ? (facts[i] = a) : (push!(join.differed, i); facts[i] = join)
