@@ -28,6 +28,7 @@ const JAX_RESULTS = Dict{String,NamedTuple}()
 
 Compile the documented examples, require the tracked programs to equal what the
 compiler emits, and keep each example's native result and recorded JAX output.
+A program that is only printed has no result.
 """
 function prepare!()
     programs = sampler_programs()
@@ -38,7 +39,7 @@ function prepare!()
     empty!(RESULTS)
     empty!(JAX_RESULTS)
     for program in programs
-        RESULTS[program.name] = program.result
+        isnothing(program.result) || (RESULTS[program.name] = program.result)
     end
     for name in JAX_EXAMPLES
         JAX_RESULTS[name] = (; tracked_jax_output(name)...)

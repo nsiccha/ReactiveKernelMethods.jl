@@ -182,7 +182,9 @@ class ExportBundle(_ExportedModel):
         d, depth = len(self.coordinates), self.settings["max_tree_depth"]
         # The export fixes the model dimension. Only depth and stream capacity
         # resize work arrays when the caller supplies run-time fit settings.
-        shapes = dict(checkpoint_first=(depth, d), checkpoint_sum=(depth, d),
+        # An export from before 0.1.91 calls the waiting runs `checkpoint_...`.
+        waiting = ("pending_first", "pending_sum", "checkpoint_first", "checkpoint_sum")
+        shapes = dict(dict.fromkeys(waiting, (depth, d)),
             warmup_depths=(depth + 1,), sampling_depths=(depth + 1,), draws=(d, segment_draws),
             log_densities=(segment_draws,), trace_prefix=(segment_draws,), trace_divergent=(segment_draws,))
         spec = [dict(e, shape=shapes[e["name"]]) if e["name"] in shapes else e

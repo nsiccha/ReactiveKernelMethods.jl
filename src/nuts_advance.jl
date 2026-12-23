@@ -1,11 +1,13 @@
 # The caller keeps a transition's variates live. Reconstruct the current
-# doubling's three reads on resume so no key in the carry owns a tape.
+# doubling's three reads and its signed step size on resume, so no key in the
+# carry owns a tape.
 @kernel _nuts_advance(variates, transition, in_transition) = begin
     advance!() = begin
         key = segment_key(variates, transition)
         if in_transition
             tree_key = key
             forward, subtree_key, choice_key = doubling(tree_key, num_doublings)
+            signed_step = ifelse(forward, step_size, -step_size)
         else
             begin_transition!()
             begin_doubling!()
@@ -15,34 +17,60 @@
     end
 end
 
-# Live across leaves. The caller passes the point separately so it can also
-# replace the chart and its cached evaluation at a transition boundary.
+# What a tree carries from one leaf to the next, by the names of the sampler's
+# text: the counters and weights, the momentum of the integrator's point, the
+# ends of the trajectory, the draw, and the subtrees that wait to be joined.
+# The caller passes the point separately so it can also replace the chart and
+# its cached evaluation at a transition boundary.
 function _advance_slots(rule)
-    (:in_transition, :n_states, :num_doublings, :valid_depth, :subtree_size, :leaf_index,
-        :energy0, :weight, :sum_log_accept, :momentum, :momentum_sum, :old_far, :old_near,
-        :first_momentum, :sub_weight, :sub_accept,
-        _nuts_bundle(:left, _NUTS_PHASE)..., _nuts_bundle(:right, _NUTS_PHASE)...,
-        _nuts_bundle(:proposal, _NUTS_DRAW)..., _nuts_bundle(:sub, _NUTS_DRAW)...,
-        :checkpoint_first, :checkpoint_sum,
-        (rule === :blackjax ? (:sub_sum,) : (:span_sum, :checkpoint_last))...)
+    point = (:position, :momentum, :logdensity, :gradient)
+    kept(stem, fields) = map(n -> Symbol(stem, :_, n), fields)
+    run = rule === :blackjax ? (:first, :sum) : (:first, :last, :rho)
+    (:in_transition, :n_states, :num_doublings, :half_size, :leaf, :energy0, :weight, :sum_log_accept,
+        :half_weight, :half_accept, :momentum,
+        kept(:left, point)..., kept(:right, point)...,
+        kept(:proposal, (point..., :energy))..., kept(:candidate, (point..., :energy))...,
+        (rule === :blackjax ? (:total, :half_sum) : (:num_joined, kept(:path, run)...))...,
+        kept(:pending, run)...)
+end
+
+# The layouts of the sampler's values for a rule and a number type, read from a
+# method built on a target that is never called.
+const _ADVANCE_EXAMPLES = Dict{Tuple{DataType,Symbol},MethodGraph}()
+const _ADVANCE_EXAMPLES_LOCK = ReentrantLock()
+function _advance_example(::Type{T}, rule) where {T}
+    lock(_ADVANCE_EXAMPLES_LOCK) do
+        get!(_ADVANCE_EXAMPLES, (T, rule)) do
+            target = BlackBoxKernel(:eval; native=NativeBinding((q, control) -> (zero(eltype(q)), q)))
+            nuts_advance_method(; value_and_gradient=target, rule, float_type=T).graph
+        end
+    end
 end
 
 """
     nuts_advance_state(position, max_depth; rule=:dynamichmc)
 
-Initial opaque tree for [`nuts_advance_kernel`](@ref). Supply this once per
+Initial tree for [`nuts_advance_kernel`](@ref). Supply this once per
 chain, then carry the returned tree even across transitions. Its layout
 depends on the rule, dimension, positive depth limit and floating-point type.
 No target or random inputs are needed.
+
+Under every rule the tree has these fields, and they keep their names:
+`in_transition`, `n_states`, `num_doublings`, `energy0`, `weight`,
+`sum_log_accept`, `momentum`, the ends of the trajectory `left_position`,
+`left_momentum`, `left_logdensity`, `left_gradient` and `right_...` likewise,
+and the draw `proposal_position`, `proposal_momentum`, `proposal_logdensity`,
+`proposal_gradient`, `proposal_energy`. The other fields follow the sampler's
+text and can change with it. Take their names, and the order of all fields,
+from `keys` of the tree.
 """
 function nuts_advance_state(position::AbstractVector{T}, max_depth::Integer;
         rule=:dynamichmc) where {T<:AbstractFloat}
-    rule in (:blackjax, :dynamichmc) || throw(ArgumentError("unknown stopping rule $rule"))
+    _nuts_rule(rule)
     1 <= max_depth < 8sizeof(Int) - 1 || throw(ArgumentError("invalid advance depth limit"))
     d = length(position)
     d > 0 || throw(ArgumentError("NUTS requires a nonempty position"))
-    values = _nuts_workspace_defaults(false; scalar=zero(T), count=0, flag=false,
-        vector=zeros(T, d), checkpoint=zeros(T, max_depth, d), tape_matrix=nothing, tape_vector=nothing)
+    values = _nuts_workspace(_advance_example(T, rule), d, Int(max_depth))
     values[:in_transition] = false
     (; (n => values[n] for n in _advance_slots(rule))...)
 end
@@ -64,7 +92,7 @@ end
 function _advance_rule(method::MethodSpec)
     haskey(method.graph.index, :in_transition) ||
         throw(ArgumentError("expected a method from nuts_advance_method"))
-    haskey(method.graph.index, :checkpoint_last) ? :dynamichmc : :blackjax
+    haskey(method.graph.index, :pending_last) ? :dynamichmc : :blackjax
 end
 
 """
@@ -83,7 +111,7 @@ kernel's.
 function nuts_advance_method(; value_and_gradient, rule=:dynamichmc, metric=:diagonal,
         float_type::Type{T}=Float64) where {T<:AbstractFloat}
     _replay_method(T, rule, metric, value_and_gradient, _nuts_advance, :advance!,
-        (; transition=Int, in_transition=Bool))
+        (; transition=1, in_transition=false))
 end
 
 """
@@ -197,7 +225,7 @@ function nuts_advance_kernel(; value_and_gradient, rule=:dynamichmc, metric=:dia
         defaults[n] = :(tree[$i])
     end
     checks = _replay_checks(graph, :dimension, :transition, true)
-    checkpoint = defaults[:checkpoint_first]
+    checkpoint = defaults[:pending_first]
     push!(checks.args, quote
         if transition < 1 || max_depth < 1
             throw(ArgumentError("transition and max_depth must be positive"))

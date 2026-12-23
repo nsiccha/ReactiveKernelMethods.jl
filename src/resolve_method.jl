@@ -20,6 +20,7 @@ struct _Resolution
     cache_flags::Union{Nothing,Dict{Symbol,Symbol}}
     joint_only::Set{Symbol}    # fields whose second producer cannot be scheduled
     nested::Set{Symbol}        # values to read inside the branch that sets them
+    follows::Function          # whether a pure field always holds what its equation gives
 end
 
 # The facts on one group of paths to a point, with the values its Boolean
@@ -378,10 +379,49 @@ end
 # stable schedule: peeling again could otherwise unroll indefinitely.
 struct _ResidualWhile <: MethodInstruction
     loop::While
+    entered::Bool              # stands where the first round did not end the loop
 end
 
 _schedule!(s, x::_ResidualWhile, join) = _schedule!(s, x.loop, join)
+
+# A loop that a local Boolean runs has a test that computes nothing. A round
+# then starts where the loop began or where the last round ended, if the Boolean
+# holds there, and the loop is left from the same two places if it does not.
+# The two are kept apart: after `converged && break` the gradient is current, and
+# after `step!(z) || return false` it is not, but there no other round follows.
+_runs_on_flag(resolution, x::While) = isnothing(x.test) && _is_local(resolution.graph, x.condition)
+function _schedule_flag_loop!(s, x::While, join)
+    _demand!(s, x.condition)
+    head = _loop_head(_given(s, x.condition, true))
+    while true
+        body = _schedule_block(s.resolution, head, x.body, join.site * "/body")
+        wider = _widen(head, _given(body, x.condition, true), join)
+        if _same_facts(wider, head)
+            push!(s.code, ResolvedWhile(ResolvedSequence(), x.condition, ResolvedSequence(body.code), ()))
+            may_end(p) = isnothing(p.cases) || any(c -> !get(c.known, x.condition, false), p.cases)
+            ends = [_given(p, x.condition, false) for p in (s, body) if may_end(p)]
+            length(ends) == 2 && _forget_rounds!(s.resolution, ends...)
+            _set_facts!(s, isempty(ends) ? _facts(body) : reduce((a, b) -> _join_paths(a, b, join), ends))
+            return
+        end
+        head = wider
+    end
+end
+
+# A loop may make no round. A pure value that was stale before it, and that a
+# round makes current, counts as stale after it, so that a read there computes it.
+# To know whether a round ran, the first one would have to stand before the loop,
+# with a second copy of all that it calls.
+function _forget_rounds!(resolution, before, after)
+    paths(facts) = isnothing(facts.cases) ? [facts.valid] : [[facts.valid]; [c.valid for c in facts.cases]]
+    for (i, q) in enumerate(resolution.graph.quantities)
+        all(v -> v[i] === false, paths(before)) && after.valid[i] !== false && resolution.follows(q.name) || continue
+        foreach(v -> v[i] = false, paths(after))
+    end
+end
+
 function _schedule!(s, x::While, join)
+    _runs_on_flag(s.resolution, x) && return _schedule_flag_loop!(s, x, join)
     head = _loop_head(_facts(s))
     while true
         test = if isnothing(x.test)
@@ -431,7 +471,8 @@ function _schedule_block(resolution, facts::_Facts, instruction, site)
         join = if x isa Union{Choose,While,Repeat,_SplitRepeat,_ResidualWhile}
             _ValidityJoin("$site/$pc $(_control_name(x))")
         end
-        if x isa Union{Choose,While,Repeat,_SplitRepeat}
+        if x isa Union{Choose,While,Repeat,_SplitRepeat} ||
+                x isa _ResidualWhile && !x.entered && _runs_on_flag(resolution, x.loop)
             checkpoints[join] = _JoinCheckpoint(pc, length(s.code), copy(_facts(s)))
         end
         try
@@ -453,10 +494,14 @@ function _schedule_block(resolution, facts::_Facts, instruction, site)
                 specialized = _SplitRepeat(origin.loop, Sequence(origin.empty, tail...),
                     Sequence(origin.finish, tail...))
                 splice!(xs, mark.pc:pc, (specialized,))
+            elseif origin isa _ResidualWhile
+                # The first round may have ended the loop, and leave a field
+                # current that the later rounds make stale.
+                xs[mark.pc] = Choose(origin.loop.condition, Sequence(_ResidualWhile(origin.loop, true)), Sequence())
             else
                 # Test at the original point. Only the true arm sees the first
                 # body; both it and the false exit see the first test's writes.
-                first_and_rest = Sequence(origin.body, _ResidualWhile(origin))
+                first_and_rest = Sequence(origin.body, _ResidualWhile(origin, false))
                 test = isnothing(origin.test) ? Sequence() : origin.test
                 steps = _flatten_sequence!(MethodInstruction[], Sequence(test, Materialize(origin.condition),
                     Choose(origin.condition, first_and_rest, Sequence())))
@@ -490,7 +535,7 @@ function _follows_equation(graph, invocation, supplied, name)
 end
 
 function _resolve_cached_invocation(resolution, invocation, facts, supplied)
-    dynamic = _Resolution(resolution.graph, resolution.recomputable, Dict{Symbol,Symbol}(), resolution.joint_only, resolution.nested)
+    dynamic = _Resolution(resolution.graph, resolution.recomputable, Dict{Symbol,Symbol}(), resolution.joint_only, resolution.nested, resolution.follows)
     # Discover every needed flag in one pass. Replay so writes that precede a
     # flag's discovery also maintain it. A copied field takes its flag from the
     # original, which can need another pass. No pass runs kernels; no
@@ -508,7 +553,11 @@ function _resolve_cached_invocation(resolution, invocation, facts, supplied)
 end
 
 function _resolve_invocation(graph, invocation, facts, supplied, cache_mode, nested=Set{Symbol}())
-    resolution = _Resolution(graph, Set{Symbol}(), nothing, Set{Symbol}(), nested)
+    known = Dict{Symbol,Bool}()
+    follows(n) = get!(known, n) do
+        graph.quantities[graph.index[n]].kernel isa PureKernel && _follows_equation(graph, invocation, supplied, n)
+    end
+    resolution = _Resolution(graph, Set{Symbol}(), nothing, Set{Symbol}(), nested, follows)
     while true
         try
             schedule = _schedule_block(resolution, facts, invocation, "method")
@@ -523,8 +572,7 @@ function _resolve_invocation(graph, invocation, facts, supplied, cache_mode, nes
             # Try the ordinary exact schedule first. A remaining loop join can
             # still materialize pure arithmetic on demand. Each dependency goes
             # through the same validity check, preserving opaque call counts.
-            if n ∉ resolution.recomputable && graph.quantities[graph.index[n]].kernel isa PureKernel &&
-                    _follows_equation(graph, invocation, supplied, n)
+            if n ∉ resolution.recomputable && follows(n)
                 push!(resolution.recomputable, n)
             elseif cache_mode === :auto && !isnothing(graph.quantities[graph.index[n]].kernel)
                 try
@@ -626,11 +674,13 @@ function _nest_reads(attempt, found)
     end
 end
 
-_leaves_early(::MethodInstruction) = false
-_leaves_early(x::Sequence) = any(_leaves_early, x.instructions)
-_leaves_early(x::Choose) = _leaves_early(x.yes) || _leaves_early(x.no)
-_leaves_early(x::Repeat) = _leaves_early(x.body)
-_leaves_early(x::While) = !isnothing(x.test) || _leaves_early(x.body)
+# Whether a loop of the method can be left early: one whose test takes steps of
+# its own, or one that a local Boolean runs.
+_leaves_early(graph, ::MethodInstruction) = false
+_leaves_early(graph, x::Sequence) = any(i -> _leaves_early(graph, i), x.instructions)
+_leaves_early(graph, x::Choose) = _leaves_early(graph, x.yes) || _leaves_early(graph, x.no)
+_leaves_early(graph, x::Repeat) = _leaves_early(graph, x.body)
+_leaves_early(graph, x::While) = !isnothing(x.test) || _is_local(graph, x.condition) || _leaves_early(graph, x.body)
 
 """
     resolve_method(method::MethodSpec; valid, outputs, locals=(), cache_mode=:static) -> ResolvedMethod
@@ -669,16 +719,28 @@ function resolve_method(method::MethodSpec; valid::Tuple{Vararg{Symbol}}, output
             "missing source quantity $(q.name): give it an entry value in `valid`, or list it in `locals` " *
             "if the method assigns it before reading it"))
     end
-    valid_at_entry = _ValidityFact[q.name in supplied for q in graph.quantities]
-    facts = _Facts(valid_at_entry, _leaves_early(method.body) || _copies_records(method.body) ?
+    found = _resolve_schedule(method, valid, outputs, cache_mode, arrays)
+    body = _resolve_liveness(found.storage, found.body, outputs)
+    ResolvedMethod(graph, valid, outputs, body, found.flags)
+end
+
+# The schedule with the steps whose results nothing uses, and its storage.
+function _resolve_schedule(method, valid, outputs, cache_mode=:static, arrays=())
+    graph = method.graph
+    valid_at_entry = _ValidityFact[q.name in valid for q in graph.quantities]
+    facts = _Facts(valid_at_entry, _leaves_early(graph, method.body) || _copies_records(method.body) ?
         [_PathCase(Dict{Symbol,Bool}(), copy(valid_at_entry))] : nothing)
     invocation = Sequence(method.body, Materialize.(outputs)...)
     found = _resolve_storage(graph, invocation, facts, valid, outputs, cache_mode, arrays)
-    if isempty(found.flags)
-        found = _nest_reads(found) do nested
-            _resolve_storage(graph, invocation, facts, valid, outputs, :static, arrays, nested)
-        end
+    isempty(found.flags) || return found
+    _nest_reads(found) do nested
+        _resolve_storage(graph, invocation, facts, valid, outputs, :static, arrays, nested)
     end
-    body = _resolve_liveness(found.storage, found.body, outputs)
-    ResolvedMethod(graph, valid, outputs, body, found.flags)
+end
+
+# The inputs that a method reads before it writes them, on some path. A step
+# whose result nothing uses counts: its inputs must exist where it is scheduled.
+function _entry_reads(method, valid, outputs)
+    found = _resolve_schedule(method, valid, outputs)
+    _flow!(IdDict{ResolvedInstruction,_ValueFlow}(), found.storage, found.body).uses
 end

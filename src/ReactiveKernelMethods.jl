@@ -19,17 +19,17 @@ export Quantity, MethodGraph, MethodState, read!, assign!, isvalid,
        moment_update, moment_merge, candidate_losses, select_controls
 export Materialize, Assign, Transition, Sequence, Repeat, While, Choose, MethodSpec,
        Publish, SetValue, run!, jax_source, jax_kernels, centering_primitives,
-       native_nuts, native_adaptive_nuts, adaptive_centering_method, centering_state,
        QuorumMethod, QuorumState, quorum_state, advance!, advance_streaming!, CENTERING_PHASES, CENTERING_STATUSES
 export centering_kernels, brm_centering_kernels
-export fixed_shared_method, fixed_state
 export fixed_dense_method, fixed_dense_prototype, fixed_dense_state
 export run_reader
 export SamplerTransition, metropolis_hastings, hamiltonian_monte_carlo, riemannian_hmc
+export random_stream, draws_from
 export prepare_julia, transition!, julia_expr, bind_julia_oracle
 export compile_state_transition
 export replica_exchange_pair, write_replica_exchange
 export resolve_method, run_resolved, resolved_inputs, resolved_kernel_sites
+export method_text, program_text, check_program, ProgramCheckError
 export resolved_kernel, cpp_source, cpp_header
 export nuts_transition_kernel, nuts_segment_kernel, nuts_step_size_search_kernel
 export reactive_nuts_method, reactive_nuts_state, reactive_nuts_prototypes,
@@ -48,12 +48,18 @@ export WarmupHMCGPU, minibatch_svi_method, MINIBATCH_SVI_STATE, MINIBATCH_SVI_DR
 export warmuphmc_method, warmuphmc_prototype, warmuphmc_state, warmuphmc_state_spec, warmuphmc_carried,
        warmuphmc_randomness, warmuphmc_replay_tapes, warmuphmc_halo, warmuphmc_centering,
        WARMUPHMC_PHASES, WARMUPHMC_DEFAULTS
+export effective_sample_size, split_rhat, coordinate_ess_rhat, worst_ess_rhat, psis_log_weights,
+       kish_effective_size
 
+include("emitter_fallbacks.jl")
 include("bindings.jl")
 include("indexed.jl")
 include("state.jl")
 include("kernel_syntax.jl")
+include("kernel_bank.jl")
 include("kernel_methods.jl")
+include("diagnostics.jl")
+include("psis.jl")
 include("centering.jl")
 include("centering_metadata.jl")
 include("centering_spectra.jl")
@@ -69,6 +75,7 @@ include("resolve_liveness.jl")
 # The Julia planner assigns storage from each name's lifetime.
 include("julia_banks.jl")
 include("julia.jl")
+include("forward_copies.jl")
 include("resolve_method.jl")
 include("resolved_entry.jl")
 include("resolved_sharing.jl")
@@ -78,10 +85,10 @@ include("jax.jl")
 include("resolved_jax.jl")
 include("mapped.jl")
 include("resolved_quorum.jl")
-include("adaptive_centering.jl")
 include("cdar_selection.jl")
 include("streaming.jl")
 include("reader.jl")
+include("adaptation.jl")
 include("window_adaptation.jl")
 include("fixed.jl")
 include("nuts_random.jl")
@@ -100,6 +107,7 @@ include("minibatch_svi.jl")
 include("field_kernels.jl")
 include("sampler_transition.jl")
 include("kernel_transition.jl")
+include("random_draws.jl")
 include("metropolis.jl")
 include("hamiltonian.jl")
 include("replica_exchange.jl")
@@ -107,10 +115,10 @@ include("riemannian.jl")
 include("svi_sites.jl")
 include("svi_coupling.jl")
 include("svi_newton_copies.jl")
+include("program_steps.jl")
+include("program_text.jl")
+include("program_check.jl")
 
-"""Construct the WarmupHMC native NUTS binding; load WarmupHMC first."""
-function native_nuts end
-function native_adaptive_nuts end
 function brm_centering_kernels end
 
 include("precompile.jl")

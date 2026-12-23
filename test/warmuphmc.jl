@@ -1,4 +1,4 @@
-using WarmupHMC, LogDensityProblems, Random
+using WarmupHMC, LogDensityProblems
 
 struct StandardGaussian
     dimension::Int
@@ -7,33 +7,6 @@ LogDensityProblems.dimension(p::StandardGaussian) = p.dimension
 LogDensityProblems.capabilities(::Type{StandardGaussian}) = LogDensityProblems.LogDensityOrder{1}()
 LogDensityProblems.logdensity(p::StandardGaussian, x) = -sum(abs2, x) / 2
 LogDensityProblems.logdensity_and_gradient(p::StandardGaussian, x) = (-sum(abs2, x) / 2, -x)
-
-@testset "native adaptive NUTS black box" begin
-    bindings = native_adaptive_nuts(c -> StandardGaussian(2))
-    rng = Xoshiro(19)
-    q = [0.3, 0.5]
-    initial = invoke_kernel(bindings.init, rng, q, [0.0], 20, 1.0, [4.0, 0.25])
-    # Warm start: the window begins with the metric it is handed.
-    @test invoke_kernel(bindings.tuning, initial)[2] ≈ [4.0, 0.25]
-    previous = initial
-    for i in 1:20
-        rng, previous, position, gradient, density, divergent = invoke_kernel(
-            bindings.step, rng, previous, [0.0], true, i == 20)
-        @test gradient == -position
-        @test density == -sum(abs2, position) / 2
-    end
-    @test initial.n_transitions == 0
-    @test previous.n_transitions == 20
-    @test q == [0.3, 0.5]
-    step_size, inverse_mass = invoke_kernel(bindings.tuning, previous)
-    @test step_size == previous.stepsize
-    @test inverse_mass ≈ abs2.(previous.scale.diag)
-    frozen_scale, frozen_stepsize = copy(previous.scale), previous.stepsize
-    _, frozen, _, _, _, _ = invoke_kernel(bindings.step, rng, previous, [0.0], false, false)
-    @test frozen.scale == frozen_scale
-    @test frozen.stepsize == frozen_stepsize
-    @test previous.n_transitions == 20
-end
 
 @testset "WarmupHMC scoring oracle" begin
     p = centering_primitives()
@@ -63,20 +36,4 @@ end
         @test losses[idx] ≈ row.loss atol=1e-12
         @test row.groups == 5
     end
-end
-
-@testset "native NUTS black box" begin
-    binding = native_nuts(c -> StandardGaussian(2))
-    rng = Xoshiro(71)
-    q = [1.2, -0.3]
-    rng_before, q_before = copy(rng), copy(q)
-    result = invoke_kernel(binding, rng, q, 0.3, ones(2), [0.0])
-    rng_next, next_q, next_g, acceptance, divergent = result
-    @test q == q_before
-    @test rand(copy(rng)) == rand(copy(rng_before))
-    @test rand(copy(rng_next)) != rand(copy(rng))
-    @test next_g == -next_q
-    @test 0 <= acceptance <= 1
-    @test divergent isa Bool
-    @test next_q != q
 end

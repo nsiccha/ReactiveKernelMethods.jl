@@ -978,11 +978,14 @@ rounding_equal(got, want) = isequal(got, want)
 
 @testset "NUTS segment, low-rank metric, native: $rule" for rule in (:dynamichmc, :blackjax)
     m, diagonal = lowrank_segment(rule), segment(rule)
-    @test nuts_segment_inputs(m) == after_inverse_mass(nuts_segment_inputs(diagonal))
-    # The pure phase point and the tree's turn tests use the same metric.
-    for field in (:velocity, :drift_velocity)
-        @test :lowrank_metric in dependencies(m.graph, field)
-    end
+    # The low-rank method takes two more inputs, after the diagonal part. A
+    # value the compiler names itself is numbered by where its call stands,
+    # so those names differ between the two texts.
+    named(entry) = filter(n -> !startswith(String(n), "#"), entry)
+    @test named(nuts_segment_inputs(m)) == after_inverse_mass(named(nuts_segment_inputs(diagonal)))
+    @test length(nuts_segment_inputs(m)) == length(nuts_segment_inputs(diagonal)) + 2
+    # The phase point takes its velocity from the low-rank metric.
+    @test :lowrank_metric in dependencies(m.graph, :velocity)
     kernel = nuts_segment_kernel(m; lowrank_cases(3)[end]...)
     @test kernel.have == LOWRANK_ENTRY
     @test nuts_segment_kernel(m; cached=false, lowrank_cases(3)[end]...).have ==

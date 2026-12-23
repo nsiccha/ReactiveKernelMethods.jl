@@ -53,6 +53,7 @@ def bind(**bindings):
             more = jnp.asarray(index < count, dtype=jnp.bool_)
             def when_more():
                 index_5 = jnp.asarray(index + 1, dtype=jnp.int64)
+                more_5 = jnp.asarray(index_5 < count, dtype=jnp.bool_)
                 returned_2 = _scalar_like(False, None)
                 half_step = jnp.asarray(step_size / 2, dtype=jnp.float64)
                 (q0, p0) = (position, momentum)
@@ -345,76 +346,72 @@ def bind(**bindings):
                 ) = jax.lax.cond(_boolean(returned_2), when_returned_2, unless_returned_2)
                 value = result_7
                 def when_value():
-                    return (returned, more, result_2)
+                    return (returned, more_5, result_2)
                 def unless_value():
                     result_2_2 = _scalar_like(False, result_2)
                     returned_5 = _scalar_like(True, returned)
-                    more_5 = _scalar_like(False, more)
-                    return (returned_5, more_5, result_2_2)
-                (returned_6, more_6, result_2_3) = jax.lax.cond(_boolean(value), when_value, unless_value)
-                return (
-                    position_5, logdensity_7, gradient_7, joint13_6, joint16_6, precision_6,
-                    velocity_4, momentum_3, returned_6, index_5, more_6, p_4, result_7, q_8,
-                    result_2_3,
-                )
-            def unless_more():
-                return (
-                    position, logdensity, gradient, joint13, joint16, precision, velocity,
-                    momentum, returned, index, more, p, result, q, result_2,
-                )
-            (
-                position_6, logdensity_8, gradient_8, joint13_7, joint16_7, precision_7,
-                velocity_9, momentum_12, returned, index, more, p_7, result_26, q_9,
-                result_2_4,
-            ) = jax.lax.cond(_boolean(more), when_more, unless_more)
-            def when_more_3():
-                def test_more(carry_5):
-                    (
-                        more, position, logdensity, gradient, joint13, joint16, precision,
-                        velocity, momentum, returned, index, p, result, q, result_2,
-                    ) = carry_5
-                    more = jnp.asarray(index < count, dtype=jnp.bool_)
-                    def when_more_4():
-                        index_6 = jnp.asarray(index + 1, dtype=jnp.int64)
-                        returned_2 = _scalar_like(False, None)
-                        half_step = jnp.asarray(step_size / 2, dtype=jnp.float64)
-                        (q0, p0) = (position, momentum)
-                        converged = _scalar_like(False, None)
-                        count_2 = jnp.asarray(jnp.maximum(max_iterations + 1, 0), dtype=jnp.int64)
-                        index_2 = _scalar_like(0, None)
-                        def test_more_2_3(carry_6):
-                            (velocity, momentum, returned_2, converged, index_2, p, result) = carry_6
-                            more_2 = jnp.asarray(index_2 < count_2, dtype=jnp.bool_)
+                    more_6 = _scalar_like(False, more_5)
+                    return (returned_5, more_6, result_2_2)
+                (returned_6, more_5, result_2_3) = jax.lax.cond(_boolean(value), when_value, unless_value)
+                def when_more_3():
+                    def test_more(carry_5):
+                        (
+                            more, position, logdensity, gradient, joint13, joint16, precision,
+                            velocity, momentum, returned, index, p, result, q, result_2,
+                        ) = carry_5
+                        return (
+                            more, position, logdensity, gradient, joint13, joint16, precision,
+                            velocity, momentum, returned, index, p, result, q, result_2,
+                        )
+                    def advance_more(carry_6):
+                        (
+                            more, position, logdensity, gradient, joint13, joint16, precision,
+                            velocity, momentum, returned, index, p, result, q, result_2,
+                        ) = carry_6
+                        index = jnp.asarray(index + 1, dtype=jnp.int64)
+                        more = jnp.asarray(index < count, dtype=jnp.bool_)
+                        returned_2_13 = _scalar_like(False, returned_2)
+                        half_step_3 = jnp.asarray(step_size / 2, dtype=jnp.float64)
+                        (q0_3, p0_3) = (position, momentum)
+                        converged_14 = _scalar_like(False, converged)
+                        count_2_4 = jnp.asarray(jnp.maximum(max_iterations + 1, 0), dtype=jnp.int64)
+                        index_2_7 = _scalar_like(0, index_2)
+                        def test_more_2_3(carry_7):
+                            (
+                                more_2, velocity, momentum, returned_2, converged, index_2, p,
+                                result,
+                            ) = carry_7
+                            more_2 = jnp.asarray(index_2 < count_2_4, dtype=jnp.bool_)
                             def when_more_2_4():
-                                index_2_7 = jnp.asarray(index_2 + 1, dtype=jnp.int64)
+                                index_2_8 = jnp.asarray(index_2 + 1, dtype=jnp.int64)
                                 precision_array_2 = jnp.asarray(precision)
                                 momentum_array_2 = jnp.asarray(momentum)
-                                velocity_10 = precision_array_2 @ momentum_array_2
+                                velocity_9 = precision_array_2 @ momentum_array_2
                                 metric_jacobian = _kernel_metric_jacobian(_record_input(joint13, ((0, None), (1, None))))
-                                dH_dq = _kernel_dH_dq(gradient, precision, velocity_10, metric_jacobian)
-                                p0_array = jnp.asarray(p0)
+                                dH_dq = _kernel_dH_dq(gradient, precision, velocity_9, metric_jacobian)
+                                p0_3_array = jnp.asarray(p0_3)
                                 dH_dq_array_5 = jnp.asarray(dH_dq)
-                                p_8 = p0_array - half_step * dH_dq_array_5
-                                residual = jnp.asarray(jnp.max(jnp.abs(p_8 - momentum_array_2)), dtype=jnp.float64)
+                                p_7 = p0_3_array - half_step_3 * dH_dq_array_5
+                                residual = jnp.asarray(jnp.max(jnp.abs(p_7 - momentum_array_2)), dtype=jnp.float64)
                                 condition1 = jnp.asarray(jnp.isnan(residual), dtype=jnp.bool_)
                                 def when_condition1_3():
-                                    result_27 = _scalar_like(False, result)
-                                    returned_2_13 = _scalar_like(True, returned_2)
+                                    result_26 = _scalar_like(False, result)
+                                    returned_2_14 = _scalar_like(True, returned_2)
                                     more_2_13 = _scalar_like(False, more_2)
-                                    return (returned_2_13, converged, more_2_13, result_27)
+                                    return (returned_2_14, converged, more_2_13, result_26)
                                 def unless_condition1_3():
-                                    converged_14 = jnp.asarray(residual <= tolerance, dtype=jnp.bool_)
+                                    converged_15 = jnp.asarray(residual <= tolerance, dtype=jnp.bool_)
                                     def when_converged_8():
                                         more_2_14 = _scalar_like(False, more_2)
                                         return (more_2_14,)
                                     def unless_converged_8():
                                         return (more_2,)
-                                    (more_2_15,) = jax.lax.cond(_boolean(converged_14), when_converged_8, unless_converged_8)
-                                    return (returned_2, converged_14, more_2_15, result)
-                                (returned_2_14, converged_15, more_2_16, result_28) = jax.lax.cond(_boolean(condition1), when_condition1_3, unless_condition1_3)
+                                    (more_2_15,) = jax.lax.cond(_boolean(converged_15), when_converged_8, unless_converged_8)
+                                    return (returned_2, converged_15, more_2_15, result)
+                                (returned_2_15, converged_16, more_2_16, result_27) = jax.lax.cond(_boolean(condition1), when_condition1_3, unless_condition1_3)
                                 return (
-                                    velocity_10, returned_2_14, converged_15, index_2_7,
-                                    more_2_16, p_8, result_28,
+                                    velocity_9, returned_2_15, converged_16, index_2_8,
+                                    more_2_16, p_7, result_27,
                                 )
                             def unless_more_2_4():
                                 return (velocity, returned_2, converged, index_2, more_2, p, result)
@@ -423,120 +420,126 @@ def bind(**bindings):
                                 more_2, velocity, momentum, returned_2, converged, index_2, p,
                                 result,
                             )
-                        def advance_more_2_3(carry_7):
+                        def advance_more_2_3(carry_8):
                             (
                                 more_2, velocity, momentum, returned_2, converged, index_2, p,
                                 result,
-                            ) = carry_7
+                            ) = carry_8
                             momentum = p
-                            return test_more_2_3((velocity, momentum, returned_2, converged, index_2, p, result))
+                            return test_more_2_3((
+                                more_2, velocity, momentum, returned_2, converged, index_2, p,
+                                result,
+                            ))
                         (
-                            more_2, velocity_11, momentum_13, returned_2, converged, index_2,
-                            p_9, result_29,
-                        ) = jax.lax.while_loop(lambda state: _boolean(state[0]), advance_more_2_3, test_more_2_3((velocity, momentum, returned_2, converged, index_2, p, result)))
+                            more_2_17, velocity, momentum, returned_2_13, converged_14,
+                            index_2_7, p, result,
+                        ) = jax.lax.while_loop(lambda state: _boolean(state[0]), advance_more_2_3, test_more_2_3((
+                            more_2, velocity, momentum, returned_2_13, converged_14,
+                            index_2_7, p, result,
+                        )))
                         def when_returned_2_4():
                             return (
                                 position, logdensity, gradient, joint13, joint16, precision,
-                                velocity_11, momentum_13, result_29, q,
+                                velocity, momentum, result, q,
                             )
                         def unless_returned_2_4():
                             def when_converged_9():
-                                v0 = velocity_11
-                                converged_16 = _scalar_like(False, converged)
+                                v0 = velocity
+                                converged_17 = _scalar_like(False, converged_14)
                                 count_2_2 = jnp.asarray(jnp.maximum(max_iterations + 1, 0), dtype=jnp.int64)
                                 index_2_2 = _scalar_like(0, None)
                                 more_2_2 = jnp.asarray(index_2_2 < count_2_2, dtype=jnp.bool_)
                                 def when_more_2_2_5():
                                     index_2_2_5 = jnp.asarray(index_2_2 + 1, dtype=jnp.int64)
-                                    q0_array_3 = jnp.asarray(q0)
+                                    q0_3_array = jnp.asarray(q0_3)
                                     v0_array_3 = jnp.asarray(v0)
-                                    velocity_11_array = jnp.asarray(velocity_11)
-                                    q_10 = q0_array_3 + half_step * (v0_array_3 + velocity_11_array)
+                                    velocity_array = jnp.asarray(velocity)
+                                    q_9 = q0_3_array + half_step_3 * (v0_array_3 + velocity_array)
                                     position_array_3 = jnp.asarray(position)
-                                    residual = jnp.asarray(jnp.max(jnp.abs(q_10 - position_array_3)), dtype=jnp.float64)
+                                    residual = jnp.asarray(jnp.max(jnp.abs(q_9 - position_array_3)), dtype=jnp.float64)
                                     condition2 = jnp.asarray(jnp.isnan(residual), dtype=jnp.bool_)
                                     def when_condition2_3():
-                                        result_30 = _scalar_like(False, result_29)
-                                        returned_2_15 = _scalar_like(True, returned_2)
+                                        result_28 = _scalar_like(False, result)
+                                        returned_2_16 = _scalar_like(True, returned_2_13)
                                         more_2_2_11 = _scalar_like(False, more_2_2)
-                                        return (returned_2_15, converged_16, result_30, more_2_2_11)
+                                        return (returned_2_16, converged_17, result_28, more_2_2_11)
                                     def unless_condition2_3():
-                                        converged_17 = jnp.asarray(residual <= tolerance, dtype=jnp.bool_)
+                                        converged_18 = jnp.asarray(residual <= tolerance, dtype=jnp.bool_)
                                         def when_converged_10():
                                             more_2_2_12 = _scalar_like(False, more_2_2)
                                             return (more_2_2_12,)
                                         def unless_converged_9():
                                             return (more_2_2,)
-                                        (more_2_2_13,) = jax.lax.cond(_boolean(converged_17), when_converged_10, unless_converged_9)
-                                        return (returned_2, converged_17, result_29, more_2_2_13)
-                                    (returned_2_16, converged_18, result_31, more_2_2_14) = jax.lax.cond(_boolean(condition2), when_condition2_3, unless_condition2_3)
+                                        (more_2_2_13,) = jax.lax.cond(_boolean(converged_18), when_converged_10, unless_converged_9)
+                                        return (returned_2_13, converged_18, result, more_2_2_13)
+                                    (returned_2_17, converged_19, result_29, more_2_2_14) = jax.lax.cond(_boolean(condition2), when_condition2_3, unless_condition2_3)
                                     return (
-                                        returned_2_16, converged_18, result_31, index_2_2_5,
-                                        more_2_2_14, q_10,
+                                        returned_2_17, converged_19, result_29, index_2_2_5,
+                                        more_2_2_14, q_9,
                                     )
                                 def unless_more_2_2_5():
                                     return (
-                                        returned_2, converged_16, result_29, index_2_2,
+                                        returned_2_13, converged_17, result, index_2_2,
                                         more_2_2, q,
                                     )
                                 (
-                                    returned_2_17, converged_16, result_32, index_2_2,
-                                    more_2_2, q_11,
+                                    returned_2_18, converged_17, result_30, index_2_2,
+                                    more_2_2, q_10,
                                 ) = jax.lax.cond(_boolean(more_2_2), when_more_2_2_5, unless_more_2_2_5)
                                 def when_more_2_2_6():
-                                    position_7 = q_11
-                                    def test_more_2_2_2(carry_8):
+                                    position_6 = q_10
+                                    def test_more_2_2_2(carry_9):
                                         (
                                             more_2_2, position, joint13, joint16, precision,
                                             velocity, returned_2, converged, result,
                                             index_2_2, q,
-                                        ) = carry_8
+                                        ) = carry_9
                                         more_2_2 = jnp.asarray(index_2_2 < count_2_2, dtype=jnp.bool_)
                                         def when_more_2_2_7():
                                             index_2_2_6 = jnp.asarray(index_2_2 + 1, dtype=jnp.int64)
-                                            joint13_8 = callbacks.metric_and_jacobian(position, control)
-                                            metric_3 = _kernel_metric(_record_input(joint13_8, ((0, None), (1, None))))
-                                            joint16_8 = _kernel__joint16(metric_3)
-                                            precision_8 = _kernel_precision(
-                                                _record_input(joint16_8, ((0, None), (1, None), (2, None))),
+                                            joint13_7 = callbacks.metric_and_jacobian(position, control)
+                                            metric_3 = _kernel_metric(_record_input(joint13_7, ((0, None), (1, None))))
+                                            joint16_7 = _kernel__joint16(metric_3)
+                                            precision_7 = _kernel_precision(
+                                                _record_input(joint16_7, ((0, None), (1, None), (2, None))),
                                             )
-                                            precision_8_array = jnp.asarray(precision_8)
-                                            momentum_13_array = jnp.asarray(momentum_13)
-                                            velocity_12 = precision_8_array @ momentum_13_array
-                                            q0_array_4 = jnp.asarray(q0)
+                                            precision_7_array = jnp.asarray(precision_7)
+                                            momentum_array_3 = jnp.asarray(momentum)
+                                            velocity_10 = precision_7_array @ momentum_array_3
+                                            q0_3_array_2 = jnp.asarray(q0_3)
                                             v0_array_4 = jnp.asarray(v0)
-                                            q_12 = q0_array_4 + half_step * (v0_array_4 + velocity_12)
+                                            q_11 = q0_3_array_2 + half_step_3 * (v0_array_4 + velocity_10)
                                             position_array_4 = jnp.asarray(position)
-                                            residual = jnp.asarray(jnp.max(jnp.abs(q_12 - position_array_4)), dtype=jnp.float64)
+                                            residual = jnp.asarray(jnp.max(jnp.abs(q_11 - position_array_4)), dtype=jnp.float64)
                                             condition2 = jnp.asarray(jnp.isnan(residual), dtype=jnp.bool_)
                                             def when_condition2_4():
-                                                result_33 = _scalar_like(False, result)
-                                                returned_2_18 = _scalar_like(True, returned_2)
+                                                result_31 = _scalar_like(False, result)
+                                                returned_2_19 = _scalar_like(True, returned_2)
                                                 more_2_2_15 = _scalar_like(False, more_2_2)
                                                 return (
-                                                    returned_2_18, converged, result_33,
+                                                    returned_2_19, converged, result_31,
                                                     more_2_2_15,
                                                 )
                                             def unless_condition2_4():
-                                                converged_19 = jnp.asarray(residual <= tolerance, dtype=jnp.bool_)
+                                                converged_20 = jnp.asarray(residual <= tolerance, dtype=jnp.bool_)
                                                 def when_converged_11():
                                                     more_2_2_16 = _scalar_like(False, more_2_2)
                                                     return (more_2_2_16,)
                                                 def unless_converged_10():
                                                     return (more_2_2,)
-                                                (more_2_2_17,) = jax.lax.cond(_boolean(converged_19), when_converged_11, unless_converged_10)
+                                                (more_2_2_17,) = jax.lax.cond(_boolean(converged_20), when_converged_11, unless_converged_10)
                                                 return (
-                                                    returned_2, converged_19, result,
+                                                    returned_2, converged_20, result,
                                                     more_2_2_17,
                                                 )
                                             (
-                                                returned_2_19, converged_20, result_34,
+                                                returned_2_20, converged_21, result_32,
                                                 more_2_2_18,
                                             ) = jax.lax.cond(_boolean(condition2), when_condition2_4, unless_condition2_4)
                                             return (
-                                                joint13_8, joint16_8, precision_8,
-                                                velocity_12, returned_2_19, converged_20,
-                                                result_34, index_2_2_6, more_2_2_18, q_12,
+                                                joint13_7, joint16_7, precision_7,
+                                                velocity_10, returned_2_20, converged_21,
+                                                result_32, index_2_2_6, more_2_2_18, q_11,
                                             )
                                         def unless_more_2_2_6():
                                             return (
@@ -553,12 +556,12 @@ def bind(**bindings):
                                             velocity, returned_2, converged, result,
                                             index_2_2, q,
                                         )
-                                    def advance_more_2_2_2(carry_9):
+                                    def advance_more_2_2_2(carry_10):
                                         (
                                             more_2_2, position, joint13, joint16, precision,
                                             velocity, returned_2, converged, result,
                                             index_2_2, q,
-                                        ) = carry_9
+                                        ) = carry_10
                                         position = q
                                         return test_more_2_2_2((
                                             more_2_2, position, joint13, joint16, precision,
@@ -566,560 +569,501 @@ def bind(**bindings):
                                             index_2_2, q,
                                         ))
                                     (
-                                        more_2_2_19, position_7, joint13_9, joint16_9,
-                                        precision_9, velocity_13, returned_2_20, converged_21,
-                                        result_35, index_2_2_7, q_13,
+                                        more_2_2_19, position_6, joint13_8, joint16_8,
+                                        precision_8, velocity_11, returned_2_21, converged_22,
+                                        result_33, index_2_2_7, q_12,
                                     ) = jax.lax.while_loop(lambda state: _boolean(state[0]), advance_more_2_2_2, test_more_2_2_2((
-                                        more_2_2, position_7, joint13, joint16, precision,
-                                        velocity_11, returned_2_17, converged_16, result_32,
-                                        index_2_2, q_11,
+                                        more_2_2, position_6, joint13, joint16, precision,
+                                        velocity, returned_2_18, converged_17, result_30,
+                                        index_2_2, q_10,
                                     )))
                                     def when_returned_2_5():
-                                        return (logdensity, gradient, momentum_13, result_35)
+                                        return (logdensity, gradient, momentum, result_33)
                                     def unless_returned_2_5():
                                         def when_converged_12():
-                                            joint12 = callbacks.value_and_gradient(position_7, control)
-                                            gradient_9 = _kernel_gradient(_record_input(joint12, ((0, None), (1, None))))
-                                            metric_jacobian = _kernel_metric_jacobian(_record_input(joint13_9, ((0, None), (1, None))))
+                                            joint12 = callbacks.value_and_gradient(position_6, control)
+                                            gradient_8 = _kernel_gradient(_record_input(joint12, ((0, None), (1, None))))
+                                            metric_jacobian = _kernel_metric_jacobian(_record_input(joint13_8, ((0, None), (1, None))))
                                             dH_dq = _kernel_dH_dq(
-                                                gradient_9, precision_9, velocity_13,
+                                                gradient_8, precision_8, velocity_11,
                                                 metric_jacobian,
                                             )
-                                            momentum_13_array_2 = jnp.asarray(momentum_13)
+                                            momentum_array_4 = jnp.asarray(momentum)
                                             dH_dq_array_6 = jnp.asarray(dH_dq)
-                                            momentum_14 = momentum_13_array_2 - half_step * dH_dq_array_6
-                                            logdensity_9 = _kernel_logdensity(_record_input(joint12, ((0, None), (1, None))))
-                                            result_36 = jnp.asarray(jnp.isfinite(logdensity_9) & jnp.all(jnp.isfinite(momentum_14)), dtype=jnp.bool_)
-                                            return (logdensity_9, gradient_9, momentum_14, result_36)
+                                            momentum_12 = momentum_array_4 - half_step_3 * dH_dq_array_6
+                                            logdensity_8 = _kernel_logdensity(_record_input(joint12, ((0, None), (1, None))))
+                                            result_34 = jnp.asarray(jnp.isfinite(logdensity_8) & jnp.all(jnp.isfinite(momentum_12)), dtype=jnp.bool_)
+                                            return (logdensity_8, gradient_8, momentum_12, result_34)
                                         def unless_converged_11():
-                                            result_37 = _scalar_like(False, result_35)
-                                            return (logdensity, gradient, momentum_13, result_37)
-                                        (logdensity_10, gradient_10, momentum_15, result_38) = jax.lax.cond(_boolean(converged_21), when_converged_12, unless_converged_11)
-                                        return (logdensity_10, gradient_10, momentum_15, result_38)
-                                    (logdensity_11, gradient_11, momentum_16, result_35) = jax.lax.cond(_boolean(returned_2_20), when_returned_2_5, unless_returned_2_5)
+                                            result_35 = _scalar_like(False, result_33)
+                                            return (logdensity, gradient, momentum, result_35)
+                                        (logdensity_9, gradient_9, momentum_13, result_36) = jax.lax.cond(_boolean(converged_22), when_converged_12, unless_converged_11)
+                                        return (logdensity_9, gradient_9, momentum_13, result_36)
+                                    (logdensity_10, gradient_10, momentum_14, result_33) = jax.lax.cond(_boolean(returned_2_21), when_returned_2_5, unless_returned_2_5)
                                     return (
-                                        position_7, logdensity_11, gradient_11, joint13_9,
-                                        joint16_9, precision_9, velocity_13, momentum_16,
-                                        result_35, q_13,
+                                        position_6, logdensity_10, gradient_10, joint13_8,
+                                        joint16_8, precision_8, velocity_11, momentum_14,
+                                        result_33, q_12,
                                     )
                                 def unless_more_2_2_7():
                                     def when_returned_2_6():
-                                        return (momentum_13, result_32)
+                                        return (momentum, result_30)
                                     def unless_returned_2_6():
                                         def when_converged_13():
                                             metric_jacobian = _kernel_metric_jacobian(_record_input(joint13, ((0, None), (1, None))))
-                                            dH_dq = _kernel_dH_dq(
-                                                gradient, precision, velocity_11,
-                                                metric_jacobian,
-                                            )
-                                            momentum_13_array_3 = jnp.asarray(momentum_13)
+                                            dH_dq = _kernel_dH_dq(gradient, precision, velocity, metric_jacobian)
+                                            momentum_array_5 = jnp.asarray(momentum)
                                             dH_dq_array_7 = jnp.asarray(dH_dq)
-                                            momentum_17 = momentum_13_array_3 - half_step * dH_dq_array_7
-                                            result_39 = jnp.asarray(jnp.isfinite(logdensity) & jnp.all(jnp.isfinite(momentum_17)), dtype=jnp.bool_)
-                                            return (momentum_17, result_39)
+                                            momentum_15 = momentum_array_5 - half_step_3 * dH_dq_array_7
+                                            result_37 = jnp.asarray(jnp.isfinite(logdensity) & jnp.all(jnp.isfinite(momentum_15)), dtype=jnp.bool_)
+                                            return (momentum_15, result_37)
                                         def unless_converged_12():
-                                            result_40 = _scalar_like(False, result_32)
-                                            return (momentum_13, result_40)
-                                        (momentum_18, result_41) = jax.lax.cond(_boolean(converged_16), when_converged_13, unless_converged_12)
-                                        return (momentum_18, result_41)
-                                    (momentum_19, result_42) = jax.lax.cond(_boolean(returned_2_17), when_returned_2_6, unless_returned_2_6)
+                                            result_38 = _scalar_like(False, result_30)
+                                            return (momentum, result_38)
+                                        (momentum_16, result_39) = jax.lax.cond(_boolean(converged_17), when_converged_13, unless_converged_12)
+                                        return (momentum_16, result_39)
+                                    (momentum_17, result_40) = jax.lax.cond(_boolean(returned_2_18), when_returned_2_6, unless_returned_2_6)
                                     return (
                                         position, logdensity, gradient, joint13, joint16,
-                                        precision, velocity_11, momentum_19, result_42, q_11,
+                                        precision, velocity, momentum_17, result_40, q_10,
                                     )
                                 (
-                                    position_8, logdensity_12, gradient_12, joint13_10,
-                                    joint16_10, precision_10, velocity_14, momentum_20,
-                                    result_32, q_11,
+                                    position_7, logdensity_11, gradient_11, joint13_9,
+                                    joint16_9, precision_9, velocity_12, momentum_18,
+                                    result_30, q_10,
                                 ) = jax.lax.cond(_boolean(more_2_2), when_more_2_2_6, unless_more_2_2_7)
                                 return (
-                                    position_8, logdensity_12, gradient_12, joint13_10,
-                                    joint16_10, precision_10, velocity_14, momentum_20,
-                                    result_32, q_11,
+                                    position_7, logdensity_11, gradient_11, joint13_9,
+                                    joint16_9, precision_9, velocity_12, momentum_18,
+                                    result_30, q_10,
                                 )
                             def unless_converged_13():
-                                result_43 = _scalar_like(False, result_29)
+                                result_41 = _scalar_like(False, result)
                                 return (
                                     position, logdensity, gradient, joint13, joint16,
-                                    precision, velocity_11, momentum_13, result_43, q,
+                                    precision, velocity, momentum, result_41, q,
                                 )
                             (
-                                position_9, logdensity_13, gradient_13, joint13_11,
-                                joint16_11, precision_11, velocity_15, momentum_21, result_44,
-                                q_14,
-                            ) = jax.lax.cond(_boolean(converged), when_converged_9, unless_converged_13)
+                                position_8, logdensity_12, gradient_12, joint13_10,
+                                joint16_10, precision_10, velocity_13, momentum_19, result_42,
+                                q_13,
+                            ) = jax.lax.cond(_boolean(converged_14), when_converged_9, unless_converged_13)
                             return (
-                                position_9, logdensity_13, gradient_13, joint13_11,
-                                joint16_11, precision_11, velocity_15, momentum_21, result_44,
-                                q_14,
+                                position_8, logdensity_12, gradient_12, joint13_10,
+                                joint16_10, precision_10, velocity_13, momentum_19, result_42,
+                                q_13,
                             )
                         (
-                            position_10, logdensity_14, gradient_14, joint13_12, joint16_12,
-                            precision_12, velocity_11, momentum_13, result_29, q_15,
-                        ) = jax.lax.cond(_boolean(returned_2), when_returned_2_4, unless_returned_2_4)
-                        value = result_29
+                            position, logdensity, gradient, joint13, joint16, precision,
+                            velocity, momentum, result, q,
+                        ) = jax.lax.cond(_boolean(returned_2_13), when_returned_2_4, unless_returned_2_4)
+                        value_4 = result
                         def when_value_2():
                             return (returned, more, result_2)
                         def unless_value_2():
-                            result_2_5 = _scalar_like(False, result_2)
+                            result_2_4 = _scalar_like(False, result_2)
                             returned_7 = _scalar_like(True, returned)
                             more_7 = _scalar_like(False, more)
-                            return (returned_7, more_7, result_2_5)
-                        (returned_8, more_8, result_2_6) = jax.lax.cond(_boolean(value), when_value_2, unless_value_2)
-                        return (
-                            position_10, logdensity_14, gradient_14, joint13_12, joint16_12,
-                            precision_12, velocity_11, momentum_13, returned_8, index_6,
-                            more_8, p_9, result_29, q_15, result_2_6,
-                        )
-                    def unless_more_3():
-                        return (
-                            position, logdensity, gradient, joint13, joint16, precision,
-                            velocity, momentum, returned, index, more, p, result, q, result_2,
-                        )
+                            return (returned_7, more_7, result_2_4)
+                        (returned, more, result_2) = jax.lax.cond(_boolean(value_4), when_value_2, unless_value_2)
+                        return test_more((
+                            more, position, logdensity, gradient, joint13, joint16, precision,
+                            velocity, momentum, returned, index, p, result, q, result_2,
+                        ))
                     (
-                        position, logdensity, gradient, joint13, joint16, precision, velocity,
-                        momentum, returned, index, more, p, result, q, result_2,
-                    ) = jax.lax.cond(_boolean(more), when_more_4, unless_more_3)
+                        more_8, position_9, logdensity_13, gradient_13, joint13_11,
+                        joint16_11, precision_11, velocity_14, momentum_20, returned_8,
+                        index_6, p_8, result_43, q_14, result_2_5,
+                    ) = jax.lax.while_loop(lambda state: _boolean(state[0]), advance_more, test_more((
+                        more_5, position_5, logdensity_7, gradient_7, joint13_6, joint16_6,
+                        precision_6, velocity_4, momentum_3, returned_6, index_5, p_4,
+                        result_7, q_8, result_2_3,
+                    )))
+                    def when_returned():
+                        value_2 = result_2_5
+                        return (value_2,)
+                    def unless_returned():
+                        result_2_6 = _scalar_like(True, result_2_5)
+                        value_2 = result_2_6
+                        return (value_2,)
+                    (value_2,) = jax.lax.cond(_boolean(returned_8), when_returned, unless_returned)
                     return (
-                        more, position, logdensity, gradient, joint13, joint16, precision,
-                        velocity, momentum, returned, index, p, result, q, result_2,
+                        position_9, logdensity_13, gradient_13, joint13_11, joint16_11,
+                        precision_11, velocity_14, momentum_20, value_2,
                     )
-                def advance_more(carry_10):
-                    (
-                        more, position, logdensity, gradient, joint13, joint16, precision,
-                        velocity, momentum, returned, index, p, result, q, result_2,
-                    ) = carry_10
-                    return test_more((
-                        more, position, logdensity, gradient, joint13, joint16, precision,
-                        velocity, momentum, returned, index, p, result, q, result_2,
-                    ))
+                def unless_more():
+                    def when_returned_3():
+                        value_2 = result_2_3
+                        return (value_2,)
+                    def unless_returned_3():
+                        result_2_7 = _scalar_like(True, result_2_3)
+                        value_2 = result_2_7
+                        return (value_2,)
+                    (value_2,) = jax.lax.cond(_boolean(returned_6), when_returned_3, unless_returned_3)
+                    return (
+                        position_5, logdensity_7, gradient_7, joint13_6, joint16_6,
+                        precision_6, velocity_4, momentum_3, value_2,
+                    )
                 (
-                    more_9, position_11, logdensity_15, gradient_15, joint13_13, joint16_13,
-                    precision_13, velocity_16, momentum_22, returned_9, index_7, p_10,
-                    result_45, q_16, result_2_7,
-                ) = jax.lax.while_loop(lambda state: _boolean(state[0]), advance_more, test_more((
-                    more, position_6, logdensity_8, gradient_8, joint13_7, joint16_7,
-                    precision_7, velocity_9, momentum_12, returned, index, p_7, result_26,
-                    q_9, result_2_4,
-                )))
-                def when_returned():
-                    value_2 = result_2_7
-                    return (value_2,)
-                def unless_returned():
-                    result_2_8 = _scalar_like(True, result_2_7)
-                    value_2 = result_2_8
-                    return (value_2,)
-                (value_2,) = jax.lax.cond(_boolean(returned_9), when_returned, unless_returned)
+                    position_5, logdensity_7, gradient_7, joint13_6, joint16_6, precision_6,
+                    velocity_4, momentum_3, value_2,
+                ) = jax.lax.cond(_boolean(more_5), when_more_3, unless_more)
                 holds_2 = value_2
                 forward_converged = holds_2
                 def when_forward_converged():
                     (
                         proposal_position, proposal_momentum, proposal_logdensity,
                         proposal_gradient, proposal_precision, proposal_joint16,
-                    ) = (
-                        position_11, momentum_22, logdensity_15, gradient_15, precision_13,
-                        joint16_13,
-                    )
-                    momentum_22_array = jnp.asarray(momentum_22)
-                    momentum_23 = -momentum_22_array
+                    ) = (position_5, momentum_3, logdensity_7, gradient_7, precision_6, joint16_6)
+                    momentum_3_array_4 = jnp.asarray(momentum_3)
+                    momentum_21 = -momentum_3_array_4
                     returned_3 = _scalar_like(False, None)
                     count_3 = n_steps
                     index_3 = _scalar_like(0, None)
+                    more_3 = jnp.asarray(index_3 < count_3, dtype=jnp.bool_)
                     def test_more_3(carry_11):
                         (
-                            position, logdensity, gradient, joint13, precision, velocity,
-                            momentum, returned_3, index_3, p_2, result_3, q_2, result_4,
-                        ) = carry_11
-                        more_3 = jnp.asarray(index_3 < count_3, dtype=jnp.bool_)
-                        def when_more_3_2():
-                            index_3_2 = jnp.asarray(index_3 + 1, dtype=jnp.int64)
-                            returned_4 = _scalar_like(False, None)
-                            half_step_2 = jnp.asarray(step_size / 2, dtype=jnp.float64)
-                            (q0_2, p0_2) = (position, momentum)
-                            converged_2 = _scalar_like(False, None)
-                            count_4 = jnp.asarray(jnp.maximum(max_iterations + 1, 0), dtype=jnp.int64)
-                            index_4 = _scalar_like(0, None)
-                            def test_more_4(carry_12):
-                                (
-                                    velocity, momentum, returned_4, converged_2, index_4, p_2,
-                                    result_3,
-                                ) = carry_12
-                                more_4 = jnp.asarray(index_4 < count_4, dtype=jnp.bool_)
-                                def when_more_4_2():
-                                    index_4_2 = jnp.asarray(index_4 + 1, dtype=jnp.int64)
-                                    precision_array_3 = jnp.asarray(precision)
-                                    momentum_array_3 = jnp.asarray(momentum)
-                                    velocity_17 = precision_array_3 @ momentum_array_3
-                                    metric_jacobian = _kernel_metric_jacobian(_record_input(joint13, ((0, None), (1, None))))
-                                    dH_dq = _kernel_dH_dq(gradient, precision, velocity_17, metric_jacobian)
-                                    p0_2_array = jnp.asarray(p0_2)
-                                    dH_dq_array_8 = jnp.asarray(dH_dq)
-                                    p_2_2 = p0_2_array - half_step_2 * dH_dq_array_8
-                                    residual_2 = jnp.asarray(jnp.max(jnp.abs(p_2_2 - momentum_array_3)), dtype=jnp.float64)
-                                    condition3 = jnp.asarray(jnp.isnan(residual_2), dtype=jnp.bool_)
-                                    def when_condition3():
-                                        result_3_2 = _scalar_like(False, result_3)
-                                        returned_4_2 = _scalar_like(True, returned_4)
-                                        more_4_2 = _scalar_like(False, more_4)
-                                        return (returned_4_2, converged_2, more_4_2, result_3_2)
-                                    def unless_condition3():
-                                        converged_2_2 = jnp.asarray(residual_2 <= tolerance, dtype=jnp.bool_)
-                                        def when_converged_2_2():
-                                            more_4_3 = _scalar_like(False, more_4)
-                                            return (more_4_3,)
-                                        def unless_converged_2_2():
-                                            return (more_4,)
-                                        (more_4_4,) = jax.lax.cond(_boolean(converged_2_2), when_converged_2_2, unless_converged_2_2)
-                                        return (returned_4, converged_2_2, more_4_4, result_3)
-                                    (returned_4_3, converged_2_3, more_4_5, result_3_3) = jax.lax.cond(_boolean(condition3), when_condition3, unless_condition3)
-                                    return (
-                                        velocity_17, returned_4_3, converged_2_3, index_4_2,
-                                        more_4_5, p_2_2, result_3_3,
-                                    )
-                                def unless_more_4():
-                                    return (
-                                        velocity, returned_4, converged_2, index_4, more_4,
-                                        p_2, result_3,
-                                    )
-                                (
-                                    velocity, returned_4, converged_2, index_4, more_4, p_2,
-                                    result_3,
-                                ) = jax.lax.cond(_boolean(more_4), when_more_4_2, unless_more_4)
-                                return (
-                                    more_4, velocity, momentum, returned_4, converged_2,
-                                    index_4, p_2, result_3,
-                                )
-                            def advance_more_4(carry_13):
-                                (
-                                    more_4, velocity, momentum, returned_4, converged_2,
-                                    index_4, p_2, result_3,
-                                ) = carry_13
-                                momentum = p_2
-                                return test_more_4((
-                                    velocity, momentum, returned_4, converged_2, index_4, p_2,
-                                    result_3,
-                                ))
-                            (
-                                more_4, velocity_18, momentum_24, returned_4, converged_2,
-                                index_4, p_2_3, result_3_4,
-                            ) = jax.lax.while_loop(lambda state: _boolean(state[0]), advance_more_4, test_more_4((
-                                velocity, momentum, returned_4, converged_2, index_4, p_2,
-                                result_3,
-                            )))
-                            def when_returned_4():
-                                return (
-                                    position, logdensity, gradient, joint13, precision,
-                                    velocity_18, momentum_24, result_3_4, q_2,
-                                )
-                            def unless_returned_4():
-                                def when_converged_2_3():
-                                    v0_2 = velocity_18
-                                    converged_2_4 = _scalar_like(False, converged_2)
-                                    count_2_3 = jnp.asarray(jnp.maximum(max_iterations + 1, 0), dtype=jnp.int64)
-                                    index_2_3 = _scalar_like(0, None)
-                                    more_2_3 = jnp.asarray(index_2_3 < count_2_3, dtype=jnp.bool_)
-                                    def when_more_2_3_2():
-                                        index_2_3_2 = jnp.asarray(index_2_3 + 1, dtype=jnp.int64)
-                                        q0_2_array = jnp.asarray(q0_2)
-                                        v0_2_array = jnp.asarray(v0_2)
-                                        velocity_18_array = jnp.asarray(velocity_18)
-                                        q_2_2 = q0_2_array + half_step_2 * (v0_2_array + velocity_18_array)
-                                        position_array_5 = jnp.asarray(position)
-                                        residual_2 = jnp.asarray(jnp.max(jnp.abs(q_2_2 - position_array_5)), dtype=jnp.float64)
-                                        condition4 = jnp.asarray(jnp.isnan(residual_2), dtype=jnp.bool_)
-                                        def when_condition4():
-                                            result_3_5 = _scalar_like(False, result_3_4)
-                                            returned_4_4 = _scalar_like(True, returned_4)
-                                            more_2_3_2 = _scalar_like(False, more_2_3)
-                                            return (
-                                                returned_4_4, converged_2_4, result_3_5,
-                                                more_2_3_2,
-                                            )
-                                        def unless_condition4():
-                                            converged_2_5 = jnp.asarray(residual_2 <= tolerance, dtype=jnp.bool_)
-                                            def when_converged_2_4():
-                                                more_2_3_3 = _scalar_like(False, more_2_3)
-                                                return (more_2_3_3,)
-                                            def unless_converged_2_3():
-                                                return (more_2_3,)
-                                            (more_2_3_4,) = jax.lax.cond(_boolean(converged_2_5), when_converged_2_4, unless_converged_2_3)
-                                            return (
-                                                returned_4, converged_2_5, result_3_4,
-                                                more_2_3_4,
-                                            )
-                                        (returned_4_5, converged_2_6, result_3_6, more_2_3_5) = jax.lax.cond(_boolean(condition4), when_condition4, unless_condition4)
-                                        return (
-                                            returned_4_5, converged_2_6, result_3_6,
-                                            index_2_3_2, more_2_3_5, q_2_2,
-                                        )
-                                    def unless_more_2_3_2():
-                                        return (
-                                            returned_4, converged_2_4, result_3_4, index_2_3,
-                                            more_2_3, q_2,
-                                        )
-                                    (
-                                        returned_4_6, converged_2_4, result_3_7, index_2_3,
-                                        more_2_3, q_2_3,
-                                    ) = jax.lax.cond(_boolean(more_2_3), when_more_2_3_2, unless_more_2_3_2)
-                                    def when_more_2_3_3():
-                                        position_12 = q_2_3
-                                        def test_more_2_3_2(carry_14):
-                                            (
-                                                more_2_3, position, joint13, precision,
-                                                velocity, returned_4, converged_2, result_3,
-                                                index_2_3, q_2,
-                                            ) = carry_14
-                                            more_2_3 = jnp.asarray(index_2_3 < count_2_3, dtype=jnp.bool_)
-                                            def when_more_2_3_4():
-                                                index_2_3_3 = jnp.asarray(index_2_3 + 1, dtype=jnp.int64)
-                                                joint13_14 = callbacks.metric_and_jacobian(position, control)
-                                                metric_4 = _kernel_metric(
-                                                    _record_input(joint13_14, ((0, None), (1, None))),
-                                                )
-                                                joint16_14 = _kernel__joint16(metric_4)
-                                                precision_14 = _kernel_precision(
-                                                    _record_input(joint16_14, ((0, None), (1, None), (2, None))),
-                                                )
-                                                precision_14_array = jnp.asarray(precision_14)
-                                                momentum_24_array = jnp.asarray(momentum_24)
-                                                velocity_19 = precision_14_array @ momentum_24_array
-                                                q0_2_array_2 = jnp.asarray(q0_2)
-                                                v0_2_array_2 = jnp.asarray(v0_2)
-                                                q_2_4 = q0_2_array_2 + half_step_2 * (v0_2_array_2 + velocity_19)
-                                                position_array_6 = jnp.asarray(position)
-                                                residual_2 = jnp.asarray(jnp.max(jnp.abs(q_2_4 - position_array_6)), dtype=jnp.float64)
-                                                condition4 = jnp.asarray(jnp.isnan(residual_2), dtype=jnp.bool_)
-                                                def when_condition4_2():
-                                                    result_3_8 = _scalar_like(False, result_3)
-                                                    returned_4_7 = _scalar_like(True, returned_4)
-                                                    more_2_3_6 = _scalar_like(False, more_2_3)
-                                                    return (
-                                                        returned_4_7, converged_2, result_3_8,
-                                                        more_2_3_6,
-                                                    )
-                                                def unless_condition4_2():
-                                                    converged_2_7 = jnp.asarray(residual_2 <= tolerance, dtype=jnp.bool_)
-                                                    def when_converged_2_5():
-                                                        more_2_3_7 = _scalar_like(False, more_2_3)
-                                                        return (more_2_3_7,)
-                                                    def unless_converged_2_4():
-                                                        return (more_2_3,)
-                                                    (more_2_3_8,) = jax.lax.cond(_boolean(converged_2_7), when_converged_2_5, unless_converged_2_4)
-                                                    return (
-                                                        returned_4, converged_2_7, result_3,
-                                                        more_2_3_8,
-                                                    )
-                                                (
-                                                    returned_4_8, converged_2_8, result_3_9,
-                                                    more_2_3_9,
-                                                ) = jax.lax.cond(_boolean(condition4), when_condition4_2, unless_condition4_2)
-                                                return (
-                                                    joint13_14, precision_14, velocity_19,
-                                                    returned_4_8, converged_2_8, result_3_9,
-                                                    index_2_3_3, more_2_3_9, q_2_4,
-                                                )
-                                            def unless_more_2_3_3():
-                                                return (
-                                                    joint13, precision, velocity, returned_4,
-                                                    converged_2, result_3, index_2_3,
-                                                    more_2_3, q_2,
-                                                )
-                                            (
-                                                joint13, precision, velocity, returned_4,
-                                                converged_2, result_3, index_2_3, more_2_3,
-                                                q_2,
-                                            ) = jax.lax.cond(_boolean(more_2_3), when_more_2_3_4, unless_more_2_3_3)
-                                            return (
-                                                more_2_3, position, joint13, precision,
-                                                velocity, returned_4, converged_2, result_3,
-                                                index_2_3, q_2,
-                                            )
-                                        def advance_more_2_3_2(carry_15):
-                                            (
-                                                more_2_3, position, joint13, precision,
-                                                velocity, returned_4, converged_2, result_3,
-                                                index_2_3, q_2,
-                                            ) = carry_15
-                                            position = q_2
-                                            return test_more_2_3_2((
-                                                more_2_3, position, joint13, precision,
-                                                velocity, returned_4, converged_2, result_3,
-                                                index_2_3, q_2,
-                                            ))
-                                        (
-                                            more_2_3_10, position_12, joint13_15,
-                                            precision_15, velocity_20, returned_4_9,
-                                            converged_2_9, result_3_10, index_2_3_4, q_2_5,
-                                        ) = jax.lax.while_loop(lambda state: _boolean(state[0]), advance_more_2_3_2, test_more_2_3_2((
-                                            more_2_3, position_12, joint13, precision,
-                                            velocity_18, returned_4_6, converged_2_4,
-                                            result_3_7, index_2_3, q_2_3,
-                                        )))
-                                        def when_returned_4_2():
-                                            return (logdensity, gradient, momentum_24, result_3_10)
-                                        def unless_returned_4_2():
-                                            def when_converged_2_6():
-                                                joint12 = callbacks.value_and_gradient(position_12, control)
-                                                gradient_16 = _kernel_gradient(
-                                                    _record_input(joint12, ((0, None), (1, None))),
-                                                )
-                                                metric_jacobian = _kernel_metric_jacobian(
-                                                    _record_input(joint13_15, ((0, None), (1, None))),
-                                                )
-                                                dH_dq = _kernel_dH_dq(
-                                                    gradient_16, precision_15, velocity_20,
-                                                    metric_jacobian,
-                                                )
-                                                momentum_24_array_2 = jnp.asarray(momentum_24)
-                                                dH_dq_array_9 = jnp.asarray(dH_dq)
-                                                momentum_25 = momentum_24_array_2 - half_step_2 * dH_dq_array_9
-                                                logdensity_16 = _kernel_logdensity(
-                                                    _record_input(joint12, ((0, None), (1, None))),
-                                                )
-                                                result_3_11 = jnp.asarray(jnp.isfinite(logdensity_16) & jnp.all(jnp.isfinite(momentum_25)), dtype=jnp.bool_)
-                                                return (
-                                                    logdensity_16, gradient_16, momentum_25,
-                                                    result_3_11,
-                                                )
-                                            def unless_converged_2_5():
-                                                result_3_12 = _scalar_like(False, result_3_10)
-                                                return (
-                                                    logdensity, gradient, momentum_24,
-                                                    result_3_12,
-                                                )
-                                            (
-                                                logdensity_17, gradient_17, momentum_26,
-                                                result_3_13,
-                                            ) = jax.lax.cond(_boolean(converged_2_9), when_converged_2_6, unless_converged_2_5)
-                                            return (
-                                                logdensity_17, gradient_17, momentum_26,
-                                                result_3_13,
-                                            )
-                                        (logdensity_18, gradient_18, momentum_27, result_3_10) = jax.lax.cond(_boolean(returned_4_9), when_returned_4_2, unless_returned_4_2)
-                                        return (
-                                            position_12, logdensity_18, gradient_18,
-                                            joint13_15, precision_15, velocity_20,
-                                            momentum_27, result_3_10, q_2_5,
-                                        )
-                                    def unless_more_2_3_4():
-                                        def when_returned_4_3():
-                                            return (momentum_24, result_3_7)
-                                        def unless_returned_4_3():
-                                            def when_converged_2_7():
-                                                metric_jacobian = _kernel_metric_jacobian(
-                                                    _record_input(joint13, ((0, None), (1, None))),
-                                                )
-                                                dH_dq = _kernel_dH_dq(
-                                                    gradient, precision, velocity_18,
-                                                    metric_jacobian,
-                                                )
-                                                momentum_24_array_3 = jnp.asarray(momentum_24)
-                                                dH_dq_array_10 = jnp.asarray(dH_dq)
-                                                momentum_28 = momentum_24_array_3 - half_step_2 * dH_dq_array_10
-                                                result_3_14 = jnp.asarray(jnp.isfinite(logdensity) & jnp.all(jnp.isfinite(momentum_28)), dtype=jnp.bool_)
-                                                return (momentum_28, result_3_14)
-                                            def unless_converged_2_6():
-                                                result_3_15 = _scalar_like(False, result_3_7)
-                                                return (momentum_24, result_3_15)
-                                            (momentum_29, result_3_16) = jax.lax.cond(_boolean(converged_2_4), when_converged_2_7, unless_converged_2_6)
-                                            return (momentum_29, result_3_16)
-                                        (momentum_30, result_3_17) = jax.lax.cond(_boolean(returned_4_6), when_returned_4_3, unless_returned_4_3)
-                                        return (
-                                            position, logdensity, gradient, joint13,
-                                            precision, velocity_18, momentum_30, result_3_17,
-                                            q_2_3,
-                                        )
-                                    (
-                                        position_13, logdensity_19, gradient_19, joint13_16,
-                                        precision_16, velocity_21, momentum_31, result_3_7,
-                                        q_2_3,
-                                    ) = jax.lax.cond(_boolean(more_2_3), when_more_2_3_3, unless_more_2_3_4)
-                                    return (
-                                        position_13, logdensity_19, gradient_19, joint13_16,
-                                        precision_16, velocity_21, momentum_31, result_3_7,
-                                        q_2_3,
-                                    )
-                                def unless_converged_2_7():
-                                    result_3_18 = _scalar_like(False, result_3_4)
-                                    return (
-                                        position, logdensity, gradient, joint13, precision,
-                                        velocity_18, momentum_24, result_3_18, q_2,
-                                    )
-                                (
-                                    position_14, logdensity_20, gradient_20, joint13_17,
-                                    precision_17, velocity_22, momentum_32, result_3_19,
-                                    q_2_6,
-                                ) = jax.lax.cond(_boolean(converged_2), when_converged_2_3, unless_converged_2_7)
-                                return (
-                                    position_14, logdensity_20, gradient_20, joint13_17,
-                                    precision_17, velocity_22, momentum_32, result_3_19,
-                                    q_2_6,
-                                )
-                            (
-                                position_15, logdensity_21, gradient_21, joint13_18,
-                                precision_18, velocity_18, momentum_24, result_3_4, q_2_7,
-                            ) = jax.lax.cond(_boolean(returned_4), when_returned_4, unless_returned_4)
-                            value_3 = result_3_4
-                            def when_value_3():
-                                return (returned_3, more_3, result_4)
-                            def unless_value_3():
-                                result_4_2 = _scalar_like(False, result_4)
-                                returned_3_2 = _scalar_like(True, returned_3)
-                                more_3_2 = _scalar_like(False, more_3)
-                                return (returned_3_2, more_3_2, result_4_2)
-                            (returned_3_3, more_3_3, result_4_3) = jax.lax.cond(_boolean(value_3), when_value_3, unless_value_3)
-                            return (
-                                position_15, logdensity_21, gradient_21, joint13_18,
-                                precision_18, velocity_18, momentum_24, returned_3_3,
-                                index_3_2, more_3_3, p_2_3, result_3_4, q_2_7, result_4_3,
-                            )
-                        def unless_more_3_2():
-                            return (
-                                position, logdensity, gradient, joint13, precision, velocity,
-                                momentum, returned_3, index_3, more_3, p_2, result_3, q_2,
-                                result_4,
-                            )
-                        (
-                            position, logdensity, gradient, joint13, precision, velocity,
-                            momentum, returned_3, index_3, more_3, p_2, result_3, q_2,
+                            more_3, position, logdensity, gradient, joint13, precision,
+                            velocity, momentum, returned_3, index_3, p_2, result_3, q_2,
                             result_4,
-                        ) = jax.lax.cond(_boolean(more_3), when_more_3_2, unless_more_3_2)
+                        ) = carry_11
                         return (
                             more_3, position, logdensity, gradient, joint13, precision,
                             velocity, momentum, returned_3, index_3, p_2, result_3, q_2,
                             result_4,
                         )
-                    def advance_more_3(carry_16):
+                    def advance_more_3(carry_12):
                         (
                             more_3, position, logdensity, gradient, joint13, precision,
                             velocity, momentum, returned_3, index_3, p_2, result_3, q_2,
                             result_4,
-                        ) = carry_16
-                        return test_more_3((
+                        ) = carry_12
+                        index_3 = jnp.asarray(index_3 + 1, dtype=jnp.int64)
+                        more_3 = jnp.asarray(index_3 < count_3, dtype=jnp.bool_)
+                        returned_4 = _scalar_like(False, None)
+                        half_step_2 = jnp.asarray(step_size / 2, dtype=jnp.float64)
+                        (q0_2, p0_2) = (position, momentum)
+                        converged_2 = _scalar_like(False, None)
+                        count_4 = jnp.asarray(jnp.maximum(max_iterations + 1, 0), dtype=jnp.int64)
+                        index_4 = _scalar_like(0, None)
+                        def test_more_4(carry_13):
+                            (
+                                velocity, momentum, returned_4, converged_2, index_4, p_2,
+                                result_3,
+                            ) = carry_13
+                            more_4 = jnp.asarray(index_4 < count_4, dtype=jnp.bool_)
+                            def when_more_4():
+                                index_4_2 = jnp.asarray(index_4 + 1, dtype=jnp.int64)
+                                precision_array_3 = jnp.asarray(precision)
+                                momentum_array_6 = jnp.asarray(momentum)
+                                velocity_15 = precision_array_3 @ momentum_array_6
+                                metric_jacobian = _kernel_metric_jacobian(_record_input(joint13, ((0, None), (1, None))))
+                                dH_dq = _kernel_dH_dq(gradient, precision, velocity_15, metric_jacobian)
+                                p0_2_array = jnp.asarray(p0_2)
+                                dH_dq_array_8 = jnp.asarray(dH_dq)
+                                p_2_2 = p0_2_array - half_step_2 * dH_dq_array_8
+                                residual_2 = jnp.asarray(jnp.max(jnp.abs(p_2_2 - momentum_array_6)), dtype=jnp.float64)
+                                condition3 = jnp.asarray(jnp.isnan(residual_2), dtype=jnp.bool_)
+                                def when_condition3():
+                                    result_3_2 = _scalar_like(False, result_3)
+                                    returned_4_2 = _scalar_like(True, returned_4)
+                                    more_4_2 = _scalar_like(False, more_4)
+                                    return (returned_4_2, converged_2, more_4_2, result_3_2)
+                                def unless_condition3():
+                                    converged_2_2 = jnp.asarray(residual_2 <= tolerance, dtype=jnp.bool_)
+                                    def when_converged_2_2():
+                                        more_4_3 = _scalar_like(False, more_4)
+                                        return (more_4_3,)
+                                    def unless_converged_2_2():
+                                        return (more_4,)
+                                    (more_4_4,) = jax.lax.cond(_boolean(converged_2_2), when_converged_2_2, unless_converged_2_2)
+                                    return (returned_4, converged_2_2, more_4_4, result_3)
+                                (returned_4_3, converged_2_3, more_4_5, result_3_3) = jax.lax.cond(_boolean(condition3), when_condition3, unless_condition3)
+                                return (
+                                    velocity_15, returned_4_3, converged_2_3, index_4_2,
+                                    more_4_5, p_2_2, result_3_3,
+                                )
+                            def unless_more_4():
+                                return (
+                                    velocity, returned_4, converged_2, index_4, more_4, p_2,
+                                    result_3,
+                                )
+                            (
+                                velocity, returned_4, converged_2, index_4, more_4, p_2,
+                                result_3,
+                            ) = jax.lax.cond(_boolean(more_4), when_more_4, unless_more_4)
+                            return (
+                                more_4, velocity, momentum, returned_4, converged_2, index_4,
+                                p_2, result_3,
+                            )
+                        def advance_more_4(carry_14):
+                            (
+                                more_4, velocity, momentum, returned_4, converged_2, index_4,
+                                p_2, result_3,
+                            ) = carry_14
+                            momentum = p_2
+                            return test_more_4((
+                                velocity, momentum, returned_4, converged_2, index_4, p_2,
+                                result_3,
+                            ))
+                        (
+                            more_4, velocity, momentum, returned_4, converged_2, index_4, p_2,
+                            result_3,
+                        ) = jax.lax.while_loop(lambda state: _boolean(state[0]), advance_more_4, test_more_4((velocity, momentum, returned_4, converged_2, index_4, p_2, result_3)))
+                        def when_returned_4():
+                            return (
+                                position, logdensity, gradient, joint13, precision, velocity,
+                                momentum, result_3, q_2,
+                            )
+                        def unless_returned_4():
+                            def when_converged_2_3():
+                                v0_2 = velocity
+                                converged_2_4 = _scalar_like(False, converged_2)
+                                count_2_3 = jnp.asarray(jnp.maximum(max_iterations + 1, 0), dtype=jnp.int64)
+                                index_2_3 = _scalar_like(0, None)
+                                more_2_3 = jnp.asarray(index_2_3 < count_2_3, dtype=jnp.bool_)
+                                def when_more_2_3_2():
+                                    index_2_3_2 = jnp.asarray(index_2_3 + 1, dtype=jnp.int64)
+                                    q0_2_array = jnp.asarray(q0_2)
+                                    v0_2_array = jnp.asarray(v0_2)
+                                    velocity_array_2 = jnp.asarray(velocity)
+                                    q_2_2 = q0_2_array + half_step_2 * (v0_2_array + velocity_array_2)
+                                    position_array_5 = jnp.asarray(position)
+                                    residual_2 = jnp.asarray(jnp.max(jnp.abs(q_2_2 - position_array_5)), dtype=jnp.float64)
+                                    condition4 = jnp.asarray(jnp.isnan(residual_2), dtype=jnp.bool_)
+                                    def when_condition4():
+                                        result_3_4 = _scalar_like(False, result_3)
+                                        returned_4_4 = _scalar_like(True, returned_4)
+                                        more_2_3_2 = _scalar_like(False, more_2_3)
+                                        return (returned_4_4, converged_2_4, result_3_4, more_2_3_2)
+                                    def unless_condition4():
+                                        converged_2_5 = jnp.asarray(residual_2 <= tolerance, dtype=jnp.bool_)
+                                        def when_converged_2_4():
+                                            more_2_3_3 = _scalar_like(False, more_2_3)
+                                            return (more_2_3_3,)
+                                        def unless_converged_2_3():
+                                            return (more_2_3,)
+                                        (more_2_3_4,) = jax.lax.cond(_boolean(converged_2_5), when_converged_2_4, unless_converged_2_3)
+                                        return (returned_4, converged_2_5, result_3, more_2_3_4)
+                                    (returned_4_5, converged_2_6, result_3_5, more_2_3_5) = jax.lax.cond(_boolean(condition4), when_condition4, unless_condition4)
+                                    return (
+                                        returned_4_5, converged_2_6, result_3_5, index_2_3_2,
+                                        more_2_3_5, q_2_2,
+                                    )
+                                def unless_more_2_3_2():
+                                    return (
+                                        returned_4, converged_2_4, result_3, index_2_3,
+                                        more_2_3, q_2,
+                                    )
+                                (
+                                    returned_4_6, converged_2_4, result_3_6, index_2_3,
+                                    more_2_3, q_2_3,
+                                ) = jax.lax.cond(_boolean(more_2_3), when_more_2_3_2, unless_more_2_3_2)
+                                def when_more_2_3_3():
+                                    position_10 = q_2_3
+                                    def test_more_2_3_2(carry_15):
+                                        (
+                                            more_2_3, position, joint13, precision, velocity,
+                                            returned_4, converged_2, result_3, index_2_3, q_2,
+                                        ) = carry_15
+                                        more_2_3 = jnp.asarray(index_2_3 < count_2_3, dtype=jnp.bool_)
+                                        def when_more_2_3_4():
+                                            index_2_3_3 = jnp.asarray(index_2_3 + 1, dtype=jnp.int64)
+                                            joint13_12 = callbacks.metric_and_jacobian(position, control)
+                                            metric_4 = _kernel_metric(
+                                                _record_input(joint13_12, ((0, None), (1, None))),
+                                            )
+                                            joint16_12 = _kernel__joint16(metric_4)
+                                            precision_12 = _kernel_precision(
+                                                _record_input(joint16_12, ((0, None), (1, None), (2, None))),
+                                            )
+                                            precision_12_array = jnp.asarray(precision_12)
+                                            momentum_array_7 = jnp.asarray(momentum)
+                                            velocity_16 = precision_12_array @ momentum_array_7
+                                            q0_2_array_2 = jnp.asarray(q0_2)
+                                            v0_2_array_2 = jnp.asarray(v0_2)
+                                            q_2_4 = q0_2_array_2 + half_step_2 * (v0_2_array_2 + velocity_16)
+                                            position_array_6 = jnp.asarray(position)
+                                            residual_2 = jnp.asarray(jnp.max(jnp.abs(q_2_4 - position_array_6)), dtype=jnp.float64)
+                                            condition4 = jnp.asarray(jnp.isnan(residual_2), dtype=jnp.bool_)
+                                            def when_condition4_2():
+                                                result_3_7 = _scalar_like(False, result_3)
+                                                returned_4_7 = _scalar_like(True, returned_4)
+                                                more_2_3_6 = _scalar_like(False, more_2_3)
+                                                return (
+                                                    returned_4_7, converged_2, result_3_7,
+                                                    more_2_3_6,
+                                                )
+                                            def unless_condition4_2():
+                                                converged_2_7 = jnp.asarray(residual_2 <= tolerance, dtype=jnp.bool_)
+                                                def when_converged_2_5():
+                                                    more_2_3_7 = _scalar_like(False, more_2_3)
+                                                    return (more_2_3_7,)
+                                                def unless_converged_2_4():
+                                                    return (more_2_3,)
+                                                (more_2_3_8,) = jax.lax.cond(_boolean(converged_2_7), when_converged_2_5, unless_converged_2_4)
+                                                return (
+                                                    returned_4, converged_2_7, result_3,
+                                                    more_2_3_8,
+                                                )
+                                            (
+                                                returned_4_8, converged_2_8, result_3_8,
+                                                more_2_3_9,
+                                            ) = jax.lax.cond(_boolean(condition4), when_condition4_2, unless_condition4_2)
+                                            return (
+                                                joint13_12, precision_12, velocity_16,
+                                                returned_4_8, converged_2_8, result_3_8,
+                                                index_2_3_3, more_2_3_9, q_2_4,
+                                            )
+                                        def unless_more_2_3_3():
+                                            return (
+                                                joint13, precision, velocity, returned_4,
+                                                converged_2, result_3, index_2_3, more_2_3,
+                                                q_2,
+                                            )
+                                        (
+                                            joint13, precision, velocity, returned_4,
+                                            converged_2, result_3, index_2_3, more_2_3, q_2,
+                                        ) = jax.lax.cond(_boolean(more_2_3), when_more_2_3_4, unless_more_2_3_3)
+                                        return (
+                                            more_2_3, position, joint13, precision, velocity,
+                                            returned_4, converged_2, result_3, index_2_3, q_2,
+                                        )
+                                    def advance_more_2_3_2(carry_16):
+                                        (
+                                            more_2_3, position, joint13, precision, velocity,
+                                            returned_4, converged_2, result_3, index_2_3, q_2,
+                                        ) = carry_16
+                                        position = q_2
+                                        return test_more_2_3_2((
+                                            more_2_3, position, joint13, precision, velocity,
+                                            returned_4, converged_2, result_3, index_2_3, q_2,
+                                        ))
+                                    (
+                                        more_2_3_10, position_10, joint13_13, precision_13,
+                                        velocity_17, returned_4_9, converged_2_9, result_3_9,
+                                        index_2_3_4, q_2_5,
+                                    ) = jax.lax.while_loop(lambda state: _boolean(state[0]), advance_more_2_3_2, test_more_2_3_2((
+                                        more_2_3, position_10, joint13, precision, velocity,
+                                        returned_4_6, converged_2_4, result_3_6, index_2_3,
+                                        q_2_3,
+                                    )))
+                                    def when_returned_4_2():
+                                        return (logdensity, gradient, momentum, result_3_9)
+                                    def unless_returned_4_2():
+                                        def when_converged_2_6():
+                                            joint12 = callbacks.value_and_gradient(position_10, control)
+                                            gradient_14 = _kernel_gradient(_record_input(joint12, ((0, None), (1, None))))
+                                            metric_jacobian = _kernel_metric_jacobian(
+                                                _record_input(joint13_13, ((0, None), (1, None))),
+                                            )
+                                            dH_dq = _kernel_dH_dq(
+                                                gradient_14, precision_13, velocity_17,
+                                                metric_jacobian,
+                                            )
+                                            momentum_array_8 = jnp.asarray(momentum)
+                                            dH_dq_array_9 = jnp.asarray(dH_dq)
+                                            momentum_22 = momentum_array_8 - half_step_2 * dH_dq_array_9
+                                            logdensity_14 = _kernel_logdensity(_record_input(joint12, ((0, None), (1, None))))
+                                            result_3_10 = jnp.asarray(jnp.isfinite(logdensity_14) & jnp.all(jnp.isfinite(momentum_22)), dtype=jnp.bool_)
+                                            return (
+                                                logdensity_14, gradient_14, momentum_22,
+                                                result_3_10,
+                                            )
+                                        def unless_converged_2_5():
+                                            result_3_11 = _scalar_like(False, result_3_9)
+                                            return (logdensity, gradient, momentum, result_3_11)
+                                        (logdensity_15, gradient_15, momentum_23, result_3_12) = jax.lax.cond(_boolean(converged_2_9), when_converged_2_6, unless_converged_2_5)
+                                        return (logdensity_15, gradient_15, momentum_23, result_3_12)
+                                    (logdensity_16, gradient_16, momentum_24, result_3_9) = jax.lax.cond(_boolean(returned_4_9), when_returned_4_2, unless_returned_4_2)
+                                    return (
+                                        position_10, logdensity_16, gradient_16, joint13_13,
+                                        precision_13, velocity_17, momentum_24, result_3_9,
+                                        q_2_5,
+                                    )
+                                def unless_more_2_3_4():
+                                    def when_returned_4_3():
+                                        return (momentum, result_3_6)
+                                    def unless_returned_4_3():
+                                        def when_converged_2_7():
+                                            metric_jacobian = _kernel_metric_jacobian(_record_input(joint13, ((0, None), (1, None))))
+                                            dH_dq = _kernel_dH_dq(gradient, precision, velocity, metric_jacobian)
+                                            momentum_array_9 = jnp.asarray(momentum)
+                                            dH_dq_array_10 = jnp.asarray(dH_dq)
+                                            momentum_25 = momentum_array_9 - half_step_2 * dH_dq_array_10
+                                            result_3_13 = jnp.asarray(jnp.isfinite(logdensity) & jnp.all(jnp.isfinite(momentum_25)), dtype=jnp.bool_)
+                                            return (momentum_25, result_3_13)
+                                        def unless_converged_2_6():
+                                            result_3_14 = _scalar_like(False, result_3_6)
+                                            return (momentum, result_3_14)
+                                        (momentum_26, result_3_15) = jax.lax.cond(_boolean(converged_2_4), when_converged_2_7, unless_converged_2_6)
+                                        return (momentum_26, result_3_15)
+                                    (momentum_27, result_3_16) = jax.lax.cond(_boolean(returned_4_6), when_returned_4_3, unless_returned_4_3)
+                                    return (
+                                        position, logdensity, gradient, joint13, precision,
+                                        velocity, momentum_27, result_3_16, q_2_3,
+                                    )
+                                (
+                                    position_11, logdensity_17, gradient_17, joint13_14,
+                                    precision_14, velocity_18, momentum_28, result_3_6, q_2_3,
+                                ) = jax.lax.cond(_boolean(more_2_3), when_more_2_3_3, unless_more_2_3_4)
+                                return (
+                                    position_11, logdensity_17, gradient_17, joint13_14,
+                                    precision_14, velocity_18, momentum_28, result_3_6, q_2_3,
+                                )
+                            def unless_converged_2_7():
+                                result_3_17 = _scalar_like(False, result_3)
+                                return (
+                                    position, logdensity, gradient, joint13, precision,
+                                    velocity, momentum, result_3_17, q_2,
+                                )
+                            (
+                                position_12, logdensity_18, gradient_18, joint13_15,
+                                precision_15, velocity_19, momentum_29, result_3_18, q_2_6,
+                            ) = jax.lax.cond(_boolean(converged_2), when_converged_2_3, unless_converged_2_7)
+                            return (
+                                position_12, logdensity_18, gradient_18, joint13_15,
+                                precision_15, velocity_19, momentum_29, result_3_18, q_2_6,
+                            )
+                        (
                             position, logdensity, gradient, joint13, precision, velocity,
-                            momentum, returned_3, index_3, p_2, result_3, q_2, result_4,
+                            momentum, result_3, q_2,
+                        ) = jax.lax.cond(_boolean(returned_4), when_returned_4, unless_returned_4)
+                        value_3 = result_3
+                        def when_value_3():
+                            return (returned_3, more_3, result_4)
+                        def unless_value_3():
+                            result_4_2 = _scalar_like(False, result_4)
+                            returned_3_2 = _scalar_like(True, returned_3)
+                            more_3_2 = _scalar_like(False, more_3)
+                            return (returned_3_2, more_3_2, result_4_2)
+                        (returned_3, more_3, result_4) = jax.lax.cond(_boolean(value_3), when_value_3, unless_value_3)
+                        return test_more_3((
+                            more_3, position, logdensity, gradient, joint13, precision,
+                            velocity, momentum, returned_3, index_3, p_2, result_3, q_2,
+                            result_4,
                         ))
                     (
-                        more_3, position_16, logdensity_22, gradient_22, joint13_19,
-                        precision_19, velocity_23, momentum_23, returned_3, index_3, p_2_4,
-                        result_3_20, q_2_8, result_4_4,
+                        more_3, position_13, logdensity_19, gradient_19, joint13_16,
+                        precision_16, velocity_20, momentum_21, returned_3, index_3, p_2_3,
+                        result_3_19, q_2_7, result_4_3,
                     ) = jax.lax.while_loop(lambda state: _boolean(state[0]), advance_more_3, test_more_3((
-                        position_11, logdensity_15, gradient_15, joint13_13, precision_13,
-                        velocity_16, momentum_23, returned_3, index_3, p_2, result_3, q_2,
+                        more_3, position_5, logdensity_7, gradient_7, joint13_6, precision_6,
+                        velocity_4, momentum_21, returned_3, index_3, p_2, result_3, q_2,
                         result_4,
                     )))
-                    def when_returned_3():
+                    def when_returned_3_2():
+                        return (result_4_3,)
+                    def unless_returned_3_2():
+                        result_4_4 = _scalar_like(True, result_4_3)
                         return (result_4_4,)
-                    def unless_returned_3():
-                        result_4_5 = _scalar_like(True, result_4_4)
-                        return (result_4_5,)
-                    (result_4_4,) = jax.lax.cond(_boolean(returned_3), when_returned_3, unless_returned_3)
-                    reverse_converged_2 = result_4_4
+                    (result_4_3,) = jax.lax.cond(_boolean(returned_3), when_returned_3_2, unless_returned_3_2)
+                    reverse_converged_2 = result_4_3
                     def when_reverse_converged():
-                        position_16_array = jnp.asarray(position_16)
+                        position_13_array = jnp.asarray(position_13)
                         z0_position_array = jnp.asarray(z0_position)
-                        momentum_23_array = jnp.asarray(momentum_23)
-                        reverse_error_2 = jnp.asarray(jnp.maximum(jnp.max(jnp.abs(position_16_array - z0_position_array)), jnp.max(jnp.abs(momentum_23_array + z0_momentum))), dtype=jnp.float64)
+                        momentum_21_array = jnp.asarray(momentum_21)
+                        reverse_error_2 = jnp.asarray(jnp.maximum(jnp.max(jnp.abs(position_13_array - z0_position_array)), jnp.max(jnp.abs(momentum_21_array + z0_momentum))), dtype=jnp.float64)
                         reversible_2 = jnp.asarray(reverse_error_2 <= reverse_tolerance, dtype=jnp.bool_)
                         return (reversible_2, reverse_error_2)
                     def unless_reverse_converged():
@@ -1139,509 +1083,412 @@ def bind(**bindings):
                         return (accepted, log_acceptance)
                     (accepted_3, log_acceptance_3) = jax.lax.cond(_boolean(reversible_3), when_reversible, unless_reversible)
                     def when_accepted():
-                        (position_17, momentum_33, logdensity_23, gradient_23) = (
+                        (position_14, momentum_30, logdensity_20, gradient_20) = (
                             proposal_position, proposal_momentum, proposal_logdensity,
                             proposal_gradient,
                         )
-                        return (position_17, logdensity_23, gradient_23, momentum_33)
+                        return (position_14, logdensity_20, gradient_20, momentum_30)
                     def unless_accepted():
-                        (position_18, momentum_34, logdensity_24, gradient_24) = (z0_position, z0_momentum, z0_logdensity, z0_gradient)
-                        return (position_18, logdensity_24, gradient_24, momentum_34)
-                    (position_16, logdensity_22, gradient_22, momentum_23) = jax.lax.cond(_boolean(accepted_3), when_accepted, unless_accepted)
+                        (position_15, momentum_31, logdensity_21, gradient_21) = (z0_position, z0_momentum, z0_logdensity, z0_gradient)
+                        return (position_15, logdensity_21, gradient_21, momentum_31)
+                    (position_13, logdensity_19, gradient_19, momentum_21) = jax.lax.cond(_boolean(accepted_3), when_accepted, unless_accepted)
                     return (
-                        position_16, logdensity_22, gradient_22, momentum_23, accepted_3,
+                        position_13, logdensity_19, gradient_19, momentum_21, accepted_3,
                         reversible_3, reverse_converged_2, log_acceptance_3, reverse_error_3,
                     )
                 def unless_forward_converged():
-                    (position_19, momentum_35, logdensity_25, gradient_25) = (z0_position, z0_momentum, z0_logdensity, z0_gradient)
+                    (position_16, momentum_32, logdensity_22, gradient_22) = (z0_position, z0_momentum, z0_logdensity, z0_gradient)
                     return (
-                        position_19, logdensity_25, gradient_25, momentum_35, accepted,
+                        position_16, logdensity_22, gradient_22, momentum_32, accepted,
                         reversible, reverse_converged, log_acceptance, reverse_error,
                     )
                 (
-                    position_11, logdensity_15, gradient_15, momentum_22, accepted_4,
+                    position_5, logdensity_7, gradient_7, momentum_3, accepted_4,
                     reversible_4, reverse_converged_3, log_acceptance_4, reverse_error_4,
                 ) = jax.lax.cond(_boolean(forward_converged), when_forward_converged, unless_forward_converged)
                 return (
-                    position_11, logdensity_15, gradient_15, momentum_22, accepted_4,
+                    position_5, logdensity_7, gradient_7, momentum_3, accepted_4,
                     reversible_4, reverse_converged_3, log_acceptance_4, reverse_error_4,
                     forward_converged,
                 )
-            def unless_more_5():
-                def when_returned_5():
-                    value_2 = result_2_4
-                    return (value_2,)
-                def unless_returned_5():
-                    result_2_9 = _scalar_like(True, result_2_4)
-                    value_2 = result_2_9
-                    return (value_2,)
-                (value_2,) = jax.lax.cond(_boolean(returned), when_returned_5, unless_returned_5)
+            def unless_more_3():
+                result_2_8 = _scalar_like(True, result_2)
+                value_2 = result_2_8
                 holds_3 = value_2
                 forward_converged = holds_3
-                def when_forward_converged_2():
+                (
+                    proposal_position, proposal_momentum, proposal_logdensity,
+                    proposal_gradient, proposal_energy,
+                ) = (position, momentum, logdensity, gradient, energy)
+                momentum_33 = -momentum
+                returned_3 = _scalar_like(False, None)
+                count_3 = n_steps
+                index_3 = _scalar_like(0, None)
+                more_3 = jnp.asarray(index_3 < count_3, dtype=jnp.bool_)
+                def test_more_3_2(carry_17):
                     (
-                        proposal_position, proposal_momentum, proposal_logdensity,
-                        proposal_gradient, proposal_energy,
-                    ) = (position_6, momentum_12, logdensity_8, gradient_8, energy)
-                    momentum_12_array = jnp.asarray(momentum_12)
-                    momentum_36 = -momentum_12_array
-                    returned_3 = _scalar_like(False, None)
-                    count_3 = n_steps
-                    index_3 = _scalar_like(0, None)
-                    def test_more_3_2(carry_17):
-                        (
-                            position, logdensity, gradient, joint13, precision, velocity,
-                            momentum, returned_3, index_3, p_2, result_3, q_2, result_4,
-                        ) = carry_17
-                        more_3 = jnp.asarray(index_3 < count_3, dtype=jnp.bool_)
-                        def when_more_3_3():
-                            index_3_3 = jnp.asarray(index_3 + 1, dtype=jnp.int64)
-                            returned_4 = _scalar_like(False, None)
-                            half_step_2 = jnp.asarray(step_size / 2, dtype=jnp.float64)
-                            (q0_2, p0_2) = (position, momentum)
-                            converged_2 = _scalar_like(False, None)
-                            count_4 = jnp.asarray(jnp.maximum(max_iterations + 1, 0), dtype=jnp.int64)
-                            index_4 = _scalar_like(0, None)
-                            def test_more_4_2(carry_18):
-                                (
-                                    velocity, momentum, returned_4, converged_2, index_4, p_2,
-                                    result_3,
-                                ) = carry_18
-                                more_4 = jnp.asarray(index_4 < count_4, dtype=jnp.bool_)
-                                def when_more_4_3():
-                                    index_4_3 = jnp.asarray(index_4 + 1, dtype=jnp.int64)
-                                    precision_array_4 = jnp.asarray(precision)
-                                    momentum_array_4 = jnp.asarray(momentum)
-                                    velocity_24 = precision_array_4 @ momentum_array_4
-                                    metric_jacobian = _kernel_metric_jacobian(_record_input(joint13, ((0, None), (1, None))))
-                                    dH_dq = _kernel_dH_dq(gradient, precision, velocity_24, metric_jacobian)
-                                    p0_2_array_2 = jnp.asarray(p0_2)
-                                    dH_dq_array_11 = jnp.asarray(dH_dq)
-                                    p_2_5 = p0_2_array_2 - half_step_2 * dH_dq_array_11
-                                    residual_2 = jnp.asarray(jnp.max(jnp.abs(p_2_5 - momentum_array_4)), dtype=jnp.float64)
-                                    condition3 = jnp.asarray(jnp.isnan(residual_2), dtype=jnp.bool_)
-                                    def when_condition3_2():
-                                        result_3_21 = _scalar_like(False, result_3)
-                                        returned_4_10 = _scalar_like(True, returned_4)
-                                        more_4_6 = _scalar_like(False, more_4)
-                                        return (returned_4_10, converged_2, more_4_6, result_3_21)
-                                    def unless_condition3_2():
-                                        converged_2_10 = jnp.asarray(residual_2 <= tolerance, dtype=jnp.bool_)
-                                        def when_converged_2_8():
-                                            more_4_7 = _scalar_like(False, more_4)
-                                            return (more_4_7,)
-                                        def unless_converged_2_8():
-                                            return (more_4,)
-                                        (more_4_8,) = jax.lax.cond(_boolean(converged_2_10), when_converged_2_8, unless_converged_2_8)
-                                        return (returned_4, converged_2_10, more_4_8, result_3)
-                                    (returned_4_11, converged_2_11, more_4_9, result_3_22) = jax.lax.cond(_boolean(condition3), when_condition3_2, unless_condition3_2)
-                                    return (
-                                        velocity_24, returned_4_11, converged_2_11, index_4_3,
-                                        more_4_9, p_2_5, result_3_22,
-                                    )
-                                def unless_more_4_2():
-                                    return (
-                                        velocity, returned_4, converged_2, index_4, more_4,
-                                        p_2, result_3,
-                                    )
-                                (
-                                    velocity, returned_4, converged_2, index_4, more_4, p_2,
-                                    result_3,
-                                ) = jax.lax.cond(_boolean(more_4), when_more_4_3, unless_more_4_2)
-                                return (
-                                    more_4, velocity, momentum, returned_4, converged_2,
-                                    index_4, p_2, result_3,
-                                )
-                            def advance_more_4_2(carry_19):
-                                (
-                                    more_4, velocity, momentum, returned_4, converged_2,
-                                    index_4, p_2, result_3,
-                                ) = carry_19
-                                momentum = p_2
-                                return test_more_4_2((
-                                    velocity, momentum, returned_4, converged_2, index_4, p_2,
-                                    result_3,
-                                ))
-                            (
-                                more_4, velocity_25, momentum_37, returned_4, converged_2,
-                                index_4, p_2_6, result_3_23,
-                            ) = jax.lax.while_loop(lambda state: _boolean(state[0]), advance_more_4_2, test_more_4_2((
-                                velocity, momentum, returned_4, converged_2, index_4, p_2,
+                        more_3, position, logdensity, gradient, joint13, precision, velocity,
+                        momentum, returned_3, index_3, p_2, result_3, q_2, result_4,
+                    ) = carry_17
+                    return (
+                        more_3, position, logdensity, gradient, joint13, precision, velocity,
+                        momentum, returned_3, index_3, p_2, result_3, q_2, result_4,
+                    )
+                def advance_more_3_2(carry_18):
+                    (
+                        more_3, position, logdensity, gradient, joint13, precision, velocity,
+                        momentum, returned_3, index_3, p_2, result_3, q_2, result_4,
+                    ) = carry_18
+                    index_3 = jnp.asarray(index_3 + 1, dtype=jnp.int64)
+                    more_3 = jnp.asarray(index_3 < count_3, dtype=jnp.bool_)
+                    returned_4 = _scalar_like(False, None)
+                    half_step_2 = jnp.asarray(step_size / 2, dtype=jnp.float64)
+                    (q0_2, p0_2) = (position, momentum)
+                    converged_2 = _scalar_like(False, None)
+                    count_4 = jnp.asarray(jnp.maximum(max_iterations + 1, 0), dtype=jnp.int64)
+                    index_4 = _scalar_like(0, None)
+                    def test_more_4_2(carry_19):
+                        (velocity, momentum, returned_4, converged_2, index_4, p_2, result_3) = carry_19
+                        more_4 = jnp.asarray(index_4 < count_4, dtype=jnp.bool_)
+                        def when_more_4_2():
+                            index_4_3 = jnp.asarray(index_4 + 1, dtype=jnp.int64)
+                            precision_array_4 = jnp.asarray(precision)
+                            momentum_array_10 = jnp.asarray(momentum)
+                            velocity_21 = precision_array_4 @ momentum_array_10
+                            metric_jacobian = _kernel_metric_jacobian(_record_input(joint13, ((0, None), (1, None))))
+                            dH_dq = _kernel_dH_dq(gradient, precision, velocity_21, metric_jacobian)
+                            p0_2_array_2 = jnp.asarray(p0_2)
+                            dH_dq_array_11 = jnp.asarray(dH_dq)
+                            p_2_4 = p0_2_array_2 - half_step_2 * dH_dq_array_11
+                            residual_2 = jnp.asarray(jnp.max(jnp.abs(p_2_4 - momentum_array_10)), dtype=jnp.float64)
+                            condition3 = jnp.asarray(jnp.isnan(residual_2), dtype=jnp.bool_)
+                            def when_condition3_2():
+                                result_3_20 = _scalar_like(False, result_3)
+                                returned_4_10 = _scalar_like(True, returned_4)
+                                more_4_6 = _scalar_like(False, more_4)
+                                return (returned_4_10, converged_2, more_4_6, result_3_20)
+                            def unless_condition3_2():
+                                converged_2_10 = jnp.asarray(residual_2 <= tolerance, dtype=jnp.bool_)
+                                def when_converged_2_8():
+                                    more_4_7 = _scalar_like(False, more_4)
+                                    return (more_4_7,)
+                                def unless_converged_2_8():
+                                    return (more_4,)
+                                (more_4_8,) = jax.lax.cond(_boolean(converged_2_10), when_converged_2_8, unless_converged_2_8)
+                                return (returned_4, converged_2_10, more_4_8, result_3)
+                            (returned_4_11, converged_2_11, more_4_9, result_3_21) = jax.lax.cond(_boolean(condition3), when_condition3_2, unless_condition3_2)
+                            return (
+                                velocity_21, returned_4_11, converged_2_11, index_4_3,
+                                more_4_9, p_2_4, result_3_21,
+                            )
+                        def unless_more_4_2():
+                            return (
+                                velocity, returned_4, converged_2, index_4, more_4, p_2,
                                 result_3,
-                            )))
-                            def when_returned_4_4():
+                            )
+                        (velocity, returned_4, converged_2, index_4, more_4, p_2, result_3) = jax.lax.cond(_boolean(more_4), when_more_4_2, unless_more_4_2)
+                        return (
+                            more_4, velocity, momentum, returned_4, converged_2, index_4, p_2,
+                            result_3,
+                        )
+                    def advance_more_4_2(carry_20):
+                        (
+                            more_4, velocity, momentum, returned_4, converged_2, index_4, p_2,
+                            result_3,
+                        ) = carry_20
+                        momentum = p_2
+                        return test_more_4_2((velocity, momentum, returned_4, converged_2, index_4, p_2, result_3))
+                    (
+                        more_4, velocity, momentum, returned_4, converged_2, index_4, p_2,
+                        result_3,
+                    ) = jax.lax.while_loop(lambda state: _boolean(state[0]), advance_more_4_2, test_more_4_2((velocity, momentum, returned_4, converged_2, index_4, p_2, result_3)))
+                    def when_returned_4_4():
+                        return (
+                            position, logdensity, gradient, joint13, precision, velocity,
+                            momentum, result_3, q_2,
+                        )
+                    def unless_returned_4_4():
+                        def when_converged_2_9():
+                            v0_2 = velocity
+                            converged_2_12 = _scalar_like(False, converged_2)
+                            count_2_3 = jnp.asarray(jnp.maximum(max_iterations + 1, 0), dtype=jnp.int64)
+                            index_2_3 = _scalar_like(0, None)
+                            more_2_3 = jnp.asarray(index_2_3 < count_2_3, dtype=jnp.bool_)
+                            def when_more_2_3_5():
+                                index_2_3_5 = jnp.asarray(index_2_3 + 1, dtype=jnp.int64)
+                                q0_2_array_3 = jnp.asarray(q0_2)
+                                v0_2_array_3 = jnp.asarray(v0_2)
+                                velocity_array_3 = jnp.asarray(velocity)
+                                q_2_8 = q0_2_array_3 + half_step_2 * (v0_2_array_3 + velocity_array_3)
+                                position_array_7 = jnp.asarray(position)
+                                residual_2 = jnp.asarray(jnp.max(jnp.abs(q_2_8 - position_array_7)), dtype=jnp.float64)
+                                condition4 = jnp.asarray(jnp.isnan(residual_2), dtype=jnp.bool_)
+                                def when_condition4_3():
+                                    result_3_22 = _scalar_like(False, result_3)
+                                    returned_4_12 = _scalar_like(True, returned_4)
+                                    more_2_3_11 = _scalar_like(False, more_2_3)
+                                    return (returned_4_12, converged_2_12, result_3_22, more_2_3_11)
+                                def unless_condition4_3():
+                                    converged_2_13 = jnp.asarray(residual_2 <= tolerance, dtype=jnp.bool_)
+                                    def when_converged_2_10():
+                                        more_2_3_12 = _scalar_like(False, more_2_3)
+                                        return (more_2_3_12,)
+                                    def unless_converged_2_9():
+                                        return (more_2_3,)
+                                    (more_2_3_13,) = jax.lax.cond(_boolean(converged_2_13), when_converged_2_10, unless_converged_2_9)
+                                    return (returned_4, converged_2_13, result_3, more_2_3_13)
+                                (returned_4_13, converged_2_14, result_3_23, more_2_3_14) = jax.lax.cond(_boolean(condition4), when_condition4_3, unless_condition4_3)
+                                return (
+                                    returned_4_13, converged_2_14, result_3_23, index_2_3_5,
+                                    more_2_3_14, q_2_8,
+                                )
+                            def unless_more_2_3_5():
+                                return (
+                                    returned_4, converged_2_12, result_3, index_2_3, more_2_3,
+                                    q_2,
+                                )
+                            (
+                                returned_4_14, converged_2_12, result_3_24, index_2_3,
+                                more_2_3, q_2_9,
+                            ) = jax.lax.cond(_boolean(more_2_3), when_more_2_3_5, unless_more_2_3_5)
+                            def when_more_2_3_6():
+                                position_17 = q_2_9
+                                def test_more_2_3_3(carry_21):
+                                    (
+                                        more_2_3, position, joint13, precision, velocity,
+                                        returned_4, converged_2, result_3, index_2_3, q_2,
+                                    ) = carry_21
+                                    more_2_3 = jnp.asarray(index_2_3 < count_2_3, dtype=jnp.bool_)
+                                    def when_more_2_3_7():
+                                        index_2_3_6 = jnp.asarray(index_2_3 + 1, dtype=jnp.int64)
+                                        joint13_17 = callbacks.metric_and_jacobian(position, control)
+                                        metric_5 = _kernel_metric(_record_input(joint13_17, ((0, None), (1, None))))
+                                        joint16_13 = _kernel__joint16(metric_5)
+                                        precision_17 = _kernel_precision(
+                                            _record_input(joint16_13, ((0, None), (1, None), (2, None))),
+                                        )
+                                        precision_17_array = jnp.asarray(precision_17)
+                                        momentum_array_11 = jnp.asarray(momentum)
+                                        velocity_22 = precision_17_array @ momentum_array_11
+                                        q0_2_array_4 = jnp.asarray(q0_2)
+                                        v0_2_array_4 = jnp.asarray(v0_2)
+                                        q_2_10 = q0_2_array_4 + half_step_2 * (v0_2_array_4 + velocity_22)
+                                        position_array_8 = jnp.asarray(position)
+                                        residual_2 = jnp.asarray(jnp.max(jnp.abs(q_2_10 - position_array_8)), dtype=jnp.float64)
+                                        condition4 = jnp.asarray(jnp.isnan(residual_2), dtype=jnp.bool_)
+                                        def when_condition4_4():
+                                            result_3_25 = _scalar_like(False, result_3)
+                                            returned_4_15 = _scalar_like(True, returned_4)
+                                            more_2_3_15 = _scalar_like(False, more_2_3)
+                                            return (
+                                                returned_4_15, converged_2, result_3_25,
+                                                more_2_3_15,
+                                            )
+                                        def unless_condition4_4():
+                                            converged_2_15 = jnp.asarray(residual_2 <= tolerance, dtype=jnp.bool_)
+                                            def when_converged_2_11():
+                                                more_2_3_16 = _scalar_like(False, more_2_3)
+                                                return (more_2_3_16,)
+                                            def unless_converged_2_10():
+                                                return (more_2_3,)
+                                            (more_2_3_17,) = jax.lax.cond(_boolean(converged_2_15), when_converged_2_11, unless_converged_2_10)
+                                            return (
+                                                returned_4, converged_2_15, result_3,
+                                                more_2_3_17,
+                                            )
+                                        (
+                                            returned_4_16, converged_2_16, result_3_26,
+                                            more_2_3_18,
+                                        ) = jax.lax.cond(_boolean(condition4), when_condition4_4, unless_condition4_4)
+                                        return (
+                                            joint13_17, precision_17, velocity_22,
+                                            returned_4_16, converged_2_16, result_3_26,
+                                            index_2_3_6, more_2_3_18, q_2_10,
+                                        )
+                                    def unless_more_2_3_6():
+                                        return (
+                                            joint13, precision, velocity, returned_4,
+                                            converged_2, result_3, index_2_3, more_2_3, q_2,
+                                        )
+                                    (
+                                        joint13, precision, velocity, returned_4, converged_2,
+                                        result_3, index_2_3, more_2_3, q_2,
+                                    ) = jax.lax.cond(_boolean(more_2_3), when_more_2_3_7, unless_more_2_3_6)
+                                    return (
+                                        more_2_3, position, joint13, precision, velocity,
+                                        returned_4, converged_2, result_3, index_2_3, q_2,
+                                    )
+                                def advance_more_2_3_3(carry_22):
+                                    (
+                                        more_2_3, position, joint13, precision, velocity,
+                                        returned_4, converged_2, result_3, index_2_3, q_2,
+                                    ) = carry_22
+                                    position = q_2
+                                    return test_more_2_3_3((
+                                        more_2_3, position, joint13, precision, velocity,
+                                        returned_4, converged_2, result_3, index_2_3, q_2,
+                                    ))
+                                (
+                                    more_2_3_19, position_17, joint13_18, precision_18,
+                                    velocity_23, returned_4_17, converged_2_17, result_3_27,
+                                    index_2_3_7, q_2_11,
+                                ) = jax.lax.while_loop(lambda state: _boolean(state[0]), advance_more_2_3_3, test_more_2_3_3((
+                                    more_2_3, position_17, joint13, precision, velocity,
+                                    returned_4_14, converged_2_12, result_3_24, index_2_3,
+                                    q_2_9,
+                                )))
+                                def when_returned_4_5():
+                                    return (logdensity, gradient, momentum, result_3_27)
+                                def unless_returned_4_5():
+                                    def when_converged_2_12():
+                                        joint12 = callbacks.value_and_gradient(position_17, control)
+                                        gradient_23 = _kernel_gradient(_record_input(joint12, ((0, None), (1, None))))
+                                        metric_jacobian = _kernel_metric_jacobian(_record_input(joint13_18, ((0, None), (1, None))))
+                                        dH_dq = _kernel_dH_dq(
+                                            gradient_23, precision_18, velocity_23,
+                                            metric_jacobian,
+                                        )
+                                        momentum_array_12 = jnp.asarray(momentum)
+                                        dH_dq_array_12 = jnp.asarray(dH_dq)
+                                        momentum_34 = momentum_array_12 - half_step_2 * dH_dq_array_12
+                                        logdensity_23 = _kernel_logdensity(_record_input(joint12, ((0, None), (1, None))))
+                                        result_3_28 = jnp.asarray(jnp.isfinite(logdensity_23) & jnp.all(jnp.isfinite(momentum_34)), dtype=jnp.bool_)
+                                        return (logdensity_23, gradient_23, momentum_34, result_3_28)
+                                    def unless_converged_2_11():
+                                        result_3_29 = _scalar_like(False, result_3_27)
+                                        return (logdensity, gradient, momentum, result_3_29)
+                                    (logdensity_24, gradient_24, momentum_35, result_3_30) = jax.lax.cond(_boolean(converged_2_17), when_converged_2_12, unless_converged_2_11)
+                                    return (logdensity_24, gradient_24, momentum_35, result_3_30)
+                                (logdensity_25, gradient_25, momentum_36, result_3_27) = jax.lax.cond(_boolean(returned_4_17), when_returned_4_5, unless_returned_4_5)
+                                return (
+                                    position_17, logdensity_25, gradient_25, joint13_18,
+                                    precision_18, velocity_23, momentum_36, result_3_27,
+                                    q_2_11,
+                                )
+                            def unless_more_2_3_7():
+                                def when_returned_4_6():
+                                    return (momentum, result_3_24)
+                                def unless_returned_4_6():
+                                    def when_converged_2_13():
+                                        metric_jacobian = _kernel_metric_jacobian(_record_input(joint13, ((0, None), (1, None))))
+                                        dH_dq = _kernel_dH_dq(gradient, precision, velocity, metric_jacobian)
+                                        momentum_array_13 = jnp.asarray(momentum)
+                                        dH_dq_array_13 = jnp.asarray(dH_dq)
+                                        momentum_37 = momentum_array_13 - half_step_2 * dH_dq_array_13
+                                        result_3_31 = jnp.asarray(jnp.isfinite(logdensity) & jnp.all(jnp.isfinite(momentum_37)), dtype=jnp.bool_)
+                                        return (momentum_37, result_3_31)
+                                    def unless_converged_2_12():
+                                        result_3_32 = _scalar_like(False, result_3_24)
+                                        return (momentum, result_3_32)
+                                    (momentum_38, result_3_33) = jax.lax.cond(_boolean(converged_2_12), when_converged_2_13, unless_converged_2_12)
+                                    return (momentum_38, result_3_33)
+                                (momentum_39, result_3_34) = jax.lax.cond(_boolean(returned_4_14), when_returned_4_6, unless_returned_4_6)
                                 return (
                                     position, logdensity, gradient, joint13, precision,
-                                    velocity_25, momentum_37, result_3_23, q_2,
-                                )
-                            def unless_returned_4_4():
-                                def when_converged_2_9():
-                                    v0_2 = velocity_25
-                                    converged_2_12 = _scalar_like(False, converged_2)
-                                    count_2_3 = jnp.asarray(jnp.maximum(max_iterations + 1, 0), dtype=jnp.int64)
-                                    index_2_3 = _scalar_like(0, None)
-                                    more_2_3 = jnp.asarray(index_2_3 < count_2_3, dtype=jnp.bool_)
-                                    def when_more_2_3_5():
-                                        index_2_3_5 = jnp.asarray(index_2_3 + 1, dtype=jnp.int64)
-                                        q0_2_array_3 = jnp.asarray(q0_2)
-                                        v0_2_array_3 = jnp.asarray(v0_2)
-                                        velocity_25_array = jnp.asarray(velocity_25)
-                                        q_2_9 = q0_2_array_3 + half_step_2 * (v0_2_array_3 + velocity_25_array)
-                                        position_array_7 = jnp.asarray(position)
-                                        residual_2 = jnp.asarray(jnp.max(jnp.abs(q_2_9 - position_array_7)), dtype=jnp.float64)
-                                        condition4 = jnp.asarray(jnp.isnan(residual_2), dtype=jnp.bool_)
-                                        def when_condition4_3():
-                                            result_3_24 = _scalar_like(False, result_3_23)
-                                            returned_4_12 = _scalar_like(True, returned_4)
-                                            more_2_3_11 = _scalar_like(False, more_2_3)
-                                            return (
-                                                returned_4_12, converged_2_12, result_3_24,
-                                                more_2_3_11,
-                                            )
-                                        def unless_condition4_3():
-                                            converged_2_13 = jnp.asarray(residual_2 <= tolerance, dtype=jnp.bool_)
-                                            def when_converged_2_10():
-                                                more_2_3_12 = _scalar_like(False, more_2_3)
-                                                return (more_2_3_12,)
-                                            def unless_converged_2_9():
-                                                return (more_2_3,)
-                                            (more_2_3_13,) = jax.lax.cond(_boolean(converged_2_13), when_converged_2_10, unless_converged_2_9)
-                                            return (
-                                                returned_4, converged_2_13, result_3_23,
-                                                more_2_3_13,
-                                            )
-                                        (
-                                            returned_4_13, converged_2_14, result_3_25,
-                                            more_2_3_14,
-                                        ) = jax.lax.cond(_boolean(condition4), when_condition4_3, unless_condition4_3)
-                                        return (
-                                            returned_4_13, converged_2_14, result_3_25,
-                                            index_2_3_5, more_2_3_14, q_2_9,
-                                        )
-                                    def unless_more_2_3_5():
-                                        return (
-                                            returned_4, converged_2_12, result_3_23,
-                                            index_2_3, more_2_3, q_2,
-                                        )
-                                    (
-                                        returned_4_14, converged_2_12, result_3_26, index_2_3,
-                                        more_2_3, q_2_10,
-                                    ) = jax.lax.cond(_boolean(more_2_3), when_more_2_3_5, unless_more_2_3_5)
-                                    def when_more_2_3_6():
-                                        position_20 = q_2_10
-                                        def test_more_2_3_3(carry_20):
-                                            (
-                                                more_2_3, position, joint13, precision,
-                                                velocity, returned_4, converged_2, result_3,
-                                                index_2_3, q_2,
-                                            ) = carry_20
-                                            more_2_3 = jnp.asarray(index_2_3 < count_2_3, dtype=jnp.bool_)
-                                            def when_more_2_3_7():
-                                                index_2_3_6 = jnp.asarray(index_2_3 + 1, dtype=jnp.int64)
-                                                joint13_20 = callbacks.metric_and_jacobian(position, control)
-                                                metric_5 = _kernel_metric(
-                                                    _record_input(joint13_20, ((0, None), (1, None))),
-                                                )
-                                                joint16_15 = _kernel__joint16(metric_5)
-                                                precision_20 = _kernel_precision(
-                                                    _record_input(joint16_15, ((0, None), (1, None), (2, None))),
-                                                )
-                                                precision_20_array = jnp.asarray(precision_20)
-                                                momentum_37_array = jnp.asarray(momentum_37)
-                                                velocity_26 = precision_20_array @ momentum_37_array
-                                                q0_2_array_4 = jnp.asarray(q0_2)
-                                                v0_2_array_4 = jnp.asarray(v0_2)
-                                                q_2_11 = q0_2_array_4 + half_step_2 * (v0_2_array_4 + velocity_26)
-                                                position_array_8 = jnp.asarray(position)
-                                                residual_2 = jnp.asarray(jnp.max(jnp.abs(q_2_11 - position_array_8)), dtype=jnp.float64)
-                                                condition4 = jnp.asarray(jnp.isnan(residual_2), dtype=jnp.bool_)
-                                                def when_condition4_4():
-                                                    result_3_27 = _scalar_like(False, result_3)
-                                                    returned_4_15 = _scalar_like(True, returned_4)
-                                                    more_2_3_15 = _scalar_like(False, more_2_3)
-                                                    return (
-                                                        returned_4_15, converged_2,
-                                                        result_3_27, more_2_3_15,
-                                                    )
-                                                def unless_condition4_4():
-                                                    converged_2_15 = jnp.asarray(residual_2 <= tolerance, dtype=jnp.bool_)
-                                                    def when_converged_2_11():
-                                                        more_2_3_16 = _scalar_like(False, more_2_3)
-                                                        return (more_2_3_16,)
-                                                    def unless_converged_2_10():
-                                                        return (more_2_3,)
-                                                    (more_2_3_17,) = jax.lax.cond(_boolean(converged_2_15), when_converged_2_11, unless_converged_2_10)
-                                                    return (
-                                                        returned_4, converged_2_15, result_3,
-                                                        more_2_3_17,
-                                                    )
-                                                (
-                                                    returned_4_16, converged_2_16,
-                                                    result_3_28, more_2_3_18,
-                                                ) = jax.lax.cond(_boolean(condition4), when_condition4_4, unless_condition4_4)
-                                                return (
-                                                    joint13_20, precision_20, velocity_26,
-                                                    returned_4_16, converged_2_16,
-                                                    result_3_28, index_2_3_6, more_2_3_18,
-                                                    q_2_11,
-                                                )
-                                            def unless_more_2_3_6():
-                                                return (
-                                                    joint13, precision, velocity, returned_4,
-                                                    converged_2, result_3, index_2_3,
-                                                    more_2_3, q_2,
-                                                )
-                                            (
-                                                joint13, precision, velocity, returned_4,
-                                                converged_2, result_3, index_2_3, more_2_3,
-                                                q_2,
-                                            ) = jax.lax.cond(_boolean(more_2_3), when_more_2_3_7, unless_more_2_3_6)
-                                            return (
-                                                more_2_3, position, joint13, precision,
-                                                velocity, returned_4, converged_2, result_3,
-                                                index_2_3, q_2,
-                                            )
-                                        def advance_more_2_3_3(carry_21):
-                                            (
-                                                more_2_3, position, joint13, precision,
-                                                velocity, returned_4, converged_2, result_3,
-                                                index_2_3, q_2,
-                                            ) = carry_21
-                                            position = q_2
-                                            return test_more_2_3_3((
-                                                more_2_3, position, joint13, precision,
-                                                velocity, returned_4, converged_2, result_3,
-                                                index_2_3, q_2,
-                                            ))
-                                        (
-                                            more_2_3_19, position_20, joint13_21,
-                                            precision_21, velocity_27, returned_4_17,
-                                            converged_2_17, result_3_29, index_2_3_7, q_2_12,
-                                        ) = jax.lax.while_loop(lambda state: _boolean(state[0]), advance_more_2_3_3, test_more_2_3_3((
-                                            more_2_3, position_20, joint13, precision,
-                                            velocity_25, returned_4_14, converged_2_12,
-                                            result_3_26, index_2_3, q_2_10,
-                                        )))
-                                        def when_returned_4_5():
-                                            return (logdensity, gradient, momentum_37, result_3_29)
-                                        def unless_returned_4_5():
-                                            def when_converged_2_12():
-                                                joint12 = callbacks.value_and_gradient(position_20, control)
-                                                gradient_26 = _kernel_gradient(
-                                                    _record_input(joint12, ((0, None), (1, None))),
-                                                )
-                                                metric_jacobian = _kernel_metric_jacobian(
-                                                    _record_input(joint13_21, ((0, None), (1, None))),
-                                                )
-                                                dH_dq = _kernel_dH_dq(
-                                                    gradient_26, precision_21, velocity_27,
-                                                    metric_jacobian,
-                                                )
-                                                momentum_37_array_2 = jnp.asarray(momentum_37)
-                                                dH_dq_array_12 = jnp.asarray(dH_dq)
-                                                momentum_38 = momentum_37_array_2 - half_step_2 * dH_dq_array_12
-                                                logdensity_26 = _kernel_logdensity(
-                                                    _record_input(joint12, ((0, None), (1, None))),
-                                                )
-                                                result_3_30 = jnp.asarray(jnp.isfinite(logdensity_26) & jnp.all(jnp.isfinite(momentum_38)), dtype=jnp.bool_)
-                                                return (
-                                                    logdensity_26, gradient_26, momentum_38,
-                                                    result_3_30,
-                                                )
-                                            def unless_converged_2_11():
-                                                result_3_31 = _scalar_like(False, result_3_29)
-                                                return (
-                                                    logdensity, gradient, momentum_37,
-                                                    result_3_31,
-                                                )
-                                            (
-                                                logdensity_27, gradient_27, momentum_39,
-                                                result_3_32,
-                                            ) = jax.lax.cond(_boolean(converged_2_17), when_converged_2_12, unless_converged_2_11)
-                                            return (
-                                                logdensity_27, gradient_27, momentum_39,
-                                                result_3_32,
-                                            )
-                                        (logdensity_28, gradient_28, momentum_40, result_3_29) = jax.lax.cond(_boolean(returned_4_17), when_returned_4_5, unless_returned_4_5)
-                                        return (
-                                            position_20, logdensity_28, gradient_28,
-                                            joint13_21, precision_21, velocity_27,
-                                            momentum_40, result_3_29, q_2_12,
-                                        )
-                                    def unless_more_2_3_7():
-                                        def when_returned_4_6():
-                                            return (momentum_37, result_3_26)
-                                        def unless_returned_4_6():
-                                            def when_converged_2_13():
-                                                metric_jacobian = _kernel_metric_jacobian(
-                                                    _record_input(joint13, ((0, None), (1, None))),
-                                                )
-                                                dH_dq = _kernel_dH_dq(
-                                                    gradient, precision, velocity_25,
-                                                    metric_jacobian,
-                                                )
-                                                momentum_37_array_3 = jnp.asarray(momentum_37)
-                                                dH_dq_array_13 = jnp.asarray(dH_dq)
-                                                momentum_41 = momentum_37_array_3 - half_step_2 * dH_dq_array_13
-                                                result_3_33 = jnp.asarray(jnp.isfinite(logdensity) & jnp.all(jnp.isfinite(momentum_41)), dtype=jnp.bool_)
-                                                return (momentum_41, result_3_33)
-                                            def unless_converged_2_12():
-                                                result_3_34 = _scalar_like(False, result_3_26)
-                                                return (momentum_37, result_3_34)
-                                            (momentum_42, result_3_35) = jax.lax.cond(_boolean(converged_2_12), when_converged_2_13, unless_converged_2_12)
-                                            return (momentum_42, result_3_35)
-                                        (momentum_43, result_3_36) = jax.lax.cond(_boolean(returned_4_14), when_returned_4_6, unless_returned_4_6)
-                                        return (
-                                            position, logdensity, gradient, joint13,
-                                            precision, velocity_25, momentum_43, result_3_36,
-                                            q_2_10,
-                                        )
-                                    (
-                                        position_21, logdensity_29, gradient_29, joint13_22,
-                                        precision_22, velocity_28, momentum_44, result_3_26,
-                                        q_2_10,
-                                    ) = jax.lax.cond(_boolean(more_2_3), when_more_2_3_6, unless_more_2_3_7)
-                                    return (
-                                        position_21, logdensity_29, gradient_29, joint13_22,
-                                        precision_22, velocity_28, momentum_44, result_3_26,
-                                        q_2_10,
-                                    )
-                                def unless_converged_2_13():
-                                    result_3_37 = _scalar_like(False, result_3_23)
-                                    return (
-                                        position, logdensity, gradient, joint13, precision,
-                                        velocity_25, momentum_37, result_3_37, q_2,
-                                    )
-                                (
-                                    position_22, logdensity_30, gradient_30, joint13_23,
-                                    precision_23, velocity_29, momentum_45, result_3_38,
-                                    q_2_13,
-                                ) = jax.lax.cond(_boolean(converged_2), when_converged_2_9, unless_converged_2_13)
-                                return (
-                                    position_22, logdensity_30, gradient_30, joint13_23,
-                                    precision_23, velocity_29, momentum_45, result_3_38,
-                                    q_2_13,
+                                    velocity, momentum_39, result_3_34, q_2_9,
                                 )
                             (
-                                position_23, logdensity_31, gradient_31, joint13_24,
-                                precision_24, velocity_25, momentum_37, result_3_23, q_2_14,
-                            ) = jax.lax.cond(_boolean(returned_4), when_returned_4_4, unless_returned_4_4)
-                            value_3 = result_3_23
-                            def when_value_3_2():
-                                return (returned_3, more_3, result_4)
-                            def unless_value_3_2():
-                                result_4_6 = _scalar_like(False, result_4)
-                                returned_3_4 = _scalar_like(True, returned_3)
-                                more_3_4 = _scalar_like(False, more_3)
-                                return (returned_3_4, more_3_4, result_4_6)
-                            (returned_3_5, more_3_5, result_4_7) = jax.lax.cond(_boolean(value_3), when_value_3_2, unless_value_3_2)
+                                position_18, logdensity_26, gradient_26, joint13_19,
+                                precision_19, velocity_24, momentum_40, result_3_24, q_2_9,
+                            ) = jax.lax.cond(_boolean(more_2_3), when_more_2_3_6, unless_more_2_3_7)
                             return (
-                                position_23, logdensity_31, gradient_31, joint13_24,
-                                precision_24, velocity_25, momentum_37, returned_3_5,
-                                index_3_3, more_3_5, p_2_6, result_3_23, q_2_14, result_4_7,
+                                position_18, logdensity_26, gradient_26, joint13_19,
+                                precision_19, velocity_24, momentum_40, result_3_24, q_2_9,
                             )
-                        def unless_more_3_3():
+                        def unless_converged_2_13():
+                            result_3_35 = _scalar_like(False, result_3)
                             return (
                                 position, logdensity, gradient, joint13, precision, velocity,
-                                momentum, returned_3, index_3, more_3, p_2, result_3, q_2,
-                                result_4,
+                                momentum, result_3_35, q_2,
                             )
                         (
-                            position, logdensity, gradient, joint13, precision, velocity,
-                            momentum, returned_3, index_3, more_3, p_2, result_3, q_2,
-                            result_4,
-                        ) = jax.lax.cond(_boolean(more_3), when_more_3_3, unless_more_3_3)
+                            position_19, logdensity_27, gradient_27, joint13_20, precision_20,
+                            velocity_25, momentum_41, result_3_36, q_2_12,
+                        ) = jax.lax.cond(_boolean(converged_2), when_converged_2_9, unless_converged_2_13)
                         return (
-                            more_3, position, logdensity, gradient, joint13, precision,
-                            velocity, momentum, returned_3, index_3, p_2, result_3, q_2,
-                            result_4,
+                            position_19, logdensity_27, gradient_27, joint13_20, precision_20,
+                            velocity_25, momentum_41, result_3_36, q_2_12,
                         )
-                    def advance_more_3_2(carry_22):
-                        (
-                            more_3, position, logdensity, gradient, joint13, precision,
-                            velocity, momentum, returned_3, index_3, p_2, result_3, q_2,
-                            result_4,
-                        ) = carry_22
-                        return test_more_3_2((
-                            position, logdensity, gradient, joint13, precision, velocity,
-                            momentum, returned_3, index_3, p_2, result_3, q_2, result_4,
-                        ))
                     (
-                        more_3, position_24, logdensity_32, gradient_32, joint13_25,
-                        precision_25, velocity_30, momentum_36, returned_3, index_3, p_2_7,
-                        result_3_39, q_2_15, result_4_8,
-                    ) = jax.lax.while_loop(lambda state: _boolean(state[0]), advance_more_3_2, test_more_3_2((
-                        position_6, logdensity_8, gradient_8, joint13_7, precision_7,
-                        velocity_9, momentum_36, returned_3, index_3, p_2, result_3, q_2,
-                        result_4,
-                    )))
-                    def when_returned_3_2():
-                        return (result_4_8,)
-                    def unless_returned_3_2():
-                        result_4_9 = _scalar_like(True, result_4_8)
-                        return (result_4_9,)
-                    (result_4_8,) = jax.lax.cond(_boolean(returned_3), when_returned_3_2, unless_returned_3_2)
-                    reverse_converged_4 = result_4_8
-                    def when_reverse_converged_2():
-                        position_24_array = jnp.asarray(position_24)
-                        z0_position_array_2 = jnp.asarray(z0_position)
-                        momentum_36_array = jnp.asarray(momentum_36)
-                        reverse_error_5 = jnp.asarray(jnp.maximum(jnp.max(jnp.abs(position_24_array - z0_position_array_2)), jnp.max(jnp.abs(momentum_36_array + z0_momentum))), dtype=jnp.float64)
-                        reversible_5 = jnp.asarray(reverse_error_5 <= reverse_tolerance, dtype=jnp.bool_)
-                        return (reversible_5, reverse_error_5)
-                    def unless_reverse_converged_2():
-                        return (reversible, reverse_error)
-                    (reversible_6, reverse_error_6) = jax.lax.cond(_boolean(reverse_converged_4), when_reverse_converged_2, unless_reverse_converged_2)
-                    def when_reversible_2():
-                        energy_change = jnp.asarray(z0_energy - proposal_energy, dtype=jnp.float64)
-                        log_acceptance_5 = jnp.asarray(jnp.where(jnp.isfinite(energy_change), jnp.minimum(jnp.zeros_like(energy_change), energy_change), -jnp.inf), dtype=jnp.float64)
-                        accepted_5 = _kernel_accepted(uniform, log_acceptance_5)
-                        return (accepted_5, log_acceptance_5)
-                    def unless_reversible_2():
-                        return (accepted, log_acceptance)
-                    (accepted_6, log_acceptance_6) = jax.lax.cond(_boolean(reversible_6), when_reversible_2, unless_reversible_2)
-                    def when_accepted_2():
-                        (position_25, momentum_46, logdensity_33, gradient_33) = (
-                            proposal_position, proposal_momentum, proposal_logdensity,
-                            proposal_gradient,
-                        )
-                        return (position_25, logdensity_33, gradient_33, momentum_46)
-                    def unless_accepted_2():
-                        (position_26, momentum_47, logdensity_34, gradient_34) = (z0_position, z0_momentum, z0_logdensity, z0_gradient)
-                        return (position_26, logdensity_34, gradient_34, momentum_47)
-                    (position_24, logdensity_32, gradient_32, momentum_36) = jax.lax.cond(_boolean(accepted_6), when_accepted_2, unless_accepted_2)
-                    return (
-                        position_24, logdensity_32, gradient_32, momentum_36, accepted_6,
-                        reversible_6, reverse_converged_4, log_acceptance_6, reverse_error_6,
-                    )
-                def unless_forward_converged_2():
-                    (position_27, momentum_48, logdensity_35, gradient_35) = (z0_position, z0_momentum, z0_logdensity, z0_gradient)
-                    return (
-                        position_27, logdensity_35, gradient_35, momentum_48, accepted,
-                        reversible, reverse_converged, log_acceptance, reverse_error,
-                    )
+                        position, logdensity, gradient, joint13, precision, velocity,
+                        momentum, result_3, q_2,
+                    ) = jax.lax.cond(_boolean(returned_4), when_returned_4_4, unless_returned_4_4)
+                    value_3 = result_3
+                    def when_value_3_2():
+                        return (returned_3, more_3, result_4)
+                    def unless_value_3_2():
+                        result_4_5 = _scalar_like(False, result_4)
+                        returned_3_3 = _scalar_like(True, returned_3)
+                        more_3_3 = _scalar_like(False, more_3)
+                        return (returned_3_3, more_3_3, result_4_5)
+                    (returned_3, more_3, result_4) = jax.lax.cond(_boolean(value_3), when_value_3_2, unless_value_3_2)
+                    return test_more_3_2((
+                        more_3, position, logdensity, gradient, joint13, precision, velocity,
+                        momentum, returned_3, index_3, p_2, result_3, q_2, result_4,
+                    ))
                 (
-                    position_28, logdensity_36, gradient_36, momentum_49, accepted_7,
-                    reversible_7, reverse_converged_5, log_acceptance_7, reverse_error_7,
-                ) = jax.lax.cond(_boolean(forward_converged), when_forward_converged_2, unless_forward_converged_2)
+                    more_3, position_20, logdensity_28, gradient_28, joint13_21, precision_21,
+                    velocity_26, momentum_33, returned_3, index_3, p_2_5, result_3_37, q_2_13,
+                    result_4_6,
+                ) = jax.lax.while_loop(lambda state: _boolean(state[0]), advance_more_3_2, test_more_3_2((
+                    more_3, position, logdensity, gradient, joint13, precision, velocity,
+                    momentum_33, returned_3, index_3, p_2, result_3, q_2, result_4,
+                )))
+                def when_returned_3_3():
+                    return (result_4_6,)
+                def unless_returned_3_3():
+                    result_4_7 = _scalar_like(True, result_4_6)
+                    return (result_4_7,)
+                (result_4_6,) = jax.lax.cond(_boolean(returned_3), when_returned_3_3, unless_returned_3_3)
+                reverse_converged_4 = result_4_6
+                def when_reverse_converged_2():
+                    position_20_array = jnp.asarray(position_20)
+                    z0_position_array_2 = jnp.asarray(z0_position)
+                    momentum_33_array = jnp.asarray(momentum_33)
+                    reverse_error_5 = jnp.asarray(jnp.maximum(jnp.max(jnp.abs(position_20_array - z0_position_array_2)), jnp.max(jnp.abs(momentum_33_array + z0_momentum))), dtype=jnp.float64)
+                    reversible_5 = jnp.asarray(reverse_error_5 <= reverse_tolerance, dtype=jnp.bool_)
+                    return (reversible_5, reverse_error_5)
+                def unless_reverse_converged_2():
+                    return (reversible, reverse_error)
+                (reversible_6, reverse_error_6) = jax.lax.cond(_boolean(reverse_converged_4), when_reverse_converged_2, unless_reverse_converged_2)
+                def when_reversible_2():
+                    energy_change = jnp.asarray(z0_energy - proposal_energy, dtype=jnp.float64)
+                    log_acceptance_5 = jnp.asarray(jnp.where(jnp.isfinite(energy_change), jnp.minimum(jnp.zeros_like(energy_change), energy_change), -jnp.inf), dtype=jnp.float64)
+                    accepted_5 = _kernel_accepted(uniform, log_acceptance_5)
+                    return (accepted_5, log_acceptance_5)
+                def unless_reversible_2():
+                    return (accepted, log_acceptance)
+                (accepted_6, log_acceptance_6) = jax.lax.cond(_boolean(reversible_6), when_reversible_2, unless_reversible_2)
+                def when_accepted_2():
+                    (position_21, momentum_42, logdensity_29, gradient_29) = (
+                        proposal_position, proposal_momentum, proposal_logdensity,
+                        proposal_gradient,
+                    )
+                    return (position_21, logdensity_29, gradient_29, momentum_42)
+                def unless_accepted_2():
+                    (position_22, momentum_43, logdensity_30, gradient_30) = (z0_position, z0_momentum, z0_logdensity, z0_gradient)
+                    return (position_22, logdensity_30, gradient_30, momentum_43)
+                (position_20, logdensity_28, gradient_28, momentum_33) = jax.lax.cond(_boolean(accepted_6), when_accepted_2, unless_accepted_2)
                 return (
-                    position_28, logdensity_36, gradient_36, momentum_49, accepted_7,
-                    reversible_7, reverse_converged_5, log_acceptance_7, reverse_error_7,
+                    position_20, logdensity_28, gradient_28, momentum_33, accepted_6,
+                    reversible_6, reverse_converged_4, log_acceptance_6, reverse_error_6,
                     forward_converged,
                 )
             (
-                position_6, logdensity_8, gradient_8, momentum_12, accepted_8, reversible_8,
-                reverse_converged_6, log_acceptance_8, reverse_error_8, forward_converged,
-            ) = jax.lax.cond(_boolean(more), when_more_3, unless_more_5)
+                position_23, logdensity_31, gradient_31, momentum_44, accepted_7,
+                reversible_7, reverse_converged_5, log_acceptance_7, reverse_error_7,
+                forward_converged,
+            ) = jax.lax.cond(_boolean(more), when_more, unless_more_3)
             return (
-                position_6, logdensity_8, gradient_8, momentum_12, accepted_8, reversible_8,
-                reverse_converged_6, log_acceptance_8, reverse_error_8, forward_converged,
+                position_23, logdensity_31, gradient_31, momentum_44, accepted_7,
+                reversible_7, reverse_converged_5, log_acceptance_7, reverse_error_7,
+                forward_converged,
             )
         def unless_holds():
             forward_converged = holds
-            (position_29, momentum_50, logdensity_37, gradient_37) = (z0_position, z0_momentum, z0_logdensity, z0_gradient)
+            (position_24, momentum_45, logdensity_32, gradient_32) = (z0_position, z0_momentum, z0_logdensity, z0_gradient)
             return (
-                position_29, logdensity_37, gradient_37, momentum_50, accepted, reversible,
+                position_24, logdensity_32, gradient_32, momentum_45, accepted, reversible,
                 reverse_converged, log_acceptance, reverse_error, forward_converged,
             )
         (

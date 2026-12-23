@@ -1,9 +1,11 @@
 # Ordinary Julia in updates, and records in states. Every case states its
 # expected value, and runs on the interpreter, as native Julia and under JAX.
 using Test, ReactiveKernelMethods, LinearAlgebra
+import ReactiveKernels
 
 module UpdateSyntax
 using ReactiveKernelMethods: @kernel
+using ReactiveKernels: @traceable
 using LinearAlgebra
 
 @kernel point(q, p, target) = begin
@@ -69,6 +71,20 @@ end
             a > 3 && break
         end
     end
+    stop_between!() = begin
+        for i in 1:n
+            a += i
+            a > 4 && break
+            a += 10
+        end
+    end
+    skip_and_stop!() = begin
+        for i in 1:n
+            isodd(i) && continue
+            a += i
+            a > 5 && break
+        end
+    end
     skip!() = begin
         for i in 1:n
             isodd(i) && continue
@@ -131,6 +147,62 @@ end
     z.q = 2 .* z.q .- q0
     z.p = 2 .* z.p .- p0
 end
+# Steps with a fixed-point solve. The solve does not read the gradient, which
+# is still current after it only if its first round ended it. After a step that
+# fails it is not, but then no other step reads it.
+@kernel solved_step!(z; stepsize, rounds, tolerance) = begin
+    z.p = z.p .+ stepsize .* z.gradient
+    q0 = copy(z.q)
+    settled = false
+    for _ in 1:rounds
+        q = q0 .+ stepsize .* z.p ./ (1 .+ abs2.(z.q))
+        settled = maximum(abs.(q .- z.q)) <= tolerance
+        settled && break
+        z.q = q
+    end
+    settled || return false
+    z.p = z.p .+ stepsize .* z.gradient
+    return true
+end
+@kernel solved_steps!(z; stepsize, n, rounds, tolerance) = begin
+    for _ in 1:n
+        solved_step!(z; stepsize, rounds, tolerance) || return false
+    end
+    return true
+end
+# The same without the solve: the loop over the steps is the only one.
+@kernel guarded_step!(z; stepsize, limit) = begin
+    z.p = z.p .+ stepsize .* z.gradient
+    z.q = z.q .+ stepsize .* z.p
+    maximum(abs.(z.q)) < limit || return false
+    z.p = z.p .+ stepsize .* z.gradient
+    return true
+end
+@kernel guarded_steps!(z; stepsize, n, limit) = begin
+    for _ in 1:n
+        guarded_step!(z; stepsize, limit) || return false
+    end
+    return true
+end
+@kernel guarded_trajectory!(z; stepsize, n, limit) = begin
+    kept = guarded_steps!(z; stepsize, n, limit)
+    return kept
+end
+# As a statement `doubled!(scale)` would be an update call. After `return` it is
+# the Julia function's value.
+@traceable doubled!(x) = 2 * x
+@kernel scaled!(z; scale) = begin
+    z.q = scale .* z.q
+    return doubled!(scale)
+end
+@kernel scaled_both!(z; scale) = begin
+    twice = scaled!(z; scale)
+    z.p = twice .* z.p
+end
+@kernel solved_trajectory!(z; stepsize, n, rounds, tolerance) = begin
+    settled = solved_steps!(z; stepsize, n, rounds, tolerance)
+    return settled
+end
 @kernel two_ends(q, p, stepsize, target) = begin
     init = point(q, p, target)
     fwd = deepcopy(init)
@@ -150,6 +222,17 @@ end
     end
     set_entry!() = begin
         a[2] = a[1] + b[1]
+    end
+    # Two fields that start from one value are two values, and a method can
+    # take the fields of a named tuple that the calling method makes.
+    add(u, v) = u .+ v
+    ends_from!(start) = begin
+        run = (; first=start, last=start)
+        run = (; run.first, last=b)
+        total = add(run.first, run.last)
+    end
+    ends!() = begin
+        ends_from!(a)
     end
 end
 # `x[rows]` with a vector of indices reads those entries, rows or columns.
@@ -199,7 +282,283 @@ end
     end
 end
 
+# ---- banks ---------------------------------------------------------------
+# A fixed number of values, addressed by an index that the update computes.
+@kernel banked(a, x, v, depth, heights) = begin
+    # x[1], ..., x[2^depth] combined as a balanced binary tree, one entry at a
+    # time: at each height one partial result waits for its neighbour. Halving
+    # the left operand makes the result depend on the shape of the tree.
+    tree!() = begin
+        value = x[1]
+        moment = value .* v
+        tree = (; value, moment)
+        pending = Vector{typeof(tree)}(undef, heights)
+        for leaf in 0:(2^depth - 1)
+            value = x[leaf + 1]
+            moment = value .* v
+            tree = (; value, moment)
+            level = 1
+            rest = leaf
+            while isodd(rest)
+                left = pending[level]
+                value = left.value / 2 + tree.value
+                moment = left.moment ./ 2 .+ tree.moment
+                tree = (; value, moment)
+                level += 1
+                rest = div(rest, 2)
+            end
+            pending[level] = tree
+        end
+    end
+    # The same with heights counted from zero, read off the bits of the index.
+    tree_from_zero!() = begin
+        value = x[1]
+        moment = value .* v
+        tree = (; value, moment)
+        pending = Vector{typeof(tree)}(undef, heights)
+        for leaf in 0:(2^depth - 1)
+            value = x[leaf + 1]
+            moment = value .* v
+            tree = (; value, moment)
+            height = 0
+            while isodd(leaf >> height)
+                left = pending[height + 1]
+                value = left.value / 2 + tree.value
+                moment = left.moment ./ 2 .+ tree.moment
+                tree = (; value, moment)
+                height += 1
+            end
+            pending[height + 1] = (; value, moment)     # an entry given as it is computed
+        end
+    end
+    # One field of an entry.
+    field!() = begin
+        tree!()
+        level = depth + 1
+        root_value = pending[level].value
+        root_moment = pending[level].moment
+    end
+    # The same inside larger expressions, as a condition and as an update.
+    field_inside!() = begin
+        tree!()
+        doubled = 2 .* pending[depth + 1].moment
+        summed = sum(pending[depth + 1].moment) + pending[1 + depth].value
+        beyond = depth > heights && pending[depth + 2].value > 0      # reads no entry
+        if pending[depth + 1].value != 0
+            pending[1].moment .+= pending[depth + 1].moment
+            pending[1].value -= pending[1].value
+        end
+        first_value = pending[1].value
+        first_moment = pending[1].moment
+        added = first_moment .- doubled ./ 2
+    end
+    # Two declarations of one bank have to agree.
+    declared_twice!() = begin
+        rows = Vector{typeof(v)}(undef, depth)
+        rows = Vector{typeof(v)}(undef, heights)
+        rows[heights] = v
+    end
+    whole_inside!() = begin
+        rows = Vector{typeof(v)}(undef, heights)
+        rows[depth] = v
+        v = 2 .* rows[depth]
+    end
+    # Entries of one value each: the rows of a matrix and the entries of a vector.
+    backwards!() = begin
+        rows = Vector{typeof(v)}(undef, heights)
+        scales = Vector{typeof(a)}(undef, heights)
+        for i in 1:heights
+            rows[i] = i .* v
+            scales[i] = i * a
+        end
+        folded = zero(a) .* v
+        weight = zero(a)
+        for j in 1:heights
+            back = heights - j
+            row = rows[back + 1]
+            scale = scales[back + 1]
+            folded = folded ./ 2 .+ row
+            weight = weight / 2 + scale
+        end
+    end
+    # An index is any expression for one entry.
+    indexed!() = begin
+        rows = Vector{typeof(v)}(undef, heights)
+        scales = Vector{typeof(a)}(undef, heights)
+        for i in 1:heights
+            rows[heights + 1 - i] = i .* v
+            scales[1 + div(2i, 2) - 1] = i * a
+        end
+        row = rows[2depth - 4]
+        scale = scales[3]
+    end
+    last!() = begin
+        rows = Vector{typeof(v)}(undef, heights)
+        rows[end] = v
+    end
+    first!() = begin
+        rows = Vector{typeof(v)}(undef, heights)
+        rows[begin] = v
+    end
+    every!() = begin
+        rows = Vector{typeof(v)}(undef, heights)
+        rows[depth] = v
+        v = rows[:]
+    end
+end
+# The entries of a record of arrays that the caller gives.
+@kernel given_draws(draws, k) = begin
+    drawn = draws[k].position
+    before = draws[k - 1].weight
+    joined = 2 .* draws[k].position .+ before * draws[k + 1].weight
+    entry!() = begin
+        around = joined ./ 2
+        z = 2 .* draws[k].position
+        y = 2 * draws[k].weight
+        last_drawn = draws[k + 1].position .+ drawn
+    end
+end
+# A value with an equation that is stale when a loop starts, which every round
+# makes current and which is read after the loop.
+@kernel speeding(q, p, h, n, limit) = begin
+    speed = sum(abs2, p)
+    run!() = begin
+        p = 2 .* p
+        for _ in 1:n
+            q = q .+ h .* p
+            p = p .- h .* q
+            speed > limit && break
+        end
+        out = speed
+    end
+end
+@kernel banked_points(q, p, target, n) = begin
+    init = point(q, p, target)
+    keep!() = begin
+        kept = Vector{typeof(init)}(undef, n)
+    end
+end
+
+# ---- states inside a state ------------------------------------------------
+# A state written once (`tally`) is held under a name. Its own fields are the
+# holder's `<name>_<field>`; an input given where it is held names a quantity
+# of the holder. Its updates are called on it, and its fields are read with a dot.
+@kernel tally(n, total; scale=2.0) = begin
+    mean = total / n
+    fit!(x) = begin
+        n += 1
+        total += scale * x
+    end
+    empty!() = begin
+        n = zero(n)
+        total = zero(total)
+    end
+    refit!(x) = begin
+        empty!()
+        fit!(x)
+    end
+end
+# A free update takes a held state as a record.
+@kernel bump!(t, x) = begin
+    t.total += x
+end
+@kernel two_tallies(count, amount, x) = begin
+    whole = tally()
+    large = tally(count, amount; scale=x)
+    spread = whole.mean - large.mean
+    see!() = begin
+        fit!(whole, x)
+        if x > 1
+            fit!(large, whole.mean)
+        end
+    end
+    # `empty!` invalidates the mean that `refit!` was called with.
+    again!() = begin
+        refit!(whole, whole.mean)
+    end
+    raise!() = begin
+        bump!(whole, x)
+    end
+end
+@kernel holder(x) = begin
+    inside = tally()
+    take!() = begin
+        fit!(inside, x)
+    end
+end
+@kernel holder_of_holder(x) = begin
+    held = holder(x)
+    deep!() = begin
+        take!(held)
+        take!(held)
+    end
+end
+@kernel wrong_update(x) = begin
+    held = tally()
+    go!() = begin
+        forget!(held, x)
+    end
+end
+
+# ---- calls with keywords, and anonymous functions ------------------------
+@traceable shifted(x; scale, by=0.0) = scale * x + by
+@traceable weighted(u; scale, w) = scale * u * w
+@kernel keyword_calls(x, y, scale, by) = begin
+    grown = shifted(x; scale)
+    from_equation!() = begin
+        x = grown
+    end
+    short!() = begin
+        x = shifted(x; scale)
+    end
+    long!() = begin
+        x = shifted(x; scale=2scale, by=by)
+    end
+    inside!() = begin
+        x = 1 + shifted(x; scale, by=x)
+    end
+    field!() = begin
+        a = (; scale, by)
+        x = shifted(x; a.scale, by=a.by)
+    end
+    mapped!() = begin
+        y = map((u, w) -> weighted(u; scale, w), y, y)
+    end
+    # The function's own x hides the state's.
+    hidden!() = begin
+        y = map(x -> x * scale, y)
+    end
+    # Results that no input has the shape of.
+    new_values!() = begin
+        tripled = shifted.(y; scale=3.0)
+        products = map((u, w) -> weighted(u; scale, w), y, tripled)
+        total = sum(u -> u^2, products)
+        x = total + shifted(x; scale)
+    end
+    bound!() = begin
+        x = given(x; scale)
+    end
+    bound_inside!() = begin
+        y = map(u -> given(u), y)
+    end
+end
+
 # ---- refused, with the supported way to write it -------------------------
+# The first state's `b_c` and the second one's `c` would share a slot.
+@kernel adds_once(b_c) = begin
+    add!(x) = (b_c += x)
+end
+@kernel adds_twice(c) = begin
+    add!(x) = (c += 2x)
+end
+@kernel shares_slot(x) = begin
+    a = adds_once()
+    a_b = adds_twice()
+    go!() = begin
+        add!(a, x)
+        add!(a_b, x)
+    end
+end
 @kernel endless(a) = begin
     start!(d) = begin
         d > 0 && start!(d - 1)
@@ -227,6 +586,62 @@ function hmc(q, p, u, h, n)
     x, v = trajectory(q, p, h, n)
     accepted = log(u) < energy(q, p) - energy(x, v)
     accepted ? (x, v, energy(x, v), true) : (q, p, energy(q, p), false)
+end
+function tree(x, v)
+    length(x) == 1 && return (; value=x[1], moment=x[1] .* v)
+    half = length(x) ÷ 2
+    left, right = tree(x[1:half], v), tree(x[half+1:end], v)
+    (; value=left.value / 2 + right.value, moment=left.moment ./ 2 .+ right.moment)
+end
+function field_inside(x, v)
+    root, first = tree(x, v), tree(x[7:7], v)      # the last run of one that waits
+    doubled = 2 .* root.moment
+    doubled, sum(root.moment) + root.value, false, 0.0, first.moment .+ root.moment .- doubled ./ 2
+end
+function speeding(q, p, h, n)
+    p = 2 .* p
+    for _ in 1:n
+        q = q .+ h .* p
+        p = p .- h .* q
+    end
+    q, p, sum(abs2, p)
+end
+function backwards(a, v, n)
+    folded, weight = zero(a) .* v, zero(a)
+    for i in n:-1:1
+        folded, weight = folded ./ 2 .+ i .* v, weight / 2 + i * a
+    end
+    folded, weight
+end
+# Also returns the gradients needed: one, and one more each time the position
+# moved before a step reads it again.
+function solved(q, p, h, n, rounds, tolerance)
+    calls, current = 0, false
+    slope() = (current || (calls += 1); current = true; quadratic(q)[2])
+    for _ in 1:n
+        p = p .+ h .* slope()
+        q0, settled = q, false
+        for _ in 1:rounds
+            next = q0 .+ h .* p ./ (1 .+ abs2.(q))
+            settled = maximum(abs.(next .- q)) <= tolerance
+            settled && break
+            q, current = next, false
+        end
+        settled || return (q, p, false), calls
+        p = p .+ h .* slope()
+    end
+    (q, p, true), calls
+end
+function guarded(q, p, h, n, limit)
+    calls, current = 0, false
+    slope() = (current || (calls += 1); current = true; quadratic(q)[2])
+    for _ in 1:n
+        p = p .+ h .* slope()
+        q, current = q .+ h .* p, false
+        maximum(abs.(q)) < limit || return (q, p, false), calls
+        p = p .+ h .* slope()
+    end
+    (q, p, true), calls
 end
 function midpoint(q0, p0, h, n)
     q, p = q0, p0
@@ -264,7 +679,11 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     moved, stayed = P.hmc(q, p, 0.5, h, 3), (q, p, P.energy(q, p), false)
     mid = P.midpoint(q, p, h, 4)
     record = (; n=2.0, mu=1.0, var=0.5)
+    tallies = (; count=1.0, amount=4.0, whole_n=1.0, whole_total=2.0)
     updated = (; n=3.0, mu=1.0 + 2.0 / 3.0, var=0.5 + (4.0 - 0.5) / 3.0)
+    xs = [0.5, -1.25, 2.0, 0.125, 3.0, -0.75, 1.5, 0.25]
+    bank = (; a=0.75, x=xs, v=q, depth=3, heights=4)
+    draws = (; position=[1.0 10.0; 2.0 20.0; 3.0 30.0], weight=[1.0, 2.0, 3.0])
     # name => (compiled transition, expected outputs, target calls)
     owned(state, update, inputs, outputs) = compile_state_transition(state, update, inputs; outputs)
     free(update, inputs, outputs; more=(;)) = compile_state_transition(S.point, update, inputs;
@@ -286,6 +705,10 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         "early_return_taken" => (owned(S.flow, :leave!, (; flow..., go=false), (:a,)), (0.0,), 0),
         "break" => (owned(S.flow, :stop!, flow, (:a,)), (4.0,), 0),
         "break_unused" => (owned(S.flow, :stop!, (; flow..., n=2), (:a,)), (2.0,), 0),
+        "break_no_round" => (owned(S.flow, :stop!, (; flow..., n=0), (:a,)), (0.0,), 0),
+        "break_between" => (owned(S.flow, :stop_between!, flow, (:a,)), (13.0,), 0),
+        "break_between_at_once" => (owned(S.flow, :stop_between!, (; flow..., a=4.0), (:a,)), (5.0,), 0),
+        "continue_and_break" => (owned(S.flow, :skip_and_stop!, (; flow..., n=9), (:a,)), (6.0,), 0),
         "continue" => (owned(S.flow, :skip!, (; flow..., n=5), (:a,)), (6.0,), 0),
         "return_in_loop" => (owned(S.flow, :leave_loop!, flow, (:a,)), (6.0,), 0),
         "return_after_loop" => (owned(S.flow, :leave_loop!, (; flow..., n=2), (:a,)), (-3.0,), 0),
@@ -304,6 +727,25 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         "alias_accept" => (free(S.aliased_hmc!, (; phase..., uniform=0.5, stepsize=h, n=3), (:q, :p, :energy)), moved[1:3], 4),
         "alias_reject" => (free(S.aliased_hmc!, (; phase..., uniform=2.0, stepsize=h, n=3), (:q, :p, :energy)), stayed[1:3], 4),
         "unpacked_fields" => (free(S.midpoint!, (; phase..., stepsize=h, n=4), (:q, :p)), mid, 4),
+        "solved" => (free(S.solved_trajectory!, (; phase..., stepsize=h, n=3, rounds=9, tolerance=1e-4), (:q, :p, :settled)),
+            P.solved(q, p, h, 3, 9, 1e-4)...),
+        "solved_at_once" => (free(S.solved_trajectory!, (; phase..., stepsize=h, n=3, rounds=9, tolerance=1.0), (:q, :p, :settled)),
+            P.solved(q, p, h, 3, 9, 1.0)...),
+        "solve_fails" => (free(S.solved_trajectory!, (; phase..., stepsize=h, n=3, rounds=2, tolerance=1e-9), (:q, :p, :settled)),
+            P.solved(q, p, h, 3, 2, 1e-9)...),
+        "solve_fails_later" => (free(S.solved_trajectory!, (; q, p=zero(p), stepsize=h, n=3, rounds=2, tolerance=3e-4), (:q, :p, :settled)),
+            P.solved(q, zero(p), h, 3, 2, 3e-4)...),
+        "solve_no_round" => (free(S.solved_trajectory!, (; phase..., stepsize=h, n=3, rounds=0, tolerance=1.0), (:q, :p, :settled)),
+            P.solved(q, p, h, 3, 0, 1.0)...),
+        "solve_no_step" => (free(S.solved_trajectory!, (; phase..., stepsize=h, n=0, rounds=9, tolerance=1.0), (:q, :p, :settled)),
+            P.solved(q, p, h, 0, 9, 1.0)...),
+        "returned_call" => (free(S.scaled_both!, (; phase..., scale=1.5), (:q, :p)), (1.5 .* q, 3.0 .* p), 0),
+        "guarded" => (free(S.guarded_trajectory!, (; phase..., stepsize=h, n=3, limit=1e3), (:q, :p, :kept)),
+            P.guarded(q, p, h, 3, 1e3)...),
+        "guard_fails" => (free(S.guarded_trajectory!, (; phase..., stepsize=h, n=3, limit=0.1), (:q, :p, :kept)),
+            P.guarded(q, p, h, 3, 0.1)...),
+        "guard_no_step" => (free(S.guarded_trajectory!, (; phase..., stepsize=h, n=0, limit=1e3), (:q, :p, :kept)),
+            P.guarded(q, p, h, 0, 1e3)...),
         "owned_points" => (compile_state_transition(S.two_ends, :extend!, (; phase..., stepsize=h);
             bindings, hints=(; init=hints), outputs=(:gap,)), (P.energy(fwd...) - P.energy(bwd...),), 3),
         "swap" => (owned(S.swapped, :swap!, (; a=[1.0, 2.0], b=[3.0, 4.0]), (:a, :b)), ([3.0, 4.0], [1.0, 2.0]), 0),
@@ -326,9 +768,33 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         "write_columns" => (owned(S.grid, :columns!, (; A=reshape(collect(1.0:12.0), 3, 4), picked=[4, 2],
             V=[-1.0 -4.0; -2.0 -5.0; -3.0 -6.0]), (:A,)),
             ([1.0 -4.0 7.0 -1.0; 2.0 -5.0 8.0 -2.0; 3.0 -6.0 9.0 -3.0],), 0),
+        "same_value_twice" => (owned(S.swapped, :ends!, (; a=[1.0, 2.0], b=[3.0, 4.0]), (:total,)), ([4.0, 6.0],), 0),
         "old_values" => (owned(S.dependent, :old_total!, (; a=[1.0, 2.0], c=5.0, d=[3.0, 4.0]), (:a, :c, :total)), ([6.0, 8.0], 4.0, 14.0), 0),
         "written_field" => (owned(S.dependent, :set_total!, (; a=[1.0, 2.0], c=5.0, d=[3.0, 4.0]), (:a, :total)), ([6.0, 8.0], 10.0), 0),
         "record_value" => (owned(S.moments, :push!, (; a=record, x=3.0), (:a, :sd)), (updated, sqrt(updated.var)), 0),
+        "bank_records" => (owned(S.banked, :tree!, bank, (:tree,)), (P.tree(xs, q),), 0),
+        "bank_one_entry" => (owned(S.banked, :tree!, (; bank..., depth=0), (:tree,)), (P.tree(xs[1:1], q),), 0),
+        "bank_from_zero" => (owned(S.banked, :tree_from_zero!, bank, (:tree,)), (P.tree(xs, q),), 0),
+        "bank_values" => (owned(S.banked, :backwards!, bank, (:folded, :weight)), P.backwards(0.75, q, 4), 0),
+        "bank_indexed" => (owned(S.banked, :indexed!, bank, (:row, :scale)), (3 .* q, 2.25), 0),
+        "bank_field_inside" => (owned(S.banked, :field_inside!, bank,
+            (:doubled, :summed, :beyond, :first_value, :added)), P.field_inside(xs, q), 0),
+        "given_entries" => (compile_state_transition(S.given_draws, :entry!, (; draws, k=2); outputs=(:z, :y, :last_drawn, :around)),
+            ([4.0, 40.0], 4.0, [5.0, 50.0], [3.5, 21.5]), 0),
+        "stale_before_loop" => (owned(S.speeding, :run!, (; q, p, h, n=2, limit=1e3), (:q, :p, :out)), P.speeding(q, p, h, 2), 0),
+        "stale_no_round" => (owned(S.speeding, :run!, (; q, p, h, n=0, limit=1e3), (:q, :p, :out)), P.speeding(q, p, h, 0), 0),
+        "bank_field" => (owned(S.banked, :field!, bank, (:root_value, :root_moment)), Tuple(P.tree(xs, q)), 0),
+        "member_update" => (owned(S.two_tallies, :see!, (; tallies..., x=3.0),
+            (:whole_n, :whole_total, :count, :amount, :spread)), (2.0, 8.0, 2.0, 16.0, -4.0), 0),
+        "member_update_skipped" => (owned(S.two_tallies, :see!, (; tallies..., x=0.5),
+            (:whole_n, :whole_total, :count, :amount, :spread)), (2.0, 3.0, 1.0, 4.0, -2.5), 0),
+        "member_argument_held" => (owned(S.two_tallies, :again!, (; tallies..., x=3.0), (:whole_n, :whole_total)), (1.0, 4.0), 0),
+        "member_given_default" => (owned(S.two_tallies, :again!, (; tallies..., x=3.0, whole_scale=3.0),
+            (:whole_n, :whole_total)), (1.0, 6.0), 0),
+        "member_as_argument" => (owned(S.two_tallies, :raise!, (; tallies..., x=3.0), (:whole_n, :whole_total, :spread)),
+            (1.0, 5.0, 1.0), 0),
+        "member_of_member" => (owned(S.holder_of_holder, :deep!, (; x=3.0, held_inside_n=0.0, held_inside_total=1.0),
+            (:held_inside_n, :held_inside_total)), (2.0, 13.0), 0),
     ]
     @test calls[] == 0
     @testset "$name" for (name, (s, expected, n)) in cases
@@ -339,11 +805,36 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         @test all(map(isapprox_record, values(transition!(native)), expected))
         @test calls[] == 2n
     end
+    # A state held inside a state is expanded before the method is scheduled,
+    # so the scheduled program holds its updates as ordinary instructions and
+    # one ReactiveKernels kernel runs them.
+    @testset "$name as one kernel" for (name, (s, expected, _)) in cases
+        startswith(name, "member_") || continue
+        kernel = ReactiveKernels.prepare(resolved_kernel(s); want=:result)
+        result = kernel((s.inputs[n] for n in s.program.inputs)...)
+        @test all(map(isapprox_record, result isa NamedTuple ? values(result) : (result,), expected))
+    end
     @test_throws r"start!.*(recursi|calls itself)" compile_state_transition(S.endless, :step!, (; a=1.0); outputs=(:a,))
     # One value per index: three values do not go to two entries.
     @test_throws DimensionMismatch run!(owned(S.placed, :place!, (; point=[1.0, 2.0, 3.0, 4.0], entries=[4, 2],
         values=[10.0, 20.0, 30.0], shift=[1.0, 0.5]), (:point,)))
+    @test P.tree(xs, q).value != P.tree(reverse(xs), q).value
+    @test_throws r"bank kept must hold values" compile_state_transition(S.banked_points, :keep!, (; phase..., n=2);
+        bindings, hints, outputs=(:q,))
+    @test_throws "the bank rows is declared twice, with depth and with heights entries" owned(S.banked, :declared_twice!, bank, (:v,))
+    @test_throws "give the entry a name first, as in `entry = rows[i]`" owned(S.banked, :whole_inside!, bank, (:v,))
+    @test_throws r"a_b and a would both hold a value as `a_b_c`" compile_state_transition(S.shares_slot, :go!,
+        (; x=1.0, a_b_c=0.0); outputs=(:a_b_c,))
+    @test_throws "give the entry a name first" ReactiveKernelMethods._kr_expr(:(2 .* draws[k].position), :env, S)
+    @testset "rows[$index] is refused" for (update, index) in ((:last!, "end"), (:first!, "begin"), (:every!, ":"))
+        @test_throws "rows[$index]: a bank has no `end`, `begin` or `:`" owned(S.banked, update, bank, (:v,))
+    end
+    @test_throws "writes every entry at once" ReactiveKernelMethods._kr_entry_write(:(rows[:]), :v, :env, LineNumberNode(1), S)
     @test_throws r"missing phase-point input p" free(S.hmc!, (; q, uniform=0.5, stepsize=h, n=3), (:q,))
+    @test_throws r"`held` has no update `forget!`" compile_state_transition(S.wrong_update, :go!,
+        (; x=1.0, held_n=1.0, held_total=1.0); outputs=(:held_n,))
+    @test_throws r"no value for its input n" compile_state_transition(S.holder, :take!, (; x=1.0, inside_total=1.0);
+        outputs=(:inside_total,))
 
     python = get(ENV, "RK_JAX_PYTHON", "")
     if isempty(python)
@@ -359,6 +850,26 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
                 println(io, ")")
             end
             @test success(pipeline(`$python $(joinpath(@__DIR__, "update_syntax.py")) $dir`; stdout, stderr))
+            # A loop whose last statement may leave it does its work in the loop itself,
+            # also if a value it makes current is read after it.
+            for name in ("break", "stale_before_loop")
+                @test !occursin("when_more", read(joinpath(dir, "case_$name.py"), String))
+            end
         end
     end
+end
+
+@testset "Calls with keywords and anonymous functions" begin
+    inputs = (; x=3.0, y=[1.0, 2.0], scale=2.0, by=0.5)
+    build(name, out; kw...) = compile_state_transition(UpdateSyntax.keyword_calls, name, inputs; outputs=(out,), kw...)
+    @testset "$name" for (name, out, expected) in ((:from_equation!, :x, 6.0), (:short!, :x, 6.0), (:long!, :x, 12.5),
+            (:inside!, :x, 10.0), (:field!, :x, 6.5), (:mapped!, :y, [2.0, 8.0]), (:hidden!, :y, [2.0, 4.0]),
+            (:new_values!, :x, 36.0 + 576.0 + 6.0))
+        s = build(name, out)
+        @test only(values(run!(s))) == expected
+        @test only(values(transition!(prepare_julia(s)))) == expected
+    end
+    bindings = (; given=x -> x)
+    @test_throws r"given is a function given in `bindings`.*by position" build(:bound!, :x; bindings)
+    @test_throws r"bound call to given" build(:bound_inside!, :y; bindings)
 end
