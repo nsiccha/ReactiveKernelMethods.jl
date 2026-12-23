@@ -49,7 +49,7 @@ ReactiveKernelsDistributionKernels = "0.1.30"
 ReparametrizableDistributions = "0.3.1"
 SelectedInversion = "0.2.2"
 Treebars = "0.1.14"
-WarmupHMC = "0.3.33"
+WarmupHMC = "0.3.53"
 
 SpecialFunctions = "2.9.2"
 StatsFuns = "2.3.1"
