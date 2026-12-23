@@ -557,7 +557,11 @@ every other method are as they were.
   step size at which the variance of a step's energy error per dimension is
   `energy_error_target`; a diagonal `scale` from the positions' moments
   weighted by the step size, with the decoherence length `sqrt(d)`; and the
-  decoherence length from the mean effective sample size of the coordinates.
+  decoherence length from the mean over the coordinates of the steps for one
+  effective draw, `n / n_eff`, so that the coordinates that are slow to forget
+  set it. That is the mean of the authors' code; eq. 33 of arXiv:2212.08549 as
+  printed has `n` over the mean of `n_eff`, which the fastest coordinate sets.
+  A coordinate that did not move in the stage is left out.
   It returns `step_size`, `decoherence_length`, `scale` (standard deviations)
   and the chain's `position` and `direction`, which are inputs of
   `mclmc_method`. The lengths of the stages are the keywords `n_step_size`,
@@ -603,7 +607,10 @@ errors; a variance bias that falls with the energy error target; the tuned
 step size's energy error variance per dimension at its target; the step size
 that one estimate of the rule proposes, at the exponent of order two and of
 order four; the step size carried into the scale's unit at the end of the
-second stage; a step that is not taken where the energy error is not finite,
+second stage; the decoherence length of the third stage as 0.4 of the distance
+of the mean of `n / n_eff`, from that stage's own positions and step sizes and
+the package's estimator, with coordinates of unequal sizes and one that does
+not move; a step that is not taken where the energy error is not finite,
 and the rule's half step size after it; a compiled step that allocates
 nothing; and the number of times a step and a tuning call a target that is a
 Julia function, with the number of places that the tuning's scheduled program
@@ -614,9 +621,10 @@ compiled Julia give equal results. With `RK_JAX_PYTHON` set, `test/mclmc.py`
 runs the two JAX modules, a chain alone and chains as lanes of one batched
 call, against compiled Julia (one Python process): the stream after a call
 must be the same and every other output agree to nine digits. The tuning's
-C++ source is compiled and run against compiled Julia to the same nine
-digits, with the helper of the package's other compiled checks; the step's
-C++ source is emitted and not compiled by itself. Both run the tuning twice:
+C++ source is compiled and run against compiled Julia, the stream the same
+and every other output within 1e-9, with the helper of the package's other
+compiled checks; the step's C++ source is emitted and not compiled by itself.
+Both run the tuning twice:
 with stages of 2, 1 and 1 steps, which holds the stream and the step size,
 and with second and third stages long enough that the scale and the
 decoherence length are estimated, which holds those two.
