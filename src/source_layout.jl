@@ -22,6 +22,20 @@ end
 _port_types(types) = types
 _port_types(p::_SourcePorts) = NamedTuple{p.ports}(map(n -> p.types[n], p.names))
 
+# The ports of a kernel that runs at every slice of a last axis: a flagged port
+# takes one slice of its quantity.
+struct _SlicePorts
+    whole::_SourcePorts
+    mapped::Tuple{Vararg{Bool}}
+end
+_slice_type(@nospecialize(T)) = T
+_slice_type(::Type{<:AbstractVector{T}}) where {T} = T
+_slice_type(::Type{<:AbstractArray{T,N}}) where {T,N} = Array{T,N-1}
+_slice_ports(p::_SourcePorts, mapped) = _SlicePorts(p, mapped)
+_slice_ports(types::NamedTuple, mapped) =
+    NamedTuple{keys(types)}(map((T, m) -> m ? _slice_type(T) : T, Tuple(types), mapped))
+_port_types(p::_SlicePorts) = _slice_ports(_port_types(p.whole), p.mapped)
+
 struct _UnknownLayout end
 const _unknown_layout = _UnknownLayout()
 function _layout_known(@nospecialize(x))
@@ -104,6 +118,46 @@ function _resolve_layouts!(s)
     isempty(absent) || throw(ArgumentError("cannot infer sampler layout for $(join(absent, ", ")); supply exemplars in hints=(name=value, ...) for opaque results or unresolved shapes"))
     empty!(layouts.rules)
     nothing
+end
+
+# The layout of `name` as far as the equations written so far give it, or
+# `nothing`. A read `x[i]` asks, before all layouts are resolved, whether `i`
+# is one index or a vector of them (`_source_read`). Nothing is recorded.
+function _layout_so_far(s, name::Symbol)
+    found = _layout_found(s, name)
+    isnothing(found) ? nothing : something(found)
+end
+# The same in `Some`, since the example of a part that is not there is `nothing`.
+function _layout_found(s, name::Symbol)
+    layouts = s.layouts
+    isnothing(layouts) && return nothing
+    haskey(layouts.values, name) && return Some(layouts.values[name])
+    # The rules that `name` can follow from, then the layouts they give.
+    rules, pending, seen = _LayoutRule[], [name], Set{Symbol}()
+    while !isempty(pending)
+        n = pop!(pending)
+        (haskey(layouts.values, n) || n in seen) && continue
+        push!(seen, n)
+        for rule in layouts.rules
+            n in rule.outputs && !(rule in rules) || continue
+            push!(rules, rule)
+            append!(pending, rule.inputs)
+        end
+    end
+    found = copy(layouts.values)
+    while !haskey(found, name)
+        k = findfirst(rule -> all(n -> haskey(found, n), rule.inputs), rules)
+        isnothing(k) && return nothing
+        rule = popat!(rules, k)
+        result = rule.infer(Any[found[n] for n in rule.inputs])
+        result === _unknown_layout && continue
+        values = length(rule.outputs) == 1 ? (result,) : result
+        values isa Tuple && length(values) == length(rule.outputs) || continue
+        for (n, value) in zip(rule.outputs, values)
+            _layout_known(value) && get!(found, n, value)
+        end
+    end
+    Some(found[name])
 end
 
 """Return the fixed-shape exemplars of an input-based method source in graph order."""
@@ -287,10 +341,23 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
         idx = x.args[2:end]
         if a isa Union{Tuple,NamedTuple} && length(idx) == 1 && only(idx) isa Int
             return getfield(a, only(idx)::Int)
-        elseif a isa AbstractArray && (length(idx) == 1 || length(idx) == ndims(a)) &&
-                all(i -> _layout_expr(i,env,author) isa Integer, idx)
+        elseif a isa AbstractArray && (length(idx) == 1 || length(idx) == ndims(a))
             T = eltype(typeof(a))
-            return isbitstype(T) && T <: Number ? zero(T) : _unknown_layout
+            isbitstype(T) && T <: Number || return _unknown_layout
+            # One index drops its axis, a vector of indices brings its own,
+            # and a colon keeps the array's.
+            kept = Any[]
+            for (d, i) in enumerate(idx)
+                at = i === Symbol(":") ? Colon() : _layout_expr(i,env,author)
+                if at isa Colon
+                    push!(kept, length(idx) == 1 ? Base.OneTo(length(a)) : axes(a, d))
+                elseif at isa AbstractVector{<:Integer} && !(at isa AbstractVector{Bool})
+                    push!(kept, axes(at, 1))
+                elseif !(at isa Integer)
+                    return _unknown_layout
+                end
+            end
+            return isempty(kept) ? zero(T) : _array_example(T, Tuple(kept), ())
         end
         return _unknown_layout
     elseif x.head === :. && last(x.args) isa QuoteNode

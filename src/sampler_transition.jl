@@ -105,7 +105,10 @@ function _sampler_binding(name, spec::ReactiveKernels.KernelSpec)
     want = length(outputs) == 1 ? only(outputs) : outputs
     PureKernel(spec; have=Tuple(spec.have_names), want)
 end
-_sampler_binding(name, f) = BlackBoxKernel(name; native=NativeBinding(f))
+function _sampler_binding(name, f)
+    f isa _KernelState && _state_as_kernel(f, "`bindings` gives `$name` a state, and takes a function or a kernel there")
+    BlackBoxKernel(name; native=NativeBinding(f))
+end
 
 function _sampler_transition(method, prototypes::NamedTuple, inputs, outputs; gradient=nothing, draw=nothing,
         random_inputs=nothing, names=outputs, cache_mode=:static)
