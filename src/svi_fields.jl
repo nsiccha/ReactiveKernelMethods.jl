@@ -20,8 +20,36 @@
 #
 # `field_*`, `sweep_correlation`, `unit_offset`, `structured_offset`,
 # `coupling_noise`, `coupled_mean` and `narrow_geometry` are BRM's kernels. A
-# method uses them by name, and they are bound where it is built.
-# `_SVI_FIELD_RESULTS` names the numbers of those that return several.
+# method uses them by name, and they are bound where it is built. A kernel of
+# this file that calls one takes it as an argument. The method that binds it
+# hands it on, through every kernel in between and through a derivative, where
+# it is an input that no derivative is taken for. A generated module takes no
+# kernel when it runs, so what is generated is a method with its kernels bound.
+#
+# BRM returns several numbers as one tuple, and a tuple cannot be read by
+# name. A kernel that returns several is therefore bound with the names of
+# `_SVI_FIELD_RESULTS`, as `_named_field_kernels` prepares it.
+
+# BRM's kernel `name` as the texts bind it. `kernel` is its entry of
+# `_svi_field_kernels`. Where BRM returns several numbers as one tuple, the
+# result is prepared with one result per name of `_SVI_FIELD_RESULTS`. Its
+# inputs get names of their own, because BRM uses `partials` for an input and
+# for a result of `sweep_logsd`.
+function _named_results(name, kernel)
+    haskey(_SVI_FIELD_RESULTS, name) || return kernel
+    results = _SVI_FIELD_RESULTS[name]
+    inputs = map(port -> Symbol(:given_, port), kernel.have)
+    reads = map((i, result) -> :($result = numbers[$i]), eachindex(results), results)
+    definition = :($name($(inputs...)) = begin
+        numbers = brm($(inputs...))
+        $(reads...)
+        return $(Expr(:tuple, results...))
+    end)
+    named = ReactiveKernels.KernelSpec(definition; mod=@__MODULE__, bindings=(; brm=kernel.spec))
+    PureKernel(named; have=inputs, want=NamedTuple{results}(results), types=NamedTuple{inputs}(Tuple(kernel.types)))
+end
+_named_field_kernels(kernels) =
+    NamedTuple{keys(kernels)}(map(name -> _named_results(name, kernels[name]), keys(kernels)))
 
 # A length scale at the global draw: its value and its slope in its coordinate.
 # A place of 0 means that the length scale is known.

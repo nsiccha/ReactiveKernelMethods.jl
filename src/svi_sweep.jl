@@ -17,9 +17,10 @@
 # point of all coordinates and cells a station's control logits. The joint
 # point of a step holds the global draw and one draw of every station the batch
 # reads. The conventions are those of `svi_fields.jl`. `sweep_*`, `field_*`,
-# `centering_control` and `carried_shift` are BRM's kernels. `station_logdensity`
-# and `model_values` are the model's functions of its joint point, and
-# `centering_frame`, `recentered` and `control` belong to `svi_centering.jl`.
+# `centering_control` and `carried_shift` are BRM's kernels, bound and handed
+# on as that file says. `station_logdensity` and `model_values` are the model's
+# functions of its joint point, and `centering_frame`, `recentered` and
+# `control` belong to `svi_centering.jl`.
 
 # The row of channel c of a pattern, from the correlation of its points and the
 # factor of the channel correlation: its weights on the parents and, last, its
@@ -32,6 +33,10 @@
 end
 
 # The slope of a row along a direction of the correlation and of the factor.
+# `field_system` and `sweep_row` are inputs that no derivative is taken for. A
+# caller hands them on in their places, as it is given them, and the direction
+# comes last. `field_system` is read by name, so it is the kernel that
+# `_named_field_kernels` prepares.
 _conditional_row_tangent =
     ad_value_and_pushforward_kernel(_conditional_row, AutoEnzyme(); active=(:correlation, :factor), want=:values)
 
@@ -322,7 +327,8 @@ end
 end
 
 # The model's density of station `owner` at the mapped values of every field,
-# with its gradient in them.
+# with its gradient in them. `station_logdensity` is an input that no
+# derivative is taken for: the method that binds it hands it on.
 @kernel _mapped_density(joint, sections, mapped, owner, station_logdensity) = begin
     density = station_logdensity(_with_field_values(joint, sections, mapped), owner)
 end
