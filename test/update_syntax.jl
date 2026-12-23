@@ -1938,6 +1938,17 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     @test_throws r"a_b and a would both hold a value as `a_b_c`" compile_state_transition(S.shares_slot, :go!,
         (; x=1.0, a_b_c=0.0); outputs=(:a_b_c,))
     @test_throws "give the entry a name first" ReactiveKernelMethods._kr_expr(:(2 .* draws[k].position), :env, S)
+    # An entry that an equation of a state reads inside a larger expression, and an index that is computed,
+    # are quantities with a name that the lowering gives them (`given_draws` has both). The build keeps those names.
+    @testset "the build keeps the scratch names of a state's equations" begin
+        ctx = ReactiveKernelMethods.MethodSource(; inputs=(; draws, k=2))
+        ReactiveKernelMethods.kernel_method(ctx, S.given_draws, :entry!)
+        scratch = ctx.build.scratch
+        @test Set(String(first(split(String(n), '#'; keepempty=false))) for n in scratch) == Set(["entry", "index"])
+        scope = ReactiveKernelMethods._KernelScope(ctx, (;), (;), (;), (;), Dict{Symbol,Any}())
+        @test all(n -> ReactiveKernelMethods._kernel_is_scratch(scope, n), scratch)
+        @test !ReactiveKernelMethods._kernel_is_scratch(scope, :joined)
+    end
     @testset "rows[$index] is refused" for (update, index) in ((:last!, "end"), (:first!, "begin"), (:every!, ":"))
         @test_throws "rows[$index]: a bank has no `end`, `begin` or `:`" owned(S.banked, update, bank, (:v,))
     end
