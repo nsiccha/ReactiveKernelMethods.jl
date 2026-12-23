@@ -42,7 +42,13 @@ this file. An entry that breaks something a dependant relies on says
   shipped builders that take this text (`reactive_nuts_method`, the segment,
   the one-step form and the warm-up) have their guards checked in
   `test/claims_samplers.jl`, and a sampler that gains a guard fails there
-  until it is listed.
+  until it is listed. Among the inputs of these methods and of their JAX
+  modules, three scratch names are gone (`#join_…_value_3`) and two have
+  another number (`#turns_…_result`): 194 names where there were 197 for a
+  diagonal metric. The fields of a one-step tree, the outputs and the names a
+  warm-up carries are unchanged. State made with the package's builders, and
+  `bind_nuts`, need no change; code that lists a method's inputs by hand has
+  to take them from `nuts_inputs` or from the module's `INPUTS`.
 - NUTS by DynamicHMC's and by Stan's rule keeps the velocities at the two ends
   of a run that waits when the metric is dense or low-rank. A join then makes
   no product with the metric, where it made up to four. The draws, the counts
