@@ -13,8 +13,8 @@ sys.path.insert(0, sys.argv[1])
 import cases
 import scripted
 
-# The defaults of the native `run!`.
-THRESHOLDS = np.array([10.0, 0.1, 25.0])
+# The defaults of the native `run!`, in `CHAIN_VERDICT_DEFAULTS`' order.
+THRESHOLDS = np.array([10.0, 0.1, 25.0, 4.0, 10.0, 1.0])
 
 
 def start(script):
