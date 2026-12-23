@@ -11,6 +11,41 @@ this file. An entry that breaks something a dependant relies on says
 
 ## 0.1.95
 
+### L-BFGS, a finite start, Pathfinder and importance resampling as methods
+
+Four methods, each one text of this package's `@kernel` and a
+`SamplerTransition` like the samplers. The model is the callable that
+`hamiltonian_monte_carlo` takes, `value_and_gradient(position, control)`.
+None builds a matrix of the size of the model squared, and none asks the
+model for more than its value and gradient.
+
+- `lbfgs_method(value_and_gradient; position, ...)` finds the maximum of a log
+  density: the two-loop recursion over `history_length` stored pairs, a
+  diagonal or a scalar first inverse Hessian (`first_inverse_hessian`), and a
+  step length that meets the sufficient-increase and the curvature condition
+  by doubling and bisection. It returns `position`, `logdensity`, `gradient`,
+  `direction`, `converged`, `iterations` and `evaluations`.
+- `finite_start_method(value_and_gradient; position, rng, init_radius = 2,
+  max_tries = 100)` draws a start uniformly from `[-init_radius, init_radius]`
+  in every coordinate, again until value and gradient are finite. The two
+  methods with a path take the same start with `init_radius` and `rng`.
+- `pathfinder_method(value_and_gradient; position, rng, ndraws = 100,
+  ndraws_elbo = 5, ...)` is one path of Pathfinder (Zhang, Carpenter, Gelman
+  and Vehtari 2022): a Gaussian at every iterate of the L-BFGS path, its ELBO
+  from `ndraws_elbo` draws, and `ndraws` draws from the Gaussian of the best
+  iterate with their log ratios, smoothed weights and resampled columns. The
+  covariance is held as a diagonal and one rank-one factor per stored pair.
+- `importance_resampling_method(; log_ratios, rng)` returns the weights of
+  `psis_log_weights`, their Pareto shape, `kish_effective_size`, and the draws
+  that systematic resampling with one uniform number takes.
+
+The settings carry the names of the bundle's Pathfinder start where it has
+them: `history_length`, `ndraws_elbo`, `init_radius`. The draws of a method
+come from a stream, `rng = random_stream(key)`, and need a `Float64` position;
+`lbfgs_method` without a drawn start also takes `Float32`.
+`test/lbfgs_method.jl` and `test/pathfinder_method.jl` hold the methods to
+closed forms on the interpreter and as compiled Julia.
+
 ### An entry among the methods of several states
 
 `compile_state_transition((state, more...), :method!, inputs; ...)` takes a
