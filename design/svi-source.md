@@ -416,6 +416,26 @@ Every derivative in the three files is first order.
     `control`, `optimizer`, `coupling`, `average` and `bucket`, and the index
     of a station is its index within the group. The other pieces read these
     names.
+18. **A loop lives in a method of a state; a kernel outside a state holds
+    equations only.** RKM's `@kernel` takes a kernel whose name ends in `!`
+    and a kernel with methods itself, and hands every other kernel to
+    ReactiveKernels' `@kernel`. That one takes input names, assignments and
+    `return`, and refuses a `for` statement. A method of a state also gets
+    the names bound at build; a kernel outside a state does not. So a loop,
+    a branch on a constant of the build and a call of a bound name stand in
+    a method of a state or in a routine with `!`. A kernel that a derivative
+    goes through is built by ReactiveKernels, so it holds equations only, and
+    its bound names are filled in when the method is built
+    (`KernelSpec(definition; bindings)`).
+19. **The station term has one name in all texts.** It is a method of the
+    state of a group's stations:
+    `station_term(globals, point, station, logits; sections=nothing, mapped=nothing)`
+    gives `value` and `slope` with `slope.point`, `slope.globals`,
+    `slope.logits`, and `slope.mapped` with learned field centering. Another
+    text calls it with that state first. A map over entries of which some
+    are padding is written as a loop in order that skips a padding entry, as
+    the Python does: the check is equal bits, and a padding entry that is
+    not finite must not reach the slopes of the valid ones.
 
 ## 5. Order
 
