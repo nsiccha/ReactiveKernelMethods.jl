@@ -38,10 +38,12 @@
 # The stations of a bucket have points of one layout. `model` says where the
 # joint point holds the globals and each station (`global_entries`,
 # `station_entries`), what the model calls each station (`owners`), and a
-# `base` point for the entries that a term does not read. `plan` describes the
-# cells that the bucket's stations center (src/svi_centering.jl), `prior` holds
-# its carried priors, and either can be `nothing`. Tables have the station on
-# the last axis, and indices start at 1.
+# `base` point for the entries that a term does not read. It is the one table
+# that says so: the group of the stations and the field texts read the layout
+# of the joint point from it (design/svi-source.md, point 20). `plan` describes
+# the cells that the bucket's stations center (src/svi_centering.jl), `prior`
+# holds its carried priors, and either can be `nothing`. Tables have the
+# station on the last axis, and indices start at 1.
 #
 # `prior.logits` holds the control logits a station had in the previous
 # window, by cell. A cell that was packed then has the logit of its packed
@@ -64,12 +66,17 @@
 # - `station_pull_slope` is built from `station_pull` as one kernel in which
 #   BRM's kernels are filled in (`_station_pull_slope` below). A derivative
 #   takes numbers and tables, so the method that calls it passes `model`,
-#   `plan` and `prior` first.
+#   `plan` and `prior` first. A bound name takes no keywords: its arguments go
+#   by position, in the order of `station_pull`.
 # - The centering is held: the equations of `_stations` build it from `plan`.
 # - Whether `plan`, `prior`, `prior.logits`, `prior.coupling` and the mapped
-#   values of fields are `nothing` is fixed when a method is built.
+#   values of fields are `nothing` is fixed when a method is built. So are the
+#   constants of the plan that src/svi_centering.jl lists.
 # - Another text calls a method of `_stations` with the state first:
-#   `station_term(target, globals, point, station, logits; sections, mapped)`.
+#   `station_term(target, globals, point, station, logits; sections, mapped)`,
+#   `with_field_values(target, joint, sections, mapped)`. The fit holds one
+#   `_stations` per group (src/svi_iteration.jl), and the group maps the term
+#   over the points of a station's design.
 # - A kernel outside a state holds equations only. What calls a bound name,
 #   branches on a table or loops is a method of `_stations`.
 
@@ -124,6 +131,21 @@
 
     # ---- The term of one station -------------------------------------------
 
+    # The joint point with the mapped values of every field at the entries of
+    # the coordinates that stations own. `sections` and `mapped` have one entry
+    # per field (src/svi_sweep.jl). It is a method of this state because the
+    # derivative of the term goes through it.
+    with_field_values(joint, sections, mapped) = begin
+        placed = copy(joint)
+        for (section, y) in zip(sections, mapped)
+            for k in eachindex(y)
+                section.plan.active[k] && section.owner[k] > 0 || continue
+                placed[section.position[k]] = y[k]
+            end
+        end
+        return placed
+    end
+
     # Step 1. The joint point that the model is asked at for `station` at its
     # learned point, and what the term adds to the model's density there: the
     # log Jacobians of centering and the carried prior. `values` are the
@@ -139,8 +161,8 @@
             packed, added = recentered(centering, point, controls, frame; station, to_model=true)
         end
         joint[model.station_entries[:, station]] = packed
-        # Learned field centering puts the mapped values of the fields in place (src/svi_sweep.jl).
-        isnothing(mapped) || (joint = _with_field_values(joint, sections, mapped))
+        # Learned field centering puts the mapped values of the fields in place.
+        isnothing(mapped) || (joint = with_field_values(joint, sections, mapped))
         isnothing(prior) && return (; joint, added)
 
         previous = packed
@@ -174,9 +196,15 @@
         (; joint, added) = station_point(globals, point, station, logits, values; sections, mapped)
         # 2. The model.
         density, direction = station_logdensity_slope(joint, model.owners[station])
-        # 3. The chain rule.
-        pulled, pull_slope = station_pull_slope(model, plan, prior, globals, point, station, logits, values,
-            direction; sections, mapped)
+        # 3. The chain rule. With learned field centering the derivative also
+        # takes the sections and the mapped values, and gives a slope in them.
+        if !isnothing(mapped)
+            pulled, pull_slope = station_pull_slope(model, plan, prior, globals, point, station, logits, values,
+                direction, sections, mapped)
+        else
+            pulled, pull_slope = station_pull_slope(model, plan, prior, globals, point, station, logits, values,
+                direction)
+        end
         value = density + added
         global_slope = pull_slope.globals
         if !isnothing(plan)
@@ -187,18 +215,6 @@
         slope = isnothing(mapped) ? (; point=pull_slope.point, globals=global_slope, logits=pull_slope.logits) :
             (; point=pull_slope.point, globals=global_slope, logits=pull_slope.logits, mapped=pull_slope.mapped)
         return (; value, slope)
-    end
-
-    # One station at each of its design points, `points[:, j]`. The last axis
-    # of each result is the design point. The design points are a map, so they
-    # run together.
-    station_point_terms(globals, points, station, logits) = begin
-        terms = [station_term(globals, points[:, j], station, logits) for j in axes(points, 2)]
-        values = [t.value for t in terms]
-        point_slopes = stack(t.slope.point for t in terms)
-        global_slopes = stack(t.slope.globals for t in terms)
-        logit_slopes = stack(t.slope.logits for t in terms)
-        return (; values, point_slopes, global_slopes, logit_slopes)
     end
 
     # ---- The baseline of the coupling update -------------------------------
@@ -215,8 +231,10 @@ end
 
 # The derivative of the term: `station_pull` of `_stations` as one kernel,
 # differentiated in the inputs named. Its inputs are the tables `model`, `plan`
-# and `prior` and then those of the method. A bucket without centering has no
-# values, so its build leaves `:values` out. A model with learned field
-# centering adds `:mapped`.
+# and `prior` and then those of the method in their order, with `sections` and
+# `mapped` last when the model has learned field centering. A bucket without
+# centering has no values, so its build leaves `:values` out. Learned field
+# centering adds `:mapped`. The kernel that is made of a method has one
+# result, named `result`.
 _station_pull_slope(station_pull; active=(:point, :globals, :logits, :values)) =
-    ad_value_and_gradient_kernel(station_pull, AutoEnzyme(); active, want=:pulled)
+    ad_value_and_gradient_kernel(station_pull, AutoEnzyme(); active, want=:result)

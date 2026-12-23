@@ -19,6 +19,22 @@
 # A plan describes the cells of the stations of one bucket. Its tables have the
 # station on the last axis. Indices start at 1. `plan.families`, `plan.blocks`
 # and `plan.laws` are lists that are fixed when the method is built.
+#
+# What chooses a value of the model or a part of a list is a constant of the
+# build, and the build gives it under `constants`:
+#
+#     plan.families[f]:  scale, correlation    the name of a value of the model, or `nothing`
+#                        margin_scales         such a name or `nothing` for each margin, or `nothing`
+#                        spectral              whether the scales are those of a Gaussian process
+#     plan.blocks[b]:    families              which of `plan.families` a station of the block can belong to
+#                        correlated            whether its margins are correlated
+#     plan.laws[l]:      mean, scale           the names of two values of the model
+#
+# Every other entry of the plan is a table that the method reads when it
+# runs. What else the build decides: whether an entry is `nothing` (a name
+# above, `family.stratum`, `family.known_correlation`), whether a value of the
+# model is one number (`mean isa Number`), and the direction of a move, which
+# a caller writes as the literal `to_model=true` or `to_model=false`.
 
 # A kernel outside a state holds equations only. What branches on the plan or
 # loops over one of its lists is a method of the state that holds the plan.

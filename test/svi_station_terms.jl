@@ -6,13 +6,17 @@
 # any environment could build the two source files. It is not in
 # test/runtests.jl and goes there only after it has run. It needs
 #
-# - ReactiveKernels with the derivative kernels in several inputs and with
-#   records in comprehensions (its branch kb-impl/ReactiveKernels-method-emission,
-#   to land as 0.2.257 or later),
+# - ReactiveKernels 0.2.261, which has the derivative kernels in several
+#   inputs, with records and tuples among the active ones, and records in
+#   comprehensions,
 # - BayesianRegressionModels 0.3.146 or later, which has `carried_density` and
 #   the slope of `centering_control`,
-# - the two source files included by the module, which needs a kernel held by a
-#   kernel and a loop over a list of parts in the front end.
+# - the two source files included by the module, which needs constructs that
+#   the port adds to the front end (the end of src/svi_iteration.jl lists
+#   them): a state held by a state, also one whose methods all change
+#   nothing; a loop over a list of parts; a branch that the build decides; a
+#   method called in a comprehension; an open call that gives or takes a
+#   record.
 #
 # What is certain here and what is not. The fixtures, the references and the
 # comparisons with their tolerances are the content of this file. The lines
@@ -25,16 +29,28 @@
 # tests that chain rule: the slope in the globals that goes through the
 # model's values is the whole slope in the globals of the first test.
 #
+# The fit holds one `_stations` per group and calls its methods with it first
+# (src/svi_iteration.jl). `held_terms` below holds one in the same way, so the
+# term is tested as the fit calls it: at one point, and at the points of a
+# design, which a group maps.
+#
 # For each piece: what is generated, what it is compared with, and on which
-# fixture.
+# fixture. "Equal" means equal within `ROUNDING`, see below.
 #
 # | Piece | Generated | Compared with | Fixture |
 # | --- | --- | --- | --- |
-# | 6, centering | the term of a station (`station_point_terms` of `_stations` at one point) with a model whose station density is linear in the packed point, so that its value and slopes are those of the move | BRM's native `_brm_svi_unit_centering!`, its backward pass and its adjoint terms, to 1e-12 | an authored vector with a mean per element and one shared scale, two stations |
-# | 6, centering | `recentered` through a kernel of this file that holds the centering as `_stations` does; and the term with a station density of 0, whose value is the log Jacobian | the move undone to 1e-12; the log Jacobian against log abs det by differences; a slope of exactly 0 in an infinite logit | the toy bucket: a correlated block, a block that chooses between two families, a law; logits of plus and minus infinity |
-# | 7, carried prior | the term of a station without centering and with a station density of 0, which is its carried prior at `carried_unit` of `_stations`, with its slopes in the point and the globals | BRM's native `_svi_carried_term`, to 1e-14 | the toy bucket with a dense coupled prior and a structured uncoupled one |
-# | 8, terms | `station_point_terms`, `station_baseline`, `global_term` and `frozen_global_term` of `_stations` | slopes against central differences to 1e-6 and exactly 0 in a logit that is infinite; the terms at the design points against one point at a time; the baseline against the slope in the point; BRM's native frozen term; the three targets against each other to 2e-11 | the toy bucket |
-# | 6, 7, 8 | the same methods as generated JAX, with the host's part bound | the hand-written `unit_density` with its three slopes, alone and mapped over the design points of a station, `baseline` and the frozen `global_vg` of python/rkm_svi.py | the toy bucket in the layout the Python reads |
+# | 6, centering | the term of a station (`station_term` of `_stations`) with a model whose station density is linear in the packed point, so that its value and slopes are those of the move | BRM's native `_brm_svi_unit_centering!`, its backward pass and its adjoint terms, equal | an authored vector with a mean per element and one shared scale, two stations |
+# | 6, centering | `recentered` through a kernel of this file that holds the centering as `_stations` does; and the term with a station density of 0, whose value is the log Jacobian | the move undone, equal; the log Jacobian against log abs det by differences; a slope of exactly 0 in an infinite logit | the toy bucket: a correlated block, a block that chooses between two families, a law; logits of plus and minus infinity |
+# | 6, centering | the derivative of a method whose loop reads what its earlier passes wrote, as `correlated_cells` does, taken through the one kernel that RKM makes of the method | values by hand | three numbers |
+# | 7, carried prior | the term of a station without centering and with a station density of 0, which is its carried prior at `carried_unit` of `_stations`, with its slopes in the point and the globals | BRM's native `_svi_carried_term`, equal | the toy bucket with a dense coupled prior and a structured uncoupled one |
+# | 8, terms | `station_term`, `station_baseline`, `global_term` and `frozen_global_term` of `_stations` | slopes against central differences to 1e-6 and exactly 0 in a logit that is infinite; the term mapped over the points of a design against one point at a time; the baseline against the slope in the point; BRM's native frozen term; the three targets against each other, equal | the toy bucket |
+# | 6, 7, 8 | the same methods as generated JAX, with the host's part bound | the hand-written `unit_density` with its three slopes, alone and mapped over the design points of a station, `baseline` and the frozen `global_vg` of python/rkm_svi.py, equal | the toy bucket in the layout the Python reads |
+#
+# The term with the mapped values of fields (`with_field_values`, and the
+# derivative that also takes `sections` and `mapped`) is tested where the
+# fields are: test/svi_field_source.jl calls
+# `station_term(target, globals, point, station, logits; sections, mapped)`
+# against a native reference. This file builds no second derivative for it.
 #
 # The comparison with the hand-written Python is against python/rkm_svi.py of
 # the commit before the port deletes those lines. Export that directory
@@ -43,12 +59,21 @@
 # test/svi_station_terms.py is its Python side, and it holds the host's part
 # of every run on JAX.
 #
-# That comparison is bit for bit for the frozen global term, and to rounding
-# (1e-12) for the terms of a station. The reason: the hand-written Python
-# differentiates through the model, and the text asks the model for its slope
-# and adds the same contributions in another order (the log Jacobians and the
-# carried prior before the model's density, and the slope through the model's
-# values last).
+# The tolerance. Equal digits are no condition of the port
+# (design/svi-source.md, point 21): a result is right when it differs from
+# its reference by at most `ROUNDING`, 1e-9, of its size, or of 1 where it is
+# smaller. The two sides of each such comparison compute the same formulas and
+# add their contributions in another order. The hand-written Python differentiates through the model, and
+# the text asks the model for its slope and adds the log Jacobians, the
+# carried prior and the slope through the model's values around it. A sum of
+# a few dozen contributions in another order differs by about 1e-15 of the
+# largest of them, and the moves multiply that by the scales of the cells and
+# by the factor of a correlated block, which are below 1e3 here. So rounding
+# explains a difference of 1e-12, and 1e-9 leaves room for a target that
+# orders or fuses its arithmetic differently. A contribution that is missing
+# or wrong shows in the leading digits. A test asks for an exact value only
+# where the text promises one: a slope of exactly 0, a baseline that counts as
+# zero, and a coordinate that a move leaves where it is.
 #
 # A known limit, recorded and not worked around: natively a derivative kernel
 # that is called in a loop or a comprehension of a kernel allocates on every
@@ -67,6 +92,8 @@ import ReactiveKernelMethods: BlackBoxKernel, NativeBinding, _stations, _station
 const RKM = ReactiveKernelMethods
 const K = BRM._rk_svi_kernels()
 const carried_density = K.carried_density
+# Equal within rounding. The top of this file says why it is this number.
+const ROUNDING = 1e-9
 
 # ---- Fixtures ---------------------------------------------------------------
 
@@ -214,8 +241,16 @@ const STATION_CALLS = (:station_logdensity_slope, :model_values, :model_values_s
 # - a method of `_stations` that changes nothing builds with
 #   `compile_state_transition`, with the tables `model`, `plan` and `prior`
 #   as its first inputs and its named results as outputs;
-# - `station_pull` as one kernel is `resolved_kernel` of its build, and its
-#   derivative is bound under the name `station_pull_slope`;
+# - the constants of a plan are a record with the plan's paths
+#   (`plan_constants`), as `constants=(; buckets=((; structured=true), ...))`
+#   fixes fields of each bucket. Its values are names, `nothing`, a `Bool`,
+#   and tuples of integers or of names;
+# - `station_pull` as one kernel is `resolved_kernel` of its build. Its inputs
+#   are the tables and then the arguments of the method, in their order, and
+#   its one result is `result`. Its derivative is bound under the name
+#   `station_pull_slope`. A derivative takes numbers and arrays, and records
+#   and tuples of them. How the names and the `nothing` of a table reach it is
+#   open until it is first built;
 # - the tables are data of a generated module (`jax_source(s; data)`).
 
 const BRM_KERNELS = (; centering_control=K.centering_control, carried_density,
@@ -224,28 +259,75 @@ const TABLES = (:model, :plan, :prior)
 
 joint_at(model, globals) = setindex!(copy(model.base), globals, model.global_entries)
 
-# The methods of `_stations` for one bucket: the terms of one station at its
-# design points, its baseline, and the two global terms. `points` holds design
-# points by column, and a build is for that number of them. A bucket without
-# centering has no values, so its derivative leaves `:values` out.
-function terms(host; model, plan, prior, globals, points, station, logits)
-    tables = (; model, plan, prior)
-    point = points[:, 1]
-    values = isnothing(plan) ? nothing : host.values(joint_at(model, globals))
-    pull = compile_state_transition(_stations, :station_pull,
-        (; tables..., globals, point, station, logits, values, direction=zero(model.base));
-        bindings=(; BRM_KERNELS.centering_control, carried_density), outputs=(:pulled,))
-    active = isnothing(plan) ? (:point, :globals, :logits) : (:point, :globals, :logits, :values)
-    bindings = (; host.bindings..., BRM_KERNELS...,
-        station_pull_slope=_station_pull_slope(resolved_kernel(pull); active))
-    build(method, inputs, outputs) =
-        compile_state_transition(_stations, method, (; tables..., inputs...); bindings, outputs)
-    (; host, tables,
-       station_point_terms=build(:station_point_terms, (; globals, points, station, logits),
-           (:values, :point_slopes, :global_slopes, :logit_slopes)),
-       station_baseline=build(:station_baseline, (; globals, point, station, logits), (:baseline,)),
-       global_term=build(:global_term, (; globals), (:value, :slope)),
-       frozen_global_term=build(:frozen_global_term, (; globals, frozen=FROZEN), (:value, :slope)))
+# The constants of a plan. The head of src/svi_centering.jl lists them.
+plan_constants(::Nothing) = (;)
+plan_constants(plan) = (; plan=(;
+    families=map(f -> (; f.scale, f.correlation, f.margin_scales, f.spectral), plan.families),
+    blocks=map(b -> (; b.families, b.correlated), plan.blocks),
+    laws=map(l -> (; l.mean, l.scale), plan.laws)))
+
+# A kernel that holds the stations of a bucket as the fit holds them
+# (`targets = map(_stations, models, plans, priors)`), and reads the term as a
+# group of the fit reads it: at one point, and mapped over the points of a
+# design.
+RKM.@kernel held_terms(model, plan, prior) = begin
+    target = _stations(model, plan, prior)
+    at_point(globals, point, station, logits) = begin
+        term = station_term(target, globals, point, station, logits)
+        value, point_slope = term.value, term.slope.point
+        global_slope, logit_slope = term.slope.globals, term.slope.logits
+        return (; value, point_slope, global_slope, logit_slope)
+    end
+    # The last axis of each result is the design point.
+    at_points(globals, points, station, logits) = begin
+        cells = [station_term(target, globals, points[:, j], station, logits) for j in axes(points, 2)]
+        values = [cell.value for cell in cells]
+        point_slopes = stack(cell.slope.point for cell in cells)
+        global_slopes = stack(cell.slope.globals for cell in cells)
+        logit_slopes = stack(cell.slope.logits for cell in cells)
+        return (; values, point_slopes, global_slopes, logit_slopes)
+    end
+end
+
+# The methods for one bucket: the term of one station at one point (`:term`)
+# and at the points of a design (`:design_terms`), its baseline
+# (`:station_baseline`), and the two global terms. `built.method(name)` builds
+# a method when a test first asks for it, and the derivative of the term when
+# a method first reads it, so a testset compiles what it runs. One build
+# serves every testset with the same host and tables: `globals`, `point`,
+# `station` and `logits` are examples of the inputs, and a design has as many
+# points as `DESIGNS`. A bucket without centering has no values, so its
+# derivative leaves `:values` out.
+const BUILT = Dict{Any,Any}()
+terms(host; model, plan, prior, example...) =
+    get!(() -> built_terms(host; model, plan, prior, example...), BUILT,
+        (host.label, objectid(model), objectid(plan), objectid(prior)))
+function built_terms(host; model, plan, prior, globals, point, station, logits)
+    tables, constants = (; model, plan, prior), plan_constants(plan)
+    points = repeat(point, 1, size(DESIGNS, 2))
+    compiled = Dict{Symbol,Any}()
+    without_slope = (; host.bindings..., BRM_KERNELS...)
+    with_slope() = get!(compiled, :bindings) do
+        values = isnothing(plan) ? nothing : host.values(joint_at(model, globals))
+        pull = compile_state_transition(_stations, :station_pull,
+            (; tables..., globals, point, station, logits, values, direction=zero(model.base));
+            bindings=(; BRM_KERNELS.centering_control, carried_density), constants, outputs=(:pulled,))
+        active = isnothing(plan) ? (:point, :globals, :logits) : (:point, :globals, :logits, :values)
+        (; without_slope..., station_pull_slope=_station_pull_slope(resolved_kernel(pull); active))
+    end
+    build(state, method, inputs, outputs, bindings) =
+        compile_state_transition(state, method, (; tables..., inputs...); bindings, constants, outputs)
+    recipes = (;
+        term=() -> build(held_terms, :at_point, (; globals, point, station, logits),
+            (:value, :point_slope, :global_slope, :logit_slope), with_slope()),
+        design_terms=() -> build(held_terms, :at_points, (; globals, points, station, logits),
+            (:values, :point_slopes, :global_slopes, :logit_slopes), with_slope()),
+        station_baseline=() -> build(_stations, :station_baseline, (; globals, point, station, logits), (:baseline,),
+            with_slope()),
+        global_term=() -> build(_stations, :global_term, (; globals), (:value, :slope), without_slope),
+        frozen_global_term=() -> build(_stations, :frozen_global_term, (; globals, frozen=FROZEN), (:value, :slope),
+            without_slope))
+    (; host, tables, method=name -> get!(recipes[name], compiled, name))
 end
 
 # One compiled method on the reference interpreter and in native Julia. An
@@ -262,7 +344,7 @@ python_value(x::NamedTuple) = pydict(Dict(String(k) => python_value(v) for (k, v
 python_value(x::Tuple) = pytuple(map(python_value, x))
 python_value(x::Symbol) = String(x)
 python_value(x) = x
-julia_value(x) = pyconvert(Any, pyimport("numpy").asarray(x))
+julia_value(x) = (a = pyconvert(Any, pyimport("numpy").asarray(x)); a isa AbstractArray && ndims(a) == 0 ? a[] : a)
 const RUNNERS = IdDict{Any,Any}()       # one loaded and compiled module per compiled method
 function device(s, dir, name; data, host=nothing, calls=(), inputs...)
     runner = get!(RUNNERS, s) do
@@ -287,12 +369,10 @@ end
 on_device(built, dir, name; calls=STATION_CALLS) =
     (s; inputs...) -> device(s, dir, name; data=built.tables, built.host, calls, inputs...)
 
-# The term of one station at one point on a target, read from the terms at
-# its design points. `built` is a build for one design point.
+# The term of one station at one point on a target, with its three slopes.
 function term_at(run, built; globals, point, station, logits)
-    at = run(built.station_point_terms; globals, points=reshape(point, :, 1), station, logits)
-    (; value=only(at.values), point=at.point_slopes[:, 1], globals=at.global_slopes[:, 1],
-       logits=at.logit_slopes[:, 1])
+    at = run(built.method(:term); globals, point, station, logits)
+    (; at.value, point=at.point_slope, globals=at.global_slope, logits=at.logit_slope)
 end
 
 # ---- References ---------------------------------------------------------------
@@ -327,65 +407,101 @@ end
     # is the weights, and the slope of the term in the globals comes through
     # the model's values alone.
     built = terms(LAW; model=LAW_MODEL, plan=LAW_PLAN, prior=nothing, globals=LAW_GLOBALS,
-        points=LAW_POINTS[:, 1:1], station=1, logits=LAW_LOGITS[:, 1])
+        point=LAW_POINTS[:, 1], station=1, logits=LAW_LOGITS[:, 1])
     mktempdir() do dir
         for station in 1:2, run in (interpreted, native, on_device(built, dir, "law_term"))
             expected = native_law(station)
             term = term_at(run, built; globals=LAW_GLOBALS, point=LAW_POINTS[:, station], station,
                 logits=LAW_LOGITS[:, station])
             for name in (:value, :point, :logits, :globals)
-                @test term[name] ≈ expected[name] rtol=1e-12
+                @test term[name] ≈ expected[name] rtol=ROUNDING atol=ROUNDING
             end
         end
     end
 end
 
 # A kernel that holds the centering of a bucket, as `_stations` does, and gives
-# the move of one station's point with its log Jacobian.
+# the move of one station's point with its log Jacobian: `there` to the model,
+# `back` from it. The direction of a move is a literal where a method is
+# called, as in `_stations`.
 RKM.@kernel moved_station(plan) = begin
     centering = _station_centering(plan)
-    move(globals, values, point, logits, station; to_model) = begin
+    there(globals, values, point, logits, station) = begin
         frame = centering_frame(centering, globals, values)
         controls = centering_control.(logits)
-        moved, log_jacobian = recentered(centering, point, controls, frame; station, to_model)
+        moved, log_jacobian = recentered(centering, point, controls, frame; station, to_model=true)
+        return (; moved, log_jacobian)
+    end
+    back(globals, values, point, logits, station) = begin
+        frame = centering_frame(centering, globals, values)
+        controls = centering_control.(logits)
+        moved, log_jacobian = recentered(centering, point, controls, frame; station, to_model=false)
         return (; moved, log_jacobian)
     end
 end
 
 @testset "centering: the move, undone, and its log Jacobian" begin
     values = TOY.values(joint_at(MODEL, GLOBALS))
-    move = compile_state_transition(moved_station, :move,
-        (; plan=PLAN, globals=GLOBALS, values, point=POINTS[:, 1], logits=LOGITS[:, 1], station=1, to_model=true);
-        bindings=(; centering_control=K.centering_control), outputs=(:moved, :log_jacobian))
+    move(method) = compile_state_transition(moved_station, method,
+        (; plan=PLAN, globals=GLOBALS, values, point=POINTS[:, 1], logits=LOGITS[:, 1], station=1);
+        bindings=(; centering_control=K.centering_control), constants=plan_constants(PLAN),
+        outputs=(:moved, :log_jacobian))
+    forth, back = move(:there), move(:back)
     # With a station density of 0 the term of a station is the log Jacobian of
     # its move to the model.
-    jacobian_alone = terms(FLAT; model=MODEL, plan=PLAN, prior=nothing, globals=GLOBALS, points=POINTS[:, 1:1],
+    jacobian_alone = terms(FLAT; model=MODEL, plan=PLAN, prior=nothing, globals=GLOBALS, point=POINTS[:, 1],
         station=1, logits=LOGITS[:, 1])
     mktempdir() do dir
         for station in 1:N
             at = (; point=POINTS[:, station], logits=LOGITS[:, station], station)
-            there = interpreted(move; at..., to_model=true)
-            back = interpreted(move; at..., point=there.moved, to_model=false)
-            @test back.moved ≈ at.point atol=1e-12
-            @test there.log_jacobian + back.log_jacobian ≈ 0 atol=1e-12
-            @test there.moved[6] == at.point[6]                       # no cell
-            J = reduce(hcat, [central(z -> interpreted(move; at..., point=z, to_model=true).moved[i], at.point) for i in 1:d])
+            there = interpreted(forth; at...)
+            returned = interpreted(back; at..., point=there.moved)
+            @test returned.moved ≈ at.point rtol=ROUNDING atol=ROUNDING
+            @test there.log_jacobian + returned.log_jacobian ≈ 0 atol=ROUNDING
+            @test there.moved[6] == at.point[6]                       # no cell: no statement writes it
+            J = reduce(hcat, [central(z -> interpreted(forth; at..., point=z).moved[i], at.point) for i in 1:d])
             @test there.log_jacobian ≈ log(abs(det(J))) atol=1e-7
-            for other in (native(move; at..., to_model=true),
-                          device(move, dir, "move"; data=(; plan=PLAN), globals=GLOBALS, values, at..., to_model=true))
-                @test other.moved ≈ there.moved rtol=2e-11
-                @test other.log_jacobian ≈ there.log_jacobian rtol=2e-11
+            for other in (native(forth; at...),
+                          device(forth, dir, "move"; data=(; plan=PLAN), globals=GLOBALS, values, at...))
+                @test other.moved ≈ there.moved rtol=ROUNDING atol=ROUNDING
+                @test other.log_jacobian ≈ there.log_jacobian rtol=ROUNDING atol=ROUNDING
             end
             term = term_at(interpreted, jacobian_alone; globals=GLOBALS, at...)
-            @test term.value ≈ there.log_jacobian rtol=1e-14
+            @test term.value ≈ there.log_jacobian rtol=ROUNDING atol=ROUNDING
             # The slope in a logit that is infinite is exactly 0: BRM writes the
             # slope of the control by its value, c (1 - c).
             @test all(iszero, term.logits[isinf.(at.logits)])
         end
         # A cell whose logit is that of its packed centering stays where it is:
         # cell 4 of station 2, a margin of block 2, has the logit -Inf.
-        @test interpreted(move; point=POINTS[:, 2], logits=LOGITS[:, 2], station=2, to_model=true).moved[5] == POINTS[5, 2]
+        @test interpreted(forth; point=POINTS[:, 2], logits=LOGITS[:, 2], station=2).moved[5] == POINTS[5, 2]
     end
+end
+
+# A method whose loop reads what its earlier passes wrote, as `correlated_cells`
+# does, and the derivative of the one kernel that RKM makes of that method.
+# The terms above take that derivative of `station_pull`; here its numbers are
+# known by hand.
+RKM.@kernel running_cells(x, scale) = begin
+    locate!() = begin
+        y = zero(x)
+        for j in eachindex(x)
+            y[j] = x[j] * scale[j] + (j > 1 ? y[j-1] : zero(eltype(x)))
+        end
+        total = sum(y)
+    end
+end
+
+@testset "the derivative of a loop that reads what it wrote" begin
+    x, scale = [1.0, 2.0, 3.0], [2.0, 1.0, 0.5]
+    locate = compile_state_transition(running_cells, :locate!, (; x, scale); outputs=(:total,))
+    slope_of = ad_value_and_gradient_kernel(resolved_kernel(locate), AutoEnzyme(); active=(:x, :scale), want=:result)
+    # y = [2, 4, 5.5]. Entry j of x and of scale is in the last 4 - j entries of y.
+    @test interpreted(locate; x, scale).total ≈ 11.5 rtol=ROUNDING
+    total, slope = slope_of(x, scale)
+    @test total ≈ 11.5 rtol=ROUNDING
+    @test slope.x ≈ [6.0, 2.0, 0.5] rtol=ROUNDING
+    @test slope.scale ≈ [3.0, 4.0, 3.0] rtol=ROUNDING
 end
 
 # ---- Piece 7: the carried prior -----------------------------------------------
@@ -405,7 +521,7 @@ end
     # Without centering and with a station density of 0 the term of a station
     # is its carried prior at its point, and the model's slope is 0. BRM
     # supplies the slopes of the carried prior, so the term has BRM's numbers.
-    built = terms(FLAT; model=MODEL, plan=nothing, prior, globals=GLOBALS, points=POINTS[:, 1:1], station=1,
+    built = terms(FLAT; model=MODEL, plan=nothing, prior, globals=GLOBALS, point=POINTS[:, 1], station=1,
         logits=zeros(0))
     for station in 1:N, run in (interpreted, native)
         point = POINTS[:, station]
@@ -413,11 +529,11 @@ end
         unit = carried_unit(prior, station)
         density, point_slope, coupled_slope = BRM._svi_carried_term(point, coupled, unit)
         term = term_at(run, built; globals=GLOBALS, point, station, logits=zeros(0))
-        @test term.value ≈ density rtol=1e-14
-        @test term.point ≈ point_slope rtol=1e-14
+        @test term.value ≈ density rtol=ROUNDING atol=ROUNDING
+        @test term.point ≈ point_slope rtol=ROUNDING atol=ROUNDING
         expected = zeros(D)
         isnothing(coupled) || (expected[prior.coupling.columns[:, station]] .+= coupled_slope)
-        @test term.globals ≈ expected rtol=1e-14
+        @test term.globals ≈ expected rtol=ROUNDING atol=ROUNDING
         @test point_slope ≈ central(p -> BRM._svi_carried_term(p, coupled, unit)[1], point) atol=1e-6
         isnothing(coupled) ||
             @test coupled_slope ≈ central(c -> BRM._svi_carried_term(point, c, unit)[1], coupled) atol=1e-6
@@ -430,7 +546,7 @@ end
         ("centering alone", PLAN, nothing), ("a carried prior alone", nothing, DENSE),
         ("a structured carried prior alone", nothing, STRUCTURED))
     logits = isnothing(plan) ? zeros(0, N) : LOGITS
-    built = terms(TOY; model=MODEL, plan, prior, globals=GLOBALS, points=POINTS[:, 1:1], station=1, logits=logits[:, 1])
+    built = terms(TOY; model=MODEL, plan, prior, globals=GLOBALS, point=POINTS[:, 1], station=1, logits=logits[:, 1])
     value(g, z, station, l) = term_at(interpreted, built; globals=g, point=z, station, logits=l).value
     mktempdir() do dir
         for station in 1:N
@@ -439,7 +555,7 @@ end
             # Across targets the comparison is to rounding (design/svi-source.md, section 6).
             for other in (term_at(native, built; at...), term_at(on_device(built, dir, "term"), built; at...))
                 for part in (:value, :point, :globals, :logits)
-                    @test other[part] ≈ term[part] rtol=2e-11
+                    @test other[part] ≈ term[part] rtol=ROUNDING atol=ROUNDING
                 end
             end
             @test term.point ≈ central(z -> value(GLOBALS, z, station, at.logits), at.point) atol=1e-6
@@ -455,36 +571,35 @@ end
     end
 end
 
-@testset "one station at its design points, and its baseline" begin
-    exemplar = (; model=MODEL, plan=PLAN, prior=DENSE, globals=GLOBALS, station=1, logits=FINITE_LOGITS[:, 1])
-    built = terms(TOY; exemplar..., points=DESIGNS[:, :, 1])
-    single = terms(TOY; exemplar..., points=DESIGNS[:, 1:1, 1])
+@testset "one station at the points of a design, and its baseline" begin
+    built = terms(TOY; model=MODEL, plan=PLAN, prior=DENSE, globals=GLOBALS, point=DESIGNS[:, 1, 1], station=1,
+        logits=FINITE_LOGITS[:, 1])
     for run in (interpreted, native), station in 1:N
         logits = FINITE_LOGITS[:, station]
-        all_terms = run(built.station_point_terms; globals=GLOBALS, points=DESIGNS[:, :, station], station, logits)
-        @test size(all_terms.values) == (3,)
-        @test size(all_terms.point_slopes) == (d, 3)
-        @test size(all_terms.global_slopes) == (D, 3)
-        @test size(all_terms.logit_slopes) == (CELLS, 3)
-        # The map over the design points changes no number of one point.
+        mapped = run(built.method(:design_terms); globals=GLOBALS, points=DESIGNS[:, :, station], station, logits)
+        @test size(mapped.values) == (3,)
+        @test size(mapped.point_slopes) == (d, 3)
+        @test size(mapped.global_slopes) == (D, 3)
+        @test size(mapped.logit_slopes) == (CELLS, 3)
+        # The map over the points of a design changes no number of one point.
         for j in axes(DESIGNS, 2)
-            term = term_at(run, single; globals=GLOBALS, point=DESIGNS[:, j, station], station, logits)
-            @test all_terms.values[j] ≈ term.value rtol=2e-11
-            @test all_terms.point_slopes[:, j] ≈ term.point rtol=2e-11
-            @test all_terms.global_slopes[:, j] ≈ term.globals rtol=2e-11
-            @test all_terms.logit_slopes[:, j] ≈ term.logits rtol=2e-11
+            term = term_at(run, built; globals=GLOBALS, point=DESIGNS[:, j, station], station, logits)
+            @test mapped.values[j] ≈ term.value rtol=ROUNDING atol=ROUNDING
+            @test mapped.point_slopes[:, j] ≈ term.point rtol=ROUNDING atol=ROUNDING
+            @test mapped.global_slopes[:, j] ≈ term.globals rtol=ROUNDING atol=ROUNDING
+            @test mapped.logit_slopes[:, j] ≈ term.logits rtol=ROUNDING atol=ROUNDING
         end
         # The baseline is the slope of the term in the point, at the station's mean.
         mean = DENSE.mean[:, station]
-        baseline = run(built.station_baseline; globals=GLOBALS, point=mean, station, logits).baseline
-        @test baseline ≈ term_at(run, single; globals=GLOBALS, point=mean, station, logits).point rtol=2e-11
+        baseline = run(built.method(:station_baseline); globals=GLOBALS, point=mean, station, logits).baseline
+        @test baseline ≈ term_at(run, built; globals=GLOBALS, point=mean, station, logits).point rtol=ROUNDING atol=ROUNDING
         # A term that is not finite counts as zero.
-        @test all(iszero, run(built.station_baseline; globals=GLOBALS, point=fill(Inf, d), station, logits).baseline)
+        @test all(iszero, run(built.method(:station_baseline); globals=GLOBALS, point=fill(Inf, d), station, logits).baseline)
     end
 end
 
 @testset "the global terms" begin
-    built = terms(TOY; model=MODEL, plan=PLAN, prior=nothing, globals=GLOBALS, points=POINTS[:, 1:1], station=1,
+    built = terms(TOY; model=MODEL, plan=PLAN, prior=nothing, globals=GLOBALS, point=POINTS[:, 1], station=1,
         logits=LOGITS[:, 1])
     deviation = GLOBALS .- FROZEN.mean
     pull = BRM._svi_factor_precision(FROZEN.scale, FROZEN.V, FROZEN.lower, deviation)
@@ -492,26 +607,27 @@ end
     mktempdir() do dir
         for run in (interpreted, native, on_device(built, dir, "global"; calls=(:global_logdensity_slope,)))
             # The toy model's density of the globals is -|g|^2 / 2.
-            term = run(built.global_term; globals=GLOBALS)
-            @test term.value ≈ -sum(abs2, GLOBALS) / 2 rtol=1e-14
-            @test term.slope ≈ -GLOBALS rtol=1e-14
+            term = run(built.method(:global_term); globals=GLOBALS)
+            @test term.value ≈ -sum(abs2, GLOBALS) / 2 rtol=ROUNDING
+            @test term.slope ≈ -GLOBALS rtol=ROUNDING
         end
         for run in (interpreted, native, on_device(built, dir, "frozen"; calls=()))
-            term = run(built.frozen_global_term; globals=GLOBALS, frozen=FROZEN)
-            @test term.value ≈ frozen_value rtol=2e-11
-            @test term.slope ≈ frozen_slope rtol=2e-11
+            term = run(built.method(:frozen_global_term); globals=GLOBALS, frozen=FROZEN)
+            @test term.value ≈ frozen_value rtol=ROUNDING
+            @test term.slope ≈ frozen_slope rtol=ROUNDING
         end
     end
-    @test frozen_slope ≈ central(g -> interpreted(built.frozen_global_term; globals=g, frozen=FROZEN).value, GLOBALS) atol=1e-6
+    @test frozen_slope ≈ central(g -> interpreted(built.method(:frozen_global_term); globals=g, frozen=FROZEN).value,
+        GLOBALS) atol=1e-6
 end
 
 # ---- Against the hand-written Python --------------------------------------------
 #
 # The generated JAX of each piece, with the host's part bound, against the
-# lines of python/rkm_svi.py that the piece replaces, on the toy bucket. The
-# top of this file says which comparison is bit for bit and which is to
-# rounding, and why. The Python reads the station first, indices from 0, one
-# list of instances and the saved logits by position.
+# lines of python/rkm_svi.py that the piece replaces, on the toy bucket, equal
+# within `ROUNDING` of test/svi_station_terms.py, which is the number of this
+# file. The Python reads the station first, indices from 0, one list of
+# instances and the saved logits by position.
 
 to_python(::Nothing) = "None"
 to_python(x::Bool) = x ? "True" : "False"
@@ -563,27 +679,31 @@ end
         @test_skip false
     else
         mktempdir() do dir
-            # The term of each station at its point, on JAX.
-            term_cases(plan, prior, name) = map(1:N) do station
+            # The term of each station at its point, on JAX. One build serves the stations.
+            term_cases(plan, prior, name) = begin
                 logits = isnothing(plan) ? zeros(0, N) : LOGITS
-                built = terms(TOY; model=MODEL, plan, prior, globals=GLOBALS, points=POINTS[:, 1:1], station,
-                    logits=logits[:, station])
-                term = term_at(on_device(built, dir, name), built; globals=GLOBALS, point=POINTS[:, station], station,
-                    logits=logits[:, station])
-                (; unit=station - 1, z=POINTS[:, station], logits=logits[:, station], term.value, point_slope=term.point,
-                   global_slope=term.globals, logit_slope=term.logits)
+                built = terms(TOY; model=MODEL, plan, prior, globals=GLOBALS, point=POINTS[:, 1], station=1,
+                    logits=logits[:, 1])
+                on_jax = on_device(built, dir, name)
+                map(1:N) do station
+                    term = term_at(on_jax, built; globals=GLOBALS, point=POINTS[:, station], station,
+                        logits=logits[:, station])
+                    (; unit=station - 1, z=POINTS[:, station], logits=logits[:, station], term.value,
+                       point_slope=term.point, global_slope=term.globals, logit_slope=term.logits)
+                end
             end
             # Each station at its design points, its baseline at its mean, and the frozen global term.
-            built = terms(TOY; model=MODEL, plan=PLAN, prior=DENSE, globals=GLOBALS, points=DESIGNS[:, :, 1], station=1,
+            built = terms(TOY; model=MODEL, plan=PLAN, prior=DENSE, globals=GLOBALS, point=DESIGNS[:, 1, 1], station=1,
                 logits=FINITE_LOGITS[:, 1])
-            on_jax = on_device(built, dir, "station_point_terms")
+            on_jax = on_device(built, dir, "design_terms")
             at_designs = map(1:N) do station
-                on_jax(built.station_point_terms; globals=GLOBALS, points=DESIGNS[:, :, station], station,
+                on_jax(built.method(:design_terms); globals=GLOBALS, points=DESIGNS[:, :, station], station,
                     logits=FINITE_LOGITS[:, station])
             end
-            baselines = stack(on_jax(built.station_baseline; globals=GLOBALS, point=DENSE.mean[:, station], station,
-                logits=FINITE_LOGITS[:, station]).baseline for station in 1:N)
-            frozen = on_device(built, dir, "frozen"; calls=())(built.frozen_global_term; globals=GLOBALS, frozen=FROZEN)
+            baselines = stack(on_jax(built.method(:station_baseline); globals=GLOBALS, point=DENSE.mean[:, station],
+                station, logits=FINITE_LOGITS[:, station]).baseline for station in 1:N)
+            frozen = on_device(built, dir, "frozen"; calls=())(built.method(:frozen_global_term); globals=GLOBALS,
+                frozen=FROZEN)
             toy = (; python_layout()...,
                 terms_centered_carried=term_cases(PLAN, DENSE, "term_centered_carried"),
                 terms_centered=term_cases(PLAN, nothing, "term_centered"),
@@ -608,9 +728,9 @@ end
 # ---- A known limit: native allocations ------------------------------------------
 
 @testset "native allocations of the terms of a station (a known limit)" begin
-    built = terms(TOY; model=MODEL, plan=PLAN, prior=DENSE, globals=GLOBALS, points=DESIGNS[:, :, 1], station=1,
+    built = terms(TOY; model=MODEL, plan=PLAN, prior=DENSE, globals=GLOBALS, point=DESIGNS[:, 1, 1], station=1,
         logits=FINITE_LOGITS[:, 1])
-    prepared = prepare_julia(built.station_point_terms)
+    prepared = prepare_julia(built.method(:design_terms))
     inputs = (; globals=GLOBALS, points=DESIGNS[:, :, 2], station=2, logits=FINITE_LOGITS[:, 2])
     transition!(prepared; inputs...)
     bytes = @allocated transition!(prepared; inputs...)
