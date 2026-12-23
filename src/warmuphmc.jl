@@ -260,11 +260,16 @@ end
     # DynamicHMC's `find_initial_stepsize(InitialStepsizeSearch(), A)` with
     # `local_log_acceptance_ratio`: one momentum draw, one leapfrog step per
     # trial step size, doubling or halving from `initial_step_size` until the
-    # log acceptance ratio crosses `log_acceptance_threshold`.
+    # log acceptance ratio crosses `log_acceptance_threshold`. A trial that
+    # ends where the log density is +Inf fails, as one that ends at NaN does:
+    # DynamicHMC reads every log density that is not finite as -Inf
+    # (`evaluate_ℓ`), so the search halves there.
     trial_step!(trial) = begin
         copy!!(point, left)
         leapfrog!(point; step_size=trial)
         acceptance_ratio = hamiltonian_difference(search_energy, energy)
+        acceptance_ratio = ifelse(point.logdensity == oftype(point.logdensity, Inf),
+            oftype(acceptance_ratio, -Inf), acceptance_ratio)
     end
     search_stepsize!() = begin
         point.position = point.position

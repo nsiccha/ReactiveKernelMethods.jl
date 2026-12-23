@@ -47,6 +47,44 @@ include(joinpath(@__DIR__, "warmuphmc_oracle.jl"))
     end
 end
 
+# The first trial step leaves the box of a `WalledGaussian` and ends at a log
+# density of +Inf. DynamicHMC reads that as -Inf (`evaluate_ℓ`) and halves until
+# a trial stays inside. The search of `nuts_step_size_search_method` is the same
+# rule in a text of its own.
+@testset "a trial step that ends at a log density of +Inf fails, as in DynamicHMC" begin
+    for seed in 1:4
+        q0 = randn(Xoshiro(seed), 3)
+        w = WalledGaussian(q0, 1e-3)
+        proto = warmuphmc_prototype(Float64, 3)
+        method = warmuphmc_method(; value_and_gradient=walled_target(w), prototype=proto)
+        state = warmuphmc_state(method, proto; key=UInt64(seed), position=q0, inverse_mass=ones(3))
+        assign!(state, :segment_evaluations, 1)
+        RKM._run!(state, method.method.body)
+        momentum = first(RKM._nuts_momentum(RKM._whmc_transition_key(UInt64(seed), 0), q0, ones(3)))
+        H = DH.Hamiltonian(DH.GaussianKineticEnergy(Diagonal(ones(3))), w)
+        z = DH.PhasePoint(DH.evaluate_ℓ(w, q0; strict=true), momentum)
+        expected = DH.find_initial_stepsize(DH.InitialStepsizeSearch(), DH.local_log_acceptance_ratio(H, z))
+        @test expected < 0.1
+        @test read!(state, :initial_step) == expected
+        @test read!(state, :phase) != 5
+
+        value_and_gradient(q, control) = _walled(w, q)
+        search = nuts_step_size_search_method(;
+            value_and_gradient=BlackBoxKernel(:eval; native=NativeBinding(value_and_gradient)))
+        args = (; normals=momentum, position=q0, logdensity=first(_walled(w, q0)), gradient=last(_walled(w, q0)),
+            inverse_mass=ones(3), control=ones(3), settings=dual_averaging_settings(; target_acceptance=0.8),
+            initial_step_size=0.1, log_threshold=log(0.8), max_iterations=400)
+        inputs, outputs = nuts_step_size_search_inputs(search), nuts_step_size_search_outputs(search)
+        program = resolve_method(search; valid=inputs, outputs, locals=nuts_step_size_search_locals(search))
+        workspace = prepare_julia(program, nuts_step_size_search_prototypes(search; args...); gradient=:eval)
+        oracle!(g, q, control) = (v = _walled(w, q); g .= v[2]; v[1])
+        destinations = (nothing, map(_ -> nothing, dual_averaging_state(1.0)), nothing, nothing)
+        got = NamedTuple{outputs}(transition!(workspace, destinations, oracle!; inputs=map(n -> args[n], inputs)))
+        @test got.step_size == expected
+        @test got.crossed
+    end
+end
+
 # Snag `warmuphmc-lane-h-0f4ab27f`: the ring's two recording_target × d matrices
 # per lane (47 MB at d = 3,075) held a 216-lane batch off an 8 GB card.
 @testset "the halo is online by default, and the ring under centring adaptation" begin
