@@ -1121,7 +1121,8 @@ An entry input that is not declared keeps the axes of its prototype. Where the
 method reads it and never writes it, the driver keeps its arrays in the same
 way without a declaration: a quantity that copies it, reads a field of it or
 builds a record from it holds the caller's array during the call, and no copy
-is made. A result is written into its destination as before, so no result
+is made until a kernel that this package does not answer for is given the
+quantity. A result is written into its destination as before, so no result
 holds an array of an input.
 
 A binding is given the values of its arguments as they are and must write none

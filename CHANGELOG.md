@@ -9,6 +9,54 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.95
+
+### Compiled Julia: a method keeps the arrays of an input that it only reads
+
+- **`prepare_julia` no longer copies an entry input that the method reads and
+  never writes.** A quantity that copies such an input, reads a field of it or
+  builds a record from it holds the caller's array during the call. Up to
+  0.1.94 each of these stores copied the array into the workspace at every
+  call, whatever its size. A NUTS segment (`nuts_segment_method`,
+  `nuts_advance_method`) copied its whole record of variates once or more at
+  every transition, so the copying of a segment grew with the square of its
+  number of transitions. A caller who declared the variates as `data` had the
+  saving already and keeps it.
+- **The rule.** An input is lent where no instruction of the method writes it.
+  An input that some instruction writes is copied into the workspace as
+  before, and every result is written into its destination, so no result
+  holds an array of an input. An input that is not declared `data` keeps the
+  axes of its prototype: an array of other axes is refused at entry
+  (`DimensionMismatch`), as before. Declared `data` is what it was.
+- **A kernel that the package does not answer for is given such a quantity in
+  the quantity's own storage, as before.** The model, a `BlackBoxKernel` or a
+  `PureKernel` of the caller's and a `MappedKernel` may call a function that
+  writes its argument, which nothing checks (the next point). Before the
+  driver calls one of them, a quantity among its arguments that holds an
+  input's array is copied into the quantity's own storage. That is the copy
+  the store made up to 0.1.94, made now at the first such call and only where
+  there is one. A method whose kernels are all the caller's, such as the step
+  of `minibatch_svi_method`, still makes this copy before each such call and
+  gains nothing there. The saving is where the readers of the quantity are
+  kernels of this package that were read in full: the randomness of a
+  segment, and of one transition that replays supplied variates
+  (`nuts_randomness(:injected)` and `(:injected_graph)`). A test calls each
+  of them and compares every argument with its copy afterwards.
+- **What a function that writes its argument reaches.** A binding must write
+  none of its arguments (`NativeBinding`: "Other inputs are read-only").
+  Neither this package nor ReactiveKernels checks that: ReactiveKernels'
+  `prepare`, `prepare_nonallocating` of a kernel and `interpret` hand a
+  function that a kernel's text calls the array itself, where
+  `prepare_nonallocating` of a procedure and `prepare_device` copy an input
+  in. A function that breaks the rule writes the caller's array where its
+  argument is an entry input itself, also under the name of a plain copy
+  (`y = copy(x)`), which `prepare_julia` forwards to the input, or where it
+  is an array of declared `data` under any name. It did so up to 0.1.94. One
+  thing is new for such a function: another quantity of the method that
+  holds the same input's array (a copy that is not forwarded, a field or a
+  record of it) now shows what was written, where it held an earlier copy. A
+  method whose bindings keep the rule computes what it computed.
+
 ## 0.1.94
 
 The text of an update takes more of ordinary Julia, a method is built for the
