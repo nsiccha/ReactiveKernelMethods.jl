@@ -28,6 +28,7 @@
     solution = field_system(correlation[2:end, 2:end], correlation[2:end, 1])
     valid = solution.pivot == 1 && solution.variance > 0 && isfinite(solution.variance)
     values = sweep_row(solution.weights, valid ? solution.variance : one(solution.variance), count, factor, c)
+    return values, valid
 end
 
 # The slope of a row along a direction of the correlation and of the factor.
@@ -68,10 +69,13 @@ end
     scale = sweep_logsd(row.values[end], slope[end, :])
     values = [row.values[1:end-1]; scale.logsd]
     slopes = [slope[1:end-1, :]; transpose(scale.partials)]
+    return values, slopes, valid
 end
 
 # The entry of a row that is not solved: a row that pads the list of a batch,
-# or one that shares the row solved for another coordinate.
+# or one that shares the row solved for another coordinate. One list holds both
+# kinds of entry, so the results have the names and the order of those of
+# `_row_with_slopes`.
 @kernel _no_row(entries, hyper) = begin
     values = zeros(entries)
     slopes = zeros(entries, hyper)

@@ -58,10 +58,12 @@ end
     system = solution.factor
     spatial_slope = K.spatial_slope
     temporal_slope = K.temporal_slope
+    return weights, variance, system, solved, spatial_slope, temporal_slope
 end
 
 # The entry of a pattern number past the last pattern. Such numbers pad the
-# list of patterns of a batch.
+# list of patterns of a batch. One list holds both kinds of entry, so the
+# results have the names and the order of those of `_pattern_conditional`.
 @kernel _no_conditional(points) = begin
     weights = zeros(points - 1)
     variance = 1.0
