@@ -15,10 +15,11 @@ The text of an update takes more of ordinary Julia, a method is built for the
 example it is given and says so at entry, and three parts of the GPU SVI are
 generated from source of this package. A row of implicit solves no longer
 doubles the scheduler's work, and `check_program` follows a round of the
-warm-up and of the dense chain to its end. A warm-up round allocates less
-where it joins draws to a chain's blocks and where it adapts its centring.
-A method as ReactiveKernels' method form holds a source that is no input to
-the type of its example value. Each has a section below.
+warm-up and of the dense chain to its end. `resolve_method` works out which
+sources are a method's scratch, so a call no longer lists them. A warm-up
+round allocates less where it joins draws to a chain's blocks and where it
+adapts its centring. A method as ReactiveKernels' method form holds a source
+that is no input to the type of its example value. Each has a section below.
 
 ### An update takes more of ordinary Julia
 
@@ -263,6 +264,46 @@ with the one exception named under "A function given to a kernel".
   these, and none of the three rounds, of the methods the test suite
   schedules or of 2,500 random methods. What to change: a test that pins the
   text of such a program takes the new one.
+
+### `resolve_method` works a method's scratch out itself
+
+- A source that has no entry value in `valid` is the method's scratch, and a
+  call no longer lists it. `resolve_method(method; valid, outputs)` resolves
+  where the method assigns each such source before every read, on every path,
+  and the program takes the values of `valid` and nothing else. Before, each
+  such source had to stand in `locals`.
+- `locals` is still accepted. Each name is checked as before to be a source
+  without an entry value, and a call that passes the list gets the program it
+  got: the list was never handed to the scheduler.
+- A source without an entry value that some path reads before that path has
+  assigned it is refused with an `ArgumentError` that names it and says what
+  to do: ``source scratch is read before it is assigned: it has no entry
+  value, and a path to this read does not assign it. Give it an entry value
+  in `valid`, or assign it on every path before the read``. Where the
+  scheduler refuses at the place where paths meet, the message begins with
+  `validity of scratch depends on the incoming path at`, as before, and goes
+  on to say the same. An output counts as read at the end of every path. A
+  loop whose number of rounds the scheduler does not know counts as one that
+  can make none, so a source that only such a loop assigns and that is read
+  after it needs an entry value.
+- **Breaking:** a resolve that leaves a source out of `valid` and of `locals`
+  no longer raises `missing source quantity`. That refusal came for every
+  such source, whether or not the method reads it. Now the resolve refuses
+  only where some path reads the source before assigning it, with the message
+  above; a source that the method writes first on every path, or does not
+  touch, is not asked for. The refusal `local x is read before assignment`
+  has the words above now. What to change: a test that expects one of the two
+  old messages from `resolve_method` expects the new one, or a program where
+  the method writes the source first. Nothing else: `MethodState` asks for
+  every source as before, and so does `resolve_method(method, state)`.
+- One kind of source still needs an entry value where the method writes it
+  first: an entry whose size or type decided a branch when the method was
+  built (see "What changes for a text that built before"). The program tests
+  that on the value it is given. For such an entry that is neither in `valid`
+  nor in `locals`, `resolve_method` raises `missing source quantity` as
+  before, and says why.
+- `nuts_step_size_search_locals` stays. A resolve of the search no longer
+  needs it.
 
 ### The warm-up allocates less where it joins draws and where it adapts its centring
 

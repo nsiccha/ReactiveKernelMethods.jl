@@ -231,7 +231,20 @@ function _demand!(s, name)
     if fact isa _ValidityJoin && !again
         throw(_PathDependentRead(name, fact, false, true, s.in_loop))
     end
-    isnothing(graph.quantities[i].kernel) && throw(ArgumentError("local $name is read before assignment"))
+    # A source has no equation, and no write makes its fact `false`: it is
+    # `true` from the entry on where the source has an entry value, and else
+    # only where every path to this read has assigned it. So no source is read
+    # on a path that has not written it. `resolve_method` rests on that for
+    # the sources it is given no entry value for, which it takes as scratch.
+    # One instruction does not come here: a copy of fields into a destination
+    # that has an equation leaves a field without a value uncopied, and the
+    # destination is computed when it is read, as `run!` does. A record copy
+    # of the front end asks for such a field first (`_record_lanes`: the
+    # fields whose two equations differ), so only a `CopyFields` built by
+    # hand passes a source without a value that way.
+    isnothing(graph.quantities[i].kernel) && throw(ArgumentError(
+        "source $name is read before it is assigned: it has no entry value, and a path to this read does not " *
+        "assign it. Give it an entry value in `valid`, or assign it on every path before the read"))
     for dep in graph.quantities[i].dependencies
         _demand!(s, dep)
     end
@@ -1007,6 +1020,12 @@ _overwritten_inputs(graph, copy, name) = (inputs = _inputs(graph, name); Symbol[
 function _path_dependent_error(graph, invocation, read::_PathDependentRead, cache_mode)
     name = read.quantity
     text = "validity of $name depends on the incoming path at $(read.join.site)"
+    # The fact of a source is other than `true` only if it has no entry
+    # value: of the paths that meet there, some have assigned it and some have
+    # not (`_demand!`).
+    isnothing(graph.quantities[graph.index[name]].kernel) && return ArgumentError(text *
+        ": source $name has no entry value, and only some of the paths that meet there assign it before it is read. " *
+        "Give it an entry value in `valid`, or assign it on every path to the read")
     graph.quantities[graph.index[name]].kernel isa PureKernel || return ArgumentError(text)
     cause = nothing
     _each_observer(invocation) do copy
@@ -1236,11 +1255,29 @@ _leaves_early(graph, x::While) = !isnothing(x.test) || _is_local(graph, x.condit
     resolve_method(method::MethodSpec; valid, outputs, locals=(), cache_mode=:static) -> ResolvedMethod
 
 Schedule one invocation for the ordered tuple of exact stored entry values
-`valid`, followed by reads of `outputs` in order. A source that will be
-assigned before its first read can be listed in `locals`. Every other source
-requires an entry value. A supplied derived value is authoritative until invalidated. No
-kernel runs during resolution. Pass the corresponding values to
-[`run_resolved`](@ref).
+`valid`, followed by reads of `outputs` in order. A supplied derived value is
+authoritative until invalidated. No kernel runs during resolution. Pass the
+corresponding values to [`run_resolved`](@ref).
+
+A source that is not in `valid` has no entry value: it is the method's scratch,
+and the program is not given it. That is right where the method assigns it
+before every read. Where some path reads it before that path has assigned it,
+the resolve refuses with an `ArgumentError` that names the source; give it an
+entry value in `valid` then. An output is read at the end of every path. A
+loop whose number of rounds the scheduler does not know counts as one that
+can make none, so a source that only such a loop assigns and that is read
+after the loop needs an entry value.
+
+`locals` may name sources without an entry value. Each name is checked to be
+one, and the program is the same with the list and without it. Before 0.1.94
+every source without an entry value had to stand there, and a resolve without
+one of them raised `missing source quantity`.
+
+One kind of source needs an entry value although the method may write it
+first: an entry whose size or type decided a branch when the method was built.
+The program tests that on the value it is given, so the resolve still raises
+`missing source quantity` where such an entry is neither in `valid` nor in
+`locals`.
 
 On every path that returns, the program calls each black-box kernel with the
 arguments, and as often, as [`run!`](@ref) does on the method. The order of
@@ -1310,12 +1347,28 @@ function resolve_method(method::MethodSpec; valid::Tuple{Vararg{Symbol}}, output
         q = graph.quantities[graph.index[name]]
         isnothing(q.kernel) && name ∉ supplied || throw(ArgumentError("local $name must be a source without an entry value"))
     end
-    for q in graph.quantities
-        q.kernel === nothing && q.name ∉ supplied && q.name ∉ locals && throw(ArgumentError(
-            "missing source quantity $(q.name): give it an entry value in `valid`, or list it in `locals` " *
-            "if the method assigns it before reading it"))
+    # A branch that the build decided by a size or a type of an entry is right
+    # only for a value that decides it the same way, and every way of running
+    # the program tests that on the value it is given (`_entry_index`). So such
+    # an entry is an input, also where the method writes it before it reads it.
+    for name in _condition_entries(graph)
+        haskey(graph.index, name) || continue
+        isnothing(graph.quantities[graph.index[name]].kernel) && name ∉ supplied && name ∉ locals &&
+            throw(ArgumentError("missing source quantity $name: a size or the type of $name decided a branch " *
+                "when the method was built, so the program takes $name as an input. Give it an entry value in `valid`"))
     end
+    # Every other source with no entry value is the method's scratch, listed
+    # in `locals` or not. The schedule refuses it by name where some path reads
+    # it before that path has assigned it (`_demand!`, `_path_dependent_error`).
     _resolve_program(method, valid, outputs, cache_mode, arrays)
+end
+
+# The entries that a condition of the build names (`MethodGraph.conditions`):
+# those whose values the code of its test reads.
+function _condition_entries(graph::MethodGraph)
+    names = Symbol[]
+    foreach(c -> _entry_expr(c, name -> (push!(names, name); name)), graph.conditions)
+    unique!(names)
 end
 
 # The schedule with the steps whose results nothing uses, and its storage.
