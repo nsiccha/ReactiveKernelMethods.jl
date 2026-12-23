@@ -300,6 +300,10 @@ with the one exception named under "A function given to a kernel".
   `Matrix{Float64}`, or a `Matrix{AbstractFloat}` when a row of zero weight
   keeps its old numbers beside updated ones. What to change: pass every
   argument in one element type.
+- The score of a chain's states over the grid of scales (`_cdar_scores`) sets
+  the states as a column against the candidates as a row, where four `repeat`s
+  made the long vectors. In native Julia it hands the moments the same bits
+  as before.
 
 ## 0.1.93
 
