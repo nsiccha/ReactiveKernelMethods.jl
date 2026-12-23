@@ -108,10 +108,16 @@ part(x::Union{Tuple,NamedTuple}, s) = map(y -> part(y, s), x)
 # sizes of its terms. It enters an energy, and energies enter the weights that
 # a tree adds up over at most `LEAVES + 1` leaves. Energies matter up to the
 # divergence threshold, 1000. Positions and momenta come from elementwise
-# arithmetic and carry nothing of this from one transition to the next. Counts
-# and flags are equal. A kernel that another compiler builds (PoCL, from
-# KernelAbstractions 0.10 on) may also round a product and a sum as one
-# operation, which is a difference of the same size.
+# arithmetic, which these two routes round alike, so they carry nothing of
+# this from one transition to the next. Counts and flags are equal.
+#
+# A kernel that another compiler builds (PoCL, from KernelAbstractions 0.10 on)
+# may also round a product and a sum as one operation. That reaches the
+# elementwise arithmetic too: a position or a momentum then differs by about
+# `eps` relative after a call, and a chain that the device carries by itself
+# keeps the difference. Over the 40 calls below it stays near 1e-14, far inside
+# the tolerance. A count or a flag differs only where so small a difference
+# decides a comparison the other way.
 const TOLERANCE = (LEAVES + 1) * DIMENSION * eps(Float64) * 1000
 
 same(x::AbstractFloat, y::AbstractFloat) = isequal(x, y) || isapprox(x, y; rtol=TOLERANCE, atol=TOLERANCE)
@@ -133,10 +139,13 @@ end
 
 # ---- What a chain carries from call to call --------------------------------
 
-# The point and the fields of the tree, whose names the method's own start tree
-# gives. Every other input of a call has the prototypes' value at every call.
-# That holds for `depth` and `acceptance_rate` too, although a call returns
-# them: `nuts_advance_inputs` says to take them from the prototypes unchanged.
+# What a call's results replace in the inputs of the next call: the point and
+# the fields of the tree, whose names the method's own start tree gives. Besides
+# these only `transition` moves, the column of the chain's tapes, which the
+# caller counts up after a call that ends a transition. Every other input has
+# the prototypes' value at every call. That holds for `depth` and
+# `acceptance_rate` too, although a call returns them: `nuts_advance_inputs`
+# says to take them from the prototypes unchanged.
 moving(method, example) = (:position, :logdensity, :gradient,
     keys(nuts_advance_state(method, example.position, example.max_depth))...)
 # `values` with the named ones replaced by those of `from`.
