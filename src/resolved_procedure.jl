@@ -522,6 +522,30 @@ function _resolved_procedure(entry::Symbol, program::ResolvedMethod, prototypes:
         push!(inputs, names[n] => typeof(prototypes[n]))
     end
     body = _procedure_steps(b, program.body)
+    # A source that is no input is a name the procedure computes, and it would
+    # take the type of its first assignment whatever its example value is. So
+    # the example's type is declared for it, and ReactiveKernels refuses a step
+    # that assigns the name another type, as it does for an input. A type can
+    # be declared only for a name that a step assigns, and a name that a joint
+    # is kept under is none where the joint is kept as its fields. The index of
+    # a loop has the type of its count whatever its example is, and a type that
+    # a step has declared (a literal's, a reserved slot's) stays.
+    assigned = Set{Symbol}()
+    for step in body
+        Procedures.assigned_in(step, assigned)
+    end
+    unheld = Set{Symbol}(_julia_names(program.inputs))
+    _each_instruction(program.body) do x
+        if x isa Union{ResolvedRepeat,ResolvedPeelRepeat}
+            index = x.index
+            index === nothing || push!(unheld, index)
+        end
+    end
+    for q in program.graph.quantities
+        n = q.name
+        q.kernel === nothing && n ∉ unheld && haskey(prototypes, n) && !haskey(b.joints, n) || continue
+        names[n] in assigned && !haskey(b.types, names[n]) && _procedure_declare!(b, n, typeof(prototypes[n]))
+    end
     procedure = Procedures.Procedure(name; inputs, outputs=_procedure_name(b, outputs),
         output_names=_procedure_name(b, output_names), body, types=b.types)
     (; procedure, names)
@@ -572,13 +596,20 @@ of this package passes: its default runtime refuses a tuple that holds arrays.
 `prototypes` supplies types, never numerical constants or array sizes: of
 every input, of a runtime-cache slot that names no value of its layout, of a
 literal whose name has another number type, and of the arguments and results
-of every open call. A name has one type in the procedure, and a store writes a
-value of the type of the array's entries. Where the example values of an array
-and of what is stored in it say that real numbers go into floating-point
-entries of another type, they are converted first, as Julia does on a store: a
-number for an entry of a vector, and a row, a column or any other slice of
-numbers. ReactiveKernels refuses any other store of another type: into integer
-or Boolean entries, and where one of the two example values is not given.
+of every open call. A source that is no input, because the program assigns it
+before it reads it, needs no example value. Where it has one, the procedure
+holds the source to that type as it holds an input: ReactiveKernels refuses a
+step that assigns it a value of another type (`is declared`). A quantity with
+a recipe is not held to an example value, and neither is the index of a loop,
+which has the type of its count.
+
+A name has one type in the procedure, and a store writes a value of the type
+of the array's entries. Where the example values of an array and of what is
+stored in it say that real numbers go into floating-point entries of another
+type, they are converted first, as Julia does on a store: a number for an
+entry of a vector, and a row, a column or any other slice of numbers.
+ReactiveKernels refuses any other store of another type: into integer or
+Boolean entries, and where one of the two example values is not given.
 
 With `hints=true` the scheduler's lists of what each branch joins and each loop
 carries are passed with the steps, and ReactiveKernels refuses a list that

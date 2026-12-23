@@ -169,6 +169,36 @@ end
     @test_throws ArgumentError resolved_procedure(p, example(x=zeros(2), delta=1.0))
 end
 
+@testset "a source that is no input is held to its example value" begin
+    # `moved` is a source that the program assigns before it reads it, so it
+    # is no input and needs no example value.
+    g = graph(:x, :delta, :moved, :total, :spare)
+    body = seq(call((:moved,), SHIFT, (:x, :delta)), call((:total,), pure(form_sum, (:row,); want=:total), (:moved,)))
+    p = RKM.ResolvedMethod(g, (:x, :delta), (:total,), body)
+    proto = example(x=zeros(2), delta=1.0)
+    @test resolved_procedure(p, proto).procedure.inputs == [:x, :delta]
+    @test agrees(p, proto, [1.0, 2.0], 0.5)
+    # Where it has one, that is the type its caller means. An example of the
+    # type the program assigns changes nothing. One of another type is refused
+    # when the form is built, as it is for an input, in ReactiveKernels' words.
+    right = merge(proto, (; moved=zeros(9)))
+    @test Procedures.type_of(resolved_procedure(p, right).procedure, :moved) === Vector{Float64}
+    @test agrees(p, right, [1.0, 2.0], 0.5)
+    other = merge(proto, (; moved=zeros(Float32, 2)))
+    @test_throws "`moved` is declared Vector{Float32}" resolved_procedure(p, other)
+    @test_throws "`moved` is declared Vector{Float32}" resolved_kernel(p, other)
+    entered = RKM.ResolvedMethod(g, (:x, :delta, :moved), (:total,), body)
+    @test_throws "a name has one type" resolved_procedure(entered, other)
+    # An example value of a source that no step assigns declares nothing.
+    @test agrees(p, merge(right, (; spare=1)), [1.0, 2.0], 0.5)
+    # The index of a loop has the type of its count, whatever its example is.
+    looped = RKM.ResolvedMethod(graph(:x, :delta, :count, :i), (:x, :delta, :count), (:x,),
+        seq(RKM.ResolvedRepeat(:count, :i, seq(call((:x,), SHIFT, (:x, :delta))), (:x, :i))))
+    counted = example(x=zeros(2), delta=1.0, count=2, i=0x01)
+    @test Procedures.type_of(resolved_procedure(looped, counted).procedure, :i) === Int
+    @test agrees(looped, counted, [1.0, 2.0], 0.5, 3)
+end
+
 @testset "a name that is not a plain identifier is spelled, and the map is returned" begin
     carry = Symbol("#carry")
     g = graph(carry, :v__carry, :delta, :total)
