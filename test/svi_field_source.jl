@@ -7,12 +7,11 @@
 # any environment could build the two source files. It is not in
 # test/runtests.jl and goes there only after it has run. It needs
 #
-# - ReactiveKernels with a record from a called kernel, a kernel as an input of
-#   a derivative kernel and comprehensions over several ranges (its branch
-#   kb-impl/ReactiveKernels-method-emission, 0.2.258 or later),
-# - in the front end: a `for` statement in a function-shaped kernel, `continue`
-#   in a loop over several ranges, a loop over `zip(...)`, and a state that
-#   holds states as parts and as a list of parts,
+# - ReactiveKernels with a record from a called kernel, a derivative of a
+#   kernel that has kernels filled in, and comprehensions over several ranges
+#   (its branch kb-impl/ReactiveKernels-method-emission, 0.2.258 or later),
+# - in the front end: `continue` in a loop over several ranges, a loop over
+#   `zip(...)`, and a state that holds states as parts and as a list of parts,
 # - for the terms of a station in piece 10, src/svi_centering.jl and
 #   src/svi_station_terms.jl of the terms lane.
 #
@@ -21,8 +20,8 @@
 # that build a method and run it on a target are in the section "What is
 # generated", and they follow documentation and test/update_syntax.jl, not a
 # run: expect to change them first. The build of the terms of a station is not
-# written at all, because the terms lane's station term, which it calls, is
-# being rewritten (the section of that testset says what is open).
+# written at all, because it needs the state of the terms lane's stations,
+# whose method it calls (the section of that testset says what is open).
 #
 # For each piece: what is generated, what it is compared with, and on which
 # fixture. "Three targets" are the reference interpreter, native Julia and
@@ -30,13 +29,15 @@
 #
 # | Piece | Generated | Compared with | Fixture |
 # | --- | --- | --- | --- |
-# | 9, kernels | `_field_length_scale` and `_pattern_conditional`, prepared by ReactiveKernels with BRM's kernels as inputs | BRM's native `_svi_field_length`, `_svi_sweep_correlation` and `_svi_field_pattern_solve`, to 1e-12 | the five points, two channels |
+# | 9, kernels | `length_scale` and `pattern_correlation`, the two kernels that are built with BRM's kernels filled in, called natively | BRM's native `_svi_field_length` and `_svi_sweep_correlation`, to 1e-12 | the five points, two channels |
+# | 9, a conditional | `pattern_conditional` of `_packed_field`, on three targets | BRM's native `_svi_field_pattern_solve` and the slopes of `_svi_sweep_correlation`, to 1e-12 | every pattern of the five points |
 # | 9, readers | `draw_readers!` of `_field_readers`, on three targets | the mean plus BRM's native `_svi_unit_offset`, at the offset of what the model calls the station; a padding slot writes nothing; a structured station that is too narrow to step is reported | a dense bucket and a structured one |
 # | 9, the term of an owner | `prepare_packed_fields!` and then `add_packed_fields!`, as one method of a state that holds the readers and the fields, on three targets | BRM's native `_brm_vecchia_local!`: the value and the gradients in the owner's states, the shared states and both length scales to 2e-10, in the factor's coordinate against a difference to 2e-9 | the five points with owners 1, 0, 2, 1, 2, each owner and an owner without states, one channel with a known factor and two with a sampled one |
-# | 10, a row | `_row_with_slopes`, prepared by ReactiveKernels: BRM's kernels handed on through two kernels to a derivative that is called in a comprehension | BRM's native row to 2e-10 and its central differences to 2e-8 | the pattern with the most parents, two channels; a full row, a scale-only row and a row without slopes |
-# | 10, rows | `solved_rows` of `_field_sweep`, on three targets | the same; a row that shares another's is equal to it; a row that pads is 0 | the same, as a plan of three rows |
+# | 10, a row | `conditional_row`, the kernel that is built with BRM's kernels filled in, and its derivative `conditional_row_tangent`, called natively | BRM's native row to 2e-10; the slope along a direction against a central difference of the kernel to 2e-8 | the pattern with the most parents, two channels |
+# | 10, rows | `solved_rows` of `_field_sweep`, on three targets | BRM's native row to 2e-10 and its central differences in the hyperparameters to 2e-8; a row that shares another's is equal to it; a row that pads is 0 | the same pattern as a plan of three rows; a full row, a scale-only row and a row without slopes |
 # | 10, a section | `prepare!`, read back | the rows above, BRM's `_svi_centering_control`, `_svi_sweep_map` and `_svi_carried_shift` | the same field with a controlled and a retained coordinate |
 # | 10, the map | `field_values`, `prior`, `log_jacobian` and `pull_back!` in the order a term calls them, and `shared_sweep_term!`, on three targets | BRM's native `_brm_svi_sweep_value`, `_brm_svi_sweep_prior!` and `_brm_svi_sweep_reverse!`, to 1e-12 | a hand-set section: two stations, a shared and a retained coordinate, a padding row |
+# | 10, the joint point | `with_values` and `value_slope`, on three targets | the values at the entries of the coordinates that stations own and nowhere else; the slope read at the same entries | the hand-set section |
 # | 10, the terms of a station | `prepare_field_sweeps!` and `station_sweep_term!`: NOT WRITTEN | the reference is written: the model's density and its own slope at the mapped values, BRM's native prior, map and pullback, and each visit's part | the hand-set section and a quadratic model that supplies its slope |
 # | 9 and 10 | the generated JAX of the rows above | python/rkm_svi_fields.py (`_readers`, `_law`, `contribution`) and python/rkm_svi_sweep.py (`_rows`, `_map`, `_prior`, `_reverse`), bit for bit | the same fixtures in the Python's layout |
 #
@@ -45,12 +46,10 @@
 # commit before (`git archive <commit> python | tar -x -C <dir>`) and name
 # `<dir>/python` in `RKM_SVI_HAND_WRITTEN`. Without the files the comparison is
 # skipped and says so. Where it is not equal to the last bit, the reason goes
-# on the port's todo before a tolerance is written here. Three places can
+# on the port's todo before a tolerance is written here. Two places can
 # differ by reading: the text adds at an index in loops in order and the
-# Python in one operation; `law_at` and `solved_rows` map a kernel with a
-# padding arm over all entries, where the Python takes one entry at a time and
-# skips a padding one; and the sums over patterns and over parents and rows
-# are reductions whose order a target chooses.
+# Python in one operation; and the sums over patterns and over parents and
+# rows are reductions whose order a target chooses.
 #
 # A known limit, recorded and not worked around: natively a derivative kernel
 # that is called in a loop or a comprehension of a kernel allocates on every
@@ -61,7 +60,7 @@ module SVIFieldSourceTests
 using Test, Random, LinearAlgebra
 using ReactiveKernelMethods, PythonCall
 import ReactiveKernels
-import ReactiveKernels: prepare, ad_value_and_gradient_kernel, ad_value_and_jacobian_kernel, ad_value_and_pushforward_kernel
+import ReactiveKernels: ad_value_and_jacobian_kernel, ad_value_and_pushforward_kernel
 import DifferentiationInterface: AutoEnzyme
 import Enzyme
 import BayesianRegressionModels as BRM
@@ -127,6 +126,14 @@ function packed_plan(fx, i; states=6, terms=6)
         patterns=used[min.(1:nextpow(2, length(used)), length(used))]))
 end
 point_of(fx, i) = i in 1:2 ? fx.points[i] : zeros(0)
+# The points of pattern p, and BRM's native correlation of each pair of them
+# with its slopes in the two length scales.
+pattern_points(fx, p) = map(a -> a[:, p], fx.field.geometry)
+function native_pairs(fx, p, spatial, temporal)
+    geo = pattern_points(fx, p)
+    [BRM._svi_sweep_correlation(geo.east, geo.north, geo.lag, geo.active, i, j, spatial, temporal)
+     for i in eachindex(geo.active), j in eachindex(geo.active)]
+end
 
 # One bucket of the two stations, drawn without noise at their means, which
 # are their states: station 2 in the first slot, a padding slot, station 1.
@@ -214,8 +221,8 @@ const PASSES = ((; focus=1, point=[0.25, -0.6], owner=1, share=true), (; focus=2
 #
 # A method of a state is built with `compile_state_transition`, as the pieces
 # before this one are (src/svi_coupling.jl), with everything the texts call by
-# name bound. A kernel of the texts that has no loop is also prepared by
-# ReactiveKernels on its own, with BRM's kernels as its last inputs.
+# name bound. The kernels that the texts build with BRM's kernels filled in
+# are also called on their own, natively.
 #
 # Three things below are written without a tested example. A state that holds
 # another text's state as a part, or a list of them, and calls its updates
@@ -228,10 +235,12 @@ const PASSES = ((; focus=1, point=[0.25, -0.6], owner=1, share=true), (; focus=2
 const BRM_KERNELS = BRM._rk_svi_kernels()
 # BRM's kernels as the texts bind them, with the names of their results.
 const NAMED = _named_field_kernels(_svi_field_kernels(BRM_KERNELS; sweep=true))
-const BOUND = (; NAMED..., field_lkj_jacobian=_field_factor_jacobian(BRM_KERNELS.field_lkj),
+# The kernels that the texts build from them, and the derivatives.
+const CONDITIONAL_ROW = _conditional_row(NAMED)
+const BOUND = (; NAMED..., length_scale=_length_scale(NAMED), pattern_correlation=_pattern_correlation(NAMED),
+    conditional_row=CONDITIONAL_ROW, conditional_row_tangent=_conditional_row_tangent(CONDITIONAL_ROW),
+    field_lkj_jacobian=_field_factor_jacobian(BRM_KERNELS.field_lkj),
     field_lkj_tangent=_field_factor_tangent(BRM_KERNELS.field_lkj))
-# The same kernels as a kernel of the texts takes them as inputs.
-const GIVEN = map(kernel -> kernel.prepared, NAMED)
 compiled(state, method, inputs, outputs) = compile_state_transition(state, method, inputs; bindings=BOUND, outputs)
 
 # What a step computes of the packed fields for one owner, in the order the
@@ -274,6 +283,9 @@ solved_rows_of(fx, plan) = compiled(_field_sweep, :solved_rows, (; fx.field, sec
         return (; y=at.y, density=own.density, y_gradient=own.y_gradient, hyper_gradient=own.hyper_gradient,
             log_jacobian=moved, globals_slope=gradient.globals, point_slope=gradient.point,
             logits_slope=gradient.logits)
+    end
+    placed!(; joint, y, direction) = begin
+        return (; placed=with_values(sweep; joint, y), slope=value_slope(sweep; direction))
     end
     section!(; plan, globals, joint, logits) = begin
         valid = prepare!(sweep; plan, globals, joint, logits)
@@ -400,28 +412,37 @@ end
 
 # ---- Piece 9: packed fields ------------------------------------------------------
 
-@testset "piece 9: a length scale and the conditional of a pattern, as kernels" begin
+@testset "piece 9: a length scale and the correlation of a pattern, as kernels with BRM's filled in" begin
     fx = packed_fixture(2)
-    length_scale = prepare(_field_length_scale; want=(; value=:value, slope=:slope))
+    length_scale, correlation = BOUND.length_scale.prepared, BOUND.pattern_correlation.prepared
     for (scale, native) in ((SPATIAL, BRM._svi_field_length(NaN, 0.1, HYPER[1], true)),
                             (TEMPORAL, BRM._svi_field_length(NaN, 0.0, HYPER[2], true)),
                             ((; known=1.7, floor=0.0, place=0), BRM._svi_field_length(1.7, 0.0, 0.0, false)))
-        at = length_scale(scale, fx.globals, GIVEN.field_length)
+        at = length_scale(scale.known, scale.floor, scale.place, fx.globals)
         @test at.value ≈ native[1] atol=1e-14
         @test at.slope ≈ native[2] atol=1e-14
     end
-    conditional = prepare(_pattern_conditional; want=(; weights=:weights, variance=:variance, system=:system,
-        solved=:solved, spatial_slope=:spatial_slope, temporal_slope=:temporal_slope))
     spatial, temporal = 0.1 + exp(HYPER[1]), exp(HYPER[2])
     for p in fx.patterns[1:end-1]
-        geo = map(a -> a[:, p], fx.field.geometry)
-        points = eachindex(geo.active)
-        pairs = [BRM._svi_sweep_correlation(geo.east, geo.north, geo.lag, geo.active, i, j, spatial, temporal)
-                 for i in points, j in points]
-        correlation = getindex.(pairs, 1)
-        b, variance, factor, pivot = BRM._svi_field_pattern_solve(correlation[2:end, 2:end], correlation[2:end, 1])
-        at = conditional(fx.field.geometry, p, spatial, temporal, GIVEN.sweep_correlation, GIVEN.field_system)
-        @test at.solved && pivot == 1 && variance > 0
+        geo, pairs = pattern_points(fx, p), native_pairs(fx, p, spatial, temporal)
+        at = correlation(geo.east, geo.north, geo.lag, geo.active, spatial, temporal)
+        @test at.value ≈ getindex.(pairs, 1) atol=1e-12
+        @test at.spatial_slope ≈ getindex.(pairs, 2) atol=1e-12
+        @test at.temporal_slope ≈ getindex.(pairs, 3) atol=1e-12
+    end
+end
+
+@testset "piece 9: the conditional of pattern $p" for p in packed_fixture(2).patterns[1:end-1]
+    fx = packed_fixture(2)
+    spatial, temporal = 0.1 + exp(HYPER[1]), exp(HYPER[2])
+    pairs = native_pairs(fx, p, spatial, temporal)
+    correlation = getindex.(pairs, 1)
+    b, variance, factor, pivot = BRM._svi_field_pattern_solve(correlation[2:end, 2:end], correlation[2:end, 1])
+    @test pivot == 1 && variance > 0
+    s = compiled(_packed_field, :pattern_conditional, (; fx.field, p, spatial, temporal),
+        (:weights, :variance, :system, :solved, :spatial_slope, :temporal_slope))
+    on_targets(s, "conditional_$p") do at
+        @test at.solved
         @test at.weights ≈ b atol=1e-12
         @test at.variance ≈ variance atol=1e-12
         @test at.system ≈ factor atol=1e-12
@@ -472,19 +493,23 @@ end
 
 # ---- Piece 10: the rows, a section and the map -----------------------------------
 
-@testset "piece 10: a row with its slopes, as a kernel that hands BRM's kernels on to a derivative" begin
+@testset "piece 10: the conditional row and its slope, as a kernel with BRM's filled in and its derivative" begin
     fx = row_fixture()
-    row = prepare(_row_with_slopes; want=(; values=:values, slopes=:slopes, valid=:valid))
-    spatial = NamedTuple{(:value, :slope)}(BRM._svi_field_length(NaN, 0.1, HYPER[1], true))
-    temporal = NamedTuple{(:value, :slope)}(BRM._svi_field_length(NaN, 0.0, HYPER[2], true))
-    factor = lkj(HYPER[3])
-    factor_slopes = [zero(factor), zero(factor), lkj_slope(HYPER[3]; h=1e-6)]
-    for (_, full, scale_only) in ROW_CASES
-        at = row(fx.field, 1, spatial, temporal, factor, factor_slopes, full, scale_only, GIVEN.sweep_correlation,
-            GIVEN.field_system, GIVEN.sweep_row, GIVEN.sweep_logsd)
-        @test at.valid
-        check_row(at.values, at.slopes, fx, full, scale_only)
-    end
+    row, tangent = BOUND.conditional_row.prepared, BOUND.conditional_row_tangent
+    geo = map(a -> a[:, 1], fx.field.geometry)
+    K = BOUND.pattern_correlation.prepared(geo.east, geo.north, geo.lag, geo.active, 0.1 + exp(HYPER[1]), exp(HYPER[2]))
+    L = lkj(HYPER[3])
+    at = row(K.value, L, fx.count, 2)
+    @test at.valid
+    # The kernel gives the scale last, and the row of a section its log.
+    @test [at.values[1:end-1]; log(at.values[end])] ≈ fx.values atol=2e-10
+    # Along a direction that moves the correlation through both length scales
+    # and the factor through its coordinate.
+    dK, dL = 0.7 .* K.spatial_slope .- 0.4 .* K.temporal_slope, lkj_slope(HYPER[3]; h=1e-6)
+    values, slope = tangent(K.value, L, fx.count, 2, (; correlation=dK, factor=dL))
+    moved(h) = row(K.value .+ h .* dK, L .+ h .* dL, fx.count, 2).values
+    @test values ≈ at.values atol=1e-14
+    @test slope ≈ (moved(1e-6) - moved(-1e-6)) / 2e-6 atol=2e-8
 end
 
 @testset "piece 10: the rows of a plan, $name" for (name, full, scale_only) in ROW_CASES
@@ -532,6 +557,21 @@ end
         @test at.globals_slope ≈ reference.globals_slope atol=1e-12
         @test at.point_slope ≈ reference.point_slope atol=1e-12
         @test at.logits_slope ≈ reference.logits_slope atol=1e-12
+    end
+end
+
+@testset "piece 10: a field's values in the joint point" begin
+    rng = Xoshiro(5)
+    joint, y, direction = randn(rng, 11), randn(rng, 6), randn(rng, 11)
+    # Stations own coordinates 1 to 3, at the entries 7 to 9. Coordinate 4 is
+    # shared, coordinate 5 is retained and the last row pads the section.
+    placed, slope = copy(joint), zeros(6)
+    placed[7:9], slope[1:3] = y[1:3], direction[7:9]
+    s = compiled(_section_pass, :placed!, (; sweep=(; field=MAP_FIELD, section=SECTION), joint, y, direction),
+        (:placed, :slope))
+    on_targets(s, "placed") do at
+        @test at.placed == placed
+        @test at.slope == slope
     end
 end
 
@@ -631,14 +671,13 @@ end
     # NOT WRITTEN: the build of `prepare_field_sweeps!` and of
     # `station_sweep_term!` with `bucket=TERM_MODEL`, `joint=TERM_JOINT`,
     # `visits=VISITS`, `globals=MAP_GLOBALS`, `station=1`, the section above
-    # and `toy_station_slope` bound as `station_logdensity_slope`. One thing
-    # is open. The text calls the terms lane's station term as
-    # `station_density_slope(globals, point, station, logits, sections,
-    # mapped)` and reads `value` and `slope` with `point`, `globals`, `logits`
-    # and `mapped` of it. That term is being rewritten around the model's own
-    # slope (the terms lane's todo 2026-12-23T03-12-34-651-01lu1j8): its
-    # name, and whether it is a method of `_stations` that takes the state
-    # first, are settled there.
+    # and `toy_station_slope` bound as `station_logdensity_slope`. It needs
+    # `target`, the state `_stations` of the terms lane, whose method
+    # `station_term(target, globals, point, station, logits; sections, mapped)`
+    # the text calls and reads `value` and `slope` with `point`, `globals`,
+    # `logits` and `mapped` of. That state and its tables come with the terms
+    # lane's text (its todo 2026-12-23T03-12-34-651-01lu1j8), and this build is
+    # written when the two texts meet.
     #
     # When it is built: the outputs `value`, `gradient.globals`,
     # `gradient.point`, `gradient.logits` and `neighbour` at each of these
