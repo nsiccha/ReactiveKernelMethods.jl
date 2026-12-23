@@ -405,6 +405,27 @@ end
     end
 end
 
+@testset "a loop whose test computes nothing keeps an empty test" begin
+    # A local Boolean runs the loop. `a` is current when the loop is entered,
+    # every round reads it and then writes what it is computed from, and it is
+    # read after the loop: it is computed before the loop and at the end of the
+    # body. A loop with a test has both in its test; here they stay.
+    log = []
+    graph = MethodGraph([Quantity(:x), Quantity(:y), Quantity(:more), Quantity(:a, (:x,), traced(log, :a, x -> x + 1)),
+        Quantity(:done, (:x,), traced(log, :done, x -> x >= 3))])
+    use = traced(log, :use, (y, a) -> y + a)
+    body = Sequence(Transition(:y, use, (:y, :a)), Transition(:x, traced(log, :step, x -> x + 1), (:x,)),
+        Choose(:done, SetValue(:more, false), Sequence()))
+    m = MethodSpec(graph, Sequence(Materialize(:a), While(:more, body), Transition(:y, use, (:y, :a))))
+    for more in (false, true)
+        program = differential(m, (x=1, y=0, more=more), (:x, :y), log)
+        loop = only(filter(i -> i isa R.ResolvedWhile, program.body.instructions))
+        @test isempty(loop.test.instructions)
+        @test count(s -> s.kernel === :a, resolved_kernel_sites(program)) == 2
+        @test count(==(:a), first.(log)) == 1 + 2more
+    end
+end
+
 @testset "a loop on a Boolean that is known not to hold is left out" begin
     # The first loop ends only once `more` is false, so the second loop, which
     # the same Boolean runs, makes no round. The program holds one loop, and

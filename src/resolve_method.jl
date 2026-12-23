@@ -758,11 +758,15 @@ end
 # end of its body, which is the earliest place; this moves it to the latest,
 # and leaves one call site of two. The test starts in the state both
 # computations ran in, so the values and the calls on every path are the same.
+#
+# A test that computes nothing stays empty, and the two computations stay where
+# they are. The JAX emitter gives such a loop a form that copies no shared data
+# for each chain, and a call in a loop's test is where a segment cannot be cut.
 function _compute_in_loop_tests!(code)
     k = 2
     while k <= length(code)
         loop = code[k]
-        if loop isa ResolvedWhile
+        if loop isa ResolvedWhile && !isempty(loop.test.instructions)
             test, body = copy(loop.test.instructions), copy(loop.body.instructions)
             moved = 0
             while k - moved > 1 && !isempty(body) && code[k - moved - 1] isa ResolvedCompute &&
