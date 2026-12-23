@@ -405,6 +405,7 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
     own = Symbol[getfield(record, n) for n in names if !haskey(actual, n)]
     # A record that the instance's equations name is read through the instance too: `name.leaf.position`.
     for (n, fields) in scope.records
+        fields isa _NamedQuantities && (fields = fields.fields)
         fields isa NamedTuple && isdefined(record, n) && (record = merge(record, NamedTuple{(n,)}((fields,))))
     end
     foreach(m -> append!(own, m.own), values(scope.members))
@@ -428,7 +429,7 @@ end
 Base.@nospecializeinfer function _kernel_names!(s, name::Symbol, @nospecialize(fields::NamedTuple))
     _kernel_ref(s, name) isa Symbol && !haskey(s.arguments, name) ||
         throw(ArgumentError("$name already names a record or an argument here; give the record another name"))
-    s.records[name] = fields
+    s.records[name] = _NamedQuantities(fields)
     Sequence()
 end
 

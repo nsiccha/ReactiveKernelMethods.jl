@@ -31,6 +31,12 @@ struct _KernelMember{S}
     record::NamedTuple
     own::Vector{Symbol}     # the slots that no input given by name stands for
 end
+# Quantities under one name, as `leaf = (; position = z.position, error)` in a
+# state's equations. It is a way to read them, not a value of the state: a
+# method returns the quantities, and no named tuple is made of them.
+struct _NamedQuantities
+    fields::NamedTuple
+end
 # An update of a member, called on it: `fit!(da, x)`.
 struct _MemberMethod{S,F}
     scope::S
@@ -83,7 +89,10 @@ _kernel_subscope(s, args::Dict{Symbol,Any}) =
     _KernelScope(s.source, s.bindings, s.constants, s.groups, s.methods, args, s.records, s.members, s.prologue, s.active)
 function _kernel_ref(s, n::Symbol)
     haskey(s.arguments, n) && return s.arguments[n]
-    haskey(s.records, n) && return s.records[n]
+    if haskey(s.records, n)
+        record = s.records[n]
+        return record isa _NamedQuantities ? record.fields : record
+    end
     haskey(s.members, n) && return s.members[n].record
     _record_get(s.groups, n, n === :__self__ ? :self : n)
 end
@@ -455,7 +464,8 @@ function _kernel_bodies(ctx, @nospecialize(states::Tuple), @nospecialize(entries
     isempty(env.prologue) || map!(body -> Sequence(env.prologue..., body), bodies, bodies)
     _store_outside!(ctx, bodies, stored_outside)
     # A record of the state is returned as one named tuple.
-    outputs = Dict{Symbol,Any}(n => _pack!(ctx, record) for (n, record) in env.records if !(record isa _KernelBank))
+    outputs = Dict{Symbol,Any}(n => _pack!(ctx, record) for (n, record) in env.records
+        if !(record isa Union{_KernelBank,_NamedQuantities}))
     bodies, rename = _merge_copies!(ctx, bodies)
     bodies, Dict{Symbol,Any}(n => rename(slot) for (n, slot) in outputs), _kernel_storage(env, rename)
 end
@@ -487,7 +497,7 @@ function _kernel_entry(ctx, f::_KernelRoutine; bindings=(;), constants=(;), grou
     end
     body, results = _kernel_expand(env, f, args, NamedTuple{keywords}(map(n -> _kernel_ref(env,n), keywords)))
     for (n, record) in env.records
-        record isa _KernelBank || get!(results, n, record)
+        record isa Union{_KernelBank,_NamedQuantities} || get!(results, n, record)
     end
     results = Dict{Symbol,Any}(n => _pack!(ctx, x) for (n, x) in results)
     (body,), rename = _merge_copies!(ctx, MethodInstruction[body])
