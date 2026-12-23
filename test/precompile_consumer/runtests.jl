@@ -42,16 +42,20 @@ println("RULE\t", join((RKM._precompile_nuts(nothing, true), RKM._precompile_nut
 println("NOT_A_BOOL\t", try RKM._precompile_nuts("true", false) catch e; e isa ArgumentError ? "refused" : "other error" end)
 """
 
-# A first NUTS: its method, program, driver and JAX text.
+# A first NUTS: its method, program, driver and JAX text. The call is the documented one,
+# that of examples/samplers/nuts.jl (no control, every output of `nuts_outputs`, the
+# keywords in its order), under the other stopping rule and with the sizes of a user's
+# model where the workload has 3 coordinates and a depth of 3.
 const FIRST_NUTS = raw"""
 target = RKM.BlackBoxKernel(:eval; native=RKM.NativeBinding((q, control) -> (-sum(abs2, q) / 2, -q)),
     jax=RKM.JAXBinding("rkm_nuts", "value_gradient"))
 method = RKM.reactive_nuts_method(; value_and_gradient=target, rule=:dynamichmc)
-q = [0.3, -0.2, 0.1, 0.4]
-prototypes = RKM.reactive_nuts_prototypes(method; key=UInt64(5), position=q, control=0.0, step_size=0.25,
-    inverse_mass=ones(4), max_depth=5, logdensity=-sum(abs2, q) / 2, gradient=-q)
-program = RKM.resolve_method(method; valid=RKM.nuts_inputs(method),
-    outputs=(:position, :logdensity, :gradient, :n_states, :diverged))
+q = collect(range(-0.4, 0.3; length=50))
+prototypes = RKM.reactive_nuts_prototypes(method; position=q, logdensity=-sum(abs2, q) / 2,
+    gradient=-q, inverse_mass=ones(50), step_size=0.25, max_depth=10,
+    key=UInt64(5), control=())
+inputs, outputs = RKM.nuts_inputs(method), RKM.nuts_outputs(method)
+program = RKM.resolve_method(method; valid=inputs, outputs)
 RKM.prepare_julia(program, prototypes; gradient=:eval)
 println("TEXT\t", length(RKM.jax_nuts_source(RKM.reactive_nuts_method(; value_and_gradient=target, rule=:blackjax))))
 """
@@ -62,13 +66,20 @@ const FIRST_TRANSITION = raw"""
 bound_target!(g, q, control) = (g .= .-q; -sum(abs2, q) / 2)
 direct_target!(g, q, control) = (g .= .-q; -sum(abs2, q) / 2)
 workspace = RKM.prepare_julia(program, prototypes; gradient=:eval)
-arguments = map(n -> prototypes[n], program.inputs)
-destinations() = map(n -> prototypes[n] isa AbstractArray ? similar(prototypes[n]) : nothing,
-    (:position, :logdensity, :gradient, :n_states, :diverged))
-bound = RKM.transition!(workspace, destinations(), RKM.bind_julia_oracle(workspace, bound_target!); inputs=arguments)
-direct = RKM.transition!(workspace, destinations(), direct_target!; inputs=arguments)
-println("BOUND\t", bound[4], ' ', bound[1])
-println("DIRECT\t", direct[4], ' ', direct[1])
+arguments = Tuple(NamedTuple{inputs}(prototypes))
+destinations() = map(n -> prototypes[n] isa AbstractArray ? similar(prototypes[n]) : nothing, outputs)
+bound = NamedTuple{outputs}(RKM.transition!(workspace, destinations(), RKM.bind_julia_oracle(workspace, bound_target!); inputs=arguments))
+direct = NamedTuple{outputs}(RKM.transition!(workspace, destinations(), direct_target!; inputs=arguments))
+println("BOUND\t", bound.n_states, ' ', bound.position)
+println("DIRECT\t", direct.n_states, ' ', direct.position)
+"""
+
+# The shipped example as it stands, and then what the image says of itself.
+const EXAMPLE = joinpath(dirname(dirname(@__DIR__)), "examples", "samplers", "nuts.jl")
+const SHIPPED_EXAMPLE = raw"""
+include(ARGS[1])
+println("WORKLOAD\t", ReactiveKernelMethods._NUTS_WORKLOAD[])
+println("STATES\t", result.n_states, ' ', calls[])
 """
 
 # A fresh process with `run_with`'s load path: what its image says, and with `nuts`
@@ -129,10 +140,31 @@ mktempdir() do dir
             @test !startswith(get(said, "BOUND", "0 "), "0 ")
             # The workload ran its transition through a handle, and the handle is of one type
             # for every target. So a workspace of the workload's types compiles no transition
-            # for a new target that is bound. Handed the function itself, the transition is
-            # compiled for that function: the trace does name a transition compiled here.
+            # for a new target that is bound, whatever its sizes: 50 coordinates and a depth
+            # of 10 here. Handed the function itself, the transition is compiled for that
+            # function: the trace does name a transition compiled here.
             @test !any(line -> occursin("_BoundJuliaOracle", line), entries)
             @test any(line -> occursin("direct_target!", line), entries)
+        end
+
+        @testset "the shipped NUTS example compiles no transition where the image has the workload" begin
+            # The file a user copies, run as it stands at the top level of a fresh process.
+            # It binds its target, and the workload makes its call, so the trace names no
+            # `transition!` at all: the image holds the one the example runs.
+            trace = joinpath(dir, "example.trace")
+            said = Dict{String,String}()
+            for line in eachline(on(`$JULIA --trace-compile=$trace -e $SHIPPED_EXAMPLE $EXAMPLE`))
+                fields = split(line, '\t')
+                length(fields) == 2 && (said[fields[1]] = fields[2])
+            end
+            entries = filter(line -> occursin("typeof(ReactiveKernelMethods.transition!)", line), readlines(trace))
+            println("=== IMAGE example workload=", get(said, "WORKLOAD", "?"), " states_and_calls=", get(said, "STATES", "?"),
+                " transitions_compiled=", length(entries))
+            foreach(line -> println("    ", first(line, 400)), entries)
+            @test get(said, "WORKLOAD", "") == "true"
+            # It ran to its end and built a tree: the states of the tree, and the target's calls.
+            @test haskey(said, "STATES") && !startswith(said["STATES"], "0 ")
+            @test isempty(entries)
         end
 
         @testset "other packages' methods drop no code of this package's making from the image with the workload" begin
