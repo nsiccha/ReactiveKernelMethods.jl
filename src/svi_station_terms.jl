@@ -2,12 +2,16 @@
 #
 # Not yet included by the module (see src/svi_centering.jl).
 #
-# The model is the target. It supplies three functions of its joint point,
-# which holds the globals and the packed coordinates of every station:
+# The model is the target. It supplies value and gradient at its joint point,
+# which holds the globals and the packed coordinates of every station, under
+# four names (design/svi-source.md, point 3):
 #
-#     global_logdensity(joint)            the log density of the globals,
-#     station_logdensity(joint, owner)    the log density of one station,
-#     model_values(joint)                 the constrained values that centering reads.
+#     density, slope = global_logdensity_slope(joint)           the log density of the globals, and its slope in the joint point
+#     density, slope = station_logdensity_slope(joint, owner)   the same for one station
+#     values = model_values(joint)                              the constrained values that centering reads, by name
+#     slope = model_values_slope(joint, weights)                the slope in the joint point of sum(weights .* values)
+#
+# No derivative of this text goes through the model.
 #
 # The term of station i at the globals g and its learned point z is the
 # model's density in the coordinates the optimizer works on:
@@ -18,6 +22,18 @@
 # previous window, which follows from y at the controls of that window:
 #
 #     f_i(g, z) += log |∂z′/∂y| + log q_i(z′; g).
+#
+# The slopes of the term are the chain rule around the model, in three steps.
+#
+# 1. `station_point` gives the joint point x that the model is asked at, and
+#    what the text adds to the model's density there,
+#    a = log |∂y/∂z| + log |∂z′/∂y| + log q_i. Both read the model's values v
+#    at the globals, because centering reads them.
+# 2. The model gives log p_i(x) and its slope there, the direction u.
+# 3. `station_pull` is dot(x, u) + a with u held fixed. Its slope in an input
+#    is (∂x/∂input)′ u + ∂a/∂input, which is the slope of the term in that
+#    input at fixed v. The globals also move v: the model pulls the slope in v
+#    back to the joint point, and its entries at the globals are added.
 #
 # The stations of a bucket have points of one layout. `model` says where the
 # joint point holds the globals and each station (`global_entries`,
@@ -40,28 +56,20 @@
 # the carried prior's in its point and in the coupled globals from its
 # Gaussian, for reverse mode. A derivative through them has BRM's numbers.
 #
-# A derivative is built from a density in which every call is filled in. A
-# generated module cannot take a kernel as an argument when it runs, so nothing
-# that a density calls is handed to its derivative: the inputs of a derivative
-# are numbers and tables. What the two densities of `_stations` call reaches
-# them in these ways.
+# What this text calls and does not define (design/svi-source.md, point 16):
 #
-# - The model's three functions are bound by name where the density is built.
-#   `global_logdensity` and `station_logdensity` give one number.
-#   `model_values` gives the values by name, so it is bound as a kernel that is
-#   prepared with those names, `prepare(values; want=(; scale=:scale, ...))`.
-#   A kernel that gives its values by position cannot be read by name.
-# - `centering_control` and `carried_density` are bound by name in the same
-#   place, from BRM's table of kernels (`problem.kernels`), where they carry
-#   their slopes. Each gives one value.
-# - The centering is not handed in. `_stations` holds it: its equations build
-#   it from `plan`, so the methods `centering_frame` and `recentered` are part
-#   of the text of the density.
-# - `model`, `prior` and the tables of `plan` are data: inputs of the density
-#   that no derivative is taken for. Whether `plan`, `prior`, `prior.logits`
-#   and `prior.coupling` are `nothing` is fixed when the density is built.
-# - `_carried_unit` and `_with_field_values` are kernels of this package and
-#   are called by name.
+# - The model's four names, BRM's kernels and the derivative
+#   `station_pull_slope` are the same for the whole build. They are called by
+#   name and bound where a method is built.
+# - `station_pull_slope` is built from `station_pull` as one kernel in which
+#   BRM's kernels are filled in (`_station_pull_slope` below). A derivative
+#   takes numbers and tables, so the method that calls it passes `model`,
+#   `plan` and `prior` first.
+# - The centering is held: the equations of `_stations` build it from `plan`.
+# - Whether `plan`, `prior`, `prior.logits`, `prior.coupling` and the mapped
+#   values of fields are `nothing` is fixed when a method is built.
+# - Another text calls a method of `_stations` with the state first:
+#   `station_point_terms(stations, globals, points, station, logits)`.
 
 # The arrays of one station's carried prior, as BRM's
 # `carried_density(point, coupled, prior)` takes them. A dense precision fills
@@ -81,9 +89,8 @@
 end
 
 @kernel _stations(model, plan, prior) = begin
-    # The centering of the bucket's stations. A bucket without a plan calls
-    # none of its methods.
-    centering = _station_centering(plan)
+    # The centering of the bucket's stations, or none.
+    centering = isnothing(plan) ? nothing : _station_centering(plan)
 
     # The model's joint point at a draw of the globals. The entries of a
     # station keep the base point until the station fills them in.
@@ -93,53 +100,116 @@ end
         return joint
     end
 
-    global_density(globals) = begin
-        density = global_logdensity(joint_point(globals))
-        return density
+    # ---- The global term ---------------------------------------------------
+
+    # The model's log density of the globals, with its slope in them. The
+    # joint point holds the globals as they are, so the chain rule is a read.
+    global_term(globals) = begin
+        value, direction = global_logdensity_slope(joint_point(globals))
+        slope = direction[model.global_entries]
+        return (; value, slope)
     end
 
-    # The term of `station` at its learned point.
-    station_density(globals, point, station, logits; sections=nothing, mapped=nothing) = begin
+    # ---- The term of one station -------------------------------------------
+
+    # Step 1. The joint point that the model is asked at for `station` at its
+    # learned point, and what the term adds to the model's density there: the
+    # log Jacobians of centering and the carried prior. `values` are the
+    # model's values at the globals, and `nothing` for a bucket without
+    # centering.
+    station_point(globals, point, station, logits, values; sections=nothing, mapped=nothing) = begin
         joint = joint_point(globals)
         if isnothing(plan)
-            packed, log_jacobian = point, zero(eltype(point))
+            packed, added = point, zero(eltype(point))
         else
-            frame = centering_frame(centering, globals, model_values(joint))
+            frame = centering_frame(centering, globals, values)
             controls = centering_control.(logits)
-            packed, log_jacobian = recentered(centering, point, controls, frame; station, to_model=true)
+            packed, added = recentered(centering, point, controls, frame; station, to_model=true)
         end
         joint[model.station_entries[:, station]] = packed
         # Learned field centering puts the mapped values of the fields in place (src/svi_sweep.jl).
         isnothing(mapped) || (joint = _with_field_values(joint, sections, mapped))
-        density = station_logdensity(joint, model.owners[station]) + log_jacobian
-        isnothing(prior) && return density
+        isnothing(prior) && return (; joint, added)
 
         previous = packed
         if !isnothing(plan) && !isnothing(prior.logits)
             previous_controls = centering_control.(prior.logits[:, station])
             previous, return_jacobian = recentered(centering, packed, previous_controls, frame;
                 station, to_model=false)
-            density += return_jacobian
+            added += return_jacobian
         end
         coupled = isnothing(prior.coupling) ? nothing : globals[prior.coupling.columns[:, station]]
-        density += carried_density(previous, coupled, _carried_unit(prior, station))
-        return density
+        added += carried_density(previous, coupled, _carried_unit(prior, station))
+        return (; joint, added)
+    end
+
+    # Step 3, as the kernel that is differentiated. `direction` is the slope
+    # of the model's density in its joint point and is held fixed.
+    station_pull(globals, point, station, logits, values, direction; sections=nothing, mapped=nothing) = begin
+        (; joint, added) = station_point(globals, point, station, logits, values; sections, mapped)
+        pulled = dot(joint, direction) + added
+        return pulled
+    end
+
+    # The term of `station` at its learned point, with its slopes in the
+    # point, the globals and the control logits, and with learned field
+    # centering also in the mapped values.
+    # When the model is kernels, its two slopes are derivative kernels of them, and this text stays.
+    station_term(globals, point, station, logits; sections=nothing, mapped=nothing) = begin
+        base = joint_point(globals)
+        values = isnothing(plan) ? nothing : model_values(base)
+        # 1. The point the model is asked at, and what the text adds to its density.
+        (; joint, added) = station_point(globals, point, station, logits, values; sections, mapped)
+        # 2. The model.
+        density, direction = station_logdensity_slope(joint, model.owners[station])
+        # 3. The chain rule.
+        pulled, pull_slope = station_pull_slope(model, plan, prior, globals, point, station, logits, values,
+            direction; sections, mapped)
+        value = density + added
+        global_slope = pull_slope.globals
+        if !isnothing(plan)
+            # The globals also move the values that centering reads.
+            through_values = model_values_slope(base, pull_slope.values)
+            global_slope = global_slope .+ through_values[model.global_entries]
+        end
+        slope = isnothing(mapped) ? (; point=pull_slope.point, globals=global_slope, logits=pull_slope.logits) :
+            (; point=pull_slope.point, globals=global_slope, logits=pull_slope.logits, mapped=pull_slope.mapped)
+        return (; value, slope)
+    end
+
+    # One station at each of its design points, `points[:, j]`. The last axis
+    # of each result is the design point. The design points are a map, so they
+    # run together.
+    station_point_terms(globals, points, station, logits) = begin
+        terms = [station_term(globals, points[:, j], station, logits) for j in axes(points, 2)]
+        values = [t.value for t in terms]
+        point_slopes = stack(t.slope.point for t in terms)
+        global_slopes = stack(t.slope.globals for t in terms)
+        logit_slopes = stack(t.slope.logits for t in terms)
+        return (; values, point_slopes, global_slopes, logit_slopes)
+    end
+
+    # ---- The baseline of the coupling update -------------------------------
+
+    # The slope of a station's term in its point. A term that is not finite
+    # counts as zero. The slope is read from the term, so that the three steps
+    # are written once.
+    station_baseline(globals, point, station, logits) = begin
+        (; value, slope) = station_term(globals, point, station, logits)
+        baseline = coupling_baseline(value, slope.point)
+        return (; baseline)
     end
 end
 
-# The derivatives of the terms. Each takes a density that is built, which is
-# a method of `_stations` as one kernel with its calls filled in, and names the
-# inputs it is differentiated in. The baseline of the coupling update takes the
-# slope in the point alone (`active=:point`), and a model with learned field
+# The derivative of the term: `station_pull` of `_stations` as one kernel,
+# differentiated in the inputs named. Its inputs are the tables `model`, `plan`
+# and `prior` and then those of the method. A bucket without centering has no
+# values, so its build leaves `:values` out. A model with learned field
 # centering adds `:mapped`.
-_global_density_slope(global_density) =
-    ad_value_and_gradient_kernel(global_density, AutoEnzyme(); active=:globals, want=:density)
-_station_density_slope(station_density; active=(:point, :globals, :logits)) =
-    ad_value_and_gradient_kernel(station_density, AutoEnzyme(); active, want=:density)
+_station_pull_slope(station_pull; active=(:point, :globals, :logits, :values)) =
+    ad_value_and_gradient_kernel(station_pull, AutoEnzyme(); active, want=:pulled)
 
-# ---- The global term -------------------------------------------------------
-#
-# The global term of the model is `value, slope = global_density_slope(globals)`.
+# ---- The global term of a frozen window ------------------------------------
 
 # The global term of a window whose globals keep a fixed Gaussian law
 # N(mean, Σ). `frozen` holds BRM's prepared factors of Σ⁻¹ and log det Σ,
@@ -149,33 +219,4 @@ _station_density_slope(station_density; active=(:point, :globals, :logits)) =
     pull = factor_precision(frozen.scale, frozen.V, frozen.lower, deviation)
     value, slope = streaming_global(deviation, pull, frozen.logdet_cov)
     return value, slope
-end
-
-# ---- The station terms -----------------------------------------------------
-
-# One station at one design point: its term, with the slopes of the term in
-# the station's point, in the globals and in the station's control logits.
-@kernel _station_term(globals, point, station, logits) = begin
-    value, slope = station_density_slope(globals, point, station, logits)
-end
-
-# One station at each of its design points, `points[:, j]`. The last axis of
-# each result is the design point. The design points are a map, so they run
-# together.
-@kernel _station_point_terms(globals, points, station, logits) = begin
-    terms = [_station_term(globals, points[:, j], station, logits) for j in axes(points, 2)]
-    values = [t.value for t in terms]
-    point_slopes = stack(t.slope.point for t in terms)
-    global_slopes = stack(t.slope.globals for t in terms)
-    logit_slopes = stack(t.slope.logits for t in terms)
-end
-
-# ---- The baseline of the coupling update -----------------------------------
-
-# The slope of a station's term in its point (`station_point_slope`, the
-# derivative above with `active=:point`). A term that is not finite counts as
-# zero.
-@kernel _station_baseline(globals, point, station, logits) = begin
-    value, slope = station_point_slope(globals, point, station, logits)
-    baseline = coupling_baseline(value, slope)
 end
