@@ -129,6 +129,12 @@ end
         else
             keep_row!(write)
         end
+        count!()
+    end
+    # A visit that keeps nothing, as the first point of a trajectory. It counts
+    # in its block.
+    pass!() = begin
+        count!()
     end
     # Online, the recorder keeps no rows: the block's current pick joins the
     # running sums when its block closes.
@@ -138,22 +144,6 @@ end
             block_g = point.gradient
             written = true
             triggered = pick
-        end
-        inner += 1
-        if inner == thin
-            if written
-                if size == 0
-                    start!(q, block_q)
-                    start!(g, block_g)
-                end
-                add!(q, block_q)
-                add!(g, block_g)
-                add!(signs, block_g)
-                size += 1
-            end
-            inner = 0
-            triggered = false
-            written = false
         end
     end
     # With rows, the pick takes the row at `slot` in a ring of `capacity` rows,
@@ -169,36 +159,36 @@ end
         replace!(q, point.position, write, old_position, replaces)
         replace!(g, point.gradient, write, old_gradient, replaces)
         replace!(signs, point.gradient, write, old_gradient, replaces)
-        # The row itself is stored by `store!`, outside every branch: under
-        # `vmap` a branch's outputs are selected whole, and the ring is large.
-        pending = write
-        pending_slot = slot
-        pending_q = point.position
-        pending_g = point.gradient
         if write
+            rows[slot].position = point.position
+            rows[slot].gradient = point.gradient
             written = true
             size = max(size, slot)
             triggered = pick
         end
+    end
+    # One more visit in the block. A block that closes with a pick takes the
+    # pick into the running sums (online) or moves on to the next row.
+    count!() = begin
         inner += 1
         if inner == thin
             if written
-                slot = 1 + mod(slot, capacity)
+                if online
+                    if size == 0
+                        start!(q, block_q)
+                        start!(g, block_g)
+                    end
+                    add!(q, block_q)
+                    add!(g, block_g)
+                    add!(signs, block_g)
+                    size += 1
+                else
+                    slot = 1 + mod(slot, capacity)
+                end
             end
             inner = 0
             triggered = false
             written = false
-        end
-    end
-    store!() = begin
-        if !online
-            stored_position = rows[pending_slot].position
-            stored_gradient = rows[pending_slot].gradient
-            kept_position = ifelse.(pending, pending_q, stored_position)
-            kept_gradient = ifelse.(pending, pending_g, stored_gradient)
-            rows[pending_slot].position = kept_position
-            rows[pending_slot].gradient = kept_gradient
-            pending = false
         end
     end
 
@@ -242,9 +232,9 @@ end
     moved_g = shifted_sums(moved_shift_g, moved_sum_g, moved_sum_gg)
     moved_signs = sign_counts(moved_above_g, moved_below_g)
 
+    # The first point of a trajectory is no leaf to keep.
     observe_initial!() = begin
-        leaf_good = false
-        visit!(halo, leaf_good)
+        pass!(halo)
     end
     observe_leaf!() = begin
         leaf_good = energy_error > good_leaf_threshold
@@ -316,9 +306,7 @@ end
             model_position = point.position
             model_jacobian = zero(point.logdensity)
         end
-        # The column itself is stored by `store_draw!`, outside every branch, as
-        # the halo's rows are: under `vmap` a branch's outputs are selected whole.
-        draw_pending_slot = min(trace_count + 1, segment_length)
+        draw_slot = min(trace_count + 1, segment_length)
         # The rising gate reads the log density in the sampling frame, summed
         # over each half of the draws the chain returns.
         if draw_index < div(n_draws, 2)
@@ -333,15 +321,11 @@ end
             record_counts(log_densities, trace_prefix, trace_divergent, trace_count,
                 draw_index, n_draws, sampling_divergences, sample_moments, density_sum,
                 model_position, point.logdensity, model_jacobian, diverged)
-        draw_pending = trace_count == draw_pending_slot
-        draw_pending_column = model_position
+        # A draw that the round's trace took is its next column.
+        if trace_count == draw_slot
+            draws[:, draw_slot] = model_position
+        end
         phase = 3
-    end
-    store_draw!() = begin
-        stored_column = draws[:, draw_pending_slot]
-        kept_column = ifelse.(draw_pending, draw_pending_column, stored_column)
-        draws[:, draw_pending_slot] = kept_column
-        draw_pending = false
     end
 
     # A restart (`_finish_outer_iteration!`): drop the epoch's draws, restart
@@ -658,8 +642,6 @@ end
                     evaluation!()
                 end
             end
-            store!(halo)
-            store_draw!()
         end
     end
 end
@@ -867,11 +849,10 @@ function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, 
        draw_index=0, variance_cond=T(Inf),
        halo_positions=zeros(T, rows, d), halo_gradients=zeros(T, rows, d), online..., adapt...,
        halo_size=0, halo_slot=1,
-       halo_inner=0, halo_triggered=false, halo_written=false, halo_pending=false, halo_pending_slot=1,
-       halo_pending_q=vec(), halo_pending_g=vec(), halo_shift_q=vec(), halo_shift_g=vec(),
+       halo_inner=0, halo_triggered=false, halo_written=false, halo_shift_q=vec(), halo_shift_g=vec(),
        halo_sum_q=vec(), halo_sum_qq=vec(), halo_sum_g=vec(), halo_sum_gg=vec(),
        halo_above_g=zeros(Int, d), halo_below_g=zeros(Int, d),
-       draws=zeros(T, d, S), draw_pending=false, draw_pending_slot=1, draw_pending_column=vec(),
+       draws=zeros(T, d, S),
        log_densities=zeros(T, S), _stream_initial(T, d, S)...,
        initial_step=zero(T), verdict=T[0, NaN, NaN, NaN],
        (record_leaves ? (; leaf_positions=zeros(T, 1 << D, d), leaf_gradients=zeros(T, 1 << D, d),
@@ -1083,8 +1064,6 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
         model_position=zeros(T, d), model_jacobian=z, forward=false, signed_step=z,
         halo_q_delta=zeros(T, d), halo_g_delta=zeros(T, d), halo_q_added=zeros(T, d), halo_g_added=zeros(T, d),
         halo_q_dropped=zeros(T, d), halo_g_dropped=zeros(T, d),
-        halo_kept_position=zeros(T, d), halo_kept_gradient=zeros(T, d), halo_stored_position=zeros(T, d),
-        halo_stored_gradient=zeros(T, d), stored_column=zeros(T, d), kept_column=zeros(T, d),
         (record ? (; zero_weight=z, stay_probability=z, old_row=0, new_row=0) : (;))...,
         (adapt_chains ? (; chain_regression=zeros(T, ns, 8), chain_scores=zeros(T, ns*11, 8),
             trial_terms=zeros(T, d, 4), trial_moments=zeros(T, d, 5),
@@ -1110,11 +1089,15 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
     specs = (_nuts_states(:dynamichmc)..., _whmc_chain)
     constants = (; record, observe=true, zero_turns=false, mapped, online_halo, adapt_centering, score_pairs, adapt_chains)
     phases = (; z=euclidean_phasepoint)
+    # The text writes a row of the ring and a draw where its rule says so, in a
+    # branch. Under `vmap` a branch selects each array it writes whole, so these
+    # three are stored after their branches (`stored_outside.jl`).
+    stored_outside = (:halo_positions, :halo_gradients, :draws)
     # A centring update moves the halo between rounds (`transport!`), for the
     # chains whose `transport_pending` is set.
     round, between = adapt_centering ?
-        kernel_method(ctx, specs, (:round!, :transport!); bindings, groups, constants, phases) :
-        (kernel_method(ctx, specs, :round!; bindings, groups, constants, phases), nothing)
+        kernel_method(ctx, specs, (:round!, :transport!); bindings, groups, constants, phases, stored_outside) :
+        (kernel_method(ctx, specs, :round!; bindings, groups, constants, phases, stored_outside), nothing)
     QuorumMethod(round, _centering_admission(T); summary=:summary, verdict=:verdict,
         phases=WARMUPHMC_PHASES, statuses=CENTERING_STATUSES, prototypes=method_prototypes(ctx),
         between, between_when=isnothing(between) ? nothing : :transport_pending)
