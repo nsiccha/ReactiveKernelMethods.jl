@@ -236,12 +236,8 @@ function _demand!(s, name)
     # only where every path to this read has assigned it. So no source is read
     # on a path that has not written it. `resolve_method` rests on that for
     # the sources it is given no entry value for, which it takes as scratch.
-    # One instruction does not come here: a copy of fields into a destination
-    # that has an equation leaves a field without a value uncopied, and the
-    # destination is computed when it is read, as `run!` does. A record copy
-    # of the front end asks for such a field first (`_record_lanes`: the
-    # fields whose two equations differ), so only a `CopyFields` built by
-    # hand passes a source without a value that way.
+    # A copy of fields comes here for every field without an equation that it
+    # copies (`_schedule!` of `CopyFields`).
     isnothing(graph.quantities[i].kernel) && throw(ArgumentError(
         "source $name is read before it is assigned: it has no entry value, and a path to this read does not " *
         "assign it. Give it an entry value in `valid`, or assign it on every path before the read"))
@@ -318,8 +314,16 @@ end
 # it has one. Otherwise a later read of the copy names the join to split.
 function _schedule!(s, x::CopyFields, _)
     graph, flags = s.resolution.graph, s.resolution.cache_flags
+    # A destination without an equation always takes a value, so the field it
+    # copies is asked for. A field without an equation is asked for too,
+    # whatever its destination: it has a value only where a path has given it
+    # one, and the copy reads it. A field with an equation that is not current
+    # is left out, and its destination is computed when it is read, as `run!`
+    # does. `run!` itself reads the field only for a destination without an
+    # equation. The two agree on every state that `MethodState` builds from a
+    # method, which holds a value for every source.
     for (d, n) in zip(x.destinations, x.sources)
-        _is_local(graph, d) && _demand!(s, n)
+        (_is_local(graph, d) || _is_local(graph, n)) && _demand!(s, n)
     end
     to = [graph.index[d] for d in x.destinations]
     from = [graph.index[n] for n in x.sources]

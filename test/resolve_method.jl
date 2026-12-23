@@ -1169,6 +1169,27 @@ end
     @test_throws "scratch is no input of this program" run_resolved(listed, [1, 2])
 end
 
+@testset "a copy of fields asks for a field without an equation" begin
+    # `p` has an equation and takes the value of `scratch`, which has none.
+    double = PureKernel(double_value; have=(:x,), want=:result)
+    graph = MethodGraph([Quantity(:x), Quantity(:c), Quantity(:scratch), Quantity(:out), Quantity(:p, (:x,), double)])
+    copy_and_read = (R.CopyFields((:p,), (:scratch,)), Assign(:out, :p))
+    copies = MethodSpec(graph, Sequence(copy_and_read...))
+    # With an entry value the program copies it, as the method does on a state.
+    given = differential(copies, (x=2, c=true, scratch=7, out=0), (:out,), [])
+    @test run_resolved(given, 2, true, 7, 0) == (7,)
+    # Without one there is nothing to copy, and the copy is a read. Before,
+    # the scheduler left the copy out and the program returned `2x`.
+    refused(() -> resolve_method(copies; valid=(:x, :c, :out), outputs=(:out,)), :scratch)
+    # Copied where only one branch has assigned it: refused as any such read.
+    one_arm = MethodSpec(graph, Sequence(Choose(:c, Assign(:scratch, :x), Sequence()), copy_and_read...))
+    refused(() -> resolve_method(one_arm; valid=(:x, :c, :out), outputs=(:out,)), :scratch)
+    # Assigned on both branches, it is copied with no entry value.
+    both_arms = MethodSpec(graph, Sequence(Choose(:c, Assign(:scratch, :x), SetValue(:scratch, 3)), copy_and_read...))
+    program = resolve_method(both_arms; valid=(:x, :c, :out), outputs=(:out,))
+    @test [run_resolved(program, 5, c, 0) for c in (true, false)] == [(5,), (3,)]
+end
+
 @testset "the NUTS forms and the step-size search resolve without a list of their scratch" begin
     target = BlackBoxKernel(:eval; native=NativeBinding((q, c) -> (-sum(abs2, q) / 2, -q)))
     # The search has its entry by name. The rest of its sources is its
