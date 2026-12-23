@@ -99,7 +99,9 @@ end
 end
 
 # Whether the quorum left the chain out while it ran (`_admit`'s early stop,
-# status `stuck_stepsize`). Such a chain evaluates nothing more.
+# status `stuck_stepsize`). Natively such a chain evaluates nothing more. In a
+# batched JAX round that keeps its lane, the lane still computes and the result
+# is dropped.
 @kernel _whmc_left_out(verdict) = begin
     stopped = verdict[1] == 4
 end

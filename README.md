@@ -605,10 +605,14 @@ Three details differ from WarmupHMC:
   chains only; `running_reference=false` does the same.
 - A score's error is WarmupHMC's block jackknife on 16 equal blocks of the
   chain's `n_draws` draws and on the 8 pairs of neighbouring blocks: the larger
-  of the two. Each counts only where at least 8 of its blocks hold draws and a
-  block is at least the square root of the number of draws wide, as in
+  of the two. Each counts only where at least 8 of its blocks hold draws and
+  the blocks are at least the square root of the number of draws wide, as in
   WarmupHMC, and at least two correlation times of the log density. A chain
-  therefore has no error below 64 draws, and none while neither counts.
+  therefore has no error below 64 draws, and none while neither counts. The
+  width is the average of the blocks that hold draws. In a finished chain every
+  block has it. The last block of a chain that still samples can be far
+  narrower: with `n_draws = 1000` and 440 draws the eighth block holds 3
+  draws, and the chain has an error.
   WarmupHMC sizes its blocks from the largest of three correlation times: the
   log density's, that of the volume's fluctuation, and that of both together.
   The blocks here hold what the first needs only. So a chain whose log density
@@ -619,12 +623,17 @@ A chain sums its draws up in those blocks once per round (`CHAIN_SCORE_DEFAULTS`
 names the constants), so judging a chain again reads no draws. For an odd
 `n_draws` the middle draw counts in the second half of the correction for slow
 mixing; WarmupHMC leaves it out of both halves. A chain that mixes slowly then
-scores lower here than there, by at most `d / (2n)` nats for `d` coordinates
-and `n` draws; an even `n_draws` has no such difference. One pass of the
-admission kernel over a fit's chains sorts their step sizes once and is
-otherwise linear in their number. Each of the two step-size verdicts takes one
-pass when it leaves nobody out, and one more for every pass that leaves a
-chain out.
+scores lower here than there, by `d / (2n)` nats on average for a random walk
+in `d` coordinates over `n` draws. That is no bound: one coordinate differs by
+about `(z^2 - 1) / (2n)`, where `z` is the middle draw's distance from the
+mean of the second half in its standard deviations. An even `n_draws` has no
+such difference. Natively one pass of the admission kernel over a fit's chains
+sorts their step sizes once and is otherwise linear in their number. Each of
+the two step-size verdicts takes one pass when it leaves nobody out, and one
+more for every pass that leaves a chain out. In emitted JAX under the map over
+fits, as `run_fits` runs it, every chain's verdict selects the fit's whole
+verdict arrays, so a pass moves a number of values that grows with the square
+of the number of chains.
 An emitted JAX module has the same loop as `run_quorum(states, min_completed,
 thresholds)`, one `jax.lax.while_loop` over `jax.vmap` rounds;
 `quorum_thresholds` in `python/rkm_state.py` builds the thresholds. Under

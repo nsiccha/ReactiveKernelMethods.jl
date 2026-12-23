@@ -10,8 +10,10 @@ The constants of a chain's score and its error, by name:
 
 - `blocks = 16`: how many equal blocks of its `n_draws` draws a chain sums up.
 - `min_blocks = 8`: the fewest blocks an error is estimated from, as in
-  WarmupHMC's `_mass_jackknife`. A block is also at least the square root of
-  the number of draws wide, as there, so a chain has no error below 64 draws.
+  WarmupHMC's `_mass_jackknife`. The blocks are also at least the square root
+  of the number of draws wide on average, so a chain has no error below 64
+  draws. In a finished chain every block has that width, as in WarmupHMC; the
+  last block of a chain that still samples can be narrower.
 - `block_ratio = 2`: a block must be at least this many correlation times of
   the log density wide.
 - `growth_cap = log(2)`: the most one coordinate's log variance may grow from
@@ -215,12 +217,20 @@ end
 # that still samples counts for what it holds.
 #
 # There is no error (NaN) with fewer than `min_blocks` groups, when deleting a
-# group leaves a coordinate without variance, when a group is narrower than
-# the square root of the number of draws (WarmupHMC's `width = max(sqrt(n),
-# 2tau)`: no error below `min_blocks^2` draws), or when a group is narrower
-# than `block_ratio` correlation times of the log density. That time is a
-# group's width times the variance of the group means over the variance of the
+# group leaves a coordinate without variance, when the groups are narrower
+# than the square root of the number of draws (WarmupHMC's `width =
+# max(sqrt(n), 2tau)`: no error below `min_blocks^2` draws), or narrower than
+# `block_ratio` correlation times of the log density. That time is the
+# groups' width times the variance of the group means over the variance of the
 # draws, and 1 for a constant log density.
+#
+# The width in both tests is the average: the number of draws over the number
+# of groups that hold draws. In a finished chain every group has it, and
+# WarmupHMC scores finished chains only. The last group of a chain that still
+# samples can be far narrower: with `n_draws = 1000` and 440 draws the eighth
+# block holds 3 draws, and the chain has an error from eight groups. That
+# group counts as one of the `min_blocks`, and by its share of the draws it
+# adds little to the error.
 #
 # WarmupHMC takes the largest of three correlation times: the log density's,
 # that of the volume's fluctuation at each draw, and that of their sum. The
@@ -277,7 +287,7 @@ end
         if variance > 0
             correlation_time = max(one(T), width * between * groups / (groups - 1) / variance)
         end
-        # `k >= groups^2`: a group is at least `sqrt(k)` draws wide.
+        # `k >= groups^2`: the groups are `sqrt(k)` draws wide on average.
         if (width >= block_ratio * correlation_time) & (k >= groups * groups)
             center = sum(weights .* pseudovalues)
             standard_error = sqrt(sum(weights .* (pseudovalues .- center) .* (pseudovalues .- center)) /
@@ -298,7 +308,8 @@ end
 #
 # The error is the block jackknife's on all blocks and on pairs of neighbours:
 # the larger of the two where both have one, and NaN where neither has. With
-# 16 blocks the pairs have one from 64 draws and the single blocks from 256.
+# 16 blocks a finished chain has one from the pairs from 64 draws and from the
+# single blocks from 256.
 #
 # The ceiling is the highest score any weighting of these draws can reach: no
 # weighted mean of the log densities exceeds their maximum, and no weighted

@@ -110,8 +110,8 @@ end
 
 # The error this package reports, in two passes: the larger of the jackknives on
 # single blocks and on pairs, each only with at least `min_blocks` groups that
-# are `block_ratio` correlation times and the square root of the number of
-# draws wide.
+# are on average `block_ratio` correlation times and the square root of the
+# number of draws wide.
 function two_pass_error(draws, density, limit; count=size(draws, 2), blocks=SCORE.blocks)
     filled = filter(!isempty, [block_columns(b, blocks, count, limit) for b in 1:blocks])
     pairs = [vcat(collect(block_columns(b - 1, blocks, count, limit)), collect(block_columns(b, blocks, count, limit)))
@@ -181,14 +181,19 @@ end
             @test ours[3] ≈ theirs.ceiling rtol=1e-10
         elseif n > 100
             # The middle draw of an odd count is in this package's second half and
-            # in neither of WarmupHMC's. On independent draws the scores differ
-            # by about sqrt(2d) / (2n) nats, and here by less than six times that.
-            # A slow chain's variance still grows with every draw, so its second
-            # half reads larger here and its score lower: by at most d / (2n),
-            # what one more draw adds to a random walk's log variance.
-            bound = 3 * sqrt(2d) / n + (tau == 1 ? 0 : d / (2n))
-            @test abs(ours[1] - theirs.log_mass) < bound
-            @test abs(ours[3] - theirs.ceiling) < bound
+            # in neither of WarmupHMC's. One coordinate's score differs by about
+            # (z^2 - 1) / (2n), where z is the middle draw's distance from the
+            # mean of the second half in its standard deviations: there is no
+            # bound for a single coordinate. Over d coordinates of independent
+            # draws the differences add up to about sqrt(2d) / (2n) nats, either
+            # way. A slow chain's second half starts at the middle draw, which
+            # then lies further out than its other draws, z^2 = 2 on average for
+            # a random walk, so its score is lower here by d / (2n) on average.
+            # What is held here is that average and six of those standard
+            # deviations, at 20 and at 1,000 coordinates.
+            tolerance = 3 * sqrt(2d) / n + (tau == 1 ? 0 : d / (2n))
+            @test abs(ours[1] - theirs.log_mass) < tolerance
+            @test abs(ours[3] - theirs.ceiling) < tolerance
             tau == 1 || @test ours[1] < theirs.log_mass
         end
     end
@@ -231,6 +236,8 @@ end
     draws, density = ar1(Xoshiro(11), 5, 1000, 1)
     early = score_of(blocks_of(draws, density, 1000; count=430), 430, 1000)
     @test isfinite(early[1]) && isnan(early[2]) && isfinite(early[3])
+    # The eighth block holds 3 of 440 draws. The width that is tested is the
+    # average of the blocks that hold draws, so this chain has an error.
     @test isfinite(score_of(blocks_of(draws, density, 1000; count=440), 440, 1000)[2])
     # A log density that drifts over all draws has no block wide enough.
     drifting = density .+ (1:1000) ./ 10
@@ -238,9 +245,9 @@ end
     @test isnothing(WH._log_mass_estimate(nothing, draws, drifting).se)
     # A constant log density constrains no block width (`_mass_correlation_time`).
     @test isfinite(score_of(blocks_of(draws, zero(density), 1000), 1000, 1000)[2])
-    # A block is at least the square root of the number of draws wide, as in
-    # WarmupHMC: no error below 64 draws, from the 8 pairs up to 255 and from
-    # the 16 blocks too from 256.
+    # A finished chain's blocks are at least the square root of the number of
+    # draws wide, as in WarmupHMC: no error below 64 draws, from the 8 pairs up
+    # to 255 and from the 16 blocks too from 256.
     for n in (40, 63, 64, 100, 255, 256)
         few, few_density = ar1(Xoshiro(n), 3, n, 1)
         ours = score_of(blocks_of(few, few_density, n), n, n)

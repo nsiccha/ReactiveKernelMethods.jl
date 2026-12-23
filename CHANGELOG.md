@@ -15,16 +15,16 @@ Three changes land together: four later rules of WarmupHMC in the warm-up, the
 scale floor of an HSGP cell in the centring score, and new rules for which
 chains a fit keeps. Export every method once for all three and start fits
 anew (**Breaking**, at the end). What can differ from 0.1.91 in a seeded fit:
-the draws of a warm-up where one of its new rules acts, the control chosen for
-an HSGP cell on its floor, and in every fit the set of chains that is kept.
+the draws of a warm-up where one of its new rules acts, the step size on a
+target that returns a log density of `+Inf`, the control chosen for an HSGP
+cell on its floor, and in every fit the set of chains that is kept.
 
 - `warmuphmc_method` has more of the rules that WarmupHMC added after
-  0.3.14, each written from WarmupHMC 0.3.54. The draws of a warm-up differ
-  from 0.1.91 where one of these rules acts, and nowhere else. An exported
-  module has the rules after a new export. The line numbers that the comments
-  name are those of WarmupHMC 0.3.54. The tests need WarmupHMC 0.3.53 or later,
-  now the floor of the test environment; for the frames they use, the two
-  versions run the same code.
+  0.3.14, each written from WarmupHMC 0.3.54. Each changes the draws of a
+  warm-up only where it acts. An exported module has the rules after a new
+  export. The line numbers that the comments name are those of WarmupHMC
+  0.3.54. The tests need WarmupHMC 0.3.53 or later, now the floor of the test
+  environment; for the frames they use, the two versions run the same code.
   - **One-sided limit of the diagonal scale** (WarmupHMC 0.3.20). Where the
     gradients that the halo recorded for a coordinate all have one sign, the
     refit takes `sqrt(2)` over the size of their mean, the standard deviation
@@ -121,11 +121,15 @@ an HSGP cell on its floor, and in every fit the set of chains that is kept.
     (`_mass_jackknife`) on 16 equal blocks of the chain's `n_draws` draws and on
     the 8 pairs of neighbouring blocks. It replaces the batch-means error of
     the mean log density, which left the log volume's error out. A level counts
-    where at least 8 of its blocks hold draws and a block is at least the
+    where at least 8 of its blocks hold draws and the blocks are at least the
     square root of the number of draws wide, both as in WarmupHMC, and at least
-    two correlation times of the log density. So the pairs count from 64 draws
-    and the single blocks from 256. The error is the larger of the levels that
-    count, and a chain has none while no level counts.
+    two correlation times of the log density. So in a finished chain the pairs
+    count from 64 draws and the single blocks from 256. The error is the larger
+    of the levels that count, and a chain has none while no level counts.
+  - The width is the average of the blocks that hold draws. In a finished
+    chain every block has it; WarmupHMC scores no other. The last block of a
+    chain that still samples can be far narrower: with `n_draws = 1000` and 440
+    draws the eighth block holds 3 draws, and the chain has an error.
   - **A chain can have an error here and none in WarmupHMC.** WarmupHMC sizes
     its blocks from the largest of three correlation times: the log density's,
     that of the volume's fluctuation at each draw, and that of their sum. Here
@@ -195,9 +199,12 @@ an HSGP cell on its floor, and in every fit the set of chains that is kept.
   two scores differ there. At 1,000 coordinates and 1,001 draws that is about
   0.02 nats for independent draws. A chain that mixes slowly scores lower
   here, by 0.14 nats on average at a correlation time of 125 draws and by 0.2
-  at 400, and by at most `d / (2n)`, 0.5 nats at these sizes. The blocks do
-  not hold the middle draw apart, so the halves cannot leave it out. An even
-  `n_draws` has no such difference.
+  at 400; a random walk's average is `d / (2n)`, 0.5 nats at these sizes. None
+  of these is a bound. One coordinate differs by about `(z^2 - 1) / (2n)`,
+  where `z` is the middle draw's distance from the mean of the second half in
+  its standard deviations: `4 / n` for a middle draw three standard deviations
+  out. The blocks do not hold the middle draw apart, so the halves cannot
+  leave it out. An even `n_draws` has no such difference.
 - **Breaking:** export every method again, and start fits anew. A module
   exported by 0.1.91 must not run with this runtime: its summaries read host
   sums that nothing writes any more. An export does not record the version
