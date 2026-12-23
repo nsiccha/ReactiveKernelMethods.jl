@@ -26,8 +26,11 @@ or `Float32`, and it keeps copies of them and `n` as the values of an input that
 A look changes nothing: the method's update is empty and every output is a field of the state, computed from the
 values of the call. `n` is a run-time number in every form.
 """
-function ess_rhat_method(; draws::AbstractMatrix{T}, counted::AbstractVector{Bool},
-        n::Integer=size(draws, 2) ÷ max(length(counted), 1)) where {T<:Union{Float32,Float64}}
+function ess_rhat_method(; draws::AbstractMatrix, counted::AbstractVector{Bool},
+        n::Integer=size(draws, 2) ÷ max(length(counted), 1))
+    T = eltype(draws)
+    T === Float64 || T === Float32 ||
+        throw(ArgumentError("draws holds $T values; the method is for Float64 or Float32 draws"))
     chains = length(counted)
     chains >= 1 || throw(ArgumentError("counted must have an entry for at least one chain"))
     size(draws, 2) % chains == 0 || throw(DimensionMismatch(
