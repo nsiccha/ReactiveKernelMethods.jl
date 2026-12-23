@@ -355,9 +355,17 @@ function _slice_range(x)
     Meta.isexpr(range, :call, 2) && range.args[1] === :eachindex && return j, range.args[2], 1
     nothing
 end
-_is_slice_map(x) = Meta.isexpr(x, :(=), 2) && x.args[1] isa Symbol && Meta.isexpr(x.args[2], :comprehension, 1) &&
-    Meta.isexpr(only(x.args[2].args), :generator) &&
-    all(r -> !isnothing(_slice_range(r)), only(x.args[2].args).args[2:end])
+# Each part gets a name before it is asked about: `Meta.isexpr` tells Julia the
+# type of a name, not of `x.args[2]`, and `all` over a value of unknown type is
+# a call that another package's method takes out of the package image.
+function _is_slice_map(x)
+    Meta.isexpr(x, :(=), 2) && x.args[1] isa Symbol || return false
+    made = x.args[2]
+    Meta.isexpr(made, :comprehension, 1) || return false
+    generator = only(made.args)
+    Meta.isexpr(generator, :generator) || return false
+    all(r -> !isnothing(_slice_range(r)), generator.args[2:end])
+end
 _mentions(x, name) = x === name || (x isa Expr && any(a -> _mentions(a, name), x.args))
 
 # `[t.f for t in terms]` or `stack(t.f for t in terms)`: the comprehension that
@@ -417,7 +425,7 @@ function _lower_comprehensions(s, body)
         x isa Expr || return x
         found = _slice_read(x)
         isnothing(found) || haskey(reads, found[1]) || (found = nothing)
-        isnothing(found) && return Expr(x.head, map(read, x.args)...)
+        isnothing(found) && return Expr(x.head, (read(a) for a in x.args)...)
         name, result, number = found
         i = findfirst(r -> r[1] === result, reads[name])
         if isnothing(i)
@@ -427,7 +435,7 @@ function _lower_comprehensions(s, body)
         reads[name][i] = (result, reads[name][i][2], number || reads[name][i][3])
         reads[name][i][2]
     end
-    define(x) = x isa Expr ? (_is_slice_map(x) ? _slice_map(s, x, reads[x.args[1]]) : Expr(x.head, map(define, x.args)...)) : x
+    define(x) = x isa Expr ? (_is_slice_map(x) ? _slice_map(s, x, reads[x.args[1]]) : Expr(x.head, (define(a) for a in x.args)...)) : x
     body = define(read(body))
     for n in names
         _mentions(body, n) && _refuse("`$n` as one value",
@@ -605,9 +613,10 @@ function _lower_assignment!(s, out, x)
         push!(out, Expr(:(=), Expr(:tuple, names...), Expr(:tuple, (Expr(:., record, QuoteNode(n)) for n in names)...)))
     elseif Meta.isexpr(rhs, :kr_map)
         # The mapped kernel takes names: evaluate every other argument first.
-        arguments = map(rhs.args[2].args) do a
+        arguments = Any[]
+        for a in rhs.args[2].args
             a = _lift!(s, out, a)
-            _is_dotted_name(a) ? a : _save!(s, out, a, :argument)
+            push!(arguments, _is_dotted_name(a) ? a : _save!(s, out, a, :argument))
         end
         push!(out, Expr(:(=), lhs, Expr(:kr_map, rhs.args[1], Expr(:tuple, arguments...), rhs.args[3:end]...)))
     elseif _is_record(rhs) && _is_dotted_name(lhs)
