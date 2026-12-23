@@ -447,7 +447,9 @@ record and owns every output buffer. The call checks shapes first: status 1
 is a shape error and status 6 a short output buffer, and a failed call writes
 no output. `resolved_kernel(program, prototypes)` re-expresses any
 `resolve_method` result as one RK `KernelSpec`; `cpp_source` and `cpp_header`
-emit it the same way. RK's `benchmark/cpp_export/export.py` lowers the C++ to
+emit it the same way. `resolved_procedure(program, prototypes)` gives the same
+method as ReactiveKernels' structured method form, with every unbound black
+box left as an open call, for ReactiveKernels to cut, batch and print. RK's `benchmark/cpp_export/export.py` lowers the C++ to
 plain C11; [benchmark/c_emission](benchmark/c_emission/README.md) drives and
 checks that path. Initialization and warm-up are not emitted yet. From 0.1.38
 (ReactiveKernels 0.1.536), the portable runtime frees each loop iteration's

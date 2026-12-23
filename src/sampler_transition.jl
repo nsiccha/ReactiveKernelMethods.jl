@@ -94,6 +94,7 @@ function _sampler_emission(s::SamplerTransition{Names}; outputs=Names, kwargs...
     end
     (; outputs=slots, output_names=selected, kwargs...)
 end
+resolved_procedure(s::SamplerTransition; kwargs...) = resolved_procedure(s.program,s.prototypes; _sampler_emission(s; kwargs...)...)
 resolved_kernel(s::SamplerTransition; kwargs...) = resolved_kernel(s.program,s.prototypes; _sampler_emission(s; kwargs...)...)
 cpp_source(s::SamplerTransition; kwargs...) = cpp_source(s.program,s.prototypes; _sampler_emission(s; kwargs...)...)
 cpp_header(s::SamplerTransition; kwargs...) = cpp_header(s.program,s.prototypes; _sampler_emission(s; kwargs...)...)

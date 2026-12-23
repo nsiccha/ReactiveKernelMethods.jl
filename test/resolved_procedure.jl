@@ -1,0 +1,340 @@
+module ResolvedProcedureTests
+
+# A scheduled program as ReactiveKernels' structured method form
+# (`resolved_procedure`). The reference for every value is the interpreter
+# `run_resolved`. The form's own interpreter and the kernel ReactiveKernels
+# builds from the form must give its results.
+using Test
+using ReactiveKernelMethods
+using ReactiveKernelMethods: @kernel, PureKernel, BlackBoxKernel, NativeBinding, MappedKernel, MethodGraph,
+    Quantity, resolved_procedure, resolved_kernel, run_resolved
+import ReactiveKernels
+using ReactiveKernels: prepare
+
+const RKM = ReactiveKernelMethods
+const Procedures = ReactiveKernels.Procedures
+
+include("portable_output_fixture.jl")
+
+@kernel form_add(x, delta) = begin
+    result = x + delta
+end
+@kernel form_under(x, limit) = begin
+    result = x < limit
+end
+@kernel form_pair(x, y) = begin
+    result = 10 * x + y
+end
+@kernel form_shift(x, delta) = begin
+    result = x .+ delta
+end
+@kernel form_scale(row, scale) = begin
+    result = row .* scale
+end
+@kernel form_sum(row) = begin
+    total = sum(row)
+end
+@kernel form_spring(q, stiffness) = begin
+    energy = stiffness * q * q / 2
+    force = -stiffness * q
+end
+@kernel form_ends(q, stiffness) = begin
+    result = (stiffness * q * q / 2, -stiffness * q)
+end
+
+pure(spec, have; want=:result) = PureKernel(spec; have, want)
+seq(xs...) = RKM.ResolvedSequence(xs...)
+call(outputs, kernel, inputs) = RKM.ResolvedCall(outputs, kernel, inputs)
+graph(names...) = MethodGraph(Quantity[Quantity(n) for n in names])
+example(; values...) = (; values...)
+
+# Results as the interpreter gives them: a tuple in the order of the outputs.
+in_order(result, outputs) = length(outputs) == 1 ? (result,) : Tuple(result)
+by_form(lowered, args...; externals=(;)) =
+    in_order(Procedures.interpret(lowered.procedure, args...; externals), lowered.procedure.outputs)
+by_kernel(program, proto, args...; kwargs...) =
+    in_order(prepare(resolved_kernel(program, proto; kwargs...); want=:result)(args...), program.outputs)
+# Both routes against the interpreter, for a method without open calls.
+function agrees(program, proto, args...)
+    expected = run_resolved(program, args...)
+    isequal(by_form(resolved_procedure(program, proto), args...), expected) &&
+        isequal(by_kernel(program, proto, args...), expected)
+end
+
+# Whether a block says where storage is reused. `cut_at` and `batched` take
+# only a procedure that does not.
+states_storage(block) = any(block) do s
+    s isa Procedures.Copy || (s isa Procedures.ReplaceSlice && s.in_place) ||
+        any(states_storage, Procedures.blocks(s))
+end
+plain(n) = occursin(r"^[A-Za-z][A-Za-z0-9_]*$", String(n))
+
+const ADD = pure(form_add, (:x, :delta))
+const UNDER = pure(form_under, (:x, :limit))
+const PAIR = pure(form_pair, (:x, :y))
+const SHIFT = pure(form_shift, (:x, :delta))
+
+@testset "one step for each instruction, in order" begin
+    g = graph(:x, :y, :delta, :count, :i, :take, :limit, :running, :result)
+    swap = RKM.ResolvedPublish((:x, :y), (:y, :x))
+    branch = RKM.ResolvedIf(:take, seq(swap), seq(), (:x, :y))
+    loop = RKM.ResolvedRepeat(:count, :i, seq(branch, RKM.ResolvedConst(:count, 0)), (:x, :y, :i, :count))
+    p = RKM.ResolvedMethod(g, (:x, :y, :count, :take), (:result,), seq(loop, call((:result,), PAIR, (:x, :y))))
+    proto = example(x=1.0, y=2.0, count=3, take=true)
+    lowered = resolved_procedure(p, proto)
+    @test map(typeof, lowered.procedure.body) == [Procedures.Repeat, Procedures.Call]
+    @test lowered.procedure.inputs == [:x, :y, :count, :take]
+    @test all(n -> lowered.names[n] === n, (:x, :y, :count, :take, :i, :result))
+    for count in 0:4, take in (false, true)
+        @test agrees(p, proto, 1.0, 2.0, count, take)
+    end
+    @test_throws ArgumentError Procedures.interpret(lowered.procedure, 1.0, 2.0, -1, true)
+
+    # What the test of a while assigns is visible when its body never runs.
+    advance = seq(call((:x,), ADD, (:x, :delta)))
+    loop = RKM.ResolvedWhile(seq(call((:running,), UNDER, (:x, :limit))), :running, advance, (:x, :running))
+    p = RKM.ResolvedMethod(g, (:x, :delta, :limit), (:x, :running), seq(loop))
+    proto = example(x=0.0, delta=0.5, limit=2.0)
+    @test only(resolved_procedure(p, proto).procedure.body) isa Procedures.While
+    for x in (0.0, 2.0, 3.0)
+        @test agrees(p, proto, x, 0.5, 2.0)
+    end
+
+    # A loop whose first pass differs: the count is captured before the first
+    # pass assigns it, and a count of zero runs only the empty arm.
+    opening = seq(RKM.ResolvedConst(:count, 0), call((:x,), ADD, (:x, :delta)))
+    peeled = RKM.ResolvedPeelRepeat(:count, :i, opening, advance, (:x, :i),
+        seq(RKM.ResolvedConst(:x, -1.0)), advance, (:x, :count))
+    p = RKM.ResolvedMethod(g, (:x, :delta, :count), (:x,), seq(peeled))
+    proto = example(x=0.0, delta=0.5, count=3)
+    lowered = resolved_procedure(p, proto)
+    @test map(typeof, lowered.procedure.body) == [Procedures.Assign, Procedures.Positive, Procedures.If]
+    # The two names the converter adds are no names of the program.
+    added = setdiff([v.name for v in lowered.procedure.variables], values(lowered.names))
+    @test length(added) == 2 && all(plain, added)
+    for count in 0:4
+        @test agrees(p, proto, 0.0, 0.5, count)
+    end
+end
+
+@testset "the types of results come from the kernels" begin
+    # Only the inputs have example values: no result, index or condition does.
+    g = graph(:x, :delta, :count, :i, :total)
+    body = seq(RKM.ResolvedRepeat(:count, :i, seq(call((:x,), SHIFT, (:x, :delta))), (:x, :i)),
+        call((:total,), pure(form_sum, (:row,); want=:total), (:x,)))
+    p = RKM.ResolvedMethod(g, (:x, :delta, :count), (:x, :total), body)
+    proto = example(x=zeros(2), delta=1.0, count=2)
+    q = resolved_procedure(p, proto).procedure
+    @test Procedures.type_of(q, :x) === Vector{Float64} && Procedures.type_of(q, :total) === Float64
+    @test Procedures.type_of(q, :i) === Int
+    @test agrees(p, proto, [1.0, 2.0, 3.0], 0.5, 3)
+    # Example values give types, never sizes or constants.
+    other = resolved_procedure(p, example(x=ones(7), delta=42.0, count=9)).procedure
+    @test [(v.name, v.type) for v in q.variables] == [(v.name, v.type) for v in other.variables]
+    @test map(typeof, q.body) == map(typeof, other.body)
+    @test_throws ArgumentError resolved_procedure(p, example(x=zeros(2), delta=1.0))
+end
+
+@testset "a name that is not a plain identifier is spelled, and the map is returned" begin
+    carry = Symbol("#carry")
+    g = graph(carry, :v__carry, :delta, :total)
+    body = seq(call((carry,), ADD, (carry, :delta)), call((:total,), ADD, (carry, :v__carry)))
+    p = RKM.ResolvedMethod(g, (carry, :v__carry, :delta), (carry, :total), body)
+    proto = NamedTuple{(carry, :v__carry, :delta)}((1.0, 0.0, 0.0))
+    lowered = resolved_procedure(p, proto)
+    # The spelling is numbered, because `v__carry` is a name of the program.
+    @test lowered.names[carry] === :v__carry_2
+    @test lowered.names[:v__carry] === :v__carry && lowered.names[:total] === :total
+    @test allunique(values(lowered.names)) && all(plain, values(lowered.names))
+    q = lowered.procedure
+    @test q.inputs == [:v__carry_2, :v__carry, :delta]
+    @test q.outputs == [:v__carry_2, :total] && q.output_names == [:v__carry_2, :total]
+    @test all(v -> plain(v.name), q.variables)
+    @test agrees(p, proto, 1.0, 10.0, 0.5)
+    # The kernel takes the inputs by position, and names its result by the map.
+    result = prepare(resolved_kernel(p, proto); want=:result)(1.0, 10.0, 0.5)
+    @test keys(result) == (lowered.names[carry], :total)
+    @test result[lowered.names[carry]] == 1.5 && result.total == 11.5
+    # A public name given for an output is kept.
+    named = resolved_procedure(p, proto; output_names=(:carried, :total))
+    @test named.procedure.output_names == [:carried, :total]
+    # The names ReactiveKernels gives the kernel and its result stay refused as inputs.
+    reserved = RKM.ResolvedMethod(graph(:result, :delta), (:result, :delta), (:result,),
+        seq(call((:result,), ADD, (:result, :delta))))
+    @test_throws ArgumentError resolved_kernel(reserved, example(result=0.0, delta=0.0))
+    @test by_form(resolved_procedure(reserved, example(result=0.0, delta=0.0)), 1.0, 2.0) == (3.0,)
+end
+
+@testset "several results under one name, and one result taken apart" begin
+    g = graph(:q, :stiffness, :joint, :energy, :force, :lone)
+    spring = pure(form_spring, (:q, :stiffness); want=(:energy, :force))
+    proto = example(q=0.0, stiffness=0.0)
+    # Two results kept as one value are a tuple, and their fields are read by kernels.
+    kept = RKM.ResolvedMethod(g, (:q, :stiffness), (:joint, :energy, :force),
+        seq(call((:joint,), spring, (:q, :stiffness)), call((:force,), RKM._tuple_part(2), (:joint,)),
+            call((:energy,), RKM._tuple_part(1), (:joint,))))
+    @test run_resolved(kept, 2.0, 3.0) == ((6.0, -6.0), 6.0, -6.0)
+    @test Procedures.type_of(resolved_procedure(kept, proto).procedure, :joint) === Tuple{Float64,Float64}
+    @test agrees(kept, proto, 2.0, 3.0)
+    # One result for each output needs no tuple.
+    apart = RKM.ResolvedMethod(g, (:q, :stiffness), (:energy, :force),
+        seq(call((:energy, :force), spring, (:q, :stiffness))))
+    @test length(resolved_procedure(apart, proto).procedure.body) == 1
+    @test agrees(apart, proto, 2.0, 3.0)
+    # One result that is a tuple, taken apart by the call.
+    ends = RKM.ResolvedMethod(g, (:q, :stiffness), (:energy, :force),
+        seq(call((:energy, :force), pure(form_ends, (:q, :stiffness)), (:q, :stiffness))))
+    @test run_resolved(ends, 2.0, 3.0) == (6.0, -6.0)
+    @test agrees(ends, proto, 2.0, 3.0)
+    # One WANT name is one value, also when it is given in a tuple.
+    lone = RKM.ResolvedMethod(g, (:q, :stiffness), (:lone,),
+        seq(call((:lone,), pure(form_spring, (:q, :stiffness); want=(:energy,)), (:q, :stiffness))))
+    @test run_resolved(lone, 2.0, 3.0) == (6.0,)
+    @test length(resolved_procedure(lone, proto).procedure.body) == 1
+    @test agrees(lone, proto, 2.0, 3.0)
+    # Results and outputs that do not match are refused, as the interpreter fails.
+    mismatched = RKM.ResolvedMethod(g, (:q, :stiffness), (:energy,),
+        seq(call((:energy, :force, :lone), spring, (:q, :stiffness))))
+    @test_throws ArgumentError resolved_procedure(mismatched, proto)
+end
+
+@testset "indexed storage is one slice step, and storage is ReactiveKernels' decision" begin
+    g = graph(:bank, :level, :scale, :row, :total)
+    # Zero-based row read, scaled, written back to the same row.
+    body = seq(call((:row,), RKM._ReadSlice{1}(0), (:bank, :level)),
+        call((:row,), pure(form_scale, (:row, :scale)), (:row, :scale)),
+        call((:bank,), RKM._ReplaceSlice{1}(0), (:bank, :level, :row)),
+        call((:total,), pure(form_sum, (:row,); want=:total), (:row,)))
+    p = RKM.ResolvedMethod(g, (:bank, :level, :scale), (:bank, :total, :row), body)
+    proto = example(bank=zeros(2, 3), level=0, scale=1.0)
+    q = resolved_procedure(p, proto).procedure
+    @test map(typeof, q.body) == [Procedures.ReadSlice, Procedures.Call, Procedures.ReplaceSlice, Procedures.Call]
+    @test (q.body[1].dimension, q.body[1].origin) == (1, 0) == (q.body[3].dimension, q.body[3].origin)
+    @test Procedures.SLICE_RANGE in Procedures.error_sites(q)
+    # The hand-over says nothing about storage; the transform does.
+    @test !states_storage(q.body)
+    @test states_storage(Procedures.update_in_place(q).body)
+    bank = [1.0 2 3; 4 5 6]
+    for level in (0, 1)
+        @test agrees(p, proto, bank, level, 2.0)
+    end
+    @test bank == [1.0 2 3; 4 5 6]
+    @test_throws ArgumentError Procedures.interpret(q, bank, 2, 2.0)
+end
+
+@testset "a runtime-cache slot is reserved without a size" begin
+    g = graph(:x, :delta, :take, :slot)
+    written = RKM.ResolvedIf(:take, seq(call((:slot,), SHIFT, (:x, :delta))), seq(call((:slot,), SHIFT, (:x, :x))),
+        (:slot,))
+    like = RKM.ResolvedMethod(g, (:x, :delta, :take), (:slot,), seq(RKM.ResolvedPlaceholder(:slot, :x), written))
+    proto = example(x=zeros(2), delta=1.0, take=true)
+    q = resolved_procedure(like, proto).procedure
+    @test first(q.body) isa Procedures.Reserve && first(q.body).like === :x && first(q.body).size === nothing
+    @test agrees(like, proto, [1.0, 2.0], 0.5, true) && agrees(like, proto, [1.0, 2.0], 0.5, false)
+    # Without a value of its layout, the slot takes the type of its example.
+    alone = RKM.ResolvedMethod(g, (:x, :delta, :take), (:slot,), seq(RKM.ResolvedPlaceholder(:slot), written))
+    @test_throws ArgumentError resolved_procedure(alone, proto)
+    @test agrees(alone, merge(proto, (; slot=zeros(9))), [1.0, 2.0], 0.5, true)
+end
+
+@testset "a mapped kernel is a mapped call" begin
+    g = graph(:rows, :scale, :scaled, :qs, :stiffness, :energies, :forces)
+    columns = MappedKernel(pure(form_scale, (:row, :scale)); mapped=(true, false))
+    p = RKM.ResolvedMethod(g, (:rows, :scale), (:scaled,), seq(call((:scaled,), columns, (:rows, :scale))))
+    proto = example(rows=zeros(2, 2), scale=1.0)
+    @test only(Procedures.callees(resolved_procedure(p, proto).procedure)) isa Procedures.Mapped
+    @test run_resolved(p, [1.0 2; 3 4], 2.0) == ([2.0 4; 6 8],)
+    @test agrees(p, proto, [1.0 2; 3 4], 2.0)
+    # Each field of a mapped tuple is stacked, and the call takes them apart.
+    each = MappedKernel(pure(form_ends, (:q, :stiffness)); mapped=(true, false))
+    p = RKM.ResolvedMethod(g, (:qs, :stiffness), (:energies, :forces),
+        seq(call((:energies, :forces), each, (:qs, :stiffness))))
+    proto = example(qs=zeros(2), stiffness=1.0)
+    @test run_resolved(p, [1.0, 2.0], 3.0) == ([1.5, 6.0], [-3.0, -6.0])
+    @test agrees(p, proto, [1.0, 2.0], 3.0)
+end
+
+@testset "a black box stays an open call, however many there are" begin
+    calls = Ref(0)
+    shift(x, d) = (calls[] += 1; x .+ d)
+    oracle = BlackBoxKernel(:shift; native=NativeBinding(shift))
+    double = BlackBoxKernel(:double; native=NativeBinding(x -> 2 .* x))
+    g = graph(:x, :delta, :count, :y)
+    loop = RKM.ResolvedRepeat(:count, nothing, seq(call((:x,), oracle, (:x, :delta))), (:x,))
+    p = RKM.ResolvedMethod(g, (:x, :delta, :count), (:x,), seq(loop, call((:x,), double, (:x,))))
+    proto = example(x=zeros(2), delta=1.0, count=2)
+    lowered = resolved_procedure(p, proto)
+    # Building calls nothing.
+    @test calls[] == 0
+    left_open = Procedures.externals(lowered.procedure)
+    @test [c.name for c in left_open] == [:shift, :double]
+    @test left_open[1].inputs == [Vector{Float64}, Float64] && left_open[1].outputs == [Vector{Float64}]
+    externals = (; shift, double=x -> 2 .* x)
+    @test by_form(lowered, [1.0, 2.0, 3.0], 0.5, 3; externals) == run_resolved(p, [1.0, 2.0, 3.0], 0.5, 3)
+    # One kernel needs every call closed, and says which one is not.
+    @test_throws "needs an RK graph binding for shift" resolved_kernel(p, proto)
+    @test_throws ArgumentError resolved_kernel(p, proto; bindings=(; shift=identity, double=identity))
+    # A binding closes its call and leaves the other open.
+    half = resolved_procedure(p, proto; bindings=(; shift=SHIFT))
+    @test [c.name for c in Procedures.externals(half.procedure)] == [:double]
+    # An open call has one signature under its name, from the example values.
+    twice = RKM.ResolvedMethod(g, (:x, :delta), (:x, :delta),
+        seq(call((:x,), oracle, (:x, :delta)), call((:delta,), oracle, (:delta, :delta))))
+    @test_throws "two signatures" resolved_procedure(twice, proto)
+    unknown = RKM.ResolvedMethod(g, (:x, :delta), (:y,), seq(call((:y,), oracle, (:x, :delta))))
+    @test_throws "needs an example value for y" resolved_procedure(unknown, proto)
+end
+
+@testset "a method with one host function, cut at it, is one kernel" begin
+    # The carried value has a name only the method text would give it: the cut
+    # procedure takes and returns it, so its name has to be a port.
+    state = Symbol("#state")
+    calls = Ref(0)
+    shift(x, d) = (calls[] += 1; x .+ d)
+    oracle = BlackBoxKernel(:shift; native=NativeBinding(shift))
+    g = graph(state, :delta, :count)
+    body = seq(call((state,), oracle, (state, :delta)), call((state,), pure(form_scale, (:row, :scale)), (state, :delta)))
+    p = RKM.ResolvedMethod(g, (state, :delta, :count), (state,), seq(RKM.ResolvedRepeat(:count, nothing, body, (state,))))
+    proto = NamedTuple{(state, :delta, :count)}((zeros(2), 1.0, 2))
+    lowered = resolved_procedure(p, proto)
+    cut = Procedures.cut_at(lowered.procedure, :shift)
+    @test cut.callee.name === :shift && isempty(Procedures.externals(cut.procedure))
+    @test all(plain, cut.procedure.inputs)
+    closed = Procedures.update_in_place(cut.procedure)
+    kernel = prepare(ReactiveKernels.KernelSpec(closed); want=:result)
+    for count in (0, 1, 4)
+        calls[] = 0
+        expected = only(run_resolved(p, [1.0, 2.0, 3.0], 0.5, count))
+        made = calls[]
+        calls[] = 0
+        @test Procedures.run_cut(kernel, cut, shift, [1.0, 2.0, 3.0], 0.5, count) == expected
+        @test calls[] == made == count
+    end
+    # The route ReactiveKernels names for C++ with kernels and one host call.
+    source = ReactiveKernels.cpp_source(ReactiveKernels.KernelSpec(closed); want=:result, runtime=:portable,
+        name=:shift_cut)
+    @test source isa String && occursin("shift_cut", source)
+end
+
+@testset "the scheduler's lists are passed for the form to check" begin
+    g = graph(:x, :delta, :count)
+    loop(carried) = RKM.ResolvedMethod(g, (:x, :delta, :count), (:x,),
+        seq(RKM.ResolvedRepeat(:count, nothing, seq(call((:x,), ADD, (:x, :delta))), carried)))
+    proto = example(x=0.0, delta=0.5, count=3)
+    @test only(resolved_procedure(loop((:x,)), proto; hints=true).procedure.body).carried == [:x]
+    @test only(resolved_procedure(loop(()), proto).procedure.body).carried === nothing
+    # A list that lacks a name the loop carries is refused by ReactiveKernels.
+    @test_throws Procedures.ProcedureError resolved_procedure(loop(()), proto; hints=true)
+end
+
+@testset "a transition gives its form under its public output names" begin
+    s = halving_transition()
+    lowered = resolved_procedure(s)
+    @test lowered.procedure.output_names == [:accepted, :tries, :step]
+    @test Procedures.interpret(lowered.procedure, 1.0, 3) == (; accepted=true, tries=3, step=0.125)
+    @test resolved_procedure(s; outputs=(:tries, :step)).procedure.output_names == [:tries, :step]
+    @test_throws ArgumentError resolved_procedure(s; outputs=:unknown)
+    @test_throws ArgumentError resolved_procedure(s.program, s.prototypes; output_names=(:a, :b))
+end
+
+end
