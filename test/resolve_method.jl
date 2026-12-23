@@ -15,6 +15,14 @@ end
 # The calls of a run with their arguments, without their order.
 unordered_calls(log) = sort!(map(repr, log))
 
+# A pure kernel that writes each evaluation to `log`, as `traced` does for a
+# black box. `differential` then also holds a scheduled program to the number
+# of evaluations the method makes.
+traced_pure(log, name, kernel) = R.PureKernel(kernel.spec, (args...) -> begin
+        push!(log, (name, args))
+        kernel.prepared(args...)
+    end, kernel.have, kernel.want, kernel.types)
+
 # Construct the exact signature in one publication, including a valid child
 # whose parent is invalid. A scheduled program makes the calls of the method
 # with the same arguments, in an order of its own: compare values, and the
@@ -214,20 +222,75 @@ end
     end
 end
 
-@testset "a pure field is computed again in place of a copy of the loop" begin
+@testset "a pure field read in a loop is evaluated as often as the method evaluates it" begin
     log = []
-    pure = PureKernel(double_value; have=(:x,), want=:result)
-    graph = MethodGraph([Quantity(:x), Quantity(:n), Quantity(:v, (:x,), pure),
+    double = PureKernel(double_value; have=(:x,), want=:result)
+    step = traced(log, :step, (y, p) -> y + p)
+    evaluations(name) = count(==(name), first.(log))
+
+    # `p` is stale on entry and no round writes what it reads: the method
+    # evaluates it in the first round and never again. The first round stands
+    # apart from the loop, and the rounds after it find `p` current.
+    graph = MethodGraph([Quantity(:x), Quantity(:y), Quantity(:n), Quantity(:p, (:x,), traced_pure(log, :p, double))])
+    m = MethodSpec(graph, Repeat(:n, Transition(:y, step, (:y, :p))))
+    for n in 0:4
+        program = differential(m, (x=1, y=0, n=n), (:y,), log)
+        @test evaluations(:p) == min(n, 1)
+        @test evaluations(:step) == n
+        @test only(program.body.instructions) isa R.ResolvedPeelRepeat
+    end
+
+    # `v` is current on entry and stale after every round: the method evaluates
+    # it in every round but the first. Here too the first round stands apart.
+    graph = MethodGraph([Quantity(:x), Quantity(:n), Quantity(:v, (:x,), traced_pure(log, :v, double)),
         Quantity(:go, (:n,), traced(log, :positive, n -> n > 0))])
     loop = While(:go, Sequence(Materialize(:v), Transition(:x, traced(log, :step, (x, v) -> x + v), (:x, :v)),
         Transition(:n, traced(log, :decrement, n -> n - 1), (:n,))))
     m = MethodSpec(graph, Sequence(Materialize(:v), loop))
     for n in (0, 1, 3)
         program = differential(m, (x=1, n=n), (:x,), log)
-        # `v` is current on entry and not after a body, and nothing reads it
-        # after the loop. The body computes it; the loop and its step stand once.
+        @test evaluations(:v) == max(n, 1)
+        @test count(s -> s.kernel === :step, resolved_kernel_sites(program)) == 2
+    end
+
+    # A branch in a round, of which one arm computes `v`, and a later read in
+    # one arm of another: in a loop what follows the first branch is copied
+    # into its arms, as before, and no round evaluates `v` a second time.
+    graph = MethodGraph([Quantity(:x), Quantity(:y), Quantity(:n), Quantity(:c), Quantity(:d),
+        Quantity(:v, (:x,), traced_pure(log, :v, double))])
+    round = Sequence(Choose(:c, Materialize(:v), Sequence()), Choose(:d, Transition(:y, step, (:y, :v)), Sequence()),
+        Transition(:x, traced(log, :move, x -> x + 1), (:x,)))
+    m = MethodSpec(graph, Repeat(:n, round))
+    for n in 0:3, c in (false, true), d in (false, true)
+        differential(m, (x=1, y=0, n=n, c=c, d=d), (:y,), log)
+        @test evaluations(:v) == n * (c || d)
+    end
+end
+
+@testset "after a branch outside every loop a pure field is computed again in place of a copy" begin
+    # One arm computes `v`, and one arm of a later branch reads it: no one
+    # place computes it for exactly the paths that read it. The read computes
+    # it, also where the first branch did. That is one evaluation more on that
+    # path and no copy of the second branch in both arms of the first.
+    log, evaluated = [], []
+    double = PureKernel(double_value; have=(:x,), want=:result)
+    step = traced(log, :step, (y, v) -> y + v)
+    reads(v) = Sequence(Choose(:c, Materialize(v), Sequence()), Choose(:d, Transition(:y, step, (:y, v)), Sequence()))
+    graph = MethodGraph([Quantity(:x), Quantity(:y), Quantity(:c), Quantity(:d),
+        Quantity(:v, (:x,), traced_pure(evaluated, :v, double)), Quantity(:w, (:x,), traced(log, :w, x -> 2x))])
+    for c in (false, true), d in (false, true)
+        empty!(evaluated)
+        program = differential(MethodSpec(graph, reads(:v)), (x=1, y=0, c=c, d=d), (:y,), log)
+        # The method evaluates `v` once if either arm runs, the program once in each.
+        @test length(evaluated) == (c || d) + c + d
         @test count(s -> s.kernel === :step, resolved_kernel_sites(program)) == 1
-        @test count(i -> i isa R.ResolvedWhile, program.body.instructions) == 1
+        @test length(program.body.instructions) == 2
+
+        # A black box in its place is never called a second time: the second
+        # branch stands in both arms of the first.
+        program = differential(MethodSpec(graph, reads(:w)), (x=1, y=0, c=c, d=d), (:y,), log)
+        @test count(==(:w), first.(log)) == (c || d)
+        @test count(s -> s.kernel === :step, resolved_kernel_sites(program)) == 2
     end
 end
 

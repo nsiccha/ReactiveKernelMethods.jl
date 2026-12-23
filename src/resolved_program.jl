@@ -192,8 +192,15 @@ function _execute_resolved!(values, graph, node::_ResolvedCalling)
     _store_resolved!(values, graph, call.outputs, length(call.outputs) == 1 ? (result,) : result)
 end
 
+# A program with cache flags copies a field whether or not it is current, and
+# the flag that travels with the copy says which. A field that was never
+# computed has no value here; its copy gets this one, which no kernel accepts.
+struct _NeverComputed end
 function _execute_resolved!(values, graph, node::ResolvedPublish)
-    snapshot = _resolved_values(values, graph, node.sources)
+    snapshot = map(node.sources) do name
+        i = graph.index[name]
+        isassigned(values, i) ? values[i] : _NeverComputed()
+    end
     _store_resolved!(values, graph, node.destinations, snapshot)
 end
 
