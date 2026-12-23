@@ -30,8 +30,9 @@ traced_pure(log, name, kernel) = R.PureKernel(kernel.spec, (args...) -> begin
 #
 # `program` takes a program scheduled before. `evaluated` is the log of a
 # `traced_pure` kernel: the program may evaluate it `more` times more than the
-# method does, and no more.
-function differential(m, inputs, outputs, log; program=nothing, evaluated=nothing, more=0)
+# method does, and no more. `statements` names kernels that only statements
+# call: the program makes their calls in the order of the method.
+function differential(m, inputs, outputs, log; program=nothing, evaluated=nothing, more=0, statements=())
     names, args = keys(inputs), values(inputs)
     empty!(log)
     isnothing(program) && (program = resolve_method(m; valid=names, outputs))
@@ -46,6 +47,7 @@ function differential(m, inputs, outputs, log; program=nothing, evaluated=nothin
     empty!(log)
     @test isequal(run_resolved(program, args...), expected)
     @test unordered_calls(log) == unordered_calls(trace)
+    isempty(statements) || @test filter(call -> first(call) in statements, log) == filter(call -> first(call) in statements, trace)
     isnothing(evaluated) || @test length(evaluated) - by_method <= by_method + more
     program
 end
@@ -810,10 +812,12 @@ end
         noted += something(more, 0) > 0
         for _ in 1:4
             inputs = entry(rand(rng, Bool), rand(rng, Bool), rand(rng, 0:2))
+            # Only computations of equations move: the statements are called
+            # in the order of the method.
             if isnothing(more)
-                differential(m, inputs, outputs, log; program)
+                differential(m, inputs, outputs, log; program, statements=(:update, :countdown))
             else
-                differential(m, inputs, outputs, log; program, evaluated, more)
+                differential(m, inputs, outputs, log; program, evaluated, more, statements=(:update, :countdown))
             end
         end
     end
