@@ -168,7 +168,7 @@ end
     end
 end
 
-# Checks and examples that the three constructors share.
+# Checks and examples that the constructors of a path share.
 function _lbfgs_settings(::Type{T}, position, history_length, max_iterations, max_trials, first_step,
         sufficient_increase, curvature, gradient_tolerance, relative_tolerance) where T
     isempty(position) && throw(ArgumentError("a position without coordinates has no maximum to find"))
