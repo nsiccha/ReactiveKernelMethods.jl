@@ -9,6 +9,37 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.95
+
+### A copy of fields reads a field that has no equation
+
+- `resolve_method` refuses a method that copies a source without a value into
+  a field that has an equation, by the name of the source and in the words of
+  any other such read (`source x is read before it is assigned`). Before, the
+  scheduler left the field out of the copy, and the program computed the
+  destination from its equation where the method copies a value. Since 0.1.94
+  a caller no longer lists a method's scratch, so a source forgotten in `valid`
+  could pass that way unseen.
+- A record copy in the text of an update asks for a field before it copies it
+  where the field's equation is not its destination's, a field without an
+  equation among them, so such a copy was refused already. A `CopyFields`
+  built by hand, which is not exported, was not. A method that copies a source
+  left out of `valid` into a field with an equation resolved before and is
+  refused now; with a value for the source it copies as before.
+
+### `resolve_method` does not make the same schedule twice
+
+- The scheduler first schedules a method with the rules that avoid copies, and
+  where that pass is refused it schedules with copies alone, as 0.1.91 does.
+  A first pass that had answered no read without a copy when it was refused
+  had made, step for step, the first schedule of the second pass. The second
+  pass now goes on from the read that ended the first: it marks the field
+  there and schedules once more, or is refused at once. Before, it made that
+  schedule again. The program and the refusal are the ones of before; what
+  changes is the time `resolve_method` takes.
+- A first pass that had avoided a copy before it was refused is followed by a
+  second pass from the start, as before.
+
 ## 0.1.94
 
 The text of an update takes more of ordinary Julia, a method is built for the
