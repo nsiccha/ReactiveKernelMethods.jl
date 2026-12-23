@@ -84,14 +84,18 @@ end
     end
     # Take `x` in where `adds` holds, and `old` out where `drops` holds.
     replace!(x, adds, old, drops) = begin
-        added = ifelse.(adds, x .- shift, zero(shift))
-        dropped = ifelse.(drops, old .- shift, zero(shift))
+        added = ifelse.(adds, x .- shift, zero.(shift))
+        dropped = ifelse.(drops, old .- shift, zero.(shift))
         total = total .+ added .- dropped
         squares = squares .+ added .* added .- dropped .* dropped
     end
+    # The zeros are written cell by cell, `zero.(total)`: the prepared Julia
+    # form fills the array it holds. `zero(total)` is a new array there at
+    # every window. A sum less itself would not do: after a chain that
+    # diverged a sum can hold Inf or NaN, and would keep it.
     empty!() = begin
-        total = zero(total)
-        squares = zero(squares)
+        total = zero.(total)
+        squares = zero.(squares)
     end
 end
 
@@ -113,8 +117,7 @@ end
             ifelse.(drops, ifelse.(old .< 0, 1, 0), 0)
     end
     # A count less itself is zero in every cell, and the prepared Julia form
-    # writes it into the array it holds. `zero(above)` is a new array there
-    # at every window, and so is a `zero(above)` among a broadcast's operands.
+    # writes it into the array it holds, as it does the zeros of the sums.
     empty!() = begin
         above = above .- above
         below = below .- below
