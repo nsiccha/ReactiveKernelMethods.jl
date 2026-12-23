@@ -174,9 +174,12 @@ end
     baseline = coupling_baseline(value, slope)
 end
 
-# The baseline of every selected station at its mean. The stations run one at
-# a time.
+# The baseline of the station of every slot at its mean, `means[:, k]`. The
+# stations run one after another, as in the station terms.
 @kernel _station_baselines(globals, means, batch, logits) = begin
-    terms = [_station_baseline(globals, means[:, k], batch[k], logits[:, k]) for k in eachindex(batch)]
-    baselines = stack(t.baseline for t in terms)
+    baselines = zero(means)
+    for k in eachindex(batch)
+        (; baseline) = _station_baseline(globals, means[:, k], batch[k], logits[:, k])
+        baselines[:, k] = baseline
+    end
 end
