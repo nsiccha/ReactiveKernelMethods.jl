@@ -48,6 +48,46 @@ code("src/adaptation.jl"; from=r"^@kernel shifted_sums", to=r"^end$", limit=24)
 code("src/warmuphmc.jl"; from=r"^\s*da = dual_averaging\(; target=target_acceptance\)", to=r"online=online_halo\)")
 ```
 
+## A diagonal scale from a window
+
+The sums give each coordinate's spread, `sd`, once their holder tells them how many values they hold. The scale rule of a diagonal metric is held on two spreads, those of the positions and of the gradients of a window: `sqrt(sd(position) / sd(gradient))`, coordinate by coordinate.
+
+```@eval kernels
+code("src/adaptation.jl"; from=r"^@kernel diagonal_scale", to=r"^end$", limit=8)
+```
+
+A window does not always determine a scale: it may hold fewer than two points, a coordinate may not have moved, or its gradients may all be equal. Such a coordinate is skipped. It keeps its previous scale, and `skipped` says so, so the rule gives no zero and no NaN and raises nothing. An author holds the rule like any other:
+
+```julia
+using ReactiveKernelMethods: @kernel, shifted_sums, diagonal_scale
+
+@kernel scale_window(n, scales, position, gradient) = begin
+    q = shifted_sums(; count=n)
+    g = shifted_sums(; count=n)
+    fit = diagonal_scale(q.sd, g.sd, scales)
+
+    see!() = begin                       # one point of the window
+        if n == 0
+            start!(q, position)
+            start!(g, gradient)
+        end
+        add!(q, position)
+        add!(g, gradient)
+        n += 1
+    end
+    refit!() = begin                     # the end of the window
+        skipped = fit.skipped
+        scales = fit.scale
+        empty!(q)
+        empty!(g)
+        n = 0
+        return skipped
+    end
+end
+```
+
+The spreads are in the frame in which the values were added, so a window of `L \ position` and `L' * gradient` gives the scales in that frame. `position_scale(q.sd, scales)` is the same rule from positions alone, with `sd(position)` as the scale. `warmuphmc_method` uses the rule in its restart test and in its refit, where WarmupHMC's own cases for a constant gradient, a one-sided window and positions at rest come on top of it.
+
 ```@eval kernels
 files("Complete adaptation rules" => "src/adaptation.jl", "Complete halo recorder and WarmupHMC chain" => "src/warmuphmc.jl")
 ```

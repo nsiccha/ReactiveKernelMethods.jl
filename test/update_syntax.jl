@@ -4,7 +4,7 @@ using Test, ReactiveKernelMethods, LinearAlgebra
 import ReactiveKernels
 
 module UpdateSyntax
-using ReactiveKernelMethods: @kernel
+using ReactiveKernelMethods: @kernel, shifted_sums, diagonal_scale, position_scale
 using ReactiveKernels: @traceable
 using LinearAlgebra
 
@@ -515,6 +515,46 @@ end
     end
 end
 
+# ---- the scale rule, held on the spreads of two sums ------------------------
+@kernel scale_window(n, scales, position, gradient) = begin
+    q = shifted_sums(; count=n)
+    g = shifted_sums(; count=n)
+    fit = diagonal_scale(q.sd, g.sd, scales)
+    alone = position_scale(q.sd, scales)
+    center = q.mean
+    # One point of the window.
+    see!() = begin
+        if n == 0
+            start!(q, position)
+            start!(g, gradient)
+        end
+        add!(q, position)
+        add!(g, gradient)
+        n += 1
+    end
+    # The end of the window.
+    refit!() = begin
+        skipped = fit.skipped
+        scales = fit.scale
+        empty!(q)
+        empty!(g)
+        n = 0
+        return skipped
+    end
+    refit_positions!() = begin
+        skipped = alone.skipped
+        scales = alone.scale
+        return skipped
+    end
+end
+# Sums that are not told how many values they hold.
+@kernel uncounted_sums(x) = begin
+    sums = shifted_sums()
+    take!() = begin
+        add!(sums, x)
+    end
+end
+
 # ---- arrays stored outside their branches --------------------------------
 # A ring of rows and a matrix of columns, each written where the rule says so.
 @kernel stored(rows, draws, slot, x, picked, n, count) = begin
@@ -750,6 +790,16 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     with_columns(ks) = (d = copy(columns); foreach(k -> d[:, k] = k .* x, ks); d)
     stored(update, inputs, outputs) = compile_state_transition(S.stored, update, inputs; outputs,
         stored_outside=(:rows, :draws))
+    # A window of five points whose third coordinate never moves. The gradients
+    # are those of a Gaussian with the scales 0.5 and 2 in the first two.
+    points = [0.5 -1.0 2.0; 1.5 0.5 2.0; -0.5 2.0 2.0; 2.5 -2.5 2.0; 0.0 1.0 2.0]
+    slopes = -points .* [4.0 0.25 1.0]
+    sums(x) = (x[1, :], vec(sum(x .- x[1:1, :]; dims=1)), vec(sum(abs2, x .- x[1:1, :]; dims=1)))
+    sd(x) = sqrt(sum(abs2, x .- sum(x) / length(x)) / (length(x) - 1))
+    # The sums of the first `n` points, and the next point.
+    window(n) = (; n, scales=[1.0, 1.0, 9.0], position=points[min(n + 1, 5), :], gradient=slopes[min(n + 1, 5), :],
+        NamedTuple{(:q_shift, :q_total, :q_squares)}(sums(points[1:n, :]))...,
+        NamedTuple{(:g_shift, :g_total, :g_squares)}(sums(slopes[1:n, :]))...)
     # name => (compiled transition, expected outputs, target calls)
     owned(state, update, inputs, outputs) = compile_state_transition(state, update, inputs; outputs)
     free(update, inputs, outputs; more=(;)) = compile_state_transition(S.point, update, inputs;
@@ -855,6 +905,14 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         "stored_after_continue" => (stored(:skip!, ring, (:draws,)), (with_columns((1, 3, 4)),), 0),
         "negation" => (owned(S.negated, :turn!, (; flags=[true, false, true], done=false), (:flags, :done)),
             ([false, true, false], true), 0),
+        "scale_fit" => (owned(S.scale_window, :refit!, window(5), (:scales, :skipped, :n, :q_total)),
+            ([0.5, 2.0, 9.0], [false, false, true], 0, zeros(3)), 0),
+        "scale_fit_one_point" => (owned(S.scale_window, :refit!, window(1), (:scales, :skipped)),
+            ([1.0, 1.0, 9.0], [true, true, true]), 0),
+        "scale_fit_positions" => (owned(S.scale_window, :refit_positions!, window(5), (:scales, :skipped, :center)),
+            ([sd(points[:, 1]), sd(points[:, 2]), 9.0], [false, false, true], [0.8, 0.0, 2.0]), 0),
+        "scale_window_point" => (owned(S.scale_window, :see!, window(4), (:n, :q_total, :g_squares)),
+            (5, sums(points)[2], sums(slopes)[3]), 0),
     ]
     @test calls[] == 0
     @testset "$name" for (name, (s, expected, n)) in cases
@@ -892,6 +950,8 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         (; x=1.0, held_n=1.0, held_total=1.0); outputs=(:held_n,))
     @test_throws r"no value for its input n" compile_state_transition(S.holder, :take!, (; x=1.0, inside_total=1.0);
         outputs=(:inside_total,))
+    @test_throws "sums has no value for its input count; pass it, give it a default, or carry it as `sums_count`" owned(
+        S.uncounted_sums, :take!, (; x=[1.0], sums_shift=[0.5], sums_total=[0.0], sums_squares=[0.0]), (:sums_total,))
 
     python = get(ENV, "RK_JAX_PYTHON", "")
     if isempty(python)

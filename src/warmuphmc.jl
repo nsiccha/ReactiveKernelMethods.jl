@@ -11,22 +11,18 @@
 const WARMUPHMC_PHASES = ("warming", "initializing", "sampling", "completed", "exhausted")
 
 # Per-coordinate spread of the halo from its shifted running sums: corrected
-# standard deviations of positions and gradients (NaN below two rows). Written
-# over whole vectors: a loop over coordinates would emit a JAX loop of `d`
-# iterations, and under `vmap` the window-end branch runs at every evaluation.
+# standard deviations of positions and gradients (NaN below two rows), by the
+# rule of `shifted_sums` (`_sums_sd`, `src/adaptation.jl`). Taken over whole
+# vectors: a loop over coordinates would emit a JAX loop of `d` iterations, and
+# under `vmap` the window-end branch runs at every evaluation.
 @traceable function _halo_spreads(n, sum_q, sum_qq, sum_g, sum_gg)
-    T = eltype(sum_q)
-    k = convert(T, n)
-    vq = (sum_qq .- sum_q .* sum_q ./ k) ./ (k - 1)
-    vg = (sum_gg .- sum_g .* sum_g ./ k) ./ (k - 1)
-    s1 = ifelse.(n > 1, sqrt.(max.(vq, zero(T))), convert(T, NaN))
-    s2 = ifelse.(n > 1, sqrt.(max.(vg, zero(T))), convert(T, NaN))
-    return s1, s2
+    return _sums_sd.(n, sum_q, sum_qq), _sums_sd.(n, sum_g, sum_gg)
 end
 
 # WarmupHMC's restart test (`_halo_restart_scales!`, `_linear_restart_condition`):
 # in the frame of the active diagonal metric each coordinate's scale is
-# sqrt(sd(q) / sd(g)); the condition is the largest over the smallest scale,
+# sqrt(sd(q) / sd(g)), the shared rule `_spread_scale` (`src/adaptation.jl`);
+# the condition is the largest over the smallest scale,
 # and Inf when any scale is not finite and positive.
 #
 # A halo that holds fewer than two leaves has no spread, so its condition is Inf
@@ -39,7 +35,7 @@ end
 @traceable function _halo_condition_value(n, sum_q, sum_qq, sum_g, sum_gg, inverse_mass)
     T = eltype(sum_q)
     spreads = _halo_spreads(n, sum_q, sum_qq, sum_g, sum_gg)
-    scale = sqrt.(spreads[1] ./ spreads[2]) ./ sqrt.(inverse_mass)
+    scale = _spread_scale.(spreads[1], spreads[2]) ./ sqrt.(inverse_mass)
     ok = isfinite.(scale) .& (scale .> 0)
     hi = maximum(ifelse.(ok, scale, zero(T)))
     lo = minimum(ifelse.(ok, scale, convert(T, Inf)))
@@ -56,7 +52,7 @@ end
 @traceable function _halo_refit_value(n, sum_q, sum_qq, sum_g, sum_gg, shift_g, above_g, below_g, inverse_mass)
     T = eltype(sum_q)
     spreads = _halo_spreads(n, sum_q, sum_qq, sum_g, sum_gg)
-    mean_g = shift_g .+ sum_g ./ convert(T, n)
+    mean_g = _sums_mean.(n, shift_g, sum_g)
     fit = _diagonal_scale(spreads[1], spreads[2], mean_g, above_g, below_g, sqrt.(inverse_mass),
         sqrt(convert(T, 2)))
     ifelse.(fit.usable, fit.scale .* fit.scale, inverse_mass)
@@ -118,8 +114,8 @@ end
 # recorder is emptied.
 @kernel leaf_recorder(size, slot, inner, triggered, written, shift_q, sum_q, sum_qq, shift_g, sum_g, sum_gg,
         above_g, below_g; point, rows, thin, capacity, pick, online) = begin
-    q = shifted_sums(shift_q, sum_q, sum_qq)
-    g = shifted_sums(shift_g, sum_g, sum_gg)
+    q = shifted_sums(shift_q, sum_q, sum_qq; count=size)
+    g = shifted_sums(shift_g, sum_g, sum_gg; count=size)
     signs = sign_counts(above_g, below_g)
 
     visit!(good) = begin
@@ -228,8 +224,8 @@ end
     halo_draw = halo_uniform(key, n_states)
     pick_halo_leaf = oftype(step_size, halo_draw) <= one(step_size) / (thin - halo.inner)
     # The halo's sums in a new centring frame, while its rows are moved there.
-    moved_q = shifted_sums(moved_shift_q, moved_sum_q, moved_sum_qq)
-    moved_g = shifted_sums(moved_shift_g, moved_sum_g, moved_sum_gg)
+    moved_q = shifted_sums(moved_shift_q, moved_sum_q, moved_sum_qq; count=halo.size)
+    moved_g = shifted_sums(moved_shift_g, moved_sum_g, moved_sum_gg; count=halo.size)
     moved_signs = sign_counts(moved_above_g, moved_below_g)
 
     # The first point of a trajectory is no leaf to keep.

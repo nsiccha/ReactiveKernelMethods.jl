@@ -32,6 +32,23 @@ this file. An entry that breaks something a dependant relies on says
   kept and a draw where a transition retains one, and names the ring and the
   draws in `stored_outside`. Before, it kept a pending row and a pending draw
   in the seven fields above and stored both by hand after every evaluation.
+- `diagonal_scale(position_sd, gradient_sd, previous)` is the scale rule of a
+  diagonal metric, `sqrt(sd(position) / sd(gradient))` coordinate by
+  coordinate, as a rule that a state holds: `fit = diagonal_scale(q.sd, g.sd,
+  scales)`, with `using ReactiveKernelMethods: diagonal_scale`. `fit.scale` is
+  the new scale and `fit.skipped` says which coordinates the window did not
+  determine: fewer than two points, a spread that is zero or not finite, or an
+  estimate that is not a finite positive number. A skipped coordinate keeps
+  `previous`. The rule gives no zero and no NaN and raises nothing.
+  `position_scale(position_sd, previous)` is the same from positions alone.
+- **Breaking:** `shifted_sums` takes `count`, the number of values its sums
+  hold, and gives `q.sd` and `q.mean`, the corrected standard deviation and
+  the mean of each coordinate. `sd` is NaN below two values. To change: a
+  state that holds the sums says how many values they hold, as in
+  `q = shifted_sums(; count=n)`. Without it the state is refused ("has no
+  value for its input count").
+- The restart test and the refit of `warmuphmc_method` use the same rule.
+  Their results are the ones of 0.1.93.
 - `flags = .!flags` and `done = !done` are negations in an update. Before,
   `.!flags` was refused with "no update `.!` is defined here", because a call
   whose name ends in `!` was read as a call of an update.
