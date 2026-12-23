@@ -17,7 +17,8 @@ generated from source of this package. A row of implicit solves no longer
 doubles the scheduler's work, and `check_program` follows a round of the
 warm-up and of the dense chain to its end. A warm-up round allocates less
 where it joins draws to a chain's blocks and where it adapts its centring.
-Each has a section below.
+A method as ReactiveKernels' method form holds a source that is no input to
+the type of its example value. Each has a section below.
 
 ### An update takes more of ordinary Julia
 
@@ -304,6 +305,44 @@ with the one exception named under "A function given to a kernel".
   the states as a column against the candidates as a row, where four `repeat`s
   made the long vectors. In native Julia it hands the moments the same bits
   as before.
+
+### `resolved_procedure`: a source that is no input is held to the type of its example value
+
+- **Breaking:** `resolved_procedure`, `resolved_kernel`, `cpp_source` and
+  `cpp_header` refuse an example value of another type for a source that is
+  no input of the program. Such a source is one the program assigns before it
+  reads it (a name in `locals` when the method is resolved), and the form
+  computes it. Until now it had the type of its first assignment whatever its
+  example value was, so the example was not looked at. Now the example's type
+  is declared for it, and ReactiveKernels refuses the form where a step
+  assigns the name a value of another type: a `ProcedureError` that says the
+  name "is declared" the example's type, and which step assigns it which
+  other. An input was held to its example before and still is, in
+  ReactiveKernels' sentence "a name has one type".
+  What to change: give the example the type the method computes, or leave the
+  example out. A source that is no input needs none.
+  A caller meets this in two places:
+  - **A hint for a value that an update computes.** `compile_state_transition(...;
+    hints=(; name=example))` gives the example of a value whose layout the
+    build cannot work out, such as an array that a helper makes from numbers
+    alone. Emitting that transition (`resolved_procedure`, `resolved_kernel`,
+    `cpp_source`, `cpp_header`) now refuses a hint of another type than the
+    update computes.
+  - **A step-size search with a start rule of the caller's own.** The search
+    computes `adaptation`, and its example is the state of dual averaging
+    unless the caller gives one. With `step_size_start=` of another state,
+    pass `adaptation=` with a value of that state's type to
+    `nuts_step_size_search_kernel`, `nuts_step_size_search_cpp_source`,
+    `nuts_step_size_search_cpp_header` and
+    `nuts_step_size_search_prototypes`. Without it the emitted search is
+    refused: "`adaptation` is declared".
+- Not held to an example value: a quantity with a recipe, the index of a loop
+  (it has the type of its count), a source that no step assigns, and the
+  several results of a kernel under one name where the form keeps them as
+  their fields.
+- Why: a form takes the inputs of its program and no other. What a method
+  keeps as workspace outside its inputs was therefore not checked against the
+  caller's examples.
 
 ## 0.1.93
 

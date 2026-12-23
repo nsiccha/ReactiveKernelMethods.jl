@@ -436,6 +436,27 @@ end
     end
 end
 
+# A start rule of the caller's own: its state is the step size and the
+# acceptance it aims for, and nothing else.
+@kernel own_start(step_size, settings) = begin
+    adaptation = (; step_size=step_size, target_acceptance=settings.target_acceptance)
+end
+own_state(step_size, settings) = (; step_size, target_acceptance=settings.target_acceptance)
+
+@testset "NUTS step-size search, a start rule of the caller's own" begin
+    # The search computes `adaptation`, and its form holds the value to its
+    # example. The example is the state of dual averaging unless the caller
+    # gives one, so a start rule with another state needs `adaptation=` with a
+    # value of that state's type. Without it the form is refused by name.
+    start = PureKernel(own_start; have=(:step_size, :settings), want=:adaptation,
+        types=(; step_size=Float64, settings=typeof(dual_averaging_settings(Float64))))
+    m = nuts_step_size_search_method(; value_and_gradient=TARGET, step_size_start=start)
+    case = first(search_cases())
+    @test_throws "`adaptation` is declared" nuts_step_size_search_kernel(m; case...)
+    adaptation = own_state(case.initial_step_size, case.settings)
+    @test nuts_step_size_search_kernel(m; case..., adaptation) isa PureKernel
+end
+
 @testset "NUTS step-size search, compiled" begin
     m = search_method()
     all_cases = search_cases()
