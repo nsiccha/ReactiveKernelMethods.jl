@@ -2,7 +2,7 @@
 # The repair on the stack's tree: the image of a checkout built from the merged
 # source, every call of this package into a function that another package's
 # method drops from it (test/image_invalidation.jl), and in one process the test
-# files that hold the builders the repair touched (six, by the parent's word of 14:12).
+# files that hold the builders the repair touched.
 # The probe on a new image and test/sampler_programs.jl without Python. Usage: job_confirm.sh <env>
 # python: the interpreter with JAX, NumPy, BlackJAX and Diffrax that the test
 # files run their emitted JAX modules with (default kb-jax-python; `none` leaves
