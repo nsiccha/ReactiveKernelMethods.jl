@@ -623,6 +623,16 @@ refusals are new; they are the lines marked **Breaking** below.
   ReactiveKernels 0.2.261, one measurement each). With it in the image, the
   first `resolved_kernel` of NUTS in a fresh process took 6.4 s; the time
   without it was not measured.
+- **`resolved_procedure` is not an allocation-free route.** One warm
+  transition at 10 dimensions, measured with ReactiveKernels 0.2.261 and not
+  at this version's pin of 0.2.267: through
+  `ReactiveKernels.prepare_nonallocating` of the procedure, HMC with 16 steps
+  allocates nothing, and NUTS at depth 6 allocates 1,394 times (740,112
+  bytes). That is more than the kernel of `resolved_kernel` allocates for the
+  same NUTS, prepared by `prepare` or by `prepare_nonallocating` with example
+  values: 252 allocations (37,488 bytes); HMC has 114 (16,416 bytes) there.
+  The zero-byte claims of this package are those of `prepare_julia`, which
+  this change does not touch.
 - Several results that a method keeps under one name and reads only through
   their fields, such as a target's value and gradient, are separate values in
   the kernel. A tuple is built only where the method reads the joint as one
