@@ -19,8 +19,10 @@
 # reads. The conventions are those of `svi_fields.jl`. `sweep_*`, `field_*`,
 # `centering_control` and `carried_shift` are BRM's kernels, bound and handed
 # on as that file says. `station_logdensity` and `model_values` are the model's
-# functions of its joint point, and `_station_centering` with its methods
-# `centering_frame` and `recentered` belongs to `svi_centering.jl`.
+# functions of its joint point. They are the same for the whole build and are
+# called by their names, which are bound where a method is built.
+# `_station_centering` with its methods `centering_frame` and `recentered`
+# belongs to `svi_centering.jl`.
 
 # The row of channel c of a pattern, from the correlation of its points and the
 # factor of the channel correlation: its weights on the parents and, last, its
@@ -337,13 +339,18 @@ end
     return placed
 end
 
-# The model's density of station `owner` at the mapped values of every field,
-# with its gradient in them. `station_logdensity` is an input that no
-# derivative is taken for: the method that binds it hands it on.
-@kernel _mapped_density(joint, sections, mapped, owner, station_logdensity) = begin
+# The model's density of station `owner` at the mapped values of every field.
+# `station_logdensity` is the same for the whole build, so it is called by its
+# name, which is bound where a method is built.
+@kernel _mapped_density(joint, sections, mapped, owner) = begin
     density = station_logdensity(_with_field_values(joint, sections, mapped), owner)
 end
-_mapped_density_slope = ad_value_and_gradient_kernel(_mapped_density, AutoEnzyme(); active=:mapped, want=:density)
+
+# That density with its gradient in the mapped values, from the density with
+# the model's function filled in. Bound as `mapped_density_slope` where a
+# method is built.
+_mapped_density_slope(mapped_density) =
+    ad_value_and_gradient_kernel(mapped_density, AutoEnzyme(); active=:mapped, want=:density)
 
 # The conditionals of the shared coordinates of every field: their value, with
 # their gradient added to `gradient.globals`. A field whose conditionals the
@@ -396,7 +403,7 @@ end
         visits.active[t] && owner != focus || continue
         density, mapped_gradient = zero(value), map(zero, mapped)
         if owner > 0
-            density, mapped_gradient = _mapped_density_slope(joint, sections, mapped, owner, station_logdensity)
+            density, mapped_gradient = mapped_density_slope(joint, sections, mapped, owner)
         end
         for (sweep, at, y_gradient) in zip(sweeps, at_point, mapped_gradient)
             if sweep.field.authored
