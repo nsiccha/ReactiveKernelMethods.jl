@@ -28,6 +28,56 @@
 # computes with an observer what it computes without it. What belongs to the
 # method is read from the method as it is built, not from a list.
 #
+# A state that an extension holds. An extension keeps a running statistic with
+# the accumulators of the package (`welford`, `dual_averaging`,
+# `shifted_sums`) as a state of the method does: it holds one and calls its
+# updates. An accumulator keeps its values where its holder says. For an
+# extension that is in fields of the extension's own, which its text assigns:
+#
+#     @kernel leaf_moments(eye) = begin
+#         acc = welford(count, centre, scatter; eye)
+#         observe_initial!(; z) = begin
+#             count = 0
+#             centre = zero(z.position)
+#             scatter = zero(eye)
+#         end
+#         observe_leaf!(; z) = begin
+#             fit!(acc, z.position)
+#         end
+#     end
+#
+# The assignment is the field's start and its shape. An update of the held
+# state writes those fields and the state's own values, and nothing else
+# (`_check_update`): no name in the extension's header, no value that a point
+# passes, and no quantity of the method, which the extension's text cannot
+# name in the first place. A value that the held state only reads, as `eye`,
+# is an input in the extension's header, given where the state is held. It is
+# not given under the name of the state's slot (`acc_eye`): one spelling, and
+# the input is read where the text names it (`_check_added`). A name that the
+# state is given and that no text of the extension assigns is no field of the
+# extension, and the update that writes it is refused at the point. The state
+# held is the one that the extension's text names: a rule that a builder's
+# caller put in place of the chain's `dual_averaging` does not stand in for an
+# observer's own (`_held_reader`).
+#
+# On a builder that takes examples the caller owns the loop over transitions.
+# There a statistic begins at `observe_initial!`, and one that is to go on
+# over several transitions is the caller's to carry: in as an input of the
+# extension's own, out as an output. A method that takes a prototype has the
+# loop inside, and this holds for it: the fields of an extension are zero in a
+# new state of a chain (a flag is `false`), and they keep their values from
+# one transition and from one round to the next. A statistic over a whole run
+# therefore starts once, behind a flag of the extension's own:
+#
+#     observe_initial!(; z) = begin
+#         if !begun
+#             begun = true
+#             count = 0
+#             centre = zero(z.position)
+#             scatter = zero(eye)
+#         end
+#     end
+#
 # Layers. The author of a method also names the routines that are open. A state
 # given as a layer replaces one by defining it under the name of the state that
 # owns it, as Julia extends a function of another module. Inside, `next` calls
@@ -477,8 +527,16 @@ end
 # arguments, and nothing else of the method. Its updates write its own values
 # and not what they are told (`_check_update`).
 
+# Whether `reader` is that of an extension's own text: an observer's or a layer's, and not that of a
+# state or a routine which stands in place of another.
+_extends(reader) = reader isa _KernelReader && isnothing(reader.held) && reader.owner isa _KernelState
+
 function _held_reader(s, state::_KernelState)
-    bound = isdefined(s.bindings, state.name) ? getfield(s.bindings, state.name) : state
+    # A binding under the name of a state stands for it where a text of the method holds it. An extension
+    # holds the state that its own text names: what is bound when the method is built is not open to it, so
+    # a rule that a builder's caller put in place of `dual_averaging` is not what an observer's own
+    # `dual_averaging` becomes.
+    bound = !_extends(s.reader) && isdefined(s.bindings, state.name) ? getfield(s.bindings, state.name) : state
     bound isa _KernelReader && return bound      # a builder's `_held_binding`
     if bound !== state
         # A binding under the name of a state that another one holds stands for that state.
@@ -520,7 +578,13 @@ end
 
 # An update of a state whose text is read as an extension's writes that state's
 # own values: its fields and what its holder carries for it. It does not write
-# what its holder gives it or tells it.
+# what its holder gives it or tells it, with one exception. A state that an
+# extension holds keeps its values where the extension says, and the extension
+# has storage of its own: the fields that its text assigns. Given one of
+# those, as in `acc = welford(count, centre, scatter; eye)`, the state's
+# updates write it. That set (`_extension_own`) has no name of the extension's
+# header in it and no quantity of the method: the checks at a point and in a
+# layer compare with the same one (`_check_listener`, `_check_layer`).
 Base.@nospecializeinfer function _check_update(s, @nospecialize(f::_MemberMethod), @nospecialize(args), @nospecialize(kws))
     reader = f.scope.reader::_KernelReader
     writes, own = Set{Symbol}(), Set{Symbol}()
@@ -530,12 +594,21 @@ Base.@nospecializeinfer function _check_update(s, @nospecialize(f::_MemberMethod
     end
     # A member that was handed on is not among the caller's: then it is what its record holds.
     isempty(own) && _kernel_write!(own, f.scope.groups)
+    # The text that calls the update is an extension's own: what is that extension's is the state's to write.
+    holder = s.reader
+    extends = _extends(holder)
+    extends && union!(own, _extension_own(s, holder.owner))
     foreign = sort!(collect(setdiff(writes, own)))
-    isempty(foreign) || throw(ArgumentError(
-        "$(_reader_said(reader)) writes `$(first(foreign))` in its update `$(f.routine.name)`, which is not its own. " *
+    isempty(foreign) && return
+    name = first(foreign)
+    throw(ArgumentError(
+        "$(_reader_said(reader)) writes `$name` in its update `$(f.routine.name)`, which is not its own. " *
         "An update of a held state writes that state's own values; it does not write what it is told, " *
         "also not by assigning to the name of an argument. Keep the value in a field of the state's own, " *
-        "under another name: `mine = $(first(foreign))`, and assign `mine`"))
+        "under another name: `mine = $name`, and assign `mine`" *
+        (extends ? ". A state that an extension holds also writes a field of the extension's own that it was " *
+            "given, which the text of `$(holder.owner.name)` assigns; `$name` is none of its fields " *
+            "$(holder.owner.fields)" : "")))
 end
 
 # The prototype of a method carries what the state held as `stem` carries, and
@@ -780,6 +853,15 @@ function _not_carried(name::Symbol, holder::Symbol, state::_KernelState, member)
         "in the header under a name of its own, as in `@kernel $(state.name)($n) = begin ... end`, and pass it " *
         "there, as in `$holder = $(held.name)(; $n)`"
 end
+# A state that a text read as an extension's holds, and an input of it that
+# its holder does not give (`_kernel_instance!`). In a method's own text the
+# value can be carried under the slot's name, which the source then declares.
+# An extension has no such name: it gives the state what the state keeps.
+_held_lacks(s, name::Symbol, state::_KernelState, n::Symbol) =
+    "$name has no value for its input $n; pass it, or give it a default: $(_reader_said(s.reader)) gives a state " *
+    "that it holds every value which the state keeps. That is a field which its own text assigns for a value " *
+    "that the state's updates write, and an input in its header for one that the state only reads, as in " *
+    "`acc = welford(count, centre, scatter; eye)`"
 
 # The inputs that the caller added, behind the method's own in the source.
 function _add_inputs!(source, added::NamedTuple)
@@ -1011,9 +1093,24 @@ function _extension_own(s, state::_KernelState)
     setdiff!(own, _julia_names(state.inputs))
 end
 
+# The state that the extension `state` holds and gave `name` to keep a value
+# in, where `name` is no slot of that state: a name of the extension's text.
+function _given_to(s, state::_KernelState, name::Symbol)
+    for held in _julia_names(state.fields)
+        haskey(s.members, held) || continue
+        member = s.members[held]
+        name in member.own && continue
+        any(n -> getfield(member.record, n) === name, keys(member.record)) && return held
+    end
+    nothing
+end
+
 # At a point an extension must not assign what the method computes with. Its
 # text cannot name such a quantity (`_check_assigned`), so what is left is a
 # write through a value that the point passes, or through one of its inputs.
+# A third case is no reach for the method and gets its own words: a name that
+# the extension gave a state it holds and that its own text never assigns. It
+# is no field of the extension then, and has no start and no shape.
 Base.@nospecializeinfer function _check_listener(s, p::_KernelPoint, l::_KernelListener, @nospecialize(args), @nospecialize(kws))
     state = l.reader.owner
     writes = Set{Symbol}()
@@ -1021,8 +1118,15 @@ Base.@nospecializeinfer function _check_listener(s, p::_KernelPoint, l::_KernelL
     foreign = sort!(collect(setdiff(writes, _extension_own(s, state))))
     isempty(foreign) && return
     name = first(foreign)
+    held = _given_to(s, state, name)
     hint = name in _julia_names(state.inputs) ?
-        "`$name` is an input in its header: an extension reads that and never assigns it, also not through a state that it holds" :
+        "`$name` is an input in its header: an extension reads that and never assigns it, also not through a state that it holds. " *
+            "A state that it holds keeps its values in fields that the extension's own text assigns: give it those, " *
+            "as in `acc = welford(count, centre, scatter; eye)`" :
+        !isnothing(held) ?
+        "`$name` is what `$held`, a state that `$(state.name)` holds, was given to keep a value in, and no text of " *
+            "`$(state.name)` assigns it. A field of an extension is a name that its own text assigns, and that " *
+            "assignment is its start and its shape: write `$name = ...` at a point before the first update of `$held`" :
         "If the text takes `$name` out of a record as `(; $name) = record`: that form is not " *
             "taken in an extension's text yet. Write `$name = record.$name`, or take a tuple apart, `a, b = pair`"
     throw(ArgumentError(

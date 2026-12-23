@@ -13,6 +13,8 @@ using LinearAlgebra: I, dot
 using Test
 using ReactiveKernelMethods
 using ReactiveKernelMethods: @kernel
+# The accumulators of the package, which an extension holds as a state of the method does.
+using ReactiveKernelMethods: welford, dual_averaging, shifted_sums
 const R = ReactiveKernelMethods
 
 # `sampler_example`, `printed_forms`, `julia_program` and where the tracked
@@ -78,6 +80,12 @@ function emitted_jax(python, source, names; inputs=(;))
                 print("tape_worst", float(jnp.max(jnp.abs(out["energy_errors"][1:n + 1]))))
             if "energies" in out:
                 print("rows", int(out["energies"].shape[0]))
+            if "seen_scatter" in out:
+                leaves = out["leaf_positions"][1:n + 1]
+                centre = jnp.mean(leaves, axis=0)
+                spread = leaves - centre
+                print("centre_gap", float(jnp.max(jnp.abs(out["seen_centre"] - centre))))
+                print("scatter_gap", float(jnp.max(jnp.abs(out["seen_scatter"] - spread.T @ spread))))
             if "exceeded" in out:
                 limit = $(get(inputs, :limit, 0.0))
                 print("tape_exceeded", int(jnp.sum(jnp.abs(out["energy_errors"][1:n + 1]) > limit)))
@@ -129,6 +137,73 @@ function packed_jax(python, source, at, others)
     end
 end
 host_calls(text) = count(r"pure_callback|io_callback|host_callback|debug\.callback|debug\.print", text)
+
+# The list that a Python driver builds a chain's state from (`warmuphmc_state_spec`), as a Python literal.
+python_literal(x::Bool) = x ? "True" : "False"
+python_literal(x::Integer) = string(x)
+python_literal(x::AbstractFloat) = repr(Float64(x))
+python_literal(x::AbstractString) = repr(String(x))
+python_literal(x::Union{Tuple,AbstractVector}) = "[" * join((python_literal(v) for v in x), ", ") * "]"
+python_literal(x::NamedTuple) = "{" * join(("$(repr(String(k))): $(python_literal(v))" for (k, v) in pairs(x)), ", ") * "}"
+
+# Rounds of the emitted JAX module of a warm-up whose observers are
+# `run_moments` and `run_sums` (below), for three chains from the state list
+# `spec`: what a new state holds of the observers' fields, whether the count
+# of leaves is kept from round to round, and how far Welford's moments are
+# from the same statistic of the plain sums at the end.
+function chain_jax(python, source, spec; rounds=60)
+    mktempdir() do directory
+        write(joinpath(directory, "chain.py"), source)
+        write(joinpath(directory, "run.py"), """
+            import sys
+            sys.dont_write_bytecode = True
+            sys.path.insert(0, $(repr(directory)))
+            sys.path.insert(0, $(repr(joinpath(dirname(@__DIR__), "python"))))
+            import jax
+            jax.config.update("jax_enable_x64", True)
+            import jax.numpy as jnp
+            import numpy as np
+            import chain
+            from rkm_state import quorum_thresholds
+            from rkm_warmuphmc import warmuphmc_state
+
+            def joint(q, control):
+                return -jnp.dot(q, q) / 2, -q
+
+            bound = chain.bind(value_and_gradient=joint)
+            spec = $(python_literal(spec))
+            states = [warmuphmc_state(bound, spec, key=jax.random.key(seed), position=[0.3, -0.2],
+                                      inverse_mass=[1.0, 1.0], dtype=jnp.float64) for seed in (11, 12, 13)]
+            batch = jax.tree.map(lambda *xs: jnp.stack(xs), *states)
+
+            def read(states, name):
+                return np.asarray(states[0][bound.QUANTITIES.index(name)])
+
+            fields = ("begun", "run_n", "run_centre", "run_scatter", "counting", "trees", "plain_n", "plain_sum",
+                      "plain_outer")
+            print("new_zero", int(all(not np.any(read(batch, name)) for name in fields)))
+            run, judge = jax.jit(bound.round_quorum), jax.jit(bound.judge_quorum)
+            carry = jax.jit(bound.begin_quorum, static_argnums=1)(batch, 2, quorum_thresholds())
+            counts = [read(carry.states, "run_n")]
+            for _ in range($rounds):
+                carry = judge(run(carry))
+                counts.append(read(carry.states, "run_n"))
+            counts = np.stack(counts)
+            print("kept", int(np.all(np.diff(counts, axis=0) >= 0)))
+            print("least_count", int(counts[-1].min()))
+            print("least_trees", int(read(carry.states, "trees").min()))
+            n = read(carry.states, "plain_n")
+            print("same_count", int(np.array_equal(counts[-1], n)))
+            centre = read(carry.states, "plain_sum") / n[:, None]
+            scatter = read(carry.states, "plain_outer") - n[:, None, None] * centre[:, :, None] * centre[:, None, :]
+            print("centre_gap", float(np.max(np.abs(read(carry.states, "run_centre") - centre))))
+            print("scatter_gap", float(np.max(np.abs(read(carry.states, "run_scatter") - scatter)
+                                              / np.maximum(np.abs(scatter), 1.0))))
+            """)
+        printed = read(setenv(`$python $(joinpath(directory, "run.py"))`, merge(ENV, Dict("JAX_PLATFORMS" => "cpu"))), String)
+        Dict(String(first(split(line))) => parse(Float64, last(split(line))) for line in split(printed, '\n'; keepempty=false))
+    end
+end
 
 # ---- Case 1: a value at every leaf, and one per transition -----------------
 
@@ -2302,6 +2377,262 @@ end
         @test values["n_states"] > 1
         @test values["doubled"] == 0.5
     end
+end
+
+# ---- A state that an extension holds: the accumulators of the package --------
+#
+# An extension keeps a running statistic as a state of the method does: it
+# holds `welford`, `dual_averaging` or `shifted_sums` and calls its updates.
+# The accumulator's values are fields of the extension's own, which its text
+# assigns; a value that the accumulator only reads is an input in the header.
+
+# Welford's moments of the positions of the leaves of one transition.
+@kernel leaf_moments(eye) = begin
+    moments = welford(seen_n, seen_centre, seen_scatter; eye)
+    observe_initial!(; z) = begin
+        seen_n = 0
+        seen_centre = zero(z.position)
+        seen_scatter = zero(eye)
+    end
+    observe_leaf!(; z) = begin
+        fit!(moments, z.position)
+    end
+end
+# Dual averaging of the acceptance rates that the leaves' energy errors give.
+@kernel leaf_averaging(aim, step_size) = begin
+    averaging = dual_averaging(pace_mu, pace_m, pace_hbar, pace_log, pace_log_bar; target=aim)
+    observe_initial!() = begin
+        pace_mu = zero(aim)
+        pace_m = 0
+        pace_hbar = zero(aim)
+        pace_log = zero(aim)
+        pace_log_bar = zero(aim)
+        restart!(averaging, step_size)
+    end
+    observe_leaf!(; energy_error) = begin
+        rate = min(one(energy_error), exp(-energy_error))
+        fit!(averaging, rate)
+    end
+end
+# The sums of the leaves' positions and of their squares, less the start.
+@kernel leaf_sums() = begin
+    sums = shifted_sums(sum_from, sum_total, sum_squares)
+    observe_initial!(; z) = begin
+        sum_from = zero(z.position)
+        sum_total = zero(z.position)
+        sum_squares = zero(z.position)
+        start!(sums, z.position)
+    end
+    observe_leaf!(; z) = begin
+        add!(sums, z.position)
+    end
+end
+# Welford's moments over a whole run of a chain. A chain keeps an observer's
+# fields, which are zero in a new state, so the start stands behind a flag.
+@kernel run_moments(eye) = begin
+    moments = welford(run_n, run_centre, run_scatter; eye)
+    observe_initial!(; z) = begin
+        if !begun
+            begun = true
+            run_n = 0
+            run_centre = zero(z.position)
+            run_scatter = zero(eye)
+        end
+    end
+    observe_leaf!(; z) = begin
+        fit!(moments, z.position)
+    end
+end
+# The same leaves as plain sums, and the number of trees that were begun.
+@kernel run_sums() = begin
+    observe_initial!(; z) = begin
+        if !counting
+            counting = true
+            trees = 0
+            plain_n = 0
+            plain_sum = zero(z.position)
+            plain_outer = zero(z.position * transpose(z.position))
+        end
+        trees += 1
+    end
+    observe_leaf!(; z) = begin
+        plain_n += 1
+        plain_sum = plain_sum .+ z.position
+        plain_outer = plain_outer .+ z.position * transpose(z.position)
+    end
+end
+# Gives a state it holds names that its own text never assigns.
+@kernel forgets_start(eye) = begin
+    moments = welford(lone_n, lone_centre, lone_scatter; eye)
+    observe_leaf!(; z) = begin
+        fit!(moments, z.position)
+    end
+end
+# A state whose update assigns to what it is told, and an observer that tells it a value the point passes.
+@kernel clears_told() = begin
+    clear!(x) = begin
+        x = zero(x)
+        cleared = 1
+    end
+end
+@kernel hands_position() = begin
+    cleaner = clears_told()
+    observe_leaf!(; z) = begin
+        clear!(cleaner, z.position)
+    end
+end
+# Holds a state without the input that the state reads.
+@kernel holds_bare() = begin
+    gate = gated()
+    observe_leaf!(; energy_error) = begin
+        check!(gate, energy_error)
+    end
+end
+
+@testset "an observer keeps a running covariance through `welford`, in fields of its own" begin
+    target = ext_target()
+    eye = Matrix(1.0I, 2, 2)
+    method = reactive_nuts_method(; value_and_gradient=target, record_leaves=true, observers=(leaf_moments,),
+        inputs=(; eye))
+    state = reactive_nuts_state(method; EXT_ARGS..., inputs=(; eye))
+    run!(state, method)
+    n = read!(state, :n_states)
+    @test n > 2
+    # The same statistic computed outside, from the leaves that the transition recorded.
+    leaves = read!(state, :leaf_positions)[2:n + 1, :]
+    centre = vec(sum(leaves; dims=1)) ./ n
+    spread = leaves .- centre'
+    scatter = spread' * spread
+    @test read!(state, :seen_n) == n
+    @test read!(state, :seen_centre) ≈ centre
+    @test read!(state, :seen_scatter) ≈ scatter
+    # A value that the held state computes is under the name of its slot: Stan's estimate for a metric.
+    @test read!(state, :moments_regularized) ≈ (n / ((n + 5) * (n - 1))) .* scatter .+ (0.005 / (n + 5)) .* eye
+    # The emitted JAX module keeps the same statistic of its own leaves.
+    jax = jax_nuts_source(method; outputs=(nuts_outputs(method)..., :seen_n, :seen_centre, :seen_scatter))
+    python = get(ENV, "RK_JAX_PYTHON", "")
+    if isempty(python)
+        @test_skip "set RK_JAX_PYTHON to run the emitted module with an observer that holds `welford`"
+    else
+        values = emitted_jax(python, jax, (:n_states, :seen_n); inputs=(; eye="jnp.eye(2)"))
+        @info "the emitted JAX module with an observer that holds `welford` ran" values
+        @test values["seen_n"] == values["n_states"] > 2
+        @test values["centre_gap"] < 1e-12
+        @test values["scatter_gap"] < 1e-10
+    end
+end
+
+@testset "an observer holds `dual_averaging` and `shifted_sums` and calls their updates" begin
+    aim = 0.8
+    method = reactive_nuts_method(; value_and_gradient=ext_target(), record_leaves=true,
+        observers=(leaf_averaging, leaf_sums), inputs=(; aim))
+    state = reactive_nuts_state(method; EXT_ARGS..., inputs=(; aim))
+    run!(state, method)
+    n = read!(state, :n_states)
+    @test n > 2
+    # Dual averaging as the package's text has it, over the leaves in the order they were made.
+    step = EXT_ARGS.step_size
+    mu, m, hbar, log_step, log_bar = log(10.0) + log(step), 1, 0.0, log(step), 0.0
+    for e in read!(state, :energy_errors)[2:n + 1]
+        m += 1
+        t = Float64(m)
+        hbar += (aim - min(1.0, exp(-e)) - hbar) / (t + 10)
+        log_step = mu - sqrt(t) / 0.05 * hbar
+        log_bar += t^(-0.75) * (log_step - log_bar)
+    end
+    @test read!(state, :pace_m) == m == n + 1
+    @test read!(state, :pace_mu) ≈ mu
+    @test read!(state, :pace_hbar) ≈ hbar
+    @test read!(state, :pace_log) ≈ log_step
+    @test read!(state, :pace_log_bar) ≈ log_bar
+    # A value that the held state computes, under the name of its slot.
+    @test read!(state, :averaging_step) ≈ exp(log_step)
+    # The sums, less the position at which the transition began.
+    moved = read!(state, :leaf_positions)[2:n + 1, :] .- EXT_ARGS.position'
+    @test read!(state, :sum_from) == EXT_ARGS.position
+    @test read!(state, :sum_total) ≈ vec(sum(moved; dims=1))
+    @test read!(state, :sum_squares) ≈ vec(sum(abs2, moved; dims=1))
+end
+
+@testset "on a chain an observer's fields are zero in a new state and are kept, so a statistic over a run starts behind a flag" begin
+    unit = BlackBoxKernel(:value_and_gradient; native=NativeBinding(ext_gaussian))
+    prototype = warmuphmc_prototype(Float64, 2; n_draws=8, n_evaluations=48, recording_target=8, max_tree_depth=3,
+        segment_evaluations=8, segment_length=8)
+    eye = Matrix(1.0I, 2, 2)
+    method = warmuphmc_method(; value_and_gradient=unit, prototype, observers=(run_moments, run_sums), inputs=(; eye))
+    fields = (:begun, :run_n, :run_centre, :run_scatter, :counting, :trees, :plain_n, :plain_sum, :plain_outer)
+    # A chain keeps them between its rounds.
+    carried = warmuphmc_carried(method)
+    @test issubset(fields, carried)
+    # In a new state each is zero, and a flag is `false`.
+    state = warmuphmc_state(method, prototype; key=UInt64(11), position=[0.3, -0.2], inverse_mass=ones(2))
+    @test read!(state, :begun) == false && read!(state, :counting) == false
+    @test all(name -> all(iszero, read!(state, name)), fields)
+    @test size(read!(state, :run_scatter)) == (2, 2) && size(read!(state, :plain_sum)) == (2,)
+    # They keep their values from one round and from one transition to the next: the count of leaves
+    # never falls, and it passes what one tree of this prototype can hold (2^3).
+    counts = Int[]
+    for _ in 1:60
+        R._run!(state, method.method.body)
+        push!(counts, read!(state, :run_n))
+    end
+    @test issorted(counts) && counts[end] > 16
+    @test read!(state, :trees) > 2
+    @test read!(state, :begun) == true
+    # Welford's moments of every leaf of the run, against the same statistic of the plain sums.
+    n = read!(state, :plain_n)
+    @test counts[end] == n
+    centre = read!(state, :plain_sum) ./ n
+    @test read!(state, :run_centre) ≈ centre
+    @test read!(state, :run_scatter) ≈ read!(state, :plain_outer) .- n .* centre * centre'
+    # An observer holds the accumulator that its own text names, also where the builder's caller put
+    # another rule in place of the chain's `dual_averaging`: `kept_step` takes two values and has no `hbar`.
+    kept = warmuphmc_prototype(Float64, 2; n_draws=8, n_evaluations=48, recording_target=8, max_tree_depth=3,
+        segment_evaluations=8, segment_length=8, step_size_rule=kept_step, step_size_start=(; log_step=0.0, told=0))
+    ruled = warmuphmc_method(; value_and_gradient=unit, prototype=kept, step_size_rule=kept_step,
+        observers=(leaf_averaging,), inputs=(; aim=0.8))
+    @test occursin("pace_hbar", method_text(ruled.method)) && occursin("da_told", method_text(ruled.method))
+    @test :pace_hbar in warmuphmc_carried(ruled)
+    # The emitted JAX rounds: the same promise, and the same comparison within JAX.
+    source = jax_source(method, carried)
+    @test all(name -> occursin(String(name), source), fields)
+    python = get(ENV, "RK_JAX_PYTHON", "")
+    if isempty(python)
+        @test_skip "set RK_JAX_PYTHON to run the emitted rounds of a chain with an observer that holds `welford`"
+    else
+        values = chain_jax(python, source, R.warmuphmc_state_spec(method, prototype))
+        @info "the emitted JAX rounds of a chain with an observer that holds `welford` ran" values
+        @test values["new_zero"] == 1
+        @test values["kept"] == 1
+        @test values["least_count"] > 16
+        @test values["least_trees"] > 2
+        @test values["same_count"] == 1
+        @test values["centre_gap"] < 1e-10
+        @test values["scatter_gap"] < 1e-8
+    end
+end
+
+@testset "what a state that an extension holds may not write, and what it is not given" begin
+    refused(f) = try
+        f()
+        ""
+    catch err
+        sprint(showerror, err)
+    end
+    build(; kwargs...) = reactive_nuts_method(; value_and_gradient=ext_target(), kwargs...)
+    eye = Matrix(1.0I, 2, 2)
+    # A name that the state was given and that the extension's text never assigns is no field of it.
+    text = refused(() -> build(observers=(forgets_start,), inputs=(; eye)))
+    @test occursin("at the point `observe_leaf!` the observer `forgets_start` writes `lone_centre`, which is not its own", text)
+    @test occursin("`lone_centre` is what `moments`, a state that `forgets_start` holds, was given to keep a value in, " *
+        "and no text of `forgets_start` assigns it", text)
+    # A value that a point passes is not the state's to write, also not through the name of an argument.
+    text = refused(() -> build(observers=(hands_position,)))
+    @test occursin(r"at the point `observe_leaf!` the observer `hands_position` writes `[^`]+`, which is not its own", text)
+    # A state is given what it reads where it is held; an extension carries nothing under a slot's name.
+    text = refused(() -> build(observers=(holds_bare,)))
+    @test occursin("gate has no value for its input limit; pass it, or give it a default: the observer `holds_bare` " *
+        "gives a state that it holds every value which the state keeps", text)
 end
 
 end # module KernelExtensions

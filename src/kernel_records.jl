@@ -412,8 +412,9 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
         haskey(actual, n) && continue
         slot = getfield(record, n)::Symbol
         (_declared(ctx, slot) || isdefined(s.bindings, slot) || isdefined(s.constants, slot)) && continue
-        isdefined(state.defaults, n) || throw(ArgumentError(
-            "$name has no value for its input $n; pass it, give it a default, or carry it as `$slot`"))
+        isdefined(state.defaults, n) || throw(ArgumentError(isnothing(s.reader) ?
+            "$name has no value for its input $n; pass it, give it a default, or carry it as `$slot`" :
+            _held_lacks(s, name, state, n)))
         getfield(state.defaults, n)(scope)
     end
     getfield(state, :equations)(scope)
