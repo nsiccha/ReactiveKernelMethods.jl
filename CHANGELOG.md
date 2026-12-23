@@ -654,6 +654,86 @@ longer compiles the builders.
   on the image as well. The runs are in
   `benchmark/nuts/receipts/precompile-workload`.
 
+### A method as ReactiveKernels' structured form, and the one kernel built from it
+
+`resolved_procedure` is new. `resolved_kernel` and what is built on it
+(`cpp_source`, `cpp_header`, the NUTS kernels, the C++ and wasm sources) now
+come from that form. `prepare_julia` and the JAX emitter are unchanged. Five
+refusals are new; they are the lines marked **Breaking** below.
+
+- `resolved_procedure(program, prototypes; bindings, outputs, output_names)`
+  is new and exported, also for a compiled transition. It returns a resolved
+  method as ReactiveKernels' structured method form
+  (`ReactiveKernels.Procedures.Procedure`) with the map from the method's
+  names to the names in it: one step for each instruction, the method's
+  kernels as callees, indexed storage as slice steps, and every black box
+  without a kernel binding as an open call. ReactiveKernels cuts such a
+  method at its open calls, runs it for many chains and prints it for each
+  target.
+- `resolved_kernel` is built from that form: it is
+  `ReactiveKernels.KernelSpec` of the procedure after
+  `Procedures.update_in_place`. `cpp_source`, `cpp_header`, the NUTS kernels
+  and the C++ and wasm sources follow. Arguments, ports, record fields and
+  results are unchanged. The package no longer prints a kernel text and
+  evaluates it, and ReactiveKernels decides which arrays are written in
+  place.
+- A kernel is prepared as a callee of the form once, at its first use, and
+  keeps it (`PureKernel` has a field for it). Until ReactiveKernels takes a
+  kernel that is prepared already, that is one preparation and one inference
+  more for each kernel object than before, and a kernel holds two prepared
+  kernels while it lives.
+- The precompile workload builds one small closed method as a kernel. The
+  call is in the workload that was there before this version, so it runs
+  where that one runs: in an installed package, and in a checkout whose
+  environment does not set `precompile_workload` to `false`. It added about
+  6 s of CPU time to a build of 108 s (strato2, one CPU, a load of 9 to 12,
+  ReactiveKernels 0.2.261, one measurement each). With it in the image, the
+  first `resolved_kernel` of NUTS in a fresh process took 6.4 s; the time
+  without it was not measured.
+- **`resolved_procedure` is not an allocation-free route.** One warm
+  transition at 10 dimensions, measured with ReactiveKernels 0.2.261 and not
+  at this version's pin of 0.2.267: through
+  `ReactiveKernels.prepare_nonallocating` of the procedure, HMC with 16 steps
+  allocates nothing, and NUTS at depth 6 allocates 1,394 times (740,112
+  bytes). That is more than the kernel of `resolved_kernel` allocates for the
+  same NUTS, prepared by `prepare` or by `prepare_nonallocating` with example
+  values: 252 allocations (37,488 bytes); HMC has 114 (16,416 bytes) there.
+  The zero-byte claims of this package are those of `prepare_julia`, which
+  this change does not touch.
+- Several results that a method keeps under one name and reads only through
+  their fields, such as a target's value and gradient, are separate values in
+  the kernel. A tuple is built only where the method reads the joint as one
+  value, or reads a field into an array that it then updates by slices.
+- `resolved_kernel` lowers a `MappedKernel`, which it refused: the kernel
+  runs it as a loop over the slices on every target. A mapped kernel that
+  keeps several results as one tuple is lowered for native Julia only.
+- The emitted C++ names its locals as the method does, where they were
+  `value_<k>`. Record fields are unchanged.
+- **Breaking:** `resolved_kernel` refuses an input named `callee_<k>`; rename
+  it. Inputs named `value_<k>`, `temporary_<k>` and `child_<k>` are accepted
+  now. An input whose name is no plain identifier has the port name that
+  `resolved_procedure` returns for it under `names`; by position nothing
+  changes.
+- **Breaking:** a name has one type in the kernel. `total = 0` followed by a
+  `Float64` value for `total` is refused ("a name has one type"): write
+  `0.0`, or give `total` an example value.
+- **Breaking:** a store writes a value of the type of the array's entries.
+  Real numbers that go into floating-point entries of another type are
+  converted first, a number stored in a vector and a row, a column or any
+  other slice (`bank[i, :] = row` with `Float64` entries and a `Float32`
+  row), where the example values of the array and of what is stored are
+  given, as a compiled transition gives them. Still refused, where 0.1.91
+  let Julia convert at run time: a store of another type into integer or
+  Boolean entries (`counts[i] = 2.0` with `Int` entries), and any store of
+  another type in a hand-built program that gives no example value for one
+  of the two names ("in an entry of", "in a slice of"). Convert the value in
+  a kernel, or give both example values.
+- **Breaking:** the result of a kernel needs one concrete type for the types
+  of its arguments ("is not one concrete type"). Make the kernel type-stable.
+- **Breaking:** more than eight results of a kernel under one name that is
+  read as one value are refused. Read them through their fields, or give
+  each its own name.
+
 ## 0.1.92
 
 - Every project and the README install recipe pin ReactiveKernels 0.2.261 in

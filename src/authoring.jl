@@ -81,8 +81,11 @@ Base.@nospecializeinfer function _source_recipe(s, derived, @nospecialize(dest),
     if kernel isa PureKernel && isnothing(getfield(kernel,:types)) &&
             (!isnothing(s.layouts) || all(n -> haskey(s.types,n),_julia_names(deps)))
         have = getfield(kernel,:have)
+        # The same kernel with the types of its ports. It keeps the callee
+        # slot, so two such copies of one kernel are still the same kernel
+        # (`===`), which is how two lanes are found to compute one equation.
         kernel = PureKernel(getfield(kernel,:spec), getfield(kernel,:prepared), have, getfield(kernel,:want),
-            _source_ports(s, have, deps))
+            _source_ports(s, have, deps), getfield(kernel,:callee))
     end
     if kernel isa _IndexedStorage && !isnothing(s.layouts)
         _layout_rule!(s,outputs,deps) do args

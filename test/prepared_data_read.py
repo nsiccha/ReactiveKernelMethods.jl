@@ -18,8 +18,10 @@ runners unpack that data (`**prepared`) for the first time inside a loop:
 Each runs twice from the same start: called as the jitted function, and
 compiled ahead of time. Each of the four cases loads the bundle and prepares
 the data anew, so that none depends on another. Both ways must return the
-same values, and the densities they return must be the model's at the
-positions they return, computed here in NumPy from the data.
+same values (floating-point values to about 1e-12, since they are two
+compilations; integers, Booleans and keys exactly), and the densities they
+return must be the model's at the positions they return, computed here in
+NumPy from the data.
 
 Every case runs even after another failed, and the script exits with 1 if any
 failed.
@@ -61,7 +63,14 @@ def plain(x):
 
 
 def assert_same(a, b):
-    jax.tree.map(np.testing.assert_array_equal, a, b)
+    """Two compilations of one program: floating-point leaves agree to about
+    1e-12, integers, Booleans and keys exactly."""
+    def same(x, y):
+        if np.issubdtype(x.dtype, np.inexact):
+            np.testing.assert_allclose(x, y, rtol=1e-12, atol=1e-12)
+        else:
+            np.testing.assert_array_equal(x, y)
+    jax.tree.map(same, a, b)
 
 
 def prepared_data(bundle):
