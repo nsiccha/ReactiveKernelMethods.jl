@@ -139,8 +139,8 @@ end
     span() = (; first=z.momentum, last=z.momentum, rho=z.momentum)
     reversed(a) = (; first=a.last, last=a.first, a.rho)
 
-    # A run with the velocities at its ends, which a join needs. A run that
-    # waits is kept without them.
+    # The run that grows carries the velocities at its ends. A run that waits
+    # is kept without them, and a join computes those it reads.
     moving(a) = (; a.first, a.last, a.rho, v_first=velocity_of(a.first), v_last=velocity_of(a.last))
     kept(a) = (; a.first, a.last, a.rho)
     velocity_of(p) = kinetic_velocity(z.inverse_mass, p)
@@ -158,15 +158,17 @@ end
 
     # Two neighbouring runs of 2^height states each as one, and whether it
     # turns: as a whole, or either run together with the nearest state of the
-    # other. For two single states those three are one and the same run.
+    # other. For two single states those three are one and the same run. The
+    # first run comes as it was kept, the second with its velocities.
     join(a, b, height) = begin
         rho = a.rho .+ b.rho
-        uturn = turns(a.v_first, b.v_last, rho)
+        v_first = velocity_of(a.first)
+        uturn = turns(v_first, b.v_last, rho)
         if height > 0
-            uturn = uturn | turns(a.v_first, b.v_first, a.rho .+ b.first) |
-                turns(a.v_last, b.v_last, a.last .+ b.rho)
+            uturn = uturn | turns(v_first, b.v_first, a.rho .+ b.first) |
+                turns(velocity_of(a.last), b.v_last, a.last .+ b.rho)
         end
-        joined = (; a.first, b.last, rho, a.v_first, b.v_last)
+        joined = (; a.first, b.last, rho, v_first, b.v_last)
         return joined, uturn
     end
 
@@ -214,7 +216,7 @@ end
         height = 0
         while isodd(leaf >> height) & !turning
             waiting = pending[height + 1]
-            tree, turning = join(moving(waiting), tree, height)
+            tree, turning = join(waiting, tree, height)
             height += 1
         end
         pending[height + 1] = kept(tree)
@@ -253,16 +255,14 @@ end
         if !diverged & !turning
             accept_half!()
             num_joined += 1
-            # The last state of a half completes every subtree that waits, so
-            # `tree` is the whole half. It ends at z.
-            half = (; tree.first, last=z.momentum, tree.rho, tree.v_first, v_last=z.velocity)
+            half = pending[num_doublings + 1]
             if forward
-                joined, turning = join(moving(path), half, num_doublings)
+                joined, turning = join(path, moving(half), num_doublings)
                 path = kept(joined)
                 copy!(right, z)
             else
                 # Seen from its left end, the trajectory runs the other way.
-                joined, turning = join(moving(reversed(path)), half, num_doublings)
+                joined, turning = join(reversed(path), moving(half), num_doublings)
                 path = reversed(joined)
                 copy!(left, z)
             end

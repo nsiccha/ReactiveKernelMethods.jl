@@ -13,13 +13,14 @@ this file. An entry that breaks something a dependant relies on says
 
 - NUTS by DynamicHMC's and by Stan's rule (`rule=:dynamichmc`, the default,
   and `rule=:stan`) tests a join of two single states once, as up to 0.1.89,
-  and joins a finished half to the trajectory as its last state left it,
-  without reading it back. The draws, the counts and every reported value are
-  those of 0.1.91. In compiled Julia on a target that costs almost nothing,
-  one transition at 50 dimensions took 1.10 times as long as in 0.1.89 and
-  now takes as long, and four adaptive transitions at 20 dimensions with a
-  low-rank metric take 0.94 times as long (the versions timed in turn in one
-  process). BlackJAX's rule is unchanged.
+  and computes the velocity at the inner end of a waiting run only where a
+  test reads it. The draws, the counts and every reported value are those of
+  0.1.91. In compiled Julia on a target that costs almost nothing, one
+  transition at 50 dimensions took 1.11 times as long as in 0.1.89 and now
+  takes 1.01 times as long. Four adaptive transitions at 20 dimensions with a
+  low-rank metric took 1.02 times as long and now take 0.93 times as long.
+  Both are from one process on a loaded machine, the versions timed in turn.
+  BlackJAX's rule is unchanged.
 
 ## 0.1.91
 
