@@ -242,6 +242,8 @@ value of an entry that it is made from the type of the example. That is right
 for a size that follows from the sizes of the entries, and for a type that
 follows from their types. A length that follows from their values, as that of
 a filtered array does, the build cannot tell apart, and no condition covers it.
+One such case it can tell: a size that no array of an entry gives, of a value
+made from a number of an entry, as `zeros(n)`. The build refuses a branch on it.
 """
 function _entry_conditions(s, bodies)
     out = _EntryCondition[]
@@ -343,7 +345,19 @@ function _entry_conditions(s, bodies)
         for side in sides
             side isa _BuiltSize || continue
             root = renamed(side.root)
-            for a in made_from!(_EntryPath[], root, Set{Symbol}(), false)
+            arrays = made_from!(_EntryPath[], root, Set{Symbol}(), false)
+            if isempty(arrays)
+                # No array of an entry gives this size. Made from a number of
+                # an entry, as `zeros(n)` is, it follows from that number's
+                # value, which no test at entry can hold on every target: a
+                # trace knows the sizes of its inputs and not their values.
+                numbers = made_from!(_EntryPath[], root, Set{Symbol}(), true)
+                isempty(numbers) || throw(ArgumentError(
+                    "a size of `$(_local_name(root))` decided a branch when the method was built, and no array that the " *
+                    "method is given has that size: it follows from the value of $(join(map(_entry_text, numbers), ", ")), " *
+                    "which the method knows only when it runs. Test that value in place of the size, or give it in `constants`"))
+            end
+            for a in arrays
                 keep!(_EntryShape(a, size(_entry_value(a, example)), root))
             end
         end

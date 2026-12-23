@@ -181,6 +181,30 @@ const QUORUM_CASES = [
         [10.0, 0.1, 25.0, 4.0, 10.0, 1.0]
 end
 
+# A method that was built for a size or a type refuses, at the start of a
+# round, a chain whose entries decide that branch the other way. `run!` tests
+# this for one state (update_syntax.jl), and a quorum for each of its chains.
+@testset "quorum: a round tests what the build of its method decided" begin
+    graph = SCRIPTED.method.graph
+    conditions = [ReactiveKernelMethods._EntryShape(ReactiveKernelMethods._EntryPath(:script, (), ()), (10,), :summary)]
+    sized = QuorumMethod(MethodSpec(MethodGraph(graph.quantities; graph.implicit, graph.seconds, graph.layouts, conditions),
+            SCRIPTED.method.body), SCRIPTED.admission;
+        summary=:summary, verdict=:verdict, phases=CENTERING_PHASES, statuses=CENTERING_STATUSES)
+    chain(script) = MethodState(sized.method.graph; clock=0, script, verdict=[0.0, NaN, NaN, NaN])
+    script = Float64[2, 0, 0.5, 0.0, 0.0, 0.1, 1.0, NaN, NaN, 0]
+    states = [chain(script), chain(copy(script))]
+    @test run!(states, sized; min_completed=2) === states
+    @test status.(states) == ["admitted", "admitted"]
+    # One chain holds a script of eleven entries.
+    longer = quorum_state([chain(script), chain(vcat(script, 0.0))], sized; min_completed=2)
+    @test_throws DimensionMismatch advance!(longer, 1)
+    @test_throws "this method was built for size(script) == (10,): a size of summary, which the method computes, decided a branch" advance!(
+        longer, 1)
+    # No round ran.
+    @test longer.rounds == 0
+    @test read!.(longer.states, :clock) == [0, 0]
+end
+
 @testset "quorum: a score is judged again at every pass" begin
     admit(summary, verdict; settle=false, kwargs...) = ReactiveKernelMethods._admit(summary, verdict, settle,
         ReactiveKernelMethods._quorum_thresholds(values((; CHAIN_VERDICT_DEFAULTS..., kwargs...))...))

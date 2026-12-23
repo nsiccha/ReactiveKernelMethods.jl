@@ -1267,6 +1267,16 @@ function _entry_python(c::_EntryType, read)
     isnothing(test) ? _entry_python_kind(x, c.example) : c.holds ? test : "not ($test)"
 end
 _entry_python(c::_EntryKind, read) = _entry_python_kind(_entry_python(c.value, read), c.type)
+# The test of one condition at the head of a traced function. `read` gives
+# the Python expression of an entry.
+function _entry_python_check(io, indent, condition, read)
+    println(io, indent, "try:")
+    println(io, indent, "    _entry_holds = ", _entry_python(condition, read))
+    println(io, indent, "except (TypeError, KeyError, IndexError):")
+    println(io, indent, "    _entry_holds = False")
+    println(io, indent, "if not _entry_holds:")
+    println(io, indent, "    raise ValueError(", _jax_name(_entry_message(condition)), ")")
+end
 
 # The module body of a resolved program, before `bind` wraps it; a resolved
 # quorum module composes two of them.
@@ -1295,12 +1305,7 @@ function _resolved_jax_body(program::ResolvedMethod; float_type=Float64, output_
     # given decides it the same way. A record that is not there, or an array
     # without the axis, does not.
     for condition in program.graph.conditions
-        println(code, "    try:")
-        println(code, "        _entry_holds = ", _entry_python(condition, name -> (_entry_index(program, name); _jax_read(env, name))))
-        println(code, "    except (TypeError, KeyError, IndexError):")
-        println(code, "        _entry_holds = False")
-        println(code, "    if not _entry_holds:")
-        println(code, "        raise ValueError(", _jax_name(_entry_message(condition)), ")")
+        _entry_python_check(code, "    ", condition, name -> (_entry_index(program, name); _jax_read(env, name)))
     end
     _resolved_jax!(e, code,"    ", env, program.body)
     println(code,"    return ", _jax_return(env, program.outputs,"    "))
