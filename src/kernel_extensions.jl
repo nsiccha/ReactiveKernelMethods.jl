@@ -645,6 +645,11 @@ Base.@nospecializeinfer function _check_update(s, @nospecialize(f::_MemberMethod
     # A member that was handed on is not among the caller's: then it is what its record holds. A state
     # that the caller holds and that has nothing of its own (no field, no state in it, every input given)
     # has nothing to write but what its holder lends it, below: its record names only what it was given.
+    # Where its update is called in an update, at a point or in a replaced routine, the check of that text
+    # refuses such a write before this one is reached. A call among the equations of the text that holds
+    # the state has no text around it, and there this check is the only one (`rule_resets_at_setup`,
+    # test/extensions.jl). A state cannot be bound past the builders from outside: `bindings` takes no
+    # state (`_sampler_binding`).
     isnothing(mine) ? _kernel_write!(own, f.scope.groups) : _check_shared(s, reader, mine, writes, own)
     # The text that calls the update is an extension's own: what is that extension's is the state's to write.
     holder = s.reader

@@ -2222,6 +2222,20 @@ end
         clear!(inner)
     end
 end
+# The same state with the call of its update among the rule's equations. No update of the rule stands
+# around that call, so the check of the held state's update is the only one that meets the write.
+@kernel rule_resets_at_setup(log_step; target) = begin
+    inner = resets(target)
+    clear!(inner)
+    step = exp(log_step)
+    average = exp(log_step)
+    restart!(step_size) = begin
+        log_step = log(step_size)
+    end
+    fit!(acceptance) = begin
+        log_step += zero(acceptance)
+    end
+end
 
 @kernel rule_without_fit(log_step; target) = begin
     step = exp(log_step)
@@ -2440,6 +2454,11 @@ end
     # update has no slot of the state's to compare with, and the write of the target is refused all the same.
     @test occursin(r"writes `target_acceptance` in its update `\w+!`, which is not its own",
         refusal(() -> warmuphmc_method(; value_and_gradient=unit, prototype=peeking, step_size_rule=rule_resets_target)))
+    # With the call among the rule's equations the chain's check of the rule's update is not there, and the
+    # check of the held state's update refuses by itself: the refusal names that state and not the rule.
+    @test occursin("the state `resets`, which `rule_resets_at_setup` holds, writes `target_acceptance` in its update " *
+        "`clear!`, which is not its own",
+        refusal(() -> warmuphmc_method(; value_and_gradient=unit, prototype=peeking, step_size_rule=rule_resets_at_setup)))
     # A prototype is the one of the rule that the method gets, also for the standard rule.
     @test occursin("the prototype has no `da_mu`, which the step-size rule `dual_averaging` carries",
         refusal(() -> warmuphmc_method(; value_and_gradient=unit, prototype=kept_prototype)))
