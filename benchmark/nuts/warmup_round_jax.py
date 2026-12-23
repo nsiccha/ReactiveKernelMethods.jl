@@ -6,7 +6,7 @@ the chains' states from ``DIR/warmup_spec.json`` and times lowering, compiling a
 ``--arm blackjax`` does the same for ``blackjax.window_adaptation(blackjax.nuts, ...).run``
 over ``--transitions`` transitions of every chain: its adaptive warm-up as one compiled
 call. The two arms do different amounts of work in a call; only the times to trace and to
-compile are comparable.
+compile are comparable. Each arm is called twice on the same input.
 """
 import sys
 
@@ -33,6 +33,7 @@ def logdensity(q):
 
 def rkm(args, positions):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "python"))
+    from rkm_state import quorum_thresholds
     from rkm_warmuphmc import warmuphmc_state
 
     spec = importlib.util.spec_from_file_location("warmup_module", args.modules / "warmup.py")
@@ -49,7 +50,8 @@ def rkm(args, positions):
     if "logdensity" in method.QUANTITIES and "gradient" in method.QUANTITIES:
         for name, value in (("logdensity", jax.vmap(logdensity)(positions)), ("gradient", -positions)):
             batch = jax.vmap(method.WRITERS[method.QUANTITIES.index(name)])(batch, value)
-    carry = jax.jit(method.begin_quorum, static_argnums=1)(batch, args.chains - 1, jnp.asarray([10.0, 0.1, 25.0]))
+    # The judge's thresholds are the package's defaults, however many the emitted judge reads.
+    carry = jax.jit(method.begin_quorum, static_argnums=1)(batch, args.chains - 1, quorum_thresholds())
     carry = jax.block_until_ready(carry)
     index = method.QUANTITIES.index("evaluations") if "evaluations" in method.QUANTITIES else None
     work = lambda c: int(np.asarray(c.states[0][index]).sum()) if index is not None else None
@@ -94,16 +96,13 @@ def main():
     cpu = process_time()
     out = jax.block_until_ready(compiled(*inputs))
     first_at, first_cpu = perf_counter(), process_time() - cpu
-    second = None
-    if args.arm == "rkm":
-        cpu = process_time()
-        out2 = jax.block_until_ready(compiled(out))
-        second = dict(seconds=perf_counter() - first_at, process_cpu_seconds=process_time() - cpu,
-                      evaluations_after=work(out2))
-    else:
-        cpu = process_time()
-        jax.block_until_ready(compiled(*inputs))
-        second = dict(seconds=perf_counter() - first_at, process_cpu_seconds=process_time() - cpu)
+    # The second call repeats the first on the same input, so the two differ by what only a first
+    # call pays. (A round on its own result does nothing: that result waits for its judgment.)
+    cpu = process_time()
+    out2 = jax.block_until_ready(compiled(*inputs))
+    second = dict(seconds=perf_counter() - first_at, process_cpu_seconds=process_time() - cpu)
+    if work:
+        second["evaluations_after"] = work(out2)
     device = positions.device
     receipt = dict(arm=args.arm, settings={k: str(v) for k, v in vars(args).items()},
                    import_seconds=prepared - STARTED, module_and_state_seconds=ready - prepared,
