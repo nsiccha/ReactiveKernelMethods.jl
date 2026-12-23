@@ -87,7 +87,7 @@ state = fixed_dense_state(method, prototype; key=17, sampling_key=random_fold(17
 
 The dense warm-up's factor costs more as an equation than as the default mode's function, in two places:
 
-- Under `jax.vmap` a batch computes both sides of a condition, so it factors every chain's metric at every evaluation. The default mode's Python function tests the batch once and factors only when a metric changed. With four chains on a CPU and a Gaussian target, an evaluation of the batch took 1.3 times the default mode's at dimension 20 and 2.6 times at dimension 100. One chain alone took no longer than in the default mode.
+- Under `jax.vmap` a batch computes both sides of a condition, so it factors every chain's metric at every evaluation. A chain needs a new factor seven times in a fit with 1,000 warm-up transitions: at its first evaluation, after each of its five slow windows and after the freeze. The default mode's Python function tests the batch once and factors only when a metric changed. With four chains on a CPU and a Gaussian target, an evaluation of the batch took 1.3 times the default mode's at dimension 20 and 2.6 times at dimension 100. One chain alone took no longer than in the default mode.
 - In compiled Julia an unchanged factor is copied twice per evaluation. At dimension 3 an evaluation took the default mode's time, and at dimension 100 1.24 times it.
 
 The round of `fixed_dense_method` has no C++ source in this mode yet. `warmuphmc_method` has none of the three limits: its metric is a diagonal, its round took 1.02 to 1.05 times the default mode's in compiled Julia, and it has a C++ source.

@@ -34,12 +34,14 @@ this file. An entry that breaks something a dependant relies on says
   state needs JAX's 64-bit mode.
 - Limits of `:stream` in `fixed_dense_method`, stated with their measurements
   in `docs/src/samplers/warmup.md`: under `jax.vmap` a batch factors every
-  chain's metric at every evaluation (with four chains on a CPU, 1.3 times the
-  time of `:native` at dimension 20 and 2.6 times at 100; one chain alone
-  takes no longer); compiled Julia copies an unchanged factor twice per
-  evaluation (1.24 times the time of `:native` at dimension 100, the same time
-  at 3); and the round is not emitted as C++ source, which has no translation
-  of an identity matrix yet. `warmuphmc_method` has none of the three.
+  chain's metric at every evaluation, where a chain needs a new factor seven
+  times in a fit with 1,000 warm-up transitions (with four chains on a CPU,
+  1.3 times the time of `:native` at dimension 20 and 2.6 times at 100; one
+  chain alone takes no longer); compiled Julia copies an unchanged factor
+  twice per evaluation (1.24 times the time of `:native` at dimension 100, the
+  same time at 3); and the round is not emitted as C++ source, which has no
+  translation of an identity matrix yet. `warmuphmc_method` has none of the
+  three.
 - `hamiltonian_monte_carlo` and `metropolis_hastings` take a stream,
   `rng = random_stream(key)`, with a `Float32` position. A vector of draws as
   long as a `Float32` vector is `Float32`: `randn(rng, length(x))` gives the
