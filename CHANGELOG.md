@@ -210,14 +210,24 @@ over a generator".
 - **Breaking: results by position.** `a, b = f(x)` for a kernel with three
   results is refused ("f returns the record (; a, b, c); give it a name of
   its own"). Name every result, or read by name with `(; a, b) = f(x)`.
-- **Breaking: `nothing` in an update.** An update gives no name `nothing`.
-  `x = nothing`, a literal `nothing` given to a method and `nothing` as a
-  field of a named tuple are refused where the method is built ("`x` takes
-  nothing in an update, as a name, as an argument of a call or as a field of
-  a named tuple, and nothing is fixed when the method is built: that is not
-  taken yet"). None of the three built in 0.1.93. A part that is `nothing` is
-  refused where it is read as a value, and an argument whose default is
-  `nothing` and that the caller leaves out is `nothing` in the method.
+- **Fixed, and a text can meet the refusal: `nothing` in an update.** 0.1.93
+  took `nothing` in an update for the name of a quantity: `x = nothing`, a
+  literal `nothing` given to a method and `nothing` as a field of a named
+  tuple were built as a copy from a quantity called `nothing`. Where `x` had
+  its layout from elsewhere (a field of the state, or another assignment of
+  `x`), the method was built, and `x` took an example value of that layout,
+  never `nothing`. Elsewhere the build failed ("cannot infer sampler layout
+  for nothing"). An update gives no name `nothing` now. The three are refused
+  where the method is built: "`x` takes nothing in an update, as a name, as
+  an argument of a call or as a field of a named tuple, and nothing is fixed
+  when the method is built: that is not taken yet". The words go on to say
+  where a name does hold `nothing`: where an equation of the state gives it,
+  or as a parameter with the default `nothing` that the call leaves out.
+- **Breaking: a part that is `nothing` is refused where it is read as a
+  value.** A name that an equation of the state gives `nothing` decides
+  `isnothing(x)` when the method is built, and no quantity stands for it. An
+  argument whose default is `nothing` and that the caller leaves out is
+  `nothing` in the method in the same way.
 - **Fixed, and a text can meet the refusal: an update that assigns a name of
   `constants`.** `constants=(; fast=true)` decides `if fast` when the method
   is built. A text that also assigned `fast` was built with the arm that
