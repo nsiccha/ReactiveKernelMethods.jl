@@ -207,140 +207,133 @@
                     returned = true
                     more = false
                 end
-                if more
+                while true
+                    more || break
+                    index = index + 1
+                    more = index < n_steps
+                    returned_2 = false
+                    half_step = step_size / 2
+                    (q0, p0) = (_julia_store!(q0_buffer, position), _julia_store!(p0_buffer, momentum))
+                    converged = false
+                    count_2 = max(max_iterations + 1, 0)
+                    index_2 = 0
                     while true
-                        more || break
-                        index = index + 1
-                        more = index < n_steps
-                        returned_2 = false
-                        half_step = step_size / 2
-                        (q0, p0) = (_julia_store!(q0_buffer, position), _julia_store!(p0_buffer, momentum))
-                        converged = false
-                        count_2 = max(max_iterations + 1, 0)
-                        index_2 = 0
-                        while true
-                            more_2 = index_2 < count_2
-                            if more_2
-                                index_2 = index_2 + 1
-                                velocity = LinearAlgebra.mul!(velocity_buffer, precision, momentum)
-                                metric_jacobian = _julia_store!(metric_jacobian_buffer, joint13[2])
-                                dH_dq = _julia_store!(dH_dq_buffer, ws.kernels.compute_dH_dq(gradient, precision, velocity, metric_jacobian))
-                                p = (p_buffer .= p0 .- half_step .* dH_dq)
-                                residual = _julia_store!(nothing, ws.kernels.compute_residual(p, momentum))
-                                condition1 = isnan(residual)
-                                if condition1
+                        more_2 = index_2 < count_2
+                        if more_2
+                            index_2 = index_2 + 1
+                            velocity = LinearAlgebra.mul!(velocity_buffer, precision, momentum)
+                            metric_jacobian = _julia_store!(metric_jacobian_buffer, joint13[2])
+                            dH_dq = _julia_store!(dH_dq_buffer, ws.kernels.compute_dH_dq(gradient, precision, velocity, metric_jacobian))
+                            p = (p_buffer .= p0 .- half_step .* dH_dq)
+                            residual = _julia_store!(nothing, ws.kernels.compute_residual(p, momentum))
+                            condition1 = isnan(residual)
+                            if condition1
+                                result = false
+                                returned_2 = true
+                                more_2 = false
+                            else
+                                converged = residual <= tolerance
+                                if converged
+                                    more_2 = false
+                                end
+                            end
+                        end
+                        more_2 || break
+                        momentum = _julia_store!(momentum_buffer, p)
+                    end
+                    if returned_2
+                    else
+                        if converged
+                            v0 = _julia_store!(v0_buffer, velocity)
+                            converged = false
+                            count_2_2 = max(max_iterations + 1, 0)
+                            index_2_2 = 0
+                            more_2_2 = index_2_2 < count_2_2
+                            if more_2_2
+                                index_2_2 = index_2_2 + 1
+                                q = (q_buffer .= position .+ half_step .* (velocity .+ velocity))
+                                residual = _julia_store!(nothing, ws.kernels.compute_residual_2(q, position))
+                                condition2 = isnan(residual)
+                                if condition2
                                     result = false
                                     returned_2 = true
-                                    more_2 = false
+                                    more_2_2 = false
                                 else
                                     converged = residual <= tolerance
                                     if converged
-                                        more_2 = false
+                                        more_2_2 = false
                                     end
                                 end
                             end
-                            more_2 || break
-                            momentum = _julia_store!(momentum_buffer, p)
-                        end
-                        if returned_2
-                        else
-                            if converged
-                                v0 = _julia_store!(v0_buffer, velocity)
-                                converged = false
-                                count_2_2 = max(max_iterations + 1, 0)
-                                index_2_2 = 0
-                                more_2_2 = index_2_2 < count_2_2
-                                if more_2_2
-                                    index_2_2 = index_2_2 + 1
-                                    q = (q_buffer .= position .+ half_step .* (velocity .+ velocity))
-                                    residual = _julia_store!(nothing, ws.kernels.compute_residual_2(q, position))
-                                    condition2 = isnan(residual)
-                                    if condition2
-                                        result = false
-                                        returned_2 = true
-                                        more_2_2 = false
-                                    else
-                                        converged = residual <= tolerance
-                                        if converged
+                            if more_2_2
+                                position = _julia_store!(position_buffer, q)
+                                while true
+                                    more_2_2 = index_2_2 < count_2_2
+                                    if more_2_2
+                                        index_2_2 = index_2_2 + 1
+                                        joint13 = _julia_store!(joint13_buffer, ws.kernels.metric_and_jacobian(position, control))
+                                        metric = _julia_store!(metric_buffer, joint13[1])
+                                        joint16 = _julia_store!(joint16_buffer, ws.kernels.compute_joint16(metric))
+                                        precision = _julia_store!(precision_buffer, joint16[2])
+                                        velocity = LinearAlgebra.mul!(velocity_buffer, precision, momentum)
+                                        q = (q_buffer .= q0 .+ half_step .* (v0 .+ velocity))
+                                        residual = _julia_store!(nothing, ws.kernels.compute_residual_2(q, position))
+                                        condition2 = isnan(residual)
+                                        if condition2
+                                            result = false
+                                            returned_2 = true
                                             more_2_2 = false
-                                        end
-                                    end
-                                end
-                                if more_2_2
-                                    position = _julia_store!(position_buffer, q)
-                                    while true
-                                        more_2_2 = index_2_2 < count_2_2
-                                        if more_2_2
-                                            index_2_2 = index_2_2 + 1
-                                            joint13 = _julia_store!(joint13_buffer, ws.kernels.metric_and_jacobian(position, control))
-                                            metric = _julia_store!(metric_buffer, joint13[1])
-                                            joint16 = _julia_store!(joint16_buffer, ws.kernels.compute_joint16(metric))
-                                            precision = _julia_store!(precision_buffer, joint16[2])
-                                            velocity = LinearAlgebra.mul!(velocity_buffer, precision, momentum)
-                                            q = (q_buffer .= q0 .+ half_step .* (v0 .+ velocity))
-                                            residual = _julia_store!(nothing, ws.kernels.compute_residual_2(q, position))
-                                            condition2 = isnan(residual)
-                                            if condition2
-                                                result = false
-                                                returned_2 = true
+                                        else
+                                            converged = residual <= tolerance
+                                            if converged
                                                 more_2_2 = false
-                                            else
-                                                converged = residual <= tolerance
-                                                if converged
-                                                    more_2_2 = false
-                                                end
                                             end
                                         end
-                                        more_2_2 || break
-                                        position = _julia_store!(position_buffer, q)
                                     end
-                                    if returned_2
-                                    else
-                                        if converged
-                                            joint12 = _julia_store!(joint12_buffer, ws.kernels.value_and_gradient(position, control))
-                                            gradient = _julia_store!(gradient_buffer, joint12[2])
-                                            metric_jacobian = _julia_store!(metric_jacobian_buffer, joint13[2])
-                                            dH_dq = _julia_store!(dH_dq_buffer, ws.kernels.compute_dH_dq(gradient, precision, velocity, metric_jacobian))
-                                            momentum = (momentum_buffer .= momentum .- half_step .* dH_dq)
-                                            logdensity = joint12[1]
-                                            result = _julia_store!(nothing, ws.kernels.compute_result(logdensity, momentum))
-                                        else
-                                            result = false
-                                        end
-                                    end
+                                    more_2_2 || break
+                                    position = _julia_store!(position_buffer, q)
+                                end
+                                if returned_2
                                 else
-                                    if returned_2
+                                    if converged
+                                        joint12 = _julia_store!(joint12_buffer, ws.kernels.value_and_gradient(position, control))
+                                        gradient = _julia_store!(gradient_buffer, joint12[2])
+                                        metric_jacobian = _julia_store!(metric_jacobian_buffer, joint13[2])
+                                        dH_dq = _julia_store!(dH_dq_buffer, ws.kernels.compute_dH_dq(gradient, precision, velocity, metric_jacobian))
+                                        momentum = (momentum_buffer .= momentum .- half_step .* dH_dq)
+                                        logdensity = joint12[1]
+                                        result = _julia_store!(nothing, ws.kernels.compute_result(logdensity, momentum))
                                     else
-                                        if converged
-                                            metric_jacobian = _julia_store!(metric_jacobian_buffer, joint13[2])
-                                            dH_dq = _julia_store!(dH_dq_buffer, ws.kernels.compute_dH_dq(gradient, precision, velocity, metric_jacobian))
-                                            momentum = (momentum_buffer .= momentum .- half_step .* dH_dq)
-                                            result = _julia_store!(nothing, ws.kernels.compute_result(logdensity, momentum))
-                                        else
-                                            result = false
-                                        end
+                                        result = false
                                     end
                                 end
                             else
-                                result = false
+                                if returned_2
+                                else
+                                    if converged
+                                        metric_jacobian = _julia_store!(metric_jacobian_buffer, joint13[2])
+                                        dH_dq = _julia_store!(dH_dq_buffer, ws.kernels.compute_dH_dq(gradient, precision, velocity, metric_jacobian))
+                                        momentum = (momentum_buffer .= momentum .- half_step .* dH_dq)
+                                        result = _julia_store!(nothing, ws.kernels.compute_result(logdensity, momentum))
+                                    else
+                                        result = false
+                                    end
+                                end
                             end
-                        end
-                        if result
                         else
-                            result_2 = false
-                            returned = true
-                            more = false
+                            result = false
                         end
                     end
-                    if returned
+                    if result
                     else
-                        result_2 = true
+                        result_2 = false
+                        returned = true
+                        more = false
                     end
+                end
+                if returned
                 else
-                    if returned
-                    else
-                        result_2 = true
-                    end
+                    result_2 = true
                 end
                 forward_converged = result_2
                 if result_2
@@ -490,13 +483,6 @@
                         log_acceptance = ifelse(isfinite(energy_change), min(zero(energy_change), energy_change), oftype(energy_change, -Inf))
                         accepted = log(uniform) < log_acceptance
                     end
-                    if accepted
-                        (position, momentum, logdensity, gradient) = (_julia_store!(position_buffer, proposal_position), _julia_store!(momentum_buffer, proposal_momentum), proposal_logdensity, _julia_store!(gradient_buffer, proposal_gradient))
-                    else
-                        (position, momentum, logdensity, gradient) = (_julia_store!(position_buffer, z0_position), _julia_store!(momentum_buffer, z0_momentum), z0_logdensity, _julia_store!(gradient_buffer, z0_gradient))
-                    end
-                else
-                    (position, momentum, logdensity, gradient) = (_julia_store!(position_buffer, z0_position), _julia_store!(momentum_buffer, z0_momentum), z0_logdensity, _julia_store!(gradient_buffer, z0_gradient))
                 end
             else
                 result_2 = true
@@ -644,14 +630,14 @@
                     log_acceptance = ifelse(isfinite(energy_change), min(zero(energy_change), energy_change), oftype(energy_change, -Inf))
                     accepted = log(uniform) < log_acceptance
                 end
-                if accepted
-                    (position, momentum, logdensity, gradient) = (_julia_store!(position_buffer, proposal_position), _julia_store!(momentum_buffer, proposal_momentum), proposal_logdensity, _julia_store!(gradient_buffer, proposal_gradient))
-                else
-                    (position, momentum, logdensity, gradient) = (_julia_store!(position_buffer, z0_position), _julia_store!(momentum_buffer, z0_momentum), z0_logdensity, _julia_store!(gradient_buffer, z0_gradient))
-                end
             end
         else
             forward_converged = holds
+        end
+        if accepted
+            (position, momentum, logdensity, gradient) = (_julia_store!(position_buffer, proposal_position), _julia_store!(momentum_buffer, proposal_momentum), proposal_logdensity, _julia_store!(gradient_buffer, proposal_gradient))
+        else
+            (position, momentum, logdensity, gradient) = (_julia_store!(position_buffer, z0_position), _julia_store!(momentum_buffer, z0_momentum), z0_logdensity, _julia_store!(gradient_buffer, z0_gradient))
         end
         return _julia_outputs!(ws.outputs, out, (position, logdensity, gradient, momentum, accepted, log_acceptance, forward_converged, reverse_converged, reverse_error, reversible))
     end)

@@ -135,6 +135,7 @@ const EMITTER_FALLBACKS = Dict{String,Any}(
 
 const MEASURED = Pair{String,Any}[]
 const PASSED_ON = Pair{String,Any}[]
+const REPEATED = Pair{String,Any}[]
 
 function claim(label, bytes)
     push!(MEASURED, label => bytes)
@@ -280,6 +281,79 @@ function program_claims(name, case, d)
     claim(label, program_bytes(workspace, destinations, case.oracle, arguments))
 end
 
+# --- A chain's round through the checker ----------------------------------------------
+
+# `check_program` follows a round of a chain to its end (0.1.94), so a round
+# is held to it here: the plain check passes. The strict check reports each
+# computation of a quantity that some path reaches with the quantity current,
+# which is work the emitted round does twice on that path. `ROUND_REPEATS`
+# holds, by round, the quantity of each instruction it reports today, in the
+# order of the reports; all are pure, none is a call of the model. A round
+# that gains one fails. An entry that no longer applies is printed, not
+# failed. A quantity that the text does not name (its name starts with `#`
+# and ends in a number that moves with the text) is held by what it computes.
+#
+# What this does not catch. The table holds quantities and how often each is
+# reported, not places: a round that computes a quantity twice at a new place
+# and no longer at an old one passes. And the strict check reports a
+# `compute`, so a second call of the model is not in its reach; the counts of
+# evaluations in the claims hold that.
+#
+# Two are needed, in both rounds of the warm-up: `logdensity` and `gradient`
+# where the search for the first step size starts. A new chain's state holds
+# a position and no evaluation of it: its `logdensity` and `gradient` are
+# placeholders. `search_stepsize!` begins with `point.position =
+# point.position`, which marks them stale, so the round evaluates the model
+# at the start before the search reads them. That is the chain's first
+# evaluation of the model, and it happens once: the search runs only while
+# `phase == 2`, which is the phase of a new chain's state alone. The
+# scheduled program has no instruction for that write and takes the round's
+# inputs for current, so the check sees a current value computed again. The
+# model is called once there, and the two instructions take its two results.
+# Every other one is a number or a Boolean that is computed from numbers,
+# inside the loop over the round's evaluations: `active` and the conditions
+# of the round's branches, the averaged step size `da_average`, and in the
+# dense chain the constants of the step-size rule and the stops of the
+# window schedule.
+const ROUND_REPEATS = Dict{String,Vector{String}}(
+    "warmuphmc window" => ["logdensity", "gradient", "da_average", "active", "retains", "starting", "da_average",
+        "draw_index >= n_draws"],
+    "warmuphmc window, adaptive centring" => ["logdensity", "gradient", "da_average", "active",
+        "active & !transport_pending", "retains", "starting", "da_average", "draw_index >= n_draws"],
+    "fixed dense chain" => ["active", "phase == 1", "phase == 1", "da_t0", "da_kappa", "da_gamma",
+        "schedule_initial", "schedule_terminal", "schedule_first_stop", "schedule_boundary"],
+)
+
+# What a report is held by: the name of its quantity, or what its instruction
+# computes where the text does not name the quantity.
+function held(note)
+    name = String(stable(note.quantity))
+    startswith(name, "#") ? String(last(split(note.instruction, " = "; limit=2))) : name
+end
+
+# The entries of `found` beyond those of `known`, each as often as it stands.
+function beyond(found, known)
+    left = copy(known)
+    filter(found) do name
+        i = findfirst(==(name), left)
+        isnothing(i) || deleteat!(left, i)
+        isnothing(i)
+    end
+end
+
+function round_claims(name, program)
+    @test check_program(program) === program
+    notes = program_notes(program)
+    @test (name, [note.rule for note in notes if note.rule !== :reported_by_strict]) == (name, Symbol[])
+    found = String[held(note) for note in notes if note.rule === :reported_by_strict]
+    known = get(ROUND_REPEATS, name, String[])
+    @test (name, beyond(found, known)) == (name, String[])
+    stale = beyond(known, found)
+    isempty(stale) || println("claims_samplers: ROUND_REPEATS[\"$name\"] can shrink by ", stale)
+    push!(REPEATED, name => found)
+    nothing
+end
+
 # --- WarmupHMC's round ----------------------------------------------------------------
 
 round_bytes(workspace, destinations, oracle::F, state::S) where {F,S} =
@@ -306,6 +380,7 @@ end
 function warmup_claims(name, case, d)
     label = "$name, d=$d"
     first_round = warmup_round(case)
+    d == first(DIMENSIONS) && round_claims(name, first_round.program)
     emit_jax() = jax_source(case.method, case.carried)
     prepared = attempt() do
         workspace, julia = recorded(() ->
@@ -347,6 +422,10 @@ function report()
     for (name, found) in PASSED_ON
         println("  ", repr(name), " => ", found, ",")
     end
+    println("claims_samplers: quantities the strict check reports in a round")
+    for (name, found) in REPEATED
+        println("  ", repr(name), " => ", found, ",")
+    end
     flush(stdout)
 end
 
@@ -355,6 +434,10 @@ end
         seconds = @elapsed claims(name, build(d), d)
         println("claims_samplers: ", name, ", d=", d, ", ", round(seconds; digits=1), " s")
         flush(stdout)
+    end
+    @testset "fixed dense chain" begin
+        seconds = @elapsed round_claims("fixed dense chain", dense_round(first(DIMENSIONS)))
+        println("claims_samplers: fixed dense chain, the round through the checker, ", round(seconds; digits=1), " s")
     end
     # Printed also when a case above failed.
     report()
