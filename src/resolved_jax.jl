@@ -1044,7 +1044,49 @@ function _jax_join_value!(e, env, yes, no, a, b, extras, cache)
     end
 end
 
+# A value `a && b` whose right side holds a step reaches the program as a
+# branch (`_lift!`): `h = a`, then `if h; ...; h = b; end`. It has no other arm
+# and merges nothing but `h`. Compiled Julia, C and C++ skip the right side by
+# it. JAX gains nothing from the branch under a map over chains, where
+# `jax.lax.cond` computes both arms and selects, and its compilation for a GPU
+# takes seconds longer. So JAX gets the right side followed by
+# `jnp.logical_and`, as ReactiveKernels writes a traced `&&`
+# (`_jax_short_circuit`).
+#
+# The right side is then computed where the left side is false. It may hold
+# only copies, constants and calls of pure kernels without a runtime check: a
+# check would raise where Julia never reaches it. Every other arm keeps the
+# branch. A routine that assigns state makes the branch merge that state. A
+# target, a gradient or another binding is no pure kernel. A loop or an inner
+# branch is an instruction of its own.
+function _jax_eager_and(e, x::ResolvedIf)
+    isempty(x.no.instructions) && x.merged == (x.condition,) || return false
+    all(step -> _jax_eager(e, step), x.yes.instructions)
+end
+_jax_eager(e, x::ResolvedInstruction) = false
+_jax_eager(e, x::Union{ResolvedPublish, ResolvedConst}) = true
+function _jax_eager(e, x::_ResolvedCalling)
+    kernel = _resolved_call(e.graph, x).kernel
+    kernel isa PureKernel || return false
+    source = try
+        _pure_jax_source(kernel; float_type=e.float_type, runtime_checks=e.runtime_checks)
+    catch err
+        err isa ReactiveKernels.JAXEmissionError || rethrow()
+        return false
+    end
+    # ReactiveKernels defines `_rk_check` in the module of a kernel that has a check.
+    isnothing(source) || !occursin("_rk_check", source.text)
+end
+# The arm writes in a scope of its own, so the left side keeps its Python name.
+function _jax_eager_and!(e, out, indent, env, x::ResolvedIf)
+    left = _jax_read(env, x.condition)
+    arm = copy(env)
+    _resolved_jax!(e, out, indent, arm, x.yes)
+    _jax_assign!(e, out, indent, env, x.merged, "jnp.logical_and(_boolean($left), $(_jax_read(arm, x.condition)))")
+end
+
 function _resolved_jax!(e, out, indent, env, x::ResolvedIf)
+    _jax_eager_and(e, x) && return _jax_eager_and!(e, out, indent, env, x)
     arms = map(((x.yes,"when_"), (x.no,"unless_"))) do (arm, label)
         name = _jax_label!(e, label * e.names[x.condition])
         branch, code = copy(env), IOBuffer()
@@ -1167,6 +1209,13 @@ consumer needing their fixed sizes composes that constructor through RK.
 Nested records, local copies and equivalent constructors on both arms of an
 `if` retain the data, with state arguments captured at construction. Sizes
 depending on changing state remain dynamic and are refused.
+
+A branch of the program is a `jax.lax.cond`, with one exception. A value
+`a && b` whose right side calls a method is a branch of the program too.
+Where that right side holds only copies, constants and calls of pure kernels
+without a runtime check, the module computes it and takes `jnp.logical_and`.
+A map over chains computes both arms of a `jax.lax.cond` anyway, and the
+branch takes seconds longer to compile for a GPU.
 
 `runtime_checks` says how a failed runtime check of a kernel is reported.
 With the default `:raise` it raises through a host callback, as a

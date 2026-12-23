@@ -21,6 +21,20 @@ this file. An entry that breaks something a dependant relies on says
   low-rank metric took 1.02 times as long and now take 0.93 times as long.
   Both are from one process on a loaded machine, the versions timed in turn.
   BlackJAX's rule is unchanged.
+- A value `a && b` whose right side calls a method is a branch of the
+  scheduled program, and compiled Julia, C and C++ skip the right side by it.
+  A JAX module now computes such a right side and takes `jnp.logical_and`, as
+  ReactiveKernels does for a traced `&&`, where the right side holds only
+  copies, constants and calls of pure kernels without a runtime check. Under
+  a map over chains `jax.lax.cond` computes both arms anyway, and the branch
+  cost seconds of a GPU's compilation. A right side that assigns state, calls
+  a target or another binding, or holds a loop stays `jax.lax.cond`, and so
+  does `a || b`. The join of NUTS above is written with `&&`: its JAX module
+  keeps the 9 `jax.lax.cond` of 0.1.91. With 512 chains at 20 dimensions on a
+  GPU the first call takes 2 to 3 s as in 0.1.91; with the join as a branch
+  it took 5 to 9 s. No other text of the package has such a value: that of
+  Riemannian HMC (`isfinite(z0.energy) && integrate!(...)`) assigns state
+  and stays a branch.
 - The acceptance rate of a NUTS transition by DynamicHMC's and by Stan's
   rule is at most 1: `acceptance_rate`, and the `acceptance_rates` of a
   segment or a warm-up. It is a mean of probabilities that are summed as

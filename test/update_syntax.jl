@@ -51,6 +51,14 @@ end
     both!() = begin
         a = grow!(b) && gap(1.0) > 0 ? gap(3.0) : a
     end
+    # A value `a && b` whose right side holds a step. That of `and_value!`
+    # changes nothing, that of `and_update!` assigns `a`.
+    and_value!() = begin
+        a = b > 0 && gap(1.0) > 0 ? gap(3.0) : a
+    end
+    and_update!() = begin
+        a = b > 0 && grow!(b) ? gap(3.0) : a
+    end
 end
 
 # ---- control flow --------------------------------------------------------
@@ -671,6 +679,10 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         "update_condition" => (owned(S.returned, :condition!, (; a=1.0, b=0.25), (:a,)), (102.0,), 0),
         "update_condition_false" => (owned(S.returned, :condition!, (; a=2.0, b=0.25), (:a,)), (4.0,), 0),
         "short_circuit" => (owned(S.returned, :both!, (; a=1.0, b=0.25), (:a,)), (0.5,), 0),
+        "and_value" => (owned(S.returned, :and_value!, (; a=1.0, b=0.25), (:a,)), (0.25,), 0),
+        "and_value_false" => (owned(S.returned, :and_value!, (; a=1.0, b=-0.25), (:a,)), (1.0,), 0),
+        "and_update" => (owned(S.returned, :and_update!, (; a=1.0, b=0.25), (:a,)), (0.5,), 0),
+        "and_update_false" => (owned(S.returned, :and_update!, (; a=1.0, b=-0.25), (:a,)), (1.0,), 0),
         "and_call" => (owned(S.flow, :and_call!, flow, (:a,)), (1.0,), 0),
         "and_call_false" => (owned(S.flow, :and_call!, (; flow..., go=false), (:a,)), (0.0,), 0),
         "early_return" => (owned(S.flow, :leave!, flow, (:a,)), (1.0,), 0),
@@ -759,6 +771,16 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         @test calls[] == n
         @test all(map(isapprox_record, values(transition!(native)), expected))
         @test calls[] == 2n
+    end
+    # A value `a && b` whose right side holds a step is a branch of the program.
+    # JAX computes a right side that changes nothing and takes `jnp.logical_and`:
+    # under a map over chains the branch saves nothing, and it compiles slowly on
+    # a GPU. A right side that assigns state stays a branch. The `? :` of each
+    # method is one more `jax.lax.cond`.
+    @testset "a value && in JAX: $name" for (name, branches, eager) in (("and_value", 1, 1), ("and_update", 2, 0))
+        source = jax_source(first(last(cases[findfirst(c -> first(c) == name, cases)])))
+        @test count("jax.lax.cond(", source) == branches
+        @test count("jnp.logical_and(_boolean(", source) == eager
     end
     # A state held inside a state is expanded before the method is scheduled,
     # so the scheduled program holds its updates as ordinary instructions and

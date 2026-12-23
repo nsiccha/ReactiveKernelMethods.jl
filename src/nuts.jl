@@ -158,16 +158,16 @@ end
 
     # Two neighbouring runs of 2^height states each as one, and whether it
     # turns: as a whole, or either run together with the nearest state of the
-    # other. For two single states those three are one and the same run. The
+    # other. For two single states those three are one and the same run, so
+    # `&&` skips the other two. JAX computes them all the same and takes
+    # `jnp.logical_and`: a branch there costs more than the two tests. The
     # first run comes as it was kept, the second with its velocities.
     join(a, b, height) = begin
         rho = a.rho .+ b.rho
         v_first = velocity_of(a.first)
         uturn = turns(v_first, b.v_last, rho)
-        if height > 0
-            uturn = uturn | turns(v_first, b.v_first, a.rho .+ b.first) |
-                turns(velocity_of(a.last), b.v_last, a.last .+ b.rho)
-        end
+        uturn = uturn | (height > 0 && (turns(v_first, b.v_first, a.rho .+ b.first) |
+            turns(velocity_of(a.last), b.v_last, a.last .+ b.rho)))
         joined = (; a.first, b.last, rho, v_first, b.v_last)
         return joined, uturn
     end

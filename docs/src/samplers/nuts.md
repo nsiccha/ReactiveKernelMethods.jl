@@ -42,7 +42,7 @@ With `rule=:dynamichmc` a run turns when its summed momentum has a negative dot 
 code("src/nuts.jl"; from=r"^\s*turns\(u, v, rho\) = begin", to=r"^    end$")
 ```
 
-A join tests the run as a whole, and each of the two runs together with the nearest state of the other. Both rules make these three tests. For two single states the three are the same test, and the text makes it once.
+A join tests the run as a whole, and each of the two runs together with the nearest state of the other. Both rules make these three tests. For two single states the three are the same test, and the text makes it once: the other two stand behind `height > 0 &&`. Compiled Julia, C and C++ skip them there. A JAX module computes all three and combines them with `jnp.logical_and`, because a branch costs more than the two tests under a map over chains.
 
 ```@eval kernels
 code("src/nuts.jl"; from=r"^\s*join\(a, b, height\) = begin", to=r"^    end$")
