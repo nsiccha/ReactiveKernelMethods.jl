@@ -1,0 +1,489 @@
+method: 224 instructions
+
+quantities
+  stored: key, position, inverse_mass, control, step_size, max_depth, divergence_threshold,
+      variates, transition, in_transition, momentum, num_doublings, diverged, turning, tree_key,
+      forward, subtree_key, choice_key, signed_step, momentum0, energy0, left_position,
+      left_momentum, left_logdensity, left_gradient, right_position, right_momentum,
+      right_logdensity, right_gradient, proposal_position, proposal_momentum, proposal_logdensity,
+      proposal_gradient, proposal_energy, candidate_position, candidate_momentum,
+      candidate_logdensity, candidate_gradient, candidate_energy, #span_46_result_first,
+      #span_46_result_last, #span_46_result_rho, path_first, path_last, path_rho, pending_first,
+      pending_last, pending_rho, weight, sum_log_accept, n_states, num_joined, half_size, leaf,
+      energy_error, unusable, log_accept, half_weight, half_accept, probability, take, tree_first,
+      tree_v_first, tree_last, tree_rho, tree_v_last, height, waiting_first, waiting_last,
+      waiting_rho, #velocity_of_79_result, #moving_79_value, #velocity_of_81_result,
+      #moving_79_value_2, #moving_79_result_first, #moving_79_result_last, #moving_79_result_rho,
+      #moving_79_result_v_first, #moving_79_result_v_last, #join_pending!_69_value_first,
+      #join_pending!_69_value_last, #join_pending!_69_value_rho, #join_pending!_69_value_v_first,
+      #join_pending!_69_value_v_last, rho, #turns_94_result, #join_93_value, #join_93_argument,
+      #turns_97_result, #join_93_value_2, #join_93_argument_2, #turns_100_result, #join_93_value_3,
+      uturn, joined_first, joined_last, joined_rho, joined_v_first, joined_v_last,
+      #kept_108_result_first, #kept_108_result_last, #kept_108_result_rho,
+      #join_pending!_69_value_2_first, #join_pending!_69_value_2_last,
+      #join_pending!_69_value_2_rho, log_switch, half_first, half_last, half_rho,
+      #velocity_of_120_result, #moving_120_value, #velocity_of_122_result, #moving_120_value_2,
+      #moving_120_result_first, #moving_120_result_last, #moving_120_result_rho,
+      #moving_120_result_v_first, #moving_120_result_v_last, #finish_doubling!_115_value_first,
+      #finish_doubling!_115_value_last, #finish_doubling!_115_value_rho,
+      #finish_doubling!_115_value_v_first, #finish_doubling!_115_value_v_last,
+      #velocity_of_134_result, #moving_134_value, #velocity_of_136_result, #moving_134_value_2,
+      #moving_134_result_first, #moving_134_result_last, #moving_134_result_rho,
+      #moving_134_result_v_first, #moving_134_result_v_last, #finish_doubling!_115_value_2_first,
+      #finish_doubling!_115_value_2_last, #finish_doubling!_115_value_2_rho, value_2_v_first,
+      value_2_v_last, #turns_148_result, #join_148_value, #join_148_argument, #turns_151_result,
+      #join_148_value_2, #join_148_argument_2, #turns_154_result, #join_148_value_3,
+      #kept_156_result_first, #kept_156_result_last, #kept_156_result_rho,
+      #reversed_159_result_first, #reversed_159_result_last, #reversed_159_result_rho,
+      value_4_first, value_4_last, value_4_rho, #velocity_of_165_result, #moving_165_value,
+      #velocity_of_167_result, #moving_165_value_2, #moving_165_result_first,
+      #moving_165_result_last, #moving_165_result_rho, #moving_165_result_v_first,
+      #moving_165_result_v_last, value_3_first, value_3_last, value_3_rho, value_3_v_first,
+      value_3_v_last, #velocity_of_179_result, #moving_179_value, #velocity_of_181_result,
+      #moving_179_value_2, #moving_179_result_first, #moving_179_result_last,
+      #moving_179_result_rho, #moving_179_result_v_first, #moving_179_result_v_last, value_5_first,
+      value_5_last, value_5_rho, value_5_v_first, value_5_v_last, #turns_193_result,
+      #join_193_value, #join_193_argument, #turns_196_result, #join_193_value_2,
+      #join_193_argument_2, #turns_199_result, #join_193_value_3, #reversed_201_result_first,
+      #reversed_201_result_last, #reversed_201_result_rho, depth, acceptance_rate
+  #joint11 = eval(position, control)
+  logdensity = #joint11[1]
+  gradient = #joint11[2]
+  velocity = inverse_mass .* momentum
+  energy = dot(momentum, velocity) / 2 - logdensity
+  expanding = ((num_doublings < max_depth) & !diverged) & !turning
+  #condition1 = leaf == 0
+  #condition2 = isodd(leaf >> height) & !turning
+  #condition3 = ((leaf == half_size) | diverged) | turning
+  #condition4 = !diverged & !turning
+  #record206 = (; first = waiting_first, last = waiting_last, rho = waiting_rho)
+  #record207 = (; position = left_position, momentum = left_momentum, logdensity = left_logdensity, gradient = left_gradient)
+  #record208 = (; first = tree_first, last = tree_last, rho = tree_rho, v_first = tree_v_first, v_last = tree_v_last)
+  #record209 = (; position = right_position, momentum = right_momentum, logdensity = right_logdensity, gradient = right_gradient)
+  #record210 = (; first = joined_first, last = joined_last, rho = joined_rho, v_first = joined_v_first, v_last = joined_v_last)
+  #record211 = (; first = path_first, last = path_last, rho = path_rho)
+  #record212 = (; position = candidate_position, momentum = candidate_momentum, logdensity = candidate_logdensity, gradient = candidate_gradient, energy = candidate_energy)
+  #record213 = (; position = position, momentum = momentum, inverse_mass = inverse_mass, control = control, logdensity = logdensity, gradient = gradient, velocity = velocity, energy = energy)
+  #record214 = (; position = proposal_position, momentum = proposal_momentum, logdensity = proposal_logdensity, gradient = proposal_gradient, energy = proposal_energy)
+  #record215 = (; first = half_first, last = half_last, rho = half_rho)
+  example values the method supplies: #condition1 = false, #condition2 = false, #condition3 = false,
+      #condition4 = false
+
+body
+  update key = (variates, transition)
+  if in_transition
+    then:
+      copy tree_key = key
+      update forward = ((tree_key[1])[2])[num_doublings + 1, tree_key[2]]
+      update subtree_key = ((tree_key[1])[3], tree_key[2], 1 << num_doublings)
+      update choice_key = ((tree_key[1])[4])[num_doublings + 1, tree_key[2]]
+      update signed_step = ifelse(forward, step_size, -step_size)
+    else:
+      update (momentum0, tree_key) = kernel(key, position, inverse_mass)
+          where kernel(key, position, inverse_mass) returns (momentum, tree_key):
+            momentum = ((key[1])[1])[:, key[2]] ./ sqrt.(inverse_mass)
+      copy momentum = momentum0
+      copy momentum0 = momentum
+      copy energy0 = energy
+      copy fields in parallel:  # a field with an equation is copied only if it is current
+          left_position = position
+          left_momentum = momentum
+          left_logdensity = logdensity
+          left_gradient = gradient
+      copy fields in parallel:  # a field with an equation is copied only if it is current
+          right_position = left_position
+          right_momentum = left_momentum
+          right_logdensity = left_logdensity
+          right_gradient = left_gradient
+      copy fields in parallel:  # a field with an equation is copied only if it is current
+          proposal_position = position
+          proposal_momentum = momentum
+          proposal_logdensity = logdensity
+          proposal_gradient = gradient
+          proposal_energy = energy
+      copy fields in parallel:  # a field with an equation is copied only if it is current
+          candidate_position = proposal_position
+          candidate_momentum = proposal_momentum
+          candidate_logdensity = proposal_logdensity
+          candidate_gradient = proposal_gradient
+          candidate_energy = proposal_energy
+      copy fields in parallel:  # a field with an equation is copied only if it is current
+          #span_46_result_first = momentum
+          #span_46_result_last = momentum
+          #span_46_result_rho = momentum
+      copy fields in parallel:  # a field with an equation is copied only if it is current
+          path_first = #span_46_result_first
+          path_last = #span_46_result_last
+          path_rho = #span_46_result_rho
+      update weight = zero(step_size)
+      update sum_log_accept = oftype(step_size, -Inf)
+      set n_states = 0
+      set num_doublings = 0
+      set num_joined = 0
+      set diverged = false
+      set turning = false
+      update half_size = 2 ^ num_doublings
+      update forward = ((tree_key[1])[2])[num_doublings + 1, tree_key[2]]
+      update subtree_key = ((tree_key[1])[3], tree_key[2], 1 << num_doublings)
+      update choice_key = ((tree_key[1])[4])[num_doublings + 1, tree_key[2]]
+      update signed_step = ifelse(forward, step_size, -step_size)
+      if forward
+        then:
+          materialize right_logdensity  # compute it unless it is current
+          materialize right_gradient  # compute it unless it is current
+          copy fields in parallel:  # a field with an equation is copied only if it is current
+              position = right_position
+              momentum = right_momentum
+              logdensity = right_logdensity
+              gradient = right_gradient
+        else:
+          materialize left_logdensity  # compute it unless it is current
+          materialize left_gradient  # compute it unless it is current
+          copy fields in parallel:  # a field with an equation is copied only if it is current
+              position = left_position
+              momentum = left_momentum
+              logdensity = left_logdensity
+              gradient = left_gradient
+      set leaf = 0
+      set in_transition = true
+  materialize leaf  # compute it unless it is current
+  materialize signed_step  # compute it unless it is current
+  update momentum = momentum .+ (signed_step / 2) .* gradient
+  update position = position .+ signed_step .* velocity
+  update momentum = momentum .+ (signed_step / 2) .* gradient
+  update n_states = n_states + 1
+  update energy_error = energy0 - energy
+  update unusable = isnan(energy_error) | (logdensity == oftype(logdensity, Inf))
+  update energy_error = ifelse(unusable, oftype(energy_error, -Inf), energy_error)
+  update log_accept = min(energy_error, zero(energy_error))
+  update diverged = energy_error < -divergence_threshold
+  if #condition1
+    then:
+      copy fields in parallel:  # a field with an equation is copied only if it is current
+          candidate_position = position
+          candidate_momentum = momentum
+          candidate_logdensity = logdensity
+          candidate_gradient = gradient
+          candidate_energy = energy
+      copy half_weight = energy_error
+      copy half_accept = log_accept
+    else:
+      update probability = inv(one(half_weight) + exp(half_weight - energy_error))
+      update take = (subtree_key[1])[subtree_key[3] + leaf, subtree_key[2]] < probability
+      if take
+        then:
+          copy fields in parallel:  # a field with an equation is copied only if it is current
+              candidate_position = position
+              candidate_momentum = momentum
+              candidate_logdensity = logdensity
+              candidate_gradient = gradient
+              candidate_energy = energy
+        else: (nothing)
+      update half_weight = LogExpFunctions.logaddexp(half_weight, energy_error)
+      update half_accept = LogExpFunctions.logaddexp(half_accept, log_accept)
+  if diverged
+    then: (nothing)
+    else:
+      materialize leaf  # compute it unless it is current
+      copy fields in parallel:  # a field with an equation is copied only if it is current
+          tree_first = momentum
+          tree_last = momentum
+          tree_rho = momentum
+          tree_v_first = velocity
+          tree_v_last = velocity
+      set height = 0
+      while #condition2
+        body:
+          update waiting_first = read_slice(pending_first; dim = 1, index = height + 1)
+          update waiting_last = read_slice(pending_last; dim = 1, index = height + 1)
+          update waiting_rho = read_slice(pending_rho; dim = 1, index = height + 1)
+          materialize waiting_first  # compute it unless it is current
+          update #velocity_of_79_result = inverse_mass .* waiting_first
+          copy #moving_79_value = #velocity_of_79_result
+          materialize waiting_last  # compute it unless it is current
+          update #velocity_of_81_result = inverse_mass .* waiting_last
+          copy #moving_79_value_2 = #velocity_of_81_result
+          copy fields in parallel:  # a field with an equation is copied only if it is current
+              #moving_79_result_first = waiting_first
+              #moving_79_result_last = waiting_last
+              #moving_79_result_rho = waiting_rho
+              #moving_79_result_v_first = #moving_79_value
+              #moving_79_result_v_last = #moving_79_value_2
+          copy fields in parallel:  # a field with an equation is copied only if it is current
+              #join_pending!_69_value_first = #moving_79_result_first
+              #join_pending!_69_value_last = #moving_79_result_last
+              #join_pending!_69_value_rho = #moving_79_result_rho
+              #join_pending!_69_value_v_first = #moving_79_result_v_first
+              #join_pending!_69_value_v_last = #moving_79_result_v_last
+          update rho = #join_pending!_69_value_rho .+ tree_rho
+          materialize #join_pending!_69_value_v_first  # compute it unless it is current
+          materialize tree_v_last  # compute it unless it is current
+          materialize rho  # compute it unless it is current
+          update #turns_94_result = (dot(#join_pending!_69_value_v_first, rho) < 0) | (dot(tree_v_last, rho) < 0)
+          copy #join_93_value = #turns_94_result
+          update #join_93_argument = #join_pending!_69_value_rho .+ tree_first
+          materialize #join_pending!_69_value_v_first  # compute it unless it is current
+          materialize tree_v_first  # compute it unless it is current
+          materialize #join_93_argument  # compute it unless it is current
+          update #turns_97_result = (dot(#join_pending!_69_value_v_first, #join_93_argument) < 0) | (dot(tree_v_first, #join_93_argument) < 0)
+          copy #join_93_value_2 = #turns_97_result
+          update #join_93_argument_2 = #join_pending!_69_value_last .+ tree_rho
+          materialize #join_pending!_69_value_v_last  # compute it unless it is current
+          materialize tree_v_last  # compute it unless it is current
+          materialize #join_93_argument_2  # compute it unless it is current
+          update #turns_100_result = (dot(#join_pending!_69_value_v_last, #join_93_argument_2) < 0) | (dot(tree_v_last, #join_93_argument_2) < 0)
+          copy #join_93_value_3 = #turns_100_result
+          update uturn = (#join_93_value | #join_93_value_2) | #join_93_value_3
+          copy fields in parallel:  # a field with an equation is copied only if it is current
+              joined_first = #join_pending!_69_value_first
+              joined_last = tree_last
+              joined_rho = rho
+              joined_v_first = #join_pending!_69_value_v_first
+              joined_v_last = tree_v_last
+          materialize uturn  # compute it unless it is current
+          copy fields in parallel:  # a field with an equation is copied only if it is current
+              tree_first = joined_first
+              tree_last = joined_last
+              tree_rho = joined_rho
+              tree_v_first = joined_v_first
+              tree_v_last = joined_v_last
+              turning = uturn
+          update height = height + 1
+      copy fields in parallel:  # a field with an equation is copied only if it is current
+          #kept_108_result_first = tree_first
+          #kept_108_result_last = tree_last
+          #kept_108_result_rho = tree_rho
+      copy fields in parallel:  # a field with an equation is copied only if it is current
+          #join_pending!_69_value_2_first = #kept_108_result_first
+          #join_pending!_69_value_2_last = #kept_108_result_last
+          #join_pending!_69_value_2_rho = #kept_108_result_rho
+      update pending_first = replace_slice(pending_first; dim = 1, index = height + 1, with = #join_pending!_69_value_2_first)
+      update pending_last = replace_slice(pending_last; dim = 1, index = height + 1, with = #join_pending!_69_value_2_last)
+      update pending_rho = replace_slice(pending_rho; dim = 1, index = height + 1, with = #join_pending!_69_value_2_rho)
+  update leaf = leaf + 1
+  if #condition3
+    then:
+      update sum_log_accept = LogExpFunctions.logaddexp(sum_log_accept, half_accept)
+      if #condition4
+        then:
+          update log_switch = min(half_weight - weight, zero(weight))
+          update probability = exp(log_switch)
+          update take = choice_key < probability
+          if take
+            then:
+              copy fields in parallel:  # a field with an equation is copied only if it is current
+                  proposal_position = candidate_position
+                  proposal_momentum = candidate_momentum
+                  proposal_logdensity = candidate_logdensity
+                  proposal_gradient = candidate_gradient
+                  proposal_energy = candidate_energy
+            else: (nothing)
+          update weight = LogExpFunctions.logaddexp(weight, half_weight)
+          update num_joined = num_joined + 1
+          update half_first = read_slice(pending_first; dim = 1, index = num_doublings + 1)
+          update half_last = read_slice(pending_last; dim = 1, index = num_doublings + 1)
+          update half_rho = read_slice(pending_rho; dim = 1, index = num_doublings + 1)
+          if forward
+            then:
+              materialize path_first  # compute it unless it is current
+              update #velocity_of_120_result = inverse_mass .* path_first
+              copy #moving_120_value = #velocity_of_120_result
+              materialize path_last  # compute it unless it is current
+              update #velocity_of_122_result = inverse_mass .* path_last
+              copy #moving_120_value_2 = #velocity_of_122_result
+              copy fields in parallel:  # a field with an equation is copied only if it is current
+                  #moving_120_result_first = path_first
+                  #moving_120_result_last = path_last
+                  #moving_120_result_rho = path_rho
+                  #moving_120_result_v_first = #moving_120_value
+                  #moving_120_result_v_last = #moving_120_value_2
+              copy fields in parallel:  # a field with an equation is copied only if it is current
+                  #finish_doubling!_115_value_first = #moving_120_result_first
+                  #finish_doubling!_115_value_last = #moving_120_result_last
+                  #finish_doubling!_115_value_rho = #moving_120_result_rho
+                  #finish_doubling!_115_value_v_first = #moving_120_result_v_first
+                  #finish_doubling!_115_value_v_last = #moving_120_result_v_last
+              materialize half_first  # compute it unless it is current
+              update #velocity_of_134_result = inverse_mass .* half_first
+              copy #moving_134_value = #velocity_of_134_result
+              materialize half_last  # compute it unless it is current
+              update #velocity_of_136_result = inverse_mass .* half_last
+              copy #moving_134_value_2 = #velocity_of_136_result
+              copy fields in parallel:  # a field with an equation is copied only if it is current
+                  #moving_134_result_first = half_first
+                  #moving_134_result_last = half_last
+                  #moving_134_result_rho = half_rho
+                  #moving_134_result_v_first = #moving_134_value
+                  #moving_134_result_v_last = #moving_134_value_2
+              copy fields in parallel:  # a field with an equation is copied only if it is current
+                  #finish_doubling!_115_value_2_first = #moving_134_result_first
+                  #finish_doubling!_115_value_2_last = #moving_134_result_last
+                  #finish_doubling!_115_value_2_rho = #moving_134_result_rho
+                  value_2_v_first = #moving_134_result_v_first
+                  value_2_v_last = #moving_134_result_v_last
+              update rho = #finish_doubling!_115_value_rho .+ #finish_doubling!_115_value_2_rho
+              materialize #finish_doubling!_115_value_v_first  # compute it unless it is current
+              materialize value_2_v_last  # compute it unless it is current
+              materialize rho  # compute it unless it is current
+              update #turns_148_result = (dot(#finish_doubling!_115_value_v_first, rho) < 0) | (dot(value_2_v_last, rho) < 0)
+              copy #join_148_value = #turns_148_result
+              update #join_148_argument = #finish_doubling!_115_value_rho .+ #finish_doubling!_115_value_2_first
+              materialize #finish_doubling!_115_value_v_first  # compute it unless it is current
+              materialize value_2_v_first  # compute it unless it is current
+              materialize #join_148_argument  # compute it unless it is current
+              update #turns_151_result = (dot(#finish_doubling!_115_value_v_first, #join_148_argument) < 0) | (dot(value_2_v_first, #join_148_argument) < 0)
+              copy #join_148_value_2 = #turns_151_result
+              update #join_148_argument_2 = #finish_doubling!_115_value_last .+ #finish_doubling!_115_value_2_rho
+              materialize #finish_doubling!_115_value_v_last  # compute it unless it is current
+              materialize value_2_v_last  # compute it unless it is current
+              materialize #join_148_argument_2  # compute it unless it is current
+              update #turns_154_result = (dot(#finish_doubling!_115_value_v_last, #join_148_argument_2) < 0) | (dot(value_2_v_last, #join_148_argument_2) < 0)
+              copy #join_148_value_3 = #turns_154_result
+              update uturn = (#join_148_value | #join_148_value_2) | #join_148_value_3
+              copy fields in parallel:  # a field with an equation is copied only if it is current
+                  joined_first = #finish_doubling!_115_value_first
+                  joined_last = #finish_doubling!_115_value_2_last
+                  joined_rho = rho
+                  joined_v_first = #finish_doubling!_115_value_v_first
+                  joined_v_last = value_2_v_last
+              materialize uturn  # compute it unless it is current
+              copy fields turning = uturn  # a field with an equation is copied only if it is current
+              copy fields in parallel:  # a field with an equation is copied only if it is current
+                  #kept_156_result_first = joined_first
+                  #kept_156_result_last = joined_last
+                  #kept_156_result_rho = joined_rho
+              copy fields in parallel:  # a field with an equation is copied only if it is current
+                  path_first = #kept_156_result_first
+                  path_last = #kept_156_result_last
+                  path_rho = #kept_156_result_rho
+              copy fields in parallel:  # a field with an equation is copied only if it is current
+                  right_position = position
+                  right_momentum = momentum
+                  right_logdensity = logdensity
+                  right_gradient = gradient
+            else:
+              copy fields in parallel:  # a field with an equation is copied only if it is current
+                  #reversed_159_result_first = path_last
+                  #reversed_159_result_last = path_first
+                  #reversed_159_result_rho = path_rho
+              copy fields in parallel:  # a field with an equation is copied only if it is current
+                  value_4_first = #reversed_159_result_first
+                  value_4_last = #reversed_159_result_last
+                  value_4_rho = #reversed_159_result_rho
+              materialize value_4_first  # compute it unless it is current
+              update #velocity_of_165_result = inverse_mass .* value_4_first
+              copy #moving_165_value = #velocity_of_165_result
+              materialize value_4_last  # compute it unless it is current
+              update #velocity_of_167_result = inverse_mass .* value_4_last
+              copy #moving_165_value_2 = #velocity_of_167_result
+              copy fields in parallel:  # a field with an equation is copied only if it is current
+                  #moving_165_result_first = value_4_first
+                  #moving_165_result_last = value_4_last
+                  #moving_165_result_rho = value_4_rho
+                  #moving_165_result_v_first = #moving_165_value
+                  #moving_165_result_v_last = #moving_165_value_2
+              copy fields in parallel:  # a field with an equation is copied only if it is current
+                  value_3_first = #moving_165_result_first
+                  value_3_last = #moving_165_result_last
+                  value_3_rho = #moving_165_result_rho
+                  value_3_v_first = #moving_165_result_v_first
+                  value_3_v_last = #moving_165_result_v_last
+              materialize half_first  # compute it unless it is current
+              update #velocity_of_179_result = inverse_mass .* half_first
+              copy #moving_179_value = #velocity_of_179_result
+              materialize half_last  # compute it unless it is current
+              update #velocity_of_181_result = inverse_mass .* half_last
+              copy #moving_179_value_2 = #velocity_of_181_result
+              copy fields in parallel:  # a field with an equation is copied only if it is current
+                  #moving_179_result_first = half_first
+                  #moving_179_result_last = half_last
+                  #moving_179_result_rho = half_rho
+                  #moving_179_result_v_first = #moving_179_value
+                  #moving_179_result_v_last = #moving_179_value_2
+              copy fields in parallel:  # a field with an equation is copied only if it is current
+                  value_5_first = #moving_179_result_first
+                  value_5_last = #moving_179_result_last
+                  value_5_rho = #moving_179_result_rho
+                  value_5_v_first = #moving_179_result_v_first
+                  value_5_v_last = #moving_179_result_v_last
+              update rho = value_3_rho .+ value_5_rho
+              materialize value_3_v_first  # compute it unless it is current
+              materialize value_5_v_last  # compute it unless it is current
+              materialize rho  # compute it unless it is current
+              update #turns_193_result = (dot(value_3_v_first, rho) < 0) | (dot(value_5_v_last, rho) < 0)
+              copy #join_193_value = #turns_193_result
+              update #join_193_argument = value_3_rho .+ value_5_first
+              materialize value_3_v_first  # compute it unless it is current
+              materialize value_5_v_first  # compute it unless it is current
+              materialize #join_193_argument  # compute it unless it is current
+              update #turns_196_result = (dot(value_3_v_first, #join_193_argument) < 0) | (dot(value_5_v_first, #join_193_argument) < 0)
+              copy #join_193_value_2 = #turns_196_result
+              update #join_193_argument_2 = value_3_last .+ value_5_rho
+              materialize value_3_v_last  # compute it unless it is current
+              materialize value_5_v_last  # compute it unless it is current
+              materialize #join_193_argument_2  # compute it unless it is current
+              update #turns_199_result = (dot(value_3_v_last, #join_193_argument_2) < 0) | (dot(value_5_v_last, #join_193_argument_2) < 0)
+              copy #join_193_value_3 = #turns_199_result
+              update uturn = (#join_193_value | #join_193_value_2) | #join_193_value_3
+              copy fields in parallel:  # a field with an equation is copied only if it is current
+                  joined_first = value_3_first
+                  joined_last = value_5_last
+                  joined_rho = rho
+                  joined_v_first = value_3_v_first
+                  joined_v_last = value_5_v_last
+              materialize uturn  # compute it unless it is current
+              copy fields turning = uturn  # a field with an equation is copied only if it is current
+              copy fields in parallel:  # a field with an equation is copied only if it is current
+                  #reversed_201_result_first = joined_last
+                  #reversed_201_result_last = joined_first
+                  #reversed_201_result_rho = joined_rho
+              copy fields in parallel:  # a field with an equation is copied only if it is current
+                  path_first = #reversed_201_result_first
+                  path_last = #reversed_201_result_last
+                  path_rho = #reversed_201_result_rho
+              copy fields in parallel:  # a field with an equation is copied only if it is current
+                  left_position = position
+                  left_momentum = momentum
+                  left_logdensity = logdensity
+                  left_gradient = gradient
+        else: (nothing)
+      update num_doublings = num_doublings + 1
+      if expanding
+        then:
+          update half_size = 2 ^ num_doublings
+          update forward = ((tree_key[1])[2])[num_doublings + 1, tree_key[2]]
+          update subtree_key = ((tree_key[1])[3], tree_key[2], 1 << num_doublings)
+          update choice_key = ((tree_key[1])[4])[num_doublings + 1, tree_key[2]]
+          update signed_step = ifelse(forward, step_size, -step_size)
+          if forward
+            then:
+              materialize right_logdensity  # compute it unless it is current
+              materialize right_gradient  # compute it unless it is current
+              copy fields in parallel:  # a field with an equation is copied only if it is current
+                  position = right_position
+                  momentum = right_momentum
+                  logdensity = right_logdensity
+                  gradient = right_gradient
+            else:
+              materialize left_logdensity  # compute it unless it is current
+              materialize left_gradient  # compute it unless it is current
+              copy fields in parallel:  # a field with an equation is copied only if it is current
+                  position = left_position
+                  momentum = left_momentum
+                  logdensity = left_logdensity
+                  gradient = left_gradient
+          set leaf = 0
+        else:
+          materialize proposal_logdensity  # compute it unless it is current
+          materialize proposal_gradient  # compute it unless it is current
+          materialize proposal_energy  # compute it unless it is current
+          copy fields in parallel:  # a field with an equation is copied only if it is current
+              position = proposal_position
+              momentum = proposal_momentum
+              logdensity = proposal_logdensity
+              gradient = proposal_gradient
+              energy = proposal_energy
+          copy depth = num_joined
+          update acceptance_rate = exp(sum_log_accept) / n_states
+          set in_transition = false
+    else: (nothing)

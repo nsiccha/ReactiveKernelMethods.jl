@@ -6,11 +6,11 @@ sys.dont_write_bytecode = True
 
 import argparse
 import json
+import warnings
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "python")]
 import jax
-jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp
 import numpy as np
 from rkm_bundle import ExportBundle, FitJob
@@ -23,8 +23,12 @@ parser.add_argument("output", type=Path)
 args = parser.parse_args()
 names = sorted(p.name for p in args.bundles.iterdir() if (p / "export.json").exists())
 assert {"fixed_dense", "fixed_dense-Float32"} <= set(names), names
+warnings.simplefilter("error", UserWarning)
 for name in names:  # "<kind>" in Float64 and, where exported, "<kind>-Float32"
     kind = name.split("-")[0]
+    # As in a process that only fits in Float32: JAX warns there about every
+    # 64-bit array the package or an emitted module asks for by name.
+    jax.config.update("jax_enable_x64", not name.endswith("-Float32"))
     b = ExportBundle(args.bundles / name, kind=kind, chains=2, draws=12, warmup=20, max_tree_depth=3)
     inputs = b.metadata["inputs"]
     changed = dict(inputs, y=(np.asarray(inputs["y"]) + 0.1).tolist())

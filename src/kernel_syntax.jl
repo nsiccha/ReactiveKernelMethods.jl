@@ -57,20 +57,85 @@ _block(xs) = Expr(:block, xs...)
 const _COPIES = (:copy!, :copy!!, :copyto!)
 _is_function_name(s, x) = x isa Symbol && x ∉ s.formals && isdefined(s.caller, x) && getglobal(s.caller, x) isa Union{Function,Type}
 
+# ---- Draws ---------------------------------------------------------------
+
+# `rand(rng)`, `randn(rng, length(x))` and `randexp(rng)` take a value from the
+# generator `rng` and advance it, so each is a call of an update on `rng`. The
+# pass gives the call the name of that update. What the update does depends on
+# what `rng` is, and is chosen when the method is built (random_draws.jl).
+const _DRAW_FUNCTIONS = (:rand, :randn, :randexp)
+const _DRAW_METHODS = (uniform=Symbol("rand(rng)"), bool=Symbol("rand(rng, Bool)"),
+    uniforms=Symbol("rand(rng, length(x))"), normal=Symbol("randn(rng)"),
+    normals=Symbol("randn(rng, length(x))"), exponential=Symbol("randexp(rng)"), index=Symbol("rand(rng, 1:n)"))
+const _DRAW_FORMS = "`rand(rng)`, `rand(rng, Bool)`, `rand(rng, 1:n)`, `rand(rng, length(x))`, `randn(rng)`, " *
+    "`randn(rng, length(x))` or `randexp(rng)`"
+
+# The first argument of a draw names its generator: an argument or a local of
+# the update. `rand(Float64)` and `rand(values)` of a global draw from Julia's
+# own generator and stay ordinary calls.
+function _is_generator_name(s, g)
+    _is_dotted_name(g) || return false
+    while g isa Expr
+        g = first(g.args)
+    end
+    g in s.formals || !isdefined(s.caller, g)
+end
+
+function _draw_call(s, x)
+    f, g, shape... = x.args
+    type = nothing
+    if !isempty(shape) && first(shape) isa Symbol && first(shape) ∉ s.formals && isdefined(s.caller, first(shape)) &&
+            getglobal(s.caller, first(shape)) isa Type
+        type, shape = getglobal(s.caller, first(shape)), shape[2:end]
+    end
+    unsupported() = _refuse("`$x`", "draw with $_DRAW_FORMS")
+    kind = if isempty(shape)
+        type === Bool && f === :rand ? :bool :
+            type in (nothing, Float64) ? (f === :rand ? :uniform : f === :randn ? :normal : :exponential) : unsupported()
+    elseif length(shape) == 1 && isnothing(type) && f === :rand && Meta.isexpr(only(shape), :call, 3) &&
+            first(only(shape).args) === :(:) && only(shape).args[2] === 1
+        # A uniform index in 1:n. The count is a value of the step and may differ from call to call.
+        shape = Any[last(only(shape).args)]
+        :index
+    elseif length(shape) == 1 && type in (nothing, Float64) && f !== :randexp
+        # The length is that of a quantity, which every backend knows when it compiles.
+        n = only(shape)
+        Meta.isexpr(n, :call, 2) && first(n.args) === :length && _is_dotted_name(last(n.args)) || unsupported()
+        shape = Any[last(n.args)]
+        f === :rand ? :uniforms : :normals
+    else
+        unsupported()
+    end
+    Expr(:call, getfield(_DRAW_METHODS, kind), g, shape...)
+end
+
+function _mark_draws(s, x)
+    x isa Expr || return x
+    x.head === :-> && return x
+    x = Expr(x.head, (_mark_draws(s, a) for a in x.args)...)
+    x.head === :call && first(x.args) in _DRAW_FUNCTIONS && length(x.args) >= 2 &&
+        !Meta.isexpr(x.args[2], :parameters) && _is_generator_name(s, x.args[2]) || return x
+    _draw_call(s, x)
+end
+
 """Is `name(...)` a call of an update method, rather than of an ordinary Julia function?"""
 function _is_method(s::_SyntaxScope, name)
     name isa Symbol || return false
     name in s.methods && return true
+    name in values(_DRAW_METHODS) && return true
     name in _COPIES && return false
     isdefined(s.caller, name) && name ∉ s.formals && return getglobal(s.caller, name) isa _KernelRoutine
     endswith(String(name), "!")
 end
 _is_method_call(s, x) = Meta.isexpr(x, :call) && _is_method(s, first(x.args))
 _broadcasts_method(s, x) = Meta.isexpr(x, :., 2) && Meta.isexpr(last(x.args), :tuple) && _is_method(s, first(x.args))
-function _calls_method(s, x)
+# `rows[i].moment`: a field of one entry of a bank, or of a record of arrays.
+_is_entry_field(x) = Meta.isexpr(x, :., 2) && x.args[2] isa QuoteNode && Meta.isexpr(x.args[1], :ref, 2)
+# Does `x` hold a step of its own: a method call, or the read of an entry's field?
+function _holds_step(s, x)
     x isa Expr || return false
     x.head === :-> && return false
-    _is_method_call(s, x) || _broadcasts_method(s, x) || any(a -> _calls_method(s, a), x.args)
+    _is_method_call(s, x) || _broadcasts_method(s, x) || _is_entry_field(x) || any(a -> _holds_step(s, a), x.args)
 end
 _writes_state(s, x) = x isa Expr && x.head !== :-> &&
     ((_is_method_call(s, x) && first(x.args) ∉ s.pure) || any(a -> _writes_state(s, a), x.args))
@@ -83,10 +148,24 @@ function _save!(s, out, x, stem=:value)
     name
 end
 
-# Move the method calls of `x` in front of the statement that uses it, in
-# Julia's order of evaluation.
+# The field's array has the entries along its first axis, so the read is a step
+# that takes a whole row, with a name for its index. In a larger expression
+# `rows.moment[i]` would be one number of a matrix.
+function _entry_field!(s, out, x)
+    bank, i = x.args[1].args
+    _kr_is_open_index(i) && _refuse("`$x`", "write the index of one entry, as in `$bank[i].$(x.args[2].value)`")
+    i = _lift!(s, out, i)
+    _is_entry_index(i) || (i = _save!(s, out, i, :index))
+    Expr(:., Expr(:ref, bank, i), x.args[2])
+end
+# The indices that a step reads without a value of their own: `i` and `i + 1`.
+_is_entry_index(i) = _is_dotted_name(i) ||
+    (Meta.isexpr(i, :call, 3) && i.args[1] === :+ && i.args[3] === 1 && _is_dotted_name(i.args[2]))
+
+# Move the steps of `x` in front of the statement that uses it, in Julia's
+# order of evaluation.
 function _lift!(s, out, x)
-    _calls_method(s, x) || return x
+    _holds_step(s, x) || return x
     if x.head in (:&&, :||)
         name = _save!(s, out, _lift!(s, out, x.args[1]), :holds)
         rest = Any[]
@@ -107,11 +186,15 @@ function _lift!(s, out, x)
         push!(out, Expr(:if, condition, arms...))
         return name
     elseif _is_method_call(s, x)
-        name = _fresh!(s, :value)
+        # A local takes its layout from a quantity of the same name, so a draw's
+        # result is not named `value`, which states often call a field.
+        name = _fresh!(s, first(x.args) in values(_DRAW_METHODS) ? :draw : :value)
         push!(out, Expr(:kr_call, (name,), _method_call!(s, out, x)))
         return name
     elseif _broadcasts_method(s, x)
         _refuse("$(first(x.args)).(...)", "call the method in a loop, or broadcast an ordinary Julia function")
+    elseif _is_entry_field(x)
+        return _save!(s, out, _entry_field!(s, out, x), :entry)
     end
     args = copy(x.args)
     operands = x.head in (:call, :.) ? (2:length(args)) : x.head === :comparison ? (1:2:length(args)) : (1:length(args))
@@ -310,12 +393,12 @@ function _lower_statement!(s, out, x, loop)
     elseif x.head === :call
         push!(out, _method_call!(s, out, x))
         return _FALLS
-    elseif x.head === :(=) || (x.head === :.= && _calls_method(s, x))
+    elseif x.head === :(=) || (x.head === :.= && _holds_step(s, x))
         _lower_assignment!(s, out, x)
         return _FALLS
     elseif haskey(_kr_updates, x.head)
         lhs, rhs = x.args
-        if _calls_method(s, rhs)
+        if _holds_step(s, rhs) || _is_entry_field(lhs)
             _lower_assignment!(s, out, Expr(:(=), lhs, Expr(:call, _kr_updates[x.head], lhs, rhs)))
         else
             push!(out, x)
@@ -336,9 +419,12 @@ function _lower_statement!(s, out, x, loop)
 end
 
 # An argument that names an update, as in `step!(f, z) = f(z)`, is known only
-# when the method is built.
+# when the method is built. So is the update of a state held under a name, as
+# in `empty!(window)`: a name ending in `!` is an update wherever it stands as
+# a statement, whatever Julia function shares the name.
 _is_statement_call(s, x) = first(x.args) isa Symbol &&
-    (first(x.args) in s.formals || !isdefined(s.caller, first(x.args)))
+    (first(x.args) in s.formals || !isdefined(s.caller, first(x.args)) ||
+        (first(x.args) ∉ _COPIES && endswith(String(first(x.args)), "!")))
 
 function _lower_assignment!(s, out, x)
     lhs, rhs = x.args[1], _expand_maps(x.args[2])
@@ -355,6 +441,11 @@ function _lower_assignment!(s, out, x)
         push!(out, Expr(:(=), Expr(:tuple, names...), Expr(:tuple, (Expr(:., record, QuoteNode(n)) for n in names)...)))
     elseif _is_record(rhs) && _is_dotted_name(lhs)
         push!(out, Expr(:(=), lhs, _record_literal(s, out, rhs)))
+    elseif _is_record(rhs) && Meta.isexpr(lhs, :ref)
+        # pending[level] = (; value, moment): an entry takes the record by a name
+        name = _fresh!(s, :entry)
+        push!(out, Expr(:(=), name, _record_literal(s, out, rhs)))
+        push!(out, Expr(:(=), lhs, name))
     elseif _is_method_call(s, rhs)
         targets = Meta.isexpr(lhs, :tuple) ? Tuple(lhs.args) : (lhs,)
         call = _method_call!(s, out, rhs)
@@ -365,6 +456,8 @@ function _lower_assignment!(s, out, x)
             push!(out, Expr(:kr_call, names, call))
             foreach((t, n) -> push!(out, Expr(:(=), t, n)), targets, names)
         end
+    elseif _is_entry_field(rhs)
+        push!(out, Expr(:(=), lhs, _entry_field!(s, out, rhs)))
     else
         push!(out, Expr(:(=), lhs, _lift!(s, out, rhs)))
     end
@@ -510,7 +603,7 @@ function _lower_loop!(s, out, x, outer)
     else
         condition, begins = _strip_block(head), Any[]
         if !leaves
-            if !_calls_method(s, condition)
+            if !_holds_step(s, condition)
                 push!(out, Expr(:while, condition, body_block()))
             else
                 test = Any[]
@@ -521,11 +614,22 @@ function _lower_loop!(s, out, x, outer)
             return _FALLS
         end
     end
-    # Everything up to the last statement that can leave the loop is part of
-    # its test, which runs before every iteration and once more on the way out.
-    # What remains then runs only when the loop continues.
     loop = _SyntaxLoop(_fresh!(s, :more), _fresh!(s, :skip))
     split = findlast(_leaves, statements)
+    # A counted loop that can end only with the last statement of an iteration
+    # knows at the start of each one whether another follows, unless it is left.
+    # The body then stands in the loop itself, not under a condition: JAX copies
+    # all that a condition reads once per chain, also data that chains share.
+    if x.head === :for && all(s -> s isa LineNumberNode, statements[split+1:end])
+        push!(out, Expr(:(=), loop.more, condition))
+        round = Any[first(begins), Expr(:(=), loop.more, condition), Expr(:(=), loop.skip, false)]
+        _lower_statements!(s, round, vcat(begins[2:end], statements), loop)
+        push!(out, Expr(:while, loop.more, _block(round)))
+        return _after_loop!(s, out, outer, returns)
+    end
+    # Otherwise everything up to the last statement that can leave the loop is
+    # part of its test, which runs before every iteration and once more on the
+    # way out. What remains then runs only when the loop continues.
     test = Any[]
     push!(test, Expr(:(=), loop.more, _lift!(s, test, condition)))
     head_body = Any[Expr(:(=), loop.skip, false)]
@@ -538,8 +642,11 @@ function _lower_loop!(s, out, x, outer)
         tail = Any[Expr(:if, Expr(:call, :!, loop.skip), _block(tail))]
     end
     push!(out, Expr(:kr_while, _block(test), loop.more, _block(tail)))
+    _after_loop!(s, out, outer, returns)
+end
+# Hand a `return` on to the loop around this one.
+function _after_loop!(s, out, outer, returns)
     returns || return _FALLS
-    # Hand a `return` on to the loop around this one.
     isnothing(outer) || push!(out, Expr(:if, _returned!(s),
         _block((Expr(:(=), outer.more, false), Expr(:(=), outer.skip, true)))))
     _Exits(true, true, true)
@@ -582,9 +689,11 @@ end
 function _pure_methods(caller, defs)
     names = Set{Symbol}(first(first(d.args).args) for d in defs)
     pure = copy(names)
+    # A draw advances its generator.
     writes(x) = x isa Expr && x.head !== :-> && (x.head in (:(=), :.=) || haskey(_kr_updates, x.head) ||
         (x.head === :call && first(x.args) isa Symbol && first(x.args) ∉ pure &&
-            (first(x.args) in names || endswith(String(first(x.args)), "!"))) || any(writes, x.args))
+            (first(x.args) in names || endswith(String(first(x.args)), "!") ||
+                (first(x.args) in _DRAW_FUNCTIONS && length(x.args) >= 2))) || any(writes, x.args))
     while true
         impure = [first(first(d.args).args) for d in defs if first(first(d.args).args) in pure && writes(last(d.args))]
         isempty(impure) && return names, pure
@@ -596,12 +705,14 @@ end
     _lower_method(caller, name, formals, body; methods, pure)
 
 Rewrite an update body. Returns the new body, the names it returns, and the
-private names it added.
+private names it added. `reserved` holds names the pass must not add again:
+those of the same update's other parts, such as the defaults of its arguments.
 """
-function _lower_method(caller, name, formals, body; methods=Set{Symbol}(), pure=Set{Symbol}())
-    used = _syntax_names!(Set{Symbol}(formals), body)
+function _lower_method(caller, name, formals, body; methods=Set{Symbol}(), pure=Set{Symbol}(), reserved=Symbol[])
+    used = union!(_syntax_names!(Set{Symbol}(formals), body), reserved)
     s = _SyntaxScope(caller, Set{Symbol}(formals), methods, pure, used, Symbol[], Symbol[],
         Ref{Union{Nothing,Symbol}}(nothing))
+    body = _mark_draws(s, body)
     named_update = endswith(String(name), "!")
     statements = _implicit_return(s, _statements(body), named_update)
     found = _collect_returns!(Vector{Any}[], _block(statements))

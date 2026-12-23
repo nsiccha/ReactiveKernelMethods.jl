@@ -28,9 +28,11 @@ end
     take = key[1][key[3] + leaf, key[2]] < probability
 end
 
-# Stan's dual averaging of the log step size as WarmupHMC runs it, written once
-# for `warmuphmc_method` and the segment's rule: the state a restart at
-# `step_size` sets (`m` counts from 1), and one adapting transition's update.
+# The segment's step-size rule is a ReactiveKernels kernel over one record,
+# which cannot hold a state. So it takes dual averaging as two functions: the
+# state a restart at `step_size` sets, and one adapting transition's update.
+# They are the updates `restart!` and `fit!` of `dual_averaging` in
+# `adaptation.jl`, and `test/fixed_dense.jl` holds them equal bit for bit.
 @traceable _dual_averaging_restart(step_size) =
     (log(oftype(step_size, 10)) + log(step_size), 1, zero(step_size), log(step_size), zero(step_size))
 @traceable function _dual_averaging_update(mu, m, hbar, log_step_bar, acceptance_rate, target, gamma, t0, kappa)
@@ -39,21 +41,6 @@ end
     log_step = mu - sqrt(oftype(next_hbar, next_m)) / gamma * next_hbar
     (next_m, next_hbar, log_step,
      log_step_bar + oftype(next_hbar, next_m)^(-kappa) * (log_step - log_step_bar))
-end
-@kernel _dual_averaging_restarted(step_size) = begin
-    restart = _dual_averaging_restart(step_size)
-    mu = restart[1]
-    m = restart[2]
-    hbar = restart[3]
-    log_step = restart[4]
-    log_step_bar = restart[5]
-end
-@kernel _dual_averaging_adapted(mu, m, hbar, log_step_bar, acceptance_rate, target, gamma, t0, kappa) = begin
-    updated = _dual_averaging_update(mu, m, hbar, log_step_bar, acceptance_rate, target, gamma, t0, kappa)
-    next_m = updated[1]
-    next_hbar = updated[2]
-    next_log_step = updated[3]
-    next_log_step_bar = updated[4]
 end
 
 # The segment's rule: while the state's `adapting` flag holds, every transition
@@ -180,8 +167,8 @@ _segment_entry(metric) = (:variates, :position, :logdensity, :gradient, :step_si
                         step_size_rule=dual_averaging_rule(float_type))
 
 `n_transitions` fixed-metric NUTS transitions of one chain, as one method: the
-reactive NUTS of [`reactive_nuts_method`](@ref) (`rule` is `:dynamichmc` or
-`:blackjax`) followed after each transition by `step_size_rule` (see
+reactive NUTS of [`reactive_nuts_method`](@ref) (`rule` is `:dynamichmc`,
+`:stan` or `:blackjax`) followed after each transition by `step_size_rule` (see
 [`dual_averaging_rule`](@ref)). The target binding takes `(position, control)`
 and returns `(logdensity, gradient)`.
 
@@ -210,38 +197,41 @@ the run exactly.
 """
 function nuts_segment_method(; value_and_gradient, rule=:dynamichmc, metric=:diagonal, float_type::Type{T}=Float64,
         step_size_rule::PureKernel=dual_averaging_rule(float_type)) where {T<:AbstractFloat}
-    V = Vector{T}
-    types = (; adaptation=step_size_rule.types.adaptation, n_transitions=Int, transition=Int,
-        positions=Matrix{T}, gradients=Matrix{T}, logdensities=V, acceptance_rates=V, depths=Vector{Int},
-        gradient_counts=Vector{Int}, divergences=Vector{Bool})
-    _replay_method(T, rule, metric, value_and_gradient, _nuts_segment, :segment!, types;
+    d, n = _NUTS_EXAMPLE.dimension, _NUTS_EXAMPLE.transitions
+    trace = (; positions=zeros(T, d, n), gradients=zeros(T, d, n), logdensities=zeros(T, n),
+        acceptance_rates=zeros(T, n), depths=zeros(Int, n), gradient_counts=zeros(Int, n), divergences=zeros(Bool, n))
+    _replay_method(T, rule, metric, value_and_gradient, _nuts_segment, :segment!,
+        (; adaptation=nothing, n_transitions=n, trace...), (; adaptation=step_size_rule.types.adaptation);
         adapt_step_size=step_size_rule)
 end
 
-# Whole segments and single leaves have the same phase point, tree and
+# The phase point as the drivers and the searches name it.
+const _POINT = (; position=:position, momentum=:momentum, logdensity=:logdensity, gradient=:gradient,
+    velocity=:velocity, energy=:energy)
+
+# Whole segments and single leaves have the same phase point, sampler and
 # variate indexing. Only the driver owns the trace and adaptation policy.
-function _replay_method(::Type{T}, rule, metric, value_and_gradient, driver, entry, types;
+# `inputs` are the driver's entry values at the example, and `types` the types
+# of those that only bound functions read.
+function _replay_method(::Type{T}, rule, metric, value_and_gradient, driver, entry, inputs, types=(;);
         extra_bindings...) where {T}
-    rule in (:blackjax, :dynamichmc) || throw(ArgumentError("unknown stopping rule $rule"))
+    _nuts_rule(rule)
     metric in (:diagonal, :lowrank) || throw(ArgumentError("unknown segment metric $metric"))
-    k = _nuts_kernels(T, metric, rule)
-    bindings = (; target=value_and_gradient, kinetic_velocity=k.velocity,
-        drift=k.drift_velocity, hamiltonian_difference=k.energy_error,
-        uturn=k.turn, k.logaddexp,
+    randomness = (;
         momentum_and_tree=PureKernel(metric === :lowrank ? _segment_lowrank_momentum : _segment_momentum;
             have=(:key, :position, :inverse_mass), want=(:momentum, :tree_key)),
         doubling=PureKernel(_segment_doubling; have=(:key, :depth), want=(:forward, :subtree_key, :choice_key)),
         choose_leaf=PureKernel(_segment_leaf; have=(:key, :leaf, :probability), want=:take),
-        choose_doubling=nuts_randomness(:injected_graph).choose_doubling,
+        choose_doubling=nuts_randomness(:injected_graph).choose_doubling)
+    bindings = (; _nuts_bindings(T, rule, metric, value_and_gradient, randomness)...,
         segment_key=PureKernel(_segment_key; have=(:variates, :transition), want=:key), extra_bindings...)
-    source = _nuts_source(T, rule, metric, false)
+    source = _nuts_source(T, metric, false; inputs=(; variates=nothing, inputs...))
     for (name, type) in pairs((; variates=Any, types...))
-        _source_slot(source, name)
         source.types[name] = type
     end
-    kernel_method(source, (_euclidean_phasepoint, _nuts_tree, driver), entry; bindings,
-        constants=(; blackjax=rule === :blackjax, record=false, observe=false),
-        groups=_nuts_groups(rule, metric))
+    kernel_method(source, (_nuts_states(rule)..., driver), entry; bindings,
+        constants=_nuts_constants(rule; record=false, observe=false), phases=(; z=euclidean_phasepoint),
+        groups=(; point=_POINT, _metric_groups(metric)...))
 end
 
 """Ordered arguments to resolve_method for a segment; `cached` supplies the
@@ -302,17 +292,19 @@ function _replay_prototypes(method; variates, position, control, step_size, inve
     vec = zeros(T, d)
     value = logdensity === nothing ? zero(T) : T(logdensity)
     grad = gradient === nothing ? vec : convert(Vector{T}, gradient)
-    values = _nuts_workspace_defaults(graph; scalar=zero(T), count=0, flag=false,
-        vector=vec, checkpoint=zeros(T, D, d), tape_matrix=nothing, tape_vector=nothing)
+    values = _nuts_workspace(graph, d, D, _NUTS_EXAMPLE.transitions => n, _lowrank_size(lowrank)...)
     key = (variates, 0)
     merge!(values, graph.implicit, pairs((; key, tree_key=key, subtree_key=(variates[3], 0, 0),
         choice_key=zero(T), variates, transition=0,
         position=convert(Vector{T}, position), control, step_size=T(step_size),
         inverse_mass=convert(Vector{T}, inverse_mass), max_depth=D,
-        divergence_threshold=T(divergence_threshold), logdensity=value, gradient=grad,
-        eval=(value, grad))))
+        divergence_threshold=T(divergence_threshold), logdensity=value, gradient=grad)))
+    values[_nuts_joint(graph)] = (value, grad)
     _lowrank_values!(values, lowrank)
 end
+# The number of directions of a low-rank metric, as a size of the workspace.
+_lowrank_size(lowrank::NamedTuple) = isempty(lowrank) ? () :
+    (_NUTS_EXAMPLE.directions => size(lowrank.metric_directions, 2),)
 
 # The low-rank metric's entry values and the derived metric the tree reads.
 function _lowrank_values!(values, lowrank::NamedTuple)
@@ -338,7 +330,7 @@ function _nuts_segment_cpp_spec(method::MethodSpec; cached::Bool=true, bindings:
     values = nuts_segment_prototypes(method; prototypes...)
     segment = resolved_kernel(program, values; bindings, outputs)
     T = eltype(values.position)
-    entry = filter(n -> cached || !(n in (:logdensity, :gradient)), _segment_entry(_nuts_metric_of(graph)))
+    entry = _cached_entry(_segment_entry(_nuts_metric_of(graph)), cached)
     d, n = :dimension, :n_transitions
     defaults = _replay_defaults(graph, T, d)
     merge!(defaults, Dict(
@@ -346,16 +338,22 @@ function _nuts_segment_cpp_spec(method::MethodSpec; cached::Bool=true, bindings:
         :logdensities => :(zeros($T, $n)),
         :acceptance_rates => :(zeros($T, $n)), :depths => :(zeros(Int, $n)),
         :gradient_counts => :(zeros(Int, $n)), :divergences => :(zeros(Bool, $n))))
-    foreach(name -> defaults[name] = name, entry)
-    missing_inputs = filter(name -> !haskey(defaults, name), collect(inputs))
-    isempty(missing_inputs) || throw(ArgumentError("no portable segment entry value for $(missing_inputs)"))
     checks = _replay_checks(graph, d, n, cached)
     _portable_entry(:nuts_segment, segment, entry, values, defaults, inputs, checks)
 end
 
+# The workspace as the expressions of an emitted entry, where `d` names the
+# dimension and `max_depth` is an argument.
 function _replay_defaults(graph, T, d)
-    defaults = _nuts_workspace_defaults(graph; scalar=zero(T), count=0, flag=false,
-        vector=:(zeros($T, $d)), checkpoint=:(zeros($T, max_depth, $d)), tape_matrix=nothing, tape_vector=nothing)
+    axis(n) = n == _NUTS_EXAMPLE.dimension ? d : n == _NUTS_EXAMPLE.max_depth ? :max_depth :
+        n == 1 ? 1 : _nuts_size(Dict{Int,Int}(), n)
+    function start(@nospecialize(x))
+        x isa Number && return zero(x)
+        x isa _ArrayLayout && return :(zeros($(first(typeof(x).parameters)), $(map(axis, x.dims)...)))
+        nothing
+    end
+    sources = Set(q.name for q in graph.quantities if q.kernel === nothing)
+    defaults = Dict{Symbol,Any}(n => start(x) for (n, x) in _nuts_kept(graph) if n in sources)
     merge!(defaults, Dict(:key => :((variates, 0)), :tree_key => :((variates, 0)),
         :subtree_key => :((variates[3], 0, 0)),
         :choice_key => zero(T), :transition => 0))
@@ -425,7 +423,7 @@ only: the emitted bytes do not depend on their values or dimensions.
 Emitted sources take the publication scope of the model and data they embed: code from a private model stays private.
 """
 function nuts_segment_cpp_source(method::MethodSpec; name=:nuts_segment, kwargs...)
-    ReactiveKernels.cpp_source(_nuts_segment_cpp_spec(method; kwargs...); want=:result, runtime=:portable, name)
+    _portable_cpp_source(_nuts_segment_cpp_spec(method; kwargs...), name)
 end
 
 """
@@ -434,7 +432,7 @@ end
 The C declarations for [`nuts_segment_cpp_source`](@ref) with the same arguments.
 """
 function nuts_segment_cpp_header(method::MethodSpec; name=:nuts_segment, kwargs...)
-    ReactiveKernels.cpp_header(_nuts_segment_cpp_spec(method; kwargs...); want=:result, runtime=:portable, name)
+    _portable_cpp_header(_nuts_segment_cpp_spec(method; kwargs...), name)
 end
 
 # The initial step-size search: DynamicHMC's `find_initial_stepsize(
@@ -449,7 +447,7 @@ end
     searching = !crossed & (search_iterations < max_iterations)
     search_trial!(trial) = begin
         copy!!(point, left)
-        _leapfrog!(point; step_size=trial)
+        leapfrog!(point; step_size=trial)
         acceptance_ratio = hamiltonian_difference(search_energy, energy)
     end
     search!() = begin
@@ -485,7 +483,7 @@ end
     searching = !crossed & (search_iterations < max_iterations)
     try_step!(e) = begin
         copy!!(point, left)
-        _leapfrog!(point; step_size=e)
+        leapfrog!(point; step_size=e)
         acceptance_ratio = hamiltonian_difference(search_energy, energy)
         accepted = exp(min(zero(acceptance_ratio), acceptance_ratio)) >= acceptance_threshold
     end
@@ -575,21 +573,21 @@ function nuts_step_size_search_method(; value_and_gradient, rule=:dynamichmc, me
     rule in keys(_SEARCH_KERNELS) || throw(ArgumentError("unknown step-size search rule $rule"))
     metric in (:diagonal, :lowrank) || throw(ArgumentError("unknown search metric $metric"))
     k = _nuts_kernels(T, metric, :dynamichmc)
-    bindings = (; target=value_and_gradient, kinetic_velocity=k.velocity, drift=k.drift_velocity,
+    bindings = (; target=value_and_gradient, kinetic_velocity=k.velocity,
         hamiltonian_difference=k.energy_error, start_step_size=step_size_start, metric_momentum=k.momentum)
-    source = _nuts_source(T, :dynamichmc, metric, false)
-    settings = NamedTuple{_SEARCH_SETTINGS[rule]}(map(n -> n === :max_iterations ? Int : T, _SEARCH_SETTINGS[rule]))
-    workspace = rule === :dynamichmc ? (;) : (; halves=Bool, accepted=Bool, trial=T)
-    types = (; normals=Vector{T}, settings=step_size_start.types.settings, initial_step_size=T, settings...,
-        search_iterations=Int, crossed=Bool, doubles=Bool, search_energy=T, acceptance_ratio=T, adaptation=Any,
-        workspace...)
-    for (name, type) in pairs(types)
-        _source_slot(source, name)
-        source.types[name] = type
-    end
-    kernel_method(source, (_euclidean_phasepoint, _nuts_tree, _SEARCH_KERNELS[rule]), :search!; bindings,
-        constants=(; blackjax=false, record=false, observe=false), groups=_nuts_groups(:dynamichmc, metric))
+    q = zeros(T, _NUTS_EXAMPLE.dimension)
+    settings = NamedTuple{_SEARCH_SETTINGS[rule]}(map(n -> n === :max_iterations ? 0 : one(T), _SEARCH_SETTINGS[rule]))
+    # The point that every trial starts from.
+    start = (; left_position=q, left_momentum=q, left_logdensity=zero(T), left_gradient=q)
+    source = _phase_source(T, metric; inputs=(; normals=q, settings=nothing, initial_step_size=one(T), settings..., start...),
+        hints=(; acceptance_ratio=zero(T), adaptation=nothing))
+    source.types[:settings] = step_size_start.types.settings
+    source.types[:adaptation] = Any
+    kernel_method(source, (_SEARCH_KERNELS[rule],), :search!; bindings, phases=(; z=euclidean_phasepoint),
+        groups=(; point=_POINT, left=_SEARCH_START, _metric_groups(metric)...))
 end
+const _SEARCH_START = (; position=:left_position, momentum=:left_momentum, logdensity=:left_logdensity,
+    gradient=:left_gradient)
 
 """
     nuts_step_size_search_inputs(method; cached=true)
@@ -603,8 +601,7 @@ Ordered arguments to resolve_method for a search: `normals`, `position`, then
 These are the entry's arguments. The method's other sources are its
 workspace, [`nuts_step_size_search_locals`](@ref).
 """
-nuts_step_size_search_inputs(method::MethodSpec; cached=true) =
-    filter(n -> cached || !(n in (:logdensity, :gradient)), _search_entry(method))
+nuts_step_size_search_inputs(method::MethodSpec; cached=true) = _cached_entry(_search_entry(method), cached)
 
 """
     nuts_step_size_search_locals(method)
@@ -690,15 +687,13 @@ function nuts_step_size_search_prototypes(method::MethodSpec; normals, position,
     vec = zeros(T, d)
     value = logdensity === nothing ? zero(T) : T(logdensity)
     grad = gradient === nothing ? vec : convert(Vector{T}, gradient)
-    values = _nuts_workspace_defaults(graph; scalar=zero(T), count=0, flag=false,
-        vector=vec, checkpoint=zeros(T, 0, d), tape_matrix=nothing, tape_vector=nothing)
-    merge!(values, graph.implicit, pairs((; key=0, tree_key=0, subtree_key=0, choice_key=0,
+    values = _nuts_workspace(graph, d, 0, _lowrank_size(lowrank)...)
+    merge!(values, graph.implicit, pairs((;
         normals=convert(Vector{T}, normals), settings, initial_step_size=T(initial_step_size),
-        rule_values..., search_iterations=0,
-        crossed=false, doubles=false, halves=false, accepted=false, searching=false, trial=zero(T),
-        search_energy=zero(T), acceptance_ratio=zero(T),
+        rule_values..., left_position=vec, left_momentum=vec, left_logdensity=zero(T), left_gradient=vec,
         adaptation, position=convert(Vector{T}, position), control, inverse_mass=convert(Vector{T}, inverse_mass),
-        logdensity=value, gradient=grad, eval=(value, grad))))
+        logdensity=value, gradient=grad)))
+    values[_nuts_joint(graph)] = (value, grad)
     _lowrank_values!(values, lowrank)
     (; (q.name => values[q.name] for q in graph.quantities)...)
 end
@@ -751,8 +746,7 @@ function _nuts_step_size_search_cpp_spec(method::MethodSpec; cached::Bool=true, 
         end
         $(_search_checks(Val(_search_rule(method))))
     end)
-    defaults = Dict{Symbol,Any}(n => n for n in inputs)
-    _portable_entry(:nuts_step_size_search, search, inputs, values, defaults, inputs, checks)
+    _portable_entry(:nuts_step_size_search, search, inputs, values, Dict{Symbol,Any}(), inputs, checks)
 end
 
 """
@@ -794,8 +788,7 @@ bounds without `0 < min_step_size < max_step_size`, a nonpositive or nonfinite
 Emitted sources take the publication scope of the model and data they embed: code from a private model stays private.
 """
 nuts_step_size_search_cpp_source(method::MethodSpec; name=:nuts_step_size_search, kwargs...) =
-    ReactiveKernels.cpp_source(_nuts_step_size_search_cpp_spec(method; kwargs...);
-        want=:result, runtime=:portable, name)
+    _portable_cpp_source(_nuts_step_size_search_cpp_spec(method; kwargs...), name)
 
 """
     nuts_step_size_search_cpp_header(method; cached=true, name=:nuts_step_size_search,
@@ -804,8 +797,7 @@ nuts_step_size_search_cpp_source(method::MethodSpec; name=:nuts_step_size_search
 The C declarations for [`nuts_step_size_search_cpp_source`](@ref) with the same arguments.
 """
 nuts_step_size_search_cpp_header(method::MethodSpec; name=:nuts_step_size_search, kwargs...) =
-    ReactiveKernels.cpp_header(_nuts_step_size_search_cpp_spec(method; kwargs...);
-        want=:result, runtime=:portable, name)
+    _portable_cpp_header(_nuts_step_size_search_cpp_spec(method; kwargs...), name)
 
 # ---------------------------------------------------------------- the variates from a seed
 
@@ -927,13 +919,11 @@ result record `rk_result` (column-major, caller-owned buffers). A negative count
 limit outside 0 to 62 is status 1; a buffer too small for the tapes is
 status 6.
 """
-nuts_variates_cpp_source(; name=:nuts_variates) =
-    ReactiveKernels.cpp_source(_nuts_variates; want=:result, runtime=:portable, name)
+nuts_variates_cpp_source(; name=:nuts_variates) = _portable_cpp_source(_nuts_variates, name)
 
 """
     nuts_variates_cpp_header(; name=:nuts_variates)
 
 The C declarations for [`nuts_variates_cpp_source`](@ref).
 """
-nuts_variates_cpp_header(; name=:nuts_variates) =
-    ReactiveKernels.cpp_header(_nuts_variates; want=:result, runtime=:portable, name)
+nuts_variates_cpp_header(; name=:nuts_variates) = _portable_cpp_header(_nuts_variates, name)

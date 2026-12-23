@@ -27,6 +27,9 @@ function _StatefulJAXEmitter(graph)
     _StatefulJAXEmitter(graph, fields, Any[], String[], Set{String}(), copy(used))
 end
 
+# A name for a function of one block, unused so far in the module.
+_block_name(e,stem) = ReactiveKernels._jax_identifier(e.used_blocks,stem)
+
 function _state_kernel!(e,kernel,hint)
     i = findfirst(k -> k === kernel, e.kernels)
     isnothing(i) || return e.kernel_names[i]
@@ -70,13 +73,15 @@ function _state_mark_valid(e,out,indent,outputs)
     # earlier one. A single write already set its own valid flag.
     length(outputs) == 1 && return
     indices = [e.graph.index[n]-1 for n in outputs]
-    println(out,indent,"state = (state[0], state[1].at[jnp.array(",repr(indices),")].set(True))")
+    println(out,indent,"state = (state[0], state[1].at[jnp.array(",_python_list(indices),")].set(True))")
 end
+# `repr` writes an empty list as `Int64[]`.
+_python_list(indices) = "[" * join(indices, ", ") * "]"
 function _state_body!(e,out,indent,x::Sequence)
     foreach(child -> _state_body!(e,out,indent,child),x.instructions)
 end
 function _state_block!(e,out,indent,stem,body)
-    name = ReactiveKernels._jax_identifier(e.used_blocks,stem)
+    name = _block_name(e,stem)
     println(out,indent,"def $name(state):")
     _state_body!(e,out,indent * "    ",body)
     println(out,indent,"    return state")
@@ -84,7 +89,7 @@ function _state_block!(e,out,indent,stem,body)
 end
 function _state_body!(e,out,indent,x::Repeat)
     count = e.fields[x.count]
-    body = ReactiveKernels._jax_identifier(e.used_blocks,"advance_" * count)
+    body = _block_name(e,"advance_" * count)
     _state_read(e,out,indent,x.count)
     println(out,indent,"if not jnp.issubdtype(jnp.asarray($count).dtype, jnp.integer):")
     println(out,indent,"    raise ValueError('repeat count must be a nonnegative integer')")
@@ -96,18 +101,38 @@ function _state_body!(e,out,indent,x::Repeat)
     println(out,child,"return state")
     println(out,indent,"state = jax.lax.fori_loop(0, $count, $body, state)")
 end
-_state_body!(e,out,indent,::Union{CopyFields,Supply}) = throw(ReactiveKernels.JAXEmissionError(
-    "a method that copies records is emitted from its resolved schedule; use jax_source on the compiled transition"))
+# A copy takes the values of the fields with their flags: a derived field that
+# is stale in the source is stale in the copy, and is computed when it is read.
+function _state_body!(e,out,indent,x::CopyFields)
+    index, quantities = e.graph.index, e.graph.quantities
+    for (d,n) in zip(x.destinations,x.sources)
+        isnothing(quantities[index[d]].kernel) && _state_read(e,out,indent,n; variable="_")
+    end
+    positions(names) = _python_list(index[n]-1 for n in names)
+    stale = _python_list(i-1 for i in _dependent_indices(e.graph, Int[index[d] for d in x.destinations]))
+    println(out,indent,"state = _copy_fields(state, ",positions(x.destinations),", ",positions(x.sources),", ",stale,")")
+end
+function _state_body!(e,out,indent,x::Supply)
+    second = e.fields[x.second]
+    supply = _block_name(e,"supply_" * e.fields[x.quantity])
+    println(out,indent,"def $supply(state):")
+    _state_read(e,out,indent * "    ",x.second)
+    _state_write(e,out,indent * "    ",x.quantity,second)
+    println(out,indent,"    return state")
+    own, joint = e.graph.index[x.quantity]-1, e.graph.index[x.joint]-1
+    println(out,indent,"state = jax.lax.cond(state[1][$own] | state[1][$joint], lambda s: s, $supply, state)")
+end
+# `x.test` runs before the condition is read, at the start and after each pass.
 function _state_body!(e,out,indent,x::While)
-    isnothing(x.test) || throw(ReactiveKernels.JAXEmissionError(
-        "a loop with `break` or `return` is emitted from its resolved schedule; use jax_source on the compiled transition"))
     cond = e.fields[x.condition]
-    body = ReactiveKernels._jax_identifier(e.used_blocks,"while_" * cond)
+    test = isnothing(x.test) ? nothing : _state_block!(e,out,indent,"test_" * cond,x.test)
+    body = _block_name(e,"while_" * cond)
     println(out,indent,"def $body(carry):")
     println(out,indent,"    state, _ = carry")
     _state_body!(e,out,indent * "    ",x.body)
-    println(out,indent,"    return _read_$cond(state)")
-    println(out,indent,"state, _ = jax.lax.while_loop(lambda carry: carry[1], $body, _read_$cond(state))")
+    tested(state) = isnothing(test) ? state : "$test($state)"
+    println(out,indent,"    return _read_$cond(",tested("state"),")")
+    println(out,indent,"state, _ = jax.lax.while_loop(lambda carry: carry[1], $body, _read_$cond(",tested("state"),"))")
 end
 function _state_body!(e,out,indent,x::Publish)
     for n in x.sources
@@ -128,6 +153,21 @@ function _state_body!(e,out,indent,x::Choose)
     no = _state_block!(e,out,indent,"unless_" * condition,x.no)
     println(out,indent,"state = jax.lax.cond($condition, $yes, $no, state)")
 end
+
+# `runtime_checks` of the JAX emitters: how a failed runtime check is reported.
+# `:raise`, the default, raises through a host callback, as ReactiveKernels'
+# modules do by default. `:checkify` makes it a `jax.experimental.checkify`
+# check: ReactiveKernels emits the kernels so (`jax_source(...; runtime_checks)`),
+# every function of a compiled program that the module exports collects its
+# checks, and every map the module prints functionalizes them inside the map
+# (`python/rkm_checks.py`).
+function _jax_checkify(runtime_checks)
+    runtime_checks in (:raise, :checkify) || throw(ArgumentError(
+        "`runtime_checks` is `:raise` or `:checkify`; got `$(repr(runtime_checks))`"))
+    runtime_checks === :checkify
+end
+_jax_map(runtime_checks) = _jax_checkify(runtime_checks) ? "rkm_checks.lanes" : "jax.vmap"
+const _JAX_CHECKIFY_PREAMBLE = "import rkm_checks\n\nRUNTIME_CHECKS = \"checkify\"\n"
 
 function _emit_jax_import(out, binding::JAXBinding, name)
     if any(n -> n in _JAX_KEYWORDS, (split(binding.module_name, '.')..., binding.function_name))
@@ -214,16 +254,20 @@ function _emit_pure_jax_source(out, ::Nothing, id)
     println(out, "def _kernel_$id(lower, rhs):\n    import jax.scipy.linalg as linalg\n    return linalg.cho_solve((lower, True), rhs)\n")
 end
 
+# Write a Python module's lines as the body of a function. The enclosing
+# module's own `__future__` import covers the nested scope, where Python
+# refuses another.
+function _embed_python(out, source)
+    for line in split(source, '\n')
+        startswith(line, "from __future__ import ") || println(out, "    ", line)
+    end
+end
+
 # With `prepare`, the module was emitted with prepared data, and its
 # `prepare_data` is kept beside the kernel as `_prepare_<id>`.
 function _emit_pure_jax_source(out, source, id; prepare=false)
-    text = sprint(io -> write(io, source))
     println(out, "def _build_kernel_$id():")
-    for line in split(text, '\n')
-        # The module-level future import below covers every generated RK scope.
-        startswith(line, "from __future__ import ") && continue
-        println(out, "    ", line)
-    end
+    _embed_python(out, sprint(io -> write(io, source)))
     if prepare
         println(out, "    return kernel, prepare_data\n")
         println(out, "_kernel_$id, _prepare_$id = _build_kernel_$id()\n")
@@ -254,8 +298,16 @@ function _kernels_precision(ks)
     something(found, Float64)
 end
 
-"""Emit a named collection of RK kernels as one standalone Python module."""
-function jax_kernels(kernels::NamedTuple; float_type=_kernels_precision(values(kernels)))
+"""
+    jax_kernels(kernels::NamedTuple; float_type, runtime_checks = :raise)
+
+Emit a named collection of RK kernels as one standalone Python module. With
+`runtime_checks = :checkify` a failed runtime check is a
+`jax.experimental.checkify` check, which each kernel collects
+(see `jax_source(::ResolvedMethod)`).
+"""
+function jax_kernels(kernels::NamedTuple; float_type=_kernels_precision(values(kernels)), runtime_checks=:raise)
+    checkify = _jax_checkify(runtime_checks)
     all(k -> k isa PureKernel, kernels) || throw(ArgumentError("jax_kernels expects pure RK kernels"))
     names = Set(String.(keys(kernels)))
     for name in names
@@ -265,6 +317,7 @@ function jax_kernels(kernels::NamedTuple; float_type=_kernels_precision(values(k
     end
     out = IOBuffer()
     println(out, "# Generated by ReactiveKernelMethods via ReactiveKernels. Do not edit.\nfrom __future__ import annotations\n")
+    checkify && println(out, _JAX_CHECKIFY_PREAMBLE)
     i = 0
     for (name, kernel) in pairs(kernels)
         i += 1
@@ -272,14 +325,14 @@ function jax_kernels(kernels::NamedTuple; float_type=_kernels_precision(values(k
         while "_kernel_$i" in names || "_build_kernel_$i" in names
             i += 1
         end
-        _emit_kernel(out, kernel, i; float_type)
-        println(out, "$name = _kernel_$i\n")
+        _emit_kernel(out, kernel, i; float_type, runtime_checks)
+        println(out, "$name = ", checkify ? "rkm_checks.collected(_kernel_$i)" : "_kernel_$i", "\n")
     end
     _python_source(out)
 end
 
 """
-    jax_source(method)
+    jax_source(method; float_type, runtime_checks = :raise)
 
 Emit a standalone Python module. Pure kernels are emitted by ReactiveKernels;
 black-box kernels keep their target imports. `initialize(**values)` takes every
@@ -287,11 +340,20 @@ source value and optional shape/dtype prototypes for invalid caches. Missing
 prototypes are evaluated once in dependency order. Derived prototypes are not
 considered computed. `run(state)` is JIT-compatible
 and preserves lazy invalidation through explicit value/validity carries.
+`float_type` is `Float32` or `Float64`, by default the precision its kernels'
+types declare (`Float64` if none does). `runtime_checks` is `:raise` or
+`:checkify` (see `jax_source(::ResolvedMethod)`).
 """
-jax_source(method::MethodSpec) = _jax_module(method, nothing)
+jax_source(method::MethodSpec; float_type=nothing, runtime_checks=:raise) =
+    _jax_module(method, nothing; float_type, runtime_checks)
+
+function _quorum_precision(q::QuorumMethod)
+    q.prototypes !== nothing && return _sampler_precision(q.prototypes)
+    _kernels_precision((q.admission, (x.kernel for x in q.method.graph.quantities)...))
+end
 
 """
-    jax_source(method::QuorumMethod)
+    jax_source(method::QuorumMethod; float_type, runtime_checks = :raise)
 
 Emit the per-chain module of `jax_source(method.method)` plus
 `run_quorum(states, min_completed, thresholds)`. `states` is a batch of chain
@@ -308,39 +370,67 @@ owns the settings and last admission result, so resuming adds no judgment.
 `round_quorum` and `judge_quorum` split one advance for external trace storage:
 after a round, publish any summary inputs before judging its pending result.
 Never run another round before that judgment. All operations are JIT-compatible.
+`runtime_checks` is `:raise` or `:checkify`; see
+`jax_source(::QuorumMethod, ::Tuple)` for what `:checkify` asks of the
+operations that run rounds.
 """
-function _quorum_precision(q::QuorumMethod)
-    q.prototypes !== nothing && return _sampler_precision(q.prototypes)
-    _kernels_precision((q.admission, (x.kernel for x in q.method.graph.quantities)...))
-end
-
-jax_source(method::QuorumMethod; float_type=_quorum_precision(method)) = _jax_module(method.method, method; float_type)
+jax_source(method::QuorumMethod; float_type=_quorum_precision(method), runtime_checks=:raise) =
+    _jax_module(method.method, method; float_type, runtime_checks)
 
 const _JAX_CHECK_COUNT = """def _check_count(count):
     if count < 0:
         raise ValueError('repeat count must be a nonnegative integer')
 """
+const _JAX_COPY_FIELDS = """def _copy_fields(state, destinations, sources, stale):
+    values, valid = state
+    copied = list(values)
+    for destination, source in zip(destinations, sources):
+        copied[destination] = values[source]
+    if stale:
+        cleared = valid.at[jnp.array(stale)].set(False)
+    else:
+        cleared = valid
+    return tuple(copied), cleared.at[jnp.array(destinations)].set(valid[jnp.array(sources)])
+"""
 const _JAX_QUORUM_PREAMBLE = "QuorumCarry = namedtuple('QuorumCarry', 'states admitted active finished rounds min_completed thresholds pending')\n"
 const _JAX_QUORUM_OPERATIONS = ("run_quorum", "begin_quorum", "advance_quorum", "round_quorum", "judge_quorum")
 
-function _jax_module(method::MethodSpec, quorum; float_type=Float64)
-    e = _StatefulJAXEmitter(method.graph)
+# The graph without the derived values that have no name in the text and that
+# nothing reads. A record given to a helper is packed as one value, but the
+# helper mostly takes its fields, and the type of the whole record need not be
+# known. A named value stays: a caller may read it.
+function _without_unread_values(method::MethodSpec)
+    graph = method.graph
+    read = Set{Symbol}(Iterators.flatten((keys(graph.implicit), keys(graph.seconds), values(graph.seconds))))
+    _read_fields!(read, method.body)
+    _each_copy((d, n) -> push!(read, d, n), method.body)
+    foreach(q -> union!(read, q.dependencies), graph.quantities)
+    unread(q) = !isnothing(q.kernel) && first(String(q.name)) == '#' && q.name ∉ read
+    any(unread, graph.quantities) || return graph
+    MethodGraph(filter(!unread, graph.quantities); graph.implicit, graph.seconds, graph.layouts)
+end
+
+function _jax_module(method::MethodSpec, quorum; float_type, runtime_checks=:raise)
+    vmap = _jax_map(runtime_checks)
+    e = _StatefulJAXEmitter(_without_unread_values(method))
     run = IOBuffer()
     println(run, "def run(state):")
     _state_body!(e,run,"    ",method.body)
     println(run, "    return state\n")
-    for q in method.graph.quantities
+    for q in e.graph.quantities
         q.kernel === nothing || _state_kernel!(e,q.kernel,q.name)
     end
     admission = quorum === nothing ? nothing : _state_kernel!(e,quorum.admission,:admission)
     sync_kernel = quorum === nothing || quorum.synchronize === nothing ? nothing :
         _state_kernel!(e,quorum.synchronize.kernel,:shared_tuning)
+    float_type = something(float_type, _kernels_precision(e.kernels))
     out = IOBuffer()
     println(out, "# Generated by ReactiveKernelMethods. Do not edit.\nfrom __future__ import annotations\nimport jax\nimport jax.numpy as jnp\n")
     println(out, _JAX_CHECK_COUNT)
+    _copies_records(method.body) && println(out, _JAX_COPY_FIELDS)
     write(out,take!(run))
     for (name,kernel) in zip(e.kernel_names,e.kernels)
-        _emit_kernel(out,kernel,name; float_type)
+        _emit_kernel(out,kernel,name; float_type, runtime_checks)
     end
     names = [String(q.name) for q in e.graph.quantities]
     println(out, "QUANTITIES = [", join(_jax_name.(names), ", "), "]")
@@ -384,19 +474,19 @@ function _jax_module(method::MethodSpec, quorum; float_type=Float64)
         summary = e.fields[quorum.summary]
         verdict = e.graph.index[quorum.verdict] - 1
         println(out, "PHASES = ", repr(quorum.phases), "\nSTATUSES = ", repr(quorum.statuses), "\n")
-        println(out, "def _run_batch(states):\n    states = jax.vmap(run)(states)")
+        println(out, "def _run_batch(states):\n    states = $vmap(run)(states)")
         if !isnothing(sync_kernel)
             sync = quorum.synchronize
             condition = e.fields[quorum.synchronize_when]
-            println(out, "    states, ready = jax.vmap(_read_$condition)(states)\n    def synchronize(states):")
+            println(out, "    states, ready = $vmap(_read_$condition)(states)\n    def synchronize(states):")
             for input in sync.inputs
-                println(out, "        states, $(e.fields[input]) = jax.vmap(_read_$(e.fields[input]))(states)")
+                println(out, "        states, $(e.fields[input]) = $vmap(_read_$(e.fields[input]))(states)")
             end
             args = join([e.fields[n] for n in sync.inputs], ", ")
             println(out, "        result = _kernel_$sync_kernel($args)")
             for (i, output) in enumerate(sync.outputs)
                 value = length(sync.outputs) == 1 ? "result" : "result[$(i-1)]"
-                println(out, "        states = jax.vmap(_write_$(e.fields[output]))(states, $value)")
+                println(out, "        states = $vmap(_write_$(e.fields[output]))(states, $value)")
             end
             indices = [e.graph.index[n]-1 for n in sync.outputs]
             println(out, "        states = (states[0], states[1].at[:, jnp.array(", repr(indices), ")].set(True))")
@@ -404,10 +494,10 @@ function _jax_module(method::MethodSpec, quorum; float_type=Float64)
         end
         println(out, "    return states\n")
         _emit_quorum_driver(out, """
-    states, summaries = jax.vmap(_read_$summary)(carry.states)
+    states, summaries = $vmap(_read_$summary)(carry.states)
     verdicts, admitted, active = _kernel_$admission(
         summaries, states[0][$verdict], jnp.asarray(settle), carry.thresholds)
-    states = jax.vmap(_write_$(e.fields[quorum.verdict]))(states, verdicts)
+    states = $vmap(_write_$(e.fields[quorum.verdict]))(states, verdicts)
 """)
     end
     println(out, "READERS = tuple([", join(["_read_$(e.fields[q.name])" for q in e.graph.quantities], ", "), "])\nWRITERS = tuple([", join(["_write_$(e.fields[q.name])" for q in e.graph.quantities], ", "), "])")
@@ -415,7 +505,7 @@ function _jax_module(method::MethodSpec, quorum; float_type=Float64)
     names = ["initialize", "run", "READERS", "WRITERS", "QUANTITIES"]
     quorum === nothing || append!(names, (_JAX_QUORUM_OPERATIONS..., "PHASES", "STATUSES"))
     preamble = quorum === nothing ? "" : _JAX_QUORUM_PREAMBLE
-    _bound_jax_module(body, names; preamble)
+    _bound_jax_module(body, names; preamble, runtime_checks)
 end
 
 function _emit_quorum_driver(out, judgment; accessors="")
@@ -469,16 +559,27 @@ $(accessors)def run_quorum(states, min_completed, thresholds):
 """)
 end
 
-function _bound_jax_module(body, names; preamble="")
+# What a module exports besides the functions of a compiled program: its
+# constants, and the two functions a caller runs on the host, whose integers
+# stay static. Each kernel they call collects its own checks.
+const _JAX_HOST_EXPORTS = ("initialize", "prepare_data", "QUANTITIES", "PHASES", "STATUSES", "INPUTS",
+    "OUTPUTS", "DATA", "BETWEEN_WHEN", "SYNC_WHEN")
+_jax_export(name, checkify) = !checkify || name in _JAX_HOST_EXPORTS ? name :
+    name in ("READERS", "WRITERS") ? "tuple(map(rkm_checks.collected, $name))" : "rkm_checks.collected($name)"
+
+# With `runtime_checks = :checkify` every function of a compiled program that
+# the module exports collects its checks (`rkm_checks.collected`), and the
+# module says so in `RUNTIME_CHECKS`.
+function _bound_jax_module(body, names; preamble="", runtime_checks=:raise)
+    checkify = _jax_checkify(runtime_checks)
     module_out = IOBuffer()
     println(module_out, "# Generated by ReactiveKernelMethods. Do not edit.\nfrom __future__ import annotations\nfrom types import SimpleNamespace\nfrom collections import namedtuple\n")
+    checkify && println(module_out, _JAX_CHECKIFY_PREAMBLE)
     isempty(preamble) || println(module_out, preamble)
     println(module_out, "def bind(**bindings):")
-    for line in split(body, '\n')
-        startswith(line, "from __future__ import ") && continue
-        println(module_out, "    ", line)
-    end
-    exports = join(["$n=$n" for n in names], ", ")
+    _embed_python(module_out, body)
+    exports = join(["$n=" * _jax_export(n, checkify) for n in names], ", ")
+    checkify && (exports *= ", RUNTIME_CHECKS=RUNTIME_CHECKS")
     println(module_out, "    return SimpleNamespace($exports)\n")
     println(module_out, "_default = bind()\n", join(["$n = _default.$n" for n in names], "\n"))
     _python_source(module_out)

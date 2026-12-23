@@ -1,20 +1,92 @@
 using ReactiveKernelMethods, Test, LinearAlgebra
 import ReactiveKernelMethods as RKM
 
+# Dual averaging, the window schedule and the running covariance are states
+# with their own updates. Each is driven here inside a small state, as the
+# warm-ups hold them.
+module DenseWindowPieces
+using ReactiveKernelMethods: @kernel, dual_averaging, stan_windows, welford
+@kernel step_size_rule(acceptance, target, gamma, t0, kappa) = begin
+    da = dual_averaging(; target, gamma, t0, kappa)
+    step_size = da.step
+    again!() = begin
+        restart!(da, da.average)
+    end
+    adapt!() = begin
+        fit!(da, acceptance)
+    end
+    adapt_used!() = begin
+        fit_used!(da, acceptance)
+    end
+end
+@kernel windows(total, index, stop, count) = begin
+    schedule = stan_windows(total, index, stop)
+    step!() = begin
+        refit = schedule.refit
+        if schedule.slow
+            count += 1
+        end
+        if refit
+            next!(schedule, count)
+            count = 0
+        end
+    end
+end
+@kernel covariance(samples, center, m2, x, eye) = begin
+    moments = welford(samples, center, m2; eye)
+    metric = moments.regularized
+    take!() = begin
+        fit!(moments, x)
+    end
+end
+end
+
+@testset "dual averaging is written once" begin
+    for T in (Float32, Float64)
+        settings = (; target=T(0.8), gamma=T(0.05), t0=10, kappa=T(0.75))
+        state = (:da_mu, :da_m, :da_hbar, :da_log_step, :da_log_step_bar)
+        start = NamedTuple{state}(RKM._dual_averaging_restart(T(0.3)))
+        build(update) = compile_state_transition(DenseWindowPieces.step_size_rule, update,
+            (; acceptance=T(0.5), settings..., start...); outputs=(state..., :step_size))
+        again, adapt, adapt_used = build(:again!), build(:adapt!), build(:adapt_used!)
+        # `restart!` and `fit!` are the two functions of the NUTS segment's rule.
+        restarted = run!(again; start..., da_log_step_bar=log(T(0.7)))
+        @test values(restarted)[1:5] === RKM._dual_averaging_restart(exp(log(T(0.7))))
+        ours, theirs = start, values(start)
+        for acceptance in T[0.95, 0.2, 0.81, 1.0, 0.0, 0.6]
+            mu, m, hbar, _, log_step_bar = theirs
+            theirs = (mu, RKM._dual_averaging_update(mu, m, hbar, log_step_bar, acceptance, values(settings)...)...)
+            result = run!(adapt; ours..., acceptance)
+            ours = NamedTuple{state}(values(result)[1:5])
+            @test values(ours) === theirs
+            @test result.step_size === exp(theirs[4])
+        end
+        # BlackJAX's update: the first one is iteration one, and the average
+        # takes the step the transition used.
+        ours = start
+        mu, m, hbar, log_step, log_step_bar = values(start)
+        for acceptance in T[0.95, 0.2, 0.81, 1.0, 0.0, 0.6]
+            t = T(m)
+            hbar += (settings.target - acceptance - hbar) / (t + 10)
+            log_step_bar += t^T(-0.75) * (log_step - log_step_bar)
+            log_step = mu - sqrt(t) / T(0.05) * hbar
+            m += 1
+            ours = NamedTuple{state}(values(run!(adapt_used; ours..., acceptance))[1:5])
+            @test values(ours) === (mu, m, hbar, log_step, log_step_bar)
+        end
+    end
+end
+
 @testset "BlackJAX slow windows" begin
-    kernels = RKM._window_kernels(Float64)
+    windows = compile_state_transition(DenseWindowPieces.windows, :step!, (; total=20, index=1, stop=0, count=0);
+        outputs=(:refit, :stop, :count))
     for (n, expected) in [(19, Int[]), (20, [18]), (149, [135]), (150, [100]),
             (151, [101]), (199, [149]), (200, [100, 150]), (1000, [100, 150, 250, 450, 950])]
         edges = Int[]
         stop, count = 0, 0
         for i in 1:n+3
-            slow, refit, stop, terminal = invoke_kernel(kernels.schedule, n, i, stop)
-            count += slow
-            if refit
-                push!(edges, i)
-                _, stop = invoke_kernel(kernels.covariance, count, zeros(1,1), ones(1,1), stop, terminal)
-                count = 0
-            end
+            refit, stop, count = run!(windows; total=n, index=i, stop, count)
+            refit && push!(edges, i)
         end
         @test edges == expected
         @test count == 0
@@ -23,16 +95,20 @@ end
 
 @testset "dense covariance and momentum transform" begin
     for T in (Float32, Float64)
-        k = RKM._window_kernels(T)
-        points = T[2 1 4; 4 2 3]
-        count, center, m2 = 0, zeros(T,2), zeros(T,2,2)
-        for q in eachcol(points)
-            count, center, m2 = invoke_kernel(k.moments, count, center, m2, collect(q))
-        end
         eye = Matrix{T}(I,2,2)
-        metric, _ = invoke_kernel(k.covariance, count, m2, eye, 3, 3)
+        points = T[2 1 4; 4 2 3]
+        moments = compile_state_transition(DenseWindowPieces.covariance, :take!,
+            (; samples=0, center=zeros(T,2), m2=zeros(T,2,2), x=zeros(T,2), eye);
+            outputs=(:samples, :center, :m2, :metric))
+        count, center, m2, metric = 0, zeros(T,2), zeros(T,2,2), eye
+        for q in eachcol(points)
+            count, center, m2, metric = run!(moments; samples=count, center, m2, x=collect(q))
+        end
         centered = points .- sum(points, dims=2) ./ count
+        @test count == 3
+        @test center ≈ vec(sum(points, dims=2)) ./ 3
         @test metric ≈ (3 * centered * centered' / 2 + T(0.005) * eye) / 8
+        @test eltype(metric) == T
         factor = RKM._refresh_factor(metric, eye, true)
         @test eltype(factor) == T
         @test factor * factor' * metric ≈ eye
@@ -53,6 +129,8 @@ end
             run!(s, m.method)
             @test read!(s, :evaluations) == 3 * (c.rounds + 1)
             @test read!(s, :draw_index) == 0
+            # The only slow window of 40 transitions ends after transition 36.
+            @test read!(s, :window_stop) == (read!(s, :warmup_index) < 36 ? 0 : 36)
         end
         ready = read!.(states, :ready)
         extra |= any(ready) && !all(ready)

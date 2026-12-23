@@ -146,6 +146,17 @@ import ReactiveKernelMethods as RKM
     @test !occursin("jax_enable_x64", qsrc32)
     @test !occursin("float64", qsrc32)
     @test !occursin("jax_enable_x64", jax_kernels((; step=pk_step32)))
+    # So does a method with run-time validity, whose kernels declare Float32,
+    # and an Int placeholder of a Float32 program.
+    dynamic32 = MethodSpec(MethodGraph([Quantity(:x), Quantity(:s, (:x,), pk_sum32)]), Materialize(:s))
+    @test !occursin("jax_enable_x64", jax_source(dynamic32))
+    @test occursin("jax_enable_x64", jax_source(dynamic32; float_type=Float64))
+    slot = RKM.ResolvedMethod(MethodGraph(Quantity.([:x, :n])), (:x,), (:x, :n),
+        seq(RKM.ResolvedPlaceholder(:n)))
+    placeholder32 = jax_source(slot; float_type=Float32, prototypes=(; x=1f0, n=0))
+    @test occursin("dtype=int)", placeholder32) && !occursin("jax_enable_x64", placeholder32)
+    placeholder64 = jax_source(slot; prototypes=(; x=1.0, n=0))
+    @test occursin("dtype=jnp.int64)", placeholder64) && occursin("jax_enable_x64", placeholder64)
 
     mktempdir() do dir
         write(joinpath(dir, "carried_quorum.py"), qsrc32)

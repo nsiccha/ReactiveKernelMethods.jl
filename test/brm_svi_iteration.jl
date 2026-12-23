@@ -479,15 +479,11 @@ function check_buckets(; expected_buckets=4, fixture...)
     end
 end
 
-# BRM 0.2.382 and later: its diagonal-plus-low-rank kernels are valid while
+# BRM's diagonal-plus-low-rank kernels are valid while
 # `narrow_geometry` is false. The runner stops at the first update that reads a
 # narrow factor (the global one, or a structured unit that update steps), names
 # it, and records nothing of the block, so the host keeps its previous state.
 function check_narrow_geometry()
-    if !haskey(BRM._rk_svi_kernels(), :narrow_geometry)
-        @test_skip "this BayesianRegressionModels has no narrow_geometry kernel"
-        return
-    end
     structured(run) = findall(f -> f isa BRM._BRMSVIUnitPrecision, run.q.Λ)
     first_visit(f, unit) = findfirst(d -> unit in d.batch.indices,
         f.p.iteration_draws(f.run, f.c, :exploring, 8; rng=copy(f.run.rng)))

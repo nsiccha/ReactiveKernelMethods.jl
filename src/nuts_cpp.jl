@@ -24,6 +24,15 @@ _tree_depth_check() = quote
     end
 end
 
+# The Julia forms of the values that a portable entry makes (`_nuts_starts`).
+# `key` is the entry's example key, for the type of an acceptance uniform.
+_entry_axis(n) = n === :tape ? :(1 << max_depth) : n
+_entry_start(name::Symbol, key) = name
+_entry_start(x::Number, key) = x
+_entry_start(x::Tuple, key) = Expr(:tuple, map(v -> _entry_start(v, key), x)...)
+_entry_start(x::_Zeros, key) = :(zeros($(x.eltype), $(map(_entry_axis, x.dims)...)))
+_entry_start(x::_KeyStart, key) = x.role === :tree ? :key : x.role === :leaves ? :((key[3], 1)) : zero(eltype(key[4]))
+
 # A portable entry for one NUTS transition: the caller passes chain state and
 # controls; every workspace is created inside the call, as jax_nuts_source's
 # pack_inputs does. The transition itself is the resolved method, unchanged.
@@ -36,20 +45,10 @@ function _nuts_cpp_spec(method::MethodSpec; cached::Bool=true, bindings::NamedTu
     values.key isa Tuple{AbstractVector,AbstractVector{Bool},AbstractVector,AbstractVector} ||
         throw(ArgumentError("portable NUTS takes supplied randomness: key=(momentum, directions, leaf uniforms, doubling uniforms) with nuts_randomness(:injected_graph)"))
     transition = resolved_kernel(program, values; bindings, outputs)
-    metric_type = graph.quantities[graph.index[:velocity]].kernel.types.metric
-    T = eltype(metric_type)
-    entry = cached ? (:key, :position, :logdensity, :gradient, :step_size, :inverse_mass,
-        :control, :max_depth, :divergence_threshold) :
-        (:key, :position, :step_size, :inverse_mass, :control, :max_depth, :divergence_threshold)
+    metric_type = _nuts_metric(graph)
+    entry = _cached_entry(_NUTS_ARGUMENTS, cached)
     d = :dimension
-    defaults = _nuts_workspace_defaults(graph; scalar=zero(T), count=0, flag=false,
-        vector=:(zeros($T, $d)), checkpoint=:(zeros($T, max_depth, $d)),
-        tape_matrix=:(zeros($T, 1 << max_depth, $d)), tape_vector=:(zeros($T, 1 << max_depth)))
-    merge!(defaults, Dict(:tree_key => :key, :subtree_key => :((key[3], 1)),
-        :choice_key => zero(eltype(values.key[4]))))
-    foreach(n -> defaults[n] = n, entry)
-    missing_inputs = filter(n -> !haskey(defaults, n), collect(inputs))
-    isempty(missing_inputs) || throw(ArgumentError("no portable NUTS entry value for $(missing_inputs)"))
+    defaults = Dict{Symbol,Any}(name => _entry_start(start, values.key) for (name, start) in _nuts_starts(graph, inputs))
     mass_check = metric_type <: AbstractVector ? :(length(inverse_mass) != $d) :
         :(size(inverse_mass, 1) != $d || size(inverse_mass, 2) != $d)
     checks = _nuts_entry_checks(d, cached, quote
@@ -65,14 +64,20 @@ function _nuts_cpp_spec(method::MethodSpec; cached::Bool=true, bindings::NamedTu
     _portable_entry(:nuts_transition, transition, entry, values, defaults, inputs, checks)
 end
 
+# An entry's arguments: without a cached target, none for its value and gradient.
+_cached_entry(names, cached) = filter(n -> cached || n ∉ (:logdensity, :gradient), names)
+
 # A portable entry `name(entry...)` as an RK kernel: the shape `checks`, then
 # the resolved `kernel` called with every program input, the entry's own by
 # name and the others from `defaults` (workspaces built inside the call).
 function _portable_entry(name::Symbol, kernel, entry, values, defaults, inputs, checks; wrap=identity)
+    arguments = merge(defaults, Dict{Symbol,Any}(n => n for n in entry))
+    unset = filter(n -> !haskey(arguments, n), collect(inputs))
+    isempty(unset) || throw(ArgumentError("the portable entry $name has no value for $unset"))
     scope = Module(:RKMPortableEntry)
     Core.eval(scope, :(const resolved = $(QuoteNode(kernel))))
     args = map(n -> Expr(:(::), n, typeof(values[n])), entry)
-    call = Expr(:call, :resolved, (defaults[n] for n in inputs)...)
+    call = Expr(:call, :resolved, (arguments[n] for n in inputs)...)
     definition = Expr(:(=), Expr(:call, name, args...),
         Expr(:block, Expr(:(=), :result, Expr(:block, checks, wrap(call)))))
     Core.eval(scope, Expr(:macrocall, GlobalRef(ReactiveKernels, Symbol("@kernel")),
@@ -116,7 +121,7 @@ whose `key` tuple carries the supplied momentum and uniforms. Nothing is drawn
 or evaluated during emission. Emitted sources take the publication scope of the model and data they embed: code from a private model stays private.
 """
 function nuts_cpp_source(method::MethodSpec; name=:nuts_transition, kwargs...)
-    ReactiveKernels.cpp_source(_nuts_cpp_spec(method; kwargs...); want=:result, runtime=:portable, name)
+    _portable_cpp_source(_nuts_cpp_spec(method; kwargs...), name)
 end
 
 """
@@ -125,5 +130,5 @@ end
 The C declarations for [`nuts_cpp_source`](@ref) with the same arguments.
 """
 function nuts_cpp_header(method::MethodSpec; name=:nuts_transition, kwargs...)
-    ReactiveKernels.cpp_header(_nuts_cpp_spec(method; kwargs...); want=:result, runtime=:portable, name)
+    _portable_cpp_header(_nuts_cpp_spec(method; kwargs...), name)
 end

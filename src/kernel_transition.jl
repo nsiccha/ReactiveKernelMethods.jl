@@ -23,8 +23,7 @@ end
 
 function _field_layout(recipe, args)
     env = Dict{Symbol,Any}(v.name => a for (v,a) in zip(recipe.inputs, args))
-    author = hasproperty(recipe.op, :mod) ? recipe.op.mod : parentmodule(typeof(recipe.op))
-    _layout_expr(recipe.source, env, author)
+    _layout_expr(recipe.source, env, _recipe_module(recipe))
 end
 
 # The layouts of the values one selected RK cut computes, as `_MathLayout`.
@@ -241,7 +240,7 @@ end
 function _requested_fields(update!, fields, inputs, groups, bindings, outputs)
     probe = MethodSource(map(typeof,inputs))
     foreach(name -> _source_slot(probe,name), (values(fields)..., keys(inputs)...))
-    method = kernel_method(probe, update!; groups, bindings)
+    method = kernel_method(probe, update!; groups, bindings, supplied=keys(inputs))
     requested = Set{Symbol}(outputs)
     _read_fields!(requested, method.body)
     for quantity in method.graph.quantities
@@ -285,6 +284,15 @@ For a state with its own update methods, select the entry by name. Its fields
 are in scope inside the method. Construction-time Boolean policies can be
 supplied in `constants`.
 
+`pending = Vector{typeof(x)}(undef, n)` declares a bank: `n` values shaped like
+`x`, which is a number, an array or a named tuple of those. An update reads
+and writes one of them at a time, as `y = pending[i]` and `pending[i] = y`
+with `i` or `i + 1` for the index. The declaration allocates nothing. Each
+field of the values is one array whose first axis counts the values, and these
+arrays are entry values of the transition after `inputs`, named after the
+bank and the field (`pending_first`). The transition holds arrays of the
+example's size.
+
 Bind callable fields by name. A bound `PureKernel` can name its results, as
 `want=(; value=:value, slope=:slope)` does: in an update, `r = f(x)` then reads
 `r.value`, and `(; value, slope) = f(x)` names them. An equation `r = f(x)`, of
@@ -299,9 +307,9 @@ For a dense real SPD matrix, a published Cholesky factor is a
 """
 function compile_state_transition(state::ReactiveKernels.KernelSpec, update!::_KernelRoutine,
         inputs::NamedTuple; outputs=Tuple(state.want_names), bindings=(;), hints=(;), cache_mode=:auto)
-    selected = outputs isa Symbol ? (outputs,) : Tuple(outputs)
-    method, prototypes, slots = _update_method(state, update!, inputs, selected; bindings, hints)
-    _sampler_transition(method, prototypes, keys(inputs), slots; names=selected, cache_mode)
+    selected = _name_tuple(outputs)
+    method, prototypes, slots, storage = _update_method(state, update!, inputs, selected; bindings, hints)
+    _sampler_transition(method, prototypes, _entry_with_storage(keys(inputs), storage), slots; names=selected, cache_mode)
 end
 
 # The inputs that only an alternative (`@recipe`) producer reads. Without
@@ -361,9 +369,9 @@ function _update_method(state, update!, inputs, selected; bindings, hints)
     ctx = MethodSource(; inputs, hints)
     _attach_kernel!(ctx, state, kernels; requested, names, absent=setdiff(absent, missed))
     fields_read = filter(n -> n ∉ update!.returns && haskey(fields, n), selected)
-    method, results = _kernel_entry(ctx, update!; bindings=kernels, groups=group,
+    method, results, storage = _kernel_entry(ctx, update!; bindings=kernels, groups=group, supplied=keys(inputs),
         check=body -> _check_supplied(ctx, body, missed, keys(inputs), map(n -> fields[n], fields_read)))
-    method, method_prototypes(ctx), map(n -> get(results,n,n), selected)
+    method, method_prototypes(ctx), map(n -> get(results,n,n), selected), storage
 end
 
 function compile_state_transition(state::_KernelState, update::Symbol, inputs::NamedTuple;
@@ -384,9 +392,10 @@ function compile_state_transition(state::_KernelState, update::Symbol, inputs::N
     isempty(intersect(keys(bindings),keys(constants))) || throw(ArgumentError("a name has both a binding and a constant"))
     ctx = MethodSource(; inputs, hints)
     kernels = (; (name => _sampler_binding(name,f) for (name,f) in pairs(bindings))...)
-    (body,), records = _kernel_bodies(ctx, (state,), (update,), kernels, constants, (;); phases)
+    (body,), records, storage = _kernel_bodies(ctx, (state,), (update,), kernels, constants, (;); phases)
     method = MethodSpec(method_graph(ctx), body)
-    selected = outputs isa Symbol ? (outputs,) : Tuple(outputs)
+    selected = _name_tuple(outputs)
     slots = map(n -> get(records,n,n), selected)
-    _sampler_transition(method, method_prototypes(ctx), keys(inputs), slots; names=selected, cache_mode)
+    _sampler_transition(method, method_prototypes(ctx), _entry_with_storage(keys(inputs), storage), slots;
+        names=selected, cache_mode)
 end

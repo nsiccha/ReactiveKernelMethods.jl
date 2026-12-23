@@ -14,16 +14,6 @@ json_rows(x::Symbol) = String(x)
 json_rows(x::AbstractFloat) = isfinite(x) ? x : isnan(x) ? "nan" : x > 0 ? "inf" : "-inf"
 json_rows(x) = x
 
-# Cell-only BRM versions expose at most the per-innovation frame. The
-# two-argument method matters because the default-argument shim accepts
-# every keyword. Use the same options for the metadata and the native map.
-function brm_row_frame(cdar_coordinates=nothing)
-    !isnothing(cdar_coordinates) && return (; cdar_coordinates)
-    isdefined(BayesianRegressionModels, :adaptive_centering_frame) && return (;)
-    hasmethod(adaptive_centering_cells, Tuple{RKBRMI,Any}, (:cdar_coordinates,)) ?
-        (; cdar_coordinates=:innovations) : (;)
-end
-
 brm_states(rows) = get(rows, :chains, ())
 brm_cells(rows) = isempty(brm_states(rows)) ? rows.cells : vcat(rows.cells, rows.chains)
 
@@ -39,11 +29,12 @@ function prepare_brm_method(rk; streaming=false, kind=nothing,
         float_type::Type{T}=Float64, hsgp=true, hsgp_levels=false, fields=false, cdar_coordinates=nothing,
         warmuphmc=(;)) where {T<:AbstractFloat}
     brm_method_kind(kind)
-    centering_options = (; hsgp, hsgp_levels, fields, brm_row_frame(cdar_coordinates)...)
+    # The metadata and the native map take the same options.
+    centering_options = (; hsgp, hsgp_levels, fields,
+        (isnothing(cdar_coordinates) ? (;) : (; cdar_coordinates))...)
     backend = AutoEnzyme(; mode=Enzyme.Reverse)
     problem = rk_logdensity_problem(rk; ad_backend=backend)
-    rows = isdefined(BayesianRegressionModels, :adaptive_centering_frame) ?
-        adaptive_centering_frame(rk; centering_options...) : adaptive_centering_cells(rk; centering_options...)
+    rows = adaptive_centering_frame(rk; centering_options...)
     kind === :warmuphmc && return prepare_brm_warmuphmc(rk, problem, backend, rows, centering_options, T; warmuphmc...)
     # The native reference checkpoint always runs in Float64. `kernels` and the
     # method carry the exported precision.
@@ -107,10 +98,10 @@ function prepare_brm_warmuphmc(rk, problem, backend, rows, centering_options, ::
     control = collect(T, get(settings, :control, start))
     prototype = warmuphmc_prototype(T, d; n_cells, settings..., control,
         (adapt && n_cells > 0 ? (; indices=kernels.indices, n_states) : (;))...)
+    # A prototype that adapts its centring takes the whole frame; a fixed one its map.
     method = warmuphmc_method(; value_and_gradient, prototype,
-        to_model=n_cells == 0 ? nothing : kernels.map,
-        from_model=adapt ? kernels.from_model : nothing, geometry=adapt ? kernels.geometry : nothing,
-        level=adapt && n_states > 0 ? kernels.level : nothing)
+        to_model=adapt || n_cells == 0 ? nothing : kernels.map,
+        centering=adapt ? kernels : nothing)
     (; backend, problem, kernels=(; indices=n_cells == 0 ? Int[] : kernels.indices),
        map_kernels=kernels, native_kernels=native, method, prototype, rows, centering_options, target)
 end
@@ -232,71 +223,41 @@ end
 
 function export_brm_method_body(dir, rk, start, emit, progress; streaming=false, kind=nothing,
         float_type::Type{T}=Float64, values=(), hsgp=true, hsgp_levels=false,
-        fields=false, cdar_coordinates=nothing, warmuphmc=(;), checkpoint=(;)) where {T<:AbstractFloat}
+        fields=false, cdar_coordinates=nothing, warmuphmc=(;), checkpoint=(;),
+        runtime_checks=:checkify) where {T<:AbstractFloat}
     brm_method_kind(kind)
     T in (Float32, Float64) || throw(ArgumentError("float_type must be Float32 or Float64"))
     settings = brm_checkpoint_settings(; checkpoint...)
     prepared = with_progress(progress; description="Prepare native target and centering kernels") do _
         prepare_brm_method(rk; streaming, kind, float_type=T, hsgp, hsgp_levels, fields, cdar_coordinates, warmuphmc)
     end
-    if kind === :warmuphmc
-        return export_brm_warmuphmc(dir, rk, start, emit, progress, prepared, T, values; checkpoint=settings)
-    end
-    (; method, kernels, problem) = prepared
-    check = brm_native_checkpoint(rk, prepared, start; settings, progress)
-    payload = (; start, indices=kernels.indices, dtype=T === Float32 ? "float32" : "float64",
-        kind=string(kind), values=String.(collect(values)),
-        streaming=true, state_spec=warmuphmc_state_spec(method, prepared.prototype),
-        names=String.(coordinate_names(rk.model.layout)),
-        cells=brm_cells(prepared.rows), centering_options=prepared.centering_options, check)
+    (; method, prototype, kernels, rows) = prepared
+    adaptive = kind === :warmuphmc
+    check = adaptive ? brm_warmuphmc_checkpoint(prepared, start; settings, progress) :
+        brm_native_checkpoint(rk, prepared, start; settings, progress)
+    states = brm_states(rows)
+    own = !adaptive ? (;) : (; prototype.segment_length,
+        settings=ReactiveKernelMethods._warmuphmc_settings(prototype),
+        (isempty(states) ? (;) : (; initial_control=prototype.control, n_states=length(states)))...)
+    payload = (; start, kernels.indices, dtype=T === Float32 ? "float32" : "float64", kind=String(kind),
+        values=String.(collect(values)), streaming=true, names=String.(coordinate_names(rk.model.layout)),
+        cells=brm_cells(rows), prepared.centering_options, own...,
+        state_spec=warmuphmc_state_spec(method, prototype), check)
     # Preserve the native checkpoint even if subsequent emission fails.
     open(joinpath(dir, "native-check.json"), "w") do io
         JSON.print(io, json_rows(payload))
     end
     if emit
         method_source = with_progress(progress; description="Emit method") do _
-            jax_source(method, warmuphmc_carried(method))
+            jax_source(method, warmuphmc_carried(method); runtime_checks)
         end
         density = with_progress(progress; description="Emit model density") do _
-            jax_source(rk.model, rk_bound_plan(rk); values=Tuple(Symbol.(collect(values))), float_type=T)
+            jax_source(rk.model, rk_bound_plan(rk); values=Tuple(Symbol.(collect(values))), float_type=T,
+                runtime_checks)
         end
         write(joinpath(dir, "method.py"), method_source)
-        write(joinpath(dir, "model.py"), string(density))
-        payload = merge(payload, (; inputs=rk_bound_data(rk, density)))
-        open(joinpath(dir, "export.json"), "w") do io
-            JSON.print(io, json_rows(payload))
-        end
-    end
-    (; prepared..., payload)
-end
-
-function export_brm_warmuphmc(dir, rk, start, emit, progress, prepared, ::Type{T}, values;
-        checkpoint=brm_checkpoint_settings()) where {T}
-    (; method, prototype, rows) = prepared
-    check = brm_warmuphmc_checkpoint(prepared, start; settings=checkpoint, progress)
-    settings = (; (n => getproperty(prototype, n) for n in (:n_draws, :segment_evaluations,
-        :segment_length, :recording_target, :stepsize_adaptation_limit, :target_acceptance,
-        :max_depth, :variance_cond_target, :max_divergent_fraction, :max_windows,
-        :window_budget))..., halo=String(warmuphmc_halo(prototype)),
-        centering=String(warmuphmc_centering(prototype)))
-    payload = (; start, indices=prepared.kernels.indices, dtype=T === Float32 ? "float32" : "float64",
-        kind="warmuphmc", values=String.(collect(values)), streaming=true,
-        names=String.(coordinate_names(rk.model.layout)), cells=brm_cells(rows),
-        (isempty(brm_states(rows)) ? (;) : (; initial_control=prototype.control, n_states=length(rows.chains)))...,
-        centering_options=prepared.centering_options, segment_length=prototype.segment_length,
-        settings, state_spec=warmuphmc_state_spec(method, prototype), check)
-    open(joinpath(dir, "native-check.json"), "w") do io
-        JSON.print(io, json_rows(payload))
-    end
-    if emit
-        method_source = with_progress(progress; description="Emit method") do _
-            jax_source(method, warmuphmc_carried(method))
-        end
-        density = with_progress(progress; description="Emit model density") do _
-            jax_source(rk.model, rk_bound_plan(rk); values=Tuple(Symbol.(collect(values))), float_type=T)
-        end
-        write(joinpath(dir, "method.py"), method_source)
-        isempty(prepared.kernels.indices) || write(joinpath(dir, "centering.py"), jax_kernels((; map=prepared.map_kernels.map, inverse=prepared.map_kernels.from_model)))
+        adaptive && !isempty(kernels.indices) && write(joinpath(dir, "centering.py"),
+            jax_kernels((; prepared.map_kernels.map, inverse=prepared.map_kernels.from_model); runtime_checks))
         write(joinpath(dir, "model.py"), string(density))
         payload = merge(payload, (; inputs=rk_bound_data(rk, density)))
         open(joinpath(dir, "export.json"), "w") do io
@@ -307,12 +268,12 @@ function export_brm_warmuphmc(dir, rk, start, emit, progress, prepared, ::Type{T
 end
 
 """
-    export_brm_method(dir, rk; kind, streaming=false, float_type=Float64, values=())
+    export_brm_method(dir, rk; kind, streaming=false, float_type=Float64, values=(), runtime_checks=:checkify)
 
 Write `model.py`, `method.py`, `export.json` and, for centring, `centering.py`
 to `dir`. The caller chooses `kind`; there is no default. `kind = :warmuphmc`
 exports WarmupHMC's warm-up (`warmuphmc_method`). Active `cdar` walks
-(`fields=true`) use BRM 0.3.116's level frame and starting controls unless
+(`fields=true`) use BRM's level frame and starting controls unless
 `cdar_coordinates=:innovations` is requested. The method starts
 at fixed centring controls, for a model with or without centring cells; its
 `warmuphmc = (; n_draws, segment_length, ...)` settings go to
@@ -328,11 +289,16 @@ check reports both slopes of every direction and, for each, the difference at
 steps from 1e-2 to 1e-7, which is what a step and tolerances are chosen from.
 `values` names model quantities the module's `constrain` also returns, for a
 consumer's predictions; they are listed in `export.json["values"]`.
+`runtime_checks = :checkify` writes the three modules for the fit drivers,
+which map them over chains (`python/rkm_checks.py`): a failed runtime check
+is then a `jax.experimental.checkify` check, and plain `jax.jit` of a
+function of the bundle is refused. Pass `runtime_checks = :raise` to compile
+the modules with your own `jax.jit`.
 """
 function export_brm_method(dir, rk; start=brm_start(rk, (;); base=:prior_median),
         emit=true, progress=:state, streaming=false, kind=nothing,
         float_type=Float64, values=(), hsgp=true, hsgp_levels=false, fields=false, cdar_coordinates=nothing,
-        warmuphmc=(;), checkpoint=(;))
+        warmuphmc=(;), checkpoint=(;), runtime_checks=:checkify)
     brm_method_kind(kind)
     mkpath(dir)
     snapshot = nothing
@@ -340,7 +306,7 @@ function export_brm_method(dir, rk; start=brm_start(rk, (;); base=:prior_median)
         with_progress(progress; description="BRM centering export") do root
             snapshot = snapshot_progress(root, get(ENV, "KB_PROGRESS_FILE", joinpath(dir, "export.progress")))
             export_brm_method_body(dir, rk, start, emit, root; streaming, kind, float_type, values,
-                hsgp, hsgp_levels, fields, cdar_coordinates, warmuphmc, checkpoint)
+                hsgp, hsgp_levels, fields, cdar_coordinates, warmuphmc, checkpoint, runtime_checks)
         end
     finally
         snapshot === nothing || close(snapshot)

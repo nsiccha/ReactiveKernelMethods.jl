@@ -1,0 +1,375 @@
+# Bulk and tail ESS, rank-normalized split R-hat (src/diagnostics.jl) and Pareto smoothing (src/psis.jl) against the
+# recorded values of numpyro (diagnostics_reference.jl) and arviz-stats (psis_reference.jl): natively, and as the
+# JAX, portable C++ and wasm32 programs ReactiveKernels emits. Needs no model, and of Python only JAX.
+#
+# The emitted programs run where their tools are, and are skipped with a message where not:
+#
+#   JAX     RK_JAX_PYTHON, a Python with JAX (test/diagnostics.py runs the modules)
+#   C++     a C++17 and a C11 compiler on PATH (portable_c_host.jl)
+#   wasm32  RKM_ENZYME_PLUGIN and RKM_ISYSTEM, with the other variables of benchmark/c_emission/wasm_bundle.jl
+module DiagnosticsTests
+using Test
+using ReactiveKernelMethods
+# The parts and the kernel are not exported.
+using ReactiveKernelMethods: heap_sortperm, average_ranks, rank_normal_scores, normal_quantile, linear_quantile,
+    chain_variances, chain_autocovariance, chain_autocovariances, psis_tail_length, generalized_pareto_fit,
+    normalized_log_weights, ess_rhat_point
+import ReactiveKernels
+using ReactiveKernels: @kernel, prepare
+using SpecialFunctions: erfcinv
+
+include("portable_c_host.jl")
+include("diagnostics_reference.jl")
+include("psis_reference.jl")
+
+const WASM_READY = isfile(get(ENV, "RKM_ENZYME_PLUGIN", "")) && !isempty(get(ENV, "RKM_ISYSTEM", ""))
+WASM_READY && include(joinpath(pkgdir(ReactiveKernelMethods), "benchmark", "c_emission", "wasm_bundle.jl"))
+
+# The public names, and the parts: documented, and reached as `ReactiveKernelMethods.<name>`.
+const EXPORTED = (:effective_sample_size, :split_rhat, :coordinate_ess_rhat, :worst_ess_rhat, :psis_log_weights,
+    :kish_effective_size)
+const PARTS = (:heap_sortperm, :average_ranks, :rank_normal_scores, :normal_quantile, :linear_quantile,
+    :chain_variances, :chain_autocovariance, :chain_autocovariances, :psis_tail_length, :generalized_pareto_fit,
+    :normalized_log_weights)
+documented(name) = haskey(Base.Docs.meta(ReactiveKernelMethods), Base.Docs.Binding(ReactiveKernelMethods, name))
+
+# The fixtures' tolerances. ESS and R-hat: a NaN or an infinity must be itself; else 1e-9, relative to the larger of
+# 1 and the value. PSIS: 1e-12 on the Pareto shape and on every log weight.
+held(got, want) = isequal(got, want) || (isfinite(want) && abs(got - want) <= 1e-9 * max(1.0, abs(want)))
+psis_held(lw, k, ref) = abs(k - ref.k) <= 1e-12 && maximum(abs.(lw[1:length(ref.lw)] .- ref.lw)) <= 1e-12
+# numpy's min (NaN if any is) and nanmax over the coordinates, as `worst_ess_rhat` reports them
+lowest(x) = any(isnan, x) ? NaN : minimum(x)
+highest(x) = all(isnan, x) ? NaN : maximum(filter(!isnan, x))
+
+# The draws of several coordinates (`rows`, each `m` chains of `n` draws, chain by chain) as `worst_ess_rhat` takes
+# them: `chains` chains of `capacity` columns, of which the second does not count. That chain and the room past
+# the draws are NaN: reading either would make `finite` false.
+function saved_draws(rows, m, n; capacity=n + 3, chains=m + 1)
+    counted = fill(false, chains)
+    counted[[1; 3:chains][1:m]] .= true
+    draws = fill(NaN, length(rows), capacity * chains)
+    for (k, c) in enumerate(findall(counted)), (j, v) in enumerate(rows)
+        draws[j, (c-1)*capacity+1:(c-1)*capacity+n] .= view(v, (k-1)*n+1:k*n)
+    end
+    (; draws, counted, n)
+end
+
+# A matrix that hands out one entry at a time and counts the reads, as a host's view over a longer history.
+struct LazyDraws <: AbstractMatrix{Float64}
+    values::Matrix{Float64}
+    reads::Matrix{Int}
+end
+Base.size(A::LazyDraws) = size(A.values)
+Base.getindex(A::LazyDraws, i::Int, j::Int) = (A.reads[i, j] += 1; A.values[i, j])
+
+# The ranks of scipy's `rankdata`, method "average", by counting.
+function tied_ranks(v)
+    r = zeros(length(v))
+    for x in unique(v)
+        at = findall(==(x), v)
+        r[at] .= count(<(x), v) + (length(at) + 1) / 2
+    end
+    r
+end
+
+# PSIS as a kernel, for emission: the package has the function, which a caller's own kernel calls.
+@kernel psis_point(lr, n) = begin
+    log_weights, shape = psis_log_weights(lr, n)
+end
+
+const ESS_HAVE = (:draws, :counted, :n)
+const ESS_WANT = (:ess_bulk, :ess_tail, :rhat, :finite)
+const ESS_TYPES = (; draws=Matrix{Float64}, counted=Vector{Bool}, n=Int64)
+const PSIS_HAVE = (:lr, :n)
+const PSIS_WANT = (:log_weights, :shape)
+const PSIS_TYPES = (; lr=Vector{Float64}, n=Int64)
+const ESS_NATIVE = prepare(ess_rhat_point; want=ESS_WANT)
+const PSIS_NATIVE = prepare(psis_point; want=PSIS_WANT)
+
+@testset "ESS, R-hat and PSIS: exported and documented" begin
+    for name in EXPORTED
+        @test Base.isexported(ReactiveKernelMethods, name) && documented(name)
+    end
+    for name in PARTS
+        @test !Base.isexported(ReactiveKernelMethods, name) && documented(name)
+    end
+    # The kernel's public name comes with the method that wraps it.
+    @test !Base.isexported(ReactiveKernelMethods, :ess_rhat_point) && !documented(:ess_rhat_point)
+end
+
+@testset "ESS and R-hat, native: $(case.name)" for case in DIAGNOSTICS_REFERENCE
+    m, n, coordinates = case.chains, case.draws, case.coordinates
+    N = m * n
+    V = [reference_draws(c.kind, m, n, c.seed) for c in coordinates]
+    for (v, c) in zip(V, coordinates)
+        @test all(held.(coordinate_ess_rhat(v, m, n), (c.bulk, c.tail, c.rhat)))
+        # Each part, put together as the fixture's header defines the three numbers.
+        o = heap_sortperm(v, N)
+        @test isperm(o) && issorted(v[o])
+        @test average_ranks(v, o, N) == tied_ranks(v)
+        z = rank_normal_scores(v, o, N)
+        @test held(effective_sample_size(z, m, n), c.bulk)
+        lo, hi = linear_quantile(v, o, 0.05, N), linear_quantile(v, o, 0.95, N)
+        @test held(lowest([effective_sample_size(Float64.(v .<= lo), m, n),
+                           effective_sample_size(Float64.(v .>= hi), m, n)]), c.tail)
+        sorted = v[o]
+        middle = iseven(N) ? (sorted[N÷2] + sorted[N÷2+1]) / 2 : sorted[N÷2+1]
+        folded = abs.(v .- middle)
+        zf = rank_normal_scores(folded, heap_sortperm(folded, N), N)
+        rhats = [split_rhat(z, m, n), split_rhat(zf, m, n)]
+        @test held(any(isnan, rhats) ? NaN : maximum(rhats), c.rhat)
+    end
+    # Every coordinate at once, from saved draws with a chain that does not count and room past the draws.
+    saved = saved_draws(V, m, n)
+    bulk, tail, rhat, finite = worst_ess_rhat(saved.draws, saved.counted, n)
+    @test finite
+    @test held(bulk, lowest([c.bulk for c in coordinates])) && held(tail, lowest([c.tail for c in coordinates]))
+    @test held(rhat, highest([c.rhat for c in coordinates]))
+    # The same through a matrix read one entry at a time: only the draws that count are read, once each.
+    lazy = LazyDraws(saved.draws, zeros(Int, size(saved.draws)))
+    @test isequal(worst_ess_rhat(lazy, saved.counted, n), (bulk, tail, rhat, finite))
+    @test lazy.reads == .!isnan.(saved.draws)
+    # The kernel gives the function's numbers.
+    point_bulk, point_tail, point_rhat, point_finite = ESS_NATIVE(saved.draws, saved.counted, n)
+    @test all(held.((point_bulk, point_tail, point_rhat), (bulk, tail, rhat))) && point_finite == finite
+end
+
+@testset "ESS and R-hat, native: a run-time number of draws, and input that is not finite" begin
+    case = first(DIAGNOSTICS_REFERENCE)
+    m, n = case.chains, case.draws
+    V = [reference_draws(c.kind, m, n, c.seed) for c in case.coordinates]
+    saved = saved_draws(V, m, n)
+    # The first 50 draws of each chain, from the same matrix.
+    prefix = [reduce(vcat, [v[(k-1)*n+1:(k-1)*n+50] for k in 1:m]) for v in V]
+    parts = [coordinate_ess_rhat(v, m, 50) for v in prefix]
+    @test isequal(worst_ess_rhat(saved.draws, saved.counted, 50),
+        (lowest(getindex.(parts, 1)), lowest(getindex.(parts, 2)), highest(getindex.(parts, 3)), true))
+    # A value that is not finite is reported, and the coordinates before it keep their numbers.
+    first_only = coordinate_ess_rhat(V[1], m, n)
+    for bad in (NaN, Inf, -Inf)
+        broken = copy(saved.draws)
+        broken[2, 7] = bad
+        @test isequal(worst_ess_rhat(broken, saved.counted, n), (first_only..., false))
+        broken[1, 7] = bad
+        @test isequal(worst_ess_rhat(broken, saved.counted, n), (Inf, Inf, NaN, false))
+    end
+end
+
+@testset "ESS and R-hat, native: the normal quantile and the autocovariances" begin
+    # Wichura's three branches, against the inverse complementary error function.
+    for p in (0.5, 0.3, 0.9, 0.075, 0.01, 0.999, 1e-10, 1e-20, 1e-300)
+        @test normal_quantile(p, 1 - p) ≈ -sqrt(2) * erfcinv(2p) rtol = 1e-13 atol = 1e-16
+    end
+    @test normal_quantile(0.5, 0.5) == 0.0
+    # The upper tail is read from `upper`, where 1 - p would round to 1.
+    @test normal_quantile(1.0, 1e-20) == -normal_quantile(1e-20, 1.0)
+    # The Fourier transform against the direct products, at every lag, for an odd length of each size.
+    for (m, n, kind, seed) in ((4, 257, :long_memory, 202), (5, 9, :normal, 701))
+        z = reference_draws(kind, m, n, seed)
+        means = chain_variances(z, m, n)[3]
+        together = chain_autocovariances(z, m, n, means)
+        @test all(abs(together[t+1] - chain_autocovariance(z, m, n, means, t)) <= 1e-12 * max(1.0, together[1])
+                  for t in 0:n-1)
+    end
+end
+
+@testset "PSIS, native: $(ref.name)" for ref in PSIS_REFERENCE
+    n = length(ref.lr)
+    lr = [ref.lr; zeros(5)]                                 # five entries past the draws, not read
+    lw, k = psis_log_weights(lr, n)
+    @test psis_held(lw, k, ref)
+    @test all(==(-Inf), lw[n+1:end])
+    # The parts. The tail's fit, on the excess of the largest ratios over the largest below them.
+    M = psis_tail_length(n)
+    a = sort(ref.lr .- maximum(ref.lr))
+    fit = generalized_pareto_fit([exp.(a[n-M+1:n]) .- exp(a[n-M]); zeros(5)], M)
+    @test abs(fit[1] - ref.k) <= 1e-12 && fit[2] > 0
+    normalized = normalized_log_weights(lr, n)
+    @test abs(sum(exp, normalized[1:n]) - 1) <= 1e-12 && all(==(-Inf), normalized[n+1:end])
+    @test maximum(abs.((normalized[1:n] .- ref.lr) .- (normalized[1] - ref.lr[1]))) <= 1e-12
+    @test kish_effective_size(lw, n) ≈ 1 / sum(abs2, exp.(lw[1:n])) rtol = 1e-13
+    # The kernel gives the function's numbers.
+    point_lw, point_k = PSIS_NATIVE(lr, n)
+    @test psis_held(point_lw, point_k, ref) && all(==(-Inf), point_lw[n+1:end])
+end
+
+@testset "PSIS, native: the tail's length" begin
+    @test psis_tail_length.((50, 200, 225, 226, 300)) == (10, 40, 45, 45, 51)
+end
+
+# What the emitted programs are run on: `inputs` in the kernel's order, and the recorded values. For the ESS point
+# every reference case, then each of its coordinates alone, and last one case with a value that is not finite.
+function ess_cases(; shape...)
+    cases = []
+    for case in DIAGNOSTICS_REFERENCE
+        m, n, coordinates = case.chains, case.draws, case.coordinates
+        V = [reference_draws(c.kind, m, n, c.seed) for c in coordinates]
+        push!(cases, (; inputs=saved_draws(V, m, n; shape...), want=(lowest([c.bulk for c in coordinates]),
+            lowest([c.tail for c in coordinates]), highest([c.rhat for c in coordinates]), true)))
+        for (v, c) in zip(V, coordinates)
+            push!(cases, (; inputs=saved_draws([v], m, n; shape...), want=(c.bulk, c.tail, c.rhat, true)))
+        end
+    end
+    case = first(DIAGNOSTICS_REFERENCE)
+    V = [reference_draws(c.kind, case.chains, case.draws, c.seed) for c in case.coordinates]
+    broken = saved_draws(V, case.chains, case.draws; shape...)
+    broken.draws[2, 7] = Inf
+    before = first(case.coordinates)
+    push!(cases, (; inputs=broken, want=(before.bulk, before.tail, before.rhat, false)))
+    cases
+end
+# `padded`: the length of `lr`, the draws included.
+psis_cases(padded=n -> n + 5) =
+    [(; inputs=(; lr=[ref.lr; zeros(padded(length(ref.lr)) - length(ref.lr))], n=length(ref.lr)), ref)
+     for ref in PSIS_REFERENCE]
+
+# A target that does not translate a kernel today refuses it when its source is asked for, with ReactiveKernels'
+# emission error. Such a pair of kernel and target is listed here, with the row that tracks it, and the values are
+# then not held; any other refusal fails. None is known for ReactiveKernels 0.2.242.
+const NOT_TRANSLATED = Set{Tuple{Symbol,Symbol}}()
+const REFUSED = Dict{Tuple{Symbol,Symbol},String}()
+function emitted(emit, kernel, target)
+    try
+        emit()
+    catch err
+        err isa Union{ReactiveKernels.JAXEmissionError,ReactiveKernels.CppEmissionError} || rethrow()
+        REFUSED[(kernel, target)] = sprint(showerror, err)
+        @error "$target does not translate $kernel" exception = (err, catch_backtrace())
+        nothing
+    end
+end
+
+# The lines an emitted program printed, `k name values...` for output `name` of case `k` (portable_c_host.jl).
+number(lines, k, name) = parse_float(only(split(lines[("$k", "$name")])))
+function numbers(lines, k, name)
+    words = split(lines[("$k", "$name")])
+    parse(Int, words[1]) == length(words) - 1 ||
+        error("case $k $name: $(words[1]) values announced, $(length(words) - 1) printed")
+    parse_float.(words[2:end])
+end
+function hold_ess(lines, cases)
+    for (k, c) in enumerate(cases)
+        @test all(held.(number.(Ref(lines), k, ESS_WANT[1:3]), c.want[1:3]))
+        @test strip(lines[("$k", "finite")]) == (c.want[4] ? "1" : "0")
+    end
+end
+function hold_psis(lines, cases)
+    for (k, c) in enumerate(cases)
+        lw, n = numbers(lines, k, :log_weights), c.inputs.n
+        @test length(lw) == length(c.inputs.lr)
+        @test psis_held(lw, number(lines, k, :shape), c.ref)
+        @test all(==(-Inf), lw[n+1:end])
+    end
+end
+
+# One C11 program for the cases of one portable entry: each case's status, then its outputs.
+function host_source(name, cases, outputs)
+    decl, body = String[], IOBuffer()
+    for (k, (c, out)) in enumerate(zip(cases, outputs))
+        println(body, "static void case_$k(void) {\n  $(name)_inputs in;\n  $(name)_outputs out;")
+        println(body, "  memset(&in, 0, sizeof(in));\n  memset(&out, 0, sizeof(out));")
+        foreach(n -> assign!(body, decl, "in.rk_$n", c.inputs[n]), keys(c.inputs))
+        foreach(n -> buffers!(body, decl, "out.rk_$n", out[n]), keys(out))
+        println(body, "  int status = $name(&in, &out);\n  printf(\"case $k status %d\\n\", status);")
+        foreach(n -> emit_print(body, "$k $n", "out.rk_$n", out[n]), keys(out))
+        println(body, "}")
+    end
+    host_program(decl, String(take!(body)), ["case_$k" for k in eachindex(cases)])
+end
+
+# The cases as a Python module: floats as text that `float.fromhex` reads back bit for bit.
+python_floats(x) = join((isnan(v) ? "nan" : isinf(v) ? (v > 0 ? "inf" : "-inf") : @sprintf("%a", v) for v in x), ' ')
+function python_cases(ess, psis)
+    io = IOBuffer()
+    println(io, "ESS = [")
+    for c in ess
+        println(io, "    (", size(c.inputs.draws, 1), ", ", size(c.inputs.draws, 2), ", \"", python_floats(c.inputs.draws),
+            "\", \"", join(Int.(c.inputs.counted), ' '), "\", ", c.inputs.n, "),")
+    end
+    println(io, "]\nPSIS = [")
+    for c in psis
+        println(io, "    (\"", python_floats(c.inputs.lr), "\", ", c.inputs.n, "),")
+    end
+    println(io, "]")
+    String(take!(io))
+end
+
+@testset "ESS, R-hat and PSIS, JAX" begin
+    ess = emitted(:ess_rhat_point, :jax) do
+        jax_source(ess_rhat_point; have=ESS_HAVE, functions=(; ess_rhat=ESS_WANT), types=ESS_TYPES)
+    end
+    psis = emitted(:psis_point, :jax) do
+        jax_source(psis_point; have=PSIS_HAVE, functions=(; psis=PSIS_WANT), types=PSIS_TYPES)
+    end
+    python = get(ENV, "RK_JAX_PYTHON", "")
+    if isempty(python)
+        @test_skip "set RK_JAX_PYTHON to run the emitted modules"
+    else
+        # JAX compiles a program for each shape of its arguments, so every case is given the largest case's shape:
+        # more room past the draws, more chains that do not count, and the last coordinate again.
+        ess_inputs = ess_cases(; capacity=maximum(c.draws for c in DIAGNOSTICS_REFERENCE) + 3,
+            chains=maximum(c.chains for c in DIAGNOSTICS_REFERENCE) + 1)
+        widest = maximum(size(c.inputs.draws, 1) for c in ess_inputs)
+        widened(draws) = draws[[axes(draws, 1); fill(size(draws, 1), widest - size(draws, 1))], :]
+        ess_inputs = [merge(c, (; inputs=merge(c.inputs, (; draws=widened(c.inputs.draws))))) for c in ess_inputs]
+        longest = maximum(length(ref.lr) for ref in PSIS_REFERENCE) + 5
+        psis_inputs = psis_cases(n -> longest)
+        mktempdir() do dir
+            ess === nothing || write(joinpath(dir, "diagnostics_ess.py"), ess)
+            psis === nothing || write(joinpath(dir, "diagnostics_psis.py"), psis)
+            write(joinpath(dir, "diagnostics_cases.py"), python_cases(ess_inputs, psis_inputs))
+            command = `$python $(joinpath(@__DIR__, "diagnostics.py")) $dir`
+            @test success(pipeline(command; stdout, stderr))
+            ess === nothing || hold_ess(output_lines(read(joinpath(dir, "ess.out"), String)), ess_inputs)
+            psis === nothing || hold_psis(output_lines(read(joinpath(dir, "psis.out"), String)), psis_inputs)
+        end
+    end
+end
+
+# The portable entries, through ReactiveKernels' record interface. Their native outputs size the host's buffers.
+const ENTRIES = (
+    (; kernel=ess_rhat_point, name=:ess_rhat_point, have=ESS_HAVE, want=ESS_WANT, types=ESS_TYPES, native=ESS_NATIVE,
+       cases=ess_cases(), hold=hold_ess),
+    (; kernel=psis_point, name=:psis_point, have=PSIS_HAVE, want=PSIS_WANT, types=PSIS_TYPES, native=PSIS_NATIVE,
+       cases=psis_cases(), hold=hold_psis))
+native_outputs(e) = [NamedTuple{e.want}(Tuple(e.native(c.inputs...))) for c in e.cases]
+function portable(e, target)
+    emitted(e.name, target) do
+        options = (; have=e.have, want=e.want, types=e.types, name=e.name, runtime=:portable)
+        (; source=cpp_source(e.kernel; options...), header=cpp_header(e.kernel; options...))
+    end
+end
+
+@testset "ESS, R-hat and PSIS, C++: $(e.name)" for e in ENTRIES
+    code = portable(e, :cpp)
+    if code !== nothing
+        host = host_source(e.name, e.cases, native_outputs(e))
+        lines = output_lines(compile_and_run(code.source, code.header, host))
+        @test all(lines[("case", "$k")] == "status 0" for k in eachindex(e.cases))
+        e.hold(lines, e.cases)
+    end
+end
+
+@testset "ESS, R-hat and PSIS, wasm32: $(e.name)" for e in ENTRIES
+    if !WASM_READY
+        @test_skip "set RKM_ENZYME_PLUGIN and RKM_ISYSTEM to build the module (benchmark/c_emission/wasm_bundle.jl)"
+    else
+        code = portable(e, :wasm)
+        if code !== nothing
+            mktempdir() do dir
+                host = host_source(e.name, e.cases, native_outputs(e))
+                built = wasm_host_bundle(dir, code.source, code.header, host; wasm_toolchain()...)
+                @test built.header_same
+                # The module's own lines, from Node: held to the recorded values, not to the native build's bits.
+                lines = output_lines(read(joinpath(dir, "wasm.out"), String))
+                @test all(lines[("case", "$k")] == "status 0" for k in eachindex(e.cases))
+                e.hold(lines, e.cases)
+            end
+        end
+    end
+end
+
+@testset "ESS, R-hat and PSIS: what the targets translate" begin
+    @test Set(keys(REFUSED)) == NOT_TRANSLATED
+end
+end

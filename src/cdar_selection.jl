@@ -34,12 +34,15 @@ end
     _moment_update(acc, M .* scale, L .* scale, zeros(T, n), ones(T, n), one(T))
 end
 
+# The regression's slope is the share: comoment of M and L over the sum of
+# squares of M, kept in [0, 1].
 @traceable function _cdar_refit(control, acc)
+    m = _candidate_moments(acc)
     n = size(acc, 1)
     result = copy(control)
     for j in axes(acc, 1)
-        slope = acc[j, 6] / acc[j, 4]
-        if acc[j, 4] > 0 && isfinite(slope)
+        slope = m.comoment[j] / m.ssq_q[j]
+        if m.ssq_q[j] > 0 && isfinite(slope)
             result[length(control) - n + j] = min(one(slope), max(zero(slope), slope))
         end
     end
@@ -106,13 +109,13 @@ end
     result
 end
 
+# A trial frame's term per coordinate: sd(q) sd(g), from the trial's moments.
 @traceable function _cdar_terms(terms, moments, trial)
     T = eltype(terms)
+    w = _window_fields(moments)
     result = copy(terms)
     for i in axes(terms, 1)
-        q = moments[i, 3]
-        g = moments[i, 5]
-        product = sqrt(max(zero(T), q)) * sqrt(max(zero(T), g)) / (moments[i, 1] - 1)
+        product = sqrt(max(zero(T), w.ssq_q[i])) * sqrt(max(zero(T), w.ssq_g[i])) / (w.n[i] - 1)
         result[i, trial] = product > 0 && isfinite(product) ? product : convert(T, Inf)
     end
     result
@@ -160,7 +163,8 @@ end
 end
 
 # At most 32 consecutive groups of complete paths, 500 evenly spaced rows.
-function _cdar_selection_kernels(l, T, rk)
+function _cdar_selection_kernels(l, T)
+    rk = _typed_kernel
     n = length(l.first_state)
     ng = min(n, 32)
     groups = Int[cld(g * ng, n) for g in l.group]

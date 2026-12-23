@@ -338,11 +338,23 @@ function _cdar_kernels(plan, T)
         log_scale = result[4]
         return location, log_scale
     end
-    types = (; position=Vector{T}, model_position=Vector{T}, control=Vector{T})
+    # The pairs' block score, as `_cdar_score_pairs` scores them: the pairs
+    # read the point with its marginal SD coordinates decoded.
+    score_spec = nothing
+    if pairs.coupled
+        # `indices` here is the kernel's port: the pairs' coordinates, as a warm-up passes them.
+        score_spec = @kernel cdar_score(acc, position, gradient, control, location, log_scale,
+                indices, candidates, new_group) = begin
+            scales = _cdar_scales(position, level, true)
+            decoded = scales[1]
+            pair_count = length(indices)
+            scored = _centering_block_gradient(decoded, gradient, control[1:pair_count],
+                log_scale[1:pair_count], metadata, f_lin, f_unit, f_bnd, f_smp, f_mix, f_spec, f_fld)
+            updated = _score_leaf(acc, position, scored, control[1:pair_count], location[1:pair_count],
+                log_scale[1:pair_count], indices, candidates, new_group)
+            return updated
+        end
+    end
     (; indices, initial_control, level,
-       map=PureKernel(map_spec; have=(:position, :control), want=(:model_position, :log_jacobian), types),
-       to_model=PureKernel(map_spec; have=(:position, :control), want=:model_position, types),
-       log_jacobian=PureKernel(map_spec; have=(:position, :control), want=:log_jacobian, types),
-       from_model=PureKernel(inverse_spec; have=(:model_position, :control), want=:position, types),
-       geometry=PureKernel(geometry_spec; have=(:model_position,), want=(:location, :log_scale), types))
+       _centering_frame_kernels(T, map_spec, inverse_spec, geometry_spec, score_spec)...)
 end

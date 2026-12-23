@@ -16,10 +16,6 @@ INPUTS = ("position", "shift", "scale")
 PREPARED = {"shift": {"dtype": "float64", "ndim": 1, "ragged": False}, "scale": {"dtype": "float64", "ndim": 1, "ragged": False}}
 
 
-def _literal_pow(x1):
-    return x1 * x1
-
-
 class PreparedData(collections.abc.Mapping):
     """The prepared data by name: what `prepare_data` and the layout functions return.
 
@@ -183,7 +179,7 @@ def log_density(position: ArrayLike, **prepared: ArrayLike) -> jax.Array:
     position = jnp.asarray(position)
     shift = jnp.asarray(shift)
     scale = jnp.asarray(scale)
-    logdensity = -jnp.sum(jnp.vectorize(_literal_pow)(position - shift) / scale) / 2
+    logdensity = -jnp.sum((position - shift) ** 2 / scale) / 2
     return jnp.asarray(logdensity, dtype=jnp.float64)
 
 

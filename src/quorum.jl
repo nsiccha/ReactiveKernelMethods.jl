@@ -177,6 +177,9 @@ function _quorum_thresholds(ratio, divergent_fraction, mass_gap)
     Float64[ratio, divergent_fraction, mass_gap]
 end
 
+# Phase codes of one chain. The emitted module exports the same labels.
+const CENTERING_PHASES = ("warming", "terminal", "sampling", "completed", "exhausted")
+
 # Status codes (verdict column 1). WarmupHMC's completion statuses, plus the two
 # outcomes a lockstep budget adds: `unconverged` (no converged window within
 # `max_windows`) and `unfinished` (still running when the quorum was reached).
@@ -274,7 +277,7 @@ end
     medians
 end
 
-# WarmupHMC's completion admission (`_admit!`, `_judge_against_siblings!`),
+# The completion admission of WarmupHMC 0.3.14 (`_admit!`, `_judge_against_siblings!`),
 # with every waiting chain judged against the statuses at the start of the pass.
 # Summary columns: phase, step size, divergent fraction, log mass, its standard
 # error, keeps draws. Verdict columns: status, reference step size, reference log
