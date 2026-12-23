@@ -1161,9 +1161,14 @@ NUTS transitions and compares every step size, window, budget, halo, restart,
 metric and draw, and it compares outcomes over seeds with native WarmupHMC.
 WarmupHMC runs from a diagonal start and without reflections there, on targets
 where its later rules do not act, so a pass does not show agreement with those.
-`test/warmuphmc_later_rules.jl` checks the later rules the method has, each
-against WarmupHMC's own function and, where a run shows the rule acting,
-against its window code.
+`test/warmuphmc_later_rules.jl` checks four of the later rules the method has:
+the one-sided limit, the rising gate, the round-trip check and the centring
+part of the restart test. Each is compared with WarmupHMC's own function. The
+limit, the gate and the centring part are also compared with WarmupHMC's
+window code in runs where the rule acts. The round-trip check has no such
+run: its test shows an update refused with an inverse that is made wrong for
+the test. The whole-chain check of level walks is tested with the level
+frames, not in this file. The tests need WarmupHMC 0.3.53 or later.
 `test/warmuphmc_jax.py` replays the same variates in the emitted module and
 compares every carried value of every chain with the native run; set
 `XLA_FLAGS=--xla_gpu_autotune_level=0` for CUDA. The Pathfinder pair compares
