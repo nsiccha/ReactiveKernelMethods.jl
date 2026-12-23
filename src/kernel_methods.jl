@@ -20,6 +20,33 @@ struct _KernelState{F,M}
     defaults::NamedTuple
     unpacked::Tuple
     fields::Tuple             # the names its equations and methods assign, besides the inputs
+    name::Symbol              # the name of its definition
+end
+
+# Under this package's `@kernel` a definition with methods is a state, also
+# when none of its methods changes it, and a definition without methods is a
+# kernel of ReactiveKernels. A state is no kernel object:
+# `compile_state_transition` builds one of its methods. Each place of this
+# package that takes a kernel says so with this one sentence, and a
+# `MethodError` of another package's function that is given a state carries it
+# too (`_state_error_hint`).
+_state_sentence(s::_KernelState) = "`$(s.name)` is a state of ReactiveKernelMethods because its `@kernel` definition " *
+    "has methods, and a kernel object of ReactiveKernels is written with `ReactiveKernels.@kernel`. " *
+    "`compile_state_transition($(s.name), :$(first(keys(getfield(s,:methods)))), inputs)` builds a method of the state"
+_state_as_kernel(s::_KernelState, use::String) = throw(ArgumentError("$use: $(_state_sentence(s))"))
+(s::_KernelState)(args...; kwargs...) = _state_as_kernel(s, "`$(s.name)(...)` calls a state as a function")
+invoke_kernel(s::_KernelState, args...) = _state_as_kernel(s, "`invoke_kernel` takes a kernel that is bound")
+# A function of another package has no method for a state. This package adds
+# none to it: one more method of `ReactiveKernels.prepare` would be more than
+# Julia follows at a call whose argument it does not know, in code that is
+# compiled already. The error that Julia raises says what the state is.
+function _state_error_hint(io, exc, argtypes, kwargs)
+    exc.args isa Tuple || return
+    for a in exc.args
+        a isa _KernelState || continue
+        print(io, "\n", _state_sentence(a))
+        return
+    end
 end
 
 # A state inside another one (`da = dual_averaging(...)` in the state's
@@ -840,6 +867,7 @@ Base.@nospecializeinfer function _kernel_map(s, @nospecialize(dest), name::Symbo
     # A kernel given where the method is built arrives with its inputs chosen.
     have = cell isa PureKernel ? getfield(cell,:have) : nothing
     cell isa PureKernel && (cell = getfield(cell,:spec))
+    cell isa _KernelState && _state_as_kernel(cell, "the cell of a comprehension calls a kernel")
     cell isa ReactiveKernels.KernelSpec || throw(ArgumentError(
         "the cell of a comprehension calls a kernel, and $name is " *
         (isnothing(cell) ? "not defined" : cell isa Function ? "a Julia function; write the cell as a kernel of its own" :
@@ -1487,7 +1515,32 @@ function _kr_effects(x, env, writes, caller)
     nothing
 end
 
-_kr_method(x) = x isa Expr && x.head in (:(=),:function) && Meta.isexpr(first(x.args),:call)
+# The call in a method's signature, under a declared return type or a `where`.
+function _kr_signature_call(sig)
+    while Meta.isexpr(sig,:where) || Meta.isexpr(sig,:(::),2)
+        sig = first(sig.args)
+    end
+    sig
+end
+# `name(args) = ...` or `function name(args) ... end` in the body of a
+# definition. A method with a return type or a `where` is a method too, as it
+# is for ReactiveKernels' `@kernel`: what a definition is does not depend on
+# how its methods are annotated.
+_kr_method(x) = x isa Expr && x.head in (:(=),:function) && Meta.isexpr(_kr_signature_call(first(x.args)),:call)
+# A method is written without either. Its results have the types that its
+# equations give them for the example the method is built from, so a declared
+# return type would state that a second time, and nothing would compare the
+# two. Its arguments are names without types, so `where` has nothing to bind.
+function _kr_plain_signature(def)
+    sig = first(def.args)
+    Meta.isexpr(sig,:call) && return def
+    name = first(_kr_signature_call(sig).args)
+    Meta.isexpr(sig,:where) && _refuse("`where` in the signature of the method $name",
+        "name its arguments without types: a method is built for the example values it is given")
+    _refuse("the return type `$(last(sig.args))` that the method $name declares",
+        "write `$name(...) = ...` without it: a result has the type that the method's equations give it " *
+        "for the example it is built from")
+end
 function _kernel_locals!(names, x)
     x isa Expr || return
     if x.head === :(=) || haskey(_kr_updates,x.head)
@@ -1703,13 +1756,34 @@ function _kr_read_first(body, arguments, returns, defaults)
         () : (name,)
 end
 
-"""Capture a reactive state and its methods, or a free update method. A method
-named with a final `!` changes the state; one without changes nothing and returns
-its value. A definition without methods uses the ReactiveKernels @kernel frontend."""
+"""
+    @kernel name(inputs...) = begin ... end
+
+Capture a state and its methods, a free update, or a kernel of ReactiveKernels.
+
+- **A definition with methods is a state of this package**, also when none of
+  its methods changes it. `compile_state_transition(name, :method, inputs)`
+  builds one of its methods. A method named with a final `!` changes the
+  state. One without changes nothing and returns its value. A method is
+  written `method(args) = ...` or `function method(args) ... end`, without a
+  return type and without `where`.
+- **A definition named with a final `!` and without methods is a free
+  update**, which a method or `compile_state_transition` calls.
+- **Any other definition is a kernel of ReactiveKernels**, as under
+  `ReactiveKernels.@kernel`.
+
+A state is no kernel object of ReactiveKernels. Write a kernel object whose
+inner methods are its endpoints with `ReactiveKernels.@kernel`. Where a state
+is called as a function, or given to `PureKernel`, `invoke_kernel` or
+`bindings`, the error says so.
+"""
 macro kernel(def)
     pure() = esc(Expr(:macrocall,GlobalRef(ReactiveKernels,Symbol("@kernel")),__source__,def))
     _kr_method(def) || return pure()
     sig,body = def.args
+    # The definition itself is `name(inputs) = ...`. A signature with a return
+    # type or a `where` is ReactiveKernels' to take or refuse.
+    Meta.isexpr(sig,:call) || return pure()
     name = first(sig.args)
     name isa Symbol || return pure()
     if endswith(String(name),"!")
@@ -1719,6 +1793,7 @@ macro kernel(def)
     defs = filter(_kr_method,parts)
     # A kernel with methods is a state, also when none of them changes it.
     isempty(defs) && return pure()
+    foreach(_kr_plain_signature,defs)
     equations = Expr(:block,filter(x -> !_kr_method(x),parts)...)
     methods, pure_methods = _pure_methods(__module__,defs)
     pos, keywords, defaults = _kr_signature(sig.args[2:end],"kernel input")
@@ -1734,5 +1809,5 @@ macro kernel(def)
     unpacked = _state_records([last(d.args) for d in defs],inputs)
     fields = _state_fields(equations,defs,inputs)
     esc(Expr(:(=),name,_kr_call(:_KernelState,QuoteNode(inputs),setup,table,
-        _kr_defaults(defaults,env,__source__,__module__,true),QuoteNode(unpacked),QuoteNode(fields))))
+        _kr_defaults(defaults,env,__source__,__module__,true),QuoteNode(unpacked),QuoteNode(fields),QuoteNode(name))))
 end
