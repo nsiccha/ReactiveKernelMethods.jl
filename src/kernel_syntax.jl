@@ -129,10 +129,13 @@ function _is_method(s::_SyntaxScope, name)
 end
 _is_method_call(s, x) = Meta.isexpr(x, :call) && _is_method(s, first(x.args))
 _broadcasts_method(s, x) = Meta.isexpr(x, :., 2) && Meta.isexpr(last(x.args), :tuple) && _is_method(s, first(x.args))
-function _calls_method(s, x)
+# `rows[i].moment`: a field of one entry of a bank, or of a record of arrays.
+_is_entry_field(x) = Meta.isexpr(x, :., 2) && x.args[2] isa QuoteNode && Meta.isexpr(x.args[1], :ref, 2)
+# Does `x` hold a step of its own: a method call, or the read of an entry's field?
+function _holds_step(s, x)
     x isa Expr || return false
     x.head === :-> && return false
-    _is_method_call(s, x) || _broadcasts_method(s, x) || any(a -> _calls_method(s, a), x.args)
+    _is_method_call(s, x) || _broadcasts_method(s, x) || _is_entry_field(x) || any(a -> _holds_step(s, a), x.args)
 end
 _writes_state(s, x) = x isa Expr && x.head !== :-> &&
     ((_is_method_call(s, x) && first(x.args) ∉ s.pure) || any(a -> _writes_state(s, a), x.args))
@@ -145,10 +148,24 @@ function _save!(s, out, x, stem=:value)
     name
 end
 
-# Move the method calls of `x` in front of the statement that uses it, in
-# Julia's order of evaluation.
+# The field's array has the entries along its first axis, so the read is a step
+# that takes a whole row, with a name for its index. In a larger expression
+# `rows.moment[i]` would be one number of a matrix.
+function _entry_field!(s, out, x)
+    bank, i = x.args[1].args
+    _kr_is_open_index(i) && _refuse("`$x`", "write the index of one entry, as in `$bank[i].$(x.args[2].value)`")
+    i = _lift!(s, out, i)
+    _is_entry_index(i) || (i = _save!(s, out, i, :index))
+    Expr(:., Expr(:ref, bank, i), x.args[2])
+end
+# The indices that a step reads without a value of their own: `i` and `i + 1`.
+_is_entry_index(i) = _is_dotted_name(i) ||
+    (Meta.isexpr(i, :call, 3) && i.args[1] === :+ && i.args[3] === 1 && _is_dotted_name(i.args[2]))
+
+# Move the steps of `x` in front of the statement that uses it, in Julia's
+# order of evaluation.
 function _lift!(s, out, x)
-    _calls_method(s, x) || return x
+    _holds_step(s, x) || return x
     if x.head in (:&&, :||)
         name = _save!(s, out, _lift!(s, out, x.args[1]), :holds)
         rest = Any[]
@@ -176,6 +193,8 @@ function _lift!(s, out, x)
         return name
     elseif _broadcasts_method(s, x)
         _refuse("$(first(x.args)).(...)", "call the method in a loop, or broadcast an ordinary Julia function")
+    elseif _is_entry_field(x)
+        return _save!(s, out, _entry_field!(s, out, x), :entry)
     end
     args = copy(x.args)
     operands = x.head in (:call, :.) ? (2:length(args)) : x.head === :comparison ? (1:2:length(args)) : (1:length(args))
@@ -374,12 +393,12 @@ function _lower_statement!(s, out, x, loop)
     elseif x.head === :call
         push!(out, _method_call!(s, out, x))
         return _FALLS
-    elseif x.head === :(=) || (x.head === :.= && _calls_method(s, x))
+    elseif x.head === :(=) || (x.head === :.= && _holds_step(s, x))
         _lower_assignment!(s, out, x)
         return _FALLS
     elseif haskey(_kr_updates, x.head)
         lhs, rhs = x.args
-        if _calls_method(s, rhs)
+        if _holds_step(s, rhs) || _is_entry_field(lhs)
             _lower_assignment!(s, out, Expr(:(=), lhs, Expr(:call, _kr_updates[x.head], lhs, rhs)))
         else
             push!(out, x)
@@ -437,6 +456,8 @@ function _lower_assignment!(s, out, x)
             push!(out, Expr(:kr_call, names, call))
             foreach((t, n) -> push!(out, Expr(:(=), t, n)), targets, names)
         end
+    elseif _is_entry_field(rhs)
+        push!(out, Expr(:(=), lhs, _entry_field!(s, out, rhs)))
     else
         push!(out, Expr(:(=), lhs, _lift!(s, out, rhs)))
     end
@@ -582,7 +603,7 @@ function _lower_loop!(s, out, x, outer)
     else
         condition, begins = _strip_block(head), Any[]
         if !leaves
-            if !_calls_method(s, condition)
+            if !_holds_step(s, condition)
                 push!(out, Expr(:while, condition, body_block()))
             else
                 test = Any[]

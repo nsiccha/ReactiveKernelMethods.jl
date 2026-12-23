@@ -17,8 +17,9 @@ this file. An entry that breaks something a dependant relies on says
   `nuts_advance_method`), `warmuphmc_method` and `fixed_dense_method`. The
   constructors, keywords, outputs and their order are unchanged. So are the
   draws for a key and the number of target calls, on the interpreter, compiled
-  Julia, C++ and JAX, with the two exceptions below: a module that records
-  every leaf, and a log density of `+Inf`.
+  Julia, C++ and JAX. Reported values differ in three cases, all below: a
+  module that records every leaf, the last bit of two values under BlackJAX's
+  rule, and a log density of `+Inf`, which also changes the draw.
 - The text for the DynamicHMC rule reads of its phase point only the position,
   momentum, velocity, gradient, energy, log density and metric. The metric is
   constant during a transition. The draw of a new momentum stands beside the phase point
@@ -30,6 +31,11 @@ this file. An entry that breaks something a dependant relies on says
   it (up to 256 units in the last place, because that error is a small
   difference of two energies). Without `jit` the module computes what it
   computed before.
+- On a CPU with fused multiply-add, the energy and the acceptance rate that a
+  JAX module of BlackJAX's rule with a dense metric reports under `jax.vmap`
+  can differ from 0.1.90 in the last bit. The draws do not. Without fused
+  multiply-add the module equals BlackJAX 1.7.1 bit for bit, which
+  `test/blackjax_oracle.py` checks.
 - **Breaking:** the tree that `nuts_advance_state` returns has new field
   names. Its fields follow the names of the sampler's text and change with
   it. Read them from `keys(nuts_advance_state(position, max_depth; rule))`,
@@ -83,7 +89,18 @@ this file. An entry that breaks something a dependant relies on says
   are refused. An entry is a number, an array or a named tuple of those. Each
   field is stored as one array with the entry index as its first axis. An entry
   takes a value that has no name, as in `rows[i] = i .* v` and
-  `pending[level] = (; value, moment)`.
+  `pending[level] = (; value, moment)`. A field of an entry can stand in a
+  larger expression, as in `2 .* pending[level].moment`. A whole entry needs a
+  name first, `row = rows[i]`. Two declarations of one bank must name the same
+  number of entries.
+- Fixed: a field of an entry inside a larger expression, as in
+  `z = 2 .* draws[k].position` for a record of arrays, gave one number instead
+  of the entry's row when the field was a matrix, in 0.1.90 too. The same held
+  for an index that is not a name, as in `draws[k - 1].position`. An update now
+  reads the row. In a state's equations and in an anonymous function such a
+  read is refused; give it an equation or a name of its own there.
+- Two states held under names that would share a slot, such as `a` with a
+  field `b_c` and `a_b` with a field `c`, are refused.
 - `jax_source(method)`, the module that keeps a flag beside every value, emits
   a method that copies records, leaves a loop early or takes a field from a
   second producer. It refused those since 0.1.85.
@@ -167,7 +184,9 @@ this file. An entry that breaks something a dependant relies on says
   that fails leaves it stale. A loop that makes no round changes nothing.
   Because of that case, a value that was stale before the loop also counts as
   stale after it, and a read there computes it again. This holds for a value
-  that an equation gives, not for the result of an opaque function.
+  that only an equation gives and that is stale on every path into the loop.
+  It does not hold for the result of an opaque function or for a value that an
+  update assigns.
 - In a window of `warmuphmc_method`, the JAX emitter calls the kernel of 15
   values as a whole instead of writing out its steps, before 12. New are
   `da_log_step`, `da_log_step_bar`, `half_size`, `half_weight` and one

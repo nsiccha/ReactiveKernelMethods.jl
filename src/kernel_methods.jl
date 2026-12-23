@@ -29,6 +29,7 @@ struct _KernelMember{S}
     scope::S
     state::_KernelState
     record::NamedTuple
+    own::Vector{Symbol}     # the slots that no input given by name stands for
 end
 # An update of a member, called on it: `fit!(da, x)`.
 struct _MemberMethod{S,F}
@@ -492,10 +493,14 @@ function _kr_own_names(header)
     throw(ArgumentError("write the arguments of the function `$header -> ...` as plain names"))
 end
 _kr_root(x) = Meta.isexpr(x,(:.,:ref)) ? _kr_root(first(x.args)) : x
+_kernel_nested_entry(what) = throw(ArgumentError(
+    "$what stands inside a larger expression; give the entry a name first, as in `entry = rows[i]`"))
 
 # `own` are the names that belong to the anonymous functions around `x`.
 function _kr_expr(x, env, caller, own=())
     x isa Union{Symbol,Expr} && _kr_isfield(x) && _kr_root(x) in own && return x
+    # An update has read such a field as a step of its own (`_entry_field!`).
+    _is_entry_field(x) && _kr_root(x) ∉ own && _kernel_nested_entry("`$x`")
     _kr_root(x) in own || (x = _kr_bank(x))
     x isa QuoteNode && return x
     x isa Symbol && x in (:Inf,:NaN,:π,:nothing,:missing,Symbol(":")) && return x
@@ -680,6 +685,8 @@ end
 
 function _kr_assign(lhs, rhs, env, line, caller, derived)
     ctx = _kr_scope_field(env,:source)
+    derived && _is_entry_field(rhs) && !_is_entry_index(rhs.args[1].args[2]) &&
+        throw(ArgumentError("`$rhs` in an equation takes a name as its index; give the index an equation of its own"))
     lhs, rhs = _kr_bank(lhs), _kr_bank(_kr_name_keywords(rhs))
     l = _kr_expr(lhs,env,caller)
     if Meta.isexpr(lhs,:tuple) && derived && Meta.isexpr(rhs,:call)
@@ -716,6 +723,8 @@ end
 # Name those that are not one yet, as in `v[1] = x + y`.
 function _kr_entry_write(lhs,rhs,env,line,caller)
     axes = [k for k in 2:length(lhs.args) if lhs.args[k] !== :(:)]
+    isempty(axes) && throw(ArgumentError(
+        "`$lhs = ...` writes every entry at once; write one entry (`v[i] = x`), or assign the whole array (`v = x`)"))
     length(axes) == 1 || throw(ArgumentError(
         "`$lhs = ...` writes one entry of a matrix; write a whole row or column (`A[:, j] = x`), or the whole array"))
     k = only(axes)
@@ -733,6 +742,7 @@ function _kr_entry_write(lhs,rhs,env,line,caller)
 end
 
 function _kr_assign_leaf(lhs,rhs,env,line,caller,derived)
+    rhs = _kr_bank(rhs)
     if !derived && Meta.isexpr(lhs,:ref)
         write = _kr_entry_write(lhs,rhs,env,line,caller)
         isnothing(write) || return write

@@ -310,6 +310,31 @@ end
         root_value = pending[level].value
         root_moment = pending[level].moment
     end
+    # The same inside larger expressions, as a condition and as an update.
+    field_inside!() = begin
+        tree!()
+        doubled = 2 .* pending[depth + 1].moment
+        summed = sum(pending[depth + 1].moment) + pending[1 + depth].value
+        beyond = depth > heights && pending[depth + 2].value > 0      # reads no entry
+        if pending[depth + 1].value != 0
+            pending[1].moment .+= pending[depth + 1].moment
+            pending[1].value -= pending[1].value
+        end
+        first_value = pending[1].value
+        first_moment = pending[1].moment
+        added = first_moment .- doubled ./ 2
+    end
+    # Two declarations of one bank have to agree.
+    declared_twice!() = begin
+        rows = Vector{typeof(v)}(undef, depth)
+        rows = Vector{typeof(v)}(undef, heights)
+        rows[heights] = v
+    end
+    whole_inside!() = begin
+        rows = Vector{typeof(v)}(undef, heights)
+        rows[depth] = v
+        v = 2 .* rows[depth]
+    end
     # Entries of one value each: the rows of a matrix and the entries of a vector.
     backwards!() = begin
         rows = Vector{typeof(v)}(undef, heights)
@@ -349,7 +374,31 @@ end
     end
     every!() = begin
         rows = Vector{typeof(v)}(undef, heights)
-        rows[:] = v
+        rows[depth] = v
+        v = rows[:]
+    end
+end
+# The entries of a record of arrays that the caller gives.
+@kernel given_draws(draws, k) = begin
+    drawn = draws[k].position
+    entry!() = begin
+        z = 2 .* draws[k].position
+        y = 2 * draws[k].weight
+        last_drawn = draws[k + 1].position .+ drawn
+    end
+end
+# A value with an equation that is stale when a loop starts, which every round
+# makes current and which is read after the loop.
+@kernel speeding(q, p, h, n, limit) = begin
+    speed = sum(abs2, p)
+    run!() = begin
+        p = 2 .* p
+        for _ in 1:n
+            q = q .+ h .* p
+            p = p .- h .* q
+            speed > limit && break
+        end
+        out = speed
     end
 end
 @kernel banked_points(q, p, target, n) = begin
@@ -464,6 +513,21 @@ end
 end
 
 # ---- refused, with the supported way to write it -------------------------
+# The first state's `b_c` and the second one's `c` would share a slot.
+@kernel adds_once(b_c) = begin
+    add!(x) = (b_c += x)
+end
+@kernel adds_twice(c) = begin
+    add!(x) = (c += 2x)
+end
+@kernel shares_slot(x) = begin
+    a = adds_once()
+    a_b = adds_twice()
+    go!() = begin
+        add!(a, x)
+        add!(a_b, x)
+    end
+end
 @kernel endless(a) = begin
     start!(d) = begin
         d > 0 && start!(d - 1)
@@ -497,6 +561,19 @@ function tree(x, v)
     half = length(x) ÷ 2
     left, right = tree(x[1:half], v), tree(x[half+1:end], v)
     (; value=left.value / 2 + right.value, moment=left.moment ./ 2 .+ right.moment)
+end
+function field_inside(x, v)
+    root, first = tree(x, v), tree(x[7:7], v)      # the last run of one that waits
+    doubled = 2 .* root.moment
+    doubled, sum(root.moment) + root.value, false, 0.0, first.moment .+ root.moment .- doubled ./ 2
+end
+function speeding(q, p, h, n)
+    p = 2 .* p
+    for _ in 1:n
+        q = q .+ h .* p
+        p = p .- h .* q
+    end
+    q, p, sum(abs2, p)
 end
 function backwards(a, v, n)
     folded, weight = zero(a) .* v, zero(a)
@@ -575,6 +652,7 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     updated = (; n=3.0, mu=1.0 + 2.0 / 3.0, var=0.5 + (4.0 - 0.5) / 3.0)
     xs = [0.5, -1.25, 2.0, 0.125, 3.0, -0.75, 1.5, 0.25]
     bank = (; a=0.75, x=xs, v=q, depth=3, heights=4)
+    draws = (; position=[1.0 10.0; 2.0 20.0; 3.0 30.0], weight=[1.0, 2.0, 3.0])
     # name => (compiled transition, expected outputs, target calls)
     owned(state, update, inputs, outputs) = compile_state_transition(state, update, inputs; outputs)
     free(update, inputs, outputs; more=(;)) = compile_state_transition(S.point, update, inputs;
@@ -651,6 +729,12 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         "bank_from_zero" => (owned(S.banked, :tree_from_zero!, bank, (:tree,)), (P.tree(xs, q),), 0),
         "bank_values" => (owned(S.banked, :backwards!, bank, (:folded, :weight)), P.backwards(0.75, q, 4), 0),
         "bank_indexed" => (owned(S.banked, :indexed!, bank, (:row, :scale)), (3 .* q, 2.25), 0),
+        "bank_field_inside" => (owned(S.banked, :field_inside!, bank,
+            (:doubled, :summed, :beyond, :first_value, :added)), P.field_inside(xs, q), 0),
+        "given_entries" => (compile_state_transition(S.given_draws, :entry!, (; draws, k=2); outputs=(:z, :y, :last_drawn)),
+            ([4.0, 40.0], 4.0, [5.0, 50.0]), 0),
+        "stale_before_loop" => (owned(S.speeding, :run!, (; q, p, h, n=2, limit=1e3), (:q, :p, :out)), P.speeding(q, p, h, 2), 0),
+        "stale_no_round" => (owned(S.speeding, :run!, (; q, p, h, n=0, limit=1e3), (:q, :p, :out)), P.speeding(q, p, h, 0), 0),
         "bank_field" => (owned(S.banked, :field!, bank, (:root_value, :root_moment)), Tuple(P.tree(xs, q)), 0),
         "member_update" => (owned(S.two_tallies, :see!, (; tallies..., x=3.0),
             (:whole_n, :whole_total, :count, :amount, :spread)), (2.0, 8.0, 2.0, 16.0, -4.0), 0),
@@ -686,9 +770,15 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     @test P.tree(xs, q).value != P.tree(reverse(xs), q).value
     @test_throws r"bank kept must hold values" compile_state_transition(S.banked_points, :keep!, (; phase..., n=2);
         bindings, hints, outputs=(:q,))
+    @test_throws "the bank rows is declared twice, with depth and with heights entries" owned(S.banked, :declared_twice!, bank, (:v,))
+    @test_throws "give the entry a name first, as in `entry = rows[i]`" owned(S.banked, :whole_inside!, bank, (:v,))
+    @test_throws r"a_b and a would both hold a value as `a_b_c`" compile_state_transition(S.shares_slot, :go!,
+        (; x=1.0, a_b_c=0.0); outputs=(:a_b_c,))
+    @test_throws "give the entry a name first" ReactiveKernelMethods._kr_expr(:(2 .* draws[k].position), :env, S)
     @testset "rows[$index] is refused" for (update, index) in ((:last!, "end"), (:first!, "begin"), (:every!, ":"))
         @test_throws "rows[$index]: a bank has no `end`, `begin` or `:`" owned(S.banked, update, bank, (:v,))
     end
+    @test_throws "writes every entry at once" ReactiveKernelMethods._kr_entry_write(:(rows[:]), :v, :env, LineNumberNode(1), S)
     @test_throws r"missing phase-point input p" free(S.hmc!, (; q, uniform=0.5, stepsize=h, n=3), (:q,))
     @test_throws r"`held` has no update `forget!`" compile_state_transition(S.wrong_update, :go!,
         (; x=1.0, held_n=1.0, held_total=1.0); outputs=(:held_n,))
@@ -709,8 +799,11 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
                 println(io, ")")
             end
             @test success(pipeline(`$python $(joinpath(@__DIR__, "update_syntax.py")) $dir`; stdout, stderr))
-            # A loop whose last statement may leave it does its work in the loop itself.
-            @test !occursin("when_more", read(joinpath(dir, "case_break.py"), String))
+            # A loop whose last statement may leave it does its work in the loop itself,
+            # also if a value it makes current is read after it.
+            for name in ("break", "stale_before_loop")
+                @test !occursin("when_more", read(joinpath(dir, "case_$name.py"), String))
+            end
         end
     end
 end
