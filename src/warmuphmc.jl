@@ -477,7 +477,8 @@ end
             row_model, row_jacobian = to_model(row_position, control)
             moved_position = from_model(row_model, pending_control)
             moved_model, moved_jacobian = to_model(moved_position, pending_control)
-            moved_returns = moved_returns & roundtrip_holds(row_model, moved_model, roundtrip_tolerance)
+            row_returns = roundtrip_holds(row_model, moved_model, roundtrip_tolerance)
+            moved_returns = moved_returns & row_returns
             moved_value, moved_gradient = target(moved_position, pending_control)
             moved_finite = moved_finite & all_finite(moved_position, moved_gradient)
             if row == 1
@@ -1103,7 +1104,7 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
             leaf_log_scale=zeros(T, length(prototype.control)-ns), leaf_group=z,
             row_position=zeros(T, d), row_model=zeros(T, d), row_jacobian=z,
             moved_position=zeros(T, d), moved_value=z, moved_gradient=zeros(T, d),
-            moved_model=zeros(T, d), moved_jacobian=z, moved_returns=false,
+            moved_model=zeros(T, d), moved_jacobian=z, row_returns=false, moved_returns=false,
             recovered_model=zeros(T, d), recovered_jacobian=z, point_returns=false,
             moved_shift_q=zeros(T, d), moved_shift_g=zeros(T, d), moved_q_delta=zeros(T, d),
             moved_g_delta=zeros(T, d), moved_sum_q=zeros(T, d), moved_sum_qq=zeros(T, d),
