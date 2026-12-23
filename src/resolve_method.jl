@@ -11,7 +11,7 @@ mutable struct _ValidityJoin
     repeats::Vector{Symbol}
 end
 const _NO_REPEATS = Symbol[]
-_ValidityJoin(site) = _ValidityJoin(site, BitSet(), _NO_REPEATS)
+_ValidityJoin(site::String) = _ValidityJoin(site, BitSet(), _NO_REPEATS)
 const _ValidityFact = Union{Bool,_ValidityJoin}
 
 struct _PathDependentRead <: Exception
@@ -202,7 +202,7 @@ end
 # The Boolean locals whose values a write settles on each path.
 function _learn!(value, s, names)
     _each_case(s) do c
-        learned = [n => value(c, i) for (i, n) in enumerate(names)]
+        learned = Pair{Symbol,Any}[n => value(c, i) for (i, n) in enumerate(names)]
         for (n, v) in learned
             v isa Bool && _is_local(s.resolution.graph, n) ? (c.known[n] = v) : delete!(c.known, n)
         end
@@ -276,7 +276,7 @@ function _schedule!(s, x::CopyFields, _)
     s.valid[to] = facts
 end
 
-function _join_facts(left, right, join)
+function _join_facts(left::Vector{_ValidityFact}, right::Vector{_ValidityFact}, join)
     facts = Vector{_ValidityFact}(undef, length(left))
     for (i, (a, b)) in enumerate(zip(left, right))
         a === b ? (facts[i] = a) : (push!(join.differed, i); facts[i] = join)
@@ -834,7 +834,7 @@ end
 # input of `from` in its place. `nothing` if the two fields have other equations.
 # `copy` is a `CopyFields` of a method or the `copy` of a scheduled program
 # (`_step_copy`), which the strict check reads with the same rule.
-function _uncopied_inputs(graph, copy, d, from)
+function _uncopied_inputs(graph::MethodGraph, copy, d, from)
     q, source = graph.quantities[graph.index[d]], graph.quantities[graph.index[from]]
     source.kernel === q.kernel || return nothing
     pairs = zip(copy.destinations, copy.sources)

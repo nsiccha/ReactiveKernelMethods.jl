@@ -98,6 +98,10 @@ mktempdir() do dir
             @test as_is.said["WORKLOAD"] == string(expected)
         end
 
+        @testset "other packages' methods drop no code of this package's making from the image with the workload" begin
+            @test success(pipeline(on(`$JULIA $(joinpath(@__DIR__, "..", "image_invalidation.jl"))`); stdout, stderr))
+        end
+
         @testset "a downstream image reuses the NUTS driver for an unseen model" begin
             build = """
                 push!(LOAD_PATH, ARGS[1])

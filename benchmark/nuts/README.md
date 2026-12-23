@@ -219,6 +219,11 @@ julia -t1 --project=<env> benchmark/nuts/startup_native.jl nuts
 # per process. The timers slow the run down: read the shares.
 julia -t1 --project=<env> benchmark/nuts/trace_first_use.jl jax_nuts trace.tsv
 
+# Seconds to build a NUTS method, its program and its JAX text, and a warm-up method with
+# its JAX text, in a session that has built each once (the least of five), with a hash
+# of each text: for telling whether a change of the builders slows them or changes a text.
+julia -t1 --project=<env> benchmark/nuts/time_builders.jl
+
 # JAX: emit the modules (with the seconds each text took), then one transition of 512
 # chains in 100 dimensions at depth 8 against BlackJAX, a first warm-up call, and the
 # panel with a dense metric.

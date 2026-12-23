@@ -622,6 +622,83 @@ longer compiles the builders.
   on the image as well. The runs are in
   `benchmark/nuts/receipts/precompile-workload`.
 
+### Other packages' methods drop none of this package's own compiled code
+
+No function changes what it returns: the tracked sampler programs match on
+this version's tree, and on 0.1.91, where the repair was made, the JAX texts
+of NUTS and of the warm-up module were the same bytes before and after.
+
+- **What was wrong.** A package that defines a method of a Base function for
+  its own type makes Julia drop, from this package's image, every compiled
+  function that called that function on a value of unknown type, and every
+  function that calls one of those. The session compiles them again. JSON
+  does this with `foreach`, SparseArrays with `eltype`, StaticArrays, LLVM
+  and CategoricalArrays with `convert`, CategoricalArrays with `similar`,
+  DataStructures with `zip`.
+- **What changed.** Functions of the `@kernel` lowering, of the program
+  builders, of the scheduler and of the Julia and JAX emitters made such a
+  call themselves or reached one through Base alone. 26 places now state the
+  type they work on: 10 typed comprehensions, 7 times `eltype(typeof(x))`
+  for `eltype(x)`, 4 type assertions, a typed literal and the argument
+  types of 4 functions. 8 are a loop into a typed vector, 6 of them where a
+  `do` block was mapped. The constructors of `JAXBinding` and `Sequence`
+  take whatever their caller has and convert it at run time (`_field` in
+  `src/bindings.jl`, 3 fields).
+- **The test.** `test/image_invalidation.jl` loads the image alone in a fresh
+  process, reads the compiled callers of every function before anything is
+  dropped, defines 15 such methods for types of its own and follows the
+  callers from each call a method matches. It fails for a call of this
+  package's own making. A function that is dropped through another package
+  is printed and counted, and the repair is that package's. The compiler's
+  record of each definition checks the reading: it must name no function of
+  this package that the callers did not lead to. A first version read that
+  record alone; it names each dropped function once, under the first call
+  that reached it, and so hid calls behind others.
+  `test/precompile_consumer/runtests.jl` runs the test once more on the image
+  with the precompile workload.
+- **What is measured on this version's tree** (`1c984a0`: the stack of 0.1.93
+  at `e638001` with ReactiveKernels 0.2.267, and this repair; a checkout's
+  image, strato2, one core). The 15 methods drop 6 functions from the image,
+  none of them through a call of this package's own making; 8 calls of this
+  package go into functions that are dropped through ReactiveKernels
+  (`KernelSpec`, `update_in_place`). `test/sampler_programs.jl` passes there
+  against the stored programs that the stack recorded without this repair.
+  When the repair first met this tree (`a447980`), one call of this
+  package's own was left, in `_uncopied_inputs` of the scheduler, which the
+  checker reached with a graph of unknown type: 39 functions dropped, 1 call
+  of its own, 8 through ReactiveKernels. Six test files ran on that tree
+  with their JAX modules run under Python (`julia.jl`, `resolve_method.jl`,
+  `resolved_jax.jl`, `update_syntax.jl`, `kernel_methods.jl`,
+  `sampler_programs.jl`): 10,653 assertions pass, and one fails for the two
+  stored texts of the one-step NUTS, which the stack had not recorded again
+  then. The image with the NUTS workload was not built on this tree; the
+  consumer check builds it and runs the test on it. The runs are run 7 in
+  `benchmark/nuts/receipts/precompile-workload`.
+- **What was measured on 0.1.91 with ReactiveKernels `540f2f5`,** where the
+  repair was made (strato2, one core, both images built from each source).
+  Calls of this package's own making that the 15 methods match: 66 in 25
+  functions before and 3 in 2 functions after, in the image with the
+  workload; 45 in 17 and the same 3 in 2 in a checkout's image. Those 3 were
+  a third call in `_src_math`, and one in `_lower_return!` that the repair
+  itself made visible, because a call with one typed argument matches few
+  enough methods for the compiler to record it. They were repaired without
+  a build there, and the test on this version's tree no longer lists them.
+  Loading JSON after the package dropped 7 functions of this package before
+  and none after. The image with the workload was 202 MB, 7 MB less. A first
+  JAX text with JSON loaded before it took 15 to 17 s there, where the image
+  alone needed 2 s, because the functions JSON dropped were in
+  ReactiveKernels' JAX printer, and 809 compiled calls of this package went
+  into functions dropped through ReactiveKernels. Neither is measured again
+  on this version's tree.
+- **Building a method** took as long as before within what the host let
+  measure, on 0.1.91: the least of five in a warm session went from 0.051 to
+  0.054 s for a NUTS method and from 0.100 to 0.117 s for a warm-up method,
+  with a spread of a factor of two inside each run and more jobs beside the
+  second. The two JAX texts went from 0.019 to 0.031 s and from 0.28 to 0.38 s
+  there; a second text in the session that emits the modules went from 0.105
+  to 0.108 s and from 0.37 to 0.32 s. `benchmark/nuts/time_builders.jl` times
+  them and prints a hash of each text.
+
 ### A method as ReactiveKernels' structured form, and the one kernel built from it
 
 `resolved_procedure` is new. `resolved_kernel` and what is built on it

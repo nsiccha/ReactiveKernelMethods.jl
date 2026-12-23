@@ -124,7 +124,9 @@ _region_guard(x::Union{ResolvedRepeat,ResolvedPeelRepeat}) = x.count
 _each_instruction(f, x::ResolvedSequence) = foreach(i -> _each_instruction(f, i), x.instructions)
 function _each_instruction(f, x::ResolvedInstruction)
     f(x)
-    foreach(((_, body),) -> _each_instruction(f, body), _regions(x))
+    # The regions are a tuple whose length depends on the instruction. Saying so keeps
+    # this function compiled when another package gives `foreach` a method for its own type.
+    foreach(((_, body),) -> _each_instruction(f, body), _regions(x)::Tuple)
 end
 
 """
