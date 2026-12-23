@@ -1,11 +1,15 @@
 # The Python packages the tests call through RK_JAX_PYTHON and PythonCall, at
-# exact versions, for CPython 3.14 on x86_64 Linux:
+# exact versions, for CPython 3.14 on x86_64 Linux with glibc 2.43 or later
+# (Ubuntu 26.04):
 #
 #   python -m pip install -r test/requirements-jax.txt
 #
 # JAX is one commit of the fork https://github.com/nsiccha/jax, and jaxlib that
 # fork's release wheel: it carries a repair of the zeta decomposition that
 # jax.scipy.special.polygamma and zeta rely on. The wheel's hash is checked.
+# The wheel needs glibc 2.43, whatever its file name says (manylinux_2_27): on
+# an older system pip installs it, and `import jax` then fails for a missing
+# version of libm.so.6.
 jax @ git+https://github.com/nsiccha/jax@d8e9d3cf8420675b93debd4d425b1028c0f96b7f
 jaxlib @ https://github.com/nsiccha/jax/releases/download/jaxlib-v0.12.1-nsiccha.zeta1/jaxlib-0.12.1%2Bnsiccha.zeta1-cp314-cp314-manylinux_2_27_x86_64.whl#sha256=62f9acfbe0d21889f8f41c9731d99719079b541661766552c23379333f6fd2c4
 ml_dtypes==0.7.0
