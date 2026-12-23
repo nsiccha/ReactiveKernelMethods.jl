@@ -58,7 +58,9 @@
 # extension, and the update that writes it is refused at the point. The state
 # held is the one that the extension's text names: a rule that a builder's
 # caller put in place of the chain's `dual_averaging` does not stand in for an
-# observer's own (`_held_reader`).
+# observer's own, nor for that of a state which the observer holds
+# (`_held_reader`). Only a text of the method takes what a builder bound under
+# the name of a state.
 #
 # On a builder that takes examples the caller owns the loop over transitions.
 # There a statistic begins at `observe_initial!`, and one that is to go on
@@ -470,8 +472,11 @@ function _reader_said(reader::_KernelReader)
     owner = reader.owner
     isnothing(reader.held) && return "the $(_extension_kind(owner)) `$(owner.name)`"
     owner isa _KernelRoutine && return "the routine `$(owner.name)`, bound in place of `$(reader.held)`,"
-    reader.held === owner.name ? "the state `$(owner.name)`, which an extension holds," :
-        "the state `$(owner.name)`, held in place of `$(reader.held)`,"
+    holder = reader.holder
+    isnothing(holder) && return "the state `$(owner.name)`, held in place of `$(reader.held)`,"
+    # Held by a text that is read with a reader: an extension's own, or that of a state which is held.
+    _extends(holder) ? "the state `$(owner.name)`, which an extension holds," :
+        "the state `$(owner.name)`, which `$(holder.owner.name)` holds,"
 end
 
 # What such a text may name, for a refusal.
@@ -531,35 +536,65 @@ end
 # the fields it `offered` to a header, the `updates` it calls and the `values`
 # it reads. The text of the bound state names its inputs, its fields and its
 # arguments, and nothing else of the method. Its updates write its own values
-# and not what they are told (`_check_update`).
+# and not what they are told (`_check_update`). It may hold a state in turn,
+# also the one whose name it is bound under: a binding under the name of a
+# state stands for it in a text of the method and in no other (`_held_reader`).
 
 # Whether `reader` is that of an extension's own text: an observer's or a layer's, and not that of a
 # state or a routine which stands in place of another.
 _extends(reader) = reader isa _KernelReader && isnothing(reader.held) && reader.owner isa _KernelState
+# Whether `reader` is that of a state's own text which is read with a reader: a state that an extension
+# holds, at any depth, or a state held in place of a state of the method, or a state that one of these holds.
+_is_held(reader) = reader isa _KernelReader && !isnothing(reader.held) && reader.owner isa _KernelState
 
 function _held_reader(s, state::_KernelState)
-    # A binding under the name of a state stands for it where a text of the method holds it. An extension
-    # holds the state that its own text names: what is bound when the method is built is not open to it, so
-    # a rule that a builder's caller put in place of `dual_averaging` is not what an observer's own
-    # `dual_averaging` becomes.
-    bound = !_extends(s.reader) && isdefined(s.bindings, state.name) ? getfield(s.bindings, state.name) : state
+    # A binding under the name of a state stands for it where a text of the method holds it, and nowhere
+    # else. Every text that is read with a reader holds the state that its own text names. What is bound
+    # when the method is built is not open to an extension, so a rule that a builder's caller put in place
+    # of `dual_averaging` is not what an observer's own `dual_averaging` becomes, nor that of a state which
+    # the observer holds. And a rule held in place of `dual_averaging` whose own text holds
+    # `dual_averaging` holds the package's state, and not itself.
+    bound = isnothing(s.reader) && isdefined(s.bindings, state.name) ? getfield(s.bindings, state.name) : state
     bound isa _KernelReader && return bound      # a builder's `_held_binding`
     if bound !== state
         # A binding under the name of a state that another one holds stands for that state.
         bound isa _KernelState || throw(ArgumentError(
             "the binding `$(state.name)` is a `$(typeof(bound))`. It stands for a state that another one holds, so it is " *
             "a state itself, as in `@kernel my_rule(fields...; inputs...) = begin ... end`"))
-        # Its free names join those of the text that holds it. Held by a text of the method itself, as a
-        # caller of `kernel_method` may bind it past every builder, its list is its own and nothing asks it again.
-        return _KernelReader(bound, Dict{Symbol,Symbol}(), state.name, (), isnothing(s.reader) ? Any[] : s.reader.named)
+        # Held by a text of the method itself, as a caller of `kernel_method` may bind it past every
+        # builder: its list of free names is its own and nothing asks it again.
+        return _KernelReader(bound, Dict{Symbol,Symbol}(), state.name, (), Any[])
     end
-    # A state held by a text that is itself read as an extension's: by an
-    # extension, or by a state held in place of another. What its holder may
-    # not name it may not name, and nothing of its holder.
+    # A state held by a text that is itself read with a reader: by an
+    # extension, by a state held in place of another, or by a state that one
+    # of these holds. What its holder may not name it may not name, and
+    # nothing of its holder. It knows its holder, for the words of a refusal.
     isnothing(s.reader) && return nothing
     theirs, holder = copy(s.reader.theirs), s.reader.owner
     holder isa _KernelState && _note_names!(theirs, holder)
-    _KernelReader(state, theirs, state.name, (), s.reader.named)
+    _KernelReader(state, theirs, state.name, (), s.reader.named, Set{Symbol}(), s.reader)
+end
+
+# The slots in which a state that is read with a reader keeps values, noted
+# where it is held (`_kernel_instance!`), before its own equations are set up.
+# They are its own, which is every name of its record that its holder did not
+# give, and of what its holder gave it those that the holder may write itself:
+# an extension its own fields (`_extension_own`), a state that is held what it
+# keeps. A text of the method gives a state held in place of one of its own
+# nothing to write: what the chain gives a step-size rule, the rule reads. A
+# state that such a state holds in turn writes what it is given of these
+# (`_check_update`). So a rule held in place of `dual_averaging` can hold the
+# package's `dual_averaging`, give it the five values that the chain carries
+# for the rule, and call its updates.
+function _note_keeps!(reader::_KernelReader, s, record::NamedTuple, actual::AbstractDict, names)
+    given = Set{Symbol}()
+    for n in names
+        haskey(actual, n) ? _kernel_write!(given, actual[n]) : _kernel_write!(reader.keeps, getfield(record, n))
+    end
+    holder = s.reader
+    lent = _extends(holder) ? _extension_own(s, holder.owner) : _is_held(holder) ? holder.keeps : return
+    union!(reader.keeps, intersect(given, lent))
+    nothing
 end
 
 # The binding with which a builder puts `state` in place of the state that
@@ -591,6 +626,11 @@ end
 # updates write it. That set (`_extension_own`) has no name of the extension's
 # header in it and no quantity of the method: the checks at a point and in a
 # layer compare with the same one (`_check_listener`, `_check_layer`).
+#
+# The same one level down. A state that is itself held gives a state that it
+# holds what it keeps values in (`_note_keeps!`), and the inner state's updates
+# write that: `inner = dual_averaging(mu, m, hbar, log_step, log_step_bar;
+# target)` in the text of a step-size rule, with the rule's own five names.
 Base.@nospecializeinfer function _check_update(s, @nospecialize(f::_MemberMethod), @nospecialize(args), @nospecialize(kws))
     reader = f.scope.reader::_KernelReader
     writes, own = Set{Symbol}(), Set{Symbol}()
@@ -604,17 +644,29 @@ Base.@nospecializeinfer function _check_update(s, @nospecialize(f::_MemberMethod
     holder = s.reader
     extends = _extends(holder)
     extends && union!(own, _extension_own(s, holder.owner))
+    # The text that calls the update is that of a state which is itself held (`_is_held`). Such a state
+    # gives a state that it holds what it keeps values in itself (`_note_keeps!`): that is the inner
+    # state's to write, wherever the text calls its update.
+    inner = _is_held(holder)
+    inner && union!(own, holder.keeps)
     foreign = sort!(collect(setdiff(writes, own)))
     isempty(foreign) && return
     name = first(foreign)
+    rule = extends ?
+        "An update of a state that an extension holds writes the state's own values and the fields of the " *
+        "extension's own, those which the text of `$(holder.owner.name)` assigns $(holder.owner.fields), whether " *
+        "the state was given one where it is held or the update is told one. `$name` is neither, and an update " *
+        "writes nothing else that it is told, also not by assigning to the name of an argument" :
+        inner ?
+        "An update of a state that `$(holder.owner.name)` holds writes the state's own values and what " *
+        "`$(holder.owner.name)` keeps values in: its own values, and of what it was given itself that which " *
+        "its holder lets it write. `$name` is neither, and an update writes nothing else that it is told, " *
+        "also not by assigning to the name of an argument" :
+        "An update of a held state writes that state's own values; it does not write what it is told, " *
+        "also not by assigning to the name of an argument"
     throw(ArgumentError(
         "$(_reader_said(reader)) writes `$name` in its update `$(f.routine.name)`, which is not its own. " *
-        "An update of a held state writes that state's own values; it does not write what it is told, " *
-        "also not by assigning to the name of an argument. Keep the value in a field of the state's own, " *
-        "under another name: `mine = $name`, and assign `mine`" *
-        (extends ? ". A state that an extension holds also writes a field of the extension's own that it was " *
-            "given, which the text of `$(holder.owner.name)` assigns; `$name` is none of its fields " *
-            "$(holder.owner.fields)" : "")))
+        rule * ". Keep the value in a field of the state's own, under another name: `mine = $name`, and assign `mine`"))
 end
 
 # The prototype of a method carries what the state held as `stem` carries, and
@@ -863,11 +915,15 @@ end
 # its holder does not give (`_kernel_instance!`). In a method's own text the
 # value can be carried under the slot's name, which the source then declares.
 # An extension has no such name: it gives the state what the state keeps.
+# A state that is itself held (`_is_held`) has in its header what its holder gives it and what the method
+# carries for it, and gives the state that it holds one of those names or a field of its own.
 _held_lacks(s, name::Symbol, state::_KernelState, n::Symbol) =
     "$name has no value for its input $n; pass it, or give it a default: $(_reader_said(s.reader)) gives a state " *
-    "that it holds every value which the state keeps. That is a field which its own text assigns for a value " *
+    "that it holds every value which the state keeps. " * (_is_held(s.reader) ?
+    "That is a name of its own header or a field that its own text assigns, as in `$name = $(state.name)(; $n)`" :
+    "That is a field which its own text assigns for a value " *
     "that the state's updates write, and an input in its header for one that the state only reads, as in " *
-    "`acc = welford(count, centre, scatter; eye)`"
+    "`acc = welford(count, centre, scatter; eye)`")
 
 # The inputs that the caller added, behind the method's own in the source.
 function _add_inputs!(source, added::NamedTuple)

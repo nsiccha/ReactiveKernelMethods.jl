@@ -2145,6 +2145,32 @@ end
     end
 end
 
+# A caller's rule that holds the package's dual averaging in its own text and adds nothing to it. The five
+# values that the chain carries for the rule are what the state it holds keeps its values in.
+@kernel holds_averaging(mu, m, hbar, log_step, log_step_bar; target) = begin
+    inner = dual_averaging(mu, m, hbar, log_step, log_step_bar; target)
+    step = inner.step
+    average = inner.average
+    restart!(step_size) = begin
+        restart!(inner, step_size)
+    end
+    fit!(acceptance) = begin
+        fit!(inner, acceptance)
+    end
+end
+# `kept_step` once more, with a dual averaging in its text that it gives nothing to keep its values in.
+@kernel holds_bare_averaging(log_step, told; target) = begin
+    inner = dual_averaging(; target)
+    step = exp(log_step)
+    average = exp(log_step)
+    restart!(step_size) = begin
+        log_step = log(step_size)
+    end
+    fit!(acceptance) = begin
+        told += 1
+    end
+end
+
 @kernel rule_without_fit(log_step; target) = begin
     step = exp(log_step)
     average = exp(log_step)
@@ -2291,6 +2317,26 @@ end
     kept = rounds(kept_prototype, 60; step_size_rule=kept_step)
     @test read!(kept.state, :da_told) == read!(plain.state, :da_m) - 1
     @test kept.steps != plain.steps
+
+    # A rule may hold a state in its own text, also the package's `dual_averaging`, and give it the rule's own
+    # values to keep. What the builder bound under that name is the rule, and it stands for the chain's
+    # `dual_averaging` only: in the rule's text the name is the package's state. So this rule is dual averaging
+    # with the same arithmetic in the same order, and gives the standard's step sizes round by round.
+    holding = warmuphmc_prototype(Float64, 2; small..., step_size_rule=holds_averaging,
+        step_size_start=(; mu=0.0, m=1, hbar=0.0, log_step=0.0, log_step_bar=0.0))
+    @test Set(filter(startswith("da_") ∘ String, keys(holding))) == Set((:da_mu, :da_m, :da_hbar, :da_log_step, :da_log_step_bar))
+    held = rounds(holding, 60; step_size_rule=holds_averaging)
+    @test held.steps == plain.steps
+    @test read!(held.state, :da_m) == read!(plain.state, :da_m) > 1
+    @test read!(held.state, :da_log_step_bar) == read!(plain.state, :da_log_step_bar)
+    # A state that a rule holds is given what it keeps, by the rule: the chain carries nothing under the
+    # name of its slot. The refusal names the first input of the package's state, not one of the rule's.
+    bare = warmuphmc_prototype(Float64, 2; small..., step_size_rule=holds_bare_averaging,
+        step_size_start=(; log_step=0.0, told=0))
+    @test occursin("inner has no value for its input mu; pass it, or give it a default: the state `holds_bare_averaging`, " *
+        "held in place of `dual_averaging`, gives a state that it holds every value which the state keeps. That is a " *
+        "name of its own header or a field that its own text assigns, as in `inner = dual_averaging(; mu)`",
+        refusal(() -> warmuphmc_method(; value_and_gradient=unit, prototype=bare, step_size_rule=holds_bare_averaging)))
 
     # The standard rule's own text, bound through the door, is the standard
     # method: the same prototype and the same text, character for character.
@@ -2501,6 +2547,32 @@ end
         pace = averaging.step
     end
 end
+# The same one level down: a state of the developer's own holds the package's dual averaging, and the
+# observer holds that state and gives it five fields of its own to keep the values in.
+@kernel paced_leaves(mu, m, hbar, log_step, log_step_bar; aim) = begin
+    averaging = dual_averaging(mu, m, hbar, log_step, log_step_bar; target=aim)
+    start!(step_size) = begin
+        restart!(averaging, step_size)
+    end
+    tell!(rate) = begin
+        fit!(averaging, rate)
+    end
+end
+@kernel leaf_pacing(aim, step_size) = begin
+    pacing = paced_leaves(deep_mu, deep_m, deep_hbar, deep_log, deep_log_bar; aim)
+    observe_initial!() = begin
+        deep_mu = zero(aim)
+        deep_m = 0
+        deep_hbar = zero(aim)
+        deep_log = zero(aim)
+        deep_log_bar = zero(aim)
+        start!(pacing, step_size)
+    end
+    observe_leaf!(; energy_error) = begin
+        deep_rate = exp(min(energy_error, zero(energy_error)))
+        tell!(pacing, deep_rate)
+    end
+end
 # The sums of the leaves' positions and of their squares, less the start.
 @kernel leaf_sums() = begin
     sums = shifted_sums(sum_from, sum_total, sum_squares)
@@ -2635,6 +2707,17 @@ end
     # A value that the held state computes, under the name of its slot, and as the observer read it at the last leaf.
     @test read!(state, :averaging_step) ≈ exp(log_step)
     @test read!(state, :pace) ≈ exp(log_step)
+    # One level down: the observer holds a state of the developer's own, which holds the package's dual
+    # averaging and is given the observer's five fields for it. The same transition, so the same values.
+    deep = reactive_nuts_method(; value_and_gradient=ext_target(), record_leaves=true,
+        observers=(leaf_pacing,), inputs=(; aim))
+    below = reactive_nuts_state(deep; EXT_ARGS..., inputs=(; aim))
+    run!(below, deep)
+    @test read!(below, :deep_m) == m
+    @test read!(below, :deep_mu) ≈ mu
+    @test read!(below, :deep_hbar) ≈ hbar
+    @test read!(below, :deep_log) ≈ log_step
+    @test read!(below, :deep_log_bar) ≈ log_bar
     # The sums, less the position at which the transition began.
     moved = read!(state, :leaf_positions)[2:n + 1, :] .- EXT_ARGS.position'
     @test read!(state, :sum_from) == EXT_ARGS.position
@@ -2694,6 +2777,13 @@ end
         observers=(leaf_averaging,), inputs=(; aim=0.8))
     @test occursin("pace_hbar", method_text(ruled.method)) && occursin("da_told", method_text(ruled.method))
     @test :pace_hbar in warmuphmc_carried(ruled)
+    # The same one level down. The state that the observer holds has `dual_averaging` in its own text, and
+    # that is the package's too: `kept_step`, which the builder bound under the name, takes two values, and
+    # the five that the state gives would not fit it.
+    deep = warmuphmc_method(; value_and_gradient=unit, prototype=kept, step_size_rule=kept_step,
+        observers=(leaf_pacing,), inputs=(; aim=0.8))
+    @test occursin("deep_hbar", method_text(deep.method)) && occursin("da_told", method_text(deep.method))
+    @test :deep_hbar in warmuphmc_carried(deep)
     # The emitted JAX rounds: the same promise, and the same comparison within JAX.
     source = jax_source(method, carried)
     @test all(name -> occursin(String(name), source), fields)
