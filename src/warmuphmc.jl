@@ -853,7 +853,7 @@ function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, 
        max_log_density_rise=T(max_log_density_rise), max_rising_restarts=2, rising_restarts=0,
        still_rising=false, rise_first=zero(T), rise_second=zero(T), log_density_rise=zero(T),
        target_acceptance=T(target_acceptance_rate), da_gamma=T(0.05), da_kappa=T(0.75), da_t0=10,
-       initial_step_size=T(0.1), log_acceptance_threshold=T(log(0.8)), max_search_iterations=400,
+       initial_step_size=T(0.1), log_acceptance_threshold=T(log(0.8)), max_search_iterations=400, search_iterations=0,
        good_leaf_threshold=T(log(1e-2)),
        da_mu=zero(T), da_m=1, da_hbar=zero(T), da_log_step=zero(T), da_log_step_bar=zero(T),
        epoch_transitions=0, window_evaluations=0, window_budget=Int(n_evaluations),
@@ -961,8 +961,9 @@ instead, `centering=k`, where `k` is what [`centering_kernels`](@ref) or
 `k.geometry`, `k.score` and, for level walks, `k.level`. `k.score` is the
 frame's own leaf score where a block has more than one cell: it scores a
 cell's candidates with the gradient with respect to the cell's innovation, so
-that no other cell's control enters. Where it is `nothing` every cell is
-scored as a block of one. A frame written by hand is a named tuple of the same
+that the control of no other cell of its block enters. The control of a cell in
+another block still enters if that cell's location contains this one. Where
+`k.score` is `nothing` every cell is scored as a block of one. A frame written by hand is a named tuple of the same
 fields, and one without `score` is refused: write `score=nothing` if every
 block has one cell. At restarts level walks
 use retained halo rows for slope and scale selection and whole-chain checks.

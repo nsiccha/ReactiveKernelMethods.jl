@@ -42,7 +42,9 @@ dictionary(x::NamedTuple) = "{" * join(("$(repr(String(k))): $(literal(v))" for 
                         key = (randn(rng, d), rand(rng, Bool, depth), rand(rng, 2^depth - 1), rand(rng, depth))
                         entry = (; key, position=[0.3, -0.4], control=[1.0, 2.0], step_size,
                             inverse_mass=[1.0, 0.5], max_depth=depth)
-                        values = reactive_nuts_prototypes(method; entry...)
+                        prototypes = reactive_nuts_prototypes(method; entry...)
+                        values = NamedTuple(q.name => prototypes[q.name] for q in method.graph.quantities
+                            if isnothing(q.kernel))
                         state = reactive_nuts_state(method; entry...)
                         run!(state, method)
                         expected = NamedTuple{nuts_outputs(method)}(map(n -> read!(state, n), nuts_outputs(method)))

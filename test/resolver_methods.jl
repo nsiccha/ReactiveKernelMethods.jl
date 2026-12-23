@@ -15,11 +15,12 @@ const R = ReactiveKernelMethods
                 record_leaves=record, randomness=nuts_randomness(:injected))
             program = resolve_method(method; valid=nuts_inputs(method; cached), outputs=nuts_outputs(method))
             sites = [s.regions for s in resolved_kernel_sites(program) if s.kernel === :eval]
-            # The target is evaluated at one place, inside the loop over the states of
-            # a half inside the loop over doublings, and before both without a cache.
+            # The target is evaluated at one place, in the body of the loop over the
+            # states of a half in the body of the loop over doublings, under no
+            # condition, and before both loops without a cache.
             @test length(sites) == 2 - cached
             @test cached || first(sites) == ()
-            @test count(region -> first(region) in (:while_test, :while_body), last(sites)) == 2
+            @test map(first, last(sites)) == (:while_body, :while_body)
             @test first(last(sites)) == (:while_body => :expanding)
             for depth in (0, 1, 3)
                 q = zeros(T, 2)

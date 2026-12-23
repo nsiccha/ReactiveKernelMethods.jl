@@ -75,6 +75,7 @@ include("resolve_liveness.jl")
 # The Julia planner assigns storage from each name's lifetime.
 include("julia_banks.jl")
 include("julia.jl")
+include("forward_copies.jl")
 include("resolve_method.jl")
 include("resolved_entry.jl")
 include("resolved_sharing.jl")

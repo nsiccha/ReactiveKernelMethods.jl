@@ -74,6 +74,10 @@ end
         :right_position, :right_momentum, :right_gradient,
         :proposal_position, :proposal_momentum, :proposal_gradient)
     @test length((flags..., counters..., numbers..., vectors...)) == 20
+    # The numbers of fields that the changelog of 0.1.91 names, and the states
+    # it says are not exported.
+    @test isdisjoint(names(ReactiveKernelMethods), (:nuts_trajectory, :nuts, :blackjax_nuts, :euclidean_refresh))
+    @test length(tree) == (rule === :blackjax ? 33 : 36)
     @test all(n -> getfield(tree, n) isa Bool, flags)
     @test all(n -> getfield(tree, n) isa Integer, counters)
     @test all(n -> getfield(tree, n) isa Float64, numbers)

@@ -52,8 +52,8 @@ const KNOWN_ALLOCATIONS = Dict{String,Int}(
     "riemannian hmc, d=5, step with fresh draws" => 28736,
     "warmuphmc window, d=2, 7 rounds" => 320,
     "warmuphmc window, d=5, 7 rounds" => 384,
-    "warmuphmc window, adaptive centring, d=2, 7 rounds" => 296800,
-    "warmuphmc window, adaptive centring, d=5, 7 rounds" => 332480,
+    "warmuphmc window, adaptive centring, d=2, 7 rounds" => 296864,
+    "warmuphmc window, adaptive centring, d=5, 7 rounds" => 332640,
 )
 
 # Cases `prepare_julia` cannot compile today, or whose prepared method throws.
@@ -87,7 +87,11 @@ const EMITTER_FALLBACKS = Dict{String,Any}(
         julia = [:choice_key, :forward, :key, :momentum0, :step_size, :subtree_key, :take],
         jax = "refused: ArgumentError"),
     "nuts segment of 4, dynamichmc, lowrank" => (;
-        julia = [:choice_key, :forward, :key, :lowrank_metric, :momentum0, :step_size, :subtree_key, :take, :velocity],
+        julia = [Symbol("#velocity_of_134_result"), Symbol("#velocity_of_136_result"),
+            Symbol("#velocity_of_148_result"), Symbol("#velocity_of_150_result"), Symbol("#velocity_of_179_result"),
+            Symbol("#velocity_of_181_result"), Symbol("#velocity_of_193_result"), Symbol("#velocity_of_195_result"),
+            Symbol("#velocity_of_93_result"), Symbol("#velocity_of_95_result"), :choice_key, :forward, :key,
+            :lowrank_metric, :momentum0, :step_size, :subtree_key, :take, :velocity],
         jax = "refused: ArgumentError"),
     "nuts segment of 4, blackjax, diagonal" => (;
         julia = [:choice_key, :forward, :key, :momentum0, :step_size, :subtree_key, :take],

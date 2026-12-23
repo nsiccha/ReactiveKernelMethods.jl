@@ -29,6 +29,7 @@ struct _KernelMember{S}
     scope::S
     state::_KernelState
     record::NamedTuple
+    own::Vector{Symbol}     # the slots that no input given by name stands for
 end
 # An update of a member, called on it: `fit!(da, x)`.
 struct _MemberMethod{S,F}
@@ -492,10 +493,32 @@ function _kr_own_names(header)
     throw(ArgumentError("write the arguments of the function `$header -> ...` as plain names"))
 end
 _kr_root(x) = Meta.isexpr(x,(:.,:ref)) ? _kr_root(first(x.args)) : x
+_kernel_nested_entry(what) = throw(ArgumentError(
+    "$what stands inside a larger expression; give the entry a name first, as in `entry = rows[i]`"))
+
+# An equation that reads `rows[i].moment` in a larger expression, or at a
+# computed index, becomes several: the entry and its index get names of their
+# own, as `_entry_field!` gives them in an update. A read under a condition stays,
+# because taking the entry first would read it on every path.
+function _kr_name_entries!(eqs, x; whole=false)
+    x isa Expr && x.head ∉ (:->, :quote, :if, :&&, :||) || return x
+    name(value, stem) = (push!(eqs, Expr(:(=), gensym(stem), value)); first(last(eqs).args))
+    if _is_entry_field(x)
+        bank, i = x.args[1].args
+        _kr_is_open_index(i) && return x
+        i = _kr_name_entries!(eqs, i)
+        _is_entry_index(i) || (i = name(i, :index))
+        x = Expr(:., Expr(:ref, bank, i), x.args[2])
+        return whole ? x : name(x, :entry)
+    end
+    Expr(x.head, (_kr_name_entries!(eqs, a; whole=whole && x.head in (:tuple, :parameters, :kw, :(=))) for a in x.args)...)
+end
 
 # `own` are the names that belong to the anonymous functions around `x`.
 function _kr_expr(x, env, caller, own=())
     x isa Union{Symbol,Expr} && _kr_isfield(x) && _kr_root(x) in own && return x
+    # Such a field has a name by now (`_entry_field!`, `_kr_name_entries!`).
+    _is_entry_field(x) && _kr_root(x) ∉ own && _kernel_nested_entry("`$x`")
     _kr_root(x) in own || (x = _kr_bank(x))
     x isa QuoteNode && return x
     x isa Symbol && x in (:Inf,:NaN,:π,:nothing,:missing,Symbol(":")) && return x
@@ -716,6 +739,8 @@ end
 # Name those that are not one yet, as in `v[1] = x + y`.
 function _kr_entry_write(lhs,rhs,env,line,caller)
     axes = [k for k in 2:length(lhs.args) if lhs.args[k] !== :(:)]
+    isempty(axes) && throw(ArgumentError(
+        "`$lhs = ...` writes every entry at once; write one entry (`v[i] = x`), or assign the whole array (`v = x`)"))
     length(axes) == 1 || throw(ArgumentError(
         "`$lhs = ...` writes one entry of a matrix; write a whole row or column (`A[:, j] = x`), or the whole array"))
     k = only(axes)
@@ -733,6 +758,7 @@ function _kr_entry_write(lhs,rhs,env,line,caller)
 end
 
 function _kr_assign_leaf(lhs,rhs,env,line,caller,derived)
+    rhs = _kr_bank(rhs)
     if !derived && Meta.isexpr(lhs,:ref)
         write = _kr_entry_write(lhs,rhs,env,line,caller)
         isnothing(write) || return write
@@ -901,6 +927,11 @@ function _kr_block(x, env, line, caller, derived)
         end
         return length(items) == 1 ? only(items) : _kr_call(:Sequence,items...)
     elseif x.head === :(=) || x.head === :(.=)
+        if derived
+            eqs = Any[]
+            rhs = _kr_name_entries!(eqs, x.args[2]; whole=true)
+            isempty(eqs) || return _kr_block(Expr(:block, eqs..., Expr(x.head, x.args[1], rhs)), env, line, caller, true)
+        end
         function plain()
             whole = _kr_names_assignment(x.args...,env,line,caller,derived)
             isnothing(whole) || return whole

@@ -13,7 +13,10 @@
 struct _KernelBank
     slots::Any      # the array of each field, in the shape of an entry
     like::Any       # the fields of the entry it was declared with
+    capacity::Any   # the number of entries: a quantity or an integer
 end
+# An entry in an expression, `2 .* rows[i]`: the bank has no array of its own.
+_kernel_slots(::_KernelBank) = _kernel_nested_entry("an entry of a bank")
 
 _kernel_is_bank(s, name::Symbol) = _kernel_ref(s, name) isa _KernelBank
 
@@ -28,6 +31,8 @@ Base.@nospecializeinfer function _kernel_bank!(s, name::Symbol, @nospecialize(li
     if stem isa _KernelBank
         # A method that is called at two places declares its bank at both.
         stem.like == like || throw(ArgumentError("the bank $name is declared twice, with different entries"))
+        stem.capacity == capacity || throw(ArgumentError(
+            "the bank $name is declared twice, with $(stem.capacity) and with $capacity entries"))
         return stem
     end
     stem isa Symbol && stem !== :self ||
@@ -60,7 +65,7 @@ Base.@nospecializeinfer function _kernel_bank!(s, name::Symbol, @nospecialize(li
             for i in 1:nfields(x)])
         x isa NamedTuple ? NamedTuple{fieldnames(typeof(x))}(values) : values
     end
-    _bind_name!(s, name, _KernelBank(slots(like, stem), like))
+    _bind_name!(s, name, _KernelBank(slots(like, stem), like, capacity))
 end
 
 # `name = Vector{typeof(like)}(undef, capacity)`.
