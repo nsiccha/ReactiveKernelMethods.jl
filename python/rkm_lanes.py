@@ -56,6 +56,33 @@ COMMAND_BUFFERS = {"xla_gpu_enable_command_buffer": "FUSION,CUBLAS,CUBLASLT,CUST
                    "xla_gpu_graph_min_graph_size": 1}
 
 
+# Where the quorum's admission runs: None for JAX's default device, or a
+# platform name such as "cpu". The admission's inputs are put together on the
+# host and its verdicts go back there, and its loops are short and many (one
+# over a fit's chains in every pass), so on a GPU the host can wait on the
+# device at every loop test. `benchmark/admission/admit_time.jl` times it
+# on both.
+ADMISSION_DEVICE = None
+
+
+def mapped_admission(module, lanes):
+    """`module.admit` over a batch of fits: summaries (fits, chains, 9), verdicts (fits, chains, 4)."""
+    def admit(summaries, verdicts, settle, thresholds):
+        return lanes(lambda s, v: module.admit(s, v, settle, thresholds))(summaries, verdicts)
+    return admit
+
+
+def admission_inputs(*arrays, device=None):
+    """Host arrays as arguments of the admission, on `device` (a platform name) or JAX's default device.
+
+    A compiled program runs where its arguments are.
+    """
+    if device is None:
+        return tuple(jnp.asarray(a) for a in arrays)
+    target = jax.devices(device)[0]
+    return tuple(jax.device_put(np.asarray(a), target) for a in arrays)
+
+
 class LaneExecutables:
     """Compiled lane operations for one bundle, batch of fits and lane count.
 
@@ -103,8 +130,7 @@ class LaneExecutables:
         def judge(states):
             return lanes(module.summary)(states)
 
-        def admit(summaries, verdicts, settle, thresholds):
-            return lanes(lambda s, v: module.admit(s, v, settle, thresholds))(summaries, verdicts)
+        admit = mapped_admission(module, lanes)
 
         def read(states, names):
             return {n: lanes(lambda s: module.READERS[index(n)](s)[1])(states) for n in names}
@@ -140,7 +166,9 @@ class LaneExecutables:
             options.update(COMMAND_BUFFERS)
         self.run = compiled(run, donate_argnums=2, compiler_options=options)
         self.judge = compiled(judge, compiler_options=deterministic)
-        self.admit = compiled(admit, static_argnums=2, compiler_options=deterministic)
+        # The admission is compiled for the device `settle_quorums` puts its inputs on.
+        admission = compiler_options(ADMISSION_DEVICE) if bundle.kind == "fixed_dense" else {}
+        self.admit = compiled(admit, static_argnums=2, compiler_options=admission)
         self.read = compiled(read, static_argnums=1)
         self.verdicts = compiled(lanes(module.WRITERS[index("verdict")]), donate_argnums=0)
         if self.between_flag is not None:
@@ -198,8 +226,9 @@ def settle_quorums(executables, bundle, summaries, verdicts, settled):
     is still running. Its verdicts are then final.
     """
     def admit(verdicts, settle):
-        return [np.asarray(x) for x in jax.device_get(executables.admit(
-            jnp.asarray(summaries), jnp.asarray(verdicts), settle, jnp.asarray(bundle.thresholds)))]
+        summary, verdict, thresholds = admission_inputs(summaries, verdicts, bundle.thresholds,
+                                                        device=ADMISSION_DEVICE)
+        return [np.asarray(x) for x in jax.device_get(executables.admit(summary, verdict, settle, thresholds))]
     new, admitted, active = admit(verdicts, False)
     verdicts = np.where(settled[:, None, None], verdicts, new)
     finishing = ~settled & ((admitted >= bundle.min_completed) | ~active)
@@ -244,13 +273,20 @@ def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, s
     `initials[fit_id]` holds per-chain start arrays, `keys[fit_id]` the chains'
     root keys. Returns per-fit traces (block references), outcomes and timing.
 
+    `timing` is in seconds: `device` for the rounds and the steps between them,
+    `judge` for reading every chain's summary row off the device, `admission`
+    for the quorum's verdicts (`settle_quorums`), `transfer` for a round's small
+    fields and draws, `checkpoint`, `compile` for the round and `initialize`.
+    The first round's `judge` and `admission` hold their compilation.
+
     With `on_commit`, the run checkpoints its complete state between rounds:
     every lane's state, which chain each lane runs, the queue, the quorum
     inputs and the reports, with the traces written so far. It passes each
     checkpoint as a JSON-ready record to `on_commit`, which must commit it.
     `saved`, such a record, continues the run from that round exactly.
     """
-    timing = {k: 0.0 for k in ("compile", "initialize", "device", "transfer", "checkpoint")}
+    timing = {k: 0.0 for k in ("compile", "initialize", "device", "judge", "admission", "transfer",
+                               "checkpoint")}
     ids = [j.fit_id for j in jobs]
     F, C = len(ids), bundle.chains
     L = min(lanes, F * C)
@@ -418,10 +454,14 @@ def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, s
         rows = np.asarray(jax.device_get(executables.judge(states)))
         for l in np.flatnonzero(busy):
             summaries[lane_fit[l], lane_chain[l]] = rows[l]
+        judged = time.perf_counter()
         verdicts = settle_quorums(executables, bundle, summaries, verdicts, settled)
+        admitted = time.perf_counter()
         lane_verdicts = verdicts[lane_fit, lane_chain]
         states = executables.verdicts(states, jnp.asarray(lane_verdicts))
-        timing["device"] += time.perf_counter() - t0
+        timing["judge"] += judged - t0
+        timing["admission"] += admitted - judged
+        timing["device"] += time.perf_counter() - admitted
         # Release lanes whose chain ended or was left out while it ran, or whose
         # fit settled, with each chain's report.
         release = busy & ((fields["phase"] >= 4) | (lane_verdicts[:, 0] == stopped) | settled[lane_fit])

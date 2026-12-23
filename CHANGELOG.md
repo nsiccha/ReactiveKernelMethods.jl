@@ -183,6 +183,13 @@ an HSGP cell on its floor, and in every fit the set of chains that is kept.
   running sums. A replica-exchange ladder's cold chain is scored by the same
   emitted kernels (`replica_kernels.py`: `blocks`, `mass`, `summary`, and the
   constants as `SCORE`).
+- `run_fits` reports the quorum's time apart from the rounds'. In a batch's
+  `timing`, `judge` is the reading of the chains' summary rows and `admission`
+  the verdicts; `device` held both and now holds the rounds alone.
+  `ADMISSION_DEVICE` in `python/rkm_lanes.py` names the device the admission
+  is compiled for and runs on, JAX's default device unless set.
+  `benchmark/admission/admit_time.jl` times the admission on the default
+  device and on the CPU.
 - For an odd `n_draws` the middle draw counts in the second half of the
   correction for slow mixing. WarmupHMC leaves it out of both halves, so the
   two scores differ there. At 1,000 coordinates and 1,001 draws that is about
