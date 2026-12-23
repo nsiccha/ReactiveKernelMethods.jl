@@ -63,10 +63,18 @@ function _phase_source(::Type{T}, metric; before=(;), inputs=(;), hints=(;)) whe
 end
 _metric_groups(metric) = metric === :lowrank ? (; inverse_mass=_LOWRANK_METRIC) : (;)
 
-function _nuts_bindings(::Type{T}, rule, metric, value_and_gradient, randomness) where {T}
+# The bindings are
+# `(; target=value_and_gradient, kinetic_velocity=k.velocity, k.logaddexp, drift..., randomness...)`.
+# The target holds the type of the user's function, so it is put in front of
+# the rest by names and values: Julia would compile `merge` for each target.
+Base.@nospecializeinfer function _nuts_bindings(::Type{T}, rule, metric, @nospecialize(value_and_gradient),
+        @nospecialize(randomness)) where {T}
     k = _nuts_kernels(T, metric, rule)
     drift = rule === :blackjax ? (; drift=k.drift_velocity) : (;)
-    (; target=value_and_gradient, kinetic_velocity=k.velocity, k.logaddexp, drift..., randomness...)
+    rest = (; kinetic_velocity=k.velocity, k.logaddexp, drift..., randomness...)
+    # A `randomness` that has the name `target` gives its value, as it did.
+    isdefined(rest, :target) && return (; target=value_and_gradient, rest...)
+    NamedTuple{(:target, keys(rest)...)}((value_and_gradient, values(rest)...))
 end
 
 # A kept layout as a value for other sizes. `sizes` maps each size of the

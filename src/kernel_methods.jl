@@ -169,8 +169,18 @@ struct _KernelScope{S}
     prologue::Vector{Any}          # copies that begin a step
     active::Vector{Any}            # the updates being inlined
     reader::Union{Nothing,_KernelReader}   # the extension whose text is being built
+    # The four records are taken as they are given. `bindings` holds the type of
+    # the user's function, and Julia compiled the constructor it writes itself
+    # once for each target (`src/bindings.jl`).
+    Base.@nospecializeinfer function _KernelScope(source::S, @nospecialize(bindings::NamedTuple),
+            @nospecialize(constants::NamedTuple), @nospecialize(groups::NamedTuple), @nospecialize(methods::NamedTuple),
+            arguments::Dict{Symbol,Any}, records::Dict{Symbol,Any}, members::Dict{Symbol,Any}, prologue::Vector{Any},
+            active::Vector{Any}, reader::Union{Nothing,_KernelReader}) where {S}
+        new{S}(source, bindings, constants, groups, methods, arguments, records, members, prologue, active, reader)
+    end
 end
-_KernelScope(source, bindings, constants, groups, methods, arguments) =
+Base.@nospecializeinfer _KernelScope(source, @nospecialize(bindings), @nospecialize(constants), @nospecialize(groups),
+        @nospecialize(methods), arguments) =
     _KernelScope(source, bindings, constants, groups, methods, arguments, Dict{Symbol,Any}(),
         Dict{Symbol,Any}(), Any[], Any[], nothing)
 
@@ -574,7 +584,7 @@ function kernel_method(ctx, states::Tuple, entries::Tuple;
     graph = method_graph(ctx, bodies...)
     NamedTuple{entries}(Tuple(MethodSpec[MethodSpec(graph,body) for body in bodies]))
 end
-function _kernel_bodies(ctx, @nospecialize(states::Tuple), @nospecialize(entries::Tuple),
+Base.@nospecializeinfer function _kernel_bodies(ctx, @nospecialize(states::Tuple), @nospecialize(entries::Tuple),
         @nospecialize(bindings::NamedTuple), @nospecialize(constants::NamedTuple), @nospecialize(groups::NamedTuple);
         @nospecialize(phases::NamedTuple=(;)), pieces=nothing)
     members = (;)
