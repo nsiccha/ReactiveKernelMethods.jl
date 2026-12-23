@@ -227,10 +227,13 @@ end
 # Whether a coordinate moved is read from its positions, the largest above
 # the smallest, and not from the estimator. That gives NaN for positions
 # without variance, but copies of one number can have a variance by rounding:
-# the mean of sixty copies of 0.3 is not 0.3, the variance is 1e-33 where it
-# should be 0, every autocorrelation is near 1, and the size comes out as 1,
-# the smallest there is. Counted, such a coordinate would be the slowest of
-# all and would set the length.
+# the mean of sixty copies of 0.3 comes out 4e-16 above 0.3, the variance is
+# 1.5e-31 where it should be 0, the autocorrelation at the lag t is 1 - t / 60,
+# and the size comes out as 1. That is the smallest a chain of three or more
+# positions can get: the autocorrelations that the estimator sums are at most
+# (n + 1) / 2 together, and only equal deviations reach it. Counted, such a
+# coordinate would be the slowest of all, with every step of the stage for
+# one effective draw, and would lengthen the result.
 @traceable function mean_inverse_effective_sample_size(draws, n)
     V = zeros(size(draws, 2))
     total = 0.0
