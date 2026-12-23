@@ -96,13 +96,21 @@ end
         @test all(gaussian(one.position, control) .≈ (one.logdensity, one.gradient))
     end
     # A trial where the density is not finite is too long a step: the search comes back from beyond the wall.
+    # The first trial moves by 10⁶, and the moves by 10⁶ / 2ᵏ end at or beyond the wall at 2 up to k = 18. The
+    # twentieth trial moves by 10⁶ / 2¹⁹ = 1.907 and meets both conditions. Its pair gives H = I, and the second
+    # search starts at the quasi-Newton step 1 whatever `first_step` is: one trial, which ends on the maximum.
     behind = lbfgs_method(walled; position=zeros(N), control=spherical(1.0, zeros(N)))
     near_wall = spherical(1.0, [1.9, 0.0, 0.0, 0.0, 0.0])
     for run in ways(behind)
+        first = run((; position=zeros(N), control=near_wall, first_step=1e6, max_iterations=1))
+        @test first.position ≈ [1e6 / 2^19, 0.0, 0.0, 0.0, 0.0] rtol = 1e-12
+        @test first.evaluations == 1 + 20
         out = run((; position=zeros(N), control=near_wall, first_step=1e6))
         @test out.converged
         @test all(isfinite, out.position) && isfinite(out.logdensity)
         @test out.position ≈ [1.9, 0.0, 0.0, 0.0, 0.0] atol = 1e-6
+        @test out.iterations == 2
+        @test out.evaluations == 1 + 20 + 1
     end
 end
 

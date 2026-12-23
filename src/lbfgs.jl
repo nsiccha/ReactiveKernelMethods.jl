@@ -14,8 +14,11 @@
 #
 # The method maximizes, so a pair is s = θ⁺ - θ with y = g - g⁺: for the function -ℓ that is minimized these are
 # the pair of the literature, and sᵀy > 0 where ℓ is concave along the step. H stands for the approximation of
-# the inverse of -∇²ℓ that the stored pairs give on the diagonal `scale`. It is never formed: `direction!` applies
-# it to the gradient.
+# the inverse of -∇²ℓ that the stored pairs give on a first inverse Hessian. It is never formed: `direction!`
+# applies it to the gradient. The first inverse Hessian is the diagonal `scale`, which the newest pair fits by the
+# diagonal or by the scalar rule. A path with `scalar_path` takes the scalar of the newest pair, `gauge`, in its
+# place and leaves `scale` to the reader of the pairs: Zhang et al. drive the path with the scalar and give the
+# Gaussians of Pathfinder the diagonal.
 
 # A start θ ~ Uniform(-r, r)ᴺ, drawn again until ℓ and g are finite there and at most `max_tries` times: the random
 # initial values of Stan (Stan Reference Manual, "Initialization", with r = 2 and 100 tries), from which Zhang et
@@ -53,6 +56,7 @@ end
             evaluations = 1
         end
         scale = zero(position) .+ 1
+        gauge = one(logdensity)
         shift = zero(position)
         drop = zero(position)
         rate = zero(logdensity)
@@ -69,8 +73,8 @@ end
     end
 
     # The direction p = H g by the two-loop recursion. With ρᵢ = 1 / sᵢᵀyᵢ and q = g at first: from the newest pair
-    # to the oldest, aᵢ = ρᵢ sᵢᵀq and q ← q - aᵢ yᵢ; then r = diag(α) q; then from the oldest pair to the newest,
-    # r ← r + (aᵢ - ρᵢ yᵢᵀr) sᵢ.
+    # to the oldest, aᵢ = ρᵢ sᵢᵀq and q ← q - aᵢ yᵢ; then r = diag(α) q, or r = γ q for the scalar γ of a path
+    # with `scalar_path`; then from the oldest pair to the newest, r ← r + (aᵢ - ρᵢ yᵢᵀr) sᵢ.
     direction!() = begin
         direction = gradient
         for j in 1:stored
@@ -80,7 +84,11 @@ end
             weights[at] = weight
             direction = direction .- weight .* kept.drop
         end
-        direction = scale .* direction
+        if scalar_path
+            direction = gauge .* direction
+        else
+            direction = scale .* direction
+        end
         for j in 1:stored
             at = place(stored - j + 1)
             kept = history[at]
@@ -93,13 +101,15 @@ end
     # enough, g(θ + t p)ᵀp ≤ c₂ gᵀp. A t that fails the first is too long and bounds the search from above. A t
     # that meets the first and fails the second is too short and bounds it from below. The next t is the middle
     # of the two bounds, and twice the last t while nothing bounds the search from above. A value or a gradient
-    # that is not finite fails the first condition. Without a pair H has no scale, and the first t is the one
-    # that moves θ by the distance `first_step`.
+    # that is not finite fails the first condition. With a pair the first t is 1, the step of the quasi-Newton
+    # method itself, which keeps its rate wherever that step meets both conditions (Nocedal and Wright, chapter 3,
+    # "Initial step length"). Without a pair H has no scale, and the first t is the one that moves θ by the
+    # distance `first_step`.
     search!() = begin
         slope = dot(gradient, direction)
         low = zero(slope)
         high = oftype(slope, Inf)
-        trial = ifelse(stored == 0, first_step / sqrt(dot(direction, direction)), first_step)
+        trial = ifelse(stored == 0, first_step / sqrt(dot(direction, direction)), one(first_step))
         found = false
         trials = 0
         while !found & (trials < max_trials) & (slope > 0)
@@ -119,8 +129,9 @@ end
     # The pair (s, y) of the last step takes the place of the oldest one, and the first inverse Hessian diag(α) is
     # fitted to it. With a = yᵀdiag(α)y, b = sᵀy and c = sᵀdiag(α)⁻¹s the diagonal rule is
     # 1 / α⁺ₙ = a / (b αₙ) + yₙ² / b - a sₙ² / (b c αₙ²): the diagonal of the BFGS update of the matrix
-    # (a / b) diag(α)⁻¹. The scalar rule is α⁺ₙ = sᵀy / yᵀy in every coordinate. A pair with sᵀy ≤ 10⁻¹² yᵀy is not
-    # kept (Zhang et al., Algorithm 3): it would make H indefinite.
+    # (a / b) diag(α)⁻¹. The scalar rule is α⁺ₙ = γ = sᵀy / yᵀy in every coordinate. A pair with sᵀy ≤ 10⁻¹² yᵀy is
+    # not kept (Zhang et al., Algorithm 3): with sᵀy ≤ 0 it would make H indefinite, and with a small positive
+    # sᵀy badly scaled.
     remember!() = begin
         curve = dot(shift, drop)
         bend = dot(drop, drop)
@@ -133,6 +144,7 @@ end
             else
                 scale = zero(scale) .+ curve / bend
             end
+            gauge = curve / bend
             rate = 1 / curve
             newest = ifelse(newest == history_length, 1, newest + 1)
             stored = min(stored + 1, history_length)
@@ -232,8 +244,10 @@ estimate of the maximum from the last point.
   of Zhang et al. (2022); `:scalar` is `sᵀy / yᵀy` of the newest pair (Nocedal and Wright (7.20)).
 - **Step length.** The first length that meets the sufficient-increase condition with the constant
   `sufficient_increase` and the curvature condition with the constant `curvature` (Nocedal and Wright (3.6)),
-  found by doubling and bisection (Lewis and Overton 2013, Algorithm 2.6) from the trial `first_step`, in at most
-  `max_trials` trials. A value or gradient that is not finite counts as too long a step.
+  found by doubling and bisection (Lewis and Overton 2013, Algorithm 2.6) in at most `max_trials` trials. The
+  first trial is the quasi-Newton step itself, the length 1. Before the first pair the direction is the gradient,
+  and the first trial moves the position by the distance `first_step`. A value or gradient that is not finite
+  counts as too long a step.
 - **End.** The path ends when the norm of the gradient is at most `gradient_tolerance * max(1, norm(position))`
   (Liu and Nocedal 1989), when the log density rose by at most `relative_tolerance * max(1, abs(logdensity))`,
   when no step length met both conditions, or after `max_iterations` iterations. `converged` is true for the first
@@ -264,7 +278,8 @@ function lbfgs_method(value_and_gradient; position::AbstractVector{T}, control=(
     start, starts, drawn = _lbfgs_start(q, rng, init_radius, max_tries)
     compile_state_transition((_lbfgs_path, starts...), :maximize!, (; position=q, control, settings..., start...);
         bindings=(; target=_sampler_binding(:value_and_gradient, value_and_gradient)),
-        constants=(; diagonal=first_inverse_hessian === :diagonal, drawn...), hints=(; target=(zero(T), q)),
+        constants=(; diagonal=first_inverse_hessian === :diagonal, scalar_path=false, drawn...),
+        hints=(; target=(zero(T), q)),
         outputs=drawn.random_start ? (_LBFGS_OUTPUTS..., :finite, :tries, :rng) : _LBFGS_OUTPUTS)
 end
 

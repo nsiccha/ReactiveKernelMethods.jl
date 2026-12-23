@@ -129,6 +129,41 @@ end
     @test interpreted.log_ratios ≈ compiled.log_ratios rtol = 1e-8 atol = 1e-8
 end
 
+@testset "what the path takes as its first inverse Hessian, and what the Gaussians take" begin
+    # `scalar_path` names the path's and `first_inverse_hessian` the Gaussians'. The path is then that of
+    # `lbfgs_method` with the same rule, call for call, since no draw moves it. The scalar rule gives the Gaussians
+    # one number in every coordinate, the diagonal rule gives them a diagonal. What holds of the ratios of draws
+    # from any Gaussian holds in each setting: their mean is at most the log of the integral, and exp of them
+    # averages to the integral.
+    P = Matrix(correlated(N))
+    control = model(P, MODE)
+    log_integral = (N * log(2π) - logdet(P)) / 2
+    draws = 1000
+    tolerances = (; gradient_tolerance=1e-10, relative_tolerance=0.0)
+    alone = Dict(rule => kept(run!(lbfgs_method(gaussian; position=zeros(N), control, first_inverse_hessian=rule);
+        position=START, tolerances...)) for rule in (:scalar, :diagonal))
+    # The paper's pair, which is the default, the diagonal for both, and the scalar for both.
+    for (first_inverse_hessian, scalar_path) in ((:diagonal, true), (:diagonal, false), (:scalar, true))
+        path = pathfinder_method(gaussian; position=zeros(N), control, rng=random_stream(0), ndraws=draws,
+            first_inverse_hessian, scalar_path)
+        out = kept(run!(path; position=START, rng=random_stream(30), ndraws_elbo=25, tolerances...))
+        ascent = alone[scalar_path ? :scalar : first_inverse_hessian]
+        @test out.converged && ascent.converged
+        @test (out.iterations, out.evaluations) == (ascent.iterations, ascent.evaluations)
+        @test out.position ≈ ascent.position rtol = 1e-12
+        @test out.best_iteration >= 1
+        @test all(==(out.spread[1]), out.spread) == (first_inverse_hessian === :scalar)
+        ratios = out.log_ratios
+        @test average(ratios) <= log_integral + 5 * deviation(ratios) / sqrt(draws)
+        weights = exp.(ratios .- log_integral)
+        @test abs(average(weights) - 1) < 5 * deviation(weights) / sqrt(draws)
+        @info("Pathfinder's settings of the first inverse Hessian", first_inverse_hessian, scalar_path, out.iterations,
+            out.evaluations, out.best_iteration, divergence = log_integral - average(ratios), out.pareto_shape)
+    end
+    @test_throws "first_inverse_hessian is :diagonal or :scalar" pathfinder_method(gaussian; position=zeros(N),
+        rng=random_stream(0), first_inverse_hessian=:dense)
+end
+
 @testset "importance resampling takes each draw in proportion to its weight" begin
     draws = 4000
     # Draws from N(0, 4) for the target N(0, 1): the ratio is 2 exp(-3x² / 8).

@@ -23,7 +23,9 @@ model for more than its value and gradient.
   density: the two-loop recursion over `history_length` stored pairs, a
   diagonal or a scalar first inverse Hessian (`first_inverse_hessian`), and a
   step length that meets the sufficient-increase and the curvature condition
-  by doubling and bisection. It returns `position`, `logdensity`, `gradient`,
+  by doubling and bisection. A search starts at the quasi-Newton step itself;
+  before the first pair it starts at the step that moves the position by the
+  distance `first_step`. It returns `position`, `logdensity`, `gradient`,
   `direction`, `converged`, `iterations` and `evaluations`.
 - `finite_start_method(value_and_gradient; position, rng, init_radius = 2,
   max_tries = 100)` draws a start uniformly from `[-init_radius, init_radius]`
@@ -35,6 +37,9 @@ model for more than its value and gradient.
   from `ndraws_elbo` draws, and `ndraws` draws from the Gaussian of the best
   iterate with their log ratios, smoothed weights and resampled columns. The
   covariance is held as a diagonal and one rank-one factor per stored pair.
+  By default the path takes the scalar first inverse Hessian and the Gaussians
+  the diagonal one, as in the paper; `scalar_path = false` gives the path the
+  Gaussians', and `first_inverse_hessian = :scalar` gives both the scalar.
 - `importance_resampling_method(; log_ratios, rng)` returns the weights of
   `psis_log_weights`, their Pareto shape, `kish_effective_size`, and the draws
   that systematic resampling with one uniform number takes.

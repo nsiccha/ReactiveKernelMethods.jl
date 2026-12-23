@@ -1,9 +1,11 @@
 # Pathfinder, one path: Zhang, Carpenter, Gelman and Vehtari (2022), "Pathfinder: parallel quasi-Newton variational
 # inference", JMLR 23, Algorithm 1, on the L-BFGS path of lbfgs.jl.
 #
-# At every iterate θ of the path the stored pairs give a Gaussian N(μ, Σ): Σ is the inverse Hessian approximation
-# H of L-BFGS there (their Algorithm 3), and μ = θ + Σ g. Its ELBO is estimated from a fixed number of draws
-# (their Algorithm 2), and the draws of the method come from the Gaussian of the iterate with the largest ELBO.
+# At every iterate θ of the path the stored pairs give a Gaussian N(μ, Σ): Σ is the BFGS inverse Hessian
+# approximation of the pairs on the diagonal first inverse Hessian diag(α) (their Algorithm 3), and μ = θ + Σ g.
+# Its ELBO is estimated from a fixed number of draws (their Algorithm 2), and the draws of the method come from
+# the Gaussian of the iterate with the largest ELBO. The path itself takes the scalar first inverse Hessian of
+# standard L-BFGS, as theirs does (`scalar_path`), or the Gaussians' diagonal.
 #
 # Σ is never formed. Their Algorithm 4 draws from it through a thin QR factorization of the pairs. This text holds
 # the same matrix as a product instead: the BFGS update of H by one pair (s, y), ρ = 1 / sᵀy, is F H Fᵀ with the
@@ -15,15 +17,16 @@
 #     log |det C| = Σₙ log(αₙ) / 2 + Σᵢ log δᵢ,   δᵢ = 1 + vᵢᵀsᵢ = √(ρᵢ sᵢᵀBᵢ₋₁sᵢ),
 #
 # for the pairs from the oldest (1) to the newest (J) and the diagonal α of the first inverse Hessian. A factor
-# and its inverse, F⁻¹ = I - s vᵀ / δ, are applied with one dot product. A draw then costs J dot products, and the
-# factors of an iterate cost J² of them: 2 (i - 1) for the vector B s of factor i and one for sᵀB s. Nothing needs
-# a matrix of the size of Σ, and few coordinates are no special case.
+# and its inverse, F⁻¹ = I - s vᵀ / δ, are applied with one dot product. A draw then costs J dot products, the
+# factors of an iterate cost J² of them, 2 (i - 1) for the vector B s of factor i and one for sᵀB s, and its mean
+# 2 J more. Nothing needs a matrix of the size of Σ, and few coordinates are no special case.
 
 @kernel _pathfinder(rng, ndraws_elbo, draws, log_ratios) = begin
-    # N(μ, C Cᵀ) at the iterate θ: μ = θ + p, since p = H g. Factor i needs B s for the product of the factors
-    # before it, B = Fᵢ₋₁⁻ᵀ ⋯ F₁⁻ᵀ diag(α)⁻¹ F₁⁻¹ ⋯ Fᵢ₋₁⁻¹.
+    # N(μ, C Cᵀ) at the iterate θ. Factor i needs B s for the product of the factors before it,
+    # B = Fᵢ₋₁⁻ᵀ ⋯ F₁⁻ᵀ diag(α)⁻¹ F₁⁻¹ ⋯ Fᵢ₋₁⁻¹. The mean is μ = θ + C Cᵀ g: Fᵀ = I + v sᵀ from the newest factor
+    # to the oldest, then diag(α), then F from the oldest to the newest. Where the path takes the same first
+    # inverse Hessian, C Cᵀ g is its direction p.
     gaussian!() = begin
-        mean = position .+ direction
         spread = scale
         log_volume = sum(log.(scale)) / 2
         rank = stored
@@ -47,6 +50,17 @@
             factors[i] = (; along, across, gain)
             log_volume += log(gain)
         end
+        climb = gradient
+        for i in 1:rank
+            turn = factors[rank - i + 1]
+            climb = climb .+ dot(turn.along, climb) .* turn.across
+        end
+        climb = spread .* climb
+        for i in 1:rank
+            turn = factors[i]
+            climb = climb .+ dot(turn.across, climb) .* turn.along
+        end
+        mean = position .+ climb
     end
 
     # One draw φ = μ + C z for standard normal numbers z, with its log density
@@ -172,19 +186,26 @@ end
 
 """
     pathfinder_method(value_and_gradient; position, rng, control = (), ndraws = 100, ndraws_elbo = 5,
-                      history_length = 6, max_iterations = 1000, first_inverse_hessian = :diagonal, first_step = 1,
-                      sufficient_increase = 1e-4, curvature = 0.9, max_trials = 64, gradient_tolerance = sqrt(eps),
-                      relative_tolerance = 100eps, init_radius = nothing, max_tries = 100)
+                      history_length = 6, max_iterations = 1000, first_inverse_hessian = :diagonal,
+                      scalar_path = true, first_step = 1, sufficient_increase = 1e-4, curvature = 0.9,
+                      max_trials = 64, gradient_tolerance = sqrt(eps), relative_tolerance = 100eps,
+                      init_radius = nothing, max_tries = 100)
 
 One path of Pathfinder (Zhang, Carpenter, Gelman and Vehtari 2022, Algorithm 1) as a `SamplerTransition`: one text
 for `run!`, `prepare_julia`, `jax_source` and `cpp_source`. `value_and_gradient(position, control)` returns the log
 density and its gradient, and `rng = random_stream(key)` is the stream of every draw.
 
 The path is that of [`lbfgs_method`](@ref), with its settings and its start. At every iterate the stored pairs
-give a Gaussian, whose covariance is the inverse Hessian approximation of L-BFGS there and whose mean is the
-quasi-Newton estimate of the maximum. Its ELBO is the mean of `logdensity - log_gaussian` over `ndraws_elbo` draws.
+give a Gaussian: its covariance is the BFGS inverse Hessian approximation of the pairs on the first inverse
+Hessian that `first_inverse_hessian` names, and its mean is the quasi-Newton estimate of the maximum with that
+covariance. Its ELBO is the mean of `logdensity - log_gaussian` over `ndraws_elbo` draws.
 The method returns `ndraws` draws from the Gaussian with the largest ELBO, and resamples them by their importance
 ([`importance_resampling_method`](@ref)).
+
+With `scalar_path = true` the path takes the scalar first inverse Hessian of standard L-BFGS whatever the
+Gaussians take. That and `first_inverse_hessian = :diagonal`, the defaults, are the pair of Zhang et al. (their
+Algorithm 3). With `scalar_path = false` the path takes the Gaussians' first inverse Hessian. With
+`first_inverse_hessian = :scalar` both take the scalar either way.
 
 The results are
 
@@ -195,7 +216,8 @@ The results are
 - `elbo` of the best Gaussian, `best_iteration`, its `mean` and `spread`, the diagonal of the first inverse Hessian
   there;
 - `position`, `logdensity`, `converged`, `iterations` and `evaluations` of the path, as [`lbfgs_method`](@ref)
-  gives them, with `finite` and `tries` after a start that was drawn;
+  gives them, with `finite` and `tries` after a start that was drawn; the Gaussians call the model
+  `iterations * ndraws_elbo + ndraws` times more, which `evaluations` does not count;
 - `rng`, the stream after the draws.
 
 `best_iteration` is 0 and `elbo` is `-Inf` when the path could not leave its first point; the draws are then from
@@ -204,13 +226,13 @@ the Gaussian with the mean `position .+ gradient` and the unit covariance.
 The covariance is held as its diagonal and one rank-one factor per stored pair, never as a matrix: a draw costs
 `history_length` dot products. An ELBO draw calls `value_and_gradient` and reads the value alone. The element type
 of `position` is `Float64`, that of the draws. `ndraws_elbo` and the settings of the path except `history_length`
-are inputs of the transition. The number of draws is the size of its arrays `draws`, `log_ratios` and `resampled`,
-which the method is built for.
+are inputs of the transition; `first_inverse_hessian` and `scalar_path` are fixed when the method is built. The
+number of draws is the size of its arrays `draws`, `log_ratios` and `resampled`, which the method is built for.
 """
 function pathfinder_method(value_and_gradient; position::AbstractVector{T}, rng, control=(), ndraws::Integer=100,
         ndraws_elbo::Integer=5, history_length::Integer=6, max_iterations::Integer=1000,
-        first_inverse_hessian::Symbol=:diagonal, first_step=1, sufficient_increase=1e-4, curvature=0.9,
-        max_trials::Integer=64, gradient_tolerance=sqrt(eps(T)), relative_tolerance=100eps(T),
+        first_inverse_hessian::Symbol=:diagonal, scalar_path::Bool=true, first_step=1, sufficient_increase=1e-4,
+        curvature=0.9, max_trials::Integer=64, gradient_tolerance=sqrt(eps(T)), relative_tolerance=100eps(T),
         init_radius=nothing, max_tries::Integer=100) where {T<:Union{Float32,Float64}}
     q = Vector{T}(position)
     settings = _lbfgs_settings(T, q, history_length, max_iterations, max_trials, first_step, sufficient_increase,
@@ -228,7 +250,7 @@ function pathfinder_method(value_and_gradient; position::AbstractVector{T}, rng,
     compile_state_transition((_lbfgs_path, _pathfinder, _importance_resampling, starts...), :approximate!, inputs;
         bindings=(; target=_sampler_binding(:value_and_gradient, value_and_gradient),
             importance_weights=_importance_weights),
-        constants=(; diagonal=first_inverse_hessian === :diagonal, drawn...),
+        constants=(; diagonal=first_inverse_hessian === :diagonal, scalar_path, drawn...),
         hints=(; target=(zero(T), q), importance_weights=(zeros(T, ndraws), zero(T), zero(T))),
         outputs=drawn.random_start ? (outputs..., :finite, :tries, :rng) : (outputs..., :rng))
 end
