@@ -133,6 +133,35 @@ function _procedure_example(b::_ProcedureBuilder, n::Symbol, why)
 end
 _procedure_declare!(b::_ProcedureBuilder, n::Symbol, T::Type) = (b.types[b.names[n]] = T)
 
+# The types the procedure declares, once its steps are made. A source that is
+# no input is a name the procedure computes, and it would take the type of its
+# first assignment whatever its example value is. So the example's type is
+# declared for it, and ReactiveKernels refuses a step that assigns the name
+# another type, as it does for an input. A type can be declared only for a
+# name that a step assigns, and a name that a joint is kept under is none
+# where the joint is kept as its fields. The index of a loop has the type of
+# its count whatever its example is, and a type that a step has declared (a
+# literal's, a reserved slot's) stays.
+function _procedure_types!(b::_ProcedureBuilder, program::ResolvedMethod, steps)
+    assigned = Set{Symbol}()
+    for step in steps
+        Procedures.assigned_in(step, assigned)
+    end
+    unheld = Set{Symbol}(_julia_names(program.inputs))
+    _each_instruction(program.body) do x
+        if x isa Union{ResolvedRepeat,ResolvedPeelRepeat}
+            index = x.index
+            index === nothing || push!(unheld, index)
+        end
+    end
+    for q in program.graph.quantities
+        n = q.name
+        q.kernel === nothing && n ∉ unheld && haskey(b.prototypes, n) && !haskey(b.joints, n) || continue
+        b.names[n] in assigned && !haskey(b.types, b.names[n]) && _procedure_declare!(b, n, typeof(b.prototypes[n]))
+    end
+    b.types
+end
+
 # --- callees ------------------------------------------------------------------------
 
 # A kernel of the method is the cut of its specification from its HAVE names to
@@ -522,32 +551,8 @@ function _resolved_procedure(entry::Symbol, program::ResolvedMethod, prototypes:
         push!(inputs, names[n] => typeof(prototypes[n]))
     end
     body = _procedure_steps(b, program.body)
-    # A source that is no input is a name the procedure computes, and it would
-    # take the type of its first assignment whatever its example value is. So
-    # the example's type is declared for it, and ReactiveKernels refuses a step
-    # that assigns the name another type, as it does for an input. A type can
-    # be declared only for a name that a step assigns, and a name that a joint
-    # is kept under is none where the joint is kept as its fields. The index of
-    # a loop has the type of its count whatever its example is, and a type that
-    # a step has declared (a literal's, a reserved slot's) stays.
-    assigned = Set{Symbol}()
-    for step in body
-        Procedures.assigned_in(step, assigned)
-    end
-    unheld = Set{Symbol}(_julia_names(program.inputs))
-    _each_instruction(program.body) do x
-        if x isa Union{ResolvedRepeat,ResolvedPeelRepeat}
-            index = x.index
-            index === nothing || push!(unheld, index)
-        end
-    end
-    for q in program.graph.quantities
-        n = q.name
-        q.kernel === nothing && n ∉ unheld && haskey(prototypes, n) && !haskey(b.joints, n) || continue
-        names[n] in assigned && !haskey(b.types, names[n]) && _procedure_declare!(b, n, typeof(prototypes[n]))
-    end
     procedure = Procedures.Procedure(name; inputs, outputs=_procedure_name(b, outputs),
-        output_names=_procedure_name(b, output_names), body, types=b.types)
+        output_names=_procedure_name(b, output_names), body, types=_procedure_types!(b, program, body))
     (; procedure, names)
 end
 
