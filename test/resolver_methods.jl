@@ -109,9 +109,12 @@ end
         short = resolve_method(m; valid=inputs, outputs)
         @test program_text(resolve_method(m; valid=inputs, outputs, locals=scratch)) == program_text(short)
         # The list is no longer than it has to be: without any one of its
-        # sources the resolve refuses, and names that source.
+        # sources the resolve refuses, and names that source. The pattern
+        # takes each of the three refusals: at the read, where paths meet, and
+        # `missing source quantity x:` for an entry that a condition names.
         for name in filter(in(sources(m)), inputs)
-            @test_throws "source $name " resolve_method(m; valid=filter(!=(name), inputs), outputs)
+            @test_throws Regex("source (quantity )?\\Q$name\\E[ :]") resolve_method(m;
+                valid=filter(!=(name), inputs), outputs)
         end
         # A caller that lists every source as `valid`, as the lists did
         # before, gets a program of the same results: an entry value that the
@@ -153,15 +156,21 @@ end
         :divergences), nuts_segment_inputs(segment))
     # The entry and its prototypes take one list. Of the values that a
     # prototypes function has not made, which are the inputs that an extension
-    # added (test/extensions.jl), it asks for those that the entry takes and
-    # names no other. A value of the standard method is taken away by hand
-    # here to stand for one: first one of the list, then one of the scratch.
+    # added (test/extensions.jl), it asks for those that the entry takes. A
+    # value of the standard method is taken away by hand here to stand for
+    # one: first one of the list, then one of the scratch.
     made = Dict{Symbol,Any}(pairs(reactive_nuts_prototypes(m; at(:diagonal)..., key=UInt64(97))))
     lacking(name) = delete!(copy(made), name)
     @test_throws "this method has the input `half_weight`" R._all_values(m, lacking(:half_weight), (;), nuts_outputs(m))
     @test R._all_values(m, lacking(:half_weight), (; half_weight=0.5), nuts_outputs(m)).half_weight === 0.5
+    # One that this entry does not take is not asked for. An entry made for
+    # other outputs may take it, so a value given for it is kept, and the
+    # refusal of a name that is no such input names it among them.
     unread = first(filter(!in(nuts_inputs(m)), sources(m)))
     @test !haskey(R._all_values(m, lacking(unread), (;), nuts_outputs(m)), unread)
+    @test haskey(R._all_values(m, lacking(unread), NamedTuple{(unread,)}((made[unread],)), nuts_outputs(m)), unread)
+    @test_throws "the inputs that an extension added to this method are ($(repr(unread)),)" R._all_values(m,
+        lacking(unread), (; position=made[:position]), nuts_outputs(m))
     # A list of one form is not asked of a method of another.
     @test_throws ArgumentError nuts_segment_inputs(m)
     @test_throws ArgumentError nuts_advance_inputs(m)

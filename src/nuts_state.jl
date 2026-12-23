@@ -214,29 +214,32 @@ _nuts_added(graph::MethodGraph, inputs) =
 
 # Every quantity's value, in the method's order, for a `prototypes` function
 # that has made `values` of its own. What is missing there is an input that an
-# extension added: the caller gives a value for each as `inputs`, and names
+# extension added: the caller gives values for those as `inputs`, and names
 # nothing else so.
 #
 # The entry and its prototypes take one list. An entry takes an added input as
 # a further argument where its list of inputs has it (`_added_inputs`), and
 # the prototypes ask for the same ones: those of the form's list for
 # `outputs`, its own outputs. An added input is never assigned, so a step
-# that reads it reads it at entry, whatever the outputs are. One that no step
-# reads is on no list; the builder refuses it (`_check_added`,
-# kernel_extensions.jl), and should one come here, no value is asked for it
-# and the prototypes do not name it. A method without extensions has every
-# value already, and its list is not read.
+# that reads it reads it at entry, whatever the outputs are, and it is asked
+# for here. One that only an equation reads is read at entry where that
+# equation's value is asked for: an entry made for other outputs can take it
+# while the form's own does not. No value is asked for such an input, and one
+# that the caller gives is kept, so that such an entry finds it among the
+# prototypes. An input that no text reads is on no list; the builder refuses
+# it (`_check_added`, kernel_extensions.jl). A method without extensions has
+# every value already, and its list is not read.
 function _all_values(method::MethodSpec, values::AbstractDict, inputs::NamedTuple, outputs)
     graph = method.graph
-    left = Symbol[q.name for q in graph.quantities if !haskey(values, q.name)]
-    added = isempty(left) ? left : filter(in(_nuts_entry(method, outputs, true)), left)
+    added = Symbol[q.name for q in graph.quantities if !haskey(values, q.name)]
+    taken = isempty(added) ? added : filter(in(_nuts_entry(method, outputs, true)), added)
     said = isempty(added) ? "no extension added an input to this method" :
         "the inputs that an extension added to this method are $(Tuple(added))"
     for name in keys(inputs)
-        name in added || throw(ArgumentError("`inputs` names `$name`, and $said. `inputs` gives a value for each " *
-            "of those and for nothing else"))
+        name in added || throw(ArgumentError("`inputs` names `$name`, and $said. `inputs` gives values for " *
+            "those and for nothing else"))
     end
-    for name in added
+    for name in taken
         haskey(inputs, name) || throw(ArgumentError("this method has the input `$name`, which an extension added " *
             "(`inputs=` of its builder). Give a value for it here too, as `inputs=(; $name=...)`"))
     end
