@@ -538,7 +538,9 @@ int main(void) {
     @test closed(1.0, 3) == transition!(native) == (; accepted=true, tries=3, step=0.125)
     header = cpp_header(s; name=:names)
     @test occursin("bool rk_accepted;", header) && occursin("int64_t rk_tries;", header)
-    @test !occursin("halve_local", header) && !occursin("halve_local", cpp_source(s; name=:names))
+    # No field of either record is named by an internal slot. The locals of the
+    # C++ function keep the names the method's text gives them.
+    @test !occursin("halve_local", header) && !occursin(r"rk_\w*halve_local", cpp_source(s; name=:names))
     # Outputs are selected by the same public names; internal slots are not names.
     subset = cpp_header(s; outputs=(:tries, :step), name=:names)
     @test occursin("rk_tries;", subset) && !occursin("rk_accepted", subset)

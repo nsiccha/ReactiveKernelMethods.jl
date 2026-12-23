@@ -314,6 +314,12 @@ end
     source = ReactiveKernels.cpp_source(ReactiveKernels.KernelSpec(closed); want=:result, runtime=:portable,
         name=:shift_cut)
     @test source isa String && occursin("shift_cut", source)
+    # The printed source is a C++17 translation unit as it stands.
+    cxx = something(Sys.which("clang++-21"), Sys.which("c++"))
+    mktempdir() do dir
+        write(joinpath(dir, "shift_cut.cpp"), source)
+        @test success(run(ignorestatus(`$cxx -std=c++17 -O1 -fno-exceptions -c $dir/shift_cut.cpp -o $dir/shift_cut.o`)))
+    end
 end
 
 @testset "the scheduler's lists are passed for the form to check" begin
