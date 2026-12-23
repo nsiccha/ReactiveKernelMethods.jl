@@ -29,12 +29,20 @@ this file. An entry that breaks something a dependant relies on says
   `hcat`, where it was a copy of the old matrix with eight columns written
   into it, and a point is seen from every candidate's frame as a column of
   cells against a row of candidates, where six `repeat`s made the long
-  vectors. The moments have the same bits as before. The 336 bytes are the
-  vector of unit weights (`ones` with an element type, for which
-  ReactiveKernels keeps no buffer) and one `permutedims`. In JAX eight
+  vectors. In native Julia the moments have the same bits as before. The 336
+  bytes are the vector of unit weights (`ones` with an element type, for
+  which ReactiveKernels keeps no buffer) and one `permutedims`. In JAX eight
   `.at[].set` writes become one `jnp.concatenate`, and the six repeated
-  vectors go. A frame of cells still makes the result arrays of its own maps
+  vectors go; the JAX text agrees with the native program within the tests'
+  tolerances. A frame of cells still makes the result arrays of its own maps
   at every call.
+- `moment_update` and `moment_merge` return a matrix whose element type is
+  that of its fields and no longer that of `acc` (of `left`). Every caller in
+  this package passes one type and gets the matrix it got. A caller who
+  passes `acc` in single precision and the observations or `new_group` in
+  double got a `Matrix{Float32}` and now gets a `Matrix{Float64}`, or a
+  `Matrix{AbstractFloat}` when a row of zero weight keeps its old numbers
+  beside updated ones.
 
 ## 0.1.93
 
