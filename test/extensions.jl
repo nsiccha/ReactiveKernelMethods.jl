@@ -679,18 +679,20 @@ end
 
 # ---- Case 2: another implicit step for Riemannian HMC ----------------------
 #
-# `generalized_leapfrog!` is a free routine, which a method finds by its name. A
-# binding of that name replaces it today, and the routine it replaces is reached
-# under another name. `riemannian_hmc` takes no bindings, so `riemannian_with`
-# builds what it builds (src/riemannian.jl) with bindings added.
+# `riemannian_hmc` takes `bindings`: a binding named as an open routine of the
+# method replaces it, here the implicit step `generalized_leapfrog!`. The
+# routine it replaces is an ordinary free routine, which the replacement calls
+# under a name of its own.
 
 const standard_step! = R.generalized_leapfrog!
 @kernel half_step!(z; step_size, max_iterations, tolerance) = begin
     half = step_size / 2
     return standard_step!(z; step_size=half, max_iterations, tolerance)
 end
-# A replacement that calls the standard step twice in a row is as valid, and
-# building its method took 520 s here against 1.3 s (the run is unaffected):
+# A replacement that calls the standard step twice in a row is as valid, and its
+# values are right; scheduling it took 520 s here against 2 s. The cause is in
+# the scheduler and has its own row (todo `1pj58lg` of this lane), so the test
+# holds the one-call form.
 #
 #     standard_step!(z; step_size=half, max_iterations, tolerance) || return false
 #     return standard_step!(z; step_size=half, max_iterations, tolerance)
@@ -702,41 +704,33 @@ function rm_geometry(q, control)
     dG = [(i == k) * q[j] + (j == k) * q[i] for i in 1:d, j in 1:d, k in 1:d]
     G, dG
 end
-function riemannian_with(more::NamedTuple; position, noise, uniform, step_size, n_steps)
-    T, q, d = Float64, Vector{Float64}(position), length(position)
-    draws, random_inputs = R._initial_variates(q, :noise, noise, uniform)
-    tolerance = 32eps(T)
-    entry = (; position=q, control=(), draws..., step_size=T(step_size), n_steps=Int(n_steps), max_iterations=50,
-        tolerance, reverse_tolerance=16 * tolerance, R._target_cache(q, rm_joint(q, ()))...)
-    v, matrix = zero(q), zeros(T, d, d)
-    hints = (; logdensity=zero(T), gradient=v, metric=matrix, metric_jacobian=zeros(T, d, d, d),
-        factor=matrix, precision=matrix, log_volume=zero(T), dH_dq=v)
-    target = R._sampler_binding(:value_and_gradient, rm_joint)
-    bindings = (; value_and_gradient=target,
-        metric_and_jacobian=R._sampler_binding(:metric_and_jacobian, rm_geometry),
-        factorize=PureKernel(R._riemannian_metric_terms; have=(:metric,),
-            want=(:factor, :precision, :log_volume), types=(metric=Matrix{T},)),
-        position_derivative=PureKernel(R._riemannian_position_derivative;
-            have=(:gradient, :precision, :velocity, :metric_jacobian), want=:derivative,
-            types=(gradient=Vector{T}, precision=Matrix{T}, velocity=Vector{T}, metric_jacobian=Array{T,3})),
-        more...)
-    outputs = (:position, :logdensity, :gradient, :momentum, :accepted, :log_acceptance,
-        :forward_converged, :reverse_converged, :reverse_error, :reversible)
-    R._standard_transition(R.riemannian_phasepoint, R.riemannian_hmc!, entry, outputs; hints, bindings, target, random_inputs)
-end
+plain_step(z; step_size, max_iterations, tolerance) = true
 
-@testset "case 2: a binding replaces the implicit step of Riemannian HMC today" begin
+@testset "case 2: a binding replaces the implicit step of Riemannian HMC" begin
     start = (; position=[0.25, -0.5], noise=[0.5, 0.375], uniform=0.2)
-    standard(step_size, n_steps) = run!(riemannian_hmc(rm_joint, rm_geometry; start..., step_size, n_steps,
-        cached=rm_joint(start.position, ())))
-    plain = standard(0.125, 3)
-    # The control: without a binding more, this is the transition of `riemannian_hmc`.
-    @test run!(riemannian_with((;); start..., step_size=0.125, n_steps=3)) == plain
-    seconds = @elapsed bound = riemannian_with((; generalized_leapfrog! = half_step!); start..., step_size=0.125, n_steps=3)
+    build(step_size, n_steps; kwargs...) = riemannian_hmc(rm_joint, rm_geometry; start..., step_size, n_steps,
+        cached=rm_joint(start.position, ()), kwargs...)
+    standard = build(0.125, 3)
+    plain = run!(standard)
+    # Without a binding the method is the one it was: the stored program.
+    @test printed_forms(standard).program ==
+        read(joinpath(SAMPLER_PROGRAMS, "programs", "riemannian.txt"), String)
+    seconds = @elapsed bound = build(0.125, 3; bindings=(; generalized_leapfrog! = half_step!))
     @info "building Riemannian HMC with its step replaced by a binding" seconds
     replaced = run!(bound)
     # Every step is the standard one at half the size.
-    @test replaced == standard(0.0625, 3)
+    @test replaced == run!(build(0.0625, 3))
     @test replaced != plain
     @test replaced.forward_converged
+    # Only an open routine is replaced, and by a routine.
+    refusal(; kwargs...) = try
+        build(0.125, 3; kwargs...)
+        ""
+    catch err
+        sprint(showerror, err)
+    end
+    @test occursin("`riemannian_hmc` takes no binding `integrate!`: a binding replaces a routine of the method, " *
+        "and those are `generalized_leapfrog!`", refusal(bindings=(; integrate! = half_step!)))
+    @test occursin("the binding `generalized_leapfrog!` of `riemannian_hmc` is a `typeof(",
+        refusal(bindings=(; generalized_leapfrog! = plain_step)))
 end
