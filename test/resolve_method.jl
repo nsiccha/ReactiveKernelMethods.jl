@@ -27,20 +27,36 @@ traced_pure(log, name, kernel) = R.PureKernel(kernel.spec, (args...) -> begin
 # whose parent is invalid. A scheduled program makes the calls of the method
 # with the same arguments, in an order of its own: compare values, and the
 # calls as a collection.
-function differential(m, inputs, outputs, log)
+#
+# `program` takes a program scheduled before. `evaluated` is the log of a
+# `traced_pure` kernel: the program may evaluate it `more` times more than the
+# method does, and no more.
+function differential(m, inputs, outputs, log; program=nothing, evaluated=nothing, more=0)
     names, args = keys(inputs), values(inputs)
     empty!(log)
-    program = resolve_method(m; valid=names, outputs)
+    isnothing(program) && (program = resolve_method(m; valid=names, outputs))
     @test isempty(log)
+    isnothing(evaluated) || empty!(evaluated)
     state = MethodState(m.graph, Any[nothing for _ in m.graph.quantities], falses(length(m.graph.quantities)))
     assign!(state, names, args)
     run!(state, m)
     expected = map(n -> read!(state, n), outputs)
     trace = copy(log)
+    by_method = isnothing(evaluated) ? 0 : length(evaluated)
     empty!(log)
     @test isequal(run_resolved(program, args...), expected)
     @test unordered_calls(log) == unordered_calls(trace)
+    isnothing(evaluated) || @test length(evaluated) - by_method <= by_method + more
     program
+end
+
+# The quantities that the strict check reports as computed where they are current.
+strict_faults(program) = try
+    check_program(program; strict=true)
+    Symbol[]
+catch err
+    err isa ProgramCheckError || rethrow()
+    [q.quantity for q in err.problems if q.rule === :computes_current]
 end
 
 @testset "reads on every path, entry overrides and guarded effects" begin
@@ -385,14 +401,50 @@ end
         @test check_program(program; strict=true) === program
     end
 
-    # What the strict check still reports of a pure field outside every loop.
-    strict_faults(program) = try
-        check_program(program; strict=true)
-        Symbol[]
-    catch err
-        err isa ProgramCheckError || rethrow()
-        [q.quantity for q in err.problems if q.rule === :computes_current]
+    # Each later branch that reads `v` in one arm computes it again: the fact
+    # after a reading branch is again that some paths hold it. With all three
+    # conditions true the method evaluates `v` once and the program three
+    # times, in a program that grows by one instruction for each branch. The
+    # notes of the program name each of these computations with its place.
+    reading(v) = Choose(:e, Transition(:y, step, (:y, v)), Sequence())
+    wide = MethodGraph([Quantity(:x), Quantity(:y), Quantity(:c), Quantity(:d), Quantity(:e),
+        Quantity(:v, (:x,), traced_pure(evaluated, :v, double))])
+    for c in (false, true), d in (false, true), e in (false, true)
+        empty!(evaluated)
+        program = differential(MethodSpec(wide, Sequence(reads(:v), reading(:v))), (x=1, y=0, c=c, d=d, e=e), (:y,), log)
+        @test length(evaluated) == (c || d || e) + c + d + e
+        @test length(program.body.instructions) == 3
+        @test count(s -> s.kernel === :step, resolved_kernel_sites(program)) == 2
+        @test check_program(program; strict=true) === program
+        notes = program_notes(program)
+        @test [(note.rule, note.quantity, note.at) for note in notes] ==
+            [(:computed_again, :v, "program[2].then[1]"), (:computed_again, :v, "program[3].then[1]")]
+        @test all(note -> occursin("once at most", note.message), notes)
     end
+    # A program without such a computation has no note, and one that is many
+    # times the size of its method has one when the method is given.
+    plain = resolve_method(MethodSpec(wide, Materialize(:v)); valid=(:x, :y, :c, :d, :e), outputs=(:v,))
+    @test isempty(program_notes(plain))
+    @test isempty(program_notes(plain; method=MethodSpec(wide, Materialize(:v))))
+    @test only(program_notes(plain; method=MethodSpec(wide, Materialize(:v)), factor=0.5)).rule === :larger_than_method
+
+    # Two branches on one Boolean: every path that reads `v` in the second has
+    # computed it in the first, so no path needs it computed again. The
+    # scheduler joins the facts of both arms and would grant the repeat; the
+    # strict check follows the Boolean and would report it. So the scheduler
+    # asks the check and takes the repeat back: the second branch stands in
+    # both arms of the first, as in 0.1.91, and `v` is evaluated once.
+    twice = Sequence(Choose(:c, Materialize(:v), Sequence()), Choose(:c, Transition(:y, step, (:y, :v)), Sequence()))
+    for c in (false, true)
+        empty!(evaluated)
+        program = differential(MethodSpec(wide, twice), (x=1, y=0, c=c, d=false, e=false), (:y,), log)
+        @test length(evaluated) == 2c
+        @test check_program(program; strict=true) === program
+        @test isempty(program_notes(program))
+        @test count(s -> s.kernel === :step, resolved_kernel_sites(program)) == 2
+    end
+
+    # What the strict check still reports of a pure field outside every loop.
     compute, copy = R.ResolvedCompute, R.ResolvedPublish
     programmed(inputs, steps...) = R.ResolvedMethod(graph, inputs, (:v,), R.ResolvedSequence(steps...))
     branch = R.ResolvedIf(:c, R.ResolvedSequence(compute(:v)), R.ResolvedSequence(), ())
@@ -410,6 +462,10 @@ end
     # The same branch and read in a loop, where every round would run it.
     looped = R.ResolvedRepeat(:y, nothing, R.ResolvedSequence(branch, compute(:v), R.ResolvedConst(:x, 3)), (:x,))
     @test strict_faults(programmed((:x, :y, :c), looped, compute(:v))) == [:v]
+    # Only the paths that arrive count. A value that is assigned to the field
+    # after the computation, as where a sampler restores the state before a
+    # rejected proposal, makes it no fault.
+    @test isempty(strict_faults(programmed((:x, :y, :c), branch, compute(:v), copy((:v,), (:y,)))))
     # A copy hands `q` the value of `p` and writes `x`, which their shared
     # input `a` is computed from: `q` then holds what the equation gave for the
     # `a` before the copy, and computing it again gives another value.
@@ -641,20 +697,32 @@ end
 
 @testset "random methods with loops, copies of fields and pure fields" begin
     rng = Xoshiro(0x6c6f6f70)
-    log = []
+    log, evaluated = [], []
     # Two records with the same equations, so that a copy of fields can hand a
     # field of one to the other, with or without what its equation reads:
-    # `a` is a black box of `x`, `p` a pure field of `a`, `t` a black box of `p`.
+    # `a` is a black box of `x`, `p` a pure field of `a`, `t` a black box of `p`,
+    # and `w` a pure field of `x` alone: the one that can be computed again
+    # where it is current, because no black box stands between it and a source.
     a, t = traced(log, :a, x -> x + 1), traced(log, :t, (p, y) -> p - y)
-    p = PureKernel(double_value; have=(:x,), want=:result)
+    p = traced_pure(evaluated, :p, PureKernel(double_value; have=(:x,), want=:result))
+    w = traced_pure(evaluated, :w, PureKernel(double_value; have=(:x,), want=:result))
     graph = MethodGraph([Quantity(:x), Quantity(:x2), Quantity(:y), Quantity(:s), Quantity(:n), Quantity(:k),
         Quantity(:c1), Quantity(:c2), Quantity(:more),
-        Quantity(:a, (:x,), a), Quantity(:p, (:a,), p), Quantity(:t, (:p, :y), t),
-        Quantity(:a2, (:x2,), a), Quantity(:p2, (:a2,), p), Quantity(:t2, (:p2, :y), t),
+        Quantity(:a, (:x,), a), Quantity(:p, (:a,), p), Quantity(:t, (:p, :y), t), Quantity(:w, (:x,), w),
+        Quantity(:a2, (:x2,), a), Quantity(:p2, (:a2,), p), Quantity(:t2, (:p2, :y), t), Quantity(:w2, (:x2,), w),
         Quantity(:done, (:k,), traced(log, :done, k -> k <= 0)), Quantity(:go, (:k,), traced(log, :go, k -> k > 0))])
-    sources, fields = [:x, :x2, :y, :s], [:a, :p, :t, :a2, :p2, :t2]
+    sources, fields = [:x, :x2, :y, :s], [:a, :p, :t, :w, :a2, :p2, :t2, :w2]
     values = vcat(sources, fields)
-    first_record, second_record = [:x, :a, :p, :t], [:x2, :a2, :p2, :t2]
+    first_record, second_record = [:x, :a, :p, :t, :w], [:x2, :a2, :p2, :t2, :w2]
+    # What a method can make stale with no instruction of its program to say
+    # so, which is where the strict check reports a computation that is needed
+    # (`check_program`). A copy of fields leaves out a field whose source is not
+    # current, and its destination is stale then. An assignment of a quantity
+    # to itself is left out too. `below` names what is stale with a quantity.
+    unseen = Set{Symbol}()
+    below(record, i) = i == 1 ? record[2:5] : i == 5 ? record[5:5] : record[i:4]
+    below(source) = source === :x ? below(first_record, 1) : source === :x2 ? below(second_record, 1) :
+        source === :y ? [:t, :t2] : Symbol[]
     update = traced(log, :update, v -> (3v + 1) % 1000)
     countdown = Transition(:k, traced(log, :countdown, k -> k - 1), (:k,))
     # Every loop counts `k` down and ends when it reaches zero, and no other
@@ -668,12 +736,17 @@ end
     function instruction(depth)
         r = rand(rng) * (depth > 0 ? 1.0 : 0.6)
         r < 0.20 && return Materialize(rand(rng, fields))
-        r < 0.30 && return Assign(rand(rng, sources), rand(rng, values))
+        if r < 0.30
+            to, from = rand(rng, sources), rand(rng, values)
+            to === from && union!(unseen, below(to))
+            return Assign(to, from)
+        end
         r < 0.36 && return SetValue(rand(rng, sources), rand(rng, -3:3))
         r < 0.50 && return Transition(rand(rng, sources), update, (rand(rng, values),))
         if r < 0.60
-            keep = sort!(randperm(rng, 4)[1:rand(rng, 1:4)])
+            keep = sort!(randperm(rng, 5)[1:rand(rng, 1:5)])
             from, to = rand(rng, Bool) ? (first_record, second_record) : (second_record, first_record)
+            foreach(i -> i > 1 && union!(unseen, below(to, i)), keep)
             return R.CopyFields(Tuple(to[keep]), Tuple(from[keep]))
         end
         r < 0.76 && return Choose(rand(rng, (:c1, :c2)), instruction(depth - 1),
@@ -682,28 +755,67 @@ end
         r < 0.94 && return loop(depth)
         Sequence((instruction(depth - 1) for _ in 1:rand(rng, 2:3))...)
     end
-    scheduled = refused = 0
+    # Without run-time flags some methods cannot be scheduled; that is a
+    # refusal with its reason, not a fault. Any other error is one: the limit
+    # on replays among them, which no method here may reach.
+    function schedule(f)
+        try
+            f()
+        catch err
+            err isa ArgumentError && occursin("depends on the incoming path", err.msg) || rethrow()
+            nothing
+        end
+    end
+    scheduled = refused = refused_by_copies = noted = marked = unseen_faults = 0
     for _ in 1:300
+        empty!(unseen)
         m = MethodSpec(graph, Sequence((instruction(3) for _ in 1:rand(rng, 3:5))...))
         outputs = Tuple(rand(rng, values, 3))
         entry(c1, c2, n) = (x=1, x2=5, y=-1, s=0, n=n, k=0, c1=c1, c2=c2, more=false)
-        # Without run-time flags some methods cannot be scheduled; that is a
-        # refusal with its reason, not a fault.
-        try
-            resolve_method(m; valid=keys(entry(false, false, 0)), outputs)
-        catch err
-            err isa ArgumentError && occursin("depends on the incoming path", err.msg) || rethrow()
+        valid = keys(entry(false, false, 0))
+        program = schedule(() -> resolve_method(m; valid, outputs))
+        # The pass with copies alone, which is what 0.1.91 schedules by.
+        copies = schedule(() -> R._resolve_program(m, valid, outputs, :static, (), R._Scheduling(Set{Symbol}(), true)))
+        refused_by_copies += isnothing(copies)
+        # No method is refused that the pass with copies alone schedules.
+        @test !isnothing(program) || isnothing(copies)
+        if isnothing(program)
             refused += 1
             continue
         end
         scheduled += 1
+        # The scheduler makes no program that its own strict check calls a
+        # fault: no computation made on purpose stands where every path
+        # arrives with the field, as it would for two branches on one Boolean.
+        # Two kinds of program are reported all the same. That of the pass with
+        # copies alone is 0.1.91's, whose rule for a loop that no copy sets
+        # apart computes a pure field again in the loop. And the check does not
+        # see what the method makes stale with no instruction.
+        faults = strict_faults(program)
+        like_copies = !isnothing(copies) && program_text(program) == program_text(copies)
+        @test like_copies || issubset(faults, unseen)
+        marked += like_copies && !issubset(faults, unseen)
+        unseen_faults += !like_copies && !isempty(faults)
+        # A program that is not 0.1.91's, or that passes the strict check,
+        # evaluates the pure kernels once more at most for each computation
+        # that its notes name.
+        more = like_copies && !isempty(faults) ? nothing : length(program_notes(program))
+        noted += something(more, 0) > 0
         for _ in 1:4
-            differential(m, entry(rand(rng, Bool), rand(rng, Bool), rand(rng, 0:2)), outputs, log)
+            inputs = entry(rand(rng, Bool), rand(rng, Bool), rand(rng, 0:2))
+            if isnothing(more)
+                differential(m, inputs, outputs, log; program)
+            else
+                differential(m, inputs, outputs, log; program, evaluated, more)
+            end
         end
     end
-    # About one method in eight is refused, as by 0.1.91's scheduler.
     @test scheduled + refused == 300
-    @test refused <= 60
+    @test refused <= refused_by_copies
+    # The test reaches every kind: programs with a computation made on
+    # purpose, programs with 0.1.91's mark, programs with a fault that the
+    # check cannot see through, and refusals.
+    @test noted > 0 && marked > 0 && unseen_faults > 0 && refused > 0
 end
 
 @kernel always_true() = begin

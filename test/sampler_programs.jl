@@ -14,7 +14,8 @@ include(joinpath(@__DIR__, "..", "examples", "emit_samplers.jl"))
     # A repeated computation computes a quantity where some path arrives with it
     # current. The scheduler makes one on purpose: of a pure field, after a
     # branch that stands in no loop, where another path arrives without the
-    # field. That is one evaluation more at most each time the program runs, in
+    # field. That is one evaluation more at most for each branch that reads it
+    # in one arm, each time the program runs, in
     # place of a copy of all that follows the branch, and the strict check
     # accepts it. `repeats` holds the others, which the strict check reports.
     # All of them come from 0.1.91's rule for a loop that no split reaches,

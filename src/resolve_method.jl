@@ -36,6 +36,8 @@ struct _Resolution
     # again a pure field for which `follows` holds. `false` schedules with
     # copies alone, and only then can a field be marked `recomputable`.
     avoid_copies::Bool
+    no_repeat::Set{Symbol}     # pure fields that are not computed again: see `_resolve_program`
+    repeated::Set{Symbol}      # the fields this pass has answered a read of by computing them again
 end
 
 # The facts on one group of paths to a point, with the values its Boolean
@@ -658,7 +660,8 @@ end
 # add a computation to some path, a pure field that always holds what its
 # equation gives is computed again at the read, if the read follows the branch
 # or loop and stands in no loop itself: that is one evaluation more at most
-# each time the method runs. In a loop it would be one for every round. So
+# for each branch that reads it in one arm, each time the method runs. In a
+# loop it would be one for every round. So
 # there, and for any other quantity, pull just the prefix through the reading
 # instruction into both arms, or set the first round of a loop apart: without
 # a run-time flag only a copy can tell the paths apart, and a flag at each
@@ -674,7 +677,9 @@ end
 # block to schedule. An answer can open an earlier question again: what stands
 # at or after an instruction that changed is asked anew. So this is no proof
 # that the replays end. Their number is limited, far above what a schedule
-# needs, and that limit is what guarantees the end.
+# needs, and that limit is what guarantees the end. In the pass that avoids
+# copies the limit is a refusal like any other, so the pass with copies alone
+# still schedules the method; there it is an error that asks for a report.
 function _schedule_block(resolution, facts::_Facts, instruction, site, in_loop::Bool)
     xs = _flatten_sequence!(MethodInstruction[], instruction)
     s = _Schedule(resolution, facts, in_loop)
@@ -700,10 +705,15 @@ function _schedule_block(resolution, facts::_Facts, instruction, site, in_loop::
             mark = checkpoints[err.join]
             origin = xs[mark.pc]
             avoid = resolution.avoid_copies && !err.supply
-            (replays += 1) > limit &&
+            if (replays += 1) > limit
+                # With the rules that avoid copies this ends the pass in a
+                # refusal, and the pass with copies alone schedules the method.
+                # No enclosing block holds this join, so none answers the read.
+                resolution.avoid_copies && throw(_PathDependentRead(err.quantity, err.join, false, false, err.in_loop))
                 error("resolve_method: the schedule of $site did not settle in $limit attempts. The last read it " *
                     "could not place is of $(err.quantity), current on some paths only after $(err.join.site). " *
                     "This is a defect of the scheduler: please report the method.")
+            end
             moved = true
             if avoid && resolution.graph.index[err.quantity] in err.join.differed &&
                     _compute_earlier!(xs, mark.pc, pc, err.direct, resolution.graph, err.quantity)
@@ -711,7 +721,8 @@ function _schedule_block(resolution, facts::_Facts, instruction, site, in_loop::
                 # The first round may have ended the loop, and leave a field
                 # current that the later rounds make stale. This copies nothing.
                 xs[mark.pc] = Choose(origin.loop.condition, Sequence(_ResidualWhile(origin.loop, true)), Sequence())
-            elseif avoid && !err.in_loop && pc > mark.pc && resolution.follows(err.quantity)
+            elseif avoid && !err.in_loop && pc > mark.pc && err.quantity ∉ resolution.no_repeat &&
+                    resolution.follows(err.quantity)
                 # A pure field that always holds what its equation gives is
                 # computed again by the reads after this branch or loop, on the
                 # paths too that hold it current. The read stands in no loop, so
@@ -723,6 +734,7 @@ function _schedule_block(resolution, facts::_Facts, instruction, site, in_loop::
                 # There a copy of what follows the join, or the first round set
                 # apart, costs no evaluation.
                 push!(get!(() -> Symbol[], repeats, mark.pc), err.quantity)
+                push!(resolution.repeated, err.quantity)
                 moved = false
             elseif origin isa Choose
                 tail = xs[mark.pc+1:pc]
@@ -874,7 +886,7 @@ end
 
 function _resolve_cached_invocation(resolution, invocation, facts, supplied)
     dynamic = _Resolution(resolution.graph, resolution.recomputable, Dict{Symbol,Symbol}(), resolution.joint_only,
-        resolution.nested, resolution.follows, resolution.avoid_copies)
+        resolution.nested, resolution.follows, resolution.avoid_copies, resolution.no_repeat, Set{Symbol}())
     # Discover every needed flag in one pass. Replay so writes that precede a
     # flag's discovery also maintain it. A copied field takes its flag from the
     # original, which can need another pass. No pass runs kernels; no
@@ -919,29 +931,41 @@ function _resolve_static(resolution, invocation, facts)
     end
 end
 
-function _resolve_invocation(graph, invocation, facts, supplied, cache_mode, nested=Set{Symbol}())
+# How `_resolve_program` asks for a schedule: the pure fields that are not
+# computed again where they are current, and whether to schedule with copies
+# alone from the start, as the second pass does.
+struct _Scheduling
+    no_repeat::Set{Symbol}
+    copies_alone::Bool
+end
+_Scheduling() = _Scheduling(Set{Symbol}(), false)
+
+# The schedule, the run-time flags it needs, and the fields it computes again
+# on purpose (none in a schedule with copies alone or with flags).
+function _resolve_invocation(graph, invocation, facts, supplied, cache_mode, nested=Set{Symbol}(), how=_Scheduling())
     # The pure fields that may be computed again where they are current: those
     # whose value is always the one their equation gives.
     known = Dict{Symbol,Bool}()
     follows(n) = get!(known, n) do
         graph.quantities[graph.index[n]].kernel isa PureKernel && _follows_equation(graph, invocation, supplied, n)
     end
-    resolution = _Resolution(graph, Set{Symbol}(), nothing, Set{Symbol}(), nested, follows, true)
+    pass(avoid) = _Resolution(graph, Set{Symbol}(), nothing, Set{Symbol}(), nested, follows, avoid, how.no_repeat, Set{Symbol}())
+    resolution = pass(!how.copies_alone)
     found = _resolve_static(resolution, invocation, facts)
-    if found isa _PathDependentRead
+    if found isa _PathDependentRead && resolution.avoid_copies
         # A join inside a branch whose condition is known is out of reach of
         # the block that reads after it, and the rules that avoid copies can
         # leave a read there that copies alone would not. A loop that no split
         # reaches leaves one too. Schedule with copies alone, and with the mark
         # of `_resolve_static`, before giving up: no method is refused that
         # 0.1.91 can schedule, and none evaluates more in a loop than there.
-        resolution = _Resolution(graph, Set{Symbol}(), nothing, Set{Symbol}(), nested, follows, false)
+        resolution = pass(false)
         found = _resolve_static(resolution, invocation, facts)
     end
-    found isa _PathDependentRead || return found, ()
+    found isa _PathDependentRead || return found, (), resolution.repeated
     if cache_mode === :auto && !isnothing(graph.quantities[graph.index[found.quantity]].kernel)
         try
-            return _resolve_cached_invocation(resolution, invocation, facts, supplied)
+            return _resolve_cached_invocation(resolution, invocation, facts, supplied)..., Set{Symbol}()
         catch remaining
             remaining isa _PathDependentRead || rethrow()
             throw(_path_dependent_error(graph, invocation, remaining, cache_mode))
@@ -952,8 +976,8 @@ end
 
 # The storage graph and body of a schedule, with a placeholder for each value
 # that a branch or loop carries before the value exists.
-function _resolve_storage(graph, invocation, facts, valid, outputs, cache_mode, arrays, nested=Set{Symbol}())
-    schedule, flags = _resolve_invocation(graph, invocation, facts, Set(valid), cache_mode, nested)
+function _resolve_storage(graph, invocation, facts, valid, outputs, cache_mode, arrays, nested=Set{Symbol}(), how=_Scheduling())
+    schedule, flags, repeated = _resolve_invocation(graph, invocation, facts, Set(valid), cache_mode, nested, how)
     body = ResolvedSequence(schedule.code)
     storage = _resolved_storage_graph(ResolvedMethod(graph, valid, outputs, body, flags))
     fixed = Symbol[]
@@ -965,7 +989,7 @@ function _resolve_storage(graph, invocation, facts, valid, outputs, cache_mode, 
         carried = _ordered_values(storage, setdiff(_live_in(flow, Set(outputs)), valid))
         body, fixed = _reserve_layouts(flows, body, carried, valid, isempty(flags) ? arrays : ())
     end
-    (; storage, body, flags, fixed)
+    (; storage, body, flags, fixed, repeated)
 end
 
 # Quantities copied to one another share a layout. A placeholder takes the
@@ -1062,9 +1086,14 @@ that lack it. On a path that ends in an error, a kernel can therefore have been
 called that `run!` had not reached.
 
 Where there is no such place, a pure field is computed again at a read that
-not every path performs, if that read stands in no loop: one evaluation more
-at most each time the program runs, with the same value. Only a field that
-always holds what its equation gives is computed again, never a black box.
+not every path performs, if that read stands in no loop. That is one
+evaluation more at most for each branch that reads it in one arm, each time
+the program runs, with the same value: three such branches after one another
+can evaluate the field four times where the method evaluates it once.
+[`program_notes`](@ref) lists these computations with their places. To avoid
+them, read the field before the branch that leaves it current on some paths
+only. Only a field that always holds what its equation gives is computed
+again, never a black box, and never where every path arrives with the field.
 [`check_program`](@ref) with `strict=true` accepts that computation and
 reports every other repeated one. Everything else is scheduled by a copy, as
 before: what follows a branch stands in both of its arms where a black box, an
@@ -1105,22 +1134,42 @@ function resolve_method(method::MethodSpec; valid::Tuple{Vararg{Symbol}}, output
             "missing source quantity $(q.name): give it an entry value in `valid`, or list it in `locals` " *
             "if the method assigns it before reading it"))
     end
-    found = _resolve_schedule(method, valid, outputs, cache_mode, arrays)
-    body = _resolve_liveness(found.storage, found.body, outputs)
-    ResolvedMethod(graph, valid, outputs, body, found.flags)
+    _resolve_program(method, valid, outputs, cache_mode, arrays)
 end
 
 # The schedule with the steps whose results nothing uses, and its storage.
-function _resolve_schedule(method, valid, outputs, cache_mode=:static, arrays=())
+function _resolve_schedule(method, valid, outputs, cache_mode=:static, arrays=(), how=_Scheduling())
     graph = method.graph
     valid_at_entry = _ValidityFact[q.name in valid for q in graph.quantities]
     facts = _Facts(valid_at_entry, _leaves_early(graph, method.body) || _copies_records(method.body) ?
         [_PathCase(Dict{Symbol,Bool}(), copy(valid_at_entry))] : nothing)
     invocation = Sequence(method.body, Materialize.(outputs)...)
-    found = _resolve_storage(graph, invocation, facts, valid, outputs, cache_mode, arrays)
+    found = _resolve_storage(graph, invocation, facts, valid, outputs, cache_mode, arrays, Set{Symbol}(), how)
     isempty(found.flags) || return found
     _nest_reads(found) do nested
-        _resolve_storage(graph, invocation, facts, valid, outputs, :static, arrays, nested)
+        _resolve_storage(graph, invocation, facts, valid, outputs, :static, arrays, nested, how)
+    end
+end
+
+# The scheduled program. A pure field is computed again on purpose only where
+# some path arrives without it. The scheduler joins the facts of all paths at
+# a branch, so it can grant a repeat that no path needs: two branches on one
+# Boolean, the first computing a field and the second reading it. The strict
+# check follows the Booleans and reports such an instruction, and one that the
+# pass over loop tests moved into a loop. Each field it reports gets no repeat
+# in a schedule made anew, where a copy answers the read as in 0.1.91. So the
+# scheduler makes no program that its own strict check calls a fault for a
+# computation made on purpose. Where the check stops at its limit of path
+# groups the program stays as it is.
+function _resolve_program(method, valid, outputs, cache_mode, arrays, how=_Scheduling())
+    how = _Scheduling(copy(how.no_repeat), how.copies_alone)
+    while true
+        found = _resolve_schedule(method, valid, outputs, cache_mode, arrays, how)
+        body = _resolve_liveness(found.storage, found.body, outputs)
+        program = ResolvedMethod(method.graph, valid, outputs, body, found.flags)
+        unneeded = isempty(found.repeated) ? Symbol[] : setdiff!(_unneeded_repeats(program, found.repeated), how.no_repeat)
+        isempty(unneeded) && return program
+        union!(how.no_repeat, unneeded)
     end
 end
 

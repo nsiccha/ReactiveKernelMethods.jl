@@ -278,13 +278,22 @@ computes a quantity from its equation where a path arrives with it already
 current. It lets one such instruction pass, the one the scheduler makes on
 purpose: where a pure field is current on some paths only after a branch, the
 scheduler computes the field again at a read that stands in no loop. That
-costs one evaluation at most each time the program runs, and it keeps the
-scheduler from copying everything after the branch into both arms. The
-strict check accepts it under the same conditions: a pure field
-that holds what its equation gives wherever it is current, an instruction in
-no loop, and a path that arrives without the field. It reports every other
-repeated computation: one in the body or the test of a loop, one of a black
-box, and one that every path reaches with the quantity current.
+costs one evaluation more at most for each branch that reads it in one arm,
+each time the program runs, and it keeps the scheduler from copying
+everything after the first branch into both arms. `program_notes(step)` lists
+these computations with their places; a field that is costly to evaluate is
+better read before the branch that leaves it current on some paths only. The
+strict check accepts the computation under the same conditions: a pure field
+that holds what its equation gives on every path that arrives with it, an
+instruction in no loop, and a path that arrives without the field. It reports
+every other repeated computation: one in the body or the test of a loop, one
+of a black box, and one that every path reaches with the quantity current. So
+the scheduler makes no program that the strict check reports, with two
+exceptions. A method with a loop that no copy sets apart is scheduled by
+0.1.91's rule, which computes a pure field again at every read that finds it
+current on some paths only, in a loop too. And the check cannot see what a
+method makes stale with no instruction: an assignment of a quantity to itself,
+or a copy of fields that reaches a field whose source is not current.
 
 `generated/samplers/methods/` and `generated/samplers/programs/` hold both
 texts for every example, and the NUTS leaf step as `nuts_advance.txt`. The
