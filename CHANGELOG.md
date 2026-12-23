@@ -9,6 +9,43 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## Unreleased: the comparison with DynamicHMC and AdvancedHMC no longer charges RKM for its adapter
+
+Only `benchmark/nuts` changes. The package and its public API do not.
+
+- `benchmark/nuts/candidate.jl` hands the target to the emitted kernel in the
+  comparison with DynamicHMC and AdvancedHMC. Its closure assigned the target's
+  value and gradient to two variables that the enclosing function assigns as
+  well. Julia boxed both, so every gradient evaluation put one number on the
+  heap and the kernel received a result of unknown type. The two reference
+  samplers do not pass through this adapter and did not pay for it. The closure
+  now has names of its own.
+- The rows of "Speed in compiled Julia" move by these factors. With the
+  corrected adapter RKM 0.1.91 evaluates 1.28 [1.11, 1.43] times as many
+  gradients per second on the 8-dimensional Gaussian, 1.48 [1.17, 1.60] times
+  on the AR(1) target and 1.10 [1.03, 1.22] times on the 50-dimensional
+  Gaussian. That is 90 to 150 ns per gradient evaluation, and it is outside the
+  run's interval on all three targets. Measured on strato2 on one core, both
+  adapters in one process, 9 seeds of 20,000 transitions, paired by seed, with
+  95 % intervals.
+- In that run 0.1.91 stood at 2.51 [2.35, 2.74], 2.17 [1.95, 2.39] and
+  2.50 [2.31, 2.59] against DynamicHMC and at 1.87 [1.71, 2.01],
+  1.55 [1.33, 1.66] and 2.17 [2.11, 2.28] against AdvancedHMC. Through the old
+  adapter it stood at 2.03, 1.60 and 2.20, and at 1.40, 1.10 and 1.99. The
+  ratio to the reference samplers also rises with the load of the machine: an
+  earlier run on the same host at a lower load gave 1.53, 1.57 and 1.61 against
+  DynamicHMC through the old adapter. Time both adapters in one process to
+  compare them.
+- RKM's allocations per transition in the comparison fall from 29.3, 23.3 and
+  30.0 to 14.6, 11.6 and 15.0, one per gradient evaluation. That one remains
+  and is the target's: the comparison's targets return a new gradient vector at
+  every call, and all three samplers pay for it. The emitted kernel itself
+  allocates nothing.
+- Receipts and tables: `benchmark/nuts/receipts/speed-0.1.91`. The drivers
+  that measured them are described in `benchmark/nuts/README.md`
+  (`speed_native.jl` takes `Name=<tree>=<adapter.jl>` to time a second adapter
+  in the same process).
+
 ## 0.1.91
 
 - NUTS is written once, as a loop over leapfrog steps (`src/nuts.jl`), and

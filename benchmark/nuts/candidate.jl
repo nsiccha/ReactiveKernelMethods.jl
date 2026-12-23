@@ -11,10 +11,12 @@ chain_position(state::CandidateState) = state.position
 
 function initialize(::Val{:Candidate}, rng, target, q, step_size)
     joint(q, _) = LDP.logdensity_and_gradient(target, q)
+    # Local names: `value` and `gradient` below belong to the enclosing function, and a
+    # closure that assigned to them would box both and lose the type of its result.
     function oracle!(destination, q, control)
-        value, gradient = joint(q, control)
-        copyto!(destination, gradient)
-        value
+        local_value, local_gradient = joint(q, control)
+        copyto!(destination, local_gradient)
+        local_value
     end
     binding = RKM.BlackBoxKernel(:eval; native=RKM.NativeBinding(joint),
         jax=RKM.JAXBinding("rkm_nuts", "value_gradient"))
