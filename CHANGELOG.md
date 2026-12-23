@@ -9,6 +9,20 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.95
+
+### An entry among the methods of several states
+
+`compile_state_transition((state, more...), :method!, inputs; ...)` takes a
+tuple of states with their own methods in place of the one. The states are one
+scope: a name is the same field in each, a method of one calls a method of
+another by its name, and a bank that one declares is the other's too. A text
+that several methods use is then written once, as a state of its own, and each
+method gives it with the state that holds its entry. Every state needs its
+inputs, and two methods of one name are refused. The call with one state is
+unchanged. `test/states_together.jl` holds it on the interpreter and as
+compiled Julia.
+
 ## 0.1.94
 
 The text of an update takes more of ordinary Julia, a method is built for the

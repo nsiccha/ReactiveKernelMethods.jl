@@ -43,7 +43,7 @@ warmup = ["warmuphmc.jl", "warmuphmc_inputs.jl", "warmuphmc_rules.jl"]
 
 # 586 s
 authoring = [
-    "sampler_authoring.jl", "update_syntax.jl", "bound_call_arguments.jl",
+    "sampler_authoring.jl", "update_syntax.jl", "states_together.jl", "bound_call_arguments.jl",
     "jax_static_sizes.jl", "jax_mixed_ranges.jl", "jax_prepared_metadata.jl",
 ]
 
