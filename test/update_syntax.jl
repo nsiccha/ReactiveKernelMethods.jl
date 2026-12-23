@@ -508,6 +508,17 @@ end
         end
     end
 end
+# This walk puts what it offers under one name, and an observer reads the
+# fields it needs.
+@kernel marked_walk(x, n; step, observe! = nothing) = begin
+    half = x / 2
+    mark = (; position = x, index = n, half)
+    advance!() = begin
+        x += step
+        n += 1
+        observe!(mark)
+    end
+end
 # A free update, bound as the update of a state that is compiled alone.
 @kernel add_position!(t; position) = begin
     t.total += position
@@ -518,6 +529,7 @@ end
     relayed = relay(x, n; step, observe! = see!)
     quiet = walk(x, n; step)
     choosy = choosy_walk(x, n; step, keep! = above!)
+    marked = marked_walk(x, n; step, observe! = note!)
     see!(position, index) = begin
         if position > limit
             total += position
@@ -543,6 +555,19 @@ end
     run_choosy!() = begin
         advance!(choosy)
         advance!(choosy)
+    end
+    note!(mark) = begin
+        total += mark.half
+        last = mark.index
+    end
+    run_marked!() = begin
+        advance!(marked)
+        advance!(marked)
+    end
+    # The holder reads the walk's record too.
+    read_marked!() = begin
+        advance!(marked)
+        total = marked.mark.half + marked.half
     end
 end
 @kernel unobserved(x, n; step) = begin
@@ -1014,6 +1039,11 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         "member_observer_answers" => (owned(S.watched, :run_choosy!, walked,
             (:x, :n, :seen, :choosy_kept_total)), (3.0, 1, 2, 4.5), 0),
         "member_observed_alone" => (owned(S.walk, :go!, (; x=0.0, n=0, step=1.5, count=3), (:x, :n)), (4.5, 3), 0),
+        "member_observer_reads_record" => (owned(S.watched, :run_marked!, walked, (:x, :n, :total, :last)),
+            (3.0, 2, 2.25, 2), 0),
+        "member_record_read" => (owned(S.watched, :read_marked!, walked, (:x, :total)), (1.5, 1.5), 0),
+        "member_record_alone" => (owned(S.marked_walk, :advance!, (; x=0.0, n=0, step=1.5), (:x, :n, :half)),
+            (1.5, 1, 0.75), 0),
         "member_observer_bound" => (compile_state_transition(S.choosy_walk, :advance!,
             (; x=0.0, n=0, step=1.5, kept_n=0.0, kept_total=0.5); outputs=(:x, :n, :kept_total),
             bindings=(; keep! = S.add_position!)), (1.5, 1, 2.0), 0),
@@ -1091,6 +1121,8 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         "@kernel defaulted(x; observe! = see!) = begin\n go!() = begin\n observe!(x)\n end\nend")
     @test_throws "`observe!` is an input of `named_twice` and one of its updates" expanded(
         "@kernel named_twice(x; observe!) = begin\n observe!() = begin\n x += 1\n end\nend")
+    @test_throws "the record `mark` in a state's equations names quantities" expanded(
+        "@kernel unnamed(x) = begin\n mark = (; twice = 2x)\n go!() = begin\n x += 1\n end\nend")
     @test_throws "`observe!=see!` reads as `observe != see!`; to give the update `observe!`, write `observe! = see!` with spaces" expanded(
         "@kernel unspaced(x, n; step) = begin\n path = walk(x, n; step, observe!=see!)\n run!() = begin\n advance!(path)\n end\nend")
     @test_throws "sums has no value for its input count; pass it, give it a default, or carry it as `sums_count`" owned(

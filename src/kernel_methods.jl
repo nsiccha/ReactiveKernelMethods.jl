@@ -888,8 +888,22 @@ _kr_targets(targets,env) = Expr(:tuple,(t isa Symbol ? _Name(t) : _kr_member(t,e
 # An assignment between names moves whole records where they stand for one.
 # Every value is copied, so `x0 = x` and `x0 = copy(x)` mean the same.
 function _kr_names_assignment(lhs, rhs, env, line, caller, derived)
+    # `leaf = (; position = z.position, error)` in a state's equations puts
+    # quantities under one name. Nothing is copied.
+    if derived && lhs isa Symbol && _is_record(rhs)
+        entries = Meta.isexpr(first(rhs.args),:parameters) ? first(rhs.args).args : rhs.args
+        length(rhs.args) == 1 || entries === rhs.args || throw(ArgumentError("write the record `$lhs` as `(; a, b = x)`"))
+        fields = map(entries) do e
+            k, v = e isa Symbol ? (e,e) : Meta.isexpr(e,:.,2) && e.args[2] isa QuoteNode ? (e.args[2].value,e) :
+                Meta.isexpr(e,(:kw,:(=)),2) && first(e.args) isa Symbol ? (e.args[1],e.args[2]) : (nothing,e)
+            k isa Symbol && _is_dotted_name(v) || throw(ArgumentError(
+                "the record `$lhs` in a state's equations names quantities, as in `(; position = z.position, error)`; " *
+                "give `$v` a name of its own first"))
+            Expr(:kw,k,_kr_member(v,env))
+        end
+        return _kr_call(:_kernel_names!,env,QuoteNode(lhs),Expr(:tuple,Expr(:parameters,fields...)))
+    end
     if Meta.isexpr(rhs,:kr_record)
-        derived && throw(ArgumentError("a state cannot declare a named tuple as an equation; declare its fields"))
         entries = (_kr_call(:Pair,isnothing(k) ? nothing : QuoteNode(k),_kr_member(v,env)) for (k,v) in rhs.args)
         return _kr_call(:_kernel_literal!,env,first(_kr_targets((lhs,),env).args),Expr(:tuple,entries...))
     end

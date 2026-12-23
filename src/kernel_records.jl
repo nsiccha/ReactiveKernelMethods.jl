@@ -403,6 +403,11 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
     end
     getfield(state, :equations)(scope)
     own = Symbol[getfield(record, n) for n in names if !haskey(actual, n)]
+    # A record that the instance's equations name is read through the instance too: `name.leaf.position`.
+    for (n, fields) in scope.records
+        fields isa NamedTuple && isdefined(record, n) && (record = merge(record, NamedTuple{(n,)}((fields,))))
+    end
+    foreach(m -> append!(own, m.own), values(scope.members))
     for (other, m) in s.members
         shared = other === name ? Symbol[] : intersect(own, m.own)
         isempty(shared) || throw(ArgumentError("$name and $other would both hold a value as `$(first(shared))`; " *
@@ -415,6 +420,16 @@ end
 function _phase_record(spec, names, bound)
     ports = filter(n -> n ∉ bound, unique([spec.have_names; spec.port_order]))
     NamedTuple{Tuple(ports)}(map(n -> names[_field_id(spec, spec.ports[n])], Tuple(ports)))
+end
+
+# `leaf = (; position = z.position, error)` in a state's equations: `leaf`
+# stands for those quantities, and `leaf.error` reads one of them. An update
+# that is handed `leaf` reads the fields it needs.
+Base.@nospecializeinfer function _kernel_names!(s, name::Symbol, @nospecialize(fields::NamedTuple))
+    _kernel_ref(s, name) isa Symbol && !haskey(s.arguments, name) ||
+        throw(ArgumentError("$name already names a record or an argument here; give the record another name"))
+    s.records[name] = fields
+    Sequence()
 end
 
 # In a state's equations, `b = a` names the same phase point again, while
