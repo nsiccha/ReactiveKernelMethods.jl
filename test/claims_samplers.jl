@@ -39,7 +39,13 @@ const DIMENSIONS = (2, 5)
 # for every evaluation. A window's number is the sum over its rounds. A window
 # with a fixed centring allocates nothing and has no entry. No round of that
 # window holds a draw. The rounds that do are a case of their own, "rounds with
-# draws", whose number is the sum over those rounds alone.
+# draws", whose number is the sum over those rounds alone. Nearly all of it is
+# made in the kernel of the chain's blocks (`_stream_block_update`), which
+# builds every result anew: about 170 arrays in a round that joins 6 draws.
+# The round of a restart counts too, with the bytes of that kernel emptying the
+# blocks. With adaptive centring the leaf score adds its bytes, and the rounds
+# are those of the chain's first epoch alone: the measurement ends where a
+# restart selects another control.
 const KNOWN_ALLOCATIONS = Dict{String,Int}(
     "metropolis, d=2, step with fresh draws" => 80,
     "metropolis, d=5, step with fresh draws" => 96,
@@ -55,6 +61,10 @@ const KNOWN_ALLOCATIONS = Dict{String,Int}(
     "riemannian hmc, d=5, step with fresh draws" => 17824,
     "warmuphmc window, adaptive centring, d=2, 7 rounds" => 274736,
     "warmuphmc window, adaptive centring, d=5, 7 rounds" => 306272,
+    "warmuphmc rounds with draws, d=2, 2 rounds" => 21856,
+    "warmuphmc rounds with draws, d=5, 4 rounds" => 36160,
+    "warmuphmc rounds with draws, adaptive centring, d=2, 2 rounds" => 41200,
+    "warmuphmc rounds with draws, adaptive centring, d=5, 3 rounds" => 38736,
 )
 
 # Cases `prepare_julia` cannot compile today, or whose prepared method throws.
