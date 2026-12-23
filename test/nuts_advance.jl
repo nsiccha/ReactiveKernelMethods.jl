@@ -197,9 +197,11 @@ end
     @test_throws ArgumentError nuts_advance_inputs(nuts_segment_method(; value_and_gradient=TARGET, rule, metric))
 end
 
-@testset "the native result has the type its outputs imply, $rule" for rule in (:dynamichmc, :blackjax)
-    a = example(0.01; metric=:diagonal)
-    n, s = native(rule, :diagonal, a), start(a, rule)
+# The three forms of a tree: BlackJAX's, and the two of a waiting run.
+@testset "the native result has the type its outputs imply, $rule, $metric" for (rule, metric) in
+        ((:dynamichmc, :diagonal), (:dynamichmc, :lowrank), (:blackjax, :diagonal))
+    a = example(0.01; metric)
+    n, s = native(rule, metric, a), start(a, rule)
     args = merge(n.prototypes, s.tree, NamedTuple{n.names}(s))
     out = transition!(n.ws, n.buffers[1], native_oracle!; inputs=map(name -> args[name], nuts_advance_inputs(n.method)))
     @test @inferred(nuts_advance_result(n.method, out)).tree isa typeof(s.tree)

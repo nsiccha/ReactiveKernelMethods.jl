@@ -40,7 +40,10 @@ this file. An entry that breaks something a dependant relies on says
   `nuts_advance_state(position, max_depth; rule, metric=:lowrank)` for a
   low-rank `nuts_advance_kernel` or `nuts_advance_method`. A tree made without
   it does not fit, and the kernel refuses it with a `MethodError`.
-  Code that reads the fields of a tree by name is not affected.
+  Code that reads the fields of a tree by name is not affected. A dense
+  method of `reactive_nuts_method` by these two rules has the same four
+  quantities more among its inputs and outputs, and so has its JAX module.
+  State made with the package's builders, and `bind_nuts`, need no change.
 
 ## 0.1.91
 
