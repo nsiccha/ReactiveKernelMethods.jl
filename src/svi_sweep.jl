@@ -394,15 +394,19 @@ end
     mapped = map(at -> at.y, at_point)
     term = station_term(target, globals, point, station, logits; sections, mapped)
     value = term.value
-    gradient = (; globals=term.slope.globals, point=term.slope.point, logits=term.slope.logits)
+    # What the fields add to the slopes of the station term. The routines add
+    # into a record of zeros that is made here, and the sum with the term's
+    # slopes is an equation at the end. So no array of the station term is
+    # stored into under a second name.
+    added = (; globals=zero(globals), point=zero(point), logits=zero(logits))
     for (sweep, at, y_gradient) in zip(sweeps, at_point, term.slope.mapped)
         if sweep.field.authored
             own = prior(sweep; y=at.y, owner=focus, share=true)
             value += own.density + log_jacobian(sweep; owner=focus)
-            gradient.globals[sweep.field.hyper] += own.hyper_gradient
+            added.globals[sweep.field.hyper] += own.hyper_gradient
             y_gradient = y_gradient .+ own.y_gradient
         end
-        pull_back!(sweep, gradient; y_gradient, raw=at.raw, location=at.location, focus, share=true)
+        pull_back!(sweep, added; y_gradient, raw=at.raw, location=at.location, focus, share=true)
     end
 
     # The joint point of the step with the mapped values of every field. It is
@@ -423,11 +427,13 @@ end
                 density += theirs.density
                 y_gradient = y_gradient .+ theirs.y_gradient
             end
-            pull_back!(sweep, gradient; y_gradient=weight .* y_gradient, raw=at.raw, location=at.location, focus,
+            pull_back!(sweep, added; y_gradient=weight .* y_gradient, raw=at.raw, location=at.location, focus,
                 share=false)
         end
         objective = sweep_objective(density, weight, false, visits.active[t])
         neighbour += objective.neighbour
     end
+    gradient = (; globals=term.slope.globals .+ added.globals, point=term.slope.point .+ added.point,
+        logits=term.slope.logits .+ added.logits)
     return (; value, gradient, neighbour)
 end
