@@ -18,35 +18,41 @@
 # point of a step holds the global draw and one draw of every station the batch
 # reads. The conventions are those of `svi_fields.jl`. `sweep_*`, `field_*`,
 # `centering_control` and `carried_shift` are BRM's kernels, called by name as
-# that file says, and `length_scale` and `pattern_correlation` are its kernels
-# with BRM's filled in. The model is called by name, and the names are bound
-# where a method is built: `station_logdensity_slope(joint, owner)` gives a
-# station's density with its slope in the joint point, and `model_values(joint)`
-# the values that a centering reads. No derivative is built through them.
-# `_station_centering` with its methods `centering_frame` and `recentered`
-# belongs to `svi_centering.jl`, and `_stations` with its method `station_term`
-# to `svi_station_terms.jl`.
+# that file says, and `length_scale` and `pattern_correlation` are its kernels,
+# which take BRM's as their last argument. The model is called by name, and the
+# names are bound where a method is built: `station_logdensity_slope(joint,
+# owner)` gives a station's density with its slope in the joint point, and
+# `model_values(joint)` the values that a centering reads. No derivative is
+# built through them.
+#
+# `_stations` of `svi_station_terms.jl` is the state of a bucket's stations in
+# the model, and a text calls its methods with the state first. This text
+# calls `joint_point`, `station_term` and `with_field_values` of it, and
+# `centering_frame` and `recentered` of its part `centering`
+# (`svi_centering.jl`), which is `nothing` for a bucket that centers no cell.
+# Where the joint point holds the globals and each station is its table
+# `model`.
 
 # The row of channel c of a pattern, from the correlation of its points and the
-# factor of the channel correlation: its weights on the parents and, last, its
-# scale. An unsolvable pattern is solved with variance 1 and reported. A
-# derivative goes through this kernel, so it is not a method of a state. It is
-# built where a method is built, with BRM's `field_system` and `sweep_row`
-# filled in, and bound as `conditional_row`.
-_conditional_row(kernels) = _with_names(:(conditional_row(correlation, factor, count, c) = begin
-        solution = field_system(correlation[2:end, 2:end], correlation[2:end, 1])
-        valid = solution.pivot == 1 && solution.variance > 0 && isfinite(solution.variance)
-        values = sweep_row(solution.weights, valid ? solution.variance : one(solution.variance), count, factor, c)
-        return values, valid
-    end), kernels[(:field_system, :sweep_row)]; have=(:correlation, :factor, :count, :c),
-    want=(; values=:values, valid=:valid))
+# factor of the channel correlation: `values` holds its weights on the parents
+# and, last, its scale, and `valid` says whether the pattern could be solved.
+# An unsolvable pattern is solved with variance 1. A derivative goes through
+# this kernel, so it is not a method of a state, and it takes BRM's
+# `field_system` and `sweep_row` as its last arguments. It names both results,
+# because `valid` is also read inside it.
+@kernel conditional_row(correlation, factor, count, c, field_system, sweep_row) = begin
+    solution = field_system(correlation[2:end, 2:end], correlation[2:end, 1])
+    valid = solution.pivot == 1 && solution.variance > 0 && isfinite(solution.variance)
+    values = sweep_row(solution.weights, valid ? solution.variance : one(solution.variance), count, factor, c)
+    return values, valid
+end
 
-# The slope of a row along a direction of the correlation and of the factor,
-# from the kernel that `_conditional_row` builds. It takes that kernel's
-# inputs and then the direction. Bound as `conditional_row_tangent` where a
-# method is built.
-_conditional_row_tangent(conditional_row) =
-    ad_value_and_pushforward_kernel(conditional_row.spec, AutoEnzyme(); active=(:correlation, :factor), want=:values)
+# The slope of a row along a direction of the correlation and of the factor:
+# the derivative of `conditional_row`. It takes that kernel's inputs, with the
+# two kernels of BRM as inputs that no derivative is taken for, and then the
+# direction. Bound as `conditional_row_tangent` where a method is built.
+_conditional_row_tangent() =
+    ad_value_and_pushforward_kernel(conditional_row, AutoEnzyme(); active=(:correlation, :factor), want=:values)
 
 # The slope of the factor of the channel correlation along a direction of its
 # segment. Bound as `field_lkj_tangent` where a method is built.
@@ -72,28 +78,31 @@ _field_factor_tangent(field_lkj) =
     # scales are BRM's own, which stay accurate where two points coincide.
     row_slope(; K, L, dL, spatial, temporal, count, c) = begin
         dK = K.spatial_slope .* spatial .+ K.temporal_slope .* temporal
-        _, slope = conditional_row_tangent(K.value, L, count, c, (; correlation=dK, factor=dL))
+        _, slope = conditional_row_tangent(K.value, L, count, c, field_system, sweep_row, (; correlation=dK, factor=dL))
         return slope
     end
 
     # The row of a coordinate with pattern p: its weights on the parents and,
     # last, the log of its scale, with their slopes in the field's
     # hyperparameters. `spatial` and `temporal` are the length scales, L is the
-    # factor and `dL[u]` its slope along hyperparameter u. A full row has
+    # factor and `dL[:, :, u]` its slope along hyperparameter u. A full row has
     # slopes in all of its entries, a scale-only row in its scale and any other
     # row none.
     row_with_slopes(; p, spatial, temporal, L, dL, full, scale_only) = begin
-        (; east, north, lag, active) = field.geometry
-        K = pattern_correlation(east[:, p], north[:, p], lag[:, p], active[:, p], spatial.value, temporal.value)
-        row = conditional_row(K.value, L, field.count[p], field.c[p])
+        east, north = field.geometry.east[:, p], field.geometry.north[:, p]
+        lag, active = field.geometry.lag[:, p], field.geometry.active[:, p]
+        spatial_length, temporal_length = spatial.value, temporal.value
+        K = pattern_correlation(east, north, lag, active, spatial_length, temporal_length, sweep_correlation)
+        correlation, count, c = K.value, field.count[p], field.c[p]
+        row = conditional_row(correlation, L, count, c, field_system, sweep_row)
         entries = eachindex(row.values)
         slope = zeros(length(entries), length(hyper))
         # A row without slopes takes no derivative.
         if full || scale_only
-            along = [row_slope(; K, L, dL=dL[u], spatial=spatial.slope * (u == field.spatial.place),
-                temporal=temporal.slope * (u == field.temporal.place), count=field.count[p], c=field.c[p])
-                for u in hyper]
-            slope = [full || e == last(entries) ? along[u][e] : zero(eltype(row.values)) for e in entries, u in hyper]
+            # The slope of the whole row along each hyperparameter, one column each.
+            along = stack([row_slope(; K, L, dL=dL[:, :, u], spatial=spatial.slope * (u == field.spatial.place),
+                temporal=temporal.slope * (u == field.temporal.place), count, c) for u in hyper])
+            slope = [full || e == last(entries) ? along[e, u] : zero(eltype(row.values)) for e in entries, u in hyper]
         end
         scale = sweep_logsd(row.values[end], slope[end, :])
         return (; values=[row.values[1:end-1]; scale.logsd], slopes=[slope[1:end-1, :]; transpose(scale.partials)],
@@ -102,7 +111,9 @@ _field_factor_tangent(field_lkj) =
 
     # The rows of the coordinates `plan.ids`, with their slopes in the field's
     # hyperparameters, with the row as the last axis. Coordinates with the same
-    # pattern and channel share a row, which is solved once, at `plan.row`.
+    # pattern and channel share a row, which is solved once, at `plan.row`. A
+    # field without hyperparameters has its rows in `field.values`, so a field
+    # whose rows are solved has at least one.
     solved_rows(; plan, globals) = begin
         rows, entries = eachindex(plan.ids), size(plan.parent, 1) + 1
         if !isnothing(field.values)
@@ -110,10 +121,11 @@ _field_factor_tangent(field_lkj) =
                 valid=true)
         end
         x = globals[field.hyper]
-        spatial = length_scale(field.spatial.known, field.spatial.floor, field.spatial.place, x)
-        temporal = length_scale(field.temporal.known, field.temporal.floor, field.temporal.place, x)
+        spatial = length_scale(field.spatial.known, field.spatial.floor, field.spatial.place, x, field_length)
+        temporal = length_scale(field.temporal.known, field.temporal.floor, field.temporal.place, x, field_length)
         L = isnothing(field.known) ? field_lkj(x[field.places], field.channels) : field.known
-        dL = [factor_slope(; x, u) for u in hyper]
+        # The slope of the factor along each hyperparameter, with the hyperparameter as the last axis.
+        dL = stack([factor_slope(; x, u) for u in hyper])
         values, slopes = zeros(entries, length(rows)), zeros(entries, length(hyper), length(rows))
         valid = spatial.value > 0 && isfinite(spatial.value) && temporal.value > 0 && isfinite(temporal.value)
         # One row after the other, in the order of the list. A row that pads
@@ -134,7 +146,7 @@ _field_factor_tangent(field_lkj) =
     # The raw value of a coordinate retained from an earlier window: its saved
     # value, shifted with the global coordinates it was fitted with.
     retained_raw(; saved, weights, at_columns, center) = begin
-        isempty(weights) && return saved
+        length(weights) == 0 && return saved
         return saved + only(carried_shift(transpose(weights), at_columns, center))
     end
 
@@ -166,7 +178,8 @@ _field_factor_tangent(field_lkj) =
 
     # The field values y of the section's coordinates, with the raw coordinates
     # of station `focus` read from its `point`. `location` is what a coordinate
-    # reads of its parents. The shared coordinates have focus 0 and no point.
+    # reads of its parents. The shared coordinates have focus 0 and an empty
+    # point.
     field_values(; focus, point) = begin
         rows, parents = eachindex(section.raw), axes(section.plan.parent, 1)
         parent, used = section.plan.parent, section.plan.parent_mask
@@ -178,21 +191,13 @@ _field_factor_tangent(field_lkj) =
         return (; y, raw, location)
     end
 
-    # The joint point `joint` with the field values y at the entries of the
-    # coordinates that stations own. There they replace the raw values. Shared
-    # coordinates are part of the global draw and keep it.
-    with_values(; joint, y) = begin
-        placed = copy(joint)
-        for k in eachindex(y)
-            section.plan.active[k] && section.owner[k] > 0 || continue
-            placed[section.position[k]] = y[k]
-        end
-        return placed
-    end
-
     # The slope in the field values of what has the slope `direction` in the
-    # joint point that `with_values` gives. That method writes a value to its
-    # entry and does nothing else with it, so the slope is `direction` at the
+    # joint point that `with_field_values` of `_stations` gives
+    # (`svi_station_terms.jl`). That method writes the value of row k of a
+    # section to the entry `section.position[k]` of the joint point, where the
+    # row is active and a station owns its coordinate, and does nothing else
+    # with it. There the values replace the raw ones. Shared coordinates are
+    # part of the global draw and keep it. So the slope is `direction` at the
     # entries written and 0 at every other coordinate.
     value_slope(; direction) = begin
         return [section.plan.active[k] && section.owner[k] > 0 ? direction[section.position[k]] : zero(eltype(direction))
@@ -295,54 +300,52 @@ _field_factor_tangent(field_lkj) =
                 gradient.logits[section.cell[k]] += back.control[k] * section.c[k] * (1 - section.c[k])
             end
         end
-        share || return nothing
-
-        for k in rows
-            active[k] && section.owner[k] == 0 && section.slot[k] > 0 || continue
-            gradient.globals[section.slot[k]] += back.raw[k]
-        end
-        if !isnothing(field.retained)
-            (; columns, weights) = field.retained
-            for k in rows, m in axes(columns, 1)
-                section.kept[k] > 0 || continue
-                gradient.globals[columns[m, section.kept[k]]] +=
-                    sweep_slope(weights[m, section.kept[k]], back.raw[k], active[k])
+        if share
+            for k in rows
+                active[k] && section.owner[k] == 0 && section.slot[k] > 0 || continue
+                gradient.globals[section.slot[k]] += back.raw[k]
             end
+            if !isnothing(field.retained)
+                (; columns, weights) = field.retained
+                for k in rows, m in axes(columns, 1)
+                    section.kept[k] > 0 || continue
+                    gradient.globals[columns[m, section.kept[k]]] +=
+                        sweep_slope(weights[m, section.kept[k]], back.raw[k], active[k])
+                end
+            end
+            gradient.globals[field.hyper] += hyper_pullback(; y_gradient, back)
         end
-        gradient.globals[field.hyper] += hyper_pullback(; y_gradient, back)
-        return nothing
+        return
     end
 end
 
 # Before any term of a step: one draw of every reader, the joint point and the
 # section of every field. The joint point holds the global draw at the global
 # entries and the draw of every reader, moved to the model's coordinates, at
-# the entries of its station. Field coordinates stay raw. `centering_plans`
-# holds, for each bucket, the plan of the cells that its stations center
-# (`src/svi_centering.jl`), or `nothing`. `valid` is false when a row cannot be
-# solved.
-@kernel prepare_field_sweeps!(sweeps, readers; buckets, stations, couplings, draws, centering_plans, plans, globals,
+# the entries of its station. Field coordinates stay raw. `targets` holds the
+# state of each bucket's stations in the model, `_stations`. The model is the
+# same for every bucket, so the first of them gives the joint point at the
+# global draw. `plans` holds the plan of each field's section. `valid` is
+# false when a row cannot be solved.
+@kernel prepare_field_sweeps!(sweeps, readers; buckets, models, stations, couplings, draws, targets, plans, globals,
         epsilon, eta) = begin
-    narrow = draw_readers!(readers; buckets, stations, couplings, draws, epsilon, eta)
-    joint = copy(first(buckets).base)
-    joint[first(buckets).global_entries] = globals
+    narrow = draw_readers!(readers; buckets, models, stations, couplings, draws, epsilon, eta)
+    joint = joint_point(targets[1], globals)
     values = model_values(joint)
-    for (bucket, station, draw, cells) in zip(buckets, stations, draws, centering_plans)
-        d = size(bucket.station_entries, 1)
-        # The centering is built here from its plan, which is a table. A bucket
-        # without a plan has none.
-        centering = isnothing(cells) ? nothing : _station_centering(cells)
-        frame = isnothing(cells) ? nothing : centering_frame(centering, globals, values)
+    for (model, station, draw, target) in zip(models, stations, draws, targets)
+        d = size(model.station_entries, 1)
+        # A bucket that centers no cell has no centering.
+        frame = isnothing(target.centering) ? nothing : centering_frame(target.centering, globals, values)
         for t in eachindex(draw.index)
             i = draw.index[t]
             i > 0 || continue
-            before = readers.offset[bucket.owners[i]]
-            packed = readers.values[before+1:before+d]
-            if !isnothing(cells)
-                packed, _ = recentered(centering, packed, centering_control.(station.logits[:, i]), frame; station=i,
-                    to_model=true)
+            before = readers.offset[model.owners[i]]
+            packed = readers.values[before .+ (1:d)]
+            if !isnothing(target.centering)
+                packed, _ = recentered(target.centering, packed, centering_control.(station.logits[:, i]), frame;
+                    station=i, to_model=true)
             end
-            joint[bucket.station_entries[:, i]] = packed
+            joint[model.station_entries[:, i]] = packed
         end
     end
     logits = reduce(vcat, map(station -> vec(station.logits), stations))
@@ -355,13 +358,13 @@ end
 
 # The conditionals of the shared coordinates of every field: their value, with
 # their gradient added to `gradient.globals`. A field whose conditionals the
-# model does not author has none. There is no station, so nothing is added to
-# a point or to control logits.
+# model does not author has none. There is no station: the point is empty, and
+# nothing is added to `gradient.point` or to `gradient.logits`.
 @kernel shared_sweep_term!(gradient, sweeps) = begin
     value = zero(eltype(gradient.globals))
     for sweep in sweeps
         sweep.field.authored || continue
-        at = field_values(sweep; focus=0, point=nothing)
+        at = field_values(sweep; focus=0, point=zeros(0))
         own = prior(sweep; y=at.y, owner=0, share=true)
         value += own.density
         gradient.globals[sweep.field.hyper] += own.hyper_gradient
@@ -377,19 +380,22 @@ end
 # them, to `neighbour`, and their gradient to the station's point and control
 # logits. An inactive visit pads the list.
 #
-# `target` is the state of the bucket's stations, `_stations`. Its method
-# `station_term` is the term of a station at the mapped values: its value, and
-# its slope in the point, the globals, the logits and the mapped values. A
-# neighbour's density is the model's at the joint point of the step with the
-# mapped values, and the model supplies its slope in that point.
-@kernel station_sweep_term!(sweeps; bucket, target, joint, visits, globals, point, station, logits) = begin
-    focus = bucket.owners[station]
+# `target` is the state of the bucket's stations, `_stations`, and `model` its
+# table of the joint point. Its method `station_term` is the term of a station
+# at the mapped values: its `value`, and its `slope` in the point, the globals,
+# the logits and the mapped values. Its method `with_field_values` gives the
+# joint point with the mapped values of every field. A neighbour's density is
+# the model's at the joint point of the step with the mapped values, and the
+# model supplies its slope in that point.
+@kernel station_sweep_term!(sweeps; model, target, joint, visits, globals, point, station, logits) = begin
+    focus = model.owners[station]
     sections = map(sweep -> sweep.section, sweeps)
     at_point = map(sweep -> field_values(sweep; focus, point), sweeps)
     mapped = map(at -> at.y, at_point)
-    value, slope = station_term(target, globals, point, station, logits; sections, mapped)
-    gradient = (; globals=slope.globals, point=slope.point, logits=slope.logits)
-    for (sweep, at, y_gradient) in zip(sweeps, at_point, slope.mapped)
+    term = station_term(target, globals, point, station, logits; sections, mapped)
+    value = term.value
+    gradient = (; globals=term.slope.globals, point=term.slope.point, logits=term.slope.logits)
+    for (sweep, at, y_gradient) in zip(sweeps, at_point, term.slope.mapped)
         if sweep.field.authored
             own = prior(sweep; y=at.y, owner=focus, share=true)
             value += own.density + log_jacobian(sweep; owner=focus)
@@ -401,10 +407,7 @@ end
 
     # The joint point of the step with the mapped values of every field. It is
     # the same for every visit.
-    placed = joint
-    for (sweep, at) in zip(sweeps, at_point)
-        placed = with_values(sweep; joint=placed, y=at.y)
-    end
+    placed = with_field_values(target, joint, sections, mapped)
     neighbour = zero(value)
     for t in eachindex(visits.owner)
         owner, weight = visits.owner[t], visits.weight[t]

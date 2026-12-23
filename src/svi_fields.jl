@@ -25,13 +25,21 @@
 # state does not, so what calls one of BRM's kernels is a method of a state.
 # Two kinds of kernel cannot be that: a kernel that this file and
 # `svi_sweep.jl` both call, and a kernel that a derivative goes through. Such a
-# kernel is built where a method is built, with BRM's kernels filled in
-# (`_with_names`), and bound under its own name. A generated module takes no
-# kernel when it runs, so what is generated is a method with its kernels bound.
+# kernel takes the kernels of BRM that it calls as its last arguments, and the
+# method that calls it passes the bound names:
+# `length_scale(known, floor, place, globals, field_length)`. A function is
+# fixed when the method is built and is no input of the program. A kernel that
+# is given a function takes its other arguments by name.
 #
 # BRM returns several numbers as one tuple, and a tuple cannot be read by
 # name. A kernel that returns several is therefore bound with the names of
 # `_SVI_FIELD_RESULTS`, as `_named_field_kernels` prepares it.
+#
+# `model` is the table of the model's joint point of `svi_station_terms.jl`.
+# These texts read `model.owners` of it, what the model calls each station of
+# a bucket, and `svi_sweep.jl` also where the joint point holds a station
+# (`station_entries`). `bucket` holds the coupled rows and global columns of
+# each station (`rows`, `columns`) and the constant `structured`.
 
 # BRM's kernel `name` as the texts bind it. `kernel` is its entry of
 # `_svi_field_kernels`. Where BRM returns several numbers as one tuple, the
@@ -54,34 +62,27 @@ end
 _named_field_kernels(kernels) =
     NamedTuple{keys(kernels)}(map(name -> _named_results(name, kernels[name]), keys(kernels)))
 
-# A kernel outside a state that calls BRM's kernels by name: `definition` with
-# `kernels` filled in, which are entries of `_named_field_kernels`. `have` are
-# its inputs and `want` the names its results are read by.
-_with_names(definition, kernels; have, want) =
-    PureKernel(ReactiveKernels.KernelSpec(definition; mod=@__MODULE__, bindings=map(kernel -> kernel.prepared, kernels));
-        have, want)
-
-# A length scale at the global draw: its value and its slope in its coordinate.
-# A place of 0 means that the length scale is known. Both files call it. Bound
-# as `length_scale`.
-_length_scale(kernels) = _with_names(:(length_scale(known, floor, place, globals) = begin
-        sampled = place > 0
-        coordinate = sampled ? globals[place] : zero(eltype(globals))
-        (; value, slope) = field_length(known, floor, coordinate, sampled)
-    end), kernels[(:field_length,)]; have=(:known, :floor, :place, :globals), want=(; value=:value, slope=:slope))
+# A length scale at the global draw: its `value` and its `slope` in its
+# coordinate. A place of 0 means that the length scale is known. Both files
+# call it, with BRM's `field_length` as the last argument.
+@kernel length_scale(known, floor, place, globals, field_length) = begin
+    sampled = place > 0
+    coordinate = sampled ? globals[place] : zero(eltype(globals))
+    (; value, slope) = field_length(known, floor, coordinate, sampled)
+end
 
 # The correlation of the points of one pattern, the state first and then its
-# parents, with its slopes in the two length scales. `east`, `north`, `lag` and
-# `active` are those of the pattern's points. Both files call it. Bound as
-# `pattern_correlation`.
-_pattern_correlation(kernels) = _with_names(:(pattern_correlation(east, north, lag, active, spatial, temporal) = begin
-        points = eachindex(active)
-        pairs = [sweep_correlation(east, north, lag, active, i, j, spatial, temporal) for i in points, j in points]
-        value = [pair.value for pair in pairs]
-        spatial_slope = [pair.spatial_slope for pair in pairs]
-        temporal_slope = [pair.temporal_slope for pair in pairs]
-    end), kernels[(:sweep_correlation,)]; have=(:east, :north, :lag, :active, :spatial, :temporal),
-    want=(; value=:value, spatial_slope=:spatial_slope, temporal_slope=:temporal_slope))
+# parents: its `value`, and its slopes in the two length scales
+# (`spatial_slope`, `temporal_slope`). `east`, `north`, `lag` and `active` are
+# those of the pattern's points. Both files call it, with BRM's
+# `sweep_correlation` as the last argument.
+@kernel pattern_correlation(east, north, lag, active, spatial, temporal, sweep_correlation) = begin
+    points = eachindex(active)
+    pairs = [sweep_correlation(east, north, lag, active, i, j, spatial, temporal) for i in points, j in points]
+    value = [pair.value for pair in pairs]
+    spatial_slope = [pair.spatial_slope for pair in pairs]
+    temporal_slope = [pair.temporal_slope for pair in pairs]
+end
 
 # The factor of the channel correlation with its Jacobian in the sampled
 # segment: one row per entry of the factor, column by column, and one column
@@ -101,8 +102,9 @@ _field_factor_jacobian(field_lkj) =
     # those of the pattern's correlation in the length scales. An unsolvable
     # pattern gets variance 1 and is reported.
     pattern_conditional(; p, spatial, temporal) = begin
-        (; east, north, lag, active) = field.geometry
-        K = pattern_correlation(east[:, p], north[:, p], lag[:, p], active[:, p], spatial, temporal)
+        east, north = field.geometry.east[:, p], field.geometry.north[:, p]
+        lag, active = field.geometry.lag[:, p], field.geometry.active[:, p]
+        K = pattern_correlation(east, north, lag, active, spatial, temporal, sweep_correlation)
         solution = field_system(K.value[2:end, 2:end], K.value[2:end, 1])
         solved = solution.pivot == 1 && solution.variance > 0 && isfinite(solution.variance)
         return (; weights=solution.weights, variance=solved ? solution.variance : one(solution.variance),
@@ -116,8 +118,8 @@ _field_factor_jacobian(field_lkj) =
     # pads the list. Its entry has weights 0, variance 1, the identity as its
     # system and slopes 0.
     law_at(; globals, patterns) = begin
-        spatial = length_scale(field.spatial.known, field.spatial.floor, field.spatial.place, globals)
-        temporal = length_scale(field.temporal.known, field.temporal.floor, field.temporal.place, globals)
+        spatial = length_scale(field.spatial.known, field.spatial.floor, field.spatial.place, globals, field_length)
+        temporal = length_scale(field.temporal.known, field.temporal.floor, field.temporal.place, globals, field_length)
         factor, jacobian = field.known, nothing
         if isnothing(field.known)
             factor, jacobian = field_lkj_jacobian(globals[field.places], field.channels)
@@ -162,7 +164,7 @@ _field_factor_jacobian(field_lkj) =
     # function whose gradient in z is s.
     unwhitened(; L, s) = begin
         g = zero(s)
-        for c in reverse(axes(L, 1))
+        for c in size(L, 1):-1:1
             row = s[c, :]
             for k in c+1:size(L, 1)
                 row = [field_residual(row[j], L[k, c], g[k, j], true) for j in eachindex(row)]
@@ -320,15 +322,15 @@ end
 
 # One draw of every station whose states a batch's conditionals read. The draw
 # of the station that the model calls `owner`, of d coordinates, is
-# `values[offset[owner]+1:offset[owner]+d]`. A bucket holds stations with
-# points of one layout. `bucket.owners` says what the model calls each.
+# `values[offset[owner] .+ (1:d)]`. A bucket holds stations with points of one
+# layout. `model.owners` says what the model calls each.
 @kernel _field_readers(offset, values) = begin
     # The stations `index` of one bucket, drawn with `noise[:, t]` and written
     # after `start`. An index of 0 pads the list. A bucket's stations share
-    # the shape of their factor: a root, or a log scale with a loading. Returns
-    # the largest owner among the drawn stations whose factor is too narrow to
-    # step, or 0.
-    draw!(; bucket, stations, coupling, index, noise, epsilon, eta, start) = begin
+    # the shape of their factor: a root, or with `bucket.structured` a log
+    # scale with a loading. Returns the largest owner among the drawn stations
+    # whose factor is too narrow to step, or 0.
+    draw!(; bucket, model, stations, coupling, index, noise, epsilon, eta, start) = begin
         d = size(stations.mean, 1)
         narrow = 0
         for t in eachindex(index)
@@ -340,18 +342,18 @@ end
                 zeta = coupling_noise(epsilon, bucket.columns[:, i], eta)
                 mean[rows] = coupled_mean(mean[rows], coupling.loading[:, :, i], zeta)
             end
-            if isnothing(stations.root)
+            if bucket.structured
                 log_scale, loading = stations.log_scale[:, i], stations.loading[:, :, i]
                 shift = structured_offset(log_scale, loading, noise[1:d, t], noise[d+1:end, t])
                 if narrow_geometry(log_scale, loading)
-                    narrow = max(narrow, bucket.owners[i])
+                    narrow = max(narrow, model.owners[i])
                 end
             else
                 shift = unit_offset(stations.root[:, :, i], noise[:, t])
             end
             before = start + (t - 1) * d
-            offset[bucket.owners[i]] = before
-            values[before+1:before+d] = field_reader(mean, shift)
+            offset[model.owners[i]] = before
+            values[before .+ (1:d)] = field_reader(mean, shift)
         end
         return narrow
     end
@@ -359,10 +361,11 @@ end
 
 # One draw of every reader of a step, bucket after bucket. Returns the largest
 # owner among the drawn stations whose factor is too narrow to step, or 0.
-@kernel draw_readers!(readers; buckets, stations, couplings, draws, epsilon, eta) = begin
+@kernel draw_readers!(readers; buckets, models, stations, couplings, draws, epsilon, eta) = begin
     narrow, start = 0, 0
-    for (bucket, station, coupling, draw) in zip(buckets, stations, couplings, draws)
-        drawn = draw!(readers; bucket, stations=station, coupling, index=draw.index, noise=draw.noise, epsilon, eta, start)
+    for (bucket, model, station, coupling, draw) in zip(buckets, models, stations, couplings, draws)
+        drawn = draw!(readers; bucket, model, stations=station, coupling, index=draw.index, noise=draw.noise, epsilon,
+            eta, start)
         narrow = max(narrow, drawn)
         start += length(draw.index) * size(station.mean, 1)
     end
@@ -371,8 +374,9 @@ end
 
 # Before any term of a step: one draw of every reader, and the law of every
 # field at the global draw. `valid` is false when a law cannot be evaluated.
-@kernel prepare_packed_fields!(readers, fields; buckets, stations, couplings, draws, patterns, globals, epsilon, eta) = begin
-    narrow = draw_readers!(readers; buckets, stations, couplings, draws, epsilon, eta)
+@kernel prepare_packed_fields!(readers, fields; buckets, models, stations, couplings, draws, patterns, globals, epsilon,
+        eta) = begin
+    narrow = draw_readers!(readers; buckets, models, stations, couplings, draws, epsilon, eta)
     laws = map((field, list) -> law_at(field; globals, patterns=list), fields, patterns)
     return (; laws, valid=all(law.valid for law in laws), narrow)
 end
