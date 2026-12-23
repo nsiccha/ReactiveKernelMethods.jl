@@ -19,14 +19,11 @@ from rkm_checks import unchecked
 from rkm_jax import compiler_options
 from rkm_storage import canonical, digest
 from rkm_state import value
-from rkm_trace import PrefixIndex
+from rkm_trace import TraceIndex
 
-# Summary row of a chain that has not started: running, keeping no draws.
-_WAITING = (2.0, 1.0, 0.0, np.nan, np.nan, 0.0)
-_TRACE = dict(draws="draws", log_density="log_densities", prefix="trace_prefix",
-              divergent="trace_divergent", count="trace_count", epoch="trace_epoch",
-              start="trace_start", transition_start="trace_transition_start",
-              phase_after_round="phase", verdict_before_judging="verdict")
+# Summary row of a chain that has not started: running, keeping no draws, without
+# a score or a window end (the columns of `_chain_summary_value` in src/streaming.jl).
+_WAITING = (2.0, 1.0, 0.0, np.nan, np.nan, 0.0, np.nan, np.nan, np.nan)
 _REPORT = ("phase", "draw_index", "restarts", "window_index", "warmup_divergences",
            "sampling_divergences", "transitions", "evaluations", "step_size", "initial_step",
            "warmup_depths", "sampling_depths", "gate_restarts")
@@ -103,12 +100,8 @@ class LaneExecutables:
                 return bundle.bind(gather(stacked, f)).run(s)
             return lanes(one)(fit, states)
 
-        def judge(states, endpoints, counts):
-            def one(s, e, c):
-                s = module.WRITERS[index("mass_prefix")](s, e)
-                s = module.WRITERS[index("mass_prefix_count")](s, c)
-                return s, module.summary(s)
-            return lanes(one)(states, endpoints, counts)
+        def judge(states):
+            return lanes(module.summary)(states)
 
         def admit(summaries, verdicts, settle, thresholds):
             return lanes(lambda s, v: module.admit(s, v, settle, thresholds))(summaries, verdicts)
@@ -146,7 +139,7 @@ class LaneExecutables:
         if command_buffers and jax.default_backend() == "gpu":
             options.update(COMMAND_BUFFERS)
         self.run = compiled(run, donate_argnums=2, compiler_options=options)
-        self.judge = compiled(judge, donate_argnums=0, compiler_options=deterministic)
+        self.judge = compiled(judge, compiler_options=deterministic)
         self.admit = compiled(admit, static_argnums=2, compiler_options=deterministic)
         self.read = compiled(read, static_argnums=1)
         self.verdicts = compiled(lanes(module.WRITERS[index("verdict")]), donate_argnums=0)
@@ -227,8 +220,7 @@ def _round_blocks(ids, indices, lane_fit, lane_chain, lanes_with, fields, big, v
     counts = fields["trace_count"]
     for f, rows in by_fit.items():
         block = dict(draws=np.zeros((C, d, width), dtype),
-                     log_density=np.zeros((C, width), dtype),
-                     prefix=np.zeros((C, width), dtype), divergent=np.zeros((C, width), bool),
+                     log_density=np.zeros((C, width), dtype), divergent=np.zeros((C, width), bool),
                      count=np.zeros(C, np.int64), epoch=np.zeros(C, np.int64), start=np.zeros(C, np.int64),
                      transition_start=np.zeros(C, np.int64), phase_after_round=np.zeros(C, np.int64),
                      verdict_before_judging=np.asarray(verdicts[f]).copy())
@@ -237,7 +229,6 @@ def _round_blocks(ids, indices, lane_fit, lane_chain, lanes_with, fields, big, v
             n = int(counts[l])
             block["draws"][c, :, :n] = big["draws"][k][:, :n]
             block["log_density"][c, :n] = big["log_densities"][k][:n]
-            block["prefix"][c, :n] = big["trace_prefix"][k][:n]
             block["divergent"][c, :n] = big["trace_divergent"][k][:n]
             for name in ("count", "epoch", "start", "transition_start"):
                 block[name][c] = fields["trace_" + name][l] if name != "count" else n
@@ -286,7 +277,7 @@ def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, s
     summaries = np.tile(np.asarray(_WAITING, bundle.dtype), (F, C, 1))
     verdicts = np.tile(np.asarray([0.0, np.nan, np.nan, np.nan], bundle.dtype), (F, C, 1))
     settled = np.zeros(F, bool)
-    indices = [PrefixIndex(C) for _ in ids]
+    indices = [TraceIndex(C) for _ in ids]
     traces = {i: [] for i in ids}
     reports = {i: [dict(chain=c + 1, started=False) for c in range(C)] for i in ids}
     timing["initialize"] += time.perf_counter() - started_at
@@ -371,8 +362,9 @@ def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, s
     timing["compile"] += time.perf_counter() - t0
     if saved is None:
         commit(states, force=True)
-    small = ("trace_count", "trace_epoch", "trace_start", "trace_transition_start", "phase",
-             "draw_index", "restarts", "verdict")
+    small = ("trace_count", "trace_epoch", "trace_start", "trace_transition_start", "phase", "verdict")
+    # The status of a chain the quorum left out while it ran (`_admit` in src/quorum.jl).
+    stopped = bundle.module.STATUSES.index("stuck_stepsize")
     if executables.sync_flag is not None:
         small += (executables.sync_flag,)
     while not np.all(settled):
@@ -401,7 +393,7 @@ def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, s
         if width:
             # Only the trace fields of the lanes with draws, cut to the round's width.
             lanes_with = np.flatnonzero(counts)
-            data = executables.read(states, ("draws", "log_densities", "trace_prefix", "trace_divergent"))
+            data = executables.read(states, ("draws", "log_densities", "trace_divergent"))
             # Small dense rounds have many distinct (lanes, width) pairs.
             # Slice them on the host to avoid compiling a gather for each pair.
             if executables.sync_flag is not None and sum(x.nbytes for x in data.values()) <= 2**20:
@@ -416,25 +408,18 @@ def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, s
             for fit_id, reference in store.write_round(blocks).items():
                 traces[fit_id].append(reference)
             timing["checkpoint"] += time.perf_counter() - t0
-        # Batch-means endpoints of each lane's current epoch, then every fit's quorum.
-        endpoints = np.zeros((L, 21), bundle.dtype)
-        for l in np.flatnonzero(busy):
-            f, c = lane_fit[l], lane_chain[l]
-            epochs = np.zeros(C, np.int64)
-            draws = np.zeros(C, np.int64)
-            epochs[c], draws[c] = fields["restarts"][l], fields["draw_index"][l]
-            endpoints[l] = indices[f].endpoints(epochs, draws, bundle.dtype)[c]
+        # Every busy lane's summary row, from the blocks its chain carries, then every fit's quorum.
         t0 = time.perf_counter()
-        states, rows = executables.judge(states, jnp.asarray(endpoints), jnp.asarray(fields["draw_index"]))
-        rows = np.asarray(jax.device_get(rows))
+        rows = np.asarray(jax.device_get(executables.judge(states)))
         for l in np.flatnonzero(busy):
             summaries[lane_fit[l], lane_chain[l]] = rows[l]
         verdicts = settle_quorums(executables, bundle, summaries, verdicts, settled)
         lane_verdicts = verdicts[lane_fit, lane_chain]
         states = executables.verdicts(states, jnp.asarray(lane_verdicts))
         timing["device"] += time.perf_counter() - t0
-        # Release lanes whose chain ended or whose fit settled, with each chain's report.
-        release = busy & ((fields["phase"] >= 4) | settled[lane_fit])
+        # Release lanes whose chain ended or was left out while it ran, or whose
+        # fit settled, with each chain's report.
+        release = busy & ((fields["phase"] >= 4) | (lane_verdicts[:, 0] == stopped) | settled[lane_fit])
         if np.any(release):
             names = _REPORT + tuple(n for n in _CENTRING_REPORT + _RISING_REPORT
                                     if n in bundle.module.QUANTITIES)

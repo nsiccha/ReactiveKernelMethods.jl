@@ -557,19 +557,51 @@ A warm-up is a `QuorumMethod`: one chain's round, run in lockstep over a batch
 of chains. `run!(states, method; min_completed)` runs rounds until
 `min_completed` chains are admitted or none is active, then settles the rest.
 Admission is WarmupHMC's
-completion quorum (`completion_warmup_mcmc`), with its defaults: at most 10 %
-of the retained draws divergent; a step size at least a tenth of the median of
-the siblings that keep draws; and an estimated log mass (mean model-frame log
-density plus the sum of log coordinate standard deviations, corrected for slow
-mixing as WarmupHMC's is since 0.3.32) not more than
-25 nats and 4 combined standard errors below the best sibling's. Statuses are
+completion quorum (`completion_warmup_mcmc`, WarmupHMC 0.3.53), with its
+defaults, which `CHAIN_VERDICT_DEFAULTS` names:
+
+- At most 10 % of a chain's retained draws are divergent.
+- Its step size is at least a tenth of the median of the siblings that keep
+  draws.
+- Its score is not both more than 25 nats and more than 4 combined standard
+  errors below the reference. The score is the estimated log mass: the mean
+  model-frame log density plus the sum of log coordinate standard deviations,
+  corrected for slow mixing. The reference is the highest score that has an
+  error.
+- A chain whose score has no error is read at its ceiling, the highest score
+  any weighting of its draws can reach, against the reference 4 of the
+  reference's errors low. It is left out when even that gap exceeds 25 nats.
+- A chain that still warms up is left out, and evaluates nothing more, when
+  its step size at each of its last two window ends is 100 times below that
+  median. Such a chain's step size has collapsed, and its remaining windows
+  would cost far more than its siblings'.
+
+Scores are judged again at every pass until the fit settles. A chain left out
+for its score comes back when a later reference has a larger error, and an
+admitted chain is left out when a far better sibling finishes. Statuses are
 `CENTERING_STATUSES`: `admitted`, `stuck_divergence`, `stuck_stepsize`,
 `stuck_low_mass`, `unconverged` (budget spent), `unfinished` (still running at
-quorum), plus the transient `running` and `awaiting_reference`. Two details
-differ from WarmupHMC: the batch is judged after each lockstep round, each
-waiting chain against the statuses at the start of that pass; and the log
-mass's standard error comes from batch means (at most 20 batches) instead of
-the log density's ESS. The admission kernel is linear in the number of chains.
+quorum), plus the transient `running` and `awaiting_reference`.
+
+Three details differ from WarmupHMC:
+
+- The batch is judged after each lockstep round, and all chains that wait for
+  a step-size verdict against the same siblings. WarmupHMC judges its chains
+  one after the other.
+- A chain that still runs can be the reference of a score once it has an
+  error (`running_reference`, on by default). WarmupHMC compares finished
+  chains only; `running_reference=false` does the same.
+- A score's error is WarmupHMC's block jackknife on 16 equal blocks of the
+  chain's `n_draws` draws and on the 8 pairs of neighbouring blocks: the larger
+  of the two, each only where a block is at least two correlation times of the
+  log density wide. WarmupHMC sizes its blocks from an effective sample size.
+  A chain has an error once 8 of its blocks hold draws.
+
+A chain sums its draws up in those blocks once per round (`CHAIN_SCORE_DEFAULTS`
+names the constants), so judging a chain again reads no draws. For an odd
+`n_draws` the middle draw counts in the second half of the correction for slow
+mixing; WarmupHMC leaves it out of both halves. The admission kernel is linear
+in the number of chains.
 An emitted JAX module has the same loop as `run_quorum(states, min_completed,
 thresholds)`, one `jax.lax.while_loop` over `jax.vmap` rounds;
 `quorum_thresholds` in `python/rkm_state.py` builds the thresholds. Under
@@ -898,22 +930,21 @@ Julia callers can construct a `fixed_dense_prototype`, pass it with
 
 Device buffers hold one segment plus sampler/adaptation state. Every sampling
 draw is written without thinning, including partial excluded chains and epochs
-later invalidated by a centring restart. Host prefix indexes and disk storage
-grow with the trace. Blocks record chain rows, model-frame draws and densities,
+later invalidated by a centring restart. Disk storage grows with the trace;
+the host keeps only how many draws each chain's epochs hold. Blocks record chain rows, model-frame draws and densities,
 divergence flags, epoch, draw offsets, transition offsets, the phase after the
 round and the verdict before that round's admission pass. The group manifest
 maps rows to fit IDs and coordinates and records final outcomes for every chain.
 Transition offsets are zero-based: a block's first draw is at
 `transition_start`; successive draws increment it by one.
 
-Streaming preserves the log-mass definition and its variable batch-mean
-boundaries. Online coordinate moments and subtraction of sequential density
-prefixes change floating-point rounding relative to full-buffer reductions.
-Values exactly at an admission boundary can therefore differ from the old
-full-buffer mode; exact restart is checked within the streaming executable.
-The streamed method needs stored prefix endpoints between its round and
-judgement operations. Use `run_fits` for it, rather than a monolithic
-`run_quorum` call. The default full-buffer method still supports that call.
+A chain's score comes from blocks the chain carries: 16 equal blocks of its
+`n_draws` draws, summed up once per round from that round's buffer. Judging
+needs nothing from the host. Sums in blocks round differently from one pass
+over all draws, so a value exactly at an admission boundary can differ. The
+next round reuses a streamed method's buffer. Use `run_fits`, which stores
+every round, rather than a monolithic `run_quorum` call, which returns only
+the last round's draws. The default full-buffer method still supports that call.
 
 SHA256-derived keys belong to stable fit IDs, chain indices and purpose domains,
 independently of order or batching. Centring has one continuous method stream

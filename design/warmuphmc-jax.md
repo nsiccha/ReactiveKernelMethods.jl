@@ -64,8 +64,21 @@ step-size state, so its windows end at its own transitions.
   new epoch with `stepsize_adaptation_limit` draw-free transitions, so with
   `segment_length ≤ stepsize_adaptation_limit` no round's buffer mixes epochs.
   The state constructor enforces it.
+- **The score's blocks.** A chain sums its retained draws up in 16 equal
+  blocks of its `n_draws` (`_stream_block_update`): every coordinate's mean
+  and sum of squared deviations per block, its range, and the same for the
+  log density. It does so once per round, at the round's end, from the
+  round's buffer, because a sum updated where a draw is recorded would be
+  selected whole at every evaluation. A restart during the round empties the
+  blocks. Score, error and ceiling are read from the blocks (`_block_score`),
+  so a chain can be judged again at every pass without its draws.
 - **Finished lanes** keep computing until the loop stops; their state is
-  frozen by the phase test.
+  frozen by the phase test. So is a lane whose chain the quorum left out
+  while it ran (`stopped`); `run_fits` gives that lane to the next chain.
+- **Window ends.** A chain carries its step size at its last two window
+  ends, after any restart (`window_step`, `previous_window_step`). The
+  quorum's early stop compares the larger of the two with the siblings'
+  median.
 - **Large arrays are written outside every branch.** Under `vmap` a branch's
   outputs are selected whole, so a halo row or a retained draw's column is
   recorded as pending inside its branch and stored once per evaluation at the
@@ -177,8 +190,11 @@ B. Centring with WarmupHMC's online leaf scoring (`record_nonlinear!`,
      stops at the round of the first transport: over a whole run on a
      nonlinear target the compilers' rounding differences become different
      trajectories.
-C. WarmupHMC's completion-quorum details beyond the current lockstep pass
-   (the warm-up step-size collapse check of WarmupHMC 0.3.12).
+C. WarmupHMC's completion quorum as of 0.3.53, in the lockstep pass
+   (`_admit`, `src/quorum.jl`): the block jackknife's error on 16 and 8 blocks,
+   the ceiling for a chain without an error, scores judged again at every
+   pass, and the early stop of a chain whose step size collapsed while it
+   warms up. The README's section "Quorum" lists what differs from WarmupHMC.
 D. Four rules that WarmupHMC gained after 0.3.14, built in 0.1.92 from
    WarmupHMC 0.3.54. The files named first are WarmupHMC's, and the line
    numbers are those of 0.3.54.

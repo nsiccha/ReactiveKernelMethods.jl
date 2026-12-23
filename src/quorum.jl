@@ -52,12 +52,15 @@ end
 """
     run!(states, method::QuorumMethod; min_completed=length(states),
         stuck_stepsize_ratio=10, max_admitted_divergent_fraction=0.1,
-        max_admitted_log_mass_gap=25)
+        max_admitted_log_mass_gap=25, log_mass_gap_standard_errors=4,
+        warmup_stepsize_margin=10, running_reference=true)
 
 Run rounds of every active chain in lockstep, then judge the batch, until
 `min_completed` chains are admitted or none is active. The thresholds are
-WarmupHMC's completion-quorum defaults (`completion_warmup_mcmc`); `Inf`, `1`
-and `Inf` switch the three checks off. Returns `states`.
+WarmupHMC's completion-quorum defaults (`completion_warmup_mcmc`), named in
+[`CHAIN_VERDICT_DEFAULTS`](@ref); `Inf`, `1` and `Inf` switch the first three
+checks off, and `warmup_stepsize_margin=Inf` the early stop of a chain whose
+step size collapsed. Returns `states`.
 """
 function run!(states::AbstractVector{MethodState}, q::QuorumMethod; kwargs...)
     carry = quorum_state(states, q; kwargs...)
@@ -117,8 +120,13 @@ Each chain needs a distinct `MethodState`. Separate chains may use identical
 inputs and keys.
 """
 function quorum_state(states::AbstractVector{MethodState}, q::QuorumMethod;
-        min_completed::Integer=length(states), stuck_stepsize_ratio::Real=10,
-        max_admitted_divergent_fraction::Real=0.1, max_admitted_log_mass_gap::Real=25)
+        min_completed::Integer=length(states),
+        stuck_stepsize_ratio::Real=CHAIN_VERDICT_DEFAULTS.stuck_stepsize_ratio,
+        max_admitted_divergent_fraction::Real=CHAIN_VERDICT_DEFAULTS.max_admitted_divergent_fraction,
+        max_admitted_log_mass_gap::Real=CHAIN_VERDICT_DEFAULTS.max_admitted_log_mass_gap,
+        log_mass_gap_standard_errors::Real=CHAIN_VERDICT_DEFAULTS.log_mass_gap_standard_errors,
+        warmup_stepsize_margin::Real=CHAIN_VERDICT_DEFAULTS.warmup_stepsize_margin,
+        running_reference::Bool=CHAIN_VERDICT_DEFAULTS.running_reference)
     isempty(states) && throw(ArgumentError("a quorum needs at least one chain"))
     1 <= min_completed <= length(states) || throw(ArgumentError("min_completed must lie in 1:$(length(states))"))
     seen = IdDict{MethodState,Int}()
@@ -127,7 +135,8 @@ function quorum_state(states::AbstractVector{MethodState}, q::QuorumMethod;
         first_index = get!(seen, state, i)
         first_index == i || throw(ArgumentError("chains $first_index and $i share the same MethodState"))
     end
-    thresholds = _quorum_thresholds(stuck_stepsize_ratio, max_admitted_divergent_fraction, max_admitted_log_mass_gap)
+    thresholds = _quorum_thresholds(stuck_stepsize_ratio, max_admitted_divergent_fraction,
+        max_admitted_log_mass_gap, log_mass_gap_standard_errors, warmup_stepsize_margin, running_reference)
     carry = QuorumState(collect(states), q, min_completed, thresholds, 0, true, false, 0)
     _settle!(_judge!(carry, false))
 end
@@ -170,11 +179,43 @@ function _synchronize!(states, q)
     states
 end
 
-function _quorum_thresholds(ratio, divergent_fraction, mass_gap)
+"""
+    CHAIN_VERDICT_DEFAULTS
+
+The thresholds of the verdict on a fit's chains, by name and in the order of
+the admission kernel's threshold vector. The first three are the keywords of
+WarmupHMC's `completion_warmup_mcmc`, the next two its constants
+`_LOG_MASS_GAP_STANDARD_ERRORS` and `_WARMUP_STEPSIZE_MARGIN`:
+
+- `stuck_stepsize_ratio = 10`: a finished chain is left out when its step
+  size is this many times below the median of its siblings'.
+- `max_admitted_divergent_fraction = 0.1`: the largest share of divergent
+  draws of a kept chain.
+- `max_admitted_log_mass_gap = 25`: how many nats below the reference a
+  chain's score may lie.
+- `log_mass_gap_standard_errors = 4`: the same gap in combined standard errors.
+  A chain is left out for its score only beyond both.
+- `warmup_stepsize_margin = 10`: a chain that still runs is left out when
+  its step size at each of its last two window ends is
+  `stuck_stepsize_ratio` times this margin below the median.
+- `running_reference = true`: whether a chain that still runs, or waits for a
+  step-size reference, can be the reference of the score. WarmupHMC compares
+  finished chains only, which is `false`.
+"""
+const CHAIN_VERDICT_DEFAULTS = (; stuck_stepsize_ratio=10.0, max_admitted_divergent_fraction=0.1,
+    max_admitted_log_mass_gap=25.0, log_mass_gap_standard_errors=4.0, warmup_stepsize_margin=10.0,
+    running_reference=true)
+
+function _quorum_thresholds(ratio, divergent_fraction, mass_gap,
+        standard_errors=CHAIN_VERDICT_DEFAULTS.log_mass_gap_standard_errors,
+        margin=CHAIN_VERDICT_DEFAULTS.warmup_stepsize_margin,
+        running_reference=CHAIN_VERDICT_DEFAULTS.running_reference)
     ratio >= 1 || throw(ArgumentError("stuck_stepsize_ratio must be at least 1 (Inf switches it off)"))
     0 <= divergent_fraction <= 1 || throw(ArgumentError("max_admitted_divergent_fraction must lie in [0, 1]"))
     mass_gap >= 0 || throw(ArgumentError("max_admitted_log_mass_gap must be nonnegative (Inf switches it off)"))
-    Float64[ratio, divergent_fraction, mass_gap]
+    0 <= standard_errors < Inf || throw(ArgumentError("log_mass_gap_standard_errors must be nonnegative and finite"))
+    margin >= 1 || throw(ArgumentError("warmup_stepsize_margin must be at least 1 (Inf switches the early stop off)"))
+    Float64[ratio, divergent_fraction, mass_gap, standard_errors, margin, running_reference ? 1 : 0]
 end
 
 # Phase codes of one chain. The emitted module exports the same labels.
@@ -277,152 +318,206 @@ end
     medians
 end
 
-# The completion admission of WarmupHMC 0.3.14 (`_admit!`, `_judge_against_siblings!`),
-# with every waiting chain judged against the statuses at the start of the pass.
+# Which chains are step-size references, and their step sizes (WarmupHMC's
+# `_sibling_stepsize`): the chains that keep draws and were not left out for
+# divergences, for their step size or for not converging. A chain left out for
+# its score still counts, because that verdict can change.
+@traceable function _step_references(summary, status)
+    T = eltype(summary)
+    n = size(summary, 1)
+    eligible = zeros(T, n)
+    steps = ones(T, n)
+    for k in 1:n
+        left_out = (status[k] == 3) | (status[k] == 4) | (status[k] == 6)
+        if (summary[k, 6] > 0) & (summary[k, 2] > 0) & !left_out
+            eligible[k] = one(T)
+            steps[k] = summary[k, 2]
+        end
+    end
+    return eligible, steps
+end
+
+# The completion admission of WarmupHMC 0.3.53 (`_settle_admissions!`) as one
+# pass over all chains of a fit, in WarmupHMC's order:
+#
+# 1. A chain that ended takes its first status (`_admit!`): `unconverged`
+#    without a converged window, `stuck_divergence` above the divergent
+#    fraction, else `awaiting_reference`.
+# 2. A chain that still runs is left out as `stuck_stepsize` when its step
+#    size at each of its last two window ends is below the median of its
+#    siblings by `stuck_stepsize_ratio * warmup_stepsize_margin`
+#    (`_judge_warming!`). Its step size and metric have collapsed, and its
+#    remaining windows would cost far more than its siblings'. At the settling
+#    pass a chain that still runs becomes `unfinished`.
+# 3. A waiting chain is compared with the median step size of its siblings,
+#    without the chains step 2 left out (`_judge_stepsize!`). It waits only
+#    while it has no sibling to compare with and one can still finish.
+# 4. Every chain that passed, and every chain left out for its score, is
+#    judged on its score again (`_judge_masses!`, `_low_mass`). The reference
+#    is the highest score that has an error. Against it a chain with an error
+#    is left out when the gap exceeds both `max_admitted_log_mass_gap` and
+#    `log_mass_gap_standard_errors` combined errors. A chain without an error
+#    is read at its ceiling, against the reference that many of its errors
+#    low. Without a reference that has an error nobody is left out, and the
+#    highest score is recorded. So a chain left out for its score can come
+#    back, and an admitted one can be left out, until the fit settles.
+#
+# Steps 2 and 3 each judge all their chains against the same siblings, the
+# eligible ones when the step begins. WarmupHMC judges its chains one after
+# the other, so a chain it leaves out in one pass can be left out a pass later
+# here.
+#
+# With `running_reference` a chain that still runs, or that waits for a
+# step-size reference, can be the reference of step 4 once it has an error;
+# WarmupHMC takes finished chains only. A reference is the best of all chains,
+# the judged chain included.
+#
 # Summary columns: phase, step size, divergent fraction, log mass, its standard
-# error, keeps draws. Verdict columns: status, reference step size, reference log
-# mass, its standard error.
+# error (NaN without one), keeps draws, the ceiling of the log mass, the step
+# size at the latest window end and at the one before (NaN before there is
+# one). Verdict columns: status, reference step size, reference log mass, its
+# standard error. Thresholds: as `CHAIN_VERDICT_DEFAULTS` orders them.
 @traceable function _admit(summary, verdict, settle, thresholds)
     T = eltype(summary)
     n = size(summary, 1)
     ratio = thresholds[1]
     max_fraction = thresholds[2]
     max_gap = thresholds[3]
+    standard_errors = thresholds[4]
+    warming_ratio = thresholds[1] * thresholds[5]
+    running_reference = thresholds[6] > 0
     result = copy(verdict)
-    # Siblings that may still finish; step-size and mass references.
-    running = zeros(T, n)
-    step_eligible = zeros(T, n)
-    steps = ones(T, n)
-    for k in 1:n
-        status = verdict[k, 1]
-        stuck = zero(T)
-        if status >= 3
-            if status <= 6
-                stuck = one(T)
+    status = verdict[:, 1]
+    # 1. The first status of a chain that ended.
+    for i in 1:n
+        if status[i] == 0
+            phase = summary[i, 1]
+            if phase == 5
+                status[i] = convert(T, 6)
             end
-        end
-        if status == 0
-            if summary[k, 1] < 4
-                running[k] = one(T)
-            end
-        end
-        if summary[k, 6] > 0
-            if stuck < 1
-                if summary[k, 2] > 0
-                    step_eligible[k] = one(T)
-                    steps[k] = summary[k, 2]
+            if phase == 4
+                status[i] = one(T)
+                if summary[i, 3] > max_fraction
+                    status[i] = convert(T, 3)
                 end
             end
         end
     end
-    medians = _sibling_medians(steps, step_eligible)
-    best = convert(T, -Inf)
-    best_error = convert(T, NaN)
-    best_index = 0
-    second = convert(T, -Inf)
-    second_error = convert(T, NaN)
-    for k in 1:n
-        status = verdict[k, 1]
-        mass = summary[k, 4]
-        if isfinite(mass)
-            if (status < 3) | (status > 6)
-                if mass > best
-                    second = best
-                    second_error = best_error
-                    best = mass
-                    best_error = summary[k, 5]
-                    best_index = k
-                else
-                    if mass > second
-                        second = mass
-                        second_error = summary[k, 5]
+    # 2. Chains whose step size collapsed while they run.
+    references = _step_references(summary, status)
+    medians = _sibling_medians(references[2], references[1])
+    if isfinite(warming_ratio)
+        for i in 1:n
+            if (status[i] == 0) & (summary[i, 1] < 4)
+                reference = medians[i]
+                if !isnan(summary[i, 8]) & !isnan(summary[i, 9]) & !isnan(reference)
+                    if max(summary[i, 8], summary[i, 9]) < reference / warming_ratio
+                        status[i] = convert(T, 4)
+                        result[i, 2] = reference
                     end
                 end
             end
         end
     end
-    total_running = sum(running)
+    if settle
+        for i in 1:n
+            if (status[i] == 0) & (summary[i, 1] < 4)
+                status[i] = convert(T, 7)
+            end
+        end
+    end
+    # 3. Step sizes of the chains that wait, against the siblings still eligible.
+    references = _step_references(summary, status)
+    medians = _sibling_medians(references[2], references[1])
+    running = 0
+    for k in 1:n
+        if (status[k] == 0) & (summary[k, 1] < 4)
+            running = running + 1
+        end
+    end
+    for i in 1:n
+        if status[i] == 1
+            waiting = false
+            if isfinite(ratio)
+                reference = medians[i]
+                if isnan(reference)
+                    waiting = !settle & (running > 0)
+                else
+                    result[i, 2] = reference
+                    if summary[i, 2] < reference / ratio
+                        status[i] = convert(T, 4)
+                    end
+                end
+            end
+            if (status[i] == 1) & !waiting
+                status[i] = convert(T, 2)
+            end
+        end
+    end
+    # 4. Scores, judged again at every pass.
+    if isfinite(max_gap)
+        best = convert(T, -Inf)
+        best_error = convert(T, NaN)
+        highest = convert(T, -Inf)
+        scored = 0
+        for k in 1:n
+            finished = (status[k] == 2) | (status[k] == 5)
+            unfinished = (status[k] == 0) | (status[k] == 1) | (status[k] == 7)
+            if isfinite(summary[k, 4]) & (finished | (running_reference & unfinished))
+                scored = scored + 1
+                if summary[k, 4] > highest
+                    highest = summary[k, 4]
+                end
+                if isfinite(summary[k, 5])
+                    if summary[k, 4] > best
+                        best = summary[k, 4]
+                        best_error = summary[k, 5]
+                    end
+                end
+            end
+        end
+        for i in 1:n
+            if ((status[i] == 2) | (status[i] == 5)) & isfinite(summary[i, 4])
+                low = false
+                result[i, 3] = convert(T, NaN)
+                result[i, 4] = convert(T, NaN)
+                if scored >= 2
+                    if isfinite(best)
+                        result[i, 3] = best
+                        result[i, 4] = best_error
+                        if isfinite(summary[i, 5])
+                            gap = best - summary[i, 4]
+                            if gap > max_gap
+                                if gap > standard_errors * sqrt(summary[i, 5]^2 + best_error^2)
+                                    low = true
+                                end
+                            end
+                        else
+                            if best - standard_errors * best_error - summary[i, 7] > max_gap
+                                low = true
+                            end
+                        end
+                    else
+                        result[i, 3] = highest
+                    end
+                end
+                status[i] = convert(T, 2)
+                if low
+                    status[i] = convert(T, 5)
+                end
+            end
+        end
+    end
     admitted = 0
     active = false
     for i in 1:n
-        status = verdict[i, 1]
-        phase = summary[i, 1]
-        if phase < 4
-            active = true
-        end
-        if status == 0
-            if phase == 5
-                status = convert(T, 6)
-            end
-            if phase == 4
-                status = one(T)
-                if summary[i, 3] > max_fraction
-                    status = convert(T, 3)
-                end
-            end
-            if phase < 4
-                if settle
-                    status = convert(T, 7)
-                end
-            end
-        end
-        if status == 1
-            can_wait = (total_running - running[i]) > 0
-            if settle
-                can_wait = false
-            end
-            waiting = false
-            if isfinite(ratio)
-                if isnan(result[i, 2])
-                    reference = medians[i]
-                    if isnan(reference)
-                        waiting = can_wait
-                    else
-                        result[i, 2] = reference
-                        if summary[i, 2] < reference / ratio
-                            status = convert(T, 4)
-                        end
-                    end
-                end
-            end
-            if status == 1
-                if !waiting
-                    if isfinite(max_gap)
-                        if isfinite(summary[i, 4])
-                            if isnan(result[i, 3])
-                                reference = best
-                                reference_error = best_error
-                                if best_index == i
-                                    reference = second
-                                    reference_error = second_error
-                                end
-                                if isfinite(reference)
-                                    result[i, 3] = reference
-                                    result[i, 4] = reference_error
-                                    gap = reference - summary[i, 4]
-                                    combined = sqrt(summary[i, 5]^2 + reference_error^2)
-                                    if gap > max_gap
-                                        if gap > 4 * combined
-                                            status = convert(T, 5)
-                                        end
-                                    end
-                                else
-                                    waiting = can_wait
-                                end
-                            end
-                        end
-                    end
-                end
-            end
-            if status == 1
-                if !waiting
-                    status = convert(T, 2)
-                end
-            end
-        end
-        result[i, 1] = status
-        if status == 2
+        result[i, 1] = status[i]
+        if status[i] == 2
             admitted = admitted + 1
+        end
+        # A chain that was left out while it ran no longer holds the fit open.
+        if (status[i] == 0) & (summary[i, 1] < 4)
+            active = true
         end
     end
     return result, admitted, active

@@ -106,6 +106,66 @@ this file. An entry that breaks something a dependant relies on says
   `score` for every frame with HSGP cells, also where every block has one
   cell; it was `nothing` there. A frame written by hand for HSGP cells needs
   that score: with `score=nothing` its cells are scored without the rule.
+- **The set of chains a seeded fit keeps can change.** The rules for leaving a
+  chain out are those of WarmupHMC 0.3.53's completion quorum
+  (`_judge_masses!`, `_low_mass`, `_judge_warming!`). The draws of a chain that
+  finishes are the same as in 0.1.91.
+  - The error of a chain's score is WarmupHMC's block jackknife
+    (`_mass_jackknife`) on 16 equal blocks of the chain's `n_draws` draws and on
+    the 8 pairs of neighbouring blocks. It replaces the batch-means error of
+    the mean log density, which left the log volume's error out. A level counts
+    where a block is at least two correlation times of the log density wide;
+    the error is the larger of the levels that count. A chain has no error
+    before 8 of its blocks hold draws, or when no level counts.
+  - A chain without an error is read at its ceiling (`_log_mass_estimate`'s),
+    the highest score any weighting of its draws can reach. It is left out when
+    the reference, 4 of the reference's errors low, is still more than 25 nats
+    above that. Before, a chain without an error could not be left out for its
+    score.
+  - Scores are judged again at every pass until the fit settles. The reference
+    is the highest score that has an error. A chain left out for its score can
+    come back, and an admitted chain can be left out. Before, a chain's first
+    comparison was final.
+  - A chain that still warms up is left out, and evaluates nothing more, when
+    its step size at each of its last two window ends is below the median of
+    its siblings by `stuck_stepsize_ratio * warmup_stepsize_margin` (100). The
+    fit no longer waits for it: `run_fits` gives its lane to the next chain.
+  - A chain left out for its score still counts as a step-size reference.
+  - A chain that still runs can be the reference of a score once it has an
+    error. WarmupHMC compares finished chains only; `running_reference=false`
+    does the same.
+- `CHAIN_VERDICT_DEFAULTS` and `CHAIN_SCORE_DEFAULTS` name every constant of
+  the verdict and of the score. `run!`, `quorum_state` and Python's
+  `quorum_thresholds` take `log_mass_gap_standard_errors`,
+  `warmup_stepsize_margin` and `running_reference` beside the three thresholds
+  they had. `WarmupHMCBundle(thresholds=...)` takes them by name in a dict, or
+  in `quorum_thresholds`' order.
+- A chain sums its draws up in blocks once per round, on the device, and the
+  score, its error and its ceiling follow from the blocks. The host keeps no
+  running sums. A replica-exchange ladder's cold chain is scored by the same
+  emitted kernels (`replica_kernels.py`: `blocks`, `mass`, `summary`, and the
+  constants as `SCORE`).
+- For an odd `n_draws` the middle draw counts in the second half of the
+  correction for slow mixing. WarmupHMC leaves it out of both halves, so the
+  two scores differ there, by about 0.02 nats at 1,000 coordinates and 1,001
+  draws.
+- **Breaking:** export every method again, and start fits anew. A module
+  exported by 0.1.91 must not run with this runtime: its summaries read host
+  sums that nothing writes any more. A checkpoint written by 0.1.91 cannot be
+  resumed.
+  - A chain's state has `block_means`, `block_squares`, `block_range`,
+    `density_means`, `density_squares`, `density_max`, `mass_min_blocks`,
+    `mass_block_ratio`, `mass_growth_cap`, `window_step` and
+    `previous_window_step` in place of `sample_moments`, `density_sum`,
+    `mass_prefix`, `mass_prefix_count` and `trace_prefix`. That is 28 more
+    numbers per coordinate.
+  - A summary row has nine columns: after the six it had, the ceiling of the
+    log mass and the step sizes at the chain's last two window ends. The
+    threshold vector has six entries, in `CHAIN_VERDICT_DEFAULTS`' order.
+  - A stored trace block has no `prefix` field. `rkm_trace.PrefixIndex` is
+    `TraceIndex`, which checks that a chain's stored blocks continue each
+    other and has no `endpoints`. `rkm_jax.STREAM_MOMENTS` is gone.
+  - `replica_kernels.py` has no `record_counts`.
 
 ## 0.1.91
 

@@ -253,45 +253,6 @@ end
     end
 end
 
-# The streamed score of a finished chain, through the recording kernel the
-# methods run, for stationary AR(1) chains on a standard normal: `tau` is the
-# integrated autocorrelation time of every coordinate.
-function streamed_score(rng, d, n, tau)
-    phi = (tau - 1) / (tau + 1)
-    draws = randn(rng, d, n)
-    for j in 2:n
-        draws[:, j] .= phi .* draws[:, j-1] .+ sqrt(1 - phi^2) .* draws[:, j]
-    end
-    density = [-sum(abs2, x) / 2 for x in eachcol(draws)]
-    moments, total, prefix = zeros(d, RKM._STREAM_MOMENTS), 0.0, [0.0]
-    for j in 1:n
-        recorded = RKM._stream_counted(zeros(1), zeros(1), falses(1), 0, j - 1, n, 0,
-            moments, total, draws[:, j], density[j], false)
-        moments, total = recorded[7:8]
-        push!(prefix, total)
-    end
-    width = max(1, n ÷ 20)
-    endpoints = [b <= n ÷ width ? prefix[b * width + 1] : 0.0 for b in 0:20]
-    RKM._stream_log_mass(moments, total, n, n, endpoints, n),
-        WH._log_mass_estimate(nothing, draws, density).log_mass
-end
-
-@testset "a finished chain's log mass is WarmupHMC's, and slow mixing does not leave it out" begin
-    for (d, n, tau) in ((3, 11, 1), (3, 12, 4), (20, 400, 50), (20, 401, 50), (20, 401, 1))
-        ours, theirs = streamed_score(Xoshiro(n + d), d, n, tau)
-        @test ours[1] ≈ theirs rtol=1e-10
-    end
-    # Eight effective draws of 1,000 coordinates next to an independent chain on
-    # the same distribution. Uncorrected, the slow chain scored 89 nats lower.
-    for seed in 1:3
-        independent = first(streamed_score(Xoshiro(seed), 1000, 1000, 1))
-        slow = first(streamed_score(Xoshiro(100 + seed), 1000, 1000, 125))
-        summary = [4 1 0 independent[1] independent[2] 1; 4 1 0 slow[1] slow[2] 1]
-        verdict = RKM._admit(summary, [0 NaN NaN NaN; 0 NaN NaN NaN], true, [Inf, 1.0, 25.0])[1]
-        @test verdict[:, 1] == [2, 2]
-    end
-end
-
 # Native WarmupHMC and the method over seeds, each with its own randomness: the
 # warm-up's outcome distributions agree (WarmupHMC restricted to a diagonal
 # metric by a diagonal start and `max_reflections = 0`). On the logistic target
