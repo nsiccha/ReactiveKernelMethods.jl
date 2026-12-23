@@ -184,8 +184,11 @@ this file. An entry that breaks something a dependant relies on says
     that sorts the keywords of `kernel_method`, which took the bindings by
     keyword; a `merge` that put the target among the bindings; the
     constructor of the scope a method is built in; and the constructor of
-    `Quantity`, by the entry above. The two that stay are the named tuple of
-    the caller's keywords and the method that sorts them.
+    `Quantity`, by the entry above. The two lines that stay are the named
+    tuple of the caller's keywords and the method that sorts them. The method
+    that holds the function's text, the second of the two above, has no line
+    of its own in a trace: the method that sorts calls it, and Julia compiles
+    it with that one.
   - **Its seconds are not measured yet.** Under that trace the build for a new
     target took 0.25 s, where a further build for the same target took 0.05 s
     (one build of each, beside another job on the host).
