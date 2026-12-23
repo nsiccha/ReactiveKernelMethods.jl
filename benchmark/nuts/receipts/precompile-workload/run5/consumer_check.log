@@ -1,0 +1,107 @@
+ERROR: LoadError: Some tests did not pass: 29 passed, 6 failed, 0 errored, 0 broken.
+in expression starting at test/image_invalidation.jl:230
+other packages' methods drop no code of this package's making from the image: Test Failed at test/image_invalidation.jl:257
+  Expression: (name, shape[4]) == (name, 0)
+   Evaluated: ("LLVM convert(String)", 2) == ("LLVM convert(String)", 0)
+
+Stacktrace:
+ [1] macro expansion
+   @ <julia>/share/julia/stdlib/v1.10/Test/src/Test.jl:673 [inlined]
+ [2] macro expansion
+   @ test/image_invalidation.jl:257 [inlined]
+ [3] macro expansion
+   @ <julia>/share/julia/stdlib/v1.10/Test/src/Test.jl:1582 [inlined]
+ [4] top-level scope
+   @ test/image_invalidation.jl:232
+other packages' methods drop no code of this package's making from the image: Test Failed at test/image_invalidation.jl:257
+  Expression: (name, shape[4]) == (name, 0)
+   Evaluated: ("CategoricalArrays convert", 3) == ("CategoricalArrays convert", 0)
+
+Stacktrace:
+ [1] macro expansion
+   @ <julia>/share/julia/stdlib/v1.10/Test/src/Test.jl:673 [inlined]
+ [2] macro expansion
+   @ test/image_invalidation.jl:257 [inlined]
+ [3] macro expansion
+   @ <julia>/share/julia/stdlib/v1.10/Test/src/Test.jl:1582 [inlined]
+ [4] top-level scope
+   @ test/image_invalidation.jl:232
+other packages' methods drop no code of this package's making from the image: Test Failed at test/image_invalidation.jl:257
+  Expression: (name, shape[4]) == (name, 0)
+   Evaluated: ("StaticArrays convert(Array)", 3) == ("StaticArrays convert(Array)", 0)
+
+Stacktrace:
+ [1] macro expansion
+   @ <julia>/share/julia/stdlib/v1.10/Test/src/Test.jl:673 [inlined]
+ [2] macro expansion
+   @ test/image_invalidation.jl:257 [inlined]
+ [3] macro expansion
+   @ <julia>/share/julia/stdlib/v1.10/Test/src/Test.jl:1582 [inlined]
+ [4] top-level scope
+   @ test/image_invalidation.jl:232
+other packages' methods drop no code of this package's making from the image: Test Failed at test/image_invalidation.jl:257
+  Expression: (name, shape[4]) == (name, 0)
+   Evaluated: ("SparseArrays eltype", 21) == ("SparseArrays eltype", 0)
+
+Stacktrace:
+ [1] macro expansion
+   @ <julia>/share/julia/stdlib/v1.10/Test/src/Test.jl:673 [inlined]
+ [2] macro expansion
+   @ test/image_invalidation.jl:257 [inlined]
+ [3] macro expansion
+   @ <julia>/share/julia/stdlib/v1.10/Test/src/Test.jl:1582 [inlined]
+ [4] top-level scope
+   @ test/image_invalidation.jl:232
+other packages' methods drop no code of this package's making from the image: Test Failed at test/image_invalidation.jl:257
+  Expression: (name, shape[4]) == (name, 0)
+   Evaluated: ("CategoricalArrays similar", 34) == ("CategoricalArrays similar", 0)
+
+Stacktrace:
+ [1] macro expansion
+   @ <julia>/share/julia/stdlib/v1.10/Test/src/Test.jl:673 [inlined]
+ [2] macro expansion
+   @ test/image_invalidation.jl:257 [inlined]
+ [3] macro expansion
+   @ <julia>/share/julia/stdlib/v1.10/Test/src/Test.jl:1582 [inlined]
+ [4] top-level scope
+   @ test/image_invalidation.jl:232
+other packages' methods drop no code of this package's making from the image: Test Failed at test/image_invalidation.jl:257
+  Expression: (name, shape[4]) == (name, 0)
+   Evaluated: ("JSON foreach", 3) == ("JSON foreach", 0)
+
+Stacktrace:
+ [1] macro expansion
+   @ <julia>/share/julia/stdlib/v1.10/Test/src/Test.jl:673 [inlined]
+ [2] macro expansion
+   @ test/image_invalidation.jl:257 [inlined]
+ [3] macro expansion
+   @ <julia>/share/julia/stdlib/v1.10/Test/src/Test.jl:1582 [inlined]
+ [4] top-level scope
+   @ test/image_invalidation.jl:232
+Test Summary:                                                                | Pass  Fail  Total  Time
+other packages' methods drop no code of this package's making from the image |   29     6     35  6.4s
+ERROR: LoadError: Some tests did not pass: 9 passed, 1 failed, 0 errored, 0 broken.
+in expression starting at test/precompile_consumer/runtests.jl:69
+=== FIRST NUTS image=with workload=true preference=true checkout=true compiled=18 secs=6.5
+=== FIRST NUTS image=as_is workload=false preference=unset checkout=true compiled=1022 secs=79.0
+other packages' methods drop no code of this package's making from the image with the workload: Test Failed at test/precompile_consumer/runtests.jl:94
+  Expression: success(pipeline(on(`$JULIA $(joinpath(@__DIR__, "..", "image_invalidation.jl"))`); stdout, stderr))
+
+Stacktrace:
+ [1] macro expansion
+   @ <julia>/share/julia/stdlib/v1.10/Test/src/Test.jl:673 [inlined]
+ [2] macro expansion
+   @ test/precompile_consumer/runtests.jl:94 [inlined]
+ [3] macro expansion
+   @ <julia>/share/julia/stdlib/v1.10/Test/src/Test.jl:1582 [inlined]
+ [4] macro expansion
+   @ test/precompile_consumer/runtests.jl:94 [inlined]
+ [5] macro expansion
+   @ <julia>/share/julia/stdlib/v1.10/Test/src/Test.jl:1582 [inlined]
+ [6] (::var"#3#6")(dir::String)
+   @ Main test/precompile_consumer/runtests.jl:75
+Test Summary:                                                                                    | Pass  Fail  Total     Time
+the image with the precompile workload                                                           |    9     1     10  2m06.7s
+  the precompile workload runs where the rule says                                               |    6            6  1m25.6s
+  other packages' methods drop no code of this package's making from the image with the workload |          1      1    10.9s
+  a downstream image reuses the NUTS driver for an unseen model                                  |    3            3    30.2s

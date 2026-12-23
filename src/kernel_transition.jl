@@ -162,7 +162,9 @@ function _attach_field_call!(ctx, recipe, inputs, dest, @nospecialize(bindings::
 end
 
 # The `i`th value of a joint result. With a literal index, both emitters write
-# `x[i]` in place.
+# `x[i]` in place. A read past the eighth is made where a method needs it, and
+# the first one made for an index is kept and used for every later one, so
+# that it is known as a field read wherever a method has it (`_part_index`).
 const _TUPLE_PARTS = Any[]
 for i in 1:8
     @eval let
@@ -172,12 +174,15 @@ for i in 1:8
         push!(_TUPLE_PARTS, part)
     end
 end
+const _TUPLE_PARTS_PAST = Dict{Int,Any}()
+const _TUPLE_PARTS_LOCK = ReentrantLock()
 function _tuple_part(i)
     i <= length(_TUPLE_PARTS) && return PureKernel(_TUPLE_PARTS[i]; have=(:x,), want=:result)
     @kernel part(x) = begin
         result = x[i]
     end
-    PureKernel(part; have=(:x,), want=:result)
+    kept = lock(() -> get!(_TUPLE_PARTS_PAST, i, part), _TUPLE_PARTS_LOCK)
+    PureKernel(kept; have=(:x,), want=:result)
 end
 
 function _attach_kernel!(ctx, @nospecialize(spec::ReactiveKernels.KernelSpec), @nospecialize(bindings::NamedTuple);

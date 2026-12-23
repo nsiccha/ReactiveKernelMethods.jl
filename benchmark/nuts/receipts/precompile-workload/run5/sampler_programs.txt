@@ -1,0 +1,2 @@
+Test Summary:                                  | Pass  Broken  Total     Time
+documented sampler programs match the compiler |   39       1     40  1m46.6s

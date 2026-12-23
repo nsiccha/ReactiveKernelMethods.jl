@@ -186,7 +186,7 @@ class ExportBundle(_ExportedModel):
         waiting = ("pending_first", "pending_sum", "checkpoint_first", "checkpoint_sum")
         shapes = dict(dict.fromkeys(waiting, (depth, d)),
             warmup_depths=(depth + 1,), sampling_depths=(depth + 1,), draws=(d, segment_draws),
-            log_densities=(segment_draws,), trace_prefix=(segment_draws,), trace_divergent=(segment_draws,))
+            log_densities=(segment_draws,), trace_divergent=(segment_draws,))
         spec = [dict(e, shape=shapes[e["name"]]) if e["name"] in shapes else e
                 for e in self.metadata["state_spec"]]
         state = warmuphmc_state(self.module, spec, key=jax.random.key(0),
@@ -219,7 +219,7 @@ class WarmupHMCBundle(_ExportedModel):
     kind = "warmuphmc"
 
     def __init__(self, directory, *, chains=4, min_completed=None, init="pathfinder",
-                 initial_control=None, thresholds=(10.0, 0.1, 25.0), rhat_threshold=1.02):
+                 initial_control=None, thresholds=(), rhat_threshold=1.02):
         if chains < 1 or init not in ("pathfinder", "pathfinder_from_start", "start"):
             raise ValueError("invalid fit settings")
         self._read_export(directory, (self.kind,), "the export is not a warmuphmc method")
@@ -227,7 +227,9 @@ class WarmupHMCBundle(_ExportedModel):
         self.min_completed = max(1, chains - 1) if min_completed is None else min_completed
         if not 1 <= self.min_completed <= chains:
             raise ValueError("invalid completion quorum")
-        self.thresholds = np.asarray(quorum_thresholds(*thresholds), dtype=self.dtype)
+        # The arguments of `quorum_thresholds`: by name in a dict, or in its order.
+        self.thresholds = np.asarray(quorum_thresholds(**thresholds) if isinstance(thresholds, dict)
+                                     else quorum_thresholds(*thresholds), dtype=self.dtype)
         self.spec = self.metadata["state_spec"]
         self.segment_length = int(self.metadata["segment_length"])
         if "segment_evaluations" not in self.metadata["settings"]:

@@ -23,8 +23,8 @@ jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp
 import numpy as np
 
-from rkm_state import value as value_of
-from rkm_trace import PrefixIndex, trace_block
+from rkm_state import quorum_thresholds
+from rkm_trace import TraceIndex, trace_block
 
 DTYPES = {"Float64": jnp.float64, "Float32": jnp.float32, "Int64": jnp.int64, "Bool": jnp.bool_,
           "UInt64": jnp.uint64}
@@ -69,16 +69,9 @@ def run(directory):
     method = module.bind(value_and_gradient=value_and_gradient)
     states = [method.initialize(**{n: value(v) for n, v in chain.items()}) for chain in case["initial"]]
     batch = jax.tree.map(lambda *xs: jnp.stack(xs), *states)
-    thresholds = jnp.asarray([10.0, 0.1, 25.0])
-    index = PrefixIndex(case["chains"])
-    write_prefix = jax.vmap(method.WRITERS[method.QUANTITIES.index("mass_prefix")])
-    write_count = jax.vmap(method.WRITERS[method.QUANTITIES.index("mass_prefix_count")])
-
-    def judge(carry, endpoints, counts):
-        states = write_count(write_prefix(carry.states, endpoints), counts)
-        return method.judge_quorum(carry._replace(states=states))
-
-    step, judge = jax.jit(method.round_quorum), jax.jit(judge)
+    thresholds = quorum_thresholds()
+    index = TraceIndex(case["chains"])
+    step, judge = jax.jit(method.round_quorum), jax.jit(method.judge_quorum)
     carry = jax.jit(method.begin_quorum, static_argnums=1)(batch, case["min_completed"], thresholds)
     rounds, first, rest = 0, None, 0.0
     while not bool(carry.finished) and rounds < case["rounds"]:
@@ -93,10 +86,7 @@ def run(directory):
         block = trace_block(module, host)
         if np.any(block["count"]):
             index.append(block)
-        counts = np.asarray(value_of(module, host, "draw_index"))
-        # The prefix sums keep the precision of the case, or the state changes type.
-        endpoints = index.endpoints(np.asarray(value_of(module, host, "restarts")), counts, np.dtype(real).type)
-        carry = judge(carry, jnp.asarray(endpoints), jnp.asarray(counts))
+        carry = judge(carry)
         rounds += 1
     final = jax.device_get(carry.states)
     arrays = {}

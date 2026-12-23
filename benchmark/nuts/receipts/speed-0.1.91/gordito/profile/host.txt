@@ -1,0 +1,7 @@
+host=gordito date=2026-12-23T10:12:23+01:00 kb_cpus=1 pin='taskset -c 4'
+CPU(s):                                  32
+Model name:                              AMD Ryzen 9 9950X 16-Core Processor
+CPU(s) scaling MHz:                      91%
+load_start=44.77 43.27 41.52 54/4625 3385686
+parts=profile trees=V0189=.speed/v0189
+profile_chain exit=0 seconds=143 load=47.04 45.22 42.50

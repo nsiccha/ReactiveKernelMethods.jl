@@ -32,11 +32,15 @@ include("claims_fixtures.jl")
 const DIMENSIONS = (2, 5)
 
 # Bytes one warm call allocates today, by case. Measured on Julia 1.10.12 with
-# ReactiveKernels 0.2.242 (22 December 2026). The NUTS segment allocates
+# ReactiveKernels 0.2.267 (23 December 2026). The NUTS segment allocates
 # nothing in all eight cases and has no entry, and neither has a Metropolis or
 # HMC step whose draws are given. A step with fresh draws makes the arrays it
 # draws. The rounds that adapt the centring allocate in the leaf score, some kB
-# for every evaluation. A window's number is the sum over its rounds.
+# for every evaluation. A window's number is the sum over its rounds. A window
+# with a fixed centring makes four arrays of the dimension's size where it
+# ends: the sums of the recorded positions and gradients and of their squares
+# are emptied with `zero(total)`, which is a new array each (`shifted_sums` in
+# `src/adaptation.jl`). `zero.(total)` fills the held one.
 const KNOWN_ALLOCATIONS = Dict{String,Int}(
     "metropolis, d=2, step with fresh draws" => 80,
     "metropolis, d=5, step with fresh draws" => 96,
@@ -44,16 +48,16 @@ const KNOWN_ALLOCATIONS = Dict{String,Int}(
     "hmc, diagonal metric, d=5, step with fresh draws" => 192,
     "hmc, dense metric, d=2, step with fresh draws" => 256,
     "hmc, dense metric, d=5, step with fresh draws" => 448,
-    "riemannian hmc, d=2, accepting step" => 11952,
-    "riemannian hmc, d=2, rejecting step" => 624,
-    "riemannian hmc, d=2, step with fresh draws" => 18080,
-    "riemannian hmc, d=5, accepting step" => 21472,
-    "riemannian hmc, d=5, rejecting step" => 992,
-    "riemannian hmc, d=5, step with fresh draws" => 28736,
+    "riemannian hmc, d=2, accepting step" => 8256,
+    "riemannian hmc, d=2, rejecting step" => 448,
+    "riemannian hmc, d=2, step with fresh draws" => 12272,
+    "riemannian hmc, d=5, accepting step" => 13376,
+    "riemannian hmc, d=5, rejecting step" => 640,
+    "riemannian hmc, d=5, step with fresh draws" => 17824,
     "warmuphmc window, d=2, 7 rounds" => 320,
     "warmuphmc window, d=5, 7 rounds" => 384,
-    "warmuphmc window, adaptive centring, d=2, 7 rounds" => 296864,
-    "warmuphmc window, adaptive centring, d=5, 7 rounds" => 332640,
+    "warmuphmc window, adaptive centring, d=2, 7 rounds" => 296704,
+    "warmuphmc window, adaptive centring, d=5, 7 rounds" => 332336,
 )
 
 # Cases `prepare_julia` cannot compile today, or whose prepared method throws.
@@ -67,6 +71,18 @@ const KNOWN_UNPREPARED = Set{String}()
 # `jax_source` refuses the segment's program: it asks for the type of the
 # input `variates`. The package's JAX form of a segment is one ReactiveKernels
 # kernel, `nuts_segment_kernel`, which this emitter does not write.
+# Why the warm-up's quantities that are new in 0.1.93 are passed on:
+# - `block_means`: the kernel of a chain's blocks has six results, and the
+#   Julia driver writes a kernel of one result (`_julia_call!`).
+# - `stopped`: it reads one entry of an array, `verdict[1]`. The driver writes
+#   an index into a tuple only.
+# - `log_density_rise`: it calls `length(position)`. Of a whole array the
+#   driver writes `+`, `-`, a product with a scalar and a quotient by one.
+# - `centering_gap`: it loops over the candidates and makes arrays of its own.
+# - In JAX the emitter writes a kernel into the method's body when RK's source
+#   for it is one function. `row_returns`, `log_density_rise`, `block_means`
+#   and `centering_gap` call a `@traceable` function, which RK writes as a
+#   second one.
 const EMITTER_FALLBACKS = Dict{String,Any}(
     "metropolis" => (;
         julia = Symbol[],
@@ -101,18 +117,20 @@ const EMITTER_FALLBACKS = Dict{String,Any}(
             :take, :v_a, :velocity],
         jax = "refused: ArgumentError"),
     "warmuphmc window" => (;
-        julia = [:halo_sum_g, :halo_sum_gg, :halo_sum_q, :halo_sum_qq, :inverse_mass, :log_densities, :sample_moments,
-            :sampling_depths, :variance_cond, :warmup_depths],
-        jax = [Symbol("#condition7"), :da_log_step, :da_log_step_bar, :da_mu, :gradient, :half_size, :half_weight,
-            :inverse_mass, :log_densities, :logdensity, :mass, :sampling_depths, :summary, :thin, :variance_cond]),
+        julia = [:block_means, :halo_sum_g, :halo_sum_gg, :halo_sum_q, :halo_sum_qq, :inverse_mass, :log_densities,
+            :log_density_rise, :sampling_depths, :stopped, :variance_cond, :warmup_depths],
+        jax = [Symbol("#condition7"), :block_means, :da_log_step, :da_log_step_bar, :da_mu, :gradient, :half_size,
+            :half_weight, :inverse_mass, :log_densities, :log_density_rise, :logdensity, :mass, :sampling_depths,
+            :stopped, :summary, :thin, :variance_cond]),
     "warmuphmc window, adaptive centring" => (;
-        julia = [:centering_acc, :halo_g_added, :halo_g_dropped, :halo_q_added, :halo_q_dropped, :halo_sum_g,
-            :halo_sum_gg, :halo_sum_q, :halo_sum_qq, :inverse_mass, :leaf_location, :leaf_model, :log_densities,
-            :model_position, :pending_control, :sample_moments, :sampling_depths, :transport_pending, :variance_cond,
-            :warmup_depths],
-        jax = [Symbol("#condition8"), :centering_acc, :da_log_step, :da_log_step_bar, :da_mu, :gradient, :half_size,
-            :half_weight, :halo_slot, :inverse_mass, :leaf_location, :leaf_model, :log_densities, :logdensity, :mass,
-            :moved_position, :pending_control, :row_model, :sampling_depths, :summary, :thin, :variance_cond]),
+        julia = [:block_means, :centering_acc, :centering_gap, :halo_g_added, :halo_g_dropped, :halo_q_added,
+            :halo_q_dropped, :halo_sum_g, :halo_sum_gg, :halo_sum_q, :halo_sum_qq, :inverse_mass, :leaf_location,
+            :leaf_model, :log_densities, :log_density_rise, :model_position, :pending_control, :sampling_depths,
+            :stopped, :transport_pending, :variance_cond, :warmup_depths],
+        jax = [Symbol("#condition8"), :block_means, :centering_acc, :centering_gap, :da_log_step, :da_log_step_bar,
+            :da_mu, :gradient, :half_size, :half_weight, :halo_slot, :inverse_mass, :leaf_location, :leaf_model,
+            :log_densities, :log_density_rise, :logdensity, :mass, :moved_position, :pending_control, :row_model,
+            :row_returns, :sampling_depths, :stopped, :summary, :thin, :variance_cond]),
 )
 
 const MEASURED = Pair{String,Any}[]

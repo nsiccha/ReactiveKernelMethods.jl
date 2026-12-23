@@ -49,7 +49,7 @@ ReactiveKernelsDistributionKernels = "0.1.30"
 ReparametrizableDistributions = "0.3.1, 0.4"
 SelectedInversion = "0.2.2"
 Treebars = "0.1.14"
-WarmupHMC = "0.3.33"
+WarmupHMC = "0.3.53"
 
 SpecialFunctions = "2.9.2"
 StatsFuns = "2.3.1"
@@ -96,20 +96,25 @@ rev = "12e056b8a3c84f77bd773361f986d5dad3dcc1ab"
 
 [sources.ReactiveKernels]
 url = "https://github.com/nsiccha/ReactiveKernels.jl.git"
-rev = "0a1006016f2abb69f414a25516843863b4431fcc"
+rev = "025100747ceb1b6d9dca056c45c3b4ffb0adf3cd"
 
 [sources.BayesianRegressionModels]
 url = "https://github.com/nsiccha/BayesianRegressionModels.jl.git"
-rev = "b4a91b6dc9c99d30d31876e6a4e230fc41226977"
+rev = "844a209147afd3cabc86241a95e80786c6da29df"
 
 [sources.ReactiveKernelsPPL]
 url = "https://github.com/nsiccha/ReactiveKernelsPPL.jl.git"
-rev = "5b14deaa4144e08f50208d10f46699ce676c276f"
+rev = "0a920d07f03bff652f92db339e785ea696c7f446"
 
 [sources.ReactiveKernelsDistributionKernels]
 url = "https://github.com/nsiccha/ReactiveKernels.jl.git"
-rev = "0a1006016f2abb69f414a25516843863b4431fcc"
+rev = "025100747ceb1b6d9dca056c45c3b4ffb0adf3cd"
 subdir = "packages/ReactiveKernelsDistributionKernels"
 
 [extras]
 Enzyme_jll = "7cc45869-7501-5eee-bdea-0790c847d4ef"
+
+# The package's precompile workload for NUTS takes minutes to build. These tests build
+# the package after every change and do not need it (see `src/precompile.jl`).
+[preferences.ReactiveKernelMethods]
+nuts_workload = false
