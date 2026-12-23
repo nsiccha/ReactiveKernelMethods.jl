@@ -19,16 +19,20 @@
 
 # A start θ ~ Uniform(-r, r)ᴺ, drawn again until ℓ and g are finite there and at most `max_tries` times: the random
 # initial values of Stan (Stan Reference Manual, "Initialization", with r = 2 and 100 tries), from which Zhang et
-# al. (2022) start their paths.
+# al. (2022) start their paths. The first try stands before the loop: ℓ and g are then the values of an evaluation
+# on every path, also where no later try follows.
 @kernel _finite_start(position, control, rng, init_radius, max_tries) = begin
+    draw_start!() = begin
+        tries += 1
+        position = init_radius .* (2 .* rand(rng, length(position)) .- 1)
+        logdensity, gradient = target(position, control)
+        finite = isfinite(logdensity) & all(isfinite.(gradient))
+    end
     finite_start!() = begin
         tries = 0
-        finite = false
+        draw_start!()
         while !finite & (tries < max_tries)
-            tries += 1
-            position = init_radius .* (2 .* rand(rng, length(position)) .- 1)
-            logdensity, gradient = target(position, control)
-            finite = isfinite(logdensity) & all(isfinite.(gradient))
+            draw_start!()
         end
     end
 end
