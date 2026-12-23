@@ -450,14 +450,14 @@ by leapfrog evaluation order. Its valid prefix has `n_states + 1` rows.
 """
 function reactive_nuts_method(; value_and_gradient, rule=:dynamichmc, metric=:diagonal,
         float_type::Type{T}=Float64, randomness=nuts_randomness(), record_leaves=false,
-        layers=(), observers=(), inputs=(;)) where {T<:AbstractFloat}
+        pieces=nuts_pieces(rule), layers=(), observers=(), inputs=(;)) where {T<:AbstractFloat}
     family = nuts_family(rule)
     metric in (:diagonal, :dense) || throw(ArgumentError("unknown metric $metric"))
     # A prototype (kernel_extensions.jl): `rule` may be a `NUTSRule`; `layers`
     # are states that replace a routine of `_NUTS_OPEN`, `observers` are states
     # that listen at `_NUTS_POINTS`; `inputs` gives an example of every input
-    # they add.
-    pieces = _with_extensions(nuts_pieces(rule); layers, observers)
+    # they add. `pieces` takes the texts with what `merge` added to them.
+    pieces = _with_extensions(pieces; layers, observers)
     kernel_method(_nuts_source(T, metric, record_leaves; inputs), pieces, :step!;
         bindings=_nuts_bindings(T, family, metric, value_and_gradient, randomness),
         constants=_nuts_constants(family; record=record_leaves, observe=_listens(pieces)),

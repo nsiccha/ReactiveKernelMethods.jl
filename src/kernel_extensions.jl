@@ -38,6 +38,14 @@
 # Layers apply in the order given: the last one is what the method calls, and
 # its `next` is the layer before it. A layer is part of the method. It may
 # assign the method's fields, and it changes what the method computes.
+#
+# Two spellings give an extension to a method. The builder's keywords, as in
+# `reactive_nuts_method(...; layers=(patient_turns,), observers=(energy_watch,))`,
+# and the verb that a pure kernel and an RKPPL model have, with the same
+# keyword for what is replaced and the same rule that the base stays as it was:
+#
+#     pieces = merge(nuts_pieces(DynamicHMCRule()), patient_turns; replace=(:turns,))
+#     pieces = merge(pieces, energy_watch)
 
 """The texts of a method: the states it is built from, the points at which
 added code may listen, the routines that a layer may replace, and the states
@@ -72,6 +80,29 @@ function _with_extensions(pieces::_KernelPieces; layers=(), observers=())
             "an observer leaves what the method computes as it is"))
     end
     _KernelPieces(pieces.states, pieces.points, pieces.open, (pieces.extensions..., layers..., observers...))
+end
+
+"""
+    merge(pieces, extension; replace=())
+
+The pieces with one more extension behind those they have. As for a pure
+kernel, `merge` adds: without `replace` the extension is an observer, which
+listens at points and leaves what the method computes as it is. The routines
+of the method that the extension replaces are named in `replace`. `pieces`
+stays as it was.
+"""
+function Base.merge(pieces::_KernelPieces, extension::_KernelState; replace=())
+    named = replace isa Symbol ? Symbol[replace] : Symbol[replace...]
+    replaced = _replaced(extension)
+    isempty(setdiff(replaced, named)) || throw(ArgumentError(
+        "`$(extension.name)` replaces $(_replaced_names(extension)), and `merge` leaves the method as it was " *
+        "unless it is told what to replace: write `merge(pieces, $(extension.name); replace=$(Tuple(replaced)))`"))
+    unknown = setdiff(named, replaced)
+    isempty(unknown) || throw(ArgumentError(
+        "`replace` names `$(first(unknown))`, which `$(extension.name)` does not replace: " *
+        (isempty(replaced) ? "its text replaces no routine" : "it replaces $(_replaced_names(extension))") *
+        ". An extension replaces a routine by defining it as `state.$(first(unknown))(...) = ...`"))
+    _KernelPieces(pieces.states, pieces.points, pieces.open, (pieces.extensions..., extension))
 end
 
 """Does any extension listen at a point? A method without a listener is built
