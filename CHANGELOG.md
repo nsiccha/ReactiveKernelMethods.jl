@@ -39,10 +39,13 @@ this file. An entry that breaks something a dependant relies on says
   fields of a tree by name is not affected. A dense method of
   `reactive_nuts_method` by these two rules has the same four quantities more
   among its inputs and outputs, and so has its JAX module. State made with
-  the package's builders, and `bind_nuts`, need no change.
-  **Breaking:** `nuts_advance_state` no longer has a default for `metric`. A
-  call without it throws an `UndefKeywordError` that names the keyword. With
-  a method from `nuts_advance_method` write the new form
+  the package's builders, and `bind_nuts`, need no change. A low-rank tree
+  that 0.1.91 saved inside a transition cannot be continued: it lacks the
+  four fields. Start that transition again from its position.
+  **Breaking:** `nuts_advance_state` no longer has a default for `metric`, nor
+  for `rule`. A call without either throws an `UndefKeywordError` that names
+  the keyword, so a package that makes a tree while it loads, without both,
+  no longer loads. With a method from `nuts_advance_method` write the new form
   `nuts_advance_state(method, position, max_depth)`, which reads the tree's
   layout off the method and cannot disagree with it; otherwise write
   `nuts_advance_state(position, max_depth; rule, metric)` with the rule and
@@ -50,7 +53,8 @@ this file. An entry that breaks something a dependant relies on says
   to a native method by name and keeps its own list of the names: with the 36
   names of a diagonal tree a low-rank method ran without any error, with the
   four velocities at zero in every call, and made 120 leapfrog steps where
-  the segment makes 56 (12 of 16 transitions differed). Take the names from
+  the segment makes 56 (12 of 16 transitions differed). The rule is named
+  for the same reason: the tree's layout depends on it too. Take the names from
   the tree of the method, or from `nuts_advance_result`. The kernel of
   `nuts_advance_kernel` refuses a tree of another layout by the type of its
   argument `tree`, with a `MethodError`.

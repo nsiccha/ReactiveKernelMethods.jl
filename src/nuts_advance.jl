@@ -54,7 +54,7 @@ end
 
 """
     nuts_advance_state(method, position, max_depth)
-    nuts_advance_state(position, max_depth; rule=:dynamichmc, metric)
+    nuts_advance_state(position, max_depth; rule, metric)
 
 Initial tree for [`nuts_advance_kernel`](@ref) and [`nuts_advance_method`](@ref).
 Supply this once per chain, then carry the returned tree even across
@@ -64,7 +64,7 @@ The layout of a tree depends on the rule, the metric, dimension, positive
 depth limit and floating-point type. With a method from `nuts_advance_method`
 write the first form: it reads the layout off the method, so the tree cannot
 disagree with it. The second form needs the `rule` and the `metric` of the
-kernel or method that takes the tree, and `metric` has no default. A tree in
+kernel or method that takes the tree, and neither has a default. A tree in
 another layout is not safe to pass: a method that takes its inputs by name
 would run with the missing fields at their start values.
 
@@ -80,7 +80,7 @@ four fields more than a `:diagonal` one: the velocities at the ends of the
 runs that wait.
 """
 function nuts_advance_state(position::AbstractVector{T}, max_depth::Integer;
-        rule=:dynamichmc, metric) where {T<:AbstractFloat}
+        rule, metric) where {T<:AbstractFloat}
     _nuts_rule(rule)
     _advance_tree(_advance_example(T, rule, metric), _advance_slots(rule, metric), position, max_depth)
 end

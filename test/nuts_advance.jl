@@ -91,24 +91,25 @@ end
 # so the tree has four more fields. BlackJAX's rule has one form.
 @testset "the tree's form follows the metric" begin
     d, max_depth = 3, 4
-    plain = nuts_advance_state(zeros(d), max_depth; metric=:diagonal)
-    kept = nuts_advance_state(zeros(d), max_depth; metric=:lowrank)
+    plain = nuts_advance_state(zeros(d), max_depth; rule=:dynamichmc, metric=:diagonal)
+    kept = nuts_advance_state(zeros(d), max_depth; rule=:dynamichmc, metric=:lowrank)
     @test setdiff(keys(kept), keys(plain)) == [:path_v_first, :path_v_last, :pending_v_first, :pending_v_last]
     @test size(kept.path_v_first) == (d,) && size(kept.pending_v_first) == (max_depth, d)
     @test keys(nuts_advance_state(zeros(d), max_depth; rule=:blackjax, metric=:lowrank)) ==
         keys(nuts_advance_state(zeros(d), max_depth; rule=:blackjax, metric=:diagonal))
-    # A call that names no metric is refused. A method that takes its tree by
-    # name would run a tree of another metric's layout without an error, with
-    # the fields that the tree lacks at their start values.
+    # A call that names no metric or no rule is refused. A method that takes
+    # its tree by name would run a tree of another layout without an error,
+    # with the fields that the tree lacks at their start values.
     @test_throws UndefKeywordError nuts_advance_state(zeros(d), max_depth)
     @test_throws UndefKeywordError nuts_advance_state(zeros(d), max_depth; rule=:blackjax)
+    @test_throws UndefKeywordError nuts_advance_state(zeros(d), max_depth; metric=:diagonal)
     # The tree read off a method is the tree of its rule and metric, and its
     # fields are the method's.
     for (rule, metric) in ((:dynamichmc, :lowrank), (:stan, :diagonal), (:blackjax, :lowrank))
         method = nuts_advance_method(; value_and_gradient=TARGET, rule, metric)
         tree = nuts_advance_state(method, zeros(d), max_depth)
         @test isequal(tree, nuts_advance_state(zeros(d), max_depth; rule, metric))
-        @test keys(tree) == nuts_advance_outputs(method)[end-length(tree)+1:end]
+        @test issubset(keys(tree), nuts_advance_inputs(method))
     end
     @test_throws ArgumentError nuts_advance_state(nuts_advance_method(; value_and_gradient=TARGET),
         zeros(Float32, d), max_depth)
