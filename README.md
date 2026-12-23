@@ -295,6 +295,18 @@ current on some paths only, in a loop too. And the check cannot see what a
 method makes stale with no instruction: an assignment of a quantity to itself,
 or a copy of fields that reaches a field whose source is not current.
 
+Inside a loop the scheduler never computes a field again, because that would
+be one evaluation for every round: there a copy answers the read, as before.
+Two shapes of a round with a row of `k` branches after one another are
+therefore still scheduled far larger than they are written. A pure equation
+of what the round writes at its end, read only inside the arms of the
+branches, gives `2(k+1)^2` instructions. An equation over what each arm
+writes, read before the row and after it, gives 20, 35, 58, 97, 168 and 303
+instructions for one to six branches. Write such a quantity as a stored field
+that a statement updates, and the program is as large as the method. Outside
+a loop both shapes are that already. `program_notes(step; method)` says when
+a program has more than four times the instructions of its method.
+
 `generated/samplers/methods/` and `generated/samplers/programs/` hold both
 texts for every example, and the NUTS leaf step as `nuts_advance.txt`. The
 script that writes them checks each program first.

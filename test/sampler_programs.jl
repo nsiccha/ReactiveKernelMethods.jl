@@ -39,6 +39,9 @@ include(joinpath(@__DIR__, "..", "examples", "emit_samplers.jl"))
     # computes something already.
     empty_tests = [program.name => count("test: (nothing)", program.program) for program in programs]
     @test filter(p -> p.second > 0, empty_tests) == ["riemannian" => 3, "nuts" => 1]
+    # A black-box call in a loop's test runs once for every round and once
+    # more. These are 0.1.91's numbers; a larger one is a new call per round.
+    @test [program.name => program.test_calls for program in programs if program.test_calls > 0] == ["riemannian" => 4]
 
     agree(a, b) = isapprox(a, b; rtol=1e-9, atol=1e-12)
     results = Dict(program.name => program.result for program in programs)

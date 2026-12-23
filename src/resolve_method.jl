@@ -940,8 +940,9 @@ struct _Scheduling
 end
 _Scheduling() = _Scheduling(Set{Symbol}(), false)
 
-# The schedule, the run-time flags it needs, and the fields it computes again
-# on purpose (none in a schedule with copies alone or with flags).
+# The schedule, the run-time flags it needs, the fields it computes again on
+# purpose (none in a schedule with copies alone or with flags), and whether it
+# was made with copies alone.
 function _resolve_invocation(graph, invocation, facts, supplied, cache_mode, nested=Set{Symbol}(), how=_Scheduling())
     # The pure fields that may be computed again where they are current: those
     # whose value is always the one their equation gives.
@@ -962,10 +963,10 @@ function _resolve_invocation(graph, invocation, facts, supplied, cache_mode, nes
         resolution = pass(false)
         found = _resolve_static(resolution, invocation, facts)
     end
-    found isa _PathDependentRead || return found, (), resolution.repeated
+    found isa _PathDependentRead || return found, (), resolution.repeated, !resolution.avoid_copies
     if cache_mode === :auto && !isnothing(graph.quantities[graph.index[found.quantity]].kernel)
         try
-            return _resolve_cached_invocation(resolution, invocation, facts, supplied)..., Set{Symbol}()
+            return _resolve_cached_invocation(resolution, invocation, facts, supplied)..., Set{Symbol}(), true
         catch remaining
             remaining isa _PathDependentRead || rethrow()
             throw(_path_dependent_error(graph, invocation, remaining, cache_mode))
@@ -977,7 +978,7 @@ end
 # The storage graph and body of a schedule, with a placeholder for each value
 # that a branch or loop carries before the value exists.
 function _resolve_storage(graph, invocation, facts, valid, outputs, cache_mode, arrays, nested=Set{Symbol}(), how=_Scheduling())
-    schedule, flags, repeated = _resolve_invocation(graph, invocation, facts, Set(valid), cache_mode, nested, how)
+    schedule, flags, repeated, copies_alone = _resolve_invocation(graph, invocation, facts, Set(valid), cache_mode, nested, how)
     body = ResolvedSequence(schedule.code)
     storage = _resolved_storage_graph(ResolvedMethod(graph, valid, outputs, body, flags))
     fixed = Symbol[]
@@ -989,7 +990,7 @@ function _resolve_storage(graph, invocation, facts, valid, outputs, cache_mode, 
         carried = _ordered_values(storage, setdiff(_live_in(flow, Set(outputs)), valid))
         body, fixed = _reserve_layouts(flows, body, carried, valid, isempty(flags) ? arrays : ())
     end
-    (; storage, body, flags, fixed, repeated)
+    (; storage, body, flags, fixed, repeated, copies_alone)
 end
 
 # Quantities copied to one another share a layout. A placeholder takes the

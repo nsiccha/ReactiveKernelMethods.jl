@@ -34,12 +34,14 @@ end
 # A program that `check_program` refuses is not printed. `repeats` lists the
 # instructions that compute a quantity which is already current on a path to
 # them and that `check_program(program; strict=true)` reports: all but a pure
-# field computed again in no loop where another path arrives without it. The
-# documentation build includes this file beside its own `printed`, hence the
-# longer name.
+# field computed again in no loop where another path arrives without it.
+# `test_calls` counts the black-box calls that stand in the test of a loop,
+# which runs before every test of the loop's condition. The documentation
+# build includes this file beside its own `printed`, hence the longer name.
 printed_forms(transition) = printed_forms(transition.method, transition.program)
 printed_forms(method, program) = (; method=method_text(method) * "\n",
-    program=program_text(check_program(program)) * "\n", repeats=repeated_computations(program))
+    program=program_text(check_program(program)) * "\n", repeats=repeated_computations(program),
+    test_calls=count(site -> any(region -> first(region) === :while_test, site.regions), resolved_kernel_sites(program)))
 
 # For each repeated computation: the quantity, whether the instruction stands in
 # the body or the test of a loop, where every round runs it, and whether a black

@@ -164,6 +164,7 @@ keeps the ordinary kernel and publication semantics of [`run!`](@ref).
 function run_resolved(program::ResolvedMethod, args...)
     graph = _resolved_storage_graph(program)
     values = Vector{Any}(undef, length(graph.quantities))
+    isempty(program.cache_flags) || (values = _FlaggedValues(values))
     _store_resolved!(values, graph, program.inputs, args)
     _execute_resolved!(values, graph, program.body)
     _resolved_values(values, graph, program.outputs)
@@ -192,14 +193,26 @@ function _execute_resolved!(values, graph, node::_ResolvedCalling)
     _store_resolved!(values, graph, call.outputs, length(call.outputs) == 1 ? (result,) : result)
 end
 
+function _execute_resolved!(values, graph, node::ResolvedPublish)
+    snapshot = _resolved_values(values, graph, node.sources)
+    _store_resolved!(values, graph, node.destinations, snapshot)
+end
+
 # A program with cache flags copies a field whether or not it is current, and
 # the flag that travels with the copy says which. A field that was never
-# computed has no value here; its copy gets this one, which no kernel accepts.
+# computed has no value here; its copy gets `_NeverComputed`, which no kernel
+# accepts. A program without flags copies only what is current, and stops at a
+# copy of a quantity without a value like at any other read of one.
 struct _NeverComputed end
-function _execute_resolved!(values, graph, node::ResolvedPublish)
+struct _FlaggedValues
+    values::Vector{Any}
+end
+Base.getindex(v::_FlaggedValues, i) = v.values[i]
+Base.setindex!(v::_FlaggedValues, value, i) = (v.values[i] = value)
+function _execute_resolved!(values::_FlaggedValues, graph, node::ResolvedPublish)
     snapshot = map(node.sources) do name
         i = graph.index[name]
-        isassigned(values, i) ? values[i] : _NeverComputed()
+        isassigned(values.values, i) ? values.values[i] : _NeverComputed()
     end
     _store_resolved!(values, graph, node.destinations, snapshot)
 end

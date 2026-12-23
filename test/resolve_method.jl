@@ -277,6 +277,13 @@ end
     for c in (false, true)
         differential(m, (x=1, x2=10, c=c), (:a2, :t), log)
     end
+    # A program without cache flags copies only what is current, so the
+    # reference interpreter stops at a copy of a quantity that has no value. A
+    # program with flags copies such a field with the flag that says so.
+    copied = R.ResolvedSequence(R.ResolvedPublish((:a2,), (:a,)))
+    @test_throws UndefRefError run_resolved(R.ResolvedMethod(g, (:x, :x2, :c), (:x,), copied), 1, 10, true)
+    flag = Symbol("#current#4#a")
+    @test run_resolved(R.ResolvedMethod(g, (:x, :x2, :c), (:x,), copied, (flag,)), 1, 10, true) == (1,)
 end
 
 @testset "a pure field read in a loop is evaluated as often as the method evaluates it" begin
@@ -816,6 +823,137 @@ end
     # purpose, programs with 0.1.91's mark, programs with a fault that the
     # check cannot see through, and refusals.
     @test noted > 0 && marked > 0 && unseen_faults > 0 && refused > 0
+end
+
+@kernel sum_of_six(u1, u2, u3, u4, u5, u6) = begin
+    result = u1 + u2 + u3 + u4 + u5 + u6
+end
+
+# The loop over a list of parts that a stochastic variational iteration runs,
+# as a method has it today: for each part `j` a Boolean `c_j` from the part's
+# mask, and under `if c_j` the step of the part's state `x_j` and its
+# contribution `e`. Before the row each part's terms `t_j` are computed, and
+# after it the shared state `g` takes them. `k` parts give `k` branches after
+# one another, which is where a schedule by copies doubles with each part.
+# What makes the two arms of a branch differ is an equation, so the shapes
+# differ in which equation there is and who reads it.
+@testset "a row of k parts that a mask can skip: instructions, and which pass schedules it" begin
+    log, evaluated = [], []
+    double = traced_pure(evaluated, :double, PureKernel(double_value; have=(:x,), want=:result))
+    total = traced_pure(evaluated, :total, PureKernel(sum_of_six; have=(:u1, :u2, :u3, :u4, :u5, :u6), want=:result))
+    x(j) = Symbol(:x, j)
+    m(j) = Symbol(:m, j)
+    t(j) = Symbol(:t, j)
+    c(j) = Symbol(:c, j)
+    d(j) = Symbol(:d, j)
+    z(j) = Symbol(:z, j)
+    update(target, sources...) =
+        Transition(target, traced(log, Symbol(:to_, target), (args...) -> (3 * sum(args) + 1) % 1000), sources)
+    function row(shape, k, looped)
+        quantities = Quantity.([:g, :e, :T, :history, :out])
+        for j in 1:k
+            append!(quantities, Quantity.([x(j), m(j), t(j), c(j)]))
+        end
+        reads_own = shape in (:own_after, :own_next, :own_guard)
+        makes_own = shape in (:step_makes, :step_guard)
+        (reads_own || makes_own) && append!(quantities, [Quantity(d(j), (x(j),), double) for j in 1:k])
+        shape === :shared_pure && push!(quantities, Quantity(:h, (:g,), double))
+        shape === :shared_box && push!(quantities, Quantity(:h, (:g,), traced(log, :shared, g -> g + 1)))
+        # One equation over all parts, filled up to six inputs by stored values.
+        shape === :holder && append!(quantities, [Quantity.(z.(k+1:6));
+            Quantity(:h, (x.(1:k)..., z.(k+1:6)...), total)])
+        ahead, parts, after = [], [], []
+        shape === :holder && push!(ahead, update(:out, :h, :g))
+        for j in 1:k
+            push!(ahead, reads_own ? update(t(j), :g, x(j), m(j), d(j)) : update(t(j), :g, x(j), m(j)))
+        end
+        for j in 1:k
+            step = reads_own ? update(x(j), x(j), t(j), d(j)) :
+                shape in (:shared_pure, :shared_box) ? update(x(j), x(j), t(j), :h) : update(x(j), x(j), t(j))
+            gain = makes_own ? update(:e, :e, d(j)) : update(:e, :e, x(j))
+            push!(parts, Transition(c(j), traced(log, c(j), mask -> mask > 0), (m(j),)),
+                Choose(c(j), Sequence(step, gain), Sequence()))
+        end
+        shape in (:own_after, :step_makes) && push!(after, update(:out, d.(1:k)...))
+        shape in (:own_guard, :step_guard) && push!(after, Choose(:history, update(:out, d.(1:k)...), Sequence()))
+        shape === :holder && push!(after, update(:out, :h, :g))
+        push!(after, update(:g, :g, t.(1:k)...))
+        iteration = Sequence(ahead..., parts..., after...)
+        method = MethodSpec(MethodGraph(quantities), looped ? Repeat(:T, iteration) : iteration)
+        valid = (:g, :e, :T, :history, :out, x.(1:k)..., m.(1:k)..., (shape === :holder ? z.(k+1:6) : ())...)
+        (; method, valid, outputs=(:g, :e, :out, x.(1:k)...), locals=(t.(1:k)..., c.(1:k)...))
+    end
+    # The instructions of the scheduled program, and whether the pass that
+    # avoids copies made it (`:first`) or the pass with copies alone (`:second`).
+    function scheduled(shape, k, looped)
+        (; method, valid, outputs, locals) = row(shape, k, looped)
+        program = resolve_method(method; valid, outputs, locals)
+        pass = R._resolve_schedule(method, valid, outputs).copies_alone ? :second : :first
+        (R._program_size(program).instructions, pass)
+    end
+    sizes(shape, looped) = [scheduled(shape, k, looped) for k in 1:6]
+    linear(a, b, pass) = [(a * k + b, pass) for k in 1:6]
+
+    # Stored fields only, which is the text of the iteration as it stands: no
+    # read depends on the path, and the program is the method.
+    @test sizes(:stored, false) == linear(5, 1, :first)
+    @test sizes(:stored, true) == linear(5, 2, :first)
+    # Each part has an equation of its state. The terms and the step read it,
+    # and a statement after the row reads all of them.
+    @test sizes(:own_after, false) == linear(7, 2, :first)
+    @test sizes(:own_after, true) == linear(13, 5, :first)
+    # The same, read only by the terms of the next iteration.
+    @test sizes(:own_next, false) == linear(6, 1, :first)
+    @test sizes(:own_next, true) == linear(6, 2, :second)
+    # The same, read after the row under a condition.
+    @test sizes(:own_guard, false) == linear(7, 3, :first)
+    @test sizes(:own_guard, true) == linear(7, 4, :second)
+    # The step computes its part's equation after it writes the state, and a
+    # statement after the row reads all of them.
+    @test sizes(:step_makes, false) == linear(7, 2, :first)
+    @test sizes(:step_makes, true) == linear(13, 5, :first)
+    # The same, read after the row under a condition.
+    @test sizes(:step_guard, false) == linear(7, 3, :first)
+    @test sizes(:step_guard, true) == linear(7, 4, :second)
+    # An equation of what all parts share, read only inside the steps: a pure
+    # one is computed again in each step that runs, a black box is not.
+    @test sizes(:shared_pure, false) == linear(6, 1, :first)
+    @test sizes(:shared_box, false) == [(2 * (k + 1)^2 - 1, :first) for k in 1:6]
+    @test sizes(:shared_box, true) == [(2 * (k + 1)^2, :first) for k in 1:6]
+    # An equation of the holder over all parts, read before the row and after it.
+    @test sizes(:holder, false) == linear(5, 5, :first)
+
+    # Known limits. Inside a loop a read is never answered by computing a
+    # field again, since that would be one evaluation for every round, and two
+    # shapes are then scheduled by copies as in 0.1.91: the pure equation that
+    # the steps share, and the equation over all parts. The program is not the
+    # one of a single iteration with the loop around it. A stored field that a
+    # statement updates in place of the equation needs no copy (`:stored`).
+    @test sizes(:shared_pure, true) == [(2 * (k + 1)^2, :first) for k in 1:6]
+    @test sizes(:holder, true) == tuple.([20, 35, 58, 97, 168, 303], :first)
+    @test_broken first(scheduled(:shared_pure, 3, true)) <= first(scheduled(:shared_pure, 3, false)) + 1
+    @test_broken first(scheduled(:holder, 3, true)) <= first(scheduled(:holder, 3, false)) + 1
+
+    # Every shape gives the values of the method and calls each black box as
+    # often, and a program of the first pass evaluates the pure equations once
+    # more at most for each computation that its notes name.
+    for shape in (:stored, :own_after, :own_next, :own_guard, :step_makes, :step_guard, :shared_pure, :shared_box, :holder),
+            looped in (false, true)
+        (; method, valid, outputs, locals) = row(shape, 2, looped)
+        program = resolve_method(method; valid, outputs, locals)
+        first_pass = !R._resolve_schedule(method, valid, outputs).copies_alone
+        more = length(program_notes(program))
+        for masks in ((1, 1), (1, -1), (-1, 1), (-1, -1)), history in (false, true), rounds in (0, 2)
+            given = Dict{Symbol,Any}(:g => 1, :e => 0, :T => rounds, :history => history, :out => 0,
+                :x1 => 1, :x2 => 2, :m1 => masks[1], :m2 => masks[2], (z(j) => j for j in 3:6)...)
+            inputs = NamedTuple{valid}(map(n -> given[n], valid))
+            if first_pass
+                differential(method, inputs, outputs, log; program, evaluated, more)
+            else
+                differential(method, inputs, outputs, log; program)
+            end
+        end
+    end
 end
 
 @kernel always_true() = begin
