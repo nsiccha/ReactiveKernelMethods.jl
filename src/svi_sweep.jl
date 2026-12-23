@@ -17,8 +17,9 @@
 # point of all coordinates and cells a station's control logits. The joint
 # point of a step holds the global draw and one draw of every station the batch
 # reads. The conventions are those of `svi_fields.jl`. `sweep_*`, `field_*`,
-# `centering_control` and `carried_shift` are BRM's kernels, bound and handed
-# on as that file says. The model is called by name, and the names are bound
+# `centering_control` and `carried_shift` are BRM's kernels, called by name as
+# that file says, and `length_scale` and `pattern_correlation` are its kernels
+# with BRM's filled in. The model is called by name, and the names are bound
 # where a method is built: `station_logdensity_slope(joint, owner)` gives a
 # station's density with its slope in the joint point, and `model_values(joint)`
 # the values that a centering reads. No derivative is built through them.
@@ -28,73 +29,38 @@
 
 # The row of channel c of a pattern, from the correlation of its points and the
 # factor of the channel correlation: its weights on the parents and, last, its
-# scale. An unsolvable pattern is solved with variance 1 and reported.
-@kernel _conditional_row(correlation, factor, count, c, field_system, sweep_row) = begin
-    solution = field_system(correlation[2:end, 2:end], correlation[2:end, 1])
-    valid = solution.pivot == 1 && solution.variance > 0 && isfinite(solution.variance)
-    values = sweep_row(solution.weights, valid ? solution.variance : one(solution.variance), count, factor, c)
-    return values, valid
-end
+# scale. An unsolvable pattern is solved with variance 1 and reported. A
+# derivative goes through this kernel, so it is not a method of a state. It is
+# built where a method is built, with BRM's `field_system` and `sweep_row`
+# filled in, and bound as `conditional_row`.
+_conditional_row(kernels) = _with_names(:(conditional_row(correlation, factor, count, c) = begin
+        solution = field_system(correlation[2:end, 2:end], correlation[2:end, 1])
+        valid = solution.pivot == 1 && solution.variance > 0 && isfinite(solution.variance)
+        values = sweep_row(solution.weights, valid ? solution.variance : one(solution.variance), count, factor, c)
+        return values, valid
+    end), kernels[(:field_system, :sweep_row)]; have=(:correlation, :factor, :count, :c),
+    want=(; values=:values, valid=:valid))
 
-# The slope of a row along a direction of the correlation and of the factor.
-# `field_system` and `sweep_row` are inputs that no derivative is taken for. A
-# caller hands them on in their places, as it is given them, and the direction
-# comes last. `field_system` is read by name, so it is the kernel that
-# `_named_field_kernels` prepares.
-_conditional_row_tangent =
-    ad_value_and_pushforward_kernel(_conditional_row, AutoEnzyme(); active=(:correlation, :factor), want=:values)
+# The slope of a row along a direction of the correlation and of the factor,
+# from the kernel that `_conditional_row` builds. It takes that kernel's
+# inputs and then the direction. Bound as `conditional_row_tangent` where a
+# method is built.
+_conditional_row_tangent(conditional_row) =
+    ad_value_and_pushforward_kernel(conditional_row.spec, AutoEnzyme(); active=(:correlation, :factor), want=:values)
 
 # The slope of the factor of the channel correlation along a direction of its
 # segment. Bound as `field_lkj_tangent` where a method is built.
 _field_factor_tangent(field_lkj) =
     ad_value_and_pushforward_kernel(field_lkj, AutoEnzyme(); active=:segment, want=:result)
 
-# The slope of a row along one hyperparameter. The hyperparameter moves the
-# correlation K through the two length scales, by `spatial` and `temporal`, and
-# the factor L by `dL`. The slopes of K in the length scales are BRM's own,
-# which stay accurate where two points coincide.
-@kernel _row_slope(K, L, dL, spatial, temporal, count, c, field_system, sweep_row) = begin
-    dK = K.spatial_slope .* spatial .+ K.temporal_slope .* temporal
-    _, slope = _conditional_row_tangent(K.value, L, count, c, field_system, sweep_row, (; correlation=dK, factor=dL))
-    return slope
-end
-
-# The row of a coordinate with pattern p: its weights on the parents and, last,
-# the log of its scale, with their slopes in the field's hyperparameters.
-# `spatial` and `temporal` are the length scales, L is the factor and `dL[u]`
-# its slope along hyperparameter u. A full row has slopes in all of its
-# entries, a scale-only row in its scale and any other row none.
-@kernel _row_with_slopes(field, p, spatial, temporal, L, dL, full, scale_only,
-        sweep_correlation, field_system, sweep_row, sweep_logsd) = begin
-    K = _pattern_correlation(field.geometry, p, spatial.value, temporal.value, sweep_correlation)
-    row = _conditional_row(K.value, L, field.count[p], field.c[p], field_system, sweep_row)
-    valid = row.valid
-    entries, hyper = eachindex(row.values), eachindex(dL)
-    along = [full || scale_only ?
-        _row_slope(K, L, dL[u], spatial.slope * (u == field.spatial.place), temporal.slope * (u == field.temporal.place),
-            field.count[p], field.c[p], field_system, sweep_row) :
-        zero(row.values) for u in hyper]
-    slope = [full || e == last(entries) ? along[u][e] : zero(eltype(row.values)) for e in entries, u in hyper]
-    scale = sweep_logsd(row.values[end], slope[end, :])
-    values = [row.values[1:end-1]; scale.logsd]
-    slopes = [slope[1:end-1, :]; transpose(scale.partials)]
-    return values, slopes, valid
-end
-
 # The entry of a row that is not solved: a row that pads the list of a batch,
 # or one that shares the row solved for another coordinate. One list holds both
 # kinds of entry, so the results have the names and the order of those of
-# `_row_with_slopes`.
+# `row_with_slopes`.
 @kernel _no_row(entries, hyper) = begin
     values = zeros(entries)
     slopes = zeros(entries, hyper)
     valid = true
-end
-
-# The raw value of a coordinate retained from an earlier window: its saved
-# value, shifted with the global coordinates it was fitted with.
-@kernel _retained_raw(saved, weights, at_columns, center, carried_shift) = begin
-    return isempty(weights) ? saved : saved + only(carried_shift(transpose(weights), at_columns, center))
 end
 
 # One field. `section` is the field at the coordinates of the current batch.
@@ -110,6 +76,37 @@ end
         return slope
     end
 
+    # The slope of a row along one hyperparameter. The hyperparameter moves
+    # the correlation K through the two length scales, by `spatial` and
+    # `temporal`, and the factor L by `dL`. The slopes of K in the length
+    # scales are BRM's own, which stay accurate where two points coincide.
+    row_slope(; K, L, dL, spatial, temporal, count, c) = begin
+        dK = K.spatial_slope .* spatial .+ K.temporal_slope .* temporal
+        _, slope = conditional_row_tangent(K.value, L, count, c, (; correlation=dK, factor=dL))
+        return slope
+    end
+
+    # The row of a coordinate with pattern p: its weights on the parents and,
+    # last, the log of its scale, with their slopes in the field's
+    # hyperparameters. `spatial` and `temporal` are the length scales, L is the
+    # factor and `dL[u]` its slope along hyperparameter u. A full row has
+    # slopes in all of its entries, a scale-only row in its scale and any other
+    # row none.
+    row_with_slopes(; p, spatial, temporal, L, dL, full, scale_only) = begin
+        (; east, north, lag, active) = field.geometry
+        K = pattern_correlation(east[:, p], north[:, p], lag[:, p], active[:, p], spatial.value, temporal.value)
+        row = conditional_row(K.value, L, field.count[p], field.c[p])
+        entries = eachindex(row.values)
+        along = [full || scale_only ?
+            row_slope(; K, L, dL=dL[u], spatial=spatial.slope * (u == field.spatial.place),
+                temporal=temporal.slope * (u == field.temporal.place), count=field.count[p], c=field.c[p]) :
+            zero(row.values) for u in hyper]
+        slope = [full || e == last(entries) ? along[u][e] : zero(eltype(row.values)) for e in entries, u in hyper]
+        scale = sweep_logsd(row.values[end], slope[end, :])
+        return (; values=[row.values[1:end-1]; scale.logsd], slopes=[slope[1:end-1, :]; transpose(scale.partials)],
+            valid=row.valid)
+    end
+
     # The rows of the coordinates `plan.ids`, with their slopes in the field's
     # hyperparameters. Coordinates with the same pattern and channel share a
     # row, which is solved once, at `plan.row`.
@@ -120,19 +117,26 @@ end
                 valid=true)
         end
         x = globals[field.hyper]
-        spatial = _field_length_scale(field.spatial, x, field_length)
-        temporal = _field_length_scale(field.temporal, x, field_length)
+        spatial = length_scale(field.spatial.known, field.spatial.floor, field.spatial.place, x)
+        temporal = length_scale(field.temporal.known, field.temporal.floor, field.temporal.place, x)
         L = isnothing(field.known) ? field_lkj(x[field.places], field.channels) : field.known
         dL = [factor_slope(; x, u) for u in hyper]
         solved = [plan.active[r] && plan.row[r] == r ?
-            _row_with_slopes(field, field.pattern[plan.ids[r]], spatial, temporal, L, dL, plan.full[r], plan.scale_only[r],
-                sweep_correlation, field_system, sweep_row, sweep_logsd) :
+            row_with_slopes(; p=field.pattern[plan.ids[r]], spatial, temporal, L, dL, full=plan.full[r],
+                scale_only=plan.scale_only[r]) :
             _no_row(entries, length(hyper)) for r in rows]
         values = stack(row.values for row in solved)
         slopes = stack(row.slopes for row in solved)
         valid = all(row.valid for row in solved) && spatial.value > 0 && isfinite(spatial.value) &&
             temporal.value > 0 && isfinite(temporal.value)
         return (; values=values[:, plan.row], slopes=slopes[:, :, plan.row], valid)
+    end
+
+    # The raw value of a coordinate retained from an earlier window: its saved
+    # value, shifted with the global coordinates it was fitted with.
+    retained_raw(; saved, weights, at_columns, center) = begin
+        isempty(weights) && return saved
+        return saved + only(carried_shift(transpose(weights), at_columns, center))
     end
 
     # Sets the section of a batch: its rows, the control and the map of each
@@ -152,8 +156,8 @@ end
         if !isnothing(field.retained)
             (; index, columns, weights, center) = field.retained
             kept = index[ids]
-            raw = [kept[k] > 0 ? _retained_raw(plan.raw[k], weights[:, kept[k]], globals[columns[:, kept[k]]],
-                center[:, kept[k]], carried_shift) : raw[k] for k in eachindex(ids)]
+            raw = [kept[k] > 0 ? retained_raw(; saved=plan.raw[k], weights=weights[:, kept[k]],
+                at_columns=globals[columns[:, kept[k]]], center=center[:, kept[k]]) : raw[k] for k in eachindex(ids)]
         end
         section = (; plan, owner=field.owner[ids], slot=field.slot[ids], position=field.position[ids],
             cell=field.cell[ids], kept, raw, c, D=[m.D for m in maps], H=[m.H for m in maps],
