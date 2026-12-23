@@ -307,9 +307,13 @@ with the one exception named under "A function given to a kernel".
   `cpp_header` refuse an example value of another type for a source that is
   no input of the program. Such a source is one the program assigns before it
   reads it (a name in `locals` when the method is resolved), and the form
-  computes it. Until now it had the type of its first assignment whatever its
-  example value was, so the example was not looked at. Now the example's type
-  is declared for it, and ReactiveKernels refuses the form where a step
+  computes it. Until now a source that a call or an assignment gives its
+  value had the type of that value whatever its example was, so its example
+  was not looked at. The example was already read in three places: for the
+  name of a literal, where its type is another than the literal's as written;
+  for a reserved slot that takes its layout from no other name; and where a
+  store converts what it stores. Now the example's type is declared for every
+  such source, and ReactiveKernels refuses the form where a step
   assigns the name a value of another type: a `ProcedureError` that says the
   name "is declared" the example's type, and which step assigns it which
   other. An input was held to its example before and still is, in
