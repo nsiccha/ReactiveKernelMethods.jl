@@ -385,7 +385,9 @@ Base.@nospecializeinfer function _literal_bool(@nospecialize(kernel), i::Int)
     spec = getfield(kernel, :spec)::ReactiveKernels.KernelSpec
     id = _field_id(spec, getfield(spec, :ports)[name])
     for recipe in getfield(spec, :graph).recipes
-        outputs = recipe.outputs
+        # A tuple at the pinned ReactiveKernels. `nfields` of anything else would
+        # count something other than its outputs, so anything else is refused.
+        outputs = recipe.outputs::Tuple
         for k in 1:nfields(outputs)
             _field_id(spec, getfield(outputs, k)) == id || continue
             return recipe.source isa Bool ? recipe.source : nothing

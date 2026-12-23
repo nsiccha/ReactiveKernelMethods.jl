@@ -160,6 +160,10 @@ const EACH_KERNEL = (
     ("names of one count", names_of_one_count, (R.Quantity, R.ResolvedCall, R._ValueFlow, R._name_set)),
 )
 specialized(f) = any(mi isa Core.MethodInstance for m in methods(f) for mi in Base.specializations(m))
+# The signatures Julia has made of a method that reads a field, in which the
+# value that is read is itself of a type `found` holds of.
+read_of(m, found) = Any[mi.specTypes for mi in Base.specializations(m) if mi isa Core.MethodInstance &&
+    (T = Base.unwrap_unionall(mi.specTypes).parameters[2]; T isa DataType && found(T))]
 
 # A target of this part's own, so that the first part's signatures stay as they are.
 nuts_joint(q, _) = (-dot(q, q) / 2, -q)
@@ -200,11 +204,14 @@ if VERSION < v"1.11-"
         @test (nameof(f), what, made_with(methods(f), found)) == (nameof(f), what, [])
     end
     # A routine's fields are read through the package's one method of
-    # `getproperty`, and Base's method is made for no routine.
+    # `getproperty`, and Base's method is made for no routine. Of Base's method
+    # the value that is read is asked alone: its signature for a named tuple, a
+    # pair or a member method that holds a routine is no read of a routine's
+    # field, and the files that ran before this one may have made such a one.
     own = which(getproperty, Tuple{R._KernelRoutine,Symbol})
     @test own.module === R
     @test made_with([own], ROUTINE) == []
-    @test made_with([which(getproperty, Tuple{Any,Symbol})], ROUTINE) == []
+    @test read_of(which(getproperty, Tuple{Any,Symbol}), ROUTINE) == []
     # Nothing written where a routine is inlined holds the routine, a closure
     # included: every method of src/kernel_methods.jl from `_kernel_optional` to
     # `_kernel_call_values`, by the lines of the methods.
