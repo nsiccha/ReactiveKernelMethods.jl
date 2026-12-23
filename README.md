@@ -587,7 +587,11 @@ Three details differ from WarmupHMC:
 
 - The batch is judged after each lockstep round, and all chains that wait for
   a step-size verdict against the same siblings. WarmupHMC judges its chains
-  one after the other.
+  one after the other in the order of its slots, and a chain it has just left
+  out is no reference of the next, so its verdict can depend on that order.
+  With a collapsed and a healthy finisher and no other chain that keeps
+  draws, the healthy one is admitted here; WarmupHMC admits it when its slot
+  comes first and lets it wait for another reference when it comes second.
 - A chain that still runs can be the reference of a score once it has an
   error (`running_reference`, on by default). WarmupHMC compares finished
   chains only; `running_reference=false` does the same.

@@ -218,9 +218,9 @@ import WarmupHMC as WH
 const CODES = Dict(:divergence => 3, :stepsize => 4, :low_mass => 5)
 number(x) = isnothing(x) ? NaN : Float64(x)
 
-# One pass of WarmupHMC over `chains`, then passes until nothing changes: it
-# judges its chains in slot order, this package all of them against the pass's
-# start, so a chain can be left out one pass later here.
+# WarmupHMC's verdicts on `chains`: its passes until nothing changes. It judges
+# its chains in the order of its slots, and a chain it has just left out is no
+# reference of the next, so its verdicts can depend on that order.
 function warmuphmc_verdicts(chains, admission)
     s = WH._CompletionState(length(chains); clock=() -> 0.0, min_completed=length(chains), admission)
     lock(s.changed) do
@@ -288,19 +288,38 @@ end
     thresholds = RKM._quorum_thresholds(10.0, 0.1, 25.0, 4.0, 10.0, false)
     admission = WH._CompletionAdmission(10.0, 0.1, 25.0)
     seen = Set{Int}()
+    order_free = 0
     for trial in 1:400
         rng = Xoshiro(trial)
         chains = [random_chain(rng) for _ in 1:rand(rng, 1:7)]
         theirs, their_references = warmuphmc_verdicts(chains, admission)
+        mirrored = reverse(warmuphmc_verdicts(reverse(chains), admission)[1])
         ours, our_references = rkm_verdicts(chains, thresholds)
-        @test (trial, ours) == (trial, theirs)
-        # The reference of a score. The reference step sizes can differ: this
-        # package compares a pass's waiting chains with the same siblings.
-        @test isequal((trial, our_references[:, 2:3]), (trial, their_references[:, 2:3]))
+        # This package judges a pass's waiting chains against the same
+        # siblings, whatever their order: its verdicts are WarmupHMC's in one
+        # order of the slots at least, and in both where the two agree.
+        @test (trial, ours) in ((trial, theirs), (trial, mirrored))
+        order_free += theirs == mirrored
+        if ours == theirs
+            # The reference of a score. The reference step sizes can differ.
+            @test isequal((trial, our_references[:, 2:3]), (trial, their_references[:, 2:3]))
+        end
         union!(seen, ours)
     end
-    # Every verdict the two can share occurred.
+    # Every verdict the two can share occurred, and the order of WarmupHMC's
+    # slots decided few of the trials.
     @test seen == Set(0:5)
+    @test order_free >= 300
+    # A collapsed finisher, a healthy one and a chain that keeps no draws yet:
+    # WarmupHMC leaves the collapsed one out, and admits the healthy one only
+    # when its slot comes first.
+    chain(step; finished=true) = (; finished, step, divergent=0, mass=0.0, error=0.5, ceiling=1.0,
+        keeps=false, window=(NaN, NaN))
+    trio = [chain(1e-6), chain(1.0; finished=false), chain(1.0)]
+    @test warmuphmc_verdicts(trio, admission)[1] == [4, 0, 1]
+    @test warmuphmc_verdicts(reverse(trio), admission)[1] == [2, 0, 4]
+    @test rkm_verdicts(trio, thresholds)[1] == [4, 0, 2]
+    @test rkm_verdicts(reverse(trio), thresholds)[1] == [2, 0, 4]
 end
 
 end # module

@@ -106,8 +106,8 @@ function _settle!(carry::QuorumState)
     carry
 end
 
-# Both native drivers call this once, after all per-chain work and any
-# streaming prefix updates. Admission must see the synchronized phase.
+# Both native drivers call this once, after all per-chain work and after the
+# round's draws were stored. Admission must see the synchronized phase.
 function _finish_round!(carry::QuorumState)
     _synchronize!(carry.states, carry.method)
     carry.rounds += 1
@@ -364,8 +364,11 @@ end
 #
 # Steps 2 and 3 each judge all their chains against the same siblings, the
 # eligible ones when the step begins. WarmupHMC judges its chains one after
-# the other, so a chain it leaves out in one pass can be left out a pass later
-# here.
+# the other in the order of its slots, and a chain it has just left out is no
+# reference of the next. So its verdict can depend on that order and this one
+# cannot. With a collapsed and a healthy finisher and no other chain that
+# keeps draws, the healthy one is admitted here; WarmupHMC admits it when its
+# slot comes first and lets it wait for another reference when it comes second.
 #
 # With `running_reference` a chain that still runs, or that waits for a
 # step-size reference, can be the reference of step 4 once it has an error;
