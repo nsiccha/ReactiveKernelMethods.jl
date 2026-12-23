@@ -81,11 +81,21 @@ this file. An entry that breaks something a dependant relies on says
   gives every candidate the non-centred frame, with scale 1 and location 0:
   the cell's innovation, the gradient with respect to it and no change in
   log-Jacobian. A cell that stays on the floor for a window then has equal
-  losses for all candidates, bit for bit, and the selection keeps the first
-  one, `c = 0`. Before, the losses tied only up to rounding and rounding chose
-  the control; a control above 0 chosen that way is a funnel once the length
-  scale shortens. The rule holds for basis weights and for the levels of a
-  grouped term, natively and in every emitted target, in both precisions.
+  losses for all candidates, bit for bit, and once more than two trajectories
+  have scored it in the window the selection keeps the first one, `c = 0`.
+  Before, the losses of a cell near -150 tied only up to rounding and rounding
+  chose the control; a control above 0 chosen that way is a funnel once the
+  length scale shortens. The rule holds for basis weights and for the levels
+  of a grouped term, in a plain frame and in a level frame. The tests check
+  basis weights in both frames and grouped levels in a plain frame, natively
+  and in emitted JAX. No other emitted target is tested.
+- The rule has a limit in single precision. The innovation `x / s^c` needs
+  `c * |log scale|` below 88.7, the log of the largest `Float32`. A cell at
+  -150 with a control of 0.6 or more, or at -110 with a control of 0.9 or
+  more, gets an infinite innovation: none of its losses is finite, and it
+  keeps its control instead of going to 0. Its sampler coordinate and the
+  gradient there leave the `Float32` range at the same point, so no score can
+  do better. Double precision has no such limit.
 - What changes for a user: the control an adaptive warm-up selects for an HSGP
   cell with a collapsed scale, in fits exported with
   `warmuphmc=(; centering=:adapt)` and in any warm-up given

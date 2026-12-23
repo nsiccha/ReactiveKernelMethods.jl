@@ -974,8 +974,14 @@ stopping rule, observing every leaf for the halo.
 A frame with HSGP cells brings `k.score` too, also where every block has one
 cell: an HSGP cell on its scale floor (spectral log scale at or below -110) is
 scored with scale 1 and location 0 for every candidate, as
-BayesianRegressionModels scores it, so that a cell that stays on the floor
-keeps `c = 0`. A frame written by hand for such cells needs that score.
+BayesianRegressionModels scores it. A cell that stays on the floor then goes
+to `c = 0` at the first selection after more than two trajectories scored it.
+A frame written by hand for such cells should bring that score:
+`score=nothing` is right only for a frame without HSGP cells. Nothing checks
+this. With `score=nothing` the method takes the frame and scores its HSGP
+cells without the rule. In single precision the rule needs
+`c * |log scale|` below 88.7 (a control below 0.6 at -150, below 0.9 at -110);
+past that the cell has no finite loss and keeps its control.
 
 Of the rules that WarmupHMC changed or added after 0.3.14 the method has these,
 and no others:

@@ -633,16 +633,25 @@ An HSGP cell reads its spectral log scale as it is above -110 and floored
 smoothly at -150 below. A cell on that floor (spectral log scale at or below
 -110) is scored with scale 1 and location 0 for every candidate: each
 candidate sees the cell's innovation, the gradient with respect to it and no
-change in log-Jacobian. This is BRM's rule for such a cell. On the floor the
-scale is practically constant, so without the rule the candidates' losses tie
-up to rounding and rounding picks the control, and a control above 0 picked
-that way is a funnel once the length scale shortens. With the rule the losses
-of a cell that stays on the floor are equal bit for bit, and the selection
-keeps the first candidate, `c = 0`. The map and the geometry keep the floored
-scale, and a cell above -110 is scored as before. The rule holds for basis
-weights and for the levels of a grouped term, where a level is on the floor by
-its spectral scale. A frame with HSGP cells brings it as `score`, also where
-every block has one cell.
+change in log-Jacobian. This is BRM's rule for such a cell. Near -150 the
+floored scale is practically constant, so without the rule the candidates'
+losses tie up to rounding and rounding picks the control, and a control above
+0 picked that way is a funnel once the length scale shortens. Between -110 and
+about -145 the floored scale still follows the raw one; the rule starts at
+-110 all the same, as BRM's does. With the rule the losses of a cell that
+stays on the floor are equal bit for bit, and once more than two trajectories
+have scored the cell in the window the selection keeps the first candidate,
+`c = 0`. The map and the geometry keep the floored scale, and a cell above
+-110 is scored as before. The rule holds for basis weights and for the levels
+of a grouped term, where a level is on the floor by its spectral scale. A
+frame with HSGP cells brings it as `score`, also where every block has one
+cell.
+
+In single precision the rule has a limit: the innovation `x / s^c` needs
+`c * |log scale|` below 88.7, the log of the largest `Float32`. A cell at -150
+with a control of 0.6 or more, or at -110 with a control of 0.9 or more, gets
+an infinite innovation, no finite loss, and keeps its control. Its sampler
+coordinate and the gradient there leave the `Float32` range at the same point.
 
 On the native path a block's score copies the gradient once per scored leaf:
 80 bytes at two coordinates in Float64. A warm native round with a centring
@@ -653,8 +662,8 @@ block's score (one block of two cells, Float64, the first window's six
 rounds). Without a frame the same rounds allocate nothing in four of six and
 29440 bytes in two. `benchmark/centering/round_bytes.jl` measures all three.
 The score of a frame with HSGP cells copies the leaf's position, gradient,
-location and log scale once more per scored leaf; that benchmark has no such
-frame.
+location and log scale once more per scored leaf, and computes each cell's
+spectral log scale once more; that benchmark has no such frame.
 
 ## BRM integration
 

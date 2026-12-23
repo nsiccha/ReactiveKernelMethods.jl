@@ -317,16 +317,24 @@ end
 
 # One leaf as a frame with HSGP cells scores it. An HSGP cell's spectral log
 # scale is floored smoothly at -150 once it is at or below -110
-# (`_centering_spectral_logscale`). On the floor the scale is practically the
-# same number at every point, so every candidate frame `s^t * z` is a fixed
+# (`_centering_spectral_logscale`). Near -150 the floored scale is practically
+# the same number at every point, so every candidate frame `s^t * z` is a fixed
 # multiple of every other: the candidates' losses tie up to rounding, and
 # rounding would pick the control. A control above 0 picked that way is a
 # funnel as soon as the length scale shortens. BayesianRegressionModels
-# therefore scores such a cell in the non-centred frame, with scale 1 and
-# location 0, for every candidate, and this package follows it: each candidate
-# sees the innovation `z`, the gradient `h` with respect to it and no change
-# in log-Jacobian. A cell that stays on the floor for a window then has equal
-# losses bit for bit, and the selection keeps the first candidate, `c = 0`.
+# therefore scores a cell at or below -110 in the non-centred frame, with scale
+# 1 and location 0, for every candidate, and this package follows it: each
+# candidate sees the innovation `z`, the gradient `h` with respect to it and no
+# change in log-Jacobian. (Between -110 and about -145 the floored scale still
+# follows the raw one; the rule starts at -110 in both packages.) A cell that
+# stays on the floor for a window then has equal losses bit for bit, and once
+# more than two trajectories have scored it the selection keeps the first
+# candidate, `c = 0`.
+#
+# In single precision `z = x / s^c` is infinite once `c * |log scale|` passes
+# 88.7 (c = 0.6 at -150, c = 0.9 at -110). Such a cell has no finite loss and
+# keeps its control. Its sampler coordinate `s^c * z` and the gradient there
+# leave the Float32 range at the same point, with any score.
 #
 # `z` and `h` are still computed with the floored scale and the cell's own
 # location, as the map computes them: the floor at -150 guards the map, and
@@ -468,10 +476,15 @@ whole result, `warmuphmc_method(; centering=k)`. Kernels are invoked with
 `invoke_kernel`; their specs remain available for RK composition/emission.
 
 A frame with HSGP cells has a `score` too, also where every block has one
-cell. An HSGP cell whose spectral log scale is at or below -110, where the map
-floors it, is scored with scale 1 and location 0 for every candidate, as
-BayesianRegressionModels scores it: a cell that stays there has equal losses
-and keeps `c = 0`. The map and the geometry keep the floored scale.
+cell: `score` is `nothing` only for a frame without HSGP cells. An HSGP cell
+whose spectral log scale is at or below -110, where the map floors it, is
+scored with scale 1 and location 0 for every candidate, as
+BayesianRegressionModels scores it. A cell that stays there has equal losses,
+and once more than two trajectories have scored it in a window the selection
+returns `c = 0`. The map and the geometry keep the floored scale. In single
+precision the rule needs `c * |log scale|` below 88.7: a cell at -150 with a
+control of 0.6 or more, or at -110 with 0.9 or more, has no finite loss and
+keeps its control.
 """
 function centering_kernels(plan; float_type::Type{T}=Float64) where {T<:AbstractFloat}
     isnothing(get(plan, :fixed, nothing)) || return _cdar_kernels(plan, T)
