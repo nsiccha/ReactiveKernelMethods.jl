@@ -401,6 +401,13 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
             "$name has no value for its input $n; pass it, give it a default, or carry it as `$slot`"))
         getfield(state.defaults, n)(scope)
     end
+    # A named tuple that the instance carries and writes is held as a record, as at the top.
+    for n in _julia_names(state.unpacked)
+        slot = _kernel_ref(scope, n)
+        slot isa Symbol && slot in ctx.entries || continue
+        fields = _unpack!(ctx, slot)
+        fields isa Symbol || (scope.records[n] = fields)
+    end
     getfield(state, :equations)(scope)
     own = Symbol[getfield(record, n) for n in names if !haskey(actual, n)]
     foreach(m -> append!(own, m.own), values(scope.members))
