@@ -143,7 +143,7 @@ end
     curvature_scale = sqrt.(s1 ./ s2)
     constant = s2 .== 0
     at_rest = (s2 .!= 0) .& (s1 .== 0)
-    one_sided = (above .* below) .== 0
+    one_sided = (above .== 0) .| (below .== 0)
     use_slope = isfinite.(s1) .& (slope_scale .< curvature_scale) .& one_sided
     ordinary = ifelse.(use_slope, slope_scale, curvature_scale)
     moved = ifelse.(at_rest, max.(old, 1 ./ s2), ordinary)
