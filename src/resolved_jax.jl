@@ -1215,7 +1215,10 @@ A branch of the program is a `jax.lax.cond`, with one exception. A value
 Where that right side holds only copies, constants and calls of pure kernels
 without a runtime check, the module computes it and takes `jnp.logical_and`.
 A map over chains computes both arms of a `jax.lax.cond` anyway, and the
-branch takes seconds longer to compile for a GPU.
+branch takes seconds longer to compile for a GPU. A kernel counts as having
+a runtime check when the JAX text that ReactiveKernels writes for it names
+`_rk_check`. That name is a private convention of ReactiveKernels. A value
+`a || b` stays a `jax.lax.cond`.
 
 `runtime_checks` says how a failed runtime check of a kernel is reported.
 With the default `:raise` it raises through a host callback, as a
