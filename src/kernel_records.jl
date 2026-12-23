@@ -170,8 +170,10 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
     for i in 1:nfields(targets)
         target, value = getfield(targets, i), getfield(values, i)
         dest = target isa _Name ? _kernel_ref(s, target.name) : target
+        # A name of `constants` takes no value of the run, here as in a plain assignment.
+        dest isa Symbol && _kernel_unfixed(s, target isa _Name ? target.name : dest, dest)
         if value isa _Built
-            # `b = a`, where the build fixed `a`: `b` stands for the same value.
+            # `b = a`, where the build fixed `a`: an update gives no name such a value (`_kernel_bind!`).
             target isa _Name || throw(ArgumentError("a field cannot take $(_built_text(value)) here; " *
                 "write the record anew, as in `r = (; r..., field=value)`"))
             _kernel_bind!(s, target.name, value.value)
