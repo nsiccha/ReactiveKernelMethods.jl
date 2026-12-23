@@ -1358,6 +1358,9 @@ end
 # A rule of another package: its own type and one method.
 struct PatientRule <: R.NUTSRule end
 R.nuts_pieces(::PatientRule, metric::Val) = merge(R.nuts_pieces(R.DynamicHMCRule(), metric), patient_turns; replace=(:turns,))
+# A rule that brings an observer of its own: DynamicHMC's texts, and a count of the states visited.
+struct CountedRule <: R.NUTSRule end
+R.nuts_pieces(::CountedRule, metric::Val) = merge(R.nuts_pieces(R.DynamicHMCRule(), metric), leaf_count)
 
 @testset "a describing type chooses the texts, beside the Symbols" begin
     target = ext_target()
@@ -1375,6 +1378,10 @@ R.nuts_pieces(::PatientRule, metric::Val) = merge(R.nuts_pieces(R.DynamicHMCRule
     @test method_text(layered) == method_text(build(layers=(R.stan_turns,)))
     # Another package's rule is the method its layer gives by the keyword.
     @test method_text(build(rule=PatientRule())) == method_text(build(layers=(patient_turns,)))
+    # A rule that brings an observer is the method that the keyword gives, and what its caller adds comes behind.
+    @test method_text(build(rule=CountedRule())) == method_text(build(observers=(leaf_count,)))
+    @test method_text(build(rule=CountedRule(), observers=(energy_watch,))) ==
+        method_text(build(observers=(leaf_count, energy_watch)))
     # A layer goes on top of a rule that is itself a layer.
     @test method_text(build(rule=R.StanRule(), layers=(patient_turns,))) ==
         method_text(build(layers=(R.stan_turns, patient_turns)))
@@ -2414,6 +2421,8 @@ end
     observe_leaf!(; energy_error) = begin
         rate = exp(min(energy_error, zero(energy_error)))
         fit!(averaging, rate)
+        # A value that the accumulator computes is read as a method of the package reads it.
+        pace = averaging.step
     end
 end
 # The sums of the leaves' positions and of their squares, less the start.
@@ -2547,8 +2556,9 @@ end
     @test read!(state, :pace_hbar) ≈ hbar
     @test read!(state, :pace_log) ≈ log_step
     @test read!(state, :pace_log_bar) ≈ log_bar
-    # A value that the held state computes, under the name of its slot.
+    # A value that the held state computes, under the name of its slot, and as the observer read it at the last leaf.
     @test read!(state, :averaging_step) ≈ exp(log_step)
+    @test read!(state, :pace) ≈ exp(log_step)
     # The sums, less the position at which the transition began.
     moved = read!(state, :leaf_positions)[2:n + 1, :] .- EXT_ARGS.position'
     @test read!(state, :sum_from) == EXT_ARGS.position
@@ -2587,6 +2597,19 @@ end
     centre = read!(state, :plain_sum) ./ n
     @test read!(state, :run_centre) ≈ centre
     @test read!(state, :run_scatter) ≈ read!(state, :plain_outer) .- n .* centre * centre'
+    # The fixed-metric chain keeps an observer's fields in the same way.
+    dense_prototype = fixed_dense_prototype(Float64, 2; segment_evaluations=8, warmup=40, n_draws=12, max_tree_depth=3)
+    dense = fixed_dense_method(; value_and_gradient=unit, prototype=dense_prototype, observers=(run_sums,))
+    chain = fixed_dense_state(dense, dense_prototype; key=UInt64(5), sampling_key=UInt64(6), position=[0.25, -0.5])
+    @test read!(chain, :counting) == false
+    @test all(name -> all(iszero, read!(chain, name)), (:trees, :plain_n, :plain_sum, :plain_outer))
+    seen = Int[]
+    for _ in 1:20
+        run!(chain, dense.method)
+        push!(seen, read!(chain, :plain_n))
+    end
+    @test issorted(seen) && seen[end] > 8
+    @test read!(chain, :trees) > 2 && read!(chain, :counting) == true
     # An observer holds the accumulator that its own text names, also where the builder's caller put
     # another rule in place of the chain's `dual_averaging`: `kept_step` takes two values and has no `hbar`.
     kept = warmuphmc_prototype(Float64, 2; n_draws=8, n_evaluations=48, recording_target=8, max_tree_depth=3,
