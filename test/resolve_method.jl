@@ -208,6 +208,47 @@ end
     end
 end
 
+@testset "a quantity that every path reads is computed at one place: an arm's end, after a branch, before a loop" begin
+    log = []
+    use = traced(log, :use, (y, a) -> y + a)
+    other = traced(log, :other, (z, a) -> z - a)
+    graph = MethodGraph([Quantity(:x), Quantity(:y), Quantity(:z), Quantity(:c), Quantity(:n),
+        Quantity(:a, (:x,), traced(log, :a, x -> x + 1))])
+    sites(program, kernel) = [s.regions for s in resolved_kernel_sites(program) if s.kernel === kernel]
+
+    # One arm writes what `a` is computed from and the other computes `a`, and
+    # every path reads it after the branch. It is computed at the end of the
+    # arm that lacks it, and the read after the branch stands once, not in
+    # both arms.
+    m = MethodSpec(graph, Sequence(
+        Choose(:c, Transition(:x, traced(log, :move, x -> x + 2), (:x,)),
+            Sequence(Materialize(:a), Transition(:z, other, (:z, :a)))),
+        Transition(:y, use, (:y, :a))))
+    for c in (false, true)
+        program = differential(m, (x=1, y=0, z=0, c=c, n=0), (:y, :z), log)
+        @test sites(program, :use) == [()]
+        @test sort(map(regions -> first(only(regions)), sites(program, :a))) == [:if_false, :if_true]
+    end
+
+    # Both arms compute `a` last: it is computed once, after the branch.
+    m = MethodSpec(graph, Choose(:c,
+        Sequence(Transition(:y, traced(log, :left, y -> y + 1), (:y,)), Materialize(:a)),
+        Sequence(Transition(:y, traced(log, :right, y -> y - 1), (:y,)), Materialize(:a))))
+    for c in (false, true)
+        program = differential(m, (x=1, y=0, z=0, c=c, n=0), (:y, :a), log)
+        @test sites(program, :a) == [()]
+    end
+
+    # Every round of a loop reads `a`, the loop leaves what `a` is computed from
+    # alone, and `a` is read after the loop: it is computed once, before the loop.
+    m = MethodSpec(graph, Sequence(Repeat(:n, Transition(:y, use, (:y, :a))), Transition(:z, other, (:z, :a))))
+    for n in 0:3
+        program = differential(m, (x=1, y=0, z=0, c=false, n=n), (:y, :z), log)
+        @test sites(program, :a) == [()]
+        @test count(==(:a), first.(log)) == 1
+    end
+end
+
 @testset "a copy of fields sees which fields are current" begin
     # Every path reads `t` at the end, and computing `t` computes `a`. Ahead
     # of the copy, on the path that lacks them, `a` would be current there and
@@ -265,6 +306,18 @@ end
         differential(m, (x=1, y=0, n=n, c=c, d=d), (:y,), log)
         @test evaluations(:v) == n * (c || d)
     end
+
+    # Known defect, from 0.1.91's rule for a remaining loop. In two nested loops
+    # the read of `p` after the first outer round is in reach of no split. The
+    # rule then marks `p` for the whole method, and every round of the inner
+    # loop evaluates it. The method evaluates it once.
+    graph = MethodGraph([Quantity(:x), Quantity(:y), Quantity(:n), Quantity(:m), Quantity(:p, (:x,), traced_pure(log, :p, double))])
+    nested = MethodSpec(graph, Repeat(:n, Repeat(:m, Transition(:y, step, (:y, :p)))))
+    program = resolve_method(nested; valid=(:x, :y, :n, :m), outputs=(:y,))
+    empty!(log)
+    @test run_resolved(program, 1, 0, 2, 3) == (12,)
+    @test evaluations(:step) == 6
+    @test_broken evaluations(:p) == 1
 end
 
 @testset "after a branch outside every loop a pure field is computed again in place of a copy" begin
@@ -467,6 +520,73 @@ end
             differential(m, (x=1, y=-1, left=l, right=r, b=99), outputs, log)
         end
     end
+end
+
+@testset "random methods with loops, copies of fields and pure fields" begin
+    rng = Xoshiro(0x6c6f6f70)
+    log = []
+    # Two records with the same equations, so that a copy of fields can hand a
+    # field of one to the other, with or without what its equation reads:
+    # `a` is a black box of `x`, `p` a pure field of `a`, `t` a black box of `p`.
+    a, t = traced(log, :a, x -> x + 1), traced(log, :t, (p, y) -> p - y)
+    p = PureKernel(double_value; have=(:x,), want=:result)
+    graph = MethodGraph([Quantity(:x), Quantity(:x2), Quantity(:y), Quantity(:s), Quantity(:n), Quantity(:k),
+        Quantity(:c1), Quantity(:c2), Quantity(:more),
+        Quantity(:a, (:x,), a), Quantity(:p, (:a,), p), Quantity(:t, (:p, :y), t),
+        Quantity(:a2, (:x2,), a), Quantity(:p2, (:a2,), p), Quantity(:t2, (:p2, :y), t),
+        Quantity(:done, (:k,), traced(log, :done, k -> k <= 0)), Quantity(:go, (:k,), traced(log, :go, k -> k > 0))])
+    sources, fields = [:x, :x2, :y, :s], [:a, :p, :t, :a2, :p2, :t2]
+    values = vcat(sources, fields)
+    first_record, second_record = [:x, :a, :p, :t], [:x2, :a2, :p2, :t2]
+    update = traced(log, :update, v -> (3v + 1) % 1000)
+    countdown = Transition(:k, traced(log, :countdown, k -> k - 1), (:k,))
+    # Every loop counts `k` down and ends when it reaches zero, and no other
+    # instruction writes `k` or `more`, so every method ends.
+    function loop(depth)
+        rounds, body = SetValue(:k, rand(rng, 0:2)), instruction(depth - 1)
+        rand(rng, Bool) && return Sequence(rounds, While(:go, Sequence(body, countdown)))
+        Sequence(rounds, SetValue(:more, true),
+            While(:more, Sequence(body, countdown, Choose(:done, SetValue(:more, false), Sequence()))))
+    end
+    function instruction(depth)
+        r = rand(rng) * (depth > 0 ? 1.0 : 0.6)
+        r < 0.20 && return Materialize(rand(rng, fields))
+        r < 0.30 && return Assign(rand(rng, sources), rand(rng, values))
+        r < 0.36 && return SetValue(rand(rng, sources), rand(rng, -3:3))
+        r < 0.50 && return Transition(rand(rng, sources), update, (rand(rng, values),))
+        if r < 0.60
+            keep = sort!(randperm(rng, 4)[1:rand(rng, 1:4)])
+            from, to = rand(rng, Bool) ? (first_record, second_record) : (second_record, first_record)
+            return R.CopyFields(Tuple(to[keep]), Tuple(from[keep]))
+        end
+        r < 0.76 && return Choose(rand(rng, (:c1, :c2)), instruction(depth - 1),
+            rand(rng, Bool) ? Sequence() : instruction(depth - 1))
+        r < 0.84 && return Repeat(:n, instruction(depth - 1))
+        r < 0.94 && return loop(depth)
+        Sequence((instruction(depth - 1) for _ in 1:rand(rng, 2:3))...)
+    end
+    scheduled = refused = 0
+    for _ in 1:300
+        m = MethodSpec(graph, Sequence((instruction(3) for _ in 1:rand(rng, 3:5))...))
+        outputs = Tuple(rand(rng, values, 3))
+        entry(c1, c2, n) = (x=1, x2=5, y=-1, s=0, n=n, k=0, c1=c1, c2=c2, more=false)
+        # Without run-time flags some methods cannot be scheduled; that is a
+        # refusal with its reason, not a fault.
+        try
+            resolve_method(m; valid=keys(entry(false, false, 0)), outputs)
+        catch err
+            err isa ArgumentError && occursin("depends on the incoming path", err.msg) || rethrow()
+            refused += 1
+            continue
+        end
+        scheduled += 1
+        for _ in 1:4
+            differential(m, entry(rand(rng, Bool), rand(rng, Bool), rand(rng, 0:2)), outputs, log)
+        end
+    end
+    # About one method in eight is refused, as by 0.1.91's scheduler.
+    @test scheduled + refused == 300
+    @test refused <= 60
 end
 
 @kernel always_true() = begin
