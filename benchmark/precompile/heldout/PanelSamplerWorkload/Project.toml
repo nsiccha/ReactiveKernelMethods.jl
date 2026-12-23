@@ -22,10 +22,9 @@ WarmupHMC = "60658175-6863-4866-a322-ab51a11c0cfe"
 SpecialFunctions = "276daf66-3868-5448-9aa4-cd146d93841b"
 StatsFuns = "4c63d2b9-4356-54db-8cca-17b64c39e42c"
 CompilerCaching = "9db33cc3-5358-4881-8759-fa4194144afd"
-ReparametrizableDistributions = "7d03e222-df96-4b80-bcdc-d089be88b5f2"
 
 [compat]
-BayesianRegressionModels = "0.3.124"
+BayesianRegressionModels = "0.3.151"
 CategoricalArrays = "1.1.1"
 DifferentiationInterface = "0.7.22"
 Distributions = "0.25.136"
@@ -35,24 +34,13 @@ LogDensityProblems = "2.2.1"
 Pathfinder = "0.10.9"
 PrecompileTools = "1.2"
 ReactiveKernels = "0.1.674, 0.2"
-ReactiveKernelsPPL = "0.2.119"
+ReactiveKernelsPPL = "0.2.135"
 Treebars = "0.1.14"
 WarmupHMC = "0.3.33"
 SpecialFunctions = "2.9.2"
 StatsFuns = "2.3.1"
 CompilerCaching = "0.6.1"
 EnzymeCore = "0.8.29"
-ReparametrizableDistributions = "0.3.4"
-
-# Temporary. The workload does not import ReparametrizableDistributions.
-# BayesianRegressionModels 0.3.124 requires the 0.3 series and declares this
-# revision (0.3.4) in its own [sources]; the current
-# ReparametrizableDistributions is 0.4. Remove this entry, its [deps] line and
-# its [compat] line, with the entry in test/Project.toml, once the pinned
-# BayesianRegressionModels accepts 0.4.
-[sources.ReparametrizableDistributions]
-url = "https://github.com/nsiccha/ReparametrizableDistributions.jl"
-rev = "1724b6454d3c1e4b81a441aa759d88a1f5e12bbf"
 
 [sources.Pathfinder]
 url = "https://github.com/nsiccha/Pathfinder.jl"
@@ -86,11 +74,11 @@ rev = "540f2f5480588f2c5fc93d566059f3c89d2d6291"
 
 [sources.BayesianRegressionModels]
 url = "https://github.com/nsiccha/BayesianRegressionModels.jl.git"
-rev = "7e52c0049e4eb66811da7b18ad002bc09d0c2b5c"
+rev = "b4a91b6dc9c99d30d31876e6a4e230fc41226977"
 
 [sources.ReactiveKernelsPPL]
 url = "https://github.com/nsiccha/ReactiveKernelsPPL.jl.git"
-rev = "29b49b13c2ada0c06a16d7e5e0b939a1986d093a"
+rev = "5b14deaa4144e08f50208d10f46699ce676c276f"
 
 [extras]
 Enzyme_jll = "7cc45869-7501-5eee-bdea-0790c847d4ef"

@@ -9,6 +9,37 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.92
+
+- The test and held-out panel projects accept ReparametrizableDistributions
+  0.4. They pin BayesianRegressionModels 0.3.152, which accepts it, and
+  ReactiveKernelsPPL 0.2.135, which that BayesianRegressionModels requires.
+  The temporary ReparametrizableDistributions 0.3.4 entries of 0.1.87 are
+  removed.
+- The optional BayesianRegressionModels integration requires
+  BayesianRegressionModels 0.3.151 or later. Versions 0.3.124 to 0.3.150 are
+  no longer accepted: they require ReparametrizableDistributions 0.3, and the
+  tests no longer run on them. The floor is 0.3.151 and not the pinned 0.3.152
+  because the two do not differ in `src` or `ext`.
+- The root project, `test/logexp` and the README install recipe pin
+  MutatingFunctions 0.1.12 in place of 0.1.11. It solves `\` and `/` as Julia
+  does. The floor is 0.1.10 in place of 0.1.6: ReactiveKernels has refused
+  0.1.6 to 0.1.9 since its 0.2.185, so the old floor admitted versions that
+  could not resolve.
+- ADTypes is a dependency, with the floor 1.25.1. No source file uses it yet.
+  The coming port of the SVI numerics names its derivative backend with it
+  (`AutoEnzyme()`), and then needs no resolve of its own. ReactiveKernels
+  already brought ADTypes in through DifferentiationInterface, so no version
+  moves.
+- `test/resolved_kernel.jl` tests an entry port that has the name of a value
+  of a called kernel, in a kernel made by `resolved_kernel`. At ReactiveKernels
+  0.2.242 the called kernel's value replaced the port when the call sat in a
+  loop or a branch and the called kernel declared a type. Where the two had
+  other types, preparing the kernel and `cpp_source` stopped with an error.
+  Where both were vectors, compiled Julia and the emitted C++ gave a wrong
+  number without an error: 36 in place of 180 in the test. The interpreter was
+  not affected.
+
 ## 0.1.91
 
 - NUTS is written once, as a loop over leapfrog steps (`src/nuts.jl`), and
