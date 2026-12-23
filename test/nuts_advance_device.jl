@@ -260,8 +260,15 @@ end
         @test differences == []
 
         # The plain loop over the chains, which `launch!` runs for ordinary arrays,
-        # gives what the kernel gives. Within the tolerance and not to the last
-        # bit: from KernelAbstractions 0.10 on another compiler builds the kernel.
+        # gives what the kernel gives: counts and flags equal, floating-point
+        # results within `TOLERANCE`, 1.1e-11, relative and absolute. Not to the
+        # last bit: from KernelAbstractions 0.10 on two compilers build the two
+        # sides, Julia's the loop and PoCL's the kernel, and they need not round
+        # alike. By the sizes of the numbers here, rounding stays near 1e-14.
+        # Anything above the tolerance is a fault: the smallest numbers that a
+        # wrong step could change are the energy errors of the chains with the
+        # step size 0.01, about 1e-5, and a position or a momentum moves by
+        # 1e-3 or more in a step. These sizes are estimates, not measurements.
         for step in (1, steps)
             inputs = over_chains([at(s, step) for s in 1:chains])
             looped, kernel = blank(), blank()
