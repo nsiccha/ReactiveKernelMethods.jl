@@ -29,7 +29,7 @@ function energy_drift(row, h, span; q=1.0, p=0.3)
 end
 
 @testset "every row is a symmetric splitting" begin
-    @test keys(SYMMETRIC_SPLITTINGS) == (:leapfrog, :minimal_norm, :yoshida, :omelyan)
+    @test keys(SYMMETRIC_SPLITTINGS) == (:leapfrog, :minimal_norm, :yoshida, :omelyan, :extended_forest_ruth)
     for row in SYMMETRIC_SPLITTINGS
         @test length(row.kicks) == length(row.drifts) + 1
         @test sum(row.kicks) ≈ 1 atol = 4eps()
@@ -38,7 +38,43 @@ end
         @test row.drifts ≈ reverse(row.drifts) atol = 4eps()
     end
     # A step costs one gradient for each drift.
-    @test map(row -> length(row.drifts), values(SYMMETRIC_SPLITTINGS)) == (1, 2, 3, 4)
+    @test map(row -> length(row.drifts), values(SYMMETRIC_SPLITTINGS)) == (1, 2, 3, 4, 4)
+end
+
+# What a symmetric row has to hold to be of order four, less what it should
+# be: with c the sum of the drifts before a kick and d the sum of the kicks
+# before a drift, the kicks' weights times c^2 sum to 1/3, and so do the
+# drifts' weights times d^2 (the two leading error terms, [drift, [drift, kick]]
+# and [kick, [kick, drift]], then vanish).
+function fourth_order_conditions(row)
+    c, d, of_kicks, of_drifts = 0.0, 0.0, 0.0, 0.0
+    for stage in eachindex(row.drifts)
+        of_kicks += row.kicks[stage] * c^2
+        d += row.kicks[stage]
+        of_drifts += row.drifts[stage] * d^2
+        c += row.drifts[stage]
+    end
+    of_kicks + row.kicks[end] * c^2 - 1 / 3, of_drifts - 1 / 3
+end
+
+@testset "a row of order four meets the two conditions of order four, to the last digits" begin
+    # An order test sees some five digits of a weight. The paper's sixteen are held here: each of its
+    # two sets meets both conditions to 2e-16 (by arithmetic), and the rows of order two miss by 0.01 and more.
+    for (name, row) in pairs(SYMMETRIC_SPLITTINGS)
+        misses = maximum(abs, fourth_order_conditions(row))
+        if row.order == 4
+            @test misses < 1e-13
+        else
+            @test misses > 1e-3
+        end
+    end
+    # The two rows of the extended Forest–Ruth form differ in their numbers and in nothing else.
+    @test SYMMETRIC_SPLITTINGS.omelyan.kicks[1] == 0.1644986515575760
+    @test SYMMETRIC_SPLITTINGS.extended_forest_ruth.kicks[1] == 0.1720865590295143
+    @test SYMMETRIC_SPLITTINGS.omelyan.drifts[2] == -0.02094333910398989
+    @test SYMMETRIC_SPLITTINGS.extended_forest_ruth.drifts[2] == -0.09156203075515678
+    @test SYMMETRIC_SPLITTINGS.omelyan.kicks[2] == 1.235692651138917
+    @test SYMMETRIC_SPLITTINGS.extended_forest_ruth.kicks[2] == -0.1616217622107222
 end
 
 @testset "the closed forms give the papers' numbers" begin

@@ -33,12 +33,21 @@ error of one step is `O(h^(order + 1))`.
 | `leapfrog` | 1 | 2 | Störmer and Verlet's: half a kick, a drift, half a kick |
 | `minimal_norm` | 2 | 2 | the two-stage scheme with the smallest leading error (Omelyan, Mryglod and Folk 2002, eq. 13 and 16) |
 | `yoshida` | 3 | 4 | three leapfrog steps in a row, the middle one backwards (Yoshida 1990) |
-| `omelyan` | 4 | 4 | the Forest–Ruth scheme with one more stage and the smallest leading error for a force that depends on the position alone (Omelyan, Mryglod and Folk 2002, eq. 9 and 19) |
+| `omelyan` | 4 | 4 | the Forest–Ruth scheme with one more stage and the smallest leading error for a kick that depends on the position alone (Omelyan, Mryglod and Folk 2002, eq. 9 and 19; the paper's VEFRL) |
+| `extended_forest_ruth` | 4 | 4 | the same form with the smallest leading error for any kick and drift (the same paper, eq. 9 and 17; its EFRL) |
 
 A method takes a scheme by name, `splitting = :minimal_norm`, or as a row of
 the caller's own, `splitting = (; kicks, drifts, order)`: a further scheme is a
 further row, and no text changes. The weights of each kind sum to 1 and read
 the same from both ends.
+
+`omelyan` and `extended_forest_ruth` are one form with two sets of numbers,
+and both are of order four for every flow. The paper makes the leading error
+small: for `extended_forest_ruth` all six terms of it, for `omelyan` the four
+that are left where the kick depends on the position alone, as a force in
+molecular dynamics does. A kick that depends on the momentum or the direction
+too, as MCLMC's does, is outside that case: the two terms left out do not
+vanish there, and the paper does not say which row is then the closer one.
 
 The names follow the papers, not other packages: the scheme that BlackJAX
 calls `yoshida` has three stages with positive weights, which is a scheme of
@@ -64,6 +73,11 @@ const SYMMETRIC_SPLITTINGS = (;
     end,
     # The three numbers are the paper's (eq. 19), found there by a numerical minimization.
     omelyan = let xi = 0.1644986515575760, lambda = -0.02094333910398989, chi = 1.235692651138917
+        (; kicks = [xi, chi, 1 - 2 * (chi + xi), chi, xi],
+            drifts = [(1 - 2 * lambda) / 2, lambda, lambda, (1 - 2 * lambda) / 2], order = 4)
+    end,
+    # The same form with the paper's numbers for any two parts (eq. 17), where no term of the leading error is left out.
+    extended_forest_ruth = let xi = 0.1720865590295143, lambda = -0.09156203075515678, chi = -0.1616217622107222
         (; kicks = [xi, chi, 1 - 2 * (chi + xi), chi, xi],
             drifts = [(1 - 2 * lambda) / 2, lambda, lambda, (1 - 2 * lambda) / 2], order = 4)
     end,
