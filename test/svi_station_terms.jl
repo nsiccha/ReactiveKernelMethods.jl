@@ -50,7 +50,9 @@
 # derivative that also takes `sections` and `mapped`) is tested where the
 # fields are: test/svi_field_source.jl calls
 # `station_term(target, globals, point, station, logits; sections, mapped)`
-# against a native reference. This file builds no second derivative for it.
+# against a native reference. That term reads its own derivative, bound as
+# `swept_pull_slope` beside `station_pull_slope`. No build of this file gives
+# mapped values, so this file builds and binds `station_pull_slope` only.
 #
 # The comparison with the hand-written Python is against python/rkm_svi.py of
 # the commit before the port deletes those lines. Export that directory
@@ -251,6 +253,9 @@ const STATION_CALLS = (:station_logdensity_slope, :model_values, :model_values_s
 #   `station_pull_slope`. A derivative takes numbers and arrays, and records
 #   and tuples of them. How the names and the `nothing` of a table reach it is
 #   open until it is first built;
+# - a method that is built without mapped values does not reach the call of
+#   `swept_pull_slope` in `station_term`, because the build decides
+#   `isnothing(mapped)`, so that name needs no binding here;
 # - the tables are data of a generated module (`jax_source(s; data)`).
 
 const BRM_KERNELS = (; centering_control=K.centering_control, carried_density,

@@ -60,14 +60,22 @@
 #
 # What this text calls and does not define (design/svi-source.md, point 16):
 #
-# - The model's four names, BRM's kernels and the derivative
-#   `station_pull_slope` are the same for the whole build. They are called by
-#   name and bound where a method is built.
-# - `station_pull_slope` is built from `station_pull` as one kernel in which
-#   BRM's kernels are filled in (`_station_pull_slope` below). A derivative
-#   takes numbers and tables, so the method that calls it passes `model`,
-#   `plan` and `prior` first. A bound name takes no keywords: its arguments go
-#   by position, in the order of `station_pull`.
+# - The model's four names, BRM's kernels and the two derivatives
+#   `station_pull_slope` and `swept_pull_slope` are the same for the whole
+#   build. They are called by name and bound where a method is built.
+# - Both derivatives are built from `station_pull` as one kernel in which
+#   BRM's kernels are filled in (`_station_pull_slope` below).
+#   `station_pull_slope` is the derivative of the term without the mapped
+#   values of fields. `swept_pull_slope` is the derivative of the term with
+#   them, which the sweep of learned field centering reads
+#   (src/svi_sweep.jl); it also takes `sections` and `mapped` and gives a
+#   slope in the mapped values. They are two kernels with different inputs,
+#   and a bound name is one kernel, so each has its own name. Only a build
+#   with learned field centering binds `swept_pull_slope`. With a baseline it
+#   holds both, because the baseline leaves the mapped values out.
+# - A derivative takes numbers and tables, so the method that calls it passes
+#   `model`, `plan` and `prior` first. A bound name takes no keywords: its
+#   arguments go by position, in the order of `station_pull`.
 # - The centering is held: the equations of `_stations` build it from `plan`.
 # - Whether `plan`, `prior`, `prior.logits`, `prior.coupling` and the mapped
 #   values of fields are `nothing` is fixed when a method is built. So are the
@@ -196,10 +204,11 @@
         (; joint, added) = station_point(globals, point, station, logits, values; sections, mapped)
         # 2. The model.
         density, direction = station_logdensity_slope(joint, model.owners[station])
-        # 3. The chain rule. With learned field centering the derivative also
-        # takes the sections and the mapped values, and gives a slope in them.
+        # 3. The chain rule. With the mapped values of fields it is the second
+        # derivative, which also takes the sections and the mapped values and
+        # gives a slope in them.
         if !isnothing(mapped)
-            pulled, pull_slope = station_pull_slope(model, plan, prior, globals, point, station, logits, values,
+            pulled, pull_slope = swept_pull_slope(model, plan, prior, globals, point, station, logits, values,
                 direction, sections, mapped)
         else
             pulled, pull_slope = station_pull_slope(model, plan, prior, globals, point, station, logits, values,
@@ -221,7 +230,9 @@
 
     # The slope of a station's term in its point. A term that is not finite
     # counts as zero. The slope is read from the term, so that the three steps
-    # are written once.
+    # are written once. The term is the one without the mapped values of
+    # fields, also in a fit with learned field centering: the baseline leaves
+    # the field term out, because it is noisy.
     station_baseline(globals, point, station, logits) = begin
         (; value, slope) = station_term(globals, point, station, logits)
         baseline = coupling_baseline(value, slope.point)
@@ -231,10 +242,15 @@ end
 
 # The derivative of the term: `station_pull` of `_stations` as one kernel,
 # differentiated in the inputs named. Its inputs are the tables `model`, `plan`
-# and `prior` and then those of the method in their order, with `sections` and
-# `mapped` last when the model has learned field centering. A bucket without
-# centering has no values, so its build leaves `:values` out. Learned field
-# centering adds `:mapped`. The kernel that is made of a method has one
-# result, named `result`.
+# and `prior` and then those of the method in their order. A bucket without
+# centering has no values, so its build leaves `:values` out. The kernel that
+# is made of a method has one result, named `result`.
+#
+# It builds both bound names, each from its own kernel of the method:
+#
+# - `station_pull_slope` from `station_pull` built without `sections` and
+#   `mapped`, active in the inputs below;
+# - `swept_pull_slope` from `station_pull` built with `sections` and `mapped`
+#   as its last two inputs, active also in `:mapped`.
 _station_pull_slope(station_pull; active=(:point, :globals, :logits, :values)) =
     ad_value_and_gradient_kernel(station_pull, AutoEnzyme(); active, want=:result)
