@@ -1,7 +1,20 @@
 # The rules WarmupHMC gained after 0.3.14 that the warm-up has, each against
 # WarmupHMC's own function on inputs small enough to check by hand, and against
 # WarmupHMC's own window code (`test/warmuphmc_oracle.jl`) where a run shows the
-# rule acting. The line numbers in `src` are those of WarmupHMC 0.3.54.
+# rule acting.
+#
+# The line numbers this file and the comments in `src` name are those of
+# WarmupHMC 0.3.54. The tests need WarmupHMC 0.3.53 or later, the floor of
+# `test/Project.toml`, and run against the version that environment resolves.
+# Between the two versions the code that these rules read differs in one
+# place, the guard of `_centering_restart`: 0.3.53 leaves the centring part out
+# for every model that brings a scoring or selection plan, 0.3.54 for a
+# selection plan only. The frames of these tests bring no plan, so the tests
+# hold at both. The rest of the difference is comments, which move three of the
+# named lines: `_centering_restart`, `_centering_loss_gap` and the call of
+# `_select_transformation!` are two lines earlier in 0.3.53. `update_loss!` is
+# one line earlier in the first of the two source trees that carry the number
+# 0.3.53.
 module WarmupHMCLaterRules
 using Test, Random, LinearAlgebra
 using ReactiveKernelMethods
