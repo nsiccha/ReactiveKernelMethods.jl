@@ -197,8 +197,7 @@ function nuts_advance_prototypes(method::MethodSpec; variates, position, logdens
         metric_directions, metric_variances)
     values[:in_transition] = false
     values[:transition] = 1
-    merge!(values, pairs(inputs))   # an example of every input that an extension adds
-    (; (q.name => values[q.name] for q in method.graph.quantities)...)
+    _all_values(method.graph, values, inputs)   # with an example of every input that an extension adds
 end
 
 """

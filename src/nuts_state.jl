@@ -133,10 +133,42 @@ function _nuts_starts(graph::MethodGraph, inputs)
         x isa _ArrayLayout && return _Zeros(first(typeof(x).parameters), map(axis, x.dims))
         throw(ArgumentError("no entry value for a $(typeof(x)) of the NUTS workspace"))
     end
-    Pair{Symbol,Any}[name => (name in _NUTS_ARGUMENTS ? name :
+    added = _nuts_added(graph, inputs)
+    Pair{Symbol,Any}[name => (name in _NUTS_ARGUMENTS || name in added ? name :
             haskey(_NUTS_KEY_STARTS, name) ? _NUTS_KEY_STARTS[name] :
             name in _NUTS_TAPES ? _Zeros(T, name in (:leaf_positions, :leaf_gradients) ? (:tape, :dimension) : (:tape,)) :
             start(kept[name])) for name in inputs]
+end
+
+# The inputs that an extension added to a method (`inputs=` of its builder,
+# kernel_extensions.jl), among the program inputs `inputs` of an entry that
+# gives the names `known` itself, as arguments or made inside the call. The
+# method keeps a layout for every value of its workspace and none for an input,
+# so a name that is left and has no layout is such an input. An entry takes
+# them as further arguments, behind its own and in the method's order.
+_added_inputs(graph::MethodGraph, inputs, known) =
+    Tuple(name for name in inputs if name ∉ known && !haskey(graph.layouts, name))
+_nuts_added(graph::MethodGraph, inputs) =
+    _added_inputs(graph, inputs, (_NUTS_ARGUMENTS..., keys(_NUTS_KEY_STARTS)..., _NUTS_TAPES...))
+
+# Every quantity's value, in the method's order, for a `prototypes` function
+# that has made `values` of its own. What is missing there is an input that an
+# extension added: the caller gives a value for each as `inputs`, and names
+# nothing else so.
+function _all_values(graph::MethodGraph, values::AbstractDict, inputs::NamedTuple)
+    added = Symbol[q.name for q in graph.quantities if !haskey(values, q.name)]
+    said = isempty(added) ? "no extension added an input to this method" :
+        "the inputs that an extension added to this method are $(Tuple(added))"
+    for name in keys(inputs)
+        name in added || throw(ArgumentError("`inputs` names `$name`, and $said. `inputs` gives a value for each " *
+            "of those and for nothing else"))
+    end
+    for name in added
+        haskey(inputs, name) || throw(ArgumentError("this method has the input `$name`, which an extension added " *
+            "(`inputs=` of its builder). Give a value for it here too, as `inputs=(; $name=...)`"))
+    end
+    merge!(values, pairs(inputs))
+    (; (q.name => values[q.name] for q in graph.quantities)...)
 end
 
 # The target's joint result, and the kernel that computes it.
@@ -248,8 +280,7 @@ function reactive_nuts_prototypes(method::MethodSpec; key, position, control, st
         position=convert(Vector{T}, position), control, step_size=dt, inverse_mass=mass,
         max_depth=depth, divergence_threshold=threshold, logdensity=value, gradient=grad)))
     values[_nuts_joint(graph)] = (value, grad)
-    merge!(values, pairs(inputs))       # entry values of the method's observers (kernel_extensions.jl)
-    (; (q.name => values[q.name] for q in graph.quantities)...)
+    _all_values(graph, values, inputs)  # with the entry values of the method's extensions
 end
 
 """Initialize the interpreter. Supplying logdensity and gradient reuses both."""

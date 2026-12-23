@@ -36,17 +36,22 @@ _entry_start(x::_KeyStart, key) = x.role === :tree ? :key : x.role === :leaves ?
 # A portable entry for one NUTS transition: the caller passes chain state and
 # controls; every workspace is created inside the call, as jax_nuts_source's
 # pack_inputs does. The transition itself is the resolved method, unchanged.
-function _nuts_cpp_spec(method::MethodSpec; cached::Bool=true, bindings::NamedTuple=(;), prototypes...)
+#
+# Not public yet (kernel_extensions.jl): `outputs` names what the result
+# carries, for the fields of an observer beside `nuts_outputs(method)`, and an
+# input that an extension added is a further argument, behind the entry's own.
+# Its example is among the prototypes, as `inputs=(; name=value)`.
+function _nuts_cpp_spec(method::MethodSpec; cached::Bool=true, bindings::NamedTuple=(;),
+        outputs=nuts_outputs(method), prototypes...)
     graph = method.graph
     inputs = nuts_inputs(method; cached)
-    outputs = nuts_outputs(method)
     program = resolve_method(method; valid=inputs, outputs)
     values = reactive_nuts_prototypes(method; prototypes...)
     values.key isa Tuple{AbstractVector,AbstractVector{Bool},AbstractVector,AbstractVector} ||
         throw(ArgumentError("portable NUTS takes supplied randomness: key=(momentum, directions, leaf uniforms, doubling uniforms) with nuts_randomness(:injected_graph)"))
     transition = resolved_kernel(program, values; bindings, outputs)
     metric_type = _nuts_metric(graph)
-    entry = _cached_entry(_NUTS_ARGUMENTS, cached)
+    entry = (_cached_entry(_NUTS_ARGUMENTS, cached)..., _nuts_added(graph, inputs)...)
     d = :dimension
     defaults = Dict{Symbol,Any}(name => _entry_start(start, values.key) for (name, start) in _nuts_starts(graph, inputs))
     mass_check = metric_type <: AbstractVector ? :(length(inverse_mass) != $d) :

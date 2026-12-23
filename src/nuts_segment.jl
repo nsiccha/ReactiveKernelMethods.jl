@@ -272,8 +272,7 @@ function nuts_segment_prototypes(method::MethodSpec; variates, position, control
     merge!(values, pairs((; adaptation, n_transitions=n, positions=zeros(T, d, n),
         gradients=zeros(T, d, n), logdensities=zeros(T, n), acceptance_rates=zeros(T, n),
         depths=zeros(Int, n), gradient_counts=zeros(Int, n), divergences=zeros(Bool, n))))
-    merge!(values, pairs(inputs))   # an example of every input that an extension adds
-    (; (q.name => values[q.name] for q in method.graph.quantities)...)
+    _all_values(method.graph, values, inputs)   # with an example of every input that an extension adds
 end
 
 function _replay_prototypes(method; variates, position, control, step_size, inverse_mass,
@@ -327,10 +326,14 @@ end
 
 # The portable entry: every workspace and the trace's buffers are created
 # inside the call, sized by the runtime dimension, depth limit and count.
-function _nuts_segment_cpp_spec(method::MethodSpec; cached::Bool=true, bindings::NamedTuple=(;), prototypes...)
+#
+# Not public yet (kernel_extensions.jl): `outputs` names what the result
+# carries, and an input that an extension added is a further argument, behind
+# the entry's own, as for one transition (`_nuts_cpp_spec`).
+function _nuts_segment_cpp_spec(method::MethodSpec; cached::Bool=true, bindings::NamedTuple=(;),
+        outputs=nuts_segment_outputs(method), prototypes...)
     graph = method.graph
     inputs = nuts_segment_inputs(method; cached)
-    outputs = nuts_segment_outputs(method)
     program = resolve_method(method; valid=inputs, outputs)
     values = nuts_segment_prototypes(method; prototypes...)
     segment = resolved_kernel(program, values; bindings, outputs)
@@ -344,6 +347,7 @@ function _nuts_segment_cpp_spec(method::MethodSpec; cached::Bool=true, bindings:
         :acceptance_rates => :(zeros($T, $n)), :depths => :(zeros(Int, $n)),
         :gradient_counts => :(zeros(Int, $n)), :divergences => :(zeros(Bool, $n))))
     checks = _replay_checks(graph, d, n, cached)
+    entry = (entry..., _added_inputs(graph, inputs, (entry..., keys(defaults)...))...)
     _portable_entry(:nuts_segment, segment, entry, values, defaults, inputs, checks)
 end
 

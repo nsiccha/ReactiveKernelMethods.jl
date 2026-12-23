@@ -6,7 +6,8 @@
 #     julia --project test/extensions.jl
 #
 # With RK_JAX_PYTHON set to a Python that has JAX, the emitted modules with an
-# observer and with a layer are also run there.
+# observer and with a layer are also run there. One emitted C++ source is
+# compiled with the system's compiler and run, as test/nuts_cpp.jl does.
 module KernelExtensions
 using LinearAlgebra: I, dot
 using Test
@@ -17,6 +18,10 @@ const R = ReactiveKernelMethods
 # `sampler_example`, `printed_forms`, `julia_program` and where the tracked
 # programs of the documented samplers are.
 include(joinpath(@__DIR__, "..", "examples", "emit_samplers.jl"))
+# A C11 host for an entry of the portable record ABI, and a target that is a
+# kernel (`TARGET`, `gaussian`), for the forms that hold a closed method.
+include("portable_c_host.jl")
+include("portable_gaussian.jl")
 
 ext_gaussian(q, control) = (-dot(q, q) / 2, -q)
 # The JAX default names the support module of the documented example; the run
@@ -41,8 +46,11 @@ function emitted_julia(method, outputs)
 end
 
 # The same transition of the emitted JAX module: the scalar outputs `names`,
-# and what an observer's arrays hold.
-function emitted_jax(python, source, names)
+# and what an observer's arrays hold. `inputs` are the inputs that an extension
+# added: `pack_inputs` takes them behind its own arguments, and so does the
+# step of the package's helper `rkm_nuts.bind_nuts`, which is run beside it.
+function emitted_jax(python, source, names; inputs=(;))
+    more = join(", $name=$value" for (name, value) in pairs(inputs))
     mktempdir() do directory
         write(joinpath(directory, "extended.py"), source)
         write(joinpath(directory, "run.py"), """
@@ -61,7 +69,7 @@ function emitted_jax(python, source, names)
             compiled = extended.bind(eval=joint)
             q = jnp.asarray($(repr(EXT_ARGS.position)), dtype=jnp.float64)
             args = extended.pack_inputs(jax.random.key(731), q, joint(q, ())[0], -q, $(EXT_ARGS.step_size),
-                jnp.ones_like(q), (), $(EXT_ARGS.max_depth), 1000.0)
+                jnp.ones_like(q), (), $(EXT_ARGS.max_depth), 1000.0$more)
             out = dict(zip(compiled.OUTPUTS, jax.jit(compiled.transition)(*args)))
             n = int(out["n_states"])
             for name in $(repr(collect(String.(names)))):
@@ -70,6 +78,14 @@ function emitted_jax(python, source, names)
                 print("tape_worst", float(jnp.max(jnp.abs(out["energy_errors"][1:n + 1]))))
             if "energies" in out:
                 print("rows", int(out["energies"].shape[0]))
+            if "exceeded" in out:
+                limit = $(get(inputs, :limit, 0.0))
+                print("tape_exceeded", int(jnp.sum(jnp.abs(out["energy_errors"][1:n + 1]) > limit)))
+                import rkm_nuts
+                step = rkm_nuts.bind_nuts(extended, value_and_gradient=joint, max_depth=$(EXT_ARGS.max_depth))
+                bound = jax.jit(step)(jax.random.key(731), q, joint(q, ())[0], -q, $(EXT_ARGS.step_size),
+                    jnp.ones_like(q), ()$more)
+                print("bound_same", int(all(bool(jnp.array_equal(bound[k], out[k], equal_nan=True)) for k in out)))
             """)
         printed = read(setenv(`$python $(joinpath(directory, "run.py"))`, merge(ENV, Dict("JAX_PLATFORMS" => "cpu"))), String)
         Dict(String(first(split(line))) => parse(Float64, last(split(line))) for line in split(printed, '\n'; keepempty=false))
@@ -389,14 +405,24 @@ end
     @test result.visited == result.n_states
     jax = jax_nuts_source(seen; outputs)
     @test host_calls(jax) == host_calls(jax_nuts_source(reactive_nuts_method(; value_and_gradient=target)))
+    # In JAX the entry that makes the workspace takes an input that an
+    # extension added behind its own arguments. The module that is run has the
+    # layer, an observer, and an observer with such an input.
+    counted = reactive_nuts_method(; value_and_gradient=target, record_leaves=true, layers=(patient_turns,),
+        observers=(leaf_count, error_count), inputs=(; limit=0.5))
+    jax = jax_nuts_source(counted; outputs=(nuts_outputs(counted)..., :visited, :exceeded))
+    @test occursin("max_depth, divergence_threshold, limit):", jax)
+    @test occursin("max_depth, divergence_threshold):", jax_nuts_source(seen; outputs))
     python = get(ENV, "RK_JAX_PYTHON", "")
     if isempty(python)
         @test_skip "set RK_JAX_PYTHON to run the emitted module with a layer"
     else
-        values = emitted_jax(python, jax, (:n_states, :depth, :visited))
-        @info "the emitted JAX module with a layer and an observer ran" values
+        values = emitted_jax(python, jax, (:n_states, :depth, :visited, :exceeded); inputs=(; limit=1e-3))
+        @info "the emitted JAX module with a layer, an observer and an input of an observer's own ran" values
         @test values["depth"] >= 4
         @test values["visited"] == values["n_states"]
+        @test 0 < values["exceeded"] == values["tape_exceeded"]
+        @test values["bound_same"] == 1
     end
 end
 
@@ -905,6 +931,149 @@ end
     @test occursin("the pieces hold the text `blackjax_nuts`, which is the text of another rule than this method's, `:dynamichmc`", text)
     text = refused(() -> builders.fixed(pieces=R.nuts_pieces(R.DynamicHMCRule(), :dense)))
     @test occursin("the pieces hold the text `nuts`, which is the text of another rule than this method's, `:blackjax`", text)
+end
+
+# ---- Every target ------------------------------------------------------------
+#
+# One closed method (a target that is a kernel, supplied variates) with a
+# layer, three observers and an input of an observer's own, on every form the
+# package gives a NUTS transition, each held to the interpreter. JAX takes
+# another target and its own variates and is run above.
+
+# One call of an entry of the portable record ABI as a C11 program: the inputs
+# `entry` of `args`, a buffer for every array of `out`, one line for each value.
+function one_call(name, entry, args, out)
+    decl, body = String[], IOBuffer()
+    println(body, "static void case_1(void) {\n  $(name)_inputs in;\n  $(name)_outputs out;")
+    println(body, "  memset(&in, 0, sizeof(in));\n  memset(&out, 0, sizeof(out));")
+    foreach(n -> assign!(body, decl, "in.rk_$n", args[n]), entry)
+    foreach(n -> buffers!(body, decl, "out.rk_result.rk_$n", out[n]), keys(out))
+    println(body, "  int status = $name(&in, &out);\n  printf(\"case 1 status %d\\n\", status);")
+    foreach(n -> emit_print(body, "1 $n", "out.rk_result.rk_$n", out[n]), keys(out))
+    println(body, "}")
+    host_program(decl, String(take!(body)), ["case_1"])
+end
+destination(x::AbstractArray) = similar(x)
+destination(x::Union{Tuple,NamedTuple}) = map(destination, x)
+destination(_) = nothing
+# The bytes that one warm call of a prepared program allocates.
+warm_bytes(workspace, destinations, arguments::A) where {A} =
+    (transition!(workspace, destinations, nothing; inputs=arguments);
+     @allocated transition!(workspace, destinations, nothing; inputs=arguments))
+
+# The method and one transition of it: the arguments of its entry, the value
+# of the extension's input, and what the interpreter returns.
+function extended_transition()
+    position, control = [0.3, -0.2, 0.5], [0.8, 1.1, 0.6]
+    logdensity, gradient = gaussian(position, control)
+    depth = 4
+    key = ([0.4, -0.7, 0.2], Bool[1, 0, 1, 1], collect(range(0.05, 0.95; length=(1 << depth) - 1)), [0.3, 0.6, 0.2, 0.8])
+    args = (; key, position, logdensity, gradient, step_size=0.35, inverse_mass=[0.9, 1.2, 0.7], control,
+        max_depth=depth, divergence_threshold=1000.0)
+    own = (; limit=1e-3)
+    build(; kwargs...) = reactive_nuts_method(; value_and_gradient=TARGET, randomness=nuts_randomness(:injected_graph), kwargs...)
+    extended = build(layers=(patient_turns,), observers=(energy_watch, leaf_count, error_count), inputs=(; limit=0.5))
+    outputs = (nuts_outputs(extended)..., :worst, :energies, :visited, :exceeded)
+    state = reactive_nuts_state(extended; args..., inputs=own)
+    run!(state, extended)
+    expected = NamedTuple{outputs}(map(name -> read!(state, name), outputs))
+    (; standard=build(), extended, outputs, entry=(R._NUTS_ARGUMENTS..., :limit), args, own, expected)
+end
+
+@testset "every target takes a layer, observers and an input of an observer's own" begin
+    refused(f) = try
+        f()
+        ""
+    catch err
+        sprint(showerror, err)
+    end
+    (; standard, extended, outputs, entry, args, own, expected) = extended_transition()
+    (; position, control, logdensity, gradient) = args
+    depth = args.max_depth
+
+    # The interpreter. The layer takes the tree to its depth limit.
+    plain = reactive_nuts_state(standard; args...)
+    run!(plain, standard)
+    n = expected.n_states
+    @test expected.depth == depth > read!(plain, :depth)
+    @test expected.visited == n == (1 << depth) - 1
+    errors = expected.energies[1] .- expected.energies[2:n + 1]
+    @test expected.worst ≈ maximum(abs, errors)
+    @test 0 < expected.exceeded == count(>(own.limit), abs.(errors))
+    same(got) = all(name -> isequal(got[name], expected[name]), outputs)
+
+    # The scheduled program, interpreted and as compiled Julia.
+    program = resolve_method(extended; valid=nuts_inputs(extended), outputs)
+    values = reactive_nuts_prototypes(extended; args..., inputs=own)
+    arguments = Tuple(map(name -> values[name], nuts_inputs(extended)))
+    @test same(NamedTuple{outputs}(run_resolved(program, arguments...)))
+    workspace = prepare_julia(check_program(program), values)
+    @test same(NamedTuple{outputs}(transition!(workspace, map(name -> destination(values[name]), outputs), nothing;
+        inputs=arguments)))
+
+    # The whole method as one kernel of ReactiveKernels, which C++ is written from.
+    @test same(R.ReactiveKernels.prepare(resolved_kernel(program, values; outputs); want=:result)(arguments...))
+    # The entry that makes its workspace itself: the extension's input is an
+    # argument behind the entry's own, and the result carries what is named.
+    portable = nuts_transition_kernel(extended; outputs, args..., inputs=own)
+    @test portable.have == entry
+    given = merge(args, own)
+    @test same(invoke_kernel(portable, map(name -> given[name], entry)...))
+    @test keys(invoke_kernel(nuts_transition_kernel(extended; args..., inputs=own), map(name -> given[name], entry)...)) ==
+        nuts_outputs(extended)
+
+    # C++, compiled and called from C. Floats agree to rounding there
+    # (`PARITY_RTOL`); counts and flags are exact.
+    source = nuts_cpp_source(extended; outputs, args..., inputs=own)
+    header = nuts_cpp_header(extended; outputs, args..., inputs=own)
+    lines = output_lines(compile_and_run(source, header, one_call(:nuts_transition, entry, given, expected)))
+    @test lines[("case", "1")] == "status 0"
+    for name in outputs
+        @test parity(lines, 1, "$name", expected[name])
+    end
+
+    # A value for an input that an extension added is asked for by name, and
+    # `inputs` names nothing else.
+    @test occursin("this method has the input `limit`, which an extension added",
+        refused(() -> reactive_nuts_prototypes(extended; args...)))
+    @test occursin("`inputs` names `step_size`, and the inputs that an extension added to this method are (:limit,)",
+        refused(() -> reactive_nuts_prototypes(extended; args..., inputs=(; limit=0.1, step_size=0.2))))
+    @test occursin("`inputs` names `limit`, and no extension added an input to this method",
+        refused(() -> reactive_nuts_prototypes(standard; args..., inputs=own)))
+
+    # The segment, whose prepared form allocates nothing in a warm call
+    # (test/claims_samplers.jl), with a layer, two observers and the input.
+    transitions = 3
+    variates = (reshape(collect(0.1:0.1:0.9), 3, transitions) .- 0.5, Bool[1 0 1; 0 1 1; 1 1 0; 0 0 1],
+        fill(0.4, (1 << depth) - 1, transitions), fill(0.3, depth, transitions))
+    a = (; variates, position, logdensity, gradient, step_size=0.35, inverse_mass=[0.9, 1.2, 0.7], control,
+        max_depth=depth, divergence_threshold=1000.0, adaptation=(; dual_averaging_state(0.35)..., adapting=false),
+        n_transitions=transitions)
+    function segment(; inputs=(;), given=(;), more=(), kwargs...)
+        method = nuts_segment_method(; value_and_gradient=TARGET, inputs, kwargs...)
+        outputs = (nuts_segment_outputs(method)..., more...)
+        program = resolve_method(method; valid=nuts_segment_inputs(method), outputs)
+        values = nuts_segment_prototypes(method; a..., inputs=given)
+        arguments = Tuple(map(name -> values[name], nuts_segment_inputs(method)))
+        expected = NamedTuple{outputs}(run_resolved(program, arguments...))
+        workspace = prepare_julia(check_program(program), values)
+        destinations = map(name -> destination(values[name]), outputs)
+        got = NamedTuple{outputs}(transition!(workspace, destinations, nothing; inputs=arguments))
+        (; method, outputs, expected, got, bytes=warm_bytes(workspace, destinations, arguments))
+    end
+    usual = segment()
+    watched = segment(layers=(patient_turns,), observers=(leaf_count, error_count), inputs=(; limit=0.5),
+        given=own, more=(:visited, :exceeded))
+    @test all(name -> isequal(usual.got[name], usual.expected[name]), usual.outputs)
+    @test all(name -> isequal(watched.got[name], watched.expected[name]), watched.outputs)
+    # The layer takes every tree to the depth limit; the observer holds the last one's leaves.
+    @test watched.expected.visited == watched.expected.gradient_counts[end] == (1 << depth) - 1
+    @test watched.bytes == usual.bytes == 0
+    # Its entry takes the input behind its own arguments too.
+    portable = nuts_segment_kernel(watched.method; outputs=watched.outputs, a..., inputs=own)
+    @test last(portable.have) === :limit
+    got = invoke_kernel(portable, map(name -> merge(a, own)[name], portable.have)...)
+    @test all(name -> isequal(got[name], watched.expected[name]), watched.outputs)
 end
 
 # ---- Case 2: another implicit step for Riemannian HMC ----------------------

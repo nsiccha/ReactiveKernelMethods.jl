@@ -34,10 +34,13 @@ function jax_nuts_source(method::MethodSpec; runtime_checks=:raise, outputs=nuts
     println(out, "TARGET_BINDING = ", target isa BlackBoxKernel ? repr(String(target.name)) : "None")
     println(out, "POSITION_DTYPE = jnp.", lowercase(string(T)))
     println(out, "METRIC_NDIM = ", metric_type <: AbstractVector ? 1 : 2)
+    # An input that an extension added (kernel_extensions.jl) is a further
+    # argument, behind the entry's own; the transition takes it as it is given.
+    more = join(", " .* String.(_nuts_added(graph, valid)))
     println(out, """
 
 def pack_inputs(key, position, logdensity, gradient, step_size, inverse_mass, control,
-                max_depth, divergence_threshold):
+                max_depth, divergence_threshold$more):
     if position.ndim != 1 or position.size == 0 or position.dtype != POSITION_DTYPE:
         raise ValueError("position must be a nonempty vector of the emitted precision")
     if gradient.shape != position.shape or gradient.dtype != position.dtype:
