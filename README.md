@@ -75,7 +75,7 @@ package paths and keeps it active for later imports in that interpreter.
 
 ## Author a sampler
 
-RKM supports ReactiveKernels 0.1.674 and later 0.1 releases, plus 0.2.
+RKM needs ReactiveKernels 0.2.267 or a later 0.2 release.
 In a pure `@kernel`, define names before use and give each new value its
 own name. When `energy = potential(q)` already defines `energy`, write
 `@recipe (energy, force) = joint(q)` to offer a second way to compute it.
@@ -173,6 +173,33 @@ For a state that owns its update methods, define those methods inside its
 support field and tuple assignments, named helper calls, `if`, `while`, and
 counted `for` loops. The examples below use this form for their acceptance
 and stopping rules.
+
+What a definition under this package's `@kernel` is follows from one rule,
+and a method's name says what the method does:
+
+- **A definition with methods is a state**, also when none of its methods
+  changes it. A definition without methods is a kernel of ReactiveKernels,
+  as `harmonic_phasepoint` above, and a definition named with a final `!` is
+  a free update, as `leapfrog!`.
+- **A method named with a final `!` changes the state.** A method without
+  changes nothing and returns its value; it can hold a loop and can be the
+  entry of `compile_state_transition`.
+- A method is written `name(args) = ...` or `function name(args) ... end`. A
+  return type or a `where` in its signature is refused with the reason: a
+  result has the type its equations give it for the example the method is
+  built from.
+- A state is no kernel object of ReactiveKernels. Write a kernel object whose
+  inner methods are its endpoints with `ReactiveKernels.@kernel`. Calling a
+  state as a function, or giving it to `PureKernel`, `invoke_kernel` or
+  `bindings`, is refused with this rule.
+
+A method is built for the example it is given. Where its text asks
+`isnothing(x)`, `x isa T`, or compares `size(x, d)` or `length(x)`, the build
+decides the branch for that example and builds only the chosen arm.
+`program_text` prints each such decision as `holds at entry: ...`, and every
+way of running the method refuses inputs that decide it the other way (a
+`DimensionMismatch` for a size, an `ArgumentError` for a type). Build one
+method for each case, or test a number the method is given as an input.
 
 ## Standard transitions
 
