@@ -22,12 +22,14 @@ mutable struct MethodSource
     packed::Dict{Any,Symbol}
     instances::Dict{Any,Any}
     seconds::Dict{Symbol,Symbol}
+    # What the build has decided: the values it knows and the sizes that chose a branch (kernel_static.jl).
+    build::_BuildFacts
 end
 function MethodSource(types; quantities=Quantity[], groups=(;))
     qs = collect(Quantity, quantities)
     MethodSource(Dict{Symbol,Any}(pairs(types)), qs, Dict(q.name=>i for (i,q) in enumerate(qs)),
         groups, Dict{Symbol,Any}(), nothing, Set{Symbol}(), Set{Symbol}(), Dict{Pair{Symbol,Symbol},Symbol}(),
-        Dict{Any,Symbol}(), Dict{Any,Symbol}(), Dict{Any,Any}(), Dict{Symbol,Symbol}())
+        Dict{Any,Symbol}(), Dict{Any,Symbol}(), Dict{Any,Any}(), Dict{Symbol,Symbol}(), _BuildFacts())
 end
 """
     MethodSource(; inputs, hints=(;), quantities=Quantity[], groups=(;))
@@ -193,7 +195,7 @@ function _src_port_hint(x)
     _src_splice(x) && return _src_port_hint(only(x.args))
     Meta.isexpr(x, :call) || return nothing
     op = first(x.args)
-    op in (_src_ref(:_kernel_slots), _src_ref(:_kernel_operand)) && return _src_port_hint(last(x.args))
+    op in (_src_ref(:_kernel_slots), _src_ref(:_kernel_operand), _src_ref(:_kernel_target)) && return _src_port_hint(last(x.args))
     op in (_src_ref(:_kernel_field), _src_ref(:_kernel_ref)) || return nothing
     _src_port_hint(last(x.args))
 end

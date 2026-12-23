@@ -121,9 +121,14 @@ end
 # `nothing`. A read `x[i]` asks, before all layouts are resolved, whether `i`
 # is one index or a vector of them (`_source_read`). Nothing is recorded.
 function _layout_so_far(s, name::Symbol)
+    found = _layout_found(s, name)
+    isnothing(found) ? nothing : something(found)
+end
+# The same in `Some`, since the example of a part that is not there is `nothing`.
+function _layout_found(s, name::Symbol)
     layouts = s.layouts
     isnothing(layouts) && return nothing
-    haskey(layouts.values, name) && return layouts.values[name]
+    haskey(layouts.values, name) && return Some(layouts.values[name])
     # The rules that `name` can follow from, then the layouts they give.
     rules, pending, seen = _LayoutRule[], [name], Set{Symbol}()
     while !isempty(pending)
@@ -149,7 +154,7 @@ function _layout_so_far(s, name::Symbol)
             _layout_known(value) && get!(found, n, value)
         end
     end
-    found[name]
+    Some(found[name])
 end
 
 """Return the fixed-shape exemplars of an input-based method source in graph order."""

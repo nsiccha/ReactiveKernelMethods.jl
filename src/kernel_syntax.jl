@@ -146,8 +146,70 @@ _writes_state(s, x) = x isa Expr && x.head !== :-> &&
 
 function _save!(s, out, x, stem=:value)
     name = _fresh!(s, stem)
-    push!(out, Expr(:(=), name, x))
+    _lower_choices!(s, out, name, x)
     name
+end
+
+# ---- A choice that the build decides -------------------------------------
+
+# A condition that the build of a method decides whatever its names hold
+# (kernel_static.jl): `isnothing(x)`, `x isa T`, a size compared with an
+# integer, and `!`, `&&`, `||` of these. A name alone can hold a value of the
+# run, so `c ? a : b` on a name stays a value (`_kr_chosen`).
+function _is_build_condition(c)
+    c = _strip_block(c)
+    c isa Expr || return false
+    if c.head === :call
+        f, args = c.args[1], c.args[2:end]
+        f === :! && length(args) == 1 && return _is_build_condition(args[1])
+        f === :isnothing && length(args) == 1 && return _is_dotted_name(args[1])
+        f === :isa && length(args) == 2 && return _is_dotted_name(args[1])
+        return f in _SIZE_COMPARISONS && length(args) == 2 && any(_is_size, args) &&
+            all(a -> a isa Integer || _is_size(a), args)
+    end
+    c.head in (:&&, :||) && all(_is_build_condition, c.args)
+end
+const _SIZE_COMPARISONS = (:(==), :(!=), :≠, :<, :(<=), :≤, :>, :(>=), :≥)
+_is_size(x) = (Meta.isexpr(x, :call, 3) && x.args[1] === :size && _is_dotted_name(x.args[2]) && x.args[3] isa Integer) ||
+    (Meta.isexpr(x, :call, 2) && x.args[1] === :length && _is_dotted_name(x.args[2]))
+
+# The first `c ? a : b` of `x` with such a `c` that is evaluated whenever `x`
+# is: not one inside a function, a comprehension, or a branch of another choice.
+function _build_choice(x)
+    x isa Expr && x.head ∉ (:->, :comprehension, :typed_comprehension, :generator, :quote, :kr_map) || return nothing
+    if x.head in (:if, :elseif)
+        return length(x.args) == 3 && _is_build_condition(x.args[1]) ? x : nothing
+    end
+    for a in (x.head in (:&&, :||) ? x.args[1:1] : x.args)
+        found = _build_choice(a)
+        isnothing(found) || return found
+    end
+    nothing
+end
+_replace_node(x, node, value) = x === node ? value :
+    x isa Expr ? Expr(x.head, (_replace_node(a, node, value) for a in x.args)...) : x
+
+# `lhs = rhs`, where `rhs` holds no step. `x = c ? a : b` with a `c` that the
+# build decides is `if c; x = a; else; x = b; end`: only the chosen branch is
+# built, so the two can differ in shape, be `nothing` or a named tuple, and
+# read a part that the other does not have. Inside a larger expression the
+# choice takes a name first.
+function _lower_choices!(s, out, lhs, rhs)
+    choice = _build_choice(rhs)
+    isnothing(choice) && return push!(out, Expr(:(=), lhs, rhs))
+    if choice !== rhs
+        name = _fresh!(s, :choice)
+        _lower_choices!(s, out, name, choice)
+        return _lower_choices!(s, out, lhs, _replace_node(rhs, choice, name))
+    end
+    arms = map(choice.args[2:3]) do arm
+        body = Any[]
+        statements = _statements(arm)
+        _lower_statements!(s, body, statements[1:end-1], nothing)
+        _lower_assignment!(s, body, Expr(:(=), lhs, statements[end]))
+        _block(body)
+    end
+    push!(out, Expr(:if, _strip_block(choice.args[1]), arms...))
 end
 
 # The field's array has the entries along its first axis, so the read is a step
@@ -566,7 +628,7 @@ function _lower_assignment!(s, out, x)
     elseif _is_entry_field(rhs)
         push!(out, Expr(:(=), lhs, _entry_field!(s, out, rhs)))
     else
-        push!(out, Expr(:(=), lhs, _lift!(s, out, rhs)))
+        _lower_choices!(s, out, lhs, _lift!(s, out, rhs))
     end
 end
 
@@ -587,8 +649,10 @@ function _lower_return!(s, out, x)
     lifted = Any[_lift!(s, out, v) for v in values]
     pairs = [(r, v) for (r, v) in zip(s.results, lifted) if r !== v]
     isempty(pairs) && return
-    push!(out, length(pairs) == 1 ? Expr(:(=), only(pairs)...) :
-        Expr(:(=), Expr(:tuple, first.(pairs)...), Expr(:tuple, last.(pairs)...)))
+    length(pairs) == 1 && return _lower_choices!(s, out, only(pairs)...)
+    # A choice that the build decides takes a name before the values are assigned together.
+    pairs = [(r, isnothing(_build_choice(v)) ? v : _save!(s, out, v, :value)) for (r, v) in pairs]
+    push!(out, Expr(:(=), Expr(:tuple, first.(pairs)...), Expr(:tuple, last.(pairs)...)))
 end
 function _leave_by_return!(s, out, loop)
     push!(out, Expr(:(=), _returned!(s), true))

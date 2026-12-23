@@ -37,6 +37,35 @@ struct _MemberMethod{S,F}
     routine::F
 end
 
+# A value that is fixed when the method is built (kernel_static.jl): a field
+# given in `constants`, or `nothing`. It stands where the name of a quantity
+# would stand, as what a name means or as a field of a record. No quantity
+# holds it, unless an equation reads it as a number.
+struct _Built
+    value::Any
+end
+# What the build does not know: a value of the run.
+struct _NotBuilt end
+const _not_built = _NotBuilt()
+# What the build knows while it builds one update, from its call to its end.
+mutable struct _BuildFrame
+    values::Dict{Symbol,Any}         # a quantity => the value the build knows it to have, with the sizes that gave it
+    set::Set{Symbol}                 # the names that took a value of the run in this update
+    homes::Dict{Symbol,Any}          # a name that holds a value of the build => what it stood for before
+    floor::Int                       # the branches and loops of the run that were open where the update began
+end
+_BuildFrame(floor::Int=0) = _BuildFrame(Dict{Symbol,Any}(), Set{Symbol}(), Dict{Symbol,Any}(), floor)
+# What the build of one method has decided so far.
+mutable struct _BuildFacts
+    frame::_BuildFrame               # of the update being built
+    literals::Dict{Any,Symbol}       # a number fixed at build => the quantity that holds it for the run
+    reading::Vector{Any}             # the sizes read for the condition now being decided
+    sizes::Dict{Any,Int}             # (quantity, fields, axis) => the size that decided a branch; axis 0 is the length
+    depth::Int                       # the branches and loops of the run that are open
+    rebound::Set{Symbol}             # the quantities of names that held `nothing` and then took a value
+end
+_BuildFacts() = _BuildFacts(_BuildFrame(), Dict{Any,Symbol}(), Any[], Dict{Any,Int}(), 0, Set{Symbol}())
+
 # The arguments are a dictionary, since each call and each lifted operand adds
 # names: a `NamedTuple` of them would be a new type, and new code, every time.
 # For the same reason these functions read a record with the `isdefined` and
@@ -84,9 +113,13 @@ end
 _kernel_field(s, x::Symbol, field::Symbol) = x === :self ? field : _project!(s.source, x, field)
 # A private local, while collecting what an update can write.
 _kernel_field(s, ::Tuple{}, field::Symbol) = ()
+_kernel_field(s, x::_Built, field::Symbol) = throw(ArgumentError(isnothing(x.value) ?
+    "`.$field` is read of a part that is `nothing` here; read it under `if !isnothing(...)`, which the build decides" :
+    "`.$field` is read of $(repr(x.value)), a value fixed when the method is built, which has no fields"))
 # The same field while collecting what an update can write. That pass declares
 # nothing: a name that will hold a record later has no fields yet.
 _kernel_peek(s, x::Symbol, field::Symbol) = x === :self ? field : get(s.source.projections, x => field, ())
+_kernel_peek(s, ::_Built, field::Symbol) = ()
 Base.@nospecializeinfer _kernel_peek(s, @nospecialize(x), field::Symbol) = _kernel_field(s, x, field)
 Base.@nospecializeinfer function _kernel_item(s, @nospecialize(x), i::Int)
     x === () && return ()
@@ -98,9 +131,18 @@ end
 _kernel_slots(x::Symbol) = x
 Base.@nospecializeinfer _kernel_slots(@nospecialize(x::Union{Tuple,NamedTuple})) =
     Tuple(Any[_kernel_slots(getfield(x,i)) for i in 1:nfields(x)])
+# Where an equation reads the field. A number fixed at build is then a quantity of the run (kernel_static.jl).
+_kernel_slots(s, x::Symbol) = _read_quantity(s, x)
+_kernel_slots(s, x::_Built) = _built_quantity(s, x.value)
+Base.@nospecializeinfer _kernel_slots(s, @nospecialize(x)) = x isa Union{Tuple,NamedTuple} ?
+    Tuple(Any[_kernel_slots(s, getfield(x,i)) for i in 1:nfields(x)]) : _kernel_slots(x)
 
 Base.@nospecializeinfer function _kernel_copy_fields!(outputs, inputs, @nospecialize(dest), @nospecialize(src))
-    if dest isa NamedTuple && src isa NamedTuple
+    if dest isa _Built || src isa _Built
+        # A field fixed at build is no value of the run: both records hold it already.
+        dest === src || throw(ArgumentError("a record with $(_built_text(dest)) cannot take $(_built_text(src)) in the same field: " *
+            "what a field is when the method is built does not change while it runs"))
+    elseif dest isa NamedTuple && src isa NamedTuple
         fields = filter(k -> isdefined(src, k), _julia_names(fieldnames(typeof(dest))))
         length(fields) == min(nfields(dest), nfields(src)) ||
             throw(ArgumentError("incompatible reactive fields $(keys(dest)) and $(keys(src))"))
@@ -140,6 +182,7 @@ Base.@nospecializeinfer function _kernel_formals(@nospecialize(f), @nospecialize
 end
 
 _kernel_write!(writes, slot::Symbol) = push!(writes, slot)
+_kernel_write!(writes, ::_Built) = nothing
 Base.@nospecializeinfer function _kernel_write!(writes, @nospecialize(record))
     for i in 1:nfields(record)
         _kernel_write!(writes, getfield(record,i))
@@ -195,6 +238,8 @@ _kernel_routine(@nospecialize(f::_MemberMethod)) = f.routine
 function _kernel_hold(s, prefix, name, slot)
     saved = Symbol(prefix, :arg_, name)
     haskey(s.source.types,slot) && (s.source.types[saved] = s.source.types[slot])
+    known = s.source.build.frame.values
+    haskey(known,slot) && (known[saved] = known[slot])
     _source_copy(s.source,saved,slot)::Assign
 end
 
@@ -232,6 +277,27 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
         end
     end
 
+    # What the build knows of an argument it knows in the update too. A
+    # condition or a loop of the run around this call is not one inside it.
+    facts = s.source.build
+    outer = facts.frame
+    frame = _BuildFrame(facts.depth)
+    function known!(x)
+        x isa Symbol && haskey(outer.values, x) && (frame.values[x] = outer.values[x])
+        x isa Union{NamedTuple,Tuple} && foreach(known!, x)
+        nothing
+    end
+    foreach(known!, values(formals))
+    facts.frame = frame
+    try
+        return _kernel_expanded(s, f, formals, prefix, prelude, read_first)
+    finally
+        facts.frame = outer
+    end
+end
+Base.@nospecializeinfer function _kernel_expanded(s, @nospecialize(f::_KernelRoutine), formals::Dict{Symbol,Any}, prefix::Symbol,
+        prelude::Vector, read_first::Vector{Tuple{Symbol,Symbol,Int}})
+    frame = s.source.build.frame
     # Free Julia methods own their temporaries. Inlining two independent
     # invocations must never let a saved local clobber an enclosing method.
     scope = _kernel_subscope(s, copy(formals))
@@ -244,7 +310,19 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
             _record_layout!(s.source,slot,s.source.layouts.values[name])
         end
         if haskey(formals,name)
-            push!(prelude,_source_copy(s.source,slot,formals[name]))
+            given = formals[name]
+            if !(given isa _Built)
+                push!(prelude,_source_copy(s.source,slot,given))
+                push!(frame.set,name)
+            elseif given.value isa Union{Bool,Integer}
+                # A number fixed at build that the update assigns again starts as that number.
+                push!(prelude,_source_literal(s.source,slot,given.value))
+                push!(frame.set,name)
+            else
+                # `nothing` is what the name means until the update assigns it (`_kernel_target`).
+                scope.arguments[name] = given
+                frame.homes[name] = slot
+            end
         end
     end
     drawn = length(prelude)
@@ -358,6 +436,7 @@ function _kernel_bodies(ctx, @nospecialize(states::Tuple), @nospecialize(entries
         members = merge(members, added)
     end
     env = _KernelScope(ctx, bindings, constants, groups, members, Dict{Symbol,Any}())
+    _bind_tables!(env)
     for (name, spec) in pairs(phases)
         names = _phase_names(spec)
         requested = copy(spec.port_order)
@@ -405,15 +484,23 @@ function _kernel_bodies(ctx, @nospecialize(states::Tuple), @nospecialize(entries
         push!(bodies, _kernel_invoke(env, method, Tuple(positional), NamedTuple{method.keywords}(Tuple(keywords))))
     end
     isempty(env.prologue) || map!(body -> Sequence(env.prologue..., body), bodies, bodies)
-    # A record of the state is returned as one named tuple.
-    outputs = Dict{Symbol,Any}(n => _pack!(ctx, record) for (n, record) in env.records if !(record isa _KernelBank))
+    # A record of the state is returned as one named tuple. A name that holds
+    # `nothing`, and a table of `constants` alone, is no value of the run.
+    outputs = Dict{Symbol,Any}(n => _runs(record) ? _pack!(ctx, record) : record
+        for (n, record) in env.records if !(record isa _KernelBank))
     bodies, rename = _merge_copies!(ctx, bodies)
-    bodies, Dict{Symbol,Any}(n => rename(slot) for (n, slot) in outputs), _kernel_storage(env, rename)
+    bodies, Dict{Symbol,Any}(n => slot isa Symbol ? rename(slot) : slot for (n, slot) in outputs), _kernel_storage(env, rename)
 end
 # A named tuple whose fields an update can write is held as a record.
 function _unpack_arguments!(s, @nospecialize(names::Tuple))
     for name in _julia_names(names)
-        _kernel_ref(s, name) === name && name in s.source.entries || continue
+        held = _kernel_ref(s, name)
+        if held isa NamedTuple && haskey(s.records, name) && name in s.source.entries
+            # An input with fields that `constants` fixes: the others can be written.
+            union!(s.source.roots, _record_slots(held))
+            continue
+        end
+        held === name && name in s.source.entries || continue
         record = _unpack!(s.source, name)
         record isa Symbol || (s.records[name] = record)
     end
@@ -425,6 +512,7 @@ kernel_method(ctx, s::_KernelState, entries; kwargs...) = kernel_method(ctx, (s,
 function _kernel_entry(ctx, f::_KernelRoutine; bindings=(;), constants=(;), groups=(;), check=Returns(nothing),
         supplied=nothing)
     env = _KernelScope(ctx, bindings, constants, groups, (;), Dict{Symbol,Any}())
+    _bind_tables!(env)
     _unpack_arguments!(env, f.unpacked)
     # An argument with a default is omitted when its caller gives it no value. A
     # field of the state with the same name does not supply it: `supplied` names
@@ -437,13 +525,15 @@ function _kernel_entry(ctx, f::_KernelRoutine; bindings=(;), constants=(;), grou
         n === first(f.positional) ? get(groups, n, :self) : _kernel_ref(env, n)
     end
     body, results = _kernel_expand(env, f, args, NamedTuple{keywords}(map(n -> _kernel_ref(env,n), keywords)))
+    # A number fixed at build that an equation reads is set before the first step.
+    isempty(env.prologue) || (body = Sequence(env.prologue..., body))
     for (n, record) in env.records
         record isa _KernelBank || get!(results, n, record)
     end
-    results = Dict{Symbol,Any}(n => _pack!(ctx, x) for (n, x) in results)
+    results = Dict{Symbol,Any}(n => _runs(x) ? _pack!(ctx, x) : x for (n, x) in results)
     (body,), rename = _merge_copies!(ctx, MethodInstruction[body])
     check(body)
-    MethodSpec(method_graph(ctx), body), Dict{Symbol,Any}(n => rename(slot) for (n, slot) in results),
+    MethodSpec(method_graph(ctx), body), Dict{Symbol,Any}(n => slot isa Symbol ? rename(slot) : slot for (n, slot) in results),
         _kernel_storage(env, rename)
 end
 kernel_method(ctx, f::_KernelRoutine; kwargs...) = first(_kernel_entry(ctx,f;kwargs...))
@@ -460,12 +550,18 @@ function _kr_member(x, env; peek=false)
     if Meta.isexpr(x, :ref, 2) && x.args[2] isa Int
         return _kr_call(:_kernel_item, env, _kr_member(x.args[1],env; peek), x.args[2])
     end
+    if Meta.isexpr(x, :kr_at, 2)
+        # `values[family.scale]`, where the build knows the name `family.scale` (`_kr_chosen`).
+        return _kr_call(peek ? :_kernel_peek : :_kernel_field, env, _kr_member(x.args[1],env; peek),
+            _kr_call(:_kernel_symbol, env, _kr_known(x.args[2],env)))
+    end
     if Meta.isexpr(x, :tuple)
         return Expr(:tuple, (_kr_member(a,env; peek) for a in x.args)...)
     end
     throw(ArgumentError("expected a reactive field or method argument, got $x"))
 end
-_kr_isfield(x) = x isa Symbol || (Meta.isexpr(x, :., 2) && x.args[2] isa QuoteNode && _kr_isfield(x.args[1]))
+_kr_isfield(x) = x isa Symbol || (Meta.isexpr(x, :., 2) && x.args[2] isa QuoteNode && _kr_isfield(x.args[1])) ||
+    (Meta.isexpr(x, :kr_at, 2) && _kr_isfield(x.args[1]))
 
 # In a bank of structured records, bank[i].field selects a slice of the
 # corresponding field array along its leading axis. _ReadSlice also handles
@@ -492,7 +588,7 @@ function _kr_own_names(header)
     Meta.isexpr(header,:tuple) && all(a -> a isa Symbol,header.args) && return Symbol[header.args...]
     throw(ArgumentError("write the arguments of the function `$header -> ...` as plain names"))
 end
-_kr_root(x) = Meta.isexpr(x,(:.,:ref)) ? _kr_root(first(x.args)) : x
+_kr_root(x) = Meta.isexpr(x,(:.,:ref,:kr_at)) ? _kr_root(first(x.args)) : x
 _kernel_nested_entry(what) = throw(ArgumentError(
     "$what stands inside a larger expression; give the entry a name first, as in `entry = rows[i]`"))
 
@@ -514,8 +610,9 @@ function _kr_name_entries!(eqs, x; whole=false)
     Expr(x.head, (_kr_name_entries!(eqs, a; whole=whole && x.head in (:tuple, :parameters, :kw, :(=))) for a in x.args)...)
 end
 
-# `own` are the names that belong to the anonymous functions around `x`.
-function _kr_expr(x, env, caller, own=())
+# `own` are the names that belong to the anonymous functions around `x`. With
+# `target`, `x` is the left side of an assignment: the quantities it writes.
+function _kr_expr(x, env, caller, own=(); target=false)
     x isa Union{Symbol,Expr} && _kr_isfield(x) && _kr_root(x) in own && return x
     # Such a field has a name by now (`_entry_field!`, `_kr_name_entries!`).
     _is_entry_field(x) && _kr_root(x) ∉ own && _kernel_nested_entry("`$x`")
@@ -523,9 +620,17 @@ function _kr_expr(x, env, caller, own=())
     x isa QuoteNode && return x
     x isa Symbol && x in (:Inf,:NaN,:π,:nothing,:missing,Symbol(":")) && return x
     if _kr_isfield(x)
-        return _kr_code(_kr_call(:_kernel_slots, _kr_member(x,env)))
+        # A name that held a value of the build takes a quantity when it is
+        # assigned. A number fixed at build is a quantity where an equation reads it.
+        target && x isa Symbol && return _kr_code(_kr_call(:_kernel_target, env, QuoteNode(x)))
+        return _kr_code(target ? _kr_call(:_kernel_slots, _kr_member(x,env)) : _kr_call(:_kernel_slots, env, _kr_member(x,env)))
     end
     x isa Expr || return x
+    if target && x.head === :tuple
+        return Expr(:tuple,(_kr_expr(a,env,caller,own; target) for a in x.args)...)
+    elseif target && x.head === :ref
+        return Expr(:ref,_kr_expr(first(x.args),env,caller,own; target),(_kr_expr(a,env,caller,own) for a in x.args[2:end])...)
+    end
     # A function takes a record as one named tuple.
     operand(a) = _kr_isfield(a) && a ∉ _KERNEL_CONSTANTS && _kr_root(a) ∉ own ?
         _kr_code(_kr_call(:_kernel_operand, env, _kr_member(a,env))) : _kr_expr(a,env,caller,own)
@@ -552,26 +657,6 @@ function _kr_condition(x)
     parts = filter(y -> !(y isa LineNumberNode), x.args)
     length(parts) == 1 || throw(ArgumentError("expected one kernel condition"))
     only(parts)
-end
-
-function _kr_static(x, env)
-    x = _kr_condition(x)
-    if x isa Symbol
-        return _kr_call(:_kernel_constant,env,QuoteNode(x))
-    elseif Meta.isexpr(x,:call,2) && x.args[1] === :!
-        value = gensym(:static)
-        return :(let $value = $(_kr_static(x.args[2],env))
-            isnothing($value) ? nothing : !$value
-        end)
-    end
-    nothing
-end
-
-function _kernel_constant(s, name)
-    # A formal can forward a construction-time policy under another name.
-    # A local or runtime actual shadows an outer policy of the same spelling.
-    actual = _kernel_ref(s,name)
-    actual isa Symbol ? _record_get(s.constants,actual,nothing) : nothing
 end
 
 function _kr_test(x, env, line, caller)
@@ -741,7 +826,7 @@ end
 function _kr_map(lhs, rhs, env, caller)
     cell, arguments, ranks, results, numbers = rhs.args
     operands = (_kr_call(:_kernel_operand,env,_kr_member(a,env)) for a in arguments.args)
-    _kr_call(:_kernel_map,env,_src_name(_kr_expr(lhs,env,caller)),QuoteNode(cell),caller,
+    _kr_call(:_kernel_map,env,_src_name(_kr_expr(lhs,env,caller; target=true)),QuoteNode(cell),caller,
         Expr(:tuple,operands...),ranks,QuoteNode(results),numbers)
 end
 Base.@nospecializeinfer function _kernel_map(s, @nospecialize(dest), name::Symbol, caller::Module,
@@ -788,7 +873,17 @@ Base.@nospecializeinfer function _kernel_temps(@nospecialize(f),s,@nospecialize(
             haskey(s.source.layouts.values,actual) && _record_layout!(s.source,n,s.source.layouts.values[actual])
         end
     end
-    f(_kernel_subscope(s,merge(s.arguments,_kernel_arguments(names,slots))))
+    own = _julia_names(names)
+    inner = merge(s.arguments,_kernel_arguments(names,slots))
+    step = f(_kernel_subscope(s,inner))
+    # A name that took or lost a value of the build in the statement (kernel_static.jl) keeps that after it.
+    for (n,v) in inner
+        n in own || (haskey(s.arguments,n) && s.arguments[n] === v) || (s.arguments[n] = v)
+    end
+    for n in collect(keys(s.arguments))
+        haskey(inner,n) || delete!(s.arguments,n)
+    end
+    step
 end
 
 # A binding inside a larger arithmetic expression must not resolve to a
@@ -850,7 +945,7 @@ end
 function _kr_assign(lhs, rhs, env, line, caller, derived)
     ctx = _kr_scope_field(env,:source)
     lhs, rhs = _kr_bank(lhs), _kr_bank(_kr_name_keywords(rhs))
-    l = _kr_expr(lhs,env,caller)
+    l = _kr_expr(lhs,env,caller; target=true)
     if Meta.isexpr(lhs,:tuple) && derived && Meta.isexpr(rhs,:call)
         # Project callback results by literal index to give RK a static tuple cut.
         f = first(rhs.args)
@@ -1047,7 +1142,7 @@ function _kr_assign_leaf(lhs,rhs,env,line,caller,derived)
         isnothing(write) || return write
     end
     ctx = _kr_scope_field(env,:source)
-    l = _kr_expr(lhs,env,caller)
+    l = _kr_expr(lhs,env,caller; target=true)
     r = _kr_expr(rhs,env,caller)
     fallback = _src_assignment(ctx,l,r,derived,line,caller)
     if Meta.isexpr(rhs,:call) && first(rhs.args) isa Symbol
@@ -1069,11 +1164,11 @@ function _kr_assign_leaf(lhs,rhs,env,line,caller,derived)
             _kr_isfield(a) && return _kr_call(:_kernel_operand,scope,_kr_member(a,scope))
             n = gensym(:operand)
             push!(temps,n)
-            push!(prelude,_src_assignment(_kr_scope_field(scope,:source),_kr_expr(n,scope,caller),
+            push!(prelude,_src_assignment(_kr_scope_field(scope,:source),_kr_expr(n,scope,caller; target=true),
                 _kr_expr(a,scope,caller),derived,line,caller))
             _kr_member(n,scope)
         end
-        dest = _src_name(_kr_expr(lhs,scope,caller))
+        dest = _src_name(_kr_expr(lhs,scope,caller; target=true))
         target = lhs isa Symbol ? _Name(lhs) : _kr_isfield(lhs) ? _kr_member(lhs,scope) : nothing
         bound = derived ? _kr_call(:_kernel_bound_call,scope,true,dest,QuoteNode(f),Expr(:tuple,operands...),target) :
             _kr_call(:_kernel_named_call,scope,env,caller,dest,QuoteNode(f),Expr(:tuple,operands...),target)
@@ -1168,7 +1263,8 @@ function _kr_names_assignment(lhs, rhs, env, line, caller, derived)
     :($records ? $(_kr_call(:_kernel_store!,env,_kr_targets(targets,env),
         Expr(:tuple,(_kr_member(v,env) for v in values)...))) : $plain)
 end
-Base.@nospecializeinfer _kernel_holds(s,@nospecialize(values::Tuple)) = _holds_record(values)
+Base.@nospecializeinfer _kernel_holds(s,@nospecialize(values::Tuple)) =
+    _holds_record(values) || any(i -> getfield(values,i) isa _Built, 1:nfields(values))
 Base.@nospecializeinfer _kernel_is_tuple(@nospecialize(x)) = x isa Tuple
 
 # `init = phase(target, position, momentum)` in a state's equations, or a
@@ -1195,13 +1291,65 @@ end
 # `x op= y` is `x = x op y`. `&` and `|` compute both sides, as in Julia.
 const _kr_updates = Dict(:(+=)=>:+, :(-=)=>:-, :(*=)=>:*, :(/=)=>:/,
     :(.+=)=>:.+, :(.-=)=>:.-, :(.*=)=>:.*, :(./=)=>:./, :(&=)=>:&, :(|=)=>:|)
-Base.@nospecializeinfer function _kernel_branch(flag, derived, inverted, @nospecialize(test), @nospecialize(yes), @nospecialize(no))
-    flag isa Bool && return flag ? yes() : no()
-    isnothing(flag) || throw(ArgumentError("a kernel branch constant must be a Bool"))
-    derived && throw(ArgumentError("a conditional group of equations requires a Boolean construction constant"))
-    cond = test()
-    inverted ? Choose(cond,no(),yes()) : Choose(cond,yes(),no())
+
+# An assignment whose right side holds a choice that the build may decide
+# (kernel_static.jl): `x = c ? a : b` is `x = a` or `x = b` where the build
+# knows `c`, `x = nothing` gives the name a value of the build, and
+# `values[family.scale]` reads the field that the name `family.scale` is fixed
+# to. `plainly` builds an assignment as it is written, which is what any other
+# statement becomes. At most three such places of one statement are looked at.
+function _kr_chosen(plainly, x, env, derived, tried=())
+    lhs, rhs = x.args
+    if x.head === :(=) && Meta.isexpr(lhs,:tuple) && Meta.isexpr(rhs,:tuple) && !_is_record(rhs) &&
+            length(lhs.args) == length(rhs.args) && any(==(:nothing),rhs.args)
+        # `a, b = x, nothing`: every value is read before a name changes what it stands for.
+        absent = findall(==(:nothing),rhs.args)
+        kept = setdiff(eachindex(rhs.args),absent)
+        rest = isempty(kept) ? () : (_kr_chosen(plainly,length(kept) == 1 ?
+            Expr(:(=),lhs.args[only(kept)],rhs.args[only(kept)]) :
+            Expr(:(=),Expr(:tuple,lhs.args[kept]...),Expr(:tuple,rhs.args[kept]...)),env,derived,tried),)
+        return _kr_call(:Sequence,rest...,(_kr_chosen(plainly,Expr(:(=),lhs.args[i],:nothing),env,derived) for i in absent)...)
+    end
+    if x.head === :(=) && rhs === :nothing
+        lhs isa Symbol || throw(ArgumentError("`$lhs = nothing`: only a name takes `nothing`; " *
+            "write a record with a field that is not there anew, as in `r = (; r..., field=nothing)`"))
+        return _kr_call(:_kernel_bind!,env,QuoteNode(lhs),nothing,derived)
+    end
+    found = length(tried) < 3 ? _kr_find_choice(rhs,env,tried) : nothing
+    isnothing(found) && return plainly(x)
+    node, flag = found
+    with(value) = _kr_chosen(plainly,Expr(x.head,lhs,_replace_node(rhs,node,value)),env,derived,tried)
+    written = _kr_chosen(plainly,x,env,derived,(tried...,node))
+    # A name fixed at build names a field.
+    node.head === :ref && return Expr(:if,flag,with(Expr(:kr_at,node.args...)),written)
+    thunk(body) = Expr(:->,Expr(:tuple),body)
+    _kr_call(:_kernel_choice,env,_kr_begin_static(env,flag),
+        thunk(with(_strip_block(node.args[2]))),thunk(with(_strip_block(node.args[3]))),thunk(written))
 end
+
+# The first place in `x` that the build may decide, with the code of what it
+# knows there: a choice `c ? a : b`, or `values[path]` with a path for the name
+# of a field. What an anonymous function or a comprehension holds is its own.
+function _kr_find_choice(x, env, tried)
+    x isa Expr && x.head ∉ (:->,:comprehension,:typed_comprehension,:generator,:quote,:kr_map) || return nothing
+    if !any(t -> t === x,tried)
+        if x.head in (:if,:elseif) && length(x.args) == 3
+            flag = _kr_static(first(x.args),env)
+            _is_not_built(flag) || return x, flag
+        elseif x.head === :ref && length(x.args) == 2 && Meta.isexpr(x.args[2],:.,2) && _is_dotted_name(x.args[2]) &&
+                _kr_isfield(x.args[1])
+            return x, _kr_call(:_static_is_name,env,_kr_known(x.args[2],env))
+        end
+    end
+    for a in x.args
+        found = _kr_find_choice(a,env,tried)
+        isnothing(found) || return found
+    end
+    nothing
+end
+
+# The body of a loop of the run: what a name stands for at build cannot change there.
+_kr_looped(body, env) = _kr_call(:_kernel_looped,env,_kr_call(:_kernel_enter,env),body)
 
 function _kr_block(x, env, line, caller, derived)
     ctx = _kr_scope_field(env,:source)
@@ -1221,50 +1369,67 @@ function _kr_block(x, env, line, caller, derived)
         return length(items) == 1 ? only(items) : _kr_call(:Sequence,items...)
     elseif x.head === :(=) || x.head === :(.=)
         Meta.isexpr(last(x.args),:kr_map) && return _kr_map(x.args...,env,caller)
-        if derived
-            eqs = Any[]
-            rhs = _kr_name_entries!(eqs, x.args[2]; whole=true)
-            isempty(eqs) || return _kr_block(Expr(:block, eqs..., Expr(x.head, x.args[1], rhs)), env, line, caller, true)
+        return _kr_chosen(x,env,derived) do x
+            if derived
+                eqs = Any[]
+                rhs = _kr_name_entries!(eqs, x.args[2]; whole=true)
+                isempty(eqs) || return _kr_block(Expr(:block, eqs..., Expr(x.head, x.args[1], rhs)), env, line, caller, true)
+            end
+            function plain()
+                whole = _kr_names_assignment(x.args...,env,line,caller,derived)
+                isnothing(whole) || return whole
+                instance = derived ? _kr_instance(x.args...,env,line,caller) : nothing
+                isnothing(instance) || return instance
+                _kr_assign(x.args...,env,line,caller,derived)
+            end
+            x.head === :(=) && !derived ? _kr_bank_assignment(x.args...,env,plain,
+                (name,value,scope) -> _kr_assign_leaf(name,value,scope,line,caller,false)) : plain()
         end
-        function plain()
-            whole = _kr_names_assignment(x.args...,env,line,caller,derived)
-            isnothing(whole) || return whole
-            instance = derived ? _kr_instance(x.args...,env,line,caller) : nothing
-            isnothing(instance) || return instance
-            _kr_assign(x.args...,env,line,caller,derived)
-        end
-        return x.head === :(=) && !derived ? _kr_bank_assignment(x.args...,env,plain,
-            (name,value,scope) -> _kr_assign_leaf(name,value,scope,line,caller,false)) : plain()
+    elseif x.head === :kr_static
+        # A name whose only assignment is a condition that the build knows, or a size.
+        name, assignment = x.args
+        known = _kr_begin_static(env,_kr_static(last(assignment.args),env))
+        return _kr_call(:_kernel_noted,env,QuoteNode(name),known,
+            Expr(:->,Expr(:tuple),_kr_block(assignment,env,line,caller,derived)))
     elseif x.head === :kr_call
         targets, call = x.args
         return _kr_invoke(call,env,caller; targets)
     elseif x.head === :kr_while
         test, flag, body = x.args
         return _kr_call(:While,_kr_call(:_source_slot,ctx,_kr_member(flag,env)),
-            _kr_block(body,env,line,caller,derived),_kr_block(test,env,line,caller,derived))
+            _kr_looped(_kr_block(body,env,line,caller,derived),env),_kr_looped(_kr_block(test,env,line,caller,derived),env))
     elseif haskey(_kr_updates,x.head)
-        lhs, rhs = x.args
-        return _kr_assign(lhs,Expr(:call,_kr_updates[x.head],lhs,rhs),env,line,caller,derived)
+        return _kr_chosen(x,env,derived) do x
+            lhs, rhs = x.args
+            _kr_assign(lhs,Expr(:call,_kr_updates[x.head],lhs,rhs),env,line,caller,derived)
+        end
     elseif x.head === :macrocall && first(x.args) === Symbol("@__dot__")
         return _kr_block(macroexpand(caller,x),env,line,caller,derived)
     elseif x.head === :if || x.head === :elseif
         c, y = x.args[1:2]
         yes = _kr_block(y,env,line,caller,derived)
         no = length(x.args)==3 ? _kr_block(x.args[3],env,line,caller,derived) : _kr_call(:Sequence)
-        inverted = Meta.isexpr(c,:call,2) && c.args[1] === :!
-        predicate = _kr_test(inverted ? c.args[2] : c, env, line, caller)
         thunk(body) = Expr(:->,Expr(:tuple),body)
-        return _kr_call(:_kernel_branch, _kr_static(c,env), derived, inverted,
-            thunk(predicate), thunk(yes), thunk(no))
+        negated(c) = Meta.isexpr(c,:call,2) && c.args[1] === :!
+        tested(c) = thunk(_kr_test(negated(c) ? c.args[2] : c, env, line, caller))
+        # The build decides the branch where it knows the condition (kernel_static.jl).
+        flag = _kr_static(c,env)
+        arguments = Any[env, _is_not_built(flag) ? flag : _kr_begin_static(env,flag), derived, negated(c), tested(c), thunk(yes), thunk(no)]
+        leaves = _is_not_built(flag) ? nothing : _kr_leaves(c)
+        # The parts of `a && b`: what the build knows of each, and the test of each alone.
+        isnothing(leaves) || push!(arguments,
+            Expr(:tuple,(Expr(:tuple,_kr_static(leaf,env),negated(leaf),tested(leaf)) for leaf in leaves)...))
+        return _kr_call(:_kernel_decide,arguments...)
     elseif x.head === :while
-        return _kr_call(:While,_kr_test(x.args[1],env,line,caller),_kr_block(x.args[2],env,line,caller,derived))
+        return _kr_call(:While,_kr_test(x.args[1],env,line,caller),_kr_looped(_kr_block(x.args[2],env,line,caller,derived),env))
     elseif x.head === :for
         (i, range), body = x.args[1].args,x.args[2]
         Meta.isexpr(range,:call,3) && range.args[1] === :(:) && range.args[2] === 1 ||
             throw(ArgumentError("expected a counted 1:n kernel loop"))
-        count = _kr_member(range.args[3],env)
+        # A count fixed at build is a quantity where the loop reads it.
+        count = _kr_call(:_kernel_slots,env,_kr_member(range.args[3],env))
         index = i === :_ ? nothing : _kr_call(:_source_index,ctx,_kr_member(i,env),count)
-        return _kr_call(:Repeat,_kr_call(:_source_slot,ctx,count),_kr_block(body,env,line,caller,derived),index)
+        return _kr_call(:Repeat,_kr_call(:_source_slot,ctx,count),_kr_looped(_kr_block(body,env,line,caller,derived),env),index)
     elseif x.head === :call
         return _kr_invoke(x,env,caller)
     end
@@ -1426,7 +1591,40 @@ function _state_records(bodies, inputs)
     end
 end
 
-function _kr_routine(def, line, caller; free=false, methods=Set{Symbol}(), pure=Set{Symbol}())
+# The names that `x` assigns, each as often as it is assigned: also the name
+# whose field or entry is assigned, and every name of `(a, b)` and `(; a, b)`.
+function _assignments!(counts::Dict{Symbol,Int}, x)
+    x isa Expr && x.head ∉ (:->,:quote) || return counts
+    targets = x.head in (:(=),:.=) || haskey(_kr_updates,x.head) ? (first(x.args),) :
+        x.head === :kr_call ? first(x.args) : ()
+    function name!(t)
+        t isa Symbol && (counts[t] = get(counts,t,0) + 1)
+        t isa Expr && foreach(name!,t.args)
+    end
+    foreach(name!,targets)
+    foreach(a -> _assignments!(counts,a),x.args)
+    counts
+end
+
+# `name = value` for a name of `names`, where the build may know the value
+# (kernel_static.jl): a condition of the closed list, a size, or a name that
+# holds one. A literal is known for a name of the syntax pass only, which is
+# how `f(x, true)` reaches `f`: a name of the author's with `leaf = 0` is a
+# value of the run.
+function _kr_mark_known(x, names, added, env)
+    x isa Expr && x.head ∉ (:->,:quote) || return x
+    x.head === :for && return Expr(:for,x.args[1],_kr_mark_known(x.args[2],names,added,env))
+    if x.head === :(=) && first(x.args) isa Symbol
+        name, rhs = x.args
+        name in names || return x
+        known = rhs isa Bool ? name in added :
+            !(rhs isa Union{Number,QuoteNode}) && rhs !== :nothing && !_is_not_built(_kr_static(rhs,env))
+        return known ? Expr(:kr_static,name,x) : x
+    end
+    Expr(x.head,(_kr_mark_known(a,names,added,env) for a in x.args)...)
+end
+
+function _kr_routine(def, line, caller; free=false, methods=Set{Symbol}(), pure=Set{Symbol}(), single=Set{Symbol}())
     sig, body = def.args
     name = first(sig.args)
     pos, kw, defaults = _kr_signature(sig.args[2:end],"kernel argument")
@@ -1463,12 +1661,18 @@ function _kr_routine(def, line, caller; free=false, methods=Set{Symbol}(), pure=
     unpacked = Set{Symbol}()
     foreach(x -> _written_records!(unpacked,x,free ? [pos[2:end];kw] : Symbol[]),Any[body;last.(assigned)])
     unpacked = Tuple(unpacked)
+    # A name with one assignment, which the build may know: a private name, or
+    # a field of the state that nothing else assigns.
+    once = Set{Symbol}(n for (n,count) in _assignments!(Dict{Symbol,Int}(),body)
+        if count == 1 && n ∉ pos && n ∉ kw && (free || n in added || n in single))
+    built = _kr_mark_known(body,once,added,env)
     _kr_call(:_KernelRoutine,QuoteNode(name),QuoteNode(Tuple(pos)),QuoteNode(Tuple(kw)),QuoteNode(Tuple(unique(locals))),
         QuoteNode(returns),
-        Expr(:->,env,_kr_block(body,env,line,caller,false)),
+        Expr(:->,env,_kr_block(built,env,line,caller,false)),
         Expr(:->,Expr(:tuple,env,writes),Expr(:block,effects...)),
+        # An argument left out with the default `nothing` is `nothing`, which the build knows.
         Expr(:tuple,Expr(:parameters,(Expr(:kw,n,Expr(:->,env,
-                isnothing(block) ? _kr_call(:Sequence) : _kr_block(block,env,line,caller,false)))
+                isnothing(block) ? _kr_call(:_kernel_bind!,env,QuoteNode(n),nothing) : _kr_block(block,env,line,caller,false)))
             for (n,block) in defaults)...)),QuoteNode(unpacked),QuoteNode(read_first))
 end
 
@@ -1508,8 +1712,12 @@ macro kernel(def)
     pos, keywords, defaults = _kr_signature(sig.args[2:end],"kernel input")
     env = gensym(:scope)
     setup = Expr(:->,env,_kr_block(equations,env,__source__,__module__,true))
+    # The fields that one assignment of one method gives their value.
+    counts = _assignments!(Dict{Symbol,Int}(),equations)
+    foreach(d -> _assignments!(counts,last(d.args)),defs)
+    single = Set{Symbol}(n for (n,count) in counts if count == 1 && n ∉ pos && n ∉ keywords)
     table = Expr(:tuple,Expr(:parameters,(Expr(:kw,first(first(x.args).args),
-        _kr_routine(x,__source__,__module__; methods,pure=pure_methods)) for x in defs)...))
+        _kr_routine(x,__source__,__module__; methods,pure=pure_methods,single)) for x in defs)...))
     inputs = (pos...,keywords...)
     unpacked = _state_records([last(d.args) for d in defs],inputs)
     fields = _state_fields(equations,defs,inputs)

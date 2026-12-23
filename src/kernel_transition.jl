@@ -319,8 +319,21 @@ Existing statically resolved updates use the same emission in both modes.
 Under JAX `vmap`, conditional target work can execute on both arms; cache
 checks preserve results but do not promise per-lane evaluation counts.
 For a state with its own update methods, select the entry by name. Its fields
-are in scope inside the method. Construction-time Boolean policies can be
-supplied in `constants`.
+are in scope inside the method.
+
+What `constants` gives is fixed when the method is built: a `Bool`, an integer
+or a `Symbol` by name, or a named tuple that fixes fields.
+`constants=(; bucket=(; structured=true))` fixes `bucket.structured`, and the
+other fields of an input `bucket` stay values of the run. A `Symbol` names a
+field, as in `values[family.scale]`. A branch is decided at build, and only
+its chosen arm is built, where its condition is such a value, `isnothing(x)`,
+`x isa T`, a size compared with an integer (`size(x, 1) > 0`,
+`length(x) == 0`), a literal `true`, `false` or `nothing` handed to a method,
+or `!`, `&&` and `||` of these; a name whose one assignment in its method is
+one of these or a size is known too. `if`, `c ? a : b` and `c && return x`
+mean the same. The arms can then differ in shape and read a part that the
+other does not have, and a name or a field of a record can be `nothing`. A
+size is that of the example the method is built with.
 
 `pending = Vector{typeof(x)}(undef, n)` declares a bank: `n` values shaped like
 `x`, which is a number, an array or a named tuple of those. An update reads
@@ -431,6 +444,8 @@ function compile_state_transition(state::_KernelState, update::Symbol, inputs::N
     end
     for n in keys(inputs)
         haskey(bindings,n) || haskey(constants,n) || continue
+        # `constants` can fix fields of an input that is a named tuple.
+        !haskey(bindings,n) && inputs[n] isa NamedTuple && constants[n] isa NamedTuple && continue
         throw(ArgumentError("numeric input $n was also supplied as a binding or constant"))
     end
     isempty(intersect(keys(bindings),keys(constants))) || throw(ArgumentError("a name has both a binding and a constant"))

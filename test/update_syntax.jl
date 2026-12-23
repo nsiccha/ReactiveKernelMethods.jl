@@ -751,6 +751,183 @@ end
     end
 end
 
+# ---- what the build decides -----------------------------------------------
+# A branch whose condition is known when the method is built has only its
+# chosen arm built. `part` is `nothing` here and `fast` is given in `constants`,
+# so the other arm of each of these could not be built.
+@kernel choices(a, x, part, mean) = begin
+    constant!() = begin
+        if fast
+            a += 1
+        else
+            a += sum(part)
+        end
+    end
+    constant_value!() = begin
+        a = fast ? a + 1 : a + sum(part)
+    end
+    absent!() = begin
+        if isnothing(part)
+            a += 2
+        else
+            a += sum(part.values)
+        end
+    end
+    absent_value!() = begin
+        a = isnothing(part) ? a + 2 : a + sum(part.values)
+    end
+    absent_return!() = begin
+        isnothing(part) || return
+        a += 3
+    end
+    type!() = begin
+        a = mean isa Number ? a + mean : a + sum(mean)
+    end
+    size!() = begin
+        if size(x, 1) > 0
+            a += x[1]
+        end
+        length(x) == 0 && return
+        a += 10
+    end
+    # A name whose one assignment is such a condition or a size is known too.
+    named!() = begin
+        d = size(x, 1)
+        empty = length(x) == 0
+        dense = isnothing(part)
+        if d == 2 && !empty && dense
+            a += d
+        else
+            a += sum(part.values)
+        end
+    end
+    # `size(x, 1) > 0` is decided at build and `a > 0` when the method runs.
+    mixed!() = begin
+        if size(x, 1) > 0 && a > 0
+            a += 1
+        end
+        if length(x) == 0 && a > 100
+            a += sum(part.values)
+        end
+    end
+    # A literal `true`, `false` or `nothing`, and an argument left out whose default is `nothing`.
+    add(v; whole) = begin
+        r = whole ? a + sum(v) : a + v[1]
+        return r
+    end
+    literal!() = begin
+        a = add(x; whole=true)
+    end
+    literal_other!() = begin
+        a = add(x; whole=false)
+    end
+    pick(v, extra=nothing) = begin
+        r = isnothing(extra) ? sum(v) : sum(v) + sum(extra)
+        return r
+    end
+    default!() = begin
+        a = pick(x)
+    end
+    given_nothing!() = begin
+        a = pick(x, nothing)
+    end
+    given_value!() = begin
+        a = pick(x, x)
+    end
+end
+# `constants=(; bucket=(; structured=true, baseline=false, rounds=3), family=(; scale=:log_scale))`
+# fixes these fields. The other fields of `bucket` are values of the run.
+# `prior` is `nothing` or a named tuple, and a name or a field can hold `nothing`.
+@kernel parts(a, x, bucket, family, values, prior, n) = begin
+    centering = isnothing(prior) ? nothing : prior.shift
+    table!() = begin
+        if bucket.structured
+            a += sum(bucket.loading)
+        else
+            a += sum(bucket.dense)
+        end
+    end
+    table_value!() = begin
+        a = bucket.structured && !bucket.baseline ? a + bucket.weight : a - 1
+    end
+    count!() = begin
+        for _ in 1:bucket.rounds
+            a += 1
+        end
+        a += bucket.rounds
+    end
+    field_name!() = begin
+        a += sum(values[family.scale])
+    end
+    equation!() = begin
+        if isnothing(centering)
+            a += 1
+        else
+            a += centering
+        end
+    end
+    names!() = begin
+        frame = nothing
+        total, extra = a + 1, nothing
+        if !isnothing(prior)
+            frame = (; shift=prior.shift)
+            extra = prior.shift
+        end
+        a = isnothing(frame) ? total : total + frame.shift
+        isnothing(extra) || (a += extra)
+    end
+    unit(k) = begin
+        dense = isnothing(prior)
+        r = (; mean=x[k], shift=dense ? nothing : prior.shift, scale=dense ? x[k] : nothing)
+        return r
+    end
+    record!() = begin
+        u = unit(2)
+        a = isnothing(u.shift) ? a + u.mean + u.scale : a + u.mean + u.shift
+    end
+    in_loop!() = begin
+        for i in 1:n
+            part = isnothing(prior) ? nothing : prior.shift
+            a += isnothing(part) ? x[i] : part
+        end
+    end
+    passed(v; shift=nothing, whole) = begin
+        r = whole ? sum(v) : v[1]
+        isnothing(shift) && return r
+        return r + shift
+    end
+    forwarded!() = begin
+        own = isnothing(prior) ? nothing : prior.shift
+        a = passed(x; shift=own, whole=bucket.structured)
+    end
+    # Refused, each with the form to use instead.
+    late!() = begin
+        if a > 0
+            frame = nothing
+        else
+            frame = x[1]
+        end
+        a += isnothing(frame) ? 1 : frame
+    end
+    changed!() = begin
+        frame = x[1]
+        for i in 1:n
+            frame = nothing
+        end
+    end
+    read_nothing!() = begin
+        frame = nothing
+        a += frame
+    end
+    field_of_nothing!() = begin
+        a += prior.shift
+    end
+    fixed_assigned!() = begin
+        flag = bucket.structured
+        flag = a > 0
+    end
+end
+
 # ---- kernels whose methods all change nothing ----------------------------
 # A recurrence: each entry adds a share of the entries before it.
 @kernel cascade(x, L) = begin
@@ -926,6 +1103,7 @@ _python(x::AbstractFloat) = "np.float64($(repr(Float64(x))))"
 _python(x::AbstractVector) = "np.array([$(join(map(_python, x), ","))])"
 _python(x::AbstractMatrix) = "np.array([$(join(map(_python, eachrow(x)), ","))])"
 _python(x::NamedTuple) = "($(join(map(_python, values(x)), ","))$(isempty(x) ? "" : ","))"
+_python(::Nothing) = "None"
 # Emitted JAX returns a tuple of outputs, with a record as a dictionary.
 _python_output(x) = _python(x)
 _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k, v) in pairs(x)), ", "))}"
@@ -959,7 +1137,57 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     owned(state, update, inputs, outputs) = compile_state_transition(state, update, inputs; outputs)
     free(update, inputs, outputs; more=(;)) = compile_state_transition(S.point, update, inputs;
         bindings=(; bindings..., more...), hints, outputs)
+    # What the build decides. `branches` counts the branches that are left for the run.
+    branches(x::ReactiveKernelMethods.Choose) = 1 + branches(x.yes) + branches(x.no)
+    branches(x::ReactiveKernelMethods.Sequence) = sum(branches, x.instructions; init=0)
+    branches(x::ReactiveKernelMethods.Repeat) = branches(x.body)
+    branches(x) = 0
+    chosen = (; a=1.0, x=[1.0, 2.0], part=nothing, mean=0.5)
+    build(update, inputs=chosen; constants=(; fast=true)) = compile_state_transition(S.choices, update, inputs; outputs=(:a,), constants)
+    fixed = (; bucket=(; structured=true, baseline=false, rounds=3), family=(; scale=:log_scale))
+    without = (; a=1.0, x=[1.0, 2.0], bucket=(; loading=[1.0, 2.0], weight=0.5),
+        values=(; log_scale=[1.0, 3.0], other=[5.0]), prior=nothing, n=2)
+    with = (; without..., prior=(; shift=4.0))
+    part(update, inputs=without; constants=fixed) = compile_state_transition(S.parts, update, inputs; outputs=(:a,), constants)
+    decided = [
+        "build_constant" => (build(:constant!), (2.0,), 0),
+        "build_constant_value" => (build(:constant_value!), (2.0,), 0),
+        "build_absent" => (build(:absent!), (3.0,), 0),
+        "build_absent_value" => (build(:absent_value!), (3.0,), 0),
+        "build_absent_return" => (build(:absent_return!), (4.0,), 0),
+        "build_type_number" => (build(:type!), (1.5,), 0),
+        "build_type_array" => (build(:type!, (; chosen..., mean=[1.0, 2.0])), (4.0,), 0),
+        "build_size" => (build(:size!), (12.0,), 0),
+        "build_named" => (build(:named!), (3.0,), 0),
+        "build_literal" => (build(:literal!), (4.0,), 0),
+        "build_literal_other" => (build(:literal_other!), (2.0,), 0),
+        "build_default_nothing" => (build(:default!), (3.0,), 0),
+        "build_given_nothing" => (build(:given_nothing!), (3.0,), 0),
+        "build_given_value" => (build(:given_value!), (6.0,), 0),
+        "build_table" => (part(:table!), (4.0,), 0),
+        "build_table_value" => (part(:table_value!), (1.5,), 0),
+        "build_table_count" => (part(:count!), (7.0,), 0),
+        "build_field_name" => (part(:field_name!), (5.0,), 0),
+        "build_equation_nothing" => (part(:equation!), (2.0,), 0),
+        "build_equation_value" => (part(:equation!, with), (5.0,), 0),
+        "build_names_nothing" => (part(:names!), (2.0,), 0),
+        "build_names_value" => (part(:names!, with), (10.0,), 0),
+        "build_record_nothing" => (part(:record!), (5.0,), 0),
+        "build_record_value" => (part(:record!, with), (7.0,), 0),
+        "build_in_loop_nothing" => (part(:in_loop!), (4.0,), 0),
+        "build_in_loop_value" => (part(:in_loop!, with), (9.0,), 0),
+        "build_forwarded_nothing" => (part(:forwarded!), (3.0,), 0),
+        "build_forwarded_value" => (part(:forwarded!, with), (7.0,), 0),
+    ]
+    @test all(branches(s.method.body) == 0 for (_, (s, _, _)) in decided)
+    # One of the two parts of `size(x, 1) > 0 && a > 0` is left for the run, and
+    # `length(x) == 0 && a > 100` is false whatever `a` is.
+    mixed = build(:mixed!)
+    @test branches(mixed.method.body) == 1
     cases = [
+        decided...,
+        "build_mixed" => (mixed, (2.0,), 0),
+        "build_mixed_false" => (build(:mixed!, (; chosen..., a=-1.0)), (-1.0,), 0),
         "literal_argument" => (owned(S.average, :literal!, (; m=1.0), (:m,)), (3.0,), 0),
         "expression_argument" => (owned(S.average, :expression!, (; m=1.0), (:m,)), (1.5,), 0),
         "default_input" => (owned(S.average, :default!, (; m=1.0), (:m,)), (1.5,), 0),
@@ -1204,6 +1432,22 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             return [t.value for t in terms]
         end
     end))
+    # What the build decides: the refusals, each with the form to use instead.
+    @test_throws r"`frame` takes a value of the run under a condition or in a loop that the run decides.*give the two cases two names" part(:late!)
+    @test_throws r"`frame` takes nothing under a condition or in a loop that the run decides" part(:changed!)
+    @test_throws r"a part that is `nothing` here is read as a value; read it under `if !isnothing" part(:read_nothing!)
+    @test_throws r"`\.shift` is read of `prior`, which is `nothing` here; read it under `if !isnothing\(prior\)`" part(:field_of_nothing!)
+    @test_throws r"`flag` is true, fixed when the method is built, and takes a value of the run here; give the value of the run another name" part(:fixed_assigned!)
+    @test_throws r"only a name takes `nothing`; write a record with a field that is not there anew" macroexpand(S, :(@kernel holder(r) = begin
+        drop!() = begin
+            r.weight = nothing
+        end
+    end))
+    @test_throws r"`constants` fixes bucket.structured to true, and the input gives false" part(:table!,
+        (; without..., bucket=(; without.bucket..., structured=false)))
+    @test_throws r"`constants` fixes bucket.structured to 1.5; a value fixed when the method is built is a `Bool`, an integer, a `Symbol` or `nothing`" part(:table!;
+        constants=(; fixed..., bucket=(; structured=1.5)))
+    @test_throws r"a kernel branch constant must be a Bool" build(:constant!; constants=(; fast=1))
 
     python = get(ENV, "RK_JAX_PYTHON", "")
     if isempty(python)
