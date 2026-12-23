@@ -92,7 +92,10 @@ end
 # Those values for positions of length d and trees of at most `depth`
 # doublings. `more` maps further sizes of the example.
 function _nuts_workspace(graph::MethodGraph, d, depth, more::Pair{Int,Int}...)
-    sizes = Dict{Int,Int}(1 => 1, _NUTS_EXAMPLE.dimension => d, _NUTS_EXAMPLE.max_depth => depth, more...)
+    # An axis of 2^max_depth has one entry per state of the longest trajectory,
+    # as the tape has and as an observer's array may have.
+    sizes = Dict{Int,Int}(1 => 1, _NUTS_EXAMPLE.dimension => d, _NUTS_EXAMPLE.max_depth => depth,
+        1 << _NUTS_EXAMPLE.max_depth => 1 << depth, more...)
     made = Dict{Any,Any}()
     Dict{Symbol,Any}(n => _nuts_sized(x, sizes, made) for (n, x) in _nuts_kept(graph))
 end
@@ -121,7 +124,7 @@ function _nuts_starts(graph::MethodGraph, inputs)
     T = eltype(_nuts_metric(graph))
     kept = Dict{Symbol,Any}(_nuts_kept(graph))
     axis(n) = n == _NUTS_EXAMPLE.dimension ? :dimension : n == _NUTS_EXAMPLE.max_depth ? :max_depth :
-        n == 1 ? 1 : _nuts_size(Dict{Int,Int}(), n)
+        n == 1 << _NUTS_EXAMPLE.max_depth ? :tape : n == 1 ? 1 : _nuts_size(Dict{Int,Int}(), n)
     function start(@nospecialize(x))
         x isa Number && return zero(x)
         x isa Tuple && return map(start, x)
@@ -203,7 +206,8 @@ shape (max_depth, length(position)).
 """
 function reactive_nuts_prototypes(method::MethodSpec; key, position, control, step_size,
         inverse_mass, max_depth::Integer=10, divergence_threshold=1000,
-        logdensity=nothing, gradient=nothing, tree_key=key, subtree_key=nothing, choice_key=nothing)
+        logdensity=nothing, gradient=nothing, tree_key=key, subtree_key=nothing, choice_key=nothing,
+        inputs::NamedTuple=(;))
     graph = method.graph
     metric_type = _nuts_metric(graph)
     T = eltype(metric_type)
@@ -242,6 +246,7 @@ function reactive_nuts_prototypes(method::MethodSpec; key, position, control, st
         position=convert(Vector{T}, position), control, step_size=dt, inverse_mass=mass,
         max_depth=depth, divergence_threshold=threshold, logdensity=value, gradient=grad)))
     values[_nuts_joint(graph)] = (value, grad)
+    merge!(values, pairs(inputs))       # entry values of the method's observers (kernel_extensions.jl)
     (; (q.name => values[q.name] for q in graph.quantities)...)
 end
 

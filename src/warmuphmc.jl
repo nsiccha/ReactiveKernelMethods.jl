@@ -930,7 +930,8 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
     # The chain names the phase point `point`. Its step-size search starts every
     # trial from `left`, the trajectory's left end, which no tree uses meanwhile.
     groups = (; point=_POINT, left=_SEARCH_START, ring=(; position=:halo_positions, gradient=:halo_gradients))
-    specs = (_nuts_states(:dynamichmc)..., _whmc_chain)
+    # The chain listens at the two points of NUTS (`observe_initial!`, `observe_leaf!`).
+    specs = _KernelPieces((_nuts_states(:dynamichmc)..., _whmc_chain); points=_NUTS_POINTS)
     constants = (; record, observe=true, zero_turns=false, mapped, online_halo, adapt_centering, score_pairs, adapt_chains)
     phases = (; z=euclidean_phasepoint)
     # A centring update moves the halo between rounds (`transport!`), for the

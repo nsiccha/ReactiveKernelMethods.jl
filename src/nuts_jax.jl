@@ -20,10 +20,10 @@ to bind a joint target and get a JIT-compatible step. The position dimension
 and static depth determine the workspace shape when JAX traces that step.
 `runtime_checks` is `:raise` or `:checkify` (see `jax_source(::ResolvedMethod)`).
 """
-function jax_nuts_source(method::MethodSpec; runtime_checks=:raise)
+function jax_nuts_source(method::MethodSpec; runtime_checks=:raise, outputs=nuts_outputs(method))
     graph = method.graph
     valid = nuts_inputs(method)
-    program = resolve_method(method; valid, outputs=nuts_outputs(method))
+    program = resolve_method(method; valid, outputs)
     metric_type = _nuts_metric(graph)
     T = eltype(metric_type)
     target = _nuts_target(graph)

@@ -90,7 +90,7 @@
             record_state!()
         end
         if observe
-            observe_leaf!()
+            observe_leaf!(; z, energy_error, index=n_states)
         end
     end
 
@@ -240,7 +240,7 @@ end
             record_state!()
         end
         if observe
-            observe_initial!()
+            observe_initial!(; z)
         end
     end
 
@@ -358,7 +358,7 @@ end
             record_state!()
         end
         if observe
-            observe_initial!()
+            observe_initial!(; z)
         end
     end
 
@@ -400,6 +400,11 @@ _nuts_rule(rule) = rule in _NUTS_RULES ? rule : throw(ArgumentError("unknown sto
 _nuts_states(rule) = (nuts_trajectory, rule === :blackjax ? blackjax_nuts : nuts, euclidean_refresh)
 # What the text of a rule takes as fixed when a method is built from it.
 _nuts_constants(rule; record, observe) = (; record, observe, zero_turns=rule === :stan)
+# Where added code may listen: at the first state of a transition, and at every
+# state a leapfrog step adds, after it is weighed. Both pass the phase point `z`;
+# a leaf also its `energy_error` and its `index`, the number of the state. A
+# listener takes those it names.
+const _NUTS_POINTS = (:observe_initial!, :observe_leaf!)
 
 """
     reactive_nuts_method(; value_and_gradient, rule=:dynamichmc, metric=:diagonal,
@@ -415,10 +420,15 @@ With recording enabled the leaf tape starts at the initial point, followed
 by leapfrog evaluation order. Its valid prefix has `n_states + 1` rows.
 """
 function reactive_nuts_method(; value_and_gradient, rule=:dynamichmc, metric=:diagonal,
-        float_type::Type{T}=Float64, randomness=nuts_randomness(), record_leaves=false) where {T<:AbstractFloat}
+        float_type::Type{T}=Float64, randomness=nuts_randomness(), record_leaves=false,
+        observers=(), inputs=(;)) where {T<:AbstractFloat}
     _nuts_rule(rule)
     metric in (:diagonal, :dense) || throw(ArgumentError("unknown metric $metric"))
-    kernel_method(_nuts_source(T, metric, record_leaves), _nuts_states(rule), :step!;
+    # A prototype (kernel_extensions.jl): `observers` are states that listen at
+    # `_NUTS_POINTS`; `inputs` gives an example of every input they add.
+    pieces = _KernelPieces(_nuts_states(rule); points=_NUTS_POINTS, observers)
+    kernel_method(_nuts_source(T, metric, record_leaves; inputs), pieces, :step!;
         bindings=_nuts_bindings(T, rule, metric, value_and_gradient, randomness),
-        constants=_nuts_constants(rule; record=record_leaves, observe=false), phases=(; z=euclidean_phasepoint))
+        constants=_nuts_constants(rule; record=record_leaves, observe=!isempty(pieces.observers)),
+        phases=(; z=euclidean_phasepoint))
 end

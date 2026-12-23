@@ -20,6 +20,7 @@ struct _KernelState{F,M}
     defaults::NamedTuple
     unpacked::Tuple
     fields::Tuple             # the names its equations and methods assign, besides the inputs
+    name::Symbol              # the name it was defined under, for messages
 end
 
 # A state inside another one (`da = dual_averaging(...)` in the state's
@@ -347,7 +348,7 @@ function kernel_method(ctx, states::Tuple, entries::Tuple;
 end
 function _kernel_bodies(ctx, @nospecialize(states::Tuple), @nospecialize(entries::Tuple),
         @nospecialize(bindings::NamedTuple), @nospecialize(constants::NamedTuple), @nospecialize(groups::NamedTuple);
-        @nospecialize(phases::NamedTuple=(;)))
+        @nospecialize(phases::NamedTuple=(;)), pieces=nothing)
     members = (;)
     for i in 1:nfields(states)
         spec = getfield(states, i)
@@ -357,6 +358,8 @@ function _kernel_bodies(ctx, @nospecialize(states::Tuple), @nospecialize(entries
         isempty(overlap) || throw(ArgumentError("duplicate reactive methods $(Tuple(overlap))"))
         members = merge(members, added)
     end
+    # The listeners at the method's points, and the states that bring them (kernel_extensions.jl).
+    isnothing(pieces) || ((members, states) = _extend_table(members, states, pieces))
     env = _KernelScope(ctx, bindings, constants, groups, members, Dict{Symbol,Any}())
     for (name, spec) in pairs(phases)
         names = _phase_names(spec)
@@ -1218,5 +1221,5 @@ macro kernel(def)
     unpacked = _state_records([last(d.args) for d in defs],inputs)
     fields = _state_fields(equations,defs,inputs)
     esc(Expr(:(=),name,_kr_call(:_KernelState,QuoteNode(inputs),setup,table,
-        _kr_defaults(defaults,env,__source__,__module__,true),QuoteNode(unpacked),QuoteNode(fields))))
+        _kr_defaults(defaults,env,__source__,__module__,true),QuoteNode(unpacked),QuoteNode(fields),QuoteNode(name))))
 end

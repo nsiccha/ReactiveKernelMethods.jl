@@ -9,11 +9,17 @@
 # `b` can be a number, an array or a named tuple of those. Every field of the
 # entries is one array with the entry index as its first axis, so an entry of
 # vectors is a row of a matrix. The number of entries is fixed when the method
-# is built: it is the value of `max_depth` in the example inputs.
+# is built: it is the value of `max_depth` in the example inputs. It can also
+# be an integer, or a power of an entry value, as in `2^max_depth`.
 struct _KernelBank
     slots::Any      # the array of each field, in the shape of an entry
     like::Any       # the fields of the entry it was declared with
-    capacity::Any   # the number of entries: a quantity or an integer
+    capacity::Any   # the number of entries: a quantity, an integer or a `_BankPower`
+end
+# `base^exponent` entries, for an entry value `exponent`.
+struct _BankPower
+    base::Int
+    exponent::Symbol
 end
 # An entry in an expression, `2 .* rows[i]`: the bank has no array of its own.
 _kernel_slots(::_KernelBank) = _kernel_nested_entry("an entry of a bank")
@@ -46,9 +52,9 @@ Base.@nospecializeinfer function _kernel_bank!(s, name::Symbol, @nospecialize(li
             T = get(ctx.types, field, Any)
             T isa Type && isconcretetype(T) && (ctx.types[slot] = T <: AbstractArray ? Array{eltype(T),ndims(T) + 1} : Vector{T})
         else
-            sized = capacity isa Symbol ? (field, capacity) : (field,)
+            sized = capacity isa Symbol ? (field, capacity) : capacity isa _BankPower ? (field, capacity.exponent) : (field,)
             _layout_rule!(ctx, (slot,), sized) do args
-                n = capacity isa Symbol ? args[2] : capacity
+                n = capacity isa Symbol ? args[2] : capacity isa _BankPower ? capacity.base^args[2] : capacity
                 n isa Integer || throw(ArgumentError("the number of entries of the bank $name must be an integer"))
                 x, n = args[1], max(Int(n), 1)
                 x isa AbstractArray && return zeros(eltype(x), n, size(x)...)
@@ -70,8 +76,8 @@ end
 
 # `name = Vector{typeof(like)}(undef, capacity)`.
 Base.@nospecializeinfer function _kernel_bank_declare!(s, name::Symbol, @nospecialize(like), capacity)
-    capacity isa Union{Symbol,Integer} || throw(ArgumentError(
-        "the number of entries of the bank $name must be a name or an integer"))
+    capacity isa Union{Symbol,Integer,_BankPower} || throw(ArgumentError(
+        "the number of entries of the bank $name must be a name, an integer or a power of a name such as `2^n`"))
     _kernel_bank!(s, name, like, capacity)
     Sequence()
 end
@@ -169,7 +175,9 @@ function _kr_bank_assignment(lhs, rhs, env, plain, assign)
     declared = lhs isa Symbol ? _kr_bank_declaration(rhs) : nothing
     if !isnothing(declared)
         like, n = declared
-        capacity = n isa Integer ? n : _kr_call(:_kernel_slots, _kr_member(n, env))
+        power = Meta.isexpr(n, :call, 3) && n.args[1] === :^ && n.args[2] isa Integer && _is_dotted_name(n.args[3])
+        capacity = n isa Integer ? n : power ? _kr_call(:_BankPower, n.args[2], _kr_call(:_kernel_slots, _kr_member(n.args[3], env))) :
+            _kr_call(:_kernel_slots, _kr_member(n, env))
         return _kr_call(:_kernel_bank_declare!, env, QuoteNode(lhs), _kr_member(like, env), capacity)
     end
     entry = _kr_bank_entry(lhs)
