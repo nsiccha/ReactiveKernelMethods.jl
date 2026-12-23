@@ -1,16 +1,20 @@
 """When `settle_quorums` judges a fit and when it freezes one, on a host admission rule,
-and which admission device a process is refused for.
+which admission device a process is refused for, and which compiler options a
+dense bundle's admission gets on a device.
 
 Usage: PYTHONPATH=python python test/quorum_settling.py (`test/quorum.jl` runs it)
 """
 import sys
 from types import SimpleNamespace
 import unittest
+from unittest import mock
 
 sys.dont_write_bytecode = True
+import jax
 import numpy as np
 
-from rkm_lanes import Commits, admission_device, settle_quorums
+from rkm_jax import compiler_options
+from rkm_lanes import Commits, admission_device, admission_options, settle_quorums
 
 WAITING, ADMITTED, UNFINISHED = 0, 2, 7
 
@@ -61,6 +65,19 @@ class AdmissionDeviceTest(unittest.TestCase):
         for part in ("ADMISSION_DEVICE = 'no-such-platform'", "Add 'no-such-platform' to JAX_PLATFORMS",
                      "rkm_lanes.ADMISSION_DEVICE = None"):
             self.assertIn(part, message)
+
+    def test_a_dense_admission_gets_the_options_of_its_devices_platform(self):
+        # The CPU has none, and None is JAX's default device.
+        self.assertEqual(admission_options("cpu"), {})
+        self.assertEqual(admission_options(None), compiler_options())
+        # A card reports the platform "gpu" under either of its names (the
+        # stack's run prints it on one). No card is needed here: a stand-in
+        # for `jax.devices` reports it. Read from the name, "cuda" got none.
+        determinism = compiler_options("gpu")
+        self.assertTrue(determinism)
+        with mock.patch.object(jax, "devices", lambda name=None: [SimpleNamespace(platform="gpu")]):
+            for name in ("cuda", "gpu"):
+                self.assertEqual(admission_options(name), determinism)
 
 
 class CommitsTest(unittest.TestCase):
