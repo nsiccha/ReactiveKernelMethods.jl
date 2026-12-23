@@ -68,6 +68,9 @@ COMMAND_BUFFERS = {"xla_gpu_enable_command_buffer": "FUSION,CUBLAS,CUBLASLT,CUST
 # fits and the precision). A process whose JAX has no CPU platform, such as
 # one with `JAX_PLATFORMS=cuda`, is refused when its lane executables are
 # built (`admission_device`): add `cpu` to `JAX_PLATFORMS` there, or set None.
+# A card may be named "gpu" or "cuda": a dense bundle's admission gets the
+# compiler's options of the platform JAX reports for the device, which is
+# "gpu" under either name (`admission_options`).
 ADMISSION_DEVICE = "cpu"
 
 
@@ -108,6 +111,16 @@ def admission_device(name):
             "JAX_PLATFORMS, or set rkm_lanes.ADMISSION_DEVICE = None to run the admission on JAX's "
             "default device.") from error
     return name
+
+
+def admission_options(device):
+    """The compiler's options for a dense bundle's admission on `device` (None: JAX's default device).
+
+    They are those of the platform JAX reports for the device, not of the
+    name `ADMISSION_DEVICE` spells: a card is "gpu" there, whether it was
+    named "gpu" or "cuda", and `compiler_options` knows it by that name.
+    """
+    return compiler_options(jax.devices(device)[0].platform)
 
 
 class LaneExecutables:
@@ -197,7 +210,7 @@ class LaneExecutables:
         self.run = compiled(run, donate_argnums=2, compiler_options=options)
         self.judge = compiled(judge, compiler_options=deterministic)
         # The admission is compiled for the device `settle_quorums` puts its inputs on.
-        admission = compiler_options(device) if bundle.kind == "fixed_dense" else {}
+        admission = admission_options(device) if bundle.kind == "fixed_dense" else {}
         self.admit = compiled(admit, static_argnums=2, compiler_options=admission)
         self.read = compiled(read, static_argnums=1)
         self.verdicts = compiled(lanes(module.WRITERS[index("verdict")]), donate_argnums=0)
