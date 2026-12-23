@@ -197,7 +197,9 @@ cell on its floor, and in every fit the set of chains that is kept.
   CPU was 5 to 29 times faster than on an RTX 5060 Ti at 4, 64 and 1,024
   chains, in the median of 20 calls (`benchmark/admission/receipts`). A batch
   of many fits and `Float32` were not measured. `None` gives JAX's default
-  device; a process whose `JAX_PLATFORMS` names no `cpu` needs it.
+  device. A process whose `JAX_PLATFORMS` names no `cpu` has no CPU device:
+  it is refused before its first round, with a message that names both
+  remedies, `cpu` in `JAX_PLATFORMS` or `ADMISSION_DEVICE = None`.
 - For an odd `n_draws` the middle draw counts in the second half of the
   correction for slow mixing. WarmupHMC leaves it out of both halves, so the
   two scores differ there. At 1,000 coordinates and 1,001 draws that is about

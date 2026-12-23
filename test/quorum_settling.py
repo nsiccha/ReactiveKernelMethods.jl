@@ -1,4 +1,5 @@
-"""When `settle_quorums` judges a fit and when it freezes one, on a host admission rule.
+"""When `settle_quorums` judges a fit and when it freezes one, on a host admission rule,
+and which admission device a process is refused for.
 
 Usage: python test/quorum_settling.py
 """
@@ -9,7 +10,7 @@ import unittest
 sys.dont_write_bytecode = True
 import numpy as np
 
-from rkm_lanes import Commits, settle_quorums
+from rkm_lanes import Commits, admission_device, settle_quorums
 
 WAITING, ADMITTED, UNFINISHED = 0, 2, 7
 
@@ -46,6 +47,20 @@ class SettlingTest(unittest.TestCase):
         np.testing.assert_array_equal(final[[0, 2]], verdicts[[0, 2]])
         np.testing.assert_array_equal(final[1, :, 0], [ADMITTED, ADMITTED, UNFINISHED])
         self.assertTrue(settled.all())
+
+
+class AdmissionDeviceTest(unittest.TestCase):
+    def test_a_platform_this_jax_lacks_is_refused_with_both_remedies(self):
+        self.assertIsNone(admission_device(None))
+        self.assertEqual(admission_device("cpu"), "cpu")
+        with self.assertRaises(RuntimeError) as refused:
+            admission_device("no-such-platform")
+        message = str(refused.exception)
+        # JAX's own error lists the platforms the process has.
+        self.assertIn(str(refused.exception.__cause__), message)
+        for part in ("ADMISSION_DEVICE = 'no-such-platform'", "Add 'no-such-platform' to JAX_PLATFORMS",
+                     "rkm_lanes.ADMISSION_DEVICE = None"):
+            self.assertIn(part, message)
 
 
 class CommitsTest(unittest.TestCase):

@@ -65,8 +65,9 @@ COMMAND_BUFFERS = {"xla_gpu_enable_command_buffer": "FUSION,CUBLAS,CUBLASLT,CUST
 # chains, a call on the CPU was 5 to 29 times faster than on an RTX 5060 Ti in
 # the median of 20 calls. A batch of many fits and Float32 were not measured.
 # Set None to try the default device there (the script takes the number of
-# fits and the precision), and in a process whose JAX has no CPU platform,
-# such as one with `JAX_PLATFORMS=cuda`: `jax.devices("cpu")` raises there.
+# fits and the precision). A process whose JAX has no CPU platform, such as
+# one with `JAX_PLATFORMS=cuda`, is refused when its lane executables are
+# built (`admission_device`): add `cpu` to `JAX_PLATFORMS` there, or set None.
 ADMISSION_DEVICE = "cpu"
 
 
@@ -88,6 +89,27 @@ def admission_inputs(*arrays, device=None):
     return tuple(jax.device_put(np.asarray(a), target) for a in arrays)
 
 
+def admission_device(name):
+    """`name`, once this process's JAX is known to have it: None, or a platform name.
+
+    `LaneExecutables` asks when it is built, so a process without the platform
+    stops before it computes anything, and not at its first admission. There
+    is no fallback to the default device: on a GPU that would slow the
+    admission down without a word.
+    """
+    if name is None:
+        return None
+    try:
+        jax.devices(name)
+    except RuntimeError as error:
+        raise RuntimeError(
+            f"ADMISSION_DEVICE = {name!r} in rkm_lanes.py, and this process's JAX has no such platform "
+            f"(JAX_PLATFORMS is {jax.config.jax_platforms!r}; JAX: {error}). Add {name!r} to "
+            "JAX_PLATFORMS, or set rkm_lanes.ADMISSION_DEVICE = None to run the admission on JAX's "
+            "default device.") from error
+    return name
+
+
 class LaneExecutables:
     """Compiled lane operations for one bundle, batch of fits and lane count.
 
@@ -96,6 +118,9 @@ class LaneExecutables:
     """
 
     def __init__(self, bundle, segment_draws, *, command_buffers=True):
+        # First, so that a process whose JAX lacks the admission's platform
+        # is refused before anything is built.
+        device = admission_device(ADMISSION_DEVICE)
         module, quantities = bundle.module, bundle.module.QUANTITIES
         lanes, compiled = bundle.checks.lanes, bundle.checks.compiled
         index = quantities.index
@@ -172,7 +197,7 @@ class LaneExecutables:
         self.run = compiled(run, donate_argnums=2, compiler_options=options)
         self.judge = compiled(judge, compiler_options=deterministic)
         # The admission is compiled for the device `settle_quorums` puts its inputs on.
-        admission = compiler_options(ADMISSION_DEVICE) if bundle.kind == "fixed_dense" else {}
+        admission = compiler_options(device) if bundle.kind == "fixed_dense" else {}
         self.admit = compiled(admit, static_argnums=2, compiler_options=admission)
         self.read = compiled(read, static_argnums=1)
         self.verdicts = compiled(lanes(module.WRITERS[index("verdict")]), donate_argnums=0)
