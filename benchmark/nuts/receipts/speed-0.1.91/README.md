@@ -169,7 +169,42 @@ evaluation (share), from `profile_summary.py --table`.
 | outside the emitted function (the loop around it, key, inputs) | 10 (1 %) | 18 (2 %) |
 | **all, ns per gradient evaluation** | 706 | 819 |
 
+`jax-gpu/*.json`: the JAX arms on the card (NVIDIA GeForce RTX 5060 Ti, 8 GB), alone in
+the exclusive timing slot, while the host's load was 49 to 62. One transition of 512
+chains in 100 dimensions at depth 8 (130,560 leapfrog steps per call), Float64, 2 rounds
+of 20 calls, ms per call with 95 % intervals. Both arms return the same values to the
+last bit.
+
+| Receipt | BlackJAX | RKM | RKM / BlackJAX time, paired by call |
+| :-- | --: | --: | --: |
+| Diagonal metric, default autotuning | 24.13 [23.82, 24.96] | 23.53 [23.29, 24.00] | 0.98 [0.95, 0.98] |
+| Dense metric, default autotuning | 82.02 [80.02, 85.33] | 67.91 [66.93, 69.03] | 0.83 [0.80, 0.85] |
+| Diagonal metric, `--xla_gpu_autotune_level=0` | 25.02 [24.20, 25.83] | 23.17 [22.77, 23.84] | 0.95 [0.93, 0.97] |
+| Dense metric, `--xla_gpu_autotune_level=0` | 85.29 [79.91, 87.47] | 71.40 [68.62, 74.85] | 0.85 [0.84, 0.86] |
+
+A fresh process to a first call, seconds:
+
+| Stage | BlackJAX | RKM |
+| :-- | --: | --: |
+| NUTS, compile (diagonal, dense) | 2.47, 73.39 | 2.56, 56.36 |
+| NUTS, first call (diagonal, dense) | 0.035, 0.155 | 0.036, 0.097 |
+| Warm-up, trace and lower | 0.44 | 1.84 |
+| Warm-up, compile | 5.19 | 28.73 |
+| Warm-up, first call (gradient evaluations) | 0.724 (208,102) | 0.427 (127,212) |
+
+- The harness's own timing (`panel_jax.py`) sets no XLA option, so it runs with default
+  autotuning. Switching autotuning off changes neither arm by more than 5 %.
+- The fixed dense bundles and the judging also set
+  `xla_gpu_exclude_nondeterministic_ops` (`python/rkm_jax.py`, `compiler_options`). That
+  setting was not timed here.
+- The two warm-up calls do different work, so their times are not a ratio. Before its
+  first call the RKM arm spent 62 s on the module, the 512 states and the start of the
+  round; that stage builds the states one chain at a time and compiles a function of its
+  own, in this driver's way.
+- The single-chain panel on the card was not reached: the lane's 600 s ended first.
+
 ## Not measured
 
-The GPU arms (the card and the host were not free), the BRM panel with Enzyme, the steady
-speed of a warm-up, and each native version in a process of its own.
+The single-chain panel on the GPU, the GPU arms with the determinism options, the BRM
+panel with Enzyme, the steady speed of a warm-up, and each native version in a process of
+its own.
