@@ -46,6 +46,32 @@ for n in 2:8
     end
 end
 
+# A number as a number of the type of `like`: what Julia does where a value is
+# stored in an entry of another number type.
+@kernel _number_like(like, x) = begin
+    result = oftype(like, x)
+end
+
+# The kernels of this package that the converter adds to a method, or meets in
+# every one: the read of field `i` (`:part`), the tuple of `n` values
+# (`:tuple`), and a number as one of another type (`:number`, one callee for
+# each pair of types, because a printer may want one signature for a callee).
+# Each is one callee for the whole session.
+const _OWN_CALLEES = Dict{Any,Procedures.Callee}()
+const _OWN_CALLEES_LOCK = ReentrantLock()
+function _own_callee(kind::Symbol, which...)
+    lock(_OWN_CALLEES_LOCK) do
+        get!(_OWN_CALLEES, (kind, which...)) do
+            n = first(which)
+            kind === :part ? ReactiveKernels.KernelCallee(_TUPLE_PARTS[n];
+                    have=(:x,), want=(:result,), name=Symbol(:part_, n)) :
+            kind === :tuple ? ReactiveKernels.KernelCallee(_TUPLE_OF[n];
+                    have=ntuple(i -> Symbol(:x, i), n), want=(:result,), name=Symbol(:tuple_of_, n)) :
+                ReactiveKernels.KernelCallee(_number_like; have=(:like, :x), want=(:result,), name=:number_like)
+        end
+    end
+end
+
 struct _ProcedureBuilder
     # The public function that builds, for its messages.
     entry::Symbol
@@ -59,11 +85,14 @@ struct _ProcedureBuilder
     names::Dict{Symbol,Symbol}
     taken::Set{Symbol}
     # One callee for each kernel boundary, for each mapping of one, for each
-    # open call by name, and for each field read the converter adds.
+    # open call by name, and for each field read past the eighth.
     kernels::Dict{Any,Procedures.Callee}
     mapped::Dict{Any,Procedures.Callee}
     externals::Dict{Symbol,Procedures.External}
     parts::Dict{Int,Procedures.Callee}
+    # The joint results the procedure keeps as their fields, each with the
+    # names of the fields (`_split_joints!`).
+    joints::Dict{Symbol,Vector{Symbol}}
     # Types the form cannot find from a step: a reserve without `like`, a
     # literal of another number type than its name.
     types::Dict{Symbol,Type}
@@ -73,7 +102,17 @@ _procedure_name(b::_ProcedureBuilder, n::Symbol) = b.names[n]
 _procedure_name(b::_ProcedureBuilder, ::Nothing) = nothing
 _procedure_name(b::_ProcedureBuilder, ns) = Symbol[b.names[n] for n in ns]
 _procedure_fresh!(b::_ProcedureBuilder, base::Symbol) = _fresh_name!(b.taken, base)
-_procedure_hint(b::_ProcedureBuilder, ns) = b.hints ? _procedure_name(b, ns) : nothing
+# The scheduler's list of what a branch joins or a loop carries. A joint that
+# is kept as its fields is listed as those.
+function _procedure_hint(b::_ProcedureBuilder, ns)
+    b.hints || return nothing
+    listed = Symbol[]
+    for n in ns
+        fields = get(b.joints, n, nothing)
+        fields === nothing ? push!(listed, b.names[n]) : append!(listed, fields)
+    end
+    listed
+end
 function _procedure_example(b::_ProcedureBuilder, n::Symbol, why)
     haskey(b.prototypes, n) || throw(ArgumentError(
         "$why needs an example value for $n; its type is not inferred"))
@@ -84,39 +123,174 @@ _procedure_declare!(b::_ProcedureBuilder, n::Symbol, T::Type) = (b.types[b.names
 # --- callees ------------------------------------------------------------------------
 
 # A kernel of the method is the cut of its specification from its HAVE names to
-# its WANT names. ReactiveKernels prepares it and finds the types of its results.
-function _procedure_kernel!(b::_ProcedureBuilder, spec, have::Tuple, want::Tuple)
-    get!(b.kernels, (objectid(spec), have, want)) do
-        ReactiveKernels.KernelCallee(spec; have, want, name=Symbol(:child_, length(b.kernels) + 1))
+# its WANT names. ReactiveKernels prepares that cut and infers the types of its
+# results, which costs as much as preparing the kernel did. So a kernel is made
+# a callee once and keeps it (`PureKernel.callee`): every later procedure that
+# calls the kernel takes the callee it has, whichever entry builds the
+# procedure. Its name is its WANT names.
+#
+# These functions handle a kernel of every type a method has. As the builders
+# in bindings.jl, they take one as `@nospecialize`, let no closure capture it
+# and walk its names as vectors, so that Julia compiles each of them once and
+# not once for each kernel.
+Base.@nospecializeinfer function _kernel_callee(@nospecialize(k::PureKernel), @nospecialize(spec),
+        have::Vector{Symbol}, want::Vector{Symbol})
+    slot = getfield(k, :callee)
+    kept = @atomic slot.callee
+    kept === nothing || return kept::Procedures.Callee
+    callee = ReactiveKernels.KernelCallee(spec; have=Tuple(have), want=Tuple(want))::Procedures.Callee
+    @atomic slot.callee = callee
+    callee
+end
+
+# The field a kernel reads from its one input, where it is a field read `x[i]`
+# of this package (`_tuple_part`); else nothing.
+Base.@nospecializeinfer function _part_index(@nospecialize(kernel))
+    kernel isa PureKernel || return nothing
+    spec = getfield(kernel, :spec)
+    for i in eachindex(_TUPLE_PARTS)
+        _TUPLE_PARTS[i] === spec && return i
     end
+    nothing
 end
-function _procedure_kernel!(b::_ProcedureBuilder, k::PureKernel)
-    have = _symbol_names(k.have)
-    want = k.want isa Symbol ? Symbol[k.want] : _symbol_names(k.want)
-    k.spec isa ReactiveKernels.KernelSpec && !isnothing(have) && !isnothing(want) || throw(ArgumentError(
+
+Base.@nospecializeinfer function _procedure_kernel!(b::_ProcedureBuilder, @nospecialize(k::PureKernel))
+    part = _part_index(k)
+    part === nothing || return _own_callee(:part, part)
+    spec, wanted = getfield(k, :spec), getfield(k, :want)
+    have = _symbol_names(getfield(k, :have))
+    want = wanted isa Symbol ? Symbol[wanted] : _symbol_names(wanted)
+    spec isa ReactiveKernels.KernelSpec && !isnothing(have) && !isnothing(want) || throw(ArgumentError(
         "$(b.entry) lowers a PureKernel of a KernelSpec with named HAVE and WANT ports, not " *
-        "$(nameof(typeof(k.spec))) from $(k.have) to $(k.want)"))
-    _procedure_kernel!(b, k.spec, Tuple(have), Tuple(want))
+        "$(nameof(typeof(spec))) from $(getfield(k, :have)) to $wanted"))
+    # Kernels of one cut share one callee within a procedure.
+    key = (objectid(spec), have, want)
+    callee = get(b.kernels, key, nothing)
+    callee === nothing || return callee
+    b.kernels[key] = _kernel_callee(k, spec, have, want)
 end
-function _procedure_kernel!(b::_ProcedureBuilder, k::MappedKernel)
-    inner = _procedure_kernel!(b, k.kernel)
-    get!(() -> Procedures.Mapped(inner; mapped=k.mapped), b.mapped, (objectid(inner), k.mapped))
+Base.@nospecializeinfer function _procedure_kernel!(b::_ProcedureBuilder, @nospecialize(k::MappedKernel))
+    inner = _procedure_kernel!(b, getfield(k, :kernel))
+    key = (objectid(inner), collect(Bool, getfield(k, :mapped)))
+    callee = get(b.mapped, key, nothing)
+    callee === nothing || return callee
+    b.mapped[key] = Procedures.Mapped(inner; mapped=last(key))
 end
 
 # The number of results a kernel hands the method. One result is handed as it
 # is, whether its WANT name was given alone or in a tuple; several are handed
 # as one tuple. A mapped kernel hands them as its kernel does, each stacked.
-_procedure_results(k::PureKernel) = k.want isa Symbol ? 1 : length(k.want)
-_procedure_results(k::MappedKernel) = _procedure_results(k.kernel)
-
-_procedure_part!(b::_ProcedureBuilder, i::Int) = get!(b.parts, i) do
-    spec = i <= length(_TUPLE_PARTS) ? _TUPLE_PARTS[i] : _tuple_part(i).spec
-    _procedure_kernel!(b, spec, (:x,), (:result,))
+Base.@nospecializeinfer function _procedure_results(@nospecialize(k::Union{PureKernel,MappedKernel}))
+    k isa MappedKernel && return _procedure_results(getfield(k, :kernel))
+    want = getfield(k, :want)
+    want isa Symbol ? 1 : length(want)::Int
 end
+
+# A field read past the eighth is a kernel made where the method was written.
+_procedure_part!(b::_ProcedureBuilder, i::Int) = i <= length(_TUPLE_PARTS) ? _own_callee(:part, i) :
+    get!(() -> ReactiveKernels.KernelCallee(_tuple_part(i).spec; have=(:x,), want=(:result,)), b.parts, i)
 function _procedure_tuple!(b::_ProcedureBuilder, n::Int)
     haskey(_TUPLE_OF, n) || throw(ArgumentError(
-        "$(b.entry) keeps at most $(maximum(keys(_TUPLE_OF))) results of a kernel under one name, not $n"))
-    _procedure_kernel!(b, _TUPLE_OF[n], ntuple(i -> Symbol(:x, i), n), (:result,))
+        "$(b.entry) keeps at most $(maximum(keys(_TUPLE_OF))) results of a kernel under one name that is " *
+        "read as a whole, not $n; read the results through their fields, or give each its own name"))
+    _own_callee(:tuple, n)
+end
+
+# The kernel a call runs: a black box with a binding is the kernel bound.
+Base.@nospecializeinfer function _procedure_bound(b::_ProcedureBuilder, @nospecialize(kernel))
+    kernel isa BlackBoxKernel && haskey(b.bindings, getfield(kernel, :name)) || return kernel
+    bound = b.bindings[getfield(kernel, :name)]
+    bound isa PureKernel || throw(ArgumentError(
+        "$(b.entry) binding $(getfield(kernel, :name)) must be a PureKernel with an explicit HAVE/WANT boundary"))
+    bound
+end
+
+# --- joint results ------------------------------------------------------------------
+
+# A method that keeps the several results of a kernel under one name has them
+# as a tuple, and reads each with a field read `x[i]`. The form names every
+# result of a call, so the tuple is needed only where the method reads the
+# joint as one value. `_split_joints!` finds the joints that it never does.
+# Such a joint is its fields in the procedure: a call assigns them, and a field
+# read is an assignment of the field. The target's value and gradient, which
+# every leapfrog step computes, are the common case.
+#
+# A joint is kept as its fields when
+#   - every step that assigns it is a call of a kernel with the same number of
+#     results, more than one, that assigns it alone;
+#   - every step that reads it is a field read of this package, of one of
+#     those results;
+#   - it is no input and no output of the method; and
+#   - none of the names its fields are read into is an array the method
+#     updates by slices: an assignment would bar that array from being written
+#     in place, where the field read lets ReactiveKernels copy it once.
+# These hold or fail whatever path runs, so the instructions are visited in
+# any order.
+struct _JointUse
+    # Each joint with the number of its results, and the joints in program order.
+    results::Dict{Symbol,Int}
+    order::Vector{Symbol}
+    # The names the fields of a joint are read into, and the last field read.
+    reads::Dict{Symbol,Vector{Symbol}}
+    last::Dict{Symbol,Int}
+    # The names that some step needs as one value.
+    whole::Set{Symbol}
+    # The arrays that the method updates by slices under their own name.
+    updated::Set{Symbol}
+end
+
+Base.@nospecializeinfer function _joint_use!(use::_JointUse, b::_ProcedureBuilder, @nospecialize(kernel),
+        inputs, outputs)
+    kernel = _procedure_bound(b, kernel)
+    part = _part_index(kernel)
+    if part !== nothing && length(inputs) == 1 && length(outputs) == 1
+        joint = only(inputs)
+        push!(get!(Vector{Symbol}, use.reads, joint), only(outputs))
+        use.last[joint] = max(get(use.last, joint, 0), part)
+    else
+        union!(use.whole, inputs)
+    end
+    if kernel isa Union{PureKernel,MappedKernel} && length(outputs) == 1 && _procedure_results(kernel) > 1
+        joint, n = only(outputs), _procedure_results(kernel)
+        haskey(use.results, joint) || push!(use.order, joint)
+        get!(use.results, joint, n) == n || push!(use.whole, joint)
+    else
+        union!(use.whole, outputs)
+    end
+    # A slice replaced under the array's own name, as `_updates_array` has it.
+    kernel isa _ReplaceSlice && outputs == (first(inputs),) && push!(use.updated, first(inputs))
+    nothing
+end
+
+function _split_joints!(b::_ProcedureBuilder, program::ResolvedMethod)
+    use = _JointUse(Dict{Symbol,Int}(), Symbol[], Dict{Symbol,Vector{Symbol}}(), Dict{Symbol,Int}(),
+        Set{Symbol}(program.inputs), Set{Symbol}())
+    union!(use.whole, program.outputs)
+    _each_instruction(program.body) do x
+        if x isa _ResolvedCalling
+            call = _resolved_call(b.graph, x)
+            _joint_use!(use, b, call.kernel, call.inputs, call.outputs)
+        elseif x isa ResolvedPublish
+            union!(use.whole, x.sources, x.destinations)
+        elseif x isa ResolvedConst
+            push!(use.whole, x.destination)
+        elseif x isa ResolvedPlaceholder
+            push!(use.whole, x.destination)
+            x.like === nothing || push!(use.whole, x.like)
+        elseif x isa Union{ResolvedIf,ResolvedWhile}
+            push!(use.whole, x.condition)
+        elseif x isa Union{ResolvedRepeat,ResolvedPeelRepeat}
+            push!(use.whole, x.count)
+            x.index === nothing || push!(use.whole, x.index)
+        end
+    end
+    for joint in use.order
+        n = use.results[joint]
+        (joint in use.whole || get(use.last, joint, 0) > n) && continue
+        any(in(use.updated), get(use.reads, joint, ())) && continue
+        b.joints[joint] = Symbol[_procedure_fresh!(b, Symbol(b.names[joint], :_, i)) for i in 1:n]
+    end
+    b
 end
 
 # --- calls --------------------------------------------------------------------------
@@ -124,8 +298,15 @@ end
 # A method takes a kernel's results as its interpreter does: one output is the
 # value the kernel returns, several are the fields of the tuple it returns. The
 # form has one output for each WANT name. Where the two differ, a kernel of
-# this package builds the tuple or reads the field.
-function _procedure_call!(out, b::_ProcedureBuilder, kernel::Union{PureKernel,MappedKernel}, inputs, outputs)
+# this package builds the tuple or reads the field, unless the joint is kept as
+# its fields (`_split_joints!`).
+Base.@nospecializeinfer function _procedure_call!(out, b::_ProcedureBuilder,
+        @nospecialize(kernel::Union{PureKernel,MappedKernel}), inputs, outputs)
+    part = _part_index(kernel)
+    if part !== nothing && length(inputs) == 1 && haskey(b.joints, only(inputs))
+        # A field of a joint that is kept as its fields is that field.
+        return push!(out, Procedures.Assign(_procedure_name(b, outputs), Symbol[b.joints[only(inputs)][part]]))
+    end
     callee, results = _procedure_kernel!(b, kernel), _procedure_results(kernel)
     read, assigned = _procedure_name(b, inputs), _procedure_name(b, outputs)
     if results == 1 && length(assigned) > 1
@@ -136,10 +317,15 @@ function _procedure_call!(out, b::_ProcedureBuilder, kernel::Union{PureKernel,Ma
             push!(out, Procedures.Call(n, _procedure_part!(b, i), whole))
         end
     elseif results > 1 && length(assigned) == 1
-        # Several results kept under one name, as a tuple.
-        fields = Symbol[_procedure_fresh!(b, Symbol(only(assigned), :_, i)) for i in 1:results]
-        push!(out, Procedures.Call(fields, callee, read))
-        push!(out, Procedures.Call(assigned, _procedure_tuple!(b, results), fields))
+        fields = get(b.joints, only(outputs), nothing)
+        if fields === nothing
+            # Several results under one name that is read as a whole: a tuple.
+            fields = Symbol[_procedure_fresh!(b, Symbol(only(assigned), :_, i)) for i in 1:results]
+            push!(out, Procedures.Call(fields, callee, read))
+            push!(out, Procedures.Call(assigned, _procedure_tuple!(b, results), fields))
+        else
+            push!(out, Procedures.Call(fields, callee, read))
+        end
     else
         length(assigned) == results || throw(ArgumentError(
             "$(b.entry): a call assigns $(Tuple(outputs)) from a kernel with $results results"))
@@ -148,24 +334,21 @@ function _procedure_call!(out, b::_ProcedureBuilder, kernel::Union{PureKernel,Ma
     out
 end
 
-# A black box with a binding is that kernel. Without one it stays an open call:
-# a typed signature under its binding name, which whoever runs or cuts the
-# procedure supplies. Its types are those of the example values.
-function _procedure_call!(out, b::_ProcedureBuilder, k::BlackBoxKernel, inputs, outputs)
-    if haskey(b.bindings, k.name)
-        bound = b.bindings[k.name]
-        bound isa PureKernel || throw(ArgumentError(
-            "$(b.entry) binding $(k.name) must be a PureKernel with an explicit HAVE/WANT boundary"))
-        return _procedure_call!(out, b, bound, inputs, outputs)
-    end
+# A black box without a binding stays an open call: a typed signature under
+# its binding name, which whoever runs or cuts the procedure supplies. Its
+# types are those of the example values. One with a binding never gets here
+# (`_procedure_bound`).
+Base.@nospecializeinfer function _procedure_call!(out, b::_ProcedureBuilder, @nospecialize(k::BlackBoxKernel),
+        inputs, outputs)
+    name = getfield(k, :name)
     b.open || throw(ArgumentError(
-        "$(b.entry) needs an RK graph binding for $(k.name); native/JAX callables cannot be emitted"))
-    why = "the open call $(k.name)"
+        "$(b.entry) needs an RK graph binding for $name; native/JAX callables cannot be emitted"))
+    why = "the open call $name"
     taken = Type[_procedure_example(b, n, why) for n in inputs]
     given = Type[_procedure_example(b, n, why) for n in outputs]
-    callee = get!(() -> Procedures.External(k.name; inputs=taken, outputs=given), b.externals, k.name)
+    callee = get!(() -> Procedures.External(name; inputs=taken, outputs=given), b.externals, name)
     callee.inputs == taken && callee.outputs == given || throw(ArgumentError(
-        "the open call $(k.name) is made with two signatures, $(Tuple(callee.inputs)) to " *
+        "the open call $name is made with two signatures, $(Tuple(callee.inputs)) to " *
         "$(Tuple(callee.outputs)) and $(Tuple(taken)) to $(Tuple(given)); an open call has one for its name"))
     push!(out, Procedures.Call(_procedure_name(b, outputs), callee, _procedure_name(b, inputs)))
 end
@@ -174,9 +357,33 @@ end
 _procedure_call!(out, b::_ProcedureBuilder, k::_ReadSlice{D}, inputs, outputs) where {D} = push!(out,
     Procedures.ReadSlice(only(_procedure_name(b, outputs)), _procedure_name(b, inputs)...;
         dimension=D, origin=k.origin))
-_procedure_call!(out, b::_ProcedureBuilder, k::_ReplaceSlice{D}, inputs, outputs) where {D} = push!(out,
-    Procedures.ReplaceSlice(only(_procedure_name(b, outputs)), _procedure_name(b, inputs)...;
+function _procedure_call!(out, b::_ProcedureBuilder, k::_ReplaceSlice{D}, inputs, outputs) where {D}
+    array, index, value = inputs
+    stored = _procedure_entry!(out, b, array, value)
+    push!(out, Procedures.ReplaceSlice(only(_procedure_name(b, outputs)), b.names[array], b.names[index], stored;
         dimension=D, origin=k.origin))
+end
+# The value a store writes. Julia converts a number that is stored in an entry
+# of another number type, and so did the kernel text this package printed. The
+# form stores a value of the entries' own type, so the conversion is a step
+# here: the value as a number of that type (`_number_like`). It is added where
+# the example values say that a real number goes into an entry of another
+# floating-point type. Every other store of another type is left as it is, and
+# the form's check refuses it.
+function _procedure_entry!(out, b::_ProcedureBuilder, array::Symbol, value::Symbol)
+    name = b.names[value]
+    haskey(b.prototypes, array) && haskey(b.prototypes, value) || return name
+    entries, v = b.prototypes[array], b.prototypes[value]
+    entries isa AbstractVector && v isa Real && isbits(v) || return name
+    E = eltype(entries)
+    E !== typeof(v) && E <: AbstractFloat && isconcretetype(E) || return name
+    like, converted = _procedure_fresh!(b, Symbol(name, :_entry_type)), _procedure_fresh!(b, Symbol(name, :_entry))
+    # The literal 0.0 has the entries' type where that is declared.
+    E === Float64 || (b.types[like] = E)
+    push!(out, Procedures.Literal(like, 0.0))
+    push!(out, Procedures.Call(converted, _own_callee(:number, E, typeof(v)), Symbol[like, name]))
+    converted
+end
 _procedure_call!(out, b::_ProcedureBuilder, kernel, inputs, outputs) = throw(ArgumentError(
     "$(b.entry) cannot lower the call that assigns $(Tuple(outputs)): " *
     (kernel === nothing ? "the quantity has no recipe" : "it calls a $(nameof(typeof(kernel)))")))
@@ -191,7 +398,7 @@ end
 _procedure_step!(out, b::_ProcedureBuilder, node::ResolvedSequence) = append!(out, _procedure_steps(b, node))
 function _procedure_step!(out, b::_ProcedureBuilder, node::_ResolvedCalling)
     call = _resolved_call(b.graph, node)
-    _procedure_call!(out, b, call.kernel, call.inputs, call.outputs)
+    _procedure_call!(out, b, _procedure_bound(b, call.kernel), call.inputs, call.outputs)
 end
 _procedure_step!(out, b::_ProcedureBuilder, node::ResolvedPublish) = push!(out,
     Procedures.Assign(_procedure_name(b, node.destinations), _procedure_name(b, node.sources)))
@@ -259,7 +466,8 @@ function _resolved_procedure(entry::Symbol, program::ResolvedMethod, prototypes:
     names, taken = _procedure_names(unique!(Symbol[(q.name for q in graph.quantities)..., output_names...]))
     b = _ProcedureBuilder(entry, graph, prototypes, bindings, open, hints, names, taken,
         Dict{Any,Procedures.Callee}(), Dict{Any,Procedures.Callee}(), Dict{Symbol,Procedures.External}(),
-        Dict{Int,Procedures.Callee}(), Dict{Symbol,Type}())
+        Dict{Int,Procedures.Callee}(), Dict{Symbol,Vector{Symbol}}(), Dict{Symbol,Type}())
+    _split_joints!(b, program)
     inputs = Pair{Symbol,Type}[]
     for n in program.inputs
         haskey(prototypes, n) || throw(ArgumentError("missing input prototype $n"))
@@ -293,23 +501,38 @@ such a value under `names[n]` wherever a target goes by name: a kernel's
 ports, the fields of a C record, the keys of a result.
 
 A kernel of the method is a `ReactiveKernels.KernelCallee`, and ReactiveKernels
-finds the types of its results. A `MappedKernel` is a `Procedures.Mapped`
-callee. A black box named in `bindings` is the `PureKernel` given there. Every
-other black box stays an open call under its binding name, a
-`Procedures.External`, however many there are: supply it where the procedure
-runs (`externals`), or cut the procedure at it. Indexed storage is one slice
-step for each read or update. A method that keeps the several results of a
-kernel under one name, or takes one result apart, does so through a kernel of
-this package that builds the tuple or reads the field. As C++, ReactiveKernels
-prints such a method only with `runtime = :portable`, which [`cpp_source`](@ref)
+finds the types of its results. The callee is made at the kernel's first use
+and kept with the kernel, so a second procedure that calls it prepares nothing.
+A `MappedKernel` is a `Procedures.Mapped` callee. A black box named in
+`bindings` is the `PureKernel` given there. Every other black box stays an open
+call under its binding name, a `Procedures.External`, however many there are:
+supply it where the procedure runs (`externals`), or cut the procedure at it.
+Indexed storage is one slice step for each read or update.
+
+A method that keeps the several results of a kernel under one name, such as a
+target's value and gradient, reads them through field reads. Where it reads
+such a name in no other way, the procedure has one name for each result: the
+call assigns them, a field read is an assignment, and the joint name itself is
+no name of the procedure. Where the method reads the joint as one value
+(another kernel takes it, it is copied, it is an output), or a field is read
+into an array that is then updated by slices, a kernel of this package builds
+the tuple and its fields are read by kernels, for at most eight results. So is
+one result that a call takes apart. As C++, ReactiveKernels prints a method
+with such a tuple only with `runtime = :portable`, which [`cpp_source`](@ref)
 of this package passes: its default runtime refuses a tuple that holds arrays.
 
 `prototypes` supplies types, never numerical constants or array sizes: of
 every input, of a runtime-cache slot that names no value of its layout, of a
 literal whose name has another number type, and of the arguments and results
-of every open call. With `hints=true` the scheduler's lists of what each
-branch joins and each loop carries are passed with the steps, and
-ReactiveKernels refuses a list that lacks a name its own liveness finds.
+of every open call. A name has one type in the procedure, and a store writes a
+value of the type of the array's entries. Where the example values of an array
+and of the number stored in it say that the number has another type than the
+array's floating-point entries, the number is converted first, as Julia does on
+a store; ReactiveKernels refuses any other store of another type.
+
+With `hints=true` the scheduler's lists of what each branch joins and each loop
+carries are passed with the steps, and ReactiveKernels refuses a list that
+lacks a name its own liveness finds.
 Construction never calls a model or runs the method.
 """
 function resolved_procedure(program::ResolvedMethod, prototypes::NamedTuple; bindings::NamedTuple=(;),

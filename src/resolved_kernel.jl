@@ -29,7 +29,10 @@
 #  4. `resolved_procedure` (resolved_procedure.jl):
 #     a. the cache flags join the quantities (`_resolved_storage_graph`);
 #     b. every name takes its name in the procedure (`_procedure_names`);
-#     c. one step for each instruction, by value (`_procedure_steps`).
+#     c. the joint results that are read only through their fields become
+#        those fields (`_split_joints!`);
+#     d. one step for each instruction, by value (`_procedure_steps`). A
+#        kernel is made a callee at its first use and keeps it.
 #  5. ReactiveKernels, called from `resolved_kernel` below:
 #     `Procedures.update_in_place` decides which arrays a slice update writes
 #     in place and where a copy keeps a later read from seeing such a write,

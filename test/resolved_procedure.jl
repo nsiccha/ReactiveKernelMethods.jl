@@ -41,6 +41,31 @@ end
 @kernel form_ends(q, stiffness) = begin
     result = (stiffness * q * q / 2, -stiffness * q)
 end
+# A kernel that declares the types of its inputs, with a value `w` of its own.
+@kernel form_moved(x::Vector{Float64}, h::Float64) = begin
+    w = x .+ h
+end
+@kernel form_total(z, w) = begin
+    result = sum(z) + w
+end
+@kernel form_nine(x) = begin
+    a1 = x + 1
+    a2 = x + 2
+    a3 = x + 3
+    a4 = x + 4
+    a5 = x + 5
+    a6 = x + 6
+    a7 = x + 7
+    a8 = x + 8
+    a9 = x + 9
+end
+@kernel form_entry(row, i) = begin
+    result = row[i]
+end
+@kernel form_grid(col, n) = begin
+    m = zeros(eltype(col), length(col), n)
+    k = length(col)
+end
 
 pure(spec, have; want=:result) = PureKernel(spec; have, want)
 seq(xs...) = RKM.ResolvedSequence(xs...)
@@ -185,6 +210,37 @@ end
     @test run_resolved(kept, 2.0, 3.0) == ((6.0, -6.0), 6.0, -6.0)
     @test Procedures.type_of(resolved_procedure(kept, proto).procedure, :joint) === Tuple{Float64,Float64}
     @test agrees(kept, proto, 2.0, 3.0)
+    # A joint that the method reads only through its fields is those fields:
+    # one call with two outputs, and an assignment for each read. No tuple is
+    # built, and the joint is no name of the procedure.
+    fields = RKM.ResolvedMethod(g, (:q, :stiffness), (:energy, :force),
+        seq(call((:joint,), spring, (:q, :stiffness)), call((:force,), RKM._tuple_part(2), (:joint,)),
+            call((:energy,), RKM._tuple_part(1), (:joint,))))
+    named = resolved_procedure(fields, proto)
+    @test map(typeof, named.procedure.body) == [Procedures.Call, Procedures.Assign, Procedures.Assign]
+    @test length(named.procedure.body[1].outputs) == 2
+    @test !any(v -> v.name === named.names[:joint], named.procedure.variables)
+    @test agrees(fields, proto, 2.0, 3.0)
+    # A second procedure that calls a kernel takes the callee the kernel has.
+    @test resolved_procedure(fields, proto).procedure.body[1].callee === named.procedure.body[1].callee
+    # The joint of a loop, as HMC keeps its target's value and gradient: it is
+    # assigned before the loop and in it, one field is read in the loop and
+    # both after it. The scheduler's list names the joint; the form's check is
+    # given the fields.
+    looped = graph(:q, :stiffness, :count, :joint, :energy, :force)
+    pass = seq(call((:force,), RKM._tuple_part(2), (:joint,)), call((:q,), ADD, (:q, :force)),
+        call((:joint,), spring, (:q, :stiffness)))
+    stepped = RKM.ResolvedMethod(looped, (:q, :stiffness, :count), (:energy, :force, :q),
+        seq(call((:joint,), spring, (:q, :stiffness)), RKM.ResolvedRepeat(:count, nothing, pass, (:q, :joint, :force)),
+            call((:energy,), RKM._tuple_part(1), (:joint,)), call((:force,), RKM._tuple_part(2), (:joint,))))
+    counted = example(q=0.0, stiffness=0.0, count=0)
+    @test run_resolved(stepped, 2.0, 3.0, 2) == (96.0, -24.0, 8.0)
+    for count in (0, 1, 2)
+        @test agrees(stepped, counted, 2.0, 3.0, count)
+    end
+    hinted = resolved_procedure(stepped, counted; hints=true).procedure
+    @test !any(c -> startswith(String(Procedures.callee_name(c)), "tuple_of"), Procedures.callees(hinted))
+    @test isequal(in_order(Procedures.interpret(hinted, 2.0, 3.0, 2), hinted.outputs), (96.0, -24.0, 8.0))
     # One result for each output needs no tuple.
     apart = RKM.ResolvedMethod(g, (:q, :stiffness), (:energy, :force),
         seq(call((:energy, :force), spring, (:q, :stiffness))))
@@ -205,6 +261,94 @@ end
     mismatched = RKM.ResolvedMethod(g, (:q, :stiffness), (:energy,),
         seq(call((:energy, :force, :lone), spring, (:q, :stiffness))))
     @test_throws ArgumentError resolved_procedure(mismatched, proto)
+    # A field that is read into an array which the method then updates by
+    # slices stays a field read of a tuple. As an assignment it would be a
+    # second name for that array, and ReactiveKernels copies an array with a
+    # second name at every write.
+    filled = RKM.ResolvedMethod(graph(:col, :n, :joint, :buf, :k), (:col, :n), (:buf, :k),
+        seq(call((:joint,), pure(form_grid, (:col, :n); want=(:m, :k)), (:col, :n)),
+            call((:buf,), RKM._tuple_part(1), (:joint,)), call((:k,), RKM._tuple_part(2), (:joint,)),
+            call((:buf,), RKM._ReplaceSlice{2}(1), (:buf, :n, :col))))
+    columns = example(col=zeros(2), n=1)
+    grid = resolved_procedure(filled, columns).procedure
+    @test any(c -> Procedures.callee_name(c) === :tuple_of_2, Procedures.callees(grid))
+    @test isempty(Procedures.slice_copies(grid))
+    @test run_resolved(filled, [1.0, 2.0], 2) == ([0.0 1.0; 0.0 2.0], 2)
+    @test agrees(filled, columns, [1.0, 2.0], 2)
+    # Nine results under one name: read through their fields they are nine
+    # names. Kept as one value they would be a tuple, which is built for at
+    # most eight.
+    nine = pure(form_nine, (:x,); want=(:a1, :a2, :a3, :a4, :a5, :a6, :a7, :a8, :a9))
+    wide = graph(:x, :joint, :first, :eighth)
+    through = RKM.ResolvedMethod(wide, (:x,), (:first, :eighth),
+        seq(call((:joint,), nine, (:x,)), call((:first,), RKM._tuple_part(1), (:joint,)),
+            call((:eighth,), RKM._tuple_part(8), (:joint,))))
+    @test run_resolved(through, 1.0) == (2.0, 9.0)
+    @test agrees(through, example(x=0.0), 1.0)
+    whole = RKM.ResolvedMethod(wide, (:x,), (:joint,), seq(call((:joint,), nine, (:x,))))
+    @test_throws "keeps at most 8 results of a kernel under one name that is read as a whole, not 9" resolved_procedure(
+        whole, example(x=0.0))
+end
+
+@testset "a kernel's own value does not replace a value of the method with its name" begin
+    # ReactiveKernels 0.2.261 repaired this: a kernel that declares a type and
+    # is called in a loop wrote its values into its caller's of the same name.
+    # The procedure keeps the method's names, so a method's `w` now stands
+    # beside the `w` of a kernel it calls. Here the method computes `w`, a
+    # number, calls the kernel whose `w` is a vector in a loop, and reads its
+    # own `w` after it.
+    moved = PureKernel(form_moved; have=(:x, :h), want=:w)
+    g = graph(:z, :h, :offset, :w, :count, :result)
+    loop = RKM.ResolvedRepeat(:count, nothing, seq(call((:z,), moved, (:z, :h))), (:z,))
+    p = RKM.ResolvedMethod(g, (:z, :h, :offset, :count), (:result,),
+        seq(call((:w,), ADD, (:h, :offset)), loop, call((:result,), pure(form_total, (:z, :w)), (:z, :w))))
+    proto = example(z=zeros(2), h=0.0, offset=0.0, count=0)
+    @test only(run_resolved(p, [1.5, 3.0], 1.0, 149.0, 2)) == 158.5
+    for count in (0, 1, 2)
+        @test agrees(p, proto, [1.5, 3.0], 1.0, 149.0, count)
+    end
+end
+
+@testset "a name has one type, and a store writes a value of the entries' type" begin
+    # A number stored in an entry of another floating-point type is converted
+    # first, as Julia converts on a store, where both example values are given.
+    g = graph(:counts, :i, :n, :k)
+    stored = RKM.ResolvedMethod(g, (:counts, :i, :n), (:counts,),
+        seq(call((:counts,), RKM._ReplaceSlice{1}(1), (:counts, :i, :n))))
+    for (counts, n) in ((zeros(3), 7), (zeros(Float32, 3), 2.5))
+        proto = example(counts=counts, i=1, n=n)
+        q = resolved_procedure(stored, proto).procedure
+        @test map(typeof, q.body) == [Procedures.Literal, Procedures.Call, Procedures.ReplaceSlice]
+        @test Procedures.type_of(q, q.body[3].value) === eltype(counts)
+        @test only(run_resolved(stored, copy(counts), 2, n)) == setindex!(copy(counts), n, 2)
+        @test agrees(stored, proto, copy(counts), 2, n)
+    end
+    # A value of the entries' type is stored as it is.
+    @test map(typeof, resolved_procedure(stored, example(counts=zeros(3), i=1, n=0.0)).procedure.body) ==
+        [Procedures.ReplaceSlice]
+    # Without an example value for the number, its type is the kernel's result,
+    # and ReactiveKernels refuses the store. So it does a fraction for an
+    # entry that is an integer, which Julia stores only where it is whole.
+    computed = RKM.ResolvedMethod(g, (:counts, :i, :k), (:counts,),
+        seq(call((:n,), ADD, (:k, :i)), call((:counts,), RKM._ReplaceSlice{1}(1), (:counts, :i, :n))))
+    @test_throws "in an entry of" resolved_procedure(computed, example(counts=zeros(3), i=1, k=1))
+    @test only(run_resolved(computed, zeros(3), 2, 4)) == [0.0, 6.0, 0.0]
+    @test agrees(computed, example(counts=zeros(3), i=1, k=1, n=0), zeros(3), 2, 4)
+    @test_throws "in an entry of" resolved_procedure(stored, example(counts=zeros(Int, 3), i=1, n=2.0))
+    # A name that is given a literal and then a value of another type has two
+    # types, unless its example value says which one the literal has.
+    t = graph(:total, :x)
+    summed = RKM.ResolvedMethod(t, (:x,), (:total,),
+        seq(RKM.ResolvedConst(:total, 0), call((:total,), ADD, (:total, :x))))
+    @test only(run_resolved(summed, 2.5)) == 2.5
+    @test_throws "a name has one type" resolved_procedure(summed, example(x=0.0))
+    @test agrees(summed, example(x=0.0, total=0.0), 2.5)
+    # A kernel's result has one concrete type for the types of its arguments.
+    # An entry of a vector of `Real` has none.
+    e = graph(:row, :i, :value)
+    entry = RKM.ResolvedMethod(e, (:row, :i), (:value,),
+        seq(call((:value,), pure(form_entry, (:row, :i)), (:row, :i))))
+    @test_throws "is not one concrete type" resolved_procedure(entry, example(row=Real[1, 2.0], i=1))
 end
 
 @testset "indexed storage is one slice step, and storage is ReactiveKernels' decision" begin
@@ -307,26 +451,41 @@ end
     body = seq(call((state,), oracle, (state, :delta)), call((state,), pure(form_scale, (:row, :scale)), (state, :delta)))
     p = RKM.ResolvedMethod(g, (state, :delta, :count), (state,), seq(RKM.ResolvedRepeat(:count, nothing, body, (state,))))
     proto = NamedTuple{(state, :delta, :count)}((zeros(2), 1.0, 2))
-    lowered = resolved_procedure(p, proto)
-    cut = Procedures.cut_at(lowered.procedure, :shift)
+    # This test set took 84.6 s in its first run. Each part is timed, and the
+    # times are printed, so that a run says where they go.
+    seconds = Pair{String,Float64}[]
+    function timed(f, part)
+        local value
+        spent = @elapsed(value = f())
+        i = findfirst(s -> first(s) == part, seconds)
+        i === nothing ? push!(seconds, part => spent) : (seconds[i] = part => last(seconds[i]) + spent)
+        value
+    end
+    lowered = timed(() -> resolved_procedure(p, proto), "the form")
+    cut = timed(() -> Procedures.cut_at(lowered.procedure, :shift), "the cut")
     @test cut.callee.name === :shift && isempty(Procedures.externals(cut.procedure))
     @test all(plain, cut.procedure.inputs)
-    closed = Procedures.update_in_place(cut.procedure)
-    kernel = prepare(ReactiveKernels.KernelSpec(closed); want=:result)
+    closed = timed(() -> Procedures.update_in_place(cut.procedure), "the storage")
+    kernel = timed(() -> prepare(ReactiveKernels.KernelSpec(closed); want=:result), "the kernel")
     for count in (0, 1, 4)
         calls[] = 0
-        expected = only(run_resolved(p, [1.0, 2.0, 3.0], 0.5, count))
+        expected = timed(() -> only(run_resolved(p, [1.0, 2.0, 3.0], 0.5, count)), "the interpreter's runs")
         made = calls[]
         calls[] = 0
-        @test Procedures.run_cut(kernel, cut, shift, [1.0, 2.0, 3.0], 0.5, count) == expected
+        @test timed(() -> Procedures.run_cut(kernel, cut, shift, [1.0, 2.0, 3.0], 0.5, count),
+            "the cut kernel's runs") == expected
         @test calls[] == made == count
     end
     # The route ReactiveKernels names for C++ with kernels and one host call.
-    source = ReactiveKernels.cpp_source(ReactiveKernels.KernelSpec(closed); want=:result, runtime=:portable,
-        name=:shift_cut)
+    source = timed("the C++ source") do
+        ReactiveKernels.cpp_source(ReactiveKernels.KernelSpec(closed); want=:result, runtime=:portable,
+            name=:shift_cut)
+    end
     @test source isa String && occursin("shift_cut", source)
     # The printed source is a C++17 translation unit as it stands.
-    @test compiles(source)
+    @test timed(() -> compiles(source), "the C++ compiler")
+    @info "A method cut at one host call, seconds: " *
+        join((string(part, " ", round(spent; digits=1)) for (part, spent) in seconds), ", ")
 end
 
 @testset "a method with two host functions, one in the test of a loop, is cut at both" begin
