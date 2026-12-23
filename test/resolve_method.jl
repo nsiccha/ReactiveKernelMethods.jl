@@ -89,7 +89,9 @@ end
     m = MethodSpec(g, Sequence(Materialize(:a), SetValue(:x, 5),
         Publish((:b, :x), (:draw, :a)), Materialize(:a)))
     differential(m, (guard=true, x=1, draw=45, guard2=true), (:b, :a, :b), log)
-    @test_throws ArgumentError resolve_method(m; valid=(:guard, :draw), outputs=())
+    # No entry value for `x`, which the first step reads through `a`. (`guard2`
+    # has none either, and nothing reads it.)
+    @test_throws "source x is read before it is assigned" resolve_method(m; valid=(:guard, :draw), outputs=())
     @test_throws ArgumentError resolve_method(m; valid=(:guard, :guard2, :draw, :x, :x), outputs=())
     @test_throws ArgumentError resolve_method(m; valid=(:guard, :guard2, :draw, :x), outputs=(:absent,))
 end
@@ -1078,6 +1080,134 @@ end
     p_override = resolve_method(m_override; valid=(:x, :s1, :s2, :n, :ok), outputs=(:x,))
     @test run_resolved(p_override, 0, 0, 0, 0, false) == (2,)
     @test run_resolved(p_override, 0, 0, 0, 0, true) == (1,)
+end
+
+# What a refusal says, or what the call gave where it did not refuse.
+function refusal(resolve)
+    found = try
+        resolve()
+    catch err
+        err
+    end
+    found isa ArgumentError ? sprint(showerror, found) : found
+end
+# The refusal of a source without an entry value that some path reads before
+# that path has assigned it. Two places raise it, the read itself and the
+# place where paths meet, and which of them answers is the scheduler's choice.
+function refused(resolve, name)
+    message = refusal(resolve)
+    @test (message, message isa String && occursin("source $name", message) && occursin("has no entry value", message) &&
+        occursin("Give it an entry value in `valid`", message)) == (message, true)
+    message
+end
+
+@testset "a source without an entry value is the method's scratch" begin
+    graph = MethodGraph([Quantity(:guard), Quantity(:n), Quantity(:x), Quantity(:scratch), Quantity(:out)])
+    entry = (:guard, :n, :x, :out)
+    resolved(body; valid=entry, more...) = resolve_method(MethodSpec(graph, body); valid, outputs=(:out,), more...)
+
+    # Written on one branch and read after the branch: the other path reads it
+    # unassigned. A flag at run time is no way out for a value that nothing
+    # computes.
+    one_arm = Sequence(Choose(:guard, Assign(:scratch, :x), Sequence()), Assign(:out, :scratch))
+    refused(() -> resolved(one_arm), :scratch)
+    refused(() -> resolved(one_arm; cache_mode=:auto), :scratch)
+    # With an entry value it resolves, and the path that does not write it
+    # returns that value.
+    given = resolved(one_arm; valid=(entry..., :scratch))
+    @test run_resolved(given, true, 0, 5, 0, 9) == (5,)
+    @test run_resolved(given, false, 0, 5, 0, 9) == (9,)
+
+    # Read in a round before the round assigns it: the first round reads it
+    # unassigned.
+    first_round = Repeat(:n, Sequence(Assign(:out, :scratch), Assign(:scratch, :x)))
+    refused(() -> resolved(first_round), :scratch)
+    # Assigned in a loop alone and read after it: the loop may make no round.
+    after_loop = Sequence(Repeat(:n, Assign(:scratch, :x)), Assign(:out, :scratch))
+    refused(() -> resolved(after_loop), :scratch)
+    # An output is read at the end of every path.
+    refused(() -> resolved(Sequence(); valid=(:x,)), :out)
+
+    # Written before every read, on both branches or in every round: it
+    # resolves with no list, the program takes the entry alone, and the
+    # checker, which starts with the inputs and nothing else, finds no read
+    # without a value. A call that lists the scratch gets the same program.
+    both_arms = Sequence(Choose(:guard, Assign(:scratch, :x), SetValue(:scratch, 3)), Assign(:out, :scratch))
+    each_round = Repeat(:n, Sequence(Assign(:scratch, :x), Assign(:out, :scratch)))
+    for (body, runs) in ((both_arms, [(true, 0, 5, 0) => (5,), (false, 0, 5, 0) => (3,)]),
+                         (each_round, [(false, 0, 5, 7) => (7,), (false, 2, 5, 7) => (5,)]))
+        program = resolved(body)
+        @test program.inputs == entry
+        @test check_program(program) === program
+        @test [run_resolved(program, args...) for (args, _) in runs] == last.(runs)
+        @test program_text(resolved(body; locals=(:scratch,))) == program_text(program)
+    end
+    # A source that the method does not touch needs no entry value, and
+    # neither does an output that every path assigns.
+    straight = Sequence(Assign(:scratch, :x), Assign(:out, :scratch))
+    alone = resolved(straight; valid=(:x,))
+    @test alone.inputs == (:x,)
+    @test check_program(alone) === alone
+    @test run_resolved(alone, 5) == (5,)
+    # `locals` takes the names it took: sources without an entry value.
+    @test_throws "local x must be a source without an entry value" resolved(straight; locals=(:x,))
+    @test_throws "duplicate local quantity" resolved(straight; locals=(:scratch, :scratch))
+
+    # An entry whose size decided a branch when the method was built is an
+    # input also where the method writes it first: the program tests the size
+    # on the value it is given, so the resolve asks for it.
+    sized = MethodGraph([Quantity(:x), Quantity(:scratch), Quantity(:out)];
+        conditions=R._EntryCondition[R._EntryComparison(:(==), R._EntrySize(R._EntryPath(:scratch, (), ()), 0, 2), 2)])
+    writes_first = MethodSpec(sized, straight)
+    message = refusal(() -> resolve_method(writes_first; valid=(:x,), outputs=(:out,)))
+    @test (message, message isa String && occursin("missing source quantity scratch", message)) == (message, true)
+    tested = resolve_method(writes_first; valid=(:x, :scratch), outputs=(:out,))
+    @test run_resolved(tested, [1, 2], [0, 0]) == ([1, 2],)
+    @test_throws DimensionMismatch run_resolved(tested, [1, 2, 3], [0, 0, 0])
+    # Listed in `locals` it resolves as it did, and the run refuses it.
+    listed = resolve_method(writes_first; valid=(:x,), outputs=(:out,), locals=(:scratch,))
+    @test_throws "scratch is no input of this program" run_resolved(listed, [1, 2])
+end
+
+@testset "the NUTS forms and the step-size search resolve without a list of their scratch" begin
+    target = BlackBoxKernel(:eval; native=NativeBinding((q, c) -> (-sum(abs2, q) / 2, -q)))
+    source(m, name) = isnothing(m.graph.quantities[m.graph.index[name]].kernel)
+    # The search has its entry by name. The rest of its sources is its
+    # workspace, which a call had to list before 0.1.94.
+    search = nuts_step_size_search_method(; value_and_gradient=target)
+    valid, outputs = nuts_step_size_search_inputs(search), nuts_step_size_search_outputs(search)
+    workspace = nuts_step_size_search_locals(search)
+    @test !isempty(workspace)
+    program = resolve_method(search; valid, outputs)
+    @test check_program(program) === program
+    # The list changes nothing: `resolve_method` checks its names and does not
+    # hand it on.
+    @test (program_text(resolve_method(search; valid, outputs, locals=workspace)) == program_text(program)) === true
+
+    # The entry of a form: of the values it can be given, those that some path
+    # of its program reads before it writes them, read off the schedule that
+    # is given them all, and those whose size or type decided a branch when
+    # the form was built, which the program tests at every call.
+    function read_first(m, every, outputs)
+        found = R._resolve_schedule(m, every, outputs)
+        flow = R._flow!(IdDict{R.ResolvedInstruction,R._ValueFlow}(), found.storage, found.body)
+        live = R._live_in(flow, Set{Symbol}(outputs))
+        tested = R._condition_entries(m.graph)
+        Tuple(n for n in every if n in live || n in tested)
+    end
+    forms = ("transition" => (reactive_nuts_method(; value_and_gradient=target), nuts_inputs, nuts_outputs),
+        "segment" => (nuts_segment_method(; value_and_gradient=target), nuts_segment_inputs, nuts_segment_outputs),
+        "leaf" => (nuts_advance_method(; value_and_gradient=target), nuts_advance_inputs, nuts_advance_outputs))
+    for (form, (m, inputs, results)) in forms
+        every, outputs = inputs(m), results(m)
+        valid = read_first(m, every, outputs)
+        scratch = Tuple(n for n in every if n ∉ valid && source(m, n))
+        # Every form has scratch, and none of it needs a place in the call.
+        @test (form, isempty(scratch)) == (form, false)
+        program = resolve_method(m; valid, outputs)
+        @test (form, program.inputs) == (form, valid)
+        @test check_program(program) === program
+    end
 end
 
 end

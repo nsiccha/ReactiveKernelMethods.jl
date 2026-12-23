@@ -613,12 +613,12 @@ nuts_step_size_search_inputs(method::MethodSpec; cached=true) = _cached_entry(_s
 
 The search's workspace: every source of the method that is not among
 [`nuts_step_size_search_inputs`](@ref), whether or not it is `cached`. The
-search writes each before it reads it, so a resolve takes them as `locals`
-and they need no entry values: `resolve_method(method;
-valid=nuts_step_size_search_inputs(method; cached), outputs,
-locals=nuts_step_size_search_locals(method))`. Without them that resolve
-raises `missing source quantity`. See [`nuts_step_size_search_method`](@ref)
-for running it natively.
+search writes each before it reads it, so they need no entry values:
+`resolve_method(method; valid=nuts_step_size_search_inputs(method; cached),
+outputs)` resolves it. `locals=nuts_step_size_search_locals(method)` in that
+call changes nothing since 0.1.94. Before 0.1.94 the resolve refused without
+it (`missing source quantity`). See [`nuts_step_size_search_method`](@ref) for
+running it natively.
 """
 nuts_step_size_search_locals(method::MethodSpec) = (entry = _search_entry(method);
     Tuple(q.name for q in method.graph.quantities if q.kernel === nothing && !(q.name in entry)))
