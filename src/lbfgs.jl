@@ -56,7 +56,9 @@ end
             evaluations = 1
         end
         scale = zero(position) .+ 1
-        gauge = one(logdensity)
+        if scalar_path
+            gauge = one(logdensity)
+        end
         shift = zero(position)
         drop = zero(position)
         rate = zero(logdensity)
@@ -144,7 +146,9 @@ end
             else
                 scale = zero(scale) .+ curve / bend
             end
-            gauge = curve / bend
+            if scalar_path
+                gauge = curve / bend
+            end
             rate = 1 / curve
             newest = ifelse(newest == history_length, 1, newest + 1)
             stored = min(stored + 1, history_length)
