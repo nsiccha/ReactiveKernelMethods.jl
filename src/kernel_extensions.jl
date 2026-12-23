@@ -431,8 +431,11 @@ function _check_named(s, readers)
     end
     for named in lists, (said, takes, n) in named
         holder = _slot_holder(s, n)
+        # A name that a text uses as a value is a quantity by that use alone. So what is declared here
+        # is a value that the method came to have, or a name that nothing has, as a misspelt one is.
         what = !isnothing(holder) ? "is a value that `$holder` keeps, a state that the method holds" :
-            _declared(s.source, n) ? "is a value of the method" : continue
+            _declared(s.source, n) ? "is a value of the method, or a name that nothing gives a value, as a misspelt name is" :
+            continue
         throw(ArgumentError("$said names `$n`, which it does not take: `$n` $what. $takes"))
     end
 end
@@ -717,7 +720,7 @@ end
 # examples does (`_examples`). `_kept_inputs` says what `inputs` has to be.
 function _prototype_examples(::Type{T}, prototype::NamedTuple, inputs) where {T}
     inputs isa Tuple{Vararg{Symbol}} || return prototype
-    names = filter(name -> haskey(prototype, name), inputs)
+    names = Tuple(unique(name for name in inputs if haskey(prototype, name)))
     isempty(names) && return prototype    # as for every method without an extension
     merge(prototype, _examples(T, NamedTuple{names}(prototype)))
 end

@@ -666,6 +666,12 @@ end
         twice = 2 * visited
     end
 end
+# Reads a name that nothing has: a misspelt `energy_error`.
+@kernel misspells() = begin
+    observe_leaf!() = begin
+        doubled = 2 * energy_eror
+    end
+end
 # A layer reads a field of the method in the routine it replaces.
 @kernel counts_states() = begin
     nuts.turns(u, v, rho) = next(u, v, rho) & (n_states > 8)
@@ -893,6 +899,12 @@ end
 
     text = message(() -> build(layers=(counts_states,)))
     @test occursin("the layer `counts_states` names `n_states`, which it does not take: `n_states` belongs to `nuts`", text)
+
+    # A name that nothing has is a quantity by its use as a value, as a value
+    # that the method came to have is. The refusal names both.
+    text = message(() -> build(observers=(misspells,)))
+    @test occursin("the observer `misspells` names `energy_eror`, which it does not take: `energy_eror` is a value of the " *
+        "method, or a name that nothing gives a value, as a misspelt name is", text)
 
     text = message(() -> build(layers=(resets_count,)))
     @test occursin("the layer `resets_count` assigns `n_states`, which belongs to `nuts`", text)
@@ -1207,6 +1219,10 @@ end
     @test occursin("the prototype has no `limit`, which is an input of this method",
         refused(() -> warmuphmc_state(paced, prototype; start...)))
     @test read!(warmuphmc_state(paced, limited; start...), :limit) == 0.5
+    # A name given twice in `inputs` is the one input.
+    twice = warmuphmc_method(; value_and_gradient=unit, prototype=limited, observers=(paced_count,), inputs=(:limit, :limit))
+    @test twice.inputs == (:limit,)
+    @test read!(warmuphmc_state(twice, limited; start...), :limit) == 0.5
     # A chain takes the field as an entry takes an input that an extension added:
     # at the type of the method's example of it, and no value of another kind.
     @test read!(warmuphmc_state(paced, merge(prototype, (; limit=1)); start...), :limit) === 1.0

@@ -49,7 +49,7 @@ struct QuorumMethod
         isnothing(between_when) || _require_quantity(method.graph, between_when)
         between isa MethodSpec && (between = between.body)
         new(method, admission, summary, verdict, collect(String, phases), collect(String, statuses),
-            synchronize, synchronize_when, prototypes, between, between_when, inputs)
+            synchronize, synchronize_when, prototypes, between, between_when, Tuple(unique(inputs)))
     end
 end
 
