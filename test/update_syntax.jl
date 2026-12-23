@@ -1237,7 +1237,7 @@ end
         end
     end
 end
-@kernel swapped(a, x) = begin
+@kernel refixed(a, x) = begin
     unit(k) = begin
         r = (; mean=x[k], shift=nothing, scale=x[k])
         return r
@@ -2013,7 +2013,7 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         @test_throws "`frame` takes a record with other fields under a condition or in a loop that the run decides, and whether " *
             "`frame` is nothing is decided when the method is built; assign it before the condition or the loop, or give " *
             "the two cases two names" fixes(:record_under_condition!)
-        swaps(update) = owned(S.swapped, update, (; a=1.0, x=[1.0, 2.0]), (:a,))
+        swaps(update) = owned(S.refixed, update, (; a=1.0, x=[1.0, 2.0]), (:a,))
         @test_throws "`u` holds a record with fields fixed when the method is built, and takes one here that fixes others; " *
             "give that record another name" swaps(:other_fixed!)
         @test_throws "a record with nothing, fixed when the method is built, cannot take a value of the run in the same field: " *
