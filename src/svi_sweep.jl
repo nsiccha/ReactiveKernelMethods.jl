@@ -102,7 +102,7 @@ end
     # u, at the hyperparameters x. A known factor has none.
     factor_slope(; x, u) = begin
         isnothing(field.known) || return zero(field.known)
-        _, slope = field_lkj_tangent(x[field.places], field.channels, (; segment=float.(field.places .== u)))
+        _, slope = field_lkj_tangent(x[field.places], field.channels, float.(field.places .== u))
         return slope
     end
 
