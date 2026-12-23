@@ -191,9 +191,13 @@ cell on its floor, and in every fit the set of chains that is kept.
   `timing`, `judge` is the reading of the chains' summary rows and `admission`
   the verdicts; `device` held both and now holds the rounds alone.
   `ADMISSION_DEVICE` in `python/rkm_lanes.py` names the device the admission
-  is compiled for and runs on, JAX's default device unless set.
-  `benchmark/admission/admit_time.jl` times the admission on the default
-  device and on the CPU.
+  is compiled for and runs on. It is `"cpu"`, also where the rounds run on a
+  GPU: `benchmark/admission/admit_time.jl` times the admission on the default
+  device and on the CPU, and with one fit per batch in `Float64` a call on the
+  CPU was 5 to 29 times faster than on an RTX 5060 Ti at 4, 64 and 1,024
+  chains, in the median of 20 calls (`benchmark/admission/receipts`). A batch
+  of many fits and `Float32` were not measured. `None` gives JAX's default
+  device; a process whose `JAX_PLATFORMS` names no `cpu` needs it.
 - For an odd `n_draws` the middle draw counts in the second half of the
   correction for slow mixing. WarmupHMC leaves it out of both halves, so the
   two scores differ there. At 1,000 coordinates and 1,001 draws that is about

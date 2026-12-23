@@ -56,13 +56,18 @@ COMMAND_BUFFERS = {"xla_gpu_enable_command_buffer": "FUSION,CUBLAS,CUBLASLT,CUST
                    "xla_gpu_graph_min_graph_size": 1}
 
 
-# Where the quorum's admission runs: None for JAX's default device, or a
-# platform name such as "cpu". The admission's inputs are put together on the
-# host and its verdicts go back there, and its loops are short and many (one
-# over a fit's chains in every pass), so on a GPU the host can wait on the
-# device at every loop test. `benchmark/admission/admit_time.jl` times it
-# on both.
-ADMISSION_DEVICE = None
+# Where the quorum's admission runs: a platform name, or None for JAX's
+# default device. The admission's inputs are put together on the host and its
+# verdicts go back there, and its loops are short and many (one over a fit's
+# chains in every pass), so on a GPU the host can wait on the device at every
+# loop test. `benchmark/admission/admit_time.jl` times it on both, and its
+# receipt is beside it: with one fit per batch in Float64, at 4, 64 and 1,024
+# chains, a call on the CPU was 5 to 29 times faster than on an RTX 5060 Ti in
+# the median of 20 calls. A batch of many fits and Float32 were not measured.
+# Set None to try the default device there (the script takes the number of
+# fits and the precision), and in a process whose JAX has no CPU platform,
+# such as one with `JAX_PLATFORMS=cuda`: `jax.devices("cpu")` raises there.
+ADMISSION_DEVICE = "cpu"
 
 
 def mapped_admission(module, lanes):
