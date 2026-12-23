@@ -1171,7 +1171,6 @@ end
 
 @testset "the NUTS forms and the step-size search resolve without a list of their scratch" begin
     target = BlackBoxKernel(:eval; native=NativeBinding((q, c) -> (-sum(abs2, q) / 2, -q)))
-    source(m, name) = isnothing(m.graph.quantities[m.graph.index[name]].kernel)
     # The search has its entry by name. The rest of its sources is its
     # workspace, which a call had to list before 0.1.94.
     search = nuts_step_size_search_method(; value_and_gradient=target)
@@ -1199,9 +1198,12 @@ end
         "segment" => (nuts_segment_method(; value_and_gradient=target), nuts_segment_inputs, nuts_segment_outputs),
         "leaf" => (nuts_advance_method(; value_and_gradient=target), nuts_advance_inputs, nuts_advance_outputs))
     for (form, (m, inputs, results)) in forms
-        every, outputs = inputs(m), results(m)
+        # What a form can be given: its list of inputs, which names every
+        # source or the entry alone, and every source.
+        sources = Tuple(q.name for q in m.graph.quantities if isnothing(q.kernel))
+        every, outputs = Tuple(union(inputs(m), sources)), results(m)
         valid = read_first(m, every, outputs)
-        scratch = Tuple(n for n in every if n ∉ valid && source(m, n))
+        scratch = Tuple(n for n in sources if n ∉ valid)
         # Every form has scratch, and none of it needs a place in the call.
         @test (form, isempty(scratch)) == (form, false)
         program = resolve_method(m; valid, outputs)

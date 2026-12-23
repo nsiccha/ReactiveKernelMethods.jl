@@ -236,6 +236,12 @@ function _demand!(s, name)
     # only where every path to this read has assigned it. So no source is read
     # on a path that has not written it. `resolve_method` rests on that for
     # the sources it is given no entry value for, which it takes as scratch.
+    # One instruction does not come here: a copy of fields into a destination
+    # that has an equation leaves a field without a value uncopied, and the
+    # destination is computed when it is read, as `run!` does. A record copy
+    # of the front end asks for such a field first (`_record_lanes`: the
+    # fields whose two equations differ), so only a `CopyFields` built by
+    # hand passes a source without a value that way.
     isnothing(graph.quantities[i].kernel) && throw(ArgumentError(
         "source $name is read before it is assigned: it has no entry value, and a path to this read does not " *
         "assign it. Give it an entry value in `valid`, or assign it on every path before the read"))
