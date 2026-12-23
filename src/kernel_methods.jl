@@ -96,6 +96,7 @@ function _kernel_ref(s, n::Symbol)
     _record_get(s.groups, n, n === :__self__ ? :self : n)
 end
 Base.@nospecializeinfer function _kernel_field(s, @nospecialize(x::NamedTuple), field::Symbol)
+    isdefined(x,field) || isnothing(s.reader) || _kernel_no_field(s, x, field)
     isdefined(x,field) || throw(ArgumentError(
         "no reactive field $field declared by the state kernel; available fields: $(keys(x)). " *
         "Declare a state field, or use a local and export it with a terminal return; adding an input alone does not declare a field."))
@@ -551,6 +552,8 @@ function _kr_expr(x, env, caller, own=())
     _is_entry_field(x) && _kr_root(x) ∉ own && _kernel_nested_entry("`$x`")
     _kr_root(x) in own || (x = _kr_bank(x))
     x isa QuoteNode && return x
+    # The author's own `$name`: a quantity by its name, which no lookup sees (`_kernel_spliced`).
+    Meta.isexpr(x, :$, 1) && return Expr(:$, _kr_call(:_kernel_spliced, env, only(x.args)))
     x isa Symbol && x in (:Inf,:NaN,:π,:nothing,:missing,Symbol(":")) && return x
     if _kr_isfield(x)
         return _kr_code(_kr_call(:_kernel_slots, _kr_member(x,env)))

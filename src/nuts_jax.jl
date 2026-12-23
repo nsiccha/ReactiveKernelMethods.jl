@@ -6,6 +6,14 @@ _jax_start(x::Integer) = "counter"
 _jax_start(x::AbstractFloat) = "zero"
 _jax_start(x::Tuple) = "(" * join(map(_jax_start, x), ", ") * (length(x) == 1 ? ",)" : ")")
 _jax_start(x::_KeyStart) = x.role === :tree ? "key" : x.role === :leaves ? "leaf_key" : "doubling_key"
+# An added input as `pack_inputs` takes it, by the type of the builder's example.
+_jax_taken(name::Symbol, ::Nothing) = String(name)
+function _jax_taken(name::Symbol, T::Type)
+    E = T <: AbstractArray ? eltype(T) : T
+    E <: Bool ? "jnp.asarray($name, dtype=bool)" :
+    E <: Integer ? "jnp.asarray($name, dtype=jnp.asarray(0).dtype)" :
+    E <: AbstractFloat ? "jnp.asarray($name, dtype=position.dtype)" : String(name)
+end
 function _jax_start(x::_Zeros)
     dtype = x.eltype === Bool ? "bool" : x.eltype <: Integer ? "counter.dtype" : "position.dtype"
     "jnp.zeros((" * join(map(_jax_axis, x.dims), ", ") * ",), dtype=" * dtype * ")"
@@ -35,12 +43,18 @@ function jax_nuts_source(method::MethodSpec; runtime_checks=:raise, outputs=nuts
     println(out, "POSITION_DTYPE = jnp.", lowercase(string(T)))
     println(out, "METRIC_NDIM = ", metric_type <: AbstractVector ? 1 : 2)
     # An input that an extension added (kernel_extensions.jl) is a further
-    # argument, behind the entry's own; the transition takes it as it is given.
-    more = join(", " .* String.(_nuts_added(graph, valid)))
+    # argument, behind the entry's own. `pack_inputs` takes them all into one
+    # tuple before it assigns a variable of its own, so that an input may have
+    # the name of one (`counter`, `zero`, `d`), and converts a number as it
+    # converts its own: to the precision of the position, or to its integers.
+    added = _nuts_added(graph, valid)
+    more = join(", " .* String.(added))
+    taken = isempty(added) ? "" : "\n    rk_added = (" * join(map(name -> _jax_taken(name, _input_type(graph, name)), added), ", ") *
+        (length(added) == 1 ? ",)" : ")")
     println(out, """
 
 def pack_inputs(key, position, logdensity, gradient, step_size, inverse_mass, control,
-                max_depth, divergence_threshold$more):
+                max_depth, divergence_threshold$more):$taken
     if position.ndim != 1 or position.size == 0 or position.dtype != POSITION_DTYPE:
         raise ValueError("position must be a nonempty vector of the emitted precision")
     if gradient.shape != position.shape or gradient.dtype != position.dtype:
@@ -73,7 +87,8 @@ def pack_inputs(key, position, logdensity, gradient, step_size, inverse_mass, co
         leaf_key = doubling_key = key
     return (""")
     for (name, start) in _nuts_starts(graph, valid)
-        println(out, "        ", _jax_start(start), ",  # ", name)
+        at = findfirst(==(name), added)
+        println(out, "        ", isnothing(at) ? _jax_start(start) : "rk_added[$(at - 1)]", ",  # ", name)
     end
     println(out, "    )")
     _python_source(out)

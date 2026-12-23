@@ -290,7 +290,7 @@ function _kernel_reads(s, n::Symbol)
     # The method names its scratch values so. A text has its own as arguments, which do not come here.
     first(String(n)) == '#' && throw(ArgumentError(
         "$(_reader_said(reader)) names `$n`, which it does not take: a name that begins with `#` is a scratch value " *
-        "of the method, and such a name moves whenever the method's text does"))
+        "of the method, and such a name moves whenever the method's text does. $(_NOT_OPEN)"))
     isnothing(reader.held) || return _held_reads(s, reader, n)
     what = if n in reader.offered && haskey(reader.theirs, n)
         "is a field that the method offers for reading: name it in the header, as in " *
@@ -305,13 +305,51 @@ function _kernel_reads(s, n::Symbol)
         "is a value of the method"
     elseif isdefined(s.constants, n) || isdefined(s.bindings, n)
         "is bound when the method is built"
+    elseif !isnothing(_slot_holder(s, n))
+        # A value that only an update of a held state assigns has no quantity
+        # yet when this text is read, and no text of a state names it.
+        "is a value that `$(_slot_holder(s, n))` keeps, a state that the method holds"
     else
         return
     end
     throw(ArgumentError(
         "the $(_extension_kind(state)) `$(state.name)` names `$n`, which it does not take: `$n` $what. " *
         "The text of an extension reads its arguments (what a point passes, or what the routine it replaces takes), " *
-        "its own fields $(state.fields) and the inputs in its header $(state.inputs)"))
+        "its own fields $(state.fields) and the inputs in its header $(state.inputs). $(_NOT_OPEN)"))
+end
+# What a refusal says of a value that is not open to an extension.
+const _NOT_OPEN = "A value of the method that none of these gives is not open to an extension: it reaches one " *
+    "where the method's author passes it at a point or offers it for reading"
+# The state held in this method that keeps a value under the name `n`: its
+# slots are `name_field`, also those of the states that it holds itself.
+function _slot_holder(s, n::Symbol)
+    for (name, member) in s.members
+        n in member.own && return name
+    end
+    nothing
+end
+# What the author of a text spliced into it, `$(:name)`. A name given so is a
+# quantity of the method by its name, past the lookup that every other name of
+# the text takes. A text of the method may write that; one that is read as an
+# extension's names what it takes itself.
+function _kernel_spliced(s, @nospecialize(value))
+    reader = s.reader
+    isnothing(reader) && return value
+    names = value isa Symbol ? (value,) : value isa Tuple{Vararg{Symbol}} ? value : return value
+    isempty(names) && return value
+    name = first(names)
+    throw(ArgumentError(
+        "$(_reader_said(reader)) splices the name `$name` into its text, as `\$(:$name)`, which would name a quantity of " *
+        "the method past what the text takes. Write the name itself, `$name`: it is then an argument, a field of " *
+        "the text's own or an input in its header, or it is refused with the way to take it"))
+end
+# A field that a value passed to an extension does not have: the phase point at
+# a point holds its own six, and not the metric it was made with.
+Base.@nospecializeinfer function _kernel_no_field(s, @nospecialize(x::NamedTuple), field::Symbol)
+    throw(ArgumentError(
+        "$(_reader_said(s.reader)) reads `$field` of a value it was passed, which holds $(keys(x)) and no `$field`. " *
+        "What else the method has reaches an extension through its header: an input of the method, or a field " *
+        "that the method offers for reading"))
 end
 # A field named through the receiver, `self.field` (`_kernel_field`,
 # `_kernel_peek`): in a text that is read as an extension's it is a name like
@@ -399,7 +437,8 @@ Base.@nospecializeinfer function _check_update(s, @nospecialize(f::_MemberMethod
     isempty(foreign) || throw(ArgumentError(
         "$(_reader_said(reader)) writes `$(first(foreign))` in its update `$(f.routine.name)`, which is not its own. " *
         "An update of a held state writes that state's own values; it does not write what it is told, " *
-        "also not by assigning to the name of an argument"))
+        "also not by assigning to the name of an argument. Keep the value in a field of the state's own, " *
+        "under another name: `mine = $(first(foreign))`, and assign `mine`"))
 end
 
 # The prototype of a method carries what the state held as `stem` carries, and
@@ -430,6 +469,13 @@ function _check_slots(s, name::Symbol, slots::Vector{Symbol})
             "is a value of the method"
         elseif isdefined(s.constants, slot) || isdefined(s.bindings, slot)
             "is bound when the method is built"
+        elseif slot in _own_inputs(reader.owner) || slot in _own_fields(reader.owner)
+            continue    # an input in its own header carries the value
+        elseif slot in s.source.entries
+            # A field of a prototype that no text of a state names, a setting for one.
+            "is an input of the method"
+        elseif _declared(s.source, slot)
+            "is a value of the method"
         else
             continue
         end
@@ -541,7 +587,9 @@ function _check_header(s, reader::_KernelReader)
             "the $(_extension_kind(state)) `$(state.name)` takes `$name` in its header, which is no input of this method$why. " *
             "A header names inputs of the method, which are $(_method_inputs(s)), fields that the method offers " *
             "for reading, which are $(Tuple(n for n in reader.offered if haskey(reader.theirs, n))), and inputs of " *
-            "the extension's own, of which the builder takes an example, as in `inputs=(; $name=...)`. Any other " *
+            "the extension's own, which the builder's caller gives: an example, as in `inputs=(; $name=...)`, or on " *
+            "a builder that takes a prototype a field of the prototype, as in `inputs=(:$name,)` beside " *
+            "`prototype=merge(prototype, (; $name=...))`. Any other " *
             "value that the method computes reaches an extension as an argument: at a point, or of the routine it replaces"))
     end
 end
@@ -617,6 +665,10 @@ function _check_assigned(s, reader::_KernelReader, @nospecialize(states::Tuple),
             name in _julia_names(other.fields) || name in _julia_names(other.inputs) || continue
             throw(ArgumentError("the $(_extension_kind(state)) `$(state.name)` assigns `$name`, which belongs to `$(other.name)`; $own"))
         end
+        # A value of a state that the method holds, which no text of a state names.
+        holder = _slot_holder(s, name)
+        isnothing(holder) || throw(ArgumentError("the $(_extension_kind(state)) `$(state.name)` assigns `$name`, " *
+            "under which `$holder`, a state that the method holds, keeps a value; $own"))
         _declared(s.source, name) || isdefined(s.bindings, name) || isdefined(s.constants, name) ||
             isdefined(s.groups, name) || continue
         throw(ArgumentError("the $(_extension_kind(state)) `$(state.name)` assigns `$name`, which is a quantity of the method; $own"))
@@ -710,7 +762,8 @@ Base.@nospecializeinfer function _check_layer(s, layer::_KernelLayer, @nospecial
     isempty(foreign) || throw(ArgumentError(
         "$(_reader_said(reader)) writes `$(first(foreign))` in `$(layer.routine.name)`, which is not its own and which " *
         "the routine it replaces does not write. A routine that replaces another writes its own fields and, of its " *
-        "arguments, what the routine it replaces writes"))
+        "arguments, what the routine it replaces writes. Keep a changed value in a field of its own, under " *
+        "another name, and hand that to `next`"))
 end
 Base.@nospecializeinfer _kernel_invoke(s, layer::_KernelLayer, @nospecialize(args), @nospecialize(kws)) =
     first(_kernel_expand(s, layer, args, kws))

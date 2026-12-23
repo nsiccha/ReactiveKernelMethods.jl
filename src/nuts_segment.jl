@@ -339,16 +339,19 @@ function _nuts_segment_cpp_spec(method::MethodSpec; cached::Bool=true, bindings:
     segment = resolved_kernel(program, values; bindings, outputs)
     T = eltype(values.position)
     entry = _cached_entry(_segment_entry(_nuts_metric_of(graph)), cached)
-    d, n = :dimension, :n_transitions
-    defaults = _replay_defaults(graph, T, d)
-    merge!(defaults, Dict(
+    n = :n_transitions
+    made(d) = merge!(_replay_defaults(graph, T, d), Dict(
         :positions => :(zeros($T, $d, $n)), :gradients => :(zeros($T, $d, $n)),
         :logdensities => :(zeros($T, $n)),
         :acceptance_rates => :(zeros($T, $n)), :depths => :(zeros(Int, $n)),
         :gradient_counts => :(zeros(Int, $n)), :divergences => :(zeros(Bool, $n))))
+    d = :dimension
+    defaults = made(d)
+    added = _added_inputs(graph, inputs, (entry..., keys(defaults)...))
+    # The entry's own name for the dimension is none that an added input has (`_entry_own`).
+    d in added && (d = _entry_own(d, added); defaults = made(d))
     checks = _replay_checks(graph, d, n, cached)
-    entry = (entry..., _added_inputs(graph, inputs, (entry..., keys(defaults)...))...)
-    _portable_entry(:nuts_segment, segment, entry, values, defaults, inputs, checks)
+    _portable_entry(:nuts_segment, segment, (entry..., added...), values, defaults, inputs, checks)
 end
 
 # The workspace as the expressions of an emitted entry, where `d` names the
@@ -441,7 +444,9 @@ end
 The C declarations for [`nuts_segment_cpp_source`](@ref) with the same arguments.
 """
 function nuts_segment_cpp_header(method::MethodSpec; name=:nuts_segment, kwargs...)
-    _portable_cpp_header(_nuts_segment_cpp_spec(method; kwargs...), name)
+    spec = _nuts_segment_cpp_spec(method; kwargs...)
+    own = _cached_entry(_segment_entry(_nuts_metric_of(method.graph)), get(kwargs, :cached, true))
+    _added_comment(_portable_cpp_header(spec, name), name, Tuple(spec.have_names)[length(own)+1:end])
 end
 
 # The initial step-size search: DynamicHMC's `find_initial_stepsize(

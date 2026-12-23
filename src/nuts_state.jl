@@ -146,8 +146,40 @@ end
 # method keeps a layout for every value of its workspace and none for an input,
 # so a name that is left and has no layout is such an input. An entry takes
 # them as further arguments, behind its own and in the method's order.
-_added_inputs(graph::MethodGraph, inputs, known) =
+function _added_inputs(graph::MethodGraph, inputs, known)
+    isnothing(graph.layouts) && throw(ArgumentError("this method was not built by a NUTS constructor"))
     Tuple(name for name in inputs if name ∉ known && !haskey(graph.layouts, name))
+end
+# The type that an input had at the builder's example, read off a kernel of the
+# method that takes it. `nothing` where no kernel takes it with a type.
+function _input_type(graph::MethodGraph, name::Symbol)
+    for q in graph.quantities
+        kernel = q.kernel
+        kernel isa PureKernel || continue
+        types = kernel.types
+        # A kernel that a method's text made holds the types of the source's quantities, by their names.
+        T = types isa _SourcePorts ? get(types.types, name, nothing) : nothing
+        T isa Type && T !== Any && return T
+    end
+    nothing
+end
+# A value given for an input that an extension added, as the entry takes its
+# own inputs: a number or an array of numbers is converted to the type of the
+# builder's example, and a value of another kind is refused.
+function _added_value(graph::MethodGraph, name::Symbol, @nospecialize(value))
+    T = _input_type(graph, name)
+    (isnothing(T) || value isa T) && return value
+    T <: Union{Number,AbstractArray{<:Number}} && value isa Union{Number,AbstractArray{<:Number}} &&
+        (T <: Number) == (value isa Number) && !(T <: Bool || eltype(T) <: Bool) || throw(ArgumentError(
+            "the input `$name` of this method is a `$T`, as the example given to its builder was, and the value " *
+            "given here is a `$(typeof(value))`. Give a value of that type"))
+    try
+        convert(T, value)
+    catch
+        throw(ArgumentError("the input `$name` of this method is a `$T`, as the example given to its builder was, " *
+            "and the value given here, `$(repr(value))`, cannot be converted to it. Give a value of that type"))
+    end
+end
 _nuts_added(graph::MethodGraph, inputs) =
     _added_inputs(graph, inputs, (_NUTS_ARGUMENTS..., keys(_NUTS_KEY_STARTS)..., _NUTS_TAPES...))
 
@@ -167,7 +199,9 @@ function _all_values(graph::MethodGraph, values::AbstractDict, inputs::NamedTupl
         haskey(inputs, name) || throw(ArgumentError("this method has the input `$name`, which an extension added " *
             "(`inputs=` of its builder). Give a value for it here too, as `inputs=(; $name=...)`"))
     end
-    merge!(values, pairs(inputs))
+    for (name, value) in pairs(inputs)
+        values[name] = _added_value(graph, name, value)
+    end
     (; (q.name => values[q.name] for q in graph.quantities)...)
 end
 

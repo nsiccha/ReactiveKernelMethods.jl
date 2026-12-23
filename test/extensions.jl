@@ -131,6 +131,17 @@ end
     end
 end
 
+# An observer whose input has the name of a variable of the JAX entry: `counter`
+# is one of `pack_inputs`.
+@kernel tally(counter) = begin
+    observe_initial!() = begin
+        total = counter
+    end
+    observe_leaf!() = begin
+        total += 1
+    end
+end
+
 const WATCHED = (:worst, :visited, :energies)
 
 @testset "the standard programs are the tracked ones, byte for byte" begin
@@ -408,19 +419,23 @@ end
     # In JAX the entry that makes the workspace takes an input that an
     # extension added behind its own arguments. The module that is run has the
     # layer, an observer, and an observer with such an input.
+    # One input has the name of a variable of `pack_inputs`, `counter`: the
+    # entry takes the added inputs before it assigns a variable of its own.
     counted = reactive_nuts_method(; value_and_gradient=target, record_leaves=true, layers=(patient_turns,),
-        observers=(leaf_count, error_count), inputs=(; limit=0.5))
-    jax = jax_nuts_source(counted; outputs=(nuts_outputs(counted)..., :visited, :exceeded))
-    @test occursin("max_depth, divergence_threshold, limit):", jax)
-    @test occursin("max_depth, divergence_threshold):", jax_nuts_source(seen; outputs))
+        observers=(leaf_count, error_count, tally), inputs=(; limit=0.5, counter=0))
+    jax = jax_nuts_source(counted; outputs=(nuts_outputs(counted)..., :visited, :exceeded, :total))
+    @test occursin("max_depth, divergence_threshold, limit, counter):\n    rk_added = (jnp.asarray(limit, dtype=position.dtype), ", jax)
+    @test occursin("        rk_added[1],  # counter\n", jax)
+    @test occursin("max_depth, divergence_threshold):\n    if position.ndim", jax_nuts_source(seen; outputs))
     python = get(ENV, "RK_JAX_PYTHON", "")
     if isempty(python)
         @test_skip "set RK_JAX_PYTHON to run the emitted module with a layer"
     else
-        values = emitted_jax(python, jax, (:n_states, :depth, :visited, :exceeded); inputs=(; limit=1e-3))
+        values = emitted_jax(python, jax, (:n_states, :depth, :visited, :exceeded, :total); inputs=(; limit=1e-3, counter=7))
         @info "the emitted JAX module with a layer, an observer and an input of an observer's own ran" values
         @test values["depth"] >= 4
         @test values["visited"] == values["n_states"]
+        @test values["total"] == values["visited"] + 7
         @test 0 < values["exceeded"] == values["tape_exceeded"]
         @test values["bound_same"] == 1
     end
@@ -629,6 +644,67 @@ end
     nuts.turns(u, v, rho) = next(u, v, rho)
 end
 
+# Splices a name of the method into its text: a quantity by its name, which no
+# lookup of a name sees.
+@kernel splices_name() = begin
+    observe_leaf!() = begin
+        seen = $(:n_states)
+    end
+end
+@kernel splices_in_a_call() = begin
+    observe_leaf!() = begin
+        seen = 2 * $(:n_states)
+    end
+end
+# Reads through the phase point what a point does not pass: the metric and the
+# control that the phase point was made with.
+@kernel reads_metric() = begin
+    observe_leaf!(; z) = begin
+        scale = z.inverse_mass
+    end
+end
+@kernel reads_control() = begin
+    observe_leaf!(; z) = begin
+        given = z.control
+    end
+end
+# Reads all that the phase point holds at a point.
+@kernel reads_six() = begin
+    observe_leaf!(; z) = begin
+        six = sum(z.position) + sum(z.momentum) + z.logdensity + sum(z.gradient) + sum(z.velocity) + z.energy
+    end
+end
+# A value that a state held by the warm-up keeps and that no text names: the
+# count of its step-size rule, which only an update of the rule assigns.
+@kernel reads_rule_slot() = begin
+    observe_leaf!() = begin
+        seen = da_t
+    end
+end
+@kernel takes_rule_slot() = begin
+    observe_leaf!() = begin
+        da_t = 0.0
+    end
+end
+# Holds a state under a name that makes its slot a field of the warm-up's
+# prototype, `segment_evaluations`.
+@kernel takes_evaluations(evaluations) = begin
+    bump!() = begin
+        got = evaluations
+    end
+end
+@kernel holds_segment() = begin
+    segment = takes_evaluations()
+    observe_leaf!() = begin
+        bump!(segment)
+    end
+end
+# An input of its own with the name that the portable entry gives the dimension.
+@kernel sized(dimension) = begin
+    observe_initial!() = begin
+        room = 2 * dimension
+    end
+end
 @testset "an extension reads only what it takes, each refusal with its message" begin
     build(; kwargs...) = reactive_nuts_method(; value_and_gradient=ext_target(), kwargs...)
     message(f) = try
@@ -680,6 +756,7 @@ end
     end
     text = message(() -> build(observers=(reads_scratch,)))
     @test occursin("names `$scratch`, which it does not take: a name that begins with `#` is a scratch value of the method", text)
+    @test occursin("is not open to an extension", text)
 
     # A routine that replaces another writes what that one writes, and its own.
     text = message(() -> build(layers=(overwrites_argument,)))
@@ -705,6 +782,29 @@ end
 
     text = message(() -> build(layers=(layer_moves_point,)))
     @test occursin("at the point `observe_leaf!` the layer `layer_moves_point` writes `momentum`, which is not its own", text)
+
+    # A spliced name is refused: it would name a quantity past every lookup.
+    for (observer, said) in ((splices_name, "splices_name"), (splices_in_a_call, "splices_in_a_call"))
+        text = message(() -> build(observers=(observer,)))
+        @test occursin("the observer `$said` splices the name `n_states` into its text, as `\$(:n_states)`", text)
+        @test occursin("Write the name itself, `n_states`", text)
+    end
+    # At a point the phase point holds its own six values, and not the metric
+    # or the control that it was made with.
+    text = message(() -> build(observers=(reads_metric,)))
+    @test occursin("the observer `reads_metric` reads `inverse_mass` of a value it was passed, which holds " *
+        "(:position, :momentum, :logdensity, :gradient, :velocity, :energy) and no `inverse_mass`", text)
+    @test occursin("the observer `reads_control` reads `control` of a value it was passed",
+        message(() -> build(observers=(reads_control,))))
+    six = build(observers=(reads_six,))
+    state = reactive_nuts_state(six; EXT_ARGS...)
+    run!(state, six)
+    @test isfinite(read!(state, :six))
+
+    # The refusals that state a rule say what to write instead.
+    @test occursin("is not open to an extension: it reaches one where the method's author passes it at a point or " *
+        "offers it for reading", message(() -> build(observers=(reads_self,))))
+    @test occursin("Keep a changed value in a field of its own", message(() -> build(layers=(overwrites_argument,))))
 
     # Under a layer the text is the method's again: the routine that `next`
     # reaches reads the method's own names, here the constant of Stan's rule.
@@ -876,8 +976,37 @@ end
             @test occursin("the observer `reads_self` names `n_states`, which it does not take", text)
             text = refused(() -> build(observers=(holds_reader,)))
             @test occursin("the state `inner_reader`, which an extension holds, names `n_states`, which it does not take", text)
+            # The other ways to a name of the method, which the single transition's set holds.
+            for (observer, said) in ((reads_dunder_self, "reads_dunder_self"), (hands_self, "hands_self"))
+                @test occursin("the observer `$said` names `n_states`, which it does not take",
+                    refused(() -> build(observers=(observer,))))
+            end
+            @test occursin("the observer `splices_name` splices the name `n_states` into its text",
+                refused(() -> build(observers=(splices_name,))))
+            # The metric is state that the two chains keep, and none of them offers it: nor does the point.
+            @test occursin("the observer `reads_metric` reads `inverse_mass` of a value it was passed",
+                refused(() -> build(observers=(reads_metric,))))
+            # The layers are written for DynamicHMC's test of a turn, which the fixed-metric chain has not.
+            if name !== :fixed
+                @test occursin("the layer `overwrites_argument` writes `", refused(() -> build(layers=(overwrites_argument,))))
+                @test occursin("the layer `layer_moves_point` writes `momentum`, which is not its own",
+                    refused(() -> build(layers=(layer_moves_point,))))
+            end
         end
     end
+    # A value that a state held by the warm-up keeps and no text names is the
+    # method's too: an extension neither reads it nor takes its name.
+    @test occursin("the observer `reads_rule_slot` names `da_t`, which it does not take: `da_t` is a value that `da` keeps",
+        refused(() -> builders.warmup(observers=(reads_rule_slot,))))
+    @test occursin("the observer `takes_rule_slot` assigns `da_t`, under which `da`, a state that the method holds, keeps a value",
+        refused(() -> builders.warmup(observers=(takes_rule_slot,))))
+    # Nor does a state that an extension holds get a field of the prototype as its slot.
+    @test occursin("the observer `holds_segment` would hold a value of `segment` as `segment_evaluations`, which is an " *
+        "input of the method; give the state it holds another name than `segment`",
+        refused(() -> builders.warmup(observers=(holds_segment,))))
+    # A header's advice is right on a builder that takes a prototype too.
+    @test occursin("on a builder that takes a prototype a field of the prototype, as in `inputs=(:limit,)`",
+        refused(() -> builders.warmup(observers=(paced_count,))))
     text = refused(() -> builders.warmup(observers=(grabs_left,)))
     @test occursin("the observer `grabs_left` takes `left` in its header, which is no input of this method: " *
         "it stands for values that the method computes", text)
@@ -918,6 +1047,15 @@ end
     @test occursin("the prototype has no `limit`, which is an input of this method",
         refused(() -> warmuphmc_state(paced, prototype; start...)))
     @test read!(warmuphmc_state(paced, limited; start...), :limit) == 0.5
+    # The same for the list that a Python driver builds a chain's state from,
+    # and for the fixed-metric chain's state.
+    @test occursin("the prototype has no `limit`, which is an input of this method",
+        refused(() -> R.warmuphmc_state_spec(paced, prototype)))
+    dense = fixed_dense_prototype(Float64, 2)
+    counted = fixed_dense_method(; value_and_gradient=unit, prototype=merge(dense, (; limit=0.5)),
+        observers=(error_count,), inputs=(:limit,))
+    @test occursin("the prototype has no `limit`, which is an input of this method",
+        refused(() -> fixed_dense_state(counted, dense; key=UInt64(5), sampling_key=UInt64(6), position=[0.25, -0.5])))
     # The caller cannot call the chain's state an input of an extension.
     @test occursin("`inputs` names `phase`, which belongs to `_whmc_chain` of this method",
         refused(() -> builders.warmup(observers=(reads_phase,), inputs=(:phase,))))
@@ -1040,6 +1178,22 @@ end
         refused(() -> reactive_nuts_prototypes(extended; args..., inputs=(; limit=0.1, step_size=0.2))))
     @test occursin("`inputs` names `limit`, and no extension added an input to this method",
         refused(() -> reactive_nuts_prototypes(standard; args..., inputs=own)))
+    # Its value is taken as the entry takes its own: a number is converted to
+    # the type of the builder's example, and a value of another kind is refused.
+    @test reactive_nuts_prototypes(extended; args..., inputs=(; limit=1)).limit === 1.0
+    @test occursin("the input `limit` of this method is a `Float64`, as the example given to its builder was, and the " *
+        "value given here is a `String`", refused(() -> reactive_nuts_prototypes(extended; args..., inputs=(; limit="small"))))
+    # C cannot refuse a field that the caller left unset, so the header says what it is then.
+    @test occursin("/* `rk_limit`: added by an extension of this method, behind the entry's own inputs.\n" *
+        "   The caller sets each one. A field left unset in a zeroed record is 0, and the call runs with 0. */\n" *
+        "typedef struct nuts_transition_inputs {", header)
+    @test !occursin("added by an extension", nuts_cpp_header(standard; args...))
+    # An input may have the name that the entry gives the dimension: the
+    # workspace is still sized by the position, and the input keeps its value.
+    build(; kwargs...) = reactive_nuts_method(; value_and_gradient=TARGET, randomness=nuts_randomness(:injected_graph), kwargs...)
+    roomy = build(observers=(sized,), inputs=(; dimension=1))
+    room = nuts_transition_kernel(roomy; outputs=(:n_states, :room), args..., inputs=(; dimension=7))
+    @test invoke_kernel(room, map(name -> merge(args, (; dimension=7))[name], (R._NUTS_ARGUMENTS..., :dimension))...).room == 14
 
     # The segment, whose prepared form allocates nothing in a warm call
     # (test/claims_samplers.jl), with a layer, two observers and the input.

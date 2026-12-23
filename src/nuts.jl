@@ -90,7 +90,7 @@
             record_state!()
         end
         if observe
-            observe_leaf!(; z, energy_error, index=n_states)
+            observe_leaf!(; z=point, energy_error, index=n_states)
         end
     end
 
@@ -255,7 +255,7 @@ end
             record_state!()
         end
         if observe
-            observe_initial!(; z)
+            observe_initial!(; z=point)
         end
     end
 
@@ -379,7 +379,7 @@ end
             record_state!()
         end
         if observe
-            observe_initial!(; z)
+            observe_initial!(; z=point)
         end
     end
 
@@ -425,9 +425,13 @@ _nuts_states(rule) = (nuts_trajectory, rule === :blackjax ? blackjax_nuts : nuts
 _nuts_constants(rule, metric; record, observe) =
     (; record, observe, zero_turns=rule === :stan, keep_velocities=_nuts_keeps_velocities(metric))
 # Where added code may listen: at the first state of a transition, and at every
-# state a leapfrog step adds, after it is weighed. Both pass the phase point `z`;
-# a leaf also its `energy_error` and its `index`, the number of the state. A
-# listener takes those it names.
+# state a leapfrog step adds, after it is weighed. Both pass the phase point as
+# `z`; a leaf also its `energy_error` and its `index`, the number of the state.
+# A listener takes those it names. `z` is the group `point` of the builder
+# (`_POINT`): the position, the momentum and what the phase point computes from
+# them, `logdensity`, `gradient`, `velocity` and `energy`. The phase point's
+# other inputs are the method's, the metric and the control; a point does not
+# pass them, and a chain that keeps its metric does not offer it.
 const _NUTS_POINTS = (:observe_initial!, :observe_leaf!)
 # What a layer may replace: the test of a turn. `nuts` has `turns(u, v, rho)`
 # and `blackjax_nuts` has `turns(p, rho)`, so a layer names the state it is for.
@@ -529,5 +533,5 @@ function reactive_nuts_method(; value_and_gradient, rule=:dynamichmc, metric=:di
     kernel_method(_nuts_source(T, metric, record_leaves; inputs), pieces, :step!;
         bindings=_nuts_bindings(T, family, metric, value_and_gradient, randomness),
         constants=_nuts_constants(family, metric; record=record_leaves, observe=_listens(pieces)),
-        phases=(; z=euclidean_phasepoint))
+        phases=(; z=euclidean_phasepoint), groups=(; point=_POINT))
 end

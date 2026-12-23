@@ -18,7 +18,10 @@ include("wasm_bundle.jl")
 @testset "a transition with extensions, wasm32" begin
     (; extended, outputs, entry, args, own, expected) = extended_transition()
     source = nuts_cpp_source(extended; outputs, args..., inputs=own)
-    header = nuts_cpp_header(extended; outputs, args..., inputs=own)
+    # `nuts_cpp_header` adds a comment on the added input; the export's own header is compared without it.
+    header = ReactiveKernelMethods._portable_cpp_header(
+        ReactiveKernelMethods._nuts_cpp_spec(extended; outputs, args..., inputs=own), :nuts_transition)
+    @test endswith(nuts_cpp_header(extended; outputs, args..., inputs=own), header[findfirst("typedef struct nuts_transition_inputs {", header)[1]:end])
     host = one_call(:nuts_transition, entry, merge(args, own), expected)
     r = wasm_host_bundle(joinpath(wasm_output_root(), "extended_transition"), source, header, host; wasm_toolchain()...)
     check_wasm_host_bundle("extended transition", r)
