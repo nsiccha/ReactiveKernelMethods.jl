@@ -52,6 +52,12 @@ this file. An entry that breaks something a dependant relies on says
   compiled Julia to `Float32` rounding. `Float64` steps are unchanged.
 - A step of `hamiltonian_monte_carlo` with a stream and a matrix as inverse
   mass allocates nothing in compiled Julia.
+- The Julia driver of a prepared method writes two more texts as their author
+  wrote them: the `length` of an array, and an entry of an array at a place
+  written as an integer (`verdict[1]`). A kernel that has one of them was
+  handed to ReactiveKernels whole. In a round of the warm-up these were the
+  rise of the log density and the test of the quorum's verdict. An entry at
+  a place that is a value of the run (`x[i]`) is handed on as before.
 
 ### A copy of fields reads a field that has no equation
 
