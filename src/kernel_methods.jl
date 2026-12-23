@@ -1033,7 +1033,10 @@ function _kr_assign(lhs, rhs, env, line, caller, derived)
     else
         lifted = _kr_temp_block(eqs,callees,lhs,result,env,line,caller,derived)
         # A call inside the expression can also be given a bound function, as in `2 * g(x, f)`.
-        given = derived ? Symbol[] : Symbol[a for (_,call) in eqs for a in call.args[2:end] if a isa Symbol]
+        # The names that the lift gave the inner calls are no names of the text:
+        # they are arguments of the block's scope (`_kernel_temps`), and of none before it.
+        made = first.(eqs)
+        given = derived ? Symbol[] : Symbol[a for (_,call) in eqs for a in call.args[2:end] if a isa Symbol && a ∉ made]
         test = _kr_call(:_kernel_uses_binding,env,QuoteNode(Tuple(unique(callees))),QuoteNode(Tuple(unique(given))))
         :($test ? $lifted : $fallback)
     end
