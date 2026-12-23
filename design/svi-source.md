@@ -436,6 +436,35 @@ Every derivative in the three files is first order.
     are padding is written as a loop in order that skips a padding entry, as
     the Python does: the check is equal bits, and a padding entry that is
     not finite must not reach the slopes of the valid ones.
+20. **The fit is a state, and the iteration and the block are its methods**
+    (`_svi_fit` in `src/svi_iteration.jl`; the spelling is
+    ReactiveKernelMethods:math-authoring's, 23 December). An equation
+    declares each part: the groups, the state of each group's stations in
+    the model (`targets`), the reader sites, and with fields the readers and
+    one state per field. A record that arrives as an input has fields and no
+    methods, so a group has methods only because an equation declares it.
+    The global factor is the fit's field `factor`. What is fixed for one
+    group and differs between groups is a constant of its bucket
+    (`bucket.structured`), not a constant of the build. The fit hands the
+    parts that a group's methods call (`target`, and with fields `packed`,
+    `readers`, `sweeps`) to those methods. A group's `point_term` is where
+    the texts meet: the station term of the terms' text, what a packed field
+    adds, or the sweep's term around the station term. `station_terms` maps
+    it over the points of a design, for the group's own terms and for the
+    Newton copies. The layout of the model's joint point (`owners`, `base`,
+    `global_entries`, `station_entries`) is the table `model` of the terms'
+    text; every text reads it from there. The fit holds no equation over
+    several groups: such a quantity is a stored value that a statement
+    updates (ReactiveKernelMethods, 23 December 07:09).
+21. **Equal digits are no condition** (the user, 23 December, through
+    ReactiveKernelMethods). The port is checked against BRM's native
+    iteration within a stated tolerance, and where design points 14 and 19
+    or section 6 ask for equal bits with the hand-written Python, a
+    tolerance that rounding explains takes their place. Exact comparison
+    stays where it saves a run: a program whose generated text is unchanged
+    need not run again. The landing text carries the time of one iteration
+    on the GPU beside the hand-written Python on the same data, and the time
+    of a first call (generate, trace, compile, first execution).
 
 ## 5. Order
 

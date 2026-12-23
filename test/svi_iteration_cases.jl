@@ -2,36 +2,51 @@
 # run: they state what the text is meant to do, and need parts of the front end
 # that do not exist yet (the end of src/svi_iteration.jl lists them).
 #
-# The check that the text computes what the hand-written Python computed is
-# not here. It is test/brm_svi_iteration.jl as it stands, which compares the
-# device program with BRM's native iteration, together with the digests it
-# writes under RKM_SVI_STATE_BITS: the program generated from the text has to
-# write the file that the Python wrote.
+# The check of the text's numbers is not here. It is test/brm_svi_iteration.jl,
+# which compares the device program with BRM's native iteration within the
+# tolerances it states. Equal digits with the program before this text are no
+# condition of a landing (the user, 23 December).
 #
-# Part 1 goes into test/update_syntax.jl: the module's kernels into
-# `UpdateSyntax`, the cases into `cases`. Part 2 goes into
-# test/brm_svi_iteration.jl, whose fixtures it uses.
+# Part 1 goes into test/update_syntax.jl, one construct per commit: the
+# module's kernels into `UpdateSyntax`, the cases into `cases`. Part 2 goes
+# into test/brm_svi_iteration.jl, whose fixtures it uses.
 
 # ---- Part 1: what the text needs of an update ------------------------------
+#
+# The numbers are those of the note of ReactiveKernelMethods:math-authoring of
+# 23 December on the port's constructs. The last two kernels state what the
+# text needs beyond them.
 
 module SVIIterationSyntax
 using ReactiveKernelMethods: @kernel
 
-# A list of parts that is fixed when the method is built. The parts have
-# different lengths, so the build unrolls the loop. A part can be skipped on a
-# value that the update is given.
-@kernel ensemble(parts, total) = begin
+# A state with a method that changes it and one that changes nothing.
+@kernel member(x) = begin
+    final() = x[end]
+    shift!(; step) = begin
+        x = x .+ step
+        return sum(x)
+    end
+end
+
+# Constructs 1 and 2. A list of parts that is fixed when the method is built:
+# an equation declares one part for each entry of `xs`, and the parts have
+# different lengths, so the build writes the body of a loop once per part. A
+# part is skipped on a value that the update is given. The values of part n
+# are entry n of `xs`.
+@kernel ensemble(xs, total) = begin
+    parts = map(member, xs)
     grow!(; steps, on) = begin
-        for (n, part) in enumerate(parts)
-            on[n] || continue
-            part.x = part.x .+ steps[n]
-            total += sum(part.x)
+        for (part, step, moves) in zip(parts, steps, on)
+            moves || continue
+            moved = shift!(part; step)
+            total += moved
         end
     end
     # One value per part, collected by a map over the list and read afterwards.
     last!() = begin
-        sizes = map(part -> length(part.x), parts)
-        total = sum(part.x[size] for (part, size) in zip(parts, sizes))
+        ends = map(part -> final(part), parts)
+        total = sum(entry for entry in ends)
     end
 end
 
@@ -44,8 +59,8 @@ end
     end
 end
 
-# A state that is built inside an update, stepped by its own update and read
-# afterwards. It lives for one pass of the loop.
+# Construct 2. A state that is built inside an update, stepped by its own
+# update and read afterwards. It lives for one pass of the loop.
 @kernel single(means) = begin
     fold!(; rows) = begin
         for k in axes(rows, 2)
@@ -59,8 +74,10 @@ end
     end
 end
 
-# An update that steps a part of its own state.
-@kernel tally(positive, negative) = begin
+# Construct 2. An update that steps a part of its own state.
+@kernel tally(up_count, up_sum, down_count, down_sum) = begin
+    positive = counter(up_count, up_sum)
+    negative = counter(down_count, down_sum)
     feed!(; xs) = begin
         for x in xs
             if x > 0
@@ -71,10 +88,82 @@ end
         end
     end
 end
+
+# Construct 4. Branches that the build decides: a constant of a table, a
+# size, and a table that is not there. The arms have different shapes, so only
+# the chosen arm can be built.
+@kernel chooser(kind, extra, x, out) = begin
+    choose!() = begin
+        d = length(x)
+        if kind.doubled
+            out = vcat(x, x)
+        elseif d == 0
+            out = zeros(1)
+        else
+            out = x .+ 1
+        end
+        if !isnothing(extra)
+            out = out .+ extra.shift
+        end
+    end
 end
 
-# A list of records compares part by part (`isapprox_record` of
-# test/update_syntax.jl), and is written to Python part by part.
+# Construct 8. A write into an array that a record holds.
+@kernel journal(pages) = begin
+    note!(; t, entry) = begin
+        pages.text[:, t] = entry
+        pages.count[t] += 1
+    end
+end
+
+# Beyond the nine. A part that its holder hands to a method of another part,
+# which calls a method of it.
+@kernel scale(factor) = begin
+    scaled(x) = factor .* x
+    grow!(; by) = begin
+        factor *= by
+    end
+end
+@kernel shelf(items) = begin
+    weighed(; unit) = sum(scaled(unit, items))
+    clear!() = begin
+        items = zero(items)
+    end
+end
+@kernel store(factor, stock, worth) = begin
+    unit = scale(factor)
+    shelves = map(shelf, stock)
+    price!() = begin
+        worth = map(part -> weighed(part; unit), shelves)
+    end
+end
+
+# Beyond the nine. A method that changes nothing and calls an update on a
+# record that it built, in the cell of a comprehension.
+@kernel meter(rate) = begin
+    # Adds this meter's share to the sums that the caller holds.
+    add!(sums; x) = begin
+        sums.total += rate * x
+        sums.count += 1
+        return rate * x
+    end
+end
+@kernel panel(rate, readings, totals) = begin
+    gauge = meter(rate)
+    reading(x) = begin
+        sums = (; total=0.0, count=0)
+        share = add!(gauge, sums; x)
+        return (; share, total=sums.total, count=sums.count)
+    end
+    read!() = begin
+        cells = [reading(x) for x in readings]
+        totals = [cell.total for cell in cells]
+    end
+end
+end
+
+# A list compares part by part (`isapprox_record` of test/update_syntax.jl),
+# and is written to Python part by part.
 isapprox_record(a::Tuple, b::Tuple) = length(a) == length(b) && all(map(isapprox_record, a, b))
 _python(x::Tuple) = "($(join(map(_python, x), ",")),)"
 _python_output(x::Tuple) = "($(join(map(_python_output, x), ", ")),)"
@@ -82,22 +171,36 @@ _python_output(x::Tuple) = "($(join(map(_python_output, x), ", ")),)"
 # name => (compiled transition, expected outputs, target calls), for `cases`.
 function svi_iteration_syntax_cases(owned)
     S = SVIIterationSyntax
-    parts = ((; x=[1.0, 2.0]), (; x=[3.0]), (; x=[4.0, 5.0, 6.0]))
-    empty = (; count=0, sum=0.0)
+    xs = ([1.0, 2.0], [3.0], [4.0, 5.0, 6.0])
+    chosen(inputs, constants) = compile_state_transition(S.chooser, :choose!, inputs; outputs=(:out,), constants)
     [
         # Part 1 becomes [1.5, 2.5], part 2 is skipped, part 3 becomes [3, 4, 5]: 4 + 12.
-        "list_of_parts" => (owned(S.ensemble, :grow!, (; parts, total=0.0, steps=[0.5, 1.0, -1.0],
-            on=[true, false, true]), (:parts, :total)),
-            (((; x=[1.5, 2.5]), (; x=[3.0]), (; x=[3.0, 4.0, 5.0])), 16.0), 0),
+        "list_of_parts" => (owned(S.ensemble, :grow!, (; xs, total=0.0, steps=(0.5, 1.0, -1.0), on=(true, false, true)),
+            (:xs, :total)), (([1.5, 2.5], [3.0], [3.0, 4.0, 5.0]), 16.0), 0),
         # The last entries: 2 + 3 + 6.
-        "map_over_parts" => (owned(S.ensemble, :last!, (; parts, total=0.0), (:total,)), (11.0,), 0),
+        "map_over_parts" => (owned(S.ensemble, :last!, (; xs, total=0.0), (:total,)), (11.0,), 0),
         # The columns [1, 3] and [2, 6].
         "state_in_update" => (owned(S.single, :fold!, (; means=[0.0, 0.0], rows=[1.0 2.0; 3.0 6.0]), (:means,)),
             ([2.0, 4.0],), 0),
         # 1 + 3 + 5 on one side, -2 - 4 on the other.
-        "update_of_part" => (owned(S.tally, :feed!, (; positive=empty, negative=empty,
-            xs=[1.0, -2.0, 3.0, -4.0, 5.0]), (:positive, :negative)),
-            ((; count=3, sum=9.0), (; count=2, sum=-6.0)), 0),
+        "update_of_part" => (owned(S.tally, :feed!, (; up_count=0, up_sum=0.0, down_count=0, down_sum=0.0,
+            xs=[1.0, -2.0, 3.0, -4.0, 5.0]), (:up_count, :up_sum, :down_count, :down_sum)), (3, 9.0, 2, -6.0), 0),
+        # A constant of a table chooses the first arm; the table that is there is added.
+        "branch_on_constant" => (chosen((; kind=(; doubled=true), extra=(; shift=0.5), x=[1.0, 2.0], out=zeros(4)),
+            (; kind=(; doubled=true))), ([1.5, 2.5, 1.5, 2.5],), 0),
+        # A size chooses the second arm, and no table is there.
+        "branch_on_size" => (chosen((; kind=(; doubled=false), extra=nothing, x=zeros(0), out=zeros(1)),
+            (; kind=(; doubled=false))), ([0.0],), 0),
+        # The third arm.
+        "branch_else" => (chosen((; kind=(; doubled=false), extra=nothing, x=[1.0, 2.0], out=zeros(2)),
+            (; kind=(; doubled=false))), ([2.0, 3.0],), 0),
+        "array_of_record" => (owned(S.journal, :note!, (; pages=(; text=zeros(2, 3), count=[0, 0, 0]), t=2,
+            entry=[7.0, 8.0]), (:pages,)), ((; text=[0.0 7.0 0.0; 0.0 8.0 0.0], count=[0, 1, 0]),), 0),
+        # 2 (1 + 2) and 2 * 3.
+        "part_handed_on" => (owned(S.store, :price!, (; factor=2.0, stock=([1.0, 2.0], [3.0]), worth=(0.0, 0.0)),
+            (:worth,)), ((6.0, 6.0),), 0),
+        "own_record_in_cell" => (owned(S.panel, :read!, (; rate=2.0, readings=[1.0, 2.5], totals=[0.0, 0.0]),
+            (:totals,)), ([2.0, 5.0],), 0),
     ]
 end
 
