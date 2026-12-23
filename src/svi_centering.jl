@@ -66,6 +66,10 @@ end
 end
 
 # ---- The cells of one station ----------------------------------------------
+#
+# The methods change nothing. The kernel that holds a centering builds it from
+# the plan in its own equations and calls a method with it first:
+# `recentered(centering, point, controls, frame; station, to_model)`.
 @kernel _station_centering(plan) = begin
     centering_frame(globals, values) = (; globals, values,
         factors=map(family -> _natural_factor(values, family, plan.scale_floor, plan.exact_scale), plan.families))

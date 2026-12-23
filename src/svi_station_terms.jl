@@ -22,10 +22,10 @@
 # The stations of a bucket have points of one layout. `model` says where the
 # joint point holds the globals and each station (`global_entries`,
 # `station_entries`), what the model calls each station (`owners`), and a
-# `base` point for the entries that a term does not read. `centering` is the
-# bucket's `_station_centering`, `prior` holds its carried priors, and either
-# can be `nothing`. Tables have the station on the last axis, and indices
-# start at 1.
+# `base` point for the entries that a term does not read. `plan` describes the
+# cells that the bucket's stations center (src/svi_centering.jl), `prior` holds
+# its carried priors, and either can be `nothing`. Tables have the station on
+# the last axis, and indices start at 1.
 #
 # `prior.logits` holds the control logits a station had in the previous
 # window, by cell. A cell that was packed then has the logit of its packed
@@ -39,6 +39,29 @@
 # control's by its value, c (1 − c), which is exactly 0 at a logit of ±Inf, and
 # the carried prior's in its point and in the coupled globals from its
 # Gaussian, for reverse mode. A derivative through them has BRM's numbers.
+#
+# A derivative is built from a density in which every call is filled in. A
+# generated module cannot take a kernel as an argument when it runs, so nothing
+# that a density calls is handed to its derivative: the inputs of a derivative
+# are numbers and tables. What the two densities of `_stations` call reaches
+# them in these ways.
+#
+# - The model's three functions are bound by name where the density is built.
+#   `global_logdensity` and `station_logdensity` give one number.
+#   `model_values` gives the values by name, so it is bound as a kernel that is
+#   prepared with those names, `prepare(values; want=(; scale=:scale, ...))`.
+#   A kernel that gives its values by position cannot be read by name.
+# - `centering_control` and `carried_density` are bound by name in the same
+#   place, from BRM's table of kernels (`problem.kernels`), where they carry
+#   their slopes. Each gives one value.
+# - The centering is not handed in. `_stations` holds it: its equations build
+#   it from `plan`, so the methods `centering_frame` and `recentered` are part
+#   of the text of the density.
+# - `model`, `prior` and the tables of `plan` are data: inputs of the density
+#   that no derivative is taken for. Whether `plan`, `prior`, `prior.logits`
+#   and `prior.coupling` are `nothing` is fixed when the density is built.
+# - `_carried_unit` and `_with_field_values` are kernels of this package and
+#   are called by name.
 
 # The arrays of one station's carried prior, as BRM's
 # `carried_density(point, coupled, prior)` takes them. A dense precision fills
@@ -57,7 +80,11 @@
     return unit
 end
 
-@kernel _stations(model, centering, prior) = begin
+@kernel _stations(model, plan, prior) = begin
+    # The centering of the bucket's stations. A bucket without a plan calls
+    # none of its methods.
+    centering = _station_centering(plan)
+
     # The model's joint point at a draw of the globals. The entries of a
     # station keep the base point until the station fills them in.
     joint_point(globals) = begin
@@ -74,7 +101,7 @@ end
     # The term of `station` at its learned point.
     station_density(globals, point, station, logits; sections=nothing, mapped=nothing) = begin
         joint = joint_point(globals)
-        if isnothing(centering)
+        if isnothing(plan)
             packed, log_jacobian = point, zero(eltype(point))
         else
             frame = centering_frame(centering, globals, model_values(joint))
@@ -88,7 +115,7 @@ end
         isnothing(prior) && return density
 
         previous = packed
-        if !isnothing(centering) && !isnothing(prior.logits)
+        if !isnothing(plan) && !isnothing(prior.logits)
             previous_controls = centering_control.(prior.logits[:, station])
             previous, return_jacobian = recentered(centering, packed, previous_controls, frame;
                 station, to_model=false)
@@ -100,10 +127,11 @@ end
     end
 end
 
-# The derivatives of the terms. Each names the density and the inputs it is
-# differentiated in. The baseline of the coupling update takes the slope in
-# the point alone (`active=:point`), and a model with learned field centering
-# adds `:mapped`.
+# The derivatives of the terms. Each takes a density that is built, which is
+# a method of `_stations` as one kernel with its calls filled in, and names the
+# inputs it is differentiated in. The baseline of the coupling update takes the
+# slope in the point alone (`active=:point`), and a model with learned field
+# centering adds `:mapped`.
 _global_density_slope(global_density) =
     ad_value_and_gradient_kernel(global_density, AutoEnzyme(); active=:globals, want=:density)
 _station_density_slope(station_density; active=(:point, :globals, :logits)) =
