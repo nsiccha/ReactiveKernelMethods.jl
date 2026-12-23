@@ -499,7 +499,8 @@ effective = kish_effective_size(log_weights, n)
   emitted for `Float32` (`float_type = Float32`, which `jax_source` of an
   `ess_rhat_method` with `Float32` draws chooses) computes every float in
   single precision; the test holds its numbers within 1e-3 of the `Float64`
-  ones.
+  ones. The method's module for `Float32` needs JAX's 64-bit mode on today
+  (its floats stay single precision); the PSIS kernel's runs without it.
 - The estimators are numpyro's, and other libraries' give other numbers for
   the same draws. `effective_sample_size(Z, m, n)` is taken on unsplit chains,
   where Stan, ArviZ and MCMCDiagnosticTools split each chain in two first.
@@ -544,6 +545,8 @@ effective = kish_effective_size(log_weights, n)
   A state of your own holds the kernel under a name in its equations,
   `look = ess_rhat_point(draws, counted, n)`, and reads `look.rhat`. The
   numbers are computed again only after `draws`, `counted` or `n` changed.
+  `compile_state_transition` of that state needs the hint
+  `hints = (; look = (; got = (0.0, 0.0, 0.0, true)))`.
 
 `heap_sortperm` is a heap sort written out, with ties in no particular order,
 because traced JAX has no stable `sortperm` yet. Ranks, quantiles, ESS and

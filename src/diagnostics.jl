@@ -540,8 +540,9 @@ function takes them, and the fields `ess_bulk`, `ess_tail`, `rhat` and `finite` 
 - ReactiveKernels emits it on its own, with `have = (:draws, :counted, :n)` and the four fields as the results of
   `jax_source` or `cpp_source`.
 - A state of your own holds it under a name in its equations, `look = ess_rhat_point(draws, counted, n)`, and
-  reads `look.rhat` there. The method compiled from that state takes the hint
-  `look = (; got = (0.0, 0.0, 0.0, true))`. The numbers are computed again only after `draws`, `counted` or `n`
-  changed and something reads them.
+  reads `look.rhat` there. `compile_state_transition` of that state needs the hint
+  `hints = (; look = (; got = (0.0, 0.0, 0.0, true)))`, an example of what the look holds; without it the
+  method is not built, and the error asks for a hint. The numbers are computed again only after `draws`,
+  `counted` or `n` changed and something reads them.
 """
 ess_rhat_point

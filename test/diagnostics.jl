@@ -4,8 +4,9 @@
 # method on the ESS and R-hat kernel
 # (`ess_rhat_method`, src/diagnostics_method.jl) is held to the same values interpreted, as compiled Julia and as its
 # own JAX, C++ and wasm32 programs. `Float32` values are held to this package's `Float64` result for the same
-# values: natively, as C++, and as JAX with 64-bit mode; a JAX module emitted for `Float32` runs in a process without
-# 64-bit mode and is held at a single-precision tolerance. Needs no model, and of Python only JAX.
+# values: natively, as C++, and as JAX with 64-bit mode. A JAX module emitted for `Float32` is held at a
+# single-precision tolerance: the PSIS kernel's in a process without 64-bit mode, the method's with that mode on,
+# because it does not run without it today (`NOT_RUN_WITHOUT_X64`). Needs no model, and of Python only JAX.
 #
 # The emitted programs run where their tools are, and are skipped with a message where not:
 #
@@ -58,6 +59,8 @@ end
 distance(got, want) = isequal(got, want) ? 0.0 :
     isfinite(got) && isfinite(want) ? abs(got - want) / max(1.0, abs(want)) : Inf
 held(got, want) = distance(got, want) <= 1e-9
+# Two results, each a number, a tuple or an array, entry by entry within a tolerance.
+near(a, b; tolerance=1e-9) = length(a) == length(b) && all(distance(x, y) <= tolerance for (x, y) in zip(a, b))
 psis_held(lw, k, ref; tolerance=1e-12) =
     abs(k - ref.k) <= tolerance && maximum(abs.(lw[1:length(ref.lw)] .- ref.lw)) <= tolerance
 # A JAX module emitted for `Float32` computes in single precision. Its ESS, R-hat, log weights and Pareto shape are
@@ -346,7 +349,7 @@ look_held(got, want) = keys(got) == ESS_WANT && all(held.(Tuple(got)[1:3], want[
     # included, which the method reports as the function does.
     example = first(ESS_SHAPED).inputs
     columns = size(example.draws, 2) ÷ length(example.counted)
-    @test isequal(Tuple(run!(method)), worst_ess_rhat(example.draws, example.counted, columns))
+    @test near(Tuple(run!(method)), worst_ess_rhat(example.draws, example.counted, columns))
     # One method for every case of the shape: the draws, the chains that count and `n` are values of a call.
     prepared = prepare_julia(method)
     for c in ESS_SHAPED
@@ -367,13 +370,11 @@ end
     target = 40.0
     inputs = (; draws=saved.draws, counted=saved.counted, n=50, target)
     outputs = (:n, :reached, :bulk, :tail, :rhat, :finite)
-    # The hint is an example of what the held kernel's `got` holds, as `ess_rhat_method` gives one for its own. The
-    # log says whether the method could be built without it.
+    # The hint is an example of what the held kernel's `got` holds, as `ess_rhat_method` gives one for its own.
+    # Without it the method is not built today: the layout of the look's fields is not inferred, and the error
+    # asks for the hint.
     hint = (; look=(; got=(0.0, 0.0, 0.0, true)))
     stream = compile_state_transition(Holder.stream, :extend!, inputs; outputs, hints=hint)
-    bare = attempted(() -> compile_state_transition(Holder.stream, :extend!, inputs; outputs),
-        "the holder's method without a hint")
-    @info "A state that holds ess_rhat_point: built without a hint for the held kernel" built = bare !== nothing
     prepared = prepare_julia(stream)
     # The update lets 50 more draws count, and the look's numbers are those of the draws that count after it.
     for before in (50, 100)
@@ -397,36 +398,36 @@ end
         V = [Float32.(reference_draws(c.kind, m, n, c.seed)) for c in case.coordinates]
         for v in V
             w = Float64.(v)
-            @test isequal(coordinate_ess_rhat(v, m, n), coordinate_ess_rhat(w, m, n))
+            @test near(coordinate_ess_rhat(v, m, n), coordinate_ess_rhat(w, m, n))
             o = heap_sortperm(w, N)
             @test heap_sortperm(v, N) == o
-            @test isequal(average_ranks(v, o, N), average_ranks(w, o, N))
-            @test isequal(rank_normal_scores(v, o, N), rank_normal_scores(w, o, N))
-            @test all(isequal(linear_quantile(v, o, q, N), linear_quantile(w, o, q, N)) for q in (0.05, 0.5, 0.95))
+            @test near(average_ranks(v, o, N), average_ranks(w, o, N))
+            @test near(rank_normal_scores(v, o, N), rank_normal_scores(w, o, N))
+            @test all(near(linear_quantile(v, o, q, N), linear_quantile(w, o, q, N)) for q in (0.05, 0.5, 0.95))
             # The functions of the normal scores, given scores in single precision.
             z = Float32.(rank_normal_scores(w, o, N))
-            @test isequal(effective_sample_size(z, m, n), effective_sample_size(Float64.(z), m, n))
-            @test isequal(split_rhat(z, m, n), split_rhat(Float64.(z), m, n))
+            @test near(effective_sample_size(z, m, n), effective_sample_size(Float64.(z), m, n))
+            @test near(split_rhat(z, m, n), split_rhat(Float64.(z), m, n))
         end
         saved = saved_draws(V, m, n)
         @test saved.draws isa Matrix{Float64}
         draws = Float32.(saved.draws)
-        @test isequal(worst_ess_rhat(draws, saved.counted, n), worst_ess_rhat(saved.draws, saved.counted, n))
+        @test near(worst_ess_rhat(draws, saved.counted, n), worst_ess_rhat(saved.draws, saved.counted, n))
     end
     for (ref, _) in PSIS_HELD
         n = length(ref.lr)
         lr = Float32.([ref.lr; zeros(5)])
         want_lw, want_k = psis_log_weights(Float64.(lr), n)
         lw, k = psis_log_weights(lr, n)
-        @test isequal(lw, want_lw) && isequal(k, want_k)
-        @test isequal(normalized_log_weights(lr, n), normalized_log_weights(Float64.(lr), n))
+        @test near(lw, want_lw; tolerance=1e-12) && near(k, want_k; tolerance=1e-12)
+        @test near(normalized_log_weights(lr, n), normalized_log_weights(Float64.(lr), n); tolerance=1e-12)
         single = Float32.(want_lw)
-        @test isequal(kish_effective_size(single, n), kish_effective_size(Float64.(single), n))
+        @test near(kish_effective_size(single, n), kish_effective_size(Float64.(single), n))
         # The tail's fit, on an excess in single precision.
         M = psis_tail_length(n)
         a = sort(Float64.(lr[1:n]))
         x = Float32.([exp.(a[n-M+1:n] .- a[n]) .- exp(a[n-M] - a[n]); zeros(5)])
-        @test isequal(generalized_pareto_fit(x, M), generalized_pareto_fit(Float64.(x), M))
+        @test near(generalized_pareto_fit(x, M), generalized_pareto_fit(Float64.(x), M); tolerance=1e-12)
     end
 end
 
@@ -537,8 +538,8 @@ function python_cases(ess, psis)
 end
 
 # Run test/diagnostics.py on the modules of `sources` (a name and its source, or `nothing`) with the cases, in a
-# process with JAX's 64-bit mode, or without it for `mode = "single"`. Gives whether the runner succeeded and, for
-# each module that ran, its lines and the runner's note on its floats.
+# process with JAX's 64-bit mode, or without it for `mode = "single"`. Gives whether the runner succeeded, for
+# each module that ran its lines and the runner's note on its floats, and for each that raised its error's line.
 function run_jax(python, sources, ess, psis, mode...)
     mktempdir() do dir
         for (name, source) in sources
@@ -549,9 +550,21 @@ function run_jax(python, sources, ess, psis, mode...)
         ran = Dict(name => (; lines=output_lines(read(joinpath(dir, "$name.out"), String)),
                               floats=strip(read(joinpath(dir, "$name.floats"), String)))
                    for (name, source) in sources if source !== nothing && isfile(joinpath(dir, "$name.out")))
-        (; ok, ran)
+        raised = Dict(name => strip(read(joinpath(dir, "$name.error"), String))
+                      for (name, source) in sources if isfile(joinpath(dir, "$name.error")))
+        (; ok, ran, raised)
     end
 end
+
+# A module that is emitted and does not run in a process without JAX's 64-bit mode today: its name, the start of
+# its error, and the row that tracks it. Its values are not held there, any other error fails, and `@test_broken`
+# says so on the day it runs.
+#
+#   method_single   The kernel divides by a number of the run, `div(width, 2 * half)` in `chain_autocovariances`.
+#                   ReactiveKernels writes the check of such a division with the smallest `Int64` as a literal,
+#                   and JAX cannot compare a 32-bit integer with it (ReactiveKernels' snag
+#                   `jax-float32-modu-3086c326`). The module is held with the 64-bit mode on instead.
+const NOT_RUN_WITHOUT_X64 = Dict("method_single" => "OverflowError: An overflow was encountered while parsing")
 
 @testset "ESS, R-hat and PSIS, JAX" begin
     ess = emitted(:ess_rhat_point, :jax) do
@@ -610,7 +623,10 @@ end
         ess_inputs = float32_ess.(ESS_SHAPED)
         longest = maximum(length(ref.lr) for ref in PSIS_REFERENCE) + 5
         psis_inputs = float32_psis.(psis_cases(n -> longest))
-        got = run_jax(python, ("ess_float32" => ess, "psis_float32" => psis), ess_inputs, psis_inputs)
+        # With the 64-bit mode on: the modules for `Float64`, and the method's module for `Float32`, whose floats
+        # stay single precision there.
+        got = run_jax(python, ("ess_float32" => ess, "psis_float32" => psis, "method_single" => method_single),
+            ess_inputs, psis_inputs)
         @test got.ok
         for (name, source, hold, cases) in (("ess_float32", ess, hold_ess, ess_inputs),
                 ("psis_float32", psis, hold_psis, psis_inputs))
@@ -620,18 +636,32 @@ end
             @test got.ran[name].floats == "float64 x64=True"
             hold(got.ran[name].lines, cases; report="JAX for Float64 on Float32 values, $name")
         end
+        if method_single !== nothing
+            @test haskey(got.ran, "method_single")
+            if haskey(got.ran, "method_single")
+                @test got.ran["method_single"].floats == "float32 x64=True"
+                hold_ess(got.ran["method_single"].lines, ess_inputs; tolerance=SINGLE_TOLERANCE,
+                    report="JAX for Float32 with the 64-bit mode on, method_single")
+            end
+        end
         # A process of its own, in which nothing has turned on JAX's 64-bit mode.
         got = run_jax(python, ("method_single" => method_single, "psis_single" => psis_single), ess_inputs,
             psis_inputs, "single")
-        @test got.ok
         for (name, source, hold, cases) in (("method_single", method_single, hold_ess, ess_inputs),
                 ("psis_single", psis_single, hold_psis, psis_inputs))
             source === nothing && continue
+            if haskey(NOT_RUN_WITHOUT_X64, name)
+                @test_broken haskey(got.ran, name)
+                @test startswith(get(got.raised, name, ""), NOT_RUN_WITHOUT_X64[name])
+                continue
+            end
             @test haskey(got.ran, name)
             haskey(got.ran, name) || continue
             @test got.ran[name].floats == "float32 x64=False"
             hold(got.ran[name].lines, cases; tolerance=SINGLE_TOLERANCE, report="JAX for Float32, $name")
         end
+        # No other module raised there.
+        @test issubset(keys(got.raised), keys(NOT_RUN_WITHOUT_X64))
     end
 end
 

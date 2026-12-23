@@ -4,18 +4,19 @@ Usage: python test/diagnostics.py <directory written by test/diagnostics.jl> [si
 
 The directory holds `diagnostics_cases.py` and any of the modules of `MODULES` below, as `diagnostics_<name>.py`:
 those ReactiveKernels emitted for the two kernels and the one of the method `ess_rhat_method`. A module that is
-missing is one JAX does not translate, or one of another run. For each module this writes two files there:
+missing is one JAX does not translate, or one of another run. For each module that ran this writes two files there:
 
 - `<name>.out`, one line an output, `case name values...`, with every float as the hexadecimal text of its bits;
 - `<name>.floats`, the dtypes of the float outputs and whether JAX's 64-bit mode was on, as `float64 x64=True`.
 
 The Julia test holds those lines to the recorded values; nothing is compared here.
 
-Without `single` the process turns JAX's 64-bit mode on and runs the modules for `Float64`. With it the process
-leaves that mode alone and runs the modules emitted for `Float32`, as a device without float64 would.
+Without `single` the process turns JAX's 64-bit mode on. With it the process leaves that mode alone, as a device
+without float64 would, and an integer is 32 bits wide. The test chooses the modules of a process by what it
+writes into the directory.
 
-A module that raises leaves no file, its traceback is printed, the other modules still run, and the exit status
-is 1.
+A module that raises leaves `<name>.error` instead, with the error's type and message in one line. Its traceback
+is printed, the other modules still run, and the exit status is 1.
 """
 import sys
 
@@ -107,25 +108,28 @@ def run_psis(module, dtype):
     return lines, kinds
 
 
-# A module's name, how it runs, the float type of its inputs, and whether it is one for `Float32`.
+# A module's name, how it runs, and the float type of its inputs. `_float32` is a module for `Float64` given
+# `Float32` values, `_single` a module emitted for `Float32`.
 MODULES = (
-    ("ess", run_ess, np.float64, False),
-    ("method", run_method, np.float64, False),
-    ("psis", run_psis, np.float64, False),
-    ("ess_float32", run_ess, np.float32, False),
-    ("psis_float32", run_psis, np.float32, False),
-    ("method_single", run_method, np.float32, True),
-    ("psis_single", run_psis, np.float32, True),
+    ("ess", run_ess, np.float64),
+    ("method", run_method, np.float64),
+    ("psis", run_psis, np.float64),
+    ("ess_float32", run_ess, np.float32),
+    ("psis_float32", run_psis, np.float32),
+    ("method_single", run_method, np.float32),
+    ("psis_single", run_psis, np.float32),
 )
 
 failed = False
-for name, run, dtype, single in MODULES:
-    if single != SINGLE or not (DIRECTORY / f"diagnostics_{name}.py").exists():
+for name, run, dtype in MODULES:
+    if not (DIRECTORY / f"diagnostics_{name}.py").exists():
         continue
     try:
         lines, kinds = run(importlib.import_module(f"diagnostics_{name}"), dtype)
-    except Exception:  # the other modules still run; the caller sees the status and the missing file
+    except Exception as error:  # the other modules still run; the caller sees the status and the error's line
         traceback.print_exc()
+        text = " ".join(f"{type(error).__name__}: {error}".split())
+        (DIRECTORY / f"{name}.error").write_text(text + "\n")
         failed = True
         continue
     # Asked after the module ran: a module may turn the 64-bit mode on when it is imported.

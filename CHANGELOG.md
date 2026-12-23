@@ -26,8 +26,10 @@ The version number is set when this lands.
   `ReactiveKernelMethods.ess_rhat_point`. It is the state of that method. A
   state of your own can hold it under a name in its equations,
   `look = ess_rhat_point(draws, counted, n)`, and read `look.rhat`; the fields
-  are computed again only after `draws`, `counted` or `n` changed. In 0.1.90
-  it was defined without a docstring.
+  are computed again only after `draws`, `counted` or `n` changed.
+  `compile_state_transition` of such a state needs the hint
+  `hints = (; look = (; got = (0.0, 0.0, 0.0, true)))`. In 0.1.90 the kernel
+  was defined without a docstring.
 - For PreWarmupHMC: `online_ess_method(d, C, capacity)` is
   `ess_rhat_method(; draws=zeros(d, capacity * C), counted=fill(true, C))`, and
   `ESS_OUTPUTS` are the method's outputs in the same order.
@@ -48,22 +50,28 @@ The version number is set when this lands.
   and each group of equal ratios as a set.
 - `Float32` values: the draws, the normal scores and the log ratios may be
   `Float32`. In Julia every function computes in `Float64` and gives the
-  result of the same values as `Float64`, bit for bit. For that,
-  `linear_quantile` and `coordinate_ess_rhat` now make the two values they
-  mix a `Float64` first (`1.0 * v[o[i]]`, four reads in all); before, a
-  `Float32` vector given to either was mixed in single precision. `Float64`
-  input gives the same bits as before.
+  result of the same values as `Float64`. For that, `linear_quantile` and
+  `coordinate_ess_rhat` now make the two values they mix a `Float64` first
+  (`1.0 * v[o[i]]`, four reads in all); before, a `Float32` vector given to
+  either was mixed in single precision.
 - `ess_rhat_method` takes `Float32` example draws. Its Julia forms compute in
   `Float64`. Its `jax_source` is then a module for `Float32`, in which every
   float is single precision; `float_type = Float64` gives the other module.
+  The module for `Float32` needs JAX's 64-bit mode on today, and its floats
+  stay single precision there. Without that mode JAX raises an
+  `OverflowError` when it traces the module: ReactiveKernels writes the check
+  of the division by a run-time number in the autocovariances with the
+  smallest `Int64` as a literal. The PSIS kernel has no such division, and
+  its module for `Float32` runs without the 64-bit mode.
 - `test/diagnostics.jl` holds `Float32` values to this package's `Float64`
-  result for the same values: the functions and their parts in Julia bit for
-  bit; the kernels and the method in Julia, the kernels as C++, and the
-  kernels as JAX modules for `Float64` at the tolerances of the recorded
-  cases (1e-9 and 1e-12). The JAX modules for `Float32` (the method's, and
-  the PSIS kernel's with `float_type = Float32`) run in a process without
-  JAX's 64-bit mode and are held within 1e-3; the test logs their largest
-  distance. Not covered for `Float32`: wasm32, and the method as C++.
+  result for the same values, at the tolerances of the recorded cases (1e-9
+  and 1e-12): the functions, their parts, the kernels and the method in
+  Julia, the kernels as C++, and the kernels as JAX modules for `Float64`.
+  The JAX modules for `Float32` are held within 1e-3, and the test logs their
+  largest distance: the PSIS kernel's (`float_type = Float32`) in a process
+  without JAX's 64-bit mode, the method's with that mode on. Without it the
+  test holds the method's module to the error above and reports the day it
+  runs. Not covered for `Float32`: wasm32, and the method as C++.
 
 ## 0.1.91
 
