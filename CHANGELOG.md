@@ -284,6 +284,9 @@ with the one exception named under "A function given to a kernel".
   adaptation compiles in 2.3 s (one run of each, 512 chains, 20 dimensions).
   The difference between the two RKM arms is the runtime checks of a
   default-mode module in a batch, which is ReactiveKernels' text.
+  ReactiveKernels 0.2.284 changes that text; the times here are of modules
+  emitted by 0.2.267. `warmup_round_variants.py` compares the two texts in
+  either direction (`checkbarrier`, `checkfused`).
   `warmup_round_jax.py` gave the judge three thresholds where the judge reads
   six, and its second call of the RKM arm did nothing; both are corrected.
   Five scripts beside it say where the round's trace and compile time is

@@ -244,16 +244,20 @@ python3 benchmark/nuts/jax_summary.py <directory of receipts>
 # module's text: every `jax.lax.cond` and loop with the values it carries. The second traces
 # the round and counts the equations that each function of the module made. The third times
 # the round as emitted and with rewrites of its text (a branch as one selection per result,
-# each chain running its own count of evaluations again, the runtime checks kept out of
-# the kernels), compares their results, and with `--checkify <directory of the module
+# each chain running its own count of evaluations again, no runtime check), compares
+# their results, and with `--checkify <directory of the module
 # written with runtime_checks = :checkify>` maps the chain's `run` as the fit drivers do.
 # With `--alternate N` every variant's round runs N more times in turn: on a host under
 # load, read the least of those. The last two print a result's table and size the kernels
-# of an optimized program.
+# of an optimized program. A runtime check's rule for a batch changed in ReactiveKernels
+# 0.2.284 (the chains' flags are stored before they are reduced to one, which keeps the
+# GPU compiler from joining the check with what computes them): `checkbarrier` gives a
+# module emitted before that version the later rule, `checkfused` gives a later module
+# the earlier one, and the script refuses the one that does not apply.
 python3 benchmark/nuts/warmup_round_branches.py "$modules/warmup.py"
 python3 benchmark/nuts/warmup_round_parts.py "$modules" . parts.json
 python3 benchmark/nuts/warmup_round_variants.py "$modules" . work variants.json \
-    --variants emitted,own,checkbarrier --checkify "$modules" --calls --alternate 5 --blackjax --optimized hlo
+    --variants emitted,own,nochecks --checkify "$modules" --calls --alternate 5 --blackjax --optimized hlo
 python3 benchmark/nuts/warmup_round_table.py variants.json
 python3 benchmark/nuts/hlo_kernels.py hlo/emitted.hlo.txt
 ```

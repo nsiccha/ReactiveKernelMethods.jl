@@ -19,7 +19,11 @@ branches (`jax.lax.cond(_boolean(c), when_c, unless_c)`, RKM's emitter prints th
             whose method names no common quantity, or one emitted before RKM gave the batch one count)
   own       the reverse, for a module whose batch entry already does so: each chain runs its own count
   nochecks  no runtime check of a kernel runs
-  checkbarrier  each runtime check reads the chains' flags through `optimization_barrier`
+  checkbarrier  each runtime check reads the chains' flags through `optimization_barrier` (for a
+            module emitted by ReactiveKernels before 0.2.284, whose check reduces the flags where
+            they are computed)
+  checkfused  the reverse, for a module emitted by ReactiveKernels 0.2.284 or later, whose check
+            already reads them so: the check reduces the flags where they are computed
 Join them with `+`, as in flat+count.
 
 Under `vmap` with a test that differs between chains JAX itself turns a `cond` into both sides
@@ -115,7 +119,12 @@ SHARED = ('        _at = QUANTITIES.index("segment_evaluations")\n'
 # The batch entry of a method that names the count as common to the batch (`QuorumMethod`'s `common`).
 COMMON = "_after_round(run(_with_common(s, common)))"
 CHECK = "jax.lax.cond(jnp.all(v), lambda: None, lambda: jax.debug.callback(check, v))"
-REDUCED = "checked(jnp.all(v))"
+# A check's rule for a batch reduces the chains' flags to one. ReactiveKernels before 0.2.284 wrote
+# the first text, which the GPU compiler joins with the kernel that computes the flags; from 0.2.284
+# it writes the second, which reads the flags as an array of their own.
+FUSED = "checked(jnp.all(v))"
+APART = "checked(jnp.all(jax.lax.optimization_barrier(v)))"
+CHECK_VARIANTS = ("nochecks", "checkbarrier", "checkfused")
 
 
 def rewrite(text, variant, count):
@@ -124,7 +133,8 @@ def rewrite(text, variant, count):
     of the kernels that read it), count (the evaluation loop's count is the number COUNT for every chain),
     shared (the batch entry gives every chain the first chain's count, as one value), own (the batch entry
     lets each chain run its own count again), nochecks (no runtime check), checkbarrier (each runtime check
-    reads its flags as an array of their own)."""
+    reads its flags as an array of their own), checkfused (each runtime check reduces its flags where they
+    are computed)."""
     features = set(variant.split("+"))
     counts = collections.Counter()
 
@@ -154,16 +164,27 @@ def rewrite(text, variant, count):
         assert text.count(COMMON) == 1, "the batch entry gives the chains no common count: see `shared`"
         text = text.replace(COMMON, "_after_round(run(s))")
         counts["own"] = 1
-    if "nochecks" in features or "checkbarrier" in features:
-        # The module's runtime checks: none, or each reads its flags as an array of their own.
+    chosen = features.intersection(CHECK_VARIANTS)
+    if chosen:
+        # The module's runtime checks: none, or the rule for a batch that the module does not have.
+        assert len(chosen) == 1, f"one of {', '.join(CHECK_VARIANTS)} at a time, not {sorted(chosen)}"
         counts["checks"] = text.count(CHECK)
-        assert counts["checks"] > 0
+        assert counts["checks"] > 0, ("the module has no runtime check of the default mode: one written with "
+                                      "`runtime_checks = :checkify` checks through checkify, which these "
+                                      "variants do not rewrite")
+        fused, apart = text.count(FUSED), text.count(APART)
+        assert {fused, apart} == {0, counts["checks"]}, (
+            f"{counts['checks']} runtime checks, of which {fused} reduce their flags where they are computed "
+            f"and {apart} read them through a barrier: this is not a text of `_rk_check` that the script knows")
         if "nochecks" in features:
             text = text.replace(CHECK, "pass")
+        elif "checkbarrier" in features:
+            assert fused, "the module's checks already read their flags through a barrier: see `checkfused`"
+            text = text.replace(FUSED, APART)
         else:
-            # The batch's rule reduces the chains' flags to one: that reduction reads a materialized array.
-            assert text.count(REDUCED) == counts["checks"]
-            text = text.replace(REDUCED, "checked(jnp.all(jax.lax.optimization_barrier(v)))")
+            assert apart, "the module's checks reduce their flags where they are computed: see `checkbarrier`"
+            text = text.replace(APART, FUSED)
+        counts["emitted_check_rule"] = "fused" if fused else "apart"
     helper = HELPER.replace("_PROBE_BARRIER = False", "_PROBE_BARRIER = True") if "barrier" in features else HELPER
     marker = "def bind(**bindings):"
     assert text.count(marker) == 1
