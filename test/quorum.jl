@@ -74,6 +74,20 @@ const QUORUM_CASES = [
     # No chain has an error: nobody is left out for a score.
     (name="unmeasured", min_completed=2, chains=[(; error=NaN), (; log_mass=-500.0, error=NaN, ceiling=-400.0)],
         statuses=["admitted", "admitted"]),
+    # Two collapsed chains that end in the same pass do not shield a third: the
+    # second chain passes against a median of 0.5 and is judged again, without
+    # the two that were just left out, against a median of 1.
+    (name="shielded", min_completed=2,
+        chains=[(; step_size=1e-6), (; step_size=0.06), (; step_size=1.0), (; step_size=1.0), (; step_size=1e-6)],
+        statuses=["stuck_stepsize", "stuck_stepsize", "admitted", "admitted", "stuck_stepsize"]),
+    # The same among chains that still run: the fifth chain's window steps pass
+    # against a median of 0.5 and are judged again against a median of 1.
+    (name="warming_shielded", min_completed=2,
+        chains=[(; step_size=1.0), (; step_size=1.0),
+            (; completes=0, exhausts=9, step_size=1e-6, window_steps=(1e-6, 1e-6), samples=2),
+            (; completes=0, exhausts=9, step_size=1e-6, window_steps=(1e-6, 1e-6), samples=2),
+            (; completes=0, exhausts=9, step_size=0.02, window_steps=(0.008, 0.008), samples=2)],
+        statuses=["admitted", "admitted", "stuck_stepsize", "stuck_stepsize", "stuck_stepsize"]),
 ]
 
 @testset "quorum: admission of scripted chains" begin
@@ -136,6 +150,10 @@ const QUORUM_CASES = [
     @test verdicts("ceiling")[3][3:4] == [0.0, 0.1]
     @test verdicts("unmeasured")[2][3] == 0.0
     @test isnan(verdicts("unmeasured")[2][4])
+    # The chain a second pass left out was compared with the healthy siblings alone.
+    @test verdicts("shielded")[2][2] == 1.0
+    @test verdicts("warming_shielded")[5][2] == 1.0
+    @test read!.(finished["warming_shielded"], :clock) == fill(2, 5)
     # With the early stop off, the collapsed chain runs to its budget.
     states = [scripted_chain(; chain...) for chain in QUORUM_CASES[7].chains]
     run!(states, SCRIPTED; min_completed=3, warmup_stepsize_margin=Inf)

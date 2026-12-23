@@ -320,6 +320,22 @@ end
         @test isequal(summary[8:9], [read!(state, :window_step), read!(state, :previous_window_step)])
         @test summary[8] > 0
     end
+    # A chain that restarts with all its draws recorded. Its rising gate is set
+    # to fire whenever it is read, so the chain restarts twice, each time after
+    # `n_draws` draws. The blocks hold the last epoch's draws and none of those
+    # that the two restarts dropped.
+    state = start(3)
+    assign!(state, :max_log_density_rise, -Inf)
+    traces = advance_streaming!(quorum_state([state], method; min_completed=1))[1]
+    restarts = read!(state, :restarts)
+    @test read!(state, :rising_restarts) == 2 && restarts >= 2
+    @test count(epoch -> epoch != restarts && size(traces[epoch], 2) == 200, keys(traces)) == 2
+    draws = traces[restarts]
+    @test size(draws, 2) == read!(state, :draw_index) == 200
+    density = [LDP.logdensity(g, x) for x in eachcol(draws)]
+    for (name, expected) in zip(names, two_pass_blocks(draws, density, 200))
+        @test read!(state, name) ≈ expected rtol=1e-9 atol=1e-9
+    end
     # A chain the quorum left out while it ran evaluates nothing more.
     state = start(9)
     RKM._run!(state, method.method.body)
@@ -360,6 +376,52 @@ end
         :density_max, :window_step, :previous_window_step), carried)
     source = jax_source(method, carried)
     @test occursin("def judge_quorum", source)
+end
+
+# The verdict's numbers in JAX are test/quorum.jl's: its scripted chains run
+# through the emitted quorum and every verdict is compared with the native one.
+@testset "the emitted blocks and score give the native numbers in JAX" begin
+    python = get(ENV, "RK_JAX_PYTHON", "")
+    if isempty(python)
+        @test_skip "set RK_JAX_PYTHON to run the emitted blocks and score"
+    else
+        literal(x) = isnan(x) ? "nan" : isinf(x) ? (x > 0 ? "inf" : "-inf") : repr(x)
+        list(x::Real) = literal(x)
+        list(x::AbstractVector) = "[" * join(literal.(x), ", ") * "]"
+        list(x::AbstractMatrix) = "[" * join((list(row) for row in eachrow(x)), ", ") * "]"
+        # Coordinates, the chain's `n_draws`, how many of them it has, their
+        # correlation time and the round's capacity: a finished chain with an
+        # error, a running chain, an odd count, a chain below 64 draws and one
+        # that has no score yet.
+        sizes = ((3, 300, 300, 5, 64), (3, 300, 120, 5, 7), (20, 401, 401, 1, 128), (2, 40, 40, 1, 40),
+            (3, 16, 8, 1, 8))
+        mktempdir() do dir
+            stream = RKM._stream_kernels(Float64)
+            write(joinpath(dir, "score_kernels.py"), jax_kernels((; stream.blocks, stream.mass)))
+            scores = Vector{Float64}[]
+            open(joinpath(dir, "cases.py"), "w") do io
+                println(io, "from math import inf, nan")
+                println(io, "BLOCKS, MIN_BLOCKS = ", SCORE.blocks, ", ", SCORE.min_blocks)
+                println(io, "BLOCK_RATIO, GROWTH_CAP = ", repr(Float64(SCORE.block_ratio)), ", ",
+                    repr(Float64(SCORE.growth_cap)))
+                println(io, "CASES = [")
+                for (d, limit, count, tau, capacity) in sizes
+                    draws, density = ar1(Xoshiro(d + limit + count), d, limit, tau)
+                    draws .+= 100 .* (1:d)
+                    state = blocks_of(draws, density, limit; count, capacity)
+                    push!(scores, score_of(state, count, limit))
+                    println(io, "    (\"", count, " of ", limit, " draws of ", d, " coordinates\", ", list(draws), ", ",
+                        list(density), ", ", limit, ", ", count, ", ", capacity, ", [", join(list.(state), ", "),
+                        "], ", list(scores[end]), "),")
+                end
+                println(io, "]")
+            end
+            # The cases are what they are said to be.
+            @test isfinite.(getindex.(scores, 2)) == [true, false, true, false, false]
+            @test isfinite.(getindex.(scores, 1)) == [true, true, true, true, false]
+            @test success(pipeline(`$python $(joinpath(@__DIR__, "streaming.py")) $dir`; stdout, stderr))
+        end
+    end
 end
 
 end # module
