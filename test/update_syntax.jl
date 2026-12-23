@@ -570,6 +570,36 @@ end
         total = marked.mark.half + marked.half
     end
 end
+# A state whose updates make records of their own and change them, as the two
+# ends of a path. Its holder reads them and returns them.
+@kernel ends(x, v) = begin
+    seed!() = begin
+        left = (; x, v)
+        right = copy(left)
+    end
+    grow!() = begin
+        right = (; x=right.x + right.v, right.v)
+        grown += 1
+    end
+end
+@kernel spanned(x, v) = begin
+    path = ends(x, v)
+    run!() = begin
+        seed!(path)
+        grow!(path)
+        grow!(path)
+        width = path.right.x - path.left.x
+    end
+    # The path is handed on, and its record is read where it has been made.
+    run_handed!() = begin
+        seed_and_grow!(path)
+    end
+    seed_and_grow!(p) = begin
+        seed!(p)
+        grow!(p)
+        width = p.right.x - p.left.x
+    end
+end
 @kernel unobserved(x, n; step) = begin
     path = choosy_walk(x, n; step)
     run!() = begin
@@ -914,6 +944,7 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     record = (; n=2.0, mu=1.0, var=0.5)
     tallies = (; count=1.0, amount=4.0, whole_n=1.0, whole_total=2.0)
     walked = (; x=0.0, n=0, total=0.0, seen=0, last=7, step=1.5, limit=2.0, choosy_kept_n=0.0, choosy_kept_total=0.0)
+    span = (; x=[1.0, 2.0], v=[0.5, -1.0], path_grown=0)
     updated = (; n=3.0, mu=1.0 + 2.0 / 3.0, var=0.5 + (4.0 - 0.5) / 3.0)
     xs = [0.5, -1.25, 2.0, 0.125, 3.0, -0.75, 1.5, 0.25]
     bank = (; a=0.75, x=xs, v=q, depth=3, heights=4)
@@ -1047,6 +1078,10 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         "member_observer_bound" => (compile_state_transition(S.choosy_walk, :advance!,
             (; x=0.0, n=0, step=1.5, kept_n=0.0, kept_total=0.5); outputs=(:x, :n, :kept_total),
             bindings=(; keep! = S.add_position!)), (1.5, 1, 2.0), 0),
+        "member_record_made" => (owned(S.spanned, :run!, span, (:path_left, :path_right, :width, :path_grown)),
+            ((; x=[1.0, 2.0], v=[0.5, -1.0]), (; x=[2.0, 0.0], v=[0.5, -1.0]), [1.0, -2.0], 2), 0),
+        "member_record_handed_on" => (owned(S.spanned, :run_handed!, span, (:path_right, :width)),
+            ((; x=[1.5, 1.0], v=[0.5, -1.0]), [0.5, -1.0]), 0),
         "stored_row" => (stored(:keep!, ring, (:rows, :slot)), (with_row(2, x), 3), 0),
         "stored_row_skipped" => (stored(:keep!, (; ring..., picked=false), (:rows, :slot)), (rows, 2), 0),
         "stored_row_read_first" => (stored(:add!, ring, (:rows,)), (with_row(2, [13.0, 24.0]),), 0),

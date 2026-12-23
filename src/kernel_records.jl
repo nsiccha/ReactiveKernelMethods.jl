@@ -403,11 +403,6 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
     end
     getfield(state, :equations)(scope)
     own = Symbol[getfield(record, n) for n in names if !haskey(actual, n)]
-    # A record that the instance's equations name is read through the instance too: `name.leaf.position`.
-    for (n, fields) in scope.records
-        fields isa _NamedQuantities && (fields = fields.fields)
-        fields isa NamedTuple && isdefined(record, n) && (record = merge(record, NamedTuple{(n,)}((fields,))))
-    end
     foreach(m -> append!(own, m.own), values(scope.members))
     for (other, m) in s.members
         shared = other === name ? Symbol[] : intersect(own, m.own)

@@ -88,13 +88,46 @@ _record_get(@nospecialize(x::NamedTuple), n::Symbol, @nospecialize(default)) =
 _kernel_subscope(s, args::Dict{Symbol,Any}) =
     _KernelScope(s.source, s.bindings, s.constants, s.groups, s.methods, args, s.records, s.members, s.prologue, s.active)
 function _kernel_ref(s, n::Symbol)
-    haskey(s.arguments, n) && return s.arguments[n]
+    if haskey(s.arguments, n)
+        actual = s.arguments[n]
+        member = _member_of(s, actual)
+        return isnothing(member) ? actual : _member_record(member)
+    end
     if haskey(s.records, n)
         record = s.records[n]
         return record isa _NamedQuantities ? record.fields : record
     end
-    haskey(s.members, n) && return s.members[n].record
+    haskey(s.members, n) && return _member_record(s.members[n])
     _record_get(s.groups, n, n === :__self__ ? :self : n)
+end
+# What a holder reads of a state inside it: its inputs and fields, and the
+# records that its equations and its updates have made so far, as in
+# `path.right.position` after an update of `path` assigned `right`.
+function _member_record(m::_KernelMember)
+    record = m.record
+    for (n, fields) in m.scope.records
+        fields isa _NamedQuantities && (fields = fields.fields)
+        fields isa NamedTuple && isdefined(record, n) && (record = merge(record, NamedTuple{(n,)}((fields,))))
+    end
+    record
+end
+# The state inside this one that `actual` was read from. It is known by the
+# slots of its inputs and fields; a field that has become a record since
+# still names the same state.
+Base.@nospecializeinfer function _member_of(s, @nospecialize(actual))
+    actual isa NamedTuple && !isempty(s.members) || return nothing
+    for member in values(s.members)
+        _reads_member(member.record, actual) && return member
+    end
+    nothing
+end
+Base.@nospecializeinfer function _reads_member(@nospecialize(record::NamedTuple), @nospecialize(actual::NamedTuple))
+    fieldnames(typeof(record)) === fieldnames(typeof(actual)) || return false
+    for i in 1:nfields(record)
+        slot, read = getfield(record, i), getfield(actual, i)
+        slot === read || (slot isa Symbol && read isa NamedTuple) || return false
+    end
+    true
 end
 Base.@nospecializeinfer function _kernel_field(s, @nospecialize(x::NamedTuple), field::Symbol)
     isdefined(x,field) || throw(ArgumentError(
@@ -324,10 +357,7 @@ function _kernel_member(s, name::Symbol)
     actual = get(s.arguments, name, name)
     actual === name && return get(s.members, name, nothing)
     # A member handed on to another update is known by its record.
-    for member in values(s.members)
-        member.record === actual && return member
-    end
-    nothing
+    _member_of(s, actual)
 end
 
 """The update that `name(receiver, ...)` calls. A state inside this one comes with its own updates."""
@@ -463,11 +493,22 @@ function _kernel_bodies(ctx, @nospecialize(states::Tuple), @nospecialize(entries
     end
     isempty(env.prologue) || map!(body -> Sequence(env.prologue..., body), bodies, bodies)
     _store_outside!(ctx, bodies, stored_outside)
-    # A record of the state is returned as one named tuple.
+    # A record of the state is returned as one named tuple, and a record of a
+    # state inside it under the name it is carried as (`path_right`).
     outputs = Dict{Symbol,Any}(n => _pack!(ctx, record) for (n, record) in env.records
         if !(record isa Union{_KernelBank,_NamedQuantities}))
+    _member_outputs!(outputs, ctx, env)
     bodies, rename = _merge_copies!(ctx, bodies)
     bodies, Dict{Symbol,Any}(n => rename(slot) for (n, slot) in outputs), _kernel_storage(env, rename)
+end
+function _member_outputs!(outputs, ctx, s)
+    for member in values(s.members)
+        for (n, record) in member.scope.records
+            slot = _record_get(member.record, n, nothing)
+            slot isa Symbol && record isa NamedTuple && !haskey(outputs, slot) && (outputs[slot] = _pack!(ctx, record))
+        end
+        _member_outputs!(outputs, ctx, member.scope)
+    end
 end
 # A named tuple whose fields an update can write is held as a record.
 function _unpack_arguments!(s, @nospecialize(names::Tuple))
