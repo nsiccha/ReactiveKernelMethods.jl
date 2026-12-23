@@ -592,7 +592,7 @@ function check_sweep_rows(mod, py, inp)
         @test pyconvert(Bool, valid.item())
         v, J = map(x -> pyconvert(Array, py.np.asarray(x)), (values, jac))
         @test v[1,:] ≈ expected atol=2e-10
-        @test v[2,:] == v[1,:] && J[2,:,:] == J[1,:,:]
+        @test isapprox(v[2,:], v[1,:]; rtol=2e-11) && isapprox(J[2,:,:], J[1,:,:]; rtol=2e-11)
         @test iszero(v[3,:]) && iszero(J[3,:,:])
         @test J[1,end,:] ≈ (full || scale ? slopes[end,:] : zeros(3)) atol=2e-8
         @test J[1,1:end-1,:] ≈ (full ? slopes[1:end-1,:] : zeros(2m+1,3)) atol=2e-8

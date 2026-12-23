@@ -263,7 +263,8 @@ Every derivative in the three files is first order.
    and the special case in `src/julia_math.jl` are removed with this.
 6. **`src/minibatch_svi.jl` joins the same text.** A ported piece that meets
    one of its `step!` entries rewrites that entry as an equation in the
-   same increment, with a same-bits check.
+   same increment, with a check that the equation gives the entry's values
+   within a stated tolerance (point 21).
 7. **Nothing is added to RKM's emitters.** A piece that needs A, B, D or the
    accumulation of E waits for the generator. Its need is filed with a small
    public reproducer, for the lowering in this package or for the
@@ -374,12 +375,12 @@ Every derivative in the three files is first order.
     and returns one flag per iteration; the host then raises an error and
     drops the whole block, its iterations before the bad one included
     (`ext/brm_gpu_svi.jl` lines 435–438), and no test covers it. For a run
-    in which every term is finite the two rules give the same bits. Whether
+    in which every term is finite the two rules compute the same update. Whether
     an update can be non-finite when every term is finite is read when piece
     4 is written; if it can, the test of the updated values stays as a
     second flag. The test comes with piece 4: an iteration with a non-finite
-    gradient on the tiny fixture leaves the bits of every state value
-    unchanged and reports the term. The branch costs GPU time once per
+    gradient on the tiny fixture leaves every state value as it was (a
+    value that is only kept, so compared exactly) and reports the term. The branch costs GPU time once per
     iteration; it is measured with that piece.
 15. **The drivers map and compile through one helper.** RKM's drivers map
     over chains and compile every generated function through
@@ -431,8 +432,9 @@ Every derivative in the three files is first order.
     `slope.logits`, and `slope.mapped` with learned field centering. Another
     text calls it with that state first. A map over entries of which some
     are padding is written as a loop in order that skips a padding entry, as
-    the Python does: the check is equal bits, and a padding entry that is
-    not finite must not reach the slopes of the valid ones.
+    the Python does: the check is agreement within the stated tolerance
+    (point 21), and a padding entry that is not finite must not reach the
+    slopes of the valid ones.
 20. **The fit is a state, and the iteration and the block are its methods**
     (`_svi_fit` in `src/svi_iteration.jl`; the spelling was decided with
     the front end on 23 December). An equation
@@ -468,12 +470,15 @@ Every derivative in the three files is first order.
     of parts, a name that the body assigns first belongs to one pass of the
     body. `src/svi_iteration.jl` ends with these rules and the construct
     whose commit carries each.
-21. **Equal digits are no condition** (decided on 23 December). The port is checked against BRM's native
-    iteration within a stated tolerance, and where design points 14 and 19
-    or section 6 ask for equal bits with the hand-written Python, a
-    tolerance that rounding explains takes their place. Exact comparison
-    stays where it saves a run: a program whose generated text is unchanged
-    need not run again. The landing text carries the time of one iteration
+21. **Equal digits are no condition** (decided on 23 December). The port
+    is checked against BRM's native iteration within a stated tolerance. No
+    check of the port asks for equal bits of a computed number, neither
+    against the hand-written Python nor between two builds of one text
+    (points 6, 14 and 19 and section 6 state the tolerance). Exact
+    comparison stays for a value that is only copied (an upload and its
+    download, a refused block that leaves the host's state untouched), for
+    counts, and where it saves a run: a program whose generated text is
+    unchanged need not run again. The landing text carries the time of one iteration
     on the GPU beside the hand-written Python on the same data, and the time
     of a first call (generate, trace, compile, first execution).
 
@@ -500,19 +505,18 @@ landed.
   on a small CPU problem. `test/brm_svi_iteration.jl` already compares the
   Python with BRM's native step for sites, Newton trials, buckets, field
   scores and sweep rows.
-- Generated JAX against the hand-written module: equal bits, or the
-  difference explained. An accumulation at repeated indices is the expected
-  case, because the order of a device scatter is not specified.
+- Generated JAX against the hand-written module: agreement within a stated
+  tolerance that rounding explains, 2e-11 in `test/brm_svi_iteration.jl`.
+  An accumulation at repeated indices is the expected source of a
+  difference, because the order of a device scatter is not specified.
 - Across targets (the reference interpreter, native Julia, JAX) the
-  comparison is to rounding, 2e-11 in `test/brm_svi_iteration.jl`. Equal
-  bits are asked only between two programs on one target. BRM holds its 99
-  SVI and Vecchia kernel equations equal in the same way: natively, as a
-  kernel graph and in JAX to 1e-12 (BRM `test/nlme_svi_device_kernels.jl`
-  lines 341–371).
+  comparison is to the same tolerance. BRM holds its 99 SVI and Vecchia
+  kernel equations equal in the same way: natively, as a kernel graph and
+  in JAX to 1e-12 (BRM `test/nlme_svi_device_kernels.jl` lines 341–371).
 - The hand-written Python of the piece is deleted in the same commit.
 - `test/brm_svi_iteration.jl` needs no GPU. With CPU JAX its 3,428 checks
   take about 23 minutes of one CPU. With `RKM_SVI_STATE_BITS` naming a file
-  it appends one digest per result (803 lines); the file written on the
-  tree before a piece is the reference for the tree after it. A piece that
-  changes no arithmetic leaves every line equal.
+  it appends one digest per result (803 lines). The file is a record: it
+  can show that a piece changed no arithmetic, where every line stays
+  equal. No check reads it, and equal lines are no condition.
 - One throughput measurement on one GPU.
