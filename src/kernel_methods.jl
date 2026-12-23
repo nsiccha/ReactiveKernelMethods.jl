@@ -91,8 +91,9 @@ mutable struct _BuildFacts
     depth::Int                       # the branches and loops of the run that are open
     rebound::Set{Symbol}             # the quantities of names that held `nothing` and then took a value
     renamed::Any                     # a quantity => the one that stands for it after copies were merged
+    assigned::Set{Symbol}            # the names that the texts of the method's states assign (`_kernel_is_function`)
 end
-_BuildFacts() = _BuildFacts(_BuildFrame(), Dict{Any,Symbol}(), Any[], Any[], 0, Set{Symbol}(), identity)
+_BuildFacts() = _BuildFacts(_BuildFrame(), Dict{Any,Symbol}(), Any[], Any[], 0, Set{Symbol}(), identity, Set{Symbol}())
 
 # The arguments are a dictionary, since each call and each lifted operand adds
 # names: a `NamedTuple` of them would be a new type, and new code, every time.
@@ -458,6 +459,8 @@ function _kernel_bodies(ctx, @nospecialize(states::Tuple), @nospecialize(entries
     for i in 1:nfields(states)
         spec = getfield(states, i)
         spec isa _KernelState || continue
+        # A name that a state's text assigns is a value in each of its calls, in whatever order they are built.
+        union!(ctx.build.assigned, _julia_names(spec.fields))
         added = getfield(spec, :methods)
         overlap = intersect(_julia_names(fieldnames(typeof(members))), _julia_names(fieldnames(typeof(added))))
         isempty(overlap) || throw(ArgumentError("duplicate reactive methods $(Tuple(overlap))"))
@@ -715,6 +718,26 @@ function _kernel_has_binding(s,name::Symbol)
     actual isa Symbol && isdefined(s.bindings,actual)
 end
 Base.@nospecializeinfer _kernel_uses_binding(s,@nospecialize(names::Tuple)) = any(n -> _kernel_has_binding(s,n),_julia_names(names))
+
+# Whether a plain name among the arguments of a call hands the call a function
+# of `bindings`. `_kernel_has_binding` is the question for the name that a call
+# calls, which is looked up in `bindings` first. An argument is another matter:
+# a value of the method wins. The method has a value of a name where a state's
+# text assigns the name, in an equation or in any method, and where the build
+# has a quantity of the name already, as for every name given in `inputs`. So
+# `energy = energy(q, p)` calls the function, and `energy - before` after it
+# reads the value. A name that `bindings` alone knows is the function.
+# `slot` is the name as the scope resolves it (`_kernel_ref`).
+_kernel_is_function(s,slot::Symbol) = isdefined(s.bindings,slot) && !_declared(s.source,slot) &&
+    slot ∉ s.source.build.assigned
+function _kernel_gives_function(s,name::Symbol)
+    actual = _kernel_ref(s,name)
+    actual isa Symbol && _kernel_is_function(s,actual)
+end
+Base.@nospecializeinfer _kernel_given_function(s,@nospecialize(names::Tuple)) = any(n -> _kernel_gives_function(s,n),_julia_names(names))
+# The names that the calls inside an expression call, and the plain names among their arguments.
+Base.@nospecializeinfer _kernel_uses_binding(s,@nospecialize(callees::Tuple),@nospecialize(given::Tuple)) =
+    _kernel_uses_binding(s,callees) || _kernel_given_function(s,given)
 
 # The scalar layout of a supplied callable's result. Scalar type inference
 # inspects code. It never evaluates the callable, and opaque array axes still
@@ -1006,7 +1029,7 @@ function _kr_assign(lhs, rhs, env, line, caller, derived)
         lifted = _kr_temp_block(eqs,callees,lhs,result,env,line,caller,derived)
         # A call inside the expression can also be given a bound function, as in `2 * g(x, f)`.
         given = derived ? Symbol[] : Symbol[a for (_,call) in eqs for a in call.args[2:end] if a isa Symbol]
-        test = _kr_call(:_kernel_uses_binding,env,QuoteNode(Tuple(unique([callees; given]))))
+        test = _kr_call(:_kernel_uses_binding,env,QuoteNode(Tuple(unique(callees))),QuoteNode(Tuple(unique(given))))
         :($test ? $lifted : $fallback)
     end
     unsupported = Symbol[]
@@ -1051,7 +1074,8 @@ end
 # record, read by field (`r = f(x)` and `r.a`), by name (`(; a, b) = f(x)`) or
 # by position (`a, b = f(x)`). Each argument can be a path, a slice or an
 # expression. An argument that is the plain name of a function of `bindings`
-# gives the kernel that function.
+# gives the kernel that function, unless the method has a value of that name
+# (`_kernel_is_function`).
 
 # The kernel of the module that `f` names in an update. A value of the method
 # with that name is no kernel.
@@ -1063,11 +1087,12 @@ end
 
 # Whether the build makes the call of `f` in an update itself, and does not
 # leave it to the equation that the statement would otherwise be: `f` is given
-# in `bindings`, or one of the plain names `given` among its arguments is, or
-# `f` is a kernel of the module with several results. A kernel of the module
-# with one result and no function among its arguments stays the equation it was.
+# in `bindings`, or one of the plain names `given` among its arguments hands it
+# a function of `bindings` (`_kernel_is_function`), or `f` is a kernel of the
+# module with several results. A kernel of the module with one result and no
+# function among its arguments stays the equation it was.
 Base.@nospecializeinfer function _kernel_calls_named(s, caller::Module, f::Symbol, @nospecialize(given::Tuple))
-    (_kernel_has_binding(s,f) || _kernel_uses_binding(s,given)) && return true
+    (_kernel_has_binding(s,f) || _kernel_given_function(s,given)) && return true
     spec = _kernel_of_module(s,caller,f)
     !isnothing(spec) && length(spec.want_names) > 1
 end
@@ -1079,7 +1104,7 @@ _kernel_passed_keywords(f) = throw(ArgumentError(
 Base.@nospecializeinfer function _kernel_named_call(s, home, caller::Module, @nospecialize(dest), f::Symbol,
         @nospecialize(args::Tuple), @nospecialize(target))
     operands = Any[args...]
-    passed = Bool[a isa Symbol && isdefined(s.bindings,a) for a in operands]
+    passed = Bool[a isa Symbol && _kernel_is_function(s,a) for a in operands]
     bound = _kernel_has_binding(s,f)
     bound && !any(passed) && return _kernel_bound_call(s,false,dest,f,args,target,home)
     actual = bound ? _kernel_ref(s,f)::Symbol : f
@@ -1124,7 +1149,7 @@ Base.@nospecializeinfer function _kernel_passed_call(s, home, @nospecialize(dest
     functions = Pair{Symbol,Any}[]
     for (port,a) in zip(have,operands)
         names[_field_id(spec,spec.ports[port])] = a
-        isdefined(s.bindings,a) ? push!(functions,a => getfield(s.bindings,a)) : _source_slot(ctx,a)
+        _kernel_is_function(s,a) ? push!(functions,a => getfield(s.bindings,a)) : _source_slot(ctx,a)
     end
     stem = _free_slot(ctx,Symbol("#passed",length(ctx.index)+1))
     results = Symbol[get!(names,_field_id(spec,spec.ports[w]),Symbol(stem,:_,w)) for w in want]
@@ -1193,7 +1218,7 @@ function _kr_assign_leaf(lhs,rhs,env,line,caller,derived)
         bound_here = _kr_call(:_kernel_has_binding,env,QuoteNode(f))
         given = QuoteNode(Tuple(filter(a -> a isa Symbol,args)))
         if any(a -> Meta.isexpr(a,(:parameters,:kw)),args)
-            derived || (fallback = :($(_kr_call(:_kernel_uses_binding,env,given)) ?
+            derived || (fallback = :($(_kr_call(:_kernel_given_function,env,given)) ?
                 $(_kr_call(:_kernel_passed_keywords,QuoteNode(f))) : $fallback))
             return :($bound_here ? $(_kr_call(:_kernel_no_keywords,QuoteNode(f))) : $fallback)
         end

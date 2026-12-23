@@ -516,6 +516,56 @@ end
         y = exp(x, curve)
     end
 end
+# Twice a number: the function that the cases below give in `bindings` under
+# the name of a value.
+ReactiveKernels.@kernel twice(x) = begin
+    value = 2 * x
+end
+# A value of the method that has the name of a function of `bindings`. Among
+# the arguments of a call, an operator included, the name is the value. Where
+# it is called it is the function. The cases give `bindings` the names `g`,
+# `uturn`, `double`, `rate` and `later`.
+@kernel named_as_function(a, y) = begin
+    turns(p, q) = p * q < 0
+    # The value is what an earlier statement assigned.
+    assigned!() = begin
+        g = a > 0
+        flag = g | (a > 2)
+    end
+    # The join of two subtrees, in small: the result of the tests of a turn
+    # has the name of the kernel that tests a turn by another rule.
+    join!() = begin
+        uturn = turns(a, a - 2)
+        if a > 0
+            uturn = uturn | turns(a, a - 3) | turns(a - 4, a)
+        end
+        flag = uturn
+    end
+    # The result of the function takes the function's name. The call calls
+    # the function, and the name among the arguments after it is the result.
+    called!() = begin
+        double = double(a)
+        y = double + 1
+    end
+    # `tangent` is handed the function `curve`, and the argument beside it is
+    # a value with the name of another function.
+    beside!() = begin
+        rate = a + 0.5
+        y = tangent(a, rate, curve)
+    end
+    # The name is read before the statement that assigns it: the value that an
+    # earlier call left.
+    carried!() = begin
+        flag = later | (a > 2)
+        later = a > 0
+    end
+end
+# The value is an input.
+@kernel input_named_as_function(a, g, y) = begin
+    go!() = begin
+        y = g + a
+    end
+end
 @kernel touched(x, rate, y) = begin
     t = tangent(x, rate, curve)
     r = curve(x, rate)
@@ -1438,6 +1488,13 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     columns, descended = (; X=[1.0 2.0 4.0; 4.0 5.0 5.0], w=[1.0, -1.0]), [2.5 3.5 4.5; 2.5 3.5 4.5]
     # name => (compiled transition, expected outputs, target calls)
     owned(state, update, inputs, outputs) = compile_state_transition(state, update, inputs; outputs)
+    # A builder below the compiled transition gives a source and `bindings` of its own, as the warm-up does.
+    twice = PureKernel(S.twice; have=(:x,), want=:value)
+    below(state, update, inputs, outputs; bindings=(;)) = begin
+        ctx = ReactiveKernelMethods.MethodSource(; inputs)
+        method = ReactiveKernelMethods.kernel_method(ctx, state, update; bindings)
+        ReactiveKernelMethods._sampler_transition(method, ReactiveKernelMethods.method_prototypes(ctx), keys(inputs), outputs)
+    end
     free(update, inputs, outputs; more=(;)) = compile_state_transition(S.point, update, inputs;
         bindings=(; bindings..., more...), hints, outputs)
     # What the build decides. `branches` counts the branches that are left for the run.
@@ -1694,6 +1751,20 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         # `bindings` is read before the module: half the tangent, 0.875 exp(0.75)
         "function_bound_before_module" => (compile_state_transition(S.traced, :passed_on!, (; x=0.5, rate=1.5, y=0.0);
             bindings=(; curve, tangent=S.half_tangent), outputs=(:y,)), (0.875 * exp(0.75),), 0),
+        # A value of the method with the name of a function of `bindings` is the value among the arguments of
+        # a call: the method is the same with the function given and without it.
+        "function_name_of_a_value" => (compile_state_transition(S.named_as_function, :assigned!, (; a=1.0, y=0.0);
+            bindings=(; g=twice), outputs=(:flag,)), (true,), 0),
+        "function_name_of_a_value_not_given" => (owned(S.named_as_function, :assigned!, (; a=1.0, y=0.0), (:flag,)), (true,), 0),
+        # at 3 the first two tests are false and the third is true
+        "function_name_of_a_value_in_join" => (compile_state_transition(S.named_as_function, :join!, (; a=3.0, y=0.0);
+            bindings=(; uturn=twice), outputs=(:flag,)), (true,), 0),
+        # the tangent at x = 0.5 with the rate 1, read at 1: (1 + (1 - x)) exp(x) = 1.5 exp(0.5)
+        "function_beside_value_of_that_name" => (compile_state_transition(S.named_as_function, :beside!, (; a=0.5, y=0.0);
+            bindings=(; curve, rate=twice), outputs=(:y,)), (1.5 * exp(0.5),), 0),
+        # A compiled transition refuses an input that is also given in `bindings`. A builder's own source takes it.
+        "function_name_of_an_input" => (below(S.input_named_as_function, :go!, (; a=1.0, g=2.0, y=0.0), (:y,);
+            bindings=(; g=twice)), (3.0,), 0),
         "kernel_results_by_field" => (owned(S.recorded, :by_field!, recorded, (:y,)), (4 * exp(0.75),), 0),
         "kernel_results_by_name" => (owned(S.recorded, :by_name!, recorded, (:y,)), (4 * exp(0.75),), 0),
         "kernel_results_by_position" => (owned(S.recorded, :by_position!, recorded, (:y,)), (4 * exp(0.75),), 0),
@@ -1803,6 +1874,17 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     # A function can be given to a kernel, and to nothing else.
     @test_throws r"exp is given a function of `bindings`, which a kernel defined with `@kernel` can take" compile_state_transition(
         S.given_to_julia, :go!, (; x=0.5, y=0.0); bindings=(; curve), outputs=(:y,))
+    # The result of a function takes the function's name. The call calls the function, and the name among the
+    # arguments of the call after it is the result: twice 1, and 1 more.
+    @testset "a value with the name of the function that made it" begin
+        s = compile_state_transition(S.named_as_function, :called!, (; a=1.0, y=0.0); bindings=(; double=twice), outputs=(:y,))
+        @test only(values(run!(s))) == 3.0
+        @test only(values(transition!(prepare_julia(s)))) == 3.0
+    end
+    # A name that the state's text assigns is the value also where it is read before the statement that
+    # assigns it, and the build has no quantity of that name yet: the equation is built, as in 0.1.93.
+    @test ReactiveKernelMethods.kernel_method(ReactiveKernelMethods.MethodSource(; inputs=(; a=1.0, y=0.0), hints=(; later=false)),
+        S.named_as_function, :carried!; bindings=(; later=twice)) isa ReactiveKernelMethods.MethodSpec
     # `break` would leave every range in Julia, so it stays refused there, with the form to write.
     @test_throws r"`break` or `return` in a loop over several ranges; write the loops one inside the other" macroexpand(S,
         :(@kernel nest(a, n) = begin

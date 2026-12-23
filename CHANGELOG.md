@@ -66,6 +66,11 @@ over a generator".
     translation or captured source yet"). The form of such a method on the
     route to one kernel, the form's interpreter and the kernel itself are
     built and give the expected value.
+  - A value of the method that has the name of a function of `bindings` is
+    the value among the arguments of a call, as it was in 0.1.93: a name that
+    the text of the state assigns, and a name given in `inputs`. So `energy =
+    energy(q, p)` calls the function, and `energy - before` after it reads
+    the result. A name that only `bindings` knows is the function.
 - **A kernel at every slice of an axis.** `terms = [cell(A[:, j], b) for j in
   axes(A, 2)]` runs the kernel `cell` at every slice of the last axis of `A`.
   `[t.value for t in terms]` reads one result over all slices where a cell
