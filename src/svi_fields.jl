@@ -28,8 +28,9 @@
 # kernel takes the kernels of BRM that it calls as its last arguments, and the
 # method that calls it passes the bound names:
 # `length_scale(known, floor, place, globals, field_length)`. A function is
-# fixed when the method is built and is no input of the program. A kernel that
-# is given a function takes its other arguments by name.
+# fixed when the method is built and is no input of the program. Only the
+# argument that names the function is a plain name. Any other is a path, a
+# slice or an expression, as in a call without a function.
 #
 # BRM returns several numbers as one tuple, and a tuple cannot be read by
 # name. A kernel that returns several is therefore bound with the names of
@@ -102,9 +103,8 @@ _field_factor_jacobian(field_lkj) =
     # those of the pattern's correlation in the length scales. An unsolvable
     # pattern gets variance 1 and is reported.
     pattern_conditional(; p, spatial, temporal) = begin
-        east, north = field.geometry.east[:, p], field.geometry.north[:, p]
-        lag, active = field.geometry.lag[:, p], field.geometry.active[:, p]
-        K = pattern_correlation(east, north, lag, active, spatial, temporal, sweep_correlation)
+        K = pattern_correlation(field.geometry.east[:, p], field.geometry.north[:, p], field.geometry.lag[:, p],
+            field.geometry.active[:, p], spatial, temporal, sweep_correlation)
         solution = field_system(K.value[2:end, 2:end], K.value[2:end, 1])
         solved = solution.pivot == 1 && solution.variance > 0 && isfinite(solution.variance)
         return (; weights=solution.weights, variance=solved ? solution.variance : one(solution.variance),

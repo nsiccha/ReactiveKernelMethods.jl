@@ -92,6 +92,23 @@ end
             a += i
         end
     end
+    # Over several ranges `continue` goes to the next round of the last one, as in Julia.
+    skip_in_nest!() = begin
+        for i in 1:n, j in 1:3
+            go && iseven(i + j) || continue
+            a += i * j
+        end
+    end
+    # `small &= x` is `small = small & x`, and `|=` is the same with `|`.
+    every_and_some!() = begin
+        small = true
+        large = false
+        for i in 1:n
+            small &= i < 3
+            large |= i > 3
+        end
+        a += (small ? 1.0 : 0.0) + (large ? 2.0 : 0.0)
+    end
     leave_loop!() = begin
         for i in 1:n
             a += i
@@ -337,8 +354,123 @@ end
     handed_on!() = begin
         y = doubled_tangent(x, rate, curve)
     end
+    # An argument beside the function is any expression, as in a call without one.
     unnamed_argument!() = begin
         y = tangent(x + 0.5, rate, curve)
+    end
+    # The results of a function of `bindings` by position, in the order it names them.
+    by_position!() = begin
+        value, slope = curve(x, rate)
+        y = value + 2 * slope
+    end
+    # A record of results whose call computes an argument first.
+    shifted!() = begin
+        r = curve(x + 0.5, rate)
+        y = r.value + 2 * r.slope
+    end
+    # A kernel that is given the function and has two results: a record, read
+    # by field, by name and by position.
+    passed_by_field!() = begin
+        t = tangent_at(x, rate, curve)
+        y = t.line - t.height
+    end
+    passed_by_name!() = begin
+        (; line, height) = tangent_at(x, rate, curve)
+        y = line - height
+    end
+    passed_by_position!() = begin
+        line, height = tangent_at(x, rate, curve)
+        y = line - height
+    end
+    # `ahead` is no kernel of this module. It is given in `bindings`, as `curve` is.
+    bound_and_given!() = begin
+        r = ahead(x, rate, curve)
+        y = r.value + 2 * r.slope
+    end
+end
+# A kernel that the module defines and an update calls by name is the same
+# thing as that kernel given in `bindings`: its several results are a record,
+# read by field, by name or by position. `pair` returns the value and then the
+# slope, and `slope_first` the slope and then the value.
+ReactiveKernels.@kernel pair(x, rate) = begin
+    value = exp(rate * x)
+    slope = rate * value
+    return value, slope
+end
+ReactiveKernels.@kernel slope_first(x, rate) = begin
+    value = exp(rate * x)
+    slope = rate * value
+    return slope, value
+end
+# The tangent of a curve the kernel is given, with the height where it touches.
+ReactiveKernels.@kernel tangent_at(x, rate, curve) = begin
+    r = curve(x, rate)
+    height = r.value
+    line = height + r.slope * (1 - x)
+    return line, height
+end
+# Half the tangent. Given in `bindings` as `tangent`, it is found before the module's.
+ReactiveKernels.@kernel half_tangent(x, rate, curve) = begin
+    r = curve(x, rate)
+    line = (r.value + r.slope * (1 - x)) / 2
+end
+@kernel recorded(x, rate, y, at, rates) = begin
+    by_field!() = begin
+        r = pair(x, rate)
+        y = r.value + 2 * r.slope
+    end
+    by_name!() = begin
+        (; value, slope) = pair(x, rate)
+        y = value + 2 * slope
+    end
+    by_position!() = begin
+        value, slope = pair(x, rate)
+        y = value + 2 * slope
+    end
+    # By position the order is the kernel's, and by name it does not matter.
+    returned_by_position!() = begin
+        slope, value = slope_first(x, rate)
+        y = value + 2 * slope
+    end
+    returned_by_name!() = begin
+        (; value, slope) = slope_first(x, rate)
+        y = value + 2 * slope
+    end
+    # An argument is an expression, a path of an input record or a slice.
+    expression!() = begin
+        r = pair(x + 0.5, rate)
+        y = r.value + 2 * r.slope
+    end
+    path!() = begin
+        r = pair(at.x, at.rate)
+        y = r.value + 2 * r.slope
+    end
+    slice!() = begin
+        r = pair(x, rates[2])
+        y = r.value + 2 * r.slope
+    end
+    # The record takes the results of a second call.
+    twice!() = begin
+        r = pair(x, rate)
+        y = r.value
+        r = pair(x + 0.5, rate)
+        y += r.value
+    end
+end
+# `init` is Julia's keyword of a sum over a generator: what an empty range
+# gives, and the value the terms are added to.
+@kernel summed(total, A, v) = begin
+    weigh!() = begin
+        total = sum(v[k] * k for k in eachindex(v); init=0.5)
+    end
+    # Over two ranges, with a zero of the terms' type.
+    weigh_columns!() = begin
+        total = sum(A[a, k] * v[k] for a in axes(A, 1), k in eachindex(v); init=zero(eltype(v)))
+    end
+end
+@kernel given_to_julia(x, y) = begin
+    go!() = begin
+        y = exp(x, curve)
     end
 end
 @kernel touched(x, rate, y) = begin
@@ -818,6 +950,7 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     binned = (; total=zeros(2, 3), bin=[2, 1, 2, 2, 3, 2], value=[1e16 3.0 1.0 -1e16 5.0 1.0; 1.0 5.0 -1e16 1.0 3.0 1e16])
     curve = PureKernel(S.exponential; have=(:x, :rate), want=(; value=:value, slope=:slope))
     traced(update; state=S.traced) = compile_state_transition(state, update, (; x=0.5, rate=1.5, y=0.0); bindings=(; curve), outputs=(:y,))
+    recorded = (; x=0.5, rate=1.5, y=0.0, at=(; x=1.0, rate=0.5), rates=[1.0, 1.5])
     xs = [0.5, -1.25, 2.0, 0.125, 3.0, -0.75, 1.5, 0.25]
     bank = (; a=0.75, x=xs, v=q, depth=3, heights=4)
     draws = (; position=[1.0 10.0; 2.0 20.0; 3.0 30.0], weight=[1.0, 2.0, 3.0])
@@ -848,6 +981,13 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         "break_between_at_once" => (owned(S.flow, :stop_between!, (; flow..., a=4.0), (:a,)), (5.0,), 0),
         "continue_and_break" => (owned(S.flow, :skip_and_stop!, (; flow..., n=9), (:a,)), (6.0,), 0),
         "continue" => (owned(S.flow, :skip!, (; flow..., n=5), (:a,)), (6.0,), 0),
+        # (1, 1), (1, 3) and (2, 2) are added: 1 + 3 + 4. Skipping the rest of round i would leave 1.
+        "continue_in_nest" => (owned(S.flow, :skip_in_nest!, (; flow..., n=2), (:a,)), (8.0,), 0),
+        "continue_in_nest_always" => (owned(S.flow, :skip_in_nest!, (; flow..., go=false, n=2), (:a,)), (0.0,), 0),
+        # every i below 3 and none above 3; then neither; then not every and some
+        "and_or_update" => (owned(S.flow, :every_and_some!, (; flow..., n=2), (:a,)), (1.0,), 0),
+        "and_or_update_neither" => (owned(S.flow, :every_and_some!, (; flow..., n=3), (:a,)), (0.0,), 0),
+        "and_or_update_some" => (owned(S.flow, :every_and_some!, (; flow..., n=5), (:a,)), (2.0,), 0),
         "return_in_loop" => (owned(S.flow, :leave_loop!, flow, (:a,)), (6.0,), 0),
         "return_after_loop" => (owned(S.flow, :leave_loop!, (; flow..., n=2), (:a,)), (-3.0,), 0),
         "range_from_two" => (owned(S.flow, :tail!, (; flow..., n=4), (:a,)), (9.0,), 0),
@@ -920,6 +1060,35 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         # twice the tangent: 2 (1 + rate (1 - x)) exp(rate x) = 3.5 exp(0.75)
         "function_handed_on" => (traced(:handed_on!), (3.5 * exp(0.75),), 0),
         "function_handed_on_in_equation" => (traced(:from_kernel!; state=S.handed_on), (3.5 * exp(0.75),), 0),
+        # the tangent at x + 0.5 = 1, where it is read: exp(1.5)
+        "function_expression_argument" => (traced(:unnamed_argument!), (exp(1.5),), 0),
+        "results_by_position" => (traced(:by_position!), (4 * exp(0.75),), 0),
+        # at x + 0.5 = 1: (1 + 2 rate) exp(rate) = 4 exp(1.5)
+        "results_expression_argument" => (traced(:shifted!), (4 * exp(1.5),), 0),
+        # line - height = slope (1 - x) = 0.75 exp(0.75)
+        "function_results_by_field" => (traced(:passed_by_field!), (0.75 * exp(0.75),), 0),
+        "function_results_by_name" => (traced(:passed_by_name!), (0.75 * exp(0.75),), 0),
+        "function_results_by_position" => (traced(:passed_by_position!), (0.75 * exp(0.75),), 0),
+        # `bindings` is read before the module: half the tangent, 0.875 exp(0.75)
+        "function_bound_before_module" => (compile_state_transition(S.traced, :passed_on!, (; x=0.5, rate=1.5, y=0.0);
+            bindings=(; curve, tangent=S.half_tangent), outputs=(:y,)), (0.875 * exp(0.75),), 0),
+        "kernel_results_by_field" => (owned(S.recorded, :by_field!, recorded, (:y,)), (4 * exp(0.75),), 0),
+        "kernel_results_by_name" => (owned(S.recorded, :by_name!, recorded, (:y,)), (4 * exp(0.75),), 0),
+        "kernel_results_by_position" => (owned(S.recorded, :by_position!, recorded, (:y,)), (4 * exp(0.75),), 0),
+        "kernel_results_returned_by_position" => (owned(S.recorded, :returned_by_position!, recorded, (:y,)), (4 * exp(0.75),), 0),
+        "kernel_results_returned_by_name" => (owned(S.recorded, :returned_by_name!, recorded, (:y,)), (4 * exp(0.75),), 0),
+        "kernel_expression_argument" => (owned(S.recorded, :expression!, recorded, (:y,)), (4 * exp(1.5),), 0),
+        # at x = 1 with rate 0.5: (1 + 2 rate) exp(rate x) = 2 exp(0.5)
+        "kernel_path_argument" => (owned(S.recorded, :path!, recorded, (:y,)), (2 * exp(0.5),), 0),
+        "kernel_slice_argument" => (owned(S.recorded, :slice!, recorded, (:y,)), (4 * exp(0.75),), 0),
+        "kernel_called_twice" => (owned(S.recorded, :twice!, recorded, (:y,)), (exp(0.75) + exp(1.5),), 0),
+        # 0.5 + 1 * 1 + 2 * 2, and 0.5 alone over an empty range
+        "sum_with_init" => (owned(S.summed, :weigh!, (; total=0.0, A=X, v=[1.0, 2.0]), (:total,)), (5.5,), 0),
+        "sum_with_init_empty" => (owned(S.summed, :weigh!, (; total=1.0, A=zeros(2, 0), v=zeros(0)), (:total,)), (0.5,), 0),
+        # (1 + 3) * 1 + (2 + 4) * 2, and the zero over an empty range
+        "sum_with_init_two_ranges" => (owned(S.summed, :weigh_columns!, (; total=0.0, A=X, v=[1.0, 2.0]), (:total,)), (16.0,), 0),
+        "sum_with_init_two_ranges_empty" => (owned(S.summed, :weigh_columns!, (; total=1.0, A=zeros(2, 0), v=zeros(0)), (:total,)),
+            (0.0,), 0),
         "same_value_twice" => (owned(S.swapped, :ends!, (; a=[1.0, 2.0], b=[3.0, 4.0]), (:total,)), ([4.0, 6.0],), 0),
         "old_values" => (owned(S.dependent, :old_total!, (; a=[1.0, 2.0], c=5.0, d=[3.0, 4.0]), (:a, :c, :total)), ([6.0, 8.0], 4.0, 14.0), 0),
         "written_field" => (owned(S.dependent, :set_total!, (; a=[1.0, 2.0], c=5.0, d=[3.0, 4.0]), (:a, :total)), ([6.0, 8.0], 10.0), 0),
@@ -976,8 +1145,41 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     # One value per index: three values do not go to two entries.
     @test_throws DimensionMismatch run!(owned(S.placed, :place!, (; point=[1.0, 2.0, 3.0, 4.0], entries=[4, 2],
         values=[10.0, 20.0, 30.0], shift=[1.0, 0.5]), (:point,)))
+    # Each way to read several results, of a function of `bindings` and of a
+    # kernel of the module, with and without a function among its arguments,
+    # gives a program in which every value is there where it is read.
+    @testset "$name is a sound program" for (name, (s, _, _)) in cases
+        occursin("results_", name) || startswith(name, "kernel_") || startswith(name, "function_") || continue
+        @test check_program(s) === s
+    end
+    # A kernel given in `bindings` that takes a function of `bindings`. Its
+    # results are those of its last line, read by name from the function it is
+    # given. The kernel is built here, so a fault of its definition is this
+    # set's alone, and it runs on the interpreter and as native Julia.
+    @testset "a kernel of `bindings` is given a function of `bindings`" begin
+        ahead = ReactiveKernels.KernelSpec(:(ahead(x, rate, curve) = begin
+            (; value, slope) = curve(x + 0.5, rate)
+        end); mod=S)
+        s = compile_state_transition(S.traced, :bound_and_given!, (; x=0.5, rate=1.5, y=0.0);
+            bindings=(; curve, ahead), outputs=(:y,))
+        @test check_program(s) === s
+        @test only(values(run!(s))) ≈ 4 * exp(1.5)
+        @test only(values(transition!(prepare_julia(s)))) ≈ 4 * exp(1.5)
+    end
     @test_throws r"curve returns the record \(; value, slope\); give it a name of its own" traced(:in_expression!)
-    @test_throws r"tangent is given a function of `bindings`; give its other arguments by name" traced(:unnamed_argument!)
+    # A function can be given to a kernel, and to nothing else.
+    @test_throws r"exp is given a function of `bindings`, which a kernel defined with `@kernel` can take" compile_state_transition(
+        S.given_to_julia, :go!, (; x=0.5, y=0.0); bindings=(; curve), outputs=(:y,))
+    # `break` would leave every range in Julia, so it stays refused there, with the form to write.
+    @test_throws r"`break` or `return` in a loop over several ranges; write the loops one inside the other" macroexpand(S,
+        :(@kernel nest(a, n) = begin
+            stop!() = begin
+                for i in 1:n, j in 1:3
+                    a > 3 && break
+                    a += i * j
+                end
+            end
+        end))
     @test P.tree(xs, q).value != P.tree(reverse(xs), q).value
     @test_throws r"bank kept must hold values" compile_state_transition(S.banked_points, :keep!, (; phase..., n=2);
         bindings, hints, outputs=(:q,))

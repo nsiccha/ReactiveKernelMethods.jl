@@ -675,9 +675,12 @@ end
 function _lower_loop!(s, out, x, outer)
     head, body = x.args
     if x.head === :for && Meta.isexpr(head, :block)
-        # `for i in a, j in b` is a nest. Its `break` would leave both loops.
+        # `for i in a, j in b` is a nest. Its `continue` goes to the next round
+        # of the last range, as the `continue` of that loop does. Its `break`
+        # would leave every range.
         inner = foldr((h, b) -> Expr(:for, h, b), filter(h -> !(h isa LineNumberNode), head.args); init=body)
-        _leaves(body) && _refuse("`break`, `continue` or `return` in a loop over several ranges", "write the loops one inside the other")
+        (_breaks(body) || _returns(body)) &&
+            _refuse("`break` or `return` in a loop over several ranges", "write the loops one inside the other")
         return _lower_loop!(s, out, inner, outer)
     end
     statements = _statements(body)

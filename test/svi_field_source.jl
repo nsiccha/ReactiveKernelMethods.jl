@@ -541,6 +541,17 @@ end
 
 # ---- Piece 10: the rows, a section and the map -----------------------------------
 
+# One update that calls the derivative of `conditional_row` as `row_slope` of
+# the texts does: a function of `bindings` that is given two functions of
+# `bindings`, and then the direction as one record. The build fills the two
+# kernels in. `values` and `slope` are inputs, so their shapes are known.
+@kernel _row_tangent(correlation, factor, points, c, dK, dL, values, slope) = begin
+    along!() = begin
+        values, slope = conditional_row_tangent(correlation, factor, points, c, field_system, sweep_row,
+            (; correlation=dK, factor=dL))
+    end
+end
+
 @testset "piece 10: the conditional row and its slope, as a kernel that is given BRM's and its derivative" begin
     fx = row_fixture()
     # The kernel and its derivative take BRM's two kernels after their numbers.
@@ -561,6 +572,14 @@ end
     moved(h) = row(K.value .+ h .* dK, L .+ h .* dL).values
     @test values ≈ at.values atol=1e-14
     @test slope ≈ (moved(1e-6) - moved(-1e-6)) / 2e-6 atol=2e-8
+    # The same call as a statement of an update, on the three targets.
+    s = compiled(_row_tangent, :along!, (; correlation=K.value, factor=L, points=fx.count, c=2, dK, dL,
+        values=zero(values), slope=zero(slope)), (:values, :slope))
+    @test check_program(s) === s
+    on_targets(s, "row_tangent") do given_in_update
+        @test given_in_update.values ≈ values atol=2e-11
+        @test given_in_update.slope ≈ slope atol=2e-11
+    end
 end
 
 @testset "piece 10: the rows of a plan, $name" for (name, full, scale_only) in ROW_CASES
