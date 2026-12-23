@@ -304,8 +304,8 @@ end
     for (bucket, station, draw, cells) in zip(buckets, stations, draws, centering_plans)
         d = size(bucket.station_entries, 1)
         # The centering is built here from its plan, which is a table. A bucket
-        # without a plan calls none of its methods.
-        centering = _station_centering(cells)
+        # without a plan has none.
+        centering = isnothing(cells) ? nothing : _station_centering(cells)
         frame = isnothing(cells) ? nothing : centering_frame(centering, globals, values)
         for t in eachindex(draw.index)
             i = draw.index[t]
