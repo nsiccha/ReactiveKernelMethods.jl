@@ -337,6 +337,14 @@ end
     return eligible, steps
 end
 
+# For every chain, the median step size of its siblings among the chains that
+# are step-size references under `status` (NaN when it has none).
+@traceable function _reference_medians(summary, status)
+    references = _step_references(summary, status)
+    medians = _sibling_medians(references[2], references[1])
+    medians
+end
+
 # The completion admission of WarmupHMC 0.3.53 (`_settle_admissions!`) as one
 # pass over all chains of a fit, in WarmupHMC's order:
 #
@@ -367,9 +375,10 @@ end
 # WarmupHMC judges its chains one after the other in the order of its slots,
 # and a chain it has just left out is no sibling of the next. Many chains can
 # end in one pass here, so steps 2 and 3 each judge their chains together and
-# then again without the ones just left out, until a pass leaves nobody out:
-# at most as many passes as chains. The verdict does not depend on the order
-# of the chains. It is WarmupHMC's when its slots come in ascending order of
+# then again without the ones just left out, until a pass leaves nobody out.
+# That is one pass of a step when nobody's step size collapsed, and one more
+# for every pass that leaves a chain out. The verdict does not depend on the
+# order of the chains. It is WarmupHMC's when its slots come in ascending order of
 # the step size that is judged, the larger of the two window steps in step 2,
 # as long as no running chain's own step size lies above that
 # (`test/quorum.jl` compares). In another order WarmupHMC can keep a chain that
@@ -416,12 +425,13 @@ end
     end
     # 2. Chains whose step size collapsed while they run. A pass judges them
     # against the same medians; the next takes the medians without the chains
-    # this one left out. Each pass that changes anything leaves a chain out,
-    # so `n` passes reach the end.
+    # this one left out. A chain that was left out is judged no more, so the
+    # passes end: the last one leaves nobody out.
     if isfinite(warming_ratio)
-        for warming_pass in 1:n
-            warming_references = _step_references(summary, status)
-            warming_medians = _sibling_medians(warming_references[2], warming_references[1])
+        warming_left_out = true
+        while warming_left_out
+            warming_left_out = false
+            warming_medians = _reference_medians(summary, status)
             for i in 1:n
                 if (status[i] == 0) & (summary[i, 1] < 4)
                     reference = warming_medians[i]
@@ -429,6 +439,7 @@ end
                         if max(summary[i, 8], summary[i, 9]) < reference / warming_ratio
                             status[i] = convert(T, 4)
                             result[i, 2] = reference
+                            warming_left_out = true
                         end
                     end
                 end
@@ -444,26 +455,28 @@ end
     end
     # 3. Step sizes of the chains that wait, against the siblings still
     # eligible, in passes as in step 2. Whoever no pass left out is admitted,
-    # or waits for a sibling to compare with.
+    # or waits for a sibling to compare with. The last pass left nobody out,
+    # so its medians are those of the chains as they stand.
+    medians = zeros(T, n)
     if isfinite(ratio)
-        for waiting_pass in 1:n
-            waiting_references = _step_references(summary, status)
-            waiting_medians = _sibling_medians(waiting_references[2], waiting_references[1])
+        waiting_left_out = true
+        while waiting_left_out
+            waiting_left_out = false
+            medians = _reference_medians(summary, status)
             for i in 1:n
                 if status[i] == 1
-                    reference = waiting_medians[i]
+                    reference = medians[i]
                     if !isnan(reference)
                         if summary[i, 2] < reference / ratio
                             status[i] = convert(T, 4)
                             result[i, 2] = reference
+                            waiting_left_out = true
                         end
                     end
                 end
             end
         end
     end
-    references = _step_references(summary, status)
-    medians = _sibling_medians(references[2], references[1])
     running = 0
     for k in 1:n
         if (status[k] == 0) & (summary[k, 1] < 4)
