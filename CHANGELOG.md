@@ -9,6 +9,19 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.94
+
+- A warm-up round that joins draws to a chain's blocks allocates 592 bytes
+  where it allocated 15 kB with six draws. The update of the blocks
+  (`_stream_block_update`) is written over whole arrays, without a loop over
+  the blocks, so ReactiveKernels runs every statement on a buffer it keeps.
+  The 592 bytes are array headers that `permutedims` of a held vector makes;
+  ReactiveKernels is asked to reuse them. In JAX the update is straight-line
+  text in place of a `jax.lax.fori_loop` over the blocks with a
+  `jax.lax.cond` in its body. The blocks' numbers can differ from before in
+  their last digits (at most 4e-14 relative in double precision in this
+  package's test shapes), because a block's sums are now one matrix product.
+
 ## 0.1.93
 
 Several changes land together. Each has a section of its own below.
