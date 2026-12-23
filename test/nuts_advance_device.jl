@@ -6,8 +6,8 @@ module NUTSAdvanceDevice
 #
 # This file has not been run. `runtests.jl` does not include it yet. It needs:
 #   - ReactiveKernels 0.2.281 or later, whose device form takes a method with
-#     more than 32 inputs (the one-step NUTS had 197 when this was written) and
-#     does not load an input the method writes before reading it;
+#     more than 32 inputs (the one-step NUTS by DynamicHMC's rule takes 49: its
+#     arguments, the fields of its tree and three values more);
 #   - KernelAbstractions in the test environment, which loads ReactiveKernels'
 #     extension.
 # The last test set also needs `cut_at` and `prepare_device` of a cut method as
@@ -127,6 +127,18 @@ function launch_on_cpu_backend!(device, failures, results, inputs)
     extension.launch_kernel!(device, failures, results, inputs)
 end
 
+# ---- What a chain carries from call to call --------------------------------
+
+# The point and the fields of the tree, whose names the method's own start tree
+# gives. Every other input of a call has the prototypes' value at every call.
+# That holds for `depth` and `acceptance_rate` too, although a call returns
+# them: `nuts_advance_inputs` says to take them from the prototypes unchanged.
+moving(method, example) = (:position, :logdensity, :gradient,
+    keys(nuts_advance_state(method, example.position, example.max_depth))...)
+# `values` with the named ones replaced by those of `from`.
+replaced(values::NamedTuple, from::NamedTuple, names) =
+    merge(values, NamedTuple{names}(map(n -> from[n], names)))
+
 # ---- The same chains in compiled Julia -------------------------------------
 
 # Every chain, one leapfrog step per call, `steps` calls each, with the target
@@ -137,6 +149,7 @@ end
 function compiled_julia(rule, examples, steps)
     method = nuts_advance_method(; value_and_gradient=target(), rule)
     outputs = nuts_advance_outputs(method)
+    carried = moving(method, first(examples))
     program = resolve_method(method; valid=nuts_advance_inputs(method), outputs)
     prototypes = [nuts_advance_prototypes(method; a...) for a in examples]
     workspace = prepare_julia(program, first(prototypes); gradient=:eval)
@@ -150,17 +163,12 @@ function compiled_julia(rule, examples, steps)
             result = NamedTuple{outputs}(transition!(workspace, buffers[turn], oracle!;
                 inputs=map(n -> values[n], program.inputs)))
             push!(gave, deepcopy(result))
-            values = merge(values, result)
+            values = replaced(values, result, carried)
             result.in_transition || (values = merge(values, (; transition=values.transition + 1)))
         end
         (; called, gave)
     end
 end
-
-# A method's own example values with what a chain carries from call to call
-# taken from `values`.
-resumed(prototype::NamedTuple, values::NamedTuple, carried) =
-    merge(prototype, NamedTuple{carried}(map(n -> values[n], carried)))
 
 # A call that ends a transition at the depth limit, and one that ends it by a
 # divergence. A tree that turns at its last doubling also has `LEAVES` states,
@@ -215,12 +223,14 @@ end
             ("the target inlined", TARGET, (;)), ("the target an open call", target(), (; eval=inside)))
         method = nuts_advance_method(; value_and_gradient, rule)
         outputs = nuts_advance_outputs(method)
-        carried = (outputs..., :transition)
+        carried = moving(method, first(examples))
         program = resolve_method(method; valid=nuts_advance_inputs(method), outputs)
         prototypes = [nuts_advance_prototypes(method; a...) for a in examples]
         entry(values) = map(n -> values[n], program.inputs)
-        # This method's inputs at call `step` of chain `s` of the reference.
-        at(s, step) = entry(resumed(prototypes[s], reference[s].called[step], carried))
+        # This method's inputs at call `step` of chain `s` of the reference: its
+        # own example values, with what the chain carried and the column of its
+        # tapes taken from the reference.
+        at(s, step) = entry(replaced(prototypes[s], reference[s].called[step], (carried..., :transition)))
         blank() = map(n -> destination(first(prototypes)[n], chains), outputs)
 
         procedure = Procedures.update_in_place(resolved_procedure(program, first(prototypes)).procedure)
@@ -238,7 +248,7 @@ end
                 failures[s] == 0 || push!(failed, (step, s, failures[s]))
                 result = NamedTuple{outputs}(map(x -> part(x, s), results))
                 append!(differences, [(step, s, n) for n in differing(result, reference[s].gave[step])])
-                values[s] = merge(values[s], result)
+                values[s] = replaced(values[s], result, carried)
                 result.in_transition || (values[s] = merge(values[s], (; transition=values[s].transition + 1)))
             end
             # A chain that left the reference's path would only add noise from here on.
