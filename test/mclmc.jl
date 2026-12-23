@@ -345,6 +345,48 @@ end
     @test maximum(abs, base.scale .- 1) > 0.05
 end
 
+@testset "the third stage sets the decoherence length by the mean of the steps for one effective draw" begin
+    # The stage's positions and step sizes come from calls that end it after 0 to n steps: a call
+    # of t steps returns the position that a longer one stores in its column t, and the step size
+    # that the longer one takes its step t + 1 with. The second stage has no step, so the scale
+    # stays the call's: 1, and 1e-30 for the first coordinate, whose steps of 1e-30 leave 0.3 as
+    # it is.
+    n, still = 60, 1
+    scale = [i == still ? 1e-30 : 1.0 for i in 1:D]
+    ended(t) = kept(transition!(PREPARED_TUNING; rng=random_stream(17), position=copy(START), scale=copy(scale),
+        step_size=0.4, decoherence_length=sqrt(D), n_step_size=10, n_scale=0, n_length=t))
+    ends = [ended(t) for t in 0:n]
+    path = reduce(hcat, [e.position for e in ends])
+    positions, step_sizes = path[:, 2:end], [e.step_size for e in ends[1:n]]
+    @test all(isfinite, step_sizes) && all(>(0), step_sizes)
+    # Every step was taken (a step that is not taken leaves the position), so the time that
+    # passed is the sum of the step sizes.
+    @test all(path[2, t] != path[2, t+1] for t in 1:n)
+    elapsed = sum(step_sizes)
+    moved = [maximum(positions[i, :]) > minimum(positions[i, :]) for i in 1:D]
+    @test moved == [i != still for i in 1:D]
+    @test all(==(START[still]), positions[still, :])
+    # The package's estimator on each coordinate's positions, one chain, not split.
+    ess = [RKM.effective_sample_size(positions[i, :], 1, n) for i in 1:D]
+    @test all(isfinite, ess[moved]) && all(>(0), ess[moved])
+    steps_for_a_draw = sum(n ./ ess[moved]) / count(moved)
+    expected = 0.4 * (elapsed / n) * steps_for_a_draw
+    @test ends[end].decoherence_length ≈ expected rtol = 1e-9
+    # The coordinates' sizes are unequal, so eq. 33 of arXiv:2212.08549 as printed, with n over
+    # the mean of the sizes, gives another length, the shorter one.
+    printed = 0.4 * (elapsed / n) * n / (sum(ess[moved]) / count(moved))
+    @test expected > printed * (1 + 1e-6)
+    # The coordinate that did not move has a size all the same, the smallest there is: its
+    # sixty copies of 0.3 have a mean that rounds, and with it a variance. The method goes by
+    # the positions and leaves the coordinate out; counted, it would lengthen the result.
+    @test isfinite(ess[still])
+    @test 0.4 * (elapsed / n) * sum(n ./ ess) / D > expected * (1 + 1e-6)
+    # The mean itself, on these positions and where no coordinate moved: there it has no value,
+    # and the stage leaves the length as it is.
+    @test RKM.mean_inverse_effective_sample_size(positions, n) ≈ steps_for_a_draw / n rtol = 1e-12
+    @test isnan(RKM.mean_inverse_effective_sample_size(repeat(START, 1, n), n))
+end
+
 @testset "the lengths of the stages are values of a call" begin
     # What a caller writes as a keyword is an input of a call under the same name.
     @test issubset((:n_step_size, :n_scale, :n_length, :energy_error_target, :n_averaged, :trust), keys(TUNING.inputs))

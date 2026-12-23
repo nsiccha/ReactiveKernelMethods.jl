@@ -11,6 +11,16 @@ this file. An entry that breaks something a dependant relies on says
 
 ## 0.1.95
 
+### What changes for a text that built before
+
+- **Fixed, and a text can meet the refusal: a call or a loop among the
+  equations of a state.** Among the equations of a state nothing runs: each
+  equation gives a name its value. A call that no name takes, such as
+  `clear!(inner)`, and a `for` or `while` loop were built there and never
+  ran, up to 0.1.94, with no word from the build. Both are refused now where
+  the text is read, also inside a branch. Write the call or the loop inside
+  an update of the state.
+
 ### The random draws of the warm-ups as kernels, `warmuphmc_randomness(:stream)`, and a stream with a `Float32` position in two steps
 
 - `warmuphmc_randomness(:stream)` gives `warmuphmc_method` and
@@ -151,7 +161,10 @@ this file. An entry that breaks something a dependant relies on says
   0.1.94 counted 687 methods compiled in `reactive_nuts_method`,
   `reactive_nuts_prototypes` and `resolve_method`, of 212 functions. These
   places made 136 of them, and 82 of the 250 that the other stopping rule then
-  compiled for the same target:
+  compiled for the same target. The traced process had no NUTS workload in its
+  image, as a git checkout has none: the counts are a checkout's, not those of
+  an installed package, whose image has compiled these builders when it was
+  built (0.1.93). The places:
   - The scheduler asked each pure kernel whether an output is a literal `true`
     or `false` in a function compiled for that kernel, with a closure over its
     specification.
@@ -163,10 +176,21 @@ this file. An entry that breaks something a dependant relies on says
     of names.
   - Four walks over a record went through `any`, `foreach` or `filter` with a
     closure over the record.
-- **Its seconds are not measured yet.** A trace counts methods and has no
-  seconds for one. Of the 687 methods, 345 remain a function compiled again
-  for another type, most of them functions of Base for a tuple or a record of
-  one count of names.
+- **Its seconds are not measured yet, and they are not a session's with an
+  installed package.** A trace counts methods and has no seconds for one. What
+  the 136 methods take is taken from a first NUTS build where the image holds
+  no workload (a checkout, and so the test suite), from the build of the image
+  that holds it, and from the first build of a method a user writes, whose
+  kernels and routines no workload holds. With the workload in the image, a
+  session's first NUTS build is not expected to change:
+  `test/precompile_consumer/runtests.jl` counted, when it was written, 18
+  lines of a compile trace that name this package in a first NUTS build with
+  the workload, and 1022 with a checkout's image. Of the 687 methods, 345
+  remain a function compiled again for another type, most of them functions
+  of Base for a tuple or a record of one count of names. All but one of the
+  345 hold only types of the packages and of Base and none of the target. No
+  process with the workload in its image has been traced by this count yet,
+  so which of them that image holds is not shown.
 - **Nothing a builder returns changes.** Each place computes what it computed:
   with `getfield`, with a loop, or in a function that takes the value as
   `@nospecialize`.
@@ -189,8 +213,11 @@ this file. An entry that breaks something a dependant relies on says
     that sorts the keywords of `kernel_method`, which took the bindings by
     keyword; a `merge` that put the target among the bindings; the
     constructor of the scope a method is built in; and the constructor of
-    `Quantity`, by the entry above. The two that stay are the named tuple of
-    the caller's keywords and the method that sorts them.
+    `Quantity`, by the entry above. The two lines that stay are the named
+    tuple of the caller's keywords and the method that sorts them. The method
+    that holds the function's text, the second of the two above, has no line
+    of its own in a trace: the method that sorts calls it, and Julia compiles
+    it with that one.
   - **Its seconds are not measured yet.** Under that trace the build for a new
     target took 0.25 s, where a further build for the same target took 0.05 s
     (one build of each, beside another job on the host).
@@ -202,6 +229,49 @@ this file. An entry that breaks something a dependant relies on says
 - `test/builder_new_target.jl` holds it: after NUTS builds for two targets of
   its own, no signature Julia has made of the five builders named there
   holds a target's type.
+
+### The NUTS workload's transition takes a bound target
+
+- **The image of an installed package holds the transition that a bound
+  target runs.** `bind_julia_oracle(workspace, oracle!)` (0.1.7) gives a handle
+  of one type for every target. `transition!` handed the handle is compiled
+  once for a workspace's types, and for a new target Julia compiles only the
+  call of the target itself. The NUTS workload (0.1.93) handed its transition
+  a function of this package in the target's place, so the image held a
+  transition compiled for that function's type, which no call of a user's can
+  have. The workload now hands it the handle, under both stopping rules.
+- **To get it, bind the target:**
+  `bound = bind_julia_oracle(workspace, oracle!)`, then
+  `transition!(workspace, destinations, bound; inputs=args)`. The README's
+  first use of a workspace is now written so. `transition!` handed `oracle!`
+  itself computes the same and is compiled for each new function, as before:
+  1.12 to 1.22 s for NUTS at the candidate of 0.1.94 (one job on one CPU: the
+  first transition of the shipped NUTS example in its second pass, where the
+  target is a function Julia has not seen, in four processes).
+- **The image holds it for the workload's types:** a `Vector{Float64}`
+  position, a `Float64` control, either stopping rule, the diagonal metric and
+  the outputs `position`, `logdensity`, `gradient`, `n_states` and `diverged`.
+  A workspace of other types has its transition compiled at the first call,
+  once for every bound target.
+- **What the handle costs was measured for 0.1.7**
+  (`benchmark/precompile/heldout/README.md`, an image a downstream package had
+  trained): one call that is not inlined, about 65 ns for each gradient of an
+  8-coordinate Gaussian (2,046 against 2,363 thousand gradients a second),
+  and nothing that showed beside the host's spread for a 56-coordinate panel
+  model differentiated by Enzyme (51.2 against 49.5). The handle allocates
+  nothing: both forms allocated the same, none for the Gaussian.
+  There a first transition for a new target took 7.6 ms bound and 703 ms
+  handed the function.
+- **Its seconds with this package's own image are not measured yet.** The
+  same benchmark saw the transition compiled again where a model's packages
+  were loaded after the image had been built, so a session that loads other
+  packages can still compile it once.
+- **A prepared sampler is as it was.** `prepare_julia(sampler; oracle! = f)`
+  keeps the type of `f` in the prepared sampler's type, and its transition is
+  compiled for each new `f`.
+- `test/precompile_consumer/runtests.jl` holds it: in a fresh process with the
+  workload in the image, a first transition for a bound target compiles no
+  `transition!`, and one handed the function itself compiles one.
 
 ### L-BFGS, a finite start, Pathfinder and importance resampling as methods
 
@@ -487,7 +557,11 @@ every other method are as they were.
   step size at which the variance of a step's energy error per dimension is
   `energy_error_target`; a diagonal `scale` from the positions' moments
   weighted by the step size, with the decoherence length `sqrt(d)`; and the
-  decoherence length from the mean effective sample size of the coordinates.
+  decoherence length from the mean over the coordinates of the steps for one
+  effective draw, `n / n_eff`, so that the coordinates that are slow to forget
+  set it. That is the mean of the authors' code; eq. 33 of arXiv:2212.08549 as
+  printed has `n` over the mean of `n_eff`, which the fastest coordinate sets.
+  A coordinate that did not move in the stage is left out.
   It returns `step_size`, `decoherence_length`, `scale` (standard deviations)
   and the chain's `position` and `direction`, which are inputs of
   `mclmc_method`. The lengths of the stages are the keywords `n_step_size`,
@@ -533,7 +607,10 @@ errors; a variance bias that falls with the energy error target; the tuned
 step size's energy error variance per dimension at its target; the step size
 that one estimate of the rule proposes, at the exponent of order two and of
 order four; the step size carried into the scale's unit at the end of the
-second stage; a step that is not taken where the energy error is not finite,
+second stage; the decoherence length of the third stage as 0.4 of the distance
+of the mean of `n / n_eff`, from that stage's own positions and step sizes and
+the package's estimator, with coordinates of unequal sizes and one that does
+not move; a step that is not taken where the energy error is not finite,
 and the rule's half step size after it; a compiled step that allocates
 nothing; and the number of times a step and a tuning call a target that is a
 Julia function, with the number of places that the tuning's scheduled program
@@ -544,9 +621,10 @@ compiled Julia give equal results. With `RK_JAX_PYTHON` set, `test/mclmc.py`
 runs the two JAX modules, a chain alone and chains as lanes of one batched
 call, against compiled Julia (one Python process): the stream after a call
 must be the same and every other output agree to nine digits. The tuning's
-C++ source is compiled and run against compiled Julia to the same nine
-digits, with the helper of the package's other compiled checks; the step's
-C++ source is emitted and not compiled by itself. Both run the tuning twice:
+C++ source is compiled and run against compiled Julia, the stream the same
+and every other output within 1e-9, with the helper of the package's other
+compiled checks; the step's C++ source is emitted and not compiled by itself.
+Both run the tuning twice:
 with stages of 2, 1 and 1 steps, which holds the stream and the step size,
 and with second and third stages long enough that the scale and the
 decoherence length are estimated, which holds those two.

@@ -77,8 +77,12 @@ _precompile_destination(x) = nothing
                     workspace = prepare_julia(program, prototypes; gradient=:eval)
                     arguments = resolved_inputs(NamedTuple{inputs}(prototypes),
                         (; key=UInt64(98), position=q, logdensity=value, gradient=-q))
+                    # Through the handle of `bind_julia_oracle`, which is of one type for every
+                    # target: the transition compiled here is the one a bound target of a user's
+                    # runs. Handed `_precompile_filled!` itself, the transition would be compiled
+                    # for that function's type, which no call from outside can have.
                     transition!(workspace, map(n -> _precompile_destination(prototypes[n]), outputs),
-                        _precompile_filled!; inputs=arguments)
+                        bind_julia_oracle(workspace, _precompile_filled!); inputs=arguments)
                 end
                 for metric in (:diagonal, :dense)
                     jax_nuts_source(reactive_nuts_method(; value_and_gradient=black_box, rule=:blackjax, metric))

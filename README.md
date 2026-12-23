@@ -530,13 +530,27 @@ returns the emitted driver.
 For repeated transitions, prepare `template = NamedTuple{program.inputs}(prototypes)`
 once. `resolved_inputs(template, (; key, position, logdensity, gradient))`
 replaces those four fields and borrows the other values in signature order.
-Pass the result as `transition!(workspace, destinations, oracle!; inputs=args)`.
+Bind the target with `bound = bind_julia_oracle(workspace, oracle!)` and pass
+the result as `transition!(workspace, destinations, bound; inputs=args)`.
 
-From 0.1.7, a downstream package can train this Julia sampler once and use it
-with new callable types. Bind each model with
-`bound = bind_julia_oracle(workspace, oracle!)` and pass `bound` to
-`transition!`. Keep the model out of the control and workspace types. Supply
-fresh or recomputed density and gradient inputs when changing the target.
+`bound` is of one type for every target, so Julia compiles the transition once
+for a workspace's types, and for a new `oracle!` only the call of `oracle!`
+itself. `transition!` takes `oracle!` in the handle's place too and computes
+the same, compiled again for every new function. The handle costs one call
+that is not inlined: about 65 ns for each gradient of an 8-coordinate
+Gaussian, and nothing that showed beside the host's spread for a 56-coordinate
+panel model differentiated by Enzyme; it allocates nothing
+([measured](benchmark/precompile/heldout/README.md)). From 0.1.95 the NUTS
+workload in the image of an installed package runs its transition through
+such a handle, so the image holds the transition of a bound target for the
+workload's types: a `Vector{Float64}` position, a `Float64` control, either
+stopping rule and the outputs `position`, `logdensity`, `gradient`, `n_states`
+and `diverged`.
+
+From 0.1.7, a downstream package can train this Julia sampler once in the same
+way and use it with new callable types. Keep the model out of the control and
+workspace types. Supply fresh or recomputed density and gradient inputs when
+changing the target.
 The [downstream package fixture](test/precompile_consumer/RKMSamplerConsumer/src/RKMSamplerConsumer.jl)
 shows the two top-level precompile workloads. The first prepares the kernel
 methods. The second prepares a workspace and runs the transition with a
