@@ -71,3 +71,14 @@ include(joinpath(@__DIR__, "..", "examples", "emit_samplers.jl"))
         end
     end
 end
+
+# `generated/centering_kernels.py` is what `examples/emit.jl` writes. Nothing
+# but `test/jax_parity.py` loads it, and that is run by hand, so this is the
+# check that the stored file follows the centring kernels and the text
+# ReactiveKernels emits for them.
+@testset "the stored centring module matches the compiler" begin
+    stored = read(joinpath(@__DIR__, "..", "generated", "centering_kernels.py"), String)
+    fresh = jax_kernels(centering_primitives())
+    fresh == stored || @info "Refresh with `julia --project examples/emit.jl`"
+    @test fresh == stored
+end

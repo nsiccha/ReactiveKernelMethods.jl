@@ -107,14 +107,17 @@ end
     end
     # Take `x` in where `adds` holds, and `old` out where `drops` holds.
     replace!(x, adds, old, drops) = begin
-        above = above .+ ifelse.(adds, ifelse.(x .> 0, 1, 0), zero(above)) .-
-            ifelse.(drops, ifelse.(old .> 0, 1, 0), zero(above))
-        below = below .+ ifelse.(adds, ifelse.(x .< 0, 1, 0), zero(below)) .-
-            ifelse.(drops, ifelse.(old .< 0, 1, 0), zero(below))
+        above = above .+ ifelse.(adds, ifelse.(x .> 0, 1, 0), 0) .-
+            ifelse.(drops, ifelse.(old .> 0, 1, 0), 0)
+        below = below .+ ifelse.(adds, ifelse.(x .< 0, 1, 0), 0) .-
+            ifelse.(drops, ifelse.(old .< 0, 1, 0), 0)
     end
+    # A count less itself is zero in every cell, and the prepared Julia form
+    # writes it into the array it holds. `zero(above)` is a new array there
+    # at every window, and so is a `zero(above)` among a broadcast's operands.
     empty!() = begin
-        above = zero(above)
-        below = zero(below)
+        above = above .- above
+        below = below .- below
     end
 end
 

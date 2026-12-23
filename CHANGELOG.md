@@ -449,6 +449,32 @@ cell on its floor, and in every fit the set of chains that is kept.
   - A summary row has nine columns: after the six it had, the ceiling of the
     log mass and the step sizes at the chain's last two window ends. The
     threshold vector has six entries, in `CHAIN_VERDICT_DEFAULTS`' order.
+- A warm-up carries 145 quantities from round to round, and 164 where it
+  adapts its centring; in 0.1.92 it carried 130 and 142. Twenty are new: the
+  six blocks of a chain's draws and the three constants of its score, the
+  seven of the rising gate, the two counts of the recorded gradients above and
+  below zero, and the step sizes at the last two window ends. Five are gone:
+  `sample_moments`, `density_sum`, `mass_prefix`, `mass_prefix_count` and
+  `trace_prefix`. A warm-up that adapts its centring has seven more new ones:
+  the same two counts for the halo it moves into a new frame, the round trip's
+  tolerance, the threshold and the tolerance of its restart test, the gap that
+  test reads and its count of restarts. The dense method carries 97 where it
+  carried 102: the same five are gone.
+- The prepared Julia form of a warm-up window (`prepare_julia`) allocates what
+  it did in 0.1.92 where the centring is fixed: 320 bytes in 2 dimensions and
+  384 in 5, in a window of 7 rounds on Julia 1.10.12. These are four arrays of
+  the dimension's size, made where the window's running sums are emptied. With
+  adaptive centring the window allocates 296,704 and 332,336 bytes, where the
+  table of 0.1.92 held 296,864 and 332,640. The counts of the gradients above
+  and below zero are emptied and replaced without a new array. The Julia
+  driver passes three more of a warm-up's quantities on whole, and four where
+  the centring adapts: `block_means` (its kernel has six results), `stopped`
+  (it reads one entry of the verdict), `log_density_rise` (it reads the length
+  of the position) and `centering_gap` (it loops over the candidates). The JAX
+  emitter passes on the same ones, and `row_returns` where the centring
+  adapts. `test/claims_samplers.jl` records them with the reason for each. Its
+  six rows of Riemannian HMC are lowered to what is measured, 448 to 17,824
+  bytes where they held 624 to 28,736; 0.1.92 measures the same six numbers.
   - A chain's `mass` has three entries, the score, its error and its ceiling,
     where it had the first two.
   - A stored trace block has no `prefix` field. `rkm_trace.PrefixIndex` is
