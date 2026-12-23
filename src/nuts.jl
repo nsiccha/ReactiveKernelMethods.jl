@@ -253,14 +253,15 @@ end
         if !diverged & !turning
             accept_half!()
             num_joined += 1
-            half = pending[num_doublings + 1]
+            # The last state of a half completes every subtree that waits, so
+            # `tree` is the whole half, with the velocities at its ends.
             if forward
-                joined, turning = join(moving(path), moving(half), num_doublings)
+                joined, turning = join(moving(path), tree, num_doublings)
                 path = kept(joined)
                 copy!(right, z)
             else
                 # Seen from its left end, the trajectory runs the other way.
-                joined, turning = join(moving(reversed(path)), moving(half), num_doublings)
+                joined, turning = join(moving(reversed(path)), tree, num_doublings)
                 path = reversed(joined)
                 copy!(left, z)
             end

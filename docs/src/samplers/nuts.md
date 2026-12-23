@@ -19,7 +19,7 @@ code("src/nuts.jl"; from=r"^\s*step!\(\) = begin", to=r"^    end$", limit=11)
 
 ## Join the subtrees a state completes
 
-The new half is a binary tree over its states in the order of integration. A subtree of `2^j` states is two neighbouring subtrees of `2^(j-1)` states, joined. One subtree waits at each height: `pending[j + 1]` is the one of `2^j` states. State number `leaf` of the half completes one subtree for each trailing one bit of `leaf`. `join_pending!` makes those joins and leaves the result to wait at the next height.
+The new half is a binary tree over its states in the order of integration. A subtree of `2^j` states is two neighbouring subtrees of `2^(j-1)` states, joined. One subtree waits at each height: `pending[j + 1]` is the one of `2^j` states. State number `leaf` of the half completes one subtree for each trailing one bit of `leaf`. `join_pending!` makes those joins and leaves the result to wait at the next height. The last state of a half completes every subtree that waits, so the run it leaves is the whole half, and `finish_doubling!` joins that run to the trajectory.
 
 ```@eval kernels
 code("src/nuts.jl"; from=r"^\s*join_pending!\(leaf\) = begin", to=r"^    end$")
