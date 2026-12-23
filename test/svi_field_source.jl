@@ -21,8 +21,8 @@
 # that build a method and run it on a target are in the section "What is
 # generated", and they follow documentation and test/update_syntax.jl, not a
 # run: expect to change them first. The build of the terms of a station is not
-# written at all, because where the texts of the two lanes meet is not settled
-# (the last section says what is open).
+# written at all, because the terms lane's station term, which it calls, is
+# being rewritten (the section of that testset says what is open).
 #
 # For each piece: what is generated, what it is compared with, and on which
 # fixture. "Three targets" are the reference interpreter, native Julia and
@@ -37,7 +37,7 @@
 # | 10, rows | `solved_rows` of `_field_sweep`, on three targets | the same; a row that shares another's is equal to it; a row that pads is 0 | the same, as a plan of three rows |
 # | 10, a section | `prepare!`, read back | the rows above, BRM's `_svi_centering_control`, `_svi_sweep_map` and `_svi_carried_shift` | the same field with a controlled and a retained coordinate |
 # | 10, the map | `field_values`, `prior`, `log_jacobian` and `pull_back!` in the order a term calls them, and `shared_sweep_term!`, on three targets | BRM's native `_brm_svi_sweep_value`, `_brm_svi_sweep_prior!` and `_brm_svi_sweep_reverse!`, to 1e-12 | a hand-set section: two stations, a shared and a retained coordinate, a padding row |
-# | 10, the terms of a station | `prepare_field_sweeps!` and `station_sweep_term!`: NOT WRITTEN | the reference is written: the model's density at the mapped values, BRM's native prior, map and pullback, and each visit's part | the hand-set section and a quadratic model |
+# | 10, the terms of a station | `prepare_field_sweeps!` and `station_sweep_term!`: NOT WRITTEN | the reference is written: the model's density and its own slope at the mapped values, BRM's native prior, map and pullback, and each visit's part | the hand-set section and a quadratic model that supplies its slope |
 # | 9 and 10 | the generated JAX of the rows above | python/rkm_svi_fields.py (`_readers`, `_law`, `contribution`) and python/rkm_svi_sweep.py (`_rows`, `_map`, `_prior`, `_reverse`), bit for bit | the same fixtures in the Python's layout |
 #
 # The comparison with the hand-written Python reads the two files in the
@@ -570,8 +570,11 @@ const TERM_WEIGHT = [e in (10, 11) && o == 1 || e == 11 ? 0.0 : abs(sin(e + 2o))
 const TERM_CENTER = [cos(e * o) / 2 for e in 1:11, o in 1:2]
 toy(joint, owner) = -sum(TERM_WEIGHT[:, owner] .* abs2.(joint .- TERM_CENTER[:, owner])) / 2
 toy_slope(joint, owner) = -TERM_WEIGHT[:, owner] .* (joint .- TERM_CENTER[:, owner])
-ReactiveKernels.@kernel toy_station(joint, owner) = begin
+# The model supplies a station's density with its slope in the joint point
+# (design/svi-source.md, design point 3). Bound as `station_logdensity_slope`.
+ReactiveKernels.@kernel toy_station_slope(joint, owner) = begin
     density = -sum(TERM_WEIGHT[:, owner] .* abs2.(joint .- TERM_CENTER[:, owner])) / 2
+    slope = -TERM_WEIGHT[:, owner] .* (joint .- TERM_CENTER[:, owner])
 end
 # The joint point of the step: the global draw, and the draws of both stations.
 const TERM_JOINT = [MAP_GLOBALS; SECTION.raw[1:2]; SECTION.raw[3]; 0.15; -0.9]
@@ -628,14 +631,14 @@ end
     # NOT WRITTEN: the build of `prepare_field_sweeps!` and of
     # `station_sweep_term!` with `bucket=TERM_MODEL`, `joint=TERM_JOINT`,
     # `visits=VISITS`, `globals=MAP_GLOBALS`, `station=1`, the section above
-    # and `toy_station` as the model's density. Two things are open. The text
-    # calls `station_density_slope(globals, point, station, logits, sections,
-    # mapped)` by name, and a derivative of the station density takes the
-    # tables of `_stations` first, so the term has to call a method of
-    # `_stations` that also gives the slope in the mapped values, which the
-    # terms lane's text does not have yet. And `mapped_density_slope` is built
-    # from `_mapped_density` with `toy_station` filled in, for which the front
-    # end has no place yet in a kernel that is made when the file is read.
+    # and `toy_station_slope` bound as `station_logdensity_slope`. One thing
+    # is open. The text calls the terms lane's station term as
+    # `station_density_slope(globals, point, station, logits, sections,
+    # mapped)` and reads `value` and `slope` with `point`, `globals`, `logits`
+    # and `mapped` of it. That term is being rewritten around the model's own
+    # slope (the terms lane's todo 2026-12-23T03-12-34-651-01lu1j8): its
+    # name, and whether it is a method of `_stations` that takes the state
+    # first, are settled there.
     #
     # When it is built: the outputs `value`, `gradient.globals`,
     # `gradient.point`, `gradient.logits` and `neighbour` at each of these
