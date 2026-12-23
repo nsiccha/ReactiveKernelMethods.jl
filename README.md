@@ -16,7 +16,7 @@ Pkg.activate(".local-env")
 Pkg.add([
     PackageSpec(url="https://github.com/nsiccha/LogExpFunctions.jl.git", rev="e6105c2f6238776e6e78883deea2820479eb267b"),
     PackageSpec(url="https://github.com/nsiccha/MutatingFunctions.jl.git", rev="79aec33abe42ad51ec462378f7598715543100e5"),
-    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="540f2f5480588f2c5fc93d566059f3c89d2d6291"),
+    PackageSpec(url="https://github.com/nsiccha/ReactiveKernels.jl.git", rev="0a1006016f2abb69f414a25516843863b4431fcc"),
     PackageSpec(url="https://github.com/nsiccha/SpecialFunctions.jl.git", rev="dogfood"),
     PackageSpec(url="https://github.com/nsiccha/Treebars.jl.git", rev="36a242687ea8c7634c3d89431e7c5b2aba017191"),
     PackageSpec(url="https://github.com/nsiccha/OutputSignatures.jl.git", rev="3c8788e3aaed0a7b2ad2c73181e5af6bbb4e0b3b"),
