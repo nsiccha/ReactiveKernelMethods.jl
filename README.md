@@ -523,7 +523,7 @@ effective = kish_effective_size(log_weights, n)
   ```
 
 - Their parts are documented and not exported; reach them as
-  `ReactiveKernelMethods.<name>`: `heap_sortperm`, `average_ranks`,
+  `ReactiveKernelMethods.<name>`: `prefix_sortperm`, `average_ranks`,
   `rank_normal_scores`, `normal_quantile` (Wichura's AS 241),
   `linear_quantile`, `chain_variances`, `chain_autocovariance`,
   `chain_autocovariances`, and for PSIS `psis_tail_length`,
@@ -548,11 +548,15 @@ effective = kish_effective_size(log_weights, n)
   `compile_state_transition` of that state needs the hint
   `hints = (; look = (; got = (0.0, 0.0, 0.0, true)))`.
 
-`heap_sortperm` is a heap sort written out, with ties in no particular order,
-because traced JAX has no stable `sortperm` yet. Ranks, quantiles, ESS and
-R-hat do not depend on that order. PSIS depends on it only in which of
-several equal ratios receives which smoothed weight. The function is replaced
-when ReactiveKernels translates a stable `sortperm` to JAX.
+`prefix_sortperm(v, n)` is the stable order of the first `n` values:
+`sortperm` of a copy in which every later entry is NaN, which ReactiveKernels
+translates to JAX from 0.2.258 on. Equal values keep the order of the draws.
+Ranks, quantiles, ESS and R-hat do not depend on the order of equal values.
+PSIS does, in which of several draws with equal ratios receives which
+smoothed weight: the earlier draw receives the smaller one, and of a tie
+across the start of the tail the later draws are smoothed. arviz-stats
+leaves that to numpy's `argsort`, which is not stable; the Pareto shape and
+the weights as a set are the same either way.
 
 The functions were moved from PreWarmupHMC with their arithmetic unchanged;
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) names the projects they

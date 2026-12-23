@@ -124,8 +124,10 @@ generalized Pareto distribution fitted to their excess over the largest ratio be
 The weights are only normalized, not smoothed, when the tail has fewer than 5 draws or its values are all equal
 (`k = Inf`; arviz-stats refuses such a sample), or when the fit gives no finite shape (`k` as the fit gives it).
 
-Among draws with equal ratios, which one receives which smoothed weight follows the sort's order of ties
-([`heap_sortperm`](@ref)), which is not defined. `k` and the weights as a set do not depend on it.
+Among draws with equal ratios the earlier draw comes first ([`prefix_sortperm`](@ref)): it receives the smaller
+smoothed weight, and where a tie reaches across the start of the tail, the later draws are the ones smoothed.
+arviz-stats leaves that order to numpy's `argsort`, which is not stable; `k` and the weights as a set are the same
+either way.
 """
 @traceable function psis_log_weights(lr, n)
     N = length(lr)
@@ -140,7 +142,7 @@ Among draws with equal ratios, which one receives which smoothed weight follows 
     M = psis_tail_length(n)
     k = Inf
     if M >= 5
-        order = heap_sortperm(a, n)        # diagnostics.jl's heap sort of indices
+        order = prefix_sortperm(a, n)      # diagnostics.jl's stable order of the first n
         first_tail = n - M + 1
         cutoff = a[order[first_tail - 1]]
         max_tail = a[order[n]]

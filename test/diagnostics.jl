@@ -17,7 +17,7 @@ module DiagnosticsTests
 using Test
 using ReactiveKernelMethods
 # The parts and the kernel are not exported.
-using ReactiveKernelMethods: heap_sortperm, average_ranks, rank_normal_scores, normal_quantile, linear_quantile,
+using ReactiveKernelMethods: prefix_sortperm, average_ranks, rank_normal_scores, normal_quantile, linear_quantile,
     chain_variances, chain_autocovariance, chain_autocovariances, psis_tail_length, generalized_pareto_fit,
     normalized_log_weights, ess_rhat_point
 import ReactiveKernels
@@ -37,7 +37,7 @@ WASM_READY && include(joinpath(pkgdir(ReactiveKernelMethods), "benchmark", "c_em
 # The public names, and the parts: documented, and reached as `ReactiveKernelMethods.<name>`.
 const EXPORTED = (:effective_sample_size, :split_rhat, :coordinate_ess_rhat, :worst_ess_rhat, :psis_log_weights,
     :kish_effective_size, :ess_rhat_method)
-const PARTS = (:heap_sortperm, :average_ranks, :rank_normal_scores, :normal_quantile, :linear_quantile,
+const PARTS = (:prefix_sortperm, :average_ranks, :rank_normal_scores, :normal_quantile, :linear_quantile,
     :chain_variances, :chain_autocovariance, :chain_autocovariances, :psis_tail_length, :generalized_pareto_fit,
     :normalized_log_weights, :ess_rhat_point)
 documented(name) = haskey(Base.Docs.meta(ReactiveKernelMethods), Base.Docs.Binding(ReactiveKernelMethods, name))
@@ -66,19 +66,10 @@ psis_held(lw, k, ref; tolerance=1e-12) =
 # A JAX module emitted for `Float32` computes in single precision. Its ESS, R-hat, log weights and Pareto shape are
 # held to the `Float64` values at this distance.
 const SINGLE_TOLERANCE = 1e-3
-# For ratios with ties, what does not depend on the order of ties (`heap_sortperm` gives tied values in no particular
-# order): the shape, the weights as a set, every draw whose ratio no other draw has, and the weights of each group
-# of draws with equal ratios as a set.
+# The groups of draws with equal ratios. The case with ties is held draw by draw as the others are: the order is
+# stable, so of equal ratios the earlier draw has the smaller weight, which is what its file records.
 tie_groups(lr) = [findall(==(x), lr) for x in unique(lr) if count(==(x), lr) > 1]
-function ties_held(lw, k, ref; tolerance=1e-12)
-    n = length(ref.lr)
-    same(a, b) = maximum(abs.(a .- b)) <= tolerance
-    alone = [i for i in 1:n if count(==(ref.lr[i]), ref.lr) == 1]
-    abs(k - ref.k) <= tolerance && same(sort(lw[1:n]), sort(ref.lw)) && same(lw[alone], ref.lw[alone]) &&
-        all(same(sort(lw[g]), sort(ref.lw[g])) for g in tie_groups(ref.lr))
-end
-# The recorded cases, each with what holds it.
-const PSIS_HELD = [[(ref, psis_held) for ref in PSIS_REFERENCE]; [(PSIS_TIES_REFERENCE, ties_held)]]
+const PSIS_RECORDED = [PSIS_REFERENCE; [PSIS_TIES_REFERENCE]]
 # numpy's min (NaN if any is) and nanmax over the coordinates, as `worst_ess_rhat` reports them
 lowest(x) = any(isnan, x) ? NaN : minimum(x)
 highest(x) = all(isnan, x) ? NaN : maximum(filter(!isnan, x))
@@ -170,8 +161,9 @@ end
     for (v, c) in zip(V, coordinates)
         @test all(held.(coordinate_ess_rhat(v, m, n), (c.bulk, c.tail, c.rhat)))
         # Each part, put together as the fixture's header defines the three numbers.
-        o = heap_sortperm(v, N)
+        o = prefix_sortperm(v, N)
         @test isperm(o) && issorted(v[o])
+        @test o == sortperm(v .+ 0.0)                       # equal values in the order of the draws
         @test average_ranks(v, o, N) == tied_ranks(v)
         z = rank_normal_scores(v, o, N)
         @test held(effective_sample_size(z, m, n), c.bulk)
@@ -181,7 +173,7 @@ end
         sorted = v[o]
         middle = iseven(N) ? (sorted[N÷2] + sorted[N÷2+1]) / 2 : sorted[N÷2+1]
         folded = abs.(v .- middle)
-        zf = rank_normal_scores(folded, heap_sortperm(folded, N), N)
+        zf = rank_normal_scores(folded, prefix_sortperm(folded, N), N)
         rhats = [split_rhat(z, m, n), split_rhat(zf, m, n)]
         @test held(any(isnan, rhats) ? NaN : maximum(rhats), c.rhat)
     end
@@ -269,11 +261,28 @@ end
     @test all(issorted(ref.lw[g]) for g in groups)          # the recorded rule: the earlier draw has the smaller weight
     lr = [ref.lr; zeros(5)]
     lw, k = psis_log_weights(lr, n)
-    @test ties_held(lw, k, ref)
+    @test psis_held(lw, k, ref)
     @test all(==(-Inf), lw[n+1:end])
     @test kish_effective_size(lw, n) ≈ 1 / sum(abs2, exp.(ref.lw)) rtol = 1e-12
     point_lw, point_k = PSIS_NATIVE(lr, n)
-    @test ties_held(point_lw, point_k, ref) && all(==(-Inf), point_lw[n+1:end])
+    @test psis_held(point_lw, point_k, ref) && all(==(-Inf), point_lw[n+1:end])
+end
+
+@testset "The stable order of the first n values" begin
+    # Entries after `n` take no part, whatever they are, and their indices follow.
+    v = [3.0, 1.0, 2.0, 1.0, -Inf, NaN, 0.5]
+    @test prefix_sortperm(v, 4) == [2, 4, 3, 1, 5, 6, 7]
+    @test prefix_sortperm(v, 0) == 1:7
+    @test prefix_sortperm(v, 5)[1:5] == [5, 2, 4, 3, 1]
+    # `-0.0` and `0.0` are equal values here and keep their order; `sortperm` alone puts `-0.0` first.
+    zeros_first = [0.0, -0.0, 1.0, -0.0, -1.0]
+    @test prefix_sortperm(zeros_first, 5) == [5, 1, 2, 4, 3]
+    @test sortperm(zeros_first) == [5, 2, 4, 1, 3]
+    # The ratios with ties: the order of the draws within each group of equal ratios.
+    lr = PSIS_TIES_REFERENCE.lr
+    o = prefix_sortperm([lr; fill(-1e9, 3)], length(lr))[1:length(lr)]
+    @test issorted(lr[o]) && all(issorted(filter(in(g), o)) for g in tie_groups(lr))
+    @test Float64.(Float32.(lr)) == lr && prefix_sortperm(Float32.(lr), length(lr)) == o
 end
 
 @testset "PSIS, native: the tail's length" begin
@@ -303,8 +312,8 @@ function ess_cases(; shape...)
 end
 # `padded`: the length of `lr`, the draws included.
 psis_cases(padded=n -> n + 5) =
-    [(; inputs=(; lr=[ref.lr; zeros(padded(length(ref.lr)) - length(ref.lr))], n=length(ref.lr)), ref, held)
-     for (ref, held) in PSIS_HELD]
+    [(; inputs=(; lr=[ref.lr; zeros(padded(length(ref.lr)) - length(ref.lr))], n=length(ref.lr)), ref)
+     for ref in PSIS_RECORDED]
 
 # JAX compiles a program for each shape of its arguments, and a method is for the sizes of its examples. These are
 # the cases in the largest case's shape: more room past the draws, more chains that do not count, and the last
@@ -399,8 +408,8 @@ end
         for v in V
             w = Float64.(v)
             @test near(coordinate_ess_rhat(v, m, n), coordinate_ess_rhat(w, m, n))
-            o = heap_sortperm(w, N)
-            @test heap_sortperm(v, N) == o
+            o = prefix_sortperm(w, N)
+            @test prefix_sortperm(v, N) == o
             @test near(average_ranks(v, o, N), average_ranks(w, o, N))
             @test near(rank_normal_scores(v, o, N), rank_normal_scores(w, o, N))
             @test all(near(linear_quantile(v, o, q, N), linear_quantile(w, o, q, N)) for q in (0.05, 0.5, 0.95))
@@ -414,7 +423,7 @@ end
         draws = Float32.(saved.draws)
         @test near(worst_ess_rhat(draws, saved.counted, n), worst_ess_rhat(saved.draws, saved.counted, n))
     end
-    for (ref, _) in PSIS_HELD
+    for ref in PSIS_RECORDED
         n = length(ref.lr)
         lr = Float32.([ref.lr; zeros(5)])
         want_lw, want_k = psis_log_weights(Float64.(lr), n)
@@ -437,7 +446,7 @@ end
     @test all(held.(got[1:3], c.want[1:3])) && got[4] == c.want[4]
     for p in float32_psis.(psis_cases())
         lw, k = PSIS_NATIVE(p.inputs.lr, p.inputs.n)
-        @test p.held(lw, k, p.ref)
+        @test psis_held(lw, k, p.ref)
     end
 end
 
@@ -455,7 +464,8 @@ end
 
 # A target that does not translate a kernel today refuses it when its source is asked for, with ReactiveKernels'
 # emission error. Such a pair of kernel and target is listed here, with the row that tracks it, and the values are
-# then not held; any other refusal fails. None is known for ReactiveKernels 0.2.242.
+# then not held; any other refusal fails. None is known for ReactiveKernels 0.2.258, the first that translates the
+# `sortperm` of `prefix_sortperm` to JAX.
 const NOT_TRANSLATED = Set{Tuple{Symbol,Symbol}}()
 const REFUSED = Dict{Tuple{Symbol,Symbol},String}()
 function emitted(emit, kernel, target)
@@ -495,10 +505,9 @@ function hold_psis(lines, cases; tolerance=1e-12, report=nothing)
         lw, n = numbers(lines, k, :log_weights), c.inputs.n
         shape = number(lines, k, :shape)
         @test length(lw) == length(c.inputs.lr)
-        @test c.held(lw, shape, c.ref; tolerance)
+        @test psis_held(lw, shape, c.ref; tolerance)
         @test all(==(-Inf), lw[n+1:end])
-        length(lw) >= n &&
-            (worst .= max.(worst, [abs(shape - c.ref.k), maximum(abs.(sort(lw[1:n]) .- sort(c.ref.lw)))]))
+        length(lw) >= n && (worst .= max.(worst, [abs(shape - c.ref.k), maximum(abs.(lw[1:n] .- c.ref.lw))]))
     end
     report === nothing ||
         @info "$report: largest distance over $(length(cases)) cases" shape = worst[1] log_weights = worst[2]

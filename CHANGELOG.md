@@ -9,9 +9,10 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
-## Unreleased: the ESS and R-hat method, PSIS of ratios with ties, and `Float32` values
+## Unreleased: the ESS and R-hat method, a stable order, and `Float32` values
 
-The version number is set when this lands.
+The version number is set when this lands. It needs ReactiveKernels 0.2.258,
+the first that translates a stable `sortperm` to JAX.
 
 - New public API: `ess_rhat_method(; draws, counted, n)` is the look at saved
   draws as a method. It returns a `SamplerTransition` with the inputs `draws`,
@@ -36,18 +37,28 @@ The version number is set when this lands.
 - `test/diagnostics.jl` holds the method to the recorded values of numpyro:
   interpreted, as compiled Julia, and as the JAX, C++ and wasm32 programs of
   the method, on the cases the kernel is held to.
+- **Breaking** for a documented name that is not exported:
+  `ReactiveKernelMethods.heap_sortperm` is removed, and
+  `ReactiveKernelMethods.prefix_sortperm(v, n)` takes its place with the same
+  arguments. It is the stable order of `v[1:n]`: `sortperm` of a copy in which
+  every entry after `n` is NaN. Equal values keep the order they have in `v`,
+  and `-0.0` and `0.0` count as equal. The entries of the result after `n` are
+  the remaining indices, where the heap sort left zeros.
+- What changes with it: values without ties give the same order as before, so
+  every result is the same. ESS, R-hat, ranks and quantiles do not depend on
+  the order of equal values. `psis_log_weights` does: of several draws with
+  equal ratios the earlier draw now receives the smaller smoothed weight, and
+  of a tie across the start of the tail the later draws are smoothed. Before,
+  that followed the heap sort and was not defined. The Pareto shape and the
+  weights as a set are unchanged.
 - `psis_log_weights` is held to a recorded case with tied ratios
   (`test/psis_ties_reference.jl`: 60 ratios with 24 different values, ties at
-  the start of the tail, inside it and at the largest ratio), natively and on
-  each target. The Pareto shape and the weights are arviz-stats 1.3.3's.
-  Which of several draws with equal ratios receives which smoothed weight is
-  not defined there, because numpy's `argsort` is not stable. The file records
-  the rule of a stable sort: the earlier draw has the smaller weight, and of a
-  tie across the start of the tail the later draws are in the tail.
+  the start of the tail, inside it and at the largest ratio), draw by draw,
+  natively and on each target. The Pareto shape and the weights are
+  arviz-stats 1.3.3's. Which of several draws with equal ratios receives which
+  smoothed weight is not defined there, because numpy's `argsort` is not
+  stable. The file records the rule of a stable sort, which is the rule above.
   `test/psis_ties_reference.py` wrote the file and checks the rule in two ways.
-  With `heap_sortperm` the test holds what does not depend on the order of
-  ties: the shape, the weights as a set, every draw whose ratio is its own,
-  and each group of equal ratios as a set.
 - `Float32` values: the draws, the normal scores and the log ratios may be
   `Float32`. In Julia every function computes in `Float64` and gives the
   result of the same values as `Float64`. For that, `linear_quantile` and

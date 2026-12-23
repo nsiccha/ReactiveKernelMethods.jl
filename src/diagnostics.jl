@@ -55,76 +55,28 @@ against scipy's `norm.ppf`.
 end
 
 """
-    heap_sortperm(v, n)
+    prefix_sortperm(v, n)
 
-The order that sorts `v[1:n]` ascending, as a vector of `length(v)` indices of which the first `n` count: a heap
-sort of the indices, written out because traced JAX has no stable `sortperm` yet.
+The order that sorts `v[1:n]` ascending, as a vector of `length(v)` indices of which the first `n` count. Equal
+values keep the order they have in `v` (a stable sort, as `sortperm`'s), and `-0.0` and `0.0` count as equal. `n`
+is a run-time number: the entries of `v` after it take no part, and their indices follow the first `n` in the
+result.
 
-Tied values come in no particular order, where `sortperm` keeps them in place. The ranks, quantiles, effective
-sample sizes and R-hat built on it here do not depend on that order; see [`psis_log_weights`](@ref) for what does.
-This function is replaced when ReactiveKernels translates a stable `sortperm` to JAX.
+It is `sortperm` of a copy of `v` in which every entry after `n` is NaN, which sorts last. ReactiveKernels
+translates that to JAX from 0.2.258 on, and to C++.
 """
-@traceable function heap_sortperm(v, n)
-    o = fill(0, length(v))
-    for i in 1:n
-        o[i] = i
+@traceable function prefix_sortperm(v, n)
+    key = zeros(length(v))
+    for i in 1:length(v)
+        key[i] = ifelse(i <= n, v[i] + 0.0, NaN)
     end
-    for kk in 1:n
-        k = n + 1 - kk
-        root = k
-        searching = true
-        while searching
-            child = 2 * root
-            if child > n
-                searching = false
-            else
-                if (child + 1 <= n) && (v[o[child + 1]] > v[o[child]])
-                    child = child + 1
-                end
-                if v[o[child]] > v[o[root]]
-                    tmp = o[root]
-                    o[root] = o[child]
-                    o[child] = tmp
-                    root = child
-                else
-                    searching = false
-                end
-            end
-        end
-    end
-    for ee in 1:n-1
-        e = n + 1 - ee
-        tmp = o[1]
-        o[1] = o[e]
-        o[e] = tmp
-        root = 1
-        searching = true
-        while searching
-            child = 2 * root
-            if child > e - 1
-                searching = false
-            else
-                if (child + 1 <= e - 1) && (v[o[child + 1]] > v[o[child]])
-                    child = child + 1
-                end
-                if v[o[child]] > v[o[root]]
-                    tmp = o[root]
-                    o[root] = o[child]
-                    o[child] = tmp
-                    root = child
-                else
-                    searching = false
-                end
-            end
-        end
-    end
-    o
+    sortperm(key)
 end
 
 """
     average_ranks(v, o, n)
 
-The ranks of `v[1:n]`, given the order `o` that sorts it ([`heap_sortperm`](@ref)): tied values share the mean of
+The ranks of `v[1:n]`, given the order `o` that sorts it ([`prefix_sortperm`](@ref)): tied values share the mean of
 their positions, as `scipy.stats.rankdata` with method "average".
 """
 @traceable function average_ranks(v, o, n)
@@ -429,7 +381,7 @@ of the same values as `Float64`.
 """
 @traceable function coordinate_ess_rhat(V, m, n)
     N = m * n
-    o = heap_sortperm(V, N)
+    o = prefix_sortperm(V, N)
     z = rank_normal_scores(V, o, N)
     bulk = effective_sample_size(z, m, n)
     lo = linear_quantile(V, o, 0.05, N)
@@ -451,7 +403,7 @@ of the same values as `Float64`.
     for i in 1:N
         folded[i] = abs(V[i] - middle)
     end
-    fo = heap_sortperm(folded, N)
+    fo = prefix_sortperm(folded, N)
     zf = rank_normal_scores(folded, fo, N)
     r1 = split_rhat(z, m, n)
     r2 = split_rhat(zf, m, n)
