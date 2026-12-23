@@ -29,8 +29,16 @@ the first that translates a stable `sortperm` to JAX.
   `look = ess_rhat_point(draws, counted, n)`, and read `look.rhat`; the fields
   are computed again only after `draws`, `counted` or `n` changed.
   `compile_state_transition` of such a state needs the hint
-  `hints = (; look = (; got = (0.0, 0.0, 0.0, true)))`. In 0.1.90 the kernel
-  was defined without a docstring.
+  `hints = (; look = (; got = (0.0, 0.0, 0.0, true)))`: `got` is the kernel's
+  field with the four results, and a call of a function that takes arrays
+  gives a state no layout. A state that calls `worst_ess_rhat` in an equation
+  of its own gives the hint under its own name,
+  `hints = (; look = (0.0, 0.0, 0.0, true))`. In 0.1.90 the kernel was defined
+  without a docstring.
+- `benchmark/diagnostics/time.jl` times the method as compiled Julia beside
+  MCMCDiagnosticTools on the same draws (4 chains of 1,000 draws in 100
+  coordinates), and `benchmark/diagnostics/time_jax.py` times its JAX modules
+  for `Float64` and `Float32`.
 - For PreWarmupHMC: `online_ess_method(d, C, capacity)` is
   `ess_rhat_method(; draws=zeros(d, capacity * C), counted=fill(true, C))`, and
   `ESS_OUTPUTS` are the method's outputs in the same order.

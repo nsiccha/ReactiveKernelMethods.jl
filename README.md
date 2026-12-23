@@ -546,7 +546,10 @@ effective = kish_effective_size(log_weights, n)
   `look = ess_rhat_point(draws, counted, n)`, and reads `look.rhat`. The
   numbers are computed again only after `draws`, `counted` or `n` changed.
   `compile_state_transition` of that state needs the hint
-  `hints = (; look = (; got = (0.0, 0.0, 0.0, true)))`.
+  `hints = (; look = (; got = (0.0, 0.0, 0.0, true)))`: `got` is the kernel's
+  field with the four results. A state that calls `worst_ess_rhat` in an
+  equation of its own, `look = worst_ess_rhat(draws, counted, n)`, gives the
+  hint under its own name, `hints = (; look = (0.0, 0.0, 0.0, true))`.
 
 `prefix_sortperm(v, n)` is the stable order of the first `n` values:
 `sortperm` of a copy in which every later entry is NaN, which ReactiveKernels
