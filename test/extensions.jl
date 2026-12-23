@@ -2222,18 +2222,21 @@ end
         clear!(inner)
     end
 end
-# The same state with the call of its update among the rule's equations. No update of the rule stands
-# around that call, so the check of the held state's update is the only one that meets the write.
-@kernel rule_resets_at_setup(log_step; target) = begin
-    inner = resets(target)
-    clear!(inner)
+# `holds_averaging` with a second state, which has nothing of its own and is given `inner.t`: a value that
+# the dual averaging keeps as its own, and none of the five that the rule gave it. The chain's check of
+# the rule's `fit!` passes the write, since what a state holds is among the values that the rule's updates
+# write. The check of the second state's own update is the only one that refuses it.
+@kernel rule_clears_anothers(mu, m, hbar, log_step, log_step_bar; target) = begin
+    inner = dual_averaging(mu, m, hbar, log_step, log_step_bar; target)
+    other = resets(inner.t)
     step = exp(log_step)
-    average = exp(log_step)
+    average = exp(log_step_bar)
     restart!(step_size) = begin
-        log_step = log(step_size)
+        restart!(inner, step_size)
     end
     fit!(acceptance) = begin
-        log_step += zero(acceptance)
+        clear!(other)
+        fit!(inner, acceptance)
     end
 end
 
@@ -2454,11 +2457,11 @@ end
     # update has no slot of the state's to compare with, and the write of the target is refused all the same.
     @test occursin(r"writes `target_acceptance` in its update `\w+!`, which is not its own",
         refusal(() -> warmuphmc_method(; value_and_gradient=unit, prototype=peeking, step_size_rule=rule_resets_target)))
-    # With the call among the rule's equations the chain's check of the rule's update is not there, and the
-    # check of the held state's update refuses by itself: the refusal names that state and not the rule.
-    @test occursin("the state `resets`, which `rule_resets_at_setup` holds, writes `target_acceptance` in its update " *
-        "`clear!`, which is not its own",
-        refusal(() -> warmuphmc_method(; value_and_gradient=unit, prototype=peeking, step_size_rule=rule_resets_at_setup)))
+    # Nor does it write what another state of the same rule keeps as its own. The chain's check of the rule's
+    # `fit!` passes that write, and the check of the held state's update refuses by itself: the refusal names
+    # that state and not the rule. The prototype is that of `holds_averaging`, which has the same header.
+    @test occursin(r"the state `resets`, which `rule_clears_anothers` holds, writes `\w*inner_t` in its update `clear!`, which is not its own",
+        refusal(() -> warmuphmc_method(; value_and_gradient=unit, prototype=holding, step_size_rule=rule_clears_anothers)))
     # A prototype is the one of the rule that the method gets, also for the standard rule.
     @test occursin("the prototype has no `da_mu`, which the step-size rule `dual_averaging` carries",
         refusal(() -> warmuphmc_method(; value_and_gradient=unit, prototype=kept_prototype)))

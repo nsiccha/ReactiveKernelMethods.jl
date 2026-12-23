@@ -645,11 +645,16 @@ Base.@nospecializeinfer function _check_update(s, @nospecialize(f::_MemberMethod
     # A member that was handed on is not among the caller's: then it is what its record holds. A state
     # that the caller holds and that has nothing of its own (no field, no state in it, every input given)
     # has nothing to write but what its holder lends it, below: its record names only what it was given.
-    # Where its update is called in an update, at a point or in a replaced routine, the check of that text
-    # refuses such a write before this one is reached. A call among the equations of the text that holds
-    # the state has no text around it, and there this check is the only one (`rule_resets_at_setup`,
-    # test/extensions.jl). A state cannot be bound past the builders from outside: `bindings` takes no
-    # state (`_sampler_binding`).
+    # Where what it was given is a value of the method, the check of the text around the call refuses the
+    # write before this one is reached: that of an update, of a point, of a replaced routine. A call with
+    # no text around it, among the equations of the text that holds the state, is refused where the text
+    # is read (`_kr_block`: a call that stands by itself among the equations of a state). Whoever takes
+    # that refusal out makes this check the only one for such a call.
+    # Where what it was given is a value that another state of the same holder keeps as its own, as in
+    # `other = resets(inner.t)` in the text of a step-size rule, the chain's check of the rule's update
+    # passes the write, since what a state holds is among the values that the rule's updates write. Then
+    # this check is the only one that refuses it (`rule_clears_anothers`, test/extensions.jl).
+    # A state cannot be bound past the builders from outside: `bindings` takes no state (`_sampler_binding`).
     isnothing(mine) ? _kernel_write!(own, f.scope.groups) : _check_shared(s, reader, mine, writes, own)
     # The text that calls the update is an extension's own: what is that extension's is the state's to write.
     holder = s.reader
