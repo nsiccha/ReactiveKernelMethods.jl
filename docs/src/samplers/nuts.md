@@ -42,10 +42,10 @@ With `rule=:dynamichmc` a run turns when its summed momentum has a negative dot 
 code("src/nuts.jl"; from=r"^\s*turns\(u, v, rho\) = begin", to=r"^    end$")
 ```
 
-A join tests the run as a whole, and each of the two runs together with the nearest state of the other. Both rules make these three tests.
+A join tests the run as a whole, and each of the two runs together with the nearest state of the other. Both rules make these three tests. For two single states the three are the same test, and the text makes it once.
 
 ```@eval kernels
-code("src/nuts.jl"; from=r"^\s*join\(a, b\) = begin", to=r"^    end$")
+code("src/nuts.jl"; from=r"^\s*join\(a, b, height\) = begin", to=r"^    end$")
 ```
 
 The BlackJAX rule, `rule=:blackjax`, subtracts half of each endpoint momentum from the summed momentum. It checks the resulting vector against each endpoint velocity, and only for the run as a whole. A dot product of zero or less at either end is a turn.
