@@ -124,7 +124,10 @@ end
 # Private names of ReactiveKernels, with the number of places `src/` and `ext/`
 # name each. A name is private when it is not exported and either starts with
 # an underscore, whatever docstring it has, or is not documented. A submodule
-# is documented by its own docstring: see `documented`.
+# is documented by its own docstring: see `documented`. A name taken from a
+# submodule (`ReactiveKernels.Procedures.name`, or through an alias such as
+# `const Procedures = ReactiveKernels.Procedures`) is asked of that submodule
+# and would stand here as `Symbol("Procedures.name")`. None is private today.
 const RK_PRIVATE = Dict(
     :_GatherStep => 1, :_KernelSignatureCallable => 1, :_KernelSource => 2, :_KernelSplit => 1,
     :_MatMulStep => 1, :_MaterializeStep => 1, :_jax_identifier => 4, :_jax_param_name => 1,
@@ -160,7 +163,11 @@ end
 # The rule is asked both ways on these, in the test set below.
 module Documented
 "A submodule that carries a docstring."
-module Told end
+module Told
+export shown
+shown() = nothing
+hidden() = nothing
+end
 module Untold end
 "A function with a docstring."
 told() = nothing
@@ -192,6 +199,18 @@ end
     @test documented(Documented, :Told) && documented(Documented, :told)
     @test !documented(Documented, :Untold) && !documented(Documented, :untold) && !documented(Documented, :absent)
     @test private_name(Documented, :Untold) && !private_name(Documented, :Told)
+    # A name is taken from a submodule directly, through an alias, or by import.
+    # An alias made with `const` holds in the other files too, a local one does not.
+    @test submodule_names([Meta.parseall("""
+        const S = Other.Sub
+        f(x) = (m = Other; local_alias = m.Sub; S.shown(Other.Sub._hidden(x), local_alias.second))
+        using Other.Sub: _imported, visible as renamed
+        import Other.Sub as Short
+        g() = Short.third
+        """), Meta.parseall("h(x, local_alias) = S.fourth(x.field, local_alias.fifth, Other.value)")], :Other) ==
+        [:Sub => :shown, :Sub => :_hidden, :Sub => :second, :Sub => :_imported, :Sub => :visible, :Sub => :third,
+         :Sub => :fourth]
+    @test !private_name(Documented.Told, :shown) && private_name(Documented.Told, :hidden)
 
     sources = julia_sources(ROOT, ("src", "ext"))
     trees = Dict(file => parse_julia(joinpath(ROOT, file)) for file in sources)
@@ -199,6 +218,17 @@ end
     @test length(named) > 100
     @test all(n -> isdefined(ReactiveKernels, n), named)
     private = filter(n -> private_name(ReactiveKernels, n), named)
+    # What `src/` and `ext/` take from a submodule of ReactiveKernels is asked of
+    # the submodule: `Procedures.Callee` is public when `Procedures` exports or
+    # documents `Callee`.
+    below = [getglobal(ReactiveKernels, sub) => name
+        for (sub, name) in submodule_names([trees[file] for file in sources], :ReactiveKernels)
+        if isdefined(ReactiveKernels, sub) && getglobal(ReactiveKernels, sub) isa Module]
+    @test length(below) >= 10
+    @test all(((sub, name),) -> isdefined(sub, name), below)
+    println("claims_guards: names taken from submodules of ReactiveKernels: ",
+        tally([Symbol(nameof(sub), '.', name) for (sub, name) in below]))
+    append!(private, [Symbol(nameof(sub), '.', name) for (sub, name) in below if private_name(sub, name)])
     println("claims_guards: ReactiveKernels private names in src/ and ext/: ", tally(private))
     println("claims_guards: documented but not exported: ", tally(filter(n ->
         !Base.isexported(ReactiveKernels, n) && !private_name(ReactiveKernels, n), named)))
