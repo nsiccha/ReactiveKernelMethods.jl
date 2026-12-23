@@ -216,7 +216,7 @@ const _POINT = (; position=:position, momentum=:momentum, logdensity=:logdensity
 # of those that only bound functions read. `pieces`, `layers` and `observers`
 # are those of `_nuts_method_pieces`; the driver is a state of the method.
 function _replay_method(::Type{T}, rule, metric, value_and_gradient, driver, entry, inputs, types=(;);
-        pieces=nothing, layers=(), observers=(), extra_bindings...) where {T}
+        pieces=nothing, layers=(), observers=(), kept=(), extra_bindings...) where {T}
     family = nuts_family(rule)
     metric in (:diagonal, :lowrank) || throw(ArgumentError("unknown segment metric $metric"))
     randomness = (;
@@ -234,7 +234,7 @@ function _replay_method(::Type{T}, rule, metric, value_and_gradient, driver, ent
     pieces = _nuts_method_pieces(rule, metric, (driver,); pieces, layers, observers)
     kernel_method(source, pieces, entry; bindings,
         constants=_nuts_constants(family, metric; record=false, observe=_listens(pieces)), phases=(; z=euclidean_phasepoint),
-        groups=(; point=_POINT, _metric_groups(metric)...))
+        groups=(; point=_POINT, _metric_groups(metric)...), kept)
 end
 
 """Ordered arguments to resolve_method for a segment; `cached` supplies the

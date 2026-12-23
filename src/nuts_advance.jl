@@ -148,7 +148,9 @@ and no check can see that.
 function nuts_advance_method(; value_and_gradient, rule=:dynamichmc, metric=:diagonal,
         float_type::Type{T}=Float64, pieces=nothing, layers=(), observers=(), inputs=(;)) where {T<:AbstractFloat}
     _replay_method(T, rule, metric, value_and_gradient, _nuts_advance, :advance!,
-        (; transition=1, in_transition=false, inputs...); pieces, layers, observers)
+        (; transition=1, in_transition=false, inputs...); pieces, layers, observers,
+        # What the step keeps between its calls, which the header of an extension does not name.
+        kept=(:in_transition,))
 end
 
 """

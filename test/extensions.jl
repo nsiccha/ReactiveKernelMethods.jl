@@ -535,6 +535,12 @@ end
         last = phase
     end
 end
+# What the leaf step keeps between its calls.
+@kernel reads_flag(in_transition) = begin
+    observe_leaf!() = begin
+        last = in_transition
+    end
+end
 # What the warm-up offers, and an input of its own.
 @kernel paced_count(epoch_transitions, restarts, limit) = begin
     observe_initial!() = begin
@@ -855,7 +861,10 @@ end
         @test occursin("the observer `reads_phase` takes `phase` in its header, which is state that this method keeps " *
             "between its calls. Nobody promised the names of that state", text)
     end
-    @test occursin("which are (:num_doublings, :epoch_transitions, :restarts)", refused(() -> builders.warmup(observers=(reads_phase,))))
+    @test occursin("which is (:num_doublings, :epoch_transitions, :restarts)", refused(() -> builders.warmup(observers=(reads_phase,))))
+    # The leaf step is told whether a transition is under way, and keeps that.
+    @test occursin("the observer `reads_flag` takes `in_transition` in its header, which is state that this method keeps " *
+        "between its calls", refused(() -> builders.leaf(observers=(reads_flag,))))
     # What the warm-up offers its step-size rule it offers an extension, and an
     # input of the extension's own is a field that the caller adds to the
     # prototype and names to the builder.

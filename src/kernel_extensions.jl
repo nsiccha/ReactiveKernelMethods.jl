@@ -56,10 +56,12 @@
 #   - an input of the extension's own, of which the builder takes an example.
 #
 # A method that is called again and again keeps its state among its inputs:
-# the warm-up and the fixed-metric chain take theirs as a prototype. Nobody
-# promised the names of that state, so a header names none of it but what the
-# method offers. An input of the extension's own is there a field that the
-# builder's caller adds to the prototype and names to the builder (`_check_kept`).
+# the warm-up and the fixed-metric chain take theirs as a prototype, and the
+# leaf step is told whether a transition is under way. Nobody promised the
+# names of that state, so a header names none of it but what the method offers
+# (`_check_kept`). On a method that takes a prototype, an input of the
+# extension's own is a field that the builder's caller adds to the prototype
+# and names to the builder (`_kept_inputs`).
 #
 # The header is therefore the list of what an extension depends on besides the
 # points and routines it is written for. Every other value that the method
@@ -591,9 +593,7 @@ function _check_kept(pieces::_KernelPieces, kept, @nospecialize(groups::NamedTup
         end
         throw(ArgumentError(
             "the $(_extension_kind(state)) `$(state.name)` takes `$name` in its header, $what. Nobody promised the " *
-            "names of that state. A header on this method names a field that the method offers for reading, which " *
-            "are $(pieces.offered), or an input of the extension's own: a field that the caller adds to the " *
-            "prototype and names to the builder, as in `inputs=(:limit,)`"))
+            "names of that state: a header names of it what the method offers for reading, which is $(pieces.offered)"))
     end
 end
 
