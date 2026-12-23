@@ -9,6 +9,16 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.95
+
+- **Fixed, and a text can meet the refusal: a call or a loop among the
+  equations of a state.** Among the equations of a state nothing runs: each
+  equation gives a name its value. A call that no name takes, such as
+  `clear!(inner)`, and a `for` or `while` loop were built there and never
+  ran, up to 0.1.94, with no word from the build. Both are refused now where
+  the text is read, also inside a branch. Write the call or the loop inside
+  an update of the state, or write an equation that takes the call's result.
+
 ## 0.1.94
 
 The text of an update takes more of ordinary Julia, a method is built for the

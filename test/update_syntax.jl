@@ -2189,6 +2189,40 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             r.weight = nothing
         end
     end))
+    # Among the equations of a state nothing runs: each gives a name its value, and what the equations
+    # return is dropped where the state is set up. A call that no name takes and a loop were built there
+    # and never ran. Each is refused where the text is read, also in a branch, with the form to write.
+    no_step(what, write) = "$what among the equations of a state, where nothing runs: an equation gives a name its " *
+        "value, and this would be built and never run. $write"
+    in_update = "Write the call inside an update of the state, or write an equation that takes its result"
+    @test_throws no_step("`one_more!(inner)` stands by itself", in_update) macroexpand(S,
+        :(@kernel counted_at_setup(a, n) = begin
+            inner = counts_up(; n)
+            one_more!(inner)
+            go!() = begin
+                a += 1
+            end
+        end))
+    @test_throws no_step("`one_more!(inner)` stands by itself", in_update) macroexpand(S,
+        :(@kernel counted_in_a_branch(a, n, fresh) = begin
+            inner = counts_up(; n)
+            if fresh
+                one_more!(inner)
+            end
+            go!() = begin
+                a += 1
+            end
+        end))
+    for loop in (:(for i in 1:3; one_more!(inner); end), :(while a < 3; one_more!(inner); end))
+        @test_throws no_step("a `$(loop.head)` loop stands", "Write the loop inside an update of the state") macroexpand(S,
+            :(@kernel counted_in_a_loop(a, n) = begin
+                inner = counts_up(; n)
+                $loop
+                go!() = begin
+                    a += 1
+                end
+            end))
+    end
     @test_throws r"`constants` fixes bucket.structured to true, and the input gives false" part(:table!,
         (; without..., bucket=(; without.bucket..., structured=false)))
     @test_throws r"`constants` fixes bucket.structured to 1.5; a value fixed when the method is built is a `Bool`, an integer, a `Symbol` or `nothing`" part(:table!;
