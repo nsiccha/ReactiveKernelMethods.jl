@@ -80,13 +80,6 @@ const KNOWN_UNPREPARED = Set{String}()
 #   function, which RK writes as a second one. `stopped` reads `verdict[1]`,
 #   and RK's source checks that index with a function of its own (`_rk_check`),
 #   called on a line that is no assignment.
-# - The sums a recorder empties or replaces (`halo_sum_*`, `moved_sum_*`,
-#   `halo_*_added`, `halo_*_dropped`) are passed on in JAX and not in Julia.
-#   Their zeros are written cell by cell, `zero.(total)`, so that the prepared
-#   Julia form fills the array it holds. RK's JAX source writes a dotted `zero`
-#   as `jnp.vectorize` of a second function. With `zero(total)` it is the other
-#   way round: JAX writes `jnp.zeros_like(total)` into the body, and the Julia
-#   driver passes the kernel on, which makes a new array at every call.
 const EMITTER_FALLBACKS = Dict{String,Any}(
     "metropolis" => (;
         julia = Symbol[],
@@ -124,18 +117,16 @@ const EMITTER_FALLBACKS = Dict{String,Any}(
         julia = [:block_means, :inverse_mass, :log_densities, :log_density_rise, :sampling_depths, :stopped,
             :variance_cond, :warmup_depths],
         jax = [Symbol("#condition7"), :block_means, :da_log_step, :da_log_step_bar, :da_mu, :gradient, :half_size,
-            :half_weight, :halo_sum_g, :halo_sum_gg, :halo_sum_q, :halo_sum_qq, :inverse_mass, :log_densities,
-            :log_density_rise, :logdensity, :mass, :sampling_depths, :stopped, :summary, :thin, :variance_cond]),
+            :half_weight, :inverse_mass, :log_densities, :log_density_rise, :logdensity, :mass, :sampling_depths,
+            :stopped, :summary, :thin, :variance_cond]),
     "warmuphmc window, adaptive centring" => (;
         julia = [:block_means, :centering_acc, :centering_gap, :inverse_mass, :leaf_location, :leaf_model,
             :log_densities, :log_density_rise, :model_position, :pending_control, :sampling_depths, :stopped,
             :transport_pending, :variance_cond, :warmup_depths],
         jax = [Symbol("#condition8"), :block_means, :centering_acc, :centering_gap, :da_log_step, :da_log_step_bar,
-            :da_mu, :gradient, :half_size, :half_weight, :halo_g_added, :halo_g_dropped, :halo_q_added,
-            :halo_q_dropped, :halo_slot, :halo_sum_g, :halo_sum_gg, :halo_sum_q, :halo_sum_qq, :inverse_mass,
-            :leaf_location, :leaf_model, :log_densities, :log_density_rise, :logdensity, :mass, :moved_position,
-            :moved_sum_g, :moved_sum_gg, :moved_sum_q, :moved_sum_qq, :pending_control, :row_model, :row_returns,
-            :sampling_depths, :stopped, :summary, :thin, :variance_cond]),
+            :da_mu, :gradient, :half_size, :half_weight, :halo_slot, :inverse_mass, :leaf_location, :leaf_model,
+            :log_densities, :log_density_rise, :logdensity, :mass, :moved_position, :pending_control, :row_model,
+            :row_returns, :sampling_depths, :stopped, :summary, :thin, :variance_cond]),
 )
 
 const MEASURED = Pair{String,Any}[]

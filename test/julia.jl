@@ -591,6 +591,101 @@ end
     @test p == [4.0, -1.0, 2.0]
 end
 
+@kernel inline_zero_fill(total) = begin
+    cleared = zero(total)
+end
+@kernel inline_zero_kept(total) = begin
+    same = total .+ zero(total)
+end
+@kernel inline_zero_operand(x, shift, adds) = begin
+    added = ifelse.(adds, x .- shift, zero(shift))
+end
+@kernel inline_zero_product(M, p) = begin
+    v = M * zero(p)
+end
+@kernel inline_sum_two(a, b) = begin
+    both = a .+ b
+end
+
+# `zero(total)` is the author's text for an emptied array. The driver writes it
+# as a fill of the result's bank, which the store of a passed-on result wrote
+# at the same instruction. No other name's value lies in that bank.
+@testset "an undotted zero of a held array fills the result's bank" begin
+    single_method(k, ins, outs) = R.ResolvedMethod(
+        sources(unique((ins..., outs...))...), ins, outs,
+        sequence(R.ResolvedCall(outs, k, ins)))
+    clear = PureKernel(inline_zero_fill; have=(:total,), want=:cleared)
+    for T in (Float64, Float32, Int)
+        total = T[3, -1, 2]
+        dest = similar(total)
+        ws = prepare_julia(single_method(clear, (:total,), (:cleared,)), (total=total, cleared=total))
+        @test isempty(ws.kernels)
+        @test transition!(ws, (dest,), nothing, total) == (zero(total),)
+        @test total == T[3, -1, 2]
+        @test warmbytes(ws, (dest,), nothing, (total,)) == 0
+        # The name's own next value, `total = zero(total)`, leaves the caller's array as it was.
+        ws_self = prepare_julia(single_method(clear, (:total,), (:total,)), (total=total,))
+        @test isempty(ws_self.kernels)
+        @test transition!(ws_self, (dest,), nothing, total) == (zero(total),)
+        @test total == T[3, -1, 2]
+        @test warmbytes(ws_self, (dest,), nothing, (total,)) == 0
+    end
+    # A sum that holds Inf or NaN is emptied too, which a sum less itself would not be.
+    broken = [Inf, NaN, -Inf, 1.0]
+    ws = prepare_julia(single_method(clear, (:total,), (:total,)), (total=broken,))
+    emptied = similar(broken)
+    @test transition!(ws, (emptied,), nothing, broken) == (zeros(4),)
+    matrix = [1.0 2.0; 3.0 4.0; 5.0 6.0]
+    ws = prepare_julia(single_method(clear, (:total,), (:total,)), (total=matrix,))
+    @test isempty(ws.kernels)
+    @test transition!(ws, (similar(matrix),), nothing, matrix) == (zeros(3, 2),)
+
+    # The old values are still read, by the instruction that writes the same name.
+    total = [3.0, -1.0, 2.0]
+    dest = similar(total)
+    keep = PureKernel(inline_zero_kept; have=(:total,), want=:same)
+    ws = prepare_julia(single_method(keep, (:total,), (:total,)), (total=total,))
+    @test isempty(ws.kernels)
+    @test transition!(ws, (dest,), nothing, total) == (total,)
+    @test warmbytes(ws, (dest,), nothing, (total,)) == 0
+
+    # The old values are still read, by another name: `kept` takes them before
+    # `total` is emptied, and `both` reads `kept` and the emptied `total` after.
+    add = PureKernel(inline_sum_two; have=(:a, :b), want=:both)
+    body = sequence(R.ResolvedPublish((:kept,), (:total,)), R.ResolvedCall((:total,), clear, (:total,)),
+        R.ResolvedCall((:both,), add, (:kept, :total)))
+    prototypes = (total=total, kept=total, both=total)
+    ws = prepare_julia(R.ResolvedMethod(sources(:total, :kept, :both), (:total,), (:kept, :total, :both), body),
+        prototypes)
+    @test isempty(ws.kernels)
+    out = (similar(total), similar(total), similar(total))
+    @test transition!(ws, out, nothing, total) == (total, zero(total), total)
+    @test warmbytes(ws, out, nothing, (total,)) == 0
+    # With `kept` and `total` in banks of the driver's own, and run twice.
+    ws = prepare_julia(R.ResolvedMethod(sources(:total, :kept, :both), (:total,), (:both,), body), prototypes)
+    @test isempty(ws.kernels)
+    @test transition!(ws, (dest,), nothing, total) == (total,)
+    @test transition!(ws, (dest,), nothing, 2 .* total) == (2 .* total,)
+    @test total == [3.0, -1.0, 2.0]
+    @test warmbytes(ws, (dest,), nothing, (total,)) == 0
+
+    # Among a broadcast's operands the zeros join its loop.
+    x, shift, adds = [1.0, 2.0, 3.0], [0.5, 0.5, 0.5], [true, false, true]
+    operand = PureKernel(inline_zero_operand; have=(:x, :shift, :adds), want=:added)
+    ws = prepare_julia(single_method(operand, (:x, :shift, :adds), (:added,)), (x=x, shift=shift, adds=adds, added=x))
+    @test isempty(ws.kernels)
+    @test transition!(ws, (dest,), nothing, x, shift, adds) == ([0.5, 0.0, 2.5],)
+    @test warmbytes(ws, (dest,), nothing, (x, shift, adds)) == 0
+
+    # A matrix product reads an array and not a loop's cells: its zeros stay
+    # ReactiveKernels' own array, and the kernel is passed on whole.
+    M = [2.0 0.5 0.0; 0.5 1.5 -0.25; 0.0 -0.25 3.0]
+    product = PureKernel(inline_zero_product; have=(:M, :p), want=:v)
+    ws = prepare_julia(single_method(product, (:M, :p), (:v,)), (M=M, p=total, v=total))
+    @test length(ws.kernels) == 1
+    @test transition!(ws, (dest,), nothing, M, total) == (zeros(3),)
+end
+
 # A helper's locals reach the driver as locals ReactiveKernels generated.
 @traceable function inline_blend(a, b, c)
     rate = min(1.0, a / (2.0 * b))
