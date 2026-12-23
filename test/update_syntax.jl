@@ -579,6 +579,19 @@ end
         y = g + a
     end
 end
+# An update is given a value that has the name of a function of `bindings`,
+# and writes that field before it reads its argument: the argument is the
+# value at the call. The case gives `bindings` the name `rate`.
+@kernel held_as_value(a, y) = begin
+    redouble!(x) = begin
+        rate = 2 * rate
+        y = x + rate
+    end
+    go!() = begin
+        rate = a + 0.5
+        redouble!(rate)
+    end
+end
 @kernel touched(x, rate, y) = begin
     t = tangent(x, rate, curve)
     r = curve(x, rate)
@@ -1778,6 +1791,12 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         # A compiled transition refuses an input that is also given in `bindings`. A builder's own source takes it.
         "function_name_of_an_input" => (below(S.input_named_as_function, :go!, (; a=1.0, g=2.0, y=0.0), (:y,);
             bindings=(; g=doubling)), (3.0,), 0),
+        # The call of an update is a call: the argument is the rate at the call, 1.5, and the update doubles the
+        # field before it reads the argument, so 1.5 + 3. The same with the function given and without it.
+        "function_name_of_a_value_given_to_a_routine" => (compile_state_transition(S.held_as_value, :go!, (; a=1.0, y=0.0);
+            bindings=(; rate=doubling), outputs=(:y,)), (4.5,), 0),
+        "function_name_of_a_value_given_to_a_routine_not_given" => (owned(S.held_as_value, :go!, (; a=1.0, y=0.0), (:y,)),
+            (4.5,), 0),
         "kernel_results_by_field" => (owned(S.recorded, :by_field!, recorded, (:y,)), (4 * exp(0.75),), 0),
         "kernel_results_by_name" => (owned(S.recorded, :by_name!, recorded, (:y,)), (4 * exp(0.75),), 0),
         "kernel_results_by_position" => (owned(S.recorded, :by_position!, recorded, (:y,)), (4 * exp(0.75),), 0),

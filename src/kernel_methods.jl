@@ -281,6 +281,8 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
     # if the method can overwrite the field or invalidate any of its inputs.
     # An argument that only the first statement reads is read before the body
     # writes anything, so it needs no hold unless a default writes first.
+    # A function of `bindings` has no value to hold. A value of the method that
+    # has the name of one is held like any other (`_kernel_is_function`).
     byvalue = [n for n in order if formals[n] isa Symbol && formals[n] !== :self]
     read_first = Tuple{Symbol,Symbol,Int}[]
     if !isempty(byvalue)
@@ -288,7 +290,7 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
         _kernel_writes!(writes,s,f,args,kws)
         for name in byvalue
             slot = formals[name]::Symbol
-            isdefined(s.bindings,slot) && continue
+            _kernel_is_function(s,slot) && continue
             if isdefined(s.constants,slot)
                 push!(prelude,_source_literal(s.source,slot,getfield(s.constants,slot)))
                 continue
@@ -727,6 +729,9 @@ Base.@nospecializeinfer _kernel_uses_binding(s,@nospecialize(names::Tuple)) = an
 # has a quantity of the name already, as for every name given in `inputs`. So
 # `energy = energy(q, p)` calls the function, and `energy - before` after it
 # reads the value. A name that `bindings` alone knows is the function.
+# The names that the texts assign are one set for the build
+# (`_BuildFacts.assigned`): a name that one state of the method assigns is the
+# value in the text of every state of it.
 # `slot` is the name as the scope resolves it (`_kernel_ref`).
 _kernel_is_function(s,slot::Symbol) = isdefined(s.bindings,slot) && !_declared(s.source,slot) &&
     slot ∉ s.source.build.assigned

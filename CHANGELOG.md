@@ -68,9 +68,21 @@ over a generator".
     built and give the expected value.
   - A value of the method that has the name of a function of `bindings` is
     the value among the arguments of a call, as it was in 0.1.93: a name that
-    the text of the state assigns, and a name given in `inputs`. So `energy =
-    energy(q, p)` calls the function, and `energy - before` after it reads
-    the result. A name that only `bindings` knows is the function.
+    the text of a state assigns, and a quantity of that name in a builder's
+    own source (`compile_state_transition` refuses an input that is also
+    given in `bindings`, as before). So `energy = energy(q, p)` calls the
+    function, and `energy - before` after it reads the result. A name that
+    only `bindings` knows is the function.
+    - The names that the texts assign are one set for the method that is
+      built: where any of its states assigns a name, the name is the value
+      in every method, also where `bindings` has a function of it. To hand
+      that function to a kernel, give it another name in `bindings`.
+    - The call of an update is such a call, and here the result differs from
+      0.1.93's. `step!(rate)`, with `rate` a value that also has the name of
+      a function of `bindings`, gives the update the value of `rate` at the
+      call, as for every other argument. 0.1.93 kept no copy of it, so an
+      update that wrote `rate` before it read its argument read the new
+      value.
 - **A kernel at every slice of an axis.** `terms = [cell(A[:, j], b) for j in
   axes(A, 2)]` runs the kernel `cell` at every slice of the last axis of `A`.
   `[t.value for t in terms]` reads one result over all slices where a cell
