@@ -92,6 +92,39 @@ The spreads are in the frame in which the values were added, so a window of `L \
 files("Complete adaptation rules" => "src/adaptation.jl", "Complete halo recorder and WarmupHMC chain" => "src/warmuphmc.jl")
 ```
 
+## A rule that calls its holder
+
+A rule can leave one step to the state that holds it. An input whose name ends in `!` is an update, and the holder gives it where it holds the rule. A walk that offers every point it reaches to an observer:
+
+```julia
+@kernel walk(x, n; step, observe! = nothing) = begin
+    point = (; position = x, index = n)
+    advance!() = begin
+        x += step
+        n += 1
+        observe!(point)
+    end
+end
+```
+
+The record `point` puts the walk's quantities under one name. Nothing is copied. A holder gives the walk one of its own updates, which reads the fields it needs and writes the holder's own fields:
+
+```julia
+@kernel watched(x, n, total; step, limit) = begin
+    path = walk(x, n; step, observe! = see!)
+    see!(point) = begin
+        if point.position > limit
+            total += point.position
+        end
+    end
+    run!() = begin
+        advance!(path)
+    end
+end
+```
+
+A walk that is given no observer calls nothing, because its input says `observe! = nothing`. Without that default the update is required. Write `observe! = see!` with spaces: Julia reads `observe!=see!` as a comparison.
+
 ## Moving the halo to a new centring
 
 When a chain of `warmuphmc_method` changes its centring controls, the halo rows it has kept go into the new frame. A row's position goes through the frame's two maps. Its gradient is the gradient of one number, formed from the stored gradient and the same two maps:

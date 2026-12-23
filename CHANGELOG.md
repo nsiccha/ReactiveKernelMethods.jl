@@ -49,6 +49,20 @@ this file. An entry that breaks something a dependant relies on says
   value for its input count").
 - The restart test and the refit of `warmuphmc_method` use the same rule.
   Their results are the ones of 0.1.93.
+- A state can take an update among its inputs. An input whose name ends in
+  `!` is an update that the state's holder gives where it holds the state, as
+  in `path = walk(x; observe! = see!)`. The held state calls it by the
+  input's name, `observe!(leaf)`, and it runs on the holder's fields. The
+  holder gives one of its own updates, an update it was given itself, or a
+  free update. With `observe! = nothing` in the state's inputs a state that is
+  given none calls nothing; without that default the update is required.
+  Write `observe! = see!` with spaces: Julia reads `observe!=see!` as a
+  comparison, and that spelling is refused with the way to write it. A state
+  that is compiled alone takes the update from `bindings`.
+- In a state's equations `leaf = (; position = z.position, error)` puts
+  quantities under one name. `leaf.error` reads one of them, and an update
+  that is handed `leaf` reads the fields it needs. Nothing is copied. Each
+  entry is a name; an expression needs a name of its own first.
 - `flags = .!flags` and `done = !done` are negations in an update. Before,
   `.!flags` was refused with "no update `.!` is defined here", because a call
   whose name ends in `!` was read as a call of an update.
