@@ -102,13 +102,9 @@ function station_coupling_step(kernels; loading::AbstractMatrix{T}, noise, updat
         (; coupling_direction=row, (scaled ? (; coupling_variances=row, coupling_metric=zero(T)) : (;))...)
     end
     scaled && (used = (; used..., coupling_row_update=(row, row, zero(updates))))
-    names = (keys(used)..., :coupling_step)
-    for name in names
-        hasproperty(kernels, name) || throw(ArgumentError("kernels has no equation $name"))
-    end
+    bindings = _svi_equations(kernels, (keys(used)..., :coupling_step))
     hints = !structured && subset ? (; used..., root=zeros(T, r, r)) : used
     inputs = (; loading, noise, updates, rows, gradient, zeta, factor, rate=T(rate), trust=T(trust))
-    compile_state_transition(_station_coupling, :step!, inputs;
-        bindings=NamedTuple{names}(map(name -> getproperty(kernels, name), names)),
+    compile_state_transition(_station_coupling, :step!, inputs; bindings,
         constants=(; structured, scaled, subset), hints, outputs=(:loading, :noise, :updates))
 end

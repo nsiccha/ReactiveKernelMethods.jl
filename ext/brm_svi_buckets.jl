@@ -115,7 +115,7 @@ function _svi_site_visits(problem, q, B)
     layout = _svi_site_layout(problem)
     T, D = eltype(q.μ), length(q.μ)
     entries, coordinates = length(layout.coordinate), length(layout.position)
-    RKM.reader_site_visits(problem.kernels.site_visit; precision=zeros(T, entries), pull=zeros(T, entries),
+    RKM.reader_site_visits(problem.kernels; precision=zeros(T, entries), pull=zeros(T, entries),
         seen=fill(false, length(layout.offsets) - 1), precision_sum=zeros(T, coordinates),
         pull_sum=zeros(T, coordinates), layout.offsets, layout.coordinate, layout.position, batch=zeros(Int, B),
         mean=q.μ, log_scale=q.ρ, draw=q.μ, epsilon=q.μ, gradient=zeros(T, D, B), step=zero(T), scale=zero(T))

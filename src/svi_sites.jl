@@ -33,8 +33,18 @@
     end
 end
 
+# The equations `names` of `kernels`, the record of BRM's SVI kernel equations
+# (`problem.kernels`), as the bindings of a text. Every builder of the port
+# takes its equations of BRM this way.
+function _svi_equations(kernels, names::Tuple{Vararg{Symbol}})
+    for name in names
+        hasproperty(kernels, name) || throw(ArgumentError("kernels has no equation $name"))
+    end
+    NamedTuple{names}(map(name -> getproperty(kernels, name), names))
+end
+
 """
-    reader_site_visits(site_visit; precision, pull, seen, precision_sum, pull_sum,
+    reader_site_visits(kernels; precision, pull, seen, precision_sum, pull_sum,
                        offsets, coordinate, position,
                        batch, mean, log_scale, draw, epsilon, gradient, step, scale)
 
@@ -43,12 +53,12 @@ keyword is an example of that input, and the transition takes its inputs in
 this order. It returns the next `precision`, `pull`, `seen`, `precision_sum`
 and `pull_sum`.
 
+`kernels` is the record of BRM's SVI kernel equations (`problem.kernels`). Its
 `site_visit(precision, pull, seen, mean, log_scale, draw, epsilon, gradient,
-step, scale)` returns a site's next precision and pull and their changes. BRM
-shares it as `problem.kernels.site_visit`. The layout `offsets`, `coordinate`
-and `position` holds Julia's indices.
+step, scale)` returns a site's next precision and pull and their changes. The
+layout `offsets`, `coordinate` and `position` holds Julia's indices.
 """
-function reader_site_visits(site_visit; precision::AbstractVector{T}, pull, seen, precision_sum, pull_sum,
+function reader_site_visits(kernels; precision::AbstractVector{T}, pull, seen, precision_sum, pull_sum,
         offsets, coordinate, position, batch, mean, log_scale, draw, epsilon, gradient, step, scale) where {T<:Union{Float32,Float64}}
     length(offsets) == length(seen) + 1 || throw(DimensionMismatch("offsets need one entry more than there are stations"))
     length(coordinate) == length(precision) == length(pull) == last(offsets) ||
@@ -59,7 +69,7 @@ function reader_site_visits(site_visit; precision::AbstractVector{T}, pull, seen
         throw(DimensionMismatch("gradient needs one row per global and one column per batch entry"))
     inputs = (; precision, pull, seen, precision_sum, pull_sum, offsets, coordinate, position,
               batch, mean, log_scale, draw, epsilon, gradient, step=T(step), scale=T(scale))
-    compile_state_transition(_reader_sites, :visit!, inputs; bindings=(; site_visit),
+    compile_state_transition(_reader_sites, :visit!, inputs; bindings=_svi_equations(kernels, (:site_visit,)),
         hints=(; site_visit=(zero(T), zero(T), zero(T), zero(T))),
         outputs=(:precision, :pull, :seen, :precision_sum, :pull_sum))
 end

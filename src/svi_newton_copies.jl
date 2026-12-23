@@ -121,11 +121,8 @@ function newton_copies(kernels, station_terms; scores::AbstractMatrix{T}, g, bat
     size(logits, 2) == B || throw(DimensionMismatch("logits needs one column per slot"))
     sweep && !(size(neighbor_plus) == size(neighbor_minus) && size(neighbor_plus, 2) == B) &&
         throw(DimensionMismatch("the neighbor values of both designs need one column per slot"))
-    names = (:unit_objective, :newton_factor, :unit_design, :unit_offset, :antithetic_pair, :whitened_difference,
-        :design_curvature, :newton_accept)
-    for name in names
-        hasproperty(kernels, name) || throw(ArgumentError("kernels has no equation $name"))
-    end
+    equations = _svi_equations(kernels, (:unit_objective, :newton_factor, :unit_design, :unit_offset,
+        :antithetic_pair, :whitened_difference, :design_curvature, :newton_accept))
     column, square, globals = zeros(T, d), zeros(T, d, d), zeros(T, D)
     terms = (column, square, zeros(T, D, d))
     # What each equation returns, where that does not follow from the text.
@@ -135,7 +132,7 @@ function newton_copies(kernels, station_terms; scores::AbstractMatrix{T}, g, bat
         (sweep ? (; pair_mean=zero(T)) : (;))...)
     inputs = (; scores, g, batch, mask, means, roots, values, gradients, curvatures, positive, normals, logits)
     sweep && (inputs = (; inputs..., neighbor_plus, neighbor_minus))
-    bindings = (; NamedTuple{names}(map(name -> getproperty(kernels, name), names))..., station_terms,
+    bindings = (; equations..., station_terms,
         design_terms=_svi_design_terms, (sweep ? (; pair_mean=_svi_pair_mean) : (;))...)
     compile_state_transition(_newton_copies, :reoptimize!, inputs; bindings, constants=(; sweep), hints,
         outputs=sweep ? (:scores, :trials) : (:scores,))
