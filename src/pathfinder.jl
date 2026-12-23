@@ -143,9 +143,7 @@ end
 
 # Pareto-smoothed log weights of log ratios, their Pareto shape and the Kish effective size of the weights.
 @kernel _importance_weights(log_ratios) = begin
-    smoothed = psis_log_weights(log_ratios, length(log_ratios))
-    log_weights = smoothed[1]
-    pareto_shape = smoothed[2]
+    log_weights, pareto_shape = psis_log_weights(log_ratios, length(log_ratios))
     effective_size = kish_effective_size(log_weights, length(log_ratios))
     return log_weights, pareto_shape, effective_size
 end
