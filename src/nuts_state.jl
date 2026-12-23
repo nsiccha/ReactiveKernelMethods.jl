@@ -93,7 +93,10 @@ end
 # doublings. `more` maps further sizes of the example. With `only`, the values
 # of those names alone.
 function _nuts_workspace(graph::MethodGraph, d, depth, more::Pair{Int,Int}...; only=nothing)
-    sizes = Dict{Int,Int}(1 => 1, _NUTS_EXAMPLE.dimension => d, _NUTS_EXAMPLE.max_depth => depth, more...)
+    # An axis of 2^max_depth has one entry per state of the longest trajectory,
+    # as the tape has and as an observer's array may have.
+    sizes = Dict{Int,Int}(1 => 1, _NUTS_EXAMPLE.dimension => d, _NUTS_EXAMPLE.max_depth => depth,
+        1 << _NUTS_EXAMPLE.max_depth => 1 << depth, more...)
     made = Dict{Any,Any}()
     Dict{Symbol,Any}(n => _nuts_sized(x, sizes, made) for (n, x) in _nuts_kept(graph)
         if isnothing(only) || n in only)
@@ -123,17 +126,112 @@ function _nuts_starts(graph::MethodGraph, inputs)
     T = eltype(_nuts_metric(graph))
     kept = Dict{Symbol,Any}(_nuts_kept(graph))
     axis(n) = n == _NUTS_EXAMPLE.dimension ? :dimension : n == _NUTS_EXAMPLE.max_depth ? :max_depth :
-        n == 1 ? 1 : _nuts_size(Dict{Int,Int}(), n)
+        n == 1 << _NUTS_EXAMPLE.max_depth ? :tape : n == 1 ? 1 : _nuts_size(Dict{Int,Int}(), n)
     function start(@nospecialize(x))
         x isa Number && return zero(x)
         x isa Tuple && return map(start, x)
         x isa _ArrayLayout && return _Zeros(first(typeof(x).parameters), map(axis, x.dims))
         throw(ArgumentError("no entry value for a $(typeof(x)) of the NUTS workspace"))
     end
-    Pair{Symbol,Any}[name => (name in _NUTS_ARGUMENTS ? name :
+    added = _nuts_added(graph, inputs)
+    Pair{Symbol,Any}[name => (name in _NUTS_ARGUMENTS || name in added ? name :
             haskey(_NUTS_KEY_STARTS, name) ? _NUTS_KEY_STARTS[name] :
             name in _NUTS_TAPES ? _Zeros(T, name in (:leaf_positions, :leaf_gradients) ? (:tape, :dimension) : (:tape,)) :
             start(kept[name])) for name in inputs]
+end
+
+# The inputs that an extension added to a method (`inputs=` of its builder,
+# kernel_extensions.jl), among the program inputs `inputs` of an entry that
+# gives the names `known` itself, as arguments or made inside the call. The
+# method keeps a layout for every value of its workspace and none for an input,
+# so a name that is left and has no layout is such an input. An entry takes
+# them as further arguments, behind its own and in the method's order.
+function _added_inputs(graph::MethodGraph, inputs, known)
+    isnothing(graph.layouts) && throw(ArgumentError("this method was not built by a NUTS constructor"))
+    Tuple(name for name in inputs if name ∉ known && !haskey(graph.layouts, name))
+end
+# The type that an input had at the builder's example, read off a kernel of the
+# method that takes it. `nothing` where no kernel takes it with a type.
+function _input_type(graph::MethodGraph, name::Symbol)
+    for q in graph.quantities
+        kernel = q.kernel
+        kernel isa PureKernel || continue
+        types = kernel.types
+        # A kernel that a method's text made holds the types of the source's quantities, by their names.
+        T = types isa _SourcePorts ? get(types.types, name, nothing) : nothing
+        T isa Type && T !== Any && return T
+    end
+    nothing
+end
+# The examples that a builder's caller gives for the inputs of an extension's
+# own, as in `inputs=(; limit=0.5)`. A floating-point number, and an array of
+# them, takes the method's floating-point type `T`, whatever precision it was
+# written in: a method of single precision then has no double in it, in Julia,
+# in JAX and in C++. An integer stays an integer and a flag a flag.
+function _examples(::Type{T}, inputs) where {T}
+    inputs isa NamedTuple || throw(ArgumentError(
+        "`inputs` gives an example of every input that an extension adds, by name, as in `inputs=(; limit=0.5)`; " *
+        "it is a `$(typeof(inputs))`"))
+    map(x -> _example(T, x), inputs)
+end
+function _example(::Type{T}, @nospecialize(x)) where {T}
+    x isa AbstractFloat && return convert(T, x)
+    x isa AbstractArray{<:AbstractFloat} && return convert(AbstractArray{T}, x)
+    x
+end
+# A value given for an input that an extension added, as an entry takes its own
+# inputs (`T(step_size)`, `max_depth::Integer`). `T` is the type of the example
+# that the method was built with, and says what the input takes:
+#
+#   - a floating-point number takes a real number, at the example's type;
+#   - an integer takes an integer, and no floating-point number, whole or not;
+#   - a flag takes a flag;
+#   - an array of one of these takes an array of the same, with as many dimensions.
+#
+# Every other value is refused. The JAX entry refuses the same (`_JAX_ADDED`):
+# it sees the kind of a traced value and not the value, which is why a whole
+# floating-point number is no integer here either.
+const _EXAMPLE_TAKES = "An input whose example is a floating-point number takes a real number, one whose example is " *
+    "an integer takes an integer, and one whose example is a flag takes `true` or `false`; an array takes an array " *
+    "of as many dimensions"
+function _as_example(name::Symbol, T, @nospecialize(value))
+    (isnothing(T) || value isa T) && return value
+    E = T <: AbstractArray ? eltype(T) : T
+    takes = E <: Bool ? Bool : E <: Integer ? Integer : E <: AbstractFloat ? Real : Number
+    right = T <: AbstractArray ? value isa AbstractArray{<:takes} && ndims(value) == ndims(T) :
+        T <: Number && value isa takes
+    said = "the input `$name` of this method is a `$T`, as the example given to its builder was, and the value given here"
+    right || throw(ArgumentError("$said is a `$(typeof(value))`. $(_EXAMPLE_TAKES)"))
+    try
+        convert(T, value)
+    catch
+        throw(ArgumentError("$said, `$(repr(value))`, cannot be converted to it. $(_EXAMPLE_TAKES)"))
+    end
+end
+_added_value(graph::MethodGraph, name::Symbol, @nospecialize(value)) = _as_example(name, _input_type(graph, name), value)
+_nuts_added(graph::MethodGraph, inputs) =
+    _added_inputs(graph, inputs, (_NUTS_ARGUMENTS..., keys(_NUTS_KEY_STARTS)..., _NUTS_TAPES...))
+
+# Every quantity's value, in the method's order, for a `prototypes` function
+# that has made `values` of its own. What is missing there is an input that an
+# extension added: the caller gives a value for each as `inputs`, and names
+# nothing else so.
+function _all_values(graph::MethodGraph, values::AbstractDict, inputs::NamedTuple)
+    added = Symbol[q.name for q in graph.quantities if !haskey(values, q.name)]
+    said = isempty(added) ? "no extension added an input to this method" :
+        "the inputs that an extension added to this method are $(Tuple(added))"
+    for name in keys(inputs)
+        name in added || throw(ArgumentError("`inputs` names `$name`, and $said. `inputs` gives a value for each " *
+            "of those and for nothing else"))
+    end
+    for name in added
+        haskey(inputs, name) || throw(ArgumentError("this method has the input `$name`, which an extension added " *
+            "(`inputs=` of its builder). Give a value for it here too, as `inputs=(; $name=...)`"))
+    end
+    for (name, value) in pairs(inputs)
+        values[name] = _added_value(graph, name, value)
+    end
+    (; (q.name => values[q.name] for q in graph.quantities)...)
 end
 
 # The target's joint result, and the kernel that computes it.
@@ -314,7 +412,8 @@ shape (max_depth, length(position)).
 """
 function reactive_nuts_prototypes(method::MethodSpec; key, position, control, step_size,
         inverse_mass, max_depth::Integer=10, divergence_threshold=1000,
-        logdensity=nothing, gradient=nothing, tree_key=key, subtree_key=nothing, choice_key=nothing)
+        logdensity=nothing, gradient=nothing, tree_key=key, subtree_key=nothing, choice_key=nothing,
+        inputs::NamedTuple=(;))
     graph = method.graph
     metric_type = _nuts_metric(graph)
     T = eltype(metric_type)
@@ -353,7 +452,7 @@ function reactive_nuts_prototypes(method::MethodSpec; key, position, control, st
         position=convert(Vector{T}, position), control, step_size=dt, inverse_mass=mass,
         max_depth=depth, divergence_threshold=threshold, logdensity=value, gradient=grad)))
     values[_nuts_joint(graph)] = (value, grad)
-    (; (q.name => values[q.name] for q in graph.quantities)...)
+    _all_values(graph, values, inputs)  # with the entry values of the method's extensions
 end
 
 """Initialize the interpreter. Supplying logdensity and gradient reuses both."""

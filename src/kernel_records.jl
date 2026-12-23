@@ -389,16 +389,25 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
     stem = _kernel_ref(s, name)
     stem isa Symbol && !haskey(s.arguments, name) ||
         throw(ArgumentError("$name already names a record or an argument here; give the state another name"))
+    # A state bound under the name of this one is held in its place. Its text
+    # names only what it takes, and so does that of a state which a text holds
+    # that is itself read so (kernel_extensions.jl).
+    reader = _held_reader(s, state)
+    isnothing(reader) || (state = reader.owner)
     inputs = _julia_names(state.inputs)
     given = _julia_names(fieldnames(typeof(kws)))
     nfields(args) <= length(inputs) && issubset(given, inputs) && isdisjoint(given, inputs[1:nfields(args)]) ||
         throw(ArgumentError("$name takes the inputs $(state.inputs) of its state, each at most once"))
     actual = _kernel_arguments(Tuple(inputs[1:nfields(args)]), args)
     merge!(actual, _kernel_arguments(Tuple(given), kws))
+    # A field that the holder offers to a state held in place of this one is given under its own name.
+    isnothing(reader) || foreach(n -> n in reader.offered && !haskey(actual, n) && (actual[n] = _kernel_ref(s, n)), inputs)
     names = Symbol[inputs; _julia_names(state.fields)]
     record = NamedTuple{Tuple(names)}(Tuple(Any[get(actual, n, Symbol(stem, :_, n)) for n in names]))
+    # Nor does it reach a quantity of the method through the name of a slot.
+    isnothing(s.reader) || _check_slots(s, name, state, record, actual)
     scope = _KernelScope(ctx, s.bindings, s.constants, record, getfield(state, :methods), Dict{Symbol,Any}(),
-        Dict{Symbol,Any}(), Dict{Symbol,Any}(), s.prologue, s.active)
+        Dict{Symbol,Any}(), Dict{Symbol,Any}(), s.prologue, s.active, reader)
     for n in inputs
         haskey(actual, n) && continue
         slot = getfield(record, n)::Symbol

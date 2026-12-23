@@ -145,9 +145,11 @@ layout leaves the other fields at the prototypes' start values on every call,
 and no check can see that.
 """
 function nuts_advance_method(; value_and_gradient, rule=:dynamichmc, metric=:diagonal,
-        float_type::Type{T}=Float64) where {T<:AbstractFloat}
+        float_type::Type{T}=Float64, pieces=nothing, layers=(), observers=(), inputs=(;)) where {T<:AbstractFloat}
     _replay_method(T, rule, metric, value_and_gradient, _nuts_advance, :advance!,
-        (; transition=1, in_transition=false))
+        (; transition=1, in_transition=false, _examples(T, inputs)...); pieces, layers, observers,
+        # What the step keeps between its calls, which the header of an extension does not name.
+        kept=(:in_transition,))
 end
 
 """
@@ -205,7 +207,7 @@ fresh tree and `transition` is 1. The depth limit must be positive. A
 """
 function nuts_advance_prototypes(method::MethodSpec; variates, position, logdensity, gradient, step_size,
         inverse_mass, control, max_depth::Integer=10, divergence_threshold=1000,
-        metric_directions=nothing, metric_variances=nothing)
+        metric_directions=nothing, metric_variances=nothing, inputs::NamedTuple=(;))
     _advance_rule(method)
     logdensity === nothing && throw(ArgumentError("advancing requires a cached log density and gradient"))
     max_depth >= 1 || throw(ArgumentError("invalid advance depth limit"))
@@ -214,7 +216,7 @@ function nuts_advance_prototypes(method::MethodSpec; variates, position, logdens
         metric_directions, metric_variances)
     values[:in_transition] = false
     values[:transition] = 1
-    (; (q.name => values[q.name] for q in method.graph.quantities)...)
+    _all_values(method.graph, values, inputs)   # with an example of every input that an extension adds
 end
 
 """

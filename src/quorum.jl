@@ -25,9 +25,13 @@ struct QuorumMethod
     # `between_when` holds after its round (the warm-up's centring transport).
     between::Union{Nothing,MethodInstruction}
     between_when::Union{Nothing,Symbol}
+    # The fields of the prototype that the builder's caller added for an
+    # extension (not public yet, kernel_extensions.jl). A chain's state takes
+    # each at the type of the method's exemplar of it.
+    inputs::Tuple{Vararg{Symbol}}
     function QuorumMethod(method::MethodSpec, admission::PureKernel; summary::Symbol,
             verdict::Symbol, phases, statuses, synchronize=nothing, synchronize_when=nothing,
-            prototypes=nothing, between=nothing, between_when=nothing)
+            prototypes=nothing, between=nothing, between_when=nothing, inputs=())
         _require_quantity(method.graph, summary)
         _require_quantity(method.graph, verdict)
         method.graph.quantities[method.graph.index[verdict]].kernel === nothing ||
@@ -45,7 +49,7 @@ struct QuorumMethod
         isnothing(between_when) || _require_quantity(method.graph, between_when)
         between isa MethodSpec && (between = between.body)
         new(method, admission, summary, verdict, collect(String, phases), collect(String, statuses),
-            synchronize, synchronize_when, prototypes, between, between_when)
+            synchronize, synchronize_when, prototypes, between, between_when, Tuple(unique(inputs)))
     end
 end
 

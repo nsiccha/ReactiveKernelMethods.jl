@@ -26,30 +26,36 @@ end
 
 # The Julia forms of the values that a portable entry makes (`_nuts_starts`).
 # `key` is the entry's example key, for the type of an acceptance uniform.
-_entry_axis(n) = n === :tape ? :(1 << max_depth) : n
-_entry_start(name::Symbol, key) = name
-_entry_start(x::Number, key) = x
-_entry_start(x::Tuple, key) = Expr(:tuple, map(v -> _entry_start(v, key), x)...)
-_entry_start(x::_Zeros, key) = :(zeros($(x.eltype), $(map(_entry_axis, x.dims)...)))
-_entry_start(x::_KeyStart, key) = x.role === :tree ? :key : x.role === :leaves ? :((key[3], 1)) : zero(eltype(key[4]))
+# `d` is the entry's name for the dimension (`_entry_own`).
+_entry_axis(n, d) = n === :tape ? :(1 << max_depth) : n === :dimension ? d : n
+_entry_start(name::Symbol, key, d) = name
+_entry_start(x::Number, key, d) = x
+_entry_start(x::Tuple, key, d) = Expr(:tuple, map(v -> _entry_start(v, key, d), x)...)
+_entry_start(x::_Zeros, key, d) = :(zeros($(x.eltype), $(map(n -> _entry_axis(n, d), x.dims)...)))
+_entry_start(x::_KeyStart, key, d) = x.role === :tree ? :key : x.role === :leaves ? :((key[3], 1)) : zero(eltype(key[4]))
 
 # A portable entry for one NUTS transition: the caller passes chain state and
 # controls; the arrays of the tree that the method takes as inputs are created
 # inside the call, as jax_nuts_source's pack_inputs does. The transition
 # itself is the resolved method, unchanged.
-function _nuts_cpp_spec(method::MethodSpec; cached::Bool=true, bindings::NamedTuple=(;), prototypes...)
+#
+# Not public yet (kernel_extensions.jl): `outputs` names what the result
+# carries, for the fields of an observer beside `nuts_outputs(method)`, and an
+# input that an extension added is a further argument, behind the entry's own.
+# Its example is among the prototypes, as `inputs=(; name=value)`.
+function _nuts_cpp_spec(method::MethodSpec; cached::Bool=true, bindings::NamedTuple=(;),
+        outputs=nuts_outputs(method), prototypes...)
     graph = method.graph
     inputs = nuts_inputs(method; cached)
-    outputs = nuts_outputs(method)
     program = resolve_method(method; valid=inputs, outputs, locals=nuts_locals(method; cached))
     values = reactive_nuts_prototypes(method; prototypes...)
     values.key isa Tuple{AbstractVector,AbstractVector{Bool},AbstractVector,AbstractVector} ||
         throw(ArgumentError("portable NUTS takes supplied randomness: key=(momentum, directions, leaf uniforms, doubling uniforms) with nuts_randomness(:injected_graph)"))
     transition = resolved_kernel(program, values; bindings, outputs)
     metric_type = _nuts_metric(graph)
-    entry = _cached_entry(_NUTS_ARGUMENTS, cached)
-    d = :dimension
-    defaults = Dict{Symbol,Any}(name => _entry_start(start, values.key) for (name, start) in _nuts_starts(graph, inputs))
+    entry = (_cached_entry(_NUTS_ARGUMENTS, cached)..., _nuts_added(graph, inputs)...)
+    d = _entry_own(:dimension, entry)
+    defaults = Dict{Symbol,Any}(name => _entry_start(start, values.key, d) for (name, start) in _nuts_starts(graph, inputs))
     mass_check = metric_type <: AbstractVector ? :(length(inverse_mass) != $d) :
         :(size(inverse_mass, 1) != $d || size(inverse_mass, 2) != $d)
     checks = _nuts_entry_checks(d, cached, quote
@@ -65,6 +71,28 @@ function _nuts_cpp_spec(method::MethodSpec; cached::Bool=true, bindings::NamedTu
     _portable_entry(:nuts_transition, transition, entry, values, defaults, inputs, checks)
 end
 
+# A name that an entry uses for a value of its own: `name`, or with an input
+# that an extension added under that name, the same with underscores behind
+# it. No name of an input is reserved so, and a standard entry keeps its text.
+function _entry_own(name::Symbol, entry)
+    while name in entry
+        name = Symbol(name, :_)
+    end
+    name
+end
+
+# The header with a comment at the record of inputs for those that an extension
+# added: C cannot refuse a field that the caller did not set.
+function _added_comment(header::AbstractString, name, added)
+    isempty(added) && return header
+    at = "typedef struct $(name)_inputs {"
+    occursin(at, header) || throw(ArgumentError("the header of `$name` has no record `$(name)_inputs` to describe"))
+    fields = join(("`rk_$n`" for n in added), ", ")
+    replace(header, at => "/* $fields: added by an extension of this method, behind the entry's own inputs.\n" *
+        "   The caller sets each one. A field left unset in a zeroed record is 0, and the call runs with 0. */\n" * at;
+        count=1)
+end
+
 # An entry's arguments: without a cached target, none for its value and gradient.
 _cached_entry(names, cached) = filter(n -> cached || n ∉ (:logdensity, :gradient), names)
 
@@ -75,10 +103,17 @@ function _portable_entry(name::Symbol, kernel, entry, values, defaults, inputs, 
     arguments = merge(defaults, Dict{Symbol,Any}(n => n for n in entry))
     unset = filter(n -> !haskey(arguments, n), collect(inputs))
     isempty(unset) || throw(ArgumentError("the portable entry $name has no value for $unset"))
+    # The entry's record of results has this name on every target, so an
+    # argument cannot have it. No builder makes a method with such an input
+    # today: the lowering names a routine's value `result` and refuses the
+    # input by its layout first.
+    :result in entry && throw(ArgumentError("the portable entry $name cannot take an input named `result`: " *
+        "the record of its results has that name on every target. Give the input of the extension another name"))
     scope = Module(:RKMPortableEntry)
-    Core.eval(scope, :(const resolved = $(QuoteNode(kernel))))
+    resolved = _entry_own(:resolved, entry)
+    Core.eval(scope, :(const $resolved = $(QuoteNode(kernel))))
     args = map(n -> Expr(:(::), n, typeof(values[n])), entry)
-    call = Expr(:call, :resolved, (arguments[n] for n in inputs)...)
+    call = Expr(:call, resolved, (arguments[n] for n in inputs)...)
     definition = Expr(:(=), Expr(:call, name, args...),
         Expr(:block, Expr(:(=), :result, Expr(:block, checks, wrap(call)))))
     Core.eval(scope, Expr(:macrocall, GlobalRef(ReactiveKernels, Symbol("@kernel")),
@@ -131,5 +166,7 @@ end
 The C declarations for [`nuts_cpp_source`](@ref) with the same arguments.
 """
 function nuts_cpp_header(method::MethodSpec; name=:nuts_transition, kwargs...)
-    _portable_cpp_header(_nuts_cpp_spec(method; kwargs...), name)
+    spec = _nuts_cpp_spec(method; kwargs...)
+    own = _cached_entry(_NUTS_ARGUMENTS, get(kwargs, :cached, true))
+    _added_comment(_portable_cpp_header(spec, name), name, Tuple(spec.have_names)[length(own)+1:end])
 end

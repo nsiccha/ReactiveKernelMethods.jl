@@ -20,7 +20,9 @@ struct _KernelState{F,M}
     defaults::NamedTuple
     unpacked::Tuple
     fields::Tuple             # the names its equations and methods assign, besides the inputs
-    name::Symbol              # the name of its definition
+    name::Symbol              # the name it was defined under, for messages
+    replaces::Tuple           # routine => state, for every `state.routine(...) = ...` in its text
+    nexts::Tuple              # those of its routines whose text calls `next`
 end
 
 # Under this package's `@kernel` a definition with methods is a state, also
@@ -63,6 +65,28 @@ struct _MemberMethod{S,F}
     scope::S
     routine::F
 end
+
+# What the text of an extension may name while it is built: its arguments, its
+# own fields and the inputs in its header (kernel_extensions.jl). `theirs` are
+# the fields and inputs of every other state, by the state they belong to.
+# `held` says that the text is not an extension's but stands in place of a part
+# of the method: the name of the state it is held in place of, or of the
+# routine it is bound in place of (then `owner` is that routine). `offered` are
+# the fields of the method that its author offers to the header of an extension.
+# `named` are the names in the text that nothing of the method answered to when
+# the text was read, each with the words of its refusal: the method may come to
+# have a value of such a name before it is built (`_check_named`). A state that
+# such a text holds shares the list of its holder.
+struct _KernelReader
+    owner::Union{_KernelState,_KernelRoutine}
+    theirs::Dict{Symbol,Symbol}
+    held::Union{Nothing,Symbol}
+    offered::Tuple{Vararg{Symbol}}
+    named::Vector{Any}
+end
+_KernelReader(owner, theirs, held, offered) = _KernelReader(owner, theirs, held, offered, Any[])
+_KernelReader(owner, theirs, held=nothing) = _KernelReader(owner, theirs, held, ())
+
 
 # A value that is fixed when the method is built (kernel_static.jl): a field
 # given in `constants`, or `nothing`. It stands where the name of a quantity
@@ -109,10 +133,11 @@ struct _KernelScope{S}
     members::Dict{Symbol,Any}      # the states inside it by name
     prologue::Vector{Any}          # copies that begin a step
     active::Vector{Any}            # the updates being inlined
+    reader::Union{Nothing,_KernelReader}   # the extension whose text is being built
 end
 _KernelScope(source, bindings, constants, groups, methods, arguments) =
     _KernelScope(source, bindings, constants, groups, methods, arguments, Dict{Symbol,Any}(),
-        Dict{Symbol,Any}(), Any[], Any[])
+        Dict{Symbol,Any}(), Any[], Any[], nothing)
 
 Base.@nospecializeinfer function _kernel_arguments(@nospecialize(names), @nospecialize(values))
     out = Dict{Symbol,Any}()
@@ -125,20 +150,22 @@ _record_get(@nospecialize(x::NamedTuple), n::Symbol, @nospecialize(default)) =
     isdefined(x, n) ? getfield(x, n) : default
 
 _kernel_subscope(s, args::Dict{Symbol,Any}) =
-    _KernelScope(s.source, s.bindings, s.constants, s.groups, s.methods, args, s.records, s.members, s.prologue, s.active)
+    _KernelScope(s.source, s.bindings, s.constants, s.groups, s.methods, args, s.records, s.members, s.prologue, s.active, s.reader)
 function _kernel_ref(s, n::Symbol)
     haskey(s.arguments, n) && return s.arguments[n]
+    isnothing(s.reader) || _kernel_reads(s, n)
     haskey(s.records, n) && return s.records[n]
     haskey(s.members, n) && return s.members[n].record
     _record_get(s.groups, n, n === :__self__ ? :self : n)
 end
 Base.@nospecializeinfer function _kernel_field(s, @nospecialize(x::NamedTuple), field::Symbol)
+    isdefined(x,field) || isnothing(s.reader) || _kernel_no_field(s, x, field)
     isdefined(x,field) || throw(ArgumentError(
         "no reactive field $field declared by the state kernel; available fields: $(keys(x)). " *
         "Declare a state field, or use a local and export it with a terminal return; adding an input alone does not declare a field."))
     getfield(x,field)
 end
-_kernel_field(s, x::Symbol, field::Symbol) = x === :self ? field : _project!(s.source, x, field)
+_kernel_field(s, x::Symbol, field::Symbol) = x === :self ? _kernel_own(s, field) : _project!(s.source, x, field)
 # A private local, while collecting what an update can write.
 _kernel_field(s, ::Tuple{}, field::Symbol) = ()
 _kernel_field(s, x::_Built, field::Symbol) = throw(ArgumentError(isnothing(x.value) ?
@@ -146,7 +173,7 @@ _kernel_field(s, x::_Built, field::Symbol) = throw(ArgumentError(isnothing(x.val
     "`.$field` is read of $(repr(x.value)), a value fixed when the method is built, which has no fields"))
 # The same field while collecting what an update can write. That pass declares
 # nothing: a name that will hold a record later has no fields yet.
-_kernel_peek(s, x::Symbol, field::Symbol) = x === :self ? field : get(s.source.projections, x => field, ())
+_kernel_peek(s, x::Symbol, field::Symbol) = x === :self ? _kernel_own(s, field) : get(s.source.projections, x => field, ())
 _kernel_peek(s, ::_Built, field::Symbol) = ()
 Base.@nospecializeinfer _kernel_peek(s, @nospecialize(x), field::Symbol) = _kernel_field(s, x, field)
 Base.@nospecializeinfer function _kernel_item(s, @nospecialize(x), i::Int)
@@ -255,8 +282,11 @@ function _kernel_affected(ctx, name, writes)
 end
 
 # A member's update runs in the member's scope, on the arguments after the member.
-Base.@nospecializeinfer _kernel_expand(s, @nospecialize(f::_MemberMethod), @nospecialize(args), @nospecialize(kws)) =
+Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_MemberMethod), @nospecialize(args), @nospecialize(kws))
+    # A state whose text is read as an extension's writes its own in an update (kernel_extensions.jl).
+    isnothing(f.scope.reader) || _check_update(s, f, Base.tail(args), kws)
     _kernel_expand(f.scope, f.routine, Base.tail(args), kws)
+end
 Base.@nospecializeinfer _kernel_writes!(writes, s, @nospecialize(f::_MemberMethod), @nospecialize(args), @nospecialize(kws)) =
     _kernel_writes!(writes, f.scope, f.routine, Base.tail(args), kws)
 _kernel_routine(@nospecialize(f::_KernelRoutine)) = f
@@ -408,6 +438,8 @@ end
 
 """The update that `name(receiver, ...)` calls. A state inside this one comes with its own updates."""
 Base.@nospecializeinfer function _kernel_callee(s, name::Symbol, @nospecialize(outer), receiver)
+    # In a layer, `next` is the routine it replaces (kernel_extensions.jl).
+    name === :next && isnothing(outer) && !haskey(s.arguments, name) && return _kernel_next(s)
     member = _kernel_member(s, receiver)
     isnothing(member) && return _kernel_callee(s, name, outer)
     methods = getfield(member.state, :methods)
@@ -420,10 +452,12 @@ end
 
 """The update that `name(...)` calls: a method of the state, one passed as an argument, or one in scope."""
 Base.@nospecializeinfer function _kernel_callee(s, name::Symbol, @nospecialize(outer))
+    isnothing(s.reader) || haskey(s.arguments, name) || _kernel_reads(s, name)
     isdefined(s.methods, name) && !haskey(s.arguments, name) && return getfield(s.methods, name)
     actual = _kernel_ref(s, name)
     actual isa Symbol && isdefined(s.bindings, actual) && (actual = getfield(s.bindings, actual))
-    actual isa _KernelRoutine && return actual
+    # A builder binds a routine in place of one of the method's as a layer (kernel_extensions.jl).
+    actual isa Union{_KernelRoutine,_KernelLayer} && return actual
     outer isa _KernelRoutine && return outer
     isnothing(outer) && throw(ArgumentError(
         "no update `$name` is defined here; define it with `@kernel $name(...) = begin ... end` before this kernel, " *
@@ -437,6 +471,23 @@ Base.@nospecializeinfer function _kernel_argument(s, name::Symbol, @nospecialize
 end
 Base.@nospecializeinfer _kernel_invoke(s, @nospecialize(f::Union{_KernelRoutine,_MemberMethod}), @nospecialize(args), @nospecialize(kws)) =
     first(_kernel_expand(s,f,args,kws))
+
+# The names of a kernel's fields here, and the ports it is asked for. An input
+# that `groups` gives another name reads that quantity. It may depend on the
+# original one, so it is not asked for under its original name: publishing it
+# back there would introduce a cycle.
+function _renamed_ports(env, spec)
+    names = _phase_names(spec)
+    requested = copy(spec.port_order)
+    for port in spec.have_names
+        slot = _kernel_ref(env, port)
+        if slot isa Symbol && slot !== port
+            names[_field_id(spec, spec.ports[port])] = slot
+            filter!(!=(port), requested)
+        end
+    end
+    names, requested
+end
 
 """Build a method from reactive equations and the named update in a stateful
 `@kernel`. Functions shared among backends are supplied in `bindings`.
@@ -453,7 +504,7 @@ function kernel_method(ctx, states::Tuple, entries::Tuple;
 end
 function _kernel_bodies(ctx, @nospecialize(states::Tuple), @nospecialize(entries::Tuple),
         @nospecialize(bindings::NamedTuple), @nospecialize(constants::NamedTuple), @nospecialize(groups::NamedTuple);
-        @nospecialize(phases::NamedTuple=(;)))
+        @nospecialize(phases::NamedTuple=(;)), pieces=nothing)
     members = (;)
     for i in 1:nfields(states)
         spec = getfield(states, i)
@@ -463,43 +514,29 @@ function _kernel_bodies(ctx, @nospecialize(states::Tuple), @nospecialize(entries
         isempty(overlap) || throw(ArgumentError("duplicate reactive methods $(Tuple(overlap))"))
         members = merge(members, added)
     end
+    # The listeners at the method's points, and the states that bring them (kernel_extensions.jl).
+    readers = nothing
+    isnothing(pieces) || ((members, states, readers) = _extend_table(members, states, pieces))
     env = _KernelScope(ctx, bindings, constants, groups, members, Dict{Symbol,Any}())
     _bind_tables!(env)
     for (name, spec) in pairs(phases)
-        names = _phase_names(spec)
-        requested = copy(spec.port_order)
-        # An input that `groups` gives another name reads that quantity.
-        for port in spec.have_names
-            slot = _kernel_ref(env, port)
-            if slot isa Symbol && slot !== port
-                names[_field_id(spec, spec.ports[port])] = slot
-                filter!(!=(port), requested)
-            end
-        end
+        names, requested = _renamed_ports(env, spec)
         _attach_kernel!(ctx, spec, bindings; names, requested)
         env.records[name] = _phase_record(spec, names, _julia_names(fieldnames(typeof(bindings))))
     end
     for i in 1:nfields(states)
         spec = getfield(states, i)
         if spec isa _KernelState
+            # An extension is checked first, and its text reads only what it takes.
+            scope = _extension_scope(env, readers, states, i)
             for name in _julia_names(fieldnames(typeof(spec.defaults)))
                 _declared(ctx, name) || isdefined(bindings, name) || isdefined(constants, name) ||
-                    isdefined(groups, name) || getfield(spec.defaults, name)(env)
+                    isdefined(groups, name) || getfield(spec.defaults, name)(scope)
             end
-            _unpack_arguments!(env, spec.unpacked)
-            getfield(spec, :equations)(env)
+            _unpack_arguments!(scope, spec.unpacked)
+            getfield(spec, :equations)(scope)
         else
-            # A renamed input may depend on the original quantity. Publishing
-            # it back under its original name would introduce a cycle.
-            names = _phase_names(spec)
-            requested = copy(spec.port_order)
-            for name in spec.have_names
-                slot = _kernel_ref(env, name)
-                if slot isa Symbol && slot !== name
-                    names[_field_id(spec, spec.ports[name])] = slot
-                    filter!(!=(name), requested)
-                end
-            end
+            names, requested = _renamed_ports(env, spec)
             _attach_kernel!(ctx, spec, bindings; names, requested)
         end
     end
@@ -511,6 +548,8 @@ function _kernel_bodies(ctx, @nospecialize(states::Tuple), @nospecialize(entries
         keywords = Any[_kernel_ref(env,n) for n in _julia_names(method.keywords)]
         push!(bodies, _kernel_invoke(env, method, Tuple(positional), NamedTuple{method.keywords}(Tuple(keywords))))
     end
+    # No text that was read as an extension's named a value that the method came to have (kernel_extensions.jl).
+    _check_named(env, readers)
     isempty(env.prologue) || map!(body -> Sequence(env.prologue..., body), bodies, bodies)
     # A record of the state is returned as one named tuple. A name that holds
     # `nothing`, and a table of `constants` alone, is no value of the run.
@@ -555,6 +594,7 @@ function _kernel_entry(ctx, f::_KernelRoutine; bindings=(;), constants=(;), grou
         n === first(f.positional) ? get(groups, n, :self) : _kernel_ref(env, n)
     end
     body, results = _kernel_expand(env, f, args, NamedTuple{keywords}(map(n -> _kernel_ref(env,n), keywords)))
+    _check_named(env, nothing)   # for a routine bound in place of another (kernel_extensions.jl)
     # A number fixed at build that an equation reads is set before the first step.
     isempty(env.prologue) || (body = Sequence(env.prologue..., body))
     for (n, record) in env.records
@@ -649,6 +689,8 @@ function _kr_expr(x, env, caller, own=(); target=false)
     _is_entry_field(x) && _kr_root(x) ∉ own && _kernel_nested_entry("`$x`")
     _kr_root(x) in own || (x = _kr_bank(x))
     x isa QuoteNode && return x
+    # The author's own `$name`: a quantity by its name, which no lookup sees (`_kernel_spliced`).
+    Meta.isexpr(x, :$, 1) && return Expr(:$, _kr_call(:_kernel_spliced, env, only(x.args)))
     x isa Symbol && x in (:Inf,:NaN,:π,:nothing,:missing,Symbol(":")) && return x
     if _kr_isfield(x)
         # A name that held a value of the build takes a quantity when it is
@@ -824,7 +866,7 @@ end
 Base.@nospecializeinfer function _kernel_bound_call(s, derived, @nospecialize(dest), name, @nospecialize(args::Tuple),
         @nospecialize(target=nothing), home=s)
     actual = _kernel_ref(s,name)::Symbol
-    getfield(s.bindings,actual) isa _KernelRoutine && throw(ArgumentError(
+    getfield(s.bindings,actual) isa Union{_KernelRoutine,_KernelLayer} && throw(ArgumentError(
         "$name is an update passed as an argument; name the argument with a final `!`, as in `$(name)!(...)`, to use the value it returns"))
     _kernel_bound_kernel(s,home,derived,dest,name,actual,_sampler_binding(actual,getfield(s.bindings,actual)),args,target)
 end
@@ -1806,13 +1848,20 @@ macro kernel(def)
     name = first(sig.args)
     name isa Symbol || return pure()
     if endswith(String(name),"!")
-        return esc(Expr(:(=), name, _kr_routine(def,__source__,__module__; free=true)))
+        # A free routine that is bound in place of another calls that one as `next` (kernel_extensions.jl).
+        methods = _kr_calls_next(body) && !isdefined(__module__,:next) ? Set{Symbol}((:next,)) : Set{Symbol}()
+        return esc(Expr(:(=), name, _kr_routine(def,__source__,__module__; free=true, methods)))
     end
     parts = Meta.isexpr(body,:block) ? body.args : Any[body]
+    # `state.routine(...) = ...` replaces that routine of the method the state is
+    # given to as a layer (kernel_extensions.jl).
+    replaces = Pair{Symbol,Symbol}[]
+    parts = Any[_kr_replacing!(replaces,x) for x in parts]
     defs = filter(_kr_method,parts)
     # A kernel with methods is a state, also when none of them changes it.
     isempty(defs) && return pure()
     foreach(_kr_plain_signature,defs)
+    nexts = Tuple(first(first(x.args).args) for x in defs if _kr_calls_next(last(x.args)))
     equations = Expr(:block,filter(x -> !_kr_method(x),parts)...)
     methods, pure_methods = _pure_methods(__module__,defs)
     pos, keywords, defaults = _kr_signature(sig.args[2:end],"kernel input")
@@ -1828,5 +1877,18 @@ macro kernel(def)
     unpacked = _state_records([last(d.args) for d in defs],inputs)
     fields = _state_fields(equations,defs,inputs)
     esc(Expr(:(=),name,_kr_call(:_KernelState,QuoteNode(inputs),setup,table,
-        _kr_defaults(defaults,env,__source__,__module__,true),QuoteNode(unpacked),QuoteNode(fields),QuoteNode(name))))
+        _kr_defaults(defaults,env,__source__,__module__,true),QuoteNode(unpacked),QuoteNode(fields),QuoteNode(name),
+        QuoteNode(Tuple(replaces)),QuoteNode(nexts))))
 end
+
+# `state.routine(...) = body` as `routine(...) = body`, noting `routine => state`.
+function _kr_replacing!(replaces, x)
+    _kr_method(x) || return x
+    sig = first(x.args)
+    name = first(sig.args)
+    Meta.isexpr(name,:.,2) && name.args[1] isa Symbol && name.args[2] isa QuoteNode && name.args[2].value isa Symbol || return x
+    push!(replaces, name.args[2].value => name.args[1])
+    Expr(x.head, Expr(:call,name.args[2].value,sig.args[2:end]...), x.args[2:end]...)
+end
+_kr_calls_next(x) = x isa Expr && x.head !== :-> &&
+    ((x.head === :call && first(x.args) === :next) || any(_kr_calls_next,x.args))

@@ -827,8 +827,17 @@ function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, 
         segment_evaluations=WARMUPHMC_DEFAULTS.segment_evaluations,
         segment_length=WARMUPHMC_DEFAULTS.segment_length, centering::Symbol=:fixed,
         halo::Symbol=(centering === :adapt ? :ring : :online),
-        indices=Int[], n_states::Integer=0, record_leaves::Bool=false) where {T<:AbstractFloat}
+        indices=Int[], n_states::Integer=0, record_leaves::Bool=false,
+        step_size_rule=dual_averaging, step_size_start=nothing) where {T<:AbstractFloat}
     D = _whmc_depth(max_tree_depth)
+    # What the chain carries for its step-size rule, under the rule's own names
+    # (`da_mu`). Another rule (not public yet) comes with its own start.
+    # A start given for the standard rule changes its values and none of its names.
+    da_start = something(step_size_start, (;))
+    step_size_rule === dual_averaging && (da_start = merge(
+        (; NamedTuple{(:gamma, :kappa, :t0)}(dual_averaging_settings(T))..., _dual_averaging_fields(T)...), da_start))
+    da = _held_slots(:da, _check_held(step_size_rule, _STEP_SIZE_RULE, "step-size rule"), da_start,
+        _held_given(_STEP_SIZE_RULE))
     d = Int(dimension)
     d > 0 || throw(ArgumentError("the warm-up needs a nonempty position"))
     0 <= n_states <= n_cells || throw(ArgumentError("invalid number of chain states"))
@@ -875,10 +884,10 @@ function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, 
        max_divergent_fraction=T(max_divergent_fraction), max_gate_restarts=2, max_windows=Int(max_windows),
        max_log_density_rise=T(max_log_density_rise), max_rising_restarts=2, rising_restarts=0,
        still_rising=false, rise_first=zero(T), rise_second=zero(T), log_density_rise=zero(T),
-       target_acceptance=T(target_acceptance_rate), da_gamma=T(0.05), da_kappa=T(0.75), da_t0=10,
+       target_acceptance=T(target_acceptance_rate), da.settings...,
        initial_step_size=T(0.1), log_acceptance_threshold=T(log(0.8)), max_search_iterations=400, search_iterations=0,
        good_leaf_threshold=T(log(1e-2)),
-       da_mu=zero(T), da_m=1, da_hbar=zero(T), da_log_step=zero(T), da_log_step_bar=zero(T),
+       da.fields...,
        epoch_transitions=0, window_evaluations=0, window_budget=Int(n_evaluations),
        thin=max(1, div(Int(n_evaluations), R)), window_index=0, transitions=0, evaluations=0,
        restart=false, restarts=0, gate_restarts=0, warmup_divergences=0, sampling_divergences=0,
@@ -1046,10 +1055,13 @@ reflections.
 """
 function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::NamedTuple,
         to_model::Union{Nothing,PureKernel}=nothing, centering::Union{Nothing,NamedTuple}=nothing,
-        randomness=warmuphmc_randomness(), retired...)
+        randomness=warmuphmc_randomness(), pieces=nothing, layers=(), observers=(), inputs=(),
+        step_size_rule=dual_averaging, retired...)
     (; to_model, from_model, geometry, score, level) = _warmuphmc_frame(prototype, to_model, centering, retired)
     T = eltype(prototype.position)
     d = length(prototype.position)
+    # A field that the caller added for an extension is its example (kernel_extensions.jl).
+    prototype = _prototype_examples(T, prototype, inputs)
     record = haskey(prototype, :leaf_positions)
     online_halo = warmuphmc_halo(prototype) === :online
     mapped = !isnothing(to_model)
@@ -1075,10 +1087,19 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
     count_depth = rk(_count_at, :counted; counts=Vector{Int}, depth=Int)
     density_rise = rk(_whmc_rise, :rise; first_sum=T, second_sum=T, limit=Int, position=V)
     bindings = (; target=value_and_gradient, kinetic_velocity=k.velocity, drift=k.drift_velocity,
-        hamiltonian_difference=k.energy_error, uturn=k.turn, k.logaddexp, randomness...,
+        hamiltonian_difference=k.energy_error, k.logaddexp, randomness...,
         record_counts=stream.record_counts, stream_blocks=stream.blocks, stream_mass=stream.mass,
         summarize, left_out, halo_condition=condition, halo_refit=refit, count_depth, density_rise)
     mapped && (bindings = (; bindings..., to_model))
+    # The chain holds its step-size rule as `da = dual_averaging(...)`. Another
+    # rule (not public yet) is bound under that name, and the prototype carries
+    # its inputs as `da_<name>` (`warmuphmc_prototype(...; step_size_rule, step_size_start)`).
+    # The prototype is the one of this rule, whichever rule it is.
+    _check_held(step_size_rule, _STEP_SIZE_RULE, "step-size rule")
+    _check_carried(:da, step_size_rule, prototype, _held_given(_STEP_SIZE_RULE), "step-size rule",
+        "warmuphmc_prototype(...; step_size_rule=$(step_size_rule.name), step_size_start=(; ...))")
+    step_size_rule === dual_averaging ||
+        (bindings = (; bindings..., dual_averaging=_held_binding(:dual_averaging, step_size_rule, _STEP_SIZE_RULE)))
     if adapt_centering
         # A frame with a block of more than one cell or with HSGP cells brings its own score.
         score_observation = isnothing(score) ?
@@ -1125,18 +1146,26 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
     # The chain names the phase point `point`. Its step-size search starts every
     # trial from `left`, the trajectory's left end, which no tree uses meanwhile.
     groups = (; point=_POINT, left=_SEARCH_START, ring=(; position=:halo_positions, gradient=:halo_gradients))
-    specs = (_nuts_states(:dynamichmc)..., _whmc_chain)
+    # The chain listens at the two points of NUTS (`observe_initial!`, `observe_leaf!`),
+    # before any extension does. An input that an extension adds is a field of
+    # the prototype, which `inputs` names. Every other field of the prototype is
+    # the chain's state, of which a header names only what the chain offers: the
+    # step size and the depth limit of the transition under way, and what the
+    # chain offers its step-size rule.
+    specs = _nuts_method_pieces(:dynamichmc, :diagonal, (_whmc_chain,); pieces, layers, observers,
+        offered=(_NUTS_CHAIN_OFFERED..., _STEP_SIZE_RULE.offered...))
+    kept = _kept_inputs(prototype, inputs, specs, groups)
     constants = (; _nuts_constants(:dynamichmc, :diagonal; record, observe=true)...,
         mapped, online_halo, adapt_centering, score_pairs, adapt_chains)
     phases = (; z=euclidean_phasepoint)
     # A centring update moves the halo between rounds (`transport!`), for the
     # chains whose `transport_pending` is set.
     round, between = adapt_centering ?
-        kernel_method(ctx, specs, (:round!, :transport!); bindings, groups, constants, phases) :
-        (kernel_method(ctx, specs, :round!; bindings, groups, constants, phases), nothing)
+        kernel_method(ctx, specs, (:round!, :transport!); bindings, groups, constants, phases, kept) :
+        (kernel_method(ctx, specs, :round!; bindings, groups, constants, phases, kept), nothing)
     QuorumMethod(round, _centering_admission(T); summary=:summary, verdict=:verdict,
         phases=WARMUPHMC_PHASES, statuses=CENTERING_STATUSES, prototypes=method_prototypes(ctx),
-        between, between_when=isnothing(between) ? nothing : :transport_pending)
+        between, between_when=isnothing(between) ? nothing : :transport_pending, inputs)
 end
 
 """
@@ -1156,7 +1185,8 @@ function warmuphmc_state(method::QuorumMethod, prototype::NamedTuple; key, posit
         position, inverse_mass, control)
     graph = method.method.graph
     # Local workspace starts at zero; every local is written before it is read.
-    values = merge(_whmc_workspace(method), prototype, inputs, (; chain_key=key))
+    _whmc_check_inputs(method, prototype)
+    values = merge(_whmc_workspace(method), _whmc_added(method, prototype), inputs, (; chain_key=key))
     sources = (q.name for q in graph.quantities if q.kernel === nothing)
     MethodState(graph; (n => deepcopy(values[n]) for n in sources)...)
 end
@@ -1164,6 +1194,35 @@ end
 # The method's layout exemplars, zeroed: they may hold uninitialized memory, and
 # an export must not depend on it.
 _whmc_workspace(method::QuorumMethod) = map(_whmc_zero, method.prototypes)
+
+# A chain's values are the prototype's, over that zeroed workspace. An input of
+# the method that the prototype lacks would therefore start at zero without a
+# word. The inputs are the fields of the prototype that the method was built
+# with, one that the caller added for an extension among them; the graph keeps
+# a layout for every other value.
+function _whmc_check_inputs(method::QuorumMethod, prototype::NamedTuple)
+    graph = method.method.graph
+    isnothing(graph.layouts) && return
+    lacking = Symbol[q.name for q in graph.quantities
+        if q.kernel === nothing && !haskey(graph.layouts, q.name) && !haskey(prototype, q.name)]
+    isempty(lacking) || throw(ArgumentError(
+        "the prototype has no `$(first(lacking))`, which is an input of this method. A chain's state takes every " *
+        "input from the prototype, and what the prototype lacks would start at zero: give the prototype that the " *
+        "method was built with. An input that an extension added is a field of it, as in " *
+        "`merge(prototype, (; $(first(lacking))=...))`"))
+end
+# The prototype with the fields that its caller added for an extension, each at
+# the type of the method's exemplar of it: a chain takes such a field as an
+# entry takes an input that an extension added (`_as_example`). A real number
+# for a floating-point field takes the method's precision, so that a chain's
+# state has no double where the method has none, and a value of another kind is
+# refused. The chain's own fields are taken as they are.
+function _whmc_added(method::QuorumMethod, prototype::NamedTuple)
+    isempty(method.inputs) && return prototype
+    merge(prototype, NamedTuple{method.inputs}(map(method.inputs) do name
+        _as_example(name, typeof(method.prototypes[name]), prototype[name])
+    end))
+end
 _whmc_zero(x::Union{Number,AbstractArray{<:Number}}) = zero(x)
 _whmc_zero(x) = x
 
@@ -1191,7 +1250,8 @@ array, `values` in row-major order otherwise). Python's
 prototype stays the one source of the warm-up's settings.
 """
 warmuphmc_state_spec(method::QuorumMethod, prototype::NamedTuple) =
-    let workspace = _whmc_workspace(method)
+    let workspace = (_whmc_check_inputs(method, prototype); _whmc_workspace(method)),
+            prototype = _whmc_added(method, prototype)
         [merge((; name=String(n)), _whmc_spec_value(n in keys(prototype) ? prototype[n] : workspace[n]))
          for n in warmuphmc_carried(method)]
     end
