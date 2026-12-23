@@ -28,28 +28,41 @@ every other method are as they were.
   error is not finite is not taken. The step draws its two normal vectors from
   a stream, `rng = random_stream(key)`, inside its method. It returns
   `position`, `direction`, `logdensity`, `gradient`, `energy_error` and `rng`.
+  It evaluates the target once for each drift of its splitting, and once more
+  at its start unless the last step's value and gradient come back in as
+  `cached`.
 - **`mclmc_tuning_method`** builds the tuning as one call with three counted
   loops (arXiv:2412.08876, appendix E; arXiv:2212.08549, section 2.6): the
   step size at which the variance of a step's energy error per dimension is
   `energy_error_target`; a diagonal `scale` from the positions' moments
   weighted by the step size, with the decoherence length `sqrt(d)`; and the
   decoherence length from the mean effective sample size of the coordinates.
-  It returns `step_size`, `decoherence_length`, `scale`, `position` and
-  `direction`, which are inputs of `mclmc_method`. The lengths of the stages
-  are inputs of a call (`n_step_size`, `n_scale`, `n_length`), so one built
-  tuning serves other lengths; the third stage stores its positions and runs
-  at most `capacity` steps, a size of the build. The docstring says what
-  `energy_error_target` buys, and lists where the papers and the authors' code
-  (BlackJAX 1.7.1) differ and which side the text takes.
+  It returns `step_size`, `decoherence_length`, `scale` (standard deviations)
+  and the chain's `position` and `direction`, which are inputs of
+  `mclmc_method`. The lengths of the stages are the keywords `n_step_size`,
+  `n_scale` and `n_length`, and inputs of a call under the same names, so one
+  built tuning serves other lengths; the third stage stores its positions and
+  runs at most `capacity` steps, a size of the build. `n_averaged = 50` is the
+  number of steps the rule of the step size averages over (BlackJAX's
+  `num_effective_samples`). The target is read once before the first stage, so
+  that the scheduled program holds a step once for each stage and not a first
+  round of each loop besides. The docstring says what `energy_error_target`
+  buys, and lists where the papers and the authors' code (BlackJAX 1.7.1)
+  differ and which side the text takes.
 - **`SYMMETRIC_SPLITTINGS`** holds the step of a splitting as data: the
-  weights of its kicks, the weights of its drifts and its order. It has four
+  weights of its kicks, the weights of its drifts and its order. It has five
   rows: `leapfrog`, `minimal_norm` (Omelyan, Mryglod and Folk,
   arXiv:cond-mat/0110438, two gradients a step), `yoshida` (three leapfrog
-  steps, fourth order) and `omelyan` (arXiv:cond-mat/0110585, eq. 9, four
-  gradients, fourth order). One text runs every row with the kick and the
-  drift it is given, so a further scheme is a further row. `splitting=` of the
-  two methods takes a row's name or a row of your own, `(; kicks, drifts,
-  order)`. NUTS does not read the table.
+  steps, fourth order), and `omelyan` and `extended_forest_ruth`
+  (arXiv:cond-mat/0110585, eq. 9, four gradients, fourth order). The last two
+  are one form with the paper's two sets of numbers: `omelyan` (eq. 19) for a
+  kick that depends on the position alone, `extended_forest_ruth` (eq. 17) for
+  any kick and drift. MCLMC's kick depends on the direction, which is outside
+  the first case; the test of the order prints both rows' errors on MCLMC's
+  flow. One text runs every row with the kick and the drift it is given, so a
+  further scheme is a further row. `splitting=` of the two methods takes a
+  row's name or a row of your own, `(; kicks, drifts, order)`, and its default
+  is `:minimal_norm`. NUTS does not read the table.
 
 Each method is one text in the syntax of an update: the step, the two rules
 of the tuning and its three stages are updates of their own that call one
@@ -57,16 +70,30 @@ another, with counted loops and draws inside, and without recursion.
 
 `test/splitting.jl` and `test/mclmc.jl` (group `mclmc` of `test/groups.toml`)
 hold properties and closed forms, and no agreement with another
-implementation: each row's sums, symmetry and order; the kick and the refresh
-against the papers' printed equations; a unit direction after every step; the
-energy conserved to the order of the row with the refresh off, and a step
-that goes back the way it came; a correlated Gaussian's mean and covariance;
-a variance bias that falls with the energy error target; the tuned step
-size's energy error variance per dimension at its target; a step that is not
-taken where the energy error is not finite, and the rule's half step size
-after it; the interpreter and compiled Julia with equal results; a compiled
-step that allocates nothing; and that the static schedule, the JAX front end
-and the C++ front end take both methods as they are written.
+implementation: each row's sums, symmetry and order, and the two conditions
+of order four to the paper's last digit; the kick and the refresh against the
+papers' printed equations; a unit direction after every step; a step as its
+row's kicks and drifts called one by one; the energy conserved to the order
+of the row with the refresh off, and a step that goes back the way it came; a
+correlated Gaussian's mean and covariance, with tolerances stated in standard
+errors; a variance bias that falls with the energy error target; the tuned
+step size's energy error variance per dimension at its target; the step size
+that one estimate of the rule proposes, at the exponent of order two and of
+order four; the step size carried into the scale's unit at the end of the
+second stage; a step that is not taken where the energy error is not finite,
+and the rule's half step size after it; a compiled step that allocates
+nothing; and the number of times a step and a tuning call a target that is a
+Julia function, with the number of places that the tuning's scheduled program
+calls it from.
+
+The forms: both methods resolve to a static schedule. The interpreter and
+compiled Julia give equal results. With `RK_JAX_PYTHON` set, `test/mclmc.py`
+runs the two JAX modules, a chain alone and chains as lanes of one batched
+call, against compiled Julia (one Python process): the stream after a call
+must be the same and every other output agree to nine digits. The tuning's
+C++ source is compiled and run against compiled Julia on a short call, with
+the helper of the package's other compiled checks; the step's C++ source is
+emitted and not compiled by itself.
 
 ## 0.1.94
 

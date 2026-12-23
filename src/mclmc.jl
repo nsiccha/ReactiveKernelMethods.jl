@@ -80,7 +80,7 @@ end
 
 # One MCLMC step: half a refresh, a step of the splitting, half a refresh
 # (Robnik, Cohn-Gordon and Seljak, arXiv:2412.08876, eq. 5; arXiv:2212.08549
-# refreshes once, after the step, which gives the direction the same memory
+# refreshes once, after the step: the direction then keeps the same share,
 # exp(-step_size / L) a step). It returns the energy error of the splitting's
 # step, which the refreshes do not change.
 #
@@ -124,20 +124,23 @@ end
 #
 # and the size h* with c h*^q = target obeys h*^-q ≈ excess / h^q. The rule
 # averages these estimates and proposes the size (average)^(-1/q). An estimate
-# counts with a weight that forgets (the factor (n - 1) / (n + 1) a step, with
-# n = `memory`), times a trust in the estimate that is small where the step
-# size it was made at is far from the one it proposes: a log-normal weight of
-# the width `width` in the ratio h* / h = excess^(-1/q).
+# counts with a weight that forgets (the factor (n - 1) / (n + 1) a step, which
+# is an average over n = `n_averaged` steps), times a trust in the estimate
+# that is small where the step size it was made at is far from the one it
+# proposes: a log-normal weight of the width `width` in the ratio
+# h* / h = excess^(-1/q).
 #
 # The paper prints that trust as exp(-(log ξ)^2 / (2 σ^2)) with ξ = excess / h^6,
 # which depends on the unit of length; the sentence beside it describes the
 # trust in an estimate made at a step size too large or too small, which is
-# the unit-free form written here, and it is σ = 1.5 in log(h* / h).
+# the unit-free form written here. Its width is the authors' code's too:
+# σ = 1.5 in log(h* / h) = -log(excess) / q. Read into the printed formula
+# with a unit-free ξ, 1.5 would be the width in log(excess), q times narrower.
 #
 # An energy error that is not finite, of a step that was not taken, counts as
 # the excess 2^q: it proposes half the step size. This is not in the papers.
 #
-# `rule` is `(; total, weight, target, order, memory, width)`: the two sums and
+# `rule` is `(; total, weight, target, order, n_averaged, width)`: the two sums and
 # the rule's numbers. The update returns the step size for the next step, and
 # the step size given while no estimate has a weight.
 @kernel fit_step_size!(rule; energy_error, step_size, dimension) = begin
@@ -146,7 +149,7 @@ end
     excess = ifelse(isfinite(excess), excess, oftype(excess, 2)^power)
     deviation = log(excess) / (power * rule.width)
     trust = exp(-deviation * deviation / 2)
-    forgetting = (rule.memory - 1) / (rule.memory + 1)
+    forgetting = (rule.n_averaged - 1) / (rule.n_averaged + 1)
     rule.total = forgetting * rule.total + trust * excess / step_size^power
     rule.weight = forgetting * rule.weight + trust
     proposed = ifelse((rule.total > 0) & isfinite(rule.total), (rule.total / rule.weight)^(-1 / power), step_size)
@@ -260,11 +263,20 @@ end
 # The tuning: a direction drawn uniformly on the sphere, then the three
 # stages. Their lengths are values of the run. A chain does the same amount of
 # work whatever it finds, so chains tuned side by side end together.
-@kernel mclmc_tune!(z; rng, step_size, decoherence_length, kicks, drifts, order, energy_error_target, memory, width,
-        n_step_size, n_scale, n_length, trace, direction = randn(rng, length(z.position))) = begin
+#
+# The target is read once before the first stage (`start`). Every call
+# evaluates it there in any case: at the first kick, or for the outputs
+# `logdensity` and `gradient` where no stage has a step. Read here, the
+# gradient is at hand at the head of each stage's loop on every path, on entry
+# as after a round, so the scheduled program holds a step once for each stage.
+# Without this line the entry has no gradient where a round ends with one, and
+# the first round of a loop is set apart, with a copy of all that follows.
+@kernel mclmc_tune!(z; rng, step_size, decoherence_length, kicks, drifts, order, energy_error_target, n_averaged,
+        width, n_step_size, n_scale, n_length, trace, direction = randn(rng, length(z.position))) = begin
     z.direction = direction ./ sqrt(dot(direction, direction))
-    rule = (; total = zero(step_size), weight = zero(step_size), target = energy_error_target, order, memory, width)
+    rule = (; total = zero(step_size), weight = zero(step_size), target = energy_error_target, order, n_averaged, width)
     moments = (; weight = zero(step_size), mean = zero(z.position), spread = zero(z.position))
+    start = z.logdensity
     step_size = tune_step_size!(z, rule; rng, n = n_step_size, step_size, decoherence_length, kicks, drifts)
     step_size, decoherence_length = tune_scale!(z, rule, moments; rng, n = n_scale, step_size, decoherence_length, kicks, drifts)
     step_size, decoherence_length = tune_length!(z, rule; rng, n = n_length, trace, step_size, decoherence_length, kicks, drifts)
@@ -295,10 +307,11 @@ end
                  scale=ones(length(position)), splitting=:minimal_norm, control=(), cached=nothing)
 
 One step of microcanonical Langevin Monte Carlo (MCLMC) as a
-[`SamplerTransition`](@ref): the chain is a `position` and a unit `direction`,
-it moves at unit speed along the direction while the gradient of the log
-density turns the direction, and a noise on the direction makes it forget
-where it came from over the `decoherence_length`.
+[`SamplerTransition`](@ref), one text for `run!`, `prepare_julia`, `jax_source`
+and `cpp_source`. The chain is a `position` and a unit `direction`: it moves at
+unit speed along the direction while the gradient of the log density turns the
+direction, and a noise on the direction makes it forget where it came from
+over the `decoherence_length`.
 
 **The chain is biased by its step size.** No accept step follows a step, so
 the positions follow a law that differs from the target, by more the larger
@@ -310,10 +323,11 @@ another step: `hamiltonian_monte_carlo`, or NUTS (`reactive_nuts_method`).
 
 A step is half a refresh of the direction, one step of the `splitting`
 (a row of [`SYMMETRIC_SPLITTINGS`](@ref) by name, or a row of your own) and
-the other half of the refresh. It costs as many gradients as the row has
-drifts, two for `:minimal_norm`, and the same work every time: there is no
-tree and no loop that ends on the data, so chains stepped side by side stay in
-step.
+the other half of the refresh. It evaluates the target once for each drift of
+the row, twice for `:minimal_norm`, and once more at its start unless the
+last step's `logdensity` and `gradient` come back in as `cached`. The work is
+the same every time: there is no tree and no loop that ends on the data, so
+chains stepped side by side stay in step.
 
 - `value_and_gradient(position, control)` returns the log density and its
   gradient, as for `hamiltonian_monte_carlo`.
@@ -324,12 +338,14 @@ step.
   from it inside its method, so every target computes them from the same key.
   Pass each step its own stream, `transition!(prepared; rng=random_stream(seed, t, 0))`,
   or a Julia generator, `transition!(prepared, generator)`.
-- `scale` is a diagonal preconditioner: the step runs in the coordinates
+- `scale` is a diagonal preconditioner, a standard deviation for each
+  coordinate (not a variance): the step runs in the coordinates
   `position ./ scale`, and `step_size` and `decoherence_length` are lengths
   there. `decoherence_length = Inf` switches the refresh off, which leaves the
   deterministic flow.
 - `cached = (logdensity, gradient)` saves the target's evaluation at the
-  start.
+  start: the step then has the entry inputs `logdensity` and `gradient`, which
+  take what the last step returned.
 
 The outputs are `position`, `direction`, `logdensity`, `gradient`,
 `energy_error` and `rng`, the stream after the draws. `energy_error` is the
@@ -346,6 +362,12 @@ The step is Robnik and Seljak's (arXiv:2303.18221), in the discrete form of
 Robnik, De Luca, Silverstein and Seljak (arXiv:2212.08549, eq. 15 and 16) with
 the refresh in two halves around the step (Robnik, Cohn-Gordon and Seljak,
 arXiv:2412.08876, eq. 5).
+
+`test/mclmc.jl` runs three of the four forms and holds them to one another:
+the interpreter, compiled Julia, and the JAX module, a chain alone and chains
+as lanes of one batched call with a stream each. The step's C++ source is
+emitted there and not compiled by itself; the tuning's, which holds the step,
+is compiled and run.
 """
 function mclmc_method(; value_and_gradient, position, direction, rng, step_size, decoherence_length,
         scale=ones(length(position)), splitting=:minimal_norm, control=(), cached=nothing)
@@ -366,15 +388,17 @@ function mclmc_method(; value_and_gradient, position, direction, rng, step_size,
 end
 
 """
-    mclmc_tuning_method(; value_and_gradient, position, rng, stages, step_size,
-                        energy_error_target=5e-4, decoherence_length=sqrt(length(position)),
-                        scale=ones(length(position)), splitting=:minimal_norm, control=(),
-                        memory=50, trust=1.5, capacity=max(stages[3], 1))
+    mclmc_tuning_method(; value_and_gradient, position, rng, n_step_size, n_scale, n_length,
+                        step_size, energy_error_target=5e-4,
+                        decoherence_length=sqrt(length(position)), scale=ones(length(position)),
+                        splitting=:minimal_norm, control=(), n_averaged=50, trust=1.5,
+                        capacity=max(n_length, 1))
 
-The tuning of MCLMC ([`mclmc_method`](@ref)) as one [`SamplerTransition`](@ref):
-a call runs the chain through three stages and returns the `step_size`, the
-`scale` and the `decoherence_length` to sample with, and the chain's `position`
-and `direction` to go on from.
+The tuning of MCLMC ([`mclmc_method`](@ref)) as one [`SamplerTransition`](@ref),
+one text for `run!`, `prepare_julia`, `jax_source` and `cpp_source`. A call
+runs the chain through three stages and returns the `step_size`, the `scale`
+(standard deviations) and the `decoherence_length` to sample with, and the
+chain's `position` and `direction` to go on from.
 
 **What the tuning sets is the size of the bias.** An MCLMC chain has no accept
 step, and its positions follow the target's law only up to an error that
@@ -395,17 +419,20 @@ table 2). The default `5e-4` is that paper's value for MCLMC. Check a result
 that matters against a chain with a smaller target, or against a sampler with
 an accept step.
 
-The stages, of `stages = (n1, n2, n3)` steps:
+The stages, of `n_step_size`, `n_scale` and `n_length` steps:
 
 1. **Step size.** Each step's energy error gives an estimate of the step size
-   at the target, and the rule averages them, with a weight that forgets over
-   about `memory` steps and trusts an estimate less the further it proposes
-   to move (a log-normal weight of the width `trust`). The step size keeps
-   adapting through the other two stages.
+   at the target, and the rule averages them. `n_averaged` is the number of
+   steps the rule of the step size averages over: an estimate's weight falls
+   by the factor `(n_averaged - 1) / (n_averaged + 1)` a step (BlackJAX calls
+   this number `num_effective_samples`; nothing is stored for it). The rule
+   also trusts an estimate less the further it proposes to move: a log-normal
+   weight of the width `trust` in the ratio of the two step sizes. The step
+   size keeps adapting through the other two stages.
 2. **Scale.** The standard deviation of each coordinate, from the positions of
-   this stage weighted by their step sizes, becomes the `scale`; the step size
-   is carried over into the scale's unit, and the decoherence length becomes
-   `sqrt(d)`.
+   this stage weighted by their step sizes, becomes the `scale` (standard
+   deviations, not variances); the step size is carried over into the scale's
+   unit, and the decoherence length becomes `sqrt(d)`.
 3. **Decoherence length.** With the mean over the coordinates of the effective
    sample size of this stage's positions ([`effective_sample_size`](@ref), one
    chain, not split), the length is 0.4 of the distance the chain covers for
@@ -413,11 +440,12 @@ The stages, of `stages = (n1, n2, n3)` steps:
    takes to forget its position; a stage too short for an estimate leaves the
    length at `sqrt(d)`.
 
-The three numbers are the inputs `n_step_size`, `n_scale` and `n_length`, so a
-prepared tuning runs stages of other lengths at a call. The third stage stores
-its positions, in `capacity` columns that the method is built with: it runs at
-most that many steps. `step_size` is where the step size starts, and the rule
-moves it from there within the first steps.
+The three numbers of steps are inputs of a run under the same names, so a
+prepared tuning runs stages of other lengths at a call
+(`transition!(prepared; n_scale=5000)`). The third stage stores its positions,
+in `capacity` columns that the method is built with: it runs at most that
+many steps. `step_size` is where the step size starts, and the rule moves it
+from there within the first steps.
 
 A step whose energy error is not finite is not taken, counts in the rule as a
 step size twice too large, and gives the scale no position.
@@ -426,22 +454,27 @@ step size twice too large, and gives the scale no position.
 [`mclmc_method`](@ref), with `scale` and `decoherence_length` the ones the
 tuning starts from. The first direction is drawn from the stream, uniformly
 on the sphere. The outputs are `step_size`, `decoherence_length`, `scale`,
-`position`, `direction`, `logdensity`, `gradient` and `rng`. The work of a
-call is fixed by the three numbers alone, so chains tuned side by side end
-together.
+`position`, `direction`, `logdensity`, `gradient` and `rng`. A call evaluates
+the target once at its start and then once for each drift of the row in every
+step. Its work is fixed by the three numbers alone, so chains tuned side by
+side end together.
 
 Where the papers and the authors' code (BlackJAX 1.7.1,
 `mclmc_find_L_and_step_size`) differ, this follows the papers, with one
 exception, the trust:
 
-- The step-size rule is appendix E of arXiv:2412.08876 with its `memory` of 50
-  steps and nothing added to the estimate; the code forgets over 150 steps and
-  adds `1e-8`.
+- The step-size rule is appendix E of arXiv:2412.08876 with its average over
+  50 steps (`n_averaged`) and nothing added to the estimate; the code averages
+  over 150 steps and adds `1e-8`.
 - The trust is not the formula the paper prints (eq. 23): that one weighs an
   estimate by `excess / step_size^6`, a number that changes with the unit of
   length. The weight here is a log-normal in the ratio of the proposed step
   size to the one the estimate was made at, which is what the sentence beside
-  the formula describes and what the code computes.
+  the formula describes and what the code computes. Its width is the code's
+  too: `trust = 1.5` is the width in the logarithm of that ratio. Read into
+  the printed formula, 1.5 would be the width in the logarithm of the excess,
+  which is a weight narrower by the rule's exponent, six times for a
+  splitting of order two.
 - The decoherence length is eq. 33 of arXiv:2212.08549, with the mean of the
   effective sample sizes; the code takes the mean of their inverses.
 - The exponent of the rule follows the order of the splitting (6 for order
@@ -451,26 +484,33 @@ exception, the trust:
   again once the scale is set. Unlike the code, the step size is first carried
   into the new scale's unit and the stage has no further steps of its own, and
   a failed step proposes half the step size (the code: 0.8 of it, as a cap).
+
+`test/mclmc.jl` runs all four forms on a short call and holds them to one
+another: the interpreter, compiled Julia, the JAX module (a chain alone and
+chains as lanes of one batched call) and the compiled C++. The stream after
+the call is the same in each, and every other output agrees to rounding.
 """
-function mclmc_tuning_method(; value_and_gradient, position, rng, stages, step_size,
+function mclmc_tuning_method(; value_and_gradient, position, rng, n_step_size, n_scale, n_length, step_size,
         energy_error_target=5e-4, decoherence_length=sqrt(length(position)), scale=ones(length(position)),
-        splitting=:minimal_norm, control=(), memory=50, trust=1.5, capacity=nothing)
+        splitting=:minimal_norm, control=(), n_averaged=50, trust=1.5, capacity=nothing)
     chain = _mclmc_chain(position, scale, rng, step_size, decoherence_length)
     q = chain.position
-    stages isa Union{Tuple,AbstractVector} && length(stages) == 3 && all(n -> n isa Integer && n >= 0, stages) ||
-        throw(ArgumentError("stages are three numbers of steps, `(n_step_size, n_scale, n_length)`; got $stages"))
-    capacity = something(capacity, max(stages[3], 1))
-    capacity isa Integer && capacity >= max(stages[3], 1) || throw(ArgumentError(
-        "capacity is the number of positions the third stage can store: at least its $(stages[3]) steps and at least 1"))
+    counts = (; n_step_size, n_scale, n_length)
+    all(n -> n isa Integer && n >= 0, counts) || throw(ArgumentError(
+        "n_step_size, n_scale and n_length are numbers of steps, each an integer of zero or more; got $counts"))
+    capacity = something(capacity, max(n_length, 1))
+    capacity isa Integer && capacity >= max(n_length, 1) || throw(ArgumentError(
+        "capacity is the number of positions the third stage can store: at least its $n_length steps and at least 1"))
     isfinite(energy_error_target) && energy_error_target > 0 ||
         throw(ArgumentError("energy_error_target must be finite and positive"))
-    isfinite(memory) && memory > 1 || throw(ArgumentError("memory is a number of steps above 1"))
+    isfinite(n_averaged) && n_averaged > 1 || throw(ArgumentError(
+        "n_averaged is the number of steps the rule of the step size averages over, above 1; got $n_averaged"))
     isfinite(trust) && trust > 0 || throw(ArgumentError("trust must be finite and positive"))
     row = _splitting_row(Float64, splitting)
     entry = (; position=q, chain.scale, control, chain.rng, chain.step_size, chain.decoherence_length,
         row.kicks, row.drifts, row.order, energy_error_target=Float64(energy_error_target),
-        memory=Float64(memory), width=Float64(trust), n_step_size=Int(stages[1]), n_scale=Int(stages[2]),
-        n_length=Int(stages[3]), trace=zeros(length(q), Int(capacity)))
+        n_averaged=Float64(n_averaged), width=Float64(trust), n_step_size=Int(n_step_size), n_scale=Int(n_scale),
+        n_length=Int(n_length), trace=zeros(length(q), Int(capacity)))
     outputs = (:step_size, :decoherence_length, :scale, :position, :direction, :logdensity, :gradient, :rng)
     tuning = compile_state_transition(microcanonical_phasepoint, mclmc_tune!, entry; outputs,
         bindings=(; target=_sampler_binding(:value_and_gradient, value_and_gradient)),
