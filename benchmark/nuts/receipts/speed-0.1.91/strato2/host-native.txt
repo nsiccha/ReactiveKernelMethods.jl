@@ -1,0 +1,9 @@
+host=ubuntu date=2026-12-23T08:09:27+00:00 kb_cpus=1
+CPU(s):                                  8
+Model name:                              AMD EPYC-Milan Processor
+Thread(s) per core:                      2
+load_start=10.43 9.01 5.87 6/924 221604
+pinned_cpu=6
+precompile exit=0 seconds=481 load=7.59 8.19 6.89 12/901 364535
+native exit=0 seconds=159 load=9.74 8.33 7.11 10/863 436751
+summary exit=0 of speed-out/native.json
