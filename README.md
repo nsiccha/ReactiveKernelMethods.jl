@@ -7,12 +7,14 @@ transition and a JAX module. ReactiveKernels compiles each numerical recipe.
 ## Install
 
 The package supports Julia 1.10 and later. It is not registered, and several
-compiler dependencies use fixes on public forks. From a clone of this repository,
-create an isolated consumer environment with the following Julia commands:
+compiler dependencies use fixes on public forks, so an environment names them.
+
+**To use the package,** add it with those dependencies to an environment of
+your own:
 
 ```julia
 using Pkg
-Pkg.activate(".local-env")
+Pkg.activate("rkm-env")
 Pkg.add([
     PackageSpec(url="https://github.com/nsiccha/LogExpFunctions.jl.git", rev="e6105c2f6238776e6e78883deea2820479eb267b"),
     PackageSpec(url="https://github.com/nsiccha/MutatingFunctions.jl.git", rev="31ea1909c532e862aa33282159eb37fec378ee9e"),
@@ -21,15 +23,40 @@ Pkg.add([
     PackageSpec(url="https://github.com/nsiccha/Treebars.jl.git", rev="36a242687ea8c7634c3d89431e7c5b2aba017191"),
     PackageSpec(url="https://github.com/nsiccha/OutputSignatures.jl.git", rev="3c8788e3aaed0a7b2ad2c73181e5af6bbb4e0b3b"),
 ])
-Pkg.develop(path=".")
+Pkg.add(url="https://github.com/nsiccha/ReactiveKernelMethods.jl.git")
 using ReactiveKernelMethods
 ```
 
 This lists the unregistered transitive dependency OutputSignatures explicitly;
 `Pkg.instantiate()` alone does not discover its source from ReactiveKernels.
-The resulting Manifest records the resolved versions. Run the core examples
-with `julia --project=.local-env`. The larger `test/` environment additionally
-loads optional integrations and their fork sources from its Project file.
+The resulting Manifest records the resolved versions.
+
+That copy is installed, so the first `using` builds it with the package's
+precompile workload, once for each version: 428 CPU seconds on one core and an
+image of 209 MB (strato2, 23 December 2026). A fresh session then loads the
+package in 2.6 s, makes a first NUTS transition 3.1 s later and writes a first
+JAX text of NUTS in 1.9 s. Without the workload these take 1.7 s, 15.8 s and
+69 s.
+
+**To work on the package,** clone it and give the same commands in the clone,
+with `Pkg.activate(".local-env")` and, in place of the last `Pkg.add`,
+
+```julia
+Pkg.develop(path=".")
+```
+
+Run the core examples with `julia --project=.local-env`. The larger `test/`
+environment additionally loads optional integrations and their fork sources
+from its Project file. `Pkg.develop` of a clone builds the package without its
+precompile workload for NUTS, because a clone is where the source is edited and
+every edit builds the image again (see [Development](#development)). To have the
+first NUTS compiled there too, add these lines to `.local-env/Project.toml`
+before the first `using`:
+
+```toml
+[preferences.ReactiveKernelMethods]
+precompile_workload = true
+```
 
 Python emission is optional. To execute the emitted examples, use a Python
 environment with JAX, NumPy and BlackJAX; ODE examples additionally need Diffrax,
@@ -1104,6 +1131,31 @@ quorum inputs and the reports, with the traces written so far. Commits are space
 as for other lane batches. A resume continues on the physical lane count the batch
 started with, and refuses a device that cannot fit it. On a CPU, the resumed batch
 writes the same trace blocks and outcomes as an uninterrupted one.
+
+## Development
+
+An installed ReactiveKernelMethods holds the builders of a first NUTS compiled
+in its package image: the method, its resolved program, its driver and one
+transition under both stopping rules, the JAX text of NUTS, an adapting segment
+and the warm-up method with its JAX text. A precompile workload in
+`src/precompile.jl` goes through them once when the image is built. It makes
+that build four to five times as long (428 CPU seconds on one core in place of
+97) and the image three times as large (209 MB in place of 66), so **a git checkout
+builds without it**: whoever edits the source builds the image after every
+change. `Pkg.develop` of the package counts as a checkout, because its
+directory holds `.git`. A package taken from a registry or by `url` and `rev`
+is installed and builds with the workload.
+
+The package's preference `precompile_workload` decides otherwise: `true` builds
+a checkout with the workload, `false` builds an installed package without any
+workload. Set it in a `[preferences.ReactiveKernelMethods]` table of a project
+that names the package, as the projects of this repository do with `false`, or
+with `Preferences.set_preferences!`. Julia keeps one image for each value, so
+changing it back costs no second build. A first use timed in a checkout is
+therefore not a user's: time it with the preference set to `true`.
+`test/precompile_consumer/runtests.jl` is the one check that builds the image
+with the workload on, and `benchmark/nuts/receipts/precompile-workload` holds
+what each part costs and saves.
 
 ## Verification
 

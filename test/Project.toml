@@ -122,3 +122,8 @@ subdir = "packages/ReactiveKernelsDistributionKernels"
 
 [extras]
 Enzyme_jll = "7cc45869-7501-5eee-bdea-0790c847d4ef"
+
+# The package's precompile workload for NUTS takes minutes to build. These tests build
+# the package after every change and do not need it (see `src/precompile.jl`).
+[preferences.ReactiveKernelMethods]
+precompile_workload = false

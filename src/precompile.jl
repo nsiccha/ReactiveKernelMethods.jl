@@ -5,6 +5,98 @@
 # runs no driver, whose code belongs to its own method.
 using PrecompileTools: @setup_workload, @compile_workload
 
+# A first NUTS in a fresh process. The builders of the NUTS method, of its
+# resolved program, of its compiled driver and of its JAX text are the same
+# code for every target, so the package image can hold them compiled. This
+# block goes through a first use on a small closed target with a fixed key:
+# the method, its program, its driver and one transition under both stopping
+# rules, the JAX text with a diagonal and a dense metric, an adapting segment
+# as a prepared method and the warm-up method with its JAX text. It needs no
+# Python and writes no file. It comes before the workload below, and it
+# empties the one table it fills.
+#
+# Where it runs. The block makes the build of the image several times as long
+# and the image several times as large, so a build runs it only where a user
+# gains from it. The package's preference `precompile_workload` decides:
+# `true` runs it, `false` runs no workload of this file (PrecompileTools reads
+# the same preference). Where no environment sets the preference, an installed
+# package runs the block and a git checkout does not: whoever edits the source
+# builds the image after every change. A first use timed in a checkout is
+# therefore slower than a user's.
+
+"""Whether this image was built with the NUTS workload of `src/precompile.jl`."""
+const _NUTS_WORKLOAD = Ref(false)
+
+_precompile_nuts(setting, checkout::Bool) = setting isa Bool ? setting : !checkout
+_precompile_nuts() = _precompile_nuts(
+    get(Base.get_preferences(Base.PkgId(@__MODULE__).uuid), "precompile_workload", nothing),
+    ispath(joinpath(dirname(@__DIR__), ".git")))
+
+@kernel _precompile_gaussian(position, control) = begin
+    logdensity = -dot(position, control .* position) / 2
+    gradient = -(control .* position)
+end
+
+function _precompile_filled!(gradient, position, control)
+    gradient .= .-position
+    -sum(abs2, position) / 2
+end
+
+_precompile_destination(x::AbstractArray) = similar(x)
+_precompile_destination(x::Union{Tuple,NamedTuple}) = map(_precompile_destination, x)
+_precompile_destination(x) = nothing
+
+@setup_workload begin
+    if _precompile_nuts()
+        # A block of its own: PrecompileTools before 1.3 gives the setup no scope.
+        let q = [-0.4, 0.1, 0.3], d = length(q), value = -sum(abs2, q) / 2,
+                outputs = (:position, :logdensity, :gradient, :n_states, :diverged),
+                black_box = BlackBoxKernel(:eval; native=NativeBinding((q, control) -> (-sum(abs2, q) / 2, -q)),
+                    jax=JAXBinding("rkm_nuts", "value_gradient"))
+            @compile_workload begin
+                for rule in (:dynamichmc, :blackjax)
+                    method = reactive_nuts_method(; value_and_gradient=black_box, rule)
+                    prototypes = reactive_nuts_prototypes(method; key=UInt64(97), position=q, control=0.0,
+                        step_size=0.25, inverse_mass=ones(d), max_depth=3, logdensity=value, gradient=-q)
+                    inputs = nuts_inputs(method)
+                    program = resolve_method(method; valid=inputs, outputs)
+                    workspace = prepare_julia(program, prototypes; gradient=:eval)
+                    arguments = resolved_inputs(NamedTuple{inputs}(prototypes),
+                        (; key=UInt64(98), position=q, logdensity=value, gradient=-q))
+                    transition!(workspace, map(n -> _precompile_destination(prototypes[n]), outputs),
+                        _precompile_filled!; inputs=arguments)
+                end
+                for metric in (:diagonal, :dense)
+                    jax_nuts_source(reactive_nuts_method(; value_and_gradient=black_box, rule=:blackjax, metric))
+                end
+                let target = PureKernel(_precompile_gaussian; have=(:position, :control),
+                        want=(:logdensity, :gradient))
+                    method = nuts_segment_method(; value_and_gradient=target, rule=:dynamichmc)
+                    inputs, results = nuts_segment_inputs(method), nuts_segment_outputs(method)
+                    program = resolve_method(method; valid=inputs, outputs=results)
+                    prototypes = nuts_segment_prototypes(method; variates=nuts_variates(20261223, 1, 2, d, 2),
+                        position=q, logdensity=value, gradient=-q, step_size=0.25, inverse_mass=ones(d),
+                        adaptation=dual_averaging_state(0.25), control=ones(d), n_transitions=2, max_depth=2,
+                        divergence_threshold=1000.0)
+                    workspace = prepare_julia(program, prototypes)
+                    transition!(workspace, map(n -> _precompile_destination(prototypes[n]), results), nothing;
+                        inputs=map(n -> prototypes[n], inputs))
+                end
+                let prototype = warmuphmc_prototype(Float64, d; n_draws=1000, segment_evaluations=256,
+                        segment_length=64, max_tree_depth=8)
+                    warmup = warmuphmc_method(; prototype, value_and_gradient=BlackBoxKernel(:value_and_gradient;
+                        native=NativeBinding((q, control) -> (-sum(abs2, q) / 2, -q))))
+                    jax_source(warmup, warmuphmc_carried(warmup))
+                end
+            end
+        end
+        # `nuts_variates` keeps its prepared kernel: a session makes it again at
+        # its first call.
+        _NUTS_VARIATES[] = nothing
+        _NUTS_WORKLOAD[] = true
+    end
+end
+
 @traceable _precompile_record(x, n) = (x .* 2.0, n + 1)
 
 @kernel _precompile_state(x, M, bank, slot, n, flag, target) = begin

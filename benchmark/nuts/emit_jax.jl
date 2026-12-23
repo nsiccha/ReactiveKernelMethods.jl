@@ -6,6 +6,11 @@
 # Writes the modules `examples/emit_nuts.jl` names, `warmup.py`, `warmup_spec.json` (the
 # chain state's description for `rkm_warmuphmc.warmuphmc_state`) and `emit.json` with the
 # seconds of every stage, wall time since the previous one.
+#
+# JSON is loaded after the last stage: a package that adds methods can make compiled code
+# of the package image invalid, and the stages then time compiling it again.
+# `RKM_EMIT_JSON_FIRST=1` loads it before the first text, as this driver did until the
+# package's precompile workload covered the NUTS builders.
 const CLOCK = Ref(time_ns())
 const STAGES = Pair{String,Float64}[]
 function stage(label)
@@ -17,7 +22,9 @@ function stage(label)
 end
 
 using ReactiveKernelMethods
-import JSON
+if get(ENV, "RKM_EMIT_JSON_FIRST", "0") == "1"
+    import JSON
+end
 stage("load_package")
 include(joinpath(@__DIR__, "..", "..", "examples", "emit_nuts.jl"))
 const OUT = mkpath(ARGS[1])
@@ -43,12 +50,14 @@ stage("warmup_text")
 write(joinpath(OUT, "warmup.py.again"), jax_source(method, carried))
 rm(joinpath(OUT, "warmup.py.again"))
 stage("warmup_text_again")
-open(joinpath(OUT, "warmup_spec.json"), "w") do io
-    JSON.print(io, warmuphmc_state_spec(method, proto))
-end
+state_spec = warmuphmc_state_spec(method, proto)
 stage("warmup_state_spec")
+import JSON
+open(joinpath(OUT, "warmup_spec.json"), "w") do io
+    JSON.print(io, state_spec)
+end
 open(joinpath(OUT, "emit.json"), "w") do io
     JSON.print(io, Dict("stages" => [Dict("label" => l, "seconds" => s) for (l, s) in STAGES],
         "bytes" => sizes, "lines" => Dict(f => countlines(joinpath(OUT, f)) for f in keys(sizes)),
-        "load" => collect(Sys.loadavg())), 2)
+        "json_first" => get(ENV, "RKM_EMIT_JSON_FIRST", "0") == "1", "load" => collect(Sys.loadavg())), 2)
 end
