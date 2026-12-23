@@ -138,13 +138,14 @@ end
     # over the run. A join also needs the velocities at the two ends, and the
     # run that grows carries them.
     #
-    # A run that waits has one of two forms. The metric decides which, when the
-    # method is built (`keep_velocities`). Where a velocity is a product with a
-    # matrix the run keeps its velocities: then no join computes one, and a
-    # chain carries two more vectors for every height of the tree. Where a
-    # velocity is one multiplication per coordinate the run keeps its momenta
-    # only, and `moving` computes the two velocities for a join. These four
-    # functions are all that knows the form.
+    # A run that waits has one of two forms, fixed when the method is built
+    # (`keep_velocities`). Under a dense metric, where a velocity is a product
+    # with a full matrix, the run keeps its velocities: then no join computes
+    # one, and a chain carries two more vectors for every height of the tree.
+    # Under a diagonal or a low-rank metric the run keeps its momenta only,
+    # and `moving` computes the two velocities for a join; a low-rank segment
+    # can be built in the first form. These four functions are all that knows
+    # the form.
     #
     # The run of the one state z, as it waits.
     span() = keep_velocities ?
@@ -171,14 +172,18 @@ end
         end
     end
 
-    # Two neighbouring runs as one, and whether it turns: as a whole, or either
-    # run together with the nearest state of the other.
-    join(a, b) = begin
+    # Two neighbouring runs of 2^height states each as one, and whether it
+    # turns: as a whole, or either run together with the nearest state of the
+    # other. For two single states those three tests are one and the same, on
+    # the same numbers, so the two further ones only repeat the first.
+    join(a, b, height) = begin
         rho = a.rho .+ b.rho
-        uturn = turns(a.v_first, b.v_last, rho) | turns(a.v_first, b.v_first, a.rho .+ b.first) |
-            turns(a.v_last, b.v_last, a.last .+ b.rho)
+        turned = turns(a.v_first, b.v_last, rho)
+        if only_saves_work(height > 0)
+            turned = turned | turns(a.v_first, b.v_first, a.rho .+ b.first) | turns(a.v_last, b.v_last, a.last .+ b.rho)
+        end
         joined = (; a.first, b.last, rho, a.v_first, b.v_last)
-        return joined, uturn
+        return joined, turned
     end
 
     # The next state of the new half, joined with the subtrees it completes.
@@ -225,7 +230,7 @@ end
         height = 0
         while isodd(leaf >> height) & !turning
             waiting = pending[height + 1]
-            tree, turning = join(moving(waiting), tree)
+            tree, turning = join(moving(waiting), tree, height)
             height += 1
         end
         pending[height + 1] = kept(tree)
@@ -266,12 +271,12 @@ end
             num_joined += 1
             half = pending[num_doublings + 1]
             if forward
-                joined, turning = join(moving(path), moving(half))
+                joined, turning = join(moving(path), moving(half), num_doublings)
                 path = kept(joined)
                 copy!(right, z)
             else
                 # Seen from its left end, the trajectory runs the other way.
-                joined, turning = join(moving(reversed(path)), moving(half))
+                joined, turning = join(moving(reversed(path)), moving(half), num_doublings)
                 path = reversed(joined)
                 copy!(left, z)
             end
@@ -422,8 +427,11 @@ const _NUTS_RULES = (:dynamichmc, :stan, :blackjax)
 _nuts_rule(rule) = rule in _NUTS_RULES ? rule : throw(ArgumentError("unknown stopping rule $rule"))
 _nuts_states(rule) = (nuts_trajectory, rule === :blackjax ? blackjax_nuts : nuts, euclidean_refresh)
 # What the text of a rule takes as fixed when a method is built from it.
-_nuts_constants(rule, metric; record, observe) =
-    (; record, observe, zero_turns=rule === :stan, keep_velocities=_nuts_keeps_velocities(metric))
+# `keep_velocities` is the form of a run that waits (`nuts`): what the metric
+# keeps on every target (`_nuts_keeps_velocities`), unless a builder whose
+# tree no caller holds was asked for the other form (`nuts_segment_method`).
+_nuts_constants(rule, metric; record, observe, keep_velocities=_nuts_keeps_velocities(metric)) =
+    (; record, observe, zero_turns=rule === :stan, keep_velocities)
 # Where added code may listen: at the first state of a transition, and at every
 # state a leapfrog step adds, after it is weighed. Both pass the phase point as
 # `z`; a leaf also its `energy_error` and its `index`, the number of the state.

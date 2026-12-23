@@ -53,7 +53,7 @@ and static depth determine the workspace shape when JAX traces that step.
 """
 function jax_nuts_source(method::MethodSpec; runtime_checks=:raise, outputs=nuts_outputs(method))
     graph = method.graph
-    valid = nuts_inputs(method)
+    valid = _nuts_entry(method, outputs, true)   # for these outputs, as in `_nuts_cpp_spec`
     program = resolve_method(method; valid, outputs)
     metric_type = _nuts_metric(graph)
     T = eltype(metric_type)

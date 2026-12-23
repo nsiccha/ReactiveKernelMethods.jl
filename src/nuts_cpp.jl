@@ -35,8 +35,9 @@ _entry_start(x::_Zeros, key, d) = :(zeros($(x.eltype), $(map(n -> _entry_axis(n,
 _entry_start(x::_KeyStart, key, d) = x.role === :tree ? :key : x.role === :leaves ? :((key[3], 1)) : zero(eltype(key[4]))
 
 # A portable entry for one NUTS transition: the caller passes chain state and
-# controls; every workspace is created inside the call, as jax_nuts_source's
-# pack_inputs does. The transition itself is the resolved method, unchanged.
+# controls; the arrays of the tree that the method takes as inputs are created
+# inside the call, as jax_nuts_source's pack_inputs does. The transition
+# itself is the resolved method, unchanged.
 #
 # Not public yet (kernel_extensions.jl): `outputs` names what the result
 # carries, for the fields of an observer beside `nuts_outputs(method)`, and an
@@ -45,9 +46,12 @@ _entry_start(x::_KeyStart, key, d) = x.role === :tree ? :key : x.role === :leave
 function _nuts_cpp_spec(method::MethodSpec; cached::Bool=true, bindings::NamedTuple=(;),
         outputs=nuts_outputs(method), prototypes...)
     graph = method.graph
-    inputs = nuts_inputs(method; cached)
+    # The entry for these outputs (`_nuts_entry_list`): a field of an observer
+    # that the method writes in a loop alone is read at entry where it is
+    # returned, which the list for the method's own outputs does not show.
+    inputs = _nuts_entry(method, outputs, cached)
     program = resolve_method(method; valid=inputs, outputs)
-    values = reactive_nuts_prototypes(method; prototypes...)
+    values = _with_added(reactive_nuts_prototypes(method; prototypes...), inputs)   # asked for by name
     values.key isa Tuple{AbstractVector,AbstractVector{Bool},AbstractVector,AbstractVector} ||
         throw(ArgumentError("portable NUTS takes supplied randomness: key=(momentum, directions, leaf uniforms, doubling uniforms) with nuts_randomness(:injected_graph)"))
     transition = resolved_kernel(program, values; bindings, outputs)

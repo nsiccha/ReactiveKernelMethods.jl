@@ -164,7 +164,7 @@ _segment_entry(metric) = (:variates, :position, :logdensity, :gradient, :step_si
 
 """
     nuts_segment_method(; value_and_gradient, rule=:dynamichmc, metric=:diagonal, float_type=Float64,
-                        step_size_rule=dual_averaging_rule(float_type))
+                        step_size_rule=dual_averaging_rule(float_type), keep_velocities=false)
 
 `n_transitions` fixed-metric NUTS transitions of one chain, as one method: the
 reactive NUTS of [`reactive_nuts_method`](@ref) (`rule` is `:dynamichmc`,
@@ -194,17 +194,47 @@ standard normals mapped to covariance M: `z ./ sqrt.(D)` for the diagonal
 metric, `D^-½ (z + U (S^-½ - 1) Uᵀ z)` for the low-rank one. See
 [`nuts_segment_outputs`](@ref) for the results; the returned state continues
 the run exactly.
+
+`keep_velocities=true` is for `metric=:lowrank` under `:dynamichmc` and
+`:stan`. A run of the tree that waits to be joined then keeps the velocities
+at its two ends beside the momenta, and a join makes no product with the
+metric, where it makes up to four. Set it for a segment that runs as compiled
+Julia, one chain a call: on a target that costs almost nothing a transition
+took 0.65 to 0.68 times as long at 20 dimensions and 0.63 to 0.64 times at
+100 (rank 2 and 8). Leave it off for a segment that runs for many chains in
+one call: for 512 chains under `jax.vmap` a call took 1.00 and 1.12 times as
+long on a CPU and 1.5 to 1.7 times as long on a GPU. The entry, the outputs and the state to continue from
+are the same in both forms, and so are the results, to rounding. The tree of
+a segment lives inside one call, so the form changes nothing a caller keeps:
+only the method's workspace has eight arrays more, the velocities at the two
+ends of the runs `path`, `pending`, `half` and `waiting`, which
+[`nuts_segment_prototypes`](@ref) makes. With a diagonal metric and under
+`:blackjax` the keyword is refused.
 """
 function nuts_segment_method(; value_and_gradient, rule=:dynamichmc, metric=:diagonal, float_type::Type{T}=Float64,
         step_size_rule::PureKernel=dual_averaging_rule(float_type),
-        pieces=nothing, layers=(), observers=(), inputs=(;)) where {T<:AbstractFloat}
+        keep_velocities::Bool=false, pieces=nothing, layers=(), observers=(), inputs=(;)) where {T<:AbstractFloat}
     d, n = _NUTS_EXAMPLE.dimension, _NUTS_EXAMPLE.transitions
     trace = (; positions=zeros(T, d, n), gradients=zeros(T, d, n), logdensities=zeros(T, n),
         acceptance_rates=zeros(T, n), depths=zeros(Int, n), gradient_counts=zeros(Int, n), divergences=zeros(Bool, n))
     _replay_method(T, rule, metric, value_and_gradient, _nuts_segment, :segment!,
         (; adaptation=nothing, n_transitions=n, trace...), (; adaptation=step_size_rule.types.adaptation);
         # An example for an input of an extension takes `float_type` (`_examples`).
-        pieces, layers, observers, added=_examples(T, inputs), adapt_step_size=step_size_rule)
+        keep_velocities=_segment_keeps_velocities(rule, metric, keep_velocities), pieces, layers, observers,
+        added=_examples(T, inputs), adapt_step_size=step_size_rule)
+end
+
+# The form of a waiting run in a segment. Its tree lives inside one call, so
+# the caller may ask for kept velocities where the metric alone keeps momenta
+# only (`_nuts_keeps_velocities`). Asked for where the other form does not
+# exist or saves nothing, it is refused with the reason.
+function _segment_keeps_velocities(rule, metric, asked::Bool)
+    asked || return _nuts_keeps_velocities(metric)
+    nuts_family(rule) === :blackjax && throw(ArgumentError("keep_velocities is for rule=:dynamichmc and " *
+        "rule=:stan. A waiting run of BlackJAX's rule has one form: it keeps one momentum and a sum"))
+    metric === :diagonal && throw(ArgumentError("keep_velocities is for metric=:lowrank. A velocity of a " *
+        "diagonal metric is one multiplication per coordinate, so keeping it saves no work"))
+    true
 end
 
 # The phase point as the drivers and the searches name it.
@@ -219,7 +249,8 @@ const _POINT = (; position=:position, momentum=:momentum, logdensity=:logdensity
 # `added` are the examples of the inputs that the builder's caller adds for an
 # extension, apart from the driver's own inputs (`_add_inputs!`).
 function _replay_method(::Type{T}, rule, metric, value_and_gradient, driver, entry, inputs, types=(;);
-        pieces=nothing, layers=(), observers=(), kept=(), added=(;), extra_bindings...) where {T}
+        keep_velocities::Bool=_nuts_keeps_velocities(metric), pieces=nothing, layers=(), observers=(), kept=(),
+        added=(;), extra_bindings...) where {T}
     family = nuts_family(rule)
     metric in (:diagonal, :lowrank) || throw(ArgumentError("unknown segment metric $metric"))
     randomness = (;
@@ -236,13 +267,32 @@ function _replay_method(::Type{T}, rule, metric, value_and_gradient, driver, ent
     end
     pieces = _nuts_method_pieces(rule, metric, (driver,); pieces, layers, observers, added=keys(added))
     kernel_method(source, pieces, entry; bindings,
-        constants=_nuts_constants(family, metric; record=false, observe=_listens(pieces)), phases=(; z=euclidean_phasepoint),
-        groups=(; point=_POINT, _metric_groups(metric)...), kept)
+        constants=_nuts_constants(family, metric; record=false, observe=_listens(pieces), keep_velocities),
+        phases=(; z=euclidean_phasepoint), groups=(; point=_POINT, _metric_groups(metric)...), kept)
 end
 
-"""Ordered arguments to resolve_method for a segment; `cached` supplies the
-start's log density and gradient."""
-nuts_segment_inputs(method::MethodSpec; cached=true) = nuts_inputs(method; cached)
+"""
+    nuts_segment_inputs(method; cached=true)
+
+Ordered arguments to resolve_method for a segment: the values the segment
+reads at entry, in the order of the method's sources, then the start's
+`logdensity` and `gradient` when `cached`. They are the segment's arguments
+(`variates`, `position`, `step_size`, the metric, `adaptation`, `control`,
+`n_transitions`, `max_depth`, `divergence_threshold`), the arrays of its
+trace, which it fills one transition at a time, and the values of the tree
+that the schedule cannot show to be written first (`pending_...`,
+`half_weight`, `half_accept`). Take the names from this list and their values
+from [`nuts_segment_prototypes`](@ref).
+
+Every other source of the method is workspace that the segment writes before
+it reads it. It needs no entry value and no call lists it:
+`resolve_method(method; valid=nuts_segment_inputs(method),
+outputs=nuts_segment_outputs(method))` resolves the segment. The list is for
+`nuts_segment_outputs(method)` or any part of them. A caller that lists every
+source as `valid` instead, as this function did before, still gets the same
+program.
+"""
+nuts_segment_inputs(method::MethodSpec; cached=true) = _nuts_entry(method, nuts_segment_outputs(method), cached)
 
 """
     nuts_segment_outputs(method)
@@ -275,7 +325,8 @@ function nuts_segment_prototypes(method::MethodSpec; variates, position, control
     merge!(values, pairs((; adaptation, n_transitions=n, positions=zeros(T, d, n),
         gradients=zeros(T, d, n), logdensities=zeros(T, n), acceptance_rates=zeros(T, n),
         depths=zeros(Int, n), gradient_counts=zeros(Int, n), divergences=zeros(Bool, n))))
-    _all_values(method.graph, values, inputs)   # with an example of every input that an extension adds
+    # With an example of every input that an extension adds and the entry takes.
+    _all_values(method, values, inputs, nuts_segment_outputs(method))
 end
 
 function _replay_prototypes(method; variates, position, control, step_size, inverse_mass,
@@ -336,9 +387,9 @@ end
 function _nuts_segment_cpp_spec(method::MethodSpec; cached::Bool=true, bindings::NamedTuple=(;),
         outputs=nuts_segment_outputs(method), prototypes...)
     graph = method.graph
-    inputs = nuts_segment_inputs(method; cached)
+    inputs = _nuts_entry(method, outputs, cached)   # for these outputs, as in `_nuts_cpp_spec`
     program = resolve_method(method; valid=inputs, outputs)
-    values = nuts_segment_prototypes(method; prototypes...)
+    values = _with_added(nuts_segment_prototypes(method; prototypes...), inputs)   # asked for by name
     segment = resolved_kernel(program, values; bindings, outputs)
     T = eltype(values.position)
     entry = _cached_entry(_segment_entry(_nuts_metric_of(graph)), cached)
@@ -409,7 +460,8 @@ Every workspace and the trace's buffers are created inside the call, sized by
 the arguments. Shape errors throw natively and are status 1 when emitted.
 `prototypes` are [`nuts_segment_prototypes`](@ref)'s keywords; they fix types
 only. The segment resolved with `valid=nuts_segment_inputs(method)` is not
-this kernel: it takes every source of the method, workspaces included.
+this kernel: its inputs include the arrays of the trace and of the tree,
+which this kernel makes inside the call.
 
 An update of [`compile_state_transition`](@ref) calls it by its binding name,
 `seg = segment(variates, position, ...)`, and reads the result by position

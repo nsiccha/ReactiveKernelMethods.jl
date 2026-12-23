@@ -25,7 +25,7 @@ The new half is a binary tree over its states in the order of integration. A sub
 code("src/nuts.jl"; from=r"^\s*join_pending!\(leaf\) = begin", to=r"^    end$")
 ```
 
-A run of states is a record: the momenta at its two ends and the sum of all its momenta. A join also needs the velocities at the ends, and the run that grows carries them. A run that waits has one of two forms, and the metric decides which when the method is built. With a diagonal metric a velocity is one multiplication per coordinate: the waiting run keeps its momenta only, and a join computes the two velocities. With a dense or a low-rank metric a velocity is a product with a matrix: the waiting run keeps its velocities, and no join computes one. The text has both forms in four small functions (`span`, `kept`, `moving`, `reversed`), and a built method holds one of them. `pending` holds one record per height. The compiler stores it as one array per field with one row per height. The method can also record one row per leaf when `record_leaves=true`.
+A run of states is a record: the momenta at its two ends and the sum of all its momenta. A join also needs the velocities at the ends, and the run that grows carries them. A run that waits has one of two forms, and the metric decides which when the method is built. With a dense metric a velocity is a product with a full matrix: the waiting run keeps its velocities, and no join computes one. With a diagonal or a low-rank metric the waiting run keeps its momenta only, and a join computes the two velocities. A low-rank metric is on that side although its velocity is a product too: with kept velocities a transition in compiled Julia took 0.63 to 0.68 times as long, and a call for 512 chains on a GPU 1.4 to 1.7 times as long. The tree of the one-step form is a state its callers save, so its fields are the same on every target. The tree of a segment lives inside one call, so `nuts_segment_method(; metric=:lowrank, keep_velocities=true)` builds the segment that keeps them, for a caller that runs it as compiled Julia; what goes in and comes out is the same. The text has both forms in four small functions (`span`, `kept`, `moving`, `reversed`), and a built method holds one of them. `pending` holds one record per height. The compiler stores it as one array per field with one row per height. The method can also record one row per leaf when `record_leaves=true`.
 
 The tests keep the doubling recursion as ordinary Julia, and the compiled loop must give its draws.
 
@@ -45,8 +45,10 @@ code("src/nuts.jl"; from=r"^\s*turns\(u, v, rho\) = begin", to=r"^    end$")
 A join tests the run as a whole, and each of the two runs together with the nearest state of the other. Both rules make these three tests.
 
 ```@eval kernels
-code("src/nuts.jl"; from=r"^\s*join\(a, b\) = begin", to=r"^    end$")
+code("src/nuts.jl"; from=r"^\s*join\(a, b, height\) = begin", to=r"^    end$")
 ```
+
+For two single states the three tests are one and the same, on the same numbers. So the two further ones stand under `only_saves_work(height > 0)`: the author's word that they change nothing where the height is zero. Compiled Julia skips them there, which is about half of all joins. Emitted JAX, C, C++ and WebAssembly make all three tests always: written as an ordinary branch on the height, a first call on a GPU took 7 s where it takes 3 s (512 chains, 20 dimensions). `test/claims_samplers.jl` runs every sampler built from this text both ways and holds the outputs to the same bits.
 
 The BlackJAX rule, `rule=:blackjax`, subtracts half of each endpoint momentum from the summed momentum. It checks the resulting vector against each endpoint velocity, and only for the run as a whole. A dot product of zero or less at either end is a turn.
 

@@ -36,9 +36,15 @@ const EXT_ARGS = (; key=UInt64(731), position=[0.3, -0.2], control=(), step_size
 # What a standard build takes as fixed.
 standard_constants(rule; record) = R._nuts_constants(rule, :diagonal; record, observe=false)
 
+# The entry of a NUTS method for `outputs`. The lists of the package
+# (`nuts_inputs`, `nuts_segment_inputs`, `nuts_advance_inputs`) are for the
+# method's own outputs: a field of an observer that the method writes in a loop
+# alone is read at entry where it is returned, and stands in this list only.
+entry_for(method, outputs) = R._nuts_entry(method, outputs, true)
+
 # One transition of the emitted Julia program from `EXT_ARGS`, and its text.
 function emitted_julia(method, outputs)
-    inputs, q = nuts_inputs(method), EXT_ARGS.position
+    inputs, q = entry_for(method, outputs), EXT_ARGS.position
     prototypes = reactive_nuts_prototypes(method; EXT_ARGS..., logdensity=first(ext_gaussian(q, ())), gradient=-q)
     native = prepare_julia(check_program(resolve_method(method; valid=inputs, outputs)), prototypes; gradient=:eval)
     destinations = map(name -> prototypes[name] isa AbstractArray ? similar(prototypes[name]) : nothing, outputs)
@@ -1454,7 +1460,7 @@ end
         method = nuts_segment_method(; value_and_gradient=target, kwargs...)
         prototypes = nuts_segment_prototypes(method; a..., adaptation=(; dual_averaging_state(a.step_size)..., adapting=false), n_transitions=n)
         outputs = (nuts_segment_outputs(method)..., (haskey(method.graph.index, :visited) ? (:visited,) : ())...)
-        run_program(method, prototypes, nuts_segment_inputs(method), outputs)
+        run_program(method, prototypes, entry_for(method, outputs), outputs)
     end
     plain, watched = segment(), segment(observers=(leaf_count,))
     @test all(name -> isequal(plain[name], watched[name]), keys(plain))
@@ -1469,10 +1475,10 @@ end
     leaf = nuts_advance_method(; value_and_gradient=target, observers=(leaf_count,))
     prototypes = nuts_advance_prototypes(leaf; a...)
     outputs = (nuts_advance_outputs(leaf)..., :visited)
-    first_leaf = run_program(leaf, prototypes, nuts_advance_inputs(leaf), outputs)
+    first_leaf = run_program(leaf, prototypes, entry_for(leaf, outputs), outputs)
     @test first_leaf.visited == first_leaf.n_states == 1
     carried = merge(prototypes, NamedTuple{filter(in(keys(prototypes)), outputs)}(first_leaf))
-    second_leaf = run_program(leaf, carried, nuts_advance_inputs(leaf), outputs)
+    second_leaf = run_program(leaf, carried, entry_for(leaf, outputs), outputs)
     @test second_leaf.visited == second_leaf.n_states == 2
     # An input of the extension's own is given by example, and then to every call.
     counted = nuts_advance_method(; value_and_gradient=target, observers=(error_count,), inputs=(; limit=0.5))
@@ -1787,9 +1793,9 @@ end
     same(got) = all(name -> isequal(got[name], expected[name]), outputs)
 
     # The scheduled program, interpreted and as compiled Julia.
-    program = resolve_method(extended; valid=nuts_inputs(extended), outputs)
+    program = resolve_method(extended; valid=entry_for(extended, outputs), outputs)
     values = reactive_nuts_prototypes(extended; args..., inputs=own)
-    arguments = Tuple(map(name -> values[name], nuts_inputs(extended)))
+    arguments = Tuple(map(name -> values[name], entry_for(extended, outputs)))
     @test same(NamedTuple{outputs}(run_resolved(program, arguments...)))
     workspace = prepare_julia(check_program(program), values)
     @test same(NamedTuple{outputs}(transition!(workspace, map(name -> destination(values[name]), outputs), nothing;
@@ -1852,9 +1858,9 @@ end
     function segment(; inputs=(;), given=(;), more=(), kwargs...)
         method = nuts_segment_method(; value_and_gradient=TARGET, inputs, kwargs...)
         outputs = (nuts_segment_outputs(method)..., more...)
-        program = resolve_method(method; valid=nuts_segment_inputs(method), outputs)
+        program = resolve_method(method; valid=entry_for(method, outputs), outputs)
         values = nuts_segment_prototypes(method; a..., inputs=given)
-        arguments = Tuple(map(name -> values[name], nuts_segment_inputs(method)))
+        arguments = Tuple(map(name -> values[name], entry_for(method, outputs)))
         expected = NamedTuple{outputs}(run_resolved(program, arguments...))
         workspace = prepare_julia(check_program(program), values)
         destinations = map(name -> destination(values[name]), outputs)

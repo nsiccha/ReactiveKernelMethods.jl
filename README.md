@@ -201,6 +201,50 @@ way of running the method refuses inputs that decide it the other way (a
 `DimensionMismatch` for a size, an `ArgumentError` for a type). Build one
 method for each case, or test a number the method is given as an input.
 
+Every other `if` is a branch on every target, and under `jax.vmap` a branch
+runs both arms for every chain. Where statements change no result when a
+condition is false, and are skipped only to save work, say so:
+
+```julia
+if only_saves_work(height > 0)
+    turned = turned | turns(a.v_first, b.v_first, a.rho .+ b.first) | turns(a.v_last, b.v_last, a.last .+ b.rho)
+end
+```
+
+| Target | What it does with the guard |
+| :-- | :-- |
+| Compiled Julia (`prepare_julia`) and the interpreters | Tests the condition and skips the statements. |
+| Emitted JAX (`jax_source`, `jax_nuts_source`) | Runs the statements always. The module has no branch for the guard. |
+| C, C++, WebAssembly and the JAX form of `resolved_kernel` and of `resolved_procedure` | Run the statements always: one method form goes to all of ReactiveKernels' printers, and it has no such mark yet. |
+
+Statements that call a kernel no target sees into (a `BlackBoxKernel`, as a
+rule the model), or that write what its value depends on, are the exception:
+every target tests such a guard as an ordinary `if`. Run always, they would
+cost a call of that kernel at every pass. That is what the branch saves for
+one chain, in C, C++ and WebAssembly, and in a kernel that is cut at the call
+so that chains wait for the model together. Under `jax.vmap` the kept branch
+runs both arms as any branch does: there it saves no call, and costs no more
+than the text without the word. `program_text` says on the line of each
+guarded branch which of the two it is.
+
+The claim is the author's, and no emitter can check it. Check it in your own
+tests: `check_only_saves_work(program, entry values...)` runs a scheduled
+program in the interpreter with the guards tested and with their statements
+run always. It returns the outputs that are not the same bits (`differ`) and
+how often a guard was false (`skipped`); the claim held on those values when
+`differ` is empty, and was exercised when `skipped > 0`. For a transition `s`
+of `compile_state_transition` call
+`check_only_saves_work(s.program, (s.inputs[n] for n in s.program.inputs)...)`.
+The printed program marks the branch, and `check_program` holds that nothing
+but the guard's own `if` reads its condition. Statements whose results agree
+only to rounding are not this construct: write an ordinary `if`, which every
+target tests. The statements must also be able to run where the condition is
+false: an index out of range or a check that fails there is an error on the
+targets that run them always, and `check_only_saves_work` then throws instead
+of reporting. The form is fixed: no `else`, no `return`, `break` or `continue`
+under it, the `if` is a statement and not a value, and no routine has the
+name.
+
 ## Standard transitions
 
 | Constructor | Target and update |

@@ -217,24 +217,51 @@ _nuts_added(graph::MethodGraph, inputs) =
 
 # Every quantity's value, in the method's order, for a `prototypes` function
 # that has made `values` of its own. What is missing there is an input that an
-# extension added: the caller gives a value for each as `inputs`, and names
+# extension added: the caller gives values for those as `inputs`, and names
 # nothing else so.
-function _all_values(graph::MethodGraph, values::AbstractDict, inputs::NamedTuple)
+#
+# The entry and its prototypes take one list. An entry takes an added input as
+# a further argument where its list of inputs has it (`_added_inputs`), and
+# the prototypes ask for the same ones: those of the form's list for
+# `outputs`, its own outputs. An added input is never assigned, so a step
+# that reads it reads it at entry, whatever the outputs are, and it is asked
+# for here. One that only an equation reads is read at entry where that
+# equation's value is asked for: an entry made for other outputs can take it
+# while the form's own does not. No value is asked for such an input, and one
+# that the caller gives is kept, so that such an entry finds it among the
+# prototypes. An input that no text reads is on no list; the builder refuses
+# it (`_check_added`, kernel_extensions.jl). A method without extensions has
+# every value already, and its list is not read.
+function _all_values(method::MethodSpec, values::AbstractDict, inputs::NamedTuple, outputs)
+    graph = method.graph
     added = Symbol[q.name for q in graph.quantities if !haskey(values, q.name)]
+    taken = isempty(added) ? added : filter(in(_nuts_entry(method, outputs, true)), added)
     said = isempty(added) ? "no extension added an input to this method" :
         "the inputs that an extension added to this method are $(Tuple(added))"
     for name in keys(inputs)
-        name in added || throw(ArgumentError("`inputs` names `$name`, and $said. `inputs` gives a value for each " *
-            "of those and for nothing else"))
+        name in added || throw(ArgumentError("`inputs` names `$name`, and $said. `inputs` gives values for " *
+            "those and for nothing else"))
     end
-    for name in added
-        haskey(inputs, name) || throw(ArgumentError("this method has the input `$name`, which an extension added " *
-            "(`inputs=` of its builder). Give a value for it here too, as `inputs=(; $name=...)`"))
+    for name in taken
+        haskey(inputs, name) || throw(_added_missing(name))
     end
     for (name, value) in pairs(inputs)
         values[name] = _added_value(graph, name, value)
     end
-    (; (q.name => values[q.name] for q in graph.quantities)...)
+    (; (q.name => values[q.name] for q in graph.quantities if haskey(values, q.name))...)
+end
+_added_missing(name::Symbol) = ArgumentError("this method has the input `$name`, which an extension added " *
+    "(`inputs=` of its builder). Give a value for it here too, as `inputs=(; $name=...)`")
+# What takes `names` from the prototypes `values` needs a value for each: the
+# interpreter's state, which holds every source, and an entry made for outputs
+# other than the form's own. The only value that prototypes can lack is that
+# of an added input which the form's own entry does not take (`_all_values`),
+# and the caller is asked for it by name, as for one that it does take.
+function _with_added(values::NamedTuple, names)
+    for name in names
+        haskey(values, name) || throw(_added_missing(name))
+    end
+    values
 end
 
 # The target's joint result, and the kernel that computes it.
@@ -277,11 +304,110 @@ _lowrank_checks(graph::MethodGraph, d) = _nuts_metric_of(graph) === :lowrank ? q
     end
 end : quote end
 
-"""Ordered arguments to resolve_method for a cold or cached NUTS transition."""
-function nuts_inputs(method::MethodSpec; cached=true)
+# Every value a NUTS method could be given at entry: its sources, and the
+# target's value and gradient at the start when they are `cached`.
+function _nuts_sources(method::MethodSpec, cached)
     sources = Tuple(q.name for q in method.graph.quantities if q.kernel === nothing)
     cached ? (sources..., :logdensity, :gradient) : sources
 end
+
+# The entry of a NUTS method for `outputs`: of the values it could be given,
+# those its schedule reads before it writes them on some path, and the outputs
+# it does not write on every path. A loop may make no pass, so a value that is
+# written only in a loop and read after it stays, and so does an array that is
+# filled slice by slice, since a slice write reads its array. The schedule is
+# the one before the steps that nothing uses are taken out: their inputs have
+# to exist where they are scheduled (`_entry_reads`), so the method resolves
+# with this entry: every other source is scratch, which `resolve_method`
+# works out for itself.
+function _nuts_entry_list(method::MethodSpec, outputs, cached)
+    foreach(n -> _require_quantity(method.graph, n), outputs)
+    every = _nuts_sources(method, cached)
+    foreach(n -> _require_quantity(method.graph, n), every)
+    found = _resolve_schedule(method, every, outputs)
+    flow = _flow!(IdDict{ResolvedInstruction,_ValueFlow}(), found.storage, found.body)
+    live = _live_in(flow, Set{Symbol}(outputs))
+    # An entry whose size or type decided a branch when the method was built is
+    # asked at every call (`_check_entry`), though no step may read it, and
+    # `resolve_method` refuses a resolve that leaves it out.
+    union!(live, _condition_entries(method.graph))
+    Tuple(n for n in every if n in live)
+end
+
+# Reading the entry off the schedule takes a resolve, and callers ask for the
+# list at every call of a transition. Keep the lists asked last. A list is
+# kept under what its method is made of and not under the method, which holds
+# the caller's target: the vector of the graph's quantities and the vector of
+# the body's instructions, each by a reference that does not keep it alive,
+# and the loops around those instructions. Two methods of one text have each
+# their own vectors. A body of another form has no such name, and its entry
+# is read off its schedule at every call.
+struct _NutsEntry
+    quantities::WeakRef
+    instructions::WeakRef
+    around::Tuple
+    outputs::Tuple{Vararg{Symbol}}
+    cached::Bool
+    entry::Tuple{Vararg{Symbol}}
+end
+const _NUTS_ENTRIES = _NutsEntry[]
+const _NUTS_ENTRIES_LOCK = ReentrantLock()
+const _NUTS_ENTRIES_KEPT = 32
+_body_identity(x::Sequence) = (x.instructions, ())
+function _body_identity(x::Repeat)
+    inner = _body_identity(x.body)
+    isnothing(inner) ? nothing : (inner[1], (:repeat, x.count, x.index, inner[2]...))
+end
+_body_identity(::MethodInstruction) = nothing
+function _nuts_entry(method::MethodSpec, outputs::Tuple{Vararg{Symbol}}, cached::Bool)
+    identity = _body_identity(method.body)
+    isnothing(identity) && return _nuts_entry_list(method, outputs, cached)
+    instructions, around = identity
+    quantities = method.graph.quantities
+    lock(_NUTS_ENTRIES_LOCK) do
+        filter!(e -> !isnothing(e.quantities.value) && !isnothing(e.instructions.value), _NUTS_ENTRIES)
+        i = findfirst(e -> e.quantities.value === quantities && e.instructions.value === instructions &&
+            e.around === around && e.outputs === outputs && e.cached === cached, _NUTS_ENTRIES)
+        if isnothing(i)
+            entry = _nuts_entry_list(method, outputs, cached)
+            length(_NUTS_ENTRIES) < _NUTS_ENTRIES_KEPT || popfirst!(_NUTS_ENTRIES)
+            push!(_NUTS_ENTRIES, _NutsEntry(WeakRef(quantities), WeakRef(instructions), around, outputs, cached, entry))
+            return entry
+        end
+        found = _NUTS_ENTRIES[i]
+        # The list asked last is the last to go.
+        i == lastindex(_NUTS_ENTRIES) || push!(_NUTS_ENTRIES, popat!(_NUTS_ENTRIES, i))
+        found.entry
+    end
+end
+"""
+    nuts_inputs(method; cached=true)
+
+Ordered arguments to resolve_method for a NUTS transition: the values the
+transition reads at entry, in the order of the method's sources, then the
+target's `logdensity` and `gradient` at the start when `cached`. These are
+the chain state and the controls (`key`, `position`, `inverse_mass`,
+`control`, `step_size`, `max_depth`, `divergence_threshold`) and what the
+schedule cannot show to be written first: the arrays of the runs that wait,
+which the method fills one height at a time (`pending_...`), and the two sums
+of a half (`half_weight`, `half_accept`), which it writes in a loop and reads
+after it. The other names follow the sampler's text and can change with it.
+Take the names from this list and their values from
+[`reactive_nuts_prototypes`](@ref).
+
+Every other source of the method is workspace that it writes before it reads
+it. It needs no entry value and no call lists it:
+`resolve_method(method; valid=nuts_inputs(method), outputs=nuts_outputs(method))`
+resolves the transition. Its layouts come from the prototypes, which name
+every value of the method. The list is for `nuts_outputs(method)` or any part
+of them; a resolve for another output that reads more at entry is refused with
+the name of the source it reads.
+
+A caller that lists every source as `valid` instead, as this function did
+before, still gets the same program: an entry value the method does not read
+is checked against its example at each call and not used.
+"""
+nuts_inputs(method::MethodSpec; cached=true) = _nuts_entry(method, nuts_outputs(method), cached)
 
 _nuts_end(side) = map(n -> Symbol(side, :_, n), (:position, :momentum, :logdensity, :gradient))
 
@@ -346,12 +472,16 @@ function reactive_nuts_prototypes(method::MethodSpec; key, position, control, st
         position=convert(Vector{T}, position), control, step_size=dt, inverse_mass=mass,
         max_depth=depth, divergence_threshold=threshold, logdensity=value, gradient=grad)))
     values[_nuts_joint(graph)] = (value, grad)
-    _all_values(graph, values, inputs)  # with the entry values of the method's extensions
+    # With the entry values of the method's extensions: those its entry takes.
+    _all_values(method, values, inputs, nuts_outputs(method))
 end
 
 """Initialize the interpreter. Supplying logdensity and gradient reuses both."""
 function reactive_nuts_state(method::MethodSpec; logdensity=nothing, gradient=nothing, kwargs...)
-    values = reactive_nuts_prototypes(method; logdensity, gradient, kwargs...)
-    inputs = nuts_inputs(method; cached=logdensity !== nothing)
+    # The interpreter's state holds a value for every source, so it asks for
+    # every input that an extension added, also for one that only an equation
+    # reads, which the prototypes do not ask for.
+    inputs = _nuts_sources(method, logdensity !== nothing)
+    values = _with_added(reactive_nuts_prototypes(method; logdensity, gradient, kwargs...), inputs)
     MethodState(method.graph; (n => getproperty(values, n) for n in inputs)...)
 end

@@ -87,22 +87,25 @@ end
     @test all(n -> getfield(tree, n) isa Vector{Float64} && length(getfield(tree, n)) == d, vectors)
 end
 
-# Under a low-rank metric a run that waits keeps the velocities at its ends,
-# so the tree has four more fields. BlackJAX's rule has one form.
-@testset "the tree's form follows the metric" begin
+# A run that waits keeps its momenta only under both metrics of the one-step
+# form, so a low-rank tree has the fields of a diagonal one, under every rule.
+# Callers keep and save this tree, so its fields do not differ by target.
+@testset "the tree's form does not follow the metric" begin
     d, max_depth = 3, 4
-    plain = nuts_advance_state(zeros(d), max_depth; rule=:dynamichmc, metric=:diagonal)
-    kept = nuts_advance_state(zeros(d), max_depth; rule=:dynamichmc, metric=:lowrank)
-    @test setdiff(keys(kept), keys(plain)) == [:path_v_first, :path_v_last, :pending_v_first, :pending_v_last]
-    @test size(kept.path_v_first) == (d,) && size(kept.pending_v_first) == (max_depth, d)
-    @test keys(nuts_advance_state(zeros(d), max_depth; rule=:blackjax, metric=:lowrank)) ==
-        keys(nuts_advance_state(zeros(d), max_depth; rule=:blackjax, metric=:diagonal))
-    # A call that names no metric or no rule is refused. A method that takes
-    # its tree by name would run a tree of another layout without an error,
-    # with the fields that the tree lacks at their start values.
-    @test_throws UndefKeywordError nuts_advance_state(zeros(d), max_depth)
-    @test_throws UndefKeywordError nuts_advance_state(zeros(d), max_depth; rule=:blackjax)
-    @test_throws UndefKeywordError nuts_advance_state(zeros(d), max_depth; metric=:diagonal)
+    for rule in (:dynamichmc, :stan, :blackjax)
+        plain = nuts_advance_state(zeros(d), max_depth; rule, metric=:diagonal)
+        lowrank = nuts_advance_state(zeros(d), max_depth; rule, metric=:lowrank)
+        @test keys(lowrank) == keys(plain) && length(plain) == (rule === :blackjax ? 33 : 36)
+        @test !any(n -> occursin("_v_", String(n)), keys(lowrank))
+    end
+    # The call of 0.1.91, with no metric and with or without a rule, gives
+    # the tree it gave: DynamicHMC's by default.
+    @test isequal(nuts_advance_state(zeros(d), max_depth),
+        nuts_advance_state(zeros(d), max_depth; rule=:dynamichmc, metric=:diagonal))
+    @test isequal(nuts_advance_state(zeros(d), max_depth; rule=:blackjax),
+        nuts_advance_state(zeros(d), max_depth; rule=:blackjax, metric=:lowrank))
+    @test_throws ArgumentError nuts_advance_state(zeros(d), max_depth; rule=:unknown)
+    @test_throws ArgumentError nuts_advance_state(zeros(d), max_depth; metric=:dense)
     # The tree read off a method is the tree of its rule and metric, and its
     # fields are the method's.
     for (rule, metric) in ((:dynamichmc, :lowrank), (:stan, :diagonal), (:blackjax, :lowrank))
@@ -159,6 +162,10 @@ end
     @test_throws DimensionMismatch leaf(k, (; args..., max_depth=3))
     @test_throws DimensionMismatch leaf(k, (; args..., metric_variances=ones(3)))
     @test_throws ArgumentError nuts_advance_state(a.position, 0; rule, metric=metric_of(a))
+    # A tree of the other rule is refused by its type, before the kernel runs.
+    other = nuts_advance_state(a.position, a.max_depth; rule=rule === :blackjax ? :dynamichmc : :blackjax)
+    @test keys(other) != keys(args.tree)
+    @test_throws MethodError leaf(k, (; args..., tree=other))
 end
 
 # The same leaf prepared natively, for a target given as a Julia function,
@@ -215,7 +222,7 @@ end
     @test_throws ArgumentError nuts_advance_inputs(nuts_segment_method(; value_and_gradient=TARGET, rule, metric))
 end
 
-# The three forms of a tree: BlackJAX's, and the two of a waiting run.
+# The trees of DynamicHMC's rule under both metrics, and BlackJAX's.
 @testset "the native result has the type its outputs imply, $rule, $metric" for (rule, metric) in
         ((:dynamichmc, :diagonal), (:dynamichmc, :lowrank), (:blackjax, :diagonal))
     a = example(0.01; metric)

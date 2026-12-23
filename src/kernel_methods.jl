@@ -781,17 +781,22 @@ function _kr_condition(x)
     only(parts)
 end
 
-function _kr_test(x, env, line, caller)
+# `only_saves_work(c)` as the condition of an `if` (kernel_syntax.jl refuses it elsewhere).
+_kr_guarded(x) = Meta.isexpr(x,:call,2) && _guard_name(x.args[1])
+
+# A guard (`only_saves_work`) always gets a predicate of its own, also where
+# its condition is a field: the predicate's name is what marks the branch.
+function _kr_test(x, env, line, caller, guard=false)
     x = _kr_condition(x)
     ctx = _kr_scope_field(env,:source)
-    _kr_isfield(x) && return _kr_call(:_source_slot,ctx,_kr_member(x,env))
+    !guard && _kr_isfield(x) && return _kr_call(:_source_slot,ctx,_kr_member(x,env))
     name,scope = gensym(:predicate),gensym(:scope)
     equation = _kr_assign(name,x,scope,line,caller,true)
-    _kr_call(:_kernel_predicate,Expr(:->,scope,equation),env,QuoteNode(name))
+    _kr_call(:_kernel_predicate,Expr(:->,scope,equation),env,QuoteNode(name),guard)
 end
 
-Base.@nospecializeinfer function _kernel_predicate(@nospecialize(build),s,tag::Symbol)
-    name = _source_predicate(s.source)
+Base.@nospecializeinfer function _kernel_predicate(@nospecialize(build),s,tag::Symbol,guard::Bool=false)
+    name = _source_predicate(s.source,guard)
     build(_kernel_subscope(s,merge(s.arguments,Dict{Symbol,Any}(tag => name))))
     name
 end
@@ -1592,9 +1597,14 @@ function _kr_block(x, env, line, caller, derived)
         c, y = x.args[1:2]
         yes = _kr_block(y,env,line,caller,derived)
         no = length(x.args)==3 ? _kr_block(x.args[3],env,line,caller,derived) : _kr_call(:Sequence)
+        # The statements of a guard are always the first arm, so that a
+        # target which does not test the guard runs that arm: its test is
+        # never turned round, and every test made of it carries its mark.
+        guard = _kr_guarded(_kr_condition(c))
+        guard && (c = _kr_condition(c).args[2])
         thunk(body) = Expr(:->,Expr(:tuple),body)
-        negated(c) = Meta.isexpr(c,:call,2) && c.args[1] === :!
-        tested(c) = thunk(_kr_test(negated(c) ? c.args[2] : c, env, line, caller))
+        negated(c) = !guard && Meta.isexpr(c,:call,2) && c.args[1] === :!
+        tested(c) = thunk(_kr_test(negated(c) ? c.args[2] : c, env, line, caller, guard))
         # The build decides the branch where it knows the condition (kernel_static.jl).
         flag = _kr_static(c,env)
         arguments = Any[env, _is_not_built(flag) ? flag : _kr_begin_static(env,flag), derived, negated(c), tested(c), thunk(yes), thunk(no)]
@@ -1835,6 +1845,9 @@ end
 function _kr_routine(def, line, caller; free=false, methods=Set{Symbol}(), pure=Set{Symbol}(), single=Set{Symbol}())
     sig, body = def.args
     name = first(sig.args)
+    # A text is read by name, so a routine of that name would turn the mark into its call.
+    name === :only_saves_work && _refuse("`only_saves_work` as the name of a routine",
+        "the name marks statements that only save work (`if only_saves_work(c) ... end`); give the routine another name")
     pos, kw, defaults = _kr_signature(sig.args[2:end],"kernel argument")
     reserved = collect(_syntax_names!(Set{Symbol}(),body))
     body, returns, added = _lower_method(caller,name,[pos;kw],body; methods,pure)

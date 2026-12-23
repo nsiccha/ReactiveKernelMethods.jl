@@ -163,6 +163,183 @@ function resolved_kernel_sites(program::ResolvedMethod)
     sites
 end
 
+# ---- `only_saves_work` ---------------------------------------------------
+
+# Rebuild a body. `f` gets every instruction, a branch or a loop with its
+# regions rebuilt, and returns the instructions that take its place.
+function _rebuild(f, x::ResolvedSequence)
+    out = ResolvedInstruction[]
+    foreach(i -> append!(out, f(_rebuild(f, i))), x.instructions)
+    ResolvedSequence(out)
+end
+_rebuild(f, x::ResolvedInstruction) = x
+_rebuild(f, x::ResolvedIf) = ResolvedIf(x.condition, _rebuild(f, x.yes), _rebuild(f, x.no), x.merged)
+_rebuild(f, x::ResolvedRepeat) = ResolvedRepeat(x.count, x.index, _rebuild(f, x.body), x.carried)
+_rebuild(f, x::ResolvedWhile) = ResolvedWhile(_rebuild(f, x.test), x.condition, _rebuild(f, x.body), x.carried)
+_rebuild(f, x::ResolvedPeelRepeat) = ResolvedPeelRepeat(x.count, x.index, _rebuild(f, x.first),
+    _rebuild(f, x.body), x.carried, _rebuild(f, x.empty), _rebuild(f, x.finish), x.merged)
+
+_guards(x::ResolvedInstruction) = false
+_guards(x::ResolvedIf) = _is_guard(x.condition)
+function _count_guards(program::ResolvedMethod)
+    guards = 0
+    _each_instruction(i -> _guards(i) && (guards += 1), program.body)
+    guards
+end
+
+# Whether the value of `name` comes from a kernel that no target sees into (a
+# `BlackBoxKernel`, as a rule the model): that kernel computes it, or it
+# depends on a value that kernel computes.
+function _reads_opaque(g, name::Symbol, seen=Set{Symbol}())
+    name in seen && return false
+    push!(seen, name)
+    i = get(g.index, name, 0)
+    i == 0 && return false
+    q = g.quantities[i]
+    isnothing(q.kernel) && return false
+    q.kernel isa BlackBoxKernel || any(d -> _reads_opaque(g, d, seen), q.dependencies)
+end
+# The calls under `x` that no target sees into. A step that calls such a
+# kernel is one. So is a step that can make such a kernel's value stale, since
+# the next read of the quantity then makes the call: a step that clears the
+# cache flag of a quantity whose value comes from that kernel, and a record
+# copy that gives that flag the flag of its source, which may be false. The
+# count is of steps, not of how often they run, and it errs toward more calls.
+function _opaque_calls(graph, x)
+    found = 0
+    cached(flag) = (name = _flag_quantity(graph.quantities, flag); !isnothing(name) && _reads_opaque(graph, name))
+    _each_instruction(x) do i
+        if i isa _ResolvedCalling
+            _step_call(graph, i).kernel isa BlackBoxKernel && (found += 1)
+        elseif i isa ResolvedConst
+            i.value === false && cached(i.destination) && (found += 1)
+        elseif i isa ResolvedPublish
+            found += count(cached, i.destinations)
+        end
+    end
+    found
+end
+# Whether a target that does not test guards runs the statements of this one
+# always. It does not where they make a call that no target sees into: every
+# chain would pay for that call, and where chains wait for the model together,
+# every chain would wait for a call it does not need. Such a guard stays a
+# branch that every target tests. The other arm counts against the first: the
+# scheduler may have moved what follows the branch into both.
+_runs_always(graph, x::ResolvedInstruction) = _guards(x) && _opaque_calls(graph, x.yes) <= _opaque_calls(graph, x.no)
+# The guards of a body unfolded: the first arm of each one that runs always
+# (`every`: of each one) in the place of its branch. A guard is asked after
+# the guards inside it, so a guard that stays a branch around a call of the
+# model keeps the guard around it a branch too.
+_unfold_guards(graph, x; every::Bool=false) = _rebuild(x) do i
+    _guards(i) && (every || _runs_always(graph, i)) ? i.yes.instructions : ResolvedInstruction[i]
+end
+# Whether the guard `x` stays a branch that every target tests.
+function _stays_tested(graph, x::ResolvedIf)
+    unfolded = _unfold_guards(graph, ResolvedSequence(ResolvedInstruction[x])).instructions
+    length(unfolded) == 1 && _guards(only(unfolded)) && only(unfolded).condition === x.condition
+end
+
+# The program of a target that does not test a guard: the guarded statements
+# run always (`every`: also those that call the model, for the check of the
+# claim). The scheduler has written them as the first arm of a branch that is
+# right whichever arm runs, so that arm takes the branch's place. Nothing else
+# reads the guard's condition (`check_program`), so its equation goes too,
+# unless a branch that stays still tests it or the caller asked for its value.
+function _run_guarded(program::ResolvedMethod; every::Bool=false)
+    iszero(_count_guards(program)) && return program
+    graph = _resolved_storage_graph(program)
+    unfolded = _unfold_guards(graph, program.body; every)
+    tested = Set{Symbol}(program.outputs)
+    _each_instruction(i -> _guards(i) && push!(tested, i.condition), unfolded)
+    body = _rebuild(unfolded) do i
+        i isa ResolvedCompute && _is_guard(i.quantity) && !(i.quantity in tested) ? ResolvedInstruction[] : ResolvedInstruction[i]
+    end
+    body = _resolve_liveness(graph, body, program.outputs)
+    ResolvedMethod(program.graph, program.inputs, program.outputs, body, program.cache_flags)
+end
+
+# For the interpreter only: one more guard was false.
+struct _CountSkipped <: ResolvedInstruction
+    count::Base.RefValue{Int}
+end
+_execute_resolved!(values, graph, node::_CountSkipped) = (node.count[] += 1; nothing)
+
+# ReactiveKernels has the same mark for the text of a kernel, and it owns the
+# name from the version that has it. Two packages must not export two
+# functions of one name, so this one exists only where ReactiveKernels has
+# none; where it has one, the name exported here is that binding. A method's
+# text is read by name, so it does not matter which of the two it is. When the
+# floor of ReactiveKernels has the mark, only the `using` stays.
+@static if isdefined(ReactiveKernels, :only_saves_work)
+    using ReactiveKernels: only_saves_work
+else
+    @doc """
+    if only_saves_work(condition)
+        statements
+    end
+
+In a method of a state, the author's word that `statements` change no result
+of the method when `condition` is false: skipping them only saves work.
+
+- Compiled Julia (`prepare_julia`) tests the condition and skips the statements.
+- Emitted JAX does not test it and runs the statements always. A branch there
+  costs more than these statements, above all with many chains.
+- C, C++ and WebAssembly run the statements always as well.
+- Statements that call a kernel no target sees into (a `BlackBoxKernel`, as a
+  rule the model), or that write what its value depends on, are the
+  exception: run always, they would cost a call of that kernel at every pass.
+  Every target tests such a guard as an ordinary `if`, and the printed program
+  says so on the line of the branch.
+
+No emitter can check the claim. [`check_only_saves_work`](@ref) runs a program
+both ways and compares every output with `isequal`; run it on entry values on
+which the condition is false at least once. Statements whose results agree
+only to rounding are not this construct: write an ordinary `if`, which every
+target tests. The statements must also be able to run where the condition is
+false: an index out of range, a runtime check that fails or a loop that needs
+the condition to end is an error on the targets that run them always, and
+`check_only_saves_work` then throws, or does not return, instead of reporting.
+
+The form is fixed: no `else`, no `return`, `break` or `continue` in the
+statements, and no other use of the name in a method. In ordinary Julia
+`only_saves_work(condition)` returns `condition`.
+""" only_saves_work(condition::Bool) = condition
+end
+
+"""
+    check_only_saves_work(program, args...) -> (; guards, skipped, differ)
+
+Test the claim of every [`only_saves_work`](@ref) in a scheduled program on
+the entry values `args` (as for [`run_resolved`](@ref)). The interpreter runs
+the program twice: once it tests each guard, as compiled Julia does, and once
+it runs the guarded statements always, as emitted JAX does.
+
+- `guards`: how many guarded branches the program has. With none, nothing
+  runs.
+- `skipped`: how often a guard was false in the first run. With 0 these
+  values did not exercise the claim.
+- `differ`: the outputs that are not `isequal` between the two runs. The
+  claim held on these values if it is empty.
+
+For a transition `s` of `compile_state_transition` the program is `s.program`
+and its entry values are `(s.inputs[n] for n in s.program.inputs)`.
+"""
+function check_only_saves_work(program::ResolvedMethod, args...)
+    guards = _count_guards(program)
+    iszero(guards) && return (; guards, skipped=0, differ=Symbol[])
+    skipped = Ref(0)
+    counting = _rebuild(program.body) do i
+        _guards(i) || return ResolvedInstruction[i]
+        no = ResolvedSequence(ResolvedInstruction[i.no.instructions; _CountSkipped(skipped)])
+        ResolvedInstruction[ResolvedIf(i.condition, i.yes, no, i.merged)]
+    end
+    tested = run_resolved(ResolvedMethod(program.graph, program.inputs, program.outputs, counting, program.cache_flags),
+        map(deepcopy, args)...)
+    always = run_resolved(_run_guarded(program; every=true), map(deepcopy, args)...)
+    differ = Symbol[n for (n, a, b) in zip(program.outputs, tested, always) if !isequal(a, b)]
+    (; guards, skipped=skipped[], differ)
+end
+
 """
     run_resolved(program, args...) -> Tuple
 

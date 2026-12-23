@@ -523,6 +523,48 @@ end
 const _FALLS = _Exits(true, false, false)
 _either(a::_Exits, b::_Exits) = _Exits(a.falls | b.falls, a.leaves | b.leaves, a.returns | b.returns)
 
+# `if only_saves_work(c) ... end` is a statement of its own: no `else`, no way
+# out of its statements, no reader of its value, and no other use of the name.
+const _GUARD_FORM = "write `if only_saves_work(c) ... end` around statements that change no result " *
+    "when `c` is false, and test that claim with `check_only_saves_work`"
+# The name may be written with a module (`ReactiveKernels.only_saves_work`).
+_guard_name(f) = f === :only_saves_work || (Meta.isexpr(f, :., 2) && f.args[2] === QuoteNode(:only_saves_work))
+_is_guard_call(x) = Meta.isexpr(x, :call) && _guard_name(first(x.args))
+function _check_guards(x, statement::Bool=true)
+    x isa Expr || return nothing
+    if x.head === :if && _is_guard_call(_strip_block(x.args[1]))
+        statement || _refuse("the value of an `if only_saves_work(c) ... end`", _GUARD_FORM)
+        condition = _strip_block(x.args[1])
+        length(condition.args) == 2 && !Meta.isexpr(condition.args[2], (:parameters, :kw, :...)) ||
+            _refuse("`only_saves_work` with other than one condition", _GUARD_FORM)
+        length(x.args) == 2 || _refuse("`only_saves_work` with an `else`", _GUARD_FORM)
+        _leaves(x.args[2]) && _refuse("`return`, `break` or `continue` under `only_saves_work`", _GUARD_FORM)
+        _check_guards(condition.args[2], false)
+        return _check_guards(x.args[2])
+    end
+    _is_guard_call(x) && _refuse("`only_saves_work` outside the condition of an `if`", _GUARD_FORM)
+    # What stands in a block is a statement, except the last expression of a
+    # block whose value is read. An arm of an `if`, the body of a `let` and
+    # what a macro stands in front of are read exactly when the whole is. The
+    # body of a loop is never read. Anything else reads what it holds.
+    if x.head === :block
+        value = findlast(a -> !(a isa LineNumberNode), x.args)
+        foreach(i -> _check_guards(x.args[i], statement || i != value), eachindex(x.args))
+    elseif x.head in (:if, :elseif, :let)
+        _check_guards(x.args[1], false)
+        foreach(a -> _check_guards(a, statement), x.args[2:end])
+    elseif x.head in (:for, :while)
+        _check_guards(x.args[1], false)
+        foreach(a -> _check_guards(a, true), x.args[2:end])
+    elseif x.head === :macrocall
+        foreach(a -> _check_guards(a, false), x.args[1:end-1])
+        _check_guards(last(x.args), statement)
+    else
+        foreach(a -> _check_guards(a, false), x.args)
+    end
+    nothing
+end
+
 function _leaves(x)
     x isa Expr || return false
     x.head in (:break, :continue, :return) && return true
@@ -987,6 +1029,7 @@ function _lower_method(caller, name, formals, body; methods=Set{Symbol}(), pure=
     used = union!(_syntax_names!(Set{Symbol}(formals), body), reserved)
     s = _SyntaxScope(caller, Set{Symbol}(formals), methods, pure, used, Symbol[], Symbol[],
         Ref{Union{Nothing,Symbol}}(nothing))
+    _check_guards(body)
     body = _mark_draws(s, body)
     named_update = endswith(String(name), "!")
     statements = _implicit_return(s, _statements(_lower_comprehensions(s, body)), named_update)
