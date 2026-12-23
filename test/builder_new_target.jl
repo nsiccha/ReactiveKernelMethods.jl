@@ -18,7 +18,8 @@ module TestBuilderNewTarget
 # type, since `Base.@nospecializeinfer` does not reach that method.
 #
 # The second part of the file asks the same of the kernels and routines inside
-# one method.
+# one method, and the third of `reactive_nuts_method`, which takes its target by
+# keyword.
 using Test, ReactiveKernelMethods, LinearAlgebra
 import ReactiveKernelMethods as R
 
@@ -222,6 +223,41 @@ if VERSION < v"1.11-"
     @test [(m.name, m.line, T) for m in inlining for T in made_with([m], ROUTINE)] == []
     report_each("a_routine's_type", ROUTINE)
     report_each("a_pure_kernel's_type", PURE)
+end
+end
+
+# --- A NUTS method for a new target -------------------------------------------------
+#
+# `reactive_nuts_method` takes the target by keyword, so Julia makes its two
+# methods for each target: the one that sorts the keywords and the one that
+# holds its text. That text is one call. The builders behind it take the target
+# and the bindings made of it before the `;` and as `@nospecialize`, as the
+# builders of the first part do, and the scope that a method is built in takes
+# its bindings so. At 0.1.94 a compile trace named four methods of the package
+# for a new target here: the two that sort the keywords of `reactive_nuts_method`
+# and of `kernel_method`, and the constructors of `_KernelScope` and `Quantity`.
+other_nuts_joint(q, _) = (-dot(q, q) / 4, -q / 2)
+const other_nuts_method = reactive_nuts_method(; value_and_gradient=BlackBoxKernel(:eval;
+    native=NativeBinding(other_nuts_joint), jax=JAXBinding("rkm_nuts", "value_gradient")))
+const NUTS_BUILDERS = (R._nuts_method, R._nuts_bindings, R._pieces_method, R._kernel_bodies, R._KernelScope)
+# A type has its constructors; none of these takes keywords.
+made_of(f) = f isa Type ? (; own=collect(methods(f))) : pieces(f)
+
+if VERSION < v"1.11-"
+@testset "a NUTS method for a new target compiles no builder again" begin
+    @test other_nuts_method isa R.MethodSpec
+    # The probe sees the target's type in the method that sorts the keywords.
+    @test !isempty(made_for(pieces(reactive_nuts_method).sorters, typeof(other_nuts_joint)))
+    for f in NUTS_BUILDERS
+        p = made_of(f)
+        # The build ran the builder, so Julia has made a signature of one of its methods.
+        ran = any(mi isa Core.MethodInstance for ms in p for m in ms for mi in Base.specializations(m))
+        @test (nameof(f), ran) == (nameof(f), true)
+        for T in (typeof(nuts_joint), typeof(other_nuts_joint)), kind in keys(p)
+            @test (nameof(f), kind, T, made_for(p[kind], T)) == (nameof(f), kind, T, [])
+        end
+    end
+    report("reactive_nuts_method", typeof(other_nuts_joint))
 end
 end
 
