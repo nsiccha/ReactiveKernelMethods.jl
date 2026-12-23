@@ -1,7 +1,6 @@
 ((ws, out, oracle, args)->begin
-        local joint8, expanding, tree_first, tree_sum, half_size, forward, subtree_key, choice_key, signed_step, leaf, count, index, more, drift_velocity, energy_error, log_accept, condition1, probability, take, height, condition2, waiting_first, waiting_sum, rho, inner, v_a, turns_70_result, condition3, condition4, log_switch, turns_76_result, far_turn, turns_78_result
+        local joint8, momentum, expanding, tree_first, tree_sum, half_size, forward, subtree_key, choice_key, signed_step, leaf, count, index, more, drift_velocity, energy_error, log_accept, condition1, probability, take, height, condition2, waiting_first, waiting_sum, rho, inner, v_a, turns_70_result, condition3, condition4, log_switch, turns_76_result, far_turn, turns_78_result
         local momentum0_buffer = ws.banks.momentum0_buffer
-        local momentum_buffer = ws.banks.momentum_buffer
         local velocity_buffer = ws.banks.velocity_buffer
         local left_position_buffer = ws.banks.left_position_buffer
         local left_momentum_buffer = ws.banks.left_momentum_buffer
@@ -16,6 +15,7 @@
         local total_buffer = ws.banks.total_buffer
         local half_sum_buffer = ws.banks.half_sum_buffer
         local position_buffer = ws.banks.position_buffer
+        local momentum_buffer = ws.banks.momentum_buffer
         local gradient_buffer = ws.banks.gradient_buffer
         local drift_velocity_buffer = ws.banks.drift_velocity_buffer
         local joint8_buffer = ws.banks.joint8_buffer
@@ -42,15 +42,13 @@
         logdensity = args[71]
         gradient = args[72]
         (momentum0, tree_key) = _julia_results!((momentum0_buffer, nothing), ws.kernels.momentum_and_tree((momentum0_buffer, nothing), key, position, inverse_mass))
-        momentum = _julia_store!(momentum_buffer, momentum0)
-        momentum0 = _julia_store!(momentum0_buffer, momentum)
-        velocity = (velocity_buffer .= inverse_mass .* momentum)
-        energy = dot(momentum, velocity) / 2 - logdensity
+        velocity = (velocity_buffer .= inverse_mass .* momentum0)
+        energy = dot(momentum0, velocity) / 2 - logdensity
         energy0 = energy
-        (left_position, left_momentum, left_logdensity, left_gradient) = (_julia_store!(left_position_buffer, position), _julia_store!(left_momentum_buffer, momentum), logdensity, _julia_store!(left_gradient_buffer, gradient))
-        (right_position, right_momentum, right_logdensity, right_gradient) = (_julia_store!(right_position_buffer, left_position), _julia_store!(right_momentum_buffer, left_momentum), left_logdensity, _julia_store!(right_gradient_buffer, left_gradient))
+        (left_position, left_momentum, left_logdensity, left_gradient) = (_julia_store!(left_position_buffer, position), _julia_store!(left_momentum_buffer, momentum0), logdensity, _julia_store!(left_gradient_buffer, gradient))
+        (right_position, right_momentum, right_logdensity, right_gradient) = (_julia_store!(right_position_buffer, position), _julia_store!(right_momentum_buffer, momentum0), logdensity, _julia_store!(right_gradient_buffer, gradient))
         (proposal_position, proposal_logdensity, proposal_gradient, proposal_energy) = (_julia_store!(proposal_position_buffer, position), logdensity, _julia_store!(proposal_gradient_buffer, gradient), energy)
-        (candidate_position, candidate_logdensity, candidate_gradient, candidate_energy) = (_julia_store!(candidate_position_buffer, proposal_position), proposal_logdensity, _julia_store!(candidate_gradient_buffer, proposal_gradient), proposal_energy)
+        (candidate_position, candidate_logdensity, candidate_gradient, candidate_energy) = (_julia_store!(candidate_position_buffer, position), logdensity, _julia_store!(candidate_gradient_buffer, gradient), energy)
         total = _julia_store!(total_buffer, momentum0)
         half_sum = _julia_store!(half_sum_buffer, momentum0)
         weight = zero(step_size)
