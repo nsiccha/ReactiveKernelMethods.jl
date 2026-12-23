@@ -1,0 +1,19 @@
+load [14.61, 10.79, 8.13], CPU 6
+Candidate dynamichmc chain: emitted 20.1 µs per transition (median round 24.77), 15.0 gradients per transition
+  Candidate_dynamichmc_chain.tsv: 28781 samples, 1263 outside the driver
+Candidate with the harness's target through top-level functions: 1.0 allocations per gradient evaluation, 15.0 per transition, 1060.7 ns per gradient evaluation (fastest of 5 rounds), 15.0 gradients per transition
+Candidate with the harness's target through the closure of candidate.jl: 2.0 allocations per gradient evaluation, 30.0 per transition, 1146.4 ns per gradient evaluation (fastest of 5 rounds), 15.0 gradients per transition
+Candidate with a destination-filling target: 0.0 allocations per gradient evaluation, 0.0 per transition, 794.6 ns per gradient evaluation (fastest of 5 rounds), 15.0 gradients per transition
+Candidate: the harness's target alone allocates 1.0 times per call
+V0189 dynamichmc chain: emitted 13.89 µs per transition (median round 19.37), 15.0 gradients per transition
+  V0189_dynamichmc_chain.tsv: 31622 samples, 635 outside the driver
+V0189 with the harness's target through top-level functions: 1.0 allocations per gradient evaluation, 15.0 per transition, 866.6 ns per gradient evaluation (fastest of 5 rounds), 15.0 gradients per transition
+V0189 with the harness's target through the closure of candidate.jl: 2.0 allocations per gradient evaluation, 30.0 per transition, 869.9 ns per gradient evaluation (fastest of 5 rounds), 15.0 gradients per transition
+V0189 with a destination-filling target: 0.0 allocations per gradient evaluation, 0.0 per transition, 688.6 ns per gradient evaluation (fastest of 5 rounds), 15.0 gradients per transition
+V0189: the harness's target alone allocates 1.0 times per call
+Tip dynamichmc chain: emitted 12.72 µs per transition (median round 14.65), 15.0 gradients per transition
+  Tip_dynamichmc_chain.tsv: 35448 samples, 1107 outside the driver
+Tip with the harness's target through top-level functions: 1.0 allocations per gradient evaluation, 15.0 per transition, 917.6 ns per gradient evaluation (fastest of 5 rounds), 15.0 gradients per transition
+Tip with the harness's target through the closure of candidate.jl: 2.0 allocations per gradient evaluation, 30.0 per transition, 912.8 ns per gradient evaluation (fastest of 5 rounds), 15.0 gradients per transition
+Tip with a destination-filling target: 0.0 allocations per gradient evaluation, 0.0 per transition, 667.0 ns per gradient evaluation (fastest of 5 rounds), 15.0 gradients per transition
+Tip: the harness's target alone allocates 1.0 times per call

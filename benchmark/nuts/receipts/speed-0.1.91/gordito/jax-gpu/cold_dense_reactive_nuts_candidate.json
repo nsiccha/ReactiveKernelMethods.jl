@@ -1,0 +1,71 @@
+{
+  "settings": {
+    "output": "speed-out/jax-gpu/cold_dense_reactive_nuts_candidate.json",
+    "factory": [
+      "reactive_nuts_candidate:nuts"
+    ],
+    "metric": "dense",
+    "dimension": 100,
+    "chains": 512,
+    "max_depth": 8,
+    "step_size": 0.01,
+    "rounds": 1,
+    "calls": 2,
+    "seed": 731
+  },
+  "environment": {
+    "python": "3.14.4",
+    "device": "cuda:0",
+    "device_kind": "NVIDIA GeForce RTX 5060 Ti",
+    "precision": "float64",
+    "cpu_affinity": 32,
+    "pjrt_nproc": "4",
+    "xla_flags": null,
+    "load_at_start": [
+      61.43896484375,
+      52.19677734375,
+      44.3330078125
+    ],
+    "load_at_end": [
+      61.9130859375,
+      53.87060546875,
+      45.3564453125
+    ],
+    "gpu_slot_shared": "0",
+    "versions": {
+      "jax": "0.12.1.dev20261202+d8e9d3cf8",
+      "jaxlib": "0.12.1+nsiccha.zeta1",
+      "blackjax": "1.7.1"
+    }
+  },
+  "import_seconds": 2.0217925370670855,
+  "arms": [
+    {
+      "factory": "reactive_nuts_candidate:nuts",
+      "trace_and_lower_seconds": 0.44417143426835537,
+      "compile_seconds": 56.36214717803523,
+      "first_call_seconds": 0.09736113902181387,
+      "calls": [
+        {
+          "round": 0,
+          "call": 0,
+          "seconds": 0.0745094227604568,
+          "process_cpu_seconds": 0.06498477799999591,
+          "steps": 130560,
+          "longest": 255,
+          "divergences": 0
+        },
+        {
+          "round": 0,
+          "call": 1,
+          "seconds": 0.06988026620820165,
+          "process_cpu_seconds": 0.06539060400001517,
+          "steps": 130560,
+          "longest": 255,
+          "divergences": 0
+        }
+      ],
+      "largest_difference_from_first_arm": 0.0
+    }
+  ]
+}

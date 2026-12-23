@@ -1,0 +1,30 @@
+host=gordito date=2026-12-23T11:03:11+01:00 kind=gpu kb_cpus=4 pjrt_nproc=4 xla_flags=unset gpu_shared=0
+CPU(s):                                  32
+Model name:                              AMD Ryzen 9 9950X 16-Core Processor
+CPU(s) scaling MHz:                      91%
+NVIDIA GeForce RTX 5060 Ti, 15 MiB, 8151 MiB, 0 %
+load_start=49.59 42.99 39.67 51/3965 1775211
+batched_diagonal exit=0 seconds=24 load=49.31 43.47 39.92
+batched_dense exit=0 seconds=129 load=55.11 48.11 42.10
+batched_diagonal_autotune0 exit=0 seconds=12 load=54.00 48.09 42.16
+batched_dense_autotune0 exit=0 seconds=21 load=53.79 48.41 42.39
+parts='batched autotune' load_end=53.79 48.41 42.39 44/4142 1923926
+host=gordito date=2026-12-23T11:06:17+01:00 kind=gpu kb_cpus=4 pjrt_nproc=4 xla_flags=unset gpu_shared=0
+CPU(s):                                  32
+Model name:                              AMD Ryzen 9 9950X 16-Core Processor
+CPU(s) scaling MHz:                      91%
+NVIDIA GeForce RTX 5060 Ti, 15 MiB, 8151 MiB, 0 %
+load_start=53.79 48.41 42.39 46/4145 1924079
+cold_diagonal_blackjax exit=0 seconds=7 load=51.31 48.07 42.34
+cold_diagonal_reactive_nuts_candidate exit=0 seconds=7 load=50.33 47.92 42.33
+cold_dense_blackjax exit=0 seconds=78 load=58.87 51.54 44.08
+cold_dense_reactive_nuts_candidate exit=0 seconds=63 load=61.91 53.87 45.36
+parts='cold' load_end=61.91 53.87 45.36 41/4087 2055167
+host=gordito date=2026-12-23T11:08:52+01:00 kind=gpu kb_cpus=4 pjrt_nproc=4 xla_flags=unset gpu_shared=0
+CPU(s):                                  32
+Model name:                              AMD Ryzen 9 9950X 16-Core Processor
+CPU(s) scaling MHz:                      91%
+NVIDIA GeForce RTX 5060 Ti, 15 MiB, 8151 MiB, 0 %
+load_start=61.91 53.87 45.36 42/4088 2055203
+warmup_rkm exit=0 seconds=97 load=57.25 54.79 46.57
+warmup_blackjax exit=0 seconds=11 load=57.50 54.92 46.70

@@ -1,0 +1,117 @@
+# tree=Candidate rule=dynamichmc mode=chain gradients_per_transition=15.0 emitted_us=12.288 loaded_us=14.868 transitions=336297 samples=38035 outside_driver=851
+line	samples	leaf functions	text
+0	330	#10084:330	
+1	11	#10084:11	((ws, out, oracle, args)->begin
+4	2	getproperty:2	local velocity_buffer = ws.banks.velocity_buffer
+5	2	getproperty:2	local left_position_buffer = ws.banks.left_position_buffer
+8	4	getproperty:4	local right_position_buffer = ws.banks.right_position_buffer
+13	2	getproperty:2	local candidate_position_buffer = ws.banks.candidate_position_buffer
+16	2	getproperty:2	local path_last_buffer = ws.banks.path_last_buffer
+24	2	getproperty:2	local tree_v_first_buffer = ws.banks.tree_v_first_buffer
+30	1	getproperty:1	local rho_buffer = ws.banks.rho_buffer
+32	1	getproperty:1	local join_93_argument_2_buffer = ws.banks.join_93_argument_2_buffer
+35	1	getproperty:1	local pending_rho_buffer = ws.banks.pending_rho_buffer
+36	1	getproperty:1	local half_first_buffer = ws.banks.half_first_buffer
+39	2	getproperty:2	local velocity_of_120_result_buffer = ws.banks.velocity_of_120_result_buffer
+40	1	getproperty:1	local velocity_of_122_result_buffer = ws.banks.velocity_of_122_result_buffer
+46	1	getproperty:1	local velocity_of_167_result_buffer = ws.banks.velocity_of_167_result_buffer
+48	1	getproperty:1	local velocity_of_181_result_buffer = ws.banks.velocity_of_181_result_buffer
+50	1	getproperty:1	local join_193_argument_2_buffer = ws.banks.join_193_argument_2_buffer
+65	682	setindex!:192,getindex:117,<:78,+:51	(momentum0, tree_key) = _julia_results!((momentum0_buffer, nothing), ws.kernels.momentum_and_tree((momentum0_buffer, nothing), key, position, inverse_mass))
+66	24	setindex!:7,getindex:4,*:3,macro expansion:2	velocity = (velocity_buffer .= inverse_mass .* momentum0)
+67	23	dot_compute:15,:4,-:2,length:1	energy = dot(momentum0, velocity) / 2 - logdensity
+69	60	:28,_julia_copy_vector!:14,size:13,_julia_store!:3	(left_position, left_momentum, left_logdensity, left_gradient) = (_julia_store!(left_position_buffer, position), _julia_store!(left_momentum_buffer, momentum0), logdensity, _julia_store!(left_gradient_buffer, gradient))
+70	49	:21,_julia_copy_vector!:15,size:7,_julia_store!:2	(right_position, right_momentum, right_logdensity, right_gradient) = (_julia_store!(right_position_buffer, position), _julia_store!(right_momentum_buffer, momentum0), logdensity, _julia_store!(right_gradient_buffer, gradient))
+71	30	:19,_julia_copy_vector!:6,size:3,unsafe_convert:1	(proposal_position, proposal_logdensity, proposal_gradient) = (_julia_store!(proposal_position_buffer, position), logdensity, _julia_store!(proposal_gradient_buffer, gradient))
+72	39	:15,==:8,size:7,_julia_copy_vector!:5	(candidate_position, candidate_logdensity, candidate_gradient) = (_julia_store!(candidate_position_buffer, position), logdensity, _julia_store!(candidate_gradient_buffer, gradient))
+73	46	:21,_julia_copy_vector!:14,size:8,_julia_store!:2	(path_first, path_last, path_rho) = (_julia_store!(path_first_buffer, momentum0), _julia_store!(path_last_buffer, momentum0), _julia_store!(path_rho_buffer, momentum0))
+82	3	<:3	expanding = ((num_doublings < max_depth) & !diverged) & !turning
+83	2	#10084:2	expanding || break
+84	40	power_by_squaring:16,^:13,*:5,>>:5	half_size = 2 ^ num_doublings
+85	69	_nuts_doubling:26,xor:19,>>:7,#10084:6	(forward, subtree_key, choice_key) = _julia_results!((nothing, nothing, nothing), ws.kernels.doubling(tree_key, num_doublings))
+86	2	ifelse:2	signed_step = ifelse(forward, step_size, -step_size)
+88	100	:62,_julia_copy_vector!:17,size:8,_julia_store!:7	(position, momentum, logdensity, gradient) = (_julia_store!(position_buffer, right_position), _julia_store!(momentum_buffer, right_momentum), right_logdensity, _julia_store!(gradient_buffer, right_gradient))
+90	109	:66,_julia_store!:14,_julia_copy_vector!:12,size:10	(position, momentum, logdensity, gradient) = (_julia_store!(position_buffer, left_position), _julia_store!(momentum_buffer, left_momentum), left_logdensity, _julia_store!(gradient_buffer, left_gradient))
+92	4	ifelse:4	count = max((half_size - 1) + 1, 0)
+96	11	#10084:11	more || break
+100	644	+:240,setindex!:228,size:39,macro expansion:38	momentum = (momentum_buffer .= momentum .+ (signed_step / 2) .* gradient)
+101	730	getindex:387,*:122,macro expansion:85,setindex!:56	velocity = (velocity_buffer .= inverse_mass .* momentum)
+102	1187	+:439,*:329,getindex:232,macro expansion:60	position = (position_buffer .= position .+ signed_step .* velocity)
+103	13077	:8594,_new_array_:942,gc_sweep_page:415,dot_compute:383	joint8 = _julia_store!(joint8_buffer, (_oracle_value!(oracle, ws.oracle_frames[1], joint8_buffer[2], position, control)::Float64, joint8_buffer[2]))
+104	194	:99,_julia_copy_vector!:44,_julia_store!:25,size:15	gradient = _julia_store!(gradient_buffer, joint8[2])
+105	1264	+:425,getindex:374,==:160,*:119	momentum = (momentum_buffer .= momentum .+ (signed_step / 2) .* gradient)
+107	1427	getindex:546,*:465,setindex!:218,macro expansion:118	velocity = (velocity_buffer .= inverse_mass .* momentum)
+109	452	dot_compute:359,/:49,:27,dot:7	energy = dot(momentum, velocity) / 2 - logdensity
+110	3	-:3	energy_error = energy0 - energy
+112	49	ifelse:49	energy_error = ifelse(unusable, oftype(energy_error, -Inf), energy_error)
+113	105	ifelse:58,<:35,signbit:12	log_accept = min(energy_error, zero(energy_error))
+114	12	<:12	diverged = energy_error < -divergence_threshold
+115	3	==:3	condition1 = leaf == 0
+117	112	_julia_copy_vector!:33,:32,size:16,_julia_store!:12	(candidate_position, candidate_logdensity, candidate_gradient) = (_julia_store!(candidate_position_buffer, position), logdensity, _julia_store!(candidate_gradient_buffer, gradient))
+121	227	&:63,muladd:44,reinterpret:25,>>:21	probability = inv(one(half_weight) + exp(half_weight - energy_error))
+122	129	>>:80,*:24,+:13,Float64:12	take = _julia_store!(nothing, ws.kernels.choose_leaf(subtree_key, leaf, probability))
+123	1	#10084:1	if take
+124	117	_julia_copy_vector!:37,:37,==:20,size:16	(candidate_position, candidate_logdensity, candidate_gradient) = (_julia_store!(candidate_position_buffer, position), logdensity, _julia_store!(candidate_gradient_buffer, gradient))
+126	436	<:156,log1p:49,*:34,muladd:32	half_weight = _julia_store!(nothing, LogExpFunctions.logaddexp(half_weight, energy_error))
+127	319	<:99,log1p:37,*:31,-:30	half_accept = _julia_store!(nothing, LogExpFunctions.logaddexp(half_accept, log_accept))
+129	2	#10084:2	if diverged
+131	567	:316,_julia_copy_vector!:123,size:44,_julia_store!:43	(tree_first, tree_rho, tree_v_first) = (_julia_store!(tree_first_buffer, momentum), _julia_store!(tree_rho_buffer, momentum), _julia_store!(tree_v_first_buffer, velocity))
+134	10	<<:8,<=:1,>>:1	condition2 = isodd(leaf >> height) & !turning
+135	8	#10084:8	condition2 || break
+136	609	getindex:179,_selectdim:77,<=:75,_julia_copy_vector!:51	waiting_first = _julia_store!(waiting_first_buffer, ws.kernels.compute_waiting_first(pending_first, height))
+137	473	getindex:160,<=:58,setindex!:56,_julia_copy_vector!:44	waiting_last = _julia_store!(waiting_last_buffer, ws.kernels.compute_waiting_last(pending_last, height))
+138	535	getindex:145,macro expansion:82,_julia_copy_vector!:46,_selectdim:46	waiting_rho = _julia_store!(waiting_rho_buffer, ws.kernels.compute_waiting_rho(pending_rho, height))
+139	316	*:84,setindex!:55,macro expansion:46,getindex:41	velocity_of_79_result = (velocity_of_79_result_buffer .= inverse_mass .* waiting_first)
+140	995	getindex:396,*:327,setindex!:146,macro expansion:86	velocity_of_81_result = (velocity_of_81_result_buffer .= inverse_mass .* waiting_last)
+141	893	+:346,getindex:331,setindex!:109,macro expansion:54	rho = (rho_buffer .= waiting_rho .+ tree_rho)
+142	411	dot_compute:353,cblas_ddot64_:18,dot:13,unsafe_convert:10	turns_94_result = (dot(velocity_of_79_result, rho) < 0) | (dot(velocity, rho) < 0)
+143	846	+:363,getindex:312,setindex!:84,macro expansion:53	join_93_argument = (join_93_argument_buffer .= waiting_rho .+ tree_first)
+144	424	dot_compute:384,:16,unsafe_convert:9,cblas_ddot64_:7	turns_97_result = (dot(velocity_of_79_result, join_93_argument) < 0) | (dot(tree_v_first, join_93_argument) < 0)
+145	856	getindex:356,+:315,setindex!:98,macro expansion:48	join_93_argument_2 = (join_93_argument_2_buffer .= waiting_last .+ tree_rho)
+146	460	dot_compute:424,|:11,ddot_k_COOPERLAKE:8,dot:6	turns_100_result = (dot(velocity_of_81_result, join_93_argument_2) < 0) | (dot(velocity, join_93_argument_2) < 0)
+147	15	|:15	uturn = (turns_94_result | turns_97_result) | turns_100_result
+148	366	:183,_julia_copy_vector!:82,_julia_store!:56,size:26	(tree_first, tree_rho, tree_v_first, turning) = (_julia_store!(tree_first_buffer, waiting_first), _julia_store!(tree_rho_buffer, rho), _julia_store!(tree_v_first_buffer, velocity_of_79_result), uturn)
+149	1	+:1	height = height + 1
+152	864	setindex!:227,_julia_copy_vector!:81,:77,_selectdim:72	ws.kernels.compute_pending_first(pending_first_buffer, pending_first, height, tree_first)
+156	915	setindex!:229,_selectdim:98,getindex:87,_julia_copy_vector!:78	ws.kernels.compute_pending_last(pending_last_buffer, pending_last, height, momentum)
+160	853	setindex!:216,_selectdim:97,_julia_copy_vector!:79,:59	ws.kernels.compute_pending_rho(pending_rho_buffer, pending_rho, height, tree_rho)
+164	2	|:2	condition3 = diverged | turning
+169	226	<:61,&:29,-:24,muladd:21	sum_log_accept = _julia_store!(nothing, LogExpFunctions.logaddexp(sum_log_accept, half_accept))
+171	1	#10084:1	if condition4
+172	12	ifelse:9,signbit:3	log_switch = min(half_weight - weight, zero(weight))
+173	41	&:13,exp:7,muladd:6,reinterpret:4	probability = exp(log_switch)
+174	8	>>:5,*:2,<:1	take = _julia_store!(nothing, ws.kernels.choose_doubling(choice_key, probability))
+175	1	#10084:1	if take
+176	103	:52,_julia_store!:20,_julia_copy_vector!:14,==:8	(proposal_position, proposal_logdensity, proposal_gradient) = (_julia_store!(proposal_position_buffer, candidate_position), candidate_logdensity, _julia_store!(proposal_gradient_buffer, candidate_gradient))
+178	258	<:67,&:24,muladd:24,_log1pexp:18	weight = _julia_store!(nothing, LogExpFunctions.logaddexp(weight, half_weight))
+180	125	getindex:56,_selectdim:17,<:13,_julia_copy_vector!:10	half_first = _julia_store!(half_first_buffer, ws.kernels.compute_half_first(pending_first, num_doublings))
+181	167	getindex:68,setindex!:18,_selectdim:13,size:10	half_last = _julia_store!(half_last_buffer, ws.kernels.compute_half_last(pending_last, num_doublings))
+182	151	getindex:55,macro expansion:16,_selectdim:13,selectdim:10	half_rho = _julia_store!(half_rho_buffer, ws.kernels.compute_half_rho(pending_rho, num_doublings))
+184	215	getindex:84,*:73,macro expansion:20,setindex!:20	velocity_of_120_result = (velocity_of_120_result_buffer .= inverse_mass .* path_first)
+185	196	*:83,getindex:54,setindex!:36,macro expansion:9	velocity_of_122_result = (velocity_of_122_result_buffer .= inverse_mass .* path_last)
+186	166	*:57,getindex:55,setindex!:31,macro expansion:14	velocity_of_134_result = (velocity_of_134_result_buffer .= inverse_mass .* half_first)
+187	162	getindex:58,*:49,setindex!:32,macro expansion:15	velocity_of_136_result = (velocity_of_136_result_buffer .= inverse_mass .* half_last)
+188	198	getindex:96,+:71,setindex!:12,macro expansion:11	rho = (rho_buffer .= path_rho .+ half_rho)
+189	95	dot_compute:80,cblas_ddot64_:6,:5,dot:3	turns_148_result = (dot(velocity_of_120_result, rho) < 0) | (dot(velocity_of_136_result, rho) < 0)
+190	194	+:71,getindex:65,macro expansion:26,setindex!:24	join_148_argument = (join_148_argument_buffer .= path_rho .+ half_first)
+191	84	dot_compute:78,dot:2,:2,length:1	turns_151_result = (dot(velocity_of_120_result, join_148_argument) < 0) | (dot(velocity_of_134_result, join_148_argument) < 0)
+192	167	getindex:69,+:62,setindex!:18,macro expansion:14	join_148_argument_2 = (join_148_argument_2_buffer .= path_last .+ half_rho)
+193	87	dot_compute:79,cblas_ddot64_:4,|:1,dot:1	turns_154_result = (dot(velocity_of_122_result, join_148_argument_2) < 0) | (dot(velocity_of_136_result, join_148_argument_2) < 0)
+194	8	|:8	uturn = (turns_148_result | turns_151_result) | turns_154_result
+196	45	_julia_copy_vector!:25,:9,_julia_store!:9,size:1	(path_last, path_rho) = (_julia_store!(path_last_buffer, half_last), _julia_store!(path_rho_buffer, rho))
+197	113	:71,_julia_copy_vector!:18,size:8,==:8	(right_position, right_momentum, right_logdensity, right_gradient) = (_julia_store!(right_position_buffer, position), _julia_store!(right_momentum_buffer, momentum), logdensity, _julia_store!(right_gradient_buffer, gradient))
+199	228	*:78,getindex:70,macro expansion:25,setindex!:25	velocity_of_165_result = (velocity_of_165_result_buffer .= inverse_mass .* path_last)
+200	166	*:69,getindex:51,setindex!:27,macro expansion:7	velocity_of_167_result = (velocity_of_167_result_buffer .= inverse_mass .* path_first)
+201	187	getindex:72,*:52,setindex!:31,macro expansion:18	velocity_of_179_result = (velocity_of_179_result_buffer .= inverse_mass .* half_first)
+202	158	getindex:55,*:52,setindex!:27,macro expansion:14	velocity_of_181_result = (velocity_of_181_result_buffer .= inverse_mass .* half_last)
+203	181	getindex:93,+:59,macro expansion:13,setindex!:12	rho = (rho_buffer .= path_rho .+ half_rho)
+204	90	dot_compute:79,cblas_ddot64_:6,dot:2,length:1	turns_193_result = (dot(velocity_of_165_result, rho) < 0) | (dot(velocity_of_181_result, rho) < 0)
+205	175	getindex:79,+:49,setindex!:24,macro expansion:16	join_193_argument = (join_193_argument_buffer .= path_rho .+ half_first)
+206	77	dot_compute:74,dot:1,:1,cblas_ddot64_:1	turns_196_result = (dot(velocity_of_165_result, join_193_argument) < 0) | (dot(velocity_of_179_result, join_193_argument) < 0)
+207	163	getindex:61,+:58,setindex!:21,macro expansion:14	join_193_argument_2 = (join_193_argument_2_buffer .= path_first .+ half_rho)
+208	83	dot_compute:61,ddot_k_COOPERLAKE:5,length:4,|:4	turns_199_result = (dot(velocity_of_167_result, join_193_argument_2) < 0) | (dot(velocity_of_181_result, join_193_argument_2) < 0)
+209	4	|:4	uturn = (turns_193_result | turns_196_result) | turns_199_result
+211	46	_julia_copy_vector!:21,:18,_julia_store!:4,size:2	(path_first, path_rho) = (_julia_store!(path_first_buffer, half_last), _julia_store!(path_rho_buffer, rho))
+212	125	:85,size:17,_julia_copy_vector!:12,_julia_store!:5	(left_position, left_momentum, left_logdensity, left_gradient) = (_julia_store!(left_position_buffer, position), _julia_store!(left_momentum_buffer, momentum), logdensity, _julia_store!(left_gradient_buffer, gradient))
+217	36	:18,_julia_copy_vector!:9,size:7,_julia_store!:2	(position, logdensity, gradient) = (_julia_store!(position_buffer, proposal_position), proposal_logdensity, _julia_store!(gradient_buffer, proposal_gradient))
+219	75	:26,#10084:16,==:14,_julia_store!:8	return _julia_outputs!(ws.outputs, out, (position, logdensity, gradient, n_states, diverged))
