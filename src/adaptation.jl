@@ -62,7 +62,9 @@ _dual_averaging_fields(::Type{T}) where {T} =
 #     `restarts`, the number of windows closed, the closing one included.
 #   - `updates`: `restart!(step_size)` starts the rule again from a step size,
 #     and `fit!(acceptance)` tells it the acceptance rate of one transition. An
-#     update writes the rule's own values and not what it is told.
+#     update writes the rule's own values and not what it is told. A rule may
+#     hold a state in its own text, also `dual_averaging` itself, give it of
+#     the rule's own values to keep, and call its updates from its own.
 #   - `values`: the chain reads the step size of the next transition (`step`)
 #     and the one to keep (`average`).
 #

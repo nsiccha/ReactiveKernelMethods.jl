@@ -100,7 +100,12 @@ end
 # have a value of such a name before it is built (`_check_named`). A state that
 # such a text holds shares the list of its holder. `read` are the inputs in the
 # owner's header that a text of it named: an input that the builder's caller
-# added and no text reads is refused (`_check_added`).
+# added and no text reads is refused (`_check_added`). `holder` is the reader
+# of the text that holds the state, where that text is itself read with a
+# reader: an extension's, or that of a state which is held (`_held_reader`). A
+# state held in place of a state of the method has none. `keeps` are the slots
+# in which a held state keeps values, noted where it is held: a state that it
+# holds in turn may be given one of them to write (`_note_keeps!`).
 struct _KernelReader
     owner::Union{_KernelState,_KernelRoutine}
     theirs::Dict{Symbol,Symbol}
@@ -108,7 +113,12 @@ struct _KernelReader
     offered::Tuple{Vararg{Symbol}}
     named::Vector{Any}
     read::Set{Symbol}
+    holder::Union{Nothing,_KernelReader}
+    keeps::Set{Symbol}
 end
+_KernelReader(owner, theirs, held, offered, named, read, holder) =
+    _KernelReader(owner, theirs, held, offered, named, read, holder, Set{Symbol}())
+_KernelReader(owner, theirs, held, offered, named, read) = _KernelReader(owner, theirs, held, offered, named, read, nothing)
 _KernelReader(owner, theirs, held, offered, named) = _KernelReader(owner, theirs, held, offered, named, Set{Symbol}())
 _KernelReader(owner, theirs, held, offered) = _KernelReader(owner, theirs, held, offered, Any[])
 _KernelReader(owner, theirs, held=nothing) = _KernelReader(owner, theirs, held, ())
