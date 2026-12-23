@@ -521,6 +521,23 @@ effective = kish_effective_size(log_weights, n)
   `linear_quantile`, `chain_variances`, `chain_autocovariance`,
   `chain_autocovariances`, and for PSIS `psis_tail_length`,
   `generalized_pareto_fit` and `normalized_log_weights`.
+- `ess_rhat_method` is the look at saved draws as a method, on the kernel
+  `ReactiveKernelMethods.ess_rhat_point`. Its inputs are `draws`, `counted`
+  and `n`, its outputs `ess_bulk`, `ess_tail`, `rhat` and `finite`. The
+  examples give the sizes and the element type of `draws`:
+
+  ```julia
+  look = ess_rhat_method(; draws, counted)
+  run!(look; n=100).rhat                                  # interpreted
+  prepared = prepare_julia(look)
+  transition!(prepared; draws=later, n=250).ess_bulk      # compiled Julia
+  jax_source(look)                                        # as a JAX module
+  cpp_source(look; name=:ess_rhat)                        # as portable C++
+  ```
+
+  A state of your own holds the kernel under a name in its equations,
+  `look = ess_rhat_point(draws, counted, n)`, and reads `look.rhat`. The
+  numbers are computed again only after `draws`, `counted` or `n` changed.
 
 `heap_sortperm` is a heap sort written out, with ties in no particular order,
 because traced JAX has no stable `sortperm` yet. Ranks, quantiles, ESS and

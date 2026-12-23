@@ -517,9 +517,6 @@ chains count, how short a chain may be and what a non-finite value means are the
     (ifelse(bulk_nan, NaN, bulk), ifelse(tail_nan, NaN, tail), ifelse(rhat_any, rhat, NaN), finite)
 end
 
-# `worst_ess_rhat` as a kernel, from the inputs `draws`, `counted` and `n` to the outputs `ess_bulk`, `ess_tail`,
-# `rhat` and `finite`: what test/diagnostics.jl emits to JAX, C++ and wasm32. Not exported and not documented: its
-# public name is decided with the method that wraps it.
 @kernel ess_rhat_point(draws, counted, n) = begin
     got = worst_ess_rhat(draws, counted, n)
     ess_bulk = got[1] + 0.0
@@ -527,3 +524,19 @@ end
     rhat = got[3] + 0.0
     finite = got[4] & true
 end
+
+"""
+    ess_rhat_point
+
+[`worst_ess_rhat`](@ref) as a kernel: saved draws as a state, with the inputs `draws`, `counted` and `n` as that
+function takes them, and the fields `ess_bulk`, `ess_tail`, `rhat` and `finite` that it gives for them.
+
+- [`ess_rhat_method`](@ref) is the method on it.
+- ReactiveKernels emits it on its own, with `have = (:draws, :counted, :n)` and the four fields as the results of
+  `jax_source` or `cpp_source`.
+- A state of your own holds it under a name in its equations, `look = ess_rhat_point(draws, counted, n)`, and reads
+  `look.rhat`. Its fields are then the state's `look_ess_bulk`, `look_ess_tail`, `look_rhat` and `look_finite`, and
+  the method needs the hint `look_got = (0.0, 0.0, 0.0, true)`. They are computed again only after `draws`,
+  `counted` or `n` changed and something reads them.
+"""
+ess_rhat_point

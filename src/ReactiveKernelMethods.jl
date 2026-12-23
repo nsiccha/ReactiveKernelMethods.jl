@@ -50,6 +50,7 @@ export warmuphmc_method, warmuphmc_prototype, warmuphmc_state, warmuphmc_state_s
        WARMUPHMC_PHASES, WARMUPHMC_DEFAULTS
 export effective_sample_size, split_rhat, coordinate_ess_rhat, worst_ess_rhat, psis_log_weights,
        kish_effective_size
+export ess_rhat_method
 
 include("emitter_fallbacks.jl")
 include("bindings.jl")
@@ -107,6 +108,7 @@ include("minibatch_svi.jl")
 include("field_kernels.jl")
 include("sampler_transition.jl")
 include("kernel_transition.jl")
+include("diagnostics_method.jl")
 include("random_draws.jl")
 include("metropolis.jl")
 include("hamiltonian.jl")

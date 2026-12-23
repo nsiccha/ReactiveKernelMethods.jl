@@ -1,6 +1,8 @@
 # Bulk and tail ESS, rank-normalized split R-hat (src/diagnostics.jl) and Pareto smoothing (src/psis.jl) against the
 # recorded values of numpyro (diagnostics_reference.jl) and arviz-stats (psis_reference.jl): natively, and as the
-# JAX, portable C++ and wasm32 programs ReactiveKernels emits. Needs no model, and of Python only JAX.
+# JAX, portable C++ and wasm32 programs ReactiveKernels emits. The method on the ESS and R-hat kernel
+# (`ess_rhat_method`, src/diagnostics_method.jl) is held to the same values interpreted, as compiled Julia and as its
+# own JAX, C++ and wasm32 programs. Needs no model, and of Python only JAX.
 #
 # The emitted programs run where their tools are, and are skipped with a message where not:
 #
@@ -27,10 +29,10 @@ WASM_READY && include(joinpath(pkgdir(ReactiveKernelMethods), "benchmark", "c_em
 
 # The public names, and the parts: documented, and reached as `ReactiveKernelMethods.<name>`.
 const EXPORTED = (:effective_sample_size, :split_rhat, :coordinate_ess_rhat, :worst_ess_rhat, :psis_log_weights,
-    :kish_effective_size)
+    :kish_effective_size, :ess_rhat_method)
 const PARTS = (:heap_sortperm, :average_ranks, :rank_normal_scores, :normal_quantile, :linear_quantile,
     :chain_variances, :chain_autocovariance, :chain_autocovariances, :psis_tail_length, :generalized_pareto_fit,
-    :normalized_log_weights)
+    :normalized_log_weights, :ess_rhat_point)
 documented(name) = haskey(Base.Docs.meta(ReactiveKernelMethods), Base.Docs.Binding(ReactiveKernelMethods, name))
 
 # The fixtures' tolerances. ESS and R-hat: a NaN or an infinity must be itself; else 1e-9, relative to the larger of
@@ -77,6 +79,26 @@ end
     log_weights, shape = psis_log_weights(lr, n)
 end
 
+# A state of a caller's own that holds the kernel, with this package's `@kernel`: the look's numbers are fields
+# that an equation reads, and an update that lets more draws count makes them stale. An error of the definition is
+# kept for the test that uses it, so that the other tests run.
+const HOLDER_ERROR = try
+    @eval module Holder
+    using ReactiveKernelMethods: @kernel, ess_rhat_point
+    @kernel stream(draws, counted, n; target) = begin
+        look = ess_rhat_point(draws, counted, n)
+        reached = (look.ess_bulk >= target) & (look.ess_tail >= target)
+        # Fifty more draws of each chain count.
+        extend!() = begin
+            n += 50
+        end
+    end
+    end
+    nothing
+catch err
+    err
+end
+
 const ESS_HAVE = (:draws, :counted, :n)
 const ESS_WANT = (:ess_bulk, :ess_tail, :rhat, :finite)
 const ESS_TYPES = (; draws=Matrix{Float64}, counted=Vector{Bool}, n=Int64)
@@ -93,8 +115,6 @@ const PSIS_NATIVE = prepare(psis_point; want=PSIS_WANT)
     for name in PARTS
         @test !Base.isexported(ReactiveKernelMethods, name) && documented(name)
     end
-    # The kernel's public name comes with the method that wraps it.
-    @test !Base.isexported(ReactiveKernelMethods, :ess_rhat_point) && !documented(:ess_rhat_point)
 end
 
 @testset "ESS and R-hat, native: $(case.name)" for case in DIAGNOSTICS_REFERENCE
@@ -223,6 +243,73 @@ psis_cases(padded=n -> n + 5) =
     [(; inputs=(; lr=[ref.lr; zeros(padded(length(ref.lr)) - length(ref.lr))], n=length(ref.lr)), ref)
      for ref in PSIS_REFERENCE]
 
+# JAX compiles a program for each shape of its arguments, and a method is for the sizes of its examples. These are
+# the cases in the largest case's shape: more room past the draws, more chains that do not count, and the last
+# coordinate again.
+function ess_cases_of_one_shape()
+    cases = ess_cases(; capacity=maximum(c.draws for c in DIAGNOSTICS_REFERENCE) + 3,
+        chains=maximum(c.chains for c in DIAGNOSTICS_REFERENCE) + 1)
+    widest = maximum(size(c.inputs.draws, 1) for c in cases)
+    widened(draws) = draws[[axes(draws, 1); fill(size(draws, 1), widest - size(draws, 1))], :]
+    [merge(c, (; inputs=merge(c.inputs, (; draws=widened(c.inputs.draws))))) for c in cases]
+end
+const ESS_SHAPED = ess_cases_of_one_shape()
+
+# The method for that shape, built by the first test that needs it. If building it fails, each of those tests fails
+# with the error, and the tests of the functions and of the kernel still run.
+const LOOK = Ref{Any}(nothing)
+function look()
+    if LOOK[] === nothing
+        example = first(ESS_SHAPED).inputs
+        LOOK[] = ess_rhat_method(; draws=example.draws, counted=example.counted)
+    end
+    LOOK[]
+end
+# The method's result for a case: its outputs by name and in order, and the case's values.
+look_held(got, want) = keys(got) == ESS_WANT && all(held.(Tuple(got)[1:3], want[1:3])) && got.finite == want[4]
+
+@testset "ESS and R-hat as a method: interpreted and as compiled Julia" begin
+    method = look()
+    @test method isa SamplerTransition
+    # An input that a call leaves out has its example's value: here every column of a chain, the NaN past the draws
+    # included, which the method reports as the function does.
+    example = first(ESS_SHAPED).inputs
+    columns = size(example.draws, 2) ÷ length(example.counted)
+    @test isequal(Tuple(run!(method)), worst_ess_rhat(example.draws, example.counted, columns))
+    # One method for every case of the shape: the draws, the chains that count and `n` are values of a call.
+    prepared = prepare_julia(method)
+    for c in ESS_SHAPED
+        @test look_held(run!(method; c.inputs...), c.want)
+        @test look_held(transition!(prepared; c.inputs...), c.want)
+    end
+    # Examples that do not fit together are refused when the method is built.
+    @test_throws DimensionMismatch ess_rhat_method(; draws=zeros(2, 7), counted=[true, true])
+    @test_throws ArgumentError ess_rhat_method(; draws=zeros(2, 8), counted=Bool[])
+    @test_throws ArgumentError ess_rhat_method(; draws=zeros(2, 8), counted=[true, true], n=5)
+end
+
+@testset "ESS and R-hat held by a state of the caller's own" begin
+    HOLDER_ERROR === nothing || throw(HOLDER_ERROR)
+    case = DIAGNOSTICS_REFERENCE[2]             # four chains of 257 draws
+    V = [reference_draws(c.kind, case.chains, case.draws, c.seed) for c in case.coordinates]
+    saved = saved_draws(V, case.chains, case.draws)
+    target = 40.0
+    inputs = (; draws=saved.draws, counted=saved.counted, n=50, target)
+    outputs = (:n, :reached, :look_ess_bulk, :look_ess_tail, :look_rhat, :look_finite)
+    stream = compile_state_transition(Holder.stream, :extend!, inputs; outputs, hints=(; look_got=(0.0, 0.0, 0.0, true)))
+    prepared = prepare_julia(stream)
+    # The update lets 50 more draws count, and the look's fields are those of the draws that count after it.
+    for before in (50, 100)
+        want = worst_ess_rhat(saved.draws, saved.counted, before + 50)
+        for got in (run!(stream; n=before), transition!(prepared; n=before))
+            @test got.n == before + 50
+            @test all(held.((got.look_ess_bulk, got.look_ess_tail, got.look_rhat), want[1:3]))
+            @test got.look_finite == want[4]
+            @test got.reached == ((want[1] >= target) & (want[2] >= target))
+        end
+    end
+end
+
 # A target that does not translate a kernel today refuses it when its source is asked for, with ReactiveKernels'
 # emission error. Such a pair of kernel and target is listed here, with the row that tracks it, and the values are
 # then not held; any other refusal fails. None is known for ReactiveKernels 0.2.242.
@@ -262,16 +349,17 @@ function hold_psis(lines, cases)
     end
 end
 
-# One C11 program for the cases of one portable entry: each case's status, then its outputs.
-function host_source(name, cases, outputs)
+# One C11 program for the cases of one portable entry: each case's status, then its outputs. `record` is where the
+# entry puts them: a kernel's are fields of `out`, a method's of its one result, `out.rk_result`.
+function host_source(name, cases, outputs; record="out")
     decl, body = String[], IOBuffer()
     for (k, (c, out)) in enumerate(zip(cases, outputs))
         println(body, "static void case_$k(void) {\n  $(name)_inputs in;\n  $(name)_outputs out;")
         println(body, "  memset(&in, 0, sizeof(in));\n  memset(&out, 0, sizeof(out));")
         foreach(n -> assign!(body, decl, "in.rk_$n", c.inputs[n]), keys(c.inputs))
-        foreach(n -> buffers!(body, decl, "out.rk_$n", out[n]), keys(out))
+        foreach(n -> buffers!(body, decl, "$record.rk_$n", out[n]), keys(out))
         println(body, "  int status = $name(&in, &out);\n  printf(\"case $k status %d\\n\", status);")
-        foreach(n -> emit_print(body, "$k $n", "out.rk_$n", out[n]), keys(out))
+        foreach(n -> emit_print(body, "$k $n", "$record.rk_$n", out[n]), keys(out))
         println(body, "}")
     end
     host_program(decl, String(take!(body)), ["case_$k" for k in eachindex(cases)])
@@ -301,49 +389,62 @@ end
     psis = emitted(:psis_point, :jax) do
         jax_source(psis_point; have=PSIS_HAVE, functions=(; psis=PSIS_WANT), types=PSIS_TYPES)
     end
+    # The method's module comes from this package's emitter. An error there fails one test here and leaves the
+    # kernels' modules to run.
+    method = try
+        jax_source(look())
+    catch err
+        @error "ess_rhat_method has no JAX module" exception = (err, catch_backtrace())
+        nothing
+    end
+    @test method !== nothing
     python = get(ENV, "RK_JAX_PYTHON", "")
     if isempty(python)
         @test_skip "set RK_JAX_PYTHON to run the emitted modules"
     else
-        # JAX compiles a program for each shape of its arguments, so every case is given the largest case's shape:
-        # more room past the draws, more chains that do not count, and the last coordinate again.
-        ess_inputs = ess_cases(; capacity=maximum(c.draws for c in DIAGNOSTICS_REFERENCE) + 3,
-            chains=maximum(c.chains for c in DIAGNOSTICS_REFERENCE) + 1)
-        widest = maximum(size(c.inputs.draws, 1) for c in ess_inputs)
-        widened(draws) = draws[[axes(draws, 1); fill(size(draws, 1), widest - size(draws, 1))], :]
-        ess_inputs = [merge(c, (; inputs=merge(c.inputs, (; draws=widened(c.inputs.draws))))) for c in ess_inputs]
+        # Every case in one shape (`ESS_SHAPED`), so that JAX compiles each program once.
         longest = maximum(length(ref.lr) for ref in PSIS_REFERENCE) + 5
         psis_inputs = psis_cases(n -> longest)
         mktempdir() do dir
             ess === nothing || write(joinpath(dir, "diagnostics_ess.py"), ess)
             psis === nothing || write(joinpath(dir, "diagnostics_psis.py"), psis)
-            write(joinpath(dir, "diagnostics_cases.py"), python_cases(ess_inputs, psis_inputs))
+            method === nothing || write(joinpath(dir, "diagnostics_method.py"), method)
+            write(joinpath(dir, "diagnostics_cases.py"), python_cases(ESS_SHAPED, psis_inputs))
             command = `$python $(joinpath(@__DIR__, "diagnostics.py")) $dir`
+            # The runner writes a file for each module that ran, also when another one raised.
             @test success(pipeline(command; stdout, stderr))
-            ess === nothing || hold_ess(output_lines(read(joinpath(dir, "ess.out"), String)), ess_inputs)
-            psis === nothing || hold_psis(output_lines(read(joinpath(dir, "psis.out"), String)), psis_inputs)
+            for (source, file, hold, cases) in ((ess, "ess.out", hold_ess, ESS_SHAPED),
+                    (psis, "psis.out", hold_psis, psis_inputs), (method, "method.out", hold_ess, ESS_SHAPED))
+                source === nothing && continue
+                @test isfile(joinpath(dir, file))
+                isfile(joinpath(dir, file)) && hold(output_lines(read(joinpath(dir, file), String)), cases)
+            end
         end
     end
 end
 
-# The portable entries, through ReactiveKernels' record interface. Their native outputs size the host's buffers.
-const ENTRIES = (
-    (; kernel=ess_rhat_point, name=:ess_rhat_point, have=ESS_HAVE, want=ESS_WANT, types=ESS_TYPES, native=ESS_NATIVE,
-       cases=ess_cases(), hold=hold_ess),
-    (; kernel=psis_point, name=:psis_point, have=PSIS_HAVE, want=PSIS_WANT, types=PSIS_TYPES, native=PSIS_NATIVE,
-       cases=psis_cases(), hold=hold_psis))
-native_outputs(e) = [NamedTuple{e.want}(Tuple(e.native(c.inputs...))) for c in e.cases]
-function portable(e, target)
-    emitted(e.name, target) do
-        options = (; have=e.have, want=e.want, types=e.types, name=e.name, runtime=:portable)
-        (; source=cpp_source(e.kernel; options...), header=cpp_header(e.kernel; options...))
-    end
+# The portable entries, through ReactiveKernels' record interface: the two kernels, and the method. The method's
+# C++ takes arrays of any size, so it runs on the kernel's cases, which have their own shapes. Their native
+# outputs size the host's buffers.
+function kernel_code(kernel, name, have, want, types)
+    options = (; have, want, types, name, runtime=:portable)
+    (; source=cpp_source(kernel; options...), header=cpp_header(kernel; options...))
 end
+method_code(name) = (; source=cpp_source(look(); name), header=cpp_header(look(); name))
+const ENTRIES = (
+    (; name=:ess_rhat_point, code=() -> kernel_code(ess_rhat_point, :ess_rhat_point, ESS_HAVE, ESS_WANT, ESS_TYPES),
+       record="out", want=ESS_WANT, native=ESS_NATIVE, cases=ess_cases(), hold=hold_ess),
+    (; name=:psis_point, code=() -> kernel_code(psis_point, :psis_point, PSIS_HAVE, PSIS_WANT, PSIS_TYPES),
+       record="out", want=PSIS_WANT, native=PSIS_NATIVE, cases=psis_cases(), hold=hold_psis),
+    (; name=:ess_rhat_method, code=() -> method_code(:ess_rhat_method),
+       record="out.rk_result", want=ESS_WANT, native=ESS_NATIVE, cases=ess_cases(), hold=hold_ess))
+native_outputs(e) = [NamedTuple{e.want}(Tuple(e.native(c.inputs...))) for c in e.cases]
+portable(e, target) = emitted(e.code, e.name, target)
 
 @testset "ESS, R-hat and PSIS, C++: $(e.name)" for e in ENTRIES
     code = portable(e, :cpp)
     if code !== nothing
-        host = host_source(e.name, e.cases, native_outputs(e))
+        host = host_source(e.name, e.cases, native_outputs(e); e.record)
         lines = output_lines(compile_and_run(code.source, code.header, host))
         @test all(lines[("case", "$k")] == "status 0" for k in eachindex(e.cases))
         e.hold(lines, e.cases)
@@ -357,7 +458,7 @@ end
         code = portable(e, :wasm)
         if code !== nothing
             mktempdir() do dir
-                host = host_source(e.name, e.cases, native_outputs(e))
+                host = host_source(e.name, e.cases, native_outputs(e); e.record)
                 built = wasm_host_bundle(dir, code.source, code.header, host; wasm_toolchain()...)
                 @test built.header_same
                 # The module's own lines, from Node: held to the recorded values, not to the native build's bits.

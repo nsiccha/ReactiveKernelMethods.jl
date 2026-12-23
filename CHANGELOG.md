@@ -9,6 +9,32 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## Unreleased: the ESS and R-hat method
+
+The version number is set when this lands.
+
+- New public API: `ess_rhat_method(; draws, counted, n)` is the look at saved
+  draws as a method. It returns a `SamplerTransition` with the inputs `draws`,
+  `counted` and `n` and the outputs `ess_bulk`, `ess_tail`, `rhat` and
+  `finite`, the four results of `worst_ess_rhat`. `draws` and `counted` are
+  examples: the method is for their sizes and for the element type of `draws`.
+  `run!` interprets it, `prepare_julia` and `transition!` run it as compiled
+  Julia, and `jax_source`, `cpp_source` and `cpp_header` emit it. Its update is
+  empty: every output is a field of the state, computed from the values of the
+  call.
+- The kernel `ess_rhat_point` is public: documented, not exported, reached as
+  `ReactiveKernelMethods.ess_rhat_point`. It is the state of that method. A
+  state of your own can hold it under a name in its equations,
+  `look = ess_rhat_point(draws, counted, n)`, and read `look.rhat`; the fields
+  are computed again only after `draws`, `counted` or `n` changed. In 0.1.90
+  it was defined without a docstring.
+- For PreWarmupHMC: `online_ess_method(d, C, capacity)` is
+  `ess_rhat_method(; draws=zeros(d, capacity * C), counted=fill(true, C))`, and
+  `ESS_OUTPUTS` are the method's outputs in the same order.
+- `test/diagnostics.jl` holds the method to the recorded values of numpyro:
+  interpreted, as compiled Julia, and as the JAX, C++ and wasm32 programs of
+  the method, on the cases the kernel is held to.
+
 ## 0.1.91
 
 - NUTS is written once, as a loop over leapfrog steps (`src/nuts.jl`), and
