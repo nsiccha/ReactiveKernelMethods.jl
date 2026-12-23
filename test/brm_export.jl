@@ -151,6 +151,16 @@ end
     # `export.json` carries the native checkpoint, and the emitted model gives
     # that checkpoint's density and gradient when Python loads the bundle as a
     # fit does (test/brm_export.py, which states the tolerances).
+    #
+    # The same script then runs one round of the emitted method, started as a
+    # fit starts a lane, and writes the states that the round left: the chain's
+    # point, both ends of its tree and its proposal, each with the log density
+    # and gradient that the emitted method carries for it. The native target
+    # is held to each of them here. This does not hold that compiled Julia
+    # makes the same transition: an export draws with the host's generator, so
+    # the two targets have no draws in common. The dense transition is held
+    # between the interpreter, compiled Julia and JAX in test/warmup_draws.jl,
+    # for the same method with its draws as kernels of the package.
     data = (; y=[1.0, 1.2, 2.0, 2.2], x=[-1.0, -0.5, 0.5, 1.0])
     rk = RKBRMI(@brm data begin
         mu ~ 1 + x
@@ -177,7 +187,22 @@ end
         else
             script = joinpath(@__DIR__, "brm_export.py")
             command = addenv(`$python -B $script $dir`, "JAX_PLATFORMS" => "cpu")
-            @test success(pipeline(command; stdout, stderr))
+            passed = success(pipeline(command; stdout, stderr))
+            @test passed
+            if passed
+                stepped = JSON.parsefile(joinpath(dir, "round.json"))
+                @test stepped["evaluations"] > 0 && length(stepped["points"]) == 4
+                @test stepped["start"] == saved["start"]
+                for point in stepped["points"]
+                    value, gradient = LogDensityProblems.logdensity_and_gradient(exported.problem,
+                        Float64.(point["position"]))
+                    # A state that is too far apart is shown with its name.
+                    @test (point["name"], isapprox(point["logdensity"], value; rtol=1e-9, atol=1e-9)) ==
+                        (point["name"], true)
+                    @test (point["name"], isapprox(Float64.(point["gradient"]), gradient; rtol=1e-8, atol=1e-8)) ==
+                        (point["name"], true)
+                end
+            end
         end
     end
 end
