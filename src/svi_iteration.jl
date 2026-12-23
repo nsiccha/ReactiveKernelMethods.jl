@@ -18,9 +18,10 @@
 # dense, with a precision and its lower root, or structured, with a log scale
 # and a loading like the globals'. Stations are grouped by the shape of their
 # arrays, because a device wants arrays of one shape. `fit.groups` is that
-# list. It is fixed when the method is built, and the text of a group is the
-# text for stations of any shape: `structured`, `orthogonal`, `copies` and
-# `neighbors` are fixed per group when it is built, and so are its bindings.
+# list. It is fixed when the method is built. A group is a state with its
+# methods (`_group`), and their text is the text for stations of any shape:
+# `structured`, `orthogonal`, `copies` and `neighbors` are fixed per group when
+# it is built, and so are its bindings.
 #
 # A group holds, under the names that the other pieces of this port read:
 #
@@ -60,7 +61,9 @@
 # is skipped.
 #
 # Bound by name where the method is built: BRM's kernels (`problem.kernels`),
-# and what the model supplies through the other pieces of this port:
+# the two kernels of this file without methods (`_pair_terms` as `pair_terms`,
+# `_site_totals` as `site_totals`), and what the model supplies through the
+# other pieces of this port:
 #
 #     global_term(g, frame)                           value, slope
 #     station_terms(g, points, station, logits, slot, frame)
@@ -69,34 +72,15 @@
 #     prepare_fields!(fields, groups; batches, g, epsilon, eta, inputs)
 #         frame, valid, narrow
 #
-# `station_terms` is the terms of one station at the columns of `points`:
-# `_station_point_terms` of src/svi_station_terms.jl, which reads its first four
-# arguments, and with fields the part that src/svi_fields.jl or
-# src/svi_sweep.jl add at `slot` from `frame`. It is the binding that
-# `reoptimize!` of src/svi_newton_copies.jl calls. `station_baseline` is
-# `_station_baseline` of the same file. `station` is the index of the station
-# within its group: the binding knows what the model calls it. `frame` is
-# `nothing` without fields, and `neighbors` is read only with learned field
-# centering. This text holds the loop over the slots of a batch, so it calls
-# neither `_station_terms` nor `_station_baselines` of that file.
-
-# The points of one slot's design around `center`: the columns of `plus` and
-# `minus` are antithetic pairs. A dense station on an orthogonal design has d
-# pairs, any other station one. A station without coordinates has no factor
-# and keeps the columns it is given.
-@kernel _slot_design(center, factor, noise) = begin
-    d = length(center)
-    design = noise
-    if structured
-        offsets = reshape(structured_offset(factor.log_scale, factor.loading, noise[1:d], noise[d+1:end]), d, 1)
-    elseif d == 0
-        offsets = noise
-    else
-        orthogonal && (design = unit_design(noise))
-        offsets = unit_offset(factor.root, design)
-    end
-    plus, minus = antithetic_pair(center, offsets)
-end
+# `station_terms` is the terms of one station at the columns of `points`: the
+# station term of src/svi_station_terms.jl (`station_term`, a method of the
+# state of the group's stations) at each column, and with fields the part that
+# src/svi_fields.jl or src/svi_sweep.jl add at `slot` from `frame`. It is the
+# binding that `reoptimize!` of src/svi_newton_copies.jl calls.
+# `station_baseline` is the baseline of the same file. `station` is the index
+# of the station within its group: the binding knows what the model calls it.
+# `frame` is `nothing` without fields, and `neighbors` is read only with
+# learned field centering. This text holds the loop over the slots of a batch.
 
 # What one station contributes from its terms at the J pairs of its design:
 # its value and its slope in its own coordinates, averaged over the 2J points;
@@ -104,8 +88,9 @@ end
 # half the difference of the slopes in its coordinates, which estimates the
 # curvature; and its slope in its control logits, averaged over the 2J points.
 # (`_brm_svi_unit_design_terms`. It replaces `_svi_design_terms` and
-# `_svi_center_gradient` of src/minibatch_svi.jl, with names for the results.)
-@kernel _design_terms(at_plus, at_minus) = begin
+# `_svi_center_gradient` of src/minibatch_svi.jl, with names for the results.
+# A method calls it as `pair_terms`.)
+@kernel _pair_terms(at_plus, at_minus) = begin
     pairs = length(at_plus.values)
     value = sum(at_plus.values .+ at_minus.values) / (2 * pairs)
     local_gradient = vec(sum(at_plus.point_slopes .+ at_minus.point_slopes; dims=2)) ./ (2 * pairs)
@@ -118,246 +103,307 @@ end
         all(isfinite.(at_plus.global_slopes)) & all(isfinite.(at_minus.global_slopes))
 end
 
-# The factor of station i of a group, as BRM's kernels take it.
-@kernel _station_factor(stations, i) = begin
-    at = structured ? (; log_scale=stations.log_scale[:, i], loading=stations.loading[:, :, i]) :
-        (; root=stations.root[:, :, i], precision=stations.precision[:, :, i])
-    return at
-end
+# ---- A group of stations ----------------------------------------------------
 
-# ---- The terms of a group's stations ---------------------------------------
-
-# The terms of the selected stations of one group at the global draw `g`.
-# Nothing is changed. The stations run one at a time, which bounds the memory
-# of a step; the design points of one station run together, inside
-# `station_terms`. `anchor` is the mean of the global factor, where the
-# baseline of the coupling update is taken.
-@kernel _group_terms(group; g, anchor, batch, epsilon, eta, positive, frame) = begin
-    (; bucket, stations, coupling) = group
-    B, d, D = length(batch.index), size(stations.mean, 1), length(g)
-    pairs = structured ? 1 : size(batch.normals, 2)
-    value, local_gradient, global_gradient = zeros(B), zeros(d, B), zeros(D, B)
-    half_difference, curvature, center = zeros(d, pairs, B), zeros(d, d, B), zeros(d, B)
-    logits = stations.logits[:, batch.index]
-    control_gradient = zero(logits)
-    zeta = isnothing(coupling) ? zeros(0, B) : zeros(size(coupling.loading, 2), B)
-    baseline = zeros(d, B)
-    neighbor_plus, neighbor_minus = zeros(pairs, B), zeros(pairs, B)
-    finite_value, finite_gradient, narrow = fill(true, B), fill(true, B), fill(false, B)
-
-    for k in eachindex(batch.index)            # in order: one station at a time
-        batch.mask[k] || continue
-        i = batch.index[k]
-        at = _station_factor(stations, i)
-        # BRM's diagonal-plus-low-rank kernels hold only while this is false.
-        structured && (narrow[k] = narrow_geometry(at.log_scale, at.loading))
-
-        # With a coupling the station is drawn around its mean given the
-        # globals' draw: the coupled rows are shifted by V ζ.
-        around = stations.mean[:, i]
-        if !isnothing(coupling)
-            rows = bucket.rows[:, i]
-            zeta[:, k] = coupling_noise(epsilon, bucket.columns[:, i], eta)
-            around[rows] = coupled_mean(around[rows], coupling.loading[:, :, i], zeta[:, k])
-            if bucket.baseline
-                baseline[:, k] = station_baseline(anchor, stations.mean[:, i], i, logits[:, k]).baseline
-            end
-        end
-        center[:, k] = around
-
-        noise = structured ? batch.normals[:, k] : batch.normals[:, :, k]
-        points = _slot_design(around, at, noise)
-        at_plus = station_terms(g, points.plus, i, logits[:, k], k, frame)
-        at_minus = station_terms(g, points.minus, i, logits[:, k], k, frame)
-        terms = _design_terms(at_plus, at_minus)
-        value[k], local_gradient[:, k], global_gradient[:, k] = terms.value, terms.local_gradient, terms.global_gradient
-        half_difference[:, :, k], control_gradient[:, k] = terms.half_difference, terms.control_gradient
-        finite_value[k], finite_gradient[k] = terms.finite_value, terms.finite_gradient
-        if neighbors
-            neighbor_plus[:, k], neighbor_minus[:, k] = at_plus.neighbors, at_minus.neighbors
-        end
-        if orthogonal && !structured && d > 0
-            curvature[:, :, k] = design_curvature(whitened_difference(at.root, terms.half_difference), points.design)
-        end
-    end
-
-    # A dense station on an orthogonal design can re-optimize a copy of its
-    # factor at the draw before the globals step on its slope
-    # (src/svi_newton_copies.jl). Only the slope in the globals is replaced:
-    # the station's own step, its coupling update, its control logits and the
-    # ELBO keep the terms above. The neighbor values are read only with learned
-    # field centering.
-    trials = zero(batch.index)
-    if copies
-        copy = _newton_copies(global_gradient)
-        trials = reoptimize!(copy; g, batch=batch.index, mask=batch.mask, means=center,
-            roots=stations.root[:, :, batch.index], values=value, gradients=local_gradient, curvatures=curvature,
-            positive, normals=batch.extra_normals, logits, neighbor_plus, neighbor_minus)
-        global_gradient = copy.scores
-    end
-    return (; value, local_gradient, global_gradient, half_difference, curvature, control_gradient, zeta, baseline,
-        finite_value, finite_gradient, narrow, trials)
-end
-
-# ---- The step of one station -----------------------------------------------
-
-# The Newton step of a dense station on its terms: its next mean, its next
-# factor and the entropy of that factor.
-@kernel _dense_step(mean, at, local_gradient, half_difference, curvature, noise, positive, rate, trust, mean_trust) = begin
-    if orthogonal
-        gap, radius = orthogonal_gap(curvature, positive)
-        stacked, step = orthogonal_stack(at.root, gap, radius, rate, trust)
-    else
-        difference = vec(whitened_difference(at.root, half_difference))
-        lambda, axis = curvature_axis(difference, vec(noise))
-        stacked, step = pair_stack(at.root, at.precision, lambda, axis, rate, trust)
-    end
-    next_mean, precision, root = dense_update(mean, at.root, stacked, local_gradient, step, mean_trust)
-    factor = (; root, precision)
-    entropy = unit_entropy(root)
-end
-
-# The Adam step of a structured station on its terms, in the coordinates
-# [mean; log_scale; vec(loading)], bounded by BRM's trust region. `moments`
-# holds the station's Adam moments and its count of steps.
-@kernel _structured_step(mean, at, moments, local_gradient, half_difference, noise, beta1, beta2, rate, rank_step,
-        clip_multiplier) = begin
-    d = length(mean)
-    gradient = structured_gradient(at.log_scale, at.loading, local_gradient, vec(half_difference), noise[1:d],
-        noise[d+1:end])
-    x = vcat(mean, at.log_scale, vec(at.loading))
-    proposed, moment, variance, count, did_clip = structured_adam(at.log_scale, at.loading, x, gradient,
-        moments.moment, moments.variance, moments.count, beta1, beta2, rate, rank_step, clip_multiplier)
-    next = structured_trust(at.log_scale, at.loading, x, proposed)
-    next_mean = next[1:d]
-    factor = (; log_scale=next[d+1:2*d], loading=reshape(next[2*d+1:end], size(at.loading)))
-    entropy = global_logdet(factor.log_scale, factor.loading) / 2
-end
-
-# The Adam step of a station's control logits. They move in exploration only.
-# `own` holds the station's logits with their Adam moments, count and rate.
-@kernel _control_step(own, gradient, whiten, beta1, beta2) = begin
-    count = own.count + 1
-    logits, moment, variance = adam(own.logits, own.moment, own.variance, gradient, beta1, beta2,
-        1 - beta1^count, 1 - beta2^count, own.rate)
-    if whiten | (length(own.logits) == 0)
-        logits, moment, variance, count = own.logits, own.moment, own.variance, own.count
-    end
-end
-
-# What the fit records of a station's iterate: its mean, the log of its
-# marginal standard deviations, its centering controls and its coupling.
-# `rows` and `loading` are `nothing` without a coupling.
-@kernel _station_record(mean, at, logits, rows, loading) = begin
-    widths = structured ? [marginal_logsd(at.log_scale[c], at.loading[c, :]) for c in eachindex(mean)] :
-        dense_logsd(at.precision)
-    if !isnothing(loading)
-        widths[rows] = [marginal_logsd(widths[rows[a]], loading[a, :]) for a in eachindex(rows)]
-    end
-    controls = centering_control.(logits)
-    record = isnothing(loading) ? vcat(mean, widths, controls) : vcat(mean, widths, controls, vec(loading))
-end
-
-# Every selected station of one group steps on its terms. A slot reads and
-# writes the entries of its own station only, and the selected slots of a batch
-# hold distinct stations, so the slots may run together.
+# A group of stations of one shape, with the parts named at the head of this
+# file. Its methods are the text for stations of any shape. Four constants of
+# the group's build choose among them:
 #
-# `count` is the number of the iteration within the polishing phase.
-@kernel _group_step!(group; terms, batch, whiten, positive, polish, history, count, rate, trust, mean_trust,
-        structured_rate, structured_rank, coupling_rate, beta1, beta2, clip_multiplier) = begin
-    (; bucket, stations, coupling, control, optimizer, average) = group
-    B, d = length(batch.index), size(stations.mean, 1)
-    old_entropy = stations.entropy[batch.index]
-    records = zeros(bucket.record_width, B)
-    finite = fill(true, B)
-
-    for k in eachindex(batch.index)            # the slots may run together
-        batch.mask[k] || continue
-        i = batch.index[k]
-        mean, at = stations.mean[:, i], _station_factor(stations, i)
-        noise = structured ? batch.normals[:, k] : batch.normals[:, :, k]
-        loading = isnothing(coupling) ? nothing : coupling.loading[:, :, i]
-        next_mean, next = mean, at
-
+#     structured   the factors are diagonal plus low rank, not dense
+#     orthogonal   dense stations with coordinates, on an orthogonal design
+#     copies       the stations re-optimize a copy of their factor
+#     neighbors    with learned field centering: a station's terms come with
+#                  the terms of its neighbors
+#
+# A loop, a branch that the build decides and a call of a bound name stand in
+# a method of a state (design/svi-source.md, design point 18). The names that
+# the methods assign belong to the group, so no two methods use one name for
+# two things.
+@kernel _group(bucket, stations, coupling, control, optimizer, average) = begin
+    # The factor of station i, as BRM's kernels take it.
+    station_factor(i) = begin
         if structured
-            moments = (; moment=optimizer.moment[:, i], variance=optimizer.variance[:, i], count=optimizer.count[i])
-            stepped = _structured_step(mean, at, moments, terms.local_gradient[:, k], terms.half_difference[:, :, k], noise,
-                beta1, beta2, structured_rate, structured_rank, clip_multiplier)
-            next_mean, next = stepped.next_mean, stepped.factor
-            stations.log_scale[:, i], stations.loading[:, :, i] = next.log_scale, next.loading
-            optimizer.moment[:, i], optimizer.variance[:, i] = stepped.moment, stepped.variance
-            optimizer.count[i] = stepped.count
-            optimizer.clipped[i] += stepped.did_clip
-            stations.entropy[i] = stepped.entropy
-            finite[k] &= all(isfinite.(stepped.moment)) & all(isfinite.(stepped.variance)) &
-                all(isfinite.(next.log_scale)) & all(isfinite.(next.loading))
-        elseif d > 0
-            stepped = _dense_step(mean, at, terms.local_gradient[:, k], terms.half_difference[:, :, k],
-                terms.curvature[:, :, k], noise, positive, rate, trust, mean_trust)
-            next_mean, next = stepped.next_mean, stepped.factor
-            stations.root[:, :, i], stations.precision[:, :, i] = next.root, next.precision
-            stations.entropy[i] = stepped.entropy
-            finite[k] &= all(isfinite.(next.root)) & all(isfinite.(next.precision))
-        end
-        stations.mean[:, i] = next_mean
-        finite[k] &= all(isfinite.(next_mean)) & isfinite(stations.entropy[i])
-
-        if !isnothing(control)
-            own = (; logits=stations.logits[:, i], moment=control.moment[:, i], variance=control.variance[:, i],
-                count=control.count[i], rate=control.rate[i])
-            moved = _control_step(own, terms.control_gradient[:, k], whiten, beta1, beta2)
-            stations.logits[:, i], control.moment[:, i] = moved.logits, moved.moment
-            control.variance[:, i], control.count[i] = moved.variance, moved.count
-            # An infinite logit is BRM's exact centred or noncentred boundary.
-            finite[k] &= !any(isnan.(moved.logits)) & all(isfinite.(moved.moment)) & all(isfinite.(moved.variance))
-        end
-
-        # The coupling steps along the station's slope in its coordinates,
-        # less the baseline, with the factor from before the station's step
-        # (src/svi_coupling.jl).
-        if !isnothing(coupling)
-            link = _station_coupling(loading, coupling.noise[:, i], coupling.updates[i], bucket.rows[:, i])
-            # The coupling's text calls a structured factor's loading `low_rank`.
-            before = structured ? (; log_scale=at.log_scale, low_rank=at.loading) : at
-            step!(link; gradient=terms.local_gradient[:, k] .- terms.baseline[:, k], zeta=terms.zeta[:, k],
-                factor=before, rate=coupling_rate, trust=bucket.trust)
-            coupling.loading[:, :, i], coupling.noise[:, i] = link.loading, link.noise
-            coupling.updates[i] = link.updates
-            finite[k] &= all(isfinite.(link.loading)) & all(isfinite.(link.noise))
-        end
-
-        # Polishing averages what the visit read: the station's mean, factor
-        # and coupling from before its step. A station that was not visited
-        # since its average last moved catches up by the weight.
-        if polish
-            previous = count - 1
-            weight = (previous - average.through[i]) / max(1, previous)
-            average.mean[:, i] = weighted_average(average.mean[:, i], mean, weight)
-            if structured
-                average.log_scale[:, i] = weighted_average(average.log_scale[:, i], at.log_scale, weight)
-                average.loading[:, :, i] = weighted_average(average.loading[:, :, i], at.loading, weight)
-            else
-                average.covariance[:, :, i] = weighted_average(average.covariance[:, :, i], unit_covariance(at.precision),
-                    weight)
-            end
-            if !isnothing(loading)
-                average.coupling[:, :, i] = weighted_average(average.coupling[:, :, i], loading, weight)
-            end
-            average.through[i] = previous
-        end
-
-        # The iterate after the step.
-        if history
-            rows = isnothing(loading) ? nothing : bucket.rows[:, i]
-            stepped_loading = isnothing(loading) ? nothing : coupling.loading[:, :, i]
-            row = _station_record(next_mean, next, stations.logits[:, i], rows, stepped_loading)
-            records[1:length(row.record), k] = row.record
+            return (; log_scale=stations.log_scale[:, i], loading=stations.loading[:, :, i])
+        else
+            return (; root=stations.root[:, :, i], precision=stations.precision[:, :, i])
         end
     end
 
-    # A sum over the slots is taken after the loop, on the per-slot results.
-    entropy_change = ifelse.(batch.mask, stations.entropy[batch.index] .- old_entropy, 0.0)
-    return (; entropy_change, records, finite)
+    # The points of one slot's design around `center`: the columns of `plus`
+    # and `minus` are antithetic pairs. A dense station on an orthogonal design
+    # has d pairs, any other station one. A station without coordinates has no
+    # factor and keeps the columns it is given.
+    slot_design(center, factor, noise) = begin
+        d = length(center)
+        design = noise
+        if structured
+            offsets = reshape(structured_offset(factor.log_scale, factor.loading, noise[1:d], noise[d+1:end]), d, 1)
+        elseif d == 0
+            offsets = noise
+        else
+            if orthogonal
+                design = unit_design(noise)
+            end
+            offsets = unit_offset(factor.root, design)
+        end
+        plus, minus = antithetic_pair(center, offsets)
+        return (; plus, minus, design)
+    end
+
+    # The terms of the selected stations at the global draw `g`. Nothing of
+    # the group is changed. The stations run one at a time, which bounds the
+    # memory of a step; the design points of one station run together, inside
+    # `station_terms`. `anchor` is the mean of the global factor, where the
+    # baseline of the coupling update is taken.
+    batch_terms(; g, anchor, batch, epsilon, eta, positive, frame) = begin
+        B, d, D = length(batch.index), size(stations.mean, 1), length(g)
+        if structured
+            pairs = 1
+        else
+            pairs = size(batch.normals, 2)
+        end
+        value, local_gradient, global_gradient = zeros(B), zeros(d, B), zeros(D, B)
+        half_difference, curvature, center = zeros(d, pairs, B), zeros(d, d, B), zeros(d, B)
+        logits = stations.logits[:, batch.index]
+        control_gradient = zero(logits)
+        zeta = zeros(0, B)
+        if !isnothing(coupling)
+            zeta = zeros(size(coupling.loading, 2), B)
+        end
+        baseline = zeros(d, B)
+        neighbor_plus, neighbor_minus = zeros(pairs, B), zeros(pairs, B)
+        finite_value, finite_gradient, narrow = fill(true, B), fill(true, B), fill(false, B)
+
+        for k in eachindex(batch.index)            # in order: one station at a time
+            batch.mask[k] || continue
+            i = batch.index[k]
+            at = station_factor(i)
+            # BRM's diagonal-plus-low-rank kernels hold only while this is false.
+            if structured
+                narrow[k] = narrow_geometry(at.log_scale, at.loading)
+            end
+
+            # With a coupling the station is drawn around its mean given the
+            # globals' draw: the coupled rows are shifted by V ζ.
+            around = stations.mean[:, i]
+            if !isnothing(coupling)
+                rows = bucket.rows[:, i]
+                zeta[:, k] = coupling_noise(epsilon, bucket.columns[:, i], eta)
+                around[rows] = coupled_mean(around[rows], coupling.loading[:, :, i], zeta[:, k])
+                if bucket.baseline
+                    baseline[:, k] = station_baseline(anchor, stations.mean[:, i], i, logits[:, k])
+                end
+            end
+            center[:, k] = around
+
+            if structured
+                noise = batch.normals[:, k]
+            else
+                noise = batch.normals[:, :, k]
+            end
+            points = slot_design(around, at, noise)
+            at_plus = station_terms(g, points.plus, i, logits[:, k], k, frame)
+            at_minus = station_terms(g, points.minus, i, logits[:, k], k, frame)
+            summed = pair_terms(at_plus, at_minus)
+            value[k], local_gradient[:, k], global_gradient[:, k] = summed.value, summed.local_gradient, summed.global_gradient
+            half_difference[:, :, k], control_gradient[:, k] = summed.half_difference, summed.control_gradient
+            finite_value[k], finite_gradient[k] = summed.finite_value, summed.finite_gradient
+            if neighbors
+                neighbor_plus[:, k], neighbor_minus[:, k] = at_plus.neighbors, at_minus.neighbors
+            end
+            if orthogonal
+                curvature[:, :, k] = design_curvature(whitened_difference(at.root, summed.half_difference), points.design)
+            end
+        end
+
+        # A dense station on an orthogonal design can re-optimize a copy of its
+        # factor at the draw before the globals step on its slope
+        # (src/svi_newton_copies.jl). Only the slope in the globals is replaced:
+        # the station's own step, its coupling update, its control logits and
+        # the ELBO keep the terms above. The neighbor values are read only with
+        # learned field centering.
+        trials = zero(batch.index)
+        if copies
+            copy = _newton_copies(global_gradient)
+            trials = reoptimize!(copy; g, batch=batch.index, mask=batch.mask, means=center,
+                roots=stations.root[:, :, batch.index], values=value, gradients=local_gradient, curvatures=curvature,
+                positive, normals=batch.extra_normals, logits, neighbor_plus, neighbor_minus)
+            global_gradient = copy.scores
+        end
+        return (; value, local_gradient, global_gradient, half_difference, curvature, control_gradient, zeta, baseline,
+            finite_value, finite_gradient, narrow, trials)
+    end
+
+    # The Newton step of a dense station on its terms: its next mean, its next
+    # factor and the entropy of that factor.
+    dense_step(mean, at, local_gradient, half_difference, curvature, noise, positive, rate, trust, mean_trust) = begin
+        if orthogonal
+            gap, radius = orthogonal_gap(curvature, positive)
+            stacked, step = orthogonal_stack(at.root, gap, radius, rate, trust)
+        else
+            difference = vec(whitened_difference(at.root, half_difference))
+            lambda, axis = curvature_axis(difference, vec(noise))
+            stacked, step = pair_stack(at.root, at.precision, lambda, axis, rate, trust)
+        end
+        moved_mean, next_precision, next_root = dense_update(mean, at.root, stacked, local_gradient, step, mean_trust)
+        return (; next_mean=moved_mean, factor=(; root=next_root, precision=next_precision), entropy=unit_entropy(next_root))
+    end
+
+    # The Adam step of a structured station on its terms, in the coordinates
+    # [mean; log_scale; vec(loading)], bounded by BRM's trust region. `moments`
+    # holds the station's Adam moments and its count of steps.
+    structured_step(mean, at, moments, local_gradient, half_difference, noise, beta1, beta2, rate, rank_step,
+            clip_multiplier) = begin
+        d = length(mean)
+        gradient = structured_gradient(at.log_scale, at.loading, local_gradient, vec(half_difference), noise[1:d],
+            noise[d+1:end])
+        x = vcat(mean, at.log_scale, vec(at.loading))
+        proposed, moment, variance, steps, did_clip = structured_adam(at.log_scale, at.loading, x, gradient,
+            moments.moment, moments.variance, moments.count, beta1, beta2, rate, rank_step, clip_multiplier)
+        trusted = structured_trust(at.log_scale, at.loading, x, proposed)
+        next_log_scale, next_loading = trusted[d+1:2*d], reshape(trusted[2*d+1:end], size(at.loading))
+        return (; next_mean=trusted[1:d], factor=(; log_scale=next_log_scale, loading=next_loading), moment, variance,
+            count=steps, did_clip, entropy=global_logdet(next_log_scale, next_loading) / 2)
+    end
+
+    # The Adam step of a station's control logits. They move in exploration
+    # only. `own` holds the station's logits with their Adam moments, count and
+    # rate.
+    control_step(own, gradient, whiten, beta1, beta2) = begin
+        taken = own.count + 1
+        next_logits, logit_moment, logit_variance = adam(own.logits, own.moment, own.variance, gradient, beta1, beta2,
+            1 - beta1^taken, 1 - beta2^taken, own.rate)
+        if whiten | (length(own.logits) == 0)
+            next_logits, logit_moment, logit_variance, taken = own.logits, own.moment, own.variance, own.count
+        end
+        return (; logits=next_logits, moment=logit_moment, variance=logit_variance, count=taken)
+    end
+
+    # What the fit records of the iterate of station i: its mean, the log of
+    # its marginal standard deviations, its centering controls and its
+    # coupling. It reads the logits and the coupling as they stand.
+    station_record(i, mean, at) = begin
+        if structured
+            widths = [marginal_logsd(at.log_scale[c], at.loading[c, :]) for c in eachindex(mean)]
+        else
+            widths = dense_logsd(at.precision)
+        end
+        controls = centering_control.(stations.logits[:, i])
+        if isnothing(coupling)
+            return vcat(mean, widths, controls)
+        else
+            tied, stepped_tie = bucket.rows[:, i], coupling.loading[:, :, i]
+            widths[tied] = [marginal_logsd(widths[tied[a]], stepped_tie[a, :]) for a in eachindex(tied)]
+            return vcat(mean, widths, controls, vec(stepped_tie))
+        end
+    end
+
+    # Every selected station steps on its terms. A slot reads and writes the
+    # entries of its own station only, and the selected slots of a batch hold
+    # distinct stations, so the slots may run together.
+    #
+    # `terms` is what `batch_terms` returned for this batch. `count` is the
+    # number of the iteration within the polishing phase.
+    batch_step!(; terms, batch, whiten, positive, polish, history, count, rate, trust, mean_trust,
+            structured_rate, structured_rank, coupling_rate, beta1, beta2, clip_multiplier) = begin
+        B, d = length(batch.index), size(stations.mean, 1)
+        old_entropy = stations.entropy[batch.index]
+        records = zeros(bucket.record_width, B)
+        finite = fill(true, B)
+
+        for k in eachindex(batch.index)            # the slots may run together
+            batch.mask[k] || continue
+            i = batch.index[k]
+            mean, at = stations.mean[:, i], station_factor(i)
+            next_mean, next = mean, at
+
+            if structured
+                noise = batch.normals[:, k]
+                moments = (; moment=optimizer.moment[:, i], variance=optimizer.variance[:, i], count=optimizer.count[i])
+                stepped = structured_step(mean, at, moments, terms.local_gradient[:, k], terms.half_difference[:, :, k],
+                    noise, beta1, beta2, structured_rate, structured_rank, clip_multiplier)
+                next_mean, next = stepped.next_mean, stepped.factor
+                stations.log_scale[:, i], stations.loading[:, :, i] = next.log_scale, next.loading
+                optimizer.moment[:, i], optimizer.variance[:, i] = stepped.moment, stepped.variance
+                optimizer.count[i] = stepped.count
+                optimizer.clipped[i] += stepped.did_clip
+                stations.entropy[i] = stepped.entropy
+                finite[k] = finite[k] & all(isfinite.(stepped.moment)) & all(isfinite.(stepped.variance)) &
+                    all(isfinite.(next.log_scale)) & all(isfinite.(next.loading))
+            elseif d > 0
+                noise = batch.normals[:, :, k]
+                stepped = dense_step(mean, at, terms.local_gradient[:, k], terms.half_difference[:, :, k],
+                    terms.curvature[:, :, k], noise, positive, rate, trust, mean_trust)
+                next_mean, next = stepped.next_mean, stepped.factor
+                stations.root[:, :, i], stations.precision[:, :, i] = next.root, next.precision
+                stations.entropy[i] = stepped.entropy
+                finite[k] = finite[k] & all(isfinite.(next.root)) & all(isfinite.(next.precision))
+            end
+            stations.mean[:, i] = next_mean
+            finite[k] = finite[k] & all(isfinite.(next_mean)) & isfinite(stations.entropy[i])
+
+            if !isnothing(control)
+                own = (; logits=stations.logits[:, i], moment=control.moment[:, i], variance=control.variance[:, i],
+                    count=control.count[i], rate=control.rate[i])
+                moved = control_step(own, terms.control_gradient[:, k], whiten, beta1, beta2)
+                stations.logits[:, i], control.moment[:, i] = moved.logits, moved.moment
+                control.variance[:, i], control.count[i] = moved.variance, moved.count
+                # An infinite logit is BRM's exact centred or noncentred boundary.
+                finite[k] = finite[k] & !any(isnan.(moved.logits)) & all(isfinite.(moved.moment)) &
+                    all(isfinite.(moved.variance))
+            end
+
+            # The coupling steps along the station's slope in its coordinates,
+            # less the baseline, with the factor from before the station's step
+            # (src/svi_coupling.jl). `tie` is the coupling's loading from
+            # before its step.
+            if !isnothing(coupling)
+                tie = coupling.loading[:, :, i]
+                link = _station_coupling(tie, coupling.noise[:, i], coupling.updates[i], bucket.rows[:, i])
+                # The coupling's text calls a structured factor's loading `low_rank`.
+                if structured
+                    before = (; log_scale=at.log_scale, low_rank=at.loading)
+                else
+                    before = at
+                end
+                step!(link; gradient=terms.local_gradient[:, k] .- terms.baseline[:, k], zeta=terms.zeta[:, k],
+                    factor=before, rate=coupling_rate, trust=bucket.trust)
+                coupling.loading[:, :, i], coupling.noise[:, i] = link.loading, link.noise
+                coupling.updates[i] = link.updates
+                finite[k] = finite[k] & all(isfinite.(link.loading)) & all(isfinite.(link.noise))
+            end
+
+            # Polishing averages what the visit read: the station's mean, factor
+            # and coupling from before its step. A station that was not visited
+            # since its average last moved catches up by the weight.
+            if polish
+                previous = count - 1
+                weight = (previous - average.through[i]) / max(1, previous)
+                average.mean[:, i] = weighted_average(average.mean[:, i], mean, weight)
+                if structured
+                    average.log_scale[:, i] = weighted_average(average.log_scale[:, i], at.log_scale, weight)
+                    average.loading[:, :, i] = weighted_average(average.loading[:, :, i], at.loading, weight)
+                else
+                    average.covariance[:, :, i] = weighted_average(average.covariance[:, :, i],
+                        unit_covariance(at.precision), weight)
+                end
+                if !isnothing(coupling)
+                    average.coupling[:, :, i] = weighted_average(average.coupling[:, :, i], tie, weight)
+                end
+                average.through[i] = previous
+            end
+
+            # The iterate after the step.
+            if history
+                row = station_record(i, next_mean, next)
+                records[1:length(row), k] = row
+            end
+        end
+
+        # A sum over the slots is taken after the loop, on the per-slot results.
+        entropy_change = ifelse.(batch.mask, stations.entropy[batch.index] .- old_entropy, 0.0)
+        return (; entropy_change, records, finite)
+    end
 end
 
 # ---- The step of the globals -----------------------------------------------
@@ -474,16 +520,16 @@ end
     # The terms. A slot belongs to one group, so the sums over the groups put
     # each station's terms at its slot, in batch order.
     global_value, global_slope = global_term(g, frame)
-    visited = map((group, batch) -> _group_terms(group; g, anchor=factor.mean, batch, epsilon, eta, positive, frame),
+    visited = map((group, batch) -> batch_terms(group; g, anchor=factor.mean, batch, epsilon, eta, positive, frame),
         fit.groups, batches)
     value, slope = zeros(B), zeros(D, B)
     for (terms, batch) in zip(visited, batches)
         value .+= ifelse.(batch.mask, terms.value, 0.0)
         slope .+= ifelse.(transpose(batch.mask), terms.global_gradient, 0.0)
-        narrow_slots .|= terms.narrow .& batch.mask
+        narrow_slots = narrow_slots .| (terms.narrow .& batch.mask)
         trials .+= ifelse.(batch.mask, terms.trials, 0)
-        bad_value .|= batch.mask .& .!terms.finite_value
-        bad_gradient .|= batch.mask .& .!terms.finite_gradient
+        bad_value = bad_value .| (batch.mask .& .!terms.finite_value)
+        bad_gradient = bad_gradient .| (batch.mask .& .!terms.finite_gradient)
     end
     refusal = (; global_value=!isfinite(global_value), global_gradient=!all(isfinite.(global_slope)),
         station_value=bad_value, station_gradient=bad_gradient)
@@ -500,11 +546,11 @@ end
     entropy_change = zeros(B)
     for (group, batch, terms) in zip(fit.groups, batches, visited)
         any(batch.mask) || continue
-        stepped = _group_step!(group; terms, batch, whiten, positive, polish, history, count=rates.count,
+        stepped = batch_step!(group; terms, batch, whiten, positive, polish, history, count=rates.count,
             rate=rates.unit_rate, trust=unit_trust, mean_trust, structured_rate=rates.structured_rate,
             structured_rank=rates.structured_rank, coupling_rate=rates.coupling_rate, beta1, beta2, clip_multiplier)
         entropy_change .+= stepped.entropy_change
-        finite &= all(stepped.finite)
+        finite = finite & all(stepped.finite)
         stations_record[1:size(stepped.records, 1), :] .+= stepped.records
     end
     fit.entropy_sum += sum(entropy_change)
@@ -517,7 +563,7 @@ end
     if !isnothing(fit.sites)
         visit!(fit.sites; batch=sites_batch.batch, mean=factor.mean, log_scale=factor.log_scale, draw=g, epsilon,
             gradient=slope, step=sites_batch.step, scale=sites_batch.scale)
-        readers = _site_totals(fit.sites, fit.site_slot)
+        readers = site_totals(fit.sites, fit.site_slot)
     end
 
     # The globals step on the global term's slope plus the batch's weighted
@@ -535,8 +581,9 @@ end
     # The ELBO that the trace records: the batch's value, the stations'
     # entropies and half the log determinant of the stepped global factor.
     elbo = batch_value + fit.entropy_sum + global_logdet(factor.log_scale, factor.loading) / 2
-    finite &= all(isfinite.(factor.mean)) & all(isfinite.(factor.log_scale)) & all(isfinite.(factor.loading)) &
-        all(isfinite.(factor.moment)) & all(isfinite.(factor.variance)) & isfinite(fit.entropy_sum) & isfinite(elbo)
+    finite = finite & all(isfinite.(factor.mean)) & all(isfinite.(factor.log_scale)) &
+        all(isfinite.(factor.loading)) & all(isfinite.(factor.moment)) & all(isfinite.(factor.variance)) &
+        isfinite(fit.entropy_sum) & isfinite(elbo)
 
     # Polishing averages the stepped global factor.
     if polish
@@ -587,8 +634,17 @@ end
 # - a state built inside an update and stepped by a called update (`copy` with
 #   `reoptimize!`, `link` with `step!`);
 # - a called update whose state is a part of the caller's state
-#   (`_global_step!(factor; ...)`, `_group_step!(group; ...)`,
-#   `visit!(fit.sites; ...)`);
+#   (`_global_step!(factor; ...)`, `visit!(fit.sites; ...)`), and a method of
+#   a state that is one of a list of the caller's parts
+#   (`batch_terms(group; ...)`, `batch_step!(group; ...)`);
+# - a branch that the build decides. Today that is a branch on one constant
+#   of the build or on its negation, and every other condition builds both
+#   arms. This text also asks whether a part is there (`isnothing(coupling)`,
+#   `isnothing(control)`, `isnothing(fit.sites)`, `isnothing(fit.fields)`,
+#   `isnothing(readers)`), a size (`d == 0` and `d > 0` of a group, `r > 0`
+#   of the global factor) and a flag of a table of the build
+#   (`bucket.baseline`). The arms of each have different shapes or read a
+#   part that is not there, so none can be a choice between two values;
 # - a comprehension inside an update, a read and a write at a vector of
 #   indices, a write to a slice whose right-hand side is computed in the same
 #   statement, and a write into an array that a record of the state holds
@@ -597,11 +653,11 @@ end
 # From ReactiveKernels 0.2.257 (its note of 23 December 01:35 on its todo
 # `0ms6k11`):
 #
-# - the slot loop of `_group_step!` as one map with one masked write per array
+# - the slot loop of `batch_step!` as one map with one masked write per array
 #   (`independent = true`). The spelling of that statement in an RKM text is
 #   ReactiveKernelMethods:math-authoring's to choose; until it exists the
 #   comment at the loop says it;
-# - the loop of `_group_terms` in order, as `fori_loop` around the mapped
+# - the loop of `batch_terms` in order, as `fori_loop` around the mapped
 #   design points of one station, with one traced derivative per call site.
 #
 # Open where the pieces meet, to settle when they first run:
