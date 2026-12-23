@@ -59,6 +59,9 @@ this file. An entry that breaks something a dependant relies on says
   because OnlineStats reports a variance of 1 below two observations. The
   documentation of `warmuphmc_method` names this as its one known difference
   from WarmupHMC 0.3.14. The smallest case is `recording_target=1`.
+- An exported warm-up records `max_log_density_rise` in the settings of its
+  `export.json`, and `centering_restart_gap` where it adapts its centring. A
+  threshold of `Inf` is written as `"inf"`.
 
 ## 0.1.91
 
