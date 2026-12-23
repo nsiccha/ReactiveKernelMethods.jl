@@ -89,12 +89,10 @@ _field_factor_tangent(field_lkj) =
     # slopes in all of its entries, a scale-only row in its scale and any other
     # row none.
     row_with_slopes(; p, spatial, temporal, L, dL, full, scale_only) = begin
-        east, north = field.geometry.east[:, p], field.geometry.north[:, p]
-        lag, active = field.geometry.lag[:, p], field.geometry.active[:, p]
-        spatial_length, temporal_length = spatial.value, temporal.value
-        K = pattern_correlation(east, north, lag, active, spatial_length, temporal_length, sweep_correlation)
-        correlation, count, c = K.value, field.count[p], field.c[p]
-        row = conditional_row(correlation, L, count, c, field_system, sweep_row)
+        K = pattern_correlation(field.geometry.east[:, p], field.geometry.north[:, p], field.geometry.lag[:, p],
+            field.geometry.active[:, p], spatial.value, temporal.value, sweep_correlation)
+        count, c = field.count[p], field.c[p]
+        row = conditional_row(K.value, L, count, c, field_system, sweep_row)
         entries = eachindex(row.values)
         slope = zeros(length(entries), length(hyper))
         # A row without slopes takes no derivative.
