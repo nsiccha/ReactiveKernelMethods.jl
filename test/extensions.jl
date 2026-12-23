@@ -2188,6 +2188,40 @@ end
         told += 1
     end
 end
+# `holds_averaging` with dual averaging held twice in the same five values. The second would be the first,
+# written once more: two steps of the averaging for each acceptance rate.
+@kernel averages_twice(mu, m, hbar, log_step, log_step_bar; target) = begin
+    inner = dual_averaging(mu, m, hbar, log_step, log_step_bar; target)
+    again = dual_averaging(mu, m, hbar, log_step, log_step_bar; target)
+    step = exp(log_step)
+    average = exp(log_step_bar)
+    restart!(step_size) = begin
+        restart!(inner, step_size)
+    end
+    fit!(acceptance) = begin
+        fit!(inner, acceptance)
+        fit!(again, acceptance)
+    end
+end
+# A state with nothing of its own: no field, no state in it, and its one input is given where it is held.
+# Its update writes what it was given.
+@kernel resets(x) = begin
+    clear!() = begin
+        x = zero(x)
+    end
+end
+# A rule that gives such a state the target, which the chain gave the rule to read.
+@kernel rule_resets_target(log_step; target) = begin
+    inner = resets(target)
+    step = exp(log_step)
+    average = exp(log_step)
+    restart!(step_size) = begin
+        log_step = log(step_size)
+    end
+    fit!(acceptance) = begin
+        clear!(inner)
+    end
+end
 
 @kernel rule_without_fit(log_step; target) = begin
     step = exp(log_step)
@@ -2355,6 +2389,10 @@ end
         "held in place of `dual_averaging`, gives a state that it holds every value which the state keeps. That is a " *
         "name of its own header or a field that its own text assigns, as in `inner = dual_averaging(; mu)`",
         refusal(() -> warmuphmc_method(; value_and_gradient=unit, prototype=bare, step_size_rule=holds_bare_averaging)))
+    # Two states that a rule holds do not write the same value of the rule's. The prototype is that of
+    # `holds_averaging`, and the refusal comes where the second state's update is called.
+    @test occursin(r"`averages_twice`, held in place of `dual_averaging`, gives `\w+` to two states that it holds, `inner` and `again`",
+        refusal(() -> warmuphmc_method(; value_and_gradient=unit, prototype=holding, step_size_rule=averages_twice)))
 
     # The standard rule's own text, bound through the door, is the standard
     # method: the same prototype and the same text, character for character.
@@ -2398,6 +2436,10 @@ end
     @test occursin("the state `rule_that_overwrites`, held in place of `dual_averaging`, writes `acceptance_rate` in its " *
         "update `fit!`, which is not its own",
         refusal(() -> warmuphmc_method(; value_and_gradient=unit, prototype=peeking, step_size_rule=rule_that_overwrites)))
+    # Nor through a state that the rule holds and that has nothing of its own. The check of that state's
+    # update has no slot of the state's to compare with, and the write of the target is refused all the same.
+    @test occursin(r"writes `target_acceptance` in its update `\w+!`, which is not its own",
+        refusal(() -> warmuphmc_method(; value_and_gradient=unit, prototype=peeking, step_size_rule=rule_resets_target)))
     # A prototype is the one of the rule that the method gets, also for the standard rule.
     @test occursin("the prototype has no `da_mu`, which the step-size rule `dual_averaging` carries",
         refusal(() -> warmuphmc_method(; value_and_gradient=unit, prototype=kept_prototype)))
@@ -2604,6 +2646,38 @@ end
         add!(sums, z.position)
     end
 end
+# `leaf_sums` with the sums held twice in the same three fields: every leaf would be added twice.
+@kernel sums_twice() = begin
+    sums = shifted_sums(twin_from, twin_total, twin_squares)
+    again = shifted_sums(twin_from, twin_total, twin_squares)
+    observe_initial!(; z) = begin
+        twin_from = zero(z.position)
+        twin_total = zero(z.position)
+        twin_squares = zero(z.position)
+        start!(sums, z.position)
+    end
+    observe_leaf!(; z) = begin
+        add!(sums, z.position)
+        add!(again, z.position)
+    end
+end
+# Two sums less one start. Both states are given `pair_from`: the first sets it and the second reads it.
+@kernel sums_from_one_start() = begin
+    pair_sums = shifted_sums(pair_from, pair_total, pair_squares)
+    pair_more = shifted_sums(pair_from, more_total, more_squares)
+    observe_initial!(; z) = begin
+        pair_from = zero(z.position)
+        pair_total = zero(z.position)
+        pair_squares = zero(z.position)
+        more_total = zero(z.position)
+        more_squares = zero(z.position)
+        start!(pair_sums, z.position)
+    end
+    observe_leaf!(; z) = begin
+        add!(pair_sums, z.position)
+        add!(pair_more, z.position)
+    end
+end
 # Welford's moments over a whole run of a chain. A chain keeps an observer's
 # fields, which are zero in a new state, so the start stands behind a flag.
 @kernel run_moments(eye) = begin
@@ -2741,6 +2815,15 @@ end
     @test read!(state, :sum_from) == EXT_ARGS.position
     @test read!(state, :sum_total) ≈ vec(sum(moved; dims=1))
     @test read!(state, :sum_squares) ≈ vec(sum(abs2, moved; dims=1))
+    # Two states of one observer may be given the same field where one of them writes it and the other reads
+    # it. Both sums are less the start that the first state set: with a start of its own, which a new state
+    # has as zero, the second would be the sum of the positions themselves.
+    shared = reactive_nuts_method(; value_and_gradient=ext_target(), observers=(leaf_sums, sums_from_one_start))
+    both = reactive_nuts_state(shared; EXT_ARGS...)
+    run!(both, shared)
+    @test read!(both, :pair_from) == EXT_ARGS.position
+    @test read!(both, :pair_total) == read!(both, :more_total) == read!(both, :sum_total)
+    @test any(!iszero, read!(both, :more_total))
 end
 
 @testset "on a chain an observer's fields are zero in a new state and are kept, so a statistic over a run starts behind a flag" begin
@@ -2839,6 +2922,10 @@ end
     text = refused(() -> build(observers=(hands_position,)))
     @test occursin(r"at the point `observe_leaf!` the observer `hands_position` writes `[^`]+`, which is not its own", text)
     # A state is given what it reads where it is held; an extension carries nothing under a slot's name.
+    # Two states that an observer holds do not write the same field of the observer's. Two of which one
+    # writes it and the other reads it are built (`sums_from_one_start`, above).
+    text = refused(() -> build(observers=(sums_twice,)))
+    @test occursin(r"the observer `sums_twice` gives `twin_\w+` to two states that it holds, `sums` and `again`", text)
     text = refused(() -> build(observers=(holds_bare,)))
     @test occursin("gate has no value for its input limit; pass it, or give it a default: the observer `holds_bare` " *
         "gives a state that it holds every value which the state keeps", text)

@@ -635,11 +635,17 @@ Base.@nospecializeinfer function _check_update(s, @nospecialize(f::_MemberMethod
     reader = f.scope.reader::_KernelReader
     writes, own = Set{Symbol}(), Set{Symbol}()
     _kernel_writes!(writes, f.scope, f.routine, args, kws)
-    for member in values(s.members)
-        member.scope === f.scope && union!(own, member.own)
+    # The name under which the calling text holds the state.
+    mine = nothing
+    for (held, member) in s.members
+        member.scope === f.scope || continue
+        mine = held
+        union!(own, member.own)
     end
-    # A member that was handed on is not among the caller's: then it is what its record holds.
-    isempty(own) && _kernel_write!(own, f.scope.groups)
+    # A member that was handed on is not among the caller's: then it is what its record holds. A state
+    # that the caller holds and that has nothing of its own (no field, no state in it, every input given)
+    # has nothing to write but what its holder lends it, below: its record names only what it was given.
+    isnothing(mine) ? _kernel_write!(own, f.scope.groups) : _check_shared(s, reader, mine, writes, own)
     # The text that calls the update is an extension's own: what is that extension's is the state's to write.
     holder = s.reader
     extends = _extends(holder)
@@ -667,6 +673,37 @@ Base.@nospecializeinfer function _check_update(s, @nospecialize(f::_MemberMethod
     throw(ArgumentError(
         "$(_reader_said(reader)) writes `$name` in its update `$(f.routine.name)`, which is not its own. " *
         rule * ". Keep the value in a field of the state's own, under another name: `mine = $name`, and assign `mine`"))
+end
+
+# Two states that one text holds do not write the same slot of what the text
+# gave them. A state that keeps its values where another one does is that
+# state once more, and its update is the other's, run a second time: dual
+# averaging would take two steps for each acceptance rate, and the build would
+# say nothing. What a held state may write of its holder's is noted where it
+# is held (`_note_keeps!`), and what an update writes of that is known where
+# the update is called. There the holder's reader notes, for each such slot,
+# the state that wrote it, under the name by which the holder's text holds it
+# (`mine`), and an update of another state that writes the same slot is
+# refused. Two states that are given the same slot and of which at most one
+# writes it are not met: an input that both read, as `eye` or `target`, and a
+# value that one keeps and the other reads. `own` are the slots that the state
+# holds under a name of its own, which no two states share
+# (`_kernel_instance!`).
+function _check_shared(s, reader::_KernelReader, mine::Symbol, writes, own)
+    holder = reader.holder
+    isnothing(holder) && return
+    for slot in sort!(collect(setdiff(intersect(writes, reader.keeps), own)))
+        other = get!(holder.lent, slot, mine)
+        other === mine && continue
+        # The name that the holder's text has for the slot, where its record gives it one.
+        said = slot
+        for n in fieldnames(typeof(s.groups))
+            getfield(s.groups, n) === slot && (said = n)
+        end
+        throw(ArgumentError("$(_reader_said(holder)) gives `$said` to two states that it holds, `$other` and `$mine`, " *
+            "and an update of each writes it. One state keeps a value: hold one state and call its update twice, or " *
+            "give each state a value of its own to keep. Two states may both read a value that both are given"))
+    end
 end
 
 # The prototype of a method carries what the state held as `stem` carries, and
