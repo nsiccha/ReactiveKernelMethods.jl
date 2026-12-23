@@ -11,7 +11,29 @@ struct _KernelRoutine{F,W}
     defaults::NamedTuple      # arguments a caller can omit => their assignment
     unpacked::Tuple           # arguments whose fields the update can write
     read_first::Tuple         # arguments that only the first statement reads, as in `z.momentum = momentum`
+    # For a free routine whose text calls `next`, the other reading of that text (`_kernel_readings`):
+    # a `_KernelRoutine`, or the `_NoReading` with which the macro refused it. Otherwise `nothing`.
+    layered::Any
 end
+_KernelRoutine(name, positional, keywords, locals, returns, build, writes!, defaults, unpacked, read_first) =
+    _KernelRoutine(name, positional, keywords, locals, returns, build, writes!, defaults, unpacked, read_first, nothing)
+_routine_with(r::_KernelRoutine, other) = _KernelRoutine(r.name, r.positional, r.keywords, r.locals, r.returns,
+    r.build, r.writes!, r.defaults, r.unpacked, r.read_first, other)
+
+# A reading of a free routine's text that the macro refused, with the words of the refusal. `layer` says
+# which: the reading in which `next` is the routine that this one replaces, or the one in which `next` is a
+# name as any other.
+struct _NoReading
+    layer::Bool
+    message::String
+end
+# A free routine whose text calls `next`, read both ways (`@kernel`). The routine is the reading in which
+# `next` is a name as any other, and it keeps the other one for a builder that binds it in place of a routine
+# (`_bound_layer`, kernel_extensions.jl). Where the macro refused one reading the routine is the other, and
+# it keeps the words of the refusal for whoever asks for the reading that is not there.
+_kernel_readings(plain::_KernelRoutine, layered::_KernelRoutine) = _routine_with(plain, layered)
+_kernel_readings(plain::_KernelRoutine, layered::String) = _routine_with(plain, _NoReading(true, layered))
+_kernel_readings(plain::String, layered::_KernelRoutine) = _routine_with(layered, _NoReading(false, plain))
 
 struct _KernelState{F,M}
     inputs::Tuple
@@ -22,7 +44,7 @@ struct _KernelState{F,M}
     fields::Tuple             # the names its equations and methods assign, besides the inputs
     name::Symbol              # the name it was defined under, for messages
     replaces::Tuple           # routine => state, for every `state.routine(...) = ...` in its text
-    nexts::Tuple              # those of its routines whose text calls `next`
+    nexts::Tuple              # those of the routines it replaces whose text calls `next`
 end
 
 # Under this package's `@kernel` a definition with methods is a state, also
@@ -441,8 +463,12 @@ end
 
 """The update that `name(receiver, ...)` calls. A state inside this one comes with its own updates."""
 Base.@nospecializeinfer function _kernel_callee(s, name::Symbol, @nospecialize(outer), receiver)
-    # In a layer, `next` is the routine it replaces (kernel_extensions.jl).
-    name === :next && isnothing(outer) && !haskey(s.arguments, name) && return _kernel_next(s)
+    # In the routine that a layer puts in place of another, `next` is the routine it replaces, whatever else
+    # has the name. In every other text `next` is looked up as any other name (kernel_extensions.jl).
+    if name === :next && !haskey(s.arguments, name)
+        below = _kernel_next(s)
+        isnothing(below) || return below
+    end
     member = _kernel_member(s, receiver)
     isnothing(member) && return _kernel_callee(s, name, outer)
     methods = getfield(member.state, :methods)
@@ -462,6 +488,8 @@ Base.@nospecializeinfer function _kernel_callee(s, name::Symbol, @nospecialize(o
     # A builder binds a routine in place of one of the method's as a layer (kernel_extensions.jl).
     actual isa Union{_KernelRoutine,_KernelLayer} && return actual
     outer isa _KernelRoutine && return outer
+    # A text written as the routine that a layer puts in place of another, built where it replaces none.
+    name === :next && !haskey(s.arguments, name) && throw(ArgumentError(_no_next(s)))
     isnothing(outer) && throw(ArgumentError(
         "no update `$name` is defined here; define it with `@kernel $name(...) = begin ... end` before this kernel, " *
         "as a method of the state, or pass it as an argument"))
@@ -1874,9 +1902,23 @@ macro kernel(def)
     name = first(sig.args)
     name isa Symbol || return pure()
     if endswith(String(name),"!")
-        # A free routine that is bound in place of another calls that one as `next` (kernel_extensions.jl).
-        methods = _kr_calls_next(body) && !isdefined(__module__,:next) ? Set{Symbol}((:next,)) : Set{Symbol}()
-        return esc(Expr(:(=), name, _kr_routine(def,__source__,__module__; free=true, methods)))
+        _kr_calls_next(body) || return esc(Expr(:(=), name, _kr_routine(def,__source__,__module__; free=true)))
+        # A free routine that a builder binds in place of another calls that one as `next`
+        # (kernel_extensions.jl). Whether a routine is bound so is known when a method is built, and in every
+        # other place `next` is a name as any other. So a text that calls `next` is read both ways, and the
+        # build takes the reading for where the routine stands (`_kernel_readings`). A refusal of one reading
+        # is no refusal of the text: its words are kept for whoever asks for that reading.
+        plain, layered = map((Set{Symbol}(), Set{Symbol}((:next,)))) do methods
+            try
+                _kr_routine(deepcopy(def),__source__,__module__; free=true, methods)
+            catch err
+                err isa InterruptException && rethrow()
+                err
+            end
+        end
+        plain isa Exception && layered isa Exception && throw(plain)
+        said(x) = x isa ArgumentError ? x.msg : x isa Exception ? sprint(showerror,x) : x
+        return esc(Expr(:(=), name, _kr_call(:_kernel_readings,said(plain),said(layered))))
     end
     parts = Meta.isexpr(body,:block) ? body.args : Any[body]
     # `state.routine(...) = ...` replaces that routine of the method the state is
@@ -1887,9 +1929,10 @@ macro kernel(def)
     # A kernel with methods is a state, also when none of them changes it.
     isempty(defs) && return pure()
     foreach(_kr_plain_signature,defs)
-    nexts = Tuple(first(first(x.args).args) for x in defs if _kr_calls_next(last(x.args)))
+    nexts = Tuple(first(first(x.args).args) for x in defs
+        if first(first(x.args).args) in first.(replaces) && _kr_calls_next(last(x.args)))
     equations = Expr(:block,filter(x -> !_kr_method(x),parts)...)
-    methods, pure_methods = _pure_methods(__module__,defs)
+    methods, pure_methods = _pure_methods(defs,first.(replaces))
     pos, keywords, defaults = _kr_signature(sig.args[2:end],"kernel input")
     env = gensym(:scope)
     setup = Expr(:->,env,_kr_block(equations,env,__source__,__module__,true))
@@ -1897,8 +1940,12 @@ macro kernel(def)
     counts = _assignments!(Dict{Symbol,Int}(),equations)
     foreach(d -> _assignments!(counts,last(d.args)),defs)
     single = Set{Symbol}(n for (n,count) in counts if count == 1 && n ∉ pos && n ∉ keywords)
+    # In the routine that a layer puts in place of another, `next` is the routine it replaces, also where the
+    # state has a method of that name. In every other method `next` is a name as any other.
+    named(x) = first(first(x.args).args) in first.(replaces) ?
+        (; methods=union(methods,(:next,)), pure=setdiff(pure_methods,(:next,))) : (; methods, pure=pure_methods)
     table = Expr(:tuple,Expr(:parameters,(Expr(:kw,first(first(x.args).args),
-        _kr_routine(x,__source__,__module__; methods,pure=pure_methods,single)) for x in defs)...))
+        _kr_routine(x,__source__,__module__; named(x)...,single)) for x in defs)...))
     inputs = (pos...,keywords...)
     unpacked = _state_records([last(d.args) for d in defs],inputs)
     fields = _state_fields(equations,defs,inputs)

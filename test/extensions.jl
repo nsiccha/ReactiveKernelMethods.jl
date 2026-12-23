@@ -495,8 +495,14 @@ end
 end
 # `next` where nothing is replaced.
 @kernel next_at_a_point() = begin
-    observe_leaf!() = begin
-        seen = next()
+    observe_leaf!(; index) = begin
+        seen = next(index)
+    end
+end
+# The same text under another name.
+@kernel following_at_a_point() = begin
+    observe_leaf!(; index) = begin
+        seen = following(index)
     end
 end
 
@@ -528,12 +534,170 @@ end
     text = message(() -> build(layers=(leaf_count,)))
     @test occursin("got `leaf_count`, which replaces none", text)
 
+    # At a point nothing is replaced, and `next` is a name as any other: the build says of it what it says
+    # of the same text under another name.
     text = message(() -> build(observers=(next_at_a_point,)))
-    @test occursin("`next` calls the routine that a layer replaces, and `observe_leaf!` replaces none here", text)
+    @test !occursin("the routine that a layer replaces", text)
+    @test replace(text, "next" => "following") == message(() -> build(observers=(following_at_a_point,)))
 
     # The routine it replaces is `next`; by its name it is a routine of the method.
     text = message(() -> build(layers=(calls_itself,)))
     @test occursin("the layer `calls_itself` names `turns`, which it does not take: `turns` is a routine of the method", text)
+end
+
+# ---- `next` is the layer's only where a layer is being built ----------------
+#
+# In the text of the routine that a layer puts in place of another, `next` is
+# the routine it replaces, whatever else has the name. In every other text it
+# is a name as any other. The texts stand in modules of their own: two of them
+# have a `next` of their module, and the module of this file has none.
+
+# A state and a free update that call `next`, and the same two texts with
+# another name in its place. The module defines neither name: the caller of the
+# build gives each in `bindings`.
+module NextIsBound
+using ReactiveKernelMethods: @kernel
+using LinearAlgebra: dot
+import ReactiveKernels
+ReactiveKernels.@kernel exponential(x, rate) = begin
+    value = exp(rate * x)
+    slope = rate * value
+end
+@kernel calls_next(x, rate, y) = begin
+    go!() = begin
+        r = next(x, rate)
+        y = r.value + 2 * r.slope
+    end
+end
+@kernel calls_following(x, rate, y) = begin
+    go!() = begin
+        r = following(x, rate)
+        y = r.value + 2 * r.slope
+    end
+end
+@kernel point(q, p, target) = begin
+    logdensity, gradient = target(q)
+    energy = dot(p, p) / 2 - logdensity
+end
+@kernel leapfrog!(z; stepsize) = begin
+    z.p = z.p .+ (stepsize / 2) .* z.gradient
+    z.q = z.q .+ stepsize .* z.p
+    z.p = z.p .+ (stepsize / 2) .* z.gradient
+end
+@kernel next_step!(z; stepsize) = begin
+    next(z; stepsize)
+end
+@kernel following_step!(z; stepsize) = begin
+    following(z; stepsize)
+end
+end
+
+# A kernel of the module named `next`, defined above the state that calls it.
+module NextAbove
+using ReactiveKernelMethods: @kernel
+import ReactiveKernels
+ReactiveKernels.@kernel next(x, rate) = begin
+    value = exp(rate * x)
+    slope = rate * value
+    return value, slope
+end
+@kernel calls_next(x, rate, y) = begin
+    go!() = begin
+        r = next(x, rate)
+        y = r.value + 2 * r.slope
+    end
+end
+end
+
+# The same, defined below it.
+module NextBelow
+using ReactiveKernelMethods: @kernel
+import ReactiveKernels
+@kernel calls_next(x, rate, y) = begin
+    go!() = begin
+        r = next(x, rate)
+        y = r.value + 2 * r.slope
+    end
+end
+ReactiveKernels.@kernel next(x, rate) = begin
+    value = exp(rate * x)
+    slope = rate * value
+    return value, slope
+end
+end
+
+# `zero_is_a_turn` again, word for word, in a module that has a function `next`.
+module LayerBesideNext
+using ReactiveKernelMethods: @kernel
+using LinearAlgebra: dot
+next(u, v, rho) = false
+@kernel zero_is_a_turn() = begin
+    nuts.turns(u, v, rho) = next(u, v, rho) | (dot(u, rho) == 0) | (dot(v, rho) == 0)
+end
+end
+
+@testset "`next` is the routine a layer replaces only where a layer is being built" begin
+    # A scratch name carries a number that moves with every definition.
+    numbered(text) = replace(text, r"#\d+" => "#")
+    renamed(text) = replace(numbered(text), "next" => "following")
+    start = (; x=0.5, rate=1.5, y=0.0)
+    # value + 2 slope = (1 + 2 rate) exp(rate x) = 4 exp(0.75)
+    expected = 4 * exp(0.75)
+    result(transition) = only(values(run!(transition)))
+
+    # A state that calls a function of `bindings` named `next` builds what it builds under any other name.
+    curve = PureKernel(NextIsBound.exponential; have=(:x, :rate), want=(; value=:value, slope=:slope))
+    bound = compile_state_transition(NextIsBound.calls_next, :go!, start; bindings=(; next=curve), outputs=(:y,))
+    twin = compile_state_transition(NextIsBound.calls_following, :go!, start; bindings=(; following=curve), outputs=(:y,))
+    @test result(bound) ≈ expected
+    @test result(twin) ≈ expected
+    @test renamed(method_text(bound)) == numbered(method_text(twin))
+
+    # So does a free update, where the name is an update given in `bindings`. One leapfrog step of a
+    # standard normal: the gradient at q is -q.
+    q, p, h = [0.25, -0.5], [1.0, 0.5], 0.125
+    half = p .- (h / 2) .* q
+    q1 = q .+ h .* half
+    p1 = half .- (h / 2) .* q1
+    normal(x) = (-sum(abs2, x) / 2, -x)
+    stepped(update; bindings...) = compile_state_transition(NextIsBound.point, update, (; q, p, stepsize=h);
+        bindings=(; target=normal, bindings...), hints=(; logdensity=0.0, gradient=q), outputs=(:q, :p))
+    free = stepped(NextIsBound.next_step!; next=NextIsBound.leapfrog!)
+    free_twin = stepped(NextIsBound.following_step!; following=NextIsBound.leapfrog!)
+    @test all(map(isapprox, values(run!(free)), (q1, p1)))
+    @test all(map(isapprox, values(run!(free_twin)), (q1, p1)))
+    @test renamed(method_text(free)) == numbered(method_text(free_twin))
+
+    # A kernel of the module named `next` is called, whether it stands above the state or below it.
+    for home in (NextAbove, NextBelow)
+        @test result(compile_state_transition(home.calls_next, :go!, start; outputs=(:y,))) ≈ expected
+    end
+
+    # In a layer `next` is the routine it replaces, also where the layer's module has a `next` of its own
+    # and where `bindings` has one: the method is the one of the same layer without either.
+    target = ext_target()
+    layered(layer; more...) = R.kernel_method(R._nuts_source(Float64, :diagonal, false),
+        R._nuts_method_pieces(:dynamichmc, :diagonal; layers=(layer,)), :step!;
+        bindings=(; R._nuts_bindings(Float64, :dynamichmc, :diagonal, target, nuts_randomness())..., more...),
+        constants=standard_constants(:dynamichmc; record=false), phases=(; z=R.euclidean_phasepoint),
+        groups=(; point=R._POINT))
+    alone = layered(zero_is_a_turn)
+    @test method_text(alone) == method_text(reactive_nuts_method(; value_and_gradient=target, layers=(zero_is_a_turn,)))
+    @test numbered(method_text(layered(LayerBesideNext.zero_is_a_turn))) == numbered(method_text(alone))
+    @test method_text(layered(zero_is_a_turn; next=curve)) == method_text(alone)
+    # The layer is in the method: without it the text is another.
+    @test method_text(alone) != method_text(reactive_nuts_method(; value_and_gradient=target))
+
+    # The text of a layer's routine that is built where it replaces nothing says so.
+    refused = try
+        R.kernel_method(R.MethodSource(; inputs=(; u=[1.0, 0.0], v=[0.0, 1.0], rho=[1.0, 1.0])), zero_is_a_turn, :turns)
+        ""
+    catch err
+        sprint(showerror, err)
+    end
+    @test occursin("`next` calls the routine that a layer replaces, and `turns` replaces none here", refused)
+    @test occursin("Where nothing is replaced `next` is a name as any other, and no update of that name is defined here",
+        refused)
 end
 
 # ---- What an extension reads: its arguments, its own fields, its header -----

@@ -37,6 +37,18 @@
 #         nuts.turns(u, v, rho) = next(u, v, rho) | (dot(u, rho) == 0) | (dot(v, rho) == 0)
 #     end
 #
+# `next` is that routine in the text of the routine which replaces it, and
+# there it wins over whatever else has the name, so that a layer means the same
+# in every module and under every builder. It loses nothing by that: a layer
+# reads no function of `bindings` (below), and a function of its own module
+# that is named `next` it calls under another name. In every other text `next`
+# is a name as any other: a method of a state, an observer's routine or a
+# routine that a layer's own text calls finds a function of `bindings`, a
+# kernel of its module or an update under it as it would under any name. The
+# macro knows the one kind of text from the other by its spelling,
+# `state.routine(...) = ...`. A free routine has no such spelling, and its
+# text is read both ways (`_bound_layer`).
+#
 # Layers apply in the order given: the last one is what the method calls, and
 # its `next` is the layer before it. A layer changes what the method computes
 # through the result of the routine it replaces. In that routine it writes its
@@ -570,9 +582,18 @@ function _check_slots(s, name::Symbol, state::_KernelState, record::NamedTuple, 
 end
 
 # A routine that a builder binds in place of the free routine `standard`, which
-# the method's text calls as `name`: a layer without a state.
-_bound_layer(name::Symbol, routine::_KernelRoutine, standard::_KernelRoutine) =
-    _KernelLayer(routine, _KernelReplaced(standard), _KernelReader(routine, Dict{Symbol,Symbol}(), name))
+# the method's text calls as `name`: a layer without a state. A free routine
+# has no spelling that says it is bound so, and where it is not, `next` in its
+# text is a name as any other. The macro therefore reads a text that calls
+# `next` both ways (`_kernel_readings`), and the layer takes the reading in
+# which `next` is the routine it replaces.
+function _bound_layer(name::Symbol, routine::_KernelRoutine, standard::_KernelRoutine)
+    other = routine.layered
+    other isa _NoReading && other.layer && throw(ArgumentError("`$(routine.name)` is bound in place of `$name`, " *
+        "where `next` is the routine it replaces, and its text is refused when it is read so: $(other.message)"))
+    mine = other isa _KernelRoutine ? other : routine
+    _KernelLayer(mine, _KernelReplaced(standard), _KernelReader(mine, Dict{Symbol,Symbol}(), name))
+end
 
 function _held_reads(s, reader::_KernelReader, n::Symbol)
     owner = reader.owner
@@ -967,17 +988,32 @@ Base.@nospecializeinfer _kernel_writes!(writes, s, below::_KernelReplaced, @nosp
     _kernel_writes!(writes, _kernel_reading(s, nothing), below.routine, args, kws)
 _kernel_routine(below::_KernelReplaced) = below.routine
 
-# What `next` calls: the entry that the layer replaces whose routine is the one
-# being inlined.
+# What `next` calls where a layer is being built: the entry that the layer
+# replaces whose routine is the one being inlined. The routine that is being
+# inlined is the innermost one, so a routine that the layer's text calls is no
+# such place, and neither is the routine under the layers. Anywhere else there
+# is none, and `next` is looked up as any other name (`_kernel_callee`).
 function _kernel_next(s)
     at = findlast(f -> f isa _KernelRoutine, s.active)
-    routine = isnothing(at) ? nothing : s.active[at]
+    isnothing(at) && return nothing
+    routine = s.active[at]
     for f in Iterators.reverse(s.active)
         f isa _KernelLayer && f.routine === routine && return f.next
     end
-    throw(ArgumentError("`next` calls the routine that a layer replaces, and " *
-        (isnothing(routine) ? "no routine is being built here" : "`$(routine.name)` replaces none here") *
-        "; define the routine as `state.routine(...) = ...` and give its state as a layer"))
+    nothing
+end
+# A text that is written as a layer's routine and built where it replaces
+# nothing, with no update named `next` in reach. A free routine comes here
+# when the macro refused its text with `next` read as any other name.
+function _no_next(s)
+    at = findlast(f -> f isa _KernelRoutine, s.active)
+    other = isnothing(at) ? nothing : s.active[at].layered
+    "`next` calls the routine that a layer replaces, and " *
+        (isnothing(at) ? "no routine is being built here" : "`$(s.active[at].name)` replaces none here") *
+        "; define the routine as `state.routine(...) = ...` and give its state as a layer, or bind it in place of " *
+        "a routine that a builder opens. Where nothing is replaced `next` is a name as any other" *
+        (other isa _NoReading && !other.layer ? ", and the text is refused when it is read so: $(other.message)" :
+            ", and no update of that name is defined here")
 end
 
 """Build a method from pieces: as from the states alone, with every layer in

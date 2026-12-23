@@ -955,18 +955,22 @@ function _drop_unread(x, flags)
     _block(kept)
 end
 
-function _pure_methods(caller, defs)
+# `layered` names the methods that a layer puts in place of a routine, each
+# written `state.routine(...) = ...`. In the text of such a method `next(...)`
+# calls the routine it replaces, which may write (kernel_extensions.jl). In
+# every other method `next` is a name as any other.
+function _pure_methods(defs, layered=())
     names = Set{Symbol}(first(first(d.args).args) for d in defs)
     pure = copy(names)
-    # In a layer, `next(...)` calls the routine it replaces, which may write (kernel_extensions.jl).
-    isdefined(caller, :next) || push!(names, :next)
     # A draw advances its generator.
     writes(x) = x isa Expr && x.head ∉ (:->, :generator) && (x.head in (:(=), :.=) || haskey(_kr_updates, x.head) ||
         (x.head === :call && first(x.args) isa Symbol && first(x.args) ∉ pure &&
             (first(x.args) in names || endswith(String(first(x.args)), "!") ||
                 (first(x.args) in _DRAW_FUNCTIONS && length(x.args) >= 2))) || any(writes, x.args))
+    passes_on(d) = first(first(d.args).args) in layered && _kr_calls_next(last(d.args))
     while true
-        impure = [first(first(d.args).args) for d in defs if first(first(d.args).args) in pure && writes(last(d.args))]
+        impure = [first(first(d.args).args) for d in defs
+            if first(first(d.args).args) in pure && (writes(last(d.args)) || passes_on(d))]
         isempty(impure) && return names, pure
         setdiff!(pure, impure)
     end
