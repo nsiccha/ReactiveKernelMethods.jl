@@ -44,5 +44,17 @@ for name, inputs, text in getattr(importlib.import_module("cases"), "REFUSED", (
         failures.append(f"{name}: {type(error).__name__}: {error}")
     else:
         failures.append(f"{name}: ran with sizes that it is to refuse ({text})")
+# The module of a method's state (`jax_source` of the method) refuses them too.
+for name, values, text in getattr(importlib.import_module("cases"), "STATE_REFUSED", ()):
+    try:
+        module = importlib.import_module(f"state_{name}")
+        jax.jit(module.run)(module.initialize(**values))
+    except ValueError as error:
+        if text not in str(error):
+            failures.append(f"state {name}: refused with {error!r}, expected {text!r}")
+    except Exception as error:
+        failures.append(f"state {name}: {type(error).__name__}: {error}")
+    else:
+        failures.append(f"state {name}: ran with entries that it is to refuse ({text})")
 print("\n".join(failures))
 sys.exit(bool(failures))
