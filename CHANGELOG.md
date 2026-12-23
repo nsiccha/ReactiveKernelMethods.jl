@@ -22,6 +22,14 @@ this file. An entry that breaks something a dependant relies on says
     coordinate got `sqrt(sd(q) / sd(g))` from a spread of gradients that came
     from roundoff or slight curvature. The halo keeps two counts per coordinate
     for it, `halo_above_g` and `halo_below_g`.
+  - **Rising log-density gate** (0.3.31). `warmuphmc_prototype` takes
+    `max_log_density_rise`, 50 by default and `Inf` for off. A chain that has
+    its `n_draws` draws restarts its warm-up where it is when their log density
+    rises by more than this from the mean of their first half to the mean of
+    their second, in units of `sqrt(dimension / 2)`. It does so at most twice.
+    After that it returns its draws and its state says `still_rising`, where
+    WarmupHMC warns. `rising_restarts` counts the restarts, and `run_fits`
+    reports both for every chain.
 
 ## 0.1.91
 

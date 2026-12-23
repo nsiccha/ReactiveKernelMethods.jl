@@ -118,4 +118,58 @@ end
     @test wrong == 0
 end
 
+# `_log_density_rise`, `src/adaptive_warmup_mcmc.jl` line 1528.
+@testset "the rise of the log density is WarmupHMC's" begin
+    mean(x) = sum(x) / length(x)
+    # By hand: the halves' means are 0 and 4, and sqrt(8 / 2) is 2.
+    @test RKM._log_density_rise(0.0, 4.0, 8) == 2.0 == WH._log_density_rise([0.0, 0.0, 3.0, 5.0], 8)
+    # An odd number of draws: the second half holds one more.
+    @test RKM._log_density_rise(2.0, 4.0, 2) == 2.0 == WH._log_density_rise([1.0, 3.0, 2.0, 4.0, 6.0], 2)
+    for (n, d) in ((4, 1), (5, 3), (300, 17), (301, 1205))
+        l = randn(Xoshiro(n), n) .- (1:n) ./ 7
+        h = n ÷ 2
+        @test RKM._log_density_rise(mean(l[1:h]), mean(l[h+1:n]), d) ≈ WH._log_density_rise(l, d) rtol=1e-12
+    end
+    @test warmuphmc_prototype(Float64, 2).max_log_density_rise == 50.0
+    @test warmuphmc_prototype(Float32, 2; max_log_density_rise=Inf).max_log_density_rise === Inf32
+    @test_throws ArgumentError warmuphmc_prototype(Float64, 2; max_log_density_rise=0)
+    @test_throws ArgumentError warmuphmc_prototype(Float64, 2; max_log_density_rise=-1.0)
+end
+
+# `_rising_gate!`, line 1550, in WarmupHMC's window code. The threshold is so
+# low that about every second run of draws counts as rising: over the seeds
+# the gate restarts, runs out of restarts and stays quiet.
+@testset "the rising log-density gate restarts where WarmupHMC's does" begin
+    g = ScaledGaussian(exp.(range(-2, 2; length=5)))
+    threshold = 1e-6
+    restarts, exhausted = 0, 0
+    for seed in 21:25
+        proto = warmuphmc_prototype(Float64, 5; n_draws=100, segment_evaluations=1, record_leaves=true,
+            halo=:ring, max_log_density_rise=threshold)
+        method = warmuphmc_method(; value_and_gradient=gaussian_target(g), prototype=proto)
+        q0 = randn(Xoshiro(seed), 5)
+        state = warmuphmc_state(method, proto; key=UInt64(seed), position=q0, inverse_mass=ones(5))
+        run = recorded_run(method, state; max_rounds=200_000)
+        @test read!(state, :phase) == 4
+        replay = ReplayNUTS(run.rounds, 1, Float64[], Vector{Float64}[])
+        oracle = oracle_state(g, q0, ones(5), run.initial, replay; n_draws=100, max_log_density_rise=threshold)
+        windows = oracle_windows!(oracle, 100)
+        @test replay.next - 1 == length(run.rounds)
+        @test windows == read!(state, :window_index) + 1
+        @test oracle.total_evaluation_counter == read!(state, :evaluations)
+        @test oracle.rising_gate_restarts == read!(state, :rising_restarts)
+        @test size(oracle.recording_lpdf.posterior_position, 2) == read!(state, :draw_index) == 100
+        # The rise of the draws the chain returned, from the chain's two sums.
+        rise = WH._log_density_rise(oracle.posterior_log_density, 5)
+        @test read!(state, :log_density_rise) ≈ rise atol=1e-11
+        @test read!(state, :still_rising) == (rise > threshold)
+        @test oracle.stepsize ≈ read!(state, :step_size) rtol=1e-12
+        @test diag(oracle.scale_options.diagonal) .^ 2 ≈ read!(state, :inverse_mass) rtol=1e-10
+        restarts += read!(state, :rising_restarts)
+        exhausted += read!(state, :still_rising)
+    end
+    @test restarts > 0
+    @info "rising gate over five seeds" restarts exhausted
+end
+
 end

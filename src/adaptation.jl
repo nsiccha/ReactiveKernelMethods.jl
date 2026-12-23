@@ -154,3 +154,12 @@ end
        loss=ifelse.(determined, s1 .* s2, convert(T, Inf)),
        limited=ifelse.(constant, usable, usable .& (s1 .!= 0) .& use_slope))
 end
+
+# How far the log density of a run of retained draws is still rising: the mean
+# over its second half less the mean over its first half, in units of
+# `sqrt(dimension / 2)`, the standard deviation of the log density of a Gaussian
+# of that dimension (WarmupHMC's `_log_density_rise`,
+# `src/adaptive_warmup_mcmc.jl`, line 1528 at WarmupHMC 0.3.54). Positive when
+# rising. How often a warm-up restarts on it belongs to the warm-up.
+@traceable _log_density_rise(first_mean, second_mean, dimension) =
+    (second_mean - first_mean) / sqrt(oftype(first_mean, dimension) / 2)
