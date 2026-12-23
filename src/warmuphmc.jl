@@ -883,11 +883,17 @@ or adapts them from WarmupHMC's online leaf evidence (`:adapt`).
 warmuphmc_centering(prototype::NamedTuple) = haskey(prototype, :centering_acc) ? :adapt : :fixed
 
 # A prototype's settings as an exported bundle records them in `export.json`,
-# where `WarmupHMCBundle` reads them (`python/rkm_bundle.py`).
+# where `WarmupHMCBundle` reads them (`python/rkm_bundle.py`). The two
+# thresholds of the later rules can be `Inf`, which JSON has no number for:
+# they are written as the state's floats are (`_whmc_json_float`).
+# `centering_restart_gap` belongs to a prototype that adapts its centring.
 _warmuphmc_settings(prototype::NamedTuple) = (; (n => getproperty(prototype, n) for n in (:n_draws,
         :segment_evaluations, :segment_length, :recording_target, :stepsize_adaptation_limit, :target_acceptance,
         :max_depth, :variance_cond_target, :max_divergent_fraction, :max_windows, :window_budget))...,
-    halo=String(warmuphmc_halo(prototype)), centering=String(warmuphmc_centering(prototype)))
+    halo=String(warmuphmc_halo(prototype)), centering=String(warmuphmc_centering(prototype)),
+    max_log_density_rise=_whmc_json_float(prototype.max_log_density_rise),
+    (haskey(prototype, :centering_restart_gap) ?
+        (; centering_restart_gap=_whmc_json_float(prototype.centering_restart_gap)) : (;))...)
 
 # Layouts of the keys NUTS derives from a transition key.
 _whmc_key_hints(key::UInt64) = (; tree_key=key, subtree_key=key, choice_key=key)

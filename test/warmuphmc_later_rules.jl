@@ -134,6 +134,10 @@ end
     @test warmuphmc_prototype(Float32, 2; max_log_density_rise=Inf).max_log_density_rise === Inf32
     @test_throws ArgumentError warmuphmc_prototype(Float64, 2; max_log_density_rise=0)
     @test_throws ArgumentError warmuphmc_prototype(Float64, 2; max_log_density_rise=-1.0)
+    # An export records the setting; `Inf` is written as the state's floats are.
+    @test RKM._warmuphmc_settings(warmuphmc_prototype(Float64, 2)).max_log_density_rise == 50.0
+    @test RKM._warmuphmc_settings(warmuphmc_prototype(Float64, 2;
+        max_log_density_rise=Inf)).max_log_density_rise == "inf"
 end
 
 # `_rising_gate!`, line 1550, in WarmupHMC's window code. The threshold is so
@@ -266,6 +270,11 @@ end
     @test warmuphmc_prototype(Float64, 3; adapt...).centering_restart_gap == 0.1
     @test warmuphmc_prototype(Float64, 3; adapt..., centering_restart_gap=Inf).centering_restart_gap == Inf
     @test_throws ArgumentError warmuphmc_prototype(Float64, 3; adapt..., centering_restart_gap=0)
+    # An export records the setting where the prototype adapts its centring.
+    @test RKM._warmuphmc_settings(warmuphmc_prototype(Float64, 3; adapt...)).centering_restart_gap == 0.1
+    @test RKM._warmuphmc_settings(warmuphmc_prototype(Float64, 3; adapt...,
+        centering_restart_gap=Inf)).centering_restart_gap == "inf"
+    @test !haskey(RKM._warmuphmc_settings(warmuphmc_prototype(Float64, 3)), :centering_restart_gap)
 end
 
 # The gap a window computes against WarmupHMC's own, from WarmupHMC's online
