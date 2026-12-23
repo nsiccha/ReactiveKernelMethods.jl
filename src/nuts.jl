@@ -295,11 +295,15 @@ end
 # against the velocity at an end or across it (`<=`), tested on the sum without
 # half of each end momentum, and only for the run as a whole. A state that
 # diverged still joins, and a half that stopped early still extends the
-# trajectory. The position moves along the gradient of the kinetic energy as
-# BlackJAX sums it (`drift`).
+# trajectory. The position moves along the gradient of the kinetic energy
+# (`drift`), which is the velocity.
 #
 # This text keeps BlackJAX's arithmetic for the same-key comparison, so it is
 # written for a Euclidean phase point: it reads the metric `z.inverse_mass`.
+# With a diagonal metric the values are BlackJAX's bit for bit. With a dense
+# metric they agree to rounding, and bit for bit where the products are summed
+# in the same order: BlackJAX sums two halved products for the drift where
+# this text has one.
 @kernel blackjax_nuts(z, step_size, max_depth, divergence_threshold) = begin
     # Does the run from the state with momentum p to z, whose momenta sum to rho, turn?
     turns(p, rho) = begin

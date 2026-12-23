@@ -44,6 +44,24 @@ this file. An entry that breaks something a dependant relies on says
   method of `reactive_nuts_method` by these two rules has the same four
   quantities more among its inputs and outputs, and so has its JAX module.
   State made with the package's builders, and `bind_nuts`, need no change.
+- NUTS by BlackJAX's rule with a dense metric makes one product with the
+  metric for the drift of a leapfrog step, where it made two: BlackJAX
+  differentiates `dot(M⁻¹ p, p) / 2` in both occurrences of `p` and sums two
+  halved products, which for a symmetric `M⁻¹` is the velocity `M⁻¹ p`. This
+  affects `reactive_nuts_method(; rule=:blackjax, metric=:dense)` and the
+  dense warm-up of `fixed_dense_method`. The counts and flags are unchanged.
+  The floats agree with BlackJAX's to rounding, no longer by construction in
+  every bit: in compiled Julia they moved by at most 1.2e-15 of the larger of
+  1 and their size in one transition at 20 and at 100 dimensions, and in JAX
+  on the CPU the oracle's 72 dense transitions (36 in each precision) still
+  equal BlackJAX's in every bit. `test/blackjax_oracle.py` compares a dense metric
+  with exact counts and flags and floats within 1e-3 (single precision) and
+  1e-9 (double precision) of the larger of 1 and the value; a diagonal metric
+  stays bit for bit. In compiled Julia on a target that costs almost nothing
+  a transition takes 0.83 times as long at 20 dimensions and 0.87 times at
+  100 (one process, the two forms timed in turn). Lines of
+  `benchmark/nuts/bits.jl` for BlackJAX's rule with a dense metric differ
+  from earlier versions' in their last digits.
 
 ## 0.1.91
 

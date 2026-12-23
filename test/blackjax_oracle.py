@@ -8,9 +8,15 @@ step(key, state, step_size, inverse_mass) -> (state, info). Bind any fixed
 controls in the adapter. State and info must expose the BlackJAX named fields,
 including the endpoints. By default its public algorithm is the self-test.
 
-The comparison is exact. On an x86 CPU it runs without fused multiply-add: XLA
-decides per program where to fuse a product into a sum, so two programs with
-the same arithmetic can differ in the last bit of an energy.
+With a diagonal metric the comparison is exact. On an x86 CPU it runs without
+fused multiply-add: XLA decides per program where to fuse a product into a sum,
+so two programs with the same arithmetic can differ in the last bit of an
+energy.
+
+With a dense metric the counts and flags are compared exactly and the floats
+to rounding (ROUNDING). BlackJAX moves the position along the gradient of
+dot(M p, p) / 2, which it differentiates in both occurrences of p: the sum of
+two halved products. A candidate may make the one product M p.
 """
 import sys
 
@@ -40,6 +46,11 @@ from blackjax_gradient_work import check_gradient_work, check_unequal_trajectori
 SEEDS = (17, 93, 216)
 STEP_SIZES = (0.03125, 0.65, 8.0)
 DEPTH = 4
+# Largest difference of a float under a dense metric, as a fraction of the
+# larger of 1 and the expected value. On the CPU the emitted sampler's one
+# product gave no difference at all (23 December 2026): halving is exact, and
+# XLA summed the two halved products in the order of the one.
+ROUNDING = {'float32': 1e-3, 'float64': 1e-9}
 
 
 def transition_keys(key):
@@ -83,17 +94,32 @@ def banana(q):
     return -0.5 * (q[0] ** 2 + 2 * residual ** 2 + 0.5 * q[2] ** 2)
 
 
-def compare(expected, actual, path):
-    """Compare names, structure, shapes, dtypes and raw values, including ±0."""
+def compare(expected, actual, path, rounding=0):
+    """Compare names, structure, shapes, dtypes and raw values, including ±0.
+
+    With `rounding`, floats may differ by that fraction of the larger of 1 and
+    the expected value; a value that is not finite must be the same one.
+    Returns the largest such fraction found.
+    """
     if hasattr(expected, '_fields'):
         if expected._fields != getattr(actual, '_fields', None):
             raise AssertionError(f"{path}: expected fields {expected._fields}, got {type(actual)}")
-        for name in expected._fields:
-            compare(getattr(expected, name), getattr(actual, name), f"{path}.{name}")
-        return
+        return max((compare(getattr(expected, name), getattr(actual, name), f"{path}.{name}", rounding)
+                    for name in expected._fields), default=0.0)
     a, b = np.asarray(expected), np.asarray(actual)
     if a.shape != b.shape or a.dtype != b.dtype:
         raise AssertionError(f"{path}: expected {a.shape} {a.dtype}, got {b.shape} {b.dtype}")
+    if rounding and a.dtype.kind == 'f':
+        finite = np.isfinite(a)
+        same = np.where(finite, np.isfinite(b), (a == b) | (np.isnan(a) & np.isnan(b)))
+        with np.errstate(invalid='ignore', over='ignore'):
+            fraction = np.where(finite & same, np.abs(b - a) / np.maximum(1, np.abs(a)), 0)
+        different = ~same | (fraction > rounding)
+        if np.any(different):
+            index = tuple(int(dim) for dim in np.argwhere(different)[0])
+            raise AssertionError(f"{path}{index}: expected {a[index]!r}, got {b[index]!r}, "
+                                 f"apart by more than {rounding:g}")
+        return float(np.max(fraction, initial=0.0))
     # Unsigned view also distinguishes NaN payloads and the sign of a zero.
     word = np.dtype(f'u{a.dtype.itemsize}')
     different = a.view(word) != b.view(word)
@@ -101,13 +127,14 @@ def compare(expected, actual, path):
         index = tuple(int(dim) for dim in np.argwhere(different)[0])
         raise AssertionError(f"{path}{index}: expected {a[index]!r} ({a.view(word)[index]:#x}), "
                              f"got {b[index]!r} ({b.view(word)[index]:#x})")
+    return 0.0
 
 
-def compare_transition(expected, actual, case):
+def compare_transition(expected, actual, case, rounding=0):
     if not isinstance(actual, tuple) or len(actual) != 2:
         raise AssertionError(f"{case}: expected (state, info)")
-    compare(expected[0], actual[0], f"{case} state")
-    compare(expected[1], actual[1], f"{case} info")
+    return max(compare(expected[0], actual[0], f"{case} state", rounding),
+               compare(expected[1], actual[1], f"{case} info", rounding))
 
 
 def check_keys():
@@ -185,6 +212,7 @@ def check_parity(candidate, dtype):
               'dense': [[1.3, 0.25, -0.1], [0.25, 0.85, 0.2], [-0.1, 0.2, 0.7]]}
     seen = set()
     count = 0
+    apart = 0.0
     for target in (gaussian, banana):
         states = jax.vmap(lambda q: blackjax.nuts.init(q, target))(positions)
         steps = [factory(target, max_num_doublings=DEPTH) for factory in (reference, candidate)]
@@ -192,6 +220,7 @@ def check_parity(candidate, dtype):
         batched = [jax.jit(jax.vmap(step, in_axes=(0, 0, 0, None))) for step in steps]
         for label, values in masses.items():
             mass = jnp.array(values, dtype)
+            rounding = ROUNDING[dtype.__name__] if label == 'dense' else 0
             batch_results = [jax.device_get(step(keys, states, sizes, mass)) for step in batched]
             for i, (seed, eps) in enumerate(grid):
                 state = jax.tree.map(lambda x: x[i], states)
@@ -199,7 +228,7 @@ def check_parity(candidate, dtype):
                 batch = [jax.tree.map(lambda x: x[i], result) for result in batch_results]
                 case = f"{dtype.__name__} {target.__name__} {label} seed={seed} step_size={eps}"
                 for layout, (ref, result) in (('scalar', one), ('vmap', batch)):
-                    compare_transition(ref, result, f"{case} {layout}")
+                    apart = max(apart, compare_transition(ref, result, f"{case} {layout}", rounding))
                     info = ref[1]
                     if info.is_divergent:
                         seen.add('divergent')
@@ -211,8 +240,9 @@ def check_parity(candidate, dtype):
                 if count == 2:
                     check_comparator(*one[0])
     assert seen == {'divergent', 'turning', 'full tree'}, seen
-    print(f"{dtype.__name__}: {count} bitwise keyed transitions; turning, divergence "
-          "and full trees exercised", flush=True)
+    print(f"{dtype.__name__}: {count} keyed transitions, bitwise with a diagonal metric and "
+          f"within {ROUNDING[dtype.__name__]:g} with a dense one (largest difference {apart:.1e}); "
+          "turning, divergence and full trees exercised", flush=True)
 
 
 def main():
