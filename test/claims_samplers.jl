@@ -96,8 +96,13 @@ const EMITTER_FALLBACKS = Dict{String,Any}(
         julia = [:choice_key, :forward, :key, :momentum0, :step_size, :subtree_key, :take],
         jax = "refused: ArgumentError"),
     "nuts segment of 4, dynamichmc, lowrank" => (;
-        julia = [:choice_key, :forward, :key, :lowrank_metric, :momentum0, :step_size, :subtree_key, :take, :velocity],
+        julia = [Symbol("#velocity_of_134_result"), Symbol("#velocity_of_136_result"),
+            Symbol("#velocity_of_148_result"), Symbol("#velocity_of_150_result"), Symbol("#velocity_of_179_result"),
+            Symbol("#velocity_of_181_result"), Symbol("#velocity_of_193_result"), Symbol("#velocity_of_195_result"),
+            Symbol("#velocity_of_93_result"), Symbol("#velocity_of_95_result"), :choice_key, :forward, :key,
+            :lowrank_metric, :momentum0, :step_size, :subtree_key, :take, :velocity],
         jax = "refused: ArgumentError"),
+    # No join computes a velocity, so none of the kernel calls above is among these.
     "nuts segment of 4, dynamichmc, lowrank, kept velocities" => (;
         julia = [:choice_key, :forward, :key, :lowrank_metric, :momentum0, :step_size, :subtree_key, :take, :velocity],
         jax = "refused: ArgumentError"),

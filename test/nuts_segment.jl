@@ -1016,13 +1016,14 @@ rounding_equal(got, want) = isequal(got, want)
     # `keep_velocities`: the waiting runs keep the velocities at their ends.
     # A caller sees the same segment: the same entry, outputs and state to
     # continue from, and the same results to rounding. Only the workspace
-    # that `nuts_segment_prototypes` makes has the four kept arrays more.
+    # that `nuts_segment_prototypes` makes differs: it has the velocities at
+    # the two ends of the four runs of the text.
     keeping(metric) = nuts_segment_method(; value_and_gradient=TARGET, rule, metric, keep_velocities=true)
     if rule === :blackjax
         @test_throws ArgumentError keeping(:lowrank)
     else
         kept = keeping(:lowrank)
-        velocities = (:path_v_first, :path_v_last, :pending_v_first, :pending_v_last)
+        velocities = Tuple(Symbol(run, :_v_, at) for run in (:path, :pending, :half, :waiting), at in (:first, :last))
         @test nuts_segment_outputs(kept) == nuts_segment_outputs(m)
         @test nuts_segment_kernel(kept; lowrank_cases(3)[end]...).have == LOWRANK_ENTRY
         @test isdisjoint(velocities, nuts_segment_inputs(m))

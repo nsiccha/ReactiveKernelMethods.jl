@@ -81,8 +81,9 @@ this file. An entry that breaks something a dependant relies on says
     only, as in 0.1.91. A velocity of a diagonal metric is one multiplication
     per coordinate, and keeping it made a call on a GPU slower.
   - A low-rank metric was measured both ways. With kept velocities a
-    transition in compiled Julia took 0.70 times as long at 20 dimensions and
-    0.65 times at 100. A call for 512 chains took 1.00 and 1.12 times as long
+    transition in compiled Julia took 0.65 to 0.68 times as long at 20
+    dimensions and 0.63 to 0.64 times at 100 (rank 2 and 8, 300 windows, both
+    forms in turn). A call for 512 chains took 1.00 and 1.12 times as long
     in JAX on a CPU, and on a GPU 1.5 to 1.7 times as long in the segment and
     1.4 to 1.6 times in the one-step form at 100 dimensions (rank 2 and 8).
     The tree of the one-step form is a state that its callers keep and save,
@@ -93,14 +94,16 @@ this file. An entry that breaks something a dependant relies on says
     it as compiled Julia. The tree of a segment lives inside one call, so
     nothing a caller keeps differs: the entry, the outputs and the state to
     continue from are the same in both forms, and the results agree to
-    rounding. The method's workspace has four arrays more, which
-    `nuts_segment_prototypes` makes. The default is the program as it was.
+    rounding. The method's workspace has eight arrays more (the velocities
+    at the two ends of the runs `path`, `pending`, `half` and `waiting`),
+    which `nuts_segment_prototypes` makes. The default is the program as it was.
     The keyword is refused with a diagonal metric and under BlackJAX's rule,
     each with the reason.
   **Breaking:** under `rule=:dynamichmc` and `rule=:stan` a dense method of
-  `reactive_nuts_method` has four quantities more among its inputs and
-  outputs (`path_v_first`, `path_v_last`, `pending_v_first` and
-  `pending_v_last`), and so has its JAX module. State made with the package's
+  `reactive_nuts_method` has eight quantities more among its inputs: the
+  velocities at the two ends of the runs `path`, `pending`, `half` and
+  `waiting` (`path_v_first`, `path_v_last` and so on). So has `INPUTS` of its
+  JAX module. The outputs are unchanged. State made with the package's
   builders, and `bind_nuts`, need no change. The tree of the one-step form
   has the fields of 0.1.91 under both of its metrics.
 - `nuts_advance_state(method, position, max_depth)` is new: the first tree of
