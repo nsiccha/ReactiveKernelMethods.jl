@@ -1459,6 +1459,11 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     # The resolved program, run by its interpreter with the entries in the order of its inputs.
     resolved(s; given...) = run_resolved(s.program, (merge(s.inputs, (; given...))[n] for n in s.program.inputs)...)
     @test only(resolved(sized; x=[1.0, 2.0, 3.0])) == 12.0
+    # An entry that a condition names stays an input of the program though no step reads
+    # it. The one step of `absent` is `a = a + 2`, and `part` only decided its branch. Each
+    # way of running the method finds `part` among the inputs and tests it there.
+    @test :part in absent.program.inputs
+    @test !occursin("part", last(split(program_text(absent), "\nprogram\n")))
     for run in ((s; given...) -> run!(s; given...), (s; given...) -> transition!(prepare_julia(s); given...), resolved)
         @test_throws DimensionMismatch run(sized; x=Float64[])
         @test_throws DimensionMismatch run(longer; mean=[4.0, 5.0])
