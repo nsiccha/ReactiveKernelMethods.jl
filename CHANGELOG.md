@@ -9,6 +9,28 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.93
+
+- **Breaking:** `warmuphmc_method` takes `ad_backend` when the prototype
+  adapts its centring, and does not build such a warm-up without it. It is the
+  DifferentiationInterface backend that differentiates the centring frame's two
+  maps, as in `ad_backend=AutoEnzyme()` after `using Enzyme`. To change: add
+  the keyword where `centering=k` is passed. The backend's package must be
+  loaded when the method is built, also where only JAX is emitted. A prototype
+  with fixed controls does not read the keyword.
+- When a chain changes its centring controls, each retained halo row's
+  gradient is taken into the new frame through the derivative of the frame's
+  two maps, as WarmupHMC does, and the target is evaluated once, for the
+  chain's current point. Before, the target was evaluated at every moved row
+  as well: up to 1,000 times per change with the default `recording_target`,
+  and up to 2,000 times per group of walks in the whole-chain comparisons of
+  level walks. Those evaluations were not counted in `evaluations`. The moved
+  gradients agree with the re-evaluated ones within rounding, so a warm-up
+  that changes its centring has the same distribution of outcomes and not the
+  same draws as in 0.1.92. Emitted JAX differentiates the maps with
+  `jax.value_and_grad`; an exported module has the new transport after a new
+  export.
+
 ## 0.1.92
 
 - `warmuphmc_method` has more of the rules that WarmupHMC added after

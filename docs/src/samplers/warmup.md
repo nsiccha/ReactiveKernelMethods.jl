@@ -52,6 +52,16 @@ code("src/warmuphmc.jl"; from=r"^\s*da = dual_averaging\(; target=target_accepta
 files("Complete adaptation rules" => "src/adaptation.jl", "Complete halo recorder and WarmupHMC chain" => "src/warmuphmc.jl")
 ```
 
+## Moving the halo to a new centring
+
+When a chain of `warmuphmc_method` changes its centring controls, the halo rows it has kept go into the new frame. A row's position goes through the frame's two maps. Its gradient is the gradient of one number, formed from the stored gradient and the same two maps:
+
+```@eval kernels
+code("src/centering.jl"; from=r"^function _centering_transport", to=r"^end$", limit=20)
+```
+
+ReactiveKernels differentiates that number: natively with the backend named as `ad_backend`, such as `AutoEnzyme()` after `using Enzyme`, and with `jax.value_and_grad` in the emitted JAX. The target is evaluated once for a change, at the chain's current point.
+
 ## Running a round
 
 Julia runs a complete warm-up with `run!(states, method)`: rounds of every chain until the quorum is met. The emitted JAX modules expose `run` for a single chain's round and `run_quorum` for a batch.

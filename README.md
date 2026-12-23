@@ -622,11 +622,24 @@ grouped HSGP levels) it also carries the later cells centred on the cell,
 block's factor, so no other cell's control enters a cell's score. This is
 BRM's rule for a block. A frame with such a block brings this score as
 `score`, and a warm-up that adapts its centring takes the whole frame:
-`warmuphmc_method(; value_and_gradient, prototype, centering=k)`, with `k`
-what `centering_kernels` or `brm_centering_kernels` returns. A frame written
-by hand is a named tuple with `map`, `from_model`, `geometry` and `score`;
-one without `score` is refused. A prototype with fixed centring takes the
-frame's map only, `to_model=k.map`.
+`warmuphmc_method(; value_and_gradient, prototype, centering=k, ad_backend)`,
+with `k` what `centering_kernels` or `brm_centering_kernels` returns. A frame
+written by hand is a named tuple with `map`, `from_model`, `geometry` and
+`score`; one without `score` is refused. A prototype with fixed centring takes
+the frame's map only, `to_model=k.map`.
+
+When a chain changes its controls, its retained halo rows go into the new
+frame. A row's position goes through the frame's two maps, and its gradient
+through their derivative: with `S` the map from the new frame back to the old
+one, the moved gradient is the gradient of `lj_new(x) - lj_old(S(x)) +
+dot(g_old, S(x))`. ReactiveKernels differentiates this number. `ad_backend`
+names the DifferentiationInterface backend for the native path, as in
+`ad_backend=AutoEnzyme()` after `using Enzyme`; emitted JAX uses
+`jax.value_and_grad`. The backend's package must be loaded when the method is
+built, also where only JAX is emitted. The target is evaluated once per
+change, for the chain's current point. Through 0.1.92 it was evaluated at
+every retained row as well, up to 1,000 times per change with the default
+`recording_target`.
 
 On the native path a block's score copies the gradient once per scored leaf:
 80 bytes at two coordinates in Float64. A warm native round with a centring
@@ -710,8 +723,9 @@ retained halo to regress each state on its conditional mean, then scores
 the scale grid using gradients in the new frame. Unlike a streaming
 WarmupHMC leaf sample, this uses the same rows as the metric refit.
 Whole-chain comparisons use up to 32 groups of walks and 500 rows per
-group. They evaluate the target in each trial frame, including the effects
-on parent coordinates. Dense exports still sample in model coordinates.
+group. A row's gradient in a trial frame is its stored gradient taken through
+the frame's maps, including the effects on parent coordinates; the target is
+not evaluated there. Dense exports still sample in model coordinates.
 
 To select the older per-innovation map, pass
 `cdar_coordinates=:innovations`.
@@ -1169,6 +1183,12 @@ window code in runs where the rule acts. The round-trip check has no such
 run: its test shows an update refused with an inverse that is made wrong for
 the test. The whole-chain check of level walks is tested with the level
 frames, not in this file. The tests need WarmupHMC 0.3.53 or later.
+`test/warmuphmc_transport.jl` checks the centring transport by itself: the
+moved gradients against WarmupHMC's `_jointly_transport_halo!` and against the
+target evaluated again in the new frame, in a frame of two coupled cells
+against central differences, and that a change of centring evaluates the
+target once. The whole warm-up with that transport is compared with
+WarmupHMC's window code in `test/warmuphmc_rules.jl`.
 `test/warmuphmc_jax.py` replays the same variates in the emitted module and
 compares every carried value of every chain with the native run; set
 `XLA_FLAGS=--xla_gpu_autotune_level=0` for CUDA. The Pathfinder pair compares
