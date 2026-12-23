@@ -401,7 +401,9 @@ end
 #   bias: the 15% below is eight standard errors and more.
 @testset "a correlated Gaussian is recovered, and the bias falls with the energy error target" begin
     tuned = tune(21; energy_error_target=5e-5)
+    started = time()
     fine = chain(tuned, 400_000; seed=6)
+    seconds = time() - started
     @test all(abs.(row_mean(fine.positions)) .< 0.15 .* SCALES)
     @test all(abs.(covariance(fine.positions) .- COVARIANCE) .< 0.15 .* SCALES .* SCALES')
     @test variance_bias(fine.positions) < 0.08
@@ -414,7 +416,7 @@ end
     println("mclmc: at the energy error target 5e-5 the step size is ", tuned.step_size, " and the decoherence length ",
         tuned.decoherence_length, "; ", n, " steps hold ", round(slowest), " effective draws of the slowest coordinate's ",
         "square; the variances are off by ", variance_bias(fine.positions), " on average, and by ",
-        variance_bias(coarse.positions), " at the target 5e-2")
+        variance_bias(coarse.positions), " at the target 5e-2; the ", n, " steps took ", round(seconds; digits=2), " seconds")
 end
 
 # ---- The target's evaluations, and the size of the tuning's program -------
