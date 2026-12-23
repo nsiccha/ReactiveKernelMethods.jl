@@ -322,10 +322,13 @@ end
 
 # --- scheduled programs -------------------------------------------------------------
 
+# The mark of an `only_saves_work` on the line of its branch.
+_guard_note(condition) = condition isa Symbol && _is_guard(condition) ?
+    "  # only_saves_work: a target that does not test it runs `then` always" : ""
 function _control_header(names, @nospecialize(step), kind)
     guard, index = _printed(names, _step_guard(step)), kind in (:repeat, :peel_repeat) ? _step_index(step) : nothing
     counted = isnothing(index) ? "" : string(", ", _printed(names, index), " = 1, 2, ...")
-    kind === :if ? string("if ", guard) :
+    kind === :if ? string("if ", guard, _guard_note(_step_guard(step))) :
     kind === :while ? string("while ", guard) :
     kind === :repeat ? string("repeat ", guard, " times", counted) :
         string("repeat ", guard, " times, the first one apart", counted)
@@ -525,7 +528,7 @@ Base.@nospecializeinfer function _method_lines!(lines, names, @nospecialize(x), 
             _method_region!(lines, names, pad, :while_test, x.test, depth, _region_note(:while_test, shown(x.condition)))
         _method_region!(lines, names, pad, :while_body, x.body, depth)
     elseif x isa Choose
-        push!(lines, string(pad, "if ", shown(x.condition)))
+        push!(lines, string(pad, "if ", shown(x.condition), _guard_note(x.condition)))
         _method_region!(lines, names, pad, :if_true, x.yes, depth)
         _method_region!(lines, names, pad, :if_false, x.no, depth)
     else

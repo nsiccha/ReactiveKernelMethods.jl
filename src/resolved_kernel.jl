@@ -251,6 +251,9 @@ Experimental: see `benchmark/c_emission/README.md` for the validated scope.
 """
 function resolved_kernel(program::ResolvedMethod, prototypes::NamedTuple;
         bindings::NamedTuple=(;), outputs=program.outputs, output_names=outputs)
+    # One text goes to every printer of ReactiveKernels, JAX among them, so
+    # the statements under an `only_saves_work` run always here.
+    program = _run_guarded(program)
     graph = _resolved_storage_graph(program)
     prototypes = merge((; program.graph.implicit...), (; (n => false for n in program.cache_flags)...), prototypes)
     outputs, output_names = _name_tuple(outputs), _name_tuple(output_names)

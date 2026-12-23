@@ -352,8 +352,12 @@ function _source_index(s,n,count)
     _source_slot(s,n)
 end
 
-function _source_predicate(s)
-    n=Symbol("#condition",length(s.predicates)+1)
+# The condition of an `if only_saves_work(c)` is a predicate of its own kind:
+# the name is the mark, so no pass that rebuilds a branch can lose it. The two
+# kinds count apart, so a guard does not change the name of a condition.
+_is_guard(name::Symbol) = startswith(String(name), "#only_saves_work")
+function _source_predicate(s, guard=false)
+    n=Symbol(guard ? "#only_saves_work" : "#condition",count(k -> _is_guard(k) == guard,keys(s.predicates))+1)
     s.predicates[n]=false
     s.types[n]=Bool
     isnothing(s.layouts) || _record_layout!(s,n,false)

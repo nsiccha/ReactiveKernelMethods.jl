@@ -554,8 +554,10 @@ function _kr_condition(x)
     only(parts)
 end
 
+_kr_guarded(x) = Meta.isexpr(x,:call,2) && x.args[1] === :only_saves_work
 function _kr_static(x, env)
     x = _kr_condition(x)
+    _kr_guarded(x) && return _kr_static(x.args[2],env)
     if x isa Symbol
         return _kr_call(:_kernel_constant,env,QuoteNode(x))
     elseif Meta.isexpr(x,:call,2) && x.args[1] === :!
@@ -574,17 +576,19 @@ function _kernel_constant(s, name)
     actual isa Symbol ? _record_get(s.constants,actual,nothing) : nothing
 end
 
-function _kr_test(x, env, line, caller)
+# A guard (`only_saves_work`) always gets a predicate of its own, also where
+# its condition is a field: the predicate's name is what marks the branch.
+function _kr_test(x, env, line, caller, guard=false)
     x = _kr_condition(x)
     ctx = _kr_scope_field(env,:source)
-    _kr_isfield(x) && return _kr_call(:_source_slot,ctx,_kr_member(x,env))
+    !guard && _kr_isfield(x) && return _kr_call(:_source_slot,ctx,_kr_member(x,env))
     name,scope = gensym(:predicate),gensym(:scope)
     equation = _kr_assign(name,x,scope,line,caller,true)
-    _kr_call(:_kernel_predicate,Expr(:->,scope,equation),env,QuoteNode(name))
+    _kr_call(:_kernel_predicate,Expr(:->,scope,equation),env,QuoteNode(name),guard)
 end
 
-Base.@nospecializeinfer function _kernel_predicate(@nospecialize(build),s,tag::Symbol)
-    name = _source_predicate(s.source)
+Base.@nospecializeinfer function _kernel_predicate(@nospecialize(build),s,tag::Symbol,guard::Bool=false)
+    name = _source_predicate(s.source,guard)
     build(_kernel_subscope(s,merge(s.arguments,Dict{Symbol,Any}(tag => name))))
     name
 end
@@ -957,8 +961,12 @@ function _kr_block(x, env, line, caller, derived)
         c, y = x.args[1:2]
         yes = _kr_block(y,env,line,caller,derived)
         no = length(x.args)==3 ? _kr_block(x.args[3],env,line,caller,derived) : _kr_call(:Sequence)
-        inverted = Meta.isexpr(c,:call,2) && c.args[1] === :!
-        predicate = _kr_test(inverted ? c.args[2] : c, env, line, caller)
+        # The statements of a guard are always the first arm, so that a
+        # target which does not test the guard runs that arm.
+        guard = _kr_guarded(_kr_condition(c))
+        guard && (c = _kr_condition(c).args[2])
+        inverted = !guard && Meta.isexpr(c,:call,2) && c.args[1] === :!
+        predicate = _kr_test(inverted ? c.args[2] : c, env, line, caller, guard)
         thunk(body) = Expr(:->,Expr(:tuple),body)
         return _kr_call(:_kernel_branch, _kr_static(c,env), derived, inverted,
             thunk(predicate), thunk(yes), thunk(no))

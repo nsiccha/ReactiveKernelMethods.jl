@@ -1,0 +1,124 @@
+# `if only_saves_work(c) ... end` in a method: the author's word that the
+# statements change no result where `c` is false. What the front end accepts,
+# what the scheduled program holds, and what each target does with it. The
+# claims that the package's own texts make are checked in `claims_samplers.jl`.
+using Test
+using ReactiveKernelMethods
+import ReactiveKernels
+
+module OnlySavesWork
+using ReactiveKernelMethods: @kernel, only_saves_work
+@kernel sums(a, b, n) = begin
+    # `b * n` is zero where `n` is, so the statement only saves work.
+    holds!() = begin
+        if only_saves_work(n > 0)
+            a += b * n
+        end
+    end
+    # A false claim: where `n` is zero the statement adds `b`.
+    fails!() = begin
+        if only_saves_work(n > 0)
+            a += b
+        end
+    end
+    # The statement of `holds!` under an ordinary `if`.
+    plain!() = begin
+        if n > 0
+            a += b * n
+        end
+    end
+    # The condition is a field, and an ordinary `if` tests the same field.
+    field!() = begin
+        positive = n > 0
+        if only_saves_work(positive)
+            a += b * n
+        end
+        if positive
+            a += 1
+        end
+    end
+end
+end
+
+@testset "only_saves_work" begin
+    R, S = ReactiveKernelMethods, OnlySavesWork
+    build(update, n) = compile_state_transition(S.sums, update, (; a=1.0, b=0.5, n); outputs=(:a,))
+    entry(s) = Tuple(s.inputs[k] for k in s.program.inputs)
+    guards(s) = [q.name for q in s.method.graph.quantities if R._is_guard(q.name)]
+    function branches(s)
+        found = 0
+        R._each_instruction(i -> i isa R.ResolvedIf && (found += 1), s.program.body)
+        found
+    end
+
+    @testset "the form" begin
+        @test only_saves_work(true) && !only_saves_work(false)      # in ordinary Julia it is its argument
+        refused(x) = try
+            R._check_guards(x)
+            ""
+        catch e
+            sprint(showerror, e)
+        end
+        @test refused(:(if only_saves_work(h > 0); a = f(a); end)) == ""
+        @test refused(:(while go; if only_saves_work(h > 0); if only_saves_work(k); a = 1; end; end; end)) == ""
+        for (text, what) in (
+                :(if only_saves_work(h > 0); a = 1; else; a = 2; end) => "with an `else`",
+                :(if c; a = 1; elseif only_saves_work(h > 0); a = 2; end) => "outside the condition of an `if`",
+                :(a = only_saves_work(h > 0)) => "outside the condition of an `if`",
+                :(only_saves_work(h > 0) && (a = 1)) => "outside the condition of an `if`",
+                :(while only_saves_work(go); a = 1; end) => "outside the condition of an `if`",
+                :(if only_saves_work(h > 0); return a; end) => "`return`, `break` or `continue` under",
+                :(if only_saves_work(h > 0, c); a = 1; end) => "with other than one condition")
+            message = refused(text)
+            @test occursin(what, message)
+            # Every refusal names the form and the function that tests the claim.
+            @test occursin("if only_saves_work(c) ... end", message) && occursin("check_only_saves_work", message)
+        end
+    end
+
+    @testset "the program shows the guard, and the checker holds its one reader" begin
+        s = build(:holds!, 3)
+        guard = only(guards(s))
+        @test guard === Symbol("#only_saves_work1")
+        @test isempty(guards(build(:plain!, 3)))
+        @test check_program(s.program) === s.program
+        line = only(l for l in split(program_text(s.program), '\n') if occursin("only_saves_work:", l))
+        @test startswith(strip(line), "if ") && occursin("runs `then` always", line)
+        @test occursin("only_saves_work:", method_text(s.method))
+        # A condition that is a field gets a quantity of its own all the same,
+        # and the ordinary `if` on that field stays an ordinary branch.
+        f = build(:field!, 3)
+        @test length(guards(f)) == 1 && R._count_guards(f.program) == 1 && branches(f) == 2
+        @test R._count_guards(R._run_guarded(f.program)) == 0 && check_program(R._run_guarded(f.program)) isa R.ResolvedMethod
+        # Anything else that reads the condition of a guard is a fault: a
+        # target that runs the guarded statements always drops its equation.
+        read_twice = R.ResolvedSequence(R.ResolvedInstruction[s.program.body.instructions;
+            R.ResolvedPublish((:a,), (guard,))])
+        broken = R.ResolvedMethod(s.program.graph, s.program.inputs, s.program.outputs, read_twice)
+        @test :guard_read in [p.rule for p in R._program_problems(broken)]
+        @test_throws ProgramCheckError check_program(broken)
+    end
+
+    @testset "what each target does, and the check of the claim" begin
+        # update, n, the value where the guard is tested, the value where its statements run always
+        for (update, n, tested, always) in ((:holds!, 0, 1.0, 1.0), (:holds!, 3, 2.5, 2.5),
+                (:fails!, 0, 1.0, 1.5), (:fails!, 3, 1.5, 1.5), (:field!, 0, 1.0, 1.0), (:field!, 3, 3.5, 3.5))
+            s = build(update, n)
+            @test run!(s).a == tested                           # the interpreter tests the guard,
+            @test transition!(prepare_julia(s)).a == tested     # and so does compiled Julia
+            @test only(run_resolved(R._run_guarded(s.program), entry(s)...)) == always
+            @test check_only_saves_work(s.program, entry(s)...) ==
+                (; guards=1, skipped=Int(n == 0), differ=tested == always ? Symbol[] : [:a])
+        end
+        # Emitted JAX has no branch for a guard and one for an ordinary `if`.
+        @test count("jax.lax.cond(", jax_source(build(:holds!, 3))) == 0
+        @test count("jax.lax.cond(", jax_source(build(:plain!, 3))) == 1
+        @test !occursin("only_saves_work", jax_source(build(:holds!, 3)))
+        # The kernel that ReactiveKernels prints for C, C++ and WebAssembly runs the statements always.
+        s = build(:fails!, 0)
+        result = ReactiveKernels.prepare(resolved_kernel(s); want=:result)(entry(s)...)
+        @test (result isa NamedTuple ? only(values(result)) : result) == 1.5
+        # A program without a guard is not run.
+        @test check_only_saves_work(build(:plain!, 0).program) == (; guards=0, skipped=0, differ=Symbol[])
+    end
+end

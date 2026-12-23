@@ -171,12 +171,16 @@ end
         end
     end
 
-    # Two neighbouring runs as one, and whether it turns: as a whole, or either
-    # run together with the nearest state of the other.
-    join(a, b) = begin
+    # Two neighbouring runs of 2^height states each as one, and whether it
+    # turns: as a whole, or either run together with the nearest state of the
+    # other. For two single states those three tests are one and the same, on
+    # the same numbers, so the two further ones only repeat the first.
+    join(a, b, height) = begin
         rho = a.rho .+ b.rho
-        uturn = turns(a.v_first, b.v_last, rho) | turns(a.v_first, b.v_first, a.rho .+ b.first) |
-            turns(a.v_last, b.v_last, a.last .+ b.rho)
+        uturn = turns(a.v_first, b.v_last, rho)
+        if only_saves_work(height > 0)
+            uturn = uturn | turns(a.v_first, b.v_first, a.rho .+ b.first) | turns(a.v_last, b.v_last, a.last .+ b.rho)
+        end
         joined = (; a.first, b.last, rho, a.v_first, b.v_last)
         return joined, uturn
     end
@@ -225,7 +229,7 @@ end
         height = 0
         while isodd(leaf >> height) & !turning
             waiting = pending[height + 1]
-            tree, turning = join(moving(waiting), tree)
+            tree, turning = join(moving(waiting), tree, height)
             height += 1
         end
         pending[height + 1] = kept(tree)
@@ -266,12 +270,12 @@ end
             num_joined += 1
             half = pending[num_doublings + 1]
             if forward
-                joined, turning = join(moving(path), moving(half))
+                joined, turning = join(moving(path), moving(half), num_doublings)
                 path = kept(joined)
                 copy!(right, z)
             else
                 # Seen from its left end, the trajectory runs the other way.
-                joined, turning = join(moving(reversed(path)), moving(half))
+                joined, turning = join(moving(reversed(path)), moving(half), num_doublings)
                 path = reversed(joined)
                 copy!(left, z)
             end

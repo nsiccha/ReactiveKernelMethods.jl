@@ -19,6 +19,30 @@ this file. An entry that breaks something a dependant relies on says
   dual averaging refuses a rate above 1. No other value changes. Under
   `rule=:blackjax` the rate stays as BlackJAX returns it, without the limit;
   the docstring of `reactive_nuts_method` says so.
+- `if only_saves_work(condition) ... end` in a method of a state is the
+  author's word that the statements change no result where the condition is
+  false. Compiled Julia tests the condition and skips them. Emitted JAX runs
+  them always and has no branch for the guard; so do the kernels for C, C++
+  and WebAssembly, which ReactiveKernels prints from one text. The scheduled
+  program marks the branch (`program_text`, `method_text`), and
+  `check_program` holds that nothing but that `if` reads its condition
+  (fault `guard_read`). `check_only_saves_work(program, entry values...)`
+  runs a program both ways in the interpreter and returns the outputs that
+  are not the same bits and how often a guard was false. The form is fixed:
+  no `else`, no `return`, `break` or `continue` under it, and no other use of
+  the name in a method; each refusal names the form and the check. Results
+  that agree only to rounding are not this construct.
+- A join of NUTS by DynamicHMC's and by Stan's rule makes its two further
+  turn tests under `only_saves_work(height > 0)`. For two single states they
+  repeat the first test on the same numbers. Every value is unchanged. In
+  compiled Julia a transition takes 0.92 to 0.98 of the time (20 and 100
+  dimensions, diagonal, dense and low-rank metric; both texts in one process
+  on a loaded machine). The JAX module differs from the one before only in
+  the names of temporaries: its lowered program is the same text. The
+  shipped builders that take this text (`reactive_nuts_method`, the segment,
+  the one-step form and the warm-up) have their guards checked in
+  `test/claims_samplers.jl`, and a sampler that gains a guard fails there
+  until it is listed.
 - NUTS by DynamicHMC's and by Stan's rule keeps the velocities at the two ends
   of a run that waits when the metric is dense or low-rank. A join then makes
   no product with the metric, where it made up to four. The draws, the counts

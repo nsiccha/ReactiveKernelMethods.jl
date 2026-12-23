@@ -147,6 +147,36 @@ support field and tuple assignments, named helper calls, `if`, `while`, and
 counted `for` loops. The examples below use this form for their acceptance
 and stopping rules.
 
+An `if` is a branch on every target, and under `jax.vmap` a branch runs both
+arms for every chain. Where statements change no result when a condition is
+false, and are skipped only to save work, say so:
+
+```julia
+if only_saves_work(height > 0)
+    uturn = uturn | turns(a.v_first, b.v_first, a.rho .+ b.first) | turns(a.v_last, b.v_last, a.last .+ b.rho)
+end
+```
+
+| Target | What it does with the guard |
+| :-- | :-- |
+| Compiled Julia (`prepare_julia`) and the interpreters | Tests the condition and skips the statements. |
+| Emitted JAX (`jax_source`, `jax_nuts_source`) | Runs the statements always. The module has no branch for the guard. |
+| C, C++, WebAssembly and the JAX form of `resolved_kernel` | Run the statements always: one kernel text goes to all of ReactiveKernels' printers. |
+
+The claim is the author's, and no emitter can check it. Check it in your own
+tests: `check_only_saves_work(program, entry values...)` runs a scheduled
+program in the interpreter with the guards tested and with their statements
+run always. It returns the outputs that are not the same bits (`differ`) and
+how often a guard was false (`skipped`); the claim held on those values when
+`differ` is empty, and was exercised when `skipped > 0`. For a transition `s`
+of `compile_state_transition` call
+`check_only_saves_work(s.program, (s.inputs[n] for n in s.program.inputs)...)`.
+The printed program marks the branch, and `check_program` holds that nothing
+but the guard's own `if` reads its condition. Statements whose results agree
+only to rounding are not this construct: write an ordinary `if`, which every
+target tests. The form is fixed: no `else`, and no `return`, `break` or
+`continue` under it.
+
 ## Standard transitions
 
 | Constructor | Target and update |

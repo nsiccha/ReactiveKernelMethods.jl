@@ -284,6 +284,26 @@ end
 const _FALLS = _Exits(true, false, false)
 _either(a::_Exits, b::_Exits) = _Exits(a.falls | b.falls, a.leaves | b.leaves, a.returns | b.returns)
 
+# `if only_saves_work(c) ... end` is a statement of its own: no `else`, no way
+# out of its statements, and no other use of the name.
+const _GUARD_FORM = "write `if only_saves_work(c) ... end` around statements that change no result " *
+    "when `c` is false, and test that claim with `check_only_saves_work`"
+_is_guard_call(x) = Meta.isexpr(x, :call) && first(x.args) === :only_saves_work
+function _check_guards(x)
+    x isa Expr || return nothing
+    if x.head === :if && _is_guard_call(_strip_block(x.args[1]))
+        condition = _strip_block(x.args[1])
+        length(condition.args) == 2 && !Meta.isexpr(condition.args[2], (:parameters, :kw, :...)) ||
+            _refuse("`only_saves_work` with other than one condition", _GUARD_FORM)
+        length(x.args) == 2 || _refuse("`only_saves_work` with an `else`", _GUARD_FORM)
+        _leaves(x.args[2]) && _refuse("`return`, `break` or `continue` under `only_saves_work`", _GUARD_FORM)
+        _check_guards(condition.args[2])
+        return _check_guards(x.args[2])
+    end
+    _is_guard_call(x) && _refuse("`only_saves_work` outside the condition of an `if`", _GUARD_FORM)
+    foreach(_check_guards, x.args)
+end
+
 function _leaves(x)
     x isa Expr || return false
     x.head in (:break, :continue, :return) && return true
@@ -712,6 +732,7 @@ function _lower_method(caller, name, formals, body; methods=Set{Symbol}(), pure=
     used = union!(_syntax_names!(Set{Symbol}(formals), body), reserved)
     s = _SyntaxScope(caller, Set{Symbol}(formals), methods, pure, used, Symbol[], Symbol[],
         Ref{Union{Nothing,Symbol}}(nothing))
+    _check_guards(body)
     body = _mark_draws(s, body)
     named_update = endswith(String(name), "!")
     statements = _implicit_return(s, _statements(body), named_update)

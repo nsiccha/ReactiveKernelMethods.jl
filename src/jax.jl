@@ -147,6 +147,7 @@ function _state_body!(e,out,indent,x::SetValue)
     _state_write(e,out,indent,x.destination,"jnp.asarray(" * _python_literal(x.value) * ")")
 end
 function _state_body!(e,out,indent,x::Choose)
+    _is_guard(x.condition) && return _state_body!(e,out,indent,x.yes)   # `only_saves_work`: not tested in JAX
     condition = e.fields[x.condition]
     _state_read(e,out,indent,x.condition)
     yes = _state_block!(e,out,indent,"when_" * condition,x.yes)

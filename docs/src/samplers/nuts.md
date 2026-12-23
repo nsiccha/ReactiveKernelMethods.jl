@@ -45,8 +45,10 @@ code("src/nuts.jl"; from=r"^\s*turns\(u, v, rho\) = begin", to=r"^    end$")
 A join tests the run as a whole, and each of the two runs together with the nearest state of the other. Both rules make these three tests.
 
 ```@eval kernels
-code("src/nuts.jl"; from=r"^\s*join\(a, b\) = begin", to=r"^    end$")
+code("src/nuts.jl"; from=r"^\s*join\(a, b, height\) = begin", to=r"^    end$")
 ```
+
+For two single states the three tests are one and the same, on the same numbers. So the two further ones stand under `only_saves_work(height > 0)`: the author's word that they change nothing where the height is zero. Compiled Julia skips them there, which is about half of all joins. Emitted JAX, C, C++ and WebAssembly make all three tests always: written as an ordinary branch on the height, a first call on a GPU took 7 s where it takes 3 s (512 chains, 20 dimensions). `test/claims_samplers.jl` runs every sampler built from this text both ways and holds the outputs to the same bits.
 
 The BlackJAX rule, `rule=:blackjax`, subtracts half of each endpoint momentum from the summed momentum. It checks the resulting vector against each endpoint velocity, and only for the run as a whole. A dot product of zero or less at either end is a turn.
 
