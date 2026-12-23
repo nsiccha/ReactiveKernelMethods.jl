@@ -19,11 +19,14 @@
 # masked: what is read there is not used, and nothing is added there.
 #
 # `field_*`, `sweep_correlation`, `unit_offset`, `structured_offset`,
-# `coupling_noise`, `coupled_mean` and `narrow_geometry` are BRM's kernels. A
-# method uses them by name, and they are bound where it is built. A kernel of
-# this file that calls one takes it as an argument. The method that binds it
-# hands it on, through every kernel in between and through a derivative, where
-# it is an input that no derivative is taken for. A generated module takes no
+# `coupling_noise`, `coupled_mean` and `narrow_geometry` are BRM's kernels. They
+# are the same for every field, so they are called by name and bound where a
+# method is built. A method of a state gets bound names and a kernel outside a
+# state does not, so what calls one of BRM's kernels is a method of a state.
+# Two kinds of kernel cannot be that: a kernel that this file and
+# `svi_sweep.jl` both call, and a kernel that a derivative goes through. Such a
+# kernel is built where a method is built, with BRM's kernels filled in
+# (`_with_names`), and bound under its own name. A generated module takes no
 # kernel when it runs, so what is generated is a method with its kernels bound.
 #
 # BRM returns several numbers as one tuple, and a tuple cannot be read by
@@ -51,47 +54,38 @@ end
 _named_field_kernels(kernels) =
     NamedTuple{keys(kernels)}(map(name -> _named_results(name, kernels[name]), keys(kernels)))
 
+# A kernel outside a state that calls BRM's kernels by name: `definition` with
+# `kernels` filled in, which are entries of `_named_field_kernels`. `have` are
+# its inputs and `want` the names its results are read by.
+_with_names(definition, kernels; have, want) =
+    PureKernel(ReactiveKernels.KernelSpec(definition; mod=@__MODULE__, bindings=map(kernel -> kernel.prepared, kernels));
+        have, want)
+
 # A length scale at the global draw: its value and its slope in its coordinate.
-# A place of 0 means that the length scale is known.
-@kernel _field_length_scale(scale, globals, field_length) = begin
-    sampled = scale.place > 0
-    coordinate = sampled ? globals[scale.place] : zero(eltype(globals))
-    (; value, slope) = field_length(scale.known, scale.floor, coordinate, sampled)
-end
+# A place of 0 means that the length scale is known. Both files call it. Bound
+# as `length_scale`.
+_length_scale(kernels) = _with_names(:(length_scale(known, floor, place, globals) = begin
+        sampled = place > 0
+        coordinate = sampled ? globals[place] : zero(eltype(globals))
+        (; value, slope) = field_length(known, floor, coordinate, sampled)
+    end), kernels[(:field_length,)]; have=(:known, :floor, :place, :globals), want=(; value=:value, slope=:slope))
 
-# The correlation of the points of pattern p, the state first and then its
-# parents, with its slopes in the two length scales.
-@kernel _pattern_correlation(geometry, p, spatial, temporal, sweep_correlation) = begin
-    points = axes(geometry.active, 1)
-    pairs = [sweep_correlation(geometry.east[:, p], geometry.north[:, p], geometry.lag[:, p], geometry.active[:, p],
-        i, j, spatial, temporal) for i in points, j in points]
-    value = [pair.value for pair in pairs]
-    spatial_slope = [pair.spatial_slope for pair in pairs]
-    temporal_slope = [pair.temporal_slope for pair in pairs]
-end
-
-# The conditional of a state given its parents in pattern p,
-#
-#     z_state ~ N(weights' z_parents, variance).
-#
-# `system` is the factor of the parents' correlation. The two slopes are those
-# of the pattern's correlation in the length scales. An unsolvable pattern gets
-# variance 1 and is reported.
-@kernel _pattern_conditional(geometry, p, spatial, temporal, sweep_correlation, field_system) = begin
-    K = _pattern_correlation(geometry, p, spatial, temporal, sweep_correlation)
-    solution = field_system(K.value[2:end, 2:end], K.value[2:end, 1])
-    solved = solution.pivot == 1 && solution.variance > 0 && isfinite(solution.variance)
-    weights = solution.weights
-    variance = solved ? solution.variance : one(solution.variance)
-    system = solution.factor
-    spatial_slope = K.spatial_slope
-    temporal_slope = K.temporal_slope
-    return weights, variance, system, solved, spatial_slope, temporal_slope
-end
+# The correlation of the points of one pattern, the state first and then its
+# parents, with its slopes in the two length scales. `east`, `north`, `lag` and
+# `active` are those of the pattern's points. Both files call it. Bound as
+# `pattern_correlation`.
+_pattern_correlation(kernels) = _with_names(:(pattern_correlation(east, north, lag, active, spatial, temporal) = begin
+        points = eachindex(active)
+        pairs = [sweep_correlation(east, north, lag, active, i, j, spatial, temporal) for i in points, j in points]
+        value = [pair.value for pair in pairs]
+        spatial_slope = [pair.spatial_slope for pair in pairs]
+        temporal_slope = [pair.temporal_slope for pair in pairs]
+    end), kernels[(:sweep_correlation,)]; have=(:east, :north, :lag, :active, :spatial, :temporal),
+    want=(; value=:value, spatial_slope=:spatial_slope, temporal_slope=:temporal_slope))
 
 # The entry of a pattern number past the last pattern. Such numbers pad the
 # list of patterns of a batch. One list holds both kinds of entry, so the
-# results have the names and the order of those of `_pattern_conditional`.
+# results have the names and the order of those of `pattern_conditional`.
 @kernel _no_conditional(points) = begin
     weights = zeros(points - 1)
     variance = 1.0
@@ -107,145 +101,155 @@ end
 _field_factor_jacobian(field_lkj) =
     ad_value_and_jacobian_kernel(field_lkj, AutoEnzyme(); active=:segment, want=:result)
 
-# z = L⁻¹ x at every state, by forward substitution over the channels.
-@kernel _whitened(L, x, field_residual) = begin
-    z = zero(x)
-    for c in axes(L, 1)
-        row = x[c, :]
-        for k in 1:c-1
-            row = [field_residual(row[j], L[c, k], z[k, j], true) for j in eachindex(row)]
-        end
-        z[c, :] = row ./ L[c, c]
-    end
-    return z
-end
-
-# g = L⁻ᵀ s at every state, by back substitution: the gradient in x of a
-# function whose gradient in z is s.
-@kernel _unwhitened(L, s, field_residual) = begin
-    g = zero(s)
-    for c in reverse(axes(L, 1))
-        row = s[c, :]
-        for k in c+1:size(L, 1)
-            row = [field_residual(row[j], L[k, c], g[k, j], true) for j in eachindex(row)]
-        end
-        g[c, :] = row ./ L[c, c]
-    end
-    return g
-end
-
-# One conditional at the whitened states z: the state `state` given the states
-# `parent`, of which `used` are present. Per channel: the residual of the
-# state given its parents, its square if the owner owns the state, its score,
-# and the cotangent of each parent's value. Summed over the channels: the
-# square and the cotangents of the weights.
-@kernel _conditional_term(z, state, parent, used, conditional, active, owned,
-        field_residual, field_score, field_parent) = begin
-    channels, parents = axes(z, 1), eachindex(parent)
-    b, F = conditional.weights, conditional.variance
-    residual = z[:, state]
-    for a in parents
-        residual = [field_residual(residual[c], b[a], z[c, parent[a]], used[a]) for c in channels]
-    end
-    scored = [field_score(residual[c], F, active, owned) for c in channels]
-    score = [entry.score for entry in scored]
-    sent = [field_parent(b[a], score[c], residual[c], z[c, parent[a]], used[a], owned)
-            for c in channels, a in parents]
-    squares = [entry.square for entry in scored]
-    weight_bars = [entry.weight_bar for entry in sent]
-    square = sum(squares)
-    parent_bar = [entry.parent_bar for entry in sent]
-    weight_bar = vec(sum(weight_bars; dims=1))
-    return square, score, parent_bar, weight_bar
-end
-
-# The summed conditionals of one pattern: their density, and its slopes in the
-# two length scales, pulled back through the solve of the pattern.
-@kernel _pattern_density(conditional, square, owned_channels, weight_bar,
-        field_density, field_solve, field_cross_bar, field_matrix_bar) = begin
-    b, F = conditional.weights, conditional.variance
-    (; density, variance_bar) = field_density(square, owned_channels, F)
-    w = field_solve(conditional.system, weight_bar)
-    cross = [field_cross_bar(w[a], F, variance_bar, b[a]) for a in eachindex(b)]
-    matrix = [field_matrix_bar(w[a], F, variance_bar, b[a], b[c]) for a in eachindex(b), c in eachindex(b)]
-    Ks, Kt = conditional.spatial_slope, conditional.temporal_slope
-    spatial = dot(cross, Ks[1, 2:end]) + sum(matrix .* Ks[2:end, 2:end])
-    temporal = dot(cross, Kt[1, 2:end]) + sum(matrix .* Kt[2:end, 2:end])
-end
-
-# The conditionals of a plan, summed by pattern and then evaluated per pattern:
-# their density and its slopes in the two length scales. Conditional r has
-# pattern `pattern[r]` of `conditionals`.
-@kernel _pattern_densities(conditionals, pattern, owned, square, weight_bar, channels,
-        field_density, field_solve, field_cross_bar, field_matrix_bar) = begin
-    n = length(conditionals)
-    owned_channels, total_square, total_weight_bar = zeros(Int, n), zeros(n), zeros(size(weight_bar, 1), n)
-    # The passes only add, so they may run together once adding at repeated indices is one operation.
-    for r in eachindex(pattern)
-        k = pattern[r]
-        owned_channels[k] += channels * owned[r]
-        total_square[k] += square[r]
-        total_weight_bar[:, k] += weight_bar[:, r]
-    end
-    each = [_pattern_density(conditionals[k], total_square[k], owned_channels[k], total_weight_bar[:, k],
-        field_density, field_solve, field_cross_bar, field_matrix_bar) for k in 1:n]
-    densities = [entry.density for entry in each]
-    spatial_slopes = [entry.spatial for entry in each]
-    temporal_slopes = [entry.temporal for entry in each]
-    density = sum(densities)
-    spatial = sum(spatial_slopes)
-    temporal = sum(temporal_slopes)
-end
-
-# The gradient in z of the selected conditionals of a plan. A conditional adds
-# minus its score at its state, then a cotangent at each of its parents.
-@kernel _score_sum(plan, score, parent_bar, selected) = begin
-    total = zeros(size(score, 1), length(plan.owner))
-    # The passes of both loops only add, so they may run together once adding at repeated indices is one operation.
-    for r in eachindex(selected)
-        selected[r] || continue
-        total[:, plan.state[r]] -= score[:, r]
-    end
-    for r in eachindex(selected), a in axes(plan.parent, 1)
-        selected[r] && plan.parent_mask[a, r] || continue
-        total[:, plan.parent[a, r]] += parent_bar[:, a, r]
-    end
-    return total
-end
-
-# The cotangent of the lower triangle of L, from the gradient in x of the
-# owner's conditionals and with the normalizer's share on the diagonal.
-@kernel _factor_cotangent(L, z, x_gradient, owned, field_channel_bar) = begin
-    channels = axes(L, 1)
-    products = zero(L)
-    for j in axes(z, 2)
-        products = [field_channel_bar(products[c, k], x_gradient[c, j], z[k, j]) for c in channels, k in channels]
-    end
-    return tril(products) - Diagonal(owned ./ diag(L))
-end
-
 @kernel _packed_field(field) = begin
     channels = length(field.channels)
     points = size(field.geometry.active, 1)      # a state and its parents
+
+    # The conditional of a state given its parents in pattern p,
+    #
+    #     z_state ~ N(weights' z_parents, variance).
+    #
+    # `system` is the factor of the parents' correlation. The two slopes are
+    # those of the pattern's correlation in the length scales. An unsolvable
+    # pattern gets variance 1 and is reported.
+    pattern_conditional(; p, spatial, temporal) = begin
+        (; east, north, lag, active) = field.geometry
+        K = pattern_correlation(east[:, p], north[:, p], lag[:, p], active[:, p], spatial, temporal)
+        solution = field_system(K.value[2:end, 2:end], K.value[2:end, 1])
+        solved = solution.pivot == 1 && solution.variance > 0 && isfinite(solution.variance)
+        return (; weights=solution.weights, variance=solved ? solution.variance : one(solution.variance),
+            system=solution.factor, solved, spatial_slope=K.spatial_slope, temporal_slope=K.temporal_slope)
+    end
 
     # What a step reads of the field at the global draw: the slopes of both
     # length scales, the factor L with its Jacobian in the sampled coordinates,
     # and the conditional of each pattern of the batch. The list of patterns is
     # sorted.
     law_at(; globals, patterns) = begin
-        spatial = _field_length_scale(field.spatial, globals, field_length)
-        temporal = _field_length_scale(field.temporal, globals, field_length)
+        spatial = length_scale(field.spatial.known, field.spatial.floor, field.spatial.place, globals)
+        temporal = length_scale(field.temporal.known, field.temporal.floor, field.temporal.place, globals)
         factor, jacobian = field.known, nothing
         if isnothing(field.known)
             factor, jacobian = field_lkj_jacobian(globals[field.places], field.channels)
         end
         conditionals = [p <= size(field.geometry.active, 2) ?
-            _pattern_conditional(field.geometry, p, spatial.value, temporal.value, sweep_correlation, field_system) :
+            pattern_conditional(; p, spatial=spatial.value, temporal=temporal.value) :
             _no_conditional(points) for p in patterns]
         valid = all(entry.solved for entry in conditionals) && isfinite(spatial.value) && spatial.value > 0 &&
             isfinite(temporal.value) && temporal.value > 0
         return (; patterns, factor, jacobian, spatial_slope=spatial.slope, temporal_slope=temporal.slope,
             conditionals, valid)
+    end
+
+    # z = L⁻¹ x at every state, by forward substitution over the channels.
+    whitened(; L, x) = begin
+        z = zero(x)
+        for c in axes(L, 1)
+            row = x[c, :]
+            for k in 1:c-1
+                row = [field_residual(row[j], L[c, k], z[k, j], true) for j in eachindex(row)]
+            end
+            z[c, :] = row ./ L[c, c]
+        end
+        return z
+    end
+
+    # g = L⁻ᵀ s at every state, by back substitution: the gradient in x of a
+    # function whose gradient in z is s.
+    unwhitened(; L, s) = begin
+        g = zero(s)
+        for c in reverse(axes(L, 1))
+            row = s[c, :]
+            for k in c+1:size(L, 1)
+                row = [field_residual(row[j], L[k, c], g[k, j], true) for j in eachindex(row)]
+            end
+            g[c, :] = row ./ L[c, c]
+        end
+        return g
+    end
+
+    # One conditional at the whitened states z: the state `state` given the
+    # states `parent`, of which `used` are present. Per channel: the residual
+    # of the state given its parents, its square if the owner owns the state,
+    # its score, and the cotangent of each parent's value. Summed over the
+    # channels: the square and the cotangents of the weights.
+    conditional_term(; z, state, parent, used, conditional, active, owned) = begin
+        parents = eachindex(parent)
+        b, F = conditional.weights, conditional.variance
+        residual = z[:, state]
+        for a in parents
+            residual = [field_residual(residual[c], b[a], z[c, parent[a]], used[a]) for c in 1:channels]
+        end
+        scored = [field_score(residual[c], F, active, owned) for c in 1:channels]
+        score = [entry.score for entry in scored]
+        sent = [field_parent(b[a], score[c], residual[c], z[c, parent[a]], used[a], owned)
+                for c in 1:channels, a in parents]
+        squares = [entry.square for entry in scored]
+        weight_bars = [entry.weight_bar for entry in sent]
+        return (; square=sum(squares), score, parent_bar=[entry.parent_bar for entry in sent],
+            weight_bar=vec(sum(weight_bars; dims=1)))
+    end
+
+    # The summed conditionals of one pattern: their density, and its slopes in
+    # the two length scales, pulled back through the solve of the pattern.
+    pattern_density(; conditional, square, owned_channels, weight_bar) = begin
+        b, F = conditional.weights, conditional.variance
+        (; density, variance_bar) = field_density(square, owned_channels, F)
+        w = field_solve(conditional.system, weight_bar)
+        cross = [field_cross_bar(w[a], F, variance_bar, b[a]) for a in eachindex(b)]
+        matrix = [field_matrix_bar(w[a], F, variance_bar, b[a], b[c]) for a in eachindex(b), c in eachindex(b)]
+        Ks, Kt = conditional.spatial_slope, conditional.temporal_slope
+        spatial = dot(cross, Ks[1, 2:end]) + sum(matrix .* Ks[2:end, 2:end])
+        temporal = dot(cross, Kt[1, 2:end]) + sum(matrix .* Kt[2:end, 2:end])
+        return (; density, spatial, temporal)
+    end
+
+    # The conditionals of a plan, summed by pattern and then evaluated per
+    # pattern: their density and its slopes in the two length scales.
+    # Conditional r has pattern `pattern[r]` of `conditionals`.
+    pattern_densities(; conditionals, pattern, owned, square, weight_bar) = begin
+        n = length(conditionals)
+        owned_channels, total_square, total_weight_bar = zeros(Int, n), zeros(n), zeros(size(weight_bar, 1), n)
+        # The passes only add, so they may run together once adding at repeated indices is one operation.
+        for r in eachindex(pattern)
+            k = pattern[r]
+            owned_channels[k] += channels * owned[r]
+            total_square[k] += square[r]
+            total_weight_bar[:, k] += weight_bar[:, r]
+        end
+        each = [pattern_density(; conditional=conditionals[k], square=total_square[k], owned_channels=owned_channels[k],
+            weight_bar=total_weight_bar[:, k]) for k in 1:n]
+        densities = [entry.density for entry in each]
+        spatial_slopes = [entry.spatial for entry in each]
+        temporal_slopes = [entry.temporal for entry in each]
+        return (; density=sum(densities), spatial=sum(spatial_slopes), temporal=sum(temporal_slopes))
+    end
+
+    # The gradient in z of the selected conditionals of a plan. A conditional
+    # adds minus its score at its state, then a cotangent at each of its
+    # parents.
+    score_sum(; plan, score, parent_bar, selected) = begin
+        total = zeros(size(score, 1), length(plan.owner))
+        # The passes of both loops only add, so they may run together once adding at repeated indices is one operation.
+        for r in eachindex(selected)
+            selected[r] || continue
+            total[:, plan.state[r]] -= score[:, r]
+        end
+        for r in eachindex(selected), a in axes(plan.parent, 1)
+            selected[r] && plan.parent_mask[a, r] || continue
+            total[:, plan.parent[a, r]] += parent_bar[:, a, r]
+        end
+        return total
+    end
+
+    # The cotangent of the lower triangle of L, from the gradient in x of the
+    # owner's conditionals and with the normalizer's share on the diagonal.
+    factor_cotangent(; L, z, x_gradient, owned) = begin
+        products = zero(L)
+        for j in axes(z, 2)
+            products = [field_channel_bar(products[c, k], x_gradient[c, j], z[k, j]) for c in 1:channels, k in 1:channels]
+        end
+        return tril(products) - Diagonal(owned ./ diag(L))
     end
 
     # The conditionals of `plan`, the plan of `owner`, at the owner's `point`.
@@ -260,28 +264,27 @@ end
              plan.owner[j] == owner ? point[plan.slot[c, j]] :
              readers.values[readers.offset[plan.owner[j]] + plan.slot[c, j]]
              for c in 1:channels, j in eachindex(plan.owner)]
-        z = _whitened(L, x, field_residual)
+        z = whitened(; L, x)
 
         conditionals = law.conditionals[[searchsortedfirst(law.patterns, p) for p in plan.patterns]]
-        terms = [_conditional_term(z, plan.state[r], plan.parent[:, r], plan.parent_mask[:, r],
-            conditionals[plan.pattern[r]], plan.active[r], plan.owned[r], field_residual, field_score, field_parent)
+        terms = [conditional_term(; z, state=plan.state[r], parent=plan.parent[:, r], used=plan.parent_mask[:, r],
+            conditional=conditionals[plan.pattern[r]], active=plan.active[r], owned=plan.owned[r])
             for r in eachindex(plan.state)]
         square = [term.square for term in terms]
         score = stack(term.score for term in terms)
         parent_bar = stack(term.parent_bar for term in terms)
         weight_bar = stack(term.weight_bar for term in terms)
 
-        own = _pattern_densities(conditionals, plan.pattern, plan.owned, square, weight_bar, channels,
-            field_density, field_solve, field_cross_bar, field_matrix_bar)
+        own = pattern_densities(; conditionals, pattern=plan.pattern, owned=plan.owned, square, weight_bar)
         owned = sum(plan.owned)
         value = own.density + field_normalizer(owned, channels, sum(log.(diag(L))))
 
         # Back to x: the owner's conditionals, and all conditionals of the plan.
-        own_scores = _score_sum(plan, score, parent_bar, plan.owned)
-        other_scores = _score_sum(plan, score, parent_bar, plan.active .& .!plan.owned)
-        own_gradient = _unwhitened(L, own_scores, field_residual)
-        whole_gradient = _unwhitened(L, own_scores .+ other_scores, field_residual)
-        factor_bar = _factor_cotangent(L, z, own_gradient, owned, field_channel_bar)
+        own_scores = score_sum(; plan, score, parent_bar, selected=plan.owned)
+        other_scores = score_sum(; plan, score, parent_bar, selected=plan.active .& .!plan.owned)
+        own_gradient = unwhitened(; L, s=own_scores)
+        whole_gradient = unwhitened(; L, s=own_scores .+ other_scores)
+        factor_bar = factor_cotangent(; L, z, x_gradient=own_gradient, owned)
 
         # The passes only add, so they may run together once adding at repeated indices is one operation.
         for c in 1:channels, j in eachindex(plan.owner)
