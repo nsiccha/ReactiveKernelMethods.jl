@@ -21,7 +21,8 @@ All of this is for the text of a method of a state or of a free update
 (`name!(...) = begin ... end` under this package's `@kernel`). Each form runs
 on the reference interpreter and as compiled Julia; the JAX printer and the
 route to one kernel take the forms they held before, and
-`test/resolved_front_end.jl` holds each new one on the route to one kernel.
+`test/resolved_front_end.jl` holds each new one on the route to one kernel,
+with the one exception named under "A function given to a kernel".
 
 - **Read and write at a vector of indices.** `x[rows]`, `A[rows, :]`,
   `A[:, columns]` and `record.field[rows]` with a vector of integers read
@@ -54,6 +55,12 @@ route to one kernel take the forms they held before, and
     printed, with its name; mark it `@traceable` or write it as a kernel.
   - A method cannot be cut inside the function that such a call names
     (`Procedures.cut_at` stops at a call the method leaves open).
+  - At ReactiveKernels 0.2.267 the C++ text of the last form is not printed
+    where the function is given a kernel that names its results: the printer
+    refuses the bound kernel inside the called function ("has no C++
+    translation or captured source yet"). The form of such a method on the
+    route to one kernel, the form's interpreter and the kernel itself are
+    built and give the expected value.
 - **A kernel at every slice of an axis.** `terms = [cell(A[:, j], b) for j in
   axes(A, 2)]` runs the kernel `cell` at every slice of the last axis of `A`.
   `[t.value for t in terms]` reads one result over all slices where a cell
