@@ -19,8 +19,8 @@
 # reads. The conventions are those of `svi_fields.jl`. `sweep_*`, `field_*`,
 # `centering_control` and `carried_shift` are BRM's kernels, bound and handed
 # on as that file says. `station_logdensity` and `model_values` are the model's
-# functions of its joint point, and `centering_frame`, `recentered` and
-# `control` belong to `svi_centering.jl`.
+# functions of its joint point, and `centering_frame` and `recentered` belong
+# to `svi_centering.jl`.
 
 # The row of channel c of a pattern, from the correlation of its points and the
 # factor of the channel correlation: its weights on the parents and, last, its
@@ -300,7 +300,7 @@ end
             before = readers.offset[bucket.owners[i]]
             packed = readers.values[before+1:before+d]
             if !isnothing(centering)
-                packed, _ = recentered(centering, packed, control.(station.logits[:, i]), frame; station=i,
+                packed, _ = recentered(centering, packed, centering_control.(station.logits[:, i]), frame; station=i,
                     to_model=true)
             end
             joint[bucket.station_entries[:, i]] = packed
