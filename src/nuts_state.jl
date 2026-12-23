@@ -198,6 +198,9 @@ function _nuts_entry_list(method::MethodSpec, outputs, cached)
     found = _resolve_schedule(method, every, outputs)
     flow = _flow!(IdDict{ResolvedInstruction,_ValueFlow}(), found.storage, found.body)
     live = _live_in(flow, Set{Symbol}(outputs))
+    # An entry whose size or type decided a branch when the method was built is
+    # asked at every call (`_check_entry`), though no step may read it.
+    foreach(c -> _entry_expr(c, name -> (push!(live, name); name)), method.graph.conditions)
     Tuple(n for n in every if n in live)
 end
 

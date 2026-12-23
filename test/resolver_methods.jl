@@ -1,6 +1,7 @@
 module ResolverMethodSignatures
 
 using Test, LinearAlgebra, ReactiveKernelMethods
+using ReactiveKernelMethods: @kernel
 using Random: Xoshiro
 const R = ReactiveKernelMethods
 
@@ -42,6 +43,18 @@ const R = ReactiveKernelMethods
                 @test isequal(result, map(n -> read!(state, n), program.outputs))
                 @test resolved_calls == calls[] == 2^depth - 1 + !cached
             end
+        end
+    end
+end
+
+# A state whose one method asks `isnothing(part)`. The build decides that
+# branch for the example, and no step of the program reads `part`.
+@kernel decided(a, part) = begin
+    absent!() = begin
+        if isnothing(part)
+            a += 2
+        else
+            a += sum(part.values)
         end
     end
 end
@@ -139,6 +152,13 @@ end
     # A list of one form is not asked of a method of another.
     @test_throws ArgumentError nuts_segment_inputs(m)
     @test_throws ArgumentError nuts_advance_inputs(m)
+    # An entry whose type or size decided a branch when the method was built
+    # stays in the list though no step reads it: every way of running the
+    # program asks it at entry. No shipped NUTS text has such a branch, so the
+    # list is read here for a small state that has one.
+    held = compile_state_transition(decided, :absent!, (; a=1.0, part=nothing); outputs=(:a,))
+    @test !isempty(held.method.graph.conditions) && all(isempty(x.graph.conditions) for x in (m, dense))
+    @test R._nuts_entry_list(held.method, (:a,), false) == (:a, :part) == held.program.inputs
     # The lists asked last are kept, and no more: a method that is asked
     # again after many others gets the same list.
     small = reactive_nuts_method(; value_and_gradient=target, rule=:blackjax)
