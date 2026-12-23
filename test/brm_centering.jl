@@ -50,8 +50,9 @@ end
 # change in log-Jacobian, coordinate and gradient. This package's leaf score
 # puts the same three numbers into an empty accumulator as that row's means.
 # The comparison is written against BayesianRegressionModels 0.3.124, the
-# version this package's `[compat]` names. `_score_candidate` and the frames
-# are internals of its WarmupHMC extension, so a later version may move them.
+# version the test environment's `[compat]` names, and WarmupHMC 0.3.53.
+# `_score_candidate` and the frames are internals of BRM's WarmupHMC
+# extension and `_indexed_map` is WarmupHMC's, so a later version may move them.
 # Both scores are functions of the leaf alone, so any gradient compares them.
 const BRM_WARMUPHMC = Base.get_extension(BayesianRegressionModels, :BayesianRegressionModelsWarmupHMCExt)
 
