@@ -113,8 +113,9 @@ end
     lp_centered = ifelse.(valid, densities .- lp_shift, zero(T))
     # Only the blocks the round's draws fall into: the first and the last are
     # the blocks of its first and of its last draw.
+    # A round without draws has no last block, and changes none.
     first_block = div((before + 1) * blocks + n - 1, n)
-    last_block = div((before + fresh) * blocks + n - 1, n)
+    last_block = ifelse(fresh > 0, div((before + fresh) * blocks + n - 1, n), 0)
     for b in eachindex(density_means)
         if (b >= first_block) & (b <= last_block)
             lo = div((b - 1) * n, blocks)

@@ -314,4 +314,21 @@ end
     @test_throws ArgumentError RKM._score_initial(Float64, 3; score=(; SCORE..., min_blocks=17))
 end
 
+@testset "the blocks, the score and the verdict are emitted for JAX" begin
+    for T in (Float32, Float64)
+        stream = RKM._stream_kernels(T)
+        source = jax_kernels((; stream.blocks, stream.mass))
+        @test occursin("\nblocks = ", source) && occursin("\nmass = ", source)
+    end
+    proto = warmuphmc_prototype(Float64, 3; n_draws=200)
+    method = warmuphmc_method(; value_and_gradient=gaussian_target(ScaledGaussian([0.5, 1.0, 3.0])),
+        prototype=proto)
+    # A chain carries its blocks and its window steps from one round to the next.
+    carried = warmuphmc_carried(method)
+    @test issubset((:block_means, :block_squares, :block_range, :density_means, :density_squares,
+        :density_max, :window_step, :previous_window_step), carried)
+    source = jax_source(method, carried)
+    @test occursin("def judge_quorum", source)
+end
+
 end # module
