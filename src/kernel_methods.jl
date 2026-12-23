@@ -43,14 +43,17 @@ end
 # What the text of an extension may name while it is built: its arguments, its
 # own fields and the inputs in its header (kernel_extensions.jl). `theirs` are
 # the fields and inputs of every other state, by the state they belong to.
-# `held` is the name of the state that this one is held in place of, for a
-# state that a binding put there.
+# `held` says that the text is not an extension's but stands in place of a part
+# of the method: the name of the state it is held in place of, or of the
+# routine it is bound in place of (then `owner` is that routine). `offered` are
+# the fields of the method that its author offers to the header of an extension.
 struct _KernelReader
-    owner::_KernelState
+    owner::Union{_KernelState,_KernelRoutine}
     theirs::Dict{Symbol,Symbol}
     held::Union{Nothing,Symbol}
+    offered::Tuple{Vararg{Symbol}}
 end
-_KernelReader(owner, theirs) = _KernelReader(owner, theirs, nothing)
+_KernelReader(owner, theirs, held=nothing) = _KernelReader(owner, theirs, held, ())
 
 # The arguments are a dictionary, since each call and each lifted operand adds
 # names: a `NamedTuple` of them would be a new type, and new code, every time.
@@ -98,12 +101,12 @@ Base.@nospecializeinfer function _kernel_field(s, @nospecialize(x::NamedTuple), 
         "Declare a state field, or use a local and export it with a terminal return; adding an input alone does not declare a field."))
     getfield(x,field)
 end
-_kernel_field(s, x::Symbol, field::Symbol) = x === :self ? field : _project!(s.source, x, field)
+_kernel_field(s, x::Symbol, field::Symbol) = x === :self ? _kernel_own(s, field) : _project!(s.source, x, field)
 # A private local, while collecting what an update can write.
 _kernel_field(s, ::Tuple{}, field::Symbol) = ()
 # The same field while collecting what an update can write. That pass declares
 # nothing: a name that will hold a record later has no fields yet.
-_kernel_peek(s, x::Symbol, field::Symbol) = x === :self ? field : get(s.source.projections, x => field, ())
+_kernel_peek(s, x::Symbol, field::Symbol) = x === :self ? _kernel_own(s, field) : get(s.source.projections, x => field, ())
 Base.@nospecializeinfer _kernel_peek(s, @nospecialize(x), field::Symbol) = _kernel_field(s, x, field)
 Base.@nospecializeinfer function _kernel_item(s, @nospecialize(x), i::Int)
     x === () && return ()
@@ -201,8 +204,11 @@ function _kernel_affected(ctx, name, writes)
 end
 
 # A member's update runs in the member's scope, on the arguments after the member.
-Base.@nospecializeinfer _kernel_expand(s, @nospecialize(f::_MemberMethod), @nospecialize(args), @nospecialize(kws)) =
+Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_MemberMethod), @nospecialize(args), @nospecialize(kws))
+    # A state whose text is read as an extension's writes its own in an update (kernel_extensions.jl).
+    isnothing(f.scope.reader) || _check_update(s, f, Base.tail(args), kws)
     _kernel_expand(f.scope, f.routine, Base.tail(args), kws)
+end
 Base.@nospecializeinfer _kernel_writes!(writes, s, @nospecialize(f::_MemberMethod), @nospecialize(args), @nospecialize(kws)) =
     _kernel_writes!(writes, f.scope, f.routine, Base.tail(args), kws)
 _kernel_routine(@nospecialize(f::_KernelRoutine)) = f
@@ -337,7 +343,8 @@ Base.@nospecializeinfer function _kernel_callee(s, name::Symbol, @nospecialize(o
     isdefined(s.methods, name) && !haskey(s.arguments, name) && return getfield(s.methods, name)
     actual = _kernel_ref(s, name)
     actual isa Symbol && isdefined(s.bindings, actual) && (actual = getfield(s.bindings, actual))
-    actual isa _KernelRoutine && return actual
+    # A builder binds a routine in place of one of the method's as a layer (kernel_extensions.jl).
+    actual isa Union{_KernelRoutine,_KernelLayer} && return actual
     outer isa _KernelRoutine && return outer
     isnothing(outer) && throw(ArgumentError(
         "no update `$name` is defined here; define it with `@kernel $name(...) = begin ... end` before this kernel, " *
@@ -631,7 +638,7 @@ end
 
 Base.@nospecializeinfer function _kernel_bound_call(s, derived, @nospecialize(dest), name, @nospecialize(args::Tuple))
     actual = _kernel_ref(s,name)::Symbol
-    getfield(s.bindings,actual) isa _KernelRoutine && throw(ArgumentError(
+    getfield(s.bindings,actual) isa Union{_KernelRoutine,_KernelLayer} && throw(ArgumentError(
         "$name is an update passed as an argument; name the argument with a final `!`, as in `$(name)!(...)`, to use the value it returns"))
     kernel = _sampler_binding(actual,getfield(s.bindings,actual))
     if !isnothing(s.source.layouts) && haskey(s.source.layouts.values,actual)
@@ -1225,7 +1232,9 @@ macro kernel(def)
     name = first(sig.args)
     name isa Symbol || return pure()
     if endswith(String(name),"!")
-        return esc(Expr(:(=), name, _kr_routine(def,__source__,__module__; free=true)))
+        # A free routine that is bound in place of another calls that one as `next` (kernel_extensions.jl).
+        methods = _kr_calls_next(body) && !isdefined(__module__,:next) ? Set{Symbol}((:next,)) : Set{Symbol}()
+        return esc(Expr(:(=), name, _kr_routine(def,__source__,__module__; free=true, methods)))
     end
     parts = Meta.isexpr(body,:block) ? body.args : Any[body]
     # `state.routine(...) = ...` replaces that routine of the method the state is

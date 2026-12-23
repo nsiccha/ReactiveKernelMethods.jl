@@ -99,19 +99,21 @@ end
 # The routines of this method that a binding may replace, each under the name
 # by which the method's text calls it (not public yet, kernel_extensions.jl).
 # `generalized_leapfrog!(z; step_size, max_iterations, tolerance)` takes one
-# step on the phase point `z` and returns whether its solves converged.
-const _RIEMANNIAN_OPEN = (:generalized_leapfrog!,)
+# step on the phase point `z` and returns whether its solves converged. The
+# routine bound in its place reads `z` and its arguments, writes of `z` what
+# the standard step writes, and calls the standard step as `next`.
+const _RIEMANNIAN_OPEN = (; generalized_leapfrog!)
 
 function _riemannian_replaced(bindings::NamedTuple)
-    open = join(("`$n`" for n in _RIEMANNIAN_OPEN), ", ")
+    open = join(("`$n`" for n in keys(_RIEMANNIAN_OPEN)), ", ")
     for (name, routine) in pairs(bindings)
-        name in _RIEMANNIAN_OPEN || throw(ArgumentError(
+        haskey(_RIEMANNIAN_OPEN, name) || throw(ArgumentError(
             "`riemannian_hmc` takes no binding `$name`: a binding replaces a routine of the method, and those are $open"))
         routine isa _KernelRoutine || throw(ArgumentError(
             "the binding `$name` of `riemannian_hmc` is a `$(typeof(routine))`. It replaces a routine of the method, " *
             "so it is one itself, as in `@kernel my_step!(z; step_size, max_iterations, tolerance) = begin ... end`"))
     end
-    bindings
+    NamedTuple{keys(bindings)}(map(name -> _bound_layer(name, bindings[name], _RIEMANNIAN_OPEN[name]), keys(bindings)))
 end
 
 """

@@ -1,11 +1,13 @@
-# Extending a method that is built from states: a prototype
-# (src/kernel_extensions.jl). One file for one process. It is not in the
-# suite's list (runtests.jl), and nothing it uses is exported.
+# Extending a method that is built from states (src/kernel_extensions.jl):
+# observers at points, layers on open routines, a routine bound in place of
+# another, a state held in place of another. Nothing it uses is exported. It
+# runs in the suite (runtests.jl) and alone:
 #
 #     julia --project test/extensions.jl
 #
 # With RK_JAX_PYTHON set to a Python that has JAX, the emitted modules with an
 # observer and with a layer are also run there.
+module KernelExtensions
 using LinearAlgebra: I, dot
 using Test
 using ReactiveKernelMethods
@@ -316,9 +318,16 @@ end
 
 # ---- Layers: a routine replaced, which still calls the one it replaces -----
 
-# No turn is counted before the trajectory has 16 states. The layer keeps the
-# number of the newest state, which the leaf point passes, as a field of its own.
-@kernel patient_turns() = begin
+# No turn is counted before the fifth doubling, which brings the trajectory to
+# 16 states. The number of doublings done is a field that NUTS offers for
+# reading, so the header names it.
+@kernel patient_turns(num_doublings) = begin
+    nuts.turns(u, v, rho) = next(u, v, rho) & (num_doublings >= 4)
+end
+
+# The same rule from what the points pass alone: the layer keeps the number of
+# the newest state, which the leaf point passes, as a field of its own.
+@kernel patient_by_leaf() = begin
     observe_initial!() = begin
         newest = 0
     end
@@ -348,7 +357,10 @@ end
     a = run_once(patient)
     @test read!(a, :depth) >= 4
     @test read!(a, :n_states) >= 16
-    @test read!(a, :newest) == read!(a, :n_states)
+    # Written from the leaves that a point passes, the rule gives the same transition.
+    by_leaf = run_once(reactive_nuts_method(; value_and_gradient=target, layers=(patient_by_leaf,)))
+    @test all(name -> isequal(read!(a, name), read!(by_leaf, name)), nuts_outputs(patient))
+    @test read!(by_leaf, :newest) == read!(by_leaf, :n_states)
 
     # Without `next` the routine of the method is gone: the trajectory never turns.
     endless = run_once(reactive_nuts_method(; value_and_gradient=target, layers=(never_turns,)))
@@ -456,10 +468,79 @@ end
         room = max_depth + 1
     end
 end
-# Names a field of the method in its header.
-@kernel takes_a_field(num_doublings) = begin
+# Names in its header a field that the method offers for reading.
+@kernel takes_offered(num_doublings) = begin
     observe_leaf!() = begin
         deepest = num_doublings
+    end
+end
+# Names in its header a field of the method that is not offered.
+@kernel takes_a_field(n_states) = begin
+    observe_leaf!() = begin
+        deepest = n_states
+    end
+end
+# Reads a field of the method through the receiver, in both spellings.
+@kernel reads_self() = begin
+    observe_leaf!() = begin
+        seen = self.n_states
+    end
+end
+@kernel reads_dunder_self() = begin
+    observe_leaf!() = begin
+        seen = __self__.n_states
+    end
+end
+# Hands the receiver to a free routine, which reads the field.
+@kernel grab!(state) = begin
+    return state.n_states
+end
+@kernel hands_self() = begin
+    observe_leaf!() = begin
+        seen = grab!(self)
+    end
+end
+# Holds a state whose text reads a field of the method.
+@kernel inner_reader() = begin
+    note!() = begin
+        got = n_states
+    end
+end
+@kernel holds_reader() = begin
+    noted = inner_reader()
+    observe_leaf!() = begin
+        note!(noted)
+    end
+end
+# Names a group of the method in its header: the phase point being built.
+@kernel grabs(point) = begin
+    observe_leaf!() = begin
+        last = point.momentum
+    end
+end
+# And the warm-up's left end, and its halo.
+@kernel grabs_left(left) = begin
+    observe_leaf!() = begin
+        last = left.momentum
+    end
+end
+@kernel grabs_ring(ring) = begin
+    observe_leaf!() = begin
+        last = ring.momentum
+    end
+end
+# In the routine it replaces, a layer writes a field of the method through the
+# receiver, and one of its arguments.
+@kernel writes_self() = begin
+    nuts.turns(u, v, rho) = begin
+        self.n_states = 0
+        return next(u, v, rho)
+    end
+end
+@kernel overwrites_argument() = begin
+    nuts.turns(u, v, rho) = begin
+        copy!(u, rho)
+        return next(u, v, rho)
     end
 end
 # Reads the method's phase point without taking it from the point.
@@ -502,16 +583,53 @@ end
         sprint(showerror, err)
     end
     text = message(() -> build(observers=(peeks,)))
-    @test occursin("the observer `peeks` names `num_doublings`, which it does not take: `num_doublings` belongs to `nuts`", text)
+    @test occursin("the observer `peeks` names `num_doublings`, which it does not take: `num_doublings` is a field that " *
+        "the method offers for reading: name it in the header, as in `@kernel peeks(num_doublings)", text)
     @test occursin("its own fields (:deepest,) and the inputs in its header ()", text)
+    # Named in the header, the offered field is read.
+    offered = build(observers=(takes_offered,))
+    state = reactive_nuts_state(offered; EXT_ARGS...)
+    run!(state, offered)
+    # At the last leaf the count is one behind what the transition ends with.
+    @test read!(state, :deepest) == read!(state, :num_doublings) - 1 >= 0
 
     text = message(() -> build(observers=(forgets_header,)))
     @test occursin("`max_depth` is an input of the method: name it in the header, as in `@kernel forgets_header(max_depth)", text)
 
     text = message(() -> build(observers=(takes_a_field,)))
-    @test occursin("the observer `takes_a_field` takes `num_doublings` in its header, which is no input of this method: it belongs to `nuts`", text)
-    # The inputs of the method are listed, read from the method.
+    @test occursin("the observer `takes_a_field` takes `n_states` in its header, which is no input of this method: it belongs to `nuts`", text)
+    # The inputs of the method are listed, read from the method, and the fields it offers.
     @test occursin(":max_depth", text) && occursin(":step_size", text)
+    @test occursin("fields that the method offers for reading, which are (:num_doublings,)", text)
+
+    # The receiver gives no more than a name does.
+    for (observer, said) in ((reads_self, "reads_self"), (reads_dunder_self, "reads_dunder_self"), (hands_self, "hands_self"))
+        text = message(() -> build(observers=(observer,)))
+        @test occursin("the observer `$said` names `n_states`, which it does not take: `n_states` belongs to `nuts`", text)
+    end
+    text = message(() -> build(layers=(writes_self,)))
+    @test occursin("the layer `writes_self` names `n_states`, which it does not take", text)
+
+    # Nor does a state that the extension holds.
+    text = message(() -> build(observers=(holds_reader,)))
+    @test occursin("the state `inner_reader`, which an extension holds, names `n_states`, which it does not take", text)
+
+    # A scratch value of the method has a name that begins with `#`, and it is
+    # a name like any other. The name is read off the text of a method with an
+    # observer of the same form.
+    scratch = Symbol(match(r"#[\w!]+", method_text(offered)).match)
+    reads_scratch = @eval @kernel $(gensym(:reads_scratch))(num_doublings) = begin
+        observe_leaf!() = begin
+            deepest = $scratch
+        end
+    end
+    text = message(() -> build(observers=(reads_scratch,)))
+    @test occursin("names `$scratch`, which it does not take: a name that begins with `#` is a scratch value of the method", text)
+
+    # A routine that replaces another writes what that one writes, and its own.
+    text = message(() -> build(layers=(overwrites_argument,)))
+    @test occursin("the layer `overwrites_argument` writes `", text)
+    @test occursin("in `turns`, which is not its own and which the routine it replaces does not write", text)
 
     # An input of the extension's own needs an example.
     text = message(() -> build(observers=(error_count,)))
@@ -675,27 +793,80 @@ end
         sprint(showerror, err)
     end
     @test occursin("the routines a layer may replace are `blackjax_nuts.turns`", text)
+
+    # What an extension reads is held on these four builders too. They give
+    # their texts groups, which `reactive_nuts_method` does not: `point` is the
+    # phase point being built, and the method computes it.
+    refused(f) = try
+        f()
+        ""
+    catch err
+        sprint(showerror, err)
+    end
+    prototype = warmuphmc_prototype(Float64, 2; n_draws=8, n_evaluations=48, recording_target=8,
+        max_tree_depth=3, segment_evaluations=8, segment_length=8)
+    builders = (
+        segment = (; kwargs...) -> nuts_segment_method(; value_and_gradient=target, kwargs...),
+        leaf = (; kwargs...) -> nuts_advance_method(; value_and_gradient=target, kwargs...),
+        fixed = (; kwargs...) -> fixed_dense_method(; value_and_gradient=unit, prototype=fixed_dense_prototype(Float64, 2), kwargs...),
+        warmup = (; kwargs...) -> warmuphmc_method(; value_and_gradient=unit, prototype, kwargs...))
+    for (name, build) in pairs(builders)
+        @testset "$name" begin
+            text = refused(() -> build(observers=(grabs,)))
+            @test occursin("the observer `grabs` takes `point` in its header, which is no input of this method: " *
+                "it stands for values that the method computes", text)
+            text = refused(() -> build(observers=(reads_self,)))
+            @test occursin("the observer `reads_self` names `n_states`, which it does not take", text)
+            text = refused(() -> build(observers=(holds_reader,)))
+            @test occursin("the state `inner_reader`, which an extension holds, names `n_states`, which it does not take", text)
+        end
+    end
+    text = refused(() -> builders.warmup(observers=(grabs_left,)))
+    @test occursin("the observer `grabs_left` takes `left` in its header, which is no input of this method: " *
+        "it stands for values that the method computes", text)
+    # The warm-up's halo is another matter: the prototype carries its rows, so
+    # `ring` stands for inputs alone, as a low-rank `inverse_mass` does, and a
+    # header may name it. It holds positions and gradients, and no momentum.
+    text = refused(() -> builders.warmup(observers=(grabs_ring,)))
+    @test occursin("no reactive field momentum declared by the state kernel; available fields: (:position, :gradient)", text)
+
+    # The texts and the rule are of one family: the kernels follow the rule.
+    text = refused(() -> builders.segment(rule=:blackjax, pieces=R.nuts_pieces(R.DynamicHMCRule(), :diagonal)))
+    @test occursin("the pieces hold the text `nuts`, which is the text of another rule than this method's, `:blackjax`", text)
+    text = refused(() -> builders.warmup(pieces=R.nuts_pieces(R.BlackJAXRule(), :diagonal)))
+    @test occursin("the pieces hold the text `blackjax_nuts`, which is the text of another rule than this method's, `:dynamichmc`", text)
+    text = refused(() -> builders.fixed(pieces=R.nuts_pieces(R.DynamicHMCRule(), :dense)))
+    @test occursin("the pieces hold the text `nuts`, which is the text of another rule than this method's, `:blackjax`", text)
 end
 
 # ---- Case 2: another implicit step for Riemannian HMC ----------------------
 #
 # `riemannian_hmc` takes `bindings`: a binding named as an open routine of the
 # method replaces it, here the implicit step `generalized_leapfrog!`. The
-# routine it replaces is an ordinary free routine, which the replacement calls
-# under a name of its own.
+# replacement takes what the step takes, reads the phase point `z` and its
+# arguments, and calls the step it replaces as `next`.
 
-const standard_step! = R.generalized_leapfrog!
 @kernel half_step!(z; step_size, max_iterations, tolerance) = begin
     half = step_size / 2
-    return standard_step!(z; step_size=half, max_iterations, tolerance)
+    return next(z; step_size=half, max_iterations, tolerance)
 end
 # A replacement that calls the standard step twice in a row is as valid, and its
 # values are right; scheduling it took 520 s here against 2 s. The cause is in
-# the scheduler and has its own row (todo `1pj58lg` of this lane), so the test
-# holds the one-call form.
+# the scheduler and has its own row (todo `1mckcpt`, with the scheduler's
+# lane), so the test holds the one-call form.
 #
-#     standard_step!(z; step_size=half, max_iterations, tolerance) || return false
-#     return standard_step!(z; step_size=half, max_iterations, tolerance)
+#     next(z; step_size=half, max_iterations, tolerance) || return false
+#     return next(z; step_size=half, max_iterations, tolerance)
+
+# Names an input of the method that the step is not given.
+@kernel greedy_step!(z; step_size, max_iterations, tolerance) = begin
+    return next(z; step_size=step_size / n_steps, max_iterations, tolerance)
+end
+# Writes a field of the phase point that the step it replaces does not write.
+@kernel loud_step!(z; step_size, max_iterations, tolerance) = begin
+    z.control = z.control
+    return next(z; step_size, max_iterations, tolerance)
+end
 
 rm_joint(q, control) = (-dot(q, q) / 2, -q)
 function rm_geometry(q, control)
@@ -733,6 +904,14 @@ plain_step(z; step_size, max_iterations, tolerance) = true
         "and those are `generalized_leapfrog!`", refusal(bindings=(; integrate! = half_step!)))
     @test occursin("the binding `generalized_leapfrog!` of `riemannian_hmc` is a `typeof(",
         refusal(bindings=(; generalized_leapfrog! = plain_step)))
+    # The replacement reads what the step is given, and nothing else of the method.
+    text = refusal(bindings=(; generalized_leapfrog! = greedy_step!))
+    @test occursin("the routine `greedy_step!`, bound in place of `generalized_leapfrog!`, names `n_steps`, which it does not take", text)
+    @test occursin("A routine bound in place of another reads its arguments and what they hold, and calls the routine it replaces as `next`", text)
+    # And it writes of the phase point what the step it replaces writes.
+    @test occursin("the routine `loud_step!`, bound in place of `generalized_leapfrog!`, writes `control` in `loud_step!`, " *
+        "which is not its own and which the routine it replaces does not write",
+        refusal(bindings=(; generalized_leapfrog! = loud_step!)))
 end
 
 # ---- Case 3: another step-size rule for the warm-up ------------------------
@@ -785,6 +964,66 @@ end
         log_step = log(step_size)
     end
 end
+# Dual averaging once more, word for word and under its own names. Bound
+# through the door it gives the standard method.
+@kernel averaging_copy(mu, m, hbar, log_step, log_step_bar; target,
+        gamma=oftype(target, 0.05), t0=10, kappa=oftype(target, 0.75)) = begin
+    step = exp(log_step)
+    average = exp(log_step_bar)
+    restart!(step_size) = begin
+        mu = log(oftype(step_size, 10)) + log(step_size)
+        m = 1
+        hbar = zero(step_size)
+        log_step = log(step_size)
+        log_step_bar = zero(step_size)
+    end
+    fit!(acceptance) = begin
+        m += 1
+        t = oftype(hbar, m)
+        hbar += (target - acceptance - hbar) / (t + t0)
+        log_step = mu - sqrt(t) / gamma * hbar
+        log_step_bar += t^(-kappa) * (log_step - log_step_bar)
+    end
+end
+
+# A rule that reads what the chain offers a rule: the number of the transition
+# in its window and the number of the window. Its header names them.
+@kernel windowed_step(log_step, seen, window; target, epoch_transitions, restarts) = begin
+    step = exp(log_step)
+    average = exp(log_step)
+    restart!(step_size) = begin
+        log_step = log(step_size)
+        window = restarts
+    end
+    fit!(acceptance) = begin
+        seen = epoch_transitions
+    end
+end
+
+# The receiver gives a rule no more than a name does.
+@kernel rule_reads_self(log_step; target) = begin
+    step = exp(log_step)
+    average = exp(log_step)
+    restart!(step_size) = begin
+        log_step = log(step_size)
+    end
+    fit!(acceptance) = begin
+        log_step += self.phase
+    end
+end
+# A rule writes its own values and not what it is told: here the acceptance
+# rate, which is the chain's.
+@kernel rule_that_overwrites(log_step; target) = begin
+    step = exp(log_step)
+    average = exp(log_step)
+    restart!(step_size) = begin
+        log_step = log(step_size)
+    end
+    fit!(acceptance) = begin
+        acceptance = zero(acceptance)
+        log_step += acceptance
+    end
+end
 # `phase` is a value of the chain, which no rule is given.
 @kernel rule_that_peeks(log_step; target) = begin
     step = exp(log_step)
@@ -818,6 +1057,18 @@ end
     @test isequal(Base.structdiff(standard, NamedTuple{filter(startswith("da_") ∘ String, keys(standard))}),
         Base.structdiff(renamed, NamedTuple{filter(startswith("da_") ∘ String, keys(renamed))}))
 
+    # The standard prototypes carry for the rule what they carried before the
+    # rule could be another one: these names, in this order, with these values.
+    @test NamedTuple{filter(startswith("da_") ∘ String, keys(standard))}(standard) ===
+        (; da_gamma=0.05, da_kappa=0.75, da_t0=10, da_mu=0.0, da_m=1, da_hbar=0.0, da_log_step=0.0, da_log_step_bar=0.0)
+    @test keys(standard)[findfirst(==(:target_acceptance), keys(standard)) + 1] === :da_gamma
+    dense = fixed_dense_prototype(Float64, 2)
+    @test NamedTuple{filter(startswith("da_") ∘ String, keys(dense))}(dense) ===
+        (; da_mu=0.0, da_m=1, da_hbar=0.0, da_log_step=0.0, da_log_step_bar=0.0)
+    # A start given for the standard rule changes values and no name.
+    shifted = warmuphmc_prototype(Float64, 2; small..., step_size_start=(; log_step=0.5))
+    @test keys(shifted) == keys(standard) && shifted.da_log_step == 0.5 && shifted.da_gamma === standard.da_gamma
+
     rounds(prototype, n; kwargs...) = begin
         method = warmuphmc_method(; value_and_gradient=unit, prototype, kwargs...)
         state = warmuphmc_state(method, prototype; key=UInt64(11), position=[0.3, -0.2], inverse_mass=ones(2))
@@ -826,7 +1077,7 @@ end
             R._run!(state, method.method.body)
             push!(steps, read!(state, :step_size))
         end
-        (; steps, state)
+        (; steps, state, method)
     end
     plain = rounds(standard, 60)
     again = rounds(renamed, 60; step_size_rule=renamed_averaging)
@@ -835,10 +1086,31 @@ end
     @test length(unique(plain.steps)) > 3
     @test read!(again.state, :da_count) == read!(plain.state, :da_m) > 1
 
-    kept = rounds(warmuphmc_prototype(Float64, 2; small..., step_size_rule=kept_step,
-        step_size_start=(; log_step=0.0, told=0)), 60; step_size_rule=kept_step)
+    kept_prototype = warmuphmc_prototype(Float64, 2; small..., step_size_rule=kept_step,
+        step_size_start=(; log_step=0.0, told=0))
+    kept = rounds(kept_prototype, 60; step_size_rule=kept_step)
     @test read!(kept.state, :da_told) == read!(plain.state, :da_m) - 1
     @test kept.steps != plain.steps
+
+    # The standard rule's own text, bound through the door, is the standard
+    # method: the same prototype and the same text, character for character.
+    copied = warmuphmc_prototype(Float64, 2; small..., step_size_rule=averaging_copy,
+        step_size_start=(; gamma=0.05, kappa=0.75, t0=10, mu=0.0, m=1, hbar=0.0, log_step=0.0, log_step_bar=0.0))
+    @test isequal(copied, standard) && keys(copied) == keys(standard)
+    @test method_text(warmuphmc_method(; value_and_gradient=unit, prototype=copied, step_size_rule=averaging_copy).method) ==
+        method_text(plain.method.method)
+
+    # What the chain offers a rule is given to a header that names it, and is
+    # not carried for the rule.
+    windowed_prototype = warmuphmc_prototype(Float64, 2; small..., step_size_rule=windowed_step,
+        step_size_start=(; log_step=0.0, seen=-1, window=-1))
+    @test filter(startswith("da_") ∘ String, keys(windowed_prototype)) == (:da_log_step, :da_seen, :da_window)
+    windowed = rounds(windowed_prototype, 60; step_size_rule=windowed_step)
+    @test windowed.steps == kept.steps
+    # The last `fit!` saw the number of its transition in the window, and the
+    # one restart so far, the start after the search, saw no window closed.
+    @test 0 < read!(windowed.state, :da_seen) < read!(windowed.state, :epoch_transitions)
+    @test read!(windowed.state, :da_window) == read!(windowed.state, :restarts) == 0
 
     # What is refused, each with its message.
     @test occursin("the step-size rule `rule_without_fit` has no update `fit!`, which the state holding it calls; " *
@@ -855,6 +1127,19 @@ end
         refusal(() -> warmuphmc_method(; value_and_gradient=unit, prototype=standard, step_size_rule=exp)))
     peeking = warmuphmc_prototype(Float64, 2; small..., step_size_rule=rule_that_peeks, step_size_start=(; log_step=0.0))
     @test occursin("the state `rule_that_peeks`, held in place of `dual_averaging`, names `phase`, which it does not take: " *
-        "`phase` is an input of the method",
+        "`phase` belongs to `_whmc_chain`",
         refusal(() -> warmuphmc_method(; value_and_gradient=unit, prototype=peeking, step_size_rule=rule_that_peeks)))
+    @test occursin("the state `rule_reads_self`, held in place of `dual_averaging`, names `phase`, which it does not take",
+        refusal(() -> warmuphmc_method(; value_and_gradient=unit, prototype=peeking, step_size_rule=rule_reads_self)))
+    @test occursin("the state `rule_that_overwrites`, held in place of `dual_averaging`, writes `acceptance_rate` in its " *
+        "update `fit!`, which is not its own",
+        refusal(() -> warmuphmc_method(; value_and_gradient=unit, prototype=peeking, step_size_rule=rule_that_overwrites)))
+    # A prototype is the one of the rule that the method gets, also for the standard rule.
+    @test occursin("the prototype has no `da_mu`, which the step-size rule `dual_averaging` carries",
+        refusal(() -> warmuphmc_method(; value_and_gradient=unit, prototype=kept_prototype)))
+    @test occursin("the prototype has `da_told`, which the step-size rule `dual_averaging` does not carry: " *
+        "it was built for another step-size rule",
+        refusal(() -> warmuphmc_method(; value_and_gradient=unit, prototype=merge(standard, (; da_told=0)))))
 end
+
+end # module KernelExtensions

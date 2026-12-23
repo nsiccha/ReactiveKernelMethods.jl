@@ -432,6 +432,10 @@ const _NUTS_POINTS = (:observe_initial!, :observe_leaf!)
 # What a layer may replace: the test of a turn. `nuts` has `turns(u, v, rho)`
 # and `blackjax_nuts` has `turns(p, rho)`, so a layer names the state it is for.
 const _NUTS_OPEN = (:turns,)
+# What the header of an extension may name besides the inputs: the number of
+# doublings done, 0 while the first tree is built. A tree of `num_doublings`
+# doublings has `2^num_doublings` states.
+const _NUTS_OFFERED = (:num_doublings,)
 
 # Which texts make up a NUTS method (kernel_extensions.jl). Beside the Symbols,
 # a rule can be a value of a type that describes it, and an ordinary Julia
@@ -445,7 +449,8 @@ struct StanRule <: NUTSRule end
 struct BlackJAXRule <: NUTSRule end
 
 nuts_pieces(rule, metric::Symbol) = nuts_pieces(rule, Val(metric))
-nuts_pieces(rule::Symbol, ::Val) = _KernelPieces(_nuts_states(_nuts_rule(rule)); points=_NUTS_POINTS, open=_NUTS_OPEN)
+nuts_pieces(rule::Symbol, ::Val) = _KernelPieces(_nuts_states(_nuts_rule(rule));
+    points=_NUTS_POINTS, open=_NUTS_OPEN, offered=_NUTS_OFFERED)
 nuts_pieces(::DynamicHMCRule, metric::Val) = nuts_pieces(:dynamichmc, metric)
 nuts_pieces(::BlackJAXRule, metric::Val) = nuts_pieces(:blackjax, metric)
 # Stan stops as DynamicHMC does and also at a dot product of exactly zero: the
@@ -468,7 +473,18 @@ nuts_family(::BlackJAXRule) = :blackjax
 # routine of `_NUTS_OPEN`, and `observers` are states that listen at `_NUTS_POINTS`.
 function _nuts_method_pieces(rule, metric, more::Tuple=(); pieces=nothing, layers=(), observers=())
     pieces = isnothing(pieces) ? nuts_pieces(rule, metric) : pieces
-    isempty(more) || (pieces = _KernelPieces((pieces.states..., more...), pieces.points, pieces.open, pieces.extensions))
+    # The kernels and what is fixed follow the rule's family, and the texts
+    # follow the pieces: the two have to be of one family.
+    family = nuts_family(rule)
+    mine, other = _nuts_states(family), _nuts_states(family === :blackjax ? :dynamichmc : :blackjax)
+    is(state) = x -> x === state
+    foreign = filter(state -> any(is(state), other) && !any(is(state), mine), pieces.states)
+    isempty(foreign) || throw(ArgumentError(
+        "the pieces hold the text `$(first(foreign).name)`, which is the text of another rule than this method's, " *
+        "`$(repr(rule))`. A method takes its kernels and what it holds fixed from its rule and its texts from the " *
+        "pieces, so the two are of one rule: build the pieces with `nuts_pieces` on that rule, or on a rule type " *
+        "whose `nuts_family` it is"))
+    isempty(more) || (pieces = _pieces(pieces; states=(pieces.states..., more...)))
     _with_extensions(pieces; layers, observers)
 end
 
