@@ -86,8 +86,9 @@ end
         below = tril(factor, -1)
         for j in eachindex(x)
             location = population[j] + dot(below[j, :], to_model ? moved : x)
-            moved[j], change = _center_cells(x[j], controls[j], 0, location, log(factor[j, j]), to_model)
-            log_jacobian += change
+            cell = _center_cells(x[j], controls[j], 0, location, log(factor[j, j]), to_model)
+            moved[j] = cell.value
+            log_jacobian += cell.log_jacobian
         end
         return moved, log_jacobian
     end
@@ -102,8 +103,8 @@ end
             return correlated_cells(x, control, population, choices[:, :, block.choice[station]]; to_model)
         end
         scales = choices[:, block.choice[station]]
-        moved, changes = _center_cells(x, control, 0, population, log.(scales), to_model)
-        return moved, sum(changes)
+        (; value, log_jacobian) = _center_cells(x, control, 0, population, log.(scales), to_model)
+        return value, sum(log_jacobian)
     end
 
     # The elements of one authored Gaussian vector of `station`. A mean or scale
@@ -114,8 +115,8 @@ end
         elements = law.elements[:, station]
         location = mean isa Number ? mean : mean[elements]
         log_scale = log.(scale isa Number ? scale : scale[elements])
-        moved, changes = _center_cells(x, control, 1, location, log_scale, to_model)
-        return moved, sum(changes)
+        (; value, log_jacobian) = _center_cells(x, control, 1, location, log_scale, to_model)
+        return value, sum(log_jacobian)
     end
 
     # The point of `station` with every cell moved, and the log Jacobian of the
