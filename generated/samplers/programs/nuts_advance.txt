@@ -527,6 +527,6 @@ program
               logdensity = proposal_logdensity
               gradient = proposal_gradient
           copy depth = num_joined
-          update acceptance_rate = exp(sum_log_accept) / n_states
+          update acceptance_rate = min(exp(sum_log_accept) / n_states, one(step_size))
           set in_transition = false
     else: (nothing)

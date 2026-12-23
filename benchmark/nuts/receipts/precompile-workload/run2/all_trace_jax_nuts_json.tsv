@@ -1,0 +1,8 @@
+case	owner	inference_seconds	frames	codegen_seconds	signatures
+jax_nuts	ReactiveKernelMethods	0.08	171	0.082	10
+jax_nuts	ReactiveKernels	1.743	1439	0.495	26
+jax_nuts	other packages and Base	0.85	8236	0.641	110
+jax_nuts	other packages and Base, for a type of ReactiveKernels	0.282	8402	12.203	92
+jax_nuts	other packages and Base, for a type of this package	0.045	645	0.184	12
+jax_nuts	all	3.001	18893	13.605	250
+jax_nuts	wall time of the first use, with the timers on	17.371	0	0.0	0

@@ -14,6 +14,20 @@ LDP.logdensity_and_gradient(g::ScaledGaussian, q) = (LDP.logdensity(g, q), -q ./
 gaussian_target(g) = BlackBoxKernel(:value_and_gradient;
     native=NativeBinding((q, control) -> (s = eltype(q).(g.scale); (-sum(abs2, q ./ s) / 2, -q ./ s .^ 2))))
 
+# A standard Gaussian inside a box of half-width `radius` around `center`. Outside
+# the box the log density is +Inf, with the Gaussian's gradient: a value that a
+# sampler must not take for a good one.
+struct WalledGaussian
+    center::Vector{Float64}
+    radius::Float64
+end
+LDP.dimension(w::WalledGaussian) = length(w.center)
+LDP.capabilities(::Type{WalledGaussian}) = LDP.LogDensityOrder{1}()
+_walled(w, q) = (maximum(abs, q .- w.center) < w.radius ? -sum(abs2, q) / 2 : oftype(sum(q), Inf), -q)
+LDP.logdensity(w::WalledGaussian, q) = first(_walled(w, q))
+LDP.logdensity_and_gradient(w::WalledGaussian, q) = _walled(w, q)
+walled_target(w) = BlackBoxKernel(:value_and_gradient; native=NativeBinding((q, control) -> _walled(w, q)))
+
 # Independent logistic coordinates (density ∝ sech²(q / 2s)): heavier tails and
 # a bounded gradient, so the halo's leaves decide the refit, where a Gaussian's
 # sd(q)/sd(g) is its variance for any leaves.

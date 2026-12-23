@@ -19,14 +19,11 @@ from rkm_checks import unchecked
 from rkm_jax import compiler_options
 from rkm_storage import canonical, digest
 from rkm_state import value
-from rkm_trace import PrefixIndex
+from rkm_trace import TraceIndex
 
-# Summary row of a chain that has not started: running, keeping no draws.
-_WAITING = (2.0, 1.0, 0.0, np.nan, np.nan, 0.0)
-_TRACE = dict(draws="draws", log_density="log_densities", prefix="trace_prefix",
-              divergent="trace_divergent", count="trace_count", epoch="trace_epoch",
-              start="trace_start", transition_start="trace_transition_start",
-              phase_after_round="phase", verdict_before_judging="verdict")
+# Summary row of a chain that has not started: running, keeping no draws, without
+# a score or a window end (the columns of `_chain_summary_value` in src/streaming.jl).
+_WAITING = (2.0, 1.0, 0.0, np.nan, np.nan, 0.0, np.nan, np.nan, np.nan)
 _REPORT = ("phase", "draw_index", "restarts", "window_index", "warmup_divergences",
            "sampling_divergences", "transitions", "evaluations", "step_size", "initial_step",
            "warmup_depths", "sampling_depths", "gate_restarts")
@@ -59,6 +56,73 @@ COMMAND_BUFFERS = {"xla_gpu_enable_command_buffer": "FUSION,CUBLAS,CUBLASLT,CUST
                    "xla_gpu_graph_min_graph_size": 1}
 
 
+# Where the quorum's admission runs: a platform name, or None for JAX's
+# default device. The admission's inputs are put together on the host and its
+# verdicts go back there, and its loops are short and many (one over a fit's
+# chains in every pass), so on a GPU the host can wait on the device at every
+# loop test. `benchmark/admission/admit_time.jl` times it on both, and its
+# receipt is beside it: with one fit per batch in Float64, at 4, 64 and 1,024
+# chains, a call on the CPU was 5 to 29 times faster than on an RTX 5060 Ti in
+# the median of 20 calls. A batch of many fits and Float32 were not measured.
+# Set None to try the default device there (the script takes the number of
+# fits and the precision). A process whose JAX has no CPU platform, such as
+# one with `JAX_PLATFORMS=cuda`, is refused when its lane executables are
+# built (`admission_device`): add `cpu` to `JAX_PLATFORMS` there, or set None.
+# A card may be named "gpu" or "cuda": a dense bundle's admission gets the
+# compiler's options of the platform JAX reports for the device, which is
+# "gpu" under either name (`admission_options`).
+ADMISSION_DEVICE = "cpu"
+
+
+def mapped_admission(module, lanes):
+    """`module.admit` over a batch of fits: summaries (fits, chains, 9), verdicts (fits, chains, 4)."""
+    def admit(summaries, verdicts, settle, thresholds):
+        return lanes(lambda s, v: module.admit(s, v, settle, thresholds))(summaries, verdicts)
+    return admit
+
+
+def admission_inputs(*arrays, device=None):
+    """Host arrays as arguments of the admission, on `device` (a platform name) or JAX's default device.
+
+    A compiled program runs where its arguments are.
+    """
+    if device is None:
+        return tuple(jnp.asarray(a) for a in arrays)
+    target = jax.devices(device)[0]
+    return tuple(jax.device_put(np.asarray(a), target) for a in arrays)
+
+
+def admission_device(name):
+    """`name`, once this process's JAX is known to have it: None, or a platform name.
+
+    `LaneExecutables` asks when it is built, so a process without the platform
+    stops before it computes anything, and not at its first admission. There
+    is no fallback to the default device: on a GPU that would slow the
+    admission down without a word.
+    """
+    if name is None:
+        return None
+    try:
+        jax.devices(name)
+    except RuntimeError as error:
+        raise RuntimeError(
+            f"ADMISSION_DEVICE = {name!r} in rkm_lanes.py, and this process's JAX has no such platform "
+            f"(JAX_PLATFORMS is {jax.config.jax_platforms!r}; JAX: {error}). Add {name!r} to "
+            "JAX_PLATFORMS, or set rkm_lanes.ADMISSION_DEVICE = None to run the admission on JAX's "
+            "default device.") from error
+    return name
+
+
+def admission_options(device):
+    """The compiler's options for a dense bundle's admission on `device` (None: JAX's default device).
+
+    They are those of the platform JAX reports for the device, not of the
+    name `ADMISSION_DEVICE` spells: a card is "gpu" there, whether it was
+    named "gpu" or "cuda", and `compiler_options` knows it by that name.
+    """
+    return compiler_options(jax.devices(device)[0].platform)
+
+
 class LaneExecutables:
     """Compiled lane operations for one bundle, batch of fits and lane count.
 
@@ -67,6 +131,9 @@ class LaneExecutables:
     """
 
     def __init__(self, bundle, segment_draws, *, command_buffers=True):
+        # First, so that a process whose JAX lacks the admission's platform
+        # is refused before anything is built.
+        device = admission_device(ADMISSION_DEVICE)
         module, quantities = bundle.module, bundle.module.QUANTITIES
         lanes, compiled = bundle.checks.lanes, bundle.checks.compiled
         index = quantities.index
@@ -103,15 +170,10 @@ class LaneExecutables:
                 return bundle.bind(gather(stacked, f)).run(s)
             return lanes(one)(fit, states)
 
-        def judge(states, endpoints, counts):
-            def one(s, e, c):
-                s = module.WRITERS[index("mass_prefix")](s, e)
-                s = module.WRITERS[index("mass_prefix_count")](s, c)
-                return s, module.summary(s)
-            return lanes(one)(states, endpoints, counts)
+        def judge(states):
+            return lanes(module.summary)(states)
 
-        def admit(summaries, verdicts, settle, thresholds):
-            return lanes(lambda s, v: module.admit(s, v, settle, thresholds))(summaries, verdicts)
+        admit = mapped_admission(module, lanes)
 
         def read(states, names):
             return {n: lanes(lambda s: module.READERS[index(n)](s)[1])(states) for n in names}
@@ -146,8 +208,10 @@ class LaneExecutables:
         if command_buffers and jax.default_backend() == "gpu":
             options.update(COMMAND_BUFFERS)
         self.run = compiled(run, donate_argnums=2, compiler_options=options)
-        self.judge = compiled(judge, donate_argnums=0, compiler_options=deterministic)
-        self.admit = compiled(admit, static_argnums=2, compiler_options=deterministic)
+        self.judge = compiled(judge, compiler_options=deterministic)
+        # The admission is compiled for the device `settle_quorums` puts its inputs on.
+        admission = admission_options(device) if bundle.kind == "fixed_dense" else {}
+        self.admit = compiled(admit, static_argnums=2, compiler_options=admission)
         self.read = compiled(read, static_argnums=1)
         self.verdicts = compiled(lanes(module.WRITERS[index("verdict")]), donate_argnums=0)
         if self.between_flag is not None:
@@ -205,8 +269,9 @@ def settle_quorums(executables, bundle, summaries, verdicts, settled):
     is still running. Its verdicts are then final.
     """
     def admit(verdicts, settle):
-        return [np.asarray(x) for x in jax.device_get(executables.admit(
-            jnp.asarray(summaries), jnp.asarray(verdicts), settle, jnp.asarray(bundle.thresholds)))]
+        summary, verdict, thresholds = admission_inputs(summaries, verdicts, bundle.thresholds,
+                                                        device=ADMISSION_DEVICE)
+        return [np.asarray(x) for x in jax.device_get(executables.admit(summary, verdict, settle, thresholds))]
     new, admitted, active = admit(verdicts, False)
     verdicts = np.where(settled[:, None, None], verdicts, new)
     finishing = ~settled & ((admitted >= bundle.min_completed) | ~active)
@@ -227,8 +292,7 @@ def _round_blocks(ids, indices, lane_fit, lane_chain, lanes_with, fields, big, v
     counts = fields["trace_count"]
     for f, rows in by_fit.items():
         block = dict(draws=np.zeros((C, d, width), dtype),
-                     log_density=np.zeros((C, width), dtype),
-                     prefix=np.zeros((C, width), dtype), divergent=np.zeros((C, width), bool),
+                     log_density=np.zeros((C, width), dtype), divergent=np.zeros((C, width), bool),
                      count=np.zeros(C, np.int64), epoch=np.zeros(C, np.int64), start=np.zeros(C, np.int64),
                      transition_start=np.zeros(C, np.int64), phase_after_round=np.zeros(C, np.int64),
                      verdict_before_judging=np.asarray(verdicts[f]).copy())
@@ -237,7 +301,6 @@ def _round_blocks(ids, indices, lane_fit, lane_chain, lanes_with, fields, big, v
             n = int(counts[l])
             block["draws"][c, :, :n] = big["draws"][k][:, :n]
             block["log_density"][c, :n] = big["log_densities"][k][:n]
-            block["prefix"][c, :n] = big["trace_prefix"][k][:n]
             block["divergent"][c, :n] = big["trace_divergent"][k][:n]
             for name in ("count", "epoch", "start", "transition_start"):
                 block[name][c] = fields["trace_" + name][l] if name != "count" else n
@@ -253,13 +316,20 @@ def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, s
     `initials[fit_id]` holds per-chain start arrays, `keys[fit_id]` the chains'
     root keys. Returns per-fit traces (block references), outcomes and timing.
 
+    `timing` is in seconds: `device` for the rounds and the steps between them,
+    `judge` for reading every chain's summary row off the device, `admission`
+    for the quorum's verdicts (`settle_quorums`), `transfer` for a round's small
+    fields and draws, `checkpoint`, `compile` for the round and `initialize`.
+    The first round's `judge` and `admission` hold their compilation.
+
     With `on_commit`, the run checkpoints its complete state between rounds:
     every lane's state, which chain each lane runs, the queue, the quorum
     inputs and the reports, with the traces written so far. It passes each
     checkpoint as a JSON-ready record to `on_commit`, which must commit it.
     `saved`, such a record, continues the run from that round exactly.
     """
-    timing = {k: 0.0 for k in ("compile", "initialize", "device", "transfer", "checkpoint")}
+    timing = {k: 0.0 for k in ("compile", "initialize", "device", "judge", "admission", "transfer",
+                               "checkpoint")}
     ids = [j.fit_id for j in jobs]
     F, C = len(ids), bundle.chains
     L = min(lanes, F * C)
@@ -286,7 +356,7 @@ def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, s
     summaries = np.tile(np.asarray(_WAITING, bundle.dtype), (F, C, 1))
     verdicts = np.tile(np.asarray([0.0, np.nan, np.nan, np.nan], bundle.dtype), (F, C, 1))
     settled = np.zeros(F, bool)
-    indices = [PrefixIndex(C) for _ in ids]
+    indices = [TraceIndex(C) for _ in ids]
     traces = {i: [] for i in ids}
     reports = {i: [dict(chain=c + 1, started=False) for c in range(C)] for i in ids}
     timing["initialize"] += time.perf_counter() - started_at
@@ -373,6 +443,8 @@ def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, s
         commit(states, force=True)
     small = ("trace_count", "trace_epoch", "trace_start", "trace_transition_start", "phase",
              "draw_index", "restarts", "verdict")
+    # The status of a chain the quorum left out while it ran (`_admit` in src/quorum.jl).
+    stopped = bundle.module.STATUSES.index("stuck_stepsize")
     if executables.sync_flag is not None:
         small += (executables.sync_flag,)
     while not np.all(settled):
@@ -401,7 +473,7 @@ def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, s
         if width:
             # Only the trace fields of the lanes with draws, cut to the round's width.
             lanes_with = np.flatnonzero(counts)
-            data = executables.read(states, ("draws", "log_densities", "trace_prefix", "trace_divergent"))
+            data = executables.read(states, ("draws", "log_densities", "trace_divergent"))
             # Small dense rounds have many distinct (lanes, width) pairs.
             # Slice them on the host to avoid compiling a gather for each pair.
             if executables.sync_flag is not None and sum(x.nbytes for x in data.values()) <= 2**20:
@@ -416,27 +488,29 @@ def run_lanes(bundle, jobs, prepared, initials, keys, *, lanes, segment_draws, s
             for fit_id, reference in store.write_round(blocks).items():
                 traces[fit_id].append(reference)
             timing["checkpoint"] += time.perf_counter() - t0
-        # Batch-means endpoints of each lane's current epoch, then every fit's quorum.
-        endpoints = np.zeros((L, 21), bundle.dtype)
+        # A chain is judged on what its state carries. Its committed trace must
+        # hold the same draws of its current epoch.
         for l in np.flatnonzero(busy):
-            f, c = lane_fit[l], lane_chain[l]
-            epochs = np.zeros(C, np.int64)
-            draws = np.zeros(C, np.int64)
-            epochs[c], draws[c] = fields["restarts"][l], fields["draw_index"][l]
-            endpoints[l] = indices[f].endpoints(epochs, draws, bundle.dtype)[c]
+            indices[lane_fit[l]].check(lane_chain[l], fields["restarts"][l], fields["draw_index"][l])
+        # Every busy lane's summary row, from the blocks its chain carries, then every fit's quorum.
         t0 = time.perf_counter()
-        states, rows = executables.judge(states, jnp.asarray(endpoints), jnp.asarray(fields["draw_index"]))
-        rows = np.asarray(jax.device_get(rows))
+        rows = np.asarray(jax.device_get(executables.judge(states)))
         for l in np.flatnonzero(busy):
             summaries[lane_fit[l], lane_chain[l]] = rows[l]
+        judged = time.perf_counter()
         verdicts = settle_quorums(executables, bundle, summaries, verdicts, settled)
+        admitted = time.perf_counter()
         lane_verdicts = verdicts[lane_fit, lane_chain]
         states = executables.verdicts(states, jnp.asarray(lane_verdicts))
-        timing["device"] += time.perf_counter() - t0
-        # Release lanes whose chain ended or whose fit settled, with each chain's report.
-        release = busy & ((fields["phase"] >= 4) | settled[lane_fit])
+        timing["judge"] += judged - t0
+        timing["admission"] += admitted - judged
+        timing["device"] += time.perf_counter() - admitted
+        # Release lanes whose chain ended or was left out while it ran, or whose
+        # fit settled, with each chain's report.
+        release = busy & ((fields["phase"] >= 4) | (lane_verdicts[:, 0] == stopped) | settled[lane_fit])
         if np.any(release):
-            names = _REPORT + tuple(n for n in _CENTRING_REPORT if n in bundle.module.QUANTITIES)
+            names = _REPORT + tuple(n for n in _CENTRING_REPORT + _RISING_REPORT
+                                    if n in bundle.module.QUANTITIES)
             report = {k: np.asarray(v) for k, v in jax.device_get(executables.read(states, names)).items()}
             for l in np.flatnonzero(release):
                 f, c = lane_fit[l], lane_chain[l]
@@ -473,15 +547,23 @@ def _verdict_report(module, verdict):
                 reference_log_mass=_reference(verdict[2]), reference_log_mass_se=_reference(verdict[3]))
 
 
-# Reported when the method carries them: the warm-up's centring controls and
-# how many centring updates it accepted and rejected.
-_CENTRING_REPORT = ("control", "centering_updates", "centering_rejections")
+# Reported when the method carries them: the warm-up's centring controls, how
+# many centring updates it accepted and rejected and how many restarts its
+# centring caused, and what the rising log-density gate did. A module exported
+# before the warm-up had the centring part of the restart test and the rising
+# gate has neither of the last two.
+_CENTRING_REPORT = ("control", "centering_updates", "centering_rejections", "centering_restarts")
+_RISING_REPORT = ("rising_restarts", "still_rising")
 
 
 def _chain_report(module, report, lane, verdict):
     centring = {n: (report[n][lane].tolist() if n == "control" else int(report[n][lane]))
                 for n in _CENTRING_REPORT if n in report}
-    return dict(_verdict_report(module, verdict), **centring, phase=module.PHASES[int(report["phase"][lane]) - 1],
+    # A chain that returned draws whose log density still rose says so.
+    rising = {n: (bool(report[n][lane]) if n == "still_rising" else int(report[n][lane]))
+              for n in _RISING_REPORT if n in report}
+    return dict(_verdict_report(module, verdict), **centring, **rising,
+        phase=module.PHASES[int(report["phase"][lane]) - 1],
         windows=int(report["window_index"][lane]), retained_draws=int(report["draw_index"][lane]),
         restarts=int(report["restarts"][lane]), gate_restarts=int(report["gate_restarts"][lane]),
         warmup_divergences=int(report["warmup_divergences"][lane]),

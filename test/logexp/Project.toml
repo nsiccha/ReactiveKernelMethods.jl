@@ -19,8 +19,8 @@ julia = "1.10"
 # sampler integrations and their unrelated test dependencies.
 [sources]
 LogExpFunctions = {url = "https://github.com/nsiccha/LogExpFunctions.jl.git", rev = "e6105c2f6238776e6e78883deea2820479eb267b"}
-MutatingFunctions = {url = "https://github.com/nsiccha/MutatingFunctions.jl.git", rev = "79aec33abe42ad51ec462378f7598715543100e5"}
-ReactiveKernels = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "0a1006016f2abb69f414a25516843863b4431fcc"}
+MutatingFunctions = {url = "https://github.com/nsiccha/MutatingFunctions.jl.git", rev = "ec7c2c24103eaf4f298c5925c204c8e6a492bf6d"}
+ReactiveKernels = {url = "https://github.com/nsiccha/ReactiveKernels.jl.git", rev = "025100747ceb1b6d9dca056c45c3b4ffb0adf3cd"}
 SpecialFunctions = {url = "https://github.com/nsiccha/SpecialFunctions.jl.git", rev = "34ca7f6c7fd3698bd5db1642f9435124ea8996a1"}
 Treebars = {url = "https://github.com/nsiccha/Treebars.jl.git", rev = "36a242687ea8c7634c3d89431e7c5b2aba017191"}
 
@@ -30,3 +30,8 @@ rev = "fca125e295ceda35b2d7938128a0284fdc685a7a"
 
 [extras]
 Enzyme_jll = "7cc45869-7501-5eee-bdea-0790c847d4ef"
+
+# The package's precompile workload for NUTS takes minutes to build. These tests build
+# the package after every change and do not need it (see `src/precompile.jl`).
+[preferences.ReactiveKernelMethods]
+nuts_workload = false

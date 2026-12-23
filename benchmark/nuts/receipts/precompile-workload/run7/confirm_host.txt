@@ -1,0 +1,10 @@
+host=ubuntu date=2026-12-23T13:27:59+00:00 kb_cpus=1 pin='taskset -c 6' commit=1c984a03c7d9b71f6fcc45705a23887abde6317e checkout_has_git=yes
+CPU(s):                                  8
+Model name:                              AMD EPYC-Milan Processor
+load_start=8.92 6.98 7.20 9/804 1404308
+off_build exit=0 wall=102.9 cpu=84.7 maxrss_mib=1452 load=12.77 8.88 7.86
+IMAGE workload=false nuts_workload=unset checkout=true version=0.1.93 file=yf98d_oJ8vh_e4ccfb2a25161c60.ji
+off_image bytes=64068096
+invalidation_off exit=0 wall=8.3 cpu=7.1 maxrss_mib=589 load=12.40 8.94 7.89
+tests exit=0 wall=207.4 cpu=189.8 maxrss_mib=1262 load=8.35 9.23 8.27
+load_end=8.35 9.23 8.27 5/779 1487978

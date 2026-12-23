@@ -41,4 +41,36 @@ const R = ReactiveKernelMethods
     end
 end
 
+@testset "the Riemannian sampler calls its target and its metric as often as its method" begin
+    # The scheduled program, run natively, against the method's own interpreter:
+    # the same result, and each black box called the same number of times.
+    calls = Dict(:target => 0, :metric => 0)
+    function target(q, _)
+        calls[:target] += 1
+        (-dot(q, q) / 2, -q)
+    end
+    function geometry(q, _)
+        calls[:metric] += 1
+        d = length(q)
+        G = Matrix{eltype(q)}(I, d, d) + q * q'
+        dG = [(i == k) * q[j] + (j == k) * q[i] for i in 1:d, j in 1:d, k in 1:d]
+        G, dG
+    end
+    counted(run) = (foreach(k -> calls[k] = 0, collect(keys(calls))); result = run(); (result, copy(calls)))
+    q = [0.25, -0.5]
+    for n_steps in (0, 1, 3), cached in (false, true)
+        cache = cached ? (; cached=(-dot(q, q) / 2, -q)) : (;)
+        sampler = riemannian_hmc(target, geometry; position=q, noise=[0.5, 0.375], uniform=0.2,
+            step_size=0.125, n_steps, cache...)
+        native = prepare_julia(sampler)
+        interpreted, by_method = counted(() -> run!(sampler))
+        scheduled, by_program = counted(() -> transition!(native))
+        @test by_program == by_method
+        @test by_method[:metric] > 0
+        @test scheduled.accepted == interpreted.accepted
+        @test scheduled.position ≈ interpreted.position rtol=1e-12
+        @test scheduled.momentum ≈ interpreted.momentum rtol=1e-12
+    end
+end
+
 end

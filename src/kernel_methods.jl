@@ -431,7 +431,8 @@ function _kernel_entry(ctx, f::_KernelRoutine; bindings=(;), constants=(;), grou
     # the entry's values.
     has_value(n) = isnothing(supplied) ? _declared(ctx, n) : n in supplied
     given(n) = !isdefined(f.defaults, n) || has_value(n) || isdefined(bindings, n) || isdefined(groups, n)
-    positional = f.positional[1:something(findlast(given, f.positional), 0)]
+    names = f.positional::Tuple{Vararg{Symbol}}
+    positional = names[1:something(findlast(given, names), 0)]
     keywords = filter(given, f.keywords)
     args = map(positional) do n
         n === first(f.positional) ? get(groups, n, :self) : _kernel_ref(env, n)
@@ -775,13 +776,17 @@ function _kr_assign_leaf(lhs,rhs,env,line,caller,derived)
         scope = gensym(:callargs)
         temps = Symbol[]
         prelude = Any[]
-        operands = map(args) do a
-            _kr_isfield(a) && return _kr_call(:_kernel_operand,scope,_kr_member(a,scope))
+        operands = Any[]
+        for a in args
+            if _kr_isfield(a)
+                push!(operands,_kr_call(:_kernel_operand,scope,_kr_member(a,scope)))
+                continue
+            end
             n = gensym(:operand)
             push!(temps,n)
             push!(prelude,_src_assignment(_kr_scope_field(scope,:source),_kr_expr(n,scope,caller),
                 _kr_expr(a,scope,caller),derived,line,caller))
-            _kr_member(n,scope)
+            push!(operands,_kr_member(n,scope))
         end
         bound = _kr_call(:_kernel_bound_call,scope,derived,_src_name(_kr_expr(lhs,scope,caller)),
             QuoteNode(f),Expr(:tuple,operands...))
@@ -1147,13 +1152,17 @@ function _kr_routine(def, line, caller; free=false, methods=Set{Symbol}(), pure=
     # A default is an assignment the update makes when its caller omits the
     # argument. It can call updates and draw, as in `uniform = rand(rng)`.
     append!(reserved,added)
-    defaults = map(defaults) do (n,x)
+    stated, defaults = defaults, Pair{Symbol,Any}[]
+    for (n,x) in stated
         # `rng = nothing`: the caller may leave the argument out, and it then has no value.
-        x === :nothing && return n => nothing
+        if x === :nothing
+            push!(defaults,n => nothing)
+            continue
+        end
         block, _, fresh = _lower_method(caller,name,[pos;kw],Expr(:block,Expr(:(=),n,x)); methods,pure,reserved)
         append!(reserved,fresh)
         append!(locals,fresh)
-        n => block
+        push!(defaults,n => block)
     end
     assigned = filter(d -> !isnothing(last(d)),defaults)
     effects = Any[_kr_effects(body,env,writes,caller)]

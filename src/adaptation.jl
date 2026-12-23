@@ -94,3 +94,88 @@ end
         squares = zero(squares)
     end
 end
+
+# How many of the values a recorder holds lie above zero and how many below,
+# coordinate by coordinate. Like the sums, the counts can give a value back,
+# which a running minimum or maximum cannot. A zero is in neither count, so a
+# coordinate whose values all lie on one side, zeros included, has one count
+# at zero.
+@kernel sign_counts(above, below) = begin
+    add!(x) = begin
+        above = above .+ ifelse.(x .> 0, 1, 0)
+        below = below .+ ifelse.(x .< 0, 1, 0)
+    end
+    # Take `x` in where `adds` holds, and `old` out where `drops` holds.
+    replace!(x, adds, old, drops) = begin
+        above = above .+ ifelse.(adds, ifelse.(x .> 0, 1, 0), 0) .-
+            ifelse.(drops, ifelse.(old .> 0, 1, 0), 0)
+        below = below .+ ifelse.(adds, ifelse.(x .< 0, 1, 0), 0) .-
+            ifelse.(drops, ifelse.(old .< 0, 1, 0), 0)
+    end
+    # A count less itself is zero in every cell, and the prepared Julia form
+    # writes it into the array it holds. `zero(above)` is a new array there
+    # at every window, and so is a `zero(above)` among a broadcast's operands.
+    empty!() = begin
+        above = above .- above
+        below = below .- below
+    end
+end
+
+# The scale of one coordinate from a window of positions and gradients, as
+# WarmupHMC's `update_loss!(::Diagonal, …)` computes it (`src/MatrixExpressions.jl`,
+# lines 489 to 519 at WarmupHMC 0.3.54). Its inputs are per coordinate: the
+# spread of the positions `s1` and of the gradients `s2`, the mean gradient,
+# how many gradients lie above and below zero, and the previous scale `old`.
+#
+#     ordinary window     sqrt(s1 / s2), with the loss s1 * s2
+#     one-sided window    tail / abs(mean_g), where that is the smaller scale
+#     constant gradient   tail / abs(mean_g)
+#     positions at rest   max(old, 1 / s2)
+#
+# `tail` is `sqrt(2)`: under a Laplace tail the slope is constant, and
+# `sqrt(2) / abs(slope)` is that distribution's standard deviation. A window is
+# one-sided when no gradient lies above zero or none below; roundoff or slight
+# curvature then gives the gradients a spread that says nothing about the
+# scale. An estimate that is not finite or underflows is not usable, and the
+# coordinate keeps `old`. The loss is `Inf` wherever the window does not
+# determine the scale by its two spreads. `limited` says where the slope set
+# the scale.
+@traceable function _diagonal_scale(s1, s2, mean_g, above, below, old, tail)
+    T = eltype(old)
+    slope_scale = tail ./ abs.(mean_g)
+    curvature_scale = sqrt.(s1 ./ s2)
+    constant = s2 .== 0
+    at_rest = (s2 .!= 0) .& (s1 .== 0)
+    one_sided = (above .== 0) .| (below .== 0)
+    use_slope = isfinite.(s1) .& (slope_scale .< curvature_scale) .& one_sided
+    ordinary = ifelse.(use_slope, slope_scale, curvature_scale)
+    moved = ifelse.(at_rest, max.(old, 1 ./ s2), ordinary)
+    estimate = ifelse.(constant, slope_scale, moved)
+    usable = isfinite.(estimate) .& (estimate .>= floatmin(T))
+    determined = usable .& (s2 .!= 0) .& (s1 .!= 0)
+    (; scale=ifelse.(usable, estimate, old), usable,
+       loss=ifelse.(determined, s1 .* s2, convert(T, Inf)),
+       limited=ifelse.(constant, usable, usable .& (s1 .!= 0) .& use_slope))
+end
+
+# How far the log density of a run of retained draws is still rising: the mean
+# over its second half less the mean over its first half, in units of
+# `sqrt(dimension / 2)`, the standard deviation of the log density of a Gaussian
+# of that dimension (WarmupHMC's `_log_density_rise`,
+# `src/adaptive_warmup_mcmc.jl`, line 1528 at WarmupHMC 0.3.54). Positive when
+# rising. How often a warm-up restarts on it belongs to the warm-up.
+@traceable _log_density_rise(first_mean, second_mean, dimension) =
+    (second_mean - first_mean) / sqrt(oftype(first_mean, dimension) / 2)
+
+# Whether a change of coordinates and its way back return every model
+# coordinate: `before` and `after` are the same point's model coordinates, and
+# each must be finite and agree within `tolerance`, absolutely or relative to
+# the larger of the two (WarmupHMC's `_roundtrip_failure`,
+# `src/Reparametrizations.jl`, line 1929 at WarmupHMC 0.3.54, where the
+# tolerance is `sqrt(eps)`). Each coordinate is compared on its own, so that a
+# large coordinate cannot hide the loss of a small one: a tiny group effect
+# added to a large location can round away entirely.
+@traceable function _roundtrip_holds(before, after, tolerance)
+    bound = max.(tolerance, tolerance .* max.(abs.(before), abs.(after)))
+    all(isfinite.(before) .& isfinite.(after) .& (abs.(before .- after) .<= bound))
+end
