@@ -56,8 +56,8 @@ carried. One round is one step.
 | Riemannian HMC | matches | generated | matches | refused [1] | refused [1] | no entry | matches | no entry |
 | replica exchange pair | matches | generated | matches | generated | built | no entry | matches | no entry |
 | NUTS | matches | generated | matches | generated | built | no entry | matches | matches |
-| WarmupHMC warm-up | matches | generated | not tried [2] | generated | built | matches | not tried [2] | no entry |
-| SVI iteration | matches | generated | matches | refused [3] | refused [3] | no entry | matches | no entry |
+| WarmupHMC warm-up | matches | generated | not tried [2] | refused [3] | built | matches | not tried [2] | no entry |
+| SVI iteration | matches | generated | matches | refused [4] | refused [4] | no entry | matches | no entry |
 
 ## Notes
 
@@ -65,4 +65,6 @@ carried. One round is one step.
 
 [2] this file does not run a quorum module in JAX
 
-[3] ArgumentError: resolved_kernel needs an RK graph binding for global_term; native/JAX callables cannot be emitted
+[3] CppEmissionError: keyword call to `minimum` with types Any[Matrix{Float64}] and keywords dims has no C++ translation or captured source yet (in _stream_block_update, called from updated, called from r…
+
+[4] ArgumentError: resolved_kernel needs an RK graph binding for global_term; native/JAX callables cannot be emitted

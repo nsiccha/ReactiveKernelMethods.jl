@@ -97,7 +97,7 @@ A JAX module of such a method runs without JAX's 64-bit mode and draws in 32 bit
 ## Limits
 
 - With ReactiveKernels before 0.2.244, JAX computes a vector of `n` draws in a loop of `n` steps, and a batch of chains runs that loop once for all of them. From 0.2.244 it is one vector operation with the same numbers.
-- With a matrix as inverse mass, `hamiltonian_monte_carlo` factors the matrix in every transition to draw the momentum, as the draw at `transition!(prepared, rng)` does. A step with a stream allocates nothing in compiled Julia for a diagonal inverse mass, and from ReactiveKernels 0.2.249 for a matrix.
+- With a matrix as inverse mass, `hamiltonian_monte_carlo` factors the matrix in every transition to draw the momentum, as the draw at `transition!(prepared, rng)` does. A step with a stream allocates nothing in compiled Julia, for a diagonal inverse mass and for a matrix.
 - A single draw is a 64-bit number whatever the method computes in. Convert it where a `Float32` value is needed: `oftype(x, randn(rng))`.
 
 ```@eval kernels
