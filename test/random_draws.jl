@@ -150,6 +150,19 @@ end
 end
 # Keys enough that rounding to the nearest `Float32` goes up for some uniform numbers and not for others.
 const VECTOR_KEYS = (KEYS..., -831, 1:8...)
+# The step as a JAX module in `dir`, with what compiled Julia draws for it: per
+# key the uniform numbers by their bits and the normal numbers.
+function write_float32_vectors(dir)
+    vectors = compile_state_transition(like32, vectors32!, (; x=zeros(Float32, D), rng=random_stream(0));
+        outputs=(:uniforms, :normals, :rng))
+    write(joinpath(dir, "vectors.py"), jax_source(vectors))
+    prepared = prepare_julia(vectors)
+    rows = map(VECTOR_KEYS) do key
+        out = transition!(prepared; rng=random_stream(key))
+        join((key, reinterpret(UInt32, out.uniforms)..., out.normals...), ' ')
+    end
+    write(joinpath(dir, "julia_vectors.txt"), join(rows, '\n'))
+end
 
 @testset "a vector of draws as long as a Float32 vector is Float32" begin
     step = compile_state_transition(like32, vectors32!, (; x=zeros(Float32, D), rng=random_stream(0));
@@ -543,6 +556,10 @@ end
                         Float64(out.index))
                 end
             end
+            # A vector of each kind of draw for a `Float32` vector, here in JAX's
+            # 64-bit mode: the stream's uniform numbers are 64-bit there, and JAX
+            # chooses the type of the product that rounds one toward zero.
+            write_float32_vectors(dir)
             script = joinpath(@__DIR__, "random_draws.py")
             @test success(pipeline(`$python $script $dir $D $d $(length(keys)) $N_ITEMS`; stdout, stderr))
         end
@@ -572,17 +589,8 @@ end
                 end
             end
             write(joinpath(dir, "julia_results.txt"), join(cases, '\n'))
-            # A vector of each kind of draw for a `Float32` vector: per key the
-            # uniform numbers by their bits and the normal numbers.
-            vectors = compile_state_transition(like32, vectors32!, (; x=zeros(Float32, D), rng=random_stream(0));
-                outputs=(:uniforms, :normals, :rng))
-            write(joinpath(dir, "vectors.py"), jax_source(vectors))
-            prepared = prepare_julia(vectors)
-            rows = map(VECTOR_KEYS) do key
-                out = transition!(prepared; rng=random_stream(key))
-                join((key, reinterpret(UInt32, out.uniforms)..., out.normals...), ' ')
-            end
-            write(joinpath(dir, "julia_vectors.txt"), join(rows, '\n'))
+            # A vector of each kind of draw for a `Float32` vector.
+            write_float32_vectors(dir)
             # A 32-bit module runs without JAX's 64-bit mode: a process of its own.
             script = joinpath(@__DIR__, "random_draws_float32.py")
             @test success(pipeline(`$python $script $dir $D`; stdout, stderr))

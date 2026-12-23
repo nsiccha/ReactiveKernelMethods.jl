@@ -21,6 +21,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from random_draws_vectors import check_vectors
+
 assert not jax.config.jax_enable_x64, "this check is for JAX's 32-bit mode"
 directory, D = sys.argv[1], int(sys.argv[2])
 sys.path.insert(0, directory)
@@ -51,29 +53,6 @@ def stream(key):
     return dict(key=jnp.asarray(key, jnp.int32), counter=jnp.asarray(0, jnp.int32))
 
 
-def check_vectors():
-    """`rand(rng, length(x))` and `randn(rng, length(x))` for a `Float32` vector `x`."""
-    module = importlib.import_module("vectors")
-    draw = jax.jit(module.transition)
-    call = lambda key: draw(*(dict(x=np.zeros(D, np.float32), rng=stream(key))[n] for n in module.INPUTS))
-    rows = [line.split() for line in open(f"{directory}/julia_vectors.txt")]
-    keys = jnp.asarray([int(row[0]) for row in rows], jnp.int32)
-    batch = dict(zip(module.OUTPUTS, jax.jit(jax.vmap(call))(keys), strict=True))
-    for i, row in enumerate(rows):
-        uniforms = np.array(row[1:1 + D], np.uint32).view(np.float32)
-        normals = np.array(row[1 + D:], np.float64)
-        out = dict(zip(module.OUTPUTS, call(int(row[0])), strict=True))
-        for result in (out, {name: values[i] for name, values in batch.items() if name != "rng"}):
-            assert result["uniforms"].dtype == result["normals"].dtype == jnp.float32
-            np.testing.assert_array_equal(np.asarray(result["uniforms"]).view(np.uint32), uniforms.view(np.uint32),
-                                          err_msg=f"uniforms, key {row[0]}")
-            np.testing.assert_allclose(result["normals"], normals, rtol=TOLERANCE, atol=TOLERANCE,
-                                       err_msg=f"normals, key {row[0]}")
-        assert ((0 < uniforms) & (uniforms < 1)).all(), f"a uniform number lies inside (0, 1), key {row[0]}"
-    print(f"Float32 vectors of draws: {len(rows) * D} uniform numbers have compiled Julia's bits, alone and in a "
-          "batch, and as many normal numbers match to Float32 rounding.")
-
-
 def main():
     cases = {}
     with open(f"{directory}/julia_results.txt") as lines:
@@ -102,5 +81,5 @@ def main():
           "compiled Julia to Float32 rounding, alone and in a batch.")
 
 
-check_vectors()
+check_vectors(directory, D, jnp.int32, TOLERANCE)
 main()
