@@ -16,8 +16,8 @@
 #
 # for the pairs from the oldest (1) to the newest (J) and the diagonal α of the first inverse Hessian. A factor
 # and its inverse, F⁻¹ = I - s vᵀ / δ, are applied with one dot product. A draw then costs J dot products, and the
-# factors of an iterate cost J (J - 1) of them for the vectors B s and 2 J more. Nothing needs a matrix of the size
-# of Σ, and few coordinates are no special case.
+# factors of an iterate cost J² of them: 2 (i - 1) for the vector B s of factor i and one for sᵀB s. Nothing needs
+# a matrix of the size of Σ, and few coordinates are no special case.
 
 @kernel _pathfinder(rng, ndraws_elbo, draws, log_ratios) = begin
     # N(μ, C Cᵀ) at the iterate θ: μ = θ + p, since p = H g. Factor i needs B s for the product of the factors
