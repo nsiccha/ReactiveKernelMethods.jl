@@ -207,7 +207,7 @@ condition is false, and are skipped only to save work, say so:
 
 ```julia
 if only_saves_work(height > 0)
-    uturn = uturn | turns(a.v_first, b.v_first, a.rho .+ b.first) | turns(a.v_last, b.v_last, a.last .+ b.rho)
+    turned = turned | turns(a.v_first, b.v_first, a.rho .+ b.first) | turns(a.v_last, b.v_last, a.last .+ b.rho)
 end
 ```
 

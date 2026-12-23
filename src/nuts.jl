@@ -178,12 +178,12 @@ end
     # the same numbers, so the two further ones only repeat the first.
     join(a, b, height) = begin
         rho = a.rho .+ b.rho
-        uturn = turns(a.v_first, b.v_last, rho)
+        turned = turns(a.v_first, b.v_last, rho)
         if only_saves_work(height > 0)
-            uturn = uturn | turns(a.v_first, b.v_first, a.rho .+ b.first) | turns(a.v_last, b.v_last, a.last .+ b.rho)
+            turned = turned | turns(a.v_first, b.v_first, a.rho .+ b.first) | turns(a.v_last, b.v_last, a.last .+ b.rho)
         end
         joined = (; a.first, b.last, rho, a.v_first, b.v_last)
-        return joined, uturn
+        return joined, turned
     end
 
     # The next state of the new half, joined with the subtrees it completes.

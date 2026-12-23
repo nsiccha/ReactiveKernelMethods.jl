@@ -17,7 +17,7 @@ KINDS = [
      r"_oracle_value!|^gradient = _julia_store!\(gradient_buffer, (joint\w*|eval)\["),
     ("rest", "random numbers", r"ws\.kernels\.(momentum_and_tree|doubling|choose_leaf|choose_doubling)"),
     ("turn tests", "turn tests: velocities, sums and dot products",
-     r"^(turns_\w+|velocity_of_\w+|rho|join_\w+|uturn|span_turn|cross_turn|merged_sum|v_[abcd]) = "),
+     r"^(turns_\w+|velocity_of_\w+|rho|join_\w+|uturn|turned|span_turn|cross_turn|merged_sum|v_[abcd]) = "),
     ("stores and copies", "turn tests: reading and storing the runs that wait",
      r"waiting_|pending_|tree_first|tree_rho|half_first|half_last|half_rho|path_first|path_last|path_rho|"
      r"saved_|checkpoint_|span_first|span_sum|momentum_sum|old_far|old_near|first_momentum"),
