@@ -292,13 +292,14 @@ with the one exception named under "A function given to a kernel".
   `jnp.concatenate`, and the six repeated vectors go; the JAX text agrees with
   the native program within the tests' tolerances. A frame of cells still
   makes the result arrays of its own maps at every call.
-- `moment_update` and `moment_merge` return a matrix whose element type is
-  that of its fields and no longer that of `acc` (of `left`). Every caller in
-  this package passes one type and gets the matrix it got. A caller who
-  passes `acc` in single precision and the observations or `new_group` in
-  double got a `Matrix{Float32}` and now gets a `Matrix{Float64}`, or a
-  `Matrix{AbstractFloat}` when a row of zero weight keeps its old numbers
-  beside updated ones.
+- **Breaking:** `moment_update` and `moment_merge` return a matrix whose
+  element type is that of its fields and no longer that of `acc` (of `left`).
+  Every caller in this package passes one type and gets the matrix it got. A
+  caller who passes `acc` in single precision and the observations or
+  `new_group` in double got a `Matrix{Float32}` and now gets a
+  `Matrix{Float64}`, or a `Matrix{AbstractFloat}` when a row of zero weight
+  keeps its old numbers beside updated ones. What to change: pass every
+  argument in one element type.
 
 ## 0.1.93
 
