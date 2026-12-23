@@ -89,8 +89,7 @@ function sampler_programs()
     # One leapfrog step of NUTS per call, for the same target.
     leaf = nuts_advance_method(; value_and_gradient=nuts.target)
     push!(programs, (name="nuts_advance", julia=nothing, jax=nothing, result=nothing,
-        printed_forms(leaf, resolve_method(leaf; valid=nuts_advance_inputs(leaf), outputs=nuts_advance_outputs(leaf),
-            locals=nuts_advance_locals(leaf)))...))
+        printed_forms(leaf, resolve_method(leaf; valid=nuts_advance_inputs(leaf), outputs=nuts_advance_outputs(leaf)))...))
     programs
 end
 

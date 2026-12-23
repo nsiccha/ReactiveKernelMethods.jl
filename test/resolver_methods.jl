@@ -15,8 +15,7 @@ const R = ReactiveKernelMethods
         for record in (false, true), cached in (false, true)
             method = reactive_nuts_method(; rule, metric, float_type=T, value_and_gradient=target,
                 record_leaves=record, randomness=nuts_randomness(:injected))
-            program = resolve_method(method; valid=nuts_inputs(method; cached), outputs=nuts_outputs(method),
-                locals=nuts_locals(method; cached))
+            program = resolve_method(method; valid=nuts_inputs(method; cached), outputs=nuts_outputs(method))
             sites = [s.regions for s in resolved_kernel_sites(program) if s.kernel === :eval]
             # The target is evaluated at one place, in the body of the loop over the
             # states of a half in the body of the loop over doublings, under no
@@ -64,13 +63,12 @@ end
 @noinline function dropped_method(joint)
     gone = nuts_segment_method(; value_and_gradient=BlackBoxKernel(:eval; native=NativeBinding(joint)), rule=:blackjax)
     nuts_segment_inputs(gone)
-    nuts_segment_locals(gone)
     WeakRef(gone.graph.quantities)
 end
 
 # The entry of each NUTS form is what its scheduled program reads before it
-# writes it. Every other source of the method is workspace: a local of the
-# resolve, with no entry value.
+# writes it. Every other source of the method is scratch: it has no entry
+# value, and `resolve_method` works it out, so no call lists it.
 @testset "NUTS entry: what a program reads before it writes it" begin
     joint(q, c) = (-dot(q, q) / 2, -q)
     target = BlackBoxKernel(:eval; native=NativeBinding(joint))
@@ -83,36 +81,41 @@ end
         logdensity=joint(q, ())[1], gradient=joint(q, ())[2], (metric === :lowrank ? lowrank : (;))...)
     sources(m) = Tuple(x.name for x in m.graph.quantities if x.kernel === nothing)
     forms = (
-        (name="transition", metrics=(:diagonal, :dense), inputs=nuts_inputs, locals=nuts_locals, outputs=nuts_outputs,
+        (name="transition", metrics=(:diagonal, :dense), inputs=nuts_inputs, outputs=nuts_outputs,
             method=(rule, metric) -> reactive_nuts_method(; value_and_gradient=target, rule, metric),
             values=(m, metric) -> reactive_nuts_prototypes(m; at(:diagonal)..., key=UInt64(97),
                 inverse_mass=metric === :dense ? [0.7 0.1 0.0; 0.1 1.0 0.2; 0.0 0.2 1.4] : [0.7, 1.0, 1.4])),
-        (name="one step", metrics=(:diagonal, :lowrank), inputs=nuts_advance_inputs, locals=nuts_advance_locals,
-            outputs=nuts_advance_outputs,
+        (name="one step", metrics=(:diagonal, :lowrank), inputs=nuts_advance_inputs, outputs=nuts_advance_outputs,
             method=(rule, metric) -> nuts_advance_method(; value_and_gradient=target, rule, metric),
             values=(m, metric) -> nuts_advance_prototypes(m; at(metric)..., variates)),
-        (name="segment", metrics=(:diagonal, :lowrank), inputs=nuts_segment_inputs, locals=nuts_segment_locals,
-            outputs=nuts_segment_outputs,
+        (name="segment", metrics=(:diagonal, :lowrank), inputs=nuts_segment_inputs, outputs=nuts_segment_outputs,
             method=(rule, metric) -> nuts_segment_method(; value_and_gradient=target, rule, metric),
             values=(m, metric) -> nuts_segment_prototypes(m; at(metric)..., variates, n_transitions=n,
                 adaptation=dual_averaging_state(0.3), divergence_threshold=1000.0)))
     @testset "$(form.name), $rule, $metric" for form in forms, rule in (:dynamichmc, :blackjax), metric in form.metrics
         m = form.method(rule, metric)
-        inputs, locals, outputs = form.inputs(m), form.locals(m), form.outputs(m)
+        inputs, outputs = form.inputs(m), form.outputs(m)
         every = (sources(m)..., :logdensity, :gradient)
-        # The entry and the workspace share out the sources, each in the
+        scratch = filter(!in(inputs), sources(m))
+        # The entry is part of the sources and the two cached values, in the
         # method's order, and no value the compiler names is an entry.
-        @test isdisjoint(inputs, locals) && Set((inputs..., locals...)) == Set(every)
-        @test inputs == filter(in(inputs), every) && locals == filter(in(locals), every)
+        @test inputs == filter(in(inputs), every) && !isempty(scratch)
         @test !any(name -> startswith(String(name), "#"), inputs)
         # The list is kept for the method: asking again makes no schedule.
         @test (@allocated form.inputs(m)) < 50_000
-        # Without the workspace as locals the resolve names what is missing.
-        @test_throws "missing source quantity" resolve_method(m; valid=inputs, outputs)
+        # The resolve as a caller writes it: the list and the outputs, and no
+        # word about the scratch. Naming the scratch as `locals` changes
+        # nothing in the program.
+        short = resolve_method(m; valid=inputs, outputs)
+        @test program_text(resolve_method(m; valid=inputs, outputs, locals=scratch)) == program_text(short)
+        # The list is no longer than it has to be: without any one of its
+        # sources the resolve refuses, and names that source.
+        for name in filter(in(sources(m)), inputs)
+            @test_throws "source $name " resolve_method(m; valid=filter(!=(name), inputs), outputs)
+        end
         # A caller that lists every source as `valid`, as the lists did
         # before, gets a program of the same results: an entry value that the
         # method does not read is not used.
-        short = resolve_method(m; valid=inputs, outputs, locals)
         long = resolve_method(m; valid=every, outputs)
         @test short.inputs == inputs && long.inputs == every
         first_values, second_values = form.values(m, metric), form.values(m, metric)
@@ -129,7 +132,6 @@ end
         :pending_first, :pending_last, :pending_rho, :half_weight, :half_accept)
     @test nuts_inputs(m) == (cold..., :logdensity, :gradient)
     @test nuts_inputs(m; cached=false) == cold
-    @test nuts_locals(m; cached=false) == nuts_locals(m)
     # A dense metric keeps the velocities at the ends of the runs that wait.
     dense = reactive_nuts_method(; value_and_gradient=target, rule=:dynamichmc, metric=:dense)
     @test Tuple(setdiff(nuts_inputs(dense), nuts_inputs(m))) == (:pending_v_first, :pending_v_last)

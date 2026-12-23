@@ -44,7 +44,7 @@ cases(; model=GAUSSIAN) = (rng = Xoshiro(20261205);
 # The segment as a resolved program, run natively.
 function native(m, args)
     inputs = nuts_segment_inputs(m)
-    program = resolve_method(m; valid=inputs, outputs=nuts_segment_outputs(m), locals=nuts_segment_locals(m))
+    program = resolve_method(m; valid=inputs, outputs=nuts_segment_outputs(m))
     values = nuts_segment_prototypes(m; args...)
     NamedTuple{nuts_segment_outputs(m)}(run_resolved(program, map(n -> values[n], inputs)...))
 end
@@ -65,7 +65,7 @@ end
 # low-rank tests pass a dense transition, its inverse mass and their momentum map.
 function reference(rule, args; m=single(rule), inverse_mass=args.inverse_mass,
         momentum=z -> z ./ sqrt.(args.inverse_mass))
-    program = resolve_method(m; valid=nuts_inputs(m), outputs=nuts_outputs(m), locals=nuts_locals(m))
+    program = resolve_method(m; valid=nuts_inputs(m), outputs=nuts_outputs(m))
     q, lp, g, eps, a = args.position, args.logdensity, args.gradient, args.step_size, args.adaptation
     n, v = args.n_transitions, args.variates
     trace = (positions=zeros(length(q), n), gradients=zeros(length(q), n), logdensities=zeros(n),
@@ -1003,10 +1003,13 @@ rounding_equal(got, want) = isequal(got, want)
     # has the same workspace. A value the compiler names itself is numbered by
     # where its call stands, so those names differ between the two texts.
     named(entry) = filter(n -> !startswith(String(n), "#"), entry)
-    workspace(x) = (nuts_segment_inputs(x)..., nuts_segment_locals(x)...)
+    # The workspace is every source of the method; what a resolve does not
+    # take at entry is its scratch.
+    workspace(x) = Tuple(q.name for q in x.graph.quantities if q.kernel === nothing)
+    scratch(x) = filter(n -> n ∉ nuts_segment_inputs(x), workspace(x))
     @test nuts_segment_inputs(m) == after_inverse_mass(nuts_segment_inputs(diagonal))
-    @test named(nuts_segment_locals(m)) == named(nuts_segment_locals(diagonal))
-    @test length(nuts_segment_locals(m)) == length(nuts_segment_locals(diagonal))
+    @test named(scratch(m)) == named(scratch(diagonal))
+    @test length(scratch(m)) == length(scratch(diagonal))
     # The phase point takes its velocity from the low-rank metric.
     @test :lowrank_metric in dependencies(m.graph, :velocity)
     kernel = nuts_segment_kernel(m; lowrank_cases(3)[end]...)

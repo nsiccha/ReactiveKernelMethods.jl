@@ -566,10 +566,11 @@ over a generator".
   both outputs frozen with this version or later.
 - **Breaking:** `nuts_inputs`, `nuts_advance_inputs` and `nuts_segment_inputs`
   list what a program reads at entry, where they listed every source of the
-  method. `nuts_locals`, `nuts_advance_locals` and `nuts_segment_locals` are
-  new and list the rest, the workspace that a method writes before it reads
-  it. The draws and every result are unchanged: the scheduled program is line
-  for line the one it was, without the inputs it never read.
+  method. Every other source is workspace that the method writes before it
+  reads it. It has no entry value, and no call lists it: `resolve_method`
+  works it out (the section on a method's scratch above). The draws and every
+  result are unchanged: the scheduled program is line for line the one it
+  was, without the inputs it never read.
 
   | Form | Rule | Metric | Inputs before | Inputs now |
   | :-- | :-- | :-- | --: | --: |
@@ -597,14 +598,16 @@ over a generator".
   and `acceptance_rate` from the prototypes; the segment takes its arguments
   and the arrays of its trace beside those five.
 
-  What to change: give a resolve the workspace as `locals`,
-  `resolve_method(method; valid=nuts_inputs(method), outputs=nuts_outputs(method),
-  locals=nuts_locals(method))`, and likewise with the lists of the other two
-  forms. Without `locals` the resolve raises `missing source quantity` and
-  names the first one. Take the values of the inputs from the prototypes by
-  name, as before, and pass the prototypes whole to `prepare_julia` and
-  `resolved_kernel`: they give the layout of every value, an input or not.
-  Each list is for the outputs of its form or any part of them.
+  What to change: nothing in a resolve. `resolve_method(method;
+  valid=nuts_inputs(method), outputs=nuts_outputs(method))` resolves as it
+  did, and likewise with the lists of the other two forms. Take the values of
+  the inputs from the prototypes by name, as before, and pass the prototypes
+  whole to `prepare_julia` and `resolved_kernel`: they give the layout of
+  every value, an input or not. Code that reads a value of the workspace out
+  of the tuple of inputs, by its name or by its place, no longer finds it
+  there; the prototypes have it. Each list is for the outputs of its form or
+  any part of them. A resolve for another output that reads more at entry is
+  refused with the name of the source it reads; `valid` takes that name too.
   - A caller that still lists every source as `valid` gets the same program
     with the same results. An entry value that the method does not read is
     checked against its example at each call and not used, which is what

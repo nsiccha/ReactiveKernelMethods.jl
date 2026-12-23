@@ -288,7 +288,8 @@ end
 # filled slice by slice, since a slice write reads its array. The schedule is
 # the one before the steps that nothing uses are taken out: their inputs have
 # to exist where they are scheduled (`_entry_reads`), so the method resolves
-# with this entry and every other source as a local.
+# with this entry: every other source is scratch, which `resolve_method`
+# works out for itself.
 function _nuts_entry_list(method::MethodSpec, outputs, cached)
     foreach(n -> _require_quantity(method.graph, n), outputs)
     every = _nuts_sources(method, cached)
@@ -297,8 +298,9 @@ function _nuts_entry_list(method::MethodSpec, outputs, cached)
     flow = _flow!(IdDict{ResolvedInstruction,_ValueFlow}(), found.storage, found.body)
     live = _live_in(flow, Set{Symbol}(outputs))
     # An entry whose size or type decided a branch when the method was built is
-    # asked at every call (`_check_entry`), though no step may read it.
-    foreach(c -> _entry_expr(c, name -> (push!(live, name); name)), method.graph.conditions)
+    # asked at every call (`_check_entry`), though no step may read it, and
+    # `resolve_method` refuses a resolve that leaves it out.
+    union!(live, _condition_entries(method.graph))
     Tuple(n for n in every if n in live)
 end
 
@@ -348,10 +350,6 @@ function _nuts_entry(method::MethodSpec, outputs::Tuple{Vararg{Symbol}}, cached:
         found.entry
     end
 end
-# The sources that are not in an entry: what a resolve takes as `locals`.
-_nuts_rest(method::MethodSpec, entry) =
-    Tuple(q.name for q in method.graph.quantities if q.kernel === nothing && q.name ∉ entry)
-
 """
     nuts_inputs(method; cached=true)
 
@@ -368,26 +366,18 @@ Take the names from this list and their values from
 [`reactive_nuts_prototypes`](@ref).
 
 Every other source of the method is workspace that it writes before it reads
-it, [`nuts_locals`](@ref), and a resolve takes those as `locals`:
-`resolve_method(method; valid=nuts_inputs(method), outputs=nuts_outputs(method),
-locals=nuts_locals(method))`. Without them that resolve raises `missing source
-quantity`. The list is for `nuts_outputs(method)` or any part of them.
+it. It needs no entry value and no call lists it:
+`resolve_method(method; valid=nuts_inputs(method), outputs=nuts_outputs(method))`
+resolves the transition. Its layouts come from the prototypes, which name
+every value of the method. The list is for `nuts_outputs(method)` or any part
+of them; a resolve for another output that reads more at entry is refused with
+the name of the source it reads.
 
 A caller that lists every source as `valid` instead, as this function did
 before, still gets the same program: an entry value the method does not read
 is checked against its example at each call and not used.
 """
 nuts_inputs(method::MethodSpec; cached=true) = _nuts_entry(method, nuts_outputs(method), cached)
-
-"""
-    nuts_locals(method; cached=true)
-
-The workspace of a NUTS transition: every source of the method that is not
-among [`nuts_inputs`](@ref). The transition writes each before it reads it,
-so a resolve takes them as `locals` and they need no entry values. Their
-layouts come from the prototypes, which name every value of the method.
-"""
-nuts_locals(method::MethodSpec; cached=true) = _nuts_rest(method, nuts_inputs(method; cached))
 
 _nuts_end(side) = map(n -> Symbol(side, :_, n), (:position, :momentum, :logdensity, :gradient))
 

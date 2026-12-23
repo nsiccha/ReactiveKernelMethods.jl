@@ -86,7 +86,7 @@ function single(::Type{T}, rule, metric, mode, record, tname, d, step, D, n) whe
         end
     end
     # The resolved program, interpreted.
-    program = resolve_method(method; valid=inputs, outputs, locals=nuts_locals(method))
+    program = resolve_method(method; valid=inputs, outputs)
     let rng = Xoshiro(11), q = copy(q0), l = f(q0)
         for t in 1:n
             key = keyof(rng); P = proto(q, l, key)
@@ -163,7 +163,7 @@ function segment_part()
     for rule in (:dynamichmc, :blackjax), metric in (SMALL ? (:diagonal,) : (:diagonal, :lowrank))
         m = nuts_segment_method(; value_and_gradient=TARGET, rule, metric)
         inputs, outputs = nuts_segment_inputs(m), nuts_segment_outputs(m)
-        program = resolve_method(m; valid=inputs, outputs, locals=nuts_segment_locals(m))
+        program = resolve_method(m; valid=inputs, outputs)
         rng = Xoshiro(20261222)
         for (i, (d, D, n, adapting)) in enumerate(SMALL ? cases[2:2] : cases)
             a = segment_case(rng, d, D, n; adapting, metric)

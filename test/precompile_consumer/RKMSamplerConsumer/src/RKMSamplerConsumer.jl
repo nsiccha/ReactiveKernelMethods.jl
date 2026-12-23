@@ -8,10 +8,9 @@ unbound_target(q, control) = error("missing runtime oracle")
 
 function prepare_sampler(method; entry...)
     prototypes = RKM.reactive_nuts_prototypes(method; entry...)
-    cached = get(entry, :logdensity, nothing) !== nothing
-    inputs = RKM.nuts_inputs(method; cached)
+    inputs = RKM.nuts_inputs(method; cached=get(entry, :logdensity, nothing) !== nothing)
     outputs = RKM.nuts_outputs(method)
-    program = RKM.resolve_method(method; valid=inputs, outputs, locals=RKM.nuts_locals(method; cached))
+    program = RKM.resolve_method(method; valid=inputs, outputs)
     workspace = RKM.prepare_julia(program, prototypes; gradient=:eval)
     destinations = map(outputs) do name
         p = prototypes[name]

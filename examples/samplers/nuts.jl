@@ -9,7 +9,7 @@ prototypes = reactive_nuts_prototypes(method; position=q, logdensity=0.0,
     gradient=-q, inverse_mass=ones(8), step_size=0.25, max_depth=10,
     key=UInt64(731), control=())
 inputs, outputs = nuts_inputs(method), nuts_outputs(method)
-program = resolve_method(method; valid=inputs, outputs, locals=nuts_locals(method))
+program = resolve_method(method; valid=inputs, outputs)
 native = prepare_julia(program, prototypes; gradient=:eval)
 destinations = map(outputs) do name
     x = prototypes[name]

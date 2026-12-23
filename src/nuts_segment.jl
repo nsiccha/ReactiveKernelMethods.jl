@@ -283,24 +283,14 @@ that the schedule cannot show to be written first (`pending_...`,
 from [`nuts_segment_prototypes`](@ref).
 
 Every other source of the method is workspace that the segment writes before
-it reads it, [`nuts_segment_locals`](@ref), and a resolve takes those as
-`locals`: `resolve_method(method; valid=nuts_segment_inputs(method),
-outputs=nuts_segment_outputs(method), locals=nuts_segment_locals(method))`.
-The list is for `nuts_segment_outputs(method)` or any part of them. A caller
-that lists every source as `valid` instead, as this function did before,
-still gets the same program.
+it reads it. It needs no entry value and no call lists it:
+`resolve_method(method; valid=nuts_segment_inputs(method),
+outputs=nuts_segment_outputs(method))` resolves the segment. The list is for
+`nuts_segment_outputs(method)` or any part of them. A caller that lists every
+source as `valid` instead, as this function did before, still gets the same
+program.
 """
 nuts_segment_inputs(method::MethodSpec; cached=true) = _nuts_entry(method, nuts_segment_outputs(method), cached)
-
-"""
-    nuts_segment_locals(method; cached=true)
-
-The workspace of a segment: every source of the method that is not among
-[`nuts_segment_inputs`](@ref). The segment writes each before it reads it,
-so a resolve takes them as `locals` and they need no entry values. Without
-them the resolve raises `missing source quantity`.
-"""
-nuts_segment_locals(method::MethodSpec; cached=true) = _nuts_rest(method, nuts_segment_inputs(method; cached))
 
 """
     nuts_segment_outputs(method)
@@ -395,7 +385,7 @@ function _nuts_segment_cpp_spec(method::MethodSpec; cached::Bool=true, bindings:
         outputs=nuts_segment_outputs(method), prototypes...)
     graph = method.graph
     inputs = _nuts_entry(method, outputs, cached)   # for these outputs, as in `_nuts_cpp_spec`
-    program = resolve_method(method; valid=inputs, outputs, locals=_nuts_rest(method, inputs))
+    program = resolve_method(method; valid=inputs, outputs)
     values = nuts_segment_prototypes(method; prototypes...)
     segment = resolved_kernel(program, values; bindings, outputs)
     T = eltype(values.position)

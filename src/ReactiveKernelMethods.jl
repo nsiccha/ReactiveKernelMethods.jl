@@ -34,12 +34,11 @@ export method_text, program_text, check_program, program_notes, ProgramCheckErro
 export resolved_procedure, resolved_kernel, cpp_source, cpp_header
 export nuts_transition_kernel, nuts_segment_kernel, nuts_step_size_search_kernel
 export reactive_nuts_method, reactive_nuts_state, reactive_nuts_prototypes,
-       nuts_inputs, nuts_locals, nuts_outputs, nuts_randomness, jax_nuts_source, nuts_cpp_source, nuts_cpp_header
-export nuts_advance_kernel, nuts_advance_state, nuts_advance_method, nuts_advance_inputs, nuts_advance_locals,
-    nuts_advance_outputs,
+       nuts_inputs, nuts_outputs, nuts_randomness, jax_nuts_source, nuts_cpp_source, nuts_cpp_header
+export nuts_advance_kernel, nuts_advance_state, nuts_advance_method, nuts_advance_inputs, nuts_advance_outputs,
     nuts_advance_prototypes, nuts_advance_result
 export nuts_variates_kernel
-export nuts_segment_method, nuts_segment_inputs, nuts_segment_locals, nuts_segment_outputs, nuts_segment_prototypes,
+export nuts_segment_method, nuts_segment_inputs, nuts_segment_outputs, nuts_segment_prototypes,
        nuts_segment_cpp_source, nuts_segment_cpp_header, dual_averaging_rule, dual_averaging_state,
     dual_averaging_settings, dual_averaging_start, nuts_step_size_search_method,
     nuts_step_size_search_inputs, nuts_step_size_search_locals, nuts_step_size_search_outputs,

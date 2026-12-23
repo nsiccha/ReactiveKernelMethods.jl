@@ -296,8 +296,7 @@ function nuts_row()
         method = reactive_nuts_method(; value_and_gradient=target, rule=:dynamichmc,
             randomness=nuts_randomness(mode))
         (; method, prototypes=reactive_nuts_prototypes(method; entry...),
-           program=resolve_method(method; valid=nuts_inputs(method), outputs=nuts_outputs(method),
-               locals=nuts_locals(method)))
+           program=resolve_method(method; valid=nuts_inputs(method), outputs=nuts_outputs(method)))
     end
     closed, replayed = variant(TARGET, :injected_graph), variant(TYPED_TARGET, :injected)
     row = program_cells(closed.program, closed.prototypes; jax=() -> "",

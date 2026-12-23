@@ -120,8 +120,7 @@ function agreement(f, d, step_size, max_depth, n; divergence_threshold=1000.0, r
     cached = f(position)
     entry(key) = reactive_nuts_prototypes(method; key, position, logdensity=cached[1], gradient=cached[2],
         inverse_mass, step_size, max_depth, divergence_threshold, control=())
-    native = prepare_julia(resolve_method(method; valid=inputs, outputs, locals=nuts_locals(method)), entry(UInt64(1));
-        gradient=:eval)
+    native = prepare_julia(resolve_method(method; valid=inputs, outputs), entry(UInt64(1)); gradient=:eval)
     compiled_calls, reference_calls = Ref(0), Ref(0)
     function oracle!(gradient, q, control)
         compiled_calls[] += 1
@@ -175,8 +174,7 @@ function one_transition(f, rule, momentum, max_depth)
     key = (momentum, fill(true, max_depth), fill(0.5, (1 << max_depth) - 1), fill(0.5, max_depth))
     values = reactive_nuts_prototypes(method; key, position=zeros(d), logdensity=0.0, gradient=zeros(d),
         inverse_mass=ones(d), step_size=0.4, max_depth, control=())
-    program = resolve_method(method; valid=inputs, outputs, locals=nuts_locals(method))
-    NamedTuple{outputs}(run_resolved(program, map(n -> values[n], inputs)...))
+    NamedTuple{outputs}(run_resolved(resolve_method(method; valid=inputs, outputs), map(n -> values[n], inputs)...))
 end
 
 @testset "a state whose log density is +Inf diverges" begin

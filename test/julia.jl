@@ -477,7 +477,7 @@ end
     target = box(:eval, (x,c) -> (-dot(x,x)/2, -x))
     method = reactive_nuts_method(;value_and_gradient=target, rule=:dynamichmc)
     valid, outputs = nuts_inputs(method), nuts_outputs(method)
-    program = resolve_method(method;valid,outputs,locals=nuts_locals(method))
+    program = resolve_method(method;valid,outputs)
     p = reactive_nuts_prototypes(method; key=UInt64(97),position=q,control=1.,step_size=0.25,
         inverse_mass=ones(2),max_depth=3,logdensity=-dot(q,q)/2,gradient=-q)
     ws = prepare_julia(program,p;gradient=:eval)
