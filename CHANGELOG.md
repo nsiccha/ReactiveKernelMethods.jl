@@ -17,14 +17,6 @@ this file. An entry that breaks something a dependant relies on says
   handed to ReactiveKernels whole. In a round of the warm-up these were the
   rise of the log density and the test of the quorum's verdict. An entry at
   a place that is a value of the run (`x[i]`) is handed on as before.
-- Fixed: where a kernel reads a part of a tuple or record at a place that is
-  one of its inputs, the Julia driver of a prepared method could write the
-  wrong part, without an error. For `pair[i]` it took the place from the
-  example the method was prepared with and wrote it for every call. For
-  `sides[left]`, where the record has a field with the name of the number
-  that gives the place, it wrote that field. This held up to 0.1.94. Such a
-  kernel is now handed to ReactiveKernels whole. No kernel of this package
-  has either text.
 
 ## 0.1.94
 
