@@ -26,7 +26,7 @@ export fixed_dense_method, fixed_dense_prototype, fixed_dense_state
 export run_reader
 export SamplerTransition, metropolis_hastings, hamiltonian_monte_carlo, riemannian_hmc
 export random_stream, draws_from
-export SYMMETRIC_SPLITTINGS
+export SYMMETRIC_SPLITTINGS, mclmc_method
 export prepare_julia, transition!, julia_expr, bind_julia_oracle
 export compile_state_transition
 export replica_exchange_pair, write_replica_exchange
@@ -116,6 +116,7 @@ include("random_draws.jl")
 include("metropolis.jl")
 include("hamiltonian.jl")
 include("splitting.jl")
+include("mclmc.jl")
 include("replica_exchange.jl")
 include("riemannian.jl")
 include("svi_sites.jl")
