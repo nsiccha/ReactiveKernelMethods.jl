@@ -20,49 +20,15 @@
 # station on the last axis. Indices start at 1. `plan.families`, `plan.blocks`
 # and `plan.laws` are lists that are fixed when the method is built.
 
-# One cell, or a vector of cells that do not read each other, moved from its
-# learned centering `control` to its packed centering or back.
-@kernel _center_cells(x, control, packed, location, log_scale, to_model) = begin
-    from, to = to_model ? (control, packed) : (packed, control)
+# A kernel outside a state holds equations only. What branches on the plan or
+# loops over one of its lists is a method of the state that holds the plan.
+
+# One cell, or a vector of cells that do not read each other, moved from
+# centering `from` to centering `to`.
+@kernel _center_cells(x, from, to, location, log_scale) = begin
     log_jacobian = (to .- from) .* log_scale
     value = to .* location .+ (x .- from .* location) .* exp.(log_jacobian)
     return value, log_jacobian
-end
-
-# ---- What the cells read at a draw of the globals --------------------------
-#
-# `values` are the model's constrained values by name.
-
-# The scale of each margin of a family of random effects. The model holds them
-# in one value, by stratum for a stratified family, or in one value per margin.
-# A margin without a model value has a known scale.
-@kernel _family_scales(values, family) = begin
-    scales = if isnothing(family.margin_scales)
-        isnothing(family.stratum) ? values[family.scale] : values[family.scale][family.stratum, :]
-    else
-        [isnothing(name) ? known :
-         isnothing(family.stratum) ? values[name] : values[name][family.stratum]
-         for (name, known) in zip(family.margin_scales, family.known_scales)]
-    end
-    return scales
-end
-
-# The factor L of a family's correlation: the model's, a known one, or none.
-@kernel _family_correlation(values, family) = begin
-    L = isnothing(family.correlation) ? family.known_correlation :
-        isnothing(family.stratum) ? values[family.correlation] : values[family.correlation][:, :, family.stratum]
-    return L
-end
-
-# The natural factor of a family: the scales s of its margins, or diag(s) L.
-# The spectral scales of a Gaussian process have a soft floor: a small s reads
-# as s + floor.
-@kernel _natural_factor(values, family, scale_floor, exact_scale) = begin
-    scales = _family_scales(values, family)
-    floored = family.spectral ? ifelse.(scales .> exact_scale, scales, scales .+ scale_floor) : scales
-    L = _family_correlation(values, family)
-    factor = isnothing(L) ? floored : floored .* L
-    return factor
 end
 
 # ---- The cells of one station ----------------------------------------------
@@ -71,8 +37,54 @@ end
 # the plan in its own equations and calls a method with it first:
 # `recentered(centering, point, controls, frame; station, to_model)`.
 @kernel _station_centering(plan) = begin
+    # ---- What the cells read at a draw of the globals ----------------------
+    #
+    # `values` are the model's constrained values by name.
+
+    # The scale of each margin of a family of random effects. The model holds
+    # them in one value, by stratum for a stratified family, or in one value
+    # per margin. A margin without a model value has a known scale.
+    family_scales(values, family) = begin
+        scales = if isnothing(family.margin_scales)
+            isnothing(family.stratum) ? values[family.scale] : values[family.scale][family.stratum, :]
+        else
+            [isnothing(name) ? known :
+             isnothing(family.stratum) ? values[name] : values[name][family.stratum]
+             for (name, known) in zip(family.margin_scales, family.known_scales)]
+        end
+        return scales
+    end
+
+    # The factor L of a family's correlation: the model's, a known one, or none.
+    family_correlation(values, family) = begin
+        L = isnothing(family.correlation) ? family.known_correlation :
+            isnothing(family.stratum) ? values[family.correlation] : values[family.correlation][:, :, family.stratum]
+        return L
+    end
+
+    # The natural factor of a family: the scales s of its margins, or
+    # diag(s) L. The spectral scales of a Gaussian process have a soft floor:
+    # a small s reads as s + floor.
+    natural_factor(values, family) = begin
+        scales = family_scales(values, family)
+        floored = family.spectral ? ifelse.(scales .> plan.exact_scale, scales, scales .+ plan.scale_floor) : scales
+        L = family_correlation(values, family)
+        factor = isnothing(L) ? floored : floored .* L
+        return factor
+    end
+
     centering_frame(globals, values) = (; globals, values,
-        factors=map(family -> _natural_factor(values, family, plan.scale_floor, plan.exact_scale), plan.families))
+        factors=map(family -> natural_factor(values, family), plan.families))
+
+    # ---- The moves ---------------------------------------------------------
+
+    # Cells moved from their learned centering `control` to their packed
+    # centering `packed`, or back.
+    moved_cells(x, control, packed, location, log_scale; to_model) = begin
+        from, to = to_model ? (control, packed) : (packed, control)
+        (; value, log_jacobian) = _center_cells(x, from, to, location, log_scale)
+        return (; value, log_jacobian)
+    end
 
     # The margins of a block with a correlation, one after another. Margin j is
     # located at its population location plus what the earlier margins explain,
@@ -86,7 +98,7 @@ end
         below = tril(factor, -1)
         for j in eachindex(x)
             location = population[j] + dot(below[j, :], to_model ? moved : x)
-            cell = _center_cells(x[j], controls[j], 0, location, log(factor[j, j]), to_model)
+            cell = moved_cells(x[j], controls[j], 0, location, log(factor[j, j]); to_model)
             moved[j] = cell.value
             log_jacobian += cell.log_jacobian
         end
@@ -103,7 +115,7 @@ end
             return correlated_cells(x, control, population, choices[:, :, block.choice[station]]; to_model)
         end
         scales = choices[:, block.choice[station]]
-        (; value, log_jacobian) = _center_cells(x, control, 0, population, log.(scales), to_model)
+        (; value, log_jacobian) = moved_cells(x, control, 0, population, log.(scales); to_model)
         return value, sum(log_jacobian)
     end
 
@@ -115,7 +127,7 @@ end
         elements = law.elements[:, station]
         location = mean isa Number ? mean : mean[elements]
         log_scale = log.(scale isa Number ? scale : scale[elements])
-        (; value, log_jacobian) = _center_cells(x, control, 1, location, log_scale, to_model)
+        (; value, log_jacobian) = moved_cells(x, control, 1, location, log_scale; to_model)
         return value, sum(log_jacobian)
     end
 
