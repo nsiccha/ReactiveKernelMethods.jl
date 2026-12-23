@@ -209,10 +209,17 @@ function _kernel_storage(s, rename=identity)
     slots = Symbol[]
     add!(x::Symbol) = push!(slots, rename(x))
     add!(@nospecialize(x)) = foreach(add!, x)
-    for name in sort!(Symbol[n for (n, x) in s.records if x isa _KernelBank])
-        add!(s.records[name].slots)
-    end
+    _each_bank(bank -> add!(bank.slots), s)
     slots
+end
+# The banks of a state, then those of the states inside it, each in the order of their names.
+function _each_bank(f, s)
+    for name in sort!(Symbol[n for (n, x) in s.records if x isa _KernelBank])
+        f(s.records[name])
+    end
+    for name in sort!(collect(Symbol, keys(s.members)))
+        _each_bank(f, s.members[name].scope)
+    end
 end
 # The entry of a compiled transition: its inputs, then the storage it declares.
 _entry_with_storage(inputs, storage) = (inputs..., (n for n in storage if n ∉ inputs)...)

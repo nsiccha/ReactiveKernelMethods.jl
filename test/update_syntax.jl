@@ -600,6 +600,14 @@ end
         width = p.right.x - p.left.x
     end
 end
+# A state that is held keeps its bank in the storage of its holder's transition.
+@kernel holds_bank(a, x, v, depth, heights) = begin
+    held = banked(a, x, v, depth, heights)
+    run!() = begin
+        field!(held)
+        root = held.root_value
+    end
+end
 # A state that holds `moments` carries its named tuple under the holder's name.
 @kernel summarized(x) = begin
     stats = moments(; x)
@@ -1091,6 +1099,7 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             ((; x=[1.0, 2.0], v=[0.5, -1.0]), (; x=[2.0, 0.0], v=[0.5, -1.0]), [1.0, -2.0], 2), 0),
         "member_record_handed_on" => (owned(S.spanned, :run_handed!, span, (:path_right, :width)),
             ((; x=[1.5, 1.0], v=[0.5, -1.0]), [0.5, -1.0]), 0),
+        "member_bank" => (owned(S.holds_bank, :run!, bank, (:root, :held_root_moment)), Tuple(P.tree(xs, q)), 0),
         "member_record_carried" => (owned(S.summarized, :take!, (; x=3.0, stats_a=(; n=1.0, mu=1.0, var=0.5)),
             (:stats_a, :spread, :center)), ((; n=2.0, mu=2.0, var=2.25), 1.5, 2.0), 0),
         "stored_row" => (stored(:keep!, ring, (:rows, :slot)), (with_row(2, x), 3), 0),
