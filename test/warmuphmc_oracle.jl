@@ -26,9 +26,10 @@ record_value(state, name) = copy(read!(state, name))
 # one its NUTS returned, before a centring transport moves it between rounds
 # (WarmupHMC moves it itself). The method's acceptance rate is `exp` of a
 # log-sum over its steps divided by their number, which rounding can leave a
-# few units in the last place above 1 when every step is accepted.
-# DynamicHMC's dual averaging refuses a rate above 1, so the replay is handed
-# at most 1.
+# few units in the last place above 1 when every step is accepted. The method
+# limits it to 1, as DynamicHMC does at the same place, and DynamicHMC's dual
+# averaging refuses a rate above 1. So the replay is handed the rate as the
+# method recorded it, and every recorded run is checked for that limit.
 function recorded_run(method, state; max_rounds, stop=state -> false)
     rounds = Recorded[]
     initial = nothing
@@ -45,11 +46,12 @@ function recorded_run(method, state; max_rounds, stop=state -> false)
             push!(rounds, Recorded(read!(state, :key), Matrix(read!(state, :leaf_positions)[rows, :]'),
                 Matrix(read!(state, :leaf_gradients)[rows, :]'), read!(state, :energy_errors)[rows],
                 record_value(state, :position), read!(state, :logdensity), record_value(state, :gradient),
-                n, read!(state, :num_joined), min(read!(state, :acceptance_rate), 1.0), read!(state, :diverged),
+                n, read!(state, :num_joined), read!(state, :acceptance_rate), read!(state, :diverged),
                 read!(state, :step_size)))
         end
         RKM._between!(state, method)
     end
+    @test all(r -> r.acceptance_rate <= 1, rounds)
     (; initial, rounds)
 end
 
