@@ -305,6 +305,7 @@ end
 """
     compile_state_transition(state, update!, inputs; outputs, bindings=(;), hints=(;))
     compile_state_transition(state, :method!, inputs; outputs, bindings=(;), hints=(;), constants=(;))
+    compile_state_transition((state, more...), :method!, inputs; outputs, bindings=(;), hints=(;), constants=(;))
 
 Compile a pure RK state definition and a free update kernel into one
 `SamplerTransition`. The first argument of the update method is the state.
@@ -326,6 +327,14 @@ Under JAX `vmap`, conditional target work can execute on both arms; cache
 checks preserve results but do not promise per-lane evaluation counts.
 For a state with its own update methods, select the entry by name. Its fields
 are in scope inside the method.
+
+A tuple of such states in place of the one builds the entry among the methods
+of all of them. The states are one scope: a name is the same field in each, a
+method of one calls a method of another by its name, and a bank that one
+declares is the other's too. A text that several methods use is then written
+once, as a state of its own, and each method gives it with the state that
+holds its entry. Every state needs its inputs, and two methods of one name
+are refused.
 
 What `constants` gives is fixed when the method is built: a `Bool`, an integer
 or a `Symbol` by name, or a named tuple that fixes fields.
@@ -459,16 +468,22 @@ Base.@nospecializeinfer function _update_method(state, update!, inputs, selected
     method, method_prototypes(ctx), map(n -> get(results,n,n), selected), storage
 end
 
-function compile_state_transition(state::_KernelState, update::Symbol, inputs::NamedTuple;
+compile_state_transition(state::_KernelState, update::Symbol, inputs::NamedTuple; kwargs...) =
+    compile_state_transition((state,), update, inputs; kwargs...)
+
+# The method `update` among the methods of several states, as `kernel_method` builds it from a tuple of states.
+function compile_state_transition(states::Tuple{_KernelState,Vararg{_KernelState}}, update::Symbol, inputs::NamedTuple;
         outputs, bindings=(;), hints=(;), constants=(;), cache_mode=:auto)
     phases = NamedTuple{filter(n -> inputs[n] isa ReactiveKernels.KernelSpec,keys(inputs))}(inputs)
     inputs = Base.structdiff(inputs,phases)
     for (name,spec) in pairs(phases), n in spec.have_names
         haskey(inputs,n) || haskey(bindings,n) || throw(ArgumentError("missing input $n of the phase point $name"))
     end
-    available = union(keys(inputs),keys(bindings),keys(constants),keys(state.defaults),keys(phases))
-    for n in state.inputs
-        n in available || throw(ArgumentError("missing state input $n"))
+    for state in states
+        available = union(keys(inputs),keys(bindings),keys(constants),keys(state.defaults),keys(phases))
+        for n in state.inputs
+            n in available || throw(ArgumentError("missing state input $n"))
+        end
     end
     for n in keys(inputs)
         haskey(bindings,n) || haskey(constants,n) || continue
@@ -479,7 +494,7 @@ function compile_state_transition(state::_KernelState, update::Symbol, inputs::N
     isempty(intersect(keys(bindings),keys(constants))) || throw(ArgumentError("a name has both a binding and a constant"))
     ctx = MethodSource(; inputs, hints)
     kernels = (; (name => _sampler_binding(name,f) for (name,f) in pairs(bindings))...)
-    (body,), records, storage = _kernel_bodies(ctx, (state,), (update,), kernels, constants, (;); phases)
+    (body,), records, storage = _kernel_bodies(ctx, states, (update,), kernels, constants, (;); phases)
     method = MethodSpec(method_graph(ctx, body), body)
     selected = _name_tuple(outputs)
     slots = map(n -> get(records,n,n), selected)
