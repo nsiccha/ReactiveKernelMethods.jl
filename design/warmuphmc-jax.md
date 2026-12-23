@@ -64,8 +64,21 @@ step-size state, so its windows end at its own transitions.
   new epoch with `stepsize_adaptation_limit` draw-free transitions, so with
   `segment_length ≤ stepsize_adaptation_limit` no round's buffer mixes epochs.
   The state constructor enforces it.
+- **The score's blocks.** A chain sums its retained draws up in 16 equal
+  blocks of its `n_draws` (`_stream_block_update`): every coordinate's mean
+  and sum of squared deviations per block, its range, and the same for the
+  log density. It does so once per round, at the round's end, from the
+  round's buffer, because a sum updated where a draw is recorded would be
+  selected whole at every evaluation. A restart during the round empties the
+  blocks. Score, error and ceiling are read from the blocks (`_block_score`),
+  so a chain can be judged again at every pass without its draws.
 - **Finished lanes** keep computing until the loop stops; their state is
-  frozen by the phase test.
+  frozen by the phase test. So is a lane whose chain the quorum left out
+  while it ran (`stopped`); `run_fits` gives that lane to the next chain.
+- **Window ends.** A chain carries its step size at its last two window
+  ends, after any restart (`window_step`, `previous_window_step`). The
+  quorum's early stop compares the larger of the two with the siblings'
+  median.
 - **Large arrays are written outside every branch.** Under `vmap` a branch's
   outputs are selected whole, so a halo row or a retained draw's column is
   recorded as pending inside its branch and stored once per evaluation at the
@@ -143,6 +156,10 @@ B. Centring with WarmupHMC's online leaf scoring (`record_nonlinear!`,
      From 0.1.91 a frame with a block of more than one cell scores a leaf
      with the block's own gradient (`_centering_block_gradient`), as BRM's
      frame does, so that no other cell's control enters a cell's score.
+     From 0.1.92 a frame with HSGP cells scores a cell on its scale floor
+     (spectral log scale at or below -110) with scale 1 and location 0 for
+     every candidate (`_centering_floor_leaf`), as BRM's frames do: a cell
+     that stays on the floor has equal losses and keeps the first candidate.
    - **Selection** (`find_reparametrization!` with a recorder,
      `optimize!(ir, recorder.online)`): per pair, the minimal finite weighted
      position-gradient correlation once `groups > 2`, else the current
@@ -173,8 +190,57 @@ B. Centring with WarmupHMC's online leaf scoring (`record_nonlinear!`,
      stops at the round of the first transport: over a whole run on a
      nonlinear target the compilers' rounding differences become different
      trajectories.
-C. WarmupHMC's completion-quorum details beyond the current lockstep pass
-   (the warm-up step-size collapse check of WarmupHMC 0.3.12).
+C. WarmupHMC's completion quorum as of 0.3.53, in the lockstep pass
+   (`_admit`, `src/quorum.jl`): the block jackknife's error on 16 and 8 blocks,
+   the ceiling for a chain without an error, scores judged again at every
+   pass, and the early stop of a chain whose step size collapsed while it
+   still runs. The README's section "Quorum" lists what differs from WarmupHMC.
+D. Four rules that WarmupHMC gained after 0.3.14, built in 0.1.92 from
+   WarmupHMC 0.3.54. The files named first are WarmupHMC's, and the line
+   numbers are those of 0.3.54.
+   - **One-sided limit of the diagonal scale** (0.3.20).
+     `update_loss!(::Diagonal, …; tail_limits)`, `src/MatrixExpressions.jl`
+     lines 489 to 519. Where the halo's gradients of a coordinate all lie on
+     one side of zero, the refit takes `sqrt(2) / |mean(g)|` when that is
+     smaller than `sqrt(sd(q)/sd(g))`. Here it is `_diagonal_scale` in
+     `src/adaptation.jl`, which the refit at a restart calls
+     (`_halo_refit_value`, `src/warmuphmc.jl`). WarmupHMC reads the signs from
+     the halo's rows. The online halo holds no rows, so both halos keep two
+     counts per coordinate, `halo_above_g` and `halo_below_g` (`sign_counts`,
+     `src/adaptation.jl`); a leaf that takes a row of the ring gives the old
+     row's counts back.
+   - **Rising log-density gate** (0.3.31). `_log_density_rise` (line 1528) and
+     `_rising_gate!` (line 1550), `src/adaptive_warmup_mcmc.jl`. Read at the
+     window that reaches `n_draws`, when the divergence gate does not restart
+     and the chain returns four draws or more. WarmupHMC computes the rise from
+     the log densities of the retained draws. The chain keeps their sum over
+     the first half and over the second half instead (`rise_first`,
+     `rise_second`), and `_log_density_rise` in `src/adaptation.jl` takes the
+     two means. The gate is in `finish_window!` (`src/warmuphmc.jl`), counted
+     in `rising_restarts`; where WarmupHMC warns after the second restart, the
+     state says `still_rising`.
+   - **Round-trip check of a centring update** (0.3.19). `_roundtrip_failure`
+     (line 1929), `_pool_roundtrip_rejection` and `_checked_centering_point`
+     (lines 1940 to 1986), `src/Reparametrizations.jl`. An update is refused
+     when the model coordinates of a halo row or of the current point do not
+     come back from the new frame within `sqrt(eps)`, absolutely or relative to
+     the larger of the two values. Here it is `_roundtrip_holds` in
+     `src/adaptation.jl`, read for every moved row and for the point where the
+     halo is transported (`src/warmuphmc.jl`); a refusal counts in
+     `centering_rejections` and leaves everything as it was, like a nonfinite
+     transport.
+   - **Centring part of the restart test** (0.3.44, as 0.3.54 runs it).
+     `_centering_restart` (line 1849) and `_centering_loss_gap` (line 1872),
+     `src/adaptive_warmup_mcmc.jl`. A window whose scales fit restarts anyway
+     when the control of a pair scores worse than the pair's best candidate by
+     more than `centering_restart_gap`. Here it is `_centering_loss_gap` in
+     `src/centering.jl`, read from the window's online scores at the window's
+     end in `finish_window!` and counted in `centering_restarts`. WarmupHMC
+     leaves the test out for a `WindowSelectionPlan`; the method has no such
+     plan.
+
+   The whole-chain check of level walks (0.3.46) is not part of this increment.
+   It is with the level frames, in `src/cdar_selection.jl`.
 
 ## 7. Acceptance
 

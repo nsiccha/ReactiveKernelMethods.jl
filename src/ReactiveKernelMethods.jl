@@ -19,7 +19,8 @@ export Quantity, MethodGraph, MethodState, read!, assign!, isvalid,
        moment_update, moment_merge, candidate_losses, select_controls
 export Materialize, Assign, Transition, Sequence, Repeat, While, Choose, MethodSpec,
        Publish, SetValue, run!, jax_source, jax_kernels, centering_primitives,
-       QuorumMethod, QuorumState, quorum_state, advance!, advance_streaming!, CENTERING_PHASES, CENTERING_STATUSES
+       QuorumMethod, QuorumState, quorum_state, advance!, advance_streaming!, CENTERING_PHASES, CENTERING_STATUSES,
+       CHAIN_SCORE_DEFAULTS, CHAIN_VERDICT_DEFAULTS
 export centering_kernels, brm_centering_kernels
 export fixed_dense_method, fixed_dense_prototype, fixed_dense_state
 export run_reader

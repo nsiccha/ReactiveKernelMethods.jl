@@ -265,6 +265,10 @@ def centring(bundle, output):
         assert attempt["status"] == ("complete" if admitted >= bundle.min_completed else "quorum_failed")
         started = [o for o in outcomes if o.get("started")]
         assert all(o["centering_rejections"] == 0 for o in started)
+        # What the warm-up's later rules did is in the report of every chain.
+        for o in started:
+            assert isinstance(o["still_rising"], bool) and 0 <= o["rising_restarts"] <= 2
+            assert 0 <= o["centering_restarts"] <= o["restarts"]
         updates += sum(o["centering_updates"] for o in started)
         for reference in manifest["fits"][job.fit_id]["traces"]:
             block = store.read_arrays(reference)

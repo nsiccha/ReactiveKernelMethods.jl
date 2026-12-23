@@ -27,7 +27,7 @@ def admit(summaries, verdicts, settle, thresholds):
 
 class SettlingTest(unittest.TestCase):
     executables = SimpleNamespace(admit=admit)
-    bundle = SimpleNamespace(min_completed=2, thresholds=np.zeros(3))
+    bundle = SimpleNamespace(min_completed=2, thresholds=np.zeros(6))
 
     def settle(self, phases, verdicts, settled):
         summaries = np.asarray(phases, dtype=float)[..., None]

@@ -68,11 +68,18 @@ function write_replica_exchange(directory, ::Type{T}=Float64; runtime_checks=:ch
     target = PureKernel(_replica_density; have=(:prior, :likelihood, :jacobian, :beta), want=:density,
         types=(prior=T, likelihood=T, jacobian=T, beta=T))
     stream = _stream_kernels(T)
-    summary = PureKernel(_whmc_summary; have=(:phase, :step_size, :divergences, :count, :estimate),
-        want=:summary, types=(phase=Int, step_size=T, divergences=Int, count=Int, estimate=Vector{T}))
+    summary = PureKernel(_chain_summary; have=(:phase, :step_size, :divergences, :count, :estimate,
+            :window_step, :previous_window_step),
+        want=:summary, types=(phase=Int, step_size=T, divergences=Int, count=Int, estimate=Vector{T},
+            window_step=T, previous_window_step=T))
     write(joinpath(directory, "replica_hmc.py"), jax_source(local_step; float_type=T, runtime_checks))
     write(joinpath(directory, "replica_pair.py"), jax_source(pair; float_type=T, runtime_checks))
-    write(joinpath(directory, "replica_kernels.py"), jax_kernels((; target, stream.record_counts,
-        stream.mass, summary); runtime_checks), "\nDTYPE = \"", T === Float64 ? "float64" : "float32", "\"\n")
+    # The score's constants go out with its kernels: the runner keeps no copy.
+    score = CHAIN_SCORE_DEFAULTS
+    write(joinpath(directory, "replica_kernels.py"), jax_kernels((; target, stream.blocks,
+        stream.mass, summary); runtime_checks), "\nDTYPE = \"", T === Float64 ? "float64" : "float32", "\"\n",
+        "SCORE = {\"blocks\": ", score.blocks, ", \"min_blocks\": ", score.min_blocks,
+        ", \"block_ratio\": ", repr(Float64(score.block_ratio)), ", \"growth_cap\": ",
+        repr(Float64(score.growth_cap)), "}\n")
     directory
 end

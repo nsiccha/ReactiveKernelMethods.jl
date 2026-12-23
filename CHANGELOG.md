@@ -170,6 +170,230 @@ Several changes land together. Each has a section of its own below.
   97, 168, 303 instructions for `k` from 1 to 6). Write such a quantity as a
   stored field that a statement updates.
 
+### The warm-up: four later rules of WarmupHMC, the scale floor of an HSGP cell, and which chains a fit keeps
+
+Three changes land together: four later rules of WarmupHMC in the warm-up, the
+scale floor of an HSGP cell in the centring score, and new rules for which
+chains a fit keeps. Export every method once for all three and start fits
+anew (**Breaking**, at the end). What can differ from 0.1.91 in a seeded fit:
+the draws of a warm-up where one of its new rules acts, the step size on a
+target that returns a log density of `+Inf`, the control chosen for an HSGP
+cell on its floor, and in every fit the set of chains that is kept.
+
+- `warmuphmc_method` has more of the rules that WarmupHMC added after
+  0.3.14, each written from WarmupHMC 0.3.54. Each changes the draws of a
+  warm-up only where it acts. An exported module has the rules after a new
+  export. The line numbers that the comments name are those of WarmupHMC
+  0.3.54. The tests need WarmupHMC 0.3.53 or later, now the floor of the test
+  environment; for the frames they use, the two versions run the same code.
+  - **One-sided limit of the diagonal scale** (WarmupHMC 0.3.20). Where the
+    gradients that the halo recorded for a coordinate all have one sign, the
+    refit takes `sqrt(2)` over the size of their mean, the standard deviation
+    of a Laplace tail with that slope, when that is smaller than
+    `sqrt(sd(q) / sd(g))`. Before, such a coordinate always got
+    `sqrt(sd(q) / sd(g))`, from a spread of gradients that came from roundoff or
+    slight curvature. A coordinate whose positions did not move, and one whose
+    estimate is not usable, are refitted as before. The halo keeps two counts
+    per coordinate for the limit, `halo_above_g` and `halo_below_g`.
+  - **Rising log-density gate** (0.3.31). `warmuphmc_prototype` takes
+    `max_log_density_rise`, 50 by default and `Inf` for off. The gate is read
+    when a chain has its `n_draws` draws, if these are four or more and the
+    divergence gate does not restart the chain. The chain then restarts its
+    warm-up where it is when the log density of the draws rises by more than
+    this from the mean of their first half to the mean of their second, in
+    units of `sqrt(dimension / 2)`. It does so at most twice. After that it
+    returns its draws and its state says `still_rising`, where WarmupHMC
+    warns. `rising_restarts` counts the restarts. `run_fits` reports both for
+    each chain of a module that carries them. A chain that did not finish its
+    warm-up reports `still_rising` as false without having been judged.
+  - **Round-trip check of a centring update** (0.3.19). A centring update moves
+    the halo's rows and the current point into the new frame. It is now refused
+    when the model coordinates of a row or of the point do not come back from
+    that frame within `sqrt(eps)`, absolutely or relative to the coordinate.
+    Before, only a moved value that was not finite refused it. A refused update
+    counts in `centering_rejections`, and the chain keeps its controls.
+  - **Centring part of the restart test** (0.3.44, as 0.3.54 runs it).
+    `warmuphmc_prototype` takes `centering_restart_gap`, 0.1 by default and
+    `Inf` for off. Under `centering=:adapt` a window whose scales fit restarts
+    anyway when the control of a pair cell scores worse than the cell's best
+    candidate by more than this, so that the restart can move the control.
+    The window that returns the draws is not tested. A cell is tested only
+    while its control is one of the eleven candidates `0:0.1:1` and that
+    candidate has a finite score: a cell that starts at `control=[0.55]` is
+    not tested until a restart has selected a candidate for it.
+    `centering_restarts` counts these restarts, and `run_fits` reports the
+    count for each chain of a module that carries it. WarmupHMC leaves the
+    test out for a model with a window selection plan. This package has no
+    such plan, so every frame with pair cells is tested, and the states of a
+    level walk are not.
+- The step-size search of `warmuphmc_method` and the `:dynamichmc` search of
+  `nuts_step_size_search_method` read a trial step that ends at a log density
+  of `+Inf` as failed. DynamicHMC does: its `evaluate_ℓ` replaces every log
+  density that is not finite by `-Inf`. Before, such a trial counted as a
+  perfect step, and the search doubled where DynamicHMC halves. A target that
+  never returns `+Inf` gets the step size it got before. The tree has read
+  `+Inf` this way since 0.1.91. The `:prewarmuphmc` search is unchanged,
+  because PreWarmupHMC's `first_step_size` passes such a trial too.
+- Stated and tested, and not changed: a window of `warmuphmc_method` whose
+  halo holds fewer than two leaves restarts. WarmupHMC does not restart there,
+  because OnlineStats reports a variance of 1 below two observations. The
+  smallest case is `recording_target=1`. The documentation of
+  `warmuphmc_method` now lists the known differences from WarmupHMC 0.3.14 in
+  the rules the method has: this one, the statistics of the online halo, and
+  the end of a chain at `max_windows` or at the end of its step-size search.
+- An exported warm-up records `max_log_density_rise` in the settings of its
+  `export.json`, and `centering_restart_gap` where it adapts its centring. A
+  threshold of `Inf` is written as `"inf"`.
+- An HSGP cell on its scale floor is scored as BayesianRegressionModels scores
+  it. Where the cell's spectral log scale is at or below -110, the leaf score
+  gives every candidate the non-centred frame, with scale 1 and location 0:
+  the cell's innovation, the gradient with respect to it and no change in
+  log-Jacobian. A cell that stays on the floor for a window then has equal
+  losses for all candidates, bit for bit, and once more than two trajectories
+  have scored it in the window the selection keeps the first one, `c = 0`.
+  Before, the losses of a cell near -150 tied only up to rounding and rounding
+  chose the control; a control above 0 chosen that way is a funnel once the
+  length scale shortens. The rule holds for basis weights and for the levels
+  of a grouped term, in a plain frame and in a level frame. The tests check
+  basis weights in both frames and grouped levels in a plain frame, natively
+  and in emitted JAX. No other emitted target is tested.
+- The rule has a limit in single precision. The innovation `x / s^c` needs
+  `c * |log scale|` below 88.7, the log of the largest `Float32`. A cell at
+  -150 with a control of 0.6 or more, or at -110 with a control of 0.9 or
+  more, gets an infinite innovation: none of its losses is finite, and it
+  keeps its control instead of going to 0. Its sampler coordinate and the
+  gradient there leave the `Float32` range at the same point, so no score can
+  do better. Double precision has no such limit.
+- What changes for a user: the control an adaptive warm-up selects for an HSGP
+  cell with a collapsed scale, in fits exported with
+  `warmuphmc=(; centering=:adapt)` and in any warm-up given
+  `warmuphmc_method(; centering=k)`. The sampled distribution is the same. The
+  map, its Jacobian and the geometry keep the floored scale, and a cell above
+  -110 is scored with the same numbers as before.
+- `centering_kernels` and `brm_centering_kernels` now return a leaf score as
+  `score` for every frame with HSGP cells, also where every block has one
+  cell; it was `nothing` there. A frame written by hand for HSGP cells needs
+  that score: with `score=nothing` its cells are scored without the rule.
+- **The set of chains a seeded fit keeps can change.** The rules for leaving a
+  chain out are those of WarmupHMC 0.3.53's completion quorum
+  (`_judge_masses!`, `_low_mass`, `_judge_warming!`). These rules change no
+  draw of a chain that finishes; the warm-up's rules above do, where they act.
+  - The error of a chain's score is WarmupHMC's block jackknife
+    (`_mass_jackknife`) on 16 equal blocks of the chain's `n_draws` draws and on
+    the 8 pairs of neighbouring blocks. It replaces the batch-means error of
+    the mean log density, which left the log volume's error out. A level counts
+    where at least 8 of its blocks hold draws and the blocks are at least the
+    square root of the number of draws wide, both as in WarmupHMC, and at least
+    two correlation times of the log density. So in a finished chain the pairs
+    count from 64 draws and the single blocks from 256. The error is the larger
+    of the levels that count, and a chain has none while no level counts.
+  - The width is the average of the blocks that hold draws. In a finished
+    chain every block has it; WarmupHMC scores no other. The last block of a
+    chain that still samples can be far narrower: with `n_draws = 1000` and 440
+    draws the eighth block holds 3 draws, and the chain has an error.
+  - **A chain can have an error here and none in WarmupHMC.** WarmupHMC sizes
+    its blocks from the largest of three correlation times: the log density's,
+    that of the volume's fluctuation at each draw, and that of their sum. Here
+    the width is tested against the log density's alone, because the blocks do
+    not hold the variance of the other two over the draws. A chain whose log
+    density mixes quickly while its coordinates mix slowly has an error here,
+    from blocks that are too narrow, where WarmupHMC reads it at its ceiling.
+    Where both have an error, the tests find them within a factor of three.
+  - A chain without an error is read at its ceiling (`_log_mass_estimate`'s),
+    the highest score any weighting of its draws can reach. It is left out when
+    the reference, 4 of the reference's errors low, is still more than 25 nats
+    above that. Before, a chain without an error could not be left out for its
+    score.
+  - Scores are judged again at every pass until the fit settles. The reference
+    is the highest score that has an error. A chain left out for its score can
+    come back, and an admitted chain can be left out. Before, a chain's first
+    comparison was final.
+  - A chain that still runs is left out when its step size at each of its
+    last two window ends is below the median of its siblings by
+    `stuck_stepsize_ratio * warmup_stepsize_margin` (100). Its state and its
+    counters stay as they are from then on. The fit no longer waits for it:
+    `run_fits` gives its lane to the next chain at the same pass. Natively
+    such a chain evaluates nothing more. In a batched JAX round that keeps its
+    lane, the lane still computes and the result is dropped.
+  - A chain left out for its score still counts as a step-size reference.
+  - **A chain that was just left out for its step size is no reference of the
+    others.** Chains that come up for a step-size verdict in the same pass are
+    judged together, and then again without the ones just left out, until
+    nobody more is left out. In 0.1.91 they were all judged against the same
+    siblings, so two collapsed chains that ended in one pass could shield a
+    third: with step sizes of 1e-6, 0.06, 1, 1 and 1e-6 the 0.06 chain was
+    kept, against a median of 0.5, and is now left out against a median of 1.
+    The verdict does not depend on the order of the chains. It is WarmupHMC's
+    when its slots come in ascending order of the step size that is judged.
+    WarmupHMC judges in the order of its slots and can keep such a chain when
+    its slot comes first. A running chain whose window steps collapsed while
+    its own step size did not still counts as a sibling in the pass that
+    leaves it out; there the two can differ.
+  - The median step size of a chain's siblings is read from one sort of the
+    step sizes, no longer found by bisection of their logarithms. A verdict
+    can differ only where a step size lies within the bisection's last digit
+    of its threshold. The emitted JAX admission needs ReactiveKernels 0.2.261
+    or later, which translates the sort.
+  - A chain that still runs can be the reference of a score once it has an
+    error. WarmupHMC compares finished chains only; `running_reference=false`
+    does the same.
+- `CHAIN_VERDICT_DEFAULTS` and `CHAIN_SCORE_DEFAULTS` name every constant of
+  the verdict and of the score. `run!`, `quorum_state` and Python's
+  `quorum_thresholds` take `log_mass_gap_standard_errors`,
+  `warmup_stepsize_margin` and `running_reference` beside the three thresholds
+  they had. `WarmupHMCBundle(thresholds=...)` takes them by name in a dict, or
+  in `quorum_thresholds`' order.
+- A chain sums its draws up in blocks once per round, on the device, and the
+  score, its error and its ceiling follow from the blocks. The host keeps no
+  running sums. A replica-exchange ladder's cold chain is scored by the same
+  emitted kernels (`replica_kernels.py`: `blocks`, `mass`, `summary`, and the
+  constants as `SCORE`).
+- `run_fits` reports the quorum's time apart from the rounds'. In a batch's
+  `timing`, `judge` is the reading of the chains' summary rows and `admission`
+  the verdicts; `device` held both and now holds the rounds alone.
+  `ADMISSION_DEVICE` in `python/rkm_lanes.py` names the device the admission
+  is compiled for and runs on, JAX's default device unless set.
+  `benchmark/admission/admit_time.jl` times the admission on the default
+  device and on the CPU.
+- For an odd `n_draws` the middle draw counts in the second half of the
+  correction for slow mixing. WarmupHMC leaves it out of both halves, so the
+  two scores differ there. At 1,000 coordinates and 1,001 draws that is about
+  0.02 nats for independent draws. A chain that mixes slowly scores lower
+  here, by 0.14 nats on average at a correlation time of 125 draws and by 0.2
+  at 400; a random walk's average is `d / (2n)`, 0.5 nats at these sizes. None
+  of these is a bound. One coordinate differs by about `(z^2 - 1) / (2n)`,
+  where `z` is the middle draw's distance from the mean of the second half in
+  its standard deviations: `4 / n` for a middle draw three standard deviations
+  out. The blocks do not hold the middle draw apart, so the halves cannot
+  leave it out. An even `n_draws` has no such difference.
+- **Breaking:** export every method again, and start fits anew. A module
+  exported by 0.1.91 must not run with this runtime: its summaries read host
+  sums that nothing writes any more. An export does not record the version
+  that wrote it, so such a module is not refused by name. Its first fit fails
+  on a name or a shape that does not fit: its summary rows have six columns
+  where the runner keeps nine. A checkpoint written by 0.1.91 cannot be
+  resumed: `run_fits(..., resume=True)` refuses it with "restart identity
+  mismatch".
+  - A chain's state has `block_means`, `block_squares`, `block_range`,
+    `density_means`, `density_squares`, `density_max`, `mass_min_blocks`,
+    `mass_block_ratio`, `mass_growth_cap`, `window_step` and
+    `previous_window_step` in place of `sample_moments`, `density_sum`,
+    `mass_prefix`, `mass_prefix_count` and `trace_prefix`. That is 28 more
+    numbers per coordinate.
+  - A summary row has nine columns: after the six it had, the ceiling of the
+    log mass and the step sizes at the chain's last two window ends. The
+    threshold vector has six entries, in `CHAIN_VERDICT_DEFAULTS`' order.
+  - A chain's `mass` has three entries, the score, its error and its ceiling,
+    where it had the first two.
+  - A stored trace block has no `prefix` field. `rkm_trace.PrefixIndex` is
+    `TraceIndex`, which checks that a chain's stored blocks continue each
+    other and has no `endpoints`. Its `check` keeps the refusal that
+    `endpoints` made at every round, before a chain is judged: a chain whose
+    state holds another number of draws of its current epoch than its stored
+    blocks stops the fit with "trace does not match the carry's current
+    epoch". `rkm_jax.STREAM_MOMENTS` is gone.
+  - `replica_kernels.py` has no `record_counts`.
+
 ## 0.1.92
 
 - Every project and the README install recipe pin ReactiveKernels 0.2.261 in
