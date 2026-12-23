@@ -153,10 +153,10 @@ end
 # ReactiveKernels 0.2.242 wrote a called kernel's values into its caller
 # where the names were equal, if the call sat in a loop or a branch and the
 # called kernel declared a type. The one kernel built here calls every child
-# inside the program's loops and branches, and gives generated names to all
-# quantities but its entry ports. So a child's untyped value with the name of
-# an entry port that the call does not pass replaced that port. The interpreter
-# does not go through that source.
+# inside the program's loops and branches, and keeps the method's names. So a
+# child's untyped value could replace any value of the method that has its
+# name and that the call does not pass; in both cases below that value is an
+# entry port. The interpreter does not go through that source.
 @kernel port_moved(x::Vector{Float64}, h::Float64) = begin
     w = x .+ h
 end
