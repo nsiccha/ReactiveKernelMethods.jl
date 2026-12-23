@@ -409,6 +409,32 @@ const _NUTS_POINTS = (:observe_initial!, :observe_leaf!)
 # and `blackjax_nuts` has `turns(p, rho)`, so a layer names the state it is for.
 const _NUTS_OPEN = (:turns,)
 
+# Which texts make up a NUTS method. A prototype (kernel_extensions.jl): beside
+# the Symbols, a rule can be a value of a type that describes it, and an
+# ordinary Julia function gives the texts of its method. Another package adds a
+# rule with its own type and one method of `nuts_pieces`.
+abstract type NUTSRule end
+struct DynamicHMCRule <: NUTSRule end
+struct StanRule <: NUTSRule end
+struct BlackJAXRule <: NUTSRule end
+
+nuts_pieces(rule) = _KernelPieces(_nuts_states(_nuts_rule(rule)); points=_NUTS_POINTS, open=_NUTS_OPEN)
+nuts_pieces(::DynamicHMCRule) = nuts_pieces(:dynamichmc)
+nuts_pieces(::BlackJAXRule) = nuts_pieces(:blackjax)
+# Stan stops as DynamicHMC does and also at a dot product of exactly zero: the
+# same texts with the test of a turn replaced. (`rule=:stan` reaches the same
+# test through the constant `zero_turns`.)
+nuts_pieces(::StanRule) = _with_extensions(nuts_pieces(:dynamichmc); layers=(stan_turns,))
+@kernel stan_turns() = begin
+    nuts.turns(u, v, rho) = (dot(u, rho) <= 0) | (dot(v, rho) <= 0)
+end
+
+# The built-in rule on whose arithmetic the texts of a rule are written: it
+# gives the kernels they call and what they take as fixed.
+nuts_family(rule) = _nuts_rule(rule)
+nuts_family(::NUTSRule) = :dynamichmc
+nuts_family(::BlackJAXRule) = :blackjax
+
 """
     reactive_nuts_method(; value_and_gradient, rule=:dynamichmc, metric=:diagonal,
                          float_type=Float64, randomness=nuts_randomness(), record_leaves=false)
@@ -425,14 +451,15 @@ by leapfrog evaluation order. Its valid prefix has `n_states + 1` rows.
 function reactive_nuts_method(; value_and_gradient, rule=:dynamichmc, metric=:diagonal,
         float_type::Type{T}=Float64, randomness=nuts_randomness(), record_leaves=false,
         layers=(), observers=(), inputs=(;)) where {T<:AbstractFloat}
-    _nuts_rule(rule)
+    family = nuts_family(rule)
     metric in (:diagonal, :dense) || throw(ArgumentError("unknown metric $metric"))
-    # A prototype (kernel_extensions.jl): `layers` are states that replace a
-    # routine of `_NUTS_OPEN`, `observers` are states that listen at
-    # `_NUTS_POINTS`; `inputs` gives an example of every input they add.
-    pieces = _with_extensions(_KernelPieces(_nuts_states(rule); points=_NUTS_POINTS, open=_NUTS_OPEN); layers, observers)
+    # A prototype (kernel_extensions.jl): `rule` may be a `NUTSRule`; `layers`
+    # are states that replace a routine of `_NUTS_OPEN`, `observers` are states
+    # that listen at `_NUTS_POINTS`; `inputs` gives an example of every input
+    # they add.
+    pieces = _with_extensions(nuts_pieces(rule); layers, observers)
     kernel_method(_nuts_source(T, metric, record_leaves; inputs), pieces, :step!;
-        bindings=_nuts_bindings(T, rule, metric, value_and_gradient, randomness),
-        constants=_nuts_constants(rule; record=record_leaves, observe=_listens(pieces)),
+        bindings=_nuts_bindings(T, family, metric, value_and_gradient, randomness),
+        constants=_nuts_constants(family; record=record_leaves, observe=_listens(pieces)),
         phases=(; z=euclidean_phasepoint))
 end

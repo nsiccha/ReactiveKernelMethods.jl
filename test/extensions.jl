@@ -387,6 +387,10 @@ end
 @kernel closed_routine() = begin
     nuts.join(a, b) = next(a, b)
 end
+# Calls the routine it replaces by its name, which is the layer itself.
+@kernel calls_itself() = begin
+    nuts.turns(u, v, rho) = turns(u, v, rho)
+end
 # `next` where nothing is replaced.
 @kernel next_at_a_point() = begin
     observe_leaf!() = begin
@@ -424,4 +428,52 @@ end
 
     text = message(() -> build(observers=(next_at_a_point,)))
     @test occursin("`next` calls the routine that a layer replaces, and `observe_leaf!` replaces none here", text)
+
+    # No recursion, as everywhere: the routine it replaces is `next`.
+    text = message(() -> build(layers=(calls_itself,)))
+    @test occursin("turns calls itself", text)
+end
+
+# ---- The texts of a method, chosen by dispatch -----------------------------
+
+# A rule of another package: its own type and one method.
+struct PatientRule <: R.NUTSRule end
+R.nuts_pieces(::PatientRule) = R._with_extensions(R.nuts_pieces(R.DynamicHMCRule()); layers=(patient_turns,))
+
+@testset "a describing type chooses the texts, beside the Symbols" begin
+    target = ext_target()
+    program(method) = program_text(resolve_method(method; valid=nuts_inputs(method), outputs=nuts_outputs(method)))
+    build(; kwargs...) = reactive_nuts_method(; value_and_gradient=target, kwargs...)
+    # The types of the built-in rules give the programs of their Symbols.
+    @test program(build(rule=R.DynamicHMCRule())) == program(build(rule=:dynamichmc))
+    @test program(build(rule=R.BlackJAXRule())) == program(build(rule=:blackjax))
+    # Stan's rule as a layer on DynamicHMC's texts gives the program that the
+    # constant inside `turns` gives for `rule=:stan`.
+    layered, constant = build(rule=R.StanRule()), build(rule=:stan)
+    @test method_text(layered) == method_text(constant)
+    @test program(layered) == program(constant)
+    @test program(layered) != program(build())
+    @test method_text(layered) == method_text(build(layers=(R.stan_turns,)))
+    # Another package's rule is the method its layer gives by the keyword.
+    @test method_text(build(rule=PatientRule())) == method_text(build(layers=(patient_turns,)))
+    # A layer goes on top of a rule that is itself a layer.
+    @test method_text(build(rule=R.StanRule(), layers=(patient_turns,))) ==
+        method_text(build(layers=(R.stan_turns, patient_turns)))
+
+    # A start where every dot product is exactly zero tells the rules apart:
+    # DynamicHMC's goes on to the depth limit, Stan's turns at once.
+    still(method) = begin
+        state = reactive_nuts_state(method; key=([0.0], [false, true], zeros(3), zeros(2)), position=[0.0],
+            control=(), step_size=0.25, inverse_mass=[1.0], max_depth=2)
+        run!(state, method)
+        map(name -> read!(state, name), (:n_states, :depth, :turning))
+    end
+    injected(; kwargs...) = build(; randomness=nuts_randomness(:injected), kwargs...)
+    @test still(injected()) == (3, 2, false)
+    stan = still(injected(rule=:stan))
+    @test stan != still(injected())
+    @test still(injected(rule=R.StanRule())) == stan
+    # The same rule written with `next`: DynamicHMC's test, or an exact zero.
+    @test still(injected(layers=(zero_is_a_turn,))) == stan
+    @test_throws ArgumentError build(rule=:walnuts)
 end
