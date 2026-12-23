@@ -223,6 +223,8 @@ end
 # written out here, with the fields the score reads. Coordinate 1 is the walk's
 # raw correlation, 2 an ordinary cell, 3 to 7 the states.
 @testset "the chain's score of scales fills its rows natively and in JAX alike" begin
+    # These seven are fields of the level that `_cdar_arrays` (`src/cdar.jl`) builds from
+    # BayesianRegressionModels' frame. If one is renamed there, the kernel misses it here and this set fails.
     level = (; path=[1, 1, 1, 1, 1], group=[1, 1, 1, 2, 2], effect=[3, 4, 5, 6, 7], first_state=[1, 4],
         rho=[1], rlo=[-1.0], rhi=[1.0])
     n, p = 5, 1
