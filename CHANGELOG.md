@@ -11,6 +11,8 @@ this file. An entry that breaks something a dependant relies on says
 
 ## 0.1.95
 
+### The random draws of the warm-ups as kernels, `warmuphmc_randomness(:stream)`, and a stream with a `Float32` position in two steps
+
 - `warmuphmc_randomness(:stream)` gives `warmuphmc_method` and
   `fixed_dense_method` their random draws as kernels of the package: the key
   of a transition, the momentum, the direction of each doubling, the choices
@@ -52,6 +54,9 @@ this file. An entry that breaks something a dependant relies on says
   compiled Julia to `Float32` rounding. `Float64` steps are unchanged.
 - A step of `hamiltonian_monte_carlo` with a stream and a matrix as inverse
   mass allocates nothing in compiled Julia.
+
+### The Julia driver writes the `length` of an array and an entry at a place written as an integer
+
 - The Julia driver of a prepared method writes two more texts as their author
   wrote them: the `length` of an array, and an entry of an array at a place
   written as an integer (`verdict[1]`). A kernel that has one of them was
