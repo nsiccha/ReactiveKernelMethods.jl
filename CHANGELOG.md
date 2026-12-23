@@ -27,6 +27,19 @@ this file. An entry that breaks something a dependant relies on says
   left out of `valid` into a field with an equation resolved before and is
   refused now; with a value for the source it copies as before.
 
+### `resolve_method` does not make the same schedule twice
+
+- The scheduler first schedules a method with the rules that avoid copies, and
+  where that pass is refused it schedules with copies alone, as 0.1.91 does.
+  A first pass that had answered no read without a copy when it was refused
+  had made, step for step, the first schedule of the second pass. The second
+  pass now goes on from the read that ended the first: it marks the field
+  there and schedules once more, or is refused at once. Before, it made that
+  schedule again. The program and the refusal are the ones of before; what
+  changes is the time `resolve_method` takes.
+- A first pass that had avoided a copy before it was refused is followed by a
+  second pass from the start, as before.
+
 ## 0.1.94
 
 The text of an update takes more of ordinary Julia, a method is built for the
