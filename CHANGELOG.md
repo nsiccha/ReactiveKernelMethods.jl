@@ -53,6 +53,123 @@ Several changes land together. Each has a section of its own below.
   `rule=:blackjax` the rate stays as BlackJAX returns it, without the limit;
   the docstring of `reactive_nuts_method` says so.
 
+### The scheduler: branches after one another without copying what follows them
+
+- `resolve_method` schedules a method with branches after one another without
+  copying everything that follows each branch into both of its arms. It still
+  copies in three cases, as 0.1.91 does: for a black box, for a field that an
+  instruction assigns, and for a read inside a loop. There what follows a
+  branch stands in both of its arms, and the first round of a loop stands
+  apart from the rounds after it. A method with a loop that no such copy sets
+  apart is scheduled entirely as 0.1.91 schedules it.
+  Where every path reads a quantity anyway, it is computed earlier: once
+  before the branch or loop if that leaves its inputs alone, else at the end
+  of the arm or loop body that lacks it. `k` branches that each compute one
+  term of a sum read after them give `k + 1` instructions (0.1.91: 5, 14, 34,
+  78, 174, 382 for `k` from 1 to 6). `hamiltonian_monte_carlo` without a
+  cached density has 21 instructions and 2 call sites of its target where it
+  had 28 and 3. The stored programs of the documented samplers in
+  `generated/samplers` are unchanged, byte for byte: the Riemannian sampler
+  keeps its 470 instructions and 9 black-box call sites, because it has a loop
+  that no copy sets apart.
+  On every path that returns, the values are those of `run!`, and each
+  black-box kernel is called with the same arguments and as often.
+- **Breaking:** the order of kernel calls in a scheduled program can differ
+  from the order in which `run!` makes them. A quantity with an equation can
+  now be computed before an update that does not touch what it is computed
+  from, and on a path that ends in an error a kernel can have been called
+  that `run!` had not reached. A binding with side effects, such as one that
+  logs its calls or draws from a shared generator, can notice. What to
+  change: statements stay in the order of the method, so call such a binding
+  in a statement (a `Transition`) and not in a quantity's equation, together
+  with every kernel it must be ordered against, or pass it what its effect
+  depends on as an argument, as the samplers pass their randomness. A test
+  that compares the calls of a program with those of `run!` compares them as
+  a collection.
+- **Breaking:** `resolve_method` refuses, under `cache_mode=:static`, a method
+  that 0.1.91 scheduled with a wrong value: one in which a copy of fields
+  gives a field the value of another field and leaves behind what the field's
+  equation reads, or overwrites something that one of its inputs is computed
+  from, and in which no copy of the program can tell the paths apart. 0.1.91
+  computed such a field again from its own equation, which gives another
+  value. The message names the copy and two ways out: what to change in the
+  method (copy the input in the same instruction, or write the overwritten
+  quantity in an instruction of its own), or `cache_mode=:auto`, which
+  carries a run-time flag. Where a copy of the
+  program can tell the paths apart, the method is scheduled and keeps the
+  copied value. A copy of a whole phase point (`z0 = copy(z)`) brings those
+  inputs and is scheduled as before.
+- A pure field whose value always comes from its equation can be computed
+  again where some paths arrive with it current, at a read that stands in no
+  loop and that only some of the later paths perform. This replaces a copy of
+  the program for those paths. After the branch that leaves the field current
+  on some paths only, it costs one evaluation more at most for each branch
+  that reads the field in one arm, each time the program runs: three branches
+  that each read the field in one arm evaluate it three times at most where
+  the method evaluates it once. Reading the field before the first of them
+  avoids that. A `BlackBoxKernel` is never called an additional time, and this
+  rule computes nothing again inside a loop or where every path arrives with
+  the field.
+- New exported name: `program_notes(program; method=nothing, factor=4)` lists
+  what a scheduled program does that its author may want to know: each
+  computation made on purpose as above, with its place (`:computed_again`);
+  each computation that the strict check reports (`:reported_by_strict`);
+  with `method`, that the program has more than `factor` times the
+  instructions of its method (`:larger_than_method`); and that the strict
+  check could not follow the program to the end (`:not_followed`). A sampler
+  transition passes its own method.
+- **Changed:** `check_program(program; strict=true)` reports less than in
+  0.1.90 and 0.1.91 for the same program, and never something new. It lets
+  the computation made on purpose pass and reports every other repeated one:
+  in a loop, of a black box, where every path arrives with the quantity, or
+  where a path arrives with an assigned value. It decides this for the paths
+  that arrive at the instruction and not for the program as a whole. Example:
+  the HMC step computes `energy` after its leapfrog loop, where the path with
+  no leapfrog step arrives with `energy` current. That instruction was
+  reported and now passes, although the program restores `energy` by a copy
+  after a rejected proposal: the copy stands later, on no path that arrives.
+  The check now keeps paths apart that differ in whether a field holds an
+  assigned value, so with `strict=true` it can stop at `limit` on a program
+  that it followed to the end before. Without `strict` nothing changes.
+- `resolve_method` asks its strict check about every computation it made on
+  purpose and schedules the method without those the check reports, for the
+  field in the whole method. Three kinds of instruction that the strict check
+  reports remain in scheduled programs. Two are rules kept from 0.1.91, known
+  defects that compute a pure field again inside a loop: after a loop on a
+  Boolean that may make no round, a field that only a round computes is
+  computed at the next read, also where a round ran (NUTS computes `velocity`
+  so at 2 places in a loop); and a method with a loop that no copy sets apart
+  computes a pure field at every read that finds it current on some paths
+  only (the Riemannian sampler, at 10 places in loops and 2 outside). None of
+  these is a black box, and the numbers are those of 0.1.91. The third is
+  rare: if the method cannot be scheduled without a computation that the
+  check reports, the program keeps that one evaluation in place of a refusal.
+- The strict check has two known false reports. It cannot see what a method
+  makes stale with no instruction: an assignment of a quantity to itself
+  (`Assign(:x, :x)`), and a copy of fields that reaches a field whose source
+  is not current, which leaves the destination stale. The computation that
+  follows is needed, and the strict check reports it as repeated. 0.1.90 and
+  0.1.91 report the same. The plain check is not affected.
+- What both arms of a branch compute last is computed once, after the branch.
+  What the instructions before a loop and its body both compute last is
+  computed once, at the start of the loop's test, where that test computes
+  something already. A test that computes nothing stays empty.
+- A loop that a local Boolean runs is left out of the program where that
+  Boolean is known to be `false` when the loop is reached, as it is after
+  another loop that the same Boolean ran.
+- `run_resolved` runs a program with cache flags in which a copy takes a field
+  that was never computed: the copy holds nothing, and the flag that travels
+  with it says so. `cache_mode=:auto` makes such programs: with a flag, a
+  field is copied whether or not it is current. A program without flags
+  stops at such a copy with an `UndefRefError`, as before.
+- Known limits. Inside a loop a read is never answered by computing a field
+  again on purpose, so two shapes of a round with a row of `k` branches are
+  still scheduled by copies: a pure equation of what the round writes at its
+  end, read only inside the arms (`2(k+1)^2` instructions), and an equation
+  over what each arm writes, read before the row and after it (20, 35, 58,
+  97, 168, 303 instructions for `k` from 1 to 6). Write such a quantity as a
+  stored field that a statement updates.
+
 ## 0.1.92
 
 - Every project and the README install recipe pin ReactiveKernels 0.2.261 in
