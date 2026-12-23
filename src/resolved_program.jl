@@ -91,6 +91,14 @@ struct ResolvedMethod
 end
 ResolvedMethod(graph, inputs, outputs, body) = ResolvedMethod(graph, inputs, outputs, body, ())
 
+# The place among the program's inputs of an entry whose size or type decided a branch.
+function _entry_index(program::ResolvedMethod, name::Symbol)
+    i = findfirst(==(name), program.inputs)
+    isnothing(i) && throw(ArgumentError(
+        "a size or the type of $name decided a branch when the method was built, and $name is no input of this program"))
+    i
+end
+
 # Compiler-owned Boolean slots never become authored graph quantities or public
 # inputs. Only the resolved storage/emission views include them.
 function _resolved_storage_graph(program::ResolvedMethod)
@@ -124,7 +132,9 @@ _region_guard(x::Union{ResolvedRepeat,ResolvedPeelRepeat}) = x.count
 _each_instruction(f, x::ResolvedSequence) = foreach(i -> _each_instruction(f, i), x.instructions)
 function _each_instruction(f, x::ResolvedInstruction)
     f(x)
-    foreach(((_, body),) -> _each_instruction(f, body), _regions(x))
+    # The regions are a tuple whose length depends on the instruction. Saying so keeps
+    # this function compiled when another package gives `foreach` a method for its own type.
+    foreach(((_, body),) -> _each_instruction(f, body), _regions(x)::Tuple)
 end
 
 """
@@ -336,11 +346,19 @@ end
 Execute a resolved method with the exact entry values in `program.inputs`
 order. Return the requested values in `program.outputs` order. All recipe
 calls are explicit in the instruction stream. This reference interpreter
-keeps the ordinary kernel and publication semantics of [`run!`](@ref).
+keeps the ordinary kernel and publication semantics of [`run!`](@ref), and
+like it refuses entries for which a branch that the build decided would go
+the other way.
 """
 function run_resolved(program::ResolvedMethod, args...)
+    conditions = program.graph.conditions
+    if !isempty(conditions)
+        length(program.inputs) == length(args) || throw(DimensionMismatch("resolved value count"))
+        _check_entry(conditions, name -> args[_entry_index(program, name)])
+    end
     graph = _resolved_storage_graph(program)
     values = Vector{Any}(undef, length(graph.quantities))
+    isempty(program.cache_flags) || (values = _FlaggedValues(values))
     _store_resolved!(values, graph, program.inputs, args)
     _execute_resolved!(values, graph, program.body)
     _resolved_values(values, graph, program.outputs)
@@ -371,6 +389,25 @@ end
 
 function _execute_resolved!(values, graph, node::ResolvedPublish)
     snapshot = _resolved_values(values, graph, node.sources)
+    _store_resolved!(values, graph, node.destinations, snapshot)
+end
+
+# A program with cache flags copies a field whether or not it is current, and
+# the flag that travels with the copy says which. A field that was never
+# computed has no value here; its copy gets `_NeverComputed`, which no kernel
+# accepts. A program without flags copies only what is current, and stops at a
+# copy of a quantity without a value like at any other read of one.
+struct _NeverComputed end
+struct _FlaggedValues
+    values::Vector{Any}
+end
+Base.getindex(v::_FlaggedValues, i) = v.values[i]
+Base.setindex!(v::_FlaggedValues, value, i) = (v.values[i] = value)
+function _execute_resolved!(values::_FlaggedValues, graph, node::ResolvedPublish)
+    snapshot = map(node.sources) do name
+        i = graph.index[name]
+        isassigned(values.values, i) ? values.values[i] : _NeverComputed()
+    end
     _store_resolved!(values, graph, node.destinations, snapshot)
 end
 

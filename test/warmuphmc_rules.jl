@@ -1,7 +1,8 @@
 # The rules of WarmupHMC 0.3.14 in the emitted warm-up, against WarmupHMC's own
 # code. WarmupHMC starts from a diagonal metric and runs without reflections
 # (`max_reflections = 0`), on targets where the rules it gained after 0.3.14 do
-# not act. A pass says nothing about those rules.
+# not act. A pass says nothing about those rules: `warmuphmc_later_rules.jl`
+# has the tests of the ones the warm-up has.
 #
 # The oracle drives WarmupHMC's own window code (`run_outer_iteration!` and
 # `_finish_outer_iteration!`, WarmupHMC 0.3.14) with this method's NUTS
@@ -26,108 +27,7 @@ var(x) = sum(abs2, x .- mean(x)) / (length(x) - 1)
 row_mean(x) = vec(sum(x; dims=2)) ./ size(x, 2)
 row_sd(x) = sqrt.(vec(sum(abs2, x .- row_mean(x); dims=2)) ./ (size(x, 2) - 1))
 
-# One transition of the method as WarmupHMC's NUTS would have reported it.
-struct Recorded
-    key::UInt64
-    leaves_q::Matrix{Float64}
-    leaves_g::Matrix{Float64}
-    dH::Vector{Float64}
-    position::Vector{Float64}
-    logdensity::Float64
-    gradient::Vector{Float64}
-    steps::Int
-    depth::Int
-    acceptance_rate::Float64
-    divergent::Bool
-    step_size_after::Float64
-end
-
-record_value(state, name) = copy(read!(state, name))
-
-# Rounds of one evaluation: a transition spans several rounds, and its leaves
-# are complete in the round where it ends. The transition's end point is the
-# one its NUTS returned, before a centring transport moves it between rounds
-# (WarmupHMC moves it itself).
-function recorded_run(method, state; max_rounds, stop=state -> false)
-    rounds = Recorded[]
-    initial = nothing
-    for _ in 1:max_rounds
-        read!(state, :phase) <= 3 && !stop(state) || break
-        before = read!(state, :transitions)
-        was = read!(state, :in_transition)
-        RKM._run!(state, method.method.body)
-        initial === nothing && (initial = read!(state, :initial_step))
-        ended = !read!(state, :in_transition) && (was || read!(state, :transitions) != before)
-        if ended
-            n = read!(state, :n_states)
-            rows = 1:(n + 1)
-            push!(rounds, Recorded(read!(state, :key), Matrix(read!(state, :leaf_positions)[rows, :]'),
-                Matrix(read!(state, :leaf_gradients)[rows, :]'), read!(state, :energy_errors)[rows],
-                record_value(state, :position), read!(state, :logdensity), record_value(state, :gradient),
-                n, read!(state, :num_joined), read!(state, :acceptance_rate), read!(state, :diverged),
-                read!(state, :step_size)))
-        end
-        RKM._between!(state, method)
-    end
-    (; initial, rounds)
-end
-
-# DynamicHMC's sample_tree, replaced by the recorded transitions.
-mutable struct ReplayNUTS
-    transitions::Vector{Recorded}
-    next::Int
-    seen_steps::Vector{Float64}
-    seen_positions::Vector{Vector{Float64}}
-end
-
-# The halo recorder's `rand(p.rng)`, answered with the method's uniform of the
-# leaf being recorded.
-mutable struct LeafUniform <: Random.AbstractRNG
-    value::Float64
-end
-Random.rand(r::LeafUniform, ::Random.SamplerTrivial{Random.CloseOpen01{Float64}}) = r.value
-
-function DH.sample_tree(rng, alg::ReplayNUTS, H, Q, ϵ)
-    t = alg.transitions[alg.next]
-    alg.next += 1
-    push!(alg.seen_steps, ϵ)
-    push!(alg.seen_positions, copy(Q.q))
-    recorder = H.ℓ
-    for i in eachindex(t.dH)
-        recorder.rng.value = RKM._whmc_halo_uniform(t.key, i - 1)
-        z = DH.PhasePoint(DH.EvaluatedLogDensity(t.leaves_q[:, i], 0.0, t.leaves_g[:, i]), zeros(length(Q.q)))
-        WH.observe_leaf!(recorder, z, t.dH[i], i == 1)
-    end
-    termination = t.divergent ? DH.InvalidTree(1) : DH.REACHED_MAX_DEPTH
-    stats = DH.TreeStatisticsNUTS(0.0, t.depth, termination, t.acceptance_rate, t.steps, DH.Directions(UInt32(0)))
-    DH.EvaluatedLogDensity(copy(t.position), t.logdensity, copy(t.gradient)), stats
-end
-
-# WarmupHMC's adaptive state at `init = (; position, squared_scale)`, with the
-# replay algorithm and the leaf-uniform generator in place of its NUTS and RNG.
-function oracle_state(target, position, squared_scale, initial_step, replay; nonlinear_adapt=false,
-        nonlinear_evidence=:linear_pool, kwargs...)
-    s = WH.init_state(Xoshiro(0), target, nothing; init=(; position, squared_scale),
-        n_draws=kwargs[:n_draws], n_evaluations=1000, recording_target=1000,
-        stepsize_adaptation_limit=50, target_acceptance_rate=0.8, max_tree_depth=10,
-        monitor_ess=false, nonlinear_adapt, nonlinear_evidence,
-        nonlinear_trajectory_weighting=:unit, nonlinear_good_leaf_threshold=log(1e-2),
-        variance_cond_target=2.0, max_reflections=0)
-    rng = LeafUniform(0.0)
-    r = s.recording_lpdf
-    recording = WH.RecordingPosterior2(r.posterior, r.halo_position, r.halo_gradient,
-        r.posterior_position, r.posterior_gradient, r.leaves, r.recorder, rng)
-    fields = Any[getfield(s, f) for f in fieldnames(typeof(s))]
-    names = fieldnames(typeof(s))
-    fields[findfirst(==(:algorithm), names)] = replay
-    fields[findfirst(==(:recording_lpdf), names)] = recording
-    fields[findfirst(==(:rng), names)] = rng
-    state = WH.AWMState(fields...)
-    # The method's searched step size, which the search test checks against DynamicHMC.
-    state.stepsize = initial_step
-    state.stepsize_state = DH.initial_adaptation_state(state.stepsize_adaptation, initial_step)
-    state
-end
+include(joinpath(@__DIR__, "warmuphmc_oracle.jl"))
 
 @testset "initial step-size search matches DynamicHMC's" begin
     g = ScaledGaussian(exp.(range(-2, 2; length=5)))
@@ -145,6 +45,75 @@ end
         expected = DH.find_initial_stepsize(DH.InitialStepsizeSearch(), DH.local_log_acceptance_ratio(H, z))
         @test read!(state, :initial_step) == expected
     end
+end
+
+# The first trial step leaves the box of a `WalledGaussian` and ends at a log
+# density of +Inf. DynamicHMC reads that as -Inf (`evaluate_ℓ`) and halves until
+# a trial stays inside. The search of `nuts_step_size_search_method` is the same
+# rule in a text of its own.
+@testset "a trial step that ends at a log density of +Inf fails, as in DynamicHMC" begin
+    for seed in 1:4
+        q0 = randn(Xoshiro(seed), 3)
+        w = WalledGaussian(q0, 1e-3)
+        proto = warmuphmc_prototype(Float64, 3)
+        method = warmuphmc_method(; value_and_gradient=walled_target(w), prototype=proto)
+        state = warmuphmc_state(method, proto; key=UInt64(seed), position=q0, inverse_mass=ones(3))
+        assign!(state, :segment_evaluations, 1)
+        RKM._run!(state, method.method.body)
+        momentum = first(RKM._nuts_momentum(RKM._whmc_transition_key(UInt64(seed), 0), q0, ones(3)))
+        H = DH.Hamiltonian(DH.GaussianKineticEnergy(Diagonal(ones(3))), w)
+        z = DH.PhasePoint(DH.evaluate_ℓ(w, q0; strict=true), momentum)
+        expected = DH.find_initial_stepsize(DH.InitialStepsizeSearch(), DH.local_log_acceptance_ratio(H, z))
+        @test expected < 0.1
+        @test read!(state, :initial_step) == expected
+        @test read!(state, :phase) != 5
+
+        value_and_gradient(q, control) = _walled(w, q)
+        search = nuts_step_size_search_method(;
+            value_and_gradient=BlackBoxKernel(:eval; native=NativeBinding(value_and_gradient)))
+        args = (; normals=momentum, position=q0, logdensity=first(_walled(w, q0)), gradient=last(_walled(w, q0)),
+            inverse_mass=ones(3), control=ones(3), settings=dual_averaging_settings(; target_acceptance=0.8),
+            initial_step_size=0.1, log_threshold=log(0.8), max_iterations=400)
+        inputs, outputs = nuts_step_size_search_inputs(search), nuts_step_size_search_outputs(search)
+        program = resolve_method(search; valid=inputs, outputs, locals=nuts_step_size_search_locals(search))
+        workspace = prepare_julia(program, nuts_step_size_search_prototypes(search; args...); gradient=:eval)
+        oracle!(g, q, control) = (v = _walled(w, q); g .= v[2]; v[1])
+        destinations = (nothing, map(_ -> nothing, dual_averaging_state(1.0)), nothing, nothing)
+        got = NamedTuple{outputs}(transition!(workspace, destinations, oracle!; inputs=map(n -> args[n], inputs)))
+        @test got.step_size == expected
+        @test got.crossed
+    end
+end
+
+# The one known difference from WarmupHMC 0.3.14 (`warmuphmc_method`'s
+# documentation). A halo of fewer than two leaves has no spread: the method's
+# condition is Inf and its window restarts. WarmupHMC's condition is 1, because
+# OnlineStats' `Variance` reports 1 below two observations, and its window does
+# not restart. The smallest input is a ring of one row.
+@testset "a halo of fewer than two leaves restarts the window, unlike WarmupHMC's" begin
+    d = 3
+    for n in (0, 1)
+        @test RKM._halo_condition_value(n, zeros(d), zeros(d), zeros(d), zeros(d), ones(d)) == Inf
+    end
+    OS = WH.OnlineStatsBase
+    stats() = OS.Group([OS.Variance() for _ in 1:d])
+    scales = WH._halo_restart_scales!(zeros(d), stats(), stats(), zeros(d), Diagonal(ones(d)),
+        reshape([0.3, -1.2, 2.0], d, 1), reshape([-0.3, 1.2, -2.0], d, 1))
+    @test scales == ones(d)
+    @test WH._linear_restart_condition(scales) == 1.0
+    g = ScaledGaussian(exp.(range(-1, 1; length=d)))
+    proto = warmuphmc_prototype(Float64, d; segment_evaluations=1, halo=:ring, recording_target=1)
+    method = warmuphmc_method(; value_and_gradient=gaussian_target(g), prototype=proto)
+    state = warmuphmc_state(method, proto; key=UInt64(1), position=randn(Xoshiro(1), d), inverse_mass=ones(d))
+    for _ in 1:5_000
+        read!(state, :window_index) > 0 && break
+        RKM._run!(state, method.method.body)
+        RKM._between!(state, method)
+    end
+    @test read!(state, :window_index) == 1
+    @test read!(state, :evaluations) >= 1000
+    @test read!(state, :variance_cond) == Inf
+    @test read!(state, :restarts) == 1
 end
 
 # Snag `warmuphmc-lane-h-0f4ab27f`: the ring's two recording_target × d matrices
@@ -210,8 +179,9 @@ end
     m = OneCellFunnel(1.5, 0.5)
     k = one_cell_kernels()
     c = 0.4
+    # The centring part of the restart test is off: a restart would empty the evidence.
     proto = warmuphmc_prototype(Float64, 3; n_cells=1, control=[c], centering=:adapt, indices=[1],
-        n_draws=200, record_leaves=true)
+        n_draws=200, record_leaves=true, centering_restart_gap=Inf)
     method = warmuphmc_method(; value_and_gradient=one_cell_target(m), prototype=proto, centering=k)
     state = warmuphmc_state(method, proto; key=UInt64(5), position=[0.1, 0.2, -0.3], inverse_mass=ones(3))
     assign!(state, :segment_evaluations, 1)
@@ -280,45 +250,6 @@ end
         @test read!(state, :restarts) >= 1
         @test (read!(state, :centering_updates) > 0) == moves
         @test read!(state, :centering_rejections) == 0
-    end
-end
-
-# The streamed score of a finished chain, through the recording kernel the
-# methods run, for stationary AR(1) chains on a standard normal: `tau` is the
-# integrated autocorrelation time of every coordinate.
-function streamed_score(rng, d, n, tau)
-    phi = (tau - 1) / (tau + 1)
-    draws = randn(rng, d, n)
-    for j in 2:n
-        draws[:, j] .= phi .* draws[:, j-1] .+ sqrt(1 - phi^2) .* draws[:, j]
-    end
-    density = [-sum(abs2, x) / 2 for x in eachcol(draws)]
-    moments, total, prefix = zeros(d, RKM._STREAM_MOMENTS), 0.0, [0.0]
-    for j in 1:n
-        recorded = RKM._stream_counted(zeros(1), zeros(1), falses(1), 0, j - 1, n, 0,
-            moments, total, draws[:, j], density[j], false)
-        moments, total = recorded[7:8]
-        push!(prefix, total)
-    end
-    width = max(1, n ÷ 20)
-    endpoints = [b <= n ÷ width ? prefix[b * width + 1] : 0.0 for b in 0:20]
-    RKM._stream_log_mass(moments, total, n, n, endpoints, n),
-        WH._log_mass_estimate(nothing, draws, density).log_mass
-end
-
-@testset "a finished chain's log mass is WarmupHMC's, and slow mixing does not leave it out" begin
-    for (d, n, tau) in ((3, 11, 1), (3, 12, 4), (20, 400, 50), (20, 401, 50), (20, 401, 1))
-        ours, theirs = streamed_score(Xoshiro(n + d), d, n, tau)
-        @test ours[1] ≈ theirs rtol=1e-10
-    end
-    # Eight effective draws of 1,000 coordinates next to an independent chain on
-    # the same distribution. Uncorrected, the slow chain scored 89 nats lower.
-    for seed in 1:3
-        independent = first(streamed_score(Xoshiro(seed), 1000, 1000, 1))
-        slow = first(streamed_score(Xoshiro(100 + seed), 1000, 1000, 125))
-        summary = [4 1 0 independent[1] independent[2] 1; 4 1 0 slow[1] slow[2] 1]
-        verdict = RKM._admit(summary, [0 NaN NaN NaN; 0 NaN NaN NaN], true, [Inf, 1.0, 25.0])[1]
-        @test verdict[:, 1] == [2, 2]
     end
 end
 

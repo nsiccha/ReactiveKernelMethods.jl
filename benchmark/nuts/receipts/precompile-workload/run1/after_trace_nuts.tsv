@@ -1,0 +1,9 @@
+case	owner	inference_seconds	frames	codegen_seconds	signatures
+nuts	ReactiveKernelMethods	0.197	150	0.048	6
+nuts	ReactiveKernels	0.019	66	0.264	24
+nuts	ReactiveKernels, for a type of this package	0.005	39	0.0	0
+nuts	other packages and Base	0.405	1740	0.767	128
+nuts	other packages and Base, for a type of ReactiveKernels	0.023	301	0.189	30
+nuts	other packages and Base, for a type of this package	0.032	400	1.64	4
+nuts	all	0.681	2696	2.907	192
+nuts	wall time of the first use, with the timers on	4.461	0	0.0	0

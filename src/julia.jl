@@ -23,9 +23,10 @@ function _julia_unrolled(types, values)
     T = first(types)
     all(S -> isconcretetype(S) && S <: Union{Tuple,NamedTuple}, types) &&
         all(S -> _julia_shape(S) == _julia_shape(T), types) || return nothing
-    fields = map(1:fieldcount(T)) do i
+    fields = Any[]
+    for i in 1:fieldcount(T)
         field = Any[:(getfield($x, $i)) for x in values]
-        something(_julia_unrolled(Any[fieldtype(S, i) for S in types], field), Expr(:call, :f, field...))
+        push!(fields, something(_julia_unrolled(Any[fieldtype(S, i) for S in types], field), Expr(:call, :f, field...)))
     end
     T <: NamedTuple ? :(NamedTuple{$(fieldnames(T))}(($(fields...),))) : Expr(:tuple, fields...)
 end
@@ -1078,6 +1079,10 @@ function _prepare_julia(program::ResolvedMethod, prototypes::Dict{Symbol,Any}, g
         # What the method never reads cannot spoil a result, so a destination
         # may share its storage and no call compares the two.
         name in live_entry && _julia_array_refs!(sources, prototypes[name], arg)
+    end
+    # A branch that the build decided by a size: the sizes of this call decide it the same way.
+    for condition in program.graph.conditions
+        push!(setup, _entry_check(condition, name -> :(args[$(_entry_index(program, name))])))
     end
     direct = _julia_direct_outputs(program, prototypes, data, _destinations)
     for (i, name) in enumerate(program.outputs)

@@ -1,0 +1,8 @@
+case	owner	inference_seconds	frames	codegen_seconds	signatures
+warmup_text	ReactiveKernelMethods	0.198	290	0.054	7
+warmup_text	ReactiveKernels	0.073	130	0.831	38
+warmup_text	other packages and Base	0.325	2743	0.592	116
+warmup_text	other packages and Base, for a type of ReactiveKernels	0.072	703	0.178	33
+warmup_text	other packages and Base, for a type of this package	0.196	539	1.37	7
+warmup_text	all	0.864	4405	3.025	201
+warmup_text	wall time of the first use, with the timers on	5.517	0	0.0	0
