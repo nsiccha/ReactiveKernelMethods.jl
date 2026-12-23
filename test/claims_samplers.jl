@@ -98,6 +98,9 @@ const EMITTER_FALLBACKS = Dict{String,Any}(
     "nuts segment of 4, dynamichmc, lowrank" => (;
         julia = [:choice_key, :forward, :key, :lowrank_metric, :momentum0, :step_size, :subtree_key, :take, :velocity],
         jax = "refused: ArgumentError"),
+    "nuts segment of 4, dynamichmc, lowrank, kept velocities" => (;
+        julia = [:choice_key, :forward, :key, :lowrank_metric, :momentum0, :step_size, :subtree_key, :take, :velocity],
+        jax = "refused: ArgumentError"),
     "nuts segment of 4, blackjax, diagonal" => (;
         julia = [:choice_key, :forward, :key, :momentum0, :step_size, :subtree_key, :take],
         jax = "refused: ArgumentError"),
@@ -129,6 +132,7 @@ const GUARDED = Dict{String,Int}(
     "nuts advance, dynamichmc, lowrank" => 3,
     "nuts segment of 4, dynamichmc, diagonal" => 3,
     "nuts segment of 4, dynamichmc, lowrank" => 6,
+    "nuts segment of 4, dynamichmc, lowrank, kept velocities" => 6,
     "warmuphmc window" => 3,
     "warmuphmc window, adaptive centring" => 3,
 )
@@ -349,6 +353,9 @@ function shipped()
     for rule in (:dynamichmc, :blackjax), metric in (:diagonal, :lowrank)
         push!(cases, ("nuts segment of 4, $rule, $metric", program_claims, d -> segment_case(d; rule, metric)))
     end
+    # The form a caller of compiled Julia asks for (`keep_velocities`).
+    push!(cases, ("nuts segment of 4, dynamichmc, lowrank, kept velocities", program_claims,
+        d -> segment_case(d; rule=:dynamichmc, metric=:lowrank, keep_velocities=true)))
     push!(cases, ("warmuphmc window", warmup_claims, warmup_case))
     push!(cases, ("warmuphmc window, adaptive centring", warmup_claims, framed_warmup_case))
     cases

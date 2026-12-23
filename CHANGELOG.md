@@ -47,9 +47,12 @@ this file. An entry that breaks something a dependant relies on says
 - A join of NUTS by DynamicHMC's and by Stan's rule makes its two further
   turn tests under `only_saves_work(height > 0)`. For two single states they
   repeat the first test on the same numbers. Every value is unchanged. In
-  compiled Julia a transition takes 0.92 to 0.98 of the time (20 and 100
-  dimensions, diagonal, dense and low-rank metric; both texts in one process
-  on a loaded machine). The JAX module differs from the one before only in
+  compiled Julia a transition takes 0.92 to 0.97 of the time with a diagonal
+  or a dense metric at 20 and 100 dimensions (4,000 windows of 30 calls, both
+  texts in turn in one process, one BLAS thread; in every case the ratios
+  from the 10th to the 90th percentile lie below 1). The gain is in the
+  tree's own work, so it is smaller beside a model that costs more. The JAX
+  module differs from the one before only in
   the names of temporaries: its lowered program is the same text. The
   shipped builders that take this text (`reactive_nuts_method`, the segment,
   the one-step form and the warm-up) have their guards checked in
@@ -62,49 +65,52 @@ this file. An entry that breaks something a dependant relies on says
   `bind_nuts`, need no change; code that lists a method's inputs by hand has
   to take them from `nuts_inputs` or from the module's `INPUTS`.
 - NUTS by DynamicHMC's and by Stan's rule keeps the velocities at the two ends
-  of a run that waits when the metric is dense or low-rank. A join then makes
-  no product with the metric, where it made up to four. The draws, the counts
-  and every reported value are those of 0.1.91. In compiled Julia on a target
-  that costs almost nothing a transition takes 0.84 times as long with a dense
-  metric at 20 dimensions and 0.71 times at 100, and 0.68 and 0.64 times with
-  a low-rank metric (one process on a loaded machine, the versions timed in
-  turn). A chain carries two more vectors for every height of the tree. With
-  a diagonal metric nothing changes, and its programs are those of 0.1.91: a
-  velocity there is one multiplication per coordinate, and keeping it made a
-  transition on a GPU slower. The text of `nuts` holds both forms in four
-  small functions, and a function of the metric chooses one when a method is
-  built (`_nuts_keeps_velocities`, one method per metric that keeps them).
+  of a run that waits when the metric is dense. A join then makes no product
+  with the metric, where it made up to four. The draws, the counts and every
+  reported value are those of 0.1.91. On a target that costs almost nothing
+  a transition in compiled Julia takes 0.83 times as long at 20 dimensions
+  and 0.70 times at 100 (4,000 windows of 30 calls, both texts in turn in one
+  process, one BLAS thread), and a call of the JAX module for 512 chains on a
+  GPU takes 0.88 times as long at 20 dimensions and 0.42 times at 100. A
+  chain carries two more vectors for every height of the tree. The text of
+  `nuts` holds both forms of a waiting run in four small functions, and a
+  function of the metric chooses one when a method is built
+  (`_nuts_keeps_velocities`, one method per metric that keeps them).
   BlackJAX's rule is unchanged.
-  **Breaking:** under `rule=:dynamichmc` and `rule=:stan` the tree of the
-  one-step form has four more fields with `metric=:lowrank`: `path_v_first`,
-  `path_v_last`, `pending_v_first` and `pending_v_last`. Code that reads the
-  fields of a tree by name is not affected. A dense method of
-  `reactive_nuts_method` by these two rules has the same four quantities more
-  among its inputs and outputs, and so has its JAX module. State made with
-  the package's builders, and `bind_nuts`, need no change. A low-rank tree
-  that 0.1.91 saved inside a transition cannot be continued: it lacks the
-  four fields. Between transitions a fresh tree replaces a saved one, with
-  the same transitions after it.
-  **Breaking:** `nuts_advance_state` no longer has a default for `metric`, nor
-  for `rule`. A call without either throws an `UndefKeywordError` that names
-  the keyword, so a package that makes a tree while it loads, without both,
-  no longer loads. With a method from `nuts_advance_method` write the new form
-  `nuts_advance_state(method, position, max_depth)`, which reads the tree's
-  layout off the method and cannot disagree with it; otherwise write
-  `nuts_advance_state(position, max_depth; rule, metric)` with the rule and
-  metric of the kernel or method. The reason is a caller that passes its tree
-  to a native method by name and keeps its own list of the names: with the 36
-  names of a diagonal tree a low-rank method ran without any error, with the
-  four velocities at zero in every call, and made 120 leapfrog steps where
-  the segment makes 56 (12 of 16 transitions differed). A wrong rule is
-  louder: BlackJAX's tree and DynamicHMC's each have fields the other lacks,
-  so a caller that takes its next tree whole by its list gets an error for a
-  missing field at the first call, and only one that keeps the names both
-  rules share is not told. Without a default a call that names no rule now
-  fails at the call. Take the names from
-  the tree of the method, or from `nuts_advance_result`. The kernel of
-  `nuts_advance_kernel` refuses a tree of another layout by the type of its
-  argument `tree`, with a `MethodError`.
+  - With a diagonal or a low-rank metric a waiting run keeps its momenta
+    only, as in 0.1.91. A velocity of a diagonal metric is one multiplication
+    per coordinate, and keeping it made a call on a GPU slower.
+  - A low-rank metric was measured both ways. With kept velocities a
+    transition in compiled Julia took 0.70 times as long at 20 dimensions and
+    0.65 times at 100. A call for 512 chains took 1.00 and 1.12 times as long
+    in JAX on a CPU, and on a GPU 1.5 to 1.7 times as long in the segment and
+    1.4 to 1.6 times in the one-step form at 100 dimensions (rank 2 and 8).
+    The tree of the one-step form is a state that its callers keep and save,
+    so its fields cannot differ by target: the one-step form keeps momenta
+    only, and so does the segment unless its caller asks.
+  - `nuts_segment_method(; metric=:lowrank, keep_velocities=true)` is new: the
+    segment whose waiting runs keep their velocities, for a caller that runs
+    it as compiled Julia. The tree of a segment lives inside one call, so
+    nothing a caller keeps differs: the entry, the outputs and the state to
+    continue from are the same in both forms, and the results agree to
+    rounding. The method's workspace has four arrays more, which
+    `nuts_segment_prototypes` makes. The default is the program as it was.
+    The keyword is refused with a diagonal metric and under BlackJAX's rule,
+    each with the reason.
+  **Breaking:** under `rule=:dynamichmc` and `rule=:stan` a dense method of
+  `reactive_nuts_method` has four quantities more among its inputs and
+  outputs (`path_v_first`, `path_v_last`, `pending_v_first` and
+  `pending_v_last`), and so has its JAX module. State made with the package's
+  builders, and `bind_nuts`, need no change. The tree of the one-step form
+  has the fields of 0.1.91 under both of its metrics.
+- `nuts_advance_state(method, position, max_depth)` is new: the first tree of
+  a method from `nuts_advance_method`, with its layout read off the method, so
+  that the two cannot disagree. `nuts_advance_state(position, max_depth;
+  rule=:dynamichmc, metric=:diagonal)` also takes the metric of the kernel or
+  method now. The tree has the same fields under both metrics, so the call of
+  0.1.91 gives the tree it gave. The kernel of `nuts_advance_kernel` refuses
+  a tree of another rule by the type of its argument `tree`, with a
+  `MethodError`.
 - NUTS by BlackJAX's rule with a dense metric makes one product with the
   metric for the drift of a leapfrog step, where it made two: BlackJAX
   differentiates `dot(M⁻¹ p, p) / 2` in both occurrences of `p` and sums two

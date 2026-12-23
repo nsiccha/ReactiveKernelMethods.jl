@@ -56,12 +56,21 @@ _nuts_metric_type(::Type{T}, ::Val{:lowrank}) where {T} = Tuple{Vector{T},Matrix
 _nuts_metric_type(::Type{T}, ::Val{M}) where {T,M} = throw(ArgumentError("unknown metric $M"))
 
 # Whether a run of the tree that waits keeps the velocities at its ends
-# (`nuts`). One method for each metric whose velocity is a product with a
-# matrix. Under any other metric a waiting run keeps its momenta only.
+# (`nuts`), on every target. One method for each metric that keeps them.
+# Under any other metric a waiting run keeps its momenta only.
+#
+# The dense metric keeps them: its velocity is a product with a full matrix.
+# The low-rank metric does not, though its velocity is a product too. Kept
+# velocities made its native transition faster (0.65 to 0.70 of the time) and
+# a call for 512 chains on a GPU slower (1.5 to 1.7 times in the segment, and
+# 1.4 to 1.6 times in the one-step form at 100 dimensions). The tree of the
+# one-step form is a state that its callers keep and save, so its fields must
+# not depend on where it runs. The tree of a segment lives inside one call,
+# so there a caller can ask for the other form (`nuts_segment_method`,
+# `keep_velocities`).
 _nuts_keeps_velocities(metric::Symbol) = _nuts_keeps_velocities(Val(metric))
 _nuts_keeps_velocities(::Val) = false
 _nuts_keeps_velocities(::Val{:dense}) = true
-_nuts_keeps_velocities(::Val{:lowrank}) = true
 
 function _nuts_kernels(::Type{T}, metric, rule) where {T}
     V = Vector{T}

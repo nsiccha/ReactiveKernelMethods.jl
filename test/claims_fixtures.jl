@@ -124,10 +124,10 @@ function nuts_case(d; rule, dense=false, max_depth=3)
 end
 
 # `n` transitions with dual-averaged step sizes on supplied variates.
-function segment_case(d; rule, metric, n=4, max_depth=3)
+function segment_case(d; rule, metric, keep_velocities=false, n=4, max_depth=3)
     (; position, control) = start_point(d)
     rng = Xoshiro(47 + d)
-    method = nuts_segment_method(; value_and_gradient=native_target(), rule, metric)
+    method = nuts_segment_method(; value_and_gradient=native_target(), rule, metric, keep_velocities)
     logdensity, gradient = gaussian(position, control)
     step_size = 0.25
     prototypes = nuts_segment_prototypes(method; variates=replay_variates(rng, d, max_depth, n), position,

@@ -53,20 +53,20 @@ function _advance_example(::Type{T}, rule, metric) where {T}
 end
 
 """
+    nuts_advance_state(position, max_depth; rule=:dynamichmc, metric=:diagonal)
     nuts_advance_state(method, position, max_depth)
-    nuts_advance_state(position, max_depth; rule, metric)
 
 Initial tree for [`nuts_advance_kernel`](@ref) and [`nuts_advance_method`](@ref).
 Supply this once per chain, then carry the returned tree even across
 transitions. No target or random inputs are needed.
 
-The layout of a tree depends on the rule, the metric, dimension, positive
-depth limit and floating-point type. With a method from `nuts_advance_method`
-write the first form: it reads the layout off the method, so the tree cannot
-disagree with it. The second form needs the `rule` and the `metric` of the
-kernel or method that takes the tree, and neither has a default. A tree in
-another layout is not safe to pass: a method that takes its inputs by name
-would run with the missing fields at their start values.
+The layout of a tree depends on the rule, dimension, positive depth limit and
+floating-point type. It does not depend on the metric: a tree continues
+under either, and one that was saved can be read on any target. The second
+form reads the layout off a method from `nuts_advance_method`, so the tree
+cannot disagree with the method. A tree of another rule is not taken: the
+kernel of `nuts_advance_kernel` refuses it by the type of its argument
+`tree`, and BlackJAX's tree and DynamicHMC's each lack fields of the other.
 
 Under every rule the tree has these fields, and they keep their names:
 `in_transition`, `n_states`, `num_doublings`, `energy0`, `weight`,
@@ -75,12 +75,11 @@ Under every rule the tree has these fields, and they keep their names:
 and the draw `proposal_position`, `proposal_momentum`, `proposal_logdensity`,
 `proposal_gradient`, `proposal_energy`. The other fields follow the sampler's
 text and can change with it. Take their names, and the order of all fields,
-from `keys` of the tree. Under `:dynamichmc` and `:stan` a `:lowrank` tree has
-four fields more than a `:diagonal` one: the velocities at the ends of the
-runs that wait.
+from `keys` of the tree. A `:lowrank` tree has the fields of a `:diagonal`
+one.
 """
 function nuts_advance_state(position::AbstractVector{T}, max_depth::Integer;
-        rule, metric) where {T<:AbstractFloat}
+        rule=:dynamichmc, metric=:diagonal) where {T<:AbstractFloat}
     _nuts_rule(rule)
     _advance_tree(_advance_example(T, rule, metric), _advance_slots(rule, metric), position, max_depth)
 end
@@ -232,7 +231,7 @@ Pass, in order, `tree`, `variates`, `transition` (one-based column), `position`,
 `logdensity`, `gradient`, `step_size`, `inverse_mass`, then for `:lowrank` only
 `metric_directions` and `metric_variances`, then `control`, `max_depth` (positive)
 and `divergence_threshold`. Start with [`nuts_advance_state`](@ref) for the
-same `rule` and `metric`, and a cached value and gradient. Every call evaluates
+same `rule`, and a cached value and gradient. Every call evaluates
 the target once. A tree of another layout is refused before the kernel runs,
 by the type of the argument `tree`.
 

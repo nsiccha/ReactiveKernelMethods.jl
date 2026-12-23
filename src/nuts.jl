@@ -138,13 +138,14 @@ end
     # over the run. A join also needs the velocities at the two ends, and the
     # run that grows carries them.
     #
-    # A run that waits has one of two forms. The metric decides which, when the
-    # method is built (`keep_velocities`). Where a velocity is a product with a
-    # matrix the run keeps its velocities: then no join computes one, and a
-    # chain carries two more vectors for every height of the tree. Where a
-    # velocity is one multiplication per coordinate the run keeps its momenta
-    # only, and `moving` computes the two velocities for a join. These four
-    # functions are all that knows the form.
+    # A run that waits has one of two forms, fixed when the method is built
+    # (`keep_velocities`). Under a dense metric, where a velocity is a product
+    # with a full matrix, the run keeps its velocities: then no join computes
+    # one, and a chain carries two more vectors for every height of the tree.
+    # Under a diagonal or a low-rank metric the run keeps its momenta only,
+    # and `moving` computes the two velocities for a join; a low-rank segment
+    # can be built in the first form. These four functions are all that knows
+    # the form.
     #
     # The run of the one state z, as it waits.
     span() = keep_velocities ?
@@ -426,8 +427,11 @@ const _NUTS_RULES = (:dynamichmc, :stan, :blackjax)
 _nuts_rule(rule) = rule in _NUTS_RULES ? rule : throw(ArgumentError("unknown stopping rule $rule"))
 _nuts_states(rule) = (nuts_trajectory, rule === :blackjax ? blackjax_nuts : nuts, euclidean_refresh)
 # What the text of a rule takes as fixed when a method is built from it.
-_nuts_constants(rule, metric; record, observe) =
-    (; record, observe, zero_turns=rule === :stan, keep_velocities=_nuts_keeps_velocities(metric))
+# `keep_velocities` is the form of a run that waits (`nuts`): what the metric
+# keeps on every target (`_nuts_keeps_velocities`), unless a builder whose
+# tree no caller holds was asked for the other form (`nuts_segment_method`).
+_nuts_constants(rule, metric; record, observe, keep_velocities=_nuts_keeps_velocities(metric)) =
+    (; record, observe, zero_turns=rule === :stan, keep_velocities)
 
 """
     reactive_nuts_method(; value_and_gradient, rule=:dynamichmc, metric=:diagonal,

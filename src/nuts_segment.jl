@@ -164,7 +164,7 @@ _segment_entry(metric) = (:variates, :position, :logdensity, :gradient, :step_si
 
 """
     nuts_segment_method(; value_and_gradient, rule=:dynamichmc, metric=:diagonal, float_type=Float64,
-                        step_size_rule=dual_averaging_rule(float_type))
+                        step_size_rule=dual_averaging_rule(float_type), keep_velocities=false)
 
 `n_transitions` fixed-metric NUTS transitions of one chain, as one method: the
 reactive NUTS of [`reactive_nuts_method`](@ref) (`rule` is `:dynamichmc`,
@@ -194,15 +194,45 @@ standard normals mapped to covariance M: `z ./ sqrt.(D)` for the diagonal
 metric, `D^-½ (z + U (S^-½ - 1) Uᵀ z)` for the low-rank one. See
 [`nuts_segment_outputs`](@ref) for the results; the returned state continues
 the run exactly.
+
+`keep_velocities=true` is for `metric=:lowrank` under `:dynamichmc` and
+`:stan`. A run of the tree that waits to be joined then keeps the velocities
+at its two ends beside the momenta, and a join makes no product with the
+metric, where it makes up to four. Set it for a segment that runs as compiled
+Julia, one chain a call: on a target that costs almost nothing a transition
+took 0.70 times as long at 20 dimensions and 0.65 times at 100. Leave it off
+for a segment that runs for many chains in one call: for 512 chains under
+`jax.vmap` a call took 1.00 and 1.12 times as long on a CPU and 1.5 to 1.7
+times as long on a GPU. The entry, the outputs and the state to continue from
+are the same in both forms, and so are the results, to rounding. The tree of
+a segment lives inside one call, so the form changes nothing a caller keeps:
+only the method's workspace has four arrays more (`path_v_first`,
+`path_v_last`, `pending_v_first`, `pending_v_last`), which
+[`nuts_segment_prototypes`](@ref) makes. With a diagonal metric and under
+`:blackjax` the keyword is refused.
 """
 function nuts_segment_method(; value_and_gradient, rule=:dynamichmc, metric=:diagonal, float_type::Type{T}=Float64,
-        step_size_rule::PureKernel=dual_averaging_rule(float_type)) where {T<:AbstractFloat}
+        step_size_rule::PureKernel=dual_averaging_rule(float_type),
+        keep_velocities::Bool=false) where {T<:AbstractFloat}
     d, n = _NUTS_EXAMPLE.dimension, _NUTS_EXAMPLE.transitions
     trace = (; positions=zeros(T, d, n), gradients=zeros(T, d, n), logdensities=zeros(T, n),
         acceptance_rates=zeros(T, n), depths=zeros(Int, n), gradient_counts=zeros(Int, n), divergences=zeros(Bool, n))
     _replay_method(T, rule, metric, value_and_gradient, _nuts_segment, :segment!,
         (; adaptation=nothing, n_transitions=n, trace...), (; adaptation=step_size_rule.types.adaptation);
-        adapt_step_size=step_size_rule)
+        keep_velocities=_segment_keeps_velocities(rule, metric, keep_velocities), adapt_step_size=step_size_rule)
+end
+
+# The form of a waiting run in a segment. Its tree lives inside one call, so
+# the caller may ask for kept velocities where the metric alone keeps momenta
+# only (`_nuts_keeps_velocities`). Asked for where the other form does not
+# exist or saves nothing, it is refused with the reason.
+function _segment_keeps_velocities(rule, metric, asked::Bool)
+    asked || return _nuts_keeps_velocities(metric)
+    _nuts_rule(rule) === :blackjax && throw(ArgumentError("keep_velocities is for rule=:dynamichmc and " *
+        "rule=:stan. A waiting run of BlackJAX's rule has one form: it keeps one momentum and a sum"))
+    metric === :diagonal && throw(ArgumentError("keep_velocities is for metric=:lowrank. A velocity of a " *
+        "diagonal metric is one multiplication per coordinate, so keeping it saves no work"))
+    true
 end
 
 # The phase point as the drivers and the searches name it.
@@ -214,7 +244,7 @@ const _POINT = (; position=:position, momentum=:momentum, logdensity=:logdensity
 # `inputs` are the driver's entry values at the example, and `types` the types
 # of those that only bound functions read.
 function _replay_method(::Type{T}, rule, metric, value_and_gradient, driver, entry, inputs, types=(;);
-        extra_bindings...) where {T}
+        keep_velocities::Bool=_nuts_keeps_velocities(metric), extra_bindings...) where {T}
     _nuts_rule(rule)
     metric in (:diagonal, :lowrank) || throw(ArgumentError("unknown segment metric $metric"))
     randomness = (;
@@ -230,8 +260,8 @@ function _replay_method(::Type{T}, rule, metric, value_and_gradient, driver, ent
         source.types[name] = type
     end
     kernel_method(source, (_nuts_states(rule)..., driver), entry; bindings,
-        constants=_nuts_constants(rule, metric; record=false, observe=false), phases=(; z=euclidean_phasepoint),
-        groups=(; point=_POINT, _metric_groups(metric)...))
+        constants=_nuts_constants(rule, metric; record=false, observe=false, keep_velocities),
+        phases=(; z=euclidean_phasepoint), groups=(; point=_POINT, _metric_groups(metric)...))
 end
 
 """Ordered arguments to resolve_method for a segment; `cached` supplies the

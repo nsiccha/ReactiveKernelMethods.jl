@@ -1013,6 +1013,38 @@ rounding_equal(got, want) = isequal(got, want)
         got, e = native(m, b), entry(b)
         @test all(n -> isequal(got[n], want[n]) && isequal(e[n], want[n]), keys(want))
     end
+    # `keep_velocities`: the waiting runs keep the velocities at their ends.
+    # A caller sees the same segment: the same entry, outputs and state to
+    # continue from, and the same results to rounding. Only the workspace
+    # that `nuts_segment_prototypes` makes has the four kept arrays more.
+    keeping(metric) = nuts_segment_method(; value_and_gradient=TARGET, rule, metric, keep_velocities=true)
+    if rule === :blackjax
+        @test_throws ArgumentError keeping(:lowrank)
+    else
+        kept = keeping(:lowrank)
+        velocities = (:path_v_first, :path_v_last, :pending_v_first, :pending_v_last)
+        @test nuts_segment_outputs(kept) == nuts_segment_outputs(m)
+        @test nuts_segment_kernel(kept; lowrank_cases(3)[end]...).have == LOWRANK_ENTRY
+        @test isdisjoint(velocities, nuts_segment_inputs(m))
+        @test issubset(named(nuts_segment_inputs(m)), named(nuts_segment_inputs(kept)))
+        @test Set(setdiff(named(nuts_segment_inputs(kept)), named(nuts_segment_inputs(m)))) == Set(velocities)
+        for a in lowrank_cases(3)
+            got, want = native(kept, a), native(m, a)
+            @test keys(got) == keys(want) && all(n -> rounding_equal(got[n], want[n]), keys(want))
+            # One form continues from the state the other returned.
+            first_args, rest = halves(a)
+            for (one, other) in ((kept, m), (m, kept))
+                s1 = native(one, first_args)
+                s2 = native(other, rest(s1))
+                @test all(n -> rounding_equal(cat(s1[n], s2[n]; dims=ndims(want[n])), want[n]), TRACE)
+            end
+        end
+        # The default is the form without them, and says so when asked.
+        @test nuts_segment_inputs(nuts_segment_method(; value_and_gradient=TARGET, rule, metric=:lowrank,
+            keep_velocities=false)) == nuts_segment_inputs(m)
+    end
+    # With a diagonal metric there is nothing to save.
+    @test_throws ArgumentError keeping(:diagonal)
     # Arguments a metric does not take, and shapes that do not fit.
     a = lowrank_cases(2)[end]
     d = length(a.position)
