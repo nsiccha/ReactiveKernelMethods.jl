@@ -151,7 +151,10 @@ this file. An entry that breaks something a dependant relies on says
   0.1.94 counted 687 methods compiled in `reactive_nuts_method`,
   `reactive_nuts_prototypes` and `resolve_method`, of 212 functions. These
   places made 136 of them, and 82 of the 250 that the other stopping rule then
-  compiled for the same target:
+  compiled for the same target. The traced process had no NUTS workload in its
+  image, as a git checkout has none: the counts are a checkout's, not those of
+  an installed package, whose image has compiled these builders when it was
+  built (0.1.93). The places:
   - The scheduler asked each pure kernel whether an output is a literal `true`
     or `false` in a function compiled for that kernel, with a closure over its
     specification.
@@ -163,16 +166,70 @@ this file. An entry that breaks something a dependant relies on says
     of names.
   - Four walks over a record went through `any`, `foreach` or `filter` with a
     closure over the record.
-- **Its seconds are not measured yet.** A trace counts methods and has no
-  seconds for one. Of the 687 methods, 345 remain a function compiled again
-  for another type, most of them functions of Base for a tuple or a record of
-  one count of names.
+- **Its seconds are not measured yet, and they are not a session's with an
+  installed package.** A trace counts methods and has no seconds for one. What
+  the 136 methods take is taken from a first NUTS build where the image holds
+  no workload (a checkout, and so the test suite), from the build of the image
+  that holds it, and from the first build of a method a user writes, whose
+  kernels and routines no workload holds. With the workload in the image, a
+  session's first NUTS build is not expected to change:
+  `test/precompile_consumer/runtests.jl` counted, when it was written, 18
+  lines of a compile trace that name this package in a first NUTS build with
+  the workload, and 1022 with a checkout's image. Of the 687 methods, 345
+  remain a function compiled again for another type, most of them functions
+  of Base for a tuple or a record of one count of names. All but one of the
+  345 hold only types of the packages and of Base and none of the target. No
+  process with the workload in its image has been traced by this count yet,
+  so which of them that image holds is not shown.
 - **Nothing a builder returns changes.** Each place computes what it computed:
   with `getfield`, with a loop, or in a function that takes the value as
   `@nospecialize`.
 - `test/builder_new_target.jl` holds it: after a NUTS build under each
   stopping rule, no signature Julia has made of the functions named there
   holds the type of one kernel, of one routine, or of names of one count.
+
+### The NUTS workload's transition takes a bound target
+
+- **The image of an installed package holds the transition that a bound
+  target runs.** `bind_julia_oracle(workspace, oracle!)` (0.1.7) gives a handle
+  of one type for every target. `transition!` handed the handle is compiled
+  once for a workspace's types, and for a new target Julia compiles only the
+  call of the target itself. The NUTS workload (0.1.93) handed its transition
+  a function of this package in the target's place, so the image held a
+  transition compiled for that function's type, which no call of a user's can
+  have. The workload now hands it the handle, under both stopping rules.
+- **To get it, bind the target:**
+  `bound = bind_julia_oracle(workspace, oracle!)`, then
+  `transition!(workspace, destinations, bound; inputs=args)`. The README's
+  first use of a workspace is now written so. `transition!` handed `oracle!`
+  itself computes the same and is compiled for each new function, as before:
+  1.12 to 1.22 s for NUTS at the candidate of 0.1.94 (one job on one CPU: the
+  first transition of the shipped NUTS example in its second pass, where the
+  target is a function Julia has not seen, in four processes).
+- **The image holds it for the workload's types:** a `Vector{Float64}`
+  position, a `Float64` control, either stopping rule, the diagonal metric and
+  the outputs `position`, `logdensity`, `gradient`, `n_states` and `diverged`.
+  A workspace of other types has its transition compiled at the first call,
+  once for every bound target.
+- **What the handle costs was measured for 0.1.7**
+  (`benchmark/precompile/heldout/README.md`, an image a downstream package had
+  trained): one call that is not inlined, about 65 ns for each gradient of an
+  8-coordinate Gaussian (2,046 against 2,363 thousand gradients a second),
+  and nothing that showed beside the host's spread for a 56-coordinate panel
+  model differentiated by Enzyme (51.2 against 49.5). The handle allocates
+  nothing: both forms allocated the same, none for the Gaussian.
+  There a first transition for a new target took 7.6 ms bound and 703 ms
+  handed the function.
+- **Its seconds with this package's own image are not measured yet.** The
+  same benchmark saw the transition compiled again where a model's packages
+  were loaded after the image had been built, so a session that loads other
+  packages can still compile it once.
+- **A prepared sampler is as it was.** `prepare_julia(sampler; oracle! = f)`
+  keeps the type of `f` in the prepared sampler's type, and its transition is
+  compiled for each new `f`.
+- `test/precompile_consumer/runtests.jl` holds it: in a fresh process with the
+  workload in the image, a first transition for a bound target compiles no
+  `transition!`, and one handed the function itself compiles one.
 
 ### L-BFGS, a finite start, Pathfinder and importance resampling as methods
 
