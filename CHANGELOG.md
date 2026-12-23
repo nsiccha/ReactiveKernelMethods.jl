@@ -28,7 +28,8 @@ All of this is for the text of a method of a state or of a free update
 on the reference interpreter and as compiled Julia; the JAX printer and the
 route to one kernel take the forms they held before, and
 `test/resolved_front_end.jl` holds each new one on the route to one kernel,
-with the one exception named under "A function given to a kernel".
+with the two exceptions named under "A function given to a kernel" and "A sum
+over a generator".
 
 - **Read and write at a vector of indices.** `x[rows]`, `A[rows, :]`,
   `A[:, columns]` and `record.field[rows]` with a vector of integers read
@@ -71,11 +72,64 @@ with the one exception named under "A function given to a kernel".
     translation or captured source yet"). The form of such a method on the
     route to one kernel, the form's interpreter and the kernel itself are
     built and give the expected value.
+  - A value of the method that has the name of a function of `bindings` is
+    the value among the arguments of a call, as it was in 0.1.93: a name that
+    the text of a state assigns, and a quantity of that name in a builder's
+    own source (`compile_state_transition` refuses an input that is also
+    given in `bindings`, as before). So `energy = energy(q, p)` calls the
+    function, and `energy - before` after it reads the result. A name that
+    only `bindings` knows is the function.
+    - The names that the texts assign are one set for the method that is
+      built: where any of its states assigns a name, the name is the value
+      in every method, also where `bindings` has a function of it. To hand
+      that function to a kernel, give it another name in `bindings`.
+    - The call of an update is such a call, and here the result differs from
+      0.1.93's. `step!(rate)`, with `rate` a value that also has the name of
+      a function of `bindings`, gives the update the value of `rate` at the
+      call, as for every other argument. 0.1.93 kept no copy of it, so an
+      update that wrote `rate` before it read its argument read the new
+      value.
 - **A kernel at every slice of an axis.** `terms = [cell(A[:, j], b) for j in
   axes(A, 2)]` runs the kernel `cell` at every slice of the last axis of `A`.
   `[t.value for t in terms]` reads one result over all slices where a cell
   gives one number, and `stack(t.slope for t in terms)` where it gives an
   array. Only the results that are read are computed.
+- **A sum over a generator.** `total = sum(v[k] * k for k in eachindex(v);
+  init=0.5)` adds the terms to `init` and gives `init` over an empty range.
+  The generator can have a condition (`for k in eachindex(v) if k > 1`) and
+  several ranges (`for a in axes(A, 1), k in eachindex(v)`). Its variables are
+  its own: in the term and the condition they are no quantities of the method,
+  also where one has the name of an input. The form runs under JAX too.
+  - The term is evaluated for every element of the range, so it holds no step.
+    A method of the state, a draw or the field of an entry (`rows[k].weight`)
+    there is refused, with the loop to write instead.
+  - Where the sum makes a new value, the build has its type from the term at
+    one element of every range and from `init`. It knows the element of
+    `eachindex(x)` and `axes(x, d)` where the example of `x` is an `Array`, of
+    `a:b`, and of an array of numbers, and an `init` written as
+    `zero(eltype(x))`. For another range (the indices of a view or of an
+    adjoint), and for another reduction over a generator
+    (`maximum(... for ...)`), the new value takes its example from `hints`.
+  - Where the build knows the sum's type, an `init` of another type is refused
+    when the method is built: over an empty range the sum would be `init`
+    itself. Where it does not know the type, it does not make this refusal.
+  - A function of `bindings` is not called in the term; the build refuses it
+    with the sentence it has for such a call inside an anonymous function.
+  - The C++ text of such a method on the route to one kernel is not printed
+    yet, and that is ReactiveKernels' to change. The form hands the kernel of
+    the equation over whole, with the source of the sum in it. ReactiveKernels'
+    C++ printer prints an operation that Julia owns from that source in the
+    kernel it is printing. Where the operation stands inside a statement of
+    another kernel, as it does in the kernel of the form, the printer refuses
+    it before it reads the source ("has no generated body, and no recipe
+    source reached it"; ReactiveKernels 0.2.267). Its JAX printer has the
+    same shape there. The form on that route, the form's interpreter and the
+    kernel in native Julia are built and give the expected value.
+  - A comprehension over the values of an array, `w = [x^2 for x in v]`, is
+    read the same way: its variable is its own, and it is one equation of the
+    method. It gives its value on the interpreter, as compiled Julia and under
+    JAX where `w` has an example (an input, or `hints`). This is not the
+    comprehension over the slices of an axis, which runs a kernel at each.
 - **A branch that the build decides.** A condition is decided when the method
   is built where the build knows it: `isnothing(x)`, `x isa T`, a comparison
   of `size(x, d)` or `length(x)`, a `Bool`, an integer or a `Symbol` of
