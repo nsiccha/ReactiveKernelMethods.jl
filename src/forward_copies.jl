@@ -11,12 +11,21 @@ struct _CopyForwarding
     data::Set{Symbol}
 end
 
+# Do two values of one type have arrays of the same axes? A record can hold data
+# whose arrays hold arrays (ragged rows), which are borrowed as they are.
+_same_axes(a, b) = true
+_same_axes(a::AbstractArray, b::AbstractArray) = axes(a) == axes(b)
+_same_axes(a::_DenseCholesky, b::_DenseCholesky) =
+    a.uplo == b.uplo && a.info == b.info && _same_axes(a.factors, b.factors)
+_same_axes(a::_JuliaProduct, b::_JuliaProduct) =
+    all(i -> _same_axes(getfield(a, i), getfield(b, i)), 1:nfields(a))
+
 # The driver borrows a data input's arrays, whose axes may differ from their
 # prototype's, so its copies cost nothing and keep their names.
 function _interchangeable(x, copy, original)
     original in x.data && return false
     a, b = get(x.prototypes, copy, nothing), get(x.prototypes, original, nothing)
-    typeof(a) === typeof(b) && _julia_layout(a) == _julia_layout(b)
+    typeof(a) === typeof(b) && _same_axes(a, b)
 end
 
 _original(same, name) = get(same, name, name)
