@@ -31,9 +31,12 @@ this file. An entry that breaks something a dependant relies on says
   entry of their own as a map over the entries (`jax.vmap`, or `jax.lax.map`
   where a check must keep the order) in place of a `fori_loop`. The JAX text
   of a kernel with such a loop changes; the tests that run such kernels pass
-  as before.
-  `test/generated/synchronized.py`, which `test/fixed.jl` writes, has two such
-  loops and is recorded again.
+  as before. The JAX module of a warm-up is one of them: two loops of its
+  admission over the chains are emitted so, and nothing else in the module
+  differs. The JAX modules of NUTS have the same text as with ReactiveKernels
+  0.2.242.
+  `test/generated/synchronized.py`, which `test/fixed.jl` writes, holds the
+  admission and is recorded again.
 - The test and held-out panel projects accept ReparametrizableDistributions
   0.4. They pin BayesianRegressionModels 0.3.152, which accepts it, and
   ReactiveKernelsPPL 0.2.135, which that BayesianRegressionModels requires.
