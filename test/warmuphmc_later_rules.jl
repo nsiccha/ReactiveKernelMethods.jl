@@ -172,4 +172,76 @@ end
     @info "rising gate over five seeds" restarts exhausted
 end
 
+# `_roundtrip_failure`, `src/Reparametrizations.jl` line 1929.
+@testset "the round-trip check is WarmupHMC's" begin
+    tolerance = sqrt(eps())
+    for (before, after, holds) in (
+            ([1.0, -2.0, 0.0], [1.0, -2.0, 0.0], true),
+            ([1.0, 2.0], [1.0 + 1e-9, 2.0], true),
+            ([1.0, 2.0], [1.0 + 1e-7, 2.0], false),
+            ([0.0], [1e-9], true),
+            ([0.0], [1e-7], false),
+            ([1e10], [1e10 + 10], true),
+            ([1e10], [1e10 + 1e3], false),
+            ([1.0, NaN], [1.0, NaN], false),
+            ([Inf], [Inf], false))
+        @test RKM._roundtrip_holds(before, after, tolerance) == holds
+        @test isnothing(WH._roundtrip_failure(before, after)) == holds
+    end
+    # A group effect of 1 at a location of 1e17 rounds away in the centred frame:
+    # the vectors agree as wholes, and the first coordinate is lost.
+    z, mu, log_tau, c = 1.0, 1e17, 0.0, 1.0
+    v = c * mu + z * exp(c * log_tau)
+    back = (v - c * mu) * exp(-c * log_tau)
+    @test back == 0.0
+    @test isapprox([z, mu, log_tau], [back, mu, log_tau]; rtol=tolerance)
+    @test !RKM._roundtrip_holds([z, mu, log_tau], [back, mu, log_tau], tolerance)
+    @test !isnothing(WH._roundtrip_failure([z, mu, log_tau], [back, mu, log_tau]))
+end
+
+using ReactiveKernels: @kernel
+# The inverse of `one_cell_map`, off by 0.001 in the cell's coordinate.
+@kernel lossy_one_cell_inverse(model_position, control) = begin
+    v = control[1] * model_position[2] + model_position[1] * exp(control[1] * model_position[3]) + 1e-3
+    position = [v, model_position[2], model_position[3]]
+end
+
+# `_pool_roundtrip_rejection` and `_checked_centering_point`, lines 1940 to
+# 1986. The moved rows and the moved point are finite here, so nothing but
+# the round trip can refuse the update.
+@testset "a centring update that does not return the model coordinates is refused" begin
+    k = one_cell_kernels()
+    lossy = merge(k, (; from_model=PureKernel(lossy_one_cell_inverse; have=(:model_position, :control),
+        want=:position, types=(model_position=Vector{Float64}, control=Vector{Float64}))))
+    m = OneCellFunnel(1.5, 0.05)
+    outcome = map((k, lossy)) do frame
+        proto = warmuphmc_prototype(Float64, 3; n_cells=1, control=[0.0], centering=:adapt, indices=[1],
+            n_draws=300, segment_evaluations=1)
+        method = warmuphmc_method(; value_and_gradient=one_cell_target(m), prototype=proto, centering=frame)
+        state = warmuphmc_state(method, proto; key=UInt64(1), position=0.5 .* randn(Xoshiro(1), 3),
+            inverse_mass=ones(3))
+        for _ in 1:400_000
+            read!(state, :phase) <= 3 || break
+            read!(state, :centering_updates) + read!(state, :centering_rejections) > 0 && break
+            RKM._run!(state, method.method.body)
+            RKM._between!(state, method)
+        end
+        (; control=copy(read!(state, :control)), updates=read!(state, :centering_updates),
+           rejections=read!(state, :centering_rejections), evaluations=read!(state, :evaluations),
+           moved=read!(state, :moved_above_g) .+ read!(state, :moved_below_g), phase=read!(state, :phase))
+    end
+    exact, refused = outcome
+    @test exact.updates == 1 && exact.rejections == 0
+    @test exact.control != [0.0]
+    @test refused.updates == 0 && refused.rejections == 1
+    @test refused.control == [0.0]
+    @test refused.phase <= 3
+    # The same chain up to the update: the inverse is read nowhere else.
+    @test exact.evaluations == refused.evaluations
+    # The moved rows' gradients were counted, every row in one count.
+    @test all(>=(2), exact.moved) && allequal(exact.moved)
+    @test warmuphmc_prototype(Float64, 3; n_cells=1, control=[0.0], centering=:adapt,
+        indices=[1]).roundtrip_tolerance == sqrt(eps())
+end
+
 end

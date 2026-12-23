@@ -163,3 +163,16 @@ end
 # rising. How often a warm-up restarts on it belongs to the warm-up.
 @traceable _log_density_rise(first_mean, second_mean, dimension) =
     (second_mean - first_mean) / sqrt(oftype(first_mean, dimension) / 2)
+
+# Whether a change of coordinates and its way back return every model
+# coordinate: `before` and `after` are the same point's model coordinates, and
+# each must be finite and agree within `tolerance`, absolutely or relative to
+# the larger of the two (WarmupHMC's `_roundtrip_failure`,
+# `src/Reparametrizations.jl`, line 1929 at WarmupHMC 0.3.54, where the
+# tolerance is `sqrt(eps)`). Each coordinate is compared on its own, so that a
+# large coordinate cannot hide the loss of a small one: a tiny group effect
+# added to a large location can round away entirely.
+@traceable function _roundtrip_holds(before, after, tolerance)
+    bound = max.(tolerance, tolerance .* max.(abs.(before), abs.(after)))
+    all(isfinite.(before) .& isfinite.(after) .& (abs.(before .- after) .<= bound))
+end
