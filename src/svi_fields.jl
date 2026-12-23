@@ -148,14 +148,15 @@ end
         residual = [field_residual(residual[c], b[a], z[c, parent[a]], used[a]) for c in channels]
     end
     scored = [field_score(residual[c], F, active, owned) for c in channels]
-    sent = [field_parent(b[a], scored[c].score, residual[c], z[c, parent[a]], used[a], owned)
+    score = [entry.score for entry in scored]
+    sent = [field_parent(b[a], score[c], residual[c], z[c, parent[a]], used[a], owned)
             for c in channels, a in parents]
     squares = [entry.square for entry in scored]
     weight_bars = [entry.weight_bar for entry in sent]
     square = sum(squares)
-    score = [entry.score for entry in scored]
     parent_bar = [entry.parent_bar for entry in sent]
     weight_bar = vec(sum(weight_bars; dims=1))
+    return square, score, parent_bar, weight_bar
 end
 
 # The summed conditionals of one pattern: their density, and its slopes in the
