@@ -323,7 +323,8 @@ function nuts_segment_prototypes(method::MethodSpec; variates, position, control
     merge!(values, pairs((; adaptation, n_transitions=n, positions=zeros(T, d, n),
         gradients=zeros(T, d, n), logdensities=zeros(T, n), acceptance_rates=zeros(T, n),
         depths=zeros(Int, n), gradient_counts=zeros(Int, n), divergences=zeros(Bool, n))))
-    _all_values(method.graph, values, inputs)   # with an example of every input that an extension adds
+    # With an example of every input that an extension adds and the entry takes.
+    _all_values(method, values, inputs, nuts_segment_outputs(method))
 end
 
 function _replay_prototypes(method; variates, position, control, step_size, inverse_mass,

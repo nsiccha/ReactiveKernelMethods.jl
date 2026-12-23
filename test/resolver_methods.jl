@@ -151,6 +151,17 @@ end
     @test issubset((:variates, :position, :step_size, :inverse_mass, :adaptation, :control, :n_transitions, :max_depth,
         :divergence_threshold, :positions, :gradients, :logdensities, :acceptance_rates, :depths, :gradient_counts,
         :divergences), nuts_segment_inputs(segment))
+    # The entry and its prototypes take one list. Of the values that a
+    # prototypes function has not made, which are the inputs that an extension
+    # added (test/extensions.jl), it asks for those that the entry takes and
+    # names no other. A value of the standard method is taken away by hand
+    # here to stand for one: first one of the list, then one of the scratch.
+    made = Dict{Symbol,Any}(pairs(reactive_nuts_prototypes(m; at(:diagonal)..., key=UInt64(97))))
+    lacking(name) = delete!(copy(made), name)
+    @test_throws "this method has the input `half_weight`" R._all_values(m, lacking(:half_weight), (;), nuts_outputs(m))
+    @test R._all_values(m, lacking(:half_weight), (; half_weight=0.5), nuts_outputs(m)).half_weight === 0.5
+    unread = first(filter(!in(nuts_inputs(m)), sources(m)))
+    @test !haskey(R._all_values(m, lacking(unread), (;), nuts_outputs(m)), unread)
     # A list of one form is not asked of a method of another.
     @test_throws ArgumentError nuts_segment_inputs(m)
     @test_throws ArgumentError nuts_advance_inputs(m)

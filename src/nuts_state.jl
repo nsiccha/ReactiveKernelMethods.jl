@@ -216,8 +216,20 @@ _nuts_added(graph::MethodGraph, inputs) =
 # that has made `values` of its own. What is missing there is an input that an
 # extension added: the caller gives a value for each as `inputs`, and names
 # nothing else so.
-function _all_values(graph::MethodGraph, values::AbstractDict, inputs::NamedTuple)
-    added = Symbol[q.name for q in graph.quantities if !haskey(values, q.name)]
+#
+# The entry and its prototypes take one list. An entry takes an added input as
+# a further argument where its list of inputs has it (`_added_inputs`), and
+# the prototypes ask for the same ones: those of the form's list for
+# `outputs`, its own outputs. An added input is never assigned, so a step
+# that reads it reads it at entry, whatever the outputs are. One that no step
+# reads is on no list; the builder refuses it (`_check_added`,
+# kernel_extensions.jl), and should one come here, no value is asked for it
+# and the prototypes do not name it. A method without extensions has every
+# value already, and its list is not read.
+function _all_values(method::MethodSpec, values::AbstractDict, inputs::NamedTuple, outputs)
+    graph = method.graph
+    left = Symbol[q.name for q in graph.quantities if !haskey(values, q.name)]
+    added = isempty(left) ? left : filter(in(_nuts_entry(method, outputs, true)), left)
     said = isempty(added) ? "no extension added an input to this method" :
         "the inputs that an extension added to this method are $(Tuple(added))"
     for name in keys(inputs)
@@ -231,7 +243,7 @@ function _all_values(graph::MethodGraph, values::AbstractDict, inputs::NamedTupl
     for (name, value) in pairs(inputs)
         values[name] = _added_value(graph, name, value)
     end
-    (; (q.name => values[q.name] for q in graph.quantities)...)
+    (; (q.name => values[q.name] for q in graph.quantities if haskey(values, q.name))...)
 end
 
 # The target's joint result, and the kernel that computes it.
@@ -442,7 +454,8 @@ function reactive_nuts_prototypes(method::MethodSpec; key, position, control, st
         position=convert(Vector{T}, position), control, step_size=dt, inverse_mass=mass,
         max_depth=depth, divergence_threshold=threshold, logdensity=value, gradient=grad)))
     values[_nuts_joint(graph)] = (value, grad)
-    _all_values(graph, values, inputs)  # with the entry values of the method's extensions
+    # With the entry values of the method's extensions: those its entry takes.
+    _all_values(method, values, inputs, nuts_outputs(method))
 end
 
 """Initialize the interpreter. Supplying logdensity and gradient reuses both."""
