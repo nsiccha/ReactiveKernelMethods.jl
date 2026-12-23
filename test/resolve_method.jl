@@ -410,6 +410,15 @@ end
     # The same branch and read in a loop, where every round would run it.
     looped = R.ResolvedRepeat(:y, nothing, R.ResolvedSequence(branch, compute(:v), R.ResolvedConst(:x, 3)), (:x,))
     @test strict_faults(programmed((:x, :y, :c), looped, compute(:v))) == [:v]
+    # A copy hands `q` the value of `p` and writes `x`, which their shared
+    # input `a` is computed from: `q` then holds what the equation gave for the
+    # `a` before the copy, and computing it again gives another value.
+    below = MethodGraph([Quantity(:x), Quantity(:x0), Quantity(:c), Quantity(:a, (:x,), traced(log, :g, x -> x + 1)),
+        Quantity(:p, (:a,), double), Quantity(:q, (:a,), double)])
+    handed = R.ResolvedIf(:c, R.ResolvedSequence(compute(:a), compute(:p), copy((:x, :q), (:x0, :p))),
+        R.ResolvedSequence(copy((:x,), (:x0,))), (:x, :q))
+    @test strict_faults(R.ResolvedMethod(below, (:x, :x0, :c), (:q,),
+        R.ResolvedSequence(handed, compute(:a), compute(:q)))) == [:q]
 end
 
 @testset "a field copied without what its equation reads keeps the copied value" begin
@@ -461,6 +470,49 @@ end
     for c in (false, true), c2 in (false, true)
         program = differential(overwritten, (x=1, x0=10, c=c, c2=c2, s=0), (:s,), log)
         @test only(run_resolved(program, 1, 10, c, c2, 0)) == (c2 ? (c ? 2 : 20) : 0)
+    end
+
+    # The same one level down, and two: `p` and `q` read `a`, which the copy
+    # does not write. It writes `x`, which `a` is computed from, so `a` is not
+    # current after the copy while `q` holds what the equation gave for the `a`
+    # before it. Computing `q` again there would call the black box behind `a`
+    # a second time, with the new `x`, and give another value.
+    for deeper in (false, true)
+        g, h = traced(log, :g, x -> x + 1), traced(log, :h, a -> 3a)
+        between = deeper ? [Quantity(:a0, (:x,), g), Quantity(:a, (:a0,), h)] : [Quantity(:a, (:x,), g)]
+        fields = [between; Quantity(:p, (:a,), pure); Quantity(:q, (:a,), pure)]
+        copied = R.CopyFields((:x, :q), (:x0, :p))
+        stale = MethodSpec(MethodGraph([Quantity(:x); Quantity(:x0); Quantity(:c); Quantity(:c2); Quantity(:s); fields]),
+            Sequence(Choose(:c, Materialize(:p), Sequence()), copied, Choose(:c2, Assign(:s, :q), Sequence())))
+        value(x) = 2 * (deeper ? 3 * (x + 1) : x + 1)
+        for c in (false, true), c2 in (false, true)
+            program = differential(stale, (x=1, x0=10, c=c, c2=c2, s=0), (:s,), log)
+            # The black boxes run once on every path that reads `q` or `p`.
+            @test count(==(:g), first.(log)) == (c || c2)
+            @test only(run_resolved(program, 1, 10, c, c2, 0)) == (c2 ? value(c ? 1 : 10) : 0)
+        end
+        # Where no copy of the program can tell the paths apart, the refusal
+        # names the input that the copy makes stale and what it overwrites.
+        below = MethodGraph([Quantity(:x); Quantity(:x0); Quantity(:s); Quantity(:n); fields])
+        apart = MethodSpec(below, Sequence(Materialize(:a), Repeat(:n, Repeat(:n, Materialize(:p))), copied, Assign(:s, :q)))
+        refusal = try
+            resolve_method(apart; valid=(:x, :x0, :s, :n), outputs=(:s,))
+        catch err
+            err
+        end
+        @test refusal isa ArgumentError
+        message = sprint(showerror, refusal)
+        @test occursin("`q` takes the value of `p` in a copy of fields that does not copy what the equation of `q` reads " *
+            "(`a`, which the same copy makes stale by overwriting `x`)", message)
+        @test occursin("Either write `x` in an instruction of its own, or pass `cache_mode=:auto`", message)
+        flagged = resolve_method(apart; valid=(:x, :x0, :s, :n), outputs=(:s,), cache_mode=:auto)
+        for n in (0, 1, 2)
+            state = MethodState(below, Any[nothing for _ in below.quantities], falses(length(below.quantities)))
+            assign!(state, (:x, :x0, :s, :n), (1, 10, 0, n))
+            run!(state, apart)
+            @test read!(state, :s) == value(n == 0 ? 10 : 1)
+            @test run_resolved(flagged, 1, 10, 0, n) == (read!(state, :s),)
+        end
     end
 end
 

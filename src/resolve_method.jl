@@ -34,7 +34,7 @@ struct _Resolution
     # Whether a read that only some paths can answer may be answered without a
     # copy of what follows: by computing the quantity earlier, or by computing
     # again a pure field for which `follows` holds. `false` schedules with
-    # copies alone.
+    # copies alone, and only then can a field be marked `recomputable`.
     avoid_copies::Bool
 end
 
@@ -657,8 +657,8 @@ end
 # paths is first answered by computing the quantity earlier. Where that would
 # add a computation to some path, a pure field that always holds what its
 # equation gives is computed again at the read, if the read follows the branch
-# or loop in a block that stands in no loop: that is one evaluation more at
-# most each time the block runs. In a loop it would be one for every round. So
+# or loop and stands in no loop itself: that is one evaluation more at most
+# each time the method runs. In a loop it would be one for every round. So
 # there, and for any other quantity, pull just the prefix through the reading
 # instruction into both arms, or set the first round of a loop apart: without
 # a run-time flag only a copy can tell the paths apart, and a flag at each
@@ -794,8 +794,9 @@ end
 # field with the same equation does too, if the two equations read the same
 # quantities after the copy: an input that both share and the copy leaves
 # alone, or an input that the same instruction copies from the source's input.
-# A shared input that the instruction overwrites is neither: the copied value
-# was computed from what it held before.
+# A shared input that the instruction makes stale is neither: the copied value
+# was computed from what it held before. A copy makes stale what it overwrites
+# and everything computed from that, at any depth, as `run!` does.
 function _follows_equation(graph, invocation, supplied, name)
     pending, seen = [name], Set{Symbol}()
     copies, written = CopyFields[], Set{Symbol}()
@@ -825,22 +826,29 @@ function _uncopied_inputs(graph, copy, d, from)
     q, source = graph.quantities[graph.index[d]], graph.quantities[graph.index[from]]
     source.kernel === q.kernel || return nothing
     pairs = zip(copy.destinations, copy.sources)
-    [a => b for (a, b) in zip(q.dependencies, source.dependencies) if !((a === b && a ∉ copy.destinations) || (a, b) in pairs)]
+    [a => b for (a, b) in zip(q.dependencies, source.dependencies)
+        if !((a === b && isempty(_overwritten_inputs(graph, copy, a))) || (a, b) in pairs)]
 end
+# The destinations of `copy` that `name` is or is computed from: the copy makes
+# `name` stale by writing any of them.
+_overwritten_inputs(graph, copy, name) = (inputs = _inputs(graph, name); Symbol[d for d in copy.destinations if d in inputs])
 
-# The refusal of a read that only some paths can answer. If the quantity gets
-# its value in a copy of fields that leaves its inputs behind, that copy is the
-# cause, and the message says so and what to change.
+# The refusal of a read that only some paths can answer. If the quantity is a
+# pure field that gets its value in a copy of fields that leaves its inputs
+# behind, that copy is the cause, and the message says so and what to change.
+# A black box is never called again where its result may be current, whatever
+# a copy brings with it, so for one the message is the plain one.
 function _path_dependent_error(graph, invocation, read::_PathDependentRead, cache_mode)
     name = read.quantity
     text = "validity of $name depends on the incoming path at $(read.join.site)"
+    graph.quantities[graph.index[name]].kernel isa PureKernel || return ArgumentError(text)
     cause = nothing
     _each_observer(invocation) do copy
         copy isa CopyFields && isnothing(cause) || return
         for (d, from) in zip(copy.destinations, copy.sources)
             d === name || continue
             left = _uncopied_inputs(graph, copy, d, from)
-            (isnothing(left) || !isempty(left)) && (cause = (; from, left))
+            (isnothing(left) || !isempty(left)) && (cause = (; from, left, copy))
         end
     end
     isnothing(cause) && return ArgumentError(text)
@@ -850,10 +858,15 @@ function _path_dependent_error(graph, invocation, read::_PathDependentRead, cach
             "fields, and the two have different equations, so `$name` cannot be computed again on the paths where it is " *
             "not current. Give the two fields one equation" * flags * ".")
     end
-    inputs = join((a === b ? "`$a`, which the same copy overwrites" : "`$a`, where `$(cause.from)` reads `$b`"
-        for (a, b) in cause.left), "; ")
-    remedy = join((a === b ? "write `$a` in an instruction of its own" : "copy `$a` from `$b` in the same instruction"
-        for (a, b) in cause.left), ", ")
+    # A shared input: the copy writes it, or writes what it is computed from.
+    function shared(a)
+        over = _overwritten_inputs(graph, cause.copy, a)
+        a in over ? "`$a`, which the same copy overwrites" :
+            "`$a`, which the same copy makes stale by overwriting " * join(("`$x`" for x in over), ", ")
+    end
+    apart(a) = join(("write `$x` in an instruction of its own" for x in _overwritten_inputs(graph, cause.copy, a)), ", ")
+    inputs = join((a === b ? shared(a) : "`$a`, where `$(cause.from)` reads `$b`" for (a, b) in cause.left), "; ")
+    remedy = join(unique!([a === b ? apart(a) : "copy `$a` from `$b` in the same instruction" for (a, b) in cause.left]), ", ")
     ArgumentError(text * ". `$name` takes the value of `$(cause.from)` in a copy of fields " *
         "that does not copy what the equation of `$name` reads ($inputs), so `$name` cannot be computed again on the " *
         "paths where it is not current. Either " * remedy * flags * ".")
@@ -1048,20 +1061,23 @@ branch or loop after which only some paths have it, or at the end of the paths
 that lack it. On a path that ends in an error, a kernel can therefore have been
 called that `run!` had not reached.
 
-Where there is no such place and the branch stands in no loop, a pure field is
-computed again at a read that not every path performs: one evaluation more at
-most each time the program runs, with the same value. Only a field that always
-holds what its equation gives is computed again, never a black box.
+Where there is no such place, a pure field is computed again at a read that
+not every path performs, if that read stands in no loop: one evaluation more
+at most each time the program runs, with the same value. Only a field that
+always holds what its equation gives is computed again, never a black box.
 [`check_program`](@ref) with `strict=true` accepts that computation and
 reports every other repeated one. Everything else is scheduled by a copy, as
 before: what follows a branch stands in both of its arms where a black box, an
-assigned field or a branch inside a loop is concerned, and the first round of
-a loop stands apart from the rounds after it.
+assigned field or a read inside a loop is concerned, and the first round of a
+loop stands apart from the rounds after it. A method with a loop that no such
+copy sets apart is scheduled entirely as 0.1.91 schedules it, which computes a
+pure field again at every read that finds it current on some paths only.
 
 A read that only some paths can answer, and that no copy can set apart, raises
 an `ArgumentError` naming the quantity and the place in the default `:static`
-mode. If the quantity takes its value in a copy of fields that leaves behind
-what its equation reads, the message names that copy and the two ways out.
+mode. If the quantity is a pure field that takes its value in a copy of
+fields, and the copy leaves behind what its equation reads or makes it stale,
+the message names that copy and the two ways out.
 With `cache_mode=:auto`, try the same static schedule first, then carry
 selective runtime cache checks for unresolved derived reads. Supplied and
 explicitly assigned derived values stay authoritative until invalidated.
