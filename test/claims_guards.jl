@@ -266,6 +266,10 @@ end
 # compiled package as it is. For this package that holds as long as its module
 # loads none of them: a back end stands in `[weakdeps]`, never in `[deps]`, and
 # the code that needs one is in an extension that loads with it.
+#
+# Not caught here: a back end that another package in `[deps]` loads, which
+# `Project.toml` does not show, and a package loaded by a name that is put
+# together or held in a string (`Symbol("...")`, `Base.require` with a name).
 const RK_BACKENDS = (:ReactiveKernelsJAX, :ReactiveKernelsCpp, :ReactiveKernelsJS, :ReactiveKernelsFlatPPL)
 
 @testset "only an extension that loads with a back end of ReactiveKernels names it" begin
@@ -287,6 +291,12 @@ const RK_BACKENDS = (:ReactiveKernelsJAX, :ReactiveKernelsCpp, :ReactiveKernelsJ
             "ext/B.jl" => ["ext/shared.jl"])) ==
         Dict("ext/A.jl" => ["A"], "ext/a.jl" => ["A"], "ext/deep.jl" => ["A"], "ext/B.jl" => ["B"],
             "ext/shared.jl" => ["A", "B"])
+    # The listing that this guard and the one on private names read descends.
+    mktempdir() do root
+        foreach(mkpath, joinpath.(root, ("src/deep/deeper", "ext/Named")))
+        foreach(touch, joinpath.(root, ("src/top.jl", "src/notes.md", "src/deep/deeper/low.jl", "ext/Named/Named.jl")))
+        @test julia_sources(root, ("src", "ext")) == ["ext/Named/Named.jl", "src/deep/deeper/low.jl", "src/top.jl"]
+    end
 
     project = TOML.parsefile(joinpath(ROOT, "Project.toml"))
     @test [name for name in RK_BACKENDS if haskey(project["deps"], String(name))] == Symbol[]
@@ -299,7 +309,10 @@ const RK_BACKENDS = (:ReactiveKernelsJAX, :ReactiveKernelsCpp, :ReactiveKernelsJ
         for (name, packages) in project["extensions"])
     files = julia_sources(ROOT, ("ext",))
     trees = Dict(file => parse_julia(joinpath(ROOT, file)) for file in files)
-    owners = loaded_with(Dict(name => joinpath("ext", name * ".jl") for name in keys(triggers)),
+    # Julia takes an extension's entry file from `ext/Name.jl`, else from `ext/Name/Name.jl`.
+    entry(name) = isfile(joinpath(ROOT, "ext", name * ".jl")) ? joinpath("ext", name * ".jl") :
+        joinpath("ext", name, name * ".jl")
+    owners = loaded_with(Dict(name => entry(name) for name in keys(triggers)),
         Dict(file => [normpath(joinpath(dirname(file), path)) for path in literal_includes(trees[file])]
             for file in files))
     # The includes of today's `ext/` are literal, so the scan reaches every file.

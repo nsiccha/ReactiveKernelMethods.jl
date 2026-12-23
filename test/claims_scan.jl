@@ -256,5 +256,15 @@ end
 "`name => count` over `names`, sorted by name."
 tally(names) = sort!([n => count(==(n), names) for n in unique(names)]; by=first)
 
-julia_sources(root, directories) = sort!([joinpath(directory, file) for directory in directories
-    for file in readdir(joinpath(root, directory)) if endswith(file, ".jl")])
+"Every `.jl` file below one of `directories`, at any depth, as a path from `root`."
+function julia_sources(root, directories)
+    found = String[]
+    for top in directories
+        # `walkdir` gives nothing for a directory that is not there.
+        isdir(joinpath(root, top)) || error("$root has no directory $top")
+        for (directory, _, files) in walkdir(joinpath(root, top)), file in files
+            endswith(file, ".jl") && push!(found, relpath(joinpath(directory, file), root))
+        end
+    end
+    sort!(found)
+end
