@@ -604,9 +604,15 @@ Three details differ from WarmupHMC:
   chains only; `running_reference=false` does the same.
 - A score's error is WarmupHMC's block jackknife on 16 equal blocks of the
   chain's `n_draws` draws and on the 8 pairs of neighbouring blocks: the larger
-  of the two, each only where a block is at least two correlation times of the
-  log density wide. WarmupHMC sizes its blocks from an effective sample size.
-  A chain has an error once 8 of its blocks hold draws.
+  of the two. Each counts only where at least 8 of its blocks hold draws and a
+  block is at least the square root of the number of draws wide, as in
+  WarmupHMC, and at least two correlation times of the log density. A chain
+  therefore has no error below 64 draws, and none while neither counts.
+  WarmupHMC sizes its blocks from the largest of three correlation times: the
+  log density's, that of the volume's fluctuation, and that of both together.
+  The blocks here hold what the first needs only. So a chain whose log density
+  mixes quickly while its coordinates mix slowly has an error here, from
+  blocks that are too narrow, and none in WarmupHMC.
 
 A chain sums its draws up in those blocks once per round (`CHAIN_SCORE_DEFAULTS`
 names the constants), so judging a chain again reads no draws. For an odd

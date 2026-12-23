@@ -121,9 +121,19 @@ an HSGP cell on its floor, and in every fit the set of chains that is kept.
     (`_mass_jackknife`) on 16 equal blocks of the chain's `n_draws` draws and on
     the 8 pairs of neighbouring blocks. It replaces the batch-means error of
     the mean log density, which left the log volume's error out. A level counts
-    where a block is at least two correlation times of the log density wide;
-    the error is the larger of the levels that count. A chain has no error
-    before 8 of its blocks hold draws, or when no level counts.
+    where at least 8 of its blocks hold draws and a block is at least the
+    square root of the number of draws wide, both as in WarmupHMC, and at least
+    two correlation times of the log density. So the pairs count from 64 draws
+    and the single blocks from 256. The error is the larger of the levels that
+    count, and a chain has none while no level counts.
+  - **A chain can have an error here and none in WarmupHMC.** WarmupHMC sizes
+    its blocks from the largest of three correlation times: the log density's,
+    that of the volume's fluctuation at each draw, and that of their sum. Here
+    the width is tested against the log density's alone, because the blocks do
+    not hold the variance of the other two over the draws. A chain whose log
+    density mixes quickly while its coordinates mix slowly has an error here,
+    from blocks that are too narrow, where WarmupHMC reads it at its ceiling.
+    Where both have an error, the tests find them within a factor of three.
   - A chain without an error is read at its ceiling (`_log_mass_estimate`'s),
     the highest score any weighting of its draws can reach. It is left out when
     the reference, 4 of the reference's errors low, is still more than 25 nats

@@ -10,7 +10,8 @@ The constants of a chain's score and its error, by name:
 
 - `blocks = 16`: how many equal blocks of its `n_draws` draws a chain sums up.
 - `min_blocks = 8`: the fewest blocks an error is estimated from, as in
-  WarmupHMC's `_mass_jackknife`.
+  WarmupHMC's `_mass_jackknife`. A block is also at least the square root of
+  the number of draws wide, as there, so a chain has no error below 64 draws.
 - `block_ratio = 2`: a block must be at least this many correlation times of
   the log density wide.
 - `growth_cap = log(2)`: the most one coordinate's log variance may grow from
@@ -214,10 +215,19 @@ end
 # that still samples counts for what it holds.
 #
 # There is no error (NaN) with fewer than `min_blocks` groups, when deleting a
-# group leaves a coordinate without variance, or when a group is narrower than
-# `block_ratio` correlation times of the log density. That time is a group's
-# width times the variance of the group means over the variance of the draws,
-# and 1 for a constant log density.
+# group leaves a coordinate without variance, when a group is narrower than
+# the square root of the number of draws (WarmupHMC's `width = max(sqrt(n),
+# 2tau)`: no error below `min_blocks^2` draws), or when a group is narrower
+# than `block_ratio` correlation times of the log density. That time is a
+# group's width times the variance of the group means over the variance of the
+# draws, and 1 for a constant log density.
+#
+# WarmupHMC takes the largest of three correlation times: the log density's,
+# that of the volume's fluctuation at each draw, and that of their sum. The
+# blocks hold every group's mean of the last two, but not their variance over
+# the draws, which needs fourth moments of the coordinates. So a chain whose
+# log density mixes quickly while its coordinates mix slowly has an error here
+# and none in WarmupHMC (`test/streaming.jl` has one).
 @traceable function _block_jackknife(block_means, block_squares, density_means, counts, average, squares,
         density_mean, density_spread, group, min_blocks, block_ratio)
     T = eltype(block_means)
@@ -267,7 +277,8 @@ end
         if variance > 0
             correlation_time = max(one(T), width * between * groups / (groups - 1) / variance)
         end
-        if width >= block_ratio * correlation_time
+        # `k >= groups^2`: a group is at least `sqrt(k)` draws wide.
+        if (width >= block_ratio * correlation_time) & (k >= groups * groups)
             center = sum(weights .* pseudovalues)
             standard_error = sqrt(sum(weights .* (pseudovalues .- center) .* (pseudovalues .- center)) /
                 (groups - 1))
@@ -286,7 +297,8 @@ end
 # out by mistake. There is no estimate at ten draws or fewer.
 #
 # The error is the block jackknife's on all blocks and on pairs of neighbours:
-# the larger of the two where both have one, and NaN where neither has.
+# the larger of the two where both have one, and NaN where neither has. With
+# 16 blocks the pairs have one from 64 draws and the single blocks from 256.
 #
 # The ceiling is the highest score any weighting of these draws can reach: no
 # weighted mean of the log densities exceeds their maximum, and no weighted

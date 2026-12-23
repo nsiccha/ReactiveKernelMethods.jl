@@ -110,7 +110,8 @@ end
 
 # The error this package reports, in two passes: the larger of the jackknives on
 # single blocks and on pairs, each only with at least `min_blocks` groups that
-# are `block_ratio` correlation times wide.
+# are `block_ratio` correlation times and the square root of the number of
+# draws wide.
 function two_pass_error(draws, density, limit; count=size(draws, 2), blocks=SCORE.blocks)
     filled = filter(!isempty, [block_columns(b, blocks, count, limit) for b in 1:blocks])
     pairs = [vcat(collect(block_columns(b - 1, blocks, count, limit)), collect(block_columns(b, blocks, count, limit)))
@@ -119,7 +120,8 @@ function two_pass_error(draws, density, limit; count=size(draws, 2), blocks=SCOR
     for groups in (collect.(filled), filter(!isempty, pairs))
         length(groups) >= SCORE.min_blocks || continue
         j = two_pass_jackknife(draws, density, groups)
-        isfinite(j.se) && j.width >= SCORE.block_ratio * j.time && push!(errors, j.se)
+        isfinite(j.se) && j.width >= SCORE.block_ratio * j.time && j.width^2 >= sum(length, groups) &&
+            push!(errors, j.se)
     end
     isempty(errors) ? NaN : maximum(errors)
 end
@@ -231,6 +233,30 @@ end
     @test isnothing(WH._log_mass_estimate(nothing, draws, drifting).se)
     # A constant log density constrains no block width (`_mass_correlation_time`).
     @test isfinite(score_of(blocks_of(draws, zero(density), 1000), 1000, 1000)[2])
+    # A block is at least the square root of the number of draws wide, as in
+    # WarmupHMC: no error below 64 draws, from the 8 pairs up to 255 and from
+    # the 16 blocks too from 256.
+    for n in (40, 63, 64, 100, 255, 256)
+        few, few_density = ar1(Xoshiro(n), 3, n, 1)
+        ours = score_of(blocks_of(few, few_density, n), n, n)
+        @test isfinite(ours[1]) && isfinite(ours[3])
+        @test isnan(ours[2]) == (n < 64)
+        n < 64 && @test isnothing(WH._log_mass_estimate(nothing, few, few_density).se)
+        pairs = [vcat(collect.(block_columns.((b - 1, b), SCORE.blocks, n, n))...) for b in 2:2:SCORE.blocks]
+        single = [collect(block_columns(b, SCORE.blocks, n, n)) for b in 1:SCORE.blocks]
+        levels = n < 64 ? () : n < 256 ? (pairs,) : (pairs, single)
+        candidates = [j.se for j in (two_pass_jackknife(few, few_density, g) for g in levels)
+            if isfinite(j.se) && j.width >= SCORE.block_ratio * j.time]
+        n >= 64 && @test ours[2] ≈ maximum(candidates) rtol=1e-8
+    end
+    # Where the two differ: the block width is tested against the correlation
+    # time of the log density alone. WarmupHMC also takes the time of the
+    # volume's fluctuation, which the blocks do not hold. One coordinate with a
+    # correlation time of 400 draws and a constant log density has an error
+    # here, from blocks that are far too narrow, and none in WarmupHMC.
+    slow, _ = ar1(Xoshiro(400), 1, 1000, 400)
+    @test isfinite(score_of(blocks_of(slow, zeros(1000), 1000), 1000, 1000)[2])
+    @test isnothing(WH._log_mass_estimate(nothing, slow, zeros(1000)).se)
     # Where WarmupHMC has an error too, the two agree within a factor of three:
     # WarmupHMC sizes its blocks from an effective sample size, here about 31 of
     # them, and this package takes the larger of 16 and of 8.
