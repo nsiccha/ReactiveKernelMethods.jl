@@ -189,6 +189,7 @@ end
         terms = [sweep_prior(y[k], mean[k], section.logsd[k], mine[k]) for k in rows]
         density = [term.density for term in terms]
         score = [term.score for term in terms]
+        logsd_bar = [term.logsd_bar for term in terms]
         # A row sends its score to each of its parents.
         y_gradient = -score
         for k in rows, a in parents
@@ -198,7 +199,7 @@ end
         hyper_gradient = zeros(length(hyper))
         if share
             mean_slope = [sum(section.J[1:end-1, u, k] .* at_parents[:, k]) for k in rows, u in hyper]
-            through = [sweep_prior_gradient(score[k], mean_slope[k, u], terms[k].logsd_bar, section.J[end, u, k])
+            through = [sweep_prior_gradient(score[k], mean_slope[k, u], logsd_bar[k], section.J[end, u, k])
                        for k in rows, u in hyper]
             hyper_gradient = vec(sum(through; dims=1))
         end
@@ -218,12 +219,14 @@ end
         sent = [sweep_parent(y_gradient[k], H[k], w[a, k], D[parent[a, k]], raw[parent[a, k]], logsd[parent[a, k]],
             used[a, k] && has_map[k]) for a in parents, k in rows]
         own = [sweep_control(y_gradient[k], raw[k], location[k], c[k], D[k], logsd[k], counted[k]) for k in rows]
+        raw_bar = [entry.raw_bar for entry in sent]
+        control_bar = [entry.control_bar for entry in sent]
         raw_gradient = D .* y_gradient
         control_gradient = [entry.control_bar for entry in own]
         for k in rows, a in parents
             used[a, k] && has_map[k] || continue
-            raw_gradient[parent[a, k]] += sent[a, k].raw_bar
-            control_gradient[parent[a, k]] += sent[a, k].control_bar
+            raw_gradient[parent[a, k]] += raw_bar[a, k]
+            control_gradient[parent[a, k]] += control_bar[a, k]
         end
         return (; raw=raw_gradient, control=control_gradient, has_map, x=[entry.x for entry in sent],
             x_bar=[entry.x_bar for entry in sent], logsd_bar=[entry.logsd_bar for entry in own])
