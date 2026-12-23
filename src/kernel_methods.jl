@@ -21,6 +21,8 @@ struct _KernelState{F,M}
     unpacked::Tuple
     fields::Tuple             # the names its equations and methods assign, besides the inputs
     name::Symbol              # the name it was defined under, for messages
+    replaces::Tuple           # routine => state, for every `state.routine(...) = ...` in its text
+    nexts::Tuple              # those of its routines whose text calls `next`
 end
 
 # A state inside another one (`da = dual_averaging(...)` in the state's
@@ -303,6 +305,8 @@ end
 
 """The update that `name(receiver, ...)` calls. A state inside this one comes with its own updates."""
 Base.@nospecializeinfer function _kernel_callee(s, name::Symbol, @nospecialize(outer), receiver)
+    # In a layer, `next` is the routine it replaces (kernel_extensions.jl).
+    name === :next && isnothing(outer) && !haskey(s.arguments, name) && return _kernel_next(s)
     member = _kernel_member(s, receiver)
     isnothing(member) && return _kernel_callee(s, name, outer)
     methods = getfield(member.state, :methods)
@@ -1209,8 +1213,13 @@ macro kernel(def)
         return esc(Expr(:(=), name, _kr_routine(def,__source__,__module__; free=true)))
     end
     parts = Meta.isexpr(body,:block) ? body.args : Any[body]
+    # `state.routine(...) = ...` replaces that routine of the method the state is
+    # given to as a layer (kernel_extensions.jl).
+    replaces = Pair{Symbol,Symbol}[]
+    parts = Any[_kr_replacing!(replaces,x) for x in parts]
     defs = filter(_kr_method,parts)
-    any(x -> endswith(string(first(first(x.args).args)), "!"), defs) || return pure()
+    !isempty(replaces) || any(x -> endswith(string(first(first(x.args).args)), "!"), defs) || return pure()
+    nexts = Tuple(first(first(x.args).args) for x in defs if _kr_calls_next(last(x.args)))
     equations = Expr(:block,filter(x -> !_kr_method(x),parts)...)
     methods, pure_methods = _pure_methods(__module__,defs)
     pos, keywords, defaults = _kr_signature(sig.args[2:end],"kernel input")
@@ -1222,5 +1231,18 @@ macro kernel(def)
     unpacked = _state_records([last(d.args) for d in defs],inputs)
     fields = _state_fields(equations,defs,inputs)
     esc(Expr(:(=),name,_kr_call(:_KernelState,QuoteNode(inputs),setup,table,
-        _kr_defaults(defaults,env,__source__,__module__,true),QuoteNode(unpacked),QuoteNode(fields),QuoteNode(name))))
+        _kr_defaults(defaults,env,__source__,__module__,true),QuoteNode(unpacked),QuoteNode(fields),QuoteNode(name),
+        QuoteNode(Tuple(replaces)),QuoteNode(nexts))))
 end
+
+# `state.routine(...) = body` as `routine(...) = body`, noting `routine => state`.
+function _kr_replacing!(replaces, x)
+    _kr_method(x) || return x
+    sig = first(x.args)
+    name = first(sig.args)
+    Meta.isexpr(name,:.,2) && name.args[1] isa Symbol && name.args[2] isa QuoteNode && name.args[2].value isa Symbol || return x
+    push!(replaces, name.args[2].value => name.args[1])
+    Expr(x.head, Expr(:call,name.args[2].value,sig.args[2:end]...), x.args[2:end]...)
+end
+_kr_calls_next(x) = x isa Expr && x.head !== :-> &&
+    ((x.head === :call && first(x.args) === :next) || any(_kr_calls_next,x.args))

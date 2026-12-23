@@ -405,6 +405,9 @@ _nuts_constants(rule; record, observe) = (; record, observe, zero_turns=rule ===
 # a leaf also its `energy_error` and its `index`, the number of the state. A
 # listener takes those it names.
 const _NUTS_POINTS = (:observe_initial!, :observe_leaf!)
+# What a layer may replace: the test of a turn. `nuts` has `turns(u, v, rho)`
+# and `blackjax_nuts` has `turns(p, rho)`, so a layer names the state it is for.
+const _NUTS_OPEN = (:turns,)
 
 """
     reactive_nuts_method(; value_and_gradient, rule=:dynamichmc, metric=:diagonal,
@@ -421,14 +424,15 @@ by leapfrog evaluation order. Its valid prefix has `n_states + 1` rows.
 """
 function reactive_nuts_method(; value_and_gradient, rule=:dynamichmc, metric=:diagonal,
         float_type::Type{T}=Float64, randomness=nuts_randomness(), record_leaves=false,
-        observers=(), inputs=(;)) where {T<:AbstractFloat}
+        layers=(), observers=(), inputs=(;)) where {T<:AbstractFloat}
     _nuts_rule(rule)
     metric in (:diagonal, :dense) || throw(ArgumentError("unknown metric $metric"))
-    # A prototype (kernel_extensions.jl): `observers` are states that listen at
+    # A prototype (kernel_extensions.jl): `layers` are states that replace a
+    # routine of `_NUTS_OPEN`, `observers` are states that listen at
     # `_NUTS_POINTS`; `inputs` gives an example of every input they add.
-    pieces = _KernelPieces(_nuts_states(rule); points=_NUTS_POINTS, observers)
+    pieces = _with_extensions(_KernelPieces(_nuts_states(rule); points=_NUTS_POINTS, open=_NUTS_OPEN); layers, observers)
     kernel_method(_nuts_source(T, metric, record_leaves; inputs), pieces, :step!;
         bindings=_nuts_bindings(T, rule, metric, value_and_gradient, randomness),
-        constants=_nuts_constants(rule; record=record_leaves, observe=!isempty(pieces.observers)),
+        constants=_nuts_constants(rule; record=record_leaves, observe=_listens(pieces)),
         phases=(; z=euclidean_phasepoint))
 end

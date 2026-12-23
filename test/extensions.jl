@@ -24,6 +24,54 @@ ext_target() = BlackBoxKernel(:eval; native=NativeBinding(ext_gaussian),
 const EXT_ARGS = (; key=UInt64(731), position=[0.3, -0.2], control=(), step_size=0.25,
     inverse_mass=ones(2), max_depth=6)
 
+# One transition of the emitted Julia program from `EXT_ARGS`, and its text.
+function emitted_julia(method, outputs)
+    inputs, q = nuts_inputs(method), EXT_ARGS.position
+    prototypes = reactive_nuts_prototypes(method; EXT_ARGS..., logdensity=first(ext_gaussian(q, ())), gradient=-q)
+    native = prepare_julia(check_program(resolve_method(method; valid=inputs, outputs)), prototypes; gradient=:eval)
+    destinations = map(name -> prototypes[name] isa AbstractArray ? similar(prototypes[name]) : nothing, outputs)
+    oracle!(gradient, q, control) = (gradient .= .-q; -dot(q, q) / 2)
+    result = NamedTuple{outputs}(transition!(native, destinations, oracle!; inputs=Tuple(NamedTuple{inputs}(prototypes))))
+    (; result, text=sprint(show, MIME"text/plain"(), julia_expr(native)))
+end
+
+# The same transition of the emitted JAX module: the scalar outputs `names`,
+# and what an observer's arrays hold.
+function emitted_jax(python, source, names)
+    mktempdir() do directory
+        write(joinpath(directory, "extended.py"), source)
+        write(joinpath(directory, "run.py"), """
+            import sys
+            sys.dont_write_bytecode = True
+            sys.path.insert(0, $(repr(directory)))
+            sys.path.insert(0, $(repr(joinpath(dirname(@__DIR__), "python"))))
+            import jax
+            jax.config.update("jax_enable_x64", True)
+            import jax.numpy as jnp
+            import extended
+
+            def joint(q, control):
+                return -jnp.dot(q, q) / 2, -q
+
+            compiled = extended.bind(eval=joint)
+            q = jnp.asarray($(repr(EXT_ARGS.position)), dtype=jnp.float64)
+            args = extended.pack_inputs(jax.random.key(731), q, joint(q, ())[0], -q, $(EXT_ARGS.step_size),
+                jnp.ones_like(q), (), $(EXT_ARGS.max_depth), 1000.0)
+            out = dict(zip(compiled.OUTPUTS, jax.jit(compiled.transition)(*args)))
+            n = int(out["n_states"])
+            for name in $(repr(collect(String.(names)))):
+                print(name, float(out[name]))
+            if "energy_errors" in out:
+                print("tape_worst", float(jnp.max(jnp.abs(out["energy_errors"][1:n + 1]))))
+            if "energies" in out:
+                print("rows", int(out["energies"].shape[0]))
+            """)
+        printed = read(setenv(`$python $(joinpath(directory, "run.py"))`, merge(ENV, Dict("JAX_PLATFORMS" => "cpu"))), String)
+        Dict(String(first(split(line))) => parse(Float64, last(split(line))) for line in split(printed, '\n'; keepempty=false))
+    end
+end
+host_calls(text) = count(r"pure_callback|io_callback|host_callback|debug\.callback|debug\.print", text)
+
 # ---- Case 1: a value at every leaf, and one per transition -----------------
 
 # The energy of every state of the trajectory, by the number of the state, and
@@ -144,27 +192,20 @@ end
     target = ext_target()
     watched = reactive_nuts_method(; value_and_gradient=target, record_leaves=true,
         observers=(energy_watch, leaf_count))
-    inputs, outputs = nuts_inputs(watched), (nuts_outputs(watched)..., WATCHED...)
-    q = EXT_ARGS.position
-    prototypes = reactive_nuts_prototypes(watched; EXT_ARGS..., logdensity=first(ext_gaussian(q, ())), gradient=-q)
-    program = check_program(resolve_method(watched; valid=inputs, outputs))
-    native = prepare_julia(program, prototypes; gradient=:eval)
-    destinations = map(name -> prototypes[name] isa AbstractArray ? similar(prototypes[name]) : nothing, outputs)
-    oracle!(gradient, q, control) = (gradient .= .-q; -dot(q, q) / 2)
-    result = NamedTuple{outputs}(transition!(native, destinations, oracle!; inputs=Tuple(NamedTuple{inputs}(prototypes))))
+    outputs = (nuts_outputs(watched)..., WATCHED...)
+    result, text = emitted_julia(watched, outputs)
     n = result.n_states
     @test n > 1
     @test result.visited == n
     @test result.worst == maximum(abs, result.energy_errors[2:n + 1])
     @test result.energies[1:n + 1] ≈ result.energies[1] .- result.energy_errors[1:n + 1]
+    @test occursin("worst", text)
     # The interpreter runs the same method from the same key.
+    q = EXT_ARGS.position
     b = reactive_nuts_state(watched; EXT_ARGS..., logdensity=first(ext_gaussian(q, ())), gradient=-q)
     run!(b, watched)
     @test result.position ≈ read!(b, :position)
     @test result.worst ≈ read!(b, :worst)
-
-    text = sprint(show, MIME"text/plain"(), julia_expr(native))
-    @test occursin("worst", text)
 
     # JAX: the observers' fields are values of the traced transition like any
     # other. The standard module calls the host only to raise a failed runtime
@@ -173,48 +214,18 @@ end
     for name in WATCHED
         @test occursin("\"$name\"", jax)
     end
-    host_calls(text) = count(r"pure_callback|io_callback|host_callback|debug\.callback|debug\.print", text)
     standard = jax_nuts_source(reactive_nuts_method(; value_and_gradient=target, record_leaves=true))
     @test host_calls(jax) == host_calls(standard)
     python = get(ENV, "RK_JAX_PYTHON", "")
     if isempty(python)
         @test_skip "set RK_JAX_PYTHON to run the emitted module with observers"
     else
-        mktempdir() do directory
-            write(joinpath(directory, "watched.py"), jax)
-            write(joinpath(directory, "run.py"), """
-                import sys
-                sys.dont_write_bytecode = True
-                sys.path.insert(0, $(repr(directory)))
-                sys.path.insert(0, $(repr(joinpath(dirname(@__DIR__), "python"))))
-                import jax
-                jax.config.update("jax_enable_x64", True)
-                import jax.numpy as jnp
-                import watched
-
-                def joint(q, control):
-                    return -jnp.dot(q, q) / 2, -q
-
-                compiled = watched.bind(eval=joint)
-                q = jnp.asarray([0.3, -0.2], dtype=jnp.float64)
-                args = watched.pack_inputs(jax.random.key(731), q, joint(q, ())[0], -q, 0.25, jnp.ones_like(q), (), 6, 1000.0)
-                out = dict(zip(compiled.OUTPUTS, jax.jit(compiled.transition)(*args)))
-                n = int(out["n_states"])
-                errors = out["energy_errors"][1:n + 1]
-                print("n_states", n)
-                print("visited", int(out["visited"]))
-                print("worst", float(out["worst"]))
-                print("tape_worst", float(jnp.max(jnp.abs(errors))))
-                print("rows", int(out["energies"].shape[0]))
-                """)
-            printed = read(setenv(`$python $(joinpath(directory, "run.py"))`, merge(ENV, Dict("JAX_PLATFORMS" => "cpu"))), String)
-            values = Dict(first(split(line)) => parse(Float64, last(split(line))) for line in split(printed, '\n'; keepempty=false))
-            @info "the emitted JAX module with observers ran" python values
-            @test values["n_states"] > 1
-            @test values["visited"] == values["n_states"]
-            @test values["worst"] == values["tape_worst"]
-            @test values["rows"] == 1 << 6
-        end
+        values = emitted_jax(python, jax, (:n_states, :visited, :worst))
+        @info "the emitted JAX module with observers ran" python values
+        @test values["n_states"] > 1
+        @test values["visited"] == values["n_states"]
+        @test values["worst"] == values["tape_worst"]
+        @test values["rows"] == 1 << EXT_ARGS.max_depth
     end
 end
 
@@ -301,4 +312,116 @@ end
     text = message(() -> build(asks_too_much))
     @test occursin("the point `observe_leaf!` passes 0 positional values and the keywords (:z, :energy_error, :index)", text)
     @test occursin("the observer `asks_too_much`", text)
+end
+
+# ---- Layers: a routine replaced, which still calls the one it replaces -----
+
+# No turn is counted during the first four doublings, so they all complete.
+@kernel patient_turns(num_doublings) = begin
+    nuts.turns(u, v, rho) = next(u, v, rho) & (num_doublings >= 4)
+end
+
+# A dot product of exactly zero is a turn too.
+@kernel zero_is_a_turn() = begin
+    nuts.turns(u, v, rho) = next(u, v, rho) | (dot(u, rho) == 0) | (dot(v, rho) == 0)
+end
+
+# Replaces the test and does not call the one it replaces.
+@kernel never_turns() = begin
+    nuts.turns(u, v, rho) = false
+end
+
+@testset "a layer replaces an open routine and calls the one it replaces" begin
+    target = ext_target()
+    run_once(method) = (state = reactive_nuts_state(method; EXT_ARGS...); run!(state, method); state)
+    plain = run_once(reactive_nuts_method(; value_and_gradient=target))
+    @test read!(plain, :depth) < 4
+
+    patient = reactive_nuts_method(; value_and_gradient=target, layers=(patient_turns,))
+    a = run_once(patient)
+    @test read!(a, :depth) >= 4
+    @test read!(a, :n_states) > read!(plain, :n_states)
+
+    # Without `next` the routine of the method is gone: the trajectory never turns.
+    endless = run_once(reactive_nuts_method(; value_and_gradient=target, layers=(never_turns,)))
+    @test read!(endless, :depth) == EXT_ARGS.max_depth
+    @test read!(endless, :n_states) == 2^EXT_ARGS.max_depth - 1
+
+    # Two layers on one routine: the later one calls the earlier one as `next`.
+    both = reactive_nuts_method(; value_and_gradient=target, layers=(patient_turns, zero_is_a_turn))
+    other = reactive_nuts_method(; value_and_gradient=target, layers=(zero_is_a_turn, patient_turns))
+    @test method_text(both) != method_text(other)
+    @test length(method_text(both)) > length(method_text(patient))
+    b = run_once(both)
+    # No dot product is exactly zero here, so the second layer changes nothing.
+    @test all(name -> isequal(read!(a, name), read!(b, name)), nuts_outputs(patient))
+
+    # An observer sees the layered method, and leaves it as it is.
+    seen = reactive_nuts_method(; value_and_gradient=target, layers=(patient_turns,), observers=(leaf_count,))
+    c = run_once(seen)
+    @test all(name -> isequal(read!(a, name), read!(c, name)), nuts_outputs(patient))
+    @test read!(c, :visited) == read!(a, :n_states)
+
+    # The emitted Julia and JAX run the layer too.
+    outputs = (nuts_outputs(seen)..., :visited)
+    result, _ = emitted_julia(seen, outputs)
+    @test result.depth >= 4
+    @test result.visited == result.n_states
+    jax = jax_nuts_source(seen; outputs)
+    @test host_calls(jax) == host_calls(jax_nuts_source(reactive_nuts_method(; value_and_gradient=target)))
+    python = get(ENV, "RK_JAX_PYTHON", "")
+    if isempty(python)
+        @test_skip "set RK_JAX_PYTHON to run the emitted module with a layer"
+    else
+        values = emitted_jax(python, jax, (:n_states, :depth, :visited))
+        @info "the emitted JAX module with a layer and an observer ran" values
+        @test values["depth"] >= 4
+        @test values["visited"] == values["n_states"]
+    end
+end
+
+# A routine that the method does not have, and one that it has and does not open.
+@kernel no_such_routine() = begin
+    nuts.wibble(u) = false
+end
+@kernel closed_routine() = begin
+    nuts.join(a, b) = next(a, b)
+end
+# `next` where nothing is replaced.
+@kernel next_at_a_point() = begin
+    observe_leaf!() = begin
+        seen = next()
+    end
+end
+
+@testset "what a layer may not do, each with its message" begin
+    build(; kwargs...) = reactive_nuts_method(; value_and_gradient=ext_target(), kwargs...)
+    message(f) = try
+        f()
+        ""
+    catch err
+        sprint(showerror, err)
+    end
+    text = message(() -> build(layers=(patient_turns, never_turns)))
+    @test occursin("the layers `patient_turns` and `never_turns` both replace `nuts.turns`, and `never_turns` does not call `next`", text)
+
+    text = message(() -> build(layers=(no_such_routine,)))
+    @test occursin("the layer `no_such_routine` replaces `nuts.wibble`, which is no routine that this method opens", text)
+    @test occursin("the routines a layer may replace are `nuts.turns`", text)
+
+    text = message(() -> build(layers=(closed_routine,)))
+    @test occursin("the layer `closed_routine` replaces `nuts.join`, which is no routine that this method opens", text)
+
+    # BlackJAX's rule has its own test of a turn, with other arguments.
+    text = message(() -> build(layers=(patient_turns,), rule=:blackjax))
+    @test occursin("the routines a layer may replace are `blackjax_nuts.turns`", text)
+
+    text = message(() -> build(observers=(patient_turns,)))
+    @test occursin("`patient_turns` replaces `nuts.turns`, so it is a layer and no observer", text)
+
+    text = message(() -> build(layers=(leaf_count,)))
+    @test occursin("got `leaf_count`, which replaces none", text)
+
+    text = message(() -> build(observers=(next_at_a_point,)))
+    @test occursin("`next` calls the routine that a layer replaces, and `observe_leaf!` replaces none here", text)
 end

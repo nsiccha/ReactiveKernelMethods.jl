@@ -689,6 +689,8 @@ end
 function _pure_methods(caller, defs)
     names = Set{Symbol}(first(first(d.args).args) for d in defs)
     pure = copy(names)
+    # In a layer, `next(...)` calls the routine it replaces, which may write (kernel_extensions.jl).
+    isdefined(caller, :next) || push!(names, :next)
     # A draw advances its generator.
     writes(x) = x isa Expr && x.head !== :-> && (x.head in (:(=), :.=) || haskey(_kr_updates, x.head) ||
         (x.head === :call && first(x.args) isa Symbol && first(x.args) ∉ pure &&
