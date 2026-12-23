@@ -293,7 +293,9 @@ round_bytes(workspace, destinations, oracle::F, state::S) where {F,S} =
 
 # Every round of a chain's first window, twice from the same start: once to
 # warm every branch, once measured. A round reads one buffer set and writes
-# the other. Each measured round runs again to return its values.
+# the other. Each measured round runs again to return its values. The bytes are
+# of warm calls only if the measured pass takes the path of the first, so the
+# first pass's count of rounds is returned too, and the test compares the two.
 function warmup_window(workspace, first_round, case)
     buffers = (map(destination, first_round.values), map(destination, first_round.values))
     window = findfirst(==(:window_index), case.carried)
@@ -307,7 +309,7 @@ function warmup_window(workspace, first_round, case)
         end
         (; bytes, rounds)
     end
-    last(passes)
+    (; last(passes)..., warmed_rounds=first(passes).rounds)
 end
 # The rounds of a chain that hold draws. The window above ends before the step
 # size is fitted (50 transitions by default), so none of its rounds holds a
@@ -315,11 +317,15 @@ end
 # not call the kernel of the chain's blocks. Here the same prepared round
 # starts with a `stepsize_adaptation_limit` of 2. The third transition then
 # keeps a draw, and the chain runs until it has its draws, any restart
-# included. A round holds draws when its trace does (`trace_count`), which is
-# when `join_blocks!` joins them to the blocks. The bytes of the other rounds
-# are not counted. As above, one pass warms every branch and the second is
-# measured. A chain that adapts its centring also stops where a restart asks
-# for the transport: that runs between rounds, and no round evaluates before it.
+# included. A round holds draws when its trace does (`trace_count`), and those
+# are the rounds in which `join_blocks!` calls the kernel of the blocks: it
+# joins the round's draws to them, or, in the round of a restart, empties them.
+# The bytes of the other rounds are not counted. As above, one pass warms every
+# branch and the second is measured; each pass returns the number of draws in
+# every round's trace, and the test compares the two passes. A chain that
+# adapts its centring also stops where a restart asks for the transport: that
+# runs between rounds, and no round evaluates before it. Its rounds are then
+# those of the first epoch, the restart's round included.
 function warmup_draws(workspace, first_round, case)
     at(name) = something(findfirst(==(name), case.carried))
     phase, trace, limit = at(:phase), at(:trace_count), at(:stepsize_adaptation_limit)
@@ -328,20 +334,18 @@ function warmup_draws(workspace, first_round, case)
     start = Base.setindex(first_round.values, 2, limit)
     buffers = (map(destination, start), map(destination, start))
     passes = map((false, true)) do measure
-        state, turn, bytes, rounds, all_rounds = start, 1, 0, 0, 0
+        state, turn, bytes, traces = start, 1, 0, Int[]
         while state[phase] <= 3 && !waits(state)
             turn = 3 - turn
             spent = measure ? round_bytes(workspace, buffers[turn], case.oracle, state) : 0
             state = transition!(workspace, buffers[turn], case.oracle; inputs=state)
-            if state[trace] > 0
-                bytes += spent
-                rounds += 1
-            end
-            (all_rounds += 1) > 1000 && error("the warm-up did not end in 1000 rounds")
+            state[trace] > 0 && (bytes += spent)
+            push!(traces, state[trace])
+            length(traces) > 1000 && error("the warm-up did not end in 1000 rounds")
         end
-        (; bytes, rounds)
+        (; bytes, rounds=count(>(0), traces), traces)
     end
-    last(passes)
+    (; last(passes)..., warmed_traces=first(passes).traces)
 end
 function warmup_claims(name, case, d)
     label = "$name, d=$d"
@@ -361,10 +365,12 @@ function warmup_claims(name, case, d)
     d == first(DIMENSIONS) && fallback_claims(name, prepared.julia, emit_jax)
     measured = warmup_window(prepared.workspace, first_round, case)
     @test measured.rounds > 1
+    @test (label, measured.warmed_rounds) == (label, measured.rounds)
     claim("$label, $(measured.rounds) rounds", measured.bytes)
     drawn_label = replace(label, "window" => "rounds with draws")
     drawn = warmup_draws(prepared.workspace, first_round, case)
     @test (drawn_label, drawn.rounds > 0) == (drawn_label, true)
+    @test (drawn_label, drawn.warmed_traces) == (drawn_label, drawn.traces)
     claim("$drawn_label, $(drawn.rounds) rounds", drawn.bytes)
 end
 
