@@ -24,6 +24,11 @@ ext_target() = BlackBoxKernel(:eval; native=NativeBinding(ext_gaussian),
 const EXT_ARGS = (; key=UInt64(731), position=[0.3, -0.2], control=(), step_size=0.25,
     inverse_mass=ones(2), max_depth=6)
 
+# What a standard build takes as fixed. On the authoring lane's branch
+# `_nuts_constants` also takes the metric, as its second argument.
+standard_constants(rule; record) = hasmethod(R._nuts_constants, Tuple{Symbol,Symbol}, (:record, :observe)) ?
+    R._nuts_constants(rule, :diagonal; record, observe=false) : R._nuts_constants(rule; record, observe=false)
+
 # One transition of the emitted Julia program from `EXT_ARGS`, and its text.
 function emitted_julia(method, outputs)
     inputs, q = nuts_inputs(method), EXT_ARGS.position
@@ -132,7 +137,7 @@ const WATCHED = (:worst, :visited, :energies)
         method = reactive_nuts_method(; value_and_gradient=nuts.target, rule, record_leaves=record)
         states = R.kernel_method(R._nuts_source(Float64, :diagonal, record), R._nuts_states(rule), :step!;
             bindings=R._nuts_bindings(Float64, rule, :diagonal, nuts.target, nuts_randomness()),
-            constants=R._nuts_constants(rule; record, observe=false), phases=(; z=R.euclidean_phasepoint))
+            constants=standard_constants(rule; record), phases=(; z=R.euclidean_phasepoint))
         text(m) = program_text(resolve_method(m; valid=nuts_inputs(m), outputs=nuts_outputs(m)))
         @test method_text(method) == method_text(states)
         @test text(method) == text(states)
@@ -146,7 +151,7 @@ end
     # before there were points), the pieces without an observer, and with one.
     seconds_states = @elapsed R.kernel_method(R._nuts_source(Float64, :diagonal, false), R._nuts_states(:dynamichmc), :step!;
         bindings=R._nuts_bindings(Float64, :dynamichmc, :diagonal, target, nuts_randomness()),
-        constants=R._nuts_constants(:dynamichmc; record=false, observe=false), phases=(; z=R.euclidean_phasepoint))
+        constants=standard_constants(:dynamichmc; record=false), phases=(; z=R.euclidean_phasepoint))
     seconds_plain = @elapsed reactive_nuts_method(; value_and_gradient=target)
     seconds_watched = @elapsed reactive_nuts_method(; value_and_gradient=target, observers=(energy_watch,))
     # The first build with an observer also compiles the observer's own text.
@@ -438,7 +443,7 @@ end
 
 # A rule of another package: its own type and one method.
 struct PatientRule <: R.NUTSRule end
-R.nuts_pieces(::PatientRule) = R._with_extensions(R.nuts_pieces(R.DynamicHMCRule()); layers=(patient_turns,))
+R.nuts_pieces(::PatientRule) = merge(R.nuts_pieces(R.DynamicHMCRule()), patient_turns; replace=(:turns,))
 
 @testset "a describing type chooses the texts, beside the Symbols" begin
     target = ext_target()
