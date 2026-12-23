@@ -213,6 +213,12 @@ python3 benchmark/nuts/profile_summary.py --table profile/*_chain.tsv
 # process: nuts, segment, dynamichmc or advancedhmc.
 julia -t1 --project=<env> benchmark/nuts/startup_native.jl nuts
 
+# What a first use compiles, summed by the package that owns the compiled method: type
+# inference and native code generation of a first JAX text of NUTS (`jax_nuts`), of a
+# first transition (`nuts`) or of the warm-up module's text (`warmup_text`). One case
+# per process. The timers slow the run down: read the shares.
+julia -t1 --project=<env> benchmark/nuts/trace_first_use.jl jax_nuts trace.tsv
+
 # JAX: emit the modules (with the seconds each text took), then one transition of 512
 # chains in 100 dimensions at depth 8 against BlackJAX, a first warm-up call, and the
 # panel with a dense metric.

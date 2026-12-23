@@ -1,0 +1,7 @@
+STAGE nuts load_standard_libraries 0.0298
+STAGE nuts load_package 3.4619
+STAGE nuts build_method 1.6889
+STAGE nuts resolve_method 0.0966
+STAGE nuts prepare_julia 0.4215
+STAGE nuts first_transition 1.6493
+STAGE nuts second_transition 0.0

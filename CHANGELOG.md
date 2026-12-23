@@ -530,6 +530,63 @@ Only `benchmark/nuts` changes. The package and its public API do not.
   (`speed_native.jl` takes `Name=<tree>=<adapter.jl>` to time a second adapter
   in the same process).
 
+### An installed package holds the builders of a first NUTS compiled
+
+No function changes what it returns. The package image of an installed package
+is larger and takes longer to build, and a first NUTS in a fresh process no
+longer compiles the builders.
+
+- `src/precompile.jl` has a second precompile workload. On a small closed
+  target with a fixed key it builds the NUTS method, resolves it, prepares its
+  compiled driver and runs one transition under both stopping rules, emits the
+  JAX text of NUTS with a diagonal and a dense metric, prepares and runs one
+  adapting segment, and builds the warm-up method with its JAX text. It needs
+  no Python, writes no file and empties the one table it fills.
+  `nuts_segment_kernel` is not in it: a kernel made from a method evaluates
+  into a module of its own, which Julia refuses while it builds an image.
+- **Times in a fresh process, before and after** (strato2, one core of an
+  8-core AMD EPYC-Milan, Julia 1.10.12, ReactiveKernels at `540f2f5`; the load
+  average was 9 to 13 for "before" and 5 to 10 for "after"):
+
+  | First use | Before | After |
+  | :-- | --: | --: |
+  | `using`, then a NUTS method, its program, its driver and one transition | 20.3 s | 5.7 s |
+  | An adapting segment: method, program, driver and the first segment, after `using` | 24.6 s | 2.0 s |
+  | The JAX text of NUTS, after `using` | 68.8 s | 1.9 s |
+  | The warm-up method and its JAX text, after `using` | 108.0 s | 3.0 s |
+  | `using ReactiveKernelMethods` alone | 1.7 s | 2.6 s |
+
+  In the job that measured "after", the image without the workload took
+  17.4 s for the first row. Loading the package takes 0.8 s longer in every
+  session, also in one that never samples.
+- **The build of the package image** takes 428 CPU seconds with the workload
+  and 97 without it, on the same core. The image file grows from 66 MB to
+  209 MB. The workload without the segment and the warm-up method took 257
+  CPU seconds and 140 MB, and left the first segment at 14.6 s and the
+  warm-up method with its text at 116 s.
+- **Where it runs.** The package's preference `precompile_workload` decides:
+  `true` runs the workload, `false` runs none. Where no environment sets it, an
+  installed package runs it and a git checkout does not, so that editing the
+  source does not cost the long build after every change. `Pkg.develop` of the
+  package counts as a checkout. The root, test and documentation projects of
+  the repository set the preference to `false`. Julia keeps one image for each
+  value. `test/precompile_consumer/runtests.jl` builds the image with the
+  workload on and checks the rule, and is the only test that does. A first use
+  timed in a checkout is not a user's: time it with the preference `true`. The
+  README says the same under "Install" and "Development".
+- **A package that adds methods can undo part of it.** With JSON 1.14 loaded
+  before the first text, that text took 14.7 s where the image alone needed
+  1.9 s: JSON defines `foreach` for its own types, and Julia then drops the
+  compiled functions that called `foreach` on a value of unknown type, with
+  their callers. Most of them are in ReactiveKernels' JAX printer.
+- `benchmark/nuts/trace_first_use.jl` says how much of a first use is type
+  inference and how much is code generation, for this package, for
+  ReactiveKernels and for other code, and what loading a named package drops
+  from the image. `benchmark/nuts/emit_jax.jl` loads JSON after its last
+  stage, where it loaded it before the first text and so timed JSON's effect
+  on the image as well. The runs are in
+  `benchmark/nuts/receipts/precompile-workload`.
+
 ## 0.1.92
 
 - Every project and the README install recipe pin ReactiveKernels 0.2.261 in

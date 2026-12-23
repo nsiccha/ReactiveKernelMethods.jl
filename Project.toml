@@ -53,3 +53,8 @@ Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [targets]
 test = ["Test"]
+
+# The package's precompile workload for NUTS takes minutes to build. A session in this
+# project develops the package and does not need it (see `src/precompile.jl`).
+[preferences.ReactiveKernelMethods]
+precompile_workload = false

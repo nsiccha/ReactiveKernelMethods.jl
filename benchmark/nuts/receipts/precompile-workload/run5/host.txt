@@ -1,0 +1,11 @@
+host=ubuntu date=2026-12-23T11:58:02+00:00 commit=9b5b0bcd94f2a350c2582b94b746bb683cb8fb03 load_start=8.26 7.70 7.28
+off_image_valid=true
+invalidation_off exit=1 secs=7.945590865
+on_image_valid=true
+invalidation_on exit=1 secs=11.133565721
+emit exit=0
+builders exit=0
+sampler_programs exit=0 secs=110.405870126
+consumer_check exit=1 secs=128.267582281
+readme_route exit=1
+load_end=7.05 8.17 7.88
