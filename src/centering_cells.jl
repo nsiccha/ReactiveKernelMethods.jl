@@ -470,7 +470,7 @@ Returns `map(position, control) -> (model_position, log_jacobian)`,
 of a frame in which a block has more than one cell: it scores a cell's
 candidates with the gradient with respect to the cell's innovation, which the
 control of no other cell of the block enters. The control of a cell in another
-block still enters if that cell's location contains this one. It is `nothing` where every block has one cell,
+block still enters if that cell's location contains this one. It is `nothing` where every block has one cell and no cell is an HSGP weight,
 and the warm-up's own score is the right one. An adaptive warm-up takes the
 whole result, `warmuphmc_method(; centering=k)`. Kernels are invoked with
 `invoke_kernel`; their specs remain available for RK composition/emission.

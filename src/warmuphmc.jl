@@ -980,7 +980,7 @@ that the control of no other cell of its block enters. The control of a cell in
 another block still enters if that cell's location contains this one. Where
 `k.score` is `nothing` every cell is scored as a block of one. A frame written by hand is a named tuple of the same
 fields, and one without `score` is refused: write `score=nothing` if every
-block has one cell. At restarts level walks
+block has one cell and none is an HSGP weight. At restarts level walks
 use retained halo rows for slope and scale selection and whole-chain checks.
 The NUTS is the reactive NUTS with DynamicHMC's
 stopping rule, observing every leaf for the halo.
