@@ -727,9 +727,12 @@ end
     # sections, mapped)`, of which it reads `value` and `slope` with `point`,
     # `globals`, `logits` and `mapped`, and `with_field_values(target, joint,
     # sections, mapped)`. It also calls `centering_frame` and `recentered` of
-    # `target.centering`. That state and its tables come with the terms lane's
-    # text (its todo 2026-12-23T03-12-34-651-01lu1j8), and this build is
-    # written when the two texts meet.
+    # `target.centering`. The term with mapped values goes through the
+    # derivative of the terms' `station_pull` that takes them, which a build
+    # with learned field centering binds as `swept_pull_slope` beside
+    # `station_pull_slope`. That state and its tables come with the terms
+    # lane's text (its todo 2026-12-23T03-12-34-651-01lu1j8), and this build
+    # is written when the two texts meet.
     #
     # When it is built: the outputs `value`, `gradient.globals`,
     # `gradient.point`, `gradient.logits` and `neighbour` at each of these

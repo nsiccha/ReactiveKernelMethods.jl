@@ -392,14 +392,13 @@ end
     sections = map(sweep -> sweep.section, sweeps)
     at_point = map(sweep -> field_values(sweep; focus, point), sweeps)
     mapped = map(at -> at.y, at_point)
-    term = station_term(target, globals, point, station, logits; sections, mapped)
-    value = term.value
+    (; value, slope) = station_term(target, globals, point, station, logits; sections, mapped)
     # What the fields add to the slopes of the station term. The routines add
     # into a record of zeros that is made here, and the sum with the term's
     # slopes is an equation at the end. So no array of the station term is
     # stored into under a second name.
     added = (; globals=zero(globals), point=zero(point), logits=zero(logits))
-    for (sweep, at, y_gradient) in zip(sweeps, at_point, term.slope.mapped)
+    for (sweep, at, y_gradient) in zip(sweeps, at_point, slope.mapped)
         if sweep.field.authored
             own = prior(sweep; y=at.y, owner=focus, share=true)
             value += own.density + log_jacobian(sweep; owner=focus)
@@ -433,7 +432,7 @@ end
         objective = sweep_objective(density, weight, false, visits.active[t])
         neighbour += objective.neighbour
     end
-    gradient = (; globals=term.slope.globals .+ added.globals, point=term.slope.point .+ added.point,
-        logits=term.slope.logits .+ added.logits)
+    gradient = (; globals=slope.globals .+ added.globals, point=slope.point .+ added.point,
+        logits=slope.logits .+ added.logits)
     return (; value, gradient, neighbour)
 end
