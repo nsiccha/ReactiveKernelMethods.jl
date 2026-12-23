@@ -39,6 +39,38 @@ this file. An entry that breaks something a dependant relies on says
   to change: nothing in a method; a test that pins the text or the size of a
   Riemannian program takes the new one.
 
+### `check_program` follows a round of the warm-up and of the dense chain to its end
+
+- `check_program` follows as one the paths that differ only in what nothing
+  can observe any more: a fixed value of a Boolean that is written again
+  before a branch or a loop tests it, and whether a quantity is current where
+  a write or a computation settles that before an instruction asks. Before,
+  it kept paths apart by every Boolean they fix and every quantity that is
+  current, and stopped at its limit of 4,096 combinations on a round of
+  `warmuphmc_method`, with and without centring, and of `fixed_dense_method`.
+  It follows all three to the end now: the plain check passes each in a
+  second or less, and the strict check in four seconds or less. The reports
+  are those of the old rule wherever that finishes: every fault it found is
+  found, at the same instruction, and nothing new is reported. `limit` and
+  its message stay, for a program in which more than that many groups can be
+  told apart.
+- **Breaking:** `program_notes` on such a round no longer gives the single
+  note `:not_followed`. It lists what the strict check reports, each as
+  `:reported_by_strict` with its place: 8 computations in a round of the
+  warm-up, 9 with adaptive centring, 10 in a round of the dense chain. All
+  are pure, and none is a call of the model. What to change: code that reads
+  `:not_followed` to learn that a round is unchecked reads the notes it now
+  gets; a test that pins the one note takes the list.
+- **Breaking:** `resolve_method` can return another program for a method
+  whose program both holds a computation made on purpose and stopped the
+  strict check. The scheduler takes such a computation back where the strict
+  check reports it; where the check stopped, it kept the program as it was.
+  The values and the calls of black boxes stay the same; the program holds a
+  copy where it computed a pure field again. No stored program is one of
+  these, and none of the three rounds, of the methods the test suite
+  schedules or of 2,500 random methods. What to change: a test that pins the
+  text of such a program takes the new one.
+
 ## 0.1.93
 
 Several changes land together. Each has a section of its own below.

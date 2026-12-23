@@ -135,6 +135,7 @@ const EMITTER_FALLBACKS = Dict{String,Any}(
 
 const MEASURED = Pair{String,Any}[]
 const PASSED_ON = Pair{String,Any}[]
+const REPEATED = Pair{String,Any}[]
 
 function claim(label, bytes)
     push!(MEASURED, label => bytes)
@@ -280,6 +281,62 @@ function program_claims(name, case, d)
     claim(label, program_bytes(workspace, destinations, case.oracle, arguments))
 end
 
+# --- A chain's round through the checker ----------------------------------------------
+
+# `check_program` follows a round of a chain to its end (0.1.94), so a round
+# is held to it here: the plain check passes. The strict check reports each
+# computation of a quantity that some path reaches with the quantity current,
+# which is work the emitted round does twice on that path. `ROUND_REPEATS`
+# holds, by round, the quantity of each instruction it reports today, in the
+# order of the program; all are pure, none is a call of the model. A round
+# that gains one fails. An entry that no longer applies is printed, not
+# failed. A name that starts with `#` is a condition the text does not name;
+# its number moves with the text.
+#
+# Two are needed, in both rounds of the warm-up: `logdensity` and `gradient`
+# where the search for the first step size starts. `search_stepsize!` begins
+# with `point.position = point.position`, which makes the model's value
+# stale on purpose: the search then evaluates the model at its start, as
+# `run!` does on the text. The scheduled program has no instruction for that
+# write, so the check sees a value that is current computed again. The model
+# is called once there, and the two instructions take its two results.
+# Every other one is a number or a Boolean that is computed from numbers,
+# inside the loop over the round's evaluations: `active` and the conditions
+# of the round's branches, the averaged step size `da_average`, and in the
+# dense chain the constants of the step-size rule and the stops of the
+# window schedule.
+const ROUND_REPEATS = Dict{String,Vector{Symbol}}(
+    "warmuphmc window" => [:logdensity, :gradient, :da_average, :active, :retains, :starting, :da_average,
+        Symbol("#condition17")],
+    "warmuphmc window, adaptive centring" => [:logdensity, :gradient, :da_average, :active, Symbol("#condition2"),
+        :retains, :starting, :da_average, Symbol("#condition18")],
+    "fixed dense chain" => [:active, Symbol("#condition2"), Symbol("#condition7"), :da_t0, :da_kappa, :da_gamma,
+        :schedule_initial, :schedule_terminal, :schedule_first_stop, :schedule_boundary],
+)
+
+# The entries of `found` beyond those of `known`, each as often as it stands.
+function beyond(found, known)
+    left = copy(known)
+    filter(found) do name
+        i = findfirst(==(name), left)
+        isnothing(i) || deleteat!(left, i)
+        isnothing(i)
+    end
+end
+
+function round_claims(name, program)
+    @test check_program(program) === program
+    notes = program_notes(program)
+    @test (name, [note.rule for note in notes if note.rule !== :reported_by_strict]) == (name, Symbol[])
+    found = Symbol[stable(note.quantity) for note in notes if note.rule === :reported_by_strict]
+    known = get(ROUND_REPEATS, name, Symbol[])
+    @test (name, beyond(found, known)) == (name, Symbol[])
+    stale = beyond(known, found)
+    isempty(stale) || println("claims_samplers: ROUND_REPEATS[\"$name\"] can shrink by ", stale)
+    push!(REPEATED, name => found)
+    nothing
+end
+
 # --- WarmupHMC's round ----------------------------------------------------------------
 
 round_bytes(workspace, destinations, oracle::F, state::S) where {F,S} =
@@ -306,6 +363,7 @@ end
 function warmup_claims(name, case, d)
     label = "$name, d=$d"
     first_round = warmup_round(case)
+    d == first(DIMENSIONS) && round_claims(name, first_round.program)
     emit_jax() = jax_source(case.method, case.carried)
     prepared = attempt() do
         workspace, julia = recorded(() ->
@@ -347,6 +405,10 @@ function report()
     for (name, found) in PASSED_ON
         println("  ", repr(name), " => ", found, ",")
     end
+    println("claims_samplers: quantities the strict check reports in a round")
+    for (name, found) in REPEATED
+        println("  ", repr(name), " => ", found, ",")
+    end
     flush(stdout)
 end
 
@@ -355,6 +417,10 @@ end
         seconds = @elapsed claims(name, build(d), d)
         println("claims_samplers: ", name, ", d=", d, ", ", round(seconds; digits=1), " s")
         flush(stdout)
+    end
+    @testset "fixed dense chain" begin
+        seconds = @elapsed round_claims("fixed dense chain", dense_round(first(DIMENSIONS)))
+        println("claims_samplers: fixed dense chain, the round through the checker, ", round(seconds; digits=1), " s")
     end
     # Printed also when a case above failed.
     report()
