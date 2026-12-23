@@ -338,7 +338,14 @@ or `!`, `&&` and `||` of these; a name whose one assignment in its method is
 one of these or a size is known too. `if`, `c ? a : b` and `c && return x`
 mean the same. The arms can then differ in shape and read a part that the
 other does not have, and a name or a field of a record can be `nothing`. A
-size is that of the example the method is built with.
+size is that of the example the method is built with, and so is a type: the
+method holds for the inputs that decide each such branch the same way, and
+every way of running it refuses the others at entry, with a
+`DimensionMismatch` for a size and an `ArgumentError` for a type.
+`program_text` prints these as `holds at entry: ...`. A branch on the size of
+a value that no array among the inputs gives, as that of `zeros(n)` for an
+input `n`, is refused where the method is built: test `n`, or give it in
+`constants`.
 
 `pending = Vector{typeof(x)}(undef, n)` declares a bank: `n` values shaped like
 `x`, which is a number, an array or a named tuple of those. An update reads
@@ -360,6 +367,13 @@ in the module second, and the several results of such a kernel are a record
 too. An update gives `f` to a kernel by name, as in `y = g(x + 1, f)`. Only
 the argument that names the function has to be a plain name. `g` is a kernel,
 or a derivative kernel of ReactiveKernels that is given in `bindings`.
+Such a call of a function without equations of its own becomes a kernel of
+one equation, which names the function and what it is given. Two limits
+follow. JAX and C++ read the code of the function that is called, so a host
+callable that their printers do not translate is refused when the text is
+printed, with its name: mark it `@traceable` or write it as a kernel. And a
+method cannot be cut inside that function: `Procedures.cut_at` stops at a
+call that the method leaves open, not inside a call that is filled.
 Supply shape examples in `hints` for opaque
 results, including storage for currently unavailable cached values. Building
 the method never evaluates a target or mutates the inputs.

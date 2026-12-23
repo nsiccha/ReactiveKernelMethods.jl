@@ -9,6 +9,168 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.94
+
+The text of an update takes more of ordinary Julia, a method is built for the
+example it is given and says so at entry, and three parts of the GPU SVI are
+generated from source of this package. Each has a section below.
+
+### An update takes more of ordinary Julia
+
+All of this is for the text of a method of a state or of a free update
+(`name!(...) = begin ... end` under this package's `@kernel`). Each form runs
+on the reference interpreter and as compiled Julia; the JAX printer and the
+route to one kernel take the forms they held before, and
+`test/resolved_front_end.jl` holds each new one on the route to one kernel.
+
+- **Read and write at a vector of indices.** `x[rows]`, `A[rows, :]`,
+  `A[:, columns]` and `record.field[rows]` with a vector of integers read
+  those entries, rows or columns. `x[rows] = v`, `x[rows] -= v`,
+  `A[rows, :] = V` and `A[:, columns] = V` write them one after another, so
+  the last of two writes to one place stands, as in Julia. Such a read or
+  write failed when it ran before. A write copies its array once for each
+  statement and is not yet a write in place: the copy is correct, and it
+  allocates.
+- **Several results of one call.** A function of `bindings` that names its
+  results (a kernel bound with `want=(; value=:value, slope=:slope)`), and a
+  kernel of the module with several results, give a record. `r = f(x)` reads
+  `r.value`, `(; value, slope) = f(x)` reads by name, and `value, slope = f(x)`
+  by position, in the order the kernel returns them. No named tuple exists
+  when the method runs: each result is a quantity of its own.
+- **A function given to a kernel.** `y = g(x, f)` with `g` a kernel and `f` a
+  function of `bindings` builds the equations of `g` into the method, with
+  the call of `f` as the bound call. `g` is a kernel of the module or one
+  given in `bindings`, and it can hand `f` on to a second kernel. A function
+  of `bindings` without equations of its own that is given functions of
+  `bindings` (a derivative kernel of ReactiveKernels with the kernels it
+  differentiates) becomes a kernel of one equation.
+  - JAX and C++ read the code of the function that is called. A host
+    callable that the printers do not translate is refused when the text is
+    printed, with its name; mark it `@traceable` or write it as a kernel.
+  - A method cannot be cut inside the function that such a call names
+    (`Procedures.cut_at` stops at a call the method leaves open).
+- **A kernel at every slice of an axis.** `terms = [cell(A[:, j], b) for j in
+  axes(A, 2)]` runs the kernel `cell` at every slice of the last axis of `A`.
+  `[t.value for t in terms]` reads one result over all slices where a cell
+  gives one number, and `stack(t.slope for t in terms)` where it gives an
+  array. Only the results that are read are computed.
+- **A branch that the build decides.** A condition is decided when the method
+  is built where the build knows it: `isnothing(x)`, `x isa T`, a comparison
+  of `size(x, d)` or `length(x)`, a `Bool`, an integer or a `Symbol` of
+  `constants` (also a field of a table, `constants=(; bucket=(;
+  structured=true))`), a name whose one assignment is such a value, and `&&`,
+  `||` and `!` of these. Only the chosen arm is built, so the other arm may
+  read a part that is not there. `x = nothing` gives a name no value, and
+  `values[family.scale]` reads the field that a `Symbol` of `constants` names.
+- `continue` in `for i in a, j in b` goes to the next round of the last
+  range, as in Julia. `x &= y` and `x |= y` are `x = x & y` and `x = x | y`,
+  and `x .&= y` and `x .|= y` the same for each element.
+  `sum(f(k) for k in range; init=v)` gives `v` over an empty range.
+- `value, _ = f(x)` drops the result that `_` stands for. A line that keeps
+  none (`_ = f(x)`) is refused.
+- A state can have only methods that change nothing. Such a method returns
+  its value, can hold a loop, and is an entry of `compile_state_transition`.
+
+### What changes for a text that built before
+
+- **Breaking: a method is built for the sizes and types of its example.** A
+  comparison of sizes (`if length(x) == 0`, `size(x, 1) > 0 ? a : b`, also
+  through a name: `n = length(x)` and later `if n > 0`) was a test of the run
+  and is decided when the method is built. The method then holds for the
+  sizes that decide it the same way and refuses the others at entry with a
+  `DimensionMismatch` ("built for size(x, 1) > 0, which decided a branch when
+  it was built (size(x, 1) was 2 at its example); build the method with an
+  example of the sizes it runs at"). The same holds for `isnothing(x)` and
+  `x isa T` of an input, refused with an `ArgumentError`. `program_text`
+  prints each as `holds at entry: ...`. Every way of running the method
+  tests them: `run!`, `transition!` of a prepared method, `run_resolved`,
+  each round of a quorum, the JAX modules of the method and of its resolved
+  program where they are traced, and the route to one kernel. On that route
+  a type is refused in ReactiveKernels' words, and as portable C++ a failed
+  test of a size sets the status 1 without a message. A branch on the size
+  of a value that no array among the inputs gives, as `length(zeros(n))`
+  for an input `n`, is refused where the method is built, because no test at
+  entry can hold a value on every target. **What to change:** build one
+  method for each case, or test a number that the method is given as an
+  input in place of the size.
+- **Breaking: a definition with methods is a state.** Under this package's
+  `@kernel`, a definition whose body has methods was a state only if one of
+  them was named with a final `!`; otherwise it was handed to ReactiveKernels'
+  `@kernel` and became its kernel object with inner methods. It is now a
+  state in both cases, also where a method has a return type. A method with a
+  return type or a `where` is refused where the state is defined, with the
+  reason. **What to change:** write a kernel object of ReactiveKernels with
+  `ReactiveKernels.@kernel`. Where a state is called as a function, given to
+  `PureKernel`, `invoke_kernel` or `bindings`, or named in the cell of a
+  comprehension, the error says this; a `MethodError` of another package's
+  function that is given a state, such as `ReactiveKernels.prepare`, says it
+  too. No kernel of PreWarmupHMC, WarmupHMC, BayesianRegressionModels or
+  ReactiveKernelsPPL goes through this package's macro with methods of which
+  none ends in `!`.
+- **Breaking: a comprehension in an update.** `name = [... for j in axes(A,
+  d)]` and `name = [... for j in eachindex(v)]` are the kernel at every slice
+  described above. Refused, each with the form to write: a cell that is not
+  one call of a kernel with its inputs by position, more than one axis, a
+  method of the state in the cell, the index outside a slice, a counted axis
+  that no input slices, a comprehension none of whose results is read, one
+  that is read as one value, and two with one name. **What to change:** give
+  the cell a kernel of its own, or write the loop.
+- **Breaking: results by position.** `a, b = f(x)` for a kernel with three
+  results is refused ("f returns the record (; a, b, c); give it a name of
+  its own"). Name every result, or read by name with `(; a, b) = f(x)`.
+- **Breaking: `nothing` in an update.** `x = nothing` gives the name no
+  value. A name that takes `nothing` on one path and a value of the run on
+  another, under a condition or in a loop that the run decides, is refused;
+  give the two cases two names. A part that is `nothing` is refused where it
+  is read as a value, and an argument whose default is `nothing` and that
+  the caller leaves out is `nothing` in the method.
+- Not breaking, but the program differs: `if flag && u < v` with `flag` a
+  `Bool` of `constants` builds without the arm, or tests `u < v` alone; a
+  literal `true` or `false` given to a method decides its `if`; and a call
+  that passes a name of `bindings` to a kernel is built by this package (it
+  did not compile before).
+- New refusals for texts that did not run before: a function of `bindings`
+  given to something that is no kernel (`y = exp(x, f)`), such a call with a
+  keyword, a condition of `c ? a : b` that is an integer of `constants`,
+  `break` or `return` in a loop over several ranges (write the loops one
+  inside the other), and an assignment that keeps no result (`_ = f(x)`).
+
+### GPU SVI: three parts generated from source, and two repairs
+
+- The visit of a batch to its reader sites, the coupling update of a station
+  and the re-optimization of a batch's station copies are written once, as
+  states of this package over BRM's equations (`src/svi_sites.jl`,
+  `src/svi_coupling.jl`, `src/svi_newton_copies.jl`). `brm_svi_fit(...;
+  device=:gpu)` prints each as a JAX module for the shapes of the problem.
+  The three hand-written JAX functions are deleted from `python/rkm_svi.py`.
+  A fit agrees with the functions they replace within rounding, not bit for
+  bit: `test/brm_svi_iteration.jl` states the tolerance of each comparison.
+- `python/rkm_svi.py` calls every generated module by the names of its
+  inputs and results (`by_name`), so the order in which a module lists them
+  no longer matters. A name that is missing or that the module does not have
+  is refused with both lists.
+- **Repair: the slope of a station's term through a shared mean or scale.**
+  An authored Gaussian vector whose mean or scale is one number shares it
+  between its elements. The device centering read that number at each
+  element's index. JAX clamps such a read, so values were right, and drops
+  its derivative in reverse mode, so the slope in the globals lost what the
+  later elements contribute. The number is read at index 0. A fit of such a
+  model changes.
+- **Repair: on CPU JAX the device state no longer shares memory with the
+  host's.** `jax.device_put` keeps an aligned host buffer on the CPU, so a
+  device value changed when the host later wrote into its array, which it
+  does when it synchronizes a block. The arrays that the host keeps are
+  uploaded as copies. A GPU copies on transfer, so nothing changes there.
+- Five more texts of the same port are in `src/` and are not loaded:
+  `svi_centering.jl`, `svi_fields.jl`, `svi_iteration.jl`,
+  `svi_station_terms.jl` and `svi_sweep.jl`. They are the source of the rest
+  of the SVI iteration while it is being written, and they need forms of an
+  update that the package does not take yet (the end of `svi_iteration.jl`
+  lists them). Nothing includes or exports them. Their test files
+  (`test/svi_station_terms.jl`, `test/svi_field_source.jl`,
+  `test/svi_iteration_cases.jl`) are not in `test/runtests.jl` and have not
+  run as a whole. `design/svi-source.md` says how the texts are written.
+
 ## 0.1.93
 
 Several changes land together. Each has a section of its own below.

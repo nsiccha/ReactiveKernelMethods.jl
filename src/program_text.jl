@@ -574,10 +574,10 @@ The scheduled program as text: what it is given and what it returns, the
 quantities with their equations, then every instruction in the order it runs.
 
 The first line gives the number of instructions. A branch or a loop counts as
-one, and so does every instruction in its regions. `holds at entry` gives a
-comparison of sizes by which a branch was decided when the method was built:
-the program is right for the sizes that satisfy it, and every way of running
-it refuses the others. `call sites` lists every
+one, and so does every instruction in its regions. `holds at entry` gives
+what decided a branch when the method was built: a comparison of sizes, or
+`isnothing` or `isa` of an input. The program is right for the inputs that
+satisfy it, and every way of running it refuses the others. `call sites` lists every
 kernel the program calls with the number of places that call it, in the order
 of the first call of each: a kernel with a name of its own as `name()`, and any
 other kernel under the quantities its call computes. A program that computes

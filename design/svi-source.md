@@ -248,19 +248,22 @@ Every derivative in the three files is first order.
    end
    ```
 
-   By default the loop runs one slot after another on every target, which is
-   right for any batch: a unit that is repeated in a batch sees its own
-   earlier update. That the slots of a loop may run together is a property of
-   the loop, so it is said in the method's text, at the loop, and not where
-   the method is built (decided on 22 December).
-   The spelling is the front end's to choose; until it exists
-   a text says it in a comment at the loop. The generator then emits one
-   gather, the body for all slots at once and one masked write. The statement
-   promises that the selected entries of the batch are distinct. For a sum into
-   repeated entries (`total[bin[k]] += value[k]`) it hands the order of the
-   additions to the device. A sum over slots is written after the loop, on
-   the per-slot results. No helper only moves data: the three scatter helpers
-   and the special case in `src/julia_math.jl` are removed with this.
+   The loop runs one slot after another on every target, which is right for
+   any batch: a unit that is repeated in a batch sees its own earlier update.
+   The author writes nothing about whether the slots may run together
+   (decided on 23 December; it replaces the rule of 22 December that the text
+   says so at the loop). A statement in the text would be a promise about the
+   data, and a wrong promise would change results on the device without an
+   error. The build is to work it out: it can read from the loop which
+   entries each round touches, run together the rounds that touch distinct
+   entries, and keep the order where it matters. Until it does, the device
+   runs the slots in order, which is right and may be slower. A comment at a
+   loop of the texts that says its passes may run together records why that
+   will be safe; it changes nothing that is built. For a sum into repeated
+   entries (`total[bin[k]] += value[k]`) running together hands the order of
+   the additions to the device. A sum over slots is written after the loop,
+   on the per-slot results. No helper only moves data: the three scatter
+   helpers and the special case in `src/julia_math.jl` are removed with this.
 6. **`src/minibatch_svi.jl` joins the same text.** A ported piece that meets
    one of its `step!` entries rewrites that entry as an equation in the
    same increment, with a check that the equation gives the entry's values
