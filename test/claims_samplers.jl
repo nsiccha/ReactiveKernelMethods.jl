@@ -53,8 +53,8 @@ const KNOWN_ALLOCATIONS = Dict{String,Int}(
     "riemannian hmc, d=5, accepting step" => 13376,
     "riemannian hmc, d=5, rejecting step" => 640,
     "riemannian hmc, d=5, step with fresh draws" => 17824,
-    "warmuphmc window, adaptive centring, d=2, 7 rounds" => 276224,
-    "warmuphmc window, adaptive centring, d=5, 7 rounds" => 307760,
+    "warmuphmc window, adaptive centring, d=2, 7 rounds" => 274736,
+    "warmuphmc window, adaptive centring, d=5, 7 rounds" => 306272,
 )
 
 # Cases `prepare_julia` cannot compile today, or whose prepared method throws.
