@@ -9,6 +9,33 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.94
+
+- **Breaking:** the state of a chain of `warmuphmc_method` loses seven
+  fields: `halo_pending`, `halo_pending_slot`, `halo_pending_q`,
+  `halo_pending_g`, `draw_pending`, `draw_pending_slot` and
+  `draw_pending_column`. `warmuphmc_prototype`, `warmuphmc_carried` and
+  `warmuphmc_state_spec` no longer name them. To change: build a chain's
+  state from this version's prototype or state specification, and do not hand
+  a state that an earlier version built or saved to a method of this version.
+  The warm-up's draws and counts do not change.
+- `compile_state_transition` takes `stored_outside=(:rows,)`. It names arrays
+  that an update writes one entry at a time inside a branch, as in
+  `if picked; rows[slot] = point; end`. Under JAX `vmap` a branch selects
+  each array it writes whole, for every chain. For a named array the branch
+  notes the index and the entry, and one store follows the outermost branch,
+  so the branch selects an index and an entry. The array must hold at least
+  one entry. A branch in which a path writes the array twice, reads it after
+  the write, writes it in a loop or assigns it as a whole is refused, with
+  the write named. Without the keyword no method changes.
+- The text of `warmuphmc_method` writes a row of the halo where a leaf is
+  kept and a draw where a transition retains one, and names the ring and the
+  draws in `stored_outside`. Before, it kept a pending row and a pending draw
+  in the seven fields above and stored both by hand after every evaluation.
+- `flags = .!flags` and `done = !done` are negations in an update. Before,
+  `.!flags` was refused with "no update `.!` is defined here", because a call
+  whose name ends in `!` was read as a call of an update.
+
 ## 0.1.93
 
 - **Breaking:** `warmuphmc_method` takes `ad_backend` when the prototype
