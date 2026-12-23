@@ -217,3 +217,88 @@ end
         end
     end
 end
+
+# ---- The checks: an observer cannot change what the method computes --------
+
+@kernel off_point() = begin
+    observe_leaf!() = begin
+        seen = true
+    end
+    observe_branch!() = begin
+        seen = false
+    end
+end
+
+# Assigns a field of the method by its name.
+@kernel overwrites_field() = begin
+    observe_leaf!(; energy_error) = begin
+        log_accept = energy_error
+    end
+end
+
+# Assigns a field that another observer holds.
+@kernel second_count() = begin
+    observe_leaf!() = begin
+        visited = 0
+    end
+end
+
+# Assigns a quantity that the method computes: the energy of its phase point.
+@kernel renames_energy() = begin
+    observe_leaf!(; z) = begin
+        energy = 2 * z.energy
+    end
+end
+
+# Writes through the phase point that the point passes.
+@kernel moves_point() = begin
+    observe_leaf!(; z) = begin
+        z.momentum = z.momentum .* 2
+    end
+end
+
+# Writes an input of the method that it declares as its own input.
+@kernel shrinks_step(step_size) = begin
+    observe_leaf!() = begin
+        step_size = step_size / 2
+    end
+end
+
+# Asks for a value the point does not pass.
+@kernel asks_too_much() = begin
+    observe_leaf!(; z, gradient_norm) = begin
+        largest = gradient_norm
+    end
+end
+
+@testset "what an observer may not do, each with its message" begin
+    build(observers...) = reactive_nuts_method(; value_and_gradient=ext_target(), observers)
+    message(f) = try
+        f()
+        ""
+    catch err
+        sprint(showerror, err)
+    end
+    text = message(() -> build(off_point))
+    @test occursin("`off_point` defines `observe_branch!`, which is no point of this method", text)
+    @test occursin("(:observe_initial!, :observe_leaf!)", text)
+
+    text = message(() -> build(overwrites_field))
+    @test occursin("`overwrites_field` assigns `log_accept`, which belongs to `nuts_trajectory`", text)
+
+    text = message(() -> build(leaf_count, second_count))
+    @test occursin("`second_count` assigns `visited`, which belongs to `leaf_count`", text)
+
+    text = message(() -> build(renames_energy))
+    @test occursin("`renames_energy` assigns `energy`, which is a quantity of the method", text)
+
+    text = message(() -> build(moves_point))
+    @test occursin("at the point `observe_leaf!` the observer `moves_point` writes `momentum`, which is not its own", text)
+
+    text = message(() -> build(shrinks_step))
+    @test occursin("the observer `shrinks_step` writes `step_size`, which is not its own", text)
+
+    text = message(() -> build(asks_too_much))
+    @test occursin("the point `observe_leaf!` passes 0 positional values and the keywords (:z, :energy_error, :index)", text)
+    @test occursin("the observer `asks_too_much`", text)
+end

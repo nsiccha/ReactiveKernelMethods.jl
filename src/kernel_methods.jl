@@ -383,6 +383,7 @@ function _kernel_bodies(ctx, @nospecialize(states::Tuple), @nospecialize(entries
                     isdefined(groups, name) || getfield(spec.defaults, name)(env)
             end
             _unpack_arguments!(env, spec.unpacked)
+            _check_observer_names(env, pieces, states, i)
             getfield(spec, :equations)(env)
         else
             # A renamed input may depend on the original quantity. Publishing
