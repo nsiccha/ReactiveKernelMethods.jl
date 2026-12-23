@@ -387,7 +387,9 @@ function compile_state_transition(state::_KernelState, update::Symbol, inputs::N
     end
     available = union(keys(inputs),keys(bindings),keys(constants),keys(state.defaults),keys(phases))
     for n in state.inputs
-        n in available || throw(ArgumentError("missing state input $n"))
+        n in available || throw(ArgumentError(_names_update(n) ?
+            "the state has no update for its input `$n`; bind one, as in `bindings=(; $n = ...)`" :
+            "missing state input $n"))
     end
     for n in keys(inputs)
         haskey(bindings,n) || haskey(constants,n) || continue

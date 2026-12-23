@@ -36,6 +36,18 @@ struct _MemberMethod{S,F}
     scope::S
     routine::F
 end
+# An update that a holder gives to a state it holds, as in
+# `path = walk(x; observe! = see!)`. It runs in the holder's scope, on the
+# arguments the held state calls it with.
+struct _GivenMethod{S,F}
+    scope::S
+    routine::F
+end
+# An update among a state's inputs that was given nothing and is `nothing` by
+# default: a call of it does nothing.
+struct _NoUpdate
+    name::Symbol
+end
 
 # The arguments are a dictionary, since each call and each lifted operand adds
 # names: a `NamedTuple` of them would be a new type, and new code, every time.
@@ -188,8 +200,17 @@ Base.@nospecializeinfer _kernel_expand(s, @nospecialize(f::_MemberMethod), @nosp
     _kernel_expand(f.scope, f.routine, Base.tail(args), kws)
 Base.@nospecializeinfer _kernel_writes!(writes, s, @nospecialize(f::_MemberMethod), @nospecialize(args), @nospecialize(kws)) =
     _kernel_writes!(writes, f.scope, f.routine, Base.tail(args), kws)
+# A given update runs in its holder's scope, on all the arguments.
+Base.@nospecializeinfer _kernel_expand(s, @nospecialize(f::_GivenMethod), @nospecialize(args), @nospecialize(kws)) =
+    _kernel_expand(f.scope, f.routine, args, kws)
+Base.@nospecializeinfer _kernel_writes!(writes, s, @nospecialize(f::_GivenMethod), @nospecialize(args), @nospecialize(kws)) =
+    _kernel_writes!(writes, f.scope, f.routine, args, kws)
+Base.@nospecializeinfer _kernel_writes!(writes, s, f::_NoUpdate, @nospecialize(args), @nospecialize(kws)) = nothing
 _kernel_routine(@nospecialize(f::_KernelRoutine)) = f
 _kernel_routine(@nospecialize(f::_MemberMethod)) = f.routine
+_kernel_routine(@nospecialize(f::_GivenMethod)) = f.routine
+_kernel_routine(f::_NoUpdate) = throw(ArgumentError(
+    "the state was given no update `$(f.name)` here, so the call returns no value; give it one where the state is held"))
 
 # The copy that holds the value argument `name`, bound to `slot`, across a call.
 function _kernel_hold(s, prefix, name, slot)
@@ -307,7 +328,8 @@ Base.@nospecializeinfer function _kernel_callee(s, name::Symbol, @nospecialize(o
     methods = getfield(member.state, :methods)
     isdefined(methods, name) && return _MemberMethod(member.scope, getfield(methods, name))
     # An update of the enclosing state, or a free one, takes the state as an argument.
-    (isdefined(s.methods, name) || haskey(s.arguments, name) || outer isa _KernelRoutine) &&
+    (isdefined(s.methods, name) || haskey(s.arguments, name) || outer isa _KernelRoutine ||
+        (isdefined(s.bindings, name) && getfield(s.bindings, name) isa _KernelRoutine)) &&
         return _kernel_callee(s, name, outer)
     throw(ArgumentError("the state `$receiver` has no update `$name`; its updates are $(keys(methods))"))
 end
@@ -317,7 +339,7 @@ Base.@nospecializeinfer function _kernel_callee(s, name::Symbol, @nospecialize(o
     isdefined(s.methods, name) && !haskey(s.arguments, name) && return getfield(s.methods, name)
     actual = _kernel_ref(s, name)
     actual isa Symbol && isdefined(s.bindings, actual) && (actual = getfield(s.bindings, actual))
-    actual isa _KernelRoutine && return actual
+    actual isa Union{_KernelRoutine,_GivenMethod,_NoUpdate} && return actual
     outer isa _KernelRoutine && return outer
     isnothing(outer) && throw(ArgumentError(
         "no update `$name` is defined here; define it with `@kernel $name(...) = begin ... end` before this kernel, " *
@@ -329,8 +351,19 @@ Base.@nospecializeinfer function _kernel_argument(s, name::Symbol, @nospecialize
     actual === name || return actual
     isdefined(s.methods, name) ? getfield(s.methods, name) : outer isa _KernelRoutine ? outer : actual
 end
-Base.@nospecializeinfer _kernel_invoke(s, @nospecialize(f::Union{_KernelRoutine,_MemberMethod}), @nospecialize(args), @nospecialize(kws)) =
+# The update that a state gives to one it holds: one of its own, one it was
+# given itself, or a free one. It runs in this scope wherever it is called.
+Base.@nospecializeinfer function _kernel_given(s, name::Symbol, @nospecialize(outer))
+    actual = _kernel_argument(s, name, outer)
+    actual isa Symbol && isdefined(s.bindings, actual) && (actual = getfield(s.bindings, actual))
+    actual isa Union{_GivenMethod,_NoUpdate} && return actual
+    actual isa _KernelRoutine && return _GivenMethod(s, actual)
+    throw(ArgumentError("no update `$name` is defined here to give to a state; define it as an update of this state, " *
+        "or with `@kernel $name(...) = begin ... end` before it"))
+end
+Base.@nospecializeinfer _kernel_invoke(s, @nospecialize(f::Union{_KernelRoutine,_MemberMethod,_GivenMethod}), @nospecialize(args), @nospecialize(kws)) =
     first(_kernel_expand(s,f,args,kws))
+Base.@nospecializeinfer _kernel_invoke(s, f::_NoUpdate, @nospecialize(args), @nospecialize(kws)) = Sequence()
 
 """Build a method from reactive equations and the named update in a stateful
 `@kernel`. Functions shared among backends are supplied in `bindings`.
@@ -359,6 +392,18 @@ function _kernel_bodies(ctx, @nospecialize(states::Tuple), @nospecialize(entries
         isempty(overlap) || throw(ArgumentError("duplicate reactive methods $(Tuple(overlap))"))
         members = merge(members, added)
     end
+    # An update among a state's inputs is an update of the states compiled
+    # here, a bound one, or nothing where the state says `= nothing`.
+    for i in 1:nfields(states)
+        spec = getfield(states, i)
+        spec isa _KernelState || continue
+        for n in _julia_names(spec.inputs)
+            _names_update(n) && !isdefined(members, n) && !isdefined(bindings, n) || continue
+            isdefined(spec.defaults, n) || throw(ArgumentError(
+                "the state has no update for its input `$n`; bind one, as in `bindings=(; $n = ...)`"))
+            members = merge(members, NamedTuple{(n,)}((_NoUpdate(n),)))
+        end
+    end
     env = _KernelScope(ctx, bindings, constants, groups, members, Dict{Symbol,Any}())
     for (name, spec) in pairs(phases)
         names = _phase_names(spec)
@@ -378,8 +423,8 @@ function _kernel_bodies(ctx, @nospecialize(states::Tuple), @nospecialize(entries
         spec = getfield(states, i)
         if spec isa _KernelState
             for name in _julia_names(fieldnames(typeof(spec.defaults)))
-                _declared(ctx, name) || isdefined(bindings, name) || isdefined(constants, name) ||
-                    isdefined(groups, name) || getfield(spec.defaults, name)(env)
+                _names_update(name) || _declared(ctx, name) || isdefined(bindings, name) ||
+                    isdefined(constants, name) || isdefined(groups, name) || getfield(spec.defaults, name)(env)
             end
             _unpack_arguments!(env, spec.unpacked)
             getfield(spec, :equations)(env)
@@ -400,7 +445,8 @@ function _kernel_bodies(ctx, @nospecialize(states::Tuple), @nospecialize(entries
     end
     bodies = Any[]
     for name in _julia_names(entries)
-        isdefined(members,name) || throw(ArgumentError("unknown reactive method $name"))
+        isdefined(members,name) && getfield(members,name) isa _KernelRoutine ||
+            throw(ArgumentError("unknown reactive method $name"))
         method = getfield(members,name)
         positional = Any[_kernel_ref(env,n) for n in _julia_names(method.positional)]
         keywords = Any[_kernel_ref(env,n) for n in _julia_names(method.keywords)]
@@ -888,14 +934,21 @@ function _kr_instance(lhs, rhs, env, line, caller)
     lhs isa Symbol && Meta.isexpr(rhs,:call) && first(rhs.args) isa Symbol || return nothing
     f = first(rhs.args)
     isdefined(caller,f) && getglobal(caller,f) isa Union{ReactiveKernels.KernelSpec,_KernelState} || return nothing
+    # `observe! = see!` gives the state an update; every other value is a quantity.
+    value(v) = v isa Symbol && _names_update(v) ? _kr_call(:_kernel_given,env,QuoteNode(v),_kr_outer(v,caller)) :
+        _kr_member(v,env)
     args, kws = Any[], Any[]
     for a in rhs.args[2:end]
         for kw in (Meta.isexpr(a,:parameters) ? a.args : (a,))
+            # Julia reads `observe!=see!` as a comparison.
+            Meta.isexpr(kw,:call,3) && first(kw.args) === :!= && kw.args[2] isa Symbol && throw(ArgumentError(
+                "`$(kw.args[2])!=$(kw.args[3])` reads as `$(kw.args[2]) != $(kw.args[3])`; to give the update " *
+                "`$(kw.args[2])!`, write `$(kw.args[2])! = $(kw.args[3])` with spaces"))
             if Meta.isexpr(kw,:kw) || Meta.isexpr(a,:parameters)
                 k,v = kw isa Symbol ? (kw,kw) : kw.args
-                push!(kws,Expr(:kw,k,_kr_member(v,env)))
+                push!(kws,Expr(:kw,k,value(v)))
             else
-                push!(args,_kr_member(a,env))
+                push!(args,value(a))
             end
         end
     end
@@ -1055,8 +1108,16 @@ function _kr_signature(args, what)
     positional, keywords, defaults
 end
 function _kr_defaults(defaults, env, line, caller, derived)
-    Expr(:tuple,Expr(:parameters,(Expr(:kw,n,Expr(:->,env,
+    Expr(:tuple,Expr(:parameters,(Expr(:kw,n,_kr_update_input(n,x) ? nothing : Expr(:->,env,
         _kr_block(Expr(:(=),n,x),env,line,caller,derived))) for (n,x) in defaults)...))
+end
+# An update among a state's inputs, as in `walk(x; observe! = nothing)`: its
+# holder gives it, and `nothing` is the only default.
+function _kr_update_input(n, x)
+    _names_update(n) || return false
+    x === :nothing || throw(ArgumentError("the input `$n` is an update, which can only default to `nothing`, " *
+        "as in `$n = nothing`: a state that is given none then calls nothing"))
+    true
 end
 
 # The arguments with an assigned field, or handed on to another update.
@@ -1218,6 +1279,9 @@ macro kernel(def)
     table = Expr(:tuple,Expr(:parameters,(Expr(:kw,first(first(x.args).args),
         _kr_routine(x,__source__,__module__; methods,pure=pure_methods)) for x in defs)...))
     inputs = (pos...,keywords...)
+    both = intersect(inputs,[first(first(x.args).args) for x in defs])
+    isempty(both) || throw(ArgumentError("`$(first(both))` is an input of `$name` and one of its updates; " *
+        "give one of the two another name"))
     unpacked = _state_records([last(d.args) for d in defs],inputs)
     fields = _state_fields(equations,defs,inputs)
     esc(Expr(:(=),name,_kr_call(:_KernelState,QuoteNode(inputs),setup,table,

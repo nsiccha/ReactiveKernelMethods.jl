@@ -472,6 +472,114 @@ end
     end
 end
 
+# ---- an update that a holder gives to a state it holds ---------------------
+# A walk offers every point it reaches to `observe!`, an update among its
+# inputs. A holder gives it one of its own updates where it holds the walk,
+# and that update runs on the holder's fields. A walk that is given none
+# calls nothing.
+@kernel walk(x, n; step, observe! = nothing) = begin
+    advance!() = begin
+        x += step
+        n += 1
+        observe!(x, n)
+    end
+    go!(count) = begin
+        for _ in 1:count
+            advance!()
+        end
+    end
+end
+# A state between the two hands on the update it was given, and calls it too.
+@kernel relay(x, n; step, observe! = nothing) = begin
+    inner = walk(x, n; step, observe!)
+    twice!() = begin
+        go!(inner, 2)
+        observe!(x, 0)
+    end
+end
+# This walk asks its holder whether a point counts. The update is required.
+@kernel choosy_walk(x, n; step, keep!) = begin
+    kept = tally()
+    advance!() = begin
+        x += step
+        wanted = keep!(kept; position=x)
+        if wanted
+            n += 1
+        end
+    end
+end
+# A free update, bound as the update of a state that is compiled alone.
+@kernel add_position!(t; position) = begin
+    t.total += position
+    return position > 1
+end
+@kernel watched(x, n, total, seen, last; step, limit) = begin
+    path = walk(x, n; step, observe! = see!)
+    relayed = relay(x, n; step, observe! = see!)
+    quiet = walk(x, n; step)
+    choosy = choosy_walk(x, n; step, keep! = above!)
+    see!(position, index) = begin
+        if position > limit
+            total += position
+            seen += 1
+        end
+        last = index
+    end
+    # The walk passes the tally it holds; the update adds to it and answers.
+    above!(t; position) = begin
+        t.total += position
+        seen += 1
+        return position > limit
+    end
+    run!(count) = begin
+        go!(path, count)
+    end
+    run_relayed!() = begin
+        twice!(relayed)
+    end
+    run_quiet!(count) = begin
+        go!(quiet, count)
+    end
+    run_choosy!() = begin
+        advance!(choosy)
+        advance!(choosy)
+    end
+end
+@kernel unobserved(x, n; step) = begin
+    path = choosy_walk(x, n; step)
+    run!() = begin
+        advance!(path)
+    end
+end
+@kernel observed_by_value(x, n; step) = begin
+    path = choosy_walk(x, n; step, keep! = x)
+    run!() = begin
+        advance!(path)
+    end
+end
+@kernel update_for_value(x, n; step) = begin
+    path = walk(run!, n; step)
+    run!() = begin
+        advance!(path)
+    end
+end
+@kernel unknown_observer(x, n; step) = begin
+    path = walk(x, n; step, observe! = nowhere!)
+    run!() = begin
+        advance!(path)
+    end
+end
+# The observer steps the walk that calls it.
+@kernel observer_recurses(x, n; step) = begin
+    path = walk(x, n; step, observe! = again!)
+    again!(position, index) = begin
+        advance!(path)
+    end
+    run!() = begin
+        advance!(path)
+    end
+end
+
 # ---- calls with keywords, and anonymous functions ------------------------
 @traceable shifted(x; scale, by=0.0) = scale * x + by
 @traceable weighted(u; scale, w) = scale * u * w
@@ -780,6 +888,7 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     mid = P.midpoint(q, p, h, 4)
     record = (; n=2.0, mu=1.0, var=0.5)
     tallies = (; count=1.0, amount=4.0, whole_n=1.0, whole_total=2.0)
+    walked = (; x=0.0, n=0, total=0.0, seen=0, last=7, step=1.5, limit=2.0, choosy_kept_n=0.0, choosy_kept_total=0.0)
     updated = (; n=3.0, mu=1.0 + 2.0 / 3.0, var=0.5 + (4.0 - 0.5) / 3.0)
     xs = [0.5, -1.25, 2.0, 0.125, 3.0, -0.75, 1.5, 0.25]
     bank = (; a=0.75, x=xs, v=q, depth=3, heights=4)
@@ -894,6 +1003,20 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             (1.0, 5.0, 1.0), 0),
         "member_of_member" => (owned(S.holder_of_holder, :deep!, (; x=3.0, held_inside_n=0.0, held_inside_total=1.0),
             (:held_inside_n, :held_inside_total)), (2.0, 13.0), 0),
+        "member_observed" => (owned(S.watched, :run!, (; walked..., count=3), (:x, :n, :total, :seen, :last)),
+            (4.5, 3, 7.5, 2, 3), 0),
+        "member_observed_not_reached" => (owned(S.watched, :run!, (; walked..., count=1), (:x, :n, :total, :seen, :last)),
+            (1.5, 1, 0.0, 0, 1), 0),
+        "member_observed_handed_on" => (owned(S.watched, :run_relayed!, walked, (:x, :n, :total, :seen, :last)),
+            (3.0, 2, 6.0, 2, 0), 0),
+        "member_observed_by_none" => (owned(S.watched, :run_quiet!, (; walked..., count=3), (:x, :n, :total, :seen, :last)),
+            (4.5, 3, 0.0, 0, 7), 0),
+        "member_observer_answers" => (owned(S.watched, :run_choosy!, walked,
+            (:x, :n, :seen, :choosy_kept_total)), (3.0, 1, 2, 4.5), 0),
+        "member_observed_alone" => (owned(S.walk, :go!, (; x=0.0, n=0, step=1.5, count=3), (:x, :n)), (4.5, 3), 0),
+        "member_observer_bound" => (compile_state_transition(S.choosy_walk, :advance!,
+            (; x=0.0, n=0, step=1.5, kept_n=0.0, kept_total=0.5); outputs=(:x, :n, :kept_total),
+            bindings=(; keep! = S.add_position!)), (1.5, 1, 2.0), 0),
         "stored_row" => (stored(:keep!, ring, (:rows, :slot)), (with_row(2, x), 3), 0),
         "stored_row_skipped" => (stored(:keep!, (; ring..., picked=false), (:rows, :slot)), (rows, 2), 0),
         "stored_row_read_first" => (stored(:add!, ring, (:rows,)), (with_row(2, [13.0, 24.0]),), 0),
@@ -950,6 +1073,26 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         (; x=1.0, held_n=1.0, held_total=1.0); outputs=(:held_n,))
     @test_throws r"no value for its input n" compile_state_transition(S.holder, :take!, (; x=1.0, inside_total=1.0);
         outputs=(:inside_total,))
+    # An update among a held state's inputs.
+    walking = (; x=0.0, n=0, step=1.5)
+    @test_throws "path has no update for its input keep!; give it one, as in `keep! = see!`" owned(
+        S.unobserved, :run!, walking, (:x,))
+    @test_throws "the input keep! of path is an update; give it one by its name, as in `keep! = see!`" owned(
+        S.observed_by_value, :run!, walking, (:x,))
+    @test_throws "the input x of path is a value, and an update was given for it" owned(
+        S.update_for_value, :run!, walking, (:x,))
+    @test_throws "no update `nowhere!` is defined here to give to a state" owned(
+        S.unknown_observer, :run!, walking, (:x,))
+    @test_throws r"advance!.*calls itself" owned(S.observer_recurses, :run!, walking, (:x,))
+    @test_throws "the state has no update for its input `keep!`; bind one, as in `bindings=(; keep! = ...)`" owned(
+        S.choosy_walk, :advance!, (; walking..., kept_n=0.0, kept_total=0.0), (:x,))
+    expanded(text) = macroexpand(S, Meta.parse(text))
+    @test_throws "the input `observe!` is an update, which can only default to `nothing`" expanded(
+        "@kernel defaulted(x; observe! = see!) = begin\n go!() = begin\n observe!(x)\n end\nend")
+    @test_throws "`observe!` is an input of `named_twice` and one of its updates" expanded(
+        "@kernel named_twice(x; observe!) = begin\n observe!() = begin\n x += 1\n end\nend")
+    @test_throws "`observe!=see!` reads as `observe != see!`; to give the update `observe!`, write `observe! = see!` with spaces" expanded(
+        "@kernel unspaced(x, n; step) = begin\n path = walk(x, n; step, observe!=see!)\n run!() = begin\n advance!(path)\n end\nend")
     @test_throws "sums has no value for its input count; pass it, give it a default, or carry it as `sums_count`" owned(
         S.uncounted_sums, :take!, (; x=[1.0], sums_shift=[0.5], sums_total=[0.0], sums_squares=[0.0]), (:sums_total,))
 

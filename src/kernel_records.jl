@@ -352,6 +352,11 @@ other input, and every field the state's equations and updates assign, is the
 instance's own and is held as `name_field`: carried by the enclosing state
 where that declares it, and otherwise an input's default or a local. Updates
 are called on the instance, `fit!(name, x)`, and `name.field` reads a field.
+
+An input whose name ends in `!` is an update that the enclosing state gives,
+as in `path = walk(x; observe! = see!)`. The instance calls it by the input's
+name, and it runs on the enclosing state's fields. Where the input is
+`nothing` by default and none is given, the call does nothing.
 """
 Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecialize(state::_KernelState), caller::Module,
         @nospecialize(args::Tuple), @nospecialize(kws::NamedTuple))
@@ -365,9 +370,28 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
         throw(ArgumentError("$name takes the inputs $(state.inputs) of its state, each at most once"))
     actual = _kernel_arguments(Tuple(inputs[1:nfields(args)]), args)
     merge!(actual, _kernel_arguments(Tuple(given), kws))
+    # The updates among the inputs join the instance's own updates.
+    methods = getfield(state, :methods)
+    for n in filter(_names_update, inputs)
+        update = if haskey(actual, n)
+            pop!(actual, n)
+        elseif isdefined(state.defaults, n)
+            _NoUpdate(n)
+        else
+            throw(ArgumentError("$name has no update for its input $n; give it one, as in `$n = see!`"))
+        end
+        update isa Union{_GivenMethod,_NoUpdate} || throw(ArgumentError(
+            "the input $n of $name is an update; give it one by its name, as in `$n = see!`"))
+        methods = merge(methods, NamedTuple{(n,)}((update,)))
+    end
+    filter!(!_names_update, inputs)
+    for (n, value) in actual
+        value isa Union{_GivenMethod,_NoUpdate} && throw(ArgumentError(
+            "the input $n of $name is a value, and an update was given for it"))
+    end
     names = Symbol[inputs; _julia_names(state.fields)]
     record = NamedTuple{Tuple(names)}(Tuple(Any[get(actual, n, Symbol(stem, :_, n)) for n in names]))
-    scope = _KernelScope(ctx, s.bindings, s.constants, record, getfield(state, :methods), Dict{Symbol,Any}(),
+    scope = _KernelScope(ctx, s.bindings, s.constants, record, methods, Dict{Symbol,Any}(),
         Dict{Symbol,Any}(), Dict{Symbol,Any}(), s.prologue, s.active)
     for n in inputs
         haskey(actual, n) && continue
@@ -379,7 +403,6 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
     end
     getfield(state, :equations)(scope)
     own = Symbol[getfield(record, n) for n in names if !haskey(actual, n)]
-    foreach(m -> append!(own, m.own), values(scope.members))
     for (other, m) in s.members
         shared = other === name ? Symbol[] : intersect(own, m.own)
         isempty(shared) || throw(ArgumentError("$name and $other would both hold a value as `$(first(shared))`; " *
