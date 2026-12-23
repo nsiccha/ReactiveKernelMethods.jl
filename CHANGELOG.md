@@ -9,6 +9,18 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.92
+
+- NUTS by DynamicHMC's and by Stan's rule (`rule=:dynamichmc`, the default,
+  and `rule=:stan`) tests a join of two single states once, as up to 0.1.89,
+  and joins a finished half to the trajectory as its last state left it,
+  without reading it back. The draws, the counts and every reported value are
+  those of 0.1.91. In compiled Julia on a target that costs almost nothing,
+  one transition at 50 dimensions took 1.10 times as long as in 0.1.89 and
+  now takes as long, and four adaptive transitions at 20 dimensions with a
+  low-rank metric take 0.94 times as long (the versions timed in turn in one
+  process). BlackJAX's rule is unchanged.
+
 ## 0.1.91
 
 - NUTS is written once, as a loop over leapfrog steps (`src/nuts.jl`), and
