@@ -39,9 +39,13 @@ slope(q) = -(CURVATURE * q)
 # does not turn back.
 walled(q, limit) = dot(q, q) > limit ? (-Inf, zero(q)) : (-dot(q, q) / 2, -q)
 
-# The lengths of the three stages that the tuning is built with, and short ones for a call.
+# The lengths of the three stages that the tuning is built with, and two sets for a call
+# that another form runs too: `SHORT`, whose one position gives the scale no variance and the
+# decoherence length no effective sample size, and `ESTIMATING`, whose second and third
+# stages are long enough for both estimates.
 const STAGES = (; n_step_size=2000, n_scale=20_000, n_length=5000)
 const SHORT = (; n_step_size=2, n_scale=1, n_length=1)
+const ESTIMATING = (; n_step_size=10, n_scale=30, n_length=60)
 step_method(; options...) = mclmc_method(; value_and_gradient=gaussian, control=CURVATURE, position=START,
     direction=DIRECTION, rng=random_stream(0), step_size=0.4, decoherence_length=sqrt(D), options...)
 tuning_method(; options...) = mclmc_tuning_method(; value_and_gradient=gaussian, control=CURVATURE, position=START,
@@ -342,6 +346,8 @@ end
 end
 
 @testset "the lengths of the stages are values of a call" begin
+    # What a caller writes as a keyword is an input of a call under the same name.
+    @test issubset((:n_step_size, :n_scale, :n_length, :energy_error_target, :n_averaged, :trust), keys(TUNING.inputs))
     # A direction, then two normal vectors a step.
     drawn(n) = D * (1 + 2n)
     short = (; n_step_size=3, n_scale=5, n_length=7)
@@ -496,9 +502,35 @@ line(name, x::AbstractFloat) = join(Any[name, "number", x], ' ')
 written(call) = join(["case"; ["in " * line(n, call.entry[n]) for n in keys(call.entry)];
     ["out " * line(n, call.result[n]) for n in keys(call.result)]], '\n')
 
-# The tuning with the stages 2, 1 and 1 is the smallest call that hands the stream down two
-# calls of updates and back, a stage after a stage: a direction, then two normal vectors
-# for each of four steps. A draw out of its order shows in the position, a lost one in the counter.
+# The two calls of the tuning that its other forms run, from one stream, by compiled Julia.
+#
+# The stages 2, 1 and 1 are the smallest call that hands the stream down two calls of updates
+# and back, a stage after a stage: a direction, then two normal vectors for each of four
+# steps. A draw out of its order shows in the position, a lost one in the counter. That call
+# holds the stream, the step size after four updates of its rule, the position, the direction,
+# the value and the gradient. Its scale and its decoherence length are no estimates: they come
+# back as the entry's and as sqrt(d).
+#
+# The longer call holds those two by a value. It has both estimates, the scale from thirty
+# positions and the decoherence length from the effective sample size of sixty, which is the
+# `@traceable` function that the third stage calls.
+#
+# What each call has is held here, before another form is compared with it.
+function tuning_calls(key)
+    short = call_of(TUNING, PREPARED_TUNING; rng=random_stream(key), SHORT...)
+    estimating = call_of(TUNING, PREPARED_TUNING; rng=random_stream(key), ESTIMATING...)
+    for (call, stages) in ((short, SHORT), (estimating, ESTIMATING))
+        @test call.result.rng == random_stream(key, D * (1 + 2 * sum(stages)))
+    end
+    @test short.result.scale == short.entry.scale
+    @test short.result.decoherence_length == sqrt(D)
+    @test all(estimating.result.scale .!= estimating.entry.scale)
+    @test all(s -> isfinite(s) && s > 0, estimating.result.scale)
+    @test isfinite(estimating.result.decoherence_length) && estimating.result.decoherence_length > 0
+    @test estimating.result.decoherence_length != sqrt(D)
+    (short, estimating)
+end
+
 @testset "the JAX modules take the same step and run the same tuning" begin
     python = get(ENV, "RK_JAX_PYTHON", "")
     if isempty(python)
@@ -508,12 +540,14 @@ written(call) = join(["case"; ["in " * line(n, call.entry[n]) for n in keys(call
             write(joinpath(dir, "mclmc_step.py"), jax_source(STEP))
             write(joinpath(dir, "mclmc_tuning.py"), jax_source(TUNING))
             steps = [call_of(STEP, PREPARED_STEP; rng=random_stream(key)) for key in (7, 831, -3)]
-            tunings = [call_of(TUNING, PREPARED_TUNING; rng=random_stream(key), SHORT...) for key in (7, 831)]
             @test all(call -> call.result.rng.counter == 2D, steps)
-            @test all(call -> call.result.rng.counter == D * (1 + 2 * 4), tunings)
+            # Two streams, so that each of the tuning's two calls is also two lanes of a batch.
+            tunings = [tuning_calls(key) for key in (7, 831)]
             write(joinpath(dir, "mclmc_step.txt"), join(written.(steps), '\n'))
-            write(joinpath(dir, "mclmc_tuning.txt"), join(written.(tunings), '\n'))
+            write(joinpath(dir, "mclmc_tuning.txt"), join(written.(first.(tunings)), '\n'))
+            write(joinpath(dir, "mclmc_tuning_estimating.txt"), join(written.(last.(tunings)), '\n'))
             # One Python process: each module alone and as lanes of a batch, four compilations.
+            # The lengths of the stages are arguments, so the longer call compiles nothing.
             script = joinpath(@__DIR__, "mclmc.py")
             @test success(pipeline(`$python $script $dir`; stdout, stderr))
         end
@@ -521,25 +555,36 @@ written(call) = join(["case"; ["in " * line(n, call.entry[n]) for n in keys(call
 end
 
 @testset "compiled C++ runs the same tuning" begin
-    call = call_of(TUNING, PREPARED_TUNING; rng=random_stream(7), SHORT...)
-    @test call.result.rng == random_stream(7, D * (1 + 2 * 4))
+    # One program and one compilation: the short call is case 1, the longer one case 2.
+    calls = tuning_calls(7)
     decl, body = String[], IOBuffer()
-    println(body, "static void case_1(void) {\n  mclmc_tuning_inputs in = {0};\n  mclmc_tuning_outputs out = {0};")
-    assign!(body, decl, "in", NamedTuple{TUNING.program.inputs}(map(n -> call.entry[n], TUNING.program.inputs)))
-    buffers!(body, decl, "out.rk_result", call.result)
-    println(body, "  int status = mclmc_tuning(&in, &out);\n  printf(\"case 1 status %d\\n\", status);")
-    emit_print(body, "1 out", "out.rk_result", call.result)
-    println(body, "}")
-    host = host_program(decl, String(take!(body)), ["case_1"])
-    lines = output_lines(compile_and_run(cpp_source(TUNING; name=:mclmc_tuning), cpp_header(TUNING; name=:mclmc_tuning), host))
-    @test lines[("case", "1")] == "status 0"
-    # The stream after the call has the same bits; a normal draw goes through the C library's
-    # logarithm and root, so the other outputs agree to the helper's twelve digits.
-    for n in keys(call.result.rng)
-        @test parity(lines, 1, "out.rng.$n", call.result.rng[n]; exact=true)
+    for (k, call) in enumerate(calls)
+        println(body, "static void case_$k(void) {\n  mclmc_tuning_inputs in = {0};\n  mclmc_tuning_outputs out = {0};")
+        assign!(body, decl, "in", NamedTuple{TUNING.program.inputs}(map(n -> call.entry[n], TUNING.program.inputs)))
+        buffers!(body, decl, "out.rk_result", call.result)
+        println(body, "  int status = mclmc_tuning(&in, &out);\n  printf(\"case $k status %d\\n\", status);")
+        emit_print(body, "$k out", "out.rk_result", call.result)
+        println(body, "}")
     end
-    for n in (:step_size, :decoherence_length, :scale, :position, :direction, :logdensity, :gradient)
-        @test parity(lines, 1, "out.$n", call.result[n]; atol=1e-12)
+    host = host_program(decl, String(take!(body)), ["case_$k" for k in eachindex(calls)])
+    lines = output_lines(compile_and_run(cpp_source(TUNING; name=:mclmc_tuning), cpp_header(TUNING; name=:mclmc_tuning), host))
+    for (k, call) in enumerate(calls)
+        @test lines[("case", "$k")] == "status 0"
+        # The stream after the call has the same bits.
+        for n in keys(call.result.rng)
+            @test parity(lines, k, "out.rng.$n", call.result.rng[n]; exact=true)
+        end
+        # Every other output agrees within 1e-9, the bound that test/mclmc.py states for the
+        # JAX module, and not to the helper's twelve digits. A normal draw goes through the
+        # C library's logarithm and root, and a step's kick and refresh through its
+        # exponentials and a further logarithm, which round differently from Julia's in the
+        # last place for about one argument in a hundred (test/portable_c_host.jl). Each step
+        # carries such a difference on, the rule of the step size takes a power of the energy
+        # error, and the longer call is a hundred steps. A fault is larger by many orders: a
+        # draw out of its order, or an estimate that was not made.
+        for n in (:step_size, :decoherence_length, :scale, :position, :direction, :logdensity, :gradient)
+            @test parity(lines, k, "out.$n", call.result[n]; atol=1e-9)
+        end
     end
 end
 

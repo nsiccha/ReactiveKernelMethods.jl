@@ -125,33 +125,34 @@ end
 # and the size h* with c h*^q = target obeys h*^-q ≈ excess / h^q. The rule
 # averages these estimates and proposes the size (average)^(-1/q). An estimate
 # counts with a weight that forgets (the factor (n - 1) / (n + 1) a step, which
-# is an average over n = `n_averaged` steps), times a trust in the estimate
-# that is small where the step size it was made at is far from the one it
-# proposes: a log-normal weight of the width `width` in the ratio
-# h* / h = excess^(-1/q).
+# is an average over n = `n_averaged` steps), times a confidence in the
+# estimate that is small where the step size it was made at is far from the
+# one it proposes: a log-normal weight in the ratio h* / h = excess^(-1/q),
+# whose width is the number `trust`.
 #
-# The paper prints that trust as exp(-(log ξ)^2 / (2 σ^2)) with ξ = excess / h^6,
-# which depends on the unit of length; the sentence beside it describes the
-# trust in an estimate made at a step size too large or too small, which is
-# the unit-free form written here. Its width is the authors' code's too:
-# σ = 1.5 in log(h* / h) = -log(excess) / q. Read into the printed formula
-# with a unit-free ξ, 1.5 would be the width in log(excess), q times narrower.
+# The paper prints that weight as exp(-(log ξ)^2 / (2 σ^2)) with ξ = excess / h^6,
+# which depends on the unit of length; the sentence beside it describes a
+# weight that is small for an estimate made at a step size too large or too
+# small, which is the unit-free form written here. Its width is the authors'
+# code's too: σ = 1.5 in log(h* / h) = -log(excess) / q. Read into the printed
+# formula with a unit-free ξ, 1.5 would be the width in log(excess), q times
+# narrower.
 #
 # An energy error that is not finite, of a step that was not taken, counts as
 # the excess 2^q: it proposes half the step size. This is not in the papers.
 #
-# `rule` is `(; total, weight, target, order, n_averaged, width)`: the two sums and
+# `rule` is `(; total, weight, target, order, n_averaged, trust)`: the two sums and
 # the rule's numbers. The update returns the step size for the next step, and
 # the step size given while no estimate has a weight.
 @kernel fit_step_size!(rule; energy_error, step_size, dimension) = begin
     power = 2 * (rule.order + 1)
     excess = energy_error * energy_error / (dimension * rule.target)
     excess = ifelse(isfinite(excess), excess, oftype(excess, 2)^power)
-    deviation = log(excess) / (power * rule.width)
-    trust = exp(-deviation * deviation / 2)
+    deviation = log(excess) / (power * rule.trust)
+    confidence = exp(-deviation * deviation / 2)
     forgetting = (rule.n_averaged - 1) / (rule.n_averaged + 1)
-    rule.total = forgetting * rule.total + trust * excess / step_size^power
-    rule.weight = forgetting * rule.weight + trust
+    rule.total = forgetting * rule.total + confidence * excess / step_size^power
+    rule.weight = forgetting * rule.weight + confidence
     proposed = ifelse((rule.total > 0) & isfinite(rule.total), (rule.total / rule.weight)^(-1 / power), step_size)
     return proposed
 end
@@ -272,9 +273,9 @@ end
 # Without this line the entry has no gradient where a round ends with one, and
 # the first round of a loop is set apart, with a copy of all that follows.
 @kernel mclmc_tune!(z; rng, step_size, decoherence_length, kicks, drifts, order, energy_error_target, n_averaged,
-        width, n_step_size, n_scale, n_length, trace, direction = randn(rng, length(z.position))) = begin
+        trust, n_step_size, n_scale, n_length, trace, direction = randn(rng, length(z.position))) = begin
     z.direction = direction ./ sqrt(dot(direction, direction))
-    rule = (; total = zero(step_size), weight = zero(step_size), target = energy_error_target, order, n_averaged, width)
+    rule = (; total = zero(step_size), weight = zero(step_size), target = energy_error_target, order, n_averaged, trust)
     moments = (; weight = zero(step_size), mean = zero(z.position), spread = zero(z.position))
     start = z.logdensity
     step_size = tune_step_size!(z, rule; rng, n = n_step_size, step_size, decoherence_length, kicks, drifts)
@@ -447,6 +448,12 @@ in `capacity` columns that the method is built with: it runs at most that
 many steps. `step_size` is where the step size starts, and the rule moves it
 from there within the first steps.
 
+Every number of the rule is an input under its keyword's name as well:
+`energy_error_target`, `n_averaged` and `trust`. The weights of the splitting
+are the inputs `kicks` and `drifts`, as for a step, with the row's `order`,
+which sets the rule's exponent: a call that gives another row's weights gives
+that row's order too.
+
 A step whose energy error is not finite is not taken, counts in the rule as a
 step size twice too large, and gives the scale no position.
 
@@ -461,14 +468,15 @@ side end together.
 
 Where the papers and the authors' code (BlackJAX 1.7.1,
 `mclmc_find_L_and_step_size`) differ, this follows the papers, with one
-exception, the trust:
+exception, the weight of an estimate:
 
 - The step-size rule is appendix E of arXiv:2412.08876 with its average over
   50 steps (`n_averaged`) and nothing added to the estimate; the code averages
   over 150 steps and adds `1e-8`.
-- The trust is not the formula the paper prints (eq. 23): that one weighs an
-  estimate by `excess / step_size^6`, a number that changes with the unit of
-  length. The weight here is a log-normal in the ratio of the proposed step
+- The weight of an estimate in the rule of the step size is not the formula
+  the paper prints (eq. 23): that one weighs an estimate by
+  `excess / step_size^6`, a number that changes with the unit of length. The
+  weight here is a log-normal in the ratio of the proposed step
   size to the one the estimate was made at, which is what the sentence beside
   the formula describes and what the code computes. Its width is the code's
   too: `trust = 1.5` is the width in the logarithm of that ratio. Read into
@@ -485,10 +493,13 @@ exception, the trust:
   into the new scale's unit and the stage has no further steps of its own, and
   a failed step proposes half the step size (the code: 0.8 of it, as a cap).
 
-`test/mclmc.jl` runs all four forms on a short call and holds them to one
-another: the interpreter, compiled Julia, the JAX module (a chain alone and
-chains as lanes of one batched call) and the compiled C++. The stream after
-the call is the same in each, and every other output agrees to rounding.
+`test/mclmc.jl` holds the four forms to one another: the interpreter,
+compiled Julia, the JAX module (a chain alone and chains as lanes of one
+batched call) and the compiled C++. The JAX module and the C++ run the tuning
+at two settings of its stages against compiled Julia: 2, 1 and 1 steps, where
+neither the scale nor the decoherence length has an estimate, and second and
+third stages long enough that both are estimated. The stream after a call is
+the same in each form, and every other output agrees to nine digits.
 """
 function mclmc_tuning_method(; value_and_gradient, position, rng, n_step_size, n_scale, n_length, step_size,
         energy_error_target=5e-4, decoherence_length=sqrt(length(position)), scale=ones(length(position)),
@@ -509,7 +520,7 @@ function mclmc_tuning_method(; value_and_gradient, position, rng, n_step_size, n
     row = _splitting_row(Float64, splitting)
     entry = (; position=q, chain.scale, control, chain.rng, chain.step_size, chain.decoherence_length,
         row.kicks, row.drifts, row.order, energy_error_target=Float64(energy_error_target),
-        n_averaged=Float64(n_averaged), width=Float64(trust), n_step_size=Int(n_step_size), n_scale=Int(n_scale),
+        n_averaged=Float64(n_averaged), trust=Float64(trust), n_step_size=Int(n_step_size), n_scale=Int(n_scale),
         n_length=Int(n_length), trace=zeros(length(q), Int(capacity)))
     outputs = (:step_size, :decoherence_length, :scale, :position, :direction, :logdensity, :gradient, :rng)
     tuning = compile_state_transition(microcanonical_phasepoint, mclmc_tune!, entry; outputs,

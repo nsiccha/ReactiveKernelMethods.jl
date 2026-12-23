@@ -2,18 +2,23 @@
 
     python mclmc.py DIRECTORY
 
-DIRECTORY holds the two modules (mclmc_step.py, mclmc_tuning.py) and, for each,
-the calls that test/mclmc.jl made of compiled Julia: what went in and what came
-out (mclmc_step.txt, mclmc_tuning.txt). A module runs each call alone, and all
-calls of its file as lanes of one batched call with a stream a lane.
+DIRECTORY holds the two modules (mclmc_step.py, mclmc_tuning.py) and the calls
+that test/mclmc.jl made of compiled Julia, what went in and what came out, in
+files whose calls differ in the stream alone: mclmc_step.txt for the step, and
+for the tuning mclmc_tuning.txt (stages too short for an estimate of the scale
+or of the decoherence length) and mclmc_tuning_estimating.txt (stages long
+enough for both). A module runs each call alone, and all calls of a file as
+lanes of one batched call with a stream a lane.
 
 The stream after a call must be compiled Julia's exactly, which holds the
 number of the draws; their order shows in the position. Every other output
-must agree to RTOL, or to ATOL where it is that small.
+must have compiled Julia's shape and agree to RTOL, or to ATOL where it is
+that small.
 
-One process and four compilations: each module alone and batched. Every check
-runs and prints its result, also after one that failed, and the process fails
-if any did.
+One process and four compilations: each module alone and batched. The lengths
+of the stages are arguments and the tuning's two files have as many calls, so
+its second file compiles nothing. Every check runs and prints its result, also
+after one that failed, and the process fails if any did.
 """
 import importlib
 import sys
@@ -30,9 +35,12 @@ jax.config.update("jax_enable_x64", True)
 directory = sys.argv[1]
 sys.path.insert(0, directory)
 
-# A normal draw goes through a logarithm, a root and a cosine, which JAX and
-# Julia may round differently in the last place, and a few steps carry that
-# on. Nine digits are far above it and far below any other difference.
+# A normal draw goes through a logarithm and a root, and a step's kick and
+# refresh through exponentials and a further logarithm, which JAX and Julia
+# may round differently in the last place. The steps carry that on, a hundred
+# of them in the longer tuning, and the rule of the step size takes a power of
+# the energy error. Nine digits are far above it and far below any other
+# difference.
 RTOL, ATOL = 1e-9, 1e-11
 
 
@@ -82,64 +90,91 @@ def differences(label, got, want):
             if stream_of(got[name]) != stream_of(expected):
                 found.append(f"{label}: the stream after the call is {stream_of(got[name])}, "
                              f"compiled Julia's is {stream_of(expected)}")
-        elif not np.allclose(np.asarray(got[name]), expected, rtol=RTOL, atol=ATOL, equal_nan=True):
-            found.append(f"{label}: {name} is {np.asarray(got[name])}, compiled Julia's is {expected}")
+            continue
+        value = np.asarray(got[name])
+        # `allclose` stretches one shape to the other, so the shapes are compared first.
+        if value.shape != np.shape(expected):
+            found.append(f"{label}: {name} has the shape {value.shape}, compiled Julia's has {np.shape(expected)}")
+        elif not np.allclose(value, expected, rtol=RTOL, atol=ATOL, equal_nan=True):
+            found.append(f"{label}: {name} is {value}, compiled Julia's is {expected}")
     return found
 
 
-def alone(module, calls):
+def alone(module):
     """Each call by itself. The lengths of the stages are arguments, so one compilation serves every call."""
     step = jax.jit(module.transition)
-    found = []
-    for i, (entry, want) in enumerate(calls):
-        result = step(*(entry[name] for name in module.INPUTS))
-        jax.block_until_ready(result)
-        found += differences(f"call {i + 1}", dict(zip(module.OUTPUTS, result, strict=True)), want)
-    return found
+
+    def run(calls):
+        found = []
+        for i, (entry, want) in enumerate(calls):
+            result = step(*(entry[name] for name in module.INPUTS))
+            jax.block_until_ready(result)
+            found += differences(f"call {i + 1}", dict(zip(module.OUTPUTS, result, strict=True)), want)
+        return found
+
+    return run
 
 
-def lanes(module, calls):
-    """The calls as lanes of one batched call: a stream a lane, every other input the first call's."""
-    rest = {name: entry for name, entry in calls[0][0].items() if name != "rng"}
-    streams = dict(key=jnp.stack([entry["rng"]["key"] for entry, _ in calls]),
-                   counter=jnp.stack([entry["rng"]["counter"] for entry, _ in calls]))
+def lanes(module):
+    """The calls of a file as lanes of one batched call: a stream a lane, every other input the first call's.
 
+    One compilation serves every file with as many calls.
+    """
     def lane(rng, rest):
         entry = rest | dict(rng=rng)
         return module.transition(*(entry[name] for name in module.INPUTS))
 
-    result = jax.jit(jax.vmap(lane, in_axes=(0, None)))(streams, rest)
-    jax.block_until_ready(result)
-    batch = dict(zip(module.OUTPUTS, result, strict=True))
-    found = []
-    for i, (_, want) in enumerate(calls):
-        found += differences(f"lane {i + 1}", jax.tree_util.tree_map(lambda x: x[i], batch), want)
-    return found
+    batched = jax.jit(jax.vmap(lane, in_axes=(0, None)))
+
+    def run(calls):
+        rest = {name: entry for name, entry in calls[0][0].items() if name != "rng"}
+        streams = dict(key=jnp.stack([entry["rng"]["key"] for entry, _ in calls]),
+                       counter=jnp.stack([entry["rng"]["counter"] for entry, _ in calls]))
+        result = batched(streams, rest)
+        jax.block_until_ready(result)
+        batch = dict(zip(module.OUTPUTS, result, strict=True))
+        found = []
+        for i, (_, want) in enumerate(calls):
+            found += differences(f"lane {i + 1}", jax.tree_util.tree_map(lambda x: x[i], batch), want)
+        return found
+
+    return run
 
 
-def check(name):
-    """Whether every check of one module passed. A module that does not load, trace or run fails its check."""
-    passed = True
+def check(name, files):
+    """Whether every check of one module passed, on each file of its calls.
+
+    A module that does not load, or a call that does not trace or run, fails its check.
+    """
     try:
         module = importlib.import_module(name)
-        calls = read_calls(f"{directory}/{name}.txt")
     except Exception:
-        print(f"{name}: the module or its calls did not load\n{traceback.format_exc()}")
+        print(f"{name}: the module did not load\n{traceback.format_exc()}")
         return False
-    for what, run in (("alone", alone), ("as lanes of one batched call", lanes)):
+    passed = True
+    ways = (("alone", alone(module)), ("as lanes of one batched call", lanes(module)))
+    for file in files:
         try:
-            found = run(module, calls)
+            calls = read_calls(f"{directory}/{file}.txt")
         except Exception:
-            found = [f"it did not run\n{traceback.format_exc()}"]
-        if found:
+            print(f"{file}: the calls did not load\n{traceback.format_exc()}")
             passed = False
-            print(f"{name}, {len(calls)} calls {what}: differs from compiled Julia")
-            print("\n".join(f"  {line}" for line in found))
-        else:
-            print(f"{name}, {len(calls)} calls {what}: the stream after the call and every output are compiled Julia's")
+            continue
+        for what, run in ways:
+            try:
+                found = run(calls)
+            except Exception:
+                found = [f"it did not run\n{traceback.format_exc()}"]
+            if found:
+                passed = False
+                print(f"{file}, {len(calls)} calls {what}: differs from compiled Julia")
+                print("\n".join(f"  {line}" for line in found))
+            else:
+                print(f"{file}, {len(calls)} calls {what}: the stream after the call and every output are compiled Julia's")
     return passed
 
 
 if __name__ == "__main__":
-    results = [check(name) for name in ("mclmc_step", "mclmc_tuning")]
+    results = [check("mclmc_step", ["mclmc_step"]),
+               check("mclmc_tuning", ["mclmc_tuning", "mclmc_tuning_estimating"])]
     sys.exit(0 if all(results) else 1)

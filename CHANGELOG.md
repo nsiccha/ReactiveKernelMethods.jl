@@ -44,7 +44,9 @@ every other method are as they were.
   built tuning serves other lengths; the third stage stores its positions and
   runs at most `capacity` steps, a size of the build. `n_averaged = 50` is the
   number of steps the rule of the step size averages over (BlackJAX's
-  `num_effective_samples`). The target is read once before the first stage, so
+  `num_effective_samples`), and `trust = 1.5` the width of the weight the rule
+  gives an estimate; both are inputs of a call under their keywords' names, as
+  `energy_error_target` is. The target is read once before the first stage, so
   that the scheduled program holds a step once for each stage and not a first
   round of each loop besides. The docstring says what `energy_error_target`
   buys, and lists where the papers and the authors' code (BlackJAX 1.7.1)
@@ -91,9 +93,12 @@ compiled Julia give equal results. With `RK_JAX_PYTHON` set, `test/mclmc.py`
 runs the two JAX modules, a chain alone and chains as lanes of one batched
 call, against compiled Julia (one Python process): the stream after a call
 must be the same and every other output agree to nine digits. The tuning's
-C++ source is compiled and run against compiled Julia on a short call, with
-the helper of the package's other compiled checks; the step's C++ source is
-emitted and not compiled by itself.
+C++ source is compiled and run against compiled Julia to the same nine
+digits, with the helper of the package's other compiled checks; the step's
+C++ source is emitted and not compiled by itself. Both run the tuning twice:
+with stages of 2, 1 and 1 steps, which holds the stream and the step size,
+and with second and third stages long enough that the scale and the
+decoherence length are estimated, which holds those two.
 
 ## 0.1.94
 
