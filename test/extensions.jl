@@ -1323,6 +1323,18 @@ end
     @test length(unique(plain.steps)) > 3
     @test read!(again.state, :da_count) == read!(plain.state, :da_m) > 1
 
+    # An observer leaves the warm-up as it is: the same step sizes round by
+    # round, and the same point after them. It counts the leaves of the tree
+    # that is under way. Its field is among what a chain keeps between rounds,
+    # so the emitted JAX round takes and returns it.
+    watched = rounds(standard, 60; observers=(leaf_count,))
+    @test watched.steps == plain.steps
+    @test read!(watched.state, :position) == read!(plain.state, :position)
+    @test read!(watched.state, :visited) == read!(watched.state, :n_states) > 0
+    carried = warmuphmc_carried(watched.method)
+    @test :visited in carried && :visited ∉ warmuphmc_carried(plain.method)
+    @test occursin("visited", jax_source(watched.method, carried))
+
     kept_prototype = warmuphmc_prototype(Float64, 2; small..., step_size_rule=kept_step,
         step_size_start=(; log_step=0.0, told=0))
     kept = rounds(kept_prototype, 60; step_size_rule=kept_step)
