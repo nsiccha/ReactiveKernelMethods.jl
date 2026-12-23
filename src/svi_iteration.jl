@@ -184,8 +184,10 @@ end
     #
     # `frame` holds what the fields prepared for this iteration: the laws of
     # packed fields, or the joint point and the visits of the sweep. Nothing
-    # is changed: a field's routine adds into the record that this method
-    # built for it.
+    # is changed: a field's routine adds into a record of zeros that this
+    # method made for it, and the sum with the station term's slopes is an
+    # equation. So no array of the station term is stored into under a second
+    # name.
     point_term(g, point, i, logits, k; target, packed, readers, sweeps, frame) = begin
         if !isnothing(sweeps)
             swept = station_sweep_term!(sweeps; model, target, joint=frame.joint, visits=at(frame.visits, k),
@@ -194,14 +196,13 @@ end
                 logits=swept.gradient.logits), neighbors=swept.neighbour)
         end
         plain = station_term(target, g, point, i, logits)
-        density, slopes = plain.value, (; globals=plain.slope.globals, point=plain.slope.point)
-        if !isnothing(packed)
-            owned = map(table -> isnothing(table) ? nothing : at(table, i), bucket.field_plans)
-            density += add_packed_fields!(slopes, packed; laws=frame.laws, plans=owned, owner=model.owners[i],
-                globals=g, point, readers)
-        end
-        return (; value=density, slope=(; point=slopes.point, globals=slopes.globals, logits=plain.slope.logits),
-            neighbors=zero(density))
+        isnothing(packed) && return (; value=plain.value, slope=plain.slope, neighbors=zero(plain.value))
+        added = (; globals=zero(g), point=zero(point))
+        owned = map(table -> isnothing(table) ? nothing : at(table, i), bucket.field_plans)
+        density = add_packed_fields!(added, packed; laws=frame.laws, plans=owned, owner=model.owners[i],
+            globals=g, point, readers)
+        return (; value=plain.value + density, slope=(; point=plain.slope.point .+ added.point,
+            globals=plain.slope.globals .+ added.globals, logits=plain.slope.logits), neighbors=zero(density))
     end
 
     # Station i at the columns of `points`, the points of one sign of its
@@ -224,7 +225,8 @@ end
     # memory of a step; the design points of one station run together, inside
     # `station_terms`. `anchor` is the mean of the global factor, where the
     # baseline of the coupling update is taken. The baseline is the station
-    # term alone, without what a field adds.
+    # term alone, without what a field adds: also with learned field centering
+    # it is the term without the mapped values of fields.
     batch_terms(; g, anchor, batch, epsilon, eta, target, packed, readers, sweeps, frame) = begin
         B, d, D = length(batch.index), size(stations.mean, 1), length(g)
         if bucket.structured
@@ -539,7 +541,9 @@ end
 # `optimizers`, `averages`, `plans` and `priors` have one entry per group.
 #
 # `frozen` is `nothing`, or the fixed Gaussian law of the globals of a window
-# that keeps them. `site_tables` holds the arrays of the reader sites and
+# that keeps them: its `mean`, and BRM's prepared factors of its covariance
+# under the names of BRM's kernels (`scale`, `V`, `lower`, `logdet_cov`).
+# `site_tables` holds the arrays of the reader sites and
 # `site_slot[p]` the sparse coordinate of global p or 0; both are `nothing`
 # without sites. `drawn` holds the storage of the readers' draws (`offset`,
 # `values`). `packed_tables` and `shared_plans` belong to packed fields: the
@@ -622,14 +626,18 @@ end
         else
             shared = frozen_global_term(targets[1], g, frozen)
         end
-        global_value, global_slopes = shared.value, (; globals=shared.slope, point=zeros(0), logits=zeros(0))
-        if !isnothing(packed)
-            global_value += add_packed_fields!(global_slopes, packed; laws=frame.laws, plans=shared_plans, owner=0,
-                globals=g, point=zeros(0), readers)
-        elseif !isnothing(sweeps)
-            global_value += shared_sweep_term!(global_slopes, sweeps)
+        global_value, global_slope = shared.value, shared.slope
+        if !isnothing(packed) || !isnothing(sweeps)
+            # A field's routine adds into a record of zeros that is made here.
+            field_slopes = (; globals=zero(g), point=zeros(0), logits=zeros(0))
+            if !isnothing(packed)
+                global_value += add_packed_fields!(field_slopes, packed; laws=frame.laws, plans=shared_plans,
+                    owner=0, globals=g, point=zeros(0), readers)
+            else
+                global_value += shared_sweep_term!(field_slopes, sweeps)
+            end
+            global_slope = global_slope .+ field_slopes.globals
         end
-        global_slope = global_slopes.globals
 
         # The terms of the stations. A slot belongs to one group, so the sums
         # over the groups put each station's terms at its slot, in batch order.
@@ -822,6 +830,15 @@ end
 #   Changed with the same run.
 # - A structured group says so twice: `bucket.structured` here, and
 #   `isnothing(stations.root)` in the fields' draw of a reader.
+# - A fit with learned field centering and a baseline needs two derivatives of
+#   the terms' `station_pull` in one build: without the mapped values of
+#   fields for the baseline, and with them for the sweep's term. A bound name
+#   is one kernel, so they have two names: `station_pull_slope` and
+#   `swept_pull_slope` (src/svi_station_terms.jl).
+# - The names that a method without `!` assigns. In RKM 0.1.91 they are fields
+#   of the state, shared by its methods. `point_term`, `station_terms` and
+#   `batch_terms` are written as if such a name lives for one call, as in the
+#   terms' centering text. The second half of construct 3 decides it.
 # - Where a BRM kernel returns several numbers without names
 #   (`dense_update`, `structured_adam`), this text reads them by position in
 #   one destructuring; `site_gradient` it reads by name. RKM names them once
