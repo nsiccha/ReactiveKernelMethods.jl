@@ -146,15 +146,26 @@ end
 function _state_body!(e,out,indent,x::SetValue)
     _state_write(e,out,indent,x.destination,"jnp.asarray(" * _python_literal(x.value) * ")")
 end
-# Whether statements of a method call a kernel that no target sees into (see
-# `_runs_always` for the scheduled program).
-_calls_opaque(g, x::Transition) = x.kernel isa BlackBoxKernel
-_calls_opaque(g, x::Materialize) = haskey(g.index, x.quantity) && g.quantities[g.index[x.quantity]].kernel isa BlackBoxKernel
+# Whether statements of a method can call a kernel that no target sees into
+# (see `_runs_always` for the scheduled program). The module of a method
+# computes a quantity where it is read and not current, so a read of anything
+# that such a kernel computes, or that depends on it, counts as a call.
+function _reads_opaque(g, name::Symbol, seen=Set{Symbol}())
+    name in seen && return false
+    push!(seen, name)
+    i = get(g.index, name, 0)
+    i == 0 && return false
+    q = g.quantities[i]
+    isnothing(q.kernel) && return false
+    q.kernel isa BlackBoxKernel || any(d -> _reads_opaque(g, d, seen), q.dependencies)
+end
+_calls_opaque(g, x::MethodInstruction) = (x isa Transition && x.kernel isa BlackBoxKernel) ||
+    any(n -> _reads_opaque(g, n), _read_names(x))
 _calls_opaque(g, x::Sequence) = any(i -> _calls_opaque(g, i), x.instructions)
-_calls_opaque(g, x::Choose) = _calls_opaque(g, x.yes) || _calls_opaque(g, x.no)
-_calls_opaque(g, x::Repeat) = _calls_opaque(g, x.body)
-_calls_opaque(g, x::While) = (!isnothing(x.test) && _calls_opaque(g, x.test)) || _calls_opaque(g, x.body)
-_calls_opaque(g, ::MethodInstruction) = false
+_calls_opaque(g, x::Choose) = _reads_opaque(g, x.condition) || _calls_opaque(g, x.yes) || _calls_opaque(g, x.no)
+_calls_opaque(g, x::Repeat) = _reads_opaque(g, x.count) || _calls_opaque(g, x.body)
+_calls_opaque(g, x::While) = _reads_opaque(g, x.condition) || (!isnothing(x.test) && _calls_opaque(g, x.test)) ||
+    _calls_opaque(g, x.body)
 function _state_body!(e,out,indent,x::Choose)
     # `only_saves_work`: not tested in JAX, unless its statements call the model.
     _is_guard(x.condition) && !_calls_opaque(e.graph, x.yes) && return _state_body!(e,out,indent,x.yes)

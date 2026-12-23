@@ -170,6 +170,11 @@ end
         # Emitted JAX has the branch of an ordinary `if` there.
         branches_of(update) = count("jax.lax.cond(", jax_source(modelled(update, 3)))
         @test branches_of(:guarded!) == branches_of(:plain!) > 0
+        # The module of a method (`jax_source(method)`) computes a quantity where it is
+        # read, so there the read of `doubled` is the call. It follows the same two rules.
+        lazy(s) = count("jax.lax.cond(", jax_source(s.method))
+        @test lazy(build(:holds!, 3)) < lazy(build(:plain!, 3))
+        @test lazy(modelled(:guarded!, 3)) == lazy(modelled(:plain!, 3))
         t = modelled(:guarded!, 3)
         @test called(() -> @test transition!(prepare_julia(t)).a == 4.0) == 1
     end
