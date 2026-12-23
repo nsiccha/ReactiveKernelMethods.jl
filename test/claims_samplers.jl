@@ -36,12 +36,9 @@ const DIMENSIONS = (2, 5)
 # nothing in all eight cases and has no entry, and neither has a Metropolis or
 # HMC step whose draws are given. A step with fresh draws makes the arrays it
 # draws. The rounds that adapt the centring allocate for every evaluation, in
-# the leaf score and in the cells' own maps. The four rows with adaptive
-# centring were measured before 0.1.94 wrote the leaf score's text anew (the
-# moments' matrix by `hcat`, the candidate frames as a column of cells against
-# a row of candidates), which takes a leaf score prepared alone from 5,248
-# bytes to 336 at 2 cells: those rows are upper bounds until a run of this
-# file sets them. A window's number is the sum over its rounds. A window
+# the leaf score and in the cells' own maps. A leaf score prepared alone makes
+# 336 bytes at 2 cells: the vector of unit weights and one `permutedims`. A
+# window's number is the sum over its rounds. A window
 # with a fixed centring allocates nothing and has no entry. No round of that
 # window holds a draw. The rounds that do are a case of their own, "rounds with
 # draws", whose number is the sum over those rounds alone. With a fixed
@@ -68,11 +65,11 @@ const KNOWN_ALLOCATIONS = Dict{String,Int}(
     "riemannian hmc, d=5, accepting step" => 13376,
     "riemannian hmc, d=5, rejecting step" => 640,
     "riemannian hmc, d=5, step with fresh draws" => 17824,
-    "warmuphmc window, adaptive centring, d=2, 7 rounds" => 274736,
-    "warmuphmc window, adaptive centring, d=5, 7 rounds" => 306272,
+    "warmuphmc window, adaptive centring, d=2, 7 rounds" => 43872,
+    "warmuphmc window, adaptive centring, d=5, 7 rounds" => 50848,
     "warmuphmc rounds with draws, d=2, 2 rounds" => 1184,
     "warmuphmc rounds with draws, d=5, 4 rounds" => 2368,
-    "warmuphmc rounds with draws, adaptive centring, d=2, 2 rounds" => 20528,
+    "warmuphmc rounds with draws, adaptive centring, d=2, 2 rounds" => 5792,
     "warmuphmc rounds with draws, adaptive centring, d=5, 3 rounds" => 7632,
 )
 

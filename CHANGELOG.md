@@ -25,17 +25,19 @@ this file. An entry that breaks something a dependant relies on says
   package's test shapes), because a block's sums are now one matrix product.
 - The leaf score of a warm-up that adapts its centring allocates 336 bytes
   where it allocated 5,248 (2 cells, 11 candidates, the kernel prepared
-  alone). The moments' matrix is set side by side from its eight fields with
-  `hcat`, where it was a copy of the old matrix with eight columns written
-  into it, and a point is seen from every candidate's frame as a column of
-  cells against a row of candidates, where six `repeat`s made the long
-  vectors. In native Julia the moments have the same bits as before. The 336
-  bytes are the vector of unit weights (`ones` with an element type, for
-  which ReactiveKernels keeps no buffer) and one `permutedims`. In JAX eight
-  `.at[].set` writes become one `jnp.concatenate`, and the six repeated
-  vectors go; the JAX text agrees with the native program within the tests'
-  tolerances. A frame of cells still makes the result arrays of its own maps
-  at every call.
+  alone). A prepared warm-up window of 7 rounds with adaptive centring
+  allocates 43,872 bytes where it allocated 274,736 at `d=2`, and 50,848 where
+  306,272 at `d=5` (`test/claims_samplers.jl`). The moments' matrix is set
+  side by side from its eight fields with `hcat`, where it was a copy of the
+  old matrix with eight columns written into it, and a point is seen from
+  every candidate's frame as a column of cells against a row of candidates,
+  where six `repeat`s made the long vectors. In native Julia the moments have
+  the same bits as before. The 336 bytes are the vector of unit weights
+  (`ones` with an element type, for which ReactiveKernels keeps no buffer) and
+  one `permutedims`. In JAX eight `.at[].set` writes become one
+  `jnp.concatenate`, and the six repeated vectors go; the JAX text agrees with
+  the native program within the tests' tolerances. A frame of cells still
+  makes the result arrays of its own maps at every call.
 - `moment_update` and `moment_merge` return a matrix whose element type is
   that of its fields and no longer that of `acc` (of `left`). Every caller in
   this package passes one type and gets the matrix it got. A caller who
