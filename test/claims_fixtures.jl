@@ -4,6 +4,9 @@
 using LinearAlgebra: I, qr
 using Random: Xoshiro
 using ReactiveKernelMethods
+# The warm-up that adapts its centring names the backend that differentiates
+# its frame's maps.
+import DifferentiationInterface, Enzyme
 
 # An anisotropic Gaussian; `control` is its diagonal precision. The in-place
 # form is the oracle of a prepared method: it writes the gradient and returns
@@ -220,7 +223,8 @@ function framed_warmup_case(d)
     prototype = warmuphmc_prototype(Float64, d; n_draws=8, n_evaluations=48, recording_target=8,
         max_tree_depth=3, segment_evaluations=8, segment_length=8, n_cells=2, control, centering=:adapt,
         indices=frame.indices)
-    method = warmuphmc_method(; value_and_gradient=target, prototype, centering=frame)
+    method = warmuphmc_method(; value_and_gradient=target, prototype, centering=frame,
+        ad_backend=DifferentiationInterface.AutoEnzyme())
     state = warmuphmc_state(method, prototype; key=UInt64(11), position=randn(Xoshiro(67 + d), d), inverse_mass=ones(d))
     (; method, prototype, state, carried=warmuphmc_carried(method), start=q -> framed_target(q, control),
        oracle=framed_target!, gradient=:value_and_gradient)

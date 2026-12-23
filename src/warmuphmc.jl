@@ -395,11 +395,13 @@ end
         end
     end
     # `_validated_transport!`: the halo's rows and the current point go through
-    # the model frame into the selected one. A moved row's gradient is the new
-    # frame's own gradient there (WarmupHMC differentiates the frame maps, which
-    # gives it to rounding), and the moved rows only feed the metric refit, as
-    # WarmupHMC empties the halo after it, so their running sums are formed
-    # here and nothing is overwritten until the update is accepted. A nonfinite
+    # the model frame into the selected one. A moved row's gradient is its
+    # stored gradient taken through the derivative of the two frame maps
+    # (`_centering_transport`, `src/centering.jl`), as in WarmupHMC; the target
+    # is evaluated for the current point only. The moved rows only feed the
+    # metric refit, as WarmupHMC empties the halo after it, so their running
+    # sums are formed here and nothing is overwritten until the update is
+    # accepted. A nonfinite
     # moved row, point, density or gradient keeps the previous controls, and so
     # does a row or point whose model coordinates do not come back from the new
     # frame (`_pool_roundtrip_rejection`, `_checked_centering_point`).
@@ -450,8 +452,8 @@ end
         end
         refit_control = fit_chain(pending_control, chain_regression)
         # Compare whole trajectories, including the parent gradients
-        # through all coordinate changes. As in transport, evaluate the
-        # target in each trial frame to get the transformed gradient.
+        # through all coordinate changes. As in transport, a row's gradient
+        # in a trial frame is its stored gradient taken through the maps.
         trial_options = 4
         for group in 1:chain_groups
             for trial in 1:trial_options
@@ -460,9 +462,10 @@ end
                 for sample in 1:trial_count
                     row_index = 1 + div((sample - 1) * (halo.size - 1) + div(trial_count - 1, 2), trial_count - 1)
                     row_position = ring[row_index].position
+                    row_gradient = ring[row_index].gradient
                     row_model, row_jacobian = to_model(row_position, control)
                     moved_position = from_model(row_model, trial_control)
-                    moved_value, moved_gradient = target(moved_position, trial_control)
+                    moved_gradient = transport_gradient(moved_position, row_gradient, control, trial_control)
                     trial_moments = trial_observe(trial_moments, moved_position, moved_gradient)
                 end
                 trial_terms = add_terms(trial_terms, trial_moments, trial)
@@ -480,12 +483,13 @@ end
         empty!(moved_signs)
         for row in 1:halo.size
             row_position = ring[row].position
+            row_gradient = ring[row].gradient
             row_model, row_jacobian = to_model(row_position, control)
             moved_position = from_model(row_model, pending_control)
             moved_model, moved_jacobian = to_model(moved_position, pending_control)
             row_returns = roundtrip_holds(row_model, moved_model, roundtrip_tolerance)
             moved_returns = moved_returns & row_returns
-            moved_value, moved_gradient = target(moved_position, pending_control)
+            moved_gradient = transport_gradient(moved_position, row_gradient, control, pending_control)
             moved_finite = moved_finite & all_finite(moved_position, moved_gradient)
             if row == 1
                 start!(moved_q, moved_position)
@@ -945,7 +949,7 @@ end
 
 """
     warmuphmc_method(; value_and_gradient, prototype, to_model=nothing, centering=nothing,
-        randomness=warmuphmc_randomness())
+        ad_backend=nothing, randomness=warmuphmc_randomness())
 
 The diagonal warm-up of WarmupHMC 0.3.14 as a [`QuorumMethod`](@ref) whose rounds run
 `segment_evaluations` gradient evaluations of every chain in lockstep: each
@@ -968,6 +972,16 @@ another block still enters if that cell's location contains this one. Where
 fields, and one without `score` is refused: write `score=nothing` if every
 block has one cell. At restarts level walks
 use retained halo rows for slope and scale selection and whole-chain checks.
+
+A prototype that adapts its centring also names `ad_backend`, the
+DifferentiationInterface backend that differentiates the frame's two maps, as
+in `ad_backend=AutoEnzyme()` after `using Enzyme`. When a chain changes its
+controls, each retained halo row's gradient is taken into the new frame
+through that derivative, and the target is evaluated once, for the chain's
+current point. Emitted JAX differentiates the maps with `jax.value_and_grad`
+and does not use the backend, but the method is built with it. A prototype
+with fixed controls does not read `ad_backend`.
+
 The NUTS is the reactive NUTS with DynamicHMC's
 stopping rule, observing every leaf for the halo.
 
@@ -1010,7 +1024,7 @@ reflections.
 """
 function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::NamedTuple,
         to_model::Union{Nothing,PureKernel}=nothing, centering::Union{Nothing,NamedTuple}=nothing,
-        randomness=warmuphmc_randomness(), retired...)
+        ad_backend=nothing, randomness=warmuphmc_randomness(), retired...)
     (; to_model, from_model, geometry, score, level) = _warmuphmc_frame(prototype, to_model, centering, retired)
     T = eltype(prototype.position)
     d = length(prototype.position)
@@ -1025,6 +1039,10 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
     if adapt_centering
         length(prototype.control) == length(prototype.centering_indices) + 2ns ||
             throw(DimensionMismatch("level states need both c and phi"))
+        isnothing(ad_backend) && throw(ArgumentError(
+            "the prototype adapts its centring: name the backend that differentiates the frame's maps, " *
+            "as in `ad_backend=AutoEnzyme()` after `using Enzyme` (a DifferentiationInterface backend). " *
+            "It takes the retained gradients into a new frame when a chain changes its controls"))
     end
     k = _nuts_kernels(T, :diagonal, :dynamichmc)
     stream = _stream_kernels(T)
@@ -1051,6 +1069,8 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
             controls_changed=rk(_controls_changed, :changed; selected=V, control=V),
             all_finite=rk(_all_finite, :finite; position=V, gradient=V),
             roundtrip_holds=rk(_roundtrip, :holds; before=V, after=V, tolerance=T),
+            transport_gradient=rk(_centering_transport(to_model, from_model, ad_backend), :moved_gradient;
+                position=V, old_gradient=V, old_control=V, new_control=V),
             centering_loss_gap=rk(_centering_gap, :gap; acc=Matrix{T}, control=V, candidates=V,
                 tolerance=T))
     end
@@ -1067,14 +1087,14 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
         halo_stored_gradient=zeros(T, d), stored_column=zeros(T, d), kept_column=zeros(T, d),
         (record ? (; zero_weight=z, stay_probability=z, old_row=0, new_row=0) : (;))...,
         (adapt_chains ? (; chain_regression=zeros(T, ns, 8), chain_scores=zeros(T, ns*11, 8),
-            trial_terms=zeros(T, d, 4), trial_moments=zeros(T, d, 5), row_gradient=zeros(T, d),
+            trial_terms=zeros(T, d, 4), trial_moments=zeros(T, d, 5),
             refit_control=zero(prototype.control), trial_control=zero(prototype.control),
             trial_count=0, row_index=0, choice=0, chain_groups=0, trial_options=4) : (;))...,
         (adapt_centering ? (; leaf_model=zeros(T, d), leaf_jacobian=z,
             leaf_location=zeros(T, length(prototype.control)-ns),
             leaf_log_scale=zeros(T, length(prototype.control)-ns), leaf_group=z,
-            row_position=zeros(T, d), row_model=zeros(T, d), row_jacobian=z,
-            moved_position=zeros(T, d), moved_value=z, moved_gradient=zeros(T, d),
+            row_position=zeros(T, d), row_gradient=zeros(T, d), row_model=zeros(T, d), row_jacobian=z,
+            moved_position=zeros(T, d), moved_gradient=zeros(T, d),
             moved_model=zeros(T, d), moved_jacobian=z, row_returns=false, moved_returns=false,
             recovered_model=zeros(T, d), recovered_jacobian=z, point_returns=false,
             moved_shift_q=zeros(T, d), moved_shift_g=zeros(T, d), moved_q_delta=zeros(T, d),

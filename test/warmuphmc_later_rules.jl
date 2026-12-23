@@ -287,7 +287,8 @@ end
     outcome = map((k, lossy)) do frame
         proto = warmuphmc_prototype(Float64, 3; n_cells=1, control=[0.0], centering=:adapt, indices=[1],
             n_draws=300, segment_evaluations=1)
-        method = warmuphmc_method(; value_and_gradient=one_cell_target(m), prototype=proto, centering=frame)
+        method = warmuphmc_method(; value_and_gradient=one_cell_target(m), prototype=proto, centering=frame,
+            ad_backend=DI.AutoEnzyme())
         state = warmuphmc_state(method, proto; key=UInt64(1), position=0.5 .* randn(Xoshiro(1), 3),
             inverse_mass=ones(3))
         for _ in 1:400_000
@@ -353,7 +354,8 @@ end
     gaps = map((0.0, 1.0)) do c
         proto = warmuphmc_prototype(Float64, 3; n_cells=1, control=[c], centering=:adapt, indices=[1],
             n_draws=200, record_leaves=true, centering_restart_gap=Inf, variance_cond_target=1e6)
-        method = warmuphmc_method(; value_and_gradient=one_cell_target(m), prototype=proto, centering=k)
+        method = warmuphmc_method(; value_and_gradient=one_cell_target(m), prototype=proto, centering=k,
+            ad_backend=DI.AutoEnzyme())
         state = warmuphmc_state(method, proto; key=UInt64(5), position=[0.1, 0.2, -0.3], inverse_mass=ones(3))
         assign!(state, :segment_evaluations, 1)
         run = recorded_run(method, state; max_rounds=20_000, stop=s -> read!(s, :window_index) > 0)
@@ -395,7 +397,8 @@ end
         m = OneCellFunnel(1.5, sigma)
         proto = warmuphmc_prototype(Float64, 3; n_cells=1, control=[c], centering=:adapt, indices=[1],
             n_draws=300, segment_evaluations=1, record_leaves=true, centering_restart_gap=gap)
-        method = warmuphmc_method(; value_and_gradient=one_cell_target(m), prototype=proto, centering=k)
+        method = warmuphmc_method(; value_and_gradient=one_cell_target(m), prototype=proto, centering=k,
+            ad_backend=DI.AutoEnzyme())
         q0 = 0.5 .* randn(Xoshiro(seed), 3)
         state = warmuphmc_state(method, proto; key=UInt64(seed), position=q0, inverse_mass=ones(3))
         run = recorded_run(method, state; max_rounds=400_000)
