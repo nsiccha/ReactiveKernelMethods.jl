@@ -9,6 +9,20 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.92
+
+- `warmuphmc_method` has more of the rules that WarmupHMC added after
+  0.3.14, each written from WarmupHMC 0.3.54. The draws of a warm-up differ
+  from 0.1.91 where one of these rules acts, and nowhere else. An exported
+  module has the rules after a new export.
+  - **One-sided limit of the diagonal scale** (WarmupHMC 0.3.20). Where the
+    gradients that the halo recorded for a coordinate all have one sign, the
+    refitted scale is at most `sqrt(2)` over the size of their mean, the
+    standard deviation of a Laplace tail with that slope. Before, such a
+    coordinate got `sqrt(sd(q) / sd(g))` from a spread of gradients that came
+    from roundoff or slight curvature. The halo keeps two counts per coordinate
+    for it, `halo_above_g` and `halo_below_g`.
+
 ## 0.1.91
 
 - NUTS is written once, as a loop over leapfrog steps (`src/nuts.jl`), and

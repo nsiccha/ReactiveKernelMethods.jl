@@ -585,9 +585,10 @@ schedule chains on their own lanes and have no such limit.
 method with the reactive NUTS, for batched GPU fits: budgeted windows,
 DynamicHMC's step-size search and dual averaging, the halo, the restart test,
 the diagonal refit and the divergence gate, with fixed or adaptive centring
-controls. It has no reflection or low-rank metric. Rules that WarmupHMC changed
-or added after 0.3.14 are not in it, except the whole-chain check of level walks
-(0.3.46), so its draws are not those of a current WarmupHMC. Each
+controls. It has no reflection or low-rank metric. Of the rules that WarmupHMC
+changed or added after 0.3.14 it has two: the whole-chain check of level walks
+(0.3.46) and the one-sided limit of the diagonal scale (0.3.20). It has no
+other, so its draws are not those of a current WarmupHMC. Each
 chain steps one gradient evaluation at a time on its own tree, so a round is a
 number of gradient evaluations per lane. `design/warmuphmc-jax.md` maps it to
 WarmupHMC's and DynamicHMC's code. `export_brm_method(...; kind=:warmuphmc)`
@@ -1157,6 +1158,9 @@ NUTS transitions and compares every step size, window, budget, halo, restart,
 metric and draw, and it compares outcomes over seeds with native WarmupHMC.
 WarmupHMC runs from a diagonal start and without reflections there, on targets
 where its later rules do not act, so a pass does not show agreement with those.
+`test/warmuphmc_later_rules.jl` checks the later rules the method has, each
+against WarmupHMC's own function and, where a run shows the rule acting,
+against its window code.
 `test/warmuphmc_jax.py` replays the same variates in the emitted module and
 compares every carried value of every chain with the native run; set
 `XLA_FLAGS=--xla_gpu_autotune_level=0` for CUDA. The Pathfinder pair compares

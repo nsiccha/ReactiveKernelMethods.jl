@@ -1,8 +1,9 @@
 # The adaptive warm-up of WarmupHMC 0.3.14 (`adaptive_warmup_mcmc`) as one
 # reactive state composed with the reactive NUTS tree. The metric is WarmupHMC's
 # `:diagonal` candidate, without reflections or a low-rank factor. Centring
-# controls stay as given or adapt. Rules that WarmupHMC changed or added after
-# 0.3.14 are not here, except the whole-chain check of level walks (0.3.46).
+# controls stay as given or adapt. Of the rules that WarmupHMC changed or added
+# after 0.3.14 it has the ones that the documentation of `warmuphmc_method`
+# lists, and no others.
 # design/warmuphmc-jax.md maps every step to its WarmupHMC and DynamicHMC source.
 
 # Phase codes of one chain; the quorum's admission reads codes 4 and 5.
@@ -39,25 +40,20 @@ end
     condition = _halo_condition_value(n, sum_q, sum_qq, sum_g, sum_gg, inverse_mass)
 end
 
-# WarmupHMC's diagonal refit (`update_loss!(::Diagonal, …)` on the halo): the
-# scale sqrt(sd(q) / sd(g)) per coordinate; a constant gradient assumes a
-# Laplace scale, positions that never moved size the coordinate from the
-# gradient spread, and an unusable estimate keeps the previous scale.
-@traceable function _halo_refit_value(n, sum_q, sum_qq, sum_g, sum_gg, shift_g, inverse_mass)
+# WarmupHMC's diagonal refit (`update_loss!(::Diagonal, …)` on the halo): each
+# coordinate's scale by `_diagonal_scale` (`src/adaptation.jl`), from the halo's
+# running sums and the sign counts of its gradients. A coordinate without a
+# usable estimate keeps its inverse mass.
+@traceable function _halo_refit_value(n, sum_q, sum_qq, sum_g, sum_gg, shift_g, above_g, below_g, inverse_mass)
     T = eltype(sum_q)
     spreads = _halo_spreads(n, sum_q, sum_qq, sum_g, sum_gg)
-    s1 = spreads[1]
-    s2 = spreads[2]
-    old = sqrt.(inverse_mass)
     mean_g = shift_g .+ sum_g ./ convert(T, n)
-    ratio = sqrt.(s1 ./ s2)
-    moved = ifelse.(s1 .== 0, max.(old, 1 ./ s2), ratio)
-    scale = ifelse.(s2 .== 0, sqrt(convert(T, 2)) ./ abs.(mean_g), moved)
-    usable = isfinite.(scale) .& (scale .>= floatmin(T))
-    ifelse.(usable, scale .* scale, inverse_mass)
+    fit = _diagonal_scale(spreads[1], spreads[2], mean_g, above_g, below_g, sqrt.(inverse_mass),
+        sqrt(convert(T, 2)))
+    ifelse.(fit.usable, fit.scale .* fit.scale, inverse_mass)
 end
-@kernel _halo_refit(n, sum_q, sum_qq, sum_g, sum_gg, shift_g, inverse_mass) = begin
-    refit = _halo_refit_value(n, sum_q, sum_qq, sum_g, sum_gg, shift_g, inverse_mass)
+@kernel _halo_refit(n, sum_q, sum_qq, sum_g, sum_gg, shift_g, above_g, below_g, inverse_mass) = begin
+    refit = _halo_refit_value(n, sum_q, sum_qq, sum_g, sum_gg, shift_g, above_g, below_g, inverse_mass)
 end
 
 # Whether a centring selection changed any control, and whether a moved state
@@ -94,12 +90,14 @@ end
 # WarmupHMC's halo recorder (`record!` with `LimitedRecorder2`): one good leaf
 # drawn uniformly from each block of `thin` leaf visits. `pick` says whether the
 # leaf being visited is its block's draw. The running sums of the recorded
-# positions and gradients follow every change, and they restart whenever the
+# positions and gradients follow every change, and so do the counts of the
+# recorded gradients above and below zero. All of them restart whenever the
 # recorder is emptied.
-@kernel leaf_recorder(size, slot, inner, triggered, written, shift_q, sum_q, sum_qq, shift_g, sum_g, sum_gg;
-        point, rows, thin, capacity, pick, online) = begin
+@kernel leaf_recorder(size, slot, inner, triggered, written, shift_q, sum_q, sum_qq, shift_g, sum_g, sum_gg,
+        above_g, below_g; point, rows, thin, capacity, pick, online) = begin
     q = shifted_sums(shift_q, sum_q, sum_qq)
     g = shifted_sums(shift_g, sum_g, sum_gg)
+    signs = sign_counts(above_g, below_g)
 
     visit!(good) = begin
         write = good & !triggered
@@ -127,6 +125,7 @@ end
                 end
                 add!(q, block_q)
                 add!(g, block_g)
+                add!(signs, block_g)
                 size += 1
             end
             inner = 0
@@ -146,6 +145,7 @@ end
         end
         replace!(q, point.position, write, old_position, replaces)
         replace!(g, point.gradient, write, old_gradient, replaces)
+        replace!(signs, point.gradient, write, old_gradient, replaces)
         # The row itself is stored by `store!`, outside every branch: under
         # `vmap` a branch's outputs are selected whole, and the ring is large.
         pending = write
@@ -184,6 +184,7 @@ end
         size = 0
         empty!(q)
         empty!(g)
+        empty!(signs)
     end
     # Forget them and begin with a new block at the first row.
     restart!() = begin
@@ -216,6 +217,7 @@ end
     # The halo's sums in a new centring frame, while its rows are moved there.
     moved_q = shifted_sums(moved_shift_q, moved_sum_q, moved_sum_qq)
     moved_g = shifted_sums(moved_shift_g, moved_sum_g, moved_sum_gg)
+    moved_signs = sign_counts(moved_above_g, moved_below_g)
 
     observe_initial!() = begin
         leaf_good = false
@@ -329,7 +331,7 @@ end
     # and `reset!(recording_lpdf)`), after any centring update moved the halo.
     finish_restart!() = begin
         inverse_mass = halo_refit(halo.size, halo.sum_q, halo.sum_qq, halo.sum_g, halo.sum_gg,
-            halo.shift_g, inverse_mass)
+            halo.shift_g, halo.above_g, halo.below_g, inverse_mass)
         restart!(halo)
     end
     # WarmupHMC's centring selection at a restart (`find_reparametrization!`
@@ -433,6 +435,7 @@ end
         moved_finite = true
         empty!(moved_q)
         empty!(moved_g)
+        empty!(moved_signs)
         for row in 1:halo.size
             row_position = ring[row].position
             row_model, row_jacobian = to_model(row_position, control)
@@ -445,6 +448,7 @@ end
             end
             add!(moved_q, moved_position)
             add!(moved_g, moved_gradient)
+            add!(moved_signs, moved_gradient)
         end
         current_model, current_jacobian = to_model(point.position, control)
         moved_point = from_model(current_model, pending_control)
@@ -459,6 +463,8 @@ end
             halo.sum_qq = moved_sum_qq
             halo.sum_g = moved_sum_g
             halo.sum_gg = moved_sum_gg
+            halo.above_g = moved_above_g
+            halo.below_g = moved_below_g
             centering_updates += 1
         else
             centering_rejections += 1
@@ -757,6 +763,7 @@ function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, 
        halo_inner=0, halo_triggered=false, halo_written=false, halo_pending=false, halo_pending_slot=1,
        halo_pending_q=vec(), halo_pending_g=vec(), halo_shift_q=vec(), halo_shift_g=vec(),
        halo_sum_q=vec(), halo_sum_qq=vec(), halo_sum_g=vec(), halo_sum_gg=vec(),
+       halo_above_g=zeros(Int, d), halo_below_g=zeros(Int, d),
        draws=zeros(T, d, S), draw_pending=false, draw_pending_slot=1, draw_pending_column=vec(),
        log_densities=zeros(T, S), _stream_initial(T, d, S)...,
        initial_step=zero(T), verdict=T[0, NaN, NaN, NaN],
@@ -855,9 +862,16 @@ use retained halo rows for slope and scale selection and whole-chain checks.
 The NUTS is the reactive NUTS with DynamicHMC's
 stopping rule, observing every leaf for the halo.
 
-Rules that WarmupHMC changed or added after 0.3.14 are not included, except the
-whole-chain check of level walks (0.3.46). The tests compare with WarmupHMC's
-own code from a diagonal start and without reflections.
+Of the rules that WarmupHMC changed or added after 0.3.14 the method has these,
+and no others:
+
+- the whole-chain check of level walks (WarmupHMC 0.3.46);
+- the one-sided limit of the diagonal scale (0.3.20): where the recorded
+  gradients of a coordinate all have one sign, its scale is at most `sqrt(2)`
+  over the size of their mean.
+
+The tests compare with WarmupHMC's own code from a diagonal start and without
+reflections.
 """
 function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::NamedTuple,
         to_model::Union{Nothing,PureKernel}=nothing, centering::Union{Nothing,NamedTuple}=nothing,
@@ -882,7 +896,8 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
     V = Vector{T}
     rk = _typed_kernel
     condition = rk(_halo_condition, :condition; n=Int, sum_q=V, sum_qq=V, sum_g=V, sum_gg=V, inverse_mass=V)
-    refit = rk(_halo_refit, :refit; n=Int, sum_q=V, sum_qq=V, sum_g=V, sum_gg=V, shift_g=V, inverse_mass=V)
+    refit = rk(_halo_refit, :refit; n=Int, sum_q=V, sum_qq=V, sum_g=V, sum_gg=V, shift_g=V,
+        above_g=Vector{Int}, below_g=Vector{Int}, inverse_mass=V)
     summarize = rk(_whmc_summary, :summary; phase=Int, step_size=T, divergences=Int, count=Int, estimate=V)
     count_depth = rk(_count_at, :counted; counts=Vector{Int}, depth=Int)
     bindings = (; target=value_and_gradient, kinetic_velocity=k.velocity, drift=k.drift_velocity,
@@ -923,7 +938,8 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
             moved_position=zeros(T, d), moved_value=z, moved_gradient=zeros(T, d),
             moved_shift_q=zeros(T, d), moved_shift_g=zeros(T, d), moved_q_delta=zeros(T, d),
             moved_g_delta=zeros(T, d), moved_sum_q=zeros(T, d), moved_sum_qq=zeros(T, d),
-            moved_sum_g=zeros(T, d), moved_sum_gg=zeros(T, d), moved_finite=false,
+            moved_sum_g=zeros(T, d), moved_sum_gg=zeros(T, d), moved_above_g=zeros(Int, d),
+            moved_below_g=zeros(Int, d), moved_finite=false,
             current_model=zeros(T, d), current_jacobian=z, moved_point=zeros(T, d),
             point_value=z, point_gradient=zeros(T, d), point_finite=false) : (;))...)
     ctx = MethodSource(; inputs=prototype, hints)
