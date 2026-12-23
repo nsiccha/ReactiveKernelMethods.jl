@@ -129,11 +129,14 @@ _member_alias(x, modules) = x isa Expr && x.head === :(=) && length(x.args) == 2
     submodule_names(trees, mod::Symbol) -> Vector{Pair{Symbol,Symbol}}
 
 One `sub => name` per place the sources `trees` name a binding of `mod.sub`:
-`mod.sub.name`, `alias.name` for an `alias = mod.sub` or `import mod.sub as
-alias`, and each name of `using mod.sub: ...` or `import mod.sub: ...`. An
-alias made with `const` holds in every tree, because a package's files share
-one module. Any other alias holds in its own tree. `sub` is whatever follows
-`mod.`, a module or not: the caller keeps the ones that are modules.
+`mod.sub.name`, `alias.name` for an alias of `mod.sub`, and each name of
+`using mod.sub: ...` or `import mod.sub: ...`. An alias is made by
+`alias = mod.sub` or by an import that binds the submodule: `import mod: sub`,
+`import mod: sub as alias`, `import mod.sub`, `import mod.sub as alias`, and
+the same with `using`. One made with `const` or by an import holds in every
+tree, because a package's files share one module. A local `alias = mod.sub`
+holds in its own tree. `sub` is whatever is taken from `mod`, a module or
+not: the caller keeps the ones that are modules.
 """
 function submodule_names(trees, mod::Symbol)
     modules = [module_aliases(tree, mod) for tree in trees]
@@ -148,8 +151,19 @@ function submodule_names(trees, mod::Symbol)
                 push!(mine, _member_alias(x, mods))
             elseif x.head in (:import, :using)
                 for a in x.args
-                    path = a isa Expr && a.head === :as ? _import_name(a) : nothing
-                    path isa Vector && length(path) == 2 && path[1] === mod && (mine[a.args[2]] = path[2])
+                    if a isa Expr && a.head === :(:) && _import_name(a.args[1]) == [mod]
+                        # `import mod: sub` and `import mod: sub as alias`
+                        for item in a.args[2:end]
+                            name = _import_name(item)
+                            isnothing(name) && continue
+                            shared[item isa Expr && item.head === :as ? item.args[2] : last(name)] = last(name)
+                        end
+                    else
+                        # `import mod.sub` and `import mod.sub as alias`
+                        path = _import_name(a)
+                        path isa Vector && length(path) == 2 && path[1] === mod || continue
+                        shared[a isa Expr && a.head === :as ? a.args[2] : path[2]] = path[2]
+                    end
                 end
             end
         end

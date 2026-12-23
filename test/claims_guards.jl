@@ -126,8 +126,9 @@ end
 # an underscore, whatever docstring it has, or is not documented. A submodule
 # is documented by its own docstring: see `documented`. A name taken from a
 # submodule (`ReactiveKernels.Procedures.name`, or through an alias such as
-# `const Procedures = ReactiveKernels.Procedures`) is asked of that submodule
-# and would stand here as `Symbol("Procedures.name")`. None is private today.
+# `const Procedures = ReactiveKernels.Procedures` or an import of the
+# submodule) is asked of that submodule and would stand here as
+# `Symbol("Procedures.name")`. None is private today.
 const RK_PRIVATE = Dict(
     :_GatherStep => 1, :_KernelSignatureCallable => 1, :_KernelSource => 2, :_KernelSplit => 1,
     :_MatMulStep => 1, :_MaterializeStep => 1, :_jax_identifier => 4, :_jax_param_name => 1,
@@ -200,16 +201,21 @@ end
     @test !documented(Documented, :Untold) && !documented(Documented, :untold) && !documented(Documented, :absent)
     @test private_name(Documented, :Untold) && !private_name(Documented, :Told)
     # A name is taken from a submodule directly, through an alias, or by import.
-    # An alias made with `const` holds in the other files too, a local one does not.
+    # An alias made with `const` or by an import holds in the other files too,
+    # a local one does not.
     @test submodule_names([Meta.parseall("""
         const S = Other.Sub
         f(x) = (m = Other; local_alias = m.Sub; S.shown(Other.Sub._hidden(x), local_alias.second))
         using Other.Sub: _imported, visible as renamed
         import Other.Sub as Short
+        import Other: Named as N, Plain
+        using Other.Whole
         g() = Short.third
-        """), Meta.parseall("h(x, local_alias) = S.fourth(x.field, local_alias.fifth, Other.value)")], :Other) ==
+        """), Meta.parseall("""
+        h(x, local_alias) = S.fourth(x.field, local_alias.fifth, Other.value, N.sixth, Plain.seventh, Whole.eighth)
+        """)], :Other) ==
         [:Sub => :shown, :Sub => :_hidden, :Sub => :second, :Sub => :_imported, :Sub => :visible, :Sub => :third,
-         :Sub => :fourth]
+         :Sub => :fourth, :Named => :sixth, :Plain => :seventh, :Whole => :eighth]
     @test !private_name(Documented.Told, :shown) && private_name(Documented.Told, :hidden)
 
     sources = julia_sources(ROOT, ("src", "ext"))
