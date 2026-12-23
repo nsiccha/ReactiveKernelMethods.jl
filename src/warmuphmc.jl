@@ -846,8 +846,9 @@ instead, `centering=k`, where `k` is what [`centering_kernels`](@ref) or
 `k.geometry`, `k.score` and, for level walks, `k.level`. `k.score` is the
 frame's own leaf score where a block has more than one cell: it scores a
 cell's candidates with the gradient with respect to the cell's innovation, so
-that no other cell's control enters. Where it is `nothing` every cell is
-scored as a block of one. A frame written by hand is a named tuple of the same
+that the control of no other cell of its block enters. The control of a cell in
+another block still enters if that cell's location contains this one. Where
+`k.score` is `nothing` every cell is scored as a block of one. A frame written by hand is a named tuple of the same
 fields, and one without `score` is refused: write `score=nothing` if every
 block has one cell. At restarts level walks
 use retained halo rows for slope and scale selection and whole-chain checks.

@@ -275,9 +275,11 @@ end
 #     h_k = s_k^c_k * g_k + sum over j > k of c_j * C[j,k] * g_j,
 #
 # and it is the same number in every frame of the block. A candidate t for
-# cell k is scored with h_k / s_k^t, so no other cell's control enters its
-# score: BayesianRegressionModels' rule for a block, after the decision that
-# the candidate for one control uses no other control. `candidate_observations`
+# cell k is scored with h_k / s_k^t, so the control of no other cell of the
+# block enters its score: BayesianRegressionModels' rule for a block, after the
+# decision that the candidate for one control uses no other control of it. A
+# cell of another block whose location contains z_k still enters with its
+# control, through g_k; it does in BayesianRegressionModels too. `candidate_observations`
 # returns g * s^(c - t), so this function hands it h_k / s_k^c_k. A cell that
 # no later cell is centred on keeps its gradient as it is. `x` is the point as
 # the cells' map reads it: only coordinates no cell rewrites are read here.
@@ -407,8 +409,9 @@ Returns `map(position, control) -> (model_position, log_jacobian)`,
 `to_model`, `log_jacobian`, `from_model`, `geometry(model_position) -> (location, log_scale)`,
 `score`, and the effect `indices` in control order. `score` is the leaf score
 of a frame in which a block has more than one cell: it scores a cell's
-candidates with the gradient with respect to the cell's innovation, which no
-other cell's control enters. It is `nothing` where every block has one cell,
+candidates with the gradient with respect to the cell's innovation, which the
+control of no other cell of the block enters. The control of a cell in another
+block still enters if that cell's location contains this one. It is `nothing` where every block has one cell,
 and the warm-up's own score is the right one. An adaptive warm-up takes the
 whole result, `warmuphmc_method(; centering=k)`. Kernels are invoked with
 `invoke_kernel`; their specs remain available for RK composition/emission.
