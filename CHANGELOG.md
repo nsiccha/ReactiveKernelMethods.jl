@@ -42,6 +42,17 @@ Several changes land together. Each has a section of its own below.
   place of 0.3.152 and ReactiveKernelsPPL 0.2.138 in place of 0.2.135. The
   floors stay at 0.3.151 and 0.2.135.
 
+### NUTS: the acceptance rate of a transition is at most 1
+
+- The acceptance rate of a NUTS transition by DynamicHMC's and by Stan's
+  rule is at most 1: `acceptance_rate`, and the `acceptance_rates` of a
+  segment or a warm-up. It is a mean of probabilities that are summed as
+  logarithms, and came out as `1.0000000000000004` where every state of a
+  tree of 1,023 was accepted. DynamicHMC limits it at the same place, and its
+  dual averaging refuses a rate above 1. No other value changes. Under
+  `rule=:blackjax` the rate stays as BlackJAX returns it, without the limit;
+  the docstring of `reactive_nuts_method` says so.
+
 ## 0.1.92
 
 - Every project and the README install recipe pin ReactiveKernels 0.2.261 in
