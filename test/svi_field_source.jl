@@ -202,6 +202,16 @@ function section_fixture()
     (; fx..., field, plan=(; row_plan(fx, true, false)..., raw=[0.0, 0.8, 0.0]), joint=[HYPER; 0.9; -0.7], logits=[0.4])
 end
 
+# What a field holds as its section before its first batch: the fields that
+# `prepare!` assigns, with the shapes they have for `plan`, and zeros. The
+# section is replaced as a whole, so its example has to have its shape.
+function blank_section(field, plan)
+    rows, parents, hyper = length(plan.ids), size(plan.parent, 1), length(field.hyper)
+    (; plan, owner=zeros(Int, rows), slot=zeros(Int, rows), position=zeros(Int, rows), cell=zeros(Int, rows),
+       kept=zeros(Int, rows), raw=zeros(rows), c=zeros(rows), D=zeros(rows), H=zeros(rows), logD=zeros(rows),
+       w=zeros(parents, rows), logsd=zeros(rows), J=zeros(parents + 1, hyper, rows))
+end
+
 # A section set by hand, so that the map is tested without a solve. Five
 # coordinates and a padding row, two parent slots. Coordinates 1 and 2 belong
 # to station 1 and coordinate 3 to station 2. Coordinate 4 is shared and is
@@ -569,8 +579,8 @@ end
     logsd = [fx.values[end], fx.values[end], 0.0]
     maps = BRM._svi_sweep_map.(control, logsd)
     saved = 0.8 + only(BRM._svi_carried_shift([0.3 -0.2], HYPER[1:2], [0.05, -0.1]))
-    s = compiled(_section_pass, :section!, (; table=fx.field, start=nothing, fx.plan, globals=HYPER, fx.joint,
-        fx.logits), (:valid, :raw, :kept, :c, :D, :H, :logD, :w, :logsd, :J))
+    s = compiled(_section_pass, :section!, (; table=fx.field, start=blank_section(fx.field, fx.plan), fx.plan,
+        globals=HYPER, fx.joint, fx.logits), (:valid, :raw, :kept, :c, :D, :H, :logD, :w, :logsd, :J))
     on_targets(s, "section") do at
         @test at.valid
         @test at.kept == [0, 1, 0]
