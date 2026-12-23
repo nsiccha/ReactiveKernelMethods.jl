@@ -316,6 +316,21 @@ with the one exception named under "A function given to a kernel".
   ReactiveKernels' sentence "a name has one type".
   What to change: give the example the type the method computes, or leave the
   example out. A source that is no input needs none.
+  A caller meets this in two places:
+  - **A hint for a value that an update computes.** `compile_state_transition(...;
+    hints=(; name=example))` gives the example of a value whose layout the
+    build cannot work out, such as an array that a helper makes from numbers
+    alone. Emitting that transition (`resolved_procedure`, `resolved_kernel`,
+    `cpp_source`, `cpp_header`) now refuses a hint of another type than the
+    update computes.
+  - **A step-size search with a start rule of the caller's own.** The search
+    computes `adaptation`, and its example is the state of dual averaging
+    unless the caller gives one. With `step_size_start=` of another state,
+    pass `adaptation=` with a value of that state's type to
+    `nuts_step_size_search_kernel`, `nuts_step_size_search_cpp_source`,
+    `nuts_step_size_search_cpp_header` and
+    `nuts_step_size_search_prototypes`. Without it the emitted search is
+    refused: "`adaptation` is declared".
 - Not held to an example value: a quantity with a recipe, the index of a loop
   (it has the type of its count), a source that no step assigns, and the
   several results of a kernel under one name where the form keeps them as

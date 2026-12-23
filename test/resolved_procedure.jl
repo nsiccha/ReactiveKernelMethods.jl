@@ -176,6 +176,10 @@ end
     body = seq(call((:moved,), SHIFT, (:x, :delta)), call((:total,), pure(form_sum, (:row,); want=:total), (:moved,)))
     p = RKM.ResolvedMethod(g, (:x, :delta), (:total,), body)
     proto = example(x=zeros(2), delta=1.0)
+    # The inputs of the form, and the type of `moved` under an example of the
+    # type the program assigns, are as they were before a source was held to
+    # its example: these two say what the rule must leave alone. The refusals
+    # below are what it adds.
     @test resolved_procedure(p, proto).procedure.inputs == [:x, :delta]
     @test agrees(p, proto, [1.0, 2.0], 0.5)
     # Where it has one, that is the type its caller means. An example of the
