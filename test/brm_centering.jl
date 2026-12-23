@@ -89,42 +89,44 @@ function check_brm_score(case, x, control; kwargs...)
     (; frame, location, log_scale, scored, expected)
 end
 
-# This suite shares the same native-wrapper and emitted-gradient oracle as
-# the random-effect fixtures below; family switches reach both targets.
-function check_hsgp_and_field_cells()
-    data = hsgp_fixture_data()
-    basis = check_brm_centering("hsgp_basis", @brm data begin
-        mu ~ 1 + hsgp(x; k=4)
-        y .~ Normal.(mu, 0.2)
-    end)
-    @test length(basis.rows.cells) == 4
-    @test all(c -> c.family === :hsgp, basis.rows.cells)
-    check_float32(basis)
-    # The reported second form: a value statement combines the formulas.
-    value_plan = check_brm_centering("hsgp_value_plan", @brm data begin
-        f ~ 0 + hsgp(x; k=4)
-        mu = 0.5 .+ f
-        y .~ Normal.(mu, 0.2)
-    end)
-    @test [c.family for c in value_plan.rows.cells] == fill(:hsgp, 4)
-    d = length(coordinate_names(basis.rk.model.layout))
-    x = fill(0.2, d)
-    control = [0.0, 0.3, 0.7, 1.0]
+# The cases whose scores are compared with BRM's, each built by a function of
+# its own so that the comparisons can run without the rest of this file.
+hsgp_basis_case(data) = check_brm_centering("hsgp_basis", @brm data begin
+    mu ~ 1 + hsgp(x; k=4)
+    y .~ Normal.(mu, 0.2)
+end)
+
+hsgp_predicted_levels_case(data) = check_brm_centering("hsgp_levels_predicted", @brm(data, begin
+    Omega ~ LKJCholesky(3, 2.0)
+    mu ~ 1 + hsgp(x; k=2, by=g, cor=Omega)
+    log(sd(hsgp(x))) ~ 1 + (1 | g)
+    log(length_scale(hsgp(x))) ~ 1 + (1 | g)
+    y .~ Normal.(mu, 0.3)
+end); hsgp=false, hsgp_levels=true)
+
+correlated_case(df) = check_brm_centering("correlated", @brm df begin
+    mu ~ 1 + t + t2 + (1 + t + t2 | g)
+    effect(mu, Intercept) ~ Normal(50, 20)
+    sd(:, g) ~ Exponential(5)
+    y .~ Normal.(mu, se)
+end)
+
+# The points the basis-weight checks read: every weight above its scale floor
+# (`x`) and, with a long length scale, every weight on it (`tail`).
+function hsgp_basis_points(basis)
+    x = fill(0.2, length(coordinate_names(basis.rk.model.layout)))
     tail = copy(x)
     tail[only(first(basis.rows.cells).scale.length_scales).coordinate] = 5.0
-    problem = rk_logdensity_problem(basis.rk; ad_backend=BRM_AD)
-    native = adaptive_centering_problem(basis.rk, problem, BRM_AD; centeredness=control)
-    expected_jac, expected_y = WarmupHMC.reparametrizer(native)(copy(tail))
-    tail_y, tail_jac = invoke_kernel(basis.kernels.map, tail, control)
-    @test tail_y ≈ expected_y rtol=1e-12
-    @test tail_jac ≈ expected_jac rtol=1e-12
-    @test all(isfinite, tail_y)
-    @test last(invoke_kernel(basis.kernels.geometry, tail_y)) ≈ fill(-150.0, 4)
-    # A frame with HSGP cells brings its own leaf score: a weight on its scale
-    # floor (spectral log scale at or below -110) is scored with scale 1 and
-    # location 0 for every candidate, as BRM scores it. Three points: every
-    # weight above the floor, every weight on it, and the first above with the
-    # last on it. `mixed` puts the last weight's log scale near -130.
+    (; x, control=[0.0, 0.3, 0.7, 1.0], tail)
+end
+
+# A frame with HSGP cells brings its own leaf score: a weight on its scale
+# floor (spectral log scale at or below -110) is scored with scale 1 and
+# location 0 for every candidate, as BRM scores it. Three points: every
+# weight above the floor, every weight on it, and the first above with the
+# last on it. `mixed` puts the last weight's log scale near -130.
+function check_hsgp_weight_scores(basis)
+    (; x, control, tail) = hsgp_basis_points(basis)
     @test basis.kernels.score isa PureKernel
     ordinary = check_brm_score(basis, x, control)
     @test all(>(-110), ordinary.log_scale)
@@ -143,6 +145,63 @@ function check_hsgp_and_field_cells()
     partly = check_brm_score(basis, mixed, control)
     @test partly.log_scale[1] > -110 && partly.log_scale[4] <= -110
     @test partly.frame.scale[1] != 1 && partly.frame.scale[4] == 1
+end
+
+# The levels of a grouped term follow the same rule, in a block of more than
+# one cell: above the floor, and with every level's SD on it (the shared
+# intercept of the log SD at -300).
+function check_hsgp_level_scores(levels)
+    kwargs = (; hsgp=false, hsgp_levels=true)
+    level_x = 0.3randn(Xoshiro(44), length(coordinate_names(levels.rk.model.layout)))
+    level_control = rand(Xoshiro(45), length(levels.kernels.indices))
+    @test levels.kernels.score isa PureKernel
+    above = check_brm_score(levels, level_x, level_control; kwargs...)
+    @test all(>(-110), above.log_scale)
+    low = copy(level_x)
+    log_sd = first(levels.rows.cells).scale.sigma
+    @test log_sd.kind === :log_predictor && log_sd.intercept > 0
+    low[log_sd.intercept] = -300
+    on_floor = check_brm_score(levels, low, level_control; kwargs...)
+    @test all(==(1), on_floor.frame.scale) && all(iszero, on_floor.frame.location)
+    @test all(iszero, on_floor.scored.mean_log_jacobian)
+end
+
+# A block of three cells per group: the frame's own leaf score beside BRM's
+# `_score_candidate`, which is the rule this package's score states.
+function check_block_scores(correlated)
+    @test correlated.kernels.score isa PureKernel
+    for trial in 1:2
+        rng = Xoshiro(46 + trial)
+        check_brm_score(correlated, 0.3randn(rng, length(coordinate_names(correlated.rk.model.layout))),
+            rand(rng, length(correlated.kernels.indices)))
+    end
+end
+
+# This suite shares the same native-wrapper and emitted-gradient oracle as
+# the random-effect fixtures below; family switches reach both targets.
+function check_hsgp_and_field_cells()
+    data = hsgp_fixture_data()
+    basis = hsgp_basis_case(data)
+    @test length(basis.rows.cells) == 4
+    @test all(c -> c.family === :hsgp, basis.rows.cells)
+    check_float32(basis)
+    # The reported second form: a value statement combines the formulas.
+    value_plan = check_brm_centering("hsgp_value_plan", @brm data begin
+        f ~ 0 + hsgp(x; k=4)
+        mu = 0.5 .+ f
+        y .~ Normal.(mu, 0.2)
+    end)
+    @test [c.family for c in value_plan.rows.cells] == fill(:hsgp, 4)
+    (; x, control, tail) = hsgp_basis_points(basis)
+    problem = rk_logdensity_problem(basis.rk; ad_backend=BRM_AD)
+    native = adaptive_centering_problem(basis.rk, problem, BRM_AD; centeredness=control)
+    expected_jac, expected_y = WarmupHMC.reparametrizer(native)(copy(tail))
+    tail_y, tail_jac = invoke_kernel(basis.kernels.map, tail, control)
+    @test tail_y ≈ expected_y rtol=1e-12
+    @test tail_jac ≈ expected_jac rtol=1e-12
+    @test all(isfinite, tail_y)
+    @test last(invoke_kernel(basis.kernels.geometry, tail_y)) ≈ fill(-150.0, 4)
+    check_hsgp_weight_scores(basis)
     # Plain rows can describe nonzero compiled targets, independently per basis.
     targets = [0.2, 1.0, 0.0, 0.6]
     custom_rows = merge(basis.rows, (; cells=[merge(c, (; target=t))
@@ -190,30 +249,10 @@ function check_hsgp_and_field_cells()
         sd(:, g) ~ r2d2(mean_R2=0.5, prec_R2=2, concentration=1, reference_scale=sigma)
         y .~ Normal.(mu, sigma)
     end)
-    levels = check_brm_centering("hsgp_levels_predicted", @brm(data, begin
-        Omega ~ LKJCholesky(3, 2.0)
-        mu ~ 1 + hsgp(x; k=2, by=g, cor=Omega)
-        log(sd(hsgp(x))) ~ 1 + (1 | g)
-        log(length_scale(hsgp(x))) ~ 1 + (1 | g)
-        y .~ Normal.(mu, 0.3)
-    end); hsgp=false, hsgp_levels=true)
+    levels = hsgp_predicted_levels_case(data)
     @test all(c -> c.family === :hsgp && levels.rows.blocks[c.block].kind === :levels,
               levels.rows.cells)
-    # The levels of a grouped term follow the same rule, in a block of more
-    # than one cell: above the floor, and with every level's SD on it (the
-    # shared intercept of the log SD at -300).
-    level_d = length(coordinate_names(levels.rk.model.layout))
-    level_x = 0.3randn(Xoshiro(44), level_d)
-    level_control = rand(Xoshiro(45), length(levels.kernels.indices))
-    above = check_brm_score(levels, level_x, level_control; hsgp=false, hsgp_levels=true)
-    @test all(>(-110), above.log_scale)
-    low = copy(level_x)
-    log_sd = first(levels.rows.cells).scale.sigma
-    @test log_sd.kind === :log_predictor && log_sd.intercept > 0
-    low[log_sd.intercept] = -300
-    on_floor = check_brm_score(levels, low, level_control; hsgp=false, hsgp_levels=true)
-    @test all(==(1), on_floor.frame.scale) && all(iszero, on_floor.frame.location)
-    @test all(iszero, on_floor.scored.mean_log_jacobian)
+    check_hsgp_level_scores(levels)
     check_float32(levels; hsgp=false, hsgp_levels=true)
     check_brm_centering("hsgp_levels_known", @brm(data, begin
         mu ~ 1 + hsgp(x, x2; k=(2, 2), by=g, cor=C, iso=false)
@@ -376,20 +415,7 @@ end
 
 @testset "BRM public centering cells" begin
     df = centering_fixture_data()
-    correlated = check_brm_centering("correlated", @brm df begin
-        mu ~ 1 + t + t2 + (1 + t + t2 | g)
-        effect(mu, Intercept) ~ Normal(50, 20)
-        sd(:, g) ~ Exponential(5)
-        y .~ Normal.(mu, se)
-    end)
-    # A block of three cells per group: the frame's own leaf score beside
-    # BRM's `_score_candidate`, which is the rule this package's score states.
-    @test correlated.kernels.score isa PureKernel
-    for trial in 1:2
-        rng = Xoshiro(46 + trial)
-        check_brm_score(correlated, 0.3randn(rng, length(coordinate_names(correlated.rk.model.layout))),
-            rand(rng, length(correlated.kernels.indices)))
-    end
+    check_block_scores(correlated_case(df))
     check_brm_centering("nested_student", @brm df begin
         mu ~ 1 + t + (1 | band) + (1 + t | g)
         effect(mu, Intercept) ~ Normal(50, 20)
