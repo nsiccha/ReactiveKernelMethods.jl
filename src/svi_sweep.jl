@@ -178,6 +178,27 @@ _field_factor_tangent(field_lkj) =
         return (; y, raw, location)
     end
 
+    # The joint point `joint` with the field values y at the entries of the
+    # coordinates that stations own. There they replace the raw values. Shared
+    # coordinates are part of the global draw and keep it.
+    with_values(; joint, y) = begin
+        placed = copy(joint)
+        for k in eachindex(y)
+            section.plan.active[k] && section.owner[k] > 0 || continue
+            placed[section.position[k]] = y[k]
+        end
+        return placed
+    end
+
+    # The slope in the field values of what has the slope `direction` in the
+    # joint point that `with_values` gives. That method writes a value to its
+    # entry and does nothing else with it, so the slope is `direction` at the
+    # entries written and 0 at every other coordinate.
+    value_slope(; direction) = begin
+        return [section.plan.active[k] && section.owner[k] > 0 ? direction[section.position[k]] : zero(eltype(direction))
+                for k in eachindex(section.position)]
+    end
+
     # The log Jacobian of the map at the coordinates of `owner`.
     log_jacobian(; owner) = begin
         logD = [section.plan.active[k] && section.owner[k] == owner ? section.logD[k] : zero(eltype(section.logD))
@@ -332,28 +353,6 @@ end
     return (; joint, valid, narrow)
 end
 
-# The joint point with the mapped values of every field. They replace the raw
-# values at the entries of the coordinates that stations own. Shared
-# coordinates are part of the global draw and keep it.
-@kernel _with_field_values(joint, sections, mapped) = begin
-    placed = copy(joint)
-    for (section, y) in zip(sections, mapped), k in eachindex(y)
-        section.plan.active[k] && section.owner[k] > 0 || continue
-        placed[section.position[k]] = y[k]
-    end
-    return placed
-end
-
-# The slope in the mapped values of a section of what has the slope `direction`
-# in the joint point. `_with_field_values` writes the mapped value of a
-# coordinate to its entry of the joint point and does nothing else with it, so
-# the slope is `direction` at the entries it wrote and 0 at every other
-# coordinate.
-@kernel _field_value_slope(direction, section) = begin
-    slope = [section.plan.active[k] && section.owner[k] > 0 ? direction[section.position[k]] : zero(eltype(direction))
-             for k in eachindex(section.position)]
-end
-
 # The conditionals of the shared coordinates of every field: their value, with
 # their gradient added to `gradient.globals`. A field whose conditionals the
 # model does not author has none. There is no station, so nothing is added to
@@ -400,14 +399,20 @@ end
         pull_back!(sweep, gradient; y_gradient, raw=at.raw, location=at.location, focus, share=true)
     end
 
+    # The joint point of the step with the mapped values of every field. It is
+    # the same for every visit.
+    placed = joint
+    for (sweep, at) in zip(sweeps, at_point)
+        placed = with_values(sweep; joint=placed, y=at.y)
+    end
     neighbour = zero(value)
     for t in eachindex(visits.owner)
         owner, weight = visits.owner[t], visits.weight[t]
         visits.active[t] && owner != focus || continue
         density, mapped_gradient = zero(value), map(zero, mapped)
         if owner > 0
-            density, direction = station_logdensity_slope(_with_field_values(joint, sections, mapped), owner)
-            mapped_gradient = map(section -> _field_value_slope(direction, section), sections)
+            density, direction = station_logdensity_slope(placed, owner)
+            mapped_gradient = map(sweep -> value_slope(sweep; direction), sweeps)
         end
         for (sweep, at, y_gradient) in zip(sweeps, at_point, mapped_gradient)
             if sweep.field.authored
