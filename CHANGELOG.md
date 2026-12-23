@@ -15,10 +15,12 @@ The text of an update takes more of ordinary Julia, a method is built for the
 example it is given and says so at entry, and three parts of the GPU SVI are
 generated from source of this package. A row of implicit solves no longer
 doubles the scheduler's work, and `check_program` follows a round of the
-warm-up and of the dense chain to its end. A warm-up round allocates less
-where it joins draws to a chain's blocks and where it adapts its centring.
-NUTS makes fewer products with a dense or low-rank metric. Each has a section
-below.
+warm-up and of the dense chain to its end. `resolve_method` works out which
+sources are a method's scratch, so a call no longer lists them. A warm-up
+round allocates less where it joins draws to a chain's blocks and where it
+adapts its centring. A method as ReactiveKernels' method form holds a source
+that is no input to the type of its example value. NUTS makes fewer products
+with a dense or low-rank metric. Each has a section below.
 
 ### An update takes more of ordinary Julia
 
@@ -27,7 +29,8 @@ All of this is for the text of a method of a state or of a free update
 on the reference interpreter and as compiled Julia; the JAX printer and the
 route to one kernel take the forms they held before, and
 `test/resolved_front_end.jl` holds each new one on the route to one kernel,
-with the one exception named under "A function given to a kernel".
+with the two exceptions named under "A function given to a kernel" and "A sum
+over a generator".
 
 - **Read and write at a vector of indices.** `x[rows]`, `A[rows, :]`,
   `A[:, columns]` and `record.field[rows]` with a vector of integers read
@@ -70,11 +73,64 @@ with the one exception named under "A function given to a kernel".
     translation or captured source yet"). The form of such a method on the
     route to one kernel, the form's interpreter and the kernel itself are
     built and give the expected value.
+  - A value of the method that has the name of a function of `bindings` is
+    the value among the arguments of a call, as it was in 0.1.93: a name that
+    the text of a state assigns, and a quantity of that name in a builder's
+    own source (`compile_state_transition` refuses an input that is also
+    given in `bindings`, as before). So `energy = energy(q, p)` calls the
+    function, and `energy - before` after it reads the result. A name that
+    only `bindings` knows is the function.
+    - The names that the texts assign are one set for the method that is
+      built: where any of its states assigns a name, the name is the value
+      in every method, also where `bindings` has a function of it. To hand
+      that function to a kernel, give it another name in `bindings`.
+    - The call of an update is such a call, and here the result differs from
+      0.1.93's. `step!(rate)`, with `rate` a value that also has the name of
+      a function of `bindings`, gives the update the value of `rate` at the
+      call, as for every other argument. 0.1.93 kept no copy of it, so an
+      update that wrote `rate` before it read its argument read the new
+      value.
 - **A kernel at every slice of an axis.** `terms = [cell(A[:, j], b) for j in
   axes(A, 2)]` runs the kernel `cell` at every slice of the last axis of `A`.
   `[t.value for t in terms]` reads one result over all slices where a cell
   gives one number, and `stack(t.slope for t in terms)` where it gives an
   array. Only the results that are read are computed.
+- **A sum over a generator.** `total = sum(v[k] * k for k in eachindex(v);
+  init=0.5)` adds the terms to `init` and gives `init` over an empty range.
+  The generator can have a condition (`for k in eachindex(v) if k > 1`) and
+  several ranges (`for a in axes(A, 1), k in eachindex(v)`). Its variables are
+  its own: in the term and the condition they are no quantities of the method,
+  also where one has the name of an input. The form runs under JAX too.
+  - The term is evaluated for every element of the range, so it holds no step.
+    A method of the state, a draw or the field of an entry (`rows[k].weight`)
+    there is refused, with the loop to write instead.
+  - Where the sum makes a new value, the build has its type from the term at
+    one element of every range and from `init`. It knows the element of
+    `eachindex(x)` and `axes(x, d)` where the example of `x` is an `Array`, of
+    `a:b`, and of an array of numbers, and an `init` written as
+    `zero(eltype(x))`. For another range (the indices of a view or of an
+    adjoint), and for another reduction over a generator
+    (`maximum(... for ...)`), the new value takes its example from `hints`.
+  - Where the build knows the sum's type, an `init` of another type is refused
+    when the method is built: over an empty range the sum would be `init`
+    itself. Where it does not know the type, it does not make this refusal.
+  - A function of `bindings` is not called in the term; the build refuses it
+    with the sentence it has for such a call inside an anonymous function.
+  - The C++ text of such a method on the route to one kernel is not printed
+    yet, and that is ReactiveKernels' to change. The form hands the kernel of
+    the equation over whole, with the source of the sum in it. ReactiveKernels'
+    C++ printer prints an operation that Julia owns from that source in the
+    kernel it is printing. Where the operation stands inside a statement of
+    another kernel, as it does in the kernel of the form, the printer refuses
+    it before it reads the source ("has no generated body, and no recipe
+    source reached it"; ReactiveKernels 0.2.267). Its JAX printer has the
+    same shape there. The form on that route, the form's interpreter and the
+    kernel in native Julia are built and give the expected value.
+  - A comprehension over the values of an array, `w = [x^2 for x in v]`, is
+    read the same way: its variable is its own, and it is one equation of the
+    method. It gives its value on the interpreter, as compiled Julia and under
+    JAX where `w` has an example (an input, or `hints`). This is not the
+    comprehension over the slices of an axis, which runs a kernel at each.
 - **A branch that the build decides.** A condition is decided when the method
   is built where the build knows it: `isnothing(x)`, `x isa T`, a comparison
   of `size(x, d)` or `length(x)`, a `Bool`, an integer or a `Symbol` of
@@ -264,6 +320,46 @@ with the one exception named under "A function given to a kernel".
   schedules or of 2,500 random methods. What to change: a test that pins the
   text of such a program takes the new one.
 
+### `resolve_method` works a method's scratch out itself
+
+- A source that has no entry value in `valid` is the method's scratch, and a
+  call no longer lists it. `resolve_method(method; valid, outputs)` resolves
+  where the method assigns each such source before every read, on every path,
+  and the program takes the values of `valid` and nothing else. Before, each
+  such source had to stand in `locals`.
+- `locals` is still accepted. Each name is checked as before to be a source
+  without an entry value, and a call that passes the list gets the program it
+  got: the list was never handed to the scheduler.
+- A source without an entry value that some path reads before that path has
+  assigned it is refused with an `ArgumentError` that names it and says what
+  to do: ``source scratch is read before it is assigned: it has no entry
+  value, and a path to this read does not assign it. Give it an entry value
+  in `valid`, or assign it on every path before the read``. Where the
+  scheduler refuses at the place where paths meet, the message begins with
+  `validity of scratch depends on the incoming path at`, as before, and goes
+  on to say the same. An output counts as read at the end of every path. A
+  loop whose number of rounds the scheduler does not know counts as one that
+  can make none, so a source that only such a loop assigns and that is read
+  after it needs an entry value.
+- **Breaking:** a resolve that leaves a source out of `valid` and of `locals`
+  no longer raises `missing source quantity`. That refusal came for every
+  such source, whether or not the method reads it. Now the resolve refuses
+  only where some path reads the source before assigning it, with the message
+  above; a source that the method writes first on every path, or does not
+  touch, is not asked for. The refusal `local x is read before assignment`
+  has the words above now. What to change: a test that expects one of the two
+  old messages from `resolve_method` expects the new one, or a program where
+  the method writes the source first. Nothing else: `MethodState` asks for
+  every source as before, and so does `resolve_method(method, state)`.
+- One kind of source still needs an entry value where the method writes it
+  first: an entry whose size or type decided a branch when the method was
+  built (see "What changes for a text that built before"). The program tests
+  that on the value it is given. For such an entry that is neither in `valid`
+  nor in `locals`, `resolve_method` raises `missing source quantity` as
+  before, and says why.
+- `nuts_step_size_search_locals` stays. A resolve of the search no longer
+  needs it.
+
 ### The warm-up allocates less where it joins draws and where it adapts its centring
 
 - A warm-up round that joins draws to a chain's blocks allocates 592 bytes
@@ -293,13 +389,60 @@ with the one exception named under "A function given to a kernel".
   `jnp.concatenate`, and the six repeated vectors go; the JAX text agrees with
   the native program within the tests' tolerances. A frame of cells still
   makes the result arrays of its own maps at every call.
-- `moment_update` and `moment_merge` return a matrix whose element type is
-  that of its fields and no longer that of `acc` (of `left`). Every caller in
-  this package passes one type and gets the matrix it got. A caller who
-  passes `acc` in single precision and the observations or `new_group` in
-  double got a `Matrix{Float32}` and now gets a `Matrix{Float64}`, or a
-  `Matrix{AbstractFloat}` when a row of zero weight keeps its old numbers
-  beside updated ones.
+- **Breaking:** `moment_update` and `moment_merge` return a matrix whose
+  element type is that of its fields and no longer that of `acc` (of `left`).
+  Every caller in this package passes one type and gets the matrix it got. A
+  caller who passes `acc` in single precision and the observations or
+  `new_group` in double got a `Matrix{Float32}` and now gets a
+  `Matrix{Float64}`, or a `Matrix{AbstractFloat}` when a row of zero weight
+  keeps its old numbers beside updated ones. What to change: pass every
+  argument in one element type.
+- The score of a chain's states over the grid of scales (`_cdar_scores`) sets
+  the states as a column against the candidates as a row, where four `repeat`s
+  made the long vectors. In native Julia it hands the moments the same bits
+  as before.
+
+### `resolved_procedure`: a source that is no input is held to the type of its example value
+
+- **Breaking:** `resolved_procedure`, `resolved_kernel`, `cpp_source` and
+  `cpp_header` refuse an example value of another type for a source that is
+  no input of the program. Such a source is one the program assigns before it
+  reads it (a name in `locals` when the method is resolved), and the form
+  computes it. Until now a source that a call or an assignment gives its
+  value had the type of that value whatever its example was, so its example
+  was not looked at. The example was already read in three places: for the
+  name of a literal, where its type is another than the literal's as written;
+  for a reserved slot that takes its layout from no other name; and where a
+  store converts what it stores. Now the example's type is declared for every
+  such source, and ReactiveKernels refuses the form where a step
+  assigns the name a value of another type: a `ProcedureError` that says the
+  name "is declared" the example's type, and which step assigns it which
+  other. An input was held to its example before and still is, in
+  ReactiveKernels' sentence "a name has one type".
+  What to change: give the example the type the method computes, or leave the
+  example out. A source that is no input needs none.
+  A caller meets this in two places:
+  - **A hint for a value that an update computes.** `compile_state_transition(...;
+    hints=(; name=example))` gives the example of a value whose layout the
+    build cannot work out, such as an array that a helper makes from numbers
+    alone. Emitting that transition (`resolved_procedure`, `resolved_kernel`,
+    `cpp_source`, `cpp_header`) now refuses a hint of another type than the
+    update computes.
+  - **A step-size search with a start rule of the caller's own.** The search
+    computes `adaptation`, and its example is the state of dual averaging
+    unless the caller gives one. With `step_size_start=` of another state,
+    pass `adaptation=` with a value of that state's type to
+    `nuts_step_size_search_kernel`, `nuts_step_size_search_cpp_source`,
+    `nuts_step_size_search_cpp_header` and
+    `nuts_step_size_search_prototypes`. Without it the emitted search is
+    refused: "`adaptation` is declared".
+- Not held to an example value: a quantity with a recipe, the index of a loop
+  (it has the type of its count), a source that no step assigns, and the
+  several results of a kernel under one name where the form keeps them as
+  their fields.
+- Why: a form takes the inputs of its program and no other. What a method
+  keeps as workspace outside its inputs was therefore not checked against the
+  caller's examples.
 
 ### NUTS: a run that waits keeps its velocities under a dense or low-rank metric, and BlackJAX's dense drift is one product
 

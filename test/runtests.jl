@@ -2,12 +2,12 @@ using Test
 using ReactiveKernelMethods
 using ReactiveKernels: @kernel
 
+include("builder_specializations.jl")
 include("state.jl")
 include("program.jl")
 include("julia.jl")
 include("julia_data.jl")
 include("wide_records.jl")
-include("builder_specializations.jl")
 include("dense_arithmetic.jl")
 include("resolved_program.jl")
 include("program_text.jl")
@@ -66,12 +66,13 @@ include("claims_samplers.jl")
 include("sampler_forms.jl")
 include("direct_jax.jl")
 include("image_invalidation.jl")
+# These two need PythonCall with a Python that has JAX, and no card.
 if haskey(ENV, "RKM_PYTHON_TESTS")
     include("python_imports.jl")
+    include("brm_svi_iteration.jl")
 end
 
 if haskey(ENV, "RKM_GPU_TESTS")
-    include("brm_svi_iteration.jl")
     include("brm_gpu_svi.jl")
     include("brm_gpu_fixed_hyper.jl")
 end

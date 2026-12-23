@@ -471,7 +471,8 @@ end
         y += r.value
     end
 end
-# `init` is Julia's keyword of a sum over a generator: what an empty range
+# A sum over a generator. Its variables are names of the generator's own: `k`
+# is no quantity of the method. `init` is Julia's keyword: what an empty range
 # gives, and the value the terms are added to.
 @kernel summed(total, A, v) = begin
     weigh!() = begin
@@ -481,10 +482,114 @@ end
     weigh_columns!() = begin
         total = sum(A[a, k] * v[k] for a in axes(A, 1), k in eachindex(v); init=zero(eltype(v)))
     end
+    # Only the terms that pass the condition.
+    weigh_later!() = begin
+        total = sum(v[k] * k for k in eachindex(v) if k > 1; init=0.5)
+    end
+    # The variable has the name of an input. In the term it is the variable,
+    # and in the range, which Julia reads first, it would be the input.
+    first_column!() = begin
+        total = sum(A[v, 1] for v in axes(A, 1); init=0.0)
+    end
+    # The variable has the name of the input it runs over. The range, which
+    # Julia reads first, is the input, and the term reads the variable.
+    squares!() = begin
+        total = sum(v * v for v in v; init=0.0)
+    end
+    # A value that the sum makes: the build has its type from the term at one
+    # element of the range, and from `init`.
+    halved!() = begin
+        half = sum(v[k] / 2 for k in 1:length(v); init=0.0)
+        total = half + 1
+    end
+    # A value that starts from a zero of the terms' type.
+    centred!() = begin
+        mean = sum(v[k] for k in eachindex(v); init=zero(eltype(v))) / length(v)
+        total = sum(abs(x - mean) for x in v; init=zero(mean))
+    end
+    # Over an empty range this sum would be the integer.
+    from_integer!() = begin
+        total = sum(v[k] for k in eachindex(v); init=0)
+    end
+    # A function of `bindings` is called by the build, which a term is not.
+    through_function!() = begin
+        total = sum(curve(v[k]) for k in eachindex(v); init=0.0)
+    end
+end
+# A comprehension over the values of an array is no kernel at every slice of
+# an axis. It is one equation, which Julia owns as it owns a generator under
+# `sum`, and its variable is its own.
+@kernel squared(v, w) = begin
+    square!() = begin
+        w = [x^2 for x in v]
+    end
 end
 @kernel given_to_julia(x, y) = begin
     go!() = begin
         y = exp(x, curve)
+    end
+end
+# Twice a number: the function that the cases below give in `bindings` under
+# the name of a value.
+ReactiveKernels.@kernel two_times(x) = begin
+    value = 2 * x
+end
+# A value of the method that has the name of a function of `bindings`. Among
+# the arguments of a call, an operator included, the name is the value. Where
+# it is called it is the function. The cases give `bindings` the names `g`,
+# `uturn`, `double`, `rate` and `later`.
+@kernel named_as_function(a, y) = begin
+    turns(p, q) = p * q < 0
+    # The value is what an earlier statement assigned.
+    assigned!() = begin
+        g = a > 0
+        flag = g | (a > 2)
+    end
+    # The join of two subtrees, in small: the result of the tests of a turn
+    # has the name of the kernel that tests a turn by another rule.
+    join!() = begin
+        uturn = turns(a, a - 2)
+        if a > 0
+            uturn = uturn | turns(a, a - 3) | turns(a - 4, a)
+        end
+        flag = uturn
+    end
+    # The result of the function takes the function's name. The call calls
+    # the function, and the name among the arguments after it is the result.
+    called!() = begin
+        double = double(a)
+        y = double + 1
+    end
+    # `tangent` is handed the function `curve`, and the argument beside it is
+    # a value with the name of another function.
+    beside!() = begin
+        rate = a + 0.5
+        y = tangent(a, rate, curve)
+    end
+    # The name is read before the statement that assigns it: the value that an
+    # earlier call left.
+    carried!() = begin
+        flag = later | (a > 2)
+        later = a > 0
+    end
+end
+# The value is an input.
+@kernel input_named_as_function(a, g, y) = begin
+    go!() = begin
+        y = g + a
+    end
+end
+# An update is given a value that has the name of a function of `bindings`,
+# and writes that field before it reads its argument: the argument is the
+# value at the call. The case gives `bindings` the name `rate`.
+@kernel held_as_value(a, y) = begin
+    redouble!(x) = begin
+        rate = 2 * rate
+        y = x + rate
+    end
+    go!() = begin
+        rate = a + 0.5
+        redouble!(rate)
     end
 end
 @kernel touched(x, rate, y) = begin
@@ -1409,6 +1514,13 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     columns, descended = (; X=[1.0 2.0 4.0; 4.0 5.0 5.0], w=[1.0, -1.0]), [2.5 3.5 4.5; 2.5 3.5 4.5]
     # name => (compiled transition, expected outputs, target calls)
     owned(state, update, inputs, outputs) = compile_state_transition(state, update, inputs; outputs)
+    # A builder below the compiled transition gives a source and `bindings` of its own, as the warm-up does.
+    doubling = PureKernel(S.two_times; have=(:x,), want=:value)
+    below(state, update, inputs, outputs; bindings=(;)) = begin
+        ctx = ReactiveKernelMethods.MethodSource(; inputs)
+        method = ReactiveKernelMethods.kernel_method(ctx, state, update; bindings)
+        ReactiveKernelMethods._sampler_transition(method, ReactiveKernelMethods.method_prototypes(ctx), keys(inputs), outputs)
+    end
     free(update, inputs, outputs; more=(;)) = compile_state_transition(S.point, update, inputs;
         bindings=(; bindings..., more...), hints, outputs)
     # What the build decides. `branches` counts the branches that are left for the run.
@@ -1665,6 +1777,26 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         # `bindings` is read before the module: half the tangent, 0.875 exp(0.75)
         "function_bound_before_module" => (compile_state_transition(S.traced, :passed_on!, (; x=0.5, rate=1.5, y=0.0);
             bindings=(; curve, tangent=S.half_tangent), outputs=(:y,)), (0.875 * exp(0.75),), 0),
+        # A value of the method with the name of a function of `bindings` is the value among the arguments of
+        # a call: the method is the same with the function given and without it.
+        "function_name_of_a_value" => (compile_state_transition(S.named_as_function, :assigned!, (; a=1.0, y=0.0);
+            bindings=(; g=doubling), outputs=(:flag,)), (true,), 0),
+        "function_name_of_a_value_not_given" => (owned(S.named_as_function, :assigned!, (; a=1.0, y=0.0), (:flag,)), (true,), 0),
+        # at 3 the first two tests are false and the third is true
+        "function_name_of_a_value_in_join" => (compile_state_transition(S.named_as_function, :join!, (; a=3.0, y=0.0);
+            bindings=(; uturn=doubling), outputs=(:flag,)), (true,), 0),
+        # the tangent at x = 0.5 with the rate 1, read at 1: (1 + (1 - x)) exp(x) = 1.5 exp(0.5)
+        "function_beside_value_of_that_name" => (compile_state_transition(S.named_as_function, :beside!, (; a=0.5, y=0.0);
+            bindings=(; curve, rate=doubling), outputs=(:y,)), (1.5 * exp(0.5),), 0),
+        # A compiled transition refuses an input that is also given in `bindings`. A builder's own source takes it.
+        "function_name_of_an_input" => (below(S.input_named_as_function, :go!, (; a=1.0, g=2.0, y=0.0), (:y,);
+            bindings=(; g=doubling)), (3.0,), 0),
+        # The call of an update is a call: the argument is the rate at the call, 1.5, and the update doubles the
+        # field before it reads the argument, so 1.5 + 3. The same with the function given and without it.
+        "function_name_of_a_value_given_to_a_routine" => (compile_state_transition(S.held_as_value, :go!, (; a=1.0, y=0.0);
+            bindings=(; rate=doubling), outputs=(:y,)), (4.5,), 0),
+        "function_name_of_a_value_given_to_a_routine_not_given" => (owned(S.held_as_value, :go!, (; a=1.0, y=0.0), (:y,)),
+            (4.5,), 0),
         "kernel_results_by_field" => (owned(S.recorded, :by_field!, recorded, (:y,)), (4 * exp(0.75),), 0),
         "kernel_results_by_name" => (owned(S.recorded, :by_name!, recorded, (:y,)), (4 * exp(0.75),), 0),
         "kernel_results_by_position" => (owned(S.recorded, :by_position!, recorded, (:y,)), (4 * exp(0.75),), 0),
@@ -1675,6 +1807,22 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         "kernel_path_argument" => (owned(S.recorded, :path!, recorded, (:y,)), (2 * exp(0.5),), 0),
         "kernel_slice_argument" => (owned(S.recorded, :slice!, recorded, (:y,)), (4 * exp(0.75),), 0),
         "kernel_called_twice" => (owned(S.recorded, :twice!, recorded, (:y,)), (exp(0.75) + exp(1.5),), 0),
+        # 0.5 + 1 * 1 + 2 * 2, and 0.5 alone over an empty range
+        "sum_with_init" => (owned(S.summed, :weigh!, (; total=0.0, A=X, v=[1.0, 2.0]), (:total,)), (5.5,), 0),
+        "sum_with_init_empty" => (owned(S.summed, :weigh!, (; total=1.0, A=zeros(2, 0), v=zeros(0)), (:total,)), (0.5,), 0),
+        # (1 + 3) * 1 + (2 + 4) * 2, and the zero over an empty range
+        "sum_with_init_two_ranges" => (owned(S.summed, :weigh_columns!, (; total=0.0, A=X, v=[1.0, 2.0]), (:total,)), (16.0,), 0),
+        "sum_with_init_two_ranges_empty" => (owned(S.summed, :weigh_columns!, (; total=1.0, A=zeros(2, 0), v=zeros(0)), (:total,)),
+            (0.0,), 0),
+        # 0.5 + 2 * 2; the first column of X; 1 * 1 + 2 * 2; (1 + 2) / 2 + 1
+        "sum_with_condition" => (owned(S.summed, :weigh_later!, (; total=0.0, A=X, v=[1.0, 2.0]), (:total,)), (4.5,), 0),
+        "sum_variable_named_as_input" => (owned(S.summed, :first_column!, (; total=0.0, A=X, v=[1.0, 2.0]), (:total,)), (4.0,), 0),
+        "sum_over_input_named_as_variable" => (owned(S.summed, :squares!, (; total=0.0, A=X, v=[1.0, 2.0]), (:total,)), (5.0,), 0),
+        "sum_makes_value" => (owned(S.summed, :halved!, (; total=0.0, A=X, v=[1.0, 2.0]), (:total,)), (2.5,), 0),
+        # the mean is 1.5, and both entries are 0.5 away from it
+        "sum_from_zero_of_terms" => (owned(S.summed, :centred!, (; total=0.0, A=X, v=[1.0, 2.0]), (:total,)), (1.0,), 0),
+        # One equation that Julia owns, with a variable of its own.
+        "comprehension_over_values" => (owned(S.squared, :square!, (; v=[1.0, 2.0], w=zeros(2)), (:w,)), ([1.0, 4.0],), 0),
         "same_value_twice" => (owned(S.swapped, :ends!, (; a=[1.0, 2.0], b=[3.0, 4.0]), (:total,)), ([4.0, 6.0],), 0),
         "old_values" => (owned(S.dependent, :old_total!, (; a=[1.0, 2.0], c=5.0, d=[3.0, 4.0]), (:a, :c, :total)), ([6.0, 8.0], 4.0, 14.0), 0),
         "written_field" => (owned(S.dependent, :set_total!, (; a=[1.0, 2.0], c=5.0, d=[3.0, 4.0]), (:a, :total)), ([6.0, 8.0], 10.0), 0),
@@ -1728,19 +1876,11 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         @test all(map(isapprox_record, result isa NamedTuple ? values(result) : (result,), expected))
     end
     @test_throws r"start!.*(recursi|calls itself)" compile_state_transition(S.endless, :step!, (; a=1.0); outputs=(:a,))
-    # A `sum` over a generator is not taken in an update yet: the front end reads the generator's own variable
-    # as a quantity of the method, and the build ends with "cannot infer sampler layout for k". The four cases
-    # of `summed` wait for that. Each is marked broken, so it reports as soon as its text builds and gives its
-    # value, and then it belongs in `cases`.
-    @testset "a sum over a generator waits for the front end: $name" for (name, update, given, expected) in (
-            # 0.5 + 1 * 1 + 2 * 2, and 0.5 alone over an empty range
-            ("sum_with_init", :weigh!, (; total=0.0, A=X, v=[1.0, 2.0]), 5.5),
-            ("sum_with_init_empty", :weigh!, (; total=1.0, A=zeros(2, 0), v=zeros(0)), 0.5),
-            # (1 + 3) * 1 + (2 + 4) * 2, and the zero over an empty range
-            ("sum_with_init_two_ranges", :weigh_columns!, (; total=0.0, A=X, v=[1.0, 2.0]), 16.0),
-            ("sum_with_init_two_ranges_empty", :weigh_columns!, (; total=1.0, A=zeros(2, 0), v=zeros(0)), 0.0))
-        @test_broken only(values(run!(owned(S.summed, update, given, (:total,))))) == expected
-    end
+    # Over an empty range a sum is its `init`, so an `init` of another type than the sum's is named at the build.
+    @test_throws "the sum over a generator starts from an `init` of type Int64 and has the type Float64 where its range is not empty; " *
+        "give `init` that type, as in `init=zero(Float64)`" owned(S.summed, :from_integer!, (; total=0.0, A=X, v=[1.0, 2.0]), (:total,))
+    @test_throws "write the bound call to curve as a direct field equation or inside an if statement" compile_state_transition(
+        S.summed, :through_function!, (; total=0.0, A=X, v=[1.0, 2.0]); outputs=(:total,), bindings=(; curve=x -> 2x))
     # One value per index: three values do not go to two entries.
     @test_throws DimensionMismatch run!(owned(S.placed, :place!, (; point=[1.0, 2.0, 3.0, 4.0], entries=[4, 2],
         values=[10.0, 20.0, 30.0], shift=[1.0, 0.5]), (:point,)))
@@ -1769,6 +1909,17 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     # A function can be given to a kernel, and to nothing else.
     @test_throws r"exp is given a function of `bindings`, which a kernel defined with `@kernel` can take" compile_state_transition(
         S.given_to_julia, :go!, (; x=0.5, y=0.0); bindings=(; curve), outputs=(:y,))
+    # The result of a function takes the function's name. The call calls the function, and the name among the
+    # arguments of the call after it is the result: twice 1, and 1 more.
+    @testset "a value with the name of the function that made it" begin
+        s = compile_state_transition(S.named_as_function, :called!, (; a=1.0, y=0.0); bindings=(; double=doubling), outputs=(:y,))
+        @test only(values(run!(s))) == 3.0
+        @test only(values(transition!(prepare_julia(s)))) == 3.0
+    end
+    # A name that the state's text assigns is the value also where it is read before the statement that
+    # assigns it, and the build has no quantity of that name yet: the equation is built, as in 0.1.93.
+    @test ReactiveKernelMethods.kernel_method(ReactiveKernelMethods.MethodSource(; inputs=(; a=1.0, y=0.0), hints=(; later=false)),
+        S.named_as_function, :carried!; bindings=(; later=doubling)) isa ReactiveKernelMethods.MethodSpec
     # `break` would leave every range in Julia, so it stays refused there, with the form to write.
     @test_throws r"`break` or `return` in a loop over several ranges; write the loops one inside the other" macroexpand(S,
         :(@kernel nest(a, n) = begin
@@ -1910,6 +2061,37 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
                     terms = [projection(X[:, j], w) for j in axes(X, 1)]
                     values = [t.value for t in terms]
                     return values
+                end
+            end)),
+        # The term of a generator is evaluated for every element of its range, so a step has no place in it.
+        "a method of the state in a generator" => ("a method, a draw or the field of an entry inside a generator; write a loop over its range and " *
+            "make each of them a statement there",
+            :(@kernel stepped(total, v) = begin
+                add!(k) = begin
+                    total += v[k]
+                end
+                all!() = begin
+                    total = sum(add!(k) for k in eachindex(v); init=0.0)
+                end
+            end)),
+        "a draw in a generator" => ("a method, a draw or the field of an entry inside a generator",
+            :(@kernel drawn_terms(total, rng, v) = begin
+                all!() = begin
+                    total = sum(randn(rng) * v[k] for k in eachindex(v); init=0.0)
+                end
+            end)),
+        "the field of an entry in a generator of an equation" => ("`(rows[k]).weight` reads the field of an entry inside a function or a generator; " *
+            "read the entries in a loop of a method, as in `entry = rows[i]` there",
+            :(@kernel entries_summed(rows) = begin
+                energy = sum(rows[k].weight for k in 1:2; init=0.0)
+                double!() = begin
+                    rows.weight = 2 .* rows.weight
+                end
+            end)),
+        "a variable of a generator that is no name" => ("write the variable of `for v[1] in ...` in a generator as a name, or as names in a tuple",
+            :(@kernel indexed_variable(total, v) = begin
+                all!() = begin
+                    total = sum(v[1] for v[1] in v; init=0.0)
                 end
             end)),
         "results that nothing reads" => ("the comprehension `terms` without a read of its results; read each result by name, as in `[t.value for t in terms]` " *

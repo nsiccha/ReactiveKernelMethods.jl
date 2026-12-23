@@ -630,12 +630,12 @@ nuts_step_size_search_inputs(method::MethodSpec; cached=true) = _cached_entry(_s
 
 The search's workspace: every source of the method that is not among
 [`nuts_step_size_search_inputs`](@ref), whether or not it is `cached`. The
-search writes each before it reads it, so a resolve takes them as `locals`
-and they need no entry values: `resolve_method(method;
-valid=nuts_step_size_search_inputs(method; cached), outputs,
-locals=nuts_step_size_search_locals(method))`. Without them that resolve
-raises `missing source quantity`. See [`nuts_step_size_search_method`](@ref)
-for running it natively.
+search writes each before it reads it, so they need no entry values:
+`resolve_method(method; valid=nuts_step_size_search_inputs(method; cached),
+outputs)` resolves it. `locals=nuts_step_size_search_locals(method)` in that
+call changes nothing since 0.1.94. Before 0.1.94 the resolve refused without
+it (`missing source quantity`). See [`nuts_step_size_search_method`](@ref) for
+running it natively.
 """
 nuts_step_size_search_locals(method::MethodSpec) = (entry = _search_entry(method);
     Tuple(q.name for q in method.graph.quantities if q.kernel === nothing && !(q.name in entry)))
@@ -676,7 +676,7 @@ end
     nuts_step_size_search_prototypes(method; normals, position, control, inverse_mass,
         settings=dual_averaging_settings(eltype(position)), initial_step_size=0.1,
         logdensity=nothing, gradient=nothing, metric_directions=nothing, metric_variances=nothing,
-        rule_settings...)
+        adaptation=dual_averaging_state(one(eltype(position)); settings...), rule_settings...)
 
 Values for every source of a search, constructed without evaluating the target.
 A `:lowrank` search takes `metric_directions` and `metric_variances` as
@@ -684,6 +684,10 @@ A `:lowrank` search takes `metric_directions` and `metric_variances` as
 `max_iterations=400` (`:dynamichmc`), or `acceptance_threshold=0.8`,
 `max_iterations=220`, `max_step_size=1e6`, `min_step_size=1e-250` and
 `step_size_floor=1e-290` (`:prewarmuphmc`); the other rule's are refused.
+
+`adaptation` is the example of the state that `step_size_start` returns. Give
+it where the method has a `step_size_start` of its own: the emitted search
+holds the state to this example's type.
 """
 function nuts_step_size_search_prototypes(method::MethodSpec; normals, position, control, inverse_mass,
         settings=dual_averaging_settings(eltype(position)), initial_step_size=0.1,

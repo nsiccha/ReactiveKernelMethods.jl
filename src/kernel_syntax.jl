@@ -260,6 +260,11 @@ function _lift!(s, out, x)
         _refuse("$(first(x.args)).(...)", "call the method in a loop, or broadcast an ordinary Julia function")
     elseif _is_entry_field(x)
         return _save!(s, out, _entry_field!(s, out, x), :entry)
+    elseif x.head === :generator
+        # A step has one place in the order of the method. The term of a
+        # generator has one for every element of its range.
+        _refuse("a method, a draw or the field of an entry inside a generator",
+            "write a loop over its range and make each of them a statement there")
     end
     args = copy(x.args)
     operands = x.head in (:call, :.) ? (2:length(args)) : x.head === :comparison ? (1:2:length(args)) : (1:length(args))
@@ -336,6 +341,69 @@ function _expand_maps(x)
         return Expr(:tuple, (Expr(:call, args[2], a) for a in args[3].args)...)
     end
     Expr(x.head, args...)
+end
+
+# ---- Generators ------------------------------------------------------------
+
+# `sum(v[k] * k for k in eachindex(v) if k > 1; init=0.5)`: a generator is
+# Julia's, and ReactiveKernels takes it in an equation. The front end reads it
+# as it reads an anonymous function. Its variables are names of its own in its
+# term and its condition, not quantities, and `for k in range` assigns nothing.
+# Julia reads every range before the variables have a value, so a range is
+# read with the names around the generator.
+
+# The names that `for variable in range` binds: `for (i, x) in ...` binds two.
+function _generator_names!(names::Vector{Symbol}, variable)
+    if variable isa Symbol
+        push!(names, variable)
+    elseif Meta.isexpr(variable, :tuple)
+        for part in variable.args
+            _generator_names!(names, part)
+        end
+    else
+        throw(ArgumentError("write the variable of `for $variable in ...` in a generator as a name, or as names in a tuple"))
+    end
+    names
+end
+
+# The term of a generator, its condition or `nothing`, its variables, and what
+# each of them runs over.
+function _generator_parts(x::Expr)
+    condition, clauses = nothing, x.args[2:end]
+    if length(clauses) == 1
+        held = clauses[1]
+        if Meta.isexpr(held, :filter)
+            condition, clauses = held.args[1], held.args[2:end]
+        end
+    end
+    variables, ranges = Any[], Any[]
+    for clause in clauses
+        clause isa Expr && clause.head === :(=) && length(clause.args) == 2 ||
+            throw(ArgumentError("write each range of a generator as `for name in range`, which `$clause` is not"))
+        push!(variables, clause.args[1])
+        push!(ranges, clause.args[2])
+    end
+    x.args[1], condition, variables, ranges
+end
+function _generator_names(x::Expr)
+    names = Symbol[]
+    for variable in _generator_parts(x)[3]
+        _generator_names!(names, variable)
+    end
+    names
+end
+
+# The generator with `walk(part, names)` in the place of each part, where
+# `names` are the names the generator binds for that part: none for a range.
+function _walk_generator(walk, x::Expr)
+    term, condition, variables, ranges = _generator_parts(x)
+    names, none, clauses = _generator_names(x), Symbol[], Any[]
+    for i in eachindex(variables)
+        push!(clauses, Expr(:(=), variables[i], walk(ranges[i], none)))
+    end
+    term = walk(term, names)
+    isnothing(condition) && return Expr(:generator, term, clauses...)
+    Expr(:generator, term, Expr(:filter, walk(condition, names), clauses...))
 end
 
 # ---- Comprehensions ------------------------------------------------------
@@ -893,7 +961,7 @@ function _pure_methods(caller, defs)
     # In a layer, `next(...)` calls the routine it replaces, which may write (kernel_extensions.jl).
     isdefined(caller, :next) || push!(names, :next)
     # A draw advances its generator.
-    writes(x) = x isa Expr && x.head !== :-> && (x.head in (:(=), :.=) || haskey(_kr_updates, x.head) ||
+    writes(x) = x isa Expr && x.head ∉ (:->, :generator) && (x.head in (:(=), :.=) || haskey(_kr_updates, x.head) ||
         (x.head === :call && first(x.args) isa Symbol && first(x.args) ∉ pure &&
             (first(x.args) in names || endswith(String(first(x.args)), "!") ||
                 (first(x.args) in _DRAW_FUNCTIONS && length(x.args) >= 2))) || any(writes, x.args))
