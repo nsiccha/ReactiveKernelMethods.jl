@@ -1086,26 +1086,37 @@ branch or loop after which only some paths have it, or at the end of the paths
 that lack it. On a path that ends in an error, a kernel can therefore have been
 called that `run!` had not reached. Only the computation of a quantity from
 its equation moves. Statements are called in the order of the method, so a
-kernel whose effect depends on the order of calls belongs in a statement.
+kernel whose effect depends on the order of calls belongs in a statement, and
+so does every kernel it must be ordered against.
 
 Where there is no such place, a pure field is computed again at a read that
-not every path performs, if that read stands in no loop. That is one
-evaluation more at most for each branch that reads it in one arm, each time
-the program runs, with the same value: three such branches after one another
-can evaluate the field four times where the method evaluates it once.
+not every path performs, if that read stands in no loop. After the branch
+that leaves the field current on some paths only, that is one evaluation more
+at most for each branch that reads it in one arm, each time the program runs,
+with the same value: three branches that each read the field in one arm
+evaluate it three times at most where the method evaluates it once.
 [`program_notes`](@ref) lists these computations with their places. To avoid
 them, read the field before the branch that leaves it current on some paths
 only. Only a field that always holds what its equation gives is computed
 again, never a black box, and never where every path arrives with the field.
 [`check_program`](@ref) with `strict=true` accepts that computation and
-reports every other repeated one. Everything else is scheduled by a copy, as
-before: what follows a branch stands in both of its arms where a black box, an
-assigned field or a read inside a loop is concerned, and the first round of a
-loop stands apart from the rounds after it. A method with a loop that no such
-copy sets apart is scheduled entirely as 0.1.91 schedules it, which computes a
-pure field again at every read that finds it current on some paths only.
-Copies multiply along a row of branches, and
-`program_notes(program; method)` says when a program has many times the
+reports every other repeated one. Where it reports one that the scheduler
+made on purpose, the scheduler takes it back for that field in the whole
+method, and a copy answers the field's reads as in 0.1.91. If the method
+cannot be scheduled without it, the program is returned as it is: this is the
+one case in which the scheduler returns a program whose strict check reports
+a computation made on purpose, and `program_notes` lists it.
+
+Everything else is scheduled by a copy, as before: what follows a branch
+stands in both of its arms where a black box, an assigned field or a read
+inside a loop is concerned, and the first round of a loop stands apart from
+the rounds after it. Two rules of 0.1.91 still compute a pure field again
+inside a loop. After a loop on a Boolean that may make no round, a field that
+only a round computes is computed at the next read, also where a round ran.
+And a method with a loop that no copy sets apart is scheduled entirely as
+0.1.91 schedules it, which computes a pure field again at every read that
+finds it current on some paths only. Copies multiply along a row of branches,
+and `program_notes(program; method)` says when a program has many times the
 instructions of its method.
 
 A read that only some paths can answer, and that no copy can set apart, raises
@@ -1166,16 +1177,29 @@ end
 # pass over loop tests moved into a loop. Each field it reports gets no repeat
 # in a schedule made anew, where a copy answers the read as in 0.1.91. So the
 # scheduler makes no program that its own strict check calls a fault for a
-# computation made on purpose. Where the check stops at its limit of path
-# groups the program stays as it is.
+# computation made on purpose, with one exception. The repeat is taken back
+# for the field and not for the place, so the schedule made anew can lack an
+# answer at another read of that field, which only a repeat can give, and be
+# refused. Then the program in hand is returned: it is correct, and one
+# evaluation that no path needs is better than the refusal of a method that
+# has a program. Where the check cannot follow the program to the end (its
+# limit of path groups, or a kernel or step it does not know) the program
+# stays as it is too. `program_notes` says so in both cases.
 function _resolve_program(method, valid, outputs, cache_mode, arrays, how=_Scheduling())
     how = _Scheduling(copy(how.no_repeat), how.copies_alone)
+    held = nothing
     while true
-        found = _resolve_schedule(method, valid, outputs, cache_mode, arrays, how)
+        found = try
+            _resolve_schedule(method, valid, outputs, cache_mode, arrays, how)
+        catch err
+            # A refusal, or the limit on replays, of a schedule made anew.
+            isnothing(held) || !(err isa Union{ArgumentError,ErrorException}) ? rethrow() : return held
+        end
         body = _resolve_liveness(found.storage, found.body, outputs)
         program = ResolvedMethod(method.graph, valid, outputs, body, found.flags)
         unneeded = isempty(found.repeated) ? Symbol[] : setdiff!(_unneeded_repeats(program, found.repeated), how.no_repeat)
         isempty(unneeded) && return program
+        held = program
         union!(how.no_repeat, unneeded)
     end
 end

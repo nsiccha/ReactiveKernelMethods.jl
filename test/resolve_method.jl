@@ -436,6 +436,16 @@ end
     @test isempty(program_notes(plain))
     @test isempty(program_notes(plain; method=MethodSpec(wide, Materialize(:v))))
     @test only(program_notes(plain; method=MethodSpec(wide, Materialize(:v)), factor=0.5)).rule === :larger_than_method
+    # The method must be the program's own, and one without an instruction
+    # gets no note on size. Where the strict check cannot follow the program to
+    # the end, the notes say that instead of what they could not find.
+    other = MethodGraph([Quantity(:x), Quantity(:v, (:x,), double)])
+    @test_throws ArgumentError program_notes(plain; method=MethodSpec(other, Materialize(:v)))
+    @test isempty(program_notes(plain; method=MethodSpec(wide, Sequence()), factor=0))
+    branches = resolve_method(MethodSpec(wide, Sequence(reads(:v), reading(:v))); valid=(:x, :y, :c, :d, :e), outputs=(:y,))
+    @test_throws ArgumentError check_program(branches; strict=true, limit=1)
+    @test only(program_notes(branches; limit=1)).rule === :not_followed
+    @test occursin("check_program stopped at", only(program_notes(branches; limit=1)).message)
 
     # Two branches on one Boolean: every path that reads `v` in the second has
     # computed it in the first, so no path needs it computed again. The
@@ -451,6 +461,16 @@ end
         @test check_program(program; strict=true) === program
         @test isempty(program_notes(program))
         @test count(s -> s.kernel === :step, resolved_kernel_sites(program)) == 2
+    end
+    # A row of `k` such branches on that Boolean is then 0.1.91's program, of
+    # 7, 14, 23, 34, 47 and 62 instructions, with no computation made on purpose.
+    for (k, size) in enumerate((7, 14, 23, 34, 47, 62))
+        row = Sequence(Choose(:c, Materialize(:v), Sequence()),
+            (Choose(:c, Transition(:y, step, (:y, :v)), Sequence()) for _ in 1:k)...)
+        program = resolve_method(MethodSpec(wide, row); valid=(:x, :y, :c, :d, :e), outputs=(:y,))
+        @test R._program_size(program).instructions == size
+        @test check_program(program; strict=true) === program
+        @test isempty(program_notes(program))
     end
 
     # What the strict check still reports of a pure field outside every loop.
@@ -679,6 +699,46 @@ end
     end
 end
 
+@testset "after a loop on a Boolean that may make no round a pure field is computed again, as in 0.1.91" begin
+    # `converged && break` with a field computed at the break, inside a counted
+    # loop. Whether the inner loop makes a round is a black box's answer. `v` is
+    # stale before the inner loop and only its last round computes it, so after
+    # the loop the scheduler counts it as stale: the read by `step` computes it,
+    # also where a round ran. That is 0.1.91's rule, kept as it is, and the
+    # program is 0.1.91's. Inside the outer loop it is one evaluation more for
+    # every outer round in which the inner loop ran. The strict check reports
+    # the instruction and the notes list it; the first pass schedules the
+    # method, so this is a program of the first pass that the check reports.
+    log, evaluated = [], []
+    graph = MethodGraph([Quantity(:x), Quantity(:y), Quantity(:k), Quantity(:n), Quantity(:more), Quantity(:done),
+        Quantity(:v, (:x,), traced_pure(evaluated, :v, PureKernel(double_value; have=(:x,), want=:result)))])
+    inner = While(:more, Sequence(Transition(:k, traced(log, :countdown, k -> k - 1), (:k,)),
+        Transition(:done, traced(log, :finished, k -> k <= 0), (:k,)),
+        Choose(:done, Sequence(Materialize(:v), SetValue(:more, false)), Sequence())))
+    m = MethodSpec(graph, Repeat(:n, Sequence(Transition(:x, traced(log, :update, x -> x + 1), (:x,)),
+        Transition(:more, traced(log, :test, isodd), (:x,)), inner,
+        Transition(:y, traced(log, :step, (y, v) -> y + v), (:y, :v)))))
+    valid, outputs = (:x, :y, :k, :n, :more, :done), (:y,)
+    program = resolve_method(m; valid, outputs)
+    @test !R._resolve_schedule(m, valid, outputs).copies_alone
+    @test program_text(program) ==
+        program_text(R._resolve_program(m, valid, outputs, :static, (), R._Scheduling(Set{Symbol}(), true)))
+    @test strict_faults(program) == [:v]
+    note = only(program_notes(program))
+    @test (note.rule, note.quantity) == (:reported_by_strict, :v)
+    @test occursin(".body[", note.at)
+    for n in 0:4
+        differential(m, (x=0, y=0, k=2, n=n, more=false, done=false), outputs, log; program,
+            statements=(:update, :test, :countdown, :finished, :step))
+        # The method evaluates `v` once in every outer round. `x` is odd in
+        # every other round, and there the inner loop runs.
+        empty!(evaluated)
+        run_resolved(program, 0, 0, 2, n, false, false)
+        @test length(evaluated) == n + cld(n, 2)
+        n > 0 && @test_broken length(evaluated) == n
+    end
+end
+
 @testset "random small reactive programs" begin
     rng = Xoshiro(0x726573)
     log = []
@@ -735,12 +795,18 @@ end
     update = traced(log, :update, v -> (3v + 1) % 1000)
     countdown = Transition(:k, traced(log, :countdown, k -> k - 1), (:k,))
     # Every loop counts `k` down and ends when it reaches zero, and no other
-    # instruction writes `k` or `more`, so every method ends.
+    # instruction writes `k` or `more`, so every method ends. One loop on
+    # `more` in four does not set it first: it makes no round where `more` is
+    # false, which the scheduler cannot know. After such a loop 0.1.91's rule
+    # computes a pure field that only a round computes, also where a round
+    # ran; `open_loop` says that the method has one.
+    open_loop = Ref(false)
     function loop(depth)
         rounds, body = SetValue(:k, rand(rng, 0:2)), instruction(depth - 1)
         rand(rng, Bool) && return Sequence(rounds, While(:go, Sequence(body, countdown)))
-        Sequence(rounds, SetValue(:more, true),
-            While(:more, Sequence(body, countdown, Choose(:done, SetValue(:more, false), Sequence()))))
+        run = While(:more, Sequence(body, countdown, Choose(:done, SetValue(:more, false), Sequence())))
+        rand(rng) < 0.25 && return (open_loop[] = true; Sequence(rounds, run))
+        Sequence(rounds, SetValue(:more, true), run)
     end
     function instruction(depth)
         r = rand(rng) * (depth > 0 ? 1.0 : 0.6)
@@ -775,13 +841,14 @@ end
             nothing
         end
     end
-    scheduled = refused = refused_by_copies = noted = marked = unseen_faults = 0
+    scheduled = refused = refused_by_copies = noted = marked = unseen_faults = after_loops = opened = 0
     for _ in 1:300
         empty!(unseen)
+        open_loop[] = false
         m = MethodSpec(graph, Sequence((instruction(3) for _ in 1:rand(rng, 3:5))...))
         outputs = Tuple(rand(rng, values, 3))
-        entry(c1, c2, n) = (x=1, x2=5, y=-1, s=0, n=n, k=0, c1=c1, c2=c2, more=false)
-        valid = keys(entry(false, false, 0))
+        entry(c1, c2, n, more) = (x=1, x2=5, y=-1, s=0, n=n, k=0, c1=c1, c2=c2, more=more)
+        valid = keys(entry(false, false, 0, false))
         program = schedule(() -> resolve_method(m; valid, outputs))
         # The pass with copies alone, which is what 0.1.91 schedules by.
         copies = schedule(() -> R._resolve_program(m, valid, outputs, :static, (), R._Scheduling(Set{Symbol}(), true)))
@@ -790,28 +857,48 @@ end
         @test !isnothing(program) || isnothing(copies)
         if isnothing(program)
             refused += 1
+            # The refusal is that of the first schedule. A schedule made anew,
+            # with a computation taken back that the strict check reports,
+            # never turns a program into a refusal.
+            @test isnothing(schedule(() -> R._resolve_schedule(m, valid, outputs)))
             continue
         end
         scheduled += 1
+        opened += open_loop[]
         # The scheduler makes no program that its own strict check calls a
         # fault: no computation made on purpose stands where every path
         # arrives with the field, as it would for two branches on one Boolean.
-        # Two kinds of program are reported all the same. That of the pass with
-        # copies alone is 0.1.91's, whose rule for a loop that no copy sets
-        # apart computes a pure field again in the loop. And the check does not
-        # see what the method makes stale with no instruction.
+        # Three kinds of program are reported all the same. That of the pass
+        # with copies alone is 0.1.91's, whose rule for a loop that no copy
+        # sets apart computes a pure field again in the loop. After a loop on
+        # a Boolean that may make no round, 0.1.91's other rule computes a pure
+        # field again, and the check reports that inside another loop. And the
+        # check does not see what the method makes stale with no instruction.
+        # What this assertion holds is less than that sentence. It is by field
+        # and not by place: a report passes if it names a pure field in a
+        # method with such a loop, or a field that some copy or
+        # self-assignment of the method can make stale anywhere, whatever
+        # made the report. A program with the text of the pass with copies
+        # alone passes with any report.
         faults = strict_faults(program)
         like_copies = !isnothing(copies) && program_text(program) == program_text(copies)
-        @test like_copies || issubset(faults, unseen)
+        after_loop = open_loop[] ? filter(in((:p, :w, :p2, :w2)), faults) : Symbol[]
+        @test like_copies || issubset(setdiff(faults, after_loop), unseen)
         marked += like_copies && !issubset(faults, unseen)
-        unseen_faults += !like_copies && !isempty(faults)
+        unseen_faults += !like_copies && !isempty(setdiff(faults, after_loop))
+        after_loops += !like_copies && !isempty(after_loop)
         # A program that is not 0.1.91's, or that passes the strict check,
         # evaluates the pure kernels once more at most for each computation
-        # that its notes name.
-        more = like_copies && !isempty(faults) ? nothing : length(program_notes(program))
+        # made on purpose that its notes name. The rule after a loop has no
+        # such bound: inside another loop it is one evaluation more for every
+        # round of that loop.
+        notes = program_notes(program)
+        @test issubset(strict_faults(program), [note.quantity for note in notes if note.rule === :reported_by_strict])
+        more = (like_copies && !isempty(faults)) || !isempty(after_loop) ? nothing :
+            count(note -> note.rule === :computed_again, notes)
         noted += something(more, 0) > 0
         for _ in 1:4
-            inputs = entry(rand(rng, Bool), rand(rng, Bool), rand(rng, 0:2))
+            inputs = entry(rand(rng, Bool), rand(rng, Bool), rand(rng, 0:2), rand(rng, Bool))
             # Only computations of equations move: the statements are called
             # in the order of the method.
             if isnothing(more)
@@ -823,10 +910,13 @@ end
     end
     @test scheduled + refused == 300
     @test refused <= refused_by_copies
-    # The test reaches every kind: programs with a computation made on
+    # The test reaches these kinds: programs with a computation made on
     # purpose, programs with 0.1.91's mark, programs with a fault that the
-    # check cannot see through, and refusals.
-    @test noted > 0 && marked > 0 && unseen_faults > 0 && refused > 0
+    # check cannot see through, methods with a loop that may make no round,
+    # and refusals. None of these methods has a report after such a loop; the
+    # test set above builds one.
+    @test noted > 0 && marked > 0 && unseen_faults > 0 && opened > 0 && refused > 0
+    @test after_loops == 0
 end
 
 @kernel sum_of_six(u1, u2, u3, u4, u5, u6) = begin
@@ -946,7 +1036,7 @@ end
         (; method, valid, outputs, locals) = row(shape, 2, looped)
         program = resolve_method(method; valid, outputs, locals)
         first_pass = !R._resolve_schedule(method, valid, outputs).copies_alone
-        more = length(program_notes(program))
+        more = count(note -> note.rule === :computed_again, program_notes(program))
         for masks in ((1, 1), (1, -1), (-1, 1), (-1, -1)), history in (false, true), rounds in (0, 2)
             given = Dict{Symbol,Any}(:g => 1, :e => 0, :T => rounds, :history => history, :out => 0,
                 :x1 => 1, :x2 => 2, :m1 => masks[1], :m2 => masks[2], (z(j) => j for j in 3:6)...)

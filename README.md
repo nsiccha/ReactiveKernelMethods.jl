@@ -278,8 +278,8 @@ computes a quantity from its equation where a path arrives with it already
 current. It lets one such instruction pass, the one the scheduler makes on
 purpose: where a pure field is current on some paths only after a branch, the
 scheduler computes the field again at a read that stands in no loop. That
-costs one evaluation more at most for each branch that reads it in one arm,
-each time the program runs, and it keeps the scheduler from copying
+costs one evaluation more at most for each later branch that reads it in one
+arm, each time the program runs, and it keeps the scheduler from copying
 everything after the first branch into both arms. `program_notes(step)` lists
 these computations with their places; a field that is costly to evaluate is
 better read before the branch that leaves it current on some paths only. The
@@ -287,15 +287,26 @@ strict check accepts the computation under the same conditions: a pure field
 that holds what its equation gives on every path that arrives with it, an
 instruction in no loop, and a path that arrives without the field. It reports
 every other repeated computation: one in the body or the test of a loop, one
-of a black box, and one that every path reaches with the quantity current. So
-the scheduler makes no program that the strict check reports, with two
-exceptions. A method with a loop that no copy sets apart is scheduled by
-0.1.91's rule, which computes a pure field again at every read that finds it
-current on some paths only, in a loop too. And the check cannot see what a
-method makes stale with no instruction: an assignment of a quantity to itself,
-or a copy of fields that reaches a field whose source is not current.
+of a black box, and one that every path reaches with the quantity current.
 
-Inside a loop the scheduler never computes a field again, because that would
+The scheduler still makes an instruction that the strict check reports, in
+three ways, and `program_notes(step)` lists each as `:reported_by_strict`. Two
+are rules kept from 0.1.91, which compute a pure field again inside a loop.
+After a loop on a Boolean that may make no round, a field that only a round
+computes is computed at the next read, also where a round ran; inside another
+loop that is one evaluation more for every outer round (NUTS computes
+`velocity` so at two places). And a method with a loop that no copy sets apart
+is scheduled with copies alone, which computes a pure field at every read
+that finds it current on some paths only (the Riemannian sampler, at twelve
+places, ten of them in loops). The third is rare: where the strict check
+reports a computation that the scheduler made on purpose, the scheduler takes
+it back, and if the method cannot be scheduled without it, the program keeps
+that one evaluation in place of a refusal. The check also reports a
+computation that is needed, because it cannot see what a method makes stale
+with no instruction: an assignment of a quantity to itself, or a copy of
+fields that reaches a field whose source is not current.
+
+Inside a loop the new rule never computes a field again, because that would
 be one evaluation for every round: there a copy answers the read, as before.
 Two shapes of a round with a row of `k` branches after one another are
 therefore still scheduled far larger than they are written. A pure equation
@@ -304,8 +315,9 @@ branches, gives `2(k+1)^2` instructions. An equation over what each arm
 writes, read before the row and after it, gives 20, 35, 58, 97, 168 and 303
 instructions for one to six branches. Write such a quantity as a stored field
 that a statement updates, and the program is as large as the method. Outside
-a loop both shapes are that already. `program_notes(step; method)` says when
-a program has more than four times the instructions of its method.
+a loop both shapes are that already. `program_notes(step)` says when the
+program has more than four times the instructions of its method; for a
+program of `resolve_method`, pass the method as `program_notes(program; method)`.
 
 `generated/samplers/methods/` and `generated/samplers/programs/` hold both
 texts for every example, and the NUTS leaf step as `nuts_advance.txt`. The

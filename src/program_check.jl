@@ -593,7 +593,21 @@ The program runs such an instruction once at most, and
 box, or where every path arrives with the quantity, the computation is
 reported.
 
-`strict` reports a computation that is needed where the method makes a
+`resolve_method` makes a program that `strict` reports in three ways, and
+[`program_notes`](@ref) lists each such instruction as `:reported_by_strict`.
+Two are rules kept from 0.1.91, which compute a pure field again inside a
+loop. After a loop on a Boolean that may make no round, a field that only a
+round computes is computed at the next read, also where a round ran; inside
+another loop that instruction runs in every outer round, and `strict` reports
+it (the NUTS example has two). And a method with a loop that no copy sets
+apart is scheduled with copies alone, where a pure field is computed at every
+read that finds it current on some paths only (the Riemannian example has
+twelve, ten of them in loops). The third is rare: the scheduler takes back a
+computation it made on purpose and that `strict` reports, and the schedule
+without it is refused; it then returns the program it has, with one
+evaluation that no path needs, in place of a refusal.
+
+`strict` also reports a computation that is needed, where the method makes a
 quantity stale and the program has no instruction that says so. There are two
 such cases, and `strict` is not for a method with either. A method that
 assigns a quantity to itself (`Assign(:x, :x)`): the scheduler leaves that
@@ -618,7 +632,7 @@ end
 
 """
     program_notes(program::ResolvedMethod; method=nothing, factor=4, limit=4096) -> Vector
-    program_notes(transition::SamplerTransition; method=nothing, factor=4, limit=4096) -> Vector
+    program_notes(transition::SamplerTransition; factor=4, limit=4096) -> Vector
 
 What a scheduled program does that is no fault and that its author may want
 to know. Each note is `(; rule, quantity, at, instruction, message)`, as the
@@ -634,26 +648,47 @@ problems of a [`ProgramCheckError`](@ref). No kernel runs.
   one arm. For a field that is costly to evaluate, such as a factorisation,
   read it before the first of these branches; every path then has it, and
   nothing is computed again.
+- `:reported_by_strict`: a computation that [`check_program`](@ref) with
+  `strict=true` reports, with the message of that report. The values of the
+  program are right all the same. The docstring of `check_program` names the
+  ways in which `resolve_method` makes such an instruction.
 - `:larger_than_method`, only with `method`, the [`MethodSpec`](@ref) the
   program was scheduled from: the program has more than `factor` times the
   instructions of its method. Then some read could be answered only by a copy
   of what follows a branch or a loop, and a row of such branches multiplies
   the copies. Inside a loop that happens for a field with an equation that
   reads what several branches of one round write, or that only some rounds
-  read; a stored field that a statement updates needs no copy.
+  read; a stored field that a statement updates needs no copy. A transition
+  passes its own method. A method without an instruction gets no such note.
+- `:not_followed`: the strict check could not follow the program to the end,
+  because it reached `limit` or met a kernel or a step it does not know. The
+  message is the check's. `resolve_method` keeps such a program as it
+  scheduled it, so the other notes are missing and a computation made on
+  purpose is unchecked.
 
-These are the computations that [`check_program`](@ref) with `strict=true`
-lets pass. A computation it reports is a fault and is no note.
+`:computed_again` are the computations that `check_program` with `strict=true`
+lets pass.
 """
 function program_notes(program::ResolvedMethod; method::Union{Nothing,MethodSpec}=nothing, factor::Real=4,
         limit::Integer=4096)
-    notes = copy(_program_check(program; strict=true, limit).notes)
+    isnothing(method) || method.graph === program.graph || throw(ArgumentError(
+        "`method` is not the method this program was scheduled from: it has another graph"))
+    notes = try
+        check = _program_check(program; strict=true, limit)
+        _CheckProblem[check.notes; [(; p..., rule=:reported_by_strict) for p in check.problems if p.rule === :computes_current]]
+    catch err
+        err isa ArgumentError || rethrow()
+        _CheckProblem[(; rule=:not_followed, quantity=nothing, at="program", instruction="",
+            message="the strict check could not follow this program to the end, so `resolve_method` kept it as " *
+                "scheduled and a computation made on purpose is unchecked: " * sprint(showerror, err))]
+    end
     if !isnothing(method)
         large, small = _program_size(program).instructions, _method_size(method.body)
-        large > factor * small && push!(notes, (; rule=:larger_than_method, quantity=nothing, at="program", instruction="",
-            message="the scheduled program has $large instructions, more than $factor times the $small of its method: " *
-                "a read could be answered only by copies of what follows a branch or a loop"))
+        small > 0 && large > factor * small && push!(notes, (; rule=:larger_than_method, quantity=nothing, at="program",
+            instruction="", message="the scheduled program has $large instructions, more than $factor times the $small " *
+                "of its method: a read could be answered only by copies of what follows a branch or a loop"))
     end
     notes
 end
-program_notes(transition::SamplerTransition; kwargs...) = program_notes(getfield(transition, :program); kwargs...)
+program_notes(transition::SamplerTransition; kwargs...) =
+    program_notes(getfield(transition, :program); method=getfield(transition, :method), kwargs...)

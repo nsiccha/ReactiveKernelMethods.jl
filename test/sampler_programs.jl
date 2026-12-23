@@ -14,19 +14,21 @@ include(joinpath(@__DIR__, "..", "examples", "emit_samplers.jl"))
     # A repeated computation computes a quantity where some path arrives with it
     # current. The scheduler makes one on purpose: of a pure field, after a
     # branch that stands in no loop, where another path arrives without the
-    # field. That is one evaluation more at most for each branch that reads it
-    # in one arm, each time the program runs, in
-    # place of a copy of all that follows the branch, and the strict check
-    # accepts it. `repeats` holds the others, which the strict check reports.
-    # All of them come from 0.1.91's rule for a loop that no split reaches,
-    # which marks a pure field for the whole method. This is a known defect.
-    # In the Riemannian sampler it computes `metric_jacobian` and `dH_dq`, and
-    # no path needs most of these computations. In NUTS, here by BlackJAX's
-    # rule, each arm of `if forward` computes `velocity` once after a half is
-    # built: it is current there if the half's loop ran, which it always does
-    # and the scheduler cannot see. That is one product per doubling.
+    # field. That is one evaluation more at most for each later branch that
+    # reads it in one arm, each time the program runs, in place of a copy of
+    # all that follows the branch, and the strict check accepts it. `repeats`
+    # holds the others, which the strict check reports. They come from two
+    # rules of 0.1.91, and both are known defects. The Riemannian sampler has a
+    # loop that no copy sets apart, so the pass with copies alone schedules
+    # it, with the rule that marks a pure field for the whole method: it
+    # computes `metric_jacobian` and `dH_dq`, and no path needs most of these
+    # computations. NUTS, here by BlackJAX's rule, is a program of the first
+    # pass. Its two come from the rule after a loop on a Boolean that may make
+    # no round: each arm of `if forward` computes `velocity` once after a half
+    # is built, where it is current if the half's loop ran, which it always
+    # does and the scheduler cannot see. That is one product per doubling.
     # Inside a loop a repeated computation runs in every round. Whoever repairs
-    # the rule lowers these numbers; a larger one is a new evaluation per round.
+    # a rule lowers these numbers; a larger one is a new evaluation per round.
     by_place(found) = (in_loops=count(r -> r.in_loop, found), outside=count(r -> !r.in_loop, found))
     repeats = [program.name => by_place(program.repeats) for program in programs if !isempty(program.repeats)]
     @test repeats == ["riemannian" => (in_loops=10, outside=2), "nuts" => (in_loops=2, outside=0)]
