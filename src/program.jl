@@ -20,6 +20,7 @@ Transition(output::Symbol, kernel, inputs::Tuple) = Transition((output,), kernel
 
 struct Sequence <: MethodInstruction
     instructions::Vector{MethodInstruction}
+    Sequence(instructions) = new(_field(Vector{MethodInstruction}, instructions))
 end
 Sequence(instructions::MethodInstruction...) = Sequence(MethodInstruction[instructions...])
 

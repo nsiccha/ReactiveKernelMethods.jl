@@ -12,7 +12,8 @@ is a fresh process after the image was built.
 | 1 | The image before, and an instrumented workload with every candidate part | 6 to 11 |
 | 2 | The image before, with the core parts, and with every part that works | 5 to 13 |
 | 3 | The final block with its build rule: a checkout without a preference, then the preference `true` | 5 to 10 |
-| 5 | Nothing. It read both images of run 3: the consumer check, and the README's install route | 7 to 10 |
+| 5 | Nothing. It read both images of run 3: the consumer check, the README's install route, and what other packages' methods drop | 7 to 10 |
+| 6 | Both images again, from the source with the repair of the calls other packages' methods drop | 10 to 13 |
 
 ## The parts
 
@@ -74,13 +75,19 @@ Loading is the median of five fresh processes for each image, taken in turn.
 
 ## Where the workload runs
 
-The package's preference `precompile_workload` decides: `true` runs the NUTS
-block, `false` runs no workload at all (PrecompileTools reads the same
-preference). Where no environment sets it, an installed package runs the block
-and a git checkout does not, so that editing the source does not cost the long
-build after every change. `Pkg.develop` of the package counts as a checkout.
+The package's preference `nuts_workload` decides: `true` runs the NUTS block,
+`false` leaves it out. Where no environment sets it, an installed package runs
+the block and a git checkout does not, so that editing the source does not cost
+the long build after every change. `Pkg.develop` of the package counts as a
+checkout.
 
-| Where | Preference | `.git` beside `src` | NUTS workload |
+The runs of this directory are older than that preference. They switched the
+block with PrecompileTools' `precompile_workload`, which the block read then
+(`jobs/`), and which at `false` also switches off the small workload for a
+first compiled driver. None of them built with `false`: "without the NUTS
+workload" is a checkout with no preference set, which has the small workload.
+
+| Where | `nuts_workload` | `.git` beside `src` | NUTS workload |
 | :-- | :-- | :-- | :-- |
 | A lane's worktree, a GitHub runner's checkout, `Pkg.develop` | unset | yes | off |
 | The root, test and documentation projects of the repository | `false` | either | off |
@@ -169,6 +176,96 @@ call themselves: a closure of `_jax_program_writes` in this package, and
 `_jax_plan!`, `_jax_dense_constructor` and `_jax_write_target!` in
 ReactiveKernels' JAX printer.
 
+## What other packages' methods drop from the image, and the repair
+
+`test/image_invalidation.jl` loads the image alone, reads the compiled callers
+of every function, defines 15 methods of the shapes that JSON, SparseArrays,
+StaticArrays, LLVM, CategoricalArrays, DataStructures, OrderedCollections and
+RuntimeGeneratedFunctions define, each for a type of its own, and follows the
+callers from every call such a method matches. "Own" is a call this package
+makes itself or reaches through Base and the standard libraries alone.
+"Through other packages" is a call of this package into a function that is
+dropped by way of another package's function. Each column sums over the 15
+methods.
+
+| Image | Functions of this package dropped | Own calls | In functions | Calls through other packages |
+| :-- | --: | --: | --: | --: |
+| A checkout's, before the repair (run 5) | 571 | 45 | 17 | 132 |
+| With the workload, before (run 5) | 2521 | 66 | 25 | 856 |
+| A checkout's, after (run 6) | 373 | 3 | 2 | 117 |
+| With the workload, after (run 6) | 1922 | 3 | 2 | 809 |
+
+- **Run 6 built the repair without its last two places.** The three calls it
+  still found are a third call in `_src_math` (`Tuple` of a generator, in
+  `src/authoring.jl`) and one in `_lower_return!` (`src/kernel_syntax.jl`)
+  that the repair had made visible: once its second argument was a
+  `Vector{Any}`, the call of `zip` matched few enough methods for the compiler
+  to record it. Both are repaired in the commit and have not been built. The
+  test failed in run 6 for these two and for nothing else, and it has not run
+  on the source of the commit.
+- **The compiler's record agrees with the reading:** in both images and for
+  every method it names no function of this package that the callers did not
+  lead to (`not_reached=0`). The record alone would not do. It names each
+  dropped function once, under the first call that reached it, and leaves out
+  what an earlier method already dropped.
+- **What remains is ReactiveKernels'.** The calls through other packages in
+  the image with the workload go into `_kernel_source_function` (285),
+  `_recipe_source_names` (192), `_kernel_synthesize_inverse_edges!` (160),
+  `_kernel_eval_definition` (30), `compose` (6), `_constructor_source` (5) and
+  `KernelSpec` (2) of ReactiveKernels 0.2.242, and into `Dict`, `collect`,
+  `get!` and `iterate` of Base where those are dropped by way of another
+  package's function (129). `run6/invalidation_on.log` names the functions of
+  ReactiveKernels and of Treebars that make the matched calls.
+- **Loading JSON after the package** dropped 1308 compiled functions before
+  the repair, 7 of them this package's, and 1299 after it, none of them this
+  package's (`run3/` and `run6/on_trace_jax_nuts_json.log`). ReactiveKernels
+  loses 1211 either way, so a first JAX text with JSON loaded first is where
+  it was: 16.9 s for NUTS and 27.3 s for the warm-up module in run 6.
+- **The same programs and texts.** `test/sampler_programs.jl` passes on both
+  sources (39 pass, 1 known broken), and the three emitted modules have the
+  same sha256 (`run5/` and `run6/texts.sha256`).
+- **The builders,** least of five in a warm session
+  (`benchmark/nuts/time_builders.jl`), before and after: a NUTS method 0.051
+  and 0.054 s, its program 0.055 and 0.072 s, its JAX text 0.019 and 0.031 s,
+  a warm-up method 0.100 and 0.117 s, its JAX text 0.28 and 0.38 s. The five
+  span a factor of two inside each run, and the second run had more jobs
+  beside it (load over five minutes 10.5 against 8.4). A second text in the
+  session that emits the modules took 0.105 and 0.108 s for NUTS and 0.37 and
+  0.32 s for the warm-up module. These runs cannot tell a change of a third
+  from the host.
+- **A first use on the repaired source** (run 6, load 10 to 13): `using` 2.5 to 3.4 s,
+  then a NUTS method to its first transition 3.5 s, a segment 2.3 s, the JAX
+  text 2.2 s, the warm-up method with its text 3.2 s. The build took 444 CPU
+  seconds with the workload and 103 without, and the image is 202 MB.
+
+### On 0.1.93 with ReactiveKernels 0.2.267 (run 7)
+
+The runs above are of 0.1.91 on ReactiveKernels `540f2f5`. Run 7 is the
+repair on the stack of 0.1.93, in a checkout's image (the NUTS block off, the
+small workload on), on strato2 with one core.
+
+| Tree | Build | Image | Functions dropped | Calls of this package's own | Calls through other packages |
+|---|---|---|---|---|---|
+| `a447980`: the stack at `85fd2d9` and the repair | 75 CPU s | 64,215,360 bytes | 39 | 1 | 8 |
+| `d468098`: with `_uncopied_inputs(graph::MethodGraph, …)` | 78 CPU s | 64,184,000 bytes | 6 | 0 | 8 |
+| `1c984a0`: merged with the stack at `e638001` | 85 CPU s | 64,068,096 bytes | 6 | 0 | 8 |
+
+- The one call was in `_uncopied_inputs` of the scheduler. It zips the
+  dependencies of two quantities, and the checker reached it with a graph of
+  unknown type. The 8 calls go into `KernelSpec` and `update_in_place` of
+  ReactiveKernels.
+- On `a447980` six test files ran in one process after the probe, with the
+  emitted JAX modules run under Python: `julia.jl`, `resolve_method.jl`,
+  `resolved_jax.jl`, `update_syntax.jl`, `kernel_methods.jl` and
+  `sampler_programs.jl`. 10,653 assertions pass, 9 are marked broken and 1
+  fails. The failure names the two stored texts of the one-step NUTS
+  (`nuts_advance.txt`), which the stack had not recorded again at `85fd2d9`.
+- At `e638001` the stack has recorded them again, without this repair. On
+  `1c984a0`, `test/sampler_programs.jl` passes against them without Python:
+  43 pass, and the part that needs Python is skipped.
+- Which changed lines the six files execute was not measured.
+- The image with the NUTS workload was not built on this tree.
+
 ## Files
 
 - `run1/parts.txt`: seconds inside the workload, part by part.
@@ -189,12 +286,26 @@ ReactiveKernels' JAX printer.
   route of the README, which did not resolve on this branch alone: the
   package's default branch had moved to 0.1.92 and needs ReactiveKernels
   0.2.261, where this branch still names the pin of 0.1.91.
+- `run5/invalidation_*.log`, `run6/invalidation_*.log`: what the 15 methods
+  drop from each image before and after the repair, call by call.
+  `builders.*`, `texts.sha256`, `sampler_programs.txt`: the builders' times,
+  the hashes of the emitted modules and the test of the tracked programs.
+  `src.sha256` is the source each run built; run 6's differs from the commit
+  in `src/authoring.jl` and `src/kernel_syntax.jl`, by the last two places.
+- `run6/`: besides, the stages of a first use on the repaired source, the
+  trace that loads JSON after the package, and the consumer check, which
+  fails in its part that runs `test/image_invalidation.jl` for the two places
+  named above.
 - `run6/readme_route.log`: the same route on the README as it reads once
   merged with 0.1.92. The six dependencies and the package resolve at the
   revisions the README names. The error at its end is the check's own, in
   the line that prints the installed tree's version.
-- `jobs/`: the job scripts, and `make_precompile.py`, which wrote the block
-  for a chosen set of parts.
+- `run7/round_*`: the probe and the six test files on `a447980`.
+- `run7/probe_*`: the probe alone on `d468098`.
+- `run7/confirm_*`: the probe and `test/sampler_programs.jl` on `1c984a0`.
+- `jobs/`: the job scripts, `round_tests.jl`, which runs test files in one
+  process, and `make_precompile.py`, which wrote the block for a chosen set
+  of parts.
 
 Each run is `kb-acquire-compute-token --anywhere --host strato2 -- bash
 <job script> <environment> ...` from the repository root, with an environment

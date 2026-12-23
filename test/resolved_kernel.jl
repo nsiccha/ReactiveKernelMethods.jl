@@ -620,11 +620,25 @@ int main(void) {
     @test closed(1.0, 3) == transition!(native) == (; accepted=true, tries=3, step=0.125)
     header = cpp_header(s; name=:names)
     @test occursin("bool rk_accepted;", header) && occursin("int64_t rk_tries;", header)
-    # No field of either record is named by an internal slot. The header
-    # declares both records. The locals of the C++ function keep the names the
-    # method's text gives them, so the source is asked for a field only.
+    # No field of either record is named by an internal slot of the resolved
+    # program. Before 9cb4167 the exported local `tries` was the field
+    # `rk__halve_local__3_tries_6`. The header holds the two records and the
+    # entry points' declarations and no function body, so it must not say the
+    # name at all. The source also holds the C++ function, whose locals keep
+    # the names the method's text gives them (`rk__v__halve_local__3_tries`).
+    # There the name is looked for only where a field stands: in a record's
+    # declaration, and behind `.` or `->`.
     @test !occursin("halve_local", header)
-    @test !occursin(r"rk_\w*halve_local", cpp_source(s; name=:names))
+    source = cpp_source(s; name=:names)
+    declared(name) = Regex("typedef struct \\w+ \\{[^}]*\\brk_\\w*$(name)\\w*;[^}]*\\}")
+    accessed(name) = Regex("(?:\\.|->)rk_\\w*$(name)")
+    @test !occursin(declared("halve_local"), source) && !occursin(accessed("halve_local"), source)
+    # The two patterns find such a field where there is one: the same source
+    # with `rk_tries` named as it was before 9cb4167. If records are ever
+    # written another way, this fails, and the line above is not left passing
+    # unasked.
+    renamed = replace(source, "rk_tries" => "rk__halve_local__3_tries_6")
+    @test occursin(declared("halve_local"), renamed) && occursin(accessed("halve_local"), renamed)
     # Outputs are selected by the same public names; internal slots are not names.
     subset = cpp_header(s; outputs=(:tries, :step), name=:names)
     @test occursin("rk_tries;", subset) && !occursin("rk_accepted", subset)

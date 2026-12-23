@@ -10,6 +10,7 @@ LogDensityProblems = "6fdf6af0-433a-55f7-b3ed-c6c6e0b8df7c"
 LogExpFunctions = "2ab3a3ac-af41-5b50-aa03-7779005ae688"
 MutatingFunctions = "8a4c2d94-4b3b-4f9e-be63-a3c0cd816e3a"
 PrecompileTools = "aea7be01-6a6a-4083-8856-8a6e6704d82a"
+Preferences = "21216c6a-2e73-6563-6e65-726566657250"
 Random = "9a3f8284-a2c9-5f02-9a11-845980a1fd5c"
 ReactiveKernels = "78e9f072-d36b-4c73-b7a3-751b0eb26cf9"
 RuntimeGeneratedFunctions = "7e49a35a-f44a-4d26-94aa-eba1b4ca6b47"
@@ -33,6 +34,7 @@ LogDensityProblems = "2.2.1"
 LogExpFunctions = "1.0.6"
 MutatingFunctions = "0.1.10"
 PrecompileTools = "1.2"
+Preferences = "1.4"
 PythonCall = "0.9.37"
 ReactiveKernels = "0.2.267"
 RuntimeGeneratedFunctions = "0.5.27"
@@ -57,4 +59,4 @@ test = ["Test"]
 # The package's precompile workload for NUTS takes minutes to build. A session in this
 # project develops the package and does not need it (see `src/precompile.jl`).
 [preferences.ReactiveKernelMethods]
-precompile_workload = false
+nuts_workload = false

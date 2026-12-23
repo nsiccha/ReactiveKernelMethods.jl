@@ -176,12 +176,13 @@ function _lift!(s, out, x)
         length(x.args) == 3 || _refuse("the value of an `if` without `else`", "give both branches a value")
         name = _fresh!(s, :value)
         condition = _lift!(s, out, _strip_block(x.args[1]))
-        arms = map(x.args[2:3]) do arm
+        arms = Any[]
+        for arm in x.args[2:3]
             body = Any[]
             statements = _statements(arm)
             _lower_statements!(s, body, statements[1:end-1], nothing)
             push!(body, Expr(:(=), name, _lift!(s, body, statements[end])))
-            _block(body)
+            push!(arms, _block(body))
         end
         push!(out, Expr(:if, condition, arms...))
         return name
@@ -266,7 +267,7 @@ end
 # `map(f, (a, b))` over a literal tuple is the tuple of its calls.
 function _expand_maps(x)
     x isa Expr || return x
-    args = map(_expand_maps, x.args)
+    args = Any[_expand_maps(a) for a in x.args]
     if x.head === :call && length(args) == 3 && args[1] === :map && args[2] isa Symbol && Meta.isexpr(args[3], :tuple)
         return Expr(:tuple, (Expr(:call, args[2], a) for a in args[3].args)...)
     end
@@ -297,7 +298,7 @@ function _returns(x)
     x.head === :return || (x.head !== :-> && any(_returns, x.args))
 end
 
-function _lower_statements!(s, out, xs, loop)
+function _lower_statements!(s, out, xs::Vector{Any}, loop)
     exits = _Exits(false, false, false)
     for (i, x) in enumerate(xs)
         rest = xs[i+1:end]
@@ -307,10 +308,11 @@ function _lower_statements!(s, out, xs, loop)
             condition = _lift!(s, out, _strip_block(x.args[1]))
             arms = Any[x.args[2], length(x.args) == 3 ? x.args[3] : _block(())]
             if any(_never_falls, arms)
-                lowered = map(arms) do arm
+                lowered = Tuple{Vector{Any},_Exits}[]
+                for arm in arms
                     body = Any[]
                     reach = _never_falls(arm) ? _statements(arm) : vcat(_statements(arm), rest)
-                    body, _lower_statements!(s, body, reach, loop)
+                    push!(lowered, (body, _lower_statements!(s, body, reach, loop)))
                 end
                 push!(out, Expr(:if, condition, (_block(first(a)) for a in lowered)...))
                 return _either(exits, _either(last(lowered[1]), last(lowered[2])))
@@ -478,10 +480,17 @@ function _lower_return!(s, out, x)
         return
     end
     lifted = Any[_lift!(s, out, v) for v in values]
-    pairs = [(r, v) for (r, v) in zip(s.results, lifted) if r !== v]
-    isempty(pairs) && return
-    push!(out, length(pairs) == 1 ? Expr(:(=), only(pairs)...) :
-        Expr(:(=), Expr(:tuple, first.(pairs)...), Expr(:tuple, last.(pairs)...)))
+    # The results that do not already hold their value, and those values.
+    targets, sources = Any[], Any[]
+    for (i, v) in enumerate(lifted)
+        r = s.results[i]
+        r === v && continue
+        push!(targets, r)
+        push!(sources, v)
+    end
+    isempty(targets) && return
+    push!(out, length(targets) == 1 ? Expr(:(=), only(targets), only(sources)) :
+        Expr(:(=), Expr(:tuple, targets...), Expr(:tuple, sources...)))
 end
 function _leave_by_return!(s, out, loop)
     push!(out, Expr(:(=), _returned!(s), true))
@@ -720,7 +729,7 @@ function _lower_method(caller, name, formals, body; methods=Set{Symbol}(), pure=
         arity = length(first(found))
         all(r -> length(r) == arity, found) || throw(ArgumentError("every `return` of $name must return the same number of values"))
         for i in 1:arity
-            values = unique([r[i] for r in found])
+            values = unique(Any[r[i] for r in found])
             v = only(first(values, 1))
             keep = length(values) == 1 && v isa Symbol && v ∉ s.results
             push!(s.results, keep ? v : _fresh!(s, :result))

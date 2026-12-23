@@ -1,3 +1,17 @@
+# A method that another package defines for its own type drops, from the package
+# image, every function that made the same call on a value inference could not
+# type, and with it every function that calls it (`test/image_invalidation.jl`).
+# The session then compiles them again. Where this package made such a call it
+# now states the type it works on. A constructor cannot: its argument is whatever
+# the caller has, and `convert` is what other packages extend most.
+
+"""
+`x` as a struct field of type `T`, converted at run time and only when it has
+another type, so that the constructor depends on no method of `convert`.
+ReactiveKernels has the same helper.
+"""
+_field(::Type{T}, x) where {T} = x isa T ? x : Base.inferencebarrier(convert)(T, x)::T
+
 # The builder is ordinary Julia code that handles values and kernels of as many
 # types as the method has kernels. Compiled once per type, it took a hundred
 # times its own work in a fresh process (snag prepare-julia-re-708d9545), so a
@@ -53,7 +67,7 @@ struct JAXBinding
             throw(ArgumentError("invalid Python module name: $module_name"))
         occursin(identifier, function_name) ||
             throw(ArgumentError("invalid Python function name: $function_name"))
-        new(module_name, function_name)
+        new(_field(String, module_name), _field(String, function_name))
     end
 end
 
