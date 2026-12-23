@@ -404,7 +404,8 @@ end
             pull_back!(sweep, gradient; y_gradient=weight .* y_gradient, raw=at.raw, location=at.location, focus,
                 share=false)
         end
-        neighbour += sweep_objective(density, weight, false, visits.active[t]).neighbour
+        objective = sweep_objective(density, weight, false, visits.active[t])
+        neighbour += objective.neighbour
     end
     return (; value, gradient, neighbour)
 end
