@@ -834,7 +834,7 @@ end
 # input of `from` in its place. `nothing` if the two fields have other equations.
 # `copy` is a `CopyFields` of a method or the `copy` of a scheduled program
 # (`_step_copy`), which the strict check reads with the same rule.
-function _uncopied_inputs(graph, copy, d, from)
+function _uncopied_inputs(graph::MethodGraph, copy, d, from)
     q, source = graph.quantities[graph.index[d]], graph.quantities[graph.index[from]]
     source.kernel === q.kernel || return nothing
     pairs = zip(copy.destinations, copy.sources)
