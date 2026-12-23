@@ -49,13 +49,19 @@ function recorded_run(method, state; max_rounds, stop=state -> false)
     (; initial, rounds)
 end
 
-# DynamicHMC's sample_tree, replaced by the recorded transitions.
+# DynamicHMC's sample_tree, replaced by the recorded transitions. `after`, if
+# given, is called with WarmupHMC's recorder once a replayed transition's
+# leaves are in its halo: after the last transition of a window that is the
+# halo the window's restart test and refit read.
 mutable struct ReplayNUTS
     transitions::Vector{Recorded}
     next::Int
     seen_steps::Vector{Float64}
     seen_positions::Vector{Vector{Float64}}
+    after::Any
 end
+ReplayNUTS(transitions, next, seen_steps, seen_positions) =
+    ReplayNUTS(transitions, next, seen_steps, seen_positions, nothing)
 
 # The halo recorder's `rand(p.rng)`, answered with the method's uniform of the
 # leaf being recorded.
@@ -75,6 +81,7 @@ function DH.sample_tree(rng, alg::ReplayNUTS, H, Q, ϵ)
         z = DH.PhasePoint(DH.EvaluatedLogDensity(t.leaves_q[:, i], 0.0, t.leaves_g[:, i]), zeros(length(Q.q)))
         WH.observe_leaf!(recorder, z, t.dH[i], i == 1)
     end
+    alg.after === nothing || alg.after(recorder)
     termination = t.divergent ? DH.InvalidTree(1) : DH.REACHED_MAX_DEPTH
     stats = DH.TreeStatisticsNUTS(0.0, t.depth, termination, t.acceptance_rate, t.steps, DH.Directions(UInt32(0)))
     DH.EvaluatedLogDensity(copy(t.position), t.logdensity, copy(t.gradient)), stats

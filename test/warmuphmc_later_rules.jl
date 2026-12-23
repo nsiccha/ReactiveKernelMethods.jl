@@ -118,6 +118,59 @@ end
     @test wrong == 0
 end
 
+# The one-sided limit in a run, against WarmupHMC's window code. The chain
+# starts three standard deviations out, and its first window ends with the
+# transition that reaches 16 evaluations. In the widest coordinates the leaves
+# do not reach the centre, so their gradients have one sign and the restart at
+# the window's end refits those coordinates under the limit. WarmupHMC's refit
+# of its own halo (`_select_transformation!`, called at line 2235) gives the
+# metric to compare with, and `update_loss!` on the same halo says where the
+# limit acted.
+#
+# The refit must be handed the halo's own counts. With counts that call every
+# window one-sided, a coordinate that has gradients on both sides and a slope
+# scale below its ordinary one would be limited too, and with counts that call
+# none one-sided the limit would not act. So the runs must hold a coordinate of
+# each kind: `limited` and `kept` count them. Whether a run holds them depends
+# on its seed; if one count is zero, other seeds or scales are needed and the
+# rule is not at fault.
+@testset "a refit under the one-sided limit is WarmupHMC's" begin
+    d = 33
+    g = ScaledGaussian(exp.(range(-2, 6; length=d)))
+    q0 = 3 .* g.scale
+    proto = warmuphmc_prototype(Float64, d; n_draws=100, n_evaluations=16, segment_evaluations=1,
+        record_leaves=true, halo=:ring)
+    method = warmuphmc_method(; value_and_gradient=gaussian_target(g), prototype=proto)
+    average(x) = sum(x) / length(x)
+    spread(x) = sqrt(sum(abs2, x .- average(x)) / (length(x) - 1))
+    limited, kept = 0, 0
+    for seed in 1:6
+        state = warmuphmc_state(method, proto; key=UInt64(seed), position=q0, inverse_mass=ones(d))
+        run = recorded_run(method, state; max_rounds=10_000, stop=s -> read!(s, :restarts) > 0)
+        @test read!(state, :restarts) == 1
+        halo = Ref((zeros(d, 0), zeros(d, 0)))
+        replay = ReplayNUTS(run.rounds, 1, Float64[], Vector{Float64}[],
+            recorder -> (halo[] = (Matrix(recorder.halo_position), Matrix(recorder.halo_gradient)); nothing))
+        oracle = oracle_state(g, q0, ones(d), run.initial, replay; n_draws=100, n_evaluations=16)
+        # WarmupHMC's first window, with its restart and refit.
+        WH.run_outer_iteration!(oracle)
+        @test replay.next - 1 == length(run.rounds)
+        @test diag(oracle.scale_options.diagonal) .^ 2 ≈ read!(state, :inverse_mass) rtol=1e-10
+        positions, gradients = halo[]
+        limits = fill(false, d)
+        WH.update_loss!(Diagonal(ones(d)), positions, gradients; tail_limits=limits)
+        rows = [(positions[i, :], gradients[i, :]) for i in 1:d]
+        two_sided = [any(>(0), y) && any(<(0), y) for (x, y) in rows]
+        slope_smaller = [sqrt(2.0) / abs(average(y)) < sqrt(spread(x) / spread(y)) for (x, y) in rows]
+        @test !any(limits .& two_sided)
+        limited += count(limits)
+        kept += count(two_sided .& slope_smaller)
+    end
+    @test limited > 0
+    @test kept > 0
+    @info "one-sided limit over six first windows" limited kept
+end
+
 # `_log_density_rise`, `src/adaptive_warmup_mcmc.jl` line 1528.
 @testset "the rise of the log density is WarmupHMC's" begin
     mean(x) = sum(x) / length(x)
