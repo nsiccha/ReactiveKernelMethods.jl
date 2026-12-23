@@ -882,7 +882,7 @@ Base.@nospecializeinfer function _kernel_map(s, @nospecialize(dest), name::Symbo
     ctx = s.source
     deps = _source_names(ctx,args)
     length(deps) == length(have) || throw(ArgumentError(
-        "the comprehension over $name gives a record to its cell; give it the fields the cell takes"))
+        "the comprehension over $name gives its cell a group of values; give it one value for each of $(join(have,", "))"))
     mapped = map(>(0),ranks)
     kernel = _pure_kernel(cell,have,length(results) == 1 ? only(results) : results,
         _slice_ports(_source_ports(ctx,have,deps),mapped))

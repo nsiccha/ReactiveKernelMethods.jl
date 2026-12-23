@@ -1144,6 +1144,23 @@ end
         values = [t.height for t in terms]
         return values
     end
+    # A method that is given two values under one name hands them to the cell as one.
+    cells_of!(pair) = begin
+        terms = [projection(X[:, j], pair) for j in axes(X, 2)]
+        values = [t.value for t in terms]
+        return values
+    end
+    group!() = begin
+        cells_of!((w, w))
+    end
+end
+# Two arrays that a comprehension slices together.
+@kernel uneven(X, V) = begin
+    step!() = begin
+        terms = [projection(X[:, j], V[:, j]) for j in axes(X, 2)]
+        values = [t.value for t in terms]
+        return values
+    end
 end
 # A kernel that an update calls by name, and a function it is given.
 along(x, f; shift=0.0) = x + shift
@@ -1162,6 +1179,19 @@ along(x, f; shift=0.0) = x + shift
     end
     keywords!() = begin
         y = along(x, curve; shift=rate)
+    end
+    # Two values under one name, where the call takes one value for each argument.
+    tangent_of!(pair) = begin
+        y = tangent(pair, rate, curve)
+    end
+    group_to_a_kernel!() = begin
+        tangent_of!((x, rate))
+    end
+    along_of!(pair) = begin
+        y = along(pair, curve)
+    end
+    group_to_a_function!() = begin
+        along_of!((x, rate))
     end
 end
 # What the build fixed, where a value of the run is asked for, and the other way round.
@@ -1936,6 +1966,10 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         @test_throws "projection takes x, w, and the comprehension gives it 1 values" owned(S.cells, :one_argument!, columns, (:X,))
         @test_throws "projection has no result height to read; it computes reach, value, slope" owned(
             S.cells, :no_such_result!, columns, (:X,))
+        @test_throws "the comprehension over projection gives its cell a group of values; give it one value for each of x, w" owned(
+            S.cells, :group!, columns, (:X,))
+        @test_throws "the slices of the comprehension over projection differ in their numbers [3, 2]" owned(
+            S.uneven, :step!, (; X=zeros(2, 3), V=zeros(2, 2)), (:X,))
         @test_throws "the comprehension over projection slices with 2 indices an array with 1 axes; a slice names every axis " *
             "and counts along the last" owned(S.descent, :step!, (; X=[1.0, 2.0], w=[1.0, -1.0], rate=0.5), (:X,))
         @test_throws "the comprehension over projection needs at least one cell" owned(
@@ -1949,6 +1983,10 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             :other_record!)
         @test_throws "along is given a function of `bindings`, and such a call takes its arguments by position; write them " *
             "without keywords" called(:keywords!)
+        @test_throws "tangent is given a function of `bindings`, and one of its other arguments is a group of values; give it " *
+            "one value for each of (:x, :rate, :curve)" called(:group_to_a_kernel!)
+        @test_throws "along is given a function of `bindings`, and one of its other arguments is a group of values; give it " *
+            "one value for each" called(:group_to_a_function!; bindings=(; curve, along=S.along))
         @test_throws "the hint for curve describes (:value,), but it returns (; value, slope)" compile_state_transition(
             S.traced, :by_field!, (; x=0.5, rate=1.5, y=0.0); bindings=(; curve), hints=(; curve=(; value=0.0)), outputs=(:y,))
         @test_throws "the hint for curve describes Float64, but it returns (; value, slope)" compile_state_transition(
