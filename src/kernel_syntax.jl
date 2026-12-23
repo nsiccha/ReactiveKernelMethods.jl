@@ -604,6 +604,13 @@ function _lower_assignment!(s, out, x)
         _lower_assignment!(s, out, rhs)
         rhs = first(rhs.args)
     end
+    # `a, _ = f(x)` drops that result: each `_` is a name of its own that
+    # nothing reads. A line that keeps no result computes nothing of the method.
+    if lhs === :_ || (Meta.isexpr(lhs, :tuple) && !isempty(lhs.args) && all(t -> t === :_, lhs.args))
+        _refuse("`$lhs = ...`, which keeps none of the results", "name the result that the line is for, as in `a, _ = f(x)`")
+    elseif Meta.isexpr(lhs, :tuple) && any(t -> t === :_, lhs.args)
+        lhs = Expr(:tuple, (t === :_ ? _fresh!(s, :dropped) : t for t in lhs.args)...)
+    end
     if Meta.isexpr(lhs, :tuple) && length(lhs.args) == 1 && Meta.isexpr(only(lhs.args), :parameters)
         # (; a, b) = record
         names = only(lhs.args).args

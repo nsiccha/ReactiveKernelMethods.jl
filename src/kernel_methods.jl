@@ -1326,7 +1326,7 @@ end
 
 # `x op= y` is `x = x op y`. `&` and `|` compute both sides, as in Julia.
 const _kr_updates = Dict(:(+=)=>:+, :(-=)=>:-, :(*=)=>:*, :(/=)=>:/,
-    :(.+=)=>:.+, :(.-=)=>:.-, :(.*=)=>:.*, :(./=)=>:./, :(&=)=>:&, :(|=)=>:|)
+    :(.+=)=>:.+, :(.-=)=>:.-, :(.*=)=>:.*, :(./=)=>:./, :(&=)=>:&, :(|=)=>:|, :(.&=)=>:.&, :(.|=)=>:.|)
 
 # An assignment whose right side holds a choice that the build may decide
 # (kernel_static.jl): `x = c ? a : b` is `x = a` or `x = b` where the build

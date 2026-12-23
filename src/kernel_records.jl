@@ -181,8 +181,8 @@ Base.@nospecializeinfer function _kernel_store!(s, @nospecialize(targets::Tuple)
                 # at build: it stands for another record from here on.
                 facts = s.source.build
                 haskey(s.arguments, target.name) || throw(ArgumentError(
-                    "`$(target.name)` of the state has fields fixed when the method is built, and an update gives it a record " *
-                    "that fixes others; give the record of the update another name"))
+                    "`$(target.name)` holds a record with fields fixed when the method is built, and takes one here that " *
+                    "fixes others; give that record another name"))
                 facts.depth > facts.frame.floor && _built_refusal(target.name, nothing, "takes a record with other fields")
                 dest = Symbol("#", target.name, "_", length(s.source.index) + 1)
             end
