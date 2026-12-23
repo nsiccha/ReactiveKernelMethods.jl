@@ -12,7 +12,14 @@ struct _Name
     name::Symbol
 end
 
-_holds_record(@nospecialize(x)) = x isa NamedTuple || (x isa Tuple && any(_holds_record, x))
+Base.@nospecializeinfer function _holds_record(@nospecialize(x))
+    x isa NamedTuple && return true
+    x isa Tuple || return false
+    for i in 1:nfields(x)
+        _holds_record(getfield(x, i)) && return true
+    end
+    false
+end
 _record_slots(@nospecialize(x)) = unique!(_record_slots!(Symbol[], x))
 function _record_slots!(out, @nospecialize(x))
     x isa Symbol && return push!(out, x)

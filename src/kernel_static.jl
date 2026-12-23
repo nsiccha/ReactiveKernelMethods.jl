@@ -661,10 +661,15 @@ _built_leaf(@nospecialize(value), path) = value isa _BuiltValue ? _Built(value) 
 # and is a value of the run, or another fixed value, in the other.
 Base.@nospecializeinfer function _differs_built(@nospecialize(a), @nospecialize(b))
     (a isa _Built || b isa _Built) && return a !== b
+    # By loops: a closure over the two records would be of a type of its own for each tuple of names.
     if a isa NamedTuple && b isa NamedTuple
-        return any(n -> isdefined(b, n) && _differs_built(getfield(a, n), getfield(b, n)), fieldnames(typeof(a)))
+        for n in _julia_names(fieldnames(typeof(a)))
+            isdefined(b, n) && _differs_built(getfield(a, n), getfield(b, n)) && return true
+        end
     elseif a isa Tuple && b isa Tuple
-        return any(i -> _differs_built(getfield(a, i), getfield(b, i)), 1:min(nfields(a), nfields(b)))
+        for i in 1:min(nfields(a), nfields(b))
+            _differs_built(getfield(a, i), getfield(b, i)) && return true
+        end
     end
     false
 end

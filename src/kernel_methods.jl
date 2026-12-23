@@ -19,6 +19,12 @@ _KernelRoutine(name, positional, keywords, locals, returns, build, writes!, defa
     _KernelRoutine(name, positional, keywords, locals, returns, build, writes!, defaults, unpacked, read_first, nothing)
 _routine_with(r::_KernelRoutine, other) = _KernelRoutine(r.name, r.positional, r.keywords, r.locals, r.returns,
     r.build, r.writes!, r.defaults, r.unpacked, r.read_first, other)
+# A routine's type holds the types of its two closures, so every routine is of a type of its own, and a method
+# has a routine for every update. The builder reads a routine's fields wherever it inlines one, mostly of a
+# value it has taken unspecialized, and Julia would compile `getproperty` once for each routine it meets.
+# This is the one method for all of them (the rule at the head of bindings.jl). It answers what the method
+# of Base answers.
+Base.@nospecializeinfer Base.getproperty(@nospecialize(f::_KernelRoutine), name::Symbol) = getfield(f, name)
 
 # A reading of a free routine's text that the macro refused, with the words of the refusal. `layer` says
 # which: the reading in which `next` is the routine that this one replaces, or the one in which `next` is a
@@ -228,7 +234,10 @@ Base.@nospecializeinfer function _kernel_copy_fields!(outputs, inputs, @nospecia
         dest === src || throw(ArgumentError("a record with $(_built_text(dest)) cannot take $(_built_text(src)) in the same field: " *
             "what a field is when the method is built does not change while it runs"))
     elseif dest isa NamedTuple && src isa NamedTuple
-        fields = filter(k -> isdefined(src, k), _julia_names(fieldnames(typeof(dest))))
+        fields = Symbol[]
+        for k in _julia_names(fieldnames(typeof(dest)))
+            isdefined(src, k) && push!(fields, k)
+        end
         length(fields) == min(nfields(dest), nfields(src)) ||
             throw(ArgumentError("incompatible reactive fields $(keys(dest)) and $(keys(src))"))
         for k in fields
@@ -252,15 +261,22 @@ Base.@nospecializeinfer function _kernel_copy(s, @nospecialize(dest), @nospecial
     _source_copy(s.source,Tuple(outputs),Tuple(inputs))
 end
 
+# Whether a caller can omit every one of `names`. A closure over the routine would be of a type of its own
+# for each routine, and `all` would be compiled for each.
+Base.@nospecializeinfer function _kernel_optional(@nospecialize(defaults::NamedTuple), names::Vector{Symbol})
+    for n in names
+        isdefined(defaults, n) || return false
+    end
+    true
+end
 # A routine's formals and their actual slots, and the formals in call order.
 Base.@nospecializeinfer function _kernel_formals(@nospecialize(f), @nospecialize(args), @nospecialize(kws))
     positional, keywords = _julia_names(f.positional), _julia_names(fieldnames(typeof(kws)))
-    optional(n) = isdefined(f.defaults, n)
-    nfields(args) <= length(positional) && all(optional, positional[nfields(args)+1:end]) ||
+    nfields(args) <= length(positional) && _kernel_optional(f.defaults, positional[nfields(args)+1:end]) ||
         throw(ArgumentError("$(f.name) expects arguments $(f.positional)"))
     resize!(positional, nfields(args))
     expected = _julia_names(f.keywords)
-    issubset(keywords, expected) && all(optional, setdiff(expected, keywords)) ||
+    issubset(keywords, expected) && _kernel_optional(f.defaults, setdiff(expected, keywords)) ||
         throw(ArgumentError("$(f.name) expects keywords $(f.keywords)"))
     merge!(_kernel_arguments(Tuple(positional),args), _kernel_arguments(fieldnames(typeof(kws)),kws)),
         append!(positional,keywords)
@@ -283,19 +299,23 @@ Base.@nospecializeinfer function _kernel_writes!(writes, s, @nospecialize(f), @n
     for n in _julia_names(fieldnames(typeof(f.defaults)))
         get!(formals, n, ())
     end
-    _kernel_active(s, f) do
-        f.writes!(_kernel_subscope(s, formals), writes)
-    end
-end
-Base.@nospecializeinfer function _kernel_active(@nospecialize(body), s, @nospecialize(f))
-    any(g -> g === f, s.active) && throw(ArgumentError(
-        "$(f.name) calls itself; an update cannot recurse, so write it as a loop over an explicit stack"))
-    push!(s.active, f)
+    _kernel_enter!(s, f)
     try
-        body()
+        f.writes!(_kernel_subscope(s, formals), writes)
     finally
         pop!(s.active)
     end
+end
+# `f` is among the updates being inlined from here until its caller takes it off `s.active`, which it does in
+# a `finally` around the part of the routine it runs. The caller runs that part itself: handed over as a
+# closure, it would hold the routine, and a closure is of a type of its own for each type it holds.
+Base.@nospecializeinfer function _kernel_enter!(s, @nospecialize(f))
+    for g in s.active
+        g === f && throw(ArgumentError(
+            "$(f.name) calls itself; an update cannot recurse, so write it as a loop over an explicit stack"))
+    end
+    push!(s.active, f)
+    nothing
 end
 
 function _kernel_affected(ctx, name, writes)
@@ -372,18 +392,27 @@ Base.@nospecializeinfer function _kernel_expand(s, @nospecialize(f::_KernelRouti
     facts = s.source.build
     outer = facts.frame
     frame = _BuildFrame(facts.depth)
-    function known!(x)
-        x isa Symbol && haskey(outer.values, x) && (frame.values[x] = outer.values[x])
-        x isa Union{NamedTuple,Tuple} && foreach(known!, x)
-        nothing
+    for x in values(formals)
+        _kernel_known!(frame, outer, x)
     end
-    foreach(known!, values(formals))
     facts.frame = frame
     try
         return _kernel_expanded(s, f, formals, prefix, prelude, read_first)
     finally
         facts.frame = outer
     end
+end
+# What `outer` knows of the names in the argument `x`, for `frame`. A record is walked by its fields: `foreach`
+# over it would be compiled for each tuple of names.
+Base.@nospecializeinfer function _kernel_known!(frame::_BuildFrame, outer::_BuildFrame, @nospecialize(x))
+    if x isa Symbol
+        haskey(outer.values, x) && (frame.values[x] = outer.values[x])
+    elseif x isa Union{NamedTuple,Tuple}
+        for i in 1:nfields(x)
+            _kernel_known!(frame, outer, getfield(x, i))
+        end
+    end
+    nothing
 end
 Base.@nospecializeinfer function _kernel_expanded(s, @nospecialize(f::_KernelRoutine), formals::Dict{Symbol,Any}, prefix::Symbol,
         prelude::Vector, read_first::Vector{Tuple{Symbol,Symbol,Int}})
@@ -435,7 +464,12 @@ Base.@nospecializeinfer function _kernel_expanded(s, @nospecialize(f::_KernelRou
             scope.arguments[name] = prelude[at].destination
         end
     end
-    body = _kernel_active(() -> f.build(scope), s, f)
+    _kernel_enter!(s, f)
+    body = try
+        f.build(scope)
+    finally
+        pop!(s.active)
+    end
     for (name, slot, _) in read_first
         scope.arguments[name] === slot && (body = _kernel_own_value(body, slot))
     end

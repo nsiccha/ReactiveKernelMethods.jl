@@ -6,7 +6,13 @@ struct _ValueFlow
     defines::Set{Symbol}
     writes::Set{Symbol}
 end
-_ValueFlow(uses, defines) = _ValueFlow(Set{Symbol}(uses), Set{Symbol}(defines), Set{Symbol}(defines))
+# One method for every count of names (the rule at the head of bindings.jl). A tuple of names goes into its
+# set as a vector, from which `Set{Symbol}` makes the set it makes from the tuple: it reserves by the length
+# and then takes the names in order, whatever holds them.
+Base.@nospecializeinfer _name_set(@nospecialize(names)) =
+    Set{Symbol}(names isa Tuple{Vararg{Symbol}} ? _julia_names(names) : names)
+Base.@nospecializeinfer _ValueFlow(@nospecialize(uses), @nospecialize(defines)) =
+    _ValueFlow(_name_set(uses), _name_set(defines), _name_set(defines))
 _live_in(flow, live_out) = union(flow.uses, setdiff(live_out, flow.defines))
 
 _value_flow(g, x::_ResolvedCalling, _) = (call = _resolved_call(g, x); _ValueFlow(call.inputs, call.outputs))
