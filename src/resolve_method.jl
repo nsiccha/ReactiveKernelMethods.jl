@@ -889,9 +889,15 @@ function _resolve_static(resolution, invocation, facts)
             # Try the ordinary exact schedule first. A remaining loop join can
             # still materialize pure arithmetic on demand. Each dependency goes
             # through the same validity check, preserving opaque call counts.
+            # That is 0.1.91's rule, and it marks the field for the whole
+            # method: every read that finds it current on some paths only then
+            # computes it, in a loop in every round. The rules that avoid copies
+            # leave more such reads than copies do, so the mark would cost more
+            # with them. It is kept for the pass with copies alone: a method
+            # that needs it is scheduled as 0.1.91 schedules it.
             if err.supply
                 push!(resolution.joint_only, n)
-            elseif n ∉ resolution.recomputable && resolution.follows(n)
+            elseif !resolution.avoid_copies && n ∉ resolution.recomputable && resolution.follows(n)
                 push!(resolution.recomputable, n)
             else
                 return err
@@ -912,8 +918,10 @@ function _resolve_invocation(graph, invocation, facts, supplied, cache_mode, nes
     if found isa _PathDependentRead
         # A join inside a branch whose condition is known is out of reach of
         # the block that reads after it, and the rules that avoid copies can
-        # leave a read there that copies alone would not. Schedule with copies
-        # alone before giving up: no method is refused that they can schedule.
+        # leave a read there that copies alone would not. A loop that no split
+        # reaches leaves one too. Schedule with copies alone, and with the mark
+        # of `_resolve_static`, before giving up: no method is refused that
+        # 0.1.91 can schedule, and none evaluates more in a loop than there.
         resolution = _Resolution(graph, Set{Symbol}(), nothing, Set{Symbol}(), nested, follows, false)
         found = _resolve_static(resolution, invocation, facts)
     end
