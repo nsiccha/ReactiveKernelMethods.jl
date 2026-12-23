@@ -7,6 +7,10 @@ factory(logdensity_fn, *, max_num_doublings) returns a single-chain function
 step(key, state, step_size, inverse_mass) -> (state, info). Bind any fixed
 controls in the adapter. State and info must expose the BlackJAX named fields,
 including the endpoints. By default its public algorithm is the self-test.
+
+The comparison is exact. On an x86 CPU it runs without fused multiply-add: XLA
+decides per program where to fuse a product into a sum, so two programs with
+the same arithmetic can differ in the last bit of an energy.
 """
 import sys
 
@@ -14,8 +18,14 @@ import sys
 sys.dont_write_bytecode = True
 
 import argparse
+import os
+import platform
 from importlib import import_module
 from itertools import product
+
+# Importing BlackJAX starts the backend, which reads its flags then.
+if platform.machine() == 'x86_64':
+    os.environ['XLA_FLAGS'] = os.environ.get('XLA_FLAGS', '') + ' --xla_cpu_max_isa=SSE4_2'
 
 import blackjax
 import jax
