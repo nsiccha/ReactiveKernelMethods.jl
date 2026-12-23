@@ -41,7 +41,8 @@ this file. An entry that breaks something a dependant relies on says
   among its inputs and outputs, and so has its JAX module. State made with
   the package's builders, and `bind_nuts`, need no change. A low-rank tree
   that 0.1.91 saved inside a transition cannot be continued: it lacks the
-  four fields. Start that transition again from its position.
+  four fields. Between transitions a fresh tree replaces a saved one, with
+  the same transitions after it.
   **Breaking:** `nuts_advance_state` no longer has a default for `metric`, nor
   for `rule`. A call without either throws an `UndefKeywordError` that names
   the keyword, so a package that makes a tree while it loads, without both,
@@ -53,8 +54,12 @@ this file. An entry that breaks something a dependant relies on says
   to a native method by name and keeps its own list of the names: with the 36
   names of a diagonal tree a low-rank method ran without any error, with the
   four velocities at zero in every call, and made 120 leapfrog steps where
-  the segment makes 56 (12 of 16 transitions differed). The rule is named
-  for the same reason: the tree's layout depends on it too. Take the names from
+  the segment makes 56 (12 of 16 transitions differed). A wrong rule is
+  louder: BlackJAX's tree and DynamicHMC's each have fields the other lacks,
+  so a caller that takes its next tree whole by its list gets an error for a
+  missing field at the first call, and only one that keeps the names both
+  rules share is not told. Without a default a call that names no rule now
+  fails at the call. Take the names from
   the tree of the method, or from `nuts_advance_result`. The kernel of
   `nuts_advance_kernel` refuses a tree of another layout by the type of its
   argument `tree`, with a `MethodError`.
