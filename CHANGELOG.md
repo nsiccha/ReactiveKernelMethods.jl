@@ -515,9 +515,10 @@ compiled Julia give equal results. With `RK_JAX_PYTHON` set, `test/mclmc.py`
 runs the two JAX modules, a chain alone and chains as lanes of one batched
 call, against compiled Julia (one Python process): the stream after a call
 must be the same and every other output agree to nine digits. The tuning's
-C++ source is compiled and run against compiled Julia to the same nine
-digits, with the helper of the package's other compiled checks; the step's
-C++ source is emitted and not compiled by itself. Both run the tuning twice:
+C++ source is compiled and run against compiled Julia, the stream the same
+and every other output within 1e-9, with the helper of the package's other
+compiled checks; the step's C++ source is emitted and not compiled by itself.
+Both run the tuning twice:
 with stages of 2, 1 and 1 steps, which holds the stream and the step size,
 and with second and third stages long enough that the scale and the
 decoherence length are estimated, which holds those two.

@@ -438,8 +438,13 @@ The stages, of `n_step_size`, `n_scale` and `n_length` steps:
    sample size of this stage's positions ([`effective_sample_size`](@ref), one
    chain, not split), the length is 0.4 of the distance the chain covers for
    one effective draw. The stage should be several times as long as the chain
-   takes to forget its position; a stage too short for an estimate leaves the
-   length at `sqrt(d)`.
+   takes to forget its position. A stage of fewer than two steps has no
+   estimate and leaves the length at `sqrt(d)`. A stage of a few steps has
+   one that its positions hardly set: the estimator gives `n` positions at
+   most the size `n log10(n)`, which is below `n` for fewer than ten. Two
+   positions that differ always get that bound, so the length is then two
+   thirds of the distance of the two steps whatever the target, and three or
+   four positions along a line get it too.
 
 The three numbers of steps are inputs of a run under the same names, so a
 prepared tuning runs stages of other lengths at a call
@@ -499,7 +504,9 @@ batched call) and the compiled C++. The JAX module and the C++ run the tuning
 at two settings of its stages against compiled Julia: 2, 1 and 1 steps, where
 neither the scale nor the decoherence length has an estimate, and second and
 third stages long enough that both are estimated. The stream after a call is
-the same in each form, and every other output agrees to nine digits.
+the same in each form. Every other output agrees to nine digits between the
+interpreter, compiled Julia and JAX, and within 1e-9 between compiled Julia
+and the compiled C++.
 """
 function mclmc_tuning_method(; value_and_gradient, position, rng, n_step_size, n_scale, n_length, step_size,
         energy_error_target=5e-4, decoherence_length=sqrt(length(position)), scale=ones(length(position)),
