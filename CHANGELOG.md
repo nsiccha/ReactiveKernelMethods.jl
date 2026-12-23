@@ -11,30 +11,6 @@ this file. An entry that breaks something a dependant relies on says
 
 ## 0.1.92
 
-- NUTS by DynamicHMC's and by Stan's rule (`rule=:dynamichmc`, the default,
-  and `rule=:stan`) tests a join of two single states once, as up to 0.1.89,
-  and computes the velocity at the inner end of a waiting run only where a
-  test reads it. The draws, the counts and every reported value are those of
-  0.1.91. In compiled Julia on a target that costs almost nothing, one
-  transition at 50 dimensions took 1.11 times as long as in 0.1.89 and now
-  takes 1.01 times as long. Four adaptive transitions at 20 dimensions with a
-  low-rank metric took 1.02 times as long and now take 0.93 times as long.
-  Both are from one process on a loaded machine, the versions timed in turn.
-  BlackJAX's rule is unchanged.
-- A value `a && b` whose right side calls a method is a branch of the
-  scheduled program, and compiled Julia, C and C++ skip the right side by it.
-  A JAX module now computes such a right side and takes `jnp.logical_and`, as
-  ReactiveKernels does for a traced `&&`, where the right side holds only
-  copies, constants and calls of pure kernels without a runtime check. Under
-  a map over chains `jax.lax.cond` computes both arms anyway, and the branch
-  cost seconds of a GPU's compilation. A right side that assigns state, calls
-  a target or another binding, or holds a loop stays `jax.lax.cond`, and so
-  does `a || b`. The join of NUTS above is written with `&&`: its JAX module
-  keeps the 9 `jax.lax.cond` of 0.1.91. With 512 chains at 20 dimensions on a
-  GPU the first call takes 2 to 3 s as in 0.1.91; with the join as a branch
-  it took 5 to 9 s. No other text of the package has such a value: that of
-  Riemannian HMC (`isfinite(z0.energy) && integrate!(...)`) assigns state
-  and stays a branch.
 - The acceptance rate of a NUTS transition by DynamicHMC's and by Stan's
   rule is at most 1: `acceptance_rate`, and the `acceptance_rates` of a
   segment or a warm-up. It is a mean of probabilities that are summed as

@@ -139,8 +139,8 @@ end
     span() = (; first=z.momentum, last=z.momentum, rho=z.momentum)
     reversed(a) = (; first=a.last, last=a.first, a.rho)
 
-    # The run that grows carries the velocities at its ends. A run that waits
-    # is kept without them, and a join computes those it reads.
+    # A run with the velocities at its ends, which a join needs. A run that
+    # waits is kept without them.
     moving(a) = (; a.first, a.last, a.rho, v_first=velocity_of(a.first), v_last=velocity_of(a.last))
     kept(a) = (; a.first, a.last, a.rho)
     velocity_of(p) = kinetic_velocity(z.inverse_mass, p)
@@ -156,19 +156,13 @@ end
         end
     end
 
-    # Two neighbouring runs of 2^height states each as one, and whether it
-    # turns: as a whole, or either run together with the nearest state of the
-    # other. For two single states those three are one and the same run, so
-    # `&&` skips the other two. JAX computes them all the same and takes
-    # `jnp.logical_and`: a branch there costs more than the two tests. The
-    # first run comes as it was kept, the second with its velocities.
-    join(a, b, height) = begin
+    # Two neighbouring runs as one, and whether it turns: as a whole, or either
+    # run together with the nearest state of the other.
+    join(a, b) = begin
         rho = a.rho .+ b.rho
-        v_first = velocity_of(a.first)
-        uturn = turns(v_first, b.v_last, rho)
-        uturn = uturn | (height > 0 && (turns(v_first, b.v_first, a.rho .+ b.first) |
-            turns(velocity_of(a.last), b.v_last, a.last .+ b.rho)))
-        joined = (; a.first, b.last, rho, v_first, b.v_last)
+        uturn = turns(a.v_first, b.v_last, rho) | turns(a.v_first, b.v_first, a.rho .+ b.first) |
+            turns(a.v_last, b.v_last, a.last .+ b.rho)
+        joined = (; a.first, b.last, rho, a.v_first, b.v_last)
         return joined, uturn
     end
 
@@ -216,7 +210,7 @@ end
         height = 0
         while isodd(leaf >> height) & !turning
             waiting = pending[height + 1]
-            tree, turning = join(waiting, tree, height)
+            tree, turning = join(moving(waiting), tree)
             height += 1
         end
         pending[height + 1] = kept(tree)
@@ -257,12 +251,12 @@ end
             num_joined += 1
             half = pending[num_doublings + 1]
             if forward
-                joined, turning = join(path, moving(half), num_doublings)
+                joined, turning = join(moving(path), moving(half))
                 path = kept(joined)
                 copy!(right, z)
             else
                 # Seen from its left end, the trajectory runs the other way.
-                joined, turning = join(reversed(path), moving(half), num_doublings)
+                joined, turning = join(moving(reversed(path)), moving(half))
                 path = reversed(joined)
                 copy!(left, z)
             end

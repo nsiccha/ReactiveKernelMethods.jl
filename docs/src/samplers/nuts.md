@@ -25,7 +25,7 @@ The new half is a binary tree over its states in the order of integration. A sub
 code("src/nuts.jl"; from=r"^\s*join_pending!\(leaf\) = begin", to=r"^    end$")
 ```
 
-A run of states is a record: the momenta at its two ends and the sum of all its momenta. The velocity at an end follows from the momentum there. Only the run that grows carries its velocities. A run that waits is kept without them, and a join computes those it reads: the one at its outer end, and the one at its inner end if the runs are longer than one state. `pending` holds one record per height. The compiler stores it as one array per field with one row per height. The method can also record one row per leaf when `record_leaves=true`.
+A run of states is a record: the momenta at its two ends and the sum of all its momenta. The velocity at an end follows from the momentum there. Only the run that grows carries its velocities, because every join needs them. A run that waits is kept without them. `pending` holds one record per height. The compiler stores it as one array per field with one row per height. The method can also record one row per leaf when `record_leaves=true`.
 
 The tests keep the doubling recursion as ordinary Julia, and the compiled loop must give its draws.
 
@@ -42,10 +42,10 @@ With `rule=:dynamichmc` a run turns when its summed momentum has a negative dot 
 code("src/nuts.jl"; from=r"^\s*turns\(u, v, rho\) = begin", to=r"^    end$")
 ```
 
-A join tests the run as a whole, and each of the two runs together with the nearest state of the other. Both rules make these three tests. For two single states the three are the same test, and the text makes it once: the other two stand behind `height > 0 &&`. Compiled Julia, C and C++ skip them there. A JAX module computes all three and combines them with `jnp.logical_and`, because a branch costs more than the two tests under a map over chains.
+A join tests the run as a whole, and each of the two runs together with the nearest state of the other. Both rules make these three tests.
 
 ```@eval kernels
-code("src/nuts.jl"; from=r"^\s*join\(a, b, height\) = begin", to=r"^    end$")
+code("src/nuts.jl"; from=r"^\s*join\(a, b\) = begin", to=r"^    end$")
 ```
 
 The BlackJAX rule, `rule=:blackjax`, subtracts half of each endpoint momentum from the summed momentum. It checks the resulting vector against each endpoint velocity, and only for the run as a whole. A dot product of zero or less at either end is a turn.
