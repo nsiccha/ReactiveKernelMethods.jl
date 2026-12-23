@@ -555,6 +555,16 @@ decoherence length are estimated, which holds those two.
   ESS under the bound in one place, natively and on each target, and a new
   set holds the three series above.
 
+### `LogDensityProblems` is no longer a dependency
+
+- `LogDensityProblems` is out of `[deps]` and `[compat]` of the package. No
+  file of `src/` or `ext/` names it, in this version or in 0.1.93. Its floor,
+  2.2.1, held an environment with this package at that version for nothing.
+- A project that loads `LogDensityProblems` names it in its own `[deps]`, as
+  `test/Project.toml`, `test/dhmc_replay/Project.toml` and the held-out
+  panel's project of this repository do. An environment that had it through
+  this package alone no longer gets it.
+
 ## 0.1.94
 
 The text of an update takes more of ordinary Julia, a method is built for the
