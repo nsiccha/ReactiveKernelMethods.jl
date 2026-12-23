@@ -49,7 +49,7 @@ authoring = [
 
 # 831 s
 samplers = [
-    "kernel_methods.jl", "factorizations.jl", "standard_mh_hmc.jl",
+    "kernel_methods.jl", "factorizations.jl", "standard_mh_hmc.jl", "builder_new_target.jl",
     "replica_exchange.jl", "standard_rmhmc.jl", "sampler_entry.jl", "random_draws.jl",
 ]
 

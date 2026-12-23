@@ -40,6 +40,37 @@ this file. An entry that breaks something a dependant relies on says
 - A first pass that had avoided a copy before it was refused is followed by a
   second pass from the start, as before.
 
+### A build for a new target
+
+- **A sampler for a new target function is built by the code Julia already
+  has.** Every target function is a type of its own.
+  `hamiltonian_monte_carlo` and `metropolis_hastings` held that type in the
+  signatures of the functions that build the method, and Julia compiled those
+  again for each new target: at 0.1.93 such a build took 0.39 to 0.45 s, where
+  a further build for the same target took 10 to 13 ms. The builders now take
+  the target, and the bindings made of it, as values whose type Julia does not
+  compile for (`@nospecialize`, the rule at the head of `src/bindings.jl`).
+  **Not measured yet:** what a build for a new target takes now. The timing of
+  this commit gives the number, and the number replaces this sentence.
+  - Julia still compiles for each target what makes a binding of its function
+    (`BlackBoxKernel`, `NativeBinding`) and the named tuple of the bindings.
+  - A `proposal` or an `in_support` given to `metropolis_hastings` is a
+    keyword, and Julia compiles the method that sorts a call's keywords for
+    their types. That one method is still made for a new proposal.
+  - `riemannian_hmc` and `compile_state_transition` still hold the types of
+    the functions they are given in their own signatures. The builders that
+    `compile_state_transition` calls for a phase point and an update are the
+    ones above.
+  - `test/builder_new_target.jl` holds it: after builds for targets of its
+    own, no signature Julia has made of the six builders holds a target's
+    type.
+- **What `bindings` takes is as before.** `compile_state_transition` with a
+  phase point and an update takes a named tuple, and whatever else gives names
+  and functions by `pairs`: a `Dict` with `Symbol` keys built before, though
+  nothing said so, and it still does. `kernel_method(ctx, update; bindings)`
+  takes a named tuple, as it always did: another value was refused where the
+  build's scope was made, and is now refused at the call.
+
 ## 0.1.94
 
 The text of an update takes more of ordinary Julia, a method is built for the
