@@ -81,7 +81,6 @@ with the one exception named under "A function given to a kernel".
 - `continue` in `for i in a, j in b` goes to the next round of the last
   range, as in Julia. `x &= y` and `x |= y` are `x = x & y` and `x = x | y`,
   and `x .&= y` and `x .|= y` the same for each element.
-  `sum(f(k) for k in range; init=v)` gives `v` over an empty range.
 - `value, _ = f(x)` drops the result that `_` stands for. A line that keeps
   none (`_ = f(x)`) is refused.
 - A state can have only methods that change nothing. Such a method returns

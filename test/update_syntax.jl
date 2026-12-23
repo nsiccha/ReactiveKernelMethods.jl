@@ -1675,13 +1675,6 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         "kernel_path_argument" => (owned(S.recorded, :path!, recorded, (:y,)), (2 * exp(0.5),), 0),
         "kernel_slice_argument" => (owned(S.recorded, :slice!, recorded, (:y,)), (4 * exp(0.75),), 0),
         "kernel_called_twice" => (owned(S.recorded, :twice!, recorded, (:y,)), (exp(0.75) + exp(1.5),), 0),
-        # 0.5 + 1 * 1 + 2 * 2, and 0.5 alone over an empty range
-        "sum_with_init" => (owned(S.summed, :weigh!, (; total=0.0, A=X, v=[1.0, 2.0]), (:total,)), (5.5,), 0),
-        "sum_with_init_empty" => (owned(S.summed, :weigh!, (; total=1.0, A=zeros(2, 0), v=zeros(0)), (:total,)), (0.5,), 0),
-        # (1 + 3) * 1 + (2 + 4) * 2, and the zero over an empty range
-        "sum_with_init_two_ranges" => (owned(S.summed, :weigh_columns!, (; total=0.0, A=X, v=[1.0, 2.0]), (:total,)), (16.0,), 0),
-        "sum_with_init_two_ranges_empty" => (owned(S.summed, :weigh_columns!, (; total=1.0, A=zeros(2, 0), v=zeros(0)), (:total,)),
-            (0.0,), 0),
         "same_value_twice" => (owned(S.swapped, :ends!, (; a=[1.0, 2.0], b=[3.0, 4.0]), (:total,)), ([4.0, 6.0],), 0),
         "old_values" => (owned(S.dependent, :old_total!, (; a=[1.0, 2.0], c=5.0, d=[3.0, 4.0]), (:a, :c, :total)), ([6.0, 8.0], 4.0, 14.0), 0),
         "written_field" => (owned(S.dependent, :set_total!, (; a=[1.0, 2.0], c=5.0, d=[3.0, 4.0]), (:a, :total)), ([6.0, 8.0], 10.0), 0),
@@ -1735,6 +1728,19 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         @test all(map(isapprox_record, result isa NamedTuple ? values(result) : (result,), expected))
     end
     @test_throws r"start!.*(recursi|calls itself)" compile_state_transition(S.endless, :step!, (; a=1.0); outputs=(:a,))
+    # A `sum` over a generator is not taken in an update yet: the front end reads the generator's own variable
+    # as a quantity of the method, and the build ends with "cannot infer sampler layout for k". The four cases
+    # of `summed` wait for that. Each is marked broken, so it reports as soon as its text builds and gives its
+    # value, and then it belongs in `cases`.
+    @testset "a sum over a generator waits for the front end: $name" for (name, update, given, expected) in (
+            # 0.5 + 1 * 1 + 2 * 2, and 0.5 alone over an empty range
+            ("sum_with_init", :weigh!, (; total=0.0, A=X, v=[1.0, 2.0]), 5.5),
+            ("sum_with_init_empty", :weigh!, (; total=1.0, A=zeros(2, 0), v=zeros(0)), 0.5),
+            # (1 + 3) * 1 + (2 + 4) * 2, and the zero over an empty range
+            ("sum_with_init_two_ranges", :weigh_columns!, (; total=0.0, A=X, v=[1.0, 2.0]), 16.0),
+            ("sum_with_init_two_ranges_empty", :weigh_columns!, (; total=1.0, A=zeros(2, 0), v=zeros(0)), 0.0))
+        @test_broken only(values(run!(owned(S.summed, update, given, (:total,))))) == expected
+    end
     # One value per index: three values do not go to two entries.
     @test_throws DimensionMismatch run!(owned(S.placed, :place!, (; point=[1.0, 2.0, 3.0, 4.0], entries=[4, 2],
         values=[10.0, 20.0, 30.0], shift=[1.0, 0.5]), (:point,)))
