@@ -491,6 +491,11 @@ end
     first_column!() = begin
         total = sum(A[v, 1] for v in axes(A, 1); init=0.0)
     end
+    # The variable has the name of the input it runs over. The range, which
+    # Julia reads first, is the input, and the term reads the variable.
+    squares!() = begin
+        total = sum(v * v for v in v; init=0.0)
+    end
     # A value that the sum makes: the build has its type from the term at one
     # element of the range, and from `init`.
     halved!() = begin
@@ -509,6 +514,14 @@ end
     # A function of `bindings` is called by the build, which a term is not.
     through_function!() = begin
         total = sum(curve(v[k]) for k in eachindex(v); init=0.0)
+    end
+end
+# A comprehension over the values of an array is no kernel at every slice of
+# an axis. It is one equation, which Julia owns as it owns a generator under
+# `sum`, and its variable is its own.
+@kernel squared(v, w) = begin
+    square!() = begin
+        w = [x^2 for x in v]
     end
 end
 @kernel given_to_julia(x, y) = begin
@@ -1782,12 +1795,15 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         "sum_with_init_two_ranges" => (owned(S.summed, :weigh_columns!, (; total=0.0, A=X, v=[1.0, 2.0]), (:total,)), (16.0,), 0),
         "sum_with_init_two_ranges_empty" => (owned(S.summed, :weigh_columns!, (; total=1.0, A=zeros(2, 0), v=zeros(0)), (:total,)),
             (0.0,), 0),
-        # 0.5 + 2 * 2; the first column of X; (1 + 2) / 2 + 1
+        # 0.5 + 2 * 2; the first column of X; 1 * 1 + 2 * 2; (1 + 2) / 2 + 1
         "sum_with_condition" => (owned(S.summed, :weigh_later!, (; total=0.0, A=X, v=[1.0, 2.0]), (:total,)), (4.5,), 0),
         "sum_variable_named_as_input" => (owned(S.summed, :first_column!, (; total=0.0, A=X, v=[1.0, 2.0]), (:total,)), (4.0,), 0),
+        "sum_over_input_named_as_variable" => (owned(S.summed, :squares!, (; total=0.0, A=X, v=[1.0, 2.0]), (:total,)), (5.0,), 0),
         "sum_makes_value" => (owned(S.summed, :halved!, (; total=0.0, A=X, v=[1.0, 2.0]), (:total,)), (2.5,), 0),
         # the mean is 1.5, and both entries are 0.5 away from it
         "sum_from_zero_of_terms" => (owned(S.summed, :centred!, (; total=0.0, A=X, v=[1.0, 2.0]), (:total,)), (1.0,), 0),
+        # One equation that Julia owns, with a variable of its own.
+        "comprehension_over_values" => (owned(S.squared, :square!, (; v=[1.0, 2.0], w=zeros(2)), (:w,)), ([1.0, 4.0],), 0),
         "same_value_twice" => (owned(S.swapped, :ends!, (; a=[1.0, 2.0], b=[3.0, 4.0]), (:total,)), ([4.0, 6.0],), 0),
         "old_values" => (owned(S.dependent, :old_total!, (; a=[1.0, 2.0], c=5.0, d=[3.0, 4.0]), (:a, :c, :total)), ([6.0, 8.0], 4.0, 14.0), 0),
         "written_field" => (owned(S.dependent, :set_total!, (; a=[1.0, 2.0], c=5.0, d=[3.0, 4.0]), (:a, :total)), ([6.0, 8.0], 10.0), 0),

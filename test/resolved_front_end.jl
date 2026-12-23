@@ -320,8 +320,12 @@ end
 # The words with which ReactiveKernels' C++ printer refuses a kernel that calls
 # a prepared kernel it was handed as a value, which is what a filled call makes.
 const NO_CPP_TEXT_YET = "has no C++ translation or captured source yet"
-# And those for a kernel that holds a generator: Julia owns its body, and the
-# kernel of the form carries no source of it for the printer.
+# And those for a kernel that calls a kernel whose equation is a sum over a
+# generator. The form hands that kernel over whole, with the source of the sum
+# in it, and the printer uses such a source for an operation of the kernel it
+# is printing. For one inside a statement of another kernel it refuses before
+# it reads the source. The mark waits for ReactiveKernels to print a generator
+# of a kernel that another kernel calls; nothing in the form is missing.
 const NO_CPP_BODY_YET = "has no generated body, and no recipe source reached it"
 
 # With `refused`, the C++ text of the case is expected to be refused with those

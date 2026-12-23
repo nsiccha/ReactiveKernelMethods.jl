@@ -87,18 +87,31 @@ over a generator".
     there is refused, with the loop to write instead.
   - Where the sum makes a new value, the build has its type from the term at
     one element of every range and from `init`. It knows the element of
-    `eachindex(x)`, `axes(x, d)`, `a:b` and an array of numbers, and an `init`
-    written as `zero(eltype(x))`. For another range, and for another reduction
-    over a generator (`maximum(... for ...)`), the new value takes its example
-    from `hints`.
-  - An `init` of another type than the sum's is refused when the method is
-    built: over an empty range the sum would be `init` itself.
+    `eachindex(x)` and `axes(x, d)` where the example of `x` is an `Array`, of
+    `a:b`, and of an array of numbers, and an `init` written as
+    `zero(eltype(x))`. For another range (the indices of a view or of an
+    adjoint), and for another reduction over a generator
+    (`maximum(... for ...)`), the new value takes its example from `hints`.
+  - Where the build knows the sum's type, an `init` of another type is refused
+    when the method is built: over an empty range the sum would be `init`
+    itself. Where it does not know the type, it does not make this refusal.
   - A function of `bindings` is not called in the term; the build refuses it
     with the sentence it has for such a call inside an anonymous function.
-  - At ReactiveKernels 0.2.267 the C++ text of such a method on the route to
-    one kernel is refused ("has no generated body, and no recipe source reached
-    it"). The form on that route, the form's interpreter and the kernel in
-    native Julia are built and give the expected value.
+  - The C++ text of such a method on the route to one kernel is not printed
+    yet, and that is ReactiveKernels' to change. The form hands the kernel of
+    the equation over whole, with the source of the sum in it. ReactiveKernels'
+    C++ printer prints an operation that Julia owns from that source in the
+    kernel it is printing. Where the operation stands inside a statement of
+    another kernel, as it does in the kernel of the form, the printer refuses
+    it before it reads the source ("has no generated body, and no recipe
+    source reached it"; ReactiveKernels 0.2.267). Its JAX printer has the
+    same shape there. The form on that route, the form's interpreter and the
+    kernel in native Julia are built and give the expected value.
+  - A comprehension over the values of an array, `w = [x^2 for x in v]`, is
+    read the same way: its variable is its own, and it is one equation of the
+    method. It gives its value on the interpreter, as compiled Julia and under
+    JAX where `w` has an example (an input, or `hints`). This is not the
+    comprehension over the slices of an axis, which runs a kernel at each.
 - **A branch that the build decides.** A condition is decided when the method
   is built where the build knows it: `isnothing(x)`, `x isa T`, a comparison
   of `size(x, d)` or `length(x)`, a `Bool`, an integer or a `Symbol` of

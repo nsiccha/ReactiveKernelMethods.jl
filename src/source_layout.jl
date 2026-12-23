@@ -2,6 +2,14 @@
 # Julia's inferred scalar result types, without evaluating an authored recipe.
 # A rule takes its operand exemplars as one `Vector{Any}`, and these functions
 # read exemplars as `@nospecialize`: one compiled copy serves every layout.
+#
+# For a new rule: an exemplar has no type that Julia knows where the rule is
+# compiled, so the rule asks `isa` first and calls nothing on the exemplar that
+# another package defines for its own types. The element type is asked of the
+# type (`_layout_eltype`, `eltype(typeof(x))`) and never of the value. A call
+# of `eltype`, `eachindex`, `axes` or `similar` on the exemplar is dropped from
+# the package image when such a package loads, and `test/image_invalidation.jl`
+# fails on it by the name of the rule.
 struct _LayoutRule
     inputs::Tuple
     outputs::Tuple
