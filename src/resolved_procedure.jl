@@ -404,12 +404,15 @@ function _procedure_entry!(out, b::_ProcedureBuilder, array::Symbol, value::Symb
     haskey(b.prototypes, array) && haskey(b.prototypes, value) || return name
     entries, v = b.prototypes[array], b.prototypes[value]
     entries isa AbstractArray || return name
-    E = eltype(entries)
+    # The element type is asked of the type: packages define `eltype` for values
+    # of their own types, and a call of it on a value of unknown type is dropped
+    # from the package image when such a package loads.
+    E = eltype(typeof(entries))
     E <: AbstractFloat && isconcretetype(E) || return name
     kind = if ndims(entries) == 1
         v isa Real && isbits(v) && typeof(v) !== E ? :number : nothing
     elseif v isa AbstractArray && ndims(v) == ndims(entries) - 1
-        V = eltype(v)
+        V = eltype(typeof(v))
         V !== E && V <: Real && isbitstype(V) ? :numbers : nothing
     else
         nothing
@@ -501,7 +504,11 @@ function _resolved_procedure(entry::Symbol, program::ResolvedMethod, prototypes:
         bindings::NamedTuple, outputs, output_names, name::Symbol, hints::Bool, open::Bool)
     outputs, output_names = _resolved_selection(entry, program, outputs, output_names)
     graph = _resolved_storage_graph(program)
-    prototypes = merge((; program.graph.implicit...), (; (n => false for n in program.cache_flags)...), prototypes)
+    # Two merges of two with the first result stated. A merge of three leaves
+    # that result untyped inside Base, and the call on it is dropped from the
+    # package image when another package gives `merge` a method for its own type.
+    implicit = merge((; program.graph.implicit...), (; (n => false for n in program.cache_flags)...))::NamedTuple
+    prototypes = merge(implicit, prototypes)
     named = Symbol[q.name for q in graph.quantities]
     append!(named, _julia_names(output_names))
     names, taken = _procedure_names(unique!(named))
