@@ -612,7 +612,10 @@ source that runs in Julia and that ReactiveKernels emits to JAX, portable C++
 and WebAssembly. ESS and R-hat follow numpyro 0.22's `effective_sample_size`
 and `split_gelman_rubin`; PSIS follows arviz-stats 1.3's `psislw`.
 `test/diagnostics.jl` holds them to those libraries' recorded outputs, ESS and
-R-hat within 1e-9 and PSIS within 1e-12, natively and on each target.
+R-hat within 1e-9 and PSIS within 1e-12, natively and on each target. The ESS
+has one bound that numpyro's has not, the one of Stan's estimator: it is never
+negative and at most `m n log10(m n)` for `m n` draws, and a recorded value of
+numpyro's above that is held at the bound.
 
 ```julia
 using ReactiveKernelMethods
@@ -652,7 +655,11 @@ effective = kish_effective_size(log_weights, n)
   precision, and `n` has to be a 64-bit integer.
 - The estimators are numpyro's, and other libraries' give other numbers for
   the same draws. `effective_sample_size(Z, m, n)` is taken on unsplit chains,
-  where Stan, ArviZ and MCMCDiagnosticTools split each chain in two first.
+  where Stan, ArviZ and MCMCDiagnosticTools split each chain in two first. It
+  shares their upper bound, `m n log10(m n)`, which draws that go back and
+  forth around their mean reach, and which is below `m n` for fewer than ten
+  draws. It does not add the term those three add for such draws before the
+  bound.
   `split_rhat(Z, m, n)` leaves out the middle draw of an odd length. Both take
   the values as they are given; `coordinate_ess_rhat` passes them the normal
   scores of the ranks. A constant coordinate gives NaN.
