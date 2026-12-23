@@ -5,7 +5,7 @@
 # The check of the text's numbers is not here. It is test/brm_svi_iteration.jl,
 # which compares the device program with BRM's native iteration within the
 # tolerances it states. Equal digits with the program before this text are no
-# condition of a landing (the user, 23 December).
+# condition of a landing (decided on 23 December).
 #
 # Part 1 goes into test/update_syntax.jl, one construct per commit: the
 # module's kernels into `UpdateSyntax`, the cases into `cases`. Part 2 goes
@@ -13,9 +13,9 @@
 
 # ---- Part 1: what the text needs of an update ------------------------------
 #
-# The numbers are those of the note of ReactiveKernelMethods:math-authoring of
-# 23 December on the port's constructs. The kernels from `scale` on state what
-# the text needs beyond them, as that lane decided it on 23 December (10:35).
+# The numbers are those of the port's nine constructs (the end of
+# src/svi_iteration.jl lists them). The kernels from `scale` on state what
+# the text needs beyond them, as decided on 23 December.
 
 module SVIIterationSyntax
 using ReactiveKernelMethods: @kernel

@@ -79,9 +79,9 @@
 #
 # A known limit, recorded and not worked around: natively a derivative kernel
 # that is called in a loop or a comprehension of a kernel allocates on every
-# call, also with `prepare_nonallocating` (ReactiveKernels:method-emission,
-# 23 December 01:35: 6,000 to 7,360 bytes a call on 2 by 3 by 4 points; its todo
-# 2026-12-23T01-35-20-068-102l7hv). The last testset records the bytes.
+# call, also with `prepare_nonallocating` (measured for ReactiveKernels on
+# 23 December: 6,000 to 7,360 bytes a call on 2 by 3 by 4 points). The last
+# testset records the bytes.
 module SVIStationTermsTests
 using Test, Random, LinearAlgebra
 using ReactiveKernelMethods, PythonCall

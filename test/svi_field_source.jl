@@ -10,15 +10,14 @@
 # - ReactiveKernels 0.2.261: a record from a called kernel, a kernel as an
 #   input of a derivative kernel that no derivative is taken for,
 #   comprehensions over several ranges, and a choice in a cell,
-# - in the front end the constructs whose spelling
-#   ReactiveKernelMethods:math-authoring decided on 23 December (its note on
-#   the port's todo 2026-12-22T15-46-29-940-1fi4hmg): a list of parts with
+# - in the front end the constructs whose spelling was decided on
+#   23 December (the end of src/svi_iteration.jl lists them): a list of parts with
 #   `map` and `zip`, a part that an equation declares, a branch decided at
 #   build with `constants`, a method in a comprehension, `continue` over
 #   several ranges, a kernel that is given a function, a write at a vector of
 #   indices and into an array that a record holds, and `&=`,
 # - for the terms of a station in piece 10, src/svi_centering.jl and
-#   src/svi_station_terms.jl of the terms lane.
+#   src/svi_station_terms.jl, the terms' texts.
 #
 # What is certain here and what is not. The fixtures, the references and the
 # comparisons with their tolerances are the content of this file. The lines
@@ -26,7 +25,7 @@
 # generated", and they follow that note, documentation and
 # test/update_syntax.jl, not a run: expect to change them first. The build of
 # the terms of a station is not written at all, because it needs the state of
-# the terms lane's stations, whose methods it calls (the section of that
+# the terms' stations, whose methods it calls (the section of that
 # testset says what is open).
 #
 # For each piece: what is generated, what it is compared with, and on which
@@ -66,9 +65,9 @@
 #
 # A known limit, recorded and not worked around: natively a derivative kernel
 # that is called in a loop or a comprehension of a kernel allocates on every
-# call, also with `prepare_nonallocating` (ReactiveKernels:method-emission,
-# 23 December 01:35: 6,000 to 7,360 bytes a call on its example; its todo
-# 2026-12-23T01-35-20-068-102l7hv). The last testset records the bytes.
+# call, also with `prepare_nonallocating` (measured for ReactiveKernels on
+# 23 December: 6,000 to 7,360 bytes a call on its example). The last testset
+# records the bytes.
 module SVIFieldSourceTests
 using Test, Random, LinearAlgebra
 using ReactiveKernelMethods, PythonCall
@@ -740,7 +739,7 @@ end
     # `station_sweep_term!` with `model=TERM_MODEL`, `joint=TERM_JOINT`,
     # `visits=VISITS`, `globals=MAP_GLOBALS`, `station=1`, the section above
     # and `toy_station_slope` bound as `station_logdensity_slope`. It needs
-    # `target`, the state `_stations` of the terms lane (`targets` holds one
+    # `target`, the state `_stations` of the terms' text (`targets` holds one
     # per bucket), of which the text calls three methods: `joint_point(target,
     # globals)`, `station_term(target, globals, point, station, logits;
     # sections, mapped)`, of which it reads `value` and `slope` with `point`,
@@ -749,8 +748,8 @@ end
     # `target.centering`. The term with mapped values goes through the
     # derivative of the terms' `station_pull` that takes them, which a build
     # with learned field centering binds as `swept_pull_slope` beside
-    # `station_pull_slope`. That state and its tables come with the terms
-    # lane's text (its todo 2026-12-23T03-12-34-651-01lu1j8), and this build
+    # `station_pull_slope`. That state and its tables come with the terms'
+    # text (src/svi_station_terms.jl), and this build
     # is written when the two texts meet.
     #
     # When it is built: the outputs `value`, `gradient.globals`,

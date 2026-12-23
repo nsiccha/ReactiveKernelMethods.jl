@@ -778,9 +778,9 @@ end
 
 # ---- What this text needs that RKM does not have yet ------------------------
 #
-# The spelling follows the note of ReactiveKernelMethods:math-authoring of
-# 23 December on the nine constructs that the port adds to the front end
-# (todo `2026-12-22T15-46-29-940-1fi4hmg`). This text uses, by its numbers:
+# The spelling follows the nine constructs that the port adds to the front
+# end, as decided on 23 December (design/svi-source.md). This text uses, by
+# their numbers:
 #
 # 1. a list of parts: the `map` and the loops over `zip(groups, ...)`, with a
 #    part that is skipped on a value (`any(batch.mask) || continue`);
@@ -799,8 +799,8 @@ end
 #
 # and `map` over a record with `selectdim(x, ndims(x), t)` (`at`).
 #
-# Beyond the nine, as that lane decided them on 23 December (10:35, all six
-# taken; each goes with the commit of the construct named):
+# Beyond the nine, as decided on 23 December (all six taken; each goes with
+# the commit of the construct named):
 #
 # - a part, or a list of parts, is an argument of a method of another part or
 #   of a routine, by position or by keyword, and is handed on any number of
@@ -831,7 +831,7 @@ end
 #   A name assigned before the loop is the method's and keeps one shape.
 #   Construct 1.
 #
-# From the same lane's reading, for which no line of this text changes: a
+# From the same reading, for which no line of this text changes: a
 # slice inside an expression in a round (`terms.local_gradient[:, k] .-
 # terms.baseline[:, k]`) and `x[i] += v` do not build in RKM 0.1.91 and are
 # repaired in the front end; and the build calls the rounds of a counted loop
@@ -841,8 +841,8 @@ end
 # both.
 #
 # The loop of `batch_step!` runs in order until ReactiveKernels can run the
-# rounds of such a loop together (the user's answer of 23 December on decision
-# `1r3r3wa`: an author writes nothing). The loop of `batch_terms` stays in
+# rounds of such a loop together (decided on 23 December: an author
+# writes nothing). The loop of `batch_terms` stays in
 # order: one station at a time, around the mapped design points.
 #
 # Open where the pieces meet, to settle when they first run:
@@ -877,15 +877,15 @@ end
 #   `batch_terms` are written as if such a name lives for one call, as in the
 #   terms' centering text, and that is the decided rule: such a method owns
 #   the names it assigns, one set for each call. The front end gets it in
-#   that lane's own commit, which this text needs before it is first built.
+#   a commit of its own, which this text needs before it is first built.
 # - Where a BRM kernel returns several numbers without names
 #   (`dense_update`, `structured_adam`), this text reads them by position in
 #   one destructuring; `site_gradient` it reads by name. RKM names them once
 #   where it wraps the kernel.
 # - The phase values `polish`, `history` and `whiten` are inputs here. A build
 #   may fix them, which gives the programs of today.
-# - This text does not compute the bits of the Python, and need not (the
-#   user, 23 December: equal digits are no condition of a landing). The terms
+# - This text does not compute the bits of the Python, and need not
+#   (decided on 23 December: equal digits are no condition of a landing). The terms
 #   of a station ask the model for its slope where the Python differentiates
 #   through the model in one pass, so they agree to rounding. Three more
 #   places can differ at a signed zero: a padding slot is skipped where the

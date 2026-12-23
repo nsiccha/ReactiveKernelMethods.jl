@@ -166,11 +166,10 @@ Every derivative in the three files is first order.
    family. The two authored derivatives of today's Python (need C: the
    centering control and the carried prior) are BRM's to write: BRM defines
    `centering_control` and `carried_density` with their slopes, as it defines
-   every other equation of the step, and the text calls them (decision
-   `1tnj3nf` of the terms lane, 22 December; the work is todo `18zderv` on
-   BRM's queue). RKM's text holds no authored derivative.
+   every other equation of the step, and the text calls them (decided on
+   22 December). RKM's text holds no authored derivative.
 
-   BRM 0.3.146 is that work (read by the terms lane on 22 December, before
+   BRM 0.3.146 is that work (read on 22 December, before
    it landed in BRM): `carried_density(point, coupled, prior)` has the value
    of the Python step for step and the two slopes of the Python's rule, in
    reverse mode, which is the only mode the station density is
@@ -197,7 +196,7 @@ Every derivative in the three files is first order.
 
    Today the host supplies them: in JAX from the model's module
    (`jax.value_and_grad` of `unit_log_density`, `jax.vjp` of the values). When
-   ReactiveKernelsPPL gives the model as kernels (its todo `1veesuq`), the first
+   ReactiveKernelsPPL gives the model as kernels, the first
    two are derivative kernels of those kernels and the text does not change.
 
    A term around the model writes the chain rule out in three steps. The
@@ -231,7 +230,7 @@ Every derivative in the three files is first order.
    The choice between all cells at once and one cell at a time never changes
    a result, so it is not part of the text. It is a choice of the transform
    or the generator for one target, in ReactiveKernels
-   (ReactiveKernelMethods:single-route, 22 December); by default a
+   (decided on 22 December); by default a
    comprehension runs all slices at once. The port needs that choice per
    map: today's device program maps the design points of a station at once
    and the stations one at a time, which takes 142 MB where all at once
@@ -253,8 +252,8 @@ Every derivative in the three files is first order.
    right for any batch: a unit that is repeated in a batch sees its own
    earlier update. That the slots of a loop may run together is a property of
    the loop, so it is said in the method's text, at the loop, and not where
-   the method is built (ReactiveKernelMethods, 22 December).
-   ReactiveKernelMethods:math-authoring chooses the spelling; until it exists
+   the method is built (decided on 22 December).
+   The spelling is the front end's to choose; until it exists
    a text says it in a comment at the loop. The generator then emits one
    gather, the body for all slots at once and one masked write. The statement
    promises that the selected entries of the batch are distinct. For a sum into
@@ -267,17 +266,17 @@ Every derivative in the three files is first order.
    same increment, with a same-bits check.
 7. **Nothing is added to RKM's emitters.** A piece that needs A, B, D or the
    accumulation of E waits for the generator. Its need is filed with a small
-   public reproducer on ReactiveKernelMethods:single-route (lowering) or
-   ReactiveKernels:method-emission (generation).
+   public reproducer, for the lowering in this package or for the
+   generation in ReactiveKernels.
 
    A need has up to three parts. The front end (the text of a method becomes
-   a scheduled program) is written by the lanes of this port, one construct
-   per commit with its toy as the test on the reference interpreter;
-   ReactiveKernelMethods:math-authoring reviews and merges those commits
-   after its authoring bundle has landed. The hand-over (the scheduled
-   program becomes ReactiveKernels' structured form) is
-   ReactiveKernelMethods:single-route's, with the storage for slices of
-   rank-3 arrays. Generation is ReactiveKernels'.
+   a scheduled program) is written with this port, one construct
+   per commit with its toy as the test on the reference interpreter, and
+   read by another author of the front end before it lands, on top of the
+   authoring bundle (RKM 0.1.91). The hand-over (the scheduled
+   program becomes ReactiveKernels' structured form) is the work on the one
+   route from a method to a ReactiveKernels kernel, with the storage for
+   slices of rank-3 arrays. Generation is ReactiveKernels'.
 
    | Front-end construct | Toy | Written by |
    | --- | --- | --- |
@@ -301,7 +300,7 @@ Every derivative in the three files is first order.
    covers the second (a colon keeps its axis, an integer drops it, a vector
    of indices brings its own). In `test/update_syntax.jl` the toys are added
    at the same places and all stay. The series is put on
-   ReactiveKernelMethods:math-authoring's bundle in the order
+   the authoring bundle (RKM 0.1.91) in the order
    station-updates, terms, fields once the bundle has landed, and the test
    file runs once on the whole series.
 
@@ -319,19 +318,18 @@ Every derivative in the three files is first order.
    one station are a comprehension. And the mapped kernel cannot be a
    derived kernel until ReactiveKernels returns the derivative as a kernel
    with named results; the station terms wait for that. The loop over a
-   list of parts is written on ReactiveKernelMethods:math-authoring's
+   list of parts is written on the authoring
    bundle once it has landed, because the bundle already holds a state
    inside another state.
 
    Need J (a binding that supplies its own slope) is not ours: the
-   declaration is ReactiveKernelMethods:math-authoring's and the derivative
+   declaration is the front end's and the derivative
    through the open call is ReactiveKernels'. The native stub of the SVI
    terms stays until both exist.
 8. **The source is ordinary array code.** It manages no buffers. Running
    without allocations is an optional preparation on top of it, by
-   ReactiveKernels' non-allocating pass (the user, 22 December: "I'd have
-   thought that the allocation freeness comes as a separate, optional path,
-   using rks nonallocating version/pass? Isn't that fully optional?"). Step 7
+   ReactiveKernels' non-allocating pass, a separate path that a caller may
+   leave out. Step 7
    measures that preparation; it changes no equation.
 9. **Structure that is fixed when the method is built is an ordinary loop**
    over a list: the terms of a prior, the factors of a field, the groups of
@@ -386,14 +384,13 @@ Every derivative in the three files is first order.
 15. **The drivers map and compile through one helper.** RKM's drivers map
     over chains and compile every generated function through
     `python/rkm_checks.py`, and a test fails on any other `jax.vmap` or
-    `jax.jit` under `python/` (ReactiveKernelMethods:jax-checks, 22
+    `jax.jit` under `python/` (`test/jax_checks.py`, since 22
     December). `rkm_svi.py`, `rkm_svi_fields.py` and `rkm_svi_sweep.py` are
     its stated exception while this port rewrites them. When the rewritten
     drivers land, their map and compile sites go through that helper and the
     three names leave the exception list in `test/jax_checks.py`. The SVI
     exports stay on `runtime_checks = :raise`. A mapped SVI branch that runs
-    a checked call is named on the port's todo: it is the case the helper
-    exists for.
+    a checked call is the case the helper exists for.
 16. **How a text calls what it does not define.** Something that is the
     same for the whole build is called by its name, and the name is bound
     when the method is built: BRM's kernels, the model's densities, the
@@ -437,8 +434,8 @@ Every derivative in the three files is first order.
     the Python does: the check is equal bits, and a padding entry that is
     not finite must not reach the slopes of the valid ones.
 20. **The fit is a state, and the iteration and the block are its methods**
-    (`_svi_fit` in `src/svi_iteration.jl`; the spelling is
-    ReactiveKernelMethods:math-authoring's, 23 December). An equation
+    (`_svi_fit` in `src/svi_iteration.jl`; the spelling was decided with
+    the front end on 23 December). An equation
     declares each part: the groups, the state of each group's stations in
     the model (`targets`), the reader sites, and with fields the readers and
     one state per field. A record that arrives as an input has fields and no
@@ -455,8 +452,8 @@ Every derivative in the three files is first order.
     `global_entries`, `station_entries`) is the table `model` of the terms'
     text; every text reads it from there. The fit holds no equation over
     several groups: such a quantity is a stored value that a statement
-    updates (ReactiveKernelMethods, 23 December 07:09).
-    What a part is, as ReactiveKernelMethods:math-authoring decided it on
+    updates (decided on 23 December).
+    What a part is, as decided with the front end on
     23 December for the six things this text needs beyond the nine
     constructs (all taken): an input of a part names a quantity of its
     holder, so entry n of the fit's list `stations` is the `stations` of
@@ -471,8 +468,7 @@ Every derivative in the three files is first order.
     of parts, a name that the body assigns first belongs to one pass of the
     body. `src/svi_iteration.jl` ends with these rules and the construct
     whose commit carries each.
-21. **Equal digits are no condition** (the user, 23 December, through
-    ReactiveKernelMethods). The port is checked against BRM's native
+21. **Equal digits are no condition** (decided on 23 December). The port is checked against BRM's native
     iteration within a stated tolerance, and where design points 14 and 19
     or section 6 ask for equal bits with the hand-written Python, a
     tolerance that rounding explains takes their place. Exact comparison
@@ -495,8 +491,8 @@ Every derivative in the three files is first order.
 | 7 | Native Julia from the same text, with its warm allocations | J natively, Enzyme through the generated code |
 
 Steps 1 and 2 leave `src/minibatch_svi.jl` alone. Step 3 rewrites it and
-starts from the change of ReactiveKernelMethods:refactor.burn-20261222 to that
-file once it has landed.
+starts from the refactoring of that file of 22 December once it has
+landed.
 
 ## 6. Checks for each piece
 
