@@ -534,11 +534,24 @@ end
     text = message(() -> build(layers=(leaf_count,)))
     @test occursin("got `leaf_count`, which replaces none", text)
 
-    # At a point nothing is replaced, and `next` is a name as any other: the build says of it what it says
-    # of the same text under another name.
-    text = message(() -> build(observers=(next_at_a_point,)))
-    @test !occursin("the routine that a layer replaces", text)
-    @test replace(text, "next" => "following") == message(() -> build(observers=(following_at_a_point,)))
+    # At a point nothing is replaced, and `next` is a name as any other: the build does with it what it
+    # does with the same text under another name. No function of either name is defined, and whether such a
+    # call is refused is not this rule's to say: the two are compared by their refusals if both are refused,
+    # and by their method texts if both are built.
+    outcome(observer) = try
+        (; built=true, text=method_text(build(observers=(observer,))))
+    catch err
+        (; built=false, text=sprint(showerror, err))
+    end
+    one, twin = outcome(next_at_a_point), outcome(following_at_a_point)
+    @info "a call at a point of a function that nothing defines" built=one.built
+    @test one.built == twin.built
+    @test !isempty(one.text) && !occursin("the routine that a layer replaces", one.text)
+    # A scratch name carries a number that moves with every definition, and both sides are renamed, so
+    # that another `next` in the text they share cannot tell them apart. Of a refusal the first line is
+    # compared: to an undefined name Julia adds hints about the modules that are loaded.
+    alike(x) = replace(replace(x.built ? x.text : first(split(x.text, '\n')), r"#\d+" => "#"), "next" => "following")
+    @test alike(one) == alike(twin)
 
     # The routine it replaces is `next`; by its name it is a routine of the method.
     text = message(() -> build(layers=(calls_itself,)))
@@ -639,6 +652,7 @@ end
 @testset "`next` is the routine a layer replaces only where a layer is being built" begin
     # A scratch name carries a number that moves with every definition.
     numbered(text) = replace(text, r"#\d+" => "#")
+    # Both sides of a comparison are renamed, so that another `next` in the text they share cannot tell them apart.
     renamed(text) = replace(numbered(text), "next" => "following")
     start = (; x=0.5, rate=1.5, y=0.0)
     # value + 2 slope = (1 + 2 rate) exp(rate x) = 4 exp(0.75)
@@ -651,7 +665,7 @@ end
     twin = compile_state_transition(NextIsBound.calls_following, :go!, start; bindings=(; following=curve), outputs=(:y,))
     @test result(bound) ≈ expected
     @test result(twin) ≈ expected
-    @test renamed(method_text(bound)) == numbered(method_text(twin))
+    @test renamed(method_text(bound)) == renamed(method_text(twin))
 
     # So does a free update, where the name is an update given in `bindings`. One leapfrog step of a
     # standard normal: the gradient at q is -q.
@@ -666,7 +680,7 @@ end
     free_twin = stepped(NextIsBound.following_step!; following=NextIsBound.leapfrog!)
     @test all(map(isapprox, values(run!(free)), (q1, p1)))
     @test all(map(isapprox, values(run!(free_twin)), (q1, p1)))
-    @test renamed(method_text(free)) == numbered(method_text(free_twin))
+    @test renamed(method_text(free)) == renamed(method_text(free_twin))
 
     # A kernel of the module named `next` is called, whether it stands above the state or below it.
     for home in (NextAbove, NextBelow)
@@ -2168,6 +2182,126 @@ end
     @test occursin("the prototype has `da_told`, which the step-size rule `dual_averaging` does not carry: " *
         "it was built for another step-size rule",
         refusal(() -> warmuphmc_method(; value_and_gradient=unit, prototype=merge(standard, (; da_told=0)))))
+end
+
+# ---- An input of an extension's own for a state that it holds ----------------
+#
+# It is given where the state is held, under the name that the extension's
+# header has for it, and it is read there as any name of the text. It is not
+# given under the name of the state's slot.
+
+# A state that reads a limit and keeps what its last check found.
+@kernel gated(limit) = begin
+    check!(x) = begin
+        over = x > limit
+    end
+end
+@kernel gives_limit(limit) = begin
+    gate = gated(; limit)
+    observe_initial!(; z) = begin
+        error_size = zero(z.energy)
+        check!(gate, error_size)
+    end
+    observe_leaf!(; energy_error) = begin
+        error_size = abs(energy_error)
+        check!(gate, error_size)
+    end
+end
+# The limit under the name of the slot, `gate_limit`.
+@kernel carries_slot(gate_limit) = begin
+    gate = gated()
+    observe_initial!(; z) = begin
+        error_size = zero(z.energy)
+        check!(gate, error_size)
+    end
+    observe_leaf!(; energy_error) = begin
+        error_size = abs(energy_error)
+        check!(gate, error_size)
+    end
+end
+
+@testset "an input of an extension's own reaches a state that it holds where it is given" begin
+    target = ext_target()
+    given = reactive_nuts_method(; value_and_gradient=target, record_leaves=true, observers=(gives_limit,),
+        inputs=(; limit=0.5))
+    # What the held state keeps after a transition is its check of the leaf that was observed last. The
+    # limit does not move the trajectory, so a limit below that leaf's value and one above it tell
+    # whether the value that the caller gave reached the state.
+    function checked(limit)
+        state = reactive_nuts_state(given; EXT_ARGS..., inputs=(; limit))
+        run!(state, given)
+        n = read!(state, :n_states)
+        (; n, size=read!(state, :error_size), sizes=abs.(read!(state, :energy_errors)[2:n + 1]), over=read!(state, :gate_over))
+    end
+    first_run = checked(0.5)
+    @test first_run.n > 1
+    @test first_run.size > 0
+    @test first_run.size in first_run.sizes
+    below, above = checked(first_run.size / 2), checked(2 * first_run.size)
+    @test below.size == first_run.size == above.size
+    # The state keeps its value under the name of its slot.
+    @test below.over == true
+    @test above.over == false
+
+    text = try
+        reactive_nuts_method(; value_and_gradient=target, observers=(carries_slot,), inputs=(; gate_limit=0.5))
+        ""
+    catch err
+        sprint(showerror, err)
+    end
+    @test occursin("`inputs` gives an example of `gate_limit`, which is the name under which `gate` would keep its " *
+        "input `limit`: a state that the observer `carries_slot` holds", text)
+    @test occursin("Take it in the header under a name of its own, as in `@kernel carries_slot(limit) = begin ... end`, " *
+        "and pass it there, as in `gate = gated(; limit)`", text)
+end
+
+# ---- An input that only an equation of the extension reads -------------------
+#
+# It is read at entry where that equation's value is asked for. The form's own
+# entry need not take it, and an entry made for other outputs does. So a value
+# given for it is kept among the prototypes, where such an entry finds it.
+@kernel scaled(limit) = begin
+    doubled = 2 * limit
+    observe_initial!() = begin
+        leaves_met = 0
+    end
+    observe_leaf!() = begin
+        leaves_met += 1
+    end
+end
+
+@testset "an input that only an equation reads is taken by the entry that asks for the equation's value" begin
+    method = reactive_nuts_method(; value_and_gradient=ext_target(), observers=(scaled,), inputs=(; limit=0.5))
+    q = EXT_ARGS.position
+    # Without that output: the value is kept and not refused, and the interpreter gives the equation's value.
+    prototypes = reactive_nuts_prototypes(method; EXT_ARGS..., logdensity=first(ext_gaussian(q, ())), gradient=-q,
+        inputs=(; limit=0.25))
+    @test prototypes.limit == 0.25
+    state = reactive_nuts_state(method; EXT_ARGS..., inputs=(; limit=0.25))
+    run!(state, method)
+    @test read!(state, :leaves_met) == read!(state, :n_states) > 1
+    @test read!(state, :doubled) == 0.5
+    # The entry made for the equation's value takes the input and finds its value among the prototypes.
+    # `valid` names it whether or not the list of the form's own entry has it.
+    outputs = (nuts_outputs(method)..., :doubled)
+    inputs = Tuple(unique!(Symbol[nuts_inputs(method)..., :limit]))
+    native = prepare_julia(check_program(resolve_method(method; valid=inputs, outputs)), prototypes; gradient=:eval)
+    destinations = map(name -> prototypes[name] isa AbstractArray ? similar(prototypes[name]) : nothing, outputs)
+    oracle!(gradient, q, control) = (gradient .= .-q; -dot(q, q) / 2)
+    result = NamedTuple{outputs}(transition!(native, destinations, oracle!; inputs=Tuple(NamedTuple{inputs}(prototypes))))
+    @test result.n_states > 1
+    @test result.doubled == 0.5
+    # The JAX entry for those outputs takes it too.
+    jax = jax_nuts_source(method; outputs)
+    @test occursin("_rk_added(\"limit\", limit, \"f\", 0, position)", jax)
+    python = get(ENV, "RK_JAX_PYTHON", "")
+    if isempty(python)
+        @test_skip "set RK_JAX_PYTHON to run the emitted module's entry for an equation of an observer"
+    else
+        values = emitted_jax(python, jax, (:n_states, :doubled); inputs=(; limit=0.25))
+        @test values["n_states"] > 1
+        @test values["doubled"] == 0.5
+    end
 end
 
 end # module KernelExtensions

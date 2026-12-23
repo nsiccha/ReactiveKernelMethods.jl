@@ -1940,12 +1940,15 @@ macro kernel(def)
         # other place `next` is a name as any other. So a text that calls `next` is read both ways, and the
         # build takes the reading for where the routine stands (`_kernel_readings`). A refusal of one reading
         # is no refusal of the text: its words are kept for whoever asks for that reading.
+        # The code of a routine holds calls of ReactiveKernels' own macro, which Julia would expand after this
+        # macro has returned. They are expanded here, so that a refusal of that macro is one of its reading too.
         plain, layered = map((Set{Symbol}(), Set{Symbol}((:next,)))) do methods
             try
-                _kr_routine(deepcopy(def),__source__,__module__; free=true, methods)
+                macroexpand(__module__, _kr_routine(deepcopy(def),__source__,__module__; free=true, methods))
             catch err
                 err isa InterruptException && rethrow()
-                err
+                # Julia wraps what a macro throws while it is expanded.
+                err isa LoadError ? err.error : err
             end
         end
         plain isa Exception && layered isa Exception && throw(plain)

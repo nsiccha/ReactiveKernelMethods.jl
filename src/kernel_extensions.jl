@@ -558,8 +558,11 @@ end
 # The names under which a state holds its values, for a state held by a text
 # that is read as an extension's: none is a name of the method. An input in the
 # holder's own header may carry an input of the state it holds, which that state
-# reads. A value that the state assigns is not carried so: a name in a header is
-# an input, of the method or of the extension's own, and nobody assigns it.
+# reads: an input of the method, under the slot's name. A value that the state
+# assigns is not carried so: a name in a header is an input, and nobody assigns
+# it. An input of the extension's own is not carried so either: it is given
+# where the state is held, and an example under a slot's name is refused when
+# the method is built (`_check_added`, `_not_carried`).
 function _check_slots(s, name::Symbol, state::_KernelState, record::NamedTuple, actual::AbstractDict)
     reader = s.reader::_KernelReader
     inputs = _julia_names(state.inputs)
@@ -760,6 +763,24 @@ _not_added(name::Symbol, what) = "`inputs` gives an example of `$name`, which $w
     "value reaches an extension as an argument, at a point or of the routine it replaces, or as a field that the " *
     "method offers for reading"
 
+# An example under the name of a slot of a state that an extension holds
+# itself, as `gate_limit` for `gate = gated()` with `gated(limit)`. The same
+# name is refused on every builder for a state of the method (`_check_added`),
+# and here too: an input of the extension's own reaches a state that the
+# extension holds where the extension gives it, which its text then reads.
+function _not_carried(name::Symbol, holder::Symbol, state::_KernelState, member)
+    record, held = member.record, member.state
+    at = findfirst(n -> getfield(record, n) === name, keys(record))
+    said = "`inputs` gives an example of `$name`, which is the name under which `$holder` would keep "
+    whose = ": a state that the $(_extension_kind(state)) `$(state.name)` holds. "
+    n = isnothing(at) ? nothing : keys(record)[at]
+    n in _julia_names(held.inputs) || return said * (isnothing(n) ? "a value" : "its value `$n`") * whose *
+        "What a state keeps for itself is no input, and no caller gives it"
+    said * "its input `$n`" * whose * "An input of the extension's own is given where the state is held. Take it " *
+        "in the header under a name of its own, as in `@kernel $(state.name)($n) = begin ... end`, and pass it " *
+        "there, as in `$holder = $(held.name)(; $n)`"
+end
+
 # The inputs that the caller added, behind the method's own in the source.
 function _add_inputs!(source, added::NamedTuple)
     for (name, example) in pairs(added)
@@ -834,6 +855,9 @@ function _check_added(s, pieces::_KernelPieces, bodies, readers=nothing)
         elseif !isnothing(point)
             "is a keyword under which the point `$point` passes a value of the method"
         elseif !isnothing(holder)
+            # The state is one that an extension holds itself: the words are that case's.
+            keeper = findfirst(state -> holder in _julia_names(_own_fields(state)), pieces.extensions)
+            isnothing(keeper) || throw(ArgumentError(_not_carried(name, holder, pieces.extensions[keeper], s.members[holder])))
             "is a name under which `$holder`, a state that this method holds, keeps a value"
         else
             continue
