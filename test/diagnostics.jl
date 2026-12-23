@@ -1,6 +1,7 @@
 # Bulk and tail ESS, rank-normalized split R-hat (src/diagnostics.jl) and Pareto smoothing (src/psis.jl) against the
 # recorded values of numpyro (diagnostics_reference.jl) and arviz-stats (psis_reference.jl, and psis_ties_reference.jl
-# for ratios with ties): natively, and as the JAX, portable C++ and wasm32 programs ReactiveKernels emits. The
+# for ratios with ties): natively, and as the JAX, portable C++ and wasm32 programs ReactiveKernels emits. numpyro's
+# ESS is held under the bound that this package's has and numpyro's has not (`DIAGNOSTICS_HELD`, below). The
 # method on the ESS and R-hat kernel
 # (`ess_rhat_method`, src/diagnostics_method.jl) is held to the same values interpreted, as compiled Julia and as its
 # own JAX, C++ and wasm32 programs. `Float32` values are held to this package's `Float64` result for the same
@@ -61,6 +62,17 @@ distance(got, want) = isequal(got, want) ? 0.0 :
 held(got, want) = distance(got, want) <= 1e-9
 # Two results, each a number, a tuple or an array, entry by entry within a tolerance.
 near(a, b; tolerance=1e-9) = length(a) == length(b) && all(distance(x, y) <= tolerance for (x, y) in zip(a, b))
+# numpyro's values as this package is held to them. `effective_sample_size` is never negative and at most
+# `N log10(N)` for `N` draws, and numpyro's has no bound, so a recorded ESS that is negative or above the bound is
+# expected at the bound. The reference file keeps numpyro's numbers as recorded; this is the one place where the
+# rule meets them. A recorded tail is the smaller of two ESS: where it is above the bound both are, and the bound
+# is the smaller of the two bounded ones too. A negative tail would not say what the other one was, and none is
+# recorded. A NaN stays a NaN.
+bounded(ess, N) = ess < 0 || ess > N * log10(N) ? N * log10(N) : ess
+const DIAGNOSTICS_HELD = map(DIAGNOSTICS_REFERENCE) do case
+    N = case.chains * case.draws
+    (; case..., coordinates=[(; c..., bulk=bounded(c.bulk, N), tail=bounded(c.tail, N)) for c in case.coordinates])
+end
 psis_held(lw, k, ref; tolerance=1e-12) =
     abs(k - ref.k) <= tolerance && maximum(abs.(lw[1:length(ref.lw)] .- ref.lw)) <= tolerance
 # A JAX module emitted for `Float32` computes in single precision. Its ESS, R-hat, log weights and Pareto shape are
@@ -162,7 +174,7 @@ const PSIS_NATIVE = prepare(psis_point; want=PSIS_WANT)
     end
 end
 
-@testset "ESS and R-hat, native: $(case.name)" for case in DIAGNOSTICS_REFERENCE
+@testset "ESS and R-hat, native: $(case.name)" for case in DIAGNOSTICS_HELD
     m, n, coordinates = case.chains, case.draws, case.coordinates
     N = m * n
     V = [reference_draws(c.kind, m, n, c.seed) for c in coordinates]
@@ -201,7 +213,7 @@ end
 end
 
 @testset "ESS and R-hat, native: a run-time number of draws, and input that is not finite" begin
-    case = first(DIAGNOSTICS_REFERENCE)
+    case = first(DIAGNOSTICS_HELD)
     m, n = case.chains, case.draws
     V = [reference_draws(c.kind, m, n, c.seed) for c in case.coordinates]
     saved = saved_draws(V, m, n)
@@ -219,6 +231,37 @@ end
         broken[1, 7] = bad
         @test isequal(worst_ess_rhat(broken, saved.counted, n), (Inf, Inf, NaN, false))
     end
+end
+
+@testset "ESS, native: the bound, on three series worked by hand and on the recorded values" begin
+    most(N) = N * log10(N)
+    # One chain of six draws with mean 0. The sums of products at lags 0 to 3 are 12, -9, 6 and -6, each divided by
+    # the six draws, so the autocorrelations at lags 1 to 3 are -3/4, 1/2 and -1/2. The pair at lags 2 and 3 is 0
+    # and ends the sum at 1 - 3/4, and tau = -1 + 2 / 4 = -1/2: without the bound the result is 6 / (-1/2) = -12.
+    @test effective_sample_size([1.0, -2.0, 1.0, -1.0, 2.0, -1.0], 1, 6) ≈ most(6) rtol = 1e-12
+    # One chain of eight draws that alternate. The autocorrelation at lag t is (-1)^t (8 - t) / 8, so each of the
+    # four pairs is 1/8 and they sum to 1/2: tau = 0 up to its rounding, and without the bound the result is an
+    # infinity or a very large number of either sign. The autocorrelations of any series sum to -1/2 over all its
+    # lags, so tau is 0 whenever no pair ends the sum.
+    alternating = [isodd(i) ? 1.0 : -1.0 for i in 1:8]
+    @test effective_sample_size(alternating, 1, 8) ≈ most(8) rtol = 1e-12
+    # Two such chains. The variance within a chain is 8/7 and the variance estimator is 1, so every
+    # autocorrelation is 1/7 lower: -57/56 at lag 1, and 34/56 and -43/56 at lags 2 and 3. The first pair is
+    # -1/56, the second is below 0 and ends the sum, and tau = -1 - 2/56 = -29/28: without the bound the result
+    # is -16 * 28 / 29, about -15.4.
+    @test effective_sample_size([alternating; alternating], 2, 8) ≈ most(16) rtol = 1e-12
+    # The bound is the largest result, and it is below the number of draws for fewer than ten.
+    @test most(6) < 6 && most(8) < 8 && most(16) > 16
+    # A NaN is not below the bound: a constant series keeps its NaN.
+    @test isnan(effective_sample_size(fill(1.5, 8), 1, 8))
+    # Of numpyro's recorded values two lie above the bound, the tails of three chains of eight draws. Every other
+    # one is held as it is recorded.
+    moved = [(case.name, c.seed, part) for (case, kept) in zip(DIAGNOSTICS_REFERENCE, DIAGNOSTICS_HELD)
+             for (c, k) in zip(case.coordinates, kept.coordinates) for part in (:bulk, :tail)
+             if !isequal(getfield(c, part), getfield(k, part))]
+    @test moved == [("shortest", 601, :tail), ("shortest", 602, :tail)]
+    shortest = only(case for case in DIAGNOSTICS_HELD if case.name == "shortest")
+    @test all(c.tail == most(24) for c in shortest.coordinates)
 end
 
 @testset "ESS and R-hat, native: the normal quantile and the autocovariances" begin
@@ -308,7 +351,7 @@ end
 # every reference case, then each of its coordinates alone, and last one case with a value that is not finite.
 function ess_cases(; shape...)
     cases = []
-    for case in DIAGNOSTICS_REFERENCE
+    for case in DIAGNOSTICS_HELD
         m, n, coordinates = case.chains, case.draws, case.coordinates
         V = [reference_draws(c.kind, m, n, c.seed) for c in coordinates]
         push!(cases, (; inputs=saved_draws(V, m, n; shape...), want=(lowest([c.bulk for c in coordinates]),
@@ -317,7 +360,7 @@ function ess_cases(; shape...)
             push!(cases, (; inputs=saved_draws([v], m, n; shape...), want=(c.bulk, c.tail, c.rhat, true)))
         end
     end
-    case = first(DIAGNOSTICS_REFERENCE)
+    case = first(DIAGNOSTICS_HELD)
     V = [reference_draws(c.kind, case.chains, case.draws, c.seed) for c in case.coordinates]
     broken = saved_draws(V, case.chains, case.draws; shape...)
     broken.draws[2, 7] = Inf
@@ -334,8 +377,8 @@ psis_cases(padded=n -> n + 5) =
 # the cases in the largest case's shape: more room past the draws, more chains that do not count, and the last
 # coordinate again.
 function ess_cases_of_one_shape()
-    cases = ess_cases(; capacity=maximum(c.draws for c in DIAGNOSTICS_REFERENCE) + 3,
-        chains=maximum(c.chains for c in DIAGNOSTICS_REFERENCE) + 1)
+    cases = ess_cases(; capacity=maximum(c.draws for c in DIAGNOSTICS_HELD) + 3,
+        chains=maximum(c.chains for c in DIAGNOSTICS_HELD) + 1)
     widest = maximum(size(c.inputs.draws, 1) for c in cases)
     widened(draws) = draws[[axes(draws, 1); fill(size(draws, 1), widest - size(draws, 1))], :]
     [merge(c, (; inputs=merge(c.inputs, (; draws=widened(c.inputs.draws))))) for c in cases]
@@ -388,7 +431,7 @@ end
 
 @testset "ESS and R-hat held by a state of the caller's own" begin
     HOLDER_ERROR === nothing || throw(HOLDER_ERROR)
-    case = DIAGNOSTICS_REFERENCE[2]             # four chains of 257 draws
+    case = DIAGNOSTICS_HELD[2]             # four chains of 257 draws
     V = [reference_draws(c.kind, case.chains, case.draws, c.seed) for c in case.coordinates]
     saved = saved_draws(V, case.chains, case.draws)
     target = 40.0
@@ -416,7 +459,7 @@ end
 end
 
 @testset "Float32 values, native: the functions give the result of the same values as Float64" begin
-    for case in DIAGNOSTICS_REFERENCE
+    for case in DIAGNOSTICS_HELD
         m, n = case.chains, case.draws
         N = m * n
         V = [Float32.(reference_draws(c.kind, m, n, c.seed)) for c in case.coordinates]

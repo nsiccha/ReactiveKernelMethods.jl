@@ -489,6 +489,39 @@ with stages of 2, 1 and 1 steps, which holds the stream and the step size,
 and with second and third stages long enough that the scale and the
 decoherence length are estimated, which holds those two.
 
+### The effective sample size is never negative, and at most `m n log10(m n)`
+
+- Fixed: `effective_sample_size(Z, m, n)` could return a negative number, an
+  infinity or a number far above `m n`. It returned `m n / tau` for any `tau`,
+  twice the sum of the autocorrelation pairs less 1, and that is 0 or below 0
+  for draws that go back and forth around their mean, as a chain of NUTS can
+  make them. `tau` is now at least `1 / log10(m n)`, the lower bound of Stan's
+  estimator, so the result is never negative and at most `m n log10(m n)`.
+  Three series by hand: one chain `(1, -2, 1, -1, 2, -1)` has `tau = -1/2` and
+  gave `-12`, and gives `6 log10(6)`, about `4.67`; one chain of eight draws
+  that alternate between `1` and `-1` has `tau = 0` and gave an infinity or a
+  very large number of either sign, and gives `8 log10(8)`, about `7.22`; two
+  such chains have `tau = -29/28` and gave about `-15.4`, and give
+  `16 log10(16)`, about `19.27`.
+- Which results change: a result that was negative, infinite or above
+  `m n log10(m n)`, and no other. `coordinate_ess_rhat`, `worst_ess_rhat`,
+  `ess_rhat_point` and `ess_rhat_method` take their bulk and tail ESS from
+  this function and change with it. In `worst_ess_rhat` one coordinate with a
+  negative result was the smallest ESS of all; it now counts with the largest
+  value a coordinate can have. With fewer than ten draws the bound is below
+  the number of draws.
+- A NaN stays a NaN, natively and on each target: a constant coordinate and a
+  value that is not finite give what they gave.
+- Unchanged: the chains are not split, and inside the bound the numbers are
+  numpyro 0.22's. The term that Stan, ArviZ and MCMCDiagnosticTools add for
+  such draws before the bound is not added.
+- Of numpyro's recorded values in `test/diagnostics_reference.jl` two lie
+  above the bound: the tail ESS of the case `shortest`, 3 chains of 8 draws,
+  `42.35` and `34.29`, which are now `24 log10(24) = 33.125`. The file keeps
+  numpyro's numbers as recorded. `test/diagnostics.jl` holds each recorded
+  ESS under the bound in one place, natively and on each target, and a new
+  set holds the three series above.
+
 ## 0.1.94
 
 The text of an update takes more of ordinary Julia, a method is built for the
