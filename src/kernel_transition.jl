@@ -280,10 +280,11 @@ function _read_fields!(out, x::Choose)
     _read_fields!(out, x.no)
 end
 
-function _requested_fields(update!, fields, inputs, groups, bindings, outputs)
+Base.@nospecializeinfer function _requested_fields(update!, fields, inputs, groups,
+        @nospecialize(bindings::NamedTuple), outputs)
     probe = MethodSource(map(typeof,inputs))
     foreach(name -> _source_slot(probe,name), (values(fields)..., keys(inputs)...))
-    method = kernel_method(probe, update!; groups, bindings, supplied=keys(inputs))
+    method = first(_kernel_entry(probe, update!, bindings; groups, supplied=keys(inputs)))
     requested = Set{Symbol}(outputs)
     _read_fields!(requested, method.body)
     for quantity in method.graph.quantities
@@ -384,7 +385,7 @@ For a dense real SPD matrix, a published Cholesky factor is a
 function compile_state_transition(state::ReactiveKernels.KernelSpec, update!::_KernelRoutine,
         inputs::NamedTuple; outputs=Tuple(state.want_names), bindings=(;), hints=(;), cache_mode=:auto)
     selected = _name_tuple(outputs)
-    method, prototypes, slots, storage = _update_method(state, update!, inputs, selected; bindings, hints)
+    method, prototypes, slots, storage = _update_method(state, update!, inputs, selected, bindings; hints)
     _sampler_transition(method, prototypes, _entry_with_storage(keys(inputs), storage), slots; names=selected, cache_mode)
 end
 
@@ -416,14 +417,19 @@ function _check_supplied(ctx, body, missed, inputs, outputs)
 end
 
 # The method of an update on one phase point, with its exemplars and the
-# quantities that hold the selected outputs.
-function _update_method(state, update!, inputs, selected; bindings, hints)
+# quantities that hold the selected outputs. `bindings` holds the type of the
+# user's function and stands before the `;` (`_standard_transition`). What is
+# asked of it is asked of its names, `bound`: a closure over `bindings` would
+# have its type in its own.
+Base.@nospecializeinfer function _update_method(state, update!, inputs, selected,
+        @nospecialize(bindings::NamedTuple); hints)
     isempty(update!.positional) && throw(ArgumentError("the first update argument must be the phase point"))
-    isempty(intersect(keys(inputs),keys(bindings))) || throw(ArgumentError("bind callable fields separately from numeric inputs"))
-    absent = filter(n -> !haskey(inputs,n) && !haskey(bindings,n), collect(Symbol,state.have_names))
+    bound = _julia_names(fieldnames(typeof(bindings)))
+    any(n -> haskey(inputs,n), bound) && throw(ArgumentError("bind callable fields separately from numeric inputs"))
+    absent = filter(n -> !haskey(inputs,n) && n ∉ bound, collect(Symbol,state.have_names))
     missed = setdiff(absent, _alternative_inputs(state))
     for name in (Base.tail(update!.positional)..., update!.keywords...)
-        haskey(inputs,name) || haskey(bindings,name) || haskey(update!.defaults,name) ||
+        haskey(inputs,name) || name in bound || haskey(update!.defaults,name) ||
             throw(ArgumentError("missing update argument $name"))
     end
     names = _phase_names(state)
@@ -440,12 +446,12 @@ function _update_method(state, update!, inputs, selected; bindings, hints)
         haskey(fields,name) || haskey(inputs,name) || throw(ArgumentError(
             "unknown output $name; select a declared state field, an input, or a local explicitly exported by the update's terminal return"))
     end
-    kernels = (; (name => _sampler_binding(name,f) for (name,f) in pairs(bindings))...)
+    kernels = _sampler_bindings(bindings)
     requested = _requested_fields(update!, fields, inputs, group, kernels, filter(n -> n ∉ update!.returns,selected))
     ctx = MethodSource(; inputs, hints)
     _attach_kernel!(ctx, state, kernels; requested, names, absent=setdiff(absent, missed))
     fields_read = filter(n -> n ∉ update!.returns && haskey(fields, n), selected)
-    method, results, storage = _kernel_entry(ctx, update!; bindings=kernels, groups=group, supplied=keys(inputs),
+    method, results, storage = _kernel_entry(ctx, update!, kernels; groups=group, supplied=keys(inputs),
         check=body -> _check_supplied(ctx, body, missed, keys(inputs), map(n -> fields[n], fields_read)))
     method, method_prototypes(ctx), map(n -> get(results,n,n), selected), storage
 end

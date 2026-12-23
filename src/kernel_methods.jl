@@ -543,8 +543,10 @@ kernel_method(ctx, states::Tuple, name::Symbol; kwargs...) =
     only(kernel_method(ctx, states, (name,); kwargs...))
 kernel_method(ctx, s::_KernelState, entries; kwargs...) = kernel_method(ctx, (s,), entries; kwargs...)
 
-function _kernel_entry(ctx, f::_KernelRoutine; bindings=(;), constants=(;), groups=(;), check=Returns(nothing),
-        supplied=nothing)
+# `bindings` holds the type of the user's function and stands before the `;`
+# (`_standard_transition`).
+Base.@nospecializeinfer function _kernel_entry(ctx, f::_KernelRoutine, @nospecialize(bindings::NamedTuple);
+        constants=(;), groups=(;), check=Returns(nothing), supplied=nothing)
     env = _KernelScope(ctx, bindings, constants, groups, (;), Dict{Symbol,Any}())
     _bind_tables!(env)
     _unpack_arguments!(env, f.unpacked)
@@ -552,7 +554,11 @@ function _kernel_entry(ctx, f::_KernelRoutine; bindings=(;), constants=(;), grou
     # field of the state with the same name does not supply it: `supplied` names
     # the entry's values.
     has_value(n) = isnothing(supplied) ? _declared(ctx, n) : n in supplied
-    given(n) = !isdefined(f.defaults, n) || has_value(n) || isdefined(bindings, n) || isdefined(groups, n)
+    # `given` asks the names of `bindings` and does not hold `bindings`: a
+    # closure's type holds the types of what it captures, and at 0.1.93 Julia
+    # compiled `findlast` and `filter` for this one once for every target.
+    bound = _julia_names(fieldnames(typeof(bindings)))
+    given(n) = !isdefined(f.defaults, n) || has_value(n) || n in bound || isdefined(groups, n)
     names = f.positional::Tuple{Vararg{Symbol}}
     positional = names[1:something(findlast(given, names), 0)]
     keywords = filter(given, f.keywords)
@@ -572,7 +578,8 @@ function _kernel_entry(ctx, f::_KernelRoutine; bindings=(;), constants=(;), grou
     MethodSpec(method_graph(ctx, body), body), Dict{Symbol,Any}(n => slot isa Symbol ? rename(slot) : slot for (n, slot) in results),
         _kernel_storage(env, rename)
 end
-kernel_method(ctx, f::_KernelRoutine; kwargs...) = first(_kernel_entry(ctx,f;kwargs...))
+kernel_method(ctx, f::_KernelRoutine; @nospecialize(bindings::NamedTuple=(;)), kwargs...) =
+    first(_kernel_entry(ctx, f, bindings; kwargs...))
 
 _kr_call(n, args...) = Expr(:call, GlobalRef(@__MODULE__, n), args...)
 _kr_code(x) = Expr(:$, x)
