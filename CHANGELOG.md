@@ -54,6 +54,11 @@ this file. An entry that breaks something a dependant relies on says
   never returns `+Inf` gets the step size it got before. The tree has read
   `+Inf` this way since 0.1.91. The `:prewarmuphmc` search is unchanged,
   because PreWarmupHMC's `first_step_size` passes such a trial too.
+- Stated and tested, and not changed: a window of `warmuphmc_method` whose
+  halo holds fewer than two leaves restarts. WarmupHMC does not restart there,
+  because OnlineStats reports a variance of 1 below two observations. The
+  documentation of `warmuphmc_method` names this as its one known difference
+  from WarmupHMC 0.3.14. The smallest case is `recording_target=1`.
 
 ## 0.1.91
 

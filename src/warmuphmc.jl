@@ -27,6 +27,14 @@ end
 # in the frame of the active diagonal metric each coordinate's scale is
 # sqrt(sd(q) / sd(g)); the condition is the largest over the smallest scale,
 # and Inf when any scale is not finite and positive.
+#
+# A halo that holds fewer than two leaves has no spread, so its condition is Inf
+# and the window restarts. This differs from WarmupHMC, which does not restart
+# there. It reads the spreads from OnlineStats' `Variance`, which reports 1
+# below two observations, so its scales are 1 and its condition is 1
+# (`_halo_restart_scales!`, lines 1409 to 1423 at WarmupHMC 0.3.54, the same at
+# 0.3.14). WarmupHMC's own rule sends every other window without a finite
+# positive scale to a restart (`_linear_restart_condition`, line 1439).
 @traceable function _halo_condition_value(n, sum_q, sum_qq, sum_g, sum_gg, inverse_mass)
     T = eltype(sum_q)
     spreads = _halo_spreads(n, sum_q, sum_qq, sum_g, sum_gg)
@@ -960,6 +968,13 @@ and no others:
   a recorded point's model coordinates do not come back from the new frame;
 - the centring part of the restart test (0.3.44, as 0.3.54 runs it), set by
   `centering_restart_gap`.
+
+One difference from WarmupHMC 0.3.14 is known. A window whose halo holds fewer
+than two leaves restarts, because such a halo has no spread to judge the scales
+by. WarmupHMC finds the scales fitting there and does not restart, because
+OnlineStats reports a variance of 1 below two observations. A halo is that
+small with `recording_target=1`, or when at most one leaf of a window has an
+energy error above `log(0.01)`.
 
 The tests compare with WarmupHMC's own code from a diagonal start and without
 reflections.

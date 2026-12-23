@@ -85,6 +85,37 @@ end
     end
 end
 
+# The one known difference from WarmupHMC 0.3.14 (`warmuphmc_method`'s
+# documentation). A halo of fewer than two leaves has no spread: the method's
+# condition is Inf and its window restarts. WarmupHMC's condition is 1, because
+# OnlineStats' `Variance` reports 1 below two observations, and its window does
+# not restart. The smallest input is a ring of one row.
+@testset "a halo of fewer than two leaves restarts the window, unlike WarmupHMC's" begin
+    d = 3
+    for n in (0, 1)
+        @test RKM._halo_condition_value(n, zeros(d), zeros(d), zeros(d), zeros(d), ones(d)) == Inf
+    end
+    OS = WH.OnlineStatsBase
+    stats() = OS.Group([OS.Variance() for _ in 1:d])
+    scales = WH._halo_restart_scales!(zeros(d), stats(), stats(), zeros(d), Diagonal(ones(d)),
+        reshape([0.3, -1.2, 2.0], d, 1), reshape([-0.3, 1.2, -2.0], d, 1))
+    @test scales == ones(d)
+    @test WH._linear_restart_condition(scales) == 1.0
+    g = ScaledGaussian(exp.(range(-1, 1; length=d)))
+    proto = warmuphmc_prototype(Float64, d; segment_evaluations=1, halo=:ring, recording_target=1)
+    method = warmuphmc_method(; value_and_gradient=gaussian_target(g), prototype=proto)
+    state = warmuphmc_state(method, proto; key=UInt64(1), position=randn(Xoshiro(1), d), inverse_mass=ones(d))
+    for _ in 1:5_000
+        read!(state, :window_index) > 0 && break
+        RKM._run!(state, method.method.body)
+        RKM._between!(state, method)
+    end
+    @test read!(state, :window_index) == 1
+    @test read!(state, :evaluations) >= 1000
+    @test read!(state, :variance_cond) == Inf
+    @test read!(state, :restarts) == 1
+end
+
 # Snag `warmuphmc-lane-h-0f4ab27f`: the ring's two recording_target × d matrices
 # per lane (47 MB at d = 3,075) held a 216-lane batch off an 8 GB card.
 @testset "the halo is online by default, and the ring under centring adaptation" begin
