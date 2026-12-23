@@ -69,24 +69,9 @@
 # - Whether `plan`, `prior`, `prior.logits`, `prior.coupling` and the mapped
 #   values of fields are `nothing` is fixed when a method is built.
 # - Another text calls a method of `_stations` with the state first:
-#   `station_point_terms(stations, globals, points, station, logits)`.
-
-# The arrays of one station's carried prior, as BRM's
-# `carried_density(point, coupled, prior)` takes them. A dense precision fills
-# `precision` and `root`, a structured one `log_scale` and `loading`; the other
-# two are `nothing`, and so is `coupling` without coupled globals.
-@kernel _carried_unit(prior, station) = begin
-    dense = isnothing(prior.log_scale)
-    coupling = isnothing(prior.coupling) ? nothing :
-        (; rows=prior.coupling.rows[:, station], weights=prior.coupling.weights[:, :, station],
-           center=prior.coupling.center[:, station])
-    unit = (; mean=prior.mean[:, station], coupling,
-        precision=dense ? prior.precision[:, :, station] : nothing,
-        root=dense ? prior.root[:, :, station] : nothing,
-        log_scale=dense ? nothing : prior.log_scale[:, station],
-        loading=dense ? nothing : prior.loading[:, :, station])
-    return unit
-end
+#   `station_term(target, globals, point, station, logits; sections, mapped)`.
+# - A kernel outside a state holds equations only. What calls a bound name,
+#   branches on a table or loops is a method of `_stations`.
 
 @kernel _stations(model, plan, prior) = begin
     # The centering of the bucket's stations, or none.
@@ -100,6 +85,23 @@ end
         return joint
     end
 
+    # The arrays of the carried prior of `station`, as BRM's
+    # `carried_density(point, coupled, prior)` takes them. A dense precision
+    # fills `precision` and `root`, a structured one `log_scale` and `loading`;
+    # the other two are `nothing`, and so is `coupling` without coupled globals.
+    carried_unit(station) = begin
+        dense = isnothing(prior.log_scale)
+        coupling = isnothing(prior.coupling) ? nothing :
+            (; rows=prior.coupling.rows[:, station], weights=prior.coupling.weights[:, :, station],
+               center=prior.coupling.center[:, station])
+        unit = (; mean=prior.mean[:, station], coupling,
+            precision=dense ? prior.precision[:, :, station] : nothing,
+            root=dense ? prior.root[:, :, station] : nothing,
+            log_scale=dense ? nothing : prior.log_scale[:, station],
+            loading=dense ? nothing : prior.loading[:, :, station])
+        return unit
+    end
+
     # ---- The global term ---------------------------------------------------
 
     # The model's log density of the globals, with its slope in them. The
@@ -107,6 +109,16 @@ end
     global_term(globals) = begin
         value, direction = global_logdensity_slope(joint_point(globals))
         slope = direction[model.global_entries]
+        return (; value, slope)
+    end
+
+    # The global term of a window whose globals keep a fixed Gaussian law
+    # N(mean, Σ). `frozen` holds BRM's prepared factors of Σ⁻¹ and log det Σ,
+    # under the names of BRM's kernels.
+    frozen_global_term(globals, frozen) = begin
+        deviation = globals .- frozen.mean
+        pull = factor_precision(frozen.scale, frozen.V, frozen.lower, deviation)
+        value, slope = streaming_global(deviation, pull, frozen.logdet_cov)
         return (; value, slope)
     end
 
@@ -139,7 +151,7 @@ end
             added += return_jacobian
         end
         coupled = isnothing(prior.coupling) ? nothing : globals[prior.coupling.columns[:, station]]
-        added += carried_density(previous, coupled, _carried_unit(prior, station))
+        added += carried_density(previous, coupled, carried_unit(station))
         return (; joint, added)
     end
 
@@ -208,15 +220,3 @@ end
 # centering adds `:mapped`.
 _station_pull_slope(station_pull; active=(:point, :globals, :logits, :values)) =
     ad_value_and_gradient_kernel(station_pull, AutoEnzyme(); active, want=:pulled)
-
-# ---- The global term of a frozen window ------------------------------------
-
-# The global term of a window whose globals keep a fixed Gaussian law
-# N(mean, Σ). `frozen` holds BRM's prepared factors of Σ⁻¹ and log det Σ,
-# under the names of BRM's kernels.
-@kernel _frozen_global_term(globals, frozen) = begin
-    deviation = globals .- frozen.mean
-    pull = factor_precision(frozen.scale, frozen.V, frozen.lower, deviation)
-    value, slope = streaming_global(deviation, pull, frozen.logdet_cov)
-    return value, slope
-end
