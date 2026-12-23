@@ -49,8 +49,9 @@
 # The assignment is the field's start and its shape. An update of the held
 # state writes those fields and the state's own values, and nothing else
 # (`_check_update`): no name in the extension's header, no value that a point
-# passes, and no quantity of the method, which the extension's text cannot
-# name in the first place. A value that the held state only reads, as `eye`,
+# passes, no value that another state of the extension keeps as its own, and
+# no quantity of the method, which the extension's text cannot name in the
+# first place. A value that the held state only reads, as `eye`,
 # is an input in the extension's header, given where the state is held. It is
 # not given under the name of the state's slot (`acc_eye`): one spelling, and
 # the input is read where the text names it (`_check_added`). A name that the
@@ -585,9 +586,12 @@ end
 # The slots in which a state that is read with a reader keeps values, noted
 # where it is held (`_kernel_instance!`), before its own equations are set up.
 # They are its own, which is every name of its record that its holder did not
-# give, and of what its holder gave it those that the holder may write itself:
-# an extension its own fields (`_extension_own`), a state that is held what it
-# keeps. A text of the method gives a state held in place of one of its own
+# give, and of what its holder gave it those that the holder lends. An
+# extension lends its own fields, less what another state that it holds keeps
+# as its own (`_extension_lends`). A state that is held lends what it keeps,
+# and that has no value of a state inside it, since it is noted before the
+# state's equations hold one. A text of the method gives a state held in place
+# of one of its own
 # nothing to write: what the chain gives a step-size rule, the rule reads. A
 # state that such a state holds in turn writes what it is given of these
 # (`_check_update`). So a rule held in place of `dual_averaging` can hold the
@@ -599,9 +603,25 @@ function _note_keeps!(reader::_KernelReader, s, record::NamedTuple, actual::Abst
         haskey(actual, n) ? _kernel_write!(given, actual[n]) : _kernel_write!(reader.keeps, getfield(record, n))
     end
     holder = s.reader
-    lent = _extends(holder) ? _extension_own(s, holder.owner) : _is_held(holder) ? holder.keeps : return
+    # The state is not among the holder's yet (`_kernel_instance!`), so every state that is, is another one.
+    lent = _extends(holder) ? _extension_lends(s, holder.owner, nothing) : _is_held(holder) ? holder.keeps : return
     union!(reader.keeps, intersect(given, lent))
     nothing
+end
+
+# What an extension lends a state that it holds, to keep values in and to
+# write: the extension's own (`_extension_own`), less what another state that
+# it holds keeps as its own. One state keeps a value, so the sums of
+# `sums = shifted_sums(...)` are written by the updates of `sums` and by no
+# update of a second state, however that one came by them. `mine` is the name
+# under which the extension's text holds the state that is lent to, and
+# `nothing` for a state that is not among the extension's states.
+function _extension_lends(s, state::_KernelState, mine)
+    lent = _extension_own(s, state)
+    for name in _julia_names(state.fields)
+        name === mine || !haskey(s.members, name) || setdiff!(lent, s.members[name].own)
+    end
+    lent
 end
 
 # The binding with which a builder puts `state` in place of the state that
@@ -632,12 +652,34 @@ end
 # those, as in `acc = welford(count, centre, scatter; eye)`, the state's
 # updates write it. That set (`_extension_own`) has no name of the extension's
 # header in it and no quantity of the method: the checks at a point and in a
-# layer compare with the same one (`_check_listener`, `_check_layer`).
+# layer compare with the same one (`_check_listener`, `_check_layer`). What
+# another state of the extension keeps as its own is in that set, since an
+# extension's own text may call that state's updates at a point, and it is not
+# lent to this state (`_extension_lends`).
 #
 # The same one level down. A state that is itself held gives a state that it
 # holds what it keeps values in (`_note_keeps!`), and the inner state's updates
 # write that: `inner = dual_averaging(mu, m, hbar, log_step, log_step_bar;
 # target)` in the text of a step-size rule, with the rule's own five names.
+#
+# So one line refuses a write of a value that another state of the same holder
+# keeps as its own, in an extension as in a rule, and however the update came
+# by the value: the state was given it where it is held
+# (`other = resets(sums.delta)`), the update is told it at the call and
+# assigns the name (`clear!(cleaner, sums.delta)`), or the update is handed
+# the state and assigns a field of it (`clear!(cleaner, sums)`). It asks what
+# the update writes and not what it is told: a state that is given such a
+# value, or told it, and only reads it is built.
+#
+# What counts as written is what the text of the update assigns
+# (`_kernel_writes!`), with each name it is told standing for what the call
+# gave. A value that is told at a call is held in a copy across the call where
+# the update can overwrite it (`_kernel_expand`), so an assignment to the name
+# of such an argument changes the copy when the method runs, and not the
+# caller's value. The check refuses the text all the same, as it refuses an
+# assignment to the acceptance rate that a rule is told
+# (`rule_that_overwrites`): the text says that it writes a value which is not
+# the state's. Through a state that is handed whole the write arrives.
 Base.@nospecializeinfer function _check_update(s, @nospecialize(f::_MemberMethod), @nospecialize(args), @nospecialize(kws))
     reader = f.scope.reader::_KernelReader
     writes, own = Set{Symbol}(), Set{Symbol}()
@@ -660,13 +702,15 @@ Base.@nospecializeinfer function _check_update(s, @nospecialize(f::_MemberMethod
     # Where what it was given is a value that another state of the same holder keeps as its own, as in
     # `other = resets(inner.t)` in the text of a step-size rule, the chain's check of the rule's update
     # passes the write, since what a state holds is among the values that the rule's updates write. Then
-    # this check is the only one that refuses it (`rule_clears_anothers`, test/extensions.jl).
+    # this check is the only one that refuses it (`rule_clears_anothers`, test/extensions.jl). The same
+    # for the states of an observer, where the check at the point passes the write (`_check_listener`).
     # A state cannot be bound past the builders from outside: `bindings` takes no state (`_sampler_binding`).
     isnothing(mine) ? _kernel_write!(own, f.scope.groups) : _check_shared(s, reader, mine, writes, own)
-    # The text that calls the update is an extension's own: what is that extension's is the state's to write.
+    # The text that calls the update is an extension's own: what that extension lends is the state's to
+    # write, which is the extension's own less what another state that it holds keeps as its own.
     holder = s.reader
     extends = _extends(holder)
-    extends && union!(own, _extension_own(s, holder.owner))
+    extends && union!(own, _extension_lends(s, holder.owner, mine))
     # The text that calls the update is that of a state which is itself held (`_is_held`). Such a state
     # gives a state that it holds what it keeps values in itself (`_note_keeps!`): that is the inner
     # state's to write, wherever the text calls its update.
@@ -675,15 +719,19 @@ Base.@nospecializeinfer function _check_update(s, @nospecialize(f::_MemberMethod
     foreign = sort!(collect(setdiff(writes, own)))
     isempty(foreign) && return
     name = first(foreign)
+    # For the words alone: whose the value is, where another state of the same holder keeps it as its own.
+    kept = isnothing(reader.holder) ? nothing : _kept_by_another(s, reader.holder, mine, name)
+    whose = isnothing(kept) ? "" :
+        ": `$(first(kept))`, another state that the same text holds, keeps it as its own, as `$(last(kept))`"
     rule = extends ?
         "An update of a state that an extension holds writes the state's own values and the fields of the " *
         "extension's own, those which the text of `$(holder.owner.name)` assigns $(holder.owner.fields), whether " *
-        "the state was given one where it is held or the update is told one. `$name` is neither, and an update " *
+        "the state was given one where it is held or the update is told one. `$name` is neither$whose, and an update " *
         "writes nothing else that it is told, also not by assigning to the name of an argument" :
         inner ?
         "An update of a state that `$(holder.owner.name)` holds writes the state's own values and what " *
         "`$(holder.owner.name)` keeps values in: its own values, and of what it was given itself that which " *
-        "its holder lets it write. `$name` is neither, and an update writes nothing else that it is told, " *
+        "its holder lets it write. `$name` is neither$whose, and an update writes nothing else that it is told, " *
         "also not by assigning to the name of an argument" :
         "An update of a held state writes that state's own values; it does not write what it is told, " *
         "also not by assigning to the name of an argument"
@@ -707,18 +755,18 @@ end
 # holds under a name of its own, which no two states share
 # (`_kernel_instance!`).
 #
-# The second case is a value that one state keeps as its own and that the
-# holder gives another, as in `other = resets(sums.delta)`: the first writes it
-# in its own updates, and the second where its update writes what it was
-# given. For the states of an extension the check of an update passes that
-# write, since what an extension's states keep is the extension's own
-# (`_extension_own`), so it is refused here, where the second state's update
-# is called. A state that is itself held gives its states no such value to
-# write: it is none of what that state keeps (`_note_keeps!`), and
-# `_check_update` refuses the write as not the state's own. A state that is
-# given such a value and only reads it is built. An update that is handed
-# another state is not met here: what it is handed is no value that it was
-# given where it is held.
+# A value that one state keeps as its own is none of this: no holder lends it
+# to another state (`_note_keeps!`, `_extension_lends`), so it is in the
+# `keeps` of no second state, and the check of the update refuses the write as
+# not the state's own (`_check_update`).
+#
+# Not met either, and built: two states whose updates are both told one field
+# of their holder at the call, and both assign the name they are told. Nothing
+# was given where the states are held, so no state keeps its values where the
+# other does, and each assignment is to the copy in which the value is held
+# across its call (`_kernel_expand`): the field keeps what the holder's own
+# text gave it (`tells_two`, test/extensions.jl). A rule and an observer are
+# the same in this.
 function _check_shared(s, reader::_KernelReader, mine::Symbol, writes, own)
     holder = reader.holder
     isnothing(holder) && return
@@ -734,26 +782,25 @@ function _check_shared(s, reader::_KernelReader, mine::Symbol, writes, own)
             "and an update of each writes it. One state keeps a value: hold one state and call its update twice, or " *
             "give each state a value of its own to keep. Two states may both read a value that both are given"))
     end
-    _extends(holder) || return
-    given = Set{Symbol}()
-    _kernel_write!(given, s.members[mine].record)
-    for slot in sort!(collect(setdiff(intersect(writes, given), own)))
-        # The members of an extension's scope are those of the whole method: only a state of the same holder.
-        for other in sort!(collect(keys(s.members)))
-            member = s.members[other]
-            theirs = member.scope.reader
-            other !== mine && theirs isa _KernelReader && theirs.holder === holder && slot in member.own || continue
-            # The value as the holder's text names it: a field of the state that keeps it.
-            said = "$slot"
-            for n in fieldnames(typeof(member.record))
-                getfield(member.record, n) === slot && (said = "$other.$n")
-            end
-            throw(ArgumentError("$(_reader_said(holder)) gives `$mine` the value `$said`, which `$other` keeps as its " *
-                "own, and an update of `$mine` writes it. One state keeps a value: write it in an update of `$other`, " *
-                "which the same text can call, or give `$mine` a value of its own to keep. A state may read a value " *
-                "that another one keeps"))
+end
+
+# The state that the text of `holder` holds besides `mine` and that keeps
+# `slot` as its own, with the value as that text names it (`sums.delta`), for
+# the words of a refusal; `nothing` where no such state keeps it. The scope of
+# an extension shares the table of held states with the whole method, so only
+# a state whose reader has the same holder is asked.
+function _kept_by_another(s, holder::_KernelReader, mine, slot::Symbol)
+    for other in sort!(collect(keys(s.members)))
+        member = s.members[other]
+        theirs = member.scope.reader
+        other !== mine && theirs isa _KernelReader && theirs.holder === holder && slot in member.own || continue
+        for n in fieldnames(typeof(member.record))
+            getfield(member.record, n) === slot && return (other, "$other.$n")
         end
+        # A value of a state inside `other`, which the holder's text has no name for.
+        return (other, "$slot")
     end
+    nothing
 end
 
 # The prototype of a method carries what the state held as `stem` carries, and

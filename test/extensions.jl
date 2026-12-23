@@ -2253,6 +2253,28 @@ end
         fit!(inner, acceptance)
     end
 end
+# A state whose update assigns to what it is told.
+@kernel clears_told() = begin
+    clear!(x) = begin
+        x = zero(x)
+        cleared = 1
+    end
+end
+# The same rule with a second state that is given nothing where it is held. Its update is told `inner.t`
+# where the rule calls it, and assigns the name it is told.
+@kernel rule_clears_told(mu, m, hbar, log_step, log_step_bar; target) = begin
+    inner = dual_averaging(mu, m, hbar, log_step, log_step_bar; target)
+    cleaner = clears_told()
+    step = exp(log_step)
+    average = exp(log_step_bar)
+    restart!(step_size) = begin
+        restart!(inner, step_size)
+    end
+    fit!(acceptance) = begin
+        clear!(cleaner, inner.t)
+        fit!(inner, acceptance)
+    end
+end
 
 @kernel rule_without_fit(log_step; target) = begin
     step = exp(log_step)
@@ -2476,6 +2498,9 @@ end
     # that state and not the rule. The prototype is that of `holds_averaging`, which has the same header.
     @test occursin(r"the state `resets`, which `rule_clears_anothers` holds, writes `\w*inner_t` in its update `clear!`, which is not its own",
         refusal(() -> warmuphmc_method(; value_and_gradient=unit, prototype=holding, step_size_rule=rule_clears_anothers)))
+    # The same where the second state's update is told `inner.t` at the call and assigns the name it is told.
+    @test occursin(r"the state `clears_told`, which `rule_clears_told` holds, writes `\w*inner_t` in its update `clear!`, which is not its own",
+        refusal(() -> warmuphmc_method(; value_and_gradient=unit, prototype=holding, step_size_rule=rule_clears_told)))
     # A prototype is the one of the rule that the method gets, also for the standard rule.
     @test occursin("the prototype has no `da_mu`, which the step-size rule `dual_averaging` carries",
         refusal(() -> warmuphmc_method(; value_and_gradient=unit, prototype=kept_prototype)))
@@ -2754,6 +2779,95 @@ end
         note!(other)
     end
 end
+# A state that is told a value where its update is called and only reads it: it adds each one to the value
+# it was given to keep, and counts them.
+@kernel gathers_told(kept) = begin
+    start!() = begin
+        noted = 0
+    end
+    note!(watched) = begin
+        kept = kept .+ watched
+        noted = noted + 1
+    end
+end
+# `sums_read_by_another` with `sums.delta` told at the call, `note!(other, sums.delta)`. The update reads
+# what it is told and writes a field of the observer's own and a count of the state's own, so this is built.
+@kernel sums_told_to_another() = begin
+    sums = shifted_sums(heard_from, heard_total, heard_squares)
+    other = gathers_told(heard_again)
+    observe_initial!(; z) = begin
+        heard_from = zero(z.position)
+        heard_total = zero(z.position)
+        heard_squares = zero(z.position)
+        heard_again = zero(z.position)
+        start!(sums, z.position)
+        start!(other)
+    end
+    observe_leaf!(; z) = begin
+        add!(sums, z.position)
+        note!(other, sums.delta)
+    end
+end
+# `sums_cleared_by_another` with the value told at the call: the second state is given nothing where it is
+# held, and its update assigns the name it is told (`clears_told`), which stands for `sums.delta` there.
+@kernel sums_cleared_when_told() = begin
+    sums = shifted_sums(said_from, said_total, said_squares)
+    cleaner = clears_told()
+    observe_initial!(; z) = begin
+        said_from = zero(z.position)
+        said_total = zero(z.position)
+        said_squares = zero(z.position)
+        start!(sums, z.position)
+    end
+    observe_leaf!(; z) = begin
+        add!(sums, z.position)
+        clear!(cleaner, sums.delta)
+    end
+end
+# The same with the state handed whole: the update assigns a field of the state it is handed. A state that
+# is handed whole is not held in a copy across the call, so this write would arrive.
+@kernel clears_handed() = begin
+    clear!(held) = begin
+        held.delta = zero(held.delta)
+        cleared = 1
+    end
+end
+@kernel sums_cleared_when_handed() = begin
+    sums = shifted_sums(hand_from, hand_total, hand_squares)
+    cleaner = clears_handed()
+    observe_initial!(; z) = begin
+        hand_from = zero(z.position)
+        hand_total = zero(z.position)
+        hand_squares = zero(z.position)
+        start!(sums, z.position)
+    end
+    observe_leaf!(; z) = begin
+        add!(sums, z.position)
+        clear!(cleaner, sums)
+    end
+end
+# A state whose update adds one to what it is told.
+@kernel counts_told() = begin
+    count!(x) = begin
+        x = x + 1
+        counted = 1
+    end
+end
+# Two states that are given nothing where they are held. The update of each is told `told_turn`, a field of
+# the observer's own, and assigns the name it is told: the first clears it, the second adds one to it. The
+# observer's own text adds two at each leaf.
+@kernel tells_two() = begin
+    wiper = clears_told()
+    adder = counts_told()
+    observe_initial!() = begin
+        told_turn = 0
+    end
+    observe_leaf!() = begin
+        told_turn = told_turn + 2
+        clear!(wiper, told_turn)
+        count!(adder, told_turn)
+    end
+end
 # Welford's moments over a whole run of a chain. A chain keeps an observer's
 # fields, which are zero in a new state, so the start stands behind a flag.
 @kernel run_moments(eye) = begin
@@ -2795,13 +2909,8 @@ end
         fit!(moments, z.position)
     end
 end
-# A state whose update assigns to what it is told, and an observer that tells it a value the point passes.
-@kernel clears_told() = begin
-    clear!(x) = begin
-        x = zero(x)
-        cleared = 1
-    end
-end
+# An observer that tells a state whose update assigns to what it is told (`clears_told`, above) a value the
+# point passes.
 @kernel hands_position() = begin
     cleaner = clears_told()
     observe_leaf!(; z) = begin
@@ -2968,6 +3077,26 @@ end
     @test read!(watched, :read_again) == read!(watched, :read_total)
     @test read!(watched, :read_total) ≈ read!(both, :sum_total)
     @test any(!iszero, read!(watched, :read_again))
+    # The same value told where the update is called, `note!(other, sums.delta)`: the second state reads it at
+    # every leaf, after the sums wrote it, and counts what it was told.
+    telling = reactive_nuts_method(; value_and_gradient=ext_target(), observers=(sums_told_to_another,))
+    told = reactive_nuts_state(telling; EXT_ARGS...)
+    run!(told, telling)
+    @test read!(told, :other_noted) == n
+    @test read!(told, :heard_again) == read!(told, :heard_total)
+    @test read!(told, :heard_total) ≈ read!(both, :sum_total)
+    # Two states whose updates are both told one field of the observer's own, and both assign the name they
+    # are told, are built: nothing was given where they are held, so neither keeps its values where the
+    # other does. Both updates run at every leaf. The field keeps what the observer's own text gave it, two
+    # for each leaf: a value that is told at a call is held in a copy across the call where the update can
+    # overwrite it, and the update's assignment changes that copy. Were the two assignments to arrive in
+    # the order of the calls, the field would be 1 after each leaf; the first alone would leave 0 and the
+    # second alone three for each leaf.
+    turning = reactive_nuts_method(; value_and_gradient=ext_target(), observers=(tells_two,))
+    turned = reactive_nuts_state(turning; EXT_ARGS...)
+    run!(turned, turning)
+    @test read!(turned, :wiper_cleared) == read!(turned, :adder_counted) == 1
+    @test read!(turned, :told_turn) == 2n
     # A field through the receiver is the state's own value, in an assignment and in a condition: what
     # `self.record` writes and what a branch on it reads is `passes_record`, a count of the leaves, and not
     # the method's `record` of `constants`, which is `true` here. Each is what the name alone gives.
@@ -3084,11 +3213,21 @@ end
     text = refused(() -> build(observers=(holds_fixed,)))
     @test occursin("`mode` is nothing, fixed when the method is built, and takes a value of the run here; " *
         "give the value of the run another name", text)
-    # Nor do they write one value where one of them keeps it as its own and the observer gives it to the other.
-    # A second state that only reads it is built (`sums_read_by_another`, above).
+    # Nor does a state write a value that another state of the same observer keeps as its own, however its
+    # update came by it. The check of that update refuses, with the words it has for the same write in the
+    # text of a rule (`rule_clears_anothers`, `rule_clears_told`), and it names the state that keeps the
+    # value. A second state that only reads the value is built, given it or told it (`sums_read_by_another`,
+    # `sums_told_to_another`, above). First: the observer gave the state the value where it is held.
     text = refused(() -> build(observers=(sums_cleared_by_another,)))
-    @test occursin("the observer `sums_cleared_by_another` gives `other` the value `sums.delta`, which `sums` keeps as its " *
-        "own, and an update of `other` writes it", text)
+    @test occursin("the state `resets`, which an extension holds, writes `sums_delta` in its update `clear!`, which is not its own", text)
+    @test occursin("`sums_delta` is neither: `sums`, another state that the same text holds, keeps it as its own, as `sums.delta`", text)
+    # The update is told the value where it is called, and assigns the name it is told.
+    text = refused(() -> build(observers=(sums_cleared_when_told,)))
+    @test occursin("the state `clears_told`, which an extension holds, writes `sums_delta` in its update `clear!`, which is not its own", text)
+    @test occursin("keeps it as its own, as `sums.delta`", text)
+    # The update is handed the state that keeps the value, and assigns a field of it.
+    text = refused(() -> build(observers=(sums_cleared_when_handed,)))
+    @test occursin("the state `clears_handed`, which an extension holds, writes `sums_delta` in its update `clear!`, which is not its own", text)
     text = refused(() -> build(observers=(holds_bare,)))
     @test occursin("gate has no value for its input limit; pass it, or give it a default: the observer `holds_bare` " *
         "gives a state that it holds every value which the state keeps", text)
