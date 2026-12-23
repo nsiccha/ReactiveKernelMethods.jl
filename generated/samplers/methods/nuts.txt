@@ -1,0 +1,215 @@
+method: 109 instructions
+
+quantities
+  stored: key, position, inverse_mass, control, step_size, max_depth, divergence_threshold,
+      momentum, num_doublings, diverged, turning, momentum0, tree_key, energy0, left_position,
+      left_momentum, left_logdensity, left_gradient, right_position, right_momentum,
+      right_logdensity, right_gradient, proposal_position, proposal_momentum, proposal_logdensity,
+      proposal_gradient, proposal_energy, candidate_position, candidate_momentum,
+      candidate_logdensity, candidate_gradient, candidate_energy, total, half_sum, tree_first,
+      tree_sum, pending_first, pending_sum, weight, sum_log_accept, n_states, half_size, forward,
+      subtree_key, choice_key, signed_step, leaf, count, index, more, drift_velocity, energy_error,
+      log_accept, half_weight, half_accept, probability, take, height, waiting_first, waiting_sum,
+      rho, inner, v_a, #turns_70_result, log_switch, #turns_76_result, far_turn, #turns_78_result,
+      depth, acceptance_rate
+  #joint8 = eval(position, control)
+  logdensity = #joint8[1]
+  gradient = #joint8[2]
+  velocity = inverse_mass .* momentum
+  energy = dot(momentum, velocity) / 2 - logdensity
+  expanding = ((num_doublings < max_depth) & !diverged) & !turning
+  #condition1 = leaf == 0
+  #condition2 = isodd(leaf >> height) & !turning
+  #condition3 = diverged | turning
+  #condition4 = !diverged & !turning
+  #record81 = (; position = left_position, momentum = left_momentum, logdensity = left_logdensity, gradient = left_gradient)
+  #record82 = (; position = right_position, momentum = right_momentum, logdensity = right_logdensity, gradient = right_gradient)
+  #record83 = (; position = proposal_position, momentum = proposal_momentum, logdensity = proposal_logdensity, gradient = proposal_gradient, energy = proposal_energy)
+  #record84 = (; first = tree_first, sum = tree_sum)
+  #record85 = (; position = candidate_position, momentum = candidate_momentum, logdensity = candidate_logdensity, gradient = candidate_gradient, energy = candidate_energy)
+  #record86 = (; position = position, momentum = momentum, inverse_mass = inverse_mass, control = control, logdensity = logdensity, gradient = gradient, velocity = velocity, energy = energy)
+  #record87 = (; first = waiting_first, sum = waiting_sum)
+  example values the method supplies: #condition1 = false, #condition2 = false, #condition3 = false,
+      #condition4 = false
+
+body
+  update (momentum0, tree_key) = momentum_and_tree(key, position, inverse_mass)
+  copy momentum = momentum0
+  copy momentum0 = momentum
+  copy energy0 = energy
+  copy fields in parallel:  # a field with an equation is copied only if it is current
+      left_position = position
+      left_momentum = momentum
+      left_logdensity = logdensity
+      left_gradient = gradient
+  copy fields in parallel:  # a field with an equation is copied only if it is current
+      right_position = left_position
+      right_momentum = left_momentum
+      right_logdensity = left_logdensity
+      right_gradient = left_gradient
+  copy fields in parallel:  # a field with an equation is copied only if it is current
+      proposal_position = position
+      proposal_momentum = momentum
+      proposal_logdensity = logdensity
+      proposal_gradient = gradient
+      proposal_energy = energy
+  copy fields in parallel:  # a field with an equation is copied only if it is current
+      candidate_position = proposal_position
+      candidate_momentum = proposal_momentum
+      candidate_logdensity = proposal_logdensity
+      candidate_gradient = proposal_gradient
+      candidate_energy = proposal_energy
+  copy total = momentum0
+  copy half_sum = momentum0
+  copy fields (tree_first, tree_sum) = (momentum, half_sum)  # a field with an equation is copied only if it is current
+  update weight = zero(step_size)
+  update sum_log_accept = oftype(step_size, -Inf)
+  set n_states = 0
+  set num_doublings = 0
+  set diverged = false
+  set turning = false
+  while expanding
+    body:
+      update half_size = 2 ^ num_doublings
+      update (forward, subtree_key, choice_key) = doubling(tree_key, num_doublings)
+      update signed_step = ifelse(forward, step_size, -step_size)
+      if forward
+        then:
+          materialize right_logdensity  # compute it unless it is current
+          materialize right_gradient  # compute it unless it is current
+          copy fields in parallel:  # a field with an equation is copied only if it is current
+              position = right_position
+              momentum = right_momentum
+              logdensity = right_logdensity
+              gradient = right_gradient
+        else:
+          materialize left_logdensity  # compute it unless it is current
+          materialize left_gradient  # compute it unless it is current
+          copy fields in parallel:  # a field with an equation is copied only if it is current
+              position = left_position
+              momentum = left_momentum
+              logdensity = left_logdensity
+              gradient = left_gradient
+      set leaf = 0
+      update count = max((half_size - 1) + 1, 0)
+      set index = 0
+      update more = index < count
+      while more
+        body:
+          update index = index + 1
+          update more = index < count
+          update leaf = index - 1
+          materialize leaf  # compute it unless it is current
+          update momentum = momentum .+ (signed_step / 2) .* gradient
+          update drift_velocity = inverse_mass .* momentum
+          update position = position .+ signed_step .* drift_velocity
+          update momentum = momentum .+ (signed_step / 2) .* gradient
+          update n_states = n_states + 1
+          update energy_error = energy0 - energy
+          update energy_error = ifelse(isnan(energy_error), oftype(energy_error, -Inf), energy_error)
+          update log_accept = min(energy_error, zero(energy_error))
+          update diverged = energy_error < -divergence_threshold
+          if #condition1
+            then:
+              copy fields in parallel:  # a field with an equation is copied only if it is current
+                  candidate_position = position
+                  candidate_momentum = momentum
+                  candidate_logdensity = logdensity
+                  candidate_gradient = gradient
+                  candidate_energy = energy
+              copy half_weight = energy_error
+              copy half_accept = log_accept
+              copy half_sum = momentum
+            else:
+              update probability = inv(one(half_weight) + exp(half_weight - energy_error))
+              update take = choose_leaf(subtree_key, leaf, probability)
+              if take
+                then:
+                  copy fields in parallel:  # a field with an equation is copied only if it is current
+                      candidate_position = position
+                      candidate_momentum = momentum
+                      candidate_logdensity = logdensity
+                      candidate_gradient = gradient
+                      candidate_energy = energy
+                else: (nothing)
+              update half_weight = LogExpFunctions.logaddexp(half_weight, energy_error)
+              update half_accept = LogExpFunctions.logaddexp(half_accept, log_accept)
+              update half_sum = half_sum .+ momentum
+          materialize leaf  # compute it unless it is current
+          copy fields (tree_first, tree_sum) = (momentum, half_sum)  # a field with an equation is copied only if it is current
+          set height = 0
+          while #condition2
+            body:
+              update waiting_first = read_slice(pending_first; dim = 1, index = height + 1)
+              update waiting_sum = read_slice(pending_sum; dim = 1, index = height + 1)
+              update rho = (half_sum .- waiting_sum) .+ waiting_first
+              materialize waiting_first  # compute it unless it is current
+              materialize rho  # compute it unless it is current
+              update inner = rho .- (waiting_first .+ momentum) ./ 2
+              update v_a = inverse_mass .* waiting_first
+              update #turns_70_result = (dot(v_a, inner) <= 0) | (dot(velocity, inner) <= 0)
+              copy turning = #turns_70_result
+              copy fields (tree_first, tree_sum) = (waiting_first, waiting_sum)  # a field with an equation is copied only if it is current
+              update height = height + 1
+          update pending_first = replace_slice(pending_first; dim = 1, index = height + 1, with = tree_first)
+          update pending_sum = replace_slice(pending_sum; dim = 1, index = height + 1, with = tree_sum)
+          if #condition3
+            then:
+              set more = false
+            else: (nothing)
+      update sum_log_accept = LogExpFunctions.logaddexp(sum_log_accept, half_accept)
+      if #condition4
+        then:
+          update log_switch = min(half_weight - weight, zero(weight))
+          update probability = exp(log_switch)
+          update take = choose_doubling(choice_key, probability)
+          if take
+            then:
+              copy fields in parallel:  # a field with an equation is copied only if it is current
+                  proposal_position = candidate_position
+                  proposal_momentum = candidate_momentum
+                  proposal_logdensity = candidate_logdensity
+                  proposal_gradient = candidate_gradient
+                  proposal_energy = candidate_energy
+            else: (nothing)
+          update weight = LogExpFunctions.logaddexp(weight, half_weight)
+        else: (nothing)
+      update total = total .+ half_sum
+      if forward
+        then:
+          materialize left_momentum  # compute it unless it is current
+          materialize total  # compute it unless it is current
+          update inner = total .- (left_momentum .+ momentum) ./ 2
+          update v_a = inverse_mass .* left_momentum
+          update #turns_76_result = (dot(v_a, inner) <= 0) | (dot(velocity, inner) <= 0)
+          copy far_turn = #turns_76_result
+          copy fields in parallel:  # a field with an equation is copied only if it is current
+              right_position = position
+              right_momentum = momentum
+              right_logdensity = logdensity
+              right_gradient = gradient
+        else:
+          materialize right_momentum  # compute it unless it is current
+          materialize total  # compute it unless it is current
+          update inner = total .- (right_momentum .+ momentum) ./ 2
+          update v_a = inverse_mass .* right_momentum
+          update #turns_78_result = (dot(v_a, inner) <= 0) | (dot(velocity, inner) <= 0)
+          copy far_turn = #turns_78_result
+          copy fields in parallel:  # a field with an equation is copied only if it is current
+              left_position = position
+              left_momentum = momentum
+              left_logdensity = logdensity
+              left_gradient = gradient
+      update turning = turning | far_turn
+      update num_doublings = num_doublings + 1
+  materialize proposal_logdensity  # compute it unless it is current
+  materialize proposal_gradient  # compute it unless it is current
+  materialize proposal_energy  # compute it unless it is current
+  copy fields in parallel:  # a field with an equation is copied only if it is current
+      position = proposal_position
+      momentum = proposal_momentum
+      logdensity = proposal_logdensity
+      gradient = proposal_gradient
+      energy = proposal_energy
+  copy depth = num_doublings
+  update acceptance_rate = exp(sum_log_accept) / n_states

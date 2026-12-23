@@ -378,7 +378,14 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
         getfield(state.defaults, n)(scope)
     end
     getfield(state, :equations)(scope)
-    s.members[name] = _KernelMember(scope, state, record)
+    own = Symbol[getfield(record, n) for n in names if !haskey(actual, n)]
+    foreach(m -> append!(own, m.own), values(scope.members))
+    for (other, m) in s.members
+        shared = other === name ? Symbol[] : intersect(own, m.own)
+        isempty(shared) || throw(ArgumentError("$name and $other would both hold a value as `$(first(shared))`; " *
+            "give one of the two states another name"))
+    end
+    s.members[name] = _KernelMember(scope, state, record, own)
     Sequence()
 end
 

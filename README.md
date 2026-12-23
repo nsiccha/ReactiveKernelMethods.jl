@@ -190,7 +190,9 @@ disjoint output destinations supplied by the caller.
 
 `examples/samplers/` has one runnable Julia and JAX script for each of these
 constructors, and `generated/samplers/` holds the Julia driver and JAX module
-each one emits. After a change to an emitter, refresh them with
+each one emits, beside its method and its scheduled program as text
+([below](#read-and-check-a-scheduled-program)). After a change to an emitter
+or to the scheduler, refresh them with
 
 ```sh
 RK_JAX_PYTHON=python3 julia --startup-file=no --project=.local-env examples/emit_samplers.jl
@@ -198,6 +200,86 @@ RK_JAX_PYTHON=python3 julia --startup-file=no --project=.local-env examples/emit
 
 `test/sampler_programs.jl` fails when a tracked program differs from what the
 compiler emits.
+
+## Read and check a scheduled program
+
+`resolve_method` schedules a method: it decides which equation is evaluated
+where, and returns every instruction in the order it runs. The method and the
+scheduled program print as text, and the program can be checked without running
+it. All three functions take a sampler transition such as `step` above, or a
+`MethodSpec` and the `ResolvedMethod` made of it.
+
+```julia
+print(method_text(step))    # the quantities, their equations and the authored instructions
+print(program_text(step))   # the scheduled program
+check_program(step)         # returns `step`, or raises a `ProgramCheckError`
+```
+
+The REPL displays a `MethodSpec` and a `ResolvedMethod` as the same text. The
+scheduled program of `step` begins
+
+```text
+scheduled program: 25 instructions
+  inputs: position, momentum, uniform, step_size, n_steps, inverse_mass, control, logdensity,
+      gradient
+  outputs: position, logdensity, gradient, accepted, log_acceptance, energy_error
+  call sites: velocity 4, energy 2, momentum 4, position 2, value_and_gradient() 2, gradient 2,
+      logdensity 1, energy_error 2, log_acceptance 1, accepted 1
+```
+
+and its leapfrog loop reads
+
+```text
+  repeat n_steps times, the first one apart
+    carried: position, momentum, gradient, #joint10
+    merged: position, logdensity, gradient, energy_error
+    first:  # trip 1, when n_steps > 0
+      update momentum = momentum .+ (step_size / 2) .* gradient
+      compute velocity = inverse_mass .* momentum
+      update position = position .+ step_size .* velocity
+      compute #joint10 = value_and_gradient(position, control)
+      compute gradient = #joint10[2]
+      update momentum = momentum .+ (step_size / 2) .* gradient
+```
+
+The first line counts the instructions; a branch or a loop counts as one, and
+so does each instruction inside it. `call sites` lists every kernel with the
+number of places that call it: `value_and_gradient() 2` is the target, called
+in the first trip of the loop and in the later trips. A kernel with a name of
+its own is written `name()`, and an equation appears under the quantity it
+computes. A scheduled program that is much larger than its method shows in
+these lines.
+
+A local of an update method is printed under its name in the source of that
+method: `accepted` of `hmc!` above, and `z0_energy` for its `z0.energy`. In
+the graph it is `#hmc!_13_accepted`. Where two quantities would read alike, as
+the locals of a method that is called twice do, each keeps its name in the
+graph, and `graph_names=true` prints every quantity under that name. A name
+that starts with `#`, such as `#joint10`, was made by the compiler.
+
+`compute x = ...` evaluates the equation of `x`, `update x = ...` gives `x` a
+new value from a kernel, `copy` copies, and `set` gives a literal value. The
+docstring of `program_text` explains every word of the text.
+
+`check_program` follows every path through the program and runs no kernel. A
+`ProgramCheckError` names the quantity, the place and the instruction of each
+fault, for example `at program[4].first[3]`. The faults are
+
+- a value read where it is not current, or has no value on a path;
+- an output that is not current at the end of every path;
+- a condition or a count tested before it is produced;
+- a name the graph does not have;
+- a `reserve` that takes its layout from a quantity without a value;
+- a cache flag that is true where its quantity is stale.
+
+`check_program(step; readonly=(:control,))` also refuses a write to a listed
+input. `check_program(step; strict=true)` also refuses an instruction that
+computes a quantity from its equation where a path arrives with it already
+current.
+
+`generated/samplers/methods/` and `generated/samplers/programs/` hold both
+texts for every example, and the NUTS leaf step as `nuts_advance.txt`. The
+script that writes them checks each program first.
 
 ## Documentation
 
@@ -374,6 +456,82 @@ dead arrays. Peak memory of one call therefore grows with the tree depth, by
 longer with the number of visited leaves. Each leaf still makes 34 to 40
 short-lived allocations.
 
+## Convergence diagnostics and PSIS
+
+Bulk and tail effective sample size (ESS), rank-normalized split R-hat and
+Pareto-smoothed importance sampling (PSIS) are functions of the package: one
+source that runs in Julia and that ReactiveKernels emits to JAX, portable C++
+and WebAssembly. ESS and R-hat follow numpyro 0.22's `effective_sample_size`
+and `split_gelman_rubin`; PSIS follows arviz-stats 1.3's `psislw`.
+`test/diagnostics.jl` holds them to those libraries' recorded outputs, ESS and
+R-hat within 1e-9 and PSIS within 1e-12, natively and on each target.
+
+```julia
+using ReactiveKernelMethods
+
+# One coordinate: m chains of n draws, chain by chain in one vector.
+bulk, tail, rhat = coordinate_ess_rhat(v, m, n)
+
+# Every coordinate of saved draws: a coordinate a row, the chains side by
+# side, `size(draws, 2) ÷ length(counted)` columns a chain.
+counted = [true, true, false, true]                     # the chains that count
+bulk, tail, rhat, finite = worst_ess_rhat(draws, counted, n)   # their first n draws
+
+# The smoothed, normalized log weights of n log importance ratios, and the
+# Pareto shape.
+log_weights, k = psis_log_weights(log_ratios, n)
+effective = kish_effective_size(log_weights, n)
+```
+
+- `worst_ess_rhat` returns the smallest bulk ESS, the smallest tail ESS and the
+  largest R-hat over the coordinates. It reads only the first `n` draws of the
+  chains that count, one entry at a time, so `draws` can be any
+  `AbstractMatrix`, such as a lazy view over a longer history, and the working
+  memory is that of one coordinate.
+- A value that is not finite is reported as `finite == false` and not judged.
+  Which chains count, how short a chain may be and what a non-finite value
+  means are the caller's rules.
+- An array holds its values in its first `n` entries, and `n` is a run-time
+  number. Array sizes never depend on it, so one compiled JAX program serves
+  every `n`.
+- The estimators are numpyro's, and other libraries' give other numbers for
+  the same draws. `effective_sample_size(Z, m, n)` is taken on unsplit chains,
+  where Stan, ArviZ and MCMCDiagnosticTools split each chain in two first.
+  `split_rhat(Z, m, n)` leaves out the middle draw of an odd length. Both take
+  the values as they are given; `coordinate_ess_rhat` passes them the normal
+  scores of the ranks. A constant coordinate gives NaN.
+- Six names are exported: `coordinate_ess_rhat`, `worst_ess_rhat`,
+  `effective_sample_size`, `split_rhat`, `psis_log_weights` and
+  `kish_effective_size`. Each is a ReactiveKernels `@traceable` function, so a
+  `@kernel` of your own calls it and emits with it:
+
+  ```julia
+  using ReactiveKernels: @kernel
+
+  @kernel smoothed(lr, n) = begin
+      log_weights, shape = psis_log_weights(lr, n)
+  end
+  jax_source(smoothed; have=(:lr, :n), functions=(; psis=(:log_weights, :shape)),
+      types=(; lr=Vector{Float64}, n=Int64))
+  ```
+
+- Their parts are documented and not exported; reach them as
+  `ReactiveKernelMethods.<name>`: `heap_sortperm`, `average_ranks`,
+  `rank_normal_scores`, `normal_quantile` (Wichura's AS 241),
+  `linear_quantile`, `chain_variances`, `chain_autocovariance`,
+  `chain_autocovariances`, and for PSIS `psis_tail_length`,
+  `generalized_pareto_fit` and `normalized_log_weights`.
+
+`heap_sortperm` is a heap sort written out, with ties in no particular order,
+because traced JAX has no stable `sortperm` yet. Ranks, quantiles, ESS and
+R-hat do not depend on that order. PSIS depends on it only in which of
+several equal ratios receives which smoothed weight. The function is replaced
+when ReactiveKernels translates a stable `sortperm` to JAX.
+
+The functions were moved from PreWarmupHMC with their arithmetic unchanged;
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) names the projects they
+follow.
+
 ## Centring primitives
 
 `centering_primitives()` provides prepared kernels for the map, inverse,
@@ -389,7 +547,8 @@ trajectory groups separately from observation weights; fewer than three groups
 produce an unavailable (`NaN`) loss. No observations are silently filtered.
 
 The losses match WarmupHMC's `candidate_scoring_losses` on identical weighted
-observations.
+observations. The candidate observations are those of a block with one cell;
+a frame with larger blocks has its own leaf score (see BRM integration).
 
 ## Quorum
 
@@ -400,7 +559,8 @@ Admission is WarmupHMC's
 completion quorum (`completion_warmup_mcmc`), with its defaults: at most 10 %
 of the retained draws divergent; a step size at least a tenth of the median of
 the siblings that keep draws; and an estimated log mass (mean model-frame log
-density plus the sum of log coordinate standard deviations) not more than
+density plus the sum of log coordinate standard deviations, corrected for slow
+mixing as WarmupHMC's is since 0.3.32) not more than
 25 nats and 4 combined standard errors below the best sibling's. Statuses are
 `CENTERING_STATUSES`: `admitted`, `stuck_divergence`, `stuck_stepsize`,
 `stuck_low_mass`, `unconverged` (budget spent), `unfinished` (still running at
@@ -450,14 +610,38 @@ leaf. At a restart the method selects controls and moves the retained halo and
 current point to the selected frame between rounds. Each moved row costs a
 target evaluation. Level walks also run the whole-chain comparisons below.
 
+A candidate `t` for a cell is scored with the gradient with respect to the
+cell's innovation, divided by `s^t`. For a block of one cell that gradient is
+`s^c * g`. In a block of more than one cell (correlated random effects,
+grouped HSGP levels) it also carries the later cells centred on the cell,
+`h_k = s_k^c_k * g_k + sum over j > k of c_j * C[j,k] * g_j` with `C` the
+block's factor, so no other cell's control enters a cell's score. This is
+BRM's rule for a block. A frame with such a block brings this score as
+`score`, and a warm-up that adapts its centring takes the whole frame:
+`warmuphmc_method(; value_and_gradient, prototype, centering=k)`, with `k`
+what `centering_kernels` or `brm_centering_kernels` returns. A frame written
+by hand is a named tuple with `map`, `from_model`, `geometry` and `score`;
+one without `score` is refused. A prototype with fixed centring takes the
+frame's map only, `to_model=k.map`.
+
+On the native path a block's score copies the gradient once per scored leaf:
+80 bytes at two coordinates in Float64. A warm native round with a centring
+frame allocates under either score, most of it in the leaf score that every
+adaptive warm-up runs: 372448 to 443136 bytes a round of 64 evaluations with
+every cell scored as a block of one, and 4880 to 5120 bytes more with the
+block's score (one block of two cells, Float64, the first window's six
+rounds). Without a frame the same rounds allocate nothing in four of six and
+29440 bytes in two. `benchmark/centering/round_bytes.jl` measures all three.
+
 ## BRM integration
 
 Load BayesianRegressionModels (BRM) and call `brm_centering_kernels(rk)` on an
 RKBRMI model. The extension consumes BRM's public `adaptive_centering_frame`.
 `centering_kernels(rows)` prepares the same kernels directly from those rows.
-Both return `indices`, `map`, `to_model`, `log_jacobian`, `from_model` and
-`geometry`. `invoke_kernel(kernels.map, position, control)` returns the
-model-frame point and the log absolute Jacobian.
+Both return `indices`, `map`, `to_model`, `log_jacobian`, `from_model`,
+`geometry` and `score`. `invoke_kernel(kernels.map, position, control)` returns
+the model-frame point and the log absolute Jacobian. `score` is the leaf score
+of a frame in which a block has more than one cell, and `nothing` otherwise.
 
 Metadata is captured once; the numerical map, inverse and hierarchical geometry
 are RK kernels. They include correlated, nested, Student-t, known-scale,

@@ -32,9 +32,11 @@ np.testing.assert_equal(custom_c[:bundle.n_cells].tolist(), [0.25] * bundle.n_ce
 np.testing.assert_equal(custom_c[bundle.n_cells:].tolist(), [0.75] * bundle.metadata["n_states"])
 model_point, _ = bundle.maps.map(jnp.asarray(custom["position"][0]), custom_c)
 np.testing.assert_allclose(model_point, bundle.metadata["start"], atol=1e-11, rtol=1e-11)
-logp, grad = bundle.checks.compiled(jax.value_and_grad(bundle.logdensity(prepared)))(position, control)
-np.testing.assert_allclose(logp, check["value"], rtol=1e-9, atol=1e-9)
-np.testing.assert_allclose(grad, check["gradient"], rtol=1e-8, atol=1e-8)
+# One lane: the density's runtime check is functionalized inside the map, as in a fit.
+density = bundle.checks.lanes(jax.value_and_grad(bundle.logdensity(prepared)))
+logp, grad = bundle.checks.compiled(density)(position[None], control[None])
+np.testing.assert_allclose(logp[0], check["value"], rtol=1e-9, atol=1e-9)
+np.testing.assert_allclose(grad[0], check["gradient"], rtol=1e-8, atol=1e-8)
 
 tr = json.loads((directory / "transport.json").read_text())
 m = bundle.bind(prepared)

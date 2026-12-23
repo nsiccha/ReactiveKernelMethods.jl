@@ -1,0 +1,60 @@
+scheduled program: 25 instructions
+  inputs: position, momentum, uniform, step_size, n_steps, inverse_mass, control, logdensity,
+      gradient
+  outputs: position, logdensity, gradient, accepted, log_acceptance, energy_error
+  call sites: velocity 4, energy 2, momentum 4, position 2, value_and_gradient() 2, gradient 2,
+      logdensity 1, energy_error 2, log_acceptance 1, accepted 1
+
+quantities
+  stored: position, momentum, uniform, step_size, n_steps, inverse_mass, control, z0_position,
+      z0_momentum, energy_error, log_acceptance, accepted
+  logdensity = #joint10[1]
+  gradient = #joint10[2]
+  #joint10 = value_and_gradient(position, control)
+  velocity = inverse_mass .* momentum
+  energy = dot(momentum, velocity) / 2 - logdensity
+  z0_logdensity = z0_#joint10[1]
+  z0_#joint10 = value_and_gradient(z0_position, control)
+  z0_gradient = z0_#joint10[2]
+  z0_velocity = inverse_mass .* z0_momentum
+  z0_energy = dot(z0_momentum, z0_velocity) / 2 - z0_logdensity
+
+program
+  compute velocity = inverse_mass .* momentum
+  compute energy = dot(momentum, velocity) / 2 - logdensity
+  copy in parallel:
+      z0_position = position
+      z0_logdensity = logdensity
+      z0_gradient = gradient
+      z0_energy = energy
+  repeat n_steps times, the first one apart
+    carried: position, momentum, gradient, #joint10
+    merged: position, logdensity, gradient, energy_error
+    first:  # trip 1, when n_steps > 0
+      update momentum = momentum .+ (step_size / 2) .* gradient
+      compute velocity = inverse_mass .* momentum
+      update position = position .+ step_size .* velocity
+      compute #joint10 = value_and_gradient(position, control)
+      compute gradient = #joint10[2]
+      update momentum = momentum .+ (step_size / 2) .* gradient
+    body:  # trips 2 to n_steps
+      update momentum = momentum .+ (step_size / 2) .* gradient
+      compute velocity = inverse_mass .* momentum
+      update position = position .+ step_size .* velocity
+      compute #joint10 = value_and_gradient(position, control)
+      compute gradient = #joint10[2]
+      update momentum = momentum .+ (step_size / 2) .* gradient
+    finish:  # after the last trip, when n_steps > 0
+      compute velocity = inverse_mass .* momentum
+      compute logdensity = #joint10[1]
+      compute energy = dot(momentum, velocity) / 2 - logdensity
+      update energy_error = energy - z0_energy
+    empty:  # when n_steps == 0
+      update energy_error = energy - z0_energy
+  update log_acceptance = ifelse(isfinite(energy_error), min(zero(energy_error), -energy_error), oftype(energy_error, -Inf))
+  update accepted = log(uniform) < log_acceptance
+  if accepted
+    merged: position, logdensity, gradient
+    then: (nothing)
+    else:
+      copy (position, logdensity, gradient) = (z0_position, z0_logdensity, z0_gradient)

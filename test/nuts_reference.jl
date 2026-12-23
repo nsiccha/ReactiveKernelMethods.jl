@@ -35,26 +35,28 @@ end
 # A run of consecutive states: the momenta at its two ends and their sum.
 span(z) = (; first=z.momentum, last=z.momentum, rho=z.momentum, turning=false)
 reversed(a) = (; a..., first=a.last, last=a.first)
-turns(M, rho, p, q) = dot(M .* p, rho) < 0 || dot(M .* q, rho) < 0
+# `against` is `<` as DynamicHMC stops and `<=` as Stan does.
+turns(against, M, rho, p, q) = against(dot(M .* p, rho), 0) || against(dot(M .* q, rho), 0)
 # Two neighbouring runs as one. It turns as a whole, or when either run turns
 # together with the nearest state of the other.
-join(M, a, b) = (; a.first, b.last, rho=a.rho .+ b.rho, turning=
-    turns(M, a.rho .+ b.rho, a.first, b.last) ||
-    turns(M, a.rho .+ b.first, a.first, b.first) ||
-    turns(M, a.last .+ b.rho, a.last, b.last))
+join(against, M, a, b) = (; a.first, b.last, rho=a.rho .+ b.rho, turning=
+    turns(against, M, a.rho .+ b.rho, a.first, b.last) ||
+    turns(against, M, a.rho .+ b.first, a.first, b.first) ||
+    turns(against, M, a.last .+ b.rho, a.last, b.last))
 
-function nuts!(z; draws, step_size, max_depth, divergence_threshold)
+function nuts!(z; draws, step_size, max_depth, divergence_threshold, against=<)
+    join(a, b) = TestNUTSReference.join(against, z.inverse_mass, a, b)
     z.momentum = draws.momentum
     energy0, log_weight, log_accept = energy(z), 0.0, -Inf
     fwd, bwd, proposal, path = copy(z), copy(z), copy(z), span(z)
-    n, depth, diverged = 0, 0, false
+    n, depth, diverged, turning = 0, 0, false, false
     local sub                   # the new half: weight, acceptance, proposal, size
     # One more state at the open end. The half holds one of its states as its
     # proposal, each with probability proportional to exp(-energy).
     leaf!(z; step_size) = begin
         leapfrog!(z; step_size)
         energy_error = energy0 - energy(z)
-        isnan(energy_error) && (energy_error = -Inf)
+        (isnan(energy_error) || z.logdensity == Inf) && (energy_error = -Inf)
         diverged = energy_error < -divergence_threshold
         weight = logaddexp(sub.log_weight, energy_error)
         if sub.n == 0 || draws.leaf(depth, sub.n, inv(1 + exp(sub.log_weight - energy_error)))
@@ -70,7 +72,7 @@ function nuts!(z; draws, step_size, max_depth, divergence_threshold)
         (diverged || a.turning) && return a
         b = grow!(z, d - 1; step_size)
         (diverged || b.turning) && return b
-        join(z.inverse_mass, a, b)
+        join(a, b)
     end
     while depth < max_depth
         forward = draws.forward(depth)
@@ -78,15 +80,17 @@ function nuts!(z; draws, step_size, max_depth, divergence_threshold)
         half = forward ? grow!(fwd, depth; step_size) : grow!(bwd, depth; step_size=-step_size)
         n += sub.n
         log_accept = logaddexp(log_accept, sub.log_accept)
-        (diverged || half.turning) && break
+        turning = half.turning
+        (diverged || turning) && break
         # The new half takes the proposal with probability min(1, w_new / w_old).
         draws.doubling(depth, exp(min(sub.log_weight - log_weight, 0.0))) && (proposal = sub.proposal)
         log_weight = logaddexp(log_weight, sub.log_weight)
-        path = forward ? join(z.inverse_mass, path, half) : reversed(join(z.inverse_mass, reversed(path), half))
+        path = forward ? join(path, half) : reversed(join(reversed(path), half))
         depth += 1
-        path.turning && break
+        turning = path.turning
+        turning && break
     end
-    (; proposal.position, n_states=n, depth, diverged, acceptance_rate=exp(log_accept) / n)
+    (; proposal.position, n_states=n, depth, diverged, turning, acceptance_rate=exp(log_accept) / n)
 end
 
 # The draws that the native randomness of `reactive_nuts_method` makes from a key.
@@ -103,10 +107,14 @@ function funnel(q)
     -v^2 / 18 - k * v / 2 - exp(-v) * x2 / 2, vcat(-v / 9 - k / 2 + exp(-v) * x2 / 2, -exp(-v) .* q[2:end])
 end
 
+# A Gaussian beside a region where the log density is +Inf. A state there has
+# no weight and ends its tree as a divergence, as in DynamicHMC.
+wall(q) = (q[1] > 1.2 ? Inf : -dot(q, q) / 2, -q)
+
 # How many of `n` consecutive transitions agree, and what the trees were like.
-function agreement(f, d, step_size, max_depth, n; divergence_threshold=1000.0)
+function agreement(f, d, step_size, max_depth, n; divergence_threshold=1000.0, rule=:dynamichmc)
     target = BlackBoxKernel(:eval; native=NativeBinding((q, _) -> f(q)), jax=JAXBinding("target", "value_and_gradient"))
-    method = reactive_nuts_method(; value_and_gradient=target)
+    method = reactive_nuts_method(; value_and_gradient=target, rule)
     inputs, outputs = nuts_inputs(method), nuts_outputs(method)
     position, inverse_mass = collect(range(0.3, -0.4; length=d)), collect(range(0.7, 1.6; length=d))
     cached = f(position)
@@ -129,7 +137,8 @@ function agreement(f, d, step_size, max_depth, n; divergence_threshold=1000.0)
         destinations = map(o -> values[o] isa AbstractArray ? similar(values[o]) : nothing, outputs)
         compiled = NamedTuple{outputs}(transition!(native, destinations, oracle!; inputs=Tuple(NamedTuple{inputs}(values))))
         reference = nuts!(PhasePoint(counted, inverse_mass, copy(position), cached);
-            draws=keyed(key, position, inverse_mass), step_size, max_depth, divergence_threshold)
+            draws=keyed(key, position, inverse_mass), step_size, max_depth, divergence_threshold,
+            against=rule === :stan ? (<=) : (<))
         same += compiled.position == reference.position && compiled.n_states == reference.n_states &&
             compiled.depth == reference.depth && compiled.diverged == reference.diverged &&
             isequal(compiled.acceptance_rate, reference.acceptance_rate) && compiled_calls[] == reference_calls[]
@@ -154,6 +163,68 @@ end
     end
     # Both ways a tree stops occurred.
     @test divergent > 0 && stopped_early > 0
+end
+
+# One native transition from the origin with this momentum, always to the right.
+function one_transition(f, rule, momentum, max_depth)
+    d = length(momentum)
+    target = BlackBoxKernel(:eval; native=NativeBinding((q, _) -> f(q)), jax=JAXBinding("target", "value_and_gradient"))
+    method = reactive_nuts_method(; value_and_gradient=target, rule, randomness=nuts_randomness(:injected))
+    inputs, outputs = nuts_inputs(method), nuts_outputs(method)
+    key = (momentum, fill(true, max_depth), fill(0.5, (1 << max_depth) - 1), fill(0.5, max_depth))
+    values = reactive_nuts_prototypes(method; key, position=zeros(d), logdensity=0.0, gradient=zeros(d),
+        inverse_mass=ones(d), step_size=0.4, max_depth, control=())
+    NamedTuple{outputs}(run_resolved(resolve_method(method; valid=inputs, outputs), map(n -> values[n], inputs)...))
+end
+
+@testset "a state whose log density is +Inf diverges" begin
+    n = 150
+    found = agreement(wall, 2, 0.4, 10, n)
+    @test found.same == n
+    # Nothing else diverges on this target at this step size.
+    @test 0 < found.divergent < n
+    @test agreement(gaussian, 2, 0.4, 10, n).divergent == 0
+    @test agreement(wall, 2, 0.4, 10, n; rule=:stan) == found
+    # One leapfrog step from the origin onto a state with a log density of +Inf.
+    # Its weight is infinite under BlackJAX's rule, so the transition moves there.
+    onto(q) = (iszero(q) ? 0.0 : Inf, zero(q))
+    momentum = [1.0, -2.0]
+    for rule in (:dynamichmc, :stan, :blackjax)
+        out = one_transition(onto, rule, momentum, 1)
+        @test (out.n_states, out.diverged) == (1, rule !== :blackjax)
+        @test out.position == (rule === :blackjax ? 0.4 .* momentum : zeros(2))
+    end
+end
+
+# On a flat target a chain that starts at rest stays at rest, so every dot
+# product of a turn test is exactly zero.
+flat(q) = (0.0, zero(q))
+
+@testset "Stan's rule counts a dot product of exactly zero as a turn" begin
+    d, max_depth = 2, 3
+    draws = (; momentum=zeros(d), forward=Returns(true), leaf=Returns(false), doubling=Returns(true))
+    for (rule, against) in ((:dynamichmc, <), (:stan, <=))
+        compiled = one_transition(flat, rule, zeros(d), max_depth)
+        reference = nuts!(PhasePoint(flat, ones(d), zeros(d), flat(zeros(d))); draws, step_size=0.4, max_depth,
+            divergence_threshold=1000.0, against)
+        # DynamicHMC fills the tree. Stan stops at the first join.
+        @test (compiled.n_states, compiled.depth, compiled.turning) ==
+            (rule === :stan ? (1, 1, true) : (2^max_depth - 1, max_depth, false))
+        @test (reference.n_states, reference.depth, reference.turning) == (compiled.n_states, compiled.depth, compiled.turning)
+    end
+    # Where no dot product is exactly zero the two rules make the same draws.
+    n = 150
+    for (f, step_size, max_depth) in ((gaussian, 0.4, 10), (funnel, 0.4, 6))
+        found = agreement(f, 3, step_size, max_depth, n; rule=:stan)
+        @test found.same == n
+        @test found.stopped_early > 0
+    end
+    # The segment and the one-leaf entry take the rule, with the tree of `:dynamichmc`.
+    target = BlackBoxKernel(:eval; native=NativeBinding((q, _) -> flat(q)))
+    @test nuts_segment_method(; value_and_gradient=target, rule=:stan) isa MethodSpec
+    @test nuts_advance_method(; value_and_gradient=target, rule=:stan) isa MethodSpec
+    @test keys(nuts_advance_state(zeros(d), max_depth; rule=:stan)) == keys(nuts_advance_state(zeros(d), max_depth))
+    @test_throws ArgumentError reactive_nuts_method(; value_and_gradient=target, rule=:other)
 end
 
 end

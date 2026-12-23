@@ -45,6 +45,59 @@ include("warmuphmc_bundle.jl")
     @test_throws DimensionMismatch warmuphmc_state(method, proto; args..., control=ones(1,1))
 end
 
+@testset "a chain keeps no scratch between rounds" begin
+    # What the Python drivers read of a chain, whatever its target: the strings
+    # of these tuples, which stand as literals in the drivers.
+    literal(file, name) = [m[1] for m in eachmatch(r"\"(\w+)\"",
+        match(Regex("^ *$name = \\(([^)]*)\\)", "m"), read(joinpath(@__DIR__, "..", "python", file), String))[1])]
+    python_reads = union(literal("rkm_replica_memory.py", "TUNING_FIELDS"), literal("rkm_lanes.py", "small"),
+        literal("rkm_lanes.py", "_REPORT"))
+    @test ["search_iterations", "trace_count", "evaluations"] ⊆ python_reads
+    # The unfinished tree of a NUTS transition, what a half in progress needs, and
+    # what the last transition returned.
+    tree(p) = union(keys(nuts_advance_state(p.position, p.max_depth; rule=:dynamichmc)),
+        (:momentum, :turning, :tree_key, :subtree_key, :choice_key, :forward, :signed_step, :depth, :acceptance_rate))
+    target = gaussian_target(ScaledGaussian(ones(2)))
+    for halo in (:ring, :online)
+        prototype = warmuphmc_prototype(Float64, 2; halo)
+        method = warmuphmc_method(; value_and_gradient=target, prototype)
+        carried = warmuphmc_carried(method)
+        @test keys(prototype) ⊆ carried
+        @test (:logdensity, :gradient) ⊆ carried
+        @test setdiff(carried, keys(prototype), (:logdensity, :gradient)) ⊆ tree(prototype)
+        # A later round of the same transition reads these.
+        @test (:left_position, :right_position, :proposal_position, :pending_first, :half_weight) ⊆ carried
+        @test [x.name for x in warmuphmc_state_spec(method, prototype)] == collect(String.(carried))
+        @test python_reads ⊆ String.(carried)
+    end
+end
+
+# A prototype that adapts its centring takes its frame as one argument, so that
+# the frame's leaf score cannot be left out. Every refusal comes before any
+# kernel is prepared.
+@testset "the centring frame is one argument" begin
+    k = one_cell_kernels()
+    value_and_gradient = one_cell_target(OneCellFunnel(1.5, 0.5))
+    fixed = warmuphmc_prototype(Float64, 3; n_cells=1, control=[0.4])
+    adapt = warmuphmc_prototype(Float64, 3; n_cells=1, control=[0.4], centering=:adapt, indices=[1])
+    build(prototype; arguments...) = warmuphmc_method(; value_and_gradient, prototype, arguments...)
+    # A frame without `score` is refused, and the message says what to write.
+    @test_throws "`score=nothing` if every block has one cell" build(adapt;
+        centering=(; k.map, k.from_model, k.geometry))
+    @test_throws "kernel `geometry`" build(adapt; centering=(; k.map, k.from_model, score=nothing))
+    @test_throws "kernel or `nothing`" build(adapt; centering=(; k.map, k.from_model, k.geometry, score=1))
+    # The four keywords the frame replaced are answered with the new spelling.
+    for old in (:from_model, :geometry, :level, :score)
+        @test_throws "no longer takes `$old`" build(adapt; to_model=k.map, NamedTuple{(old,)}((nothing,))...)
+        @test_throws "centering=k" build(fixed; to_model=k.map, NamedTuple{(old,)}((nothing,))...)
+    end
+    @test_throws "has no keyword `scores`" build(adapt; centering=k, scores=nothing)
+    # Each prototype takes its own spelling, and the map has one source.
+    @test_throws "pass its frame as `centering=k`" build(adapt; to_model=k.map)
+    @test_throws "leave `to_model` out" build(adapt; to_model=k.map, centering=k)
+    @test_throws "`to_model=k.map`, and no `centering`" build(fixed; centering=k)
+end
+
 function regression(q, control)
     # Intercept and slope with independent standard normal priors and unit noise.
     residual = [0.25, 0.5, 1.0] .- (q[1] .+ [-1, 0, 1] .* q[2])
