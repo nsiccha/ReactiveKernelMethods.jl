@@ -1307,6 +1307,9 @@ end
     end
     text = message(() -> build(layers=(writes_self,)))
     @test occursin("the layer `writes_self` names `n_states`, which it does not take", text)
+    # Nor where the build decides a branch by it: a name of `constants` is asked of the reader there too.
+    text = message(() -> build(observers=(branches_on_self,)))
+    @test occursin("the observer `branches_on_self` names `record`, which it does not take", text)
 
     # Nor does a state that the extension holds.
     text = message(() -> build(observers=(holds_reader,)))
@@ -2801,6 +2804,66 @@ end
         check!(gate, energy_error)
     end
 end
+# A state that assigns and reads its fields through the receiver, `self.field`, and in a routine that is
+# given the state whole. One field has the spelling of a name of `constants`: `record`, which every NUTS
+# builder fixes. Held as `passes` it is the state's own value `passes_record`, a count of the run, and the
+# build knows nothing of it. `plain` and `late_plain` are the same count and the same branch by the name alone.
+@kernel add_late!(state) = begin
+    state.late += 1
+end
+@kernel counts_through_self() = begin
+    start!() = begin
+        record = 0
+        plain = 0
+        late = 0
+        late_plain = 0
+    end
+    count!() = begin
+        self.record = record + 1
+        plain = plain + 1
+        if self.record > 2
+            add_late!(__self__)
+        end
+        if plain > 2
+            late_plain = late_plain + 1
+        end
+    end
+end
+# The observer that holds it assigns a field of its own through the receiver as well.
+@kernel holds_counter() = begin
+    passes = counts_through_self()
+    observe_initial!() = begin
+        whole_calls = 0
+        start!(passes)
+    end
+    observe_leaf!() = begin
+        self.whole_calls = whole_calls + 1
+        count!(passes)
+    end
+end
+# A state with a field that one of its equations fixed, which its update assigns through the receiver.
+@kernel fixes_mode() = begin
+    mode = nothing
+    choose!() = begin
+        self.mode = 1
+    end
+end
+@kernel holds_fixed() = begin
+    fixed = fixes_mode()
+    observe_leaf!() = begin
+        choose!(fixed)
+    end
+end
+# An observer that branches on a name of `constants` through the receiver.
+@kernel branches_on_self() = begin
+    observe_leaf!() = begin
+        if self.record
+            branched = 1
+        else
+            branched = 2
+        end
+    end
+end
 
 @testset "an observer keeps a running covariance through `welford`, in fields of its own" begin
     target = ext_target()
@@ -2894,6 +2957,16 @@ end
     @test read!(watched, :read_again) == read!(watched, :read_total)
     @test read!(watched, :read_total) ≈ read!(both, :sum_total)
     @test any(!iszero, read!(watched, :read_again))
+    # A field through the receiver is the state's own value, in an assignment and in a condition: what
+    # `self.record` writes and what a branch on it reads is `passes_record`, a count of the leaves, and not
+    # the method's `record` of `constants`, which is `true` here. Each is what the name alone gives.
+    whole = reactive_nuts_method(; value_and_gradient=ext_target(), record_leaves=true, observers=(holds_counter,))
+    counted = reactive_nuts_state(whole; EXT_ARGS...)
+    run!(counted, whole)
+    @test read!(counted, :n_states) == n
+    @test read!(counted, :passes_record) == read!(counted, :passes_plain) == n
+    @test read!(counted, :passes_late) == read!(counted, :passes_late_plain) == n - 2
+    @test read!(counted, :whole_calls) == n
 end
 
 @testset "on a chain an observer's fields are zero in a new state and are kept, so a statistic over a run starts behind a flag" begin
@@ -2996,6 +3069,10 @@ end
     # writes it and the other reads it are built (`sums_from_one_start`, above).
     text = refused(() -> build(observers=(sums_twice,)))
     @test occursin(r"the observer `sums_twice` gives `twin_\w+` to two states that it holds, `sums` and `again`", text)
+    # What an equation of a held state fixed, no update of it assigns, also not through the receiver.
+    text = refused(() -> build(observers=(holds_fixed,)))
+    @test occursin("`mode` is nothing, fixed when the method is built, and takes a value of the run here; " *
+        "give the value of the run another name", text)
     # Nor do they write one value where one of them keeps it as its own and the observer gives it to the other.
     # A second state that only reads it is built (`sums_read_by_another`, above).
     text = refused(() -> build(observers=(sums_cleared_by_another,)))

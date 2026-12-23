@@ -461,6 +461,10 @@ end
 # `_kernel_peek`): in a text that is read as an extension's it is a name like
 # any other, and one that the text takes.
 # In a held state it is that state's own value of the name, as the name alone is.
+# The build asks what it knows by the same name, where a condition reads the
+# field and where an assignment writes it (`_kernel_known_field`,
+# `_kernel_whole`): asked by the field's bare name, `self.record` would be the
+# method's `record` of `constants`, past the reader.
 _kernel_own(s, field::Symbol) = isnothing(s.reader) ? field : (_kernel_reads(s, field); _record_get(s.groups, field, field))
 _own_fields(state::_KernelState) = state.fields
 _own_inputs(state::_KernelState) = state.inputs
