@@ -78,6 +78,16 @@ target_binding(k::BlackBoxKernel, ::Val{:native}) = k.native
 target_binding(k::BlackBoxKernel, ::Val{:jax}) = k.jax
 invoke_kernel(k::BlackBoxKernel, args...) = k.native.callable(args...)
 
+# Where a kernel keeps what is made from it once and then reused. Two tasks
+# that fill it at the same time each make a value, and either one is kept.
+# The slot is part of the kernel's identity: two kernels are the same (`===`)
+# only with the same slot. A copy of a kernel that differs in nothing the slot
+# depends on takes the slot of the original, so copies stay the same kernel.
+mutable struct _CalleeSlot
+    @atomic callee::Any
+    _CalleeSlot() = new(nothing)
+end
+
 """An RK specification prepared once for a method quantity."""
 struct PureKernel{S, P}
     spec::S
@@ -85,10 +95,18 @@ struct PureKernel{S, P}
     have::Tuple
     want
     types
-    # One constructor for every specification and prepared kernel.
+    # The kernel as a callee of ReactiveKernels' method form, made at its first
+    # use in a procedure and kept for every later one (`_kernel_callee`,
+    # resolved_procedure.jl). It depends on `spec`, `have` and `want` alone.
+    callee::_CalleeSlot
+    # One constructor for every specification and prepared kernel, and one
+    # that takes the slot of the kernel it copies.
     PureKernel(@nospecialize(spec), @nospecialize(prepared), @nospecialize(have::Tuple), @nospecialize(want),
             @nospecialize(types)) =
-        new{typeof(spec),typeof(prepared)}(spec, prepared, have, want, types)
+        new{typeof(spec),typeof(prepared)}(spec, prepared, have, want, types, _CalleeSlot())
+    PureKernel(@nospecialize(spec), @nospecialize(prepared), @nospecialize(have::Tuple), @nospecialize(want),
+            @nospecialize(types), callee::_CalleeSlot) =
+        new{typeof(spec),typeof(prepared)}(spec, prepared, have, want, types, callee)
 end
 PureKernel(@nospecialize(spec); have, want, types=nothing) = _pure_kernel(spec, Tuple(have), want, types)
 Base.@nospecializeinfer function _pure_kernel(@nospecialize(spec), @nospecialize(have::Tuple), @nospecialize(want), @nospecialize(types))
