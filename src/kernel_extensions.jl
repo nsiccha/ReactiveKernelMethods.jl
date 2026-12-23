@@ -426,8 +426,11 @@ function _slot_holder(s, n::Symbol)
 end
 # What the author of a text spliced into it, `$(:name)`. A name given so is a
 # quantity of the method by its name, past the lookup that every other name of
-# the text takes. A text of the method may write that; one that is read as an
-# extension's names what it takes itself.
+# the text takes. To a text of the method the value is given back as it is, and
+# an expression reads the quantity of that name; one that is read as an
+# extension's names what it takes itself. Where an update assigns a value, no
+# text has a spliced name: that is refused where the update's writes are
+# collected, before the text comes here (`_kr_member`, `_spliced_place`).
 function _kernel_spliced(s, @nospecialize(value))
     reader = s.reader
     isnothing(reader) && return value

@@ -1381,6 +1381,17 @@ end
         @test occursin("Write the name itself, `n_states`", text)
     end
     # The name is found in a record of names too, at any depth, as the lowering's own names for a record are.
+    # Where an update assigns a value, a spliced name is refused when the text is read, whoever the text is
+    # for: the macro throws, so the text is expanded here. The words say what to write.
+    assigns_spliced = Meta.parse("""
+        @kernel assigns_spliced() = begin
+            observe_leaf!() = begin
+                \$(:n_states) = 0
+            end
+        end""")
+    @test_throws "`\$(:n_states)` is spliced into the text where a name of the text stands, as on the left side " *
+        "of an assignment in an update" macroexpand(@__MODULE__, assigns_spliced)
+    @test_throws "Write the name itself, `n_states`" macroexpand(@__MODULE__, assigns_spliced)
     @test R._spliced_name(((:n_states,),)) === :n_states
     @test R._spliced_name((; first=(1, (; second=:n_states)))) === :n_states
     @test R._spliced_name((1, 2.0)) === nothing
