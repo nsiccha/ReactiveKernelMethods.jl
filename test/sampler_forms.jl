@@ -24,8 +24,6 @@ using ReactiveKernelMethods
 using ReactiveKernels: @kernel
 import JSON
 include("claims_fixtures.jl")
-include("../examples/centering_definition.jl")
-include("quorum_fixture.jl")
 
 const ROOT = pkgdir(ReactiveKernelMethods)
 const TABLE = joinpath(ROOT, "generated", "sampler_forms.md")
@@ -35,7 +33,7 @@ const WITH_SVI = haskey(ENV, "RKM_GPU_TESTS")
 WITH_SVI && include("sampler_forms_svi.jl")
 
 const ROWS = ("Metropolis", "HMC", "Riemannian HMC", "replica exchange pair", "NUTS", "WarmupHMC warm-up",
-    "adaptive centering", "fixed shared", "SVI iteration")
+    "SVI iteration")
 const COLUMNS = (:prepared => "Julia, prepared", :jax => "JAX source", :jax_run => "JAX, run",
     :cpp => "C++ source", :kernel => "one kernel", :chains => "many chains, Julia",
     :jax_chains => "many chains, JAX", :evaluation => "one evaluation per call")
@@ -86,11 +84,9 @@ declared: `jax_source` refuses a kernel input whose type is not declared, the
 graph kernels' `key` included.
 Riemannian HMC and the SVI iteration call Julia functions, bound again in JAX.
 The warm-up's target is a Julia function, given as a ReactiveKernels kernel to
-C++ and to the one kernel; its random draws stay Julia functions. Adaptive
-centering and fixed shared call an opaque sampler. A quorum method (the
-warm-up, adaptive centering, fixed shared) is resolved for what a chain
-carries between rounds: its sources, and the computed values the package asks
-to be carried. One round is one step.
+C++ and to the one kernel; its random draws stay Julia functions. It is a
+quorum method, resolved for what a chain carries between rounds: its sources,
+and the computed values the package asks to be carried. One round is one step.
 
 """
 
@@ -418,41 +414,9 @@ function warmup_row()
         oracle=unit_gaussian!, bindings=(; value_and_gradient=UNIT_TARGET))
 end
 
-# The triangular example of `examples/centering_definition.jl` on the
-# deterministic sampler of `quorum_fixture.jl`.
-function centering_row()
-    method = example_method(fixture_bindings())
-    fresh() = centering_state(method; key=1, model_position=[0.3, 1.2, -0.5], control=[0.4], indices=[1],
-        window_length=10, n_draws=20, max_windows=6)
-    quorum_cells(method, fresh)
-end
-
-# A deterministic dense sampler, as in `fixed.jl`.
-function dense_sampler()
-    init = BlackBoxKernel(:sampler_init;
-        native=NativeBinding((key, q, control, n, step_size, mass) -> (copy(q), step_size, copy(mass))),
-        jax=JAXBinding("rkm_blackjax", "sampler_init"))
-    step = BlackBoxKernel(:sampler_step; native=NativeBinding(function (key, state, control, adapting, at_end)
-        q = state[1] .+ 0.01 .* [sin(key), cos(key)]
-        step_size = adapting && at_end ? 1.0 / key : state[2]
-        mass = adapting && at_end ? [Float64(key) 0.2; 0.2 Float64(key + 1)] : state[3]
-        (key + 1, (q, step_size, mass), q, -q, -sum(abs2, q) / 2, false)
-    end), jax=JAXBinding("rkm_blackjax", "sampler_step"))
-    tuning = BlackBoxKernel(:sampler_tuning; native=NativeBinding(state -> (state[2], state[3])),
-        jax=JAXBinding("rkm_blackjax", "sampler_tuning"))
-    (; sampler_init=init, sampler_step=step, sampler_tuning=tuning)
-end
-
-function fixed_row()
-    method = fixed_shared_method(; dense_sampler()...)
-    fresh() = fixed_state(method; key=1, sampling_key=101, model_position=[0.1, 0.2], warmup=7,
-        segment_draws=3, n_draws=5)
-    quorum_cells(method, fresh)
-end
-
 const BUILDERS = ("Metropolis" => metropolis_row, "HMC" => hmc_row, "Riemannian HMC" => riemannian_row,
     "replica exchange pair" => replica_row, "NUTS" => nuts_row, "WarmupHMC warm-up" => warmup_row,
-    "adaptive centering" => centering_row, "fixed shared" => fixed_row, "SVI iteration" => svi_row)
+    "SVI iteration" => svi_row)
 
 # --- Running the emitted modules ------------------------------------------------------
 

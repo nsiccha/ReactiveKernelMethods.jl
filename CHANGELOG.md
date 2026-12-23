@@ -9,6 +9,270 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.91
+
+- NUTS is written once, as a loop over leapfrog steps (`src/nuts.jl`), and
+  every entry is composed from that text: `reactive_nuts_method`,
+  `nuts_segment_method`, the one-leaf entry (`nuts_advance_kernel`,
+  `nuts_advance_method`), `warmuphmc_method` and `fixed_dense_method`. The
+  constructors, keywords, outputs and their order are unchanged. So are the
+  draws for a key and the number of target calls, on the interpreter, compiled
+  Julia, C++ and JAX. Reported values differ in three cases, all below: a
+  module that records every leaf, the last bit of two values under BlackJAX's
+  rule, and a log density of `+Inf`, which also changes the draw.
+- The text for the DynamicHMC rule reads of its phase point only the position,
+  momentum, velocity, gradient, energy, log density and metric. The metric is
+  constant during a transition. The draw of a new momentum stands beside the phase point
+  as `refresh!`. The states `nuts_trajectory`, `nuts`, `blackjax_nuts` and
+  `euclidean_refresh` are not exported.
+- A JAX module that records every leaf (`record_leaves=true`) can differ from
+  0.1.90 when it runs under `jax.jit`: by one unit in the last place of a log
+  density at an end of the trajectory, and in the energy error computed from
+  it (up to 256 units in the last place, because that error is a small
+  difference of two energies). Without `jit` the module computes what it
+  computed before.
+- On a CPU with fused multiply-add, the energy and the acceptance rate that a
+  JAX module of BlackJAX's rule with a dense metric reports under `jax.vmap`
+  can differ from 0.1.90 in the last bit. The draws do not. Without fused
+  multiply-add the module equals BlackJAX 1.7.1 bit for bit, which
+  `test/blackjax_oracle.py` checks.
+- **Breaking:** the tree that `nuts_advance_state` returns has new field
+  names. Its fields follow the names of the sampler's text and change with
+  it. Read them from `keys(nuts_advance_state(position, max_depth; rule))`,
+  which gives them in the order of the tree, and write down only the public
+  ones. `nuts_advance_state` itself and the arguments of the one-leaf entry,
+  with their order, are unchanged.
+  - Kept, and public from now on under every rule: `in_transition`,
+    `n_states`, `num_doublings`, `energy0`, `weight`, `sum_log_accept`,
+    `momentum`, the ends `left_position`, `left_momentum`, `left_logdensity`,
+    `left_gradient` and `right_...` likewise, and the draw
+    `proposal_position`, `proposal_momentum`, `proposal_logdensity`,
+    `proposal_gradient`, `proposal_energy`. A test holds these names and
+    their kinds.
+  - Renamed: `subtree_size` is `half_size`, `leaf_index` is `leaf`,
+    `sub_weight` and `sub_accept` are `half_weight` and `half_accept`, and
+    the five `sub_...` fields of the new half's draw are `candidate_...`.
+  - Under `:dynamichmc`: `valid_depth` is `num_joined`. `momentum_sum`,
+    `old_far`, `old_near`, `first_momentum`, `span_sum` and the rows
+    `checkpoint_first`, `checkpoint_sum`, `checkpoint_last` are gone. In
+    their place stand the trajectory as a run, `path_first`, `path_last`,
+    `path_rho`, and one waiting run per height, `pending_first`,
+    `pending_last`, `pending_rho`. The tree has 36 fields, before 38.
+  - Under `:blackjax`: `total` and `half_sum` stand in place of
+    `momentum_sum` and `sub_sum`, and the rows `pending_first` and
+    `pending_sum` in place of `checkpoint_first` and `checkpoint_sum`.
+    `valid_depth`, `old_far`, `old_near` and `first_momentum` are gone. The
+    tree has 33 fields, before 37.
+- **Breaking:** `warmuphmc_prototype` no longer holds the rows
+  `checkpoint_first`, `checkpoint_sum` and `checkpoint_last`, and
+  `fixed_dense_prototype` no longer holds `checkpoint_first` and
+  `checkpoint_sum`. The waiting runs are values of the method, `pending_...`
+  as above: `warmuphmc_carried` lists them, and the Python bundle sizes them
+  for the dense warm-up. A caller that sized or filled the old rows drops
+  them. New in `warmuphmc_prototype` is `search_iterations`, the step sizes
+  that the last search tried after its first.
+- `reactive_nuts_method`, `nuts_segment_method`, `nuts_advance_method`,
+  `nuts_advance_kernel` and `nuts_advance_state` take `rule=:stan`. It makes
+  the three turn tests of `:dynamichmc` and also counts a dot product of
+  exactly zero as a turn, as Stan does. `:dynamichmc` does not count it, as
+  DynamicHMC does not.
+- Under `:dynamichmc` and `:stan` a state whose log density is `+Inf` has no
+  weight and ends its tree as a divergence, as in DynamicHMC. Before, such a
+  state passed with infinite weight. `:blackjax` is unchanged. The search for
+  the first step size after DynamicHMC (in `warmuphmc_method` and in the NUTS
+  segment) does not follow this rule yet: it still takes such a trial point
+  for a perfect step and tries a larger one, where DynamicHMC tries a smaller
+  one.
+- An update can keep a fixed number of records and address them by a computed
+  index: `pending = Vector{typeof(tree)}(undef, max_depth)`,
+  `pending[height + 1] = tree` and `waiting = pending[height + 1]`. The index is
+  any expression for one entry, such as `rows[n - i]`; `end`, `begin` and `:`
+  are refused. An entry is a number, an array or a named tuple of those. Each
+  field is stored as one array with the entry index as its first axis. An entry
+  takes a value that has no name, as in `rows[i] = i .* v` and
+  `pending[level] = (; value, moment)`. A field of an entry can stand in a
+  larger expression, as in `2 .* pending[level].moment`. A whole entry needs a
+  name first, `row = rows[i]`. Two declarations of one bank must name the same
+  number of entries.
+- Fixed: a field of an entry inside a larger expression, as in
+  `z = 2 .* draws[k].position` for a record of arrays, gave one number instead
+  of the entry's row when the field was a matrix, in 0.1.90 too. The same held
+  for an index that is not a name, as in `draws[k - 1].position`. Updates and
+  a state's equations now read the row. In an anonymous function, and under a
+  condition in an equation, such a read failed before; the message now says to
+  give the entry a name first.
+- Two states held under names that would share a slot, such as `a` with a
+  field `b_c` and `a_b` with a field `c`, are refused.
+- `jax_source(method)`, the module that keeps a flag beside every value, emits
+  a method that copies records, leaves a loop early or takes a field from a
+  second producer. It refused those since 0.1.85.
+- Fixed: `run = (; first=p, last=p)` gave both fields one slot, so a later
+  write of one field changed the other. Each field now has a slot of its own.
+- A state with its own updates can be held inside another state. In the
+  holder's equations `da = dual_averaging(; target=target_acceptance)` holds
+  one under a name, its updates call `fit!(da, acceptance_rate)`, and
+  `da.step` reads a field. An input given where the state is held names a
+  quantity of the holder. Every other input and field is the holder's
+  `<name>_<field>`, such as `da_log_step`. A held state can hold states, and
+  an update of the holder or a free update takes one as a record.
+- **Breaking:** in an update named with `!`, a call of a name ending in `!`
+  is an update call wherever it stands as a statement. Before, the last
+  statement was read as the returned value when Julia defines a function of
+  that name, such as `take!` or `empty!`. To return such a function's value,
+  write `return f!(x)`.
+- The two warm-ups are put together from adaptation rules that are written
+  apart from them: dual averaging, Welford's covariance, Stan's windows and
+  WarmupHMC's halo recorder (`src/adaptation.jl`, `src/window_adaptation.jl`,
+  `leaf_recorder` in `src/warmuphmc.jl`). The constructors, keywords,
+  prototype names and outputs of `fixed_dense_method` and `warmuphmc_method`
+  are unchanged. The temporaries that `warmuphmc_carried` lists beside them
+  have new names, and `window_stop` of the dense warm-up stays 0 until the
+  first slow window ends. A NUTS segment (`nuts_segment_method`) keeps its own
+  text of dual averaging.
+- An update can draw its own random numbers. It takes a stream,
+  `rng = random_stream(key)`, and calls `rand(rng)`, `rand(rng, Bool)`,
+  `rand(rng, 1:n)`, `rand(rng, length(x))`, `randn(rng)`,
+  `randn(rng, length(x))` or `randexp(rng)`, in the body, in a loop, in a
+  branch or as the default of an argument. Each draw is one equation over
+  ReactiveKernels' counter-based draws, so compiled Julia, JAX and C++ compute
+  it from the same definition: uniform numbers, coins and indices with the same
+  bits, normal and exponential numbers to the last places. `random_stream` and
+  `draws_from` are new exports. The draws are 64-bit.
+- `hamiltonian_monte_carlo` and `metropolis_hastings` take `rng`, a stream.
+  The step then draws its momentum or noise and its uniform inside the method
+  and also returns `rng`, the stream after its draws.
+  `transition!(prepared, generator)` gives such a step one key per call. HMC
+  draws its momentum for a diagonal and for a dense inverse mass. A stream is
+  refused for a `Float32` position.
+- Without `rng` both constructors are unchanged: the same inputs, outputs,
+  seeded draws and emitted programs. Their methods now show the draws,
+  `momentum = kinetic_momentum(z.inverse_mass, randn(rng, length(z.position)))`
+  and `uniform = rand(rng)`, as the defaults of the arguments a caller may
+  supply.
+- An argument that an update stores first and reads nowhere else, as in
+  `z.momentum = momentum`, is no longer copied before the call. A prepared
+  Metropolis or HMC step on supplied variates allocates nothing per warm call
+  (0.1.90: 64 and 1,344 bytes). With its own draws it allocates the arrays it
+  draws, 80 to 448 bytes in the cases measured on Julia 1.10.
+- `prepare_julia` no longer copies an array only because it passes through
+  several names, such as the arguments and the result of a function in an
+  update. After `b = a` it reads `a` for `b` until one of the two is written,
+  and drops a copy that nothing reads any more. Results are the same, and a
+  preparation can hold fewer arrays. Emitted JAX, C and C++ are unchanged.
+- A method that `prepare_julia` prepared compares its destinations with the
+  inputs it reads, no longer with every input. An array passed for an input
+  that the method never reads may now share storage with a destination.
+- `python/rkm_bundle.py` runs a dense export that an earlier version wrote,
+  also with another `max_tree_depth` than the export's. A fit started under an
+  earlier version is not resumed: `run_fits(..., resume=True)` refuses it with
+  "restart identity mismatch", as for every change of the package's Python.
+- **Breaking:** `warmuphmc_carried` lists only what a chain has to keep between
+  rounds: the names of the prototype, `logdensity`, `gradient`, and the parts of
+  an unfinished NUTS tree that a later round reads. In 0.1.90 it listed every
+  local of the method, and JAX copied each of them for every chain in every
+  round. `jax_source(method, carried)` and `warmuphmc_state_spec` follow the
+  list. A caller that resolves the round itself with
+  `resolve_method(method.method; valid=carried, outputs=carried)` names the
+  other sources as `locals`. A caller that reads a local such as
+  `drift_velocity` from a chain's state between rounds no longer finds it there.
+- A prepared round of `warmuphmc_method` that adapts its centring allocates in
+  the leaf score, once per evaluation of the target: at most 296,864 bytes in
+  a window of 7 rounds in 2 dimensions and 332,640 in 5, measured on Julia
+  1.10. With a fixed centring such a window allocates at most 320 and 384
+  bytes, as before.
+- A loop `for i in 1:n` that only its last statement can leave, as in
+  `converged && break` at its end, is emitted with its body in the loop itself.
+  Before, the body stood under a condition in the loop's test, and under
+  `jax.vmap` JAX copied all that a condition reads once per chain, also data
+  that the chains share. The emitted text of every method with such a loop
+  changes, a method of your own included. What it computes does not.
+- Around such a loop, and around a `while` over a Boolean local, the scheduler
+  keeps apart the paths on which another round follows and those on which the
+  loop ends. A round sees only what the first leave current, the statements
+  after the loop only what the second do. So a gradient that every finished
+  step leaves current is not computed again by the next one, although a step
+  that fails leaves it stale. A loop that makes no round changes nothing.
+  Because of that case, a value that was stale before the loop also counts as
+  stale after it, and a read there computes it again. This holds for a value
+  that only an equation gives and that is stale on every path into the loop.
+  It does not hold for the result of an opaque function or for a value that an
+  update assigns. In NUTS under BlackJAX's rule it costs one velocity per
+  doubling, which is computed again although it is current.
+- In a window of `warmuphmc_method`, the JAX emitter calls the kernel of 15
+  values as a whole instead of writing out its steps, before 12. New are
+  `da_log_step`, `da_log_step_bar`, `half_size`, `half_weight` and one
+  condition; `da_m` and `sub_weight` are gone. `prepare_julia` does so for 10
+  values, before 12.
+- **Breaking:** the centring warm-up in windows of a fixed number of
+  transitions is removed, with the opaque sampler bindings it ran.
+  `warmuphmc_method` is the package's centring warm-up, and
+  `fixed_dense_method` its warm-up with a dense metric shared within a fit.
+  What to change:
+  - `adaptive_centering_method` and `centering_state`: use
+    `warmuphmc_prototype(T, dimension; n_cells, centering=:adapt)`,
+    `warmuphmc_method` and `warmuphmc_state`. The target is one
+    `value_and_gradient` binding. The `sampler_init`, `sampler_step` and
+    `sampler_tuning` keywords have no successor.
+  - `fixed_shared_method` and `fixed_state`: use `fixed_dense_prototype`,
+    `fixed_dense_method` and `fixed_dense_state`. A caller that bound three
+    `JAXBinding("rkm_blackjax", …)` kernels binds one `value_and_gradient`
+    instead.
+  - `native_nuts`, `native_adaptive_nuts` and the WarmupHMC extension are
+    removed, and WarmupHMC is no longer a weak dependency. Use
+    `reactive_nuts_method` for a NUTS transition.
+  - Python: the modules `rkm_blackjax` (`nuts_step`, `make_nuts`,
+    `make_adaptive_nuts`, `sampler_init`, `sampler_step`, `sampler_tuning`)
+    and `rkm_progress` (`SamplerProgress`) are removed. So are
+    `centering_state`, `fixed_state`, `chain_batch` and `chain_report` of
+    `rkm_state`, which keeps `quorum_thresholds` and `value`. Run exported
+    bundles with `rkm_fits.run_fits`.
+  - The stored programs `generated/adaptive_centering.py` and
+    `generated/panel/method.py` with its `verification.md`, and the examples
+    `centering_definition.jl`, `brm_sample.py` and `brm_diagnostics.jl`, are
+    removed. To sample the panel, export it with
+    `examples/panel_export.jl <new-output-dir>`, load the directory with
+    `WarmupHMCBundle` and run it with `rkm_fits.run_fits`. `generated/panel/`
+    keeps the model, the centring map and the native checkpoint, which the
+    NUTS benchmark reads.
+- A call with keywords of an ordinary function works inside an update and in a
+  state's equations, as in `y = f(x; scale, by=2b)`, and so does an anonymous
+  function, as in `map((u, w) -> f(u; w), a, b)`. Its arguments are its own
+  names. Both failed with a syntax error or an unknown quantity before. A
+  function given in `bindings` still takes its arguments by position.
+- The centring that adaptive centring chooses can change for a model in which
+  a group has two or more correlated effects, such as a correlated intercept
+  and slope, and for grouped HSGP levels, in a fit exported with
+  `warmuphmc=(; centering=:adapt)`. The sampled distribution is the same. A
+  model whose groups have one effect each, or effects without a correlation,
+  is scored as before.
+  The reason: in such a block, a candidate `t` for cell `k` is now scored with
+  `h_k / s_k^t`, where
+  `h_k = s_k^c_k * g_k + sum over j > k of c_j * C[j,k] * g_j` is the gradient
+  with respect to the cell's innovation, `g` the gradient in the sampled
+  frame, `c` the controls and `C` the block's factor. No other cell's control
+  enters that score, which is BayesianRegressionModels' rule for a block.
+  Before, the score was `g_k * s_k^(c_k - t)`, which moves with the controls
+  of the later cells centred on cell `k`.
+  One case still differs from BayesianRegressionModels, as before: an HSGP
+  cell whose log scale has fallen to -110 or below. That package lets all
+  candidates tie there and chooses the non-centred one. Here the score uses
+  the floored scale, and rounding can choose another.
+  `centering_kernels` and `brm_centering_kernels` return the block's leaf
+  score as `score` (`nothing` where every block has one cell), and the
+  warm-up reads it from the frame (next entry).
+- **Breaking:** a warm-up that adapts its centring takes the centring frame as
+  one argument, `centering=k`, where `k` is what `centering_kernels` or
+  `brm_centering_kernels` returns. It replaces the keywords `to_model`,
+  `from_model`, `geometry` and `level` of such a warm-up, so that the frame's
+  leaf score cannot be left out. What to change:
+  - before: `warmuphmc_method(; value_and_gradient, prototype, to_model=k.map, from_model=k.from_model, geometry=k.geometry, level=k.level)`
+  - after: `warmuphmc_method(; value_and_gradient, prototype, centering=k)`
+
+  A prototype with fixed centring still takes `to_model=k.map`. A frame
+  written by hand is a named tuple with `map`, `from_model`, `geometry` and
+  `score`; write `score=nothing` if every block has one cell. An old keyword
+  is refused with a message that gives the new spelling.
+
 ## 0.1.90
 
 ### Tests that pin what the package claims

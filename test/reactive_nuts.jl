@@ -58,7 +58,8 @@ end
         @test read!(warm, :logdensity) == 7
         @test read!(warm, :leaf_weights) == T[1, 0, 0, 0, 0, 0, 0, 0]
         @test sum(weights) ≈ one(T)  # a retained tape from the preceding transition
-        @test !Base.isvalid(warm, :eval)
+        # The target's joint result has not been computed for the assigned point.
+        @test !Base.isvalid(warm, only(dependencies(m.graph, :logdensity)))
         @test isnan(read!(warm, :acceptance_rate))
         assign!(warm, :control, ())
         run!(warm, m)

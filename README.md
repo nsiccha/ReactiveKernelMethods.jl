@@ -546,38 +546,16 @@ current control if every candidate loss is nonfinite. The accumulator counts
 trajectory groups separately from observation weights; fewer than three groups
 produce an unavailable (`NaN`) loss. No observations are silently filtered.
 
-## Adaptive window method
+The losses match WarmupHMC's `candidate_scoring_losses` on identical weighted
+observations. The candidate observations are those of a block with one cell;
+a frame with larger blocks has its own leaf score (see BRM integration).
 
-`adaptive_centering_method` composes the pure model-frame map, inverse,
-log-Jacobian and geometry with opaque sampler initialization, transition and
-tuning bindings. Native `native_adaptive_nuts(problem_factory)` uses WarmupHMC;
-Python's `rkm_blackjax.make_adaptive_nuts(logdensity_factory)` uses BlackJAX.
-Both factories take controls and return the sampler-frame target, including the
-map's log Jacobian. The bindings own NUTS and linear metric/step-size tuning;
-each window starts from the step size and diagonal metric the previous window
-ended with (natively, WarmupHMC's own initial search finds the step size under
-that metric).
+## Quorum
 
-The result is a `QuorumMethod`: one per-chain round of `window_length`
-transitions, run in lockstep over a batch of chains. Each chain moves through
-its own phases: centring windows, one terminal tuning window, sampling with
-adaptation frozen, then completed (or exhausted). Each centring window scores
-its retained draws and ends with WarmupHMC's marginal-scale test: in the frame
-of the metric the window started with, every coordinate's scale
-`sqrt(sd(q) / sd(g))` is computed from the window's positions and gradients,
-and the window converges when the largest over the smallest is below
-`variance_cond_target` (2, as WarmupHMC). A window that fails selects new
-controls and publishes them with the current model point; reactive invalidation
-resets the sampler frame. A converged chain keeps its controls, as WarmupHMC
-re-selects centring only at windows that restart. As in WarmupHMC, every
-sampling round except the one that reaches `n_draws` is tested against the
-frozen metric too; a failing round restarts warm-up where the chain is, drops
-its retained draws, selects controls from that round's evidence and counts as a
-window. A chain that spends `max_windows` (16) windows without completing is
-exhausted.
-
-`run!(states, method; min_completed)` runs rounds until `min_completed` chains
-are admitted or none is active, then settles the rest. Admission is WarmupHMC's
+A warm-up is a `QuorumMethod`: one chain's round, run in lockstep over a batch
+of chains. `run!(states, method; min_completed)` runs rounds until
+`min_completed` chains are admitted or none is active, then settles the rest.
+Admission is WarmupHMC's
 completion quorum (`completion_warmup_mcmc`), with its defaults: at most 10 %
 of the retained draws divergent; a step size at least a tenth of the median of
 the siblings that keep draws; and an estimated log mass (mean model-frame log
@@ -591,40 +569,25 @@ differ from WarmupHMC: the batch is judged after each lockstep round, each
 waiting chain against the statuses at the start of that pass; and the log
 mass's standard error comes from batch means (at most 20 batches) instead of
 the log density's ESS. The admission kernel is linear in the number of chains.
-`jax_source(method)` emits the same loop as `run_quorum(states, min_completed,
-thresholds)`, one `jax.lax.while_loop` over `jax.vmap` rounds. Under `vmap` a
-finished or left-out chain's lane still computes (and discards) transitions
-until the loop stops, so each transition costs as much as the slowest lane's.
+An emitted JAX module has the same loop as `run_quorum(states, min_completed,
+thresholds)`, one `jax.lax.while_loop` over `jax.vmap` rounds;
+`quorum_thresholds` in `python/rkm_state.py` builds the thresholds. Under
+`vmap` a finished or left-out chain's lane still computes (and discards) its
+round until the loop stops, so each round costs as much as the slowest lane's.
 With `runtime_checks = :checkify`, `run_quorum`, `advance_quorum` and
 `round_quorum` compile only for a round whose loops run equally long in every
 chain: JAX's `checkify` refuses a mapped loop that does not. The fit drivers
 schedule chains on their own lanes and have no such limit.
 
-`centering_state` builds one chain's native inputs (`schedule=:quorum`, or
-`schedule=:fixed` for exactly `max_windows` windows, every chain kept when run
-with the thresholds off); `python/rkm_state.py` supplies the corresponding
-Python helpers, `quorum_thresholds`, `chain_batch` and `chain_report`.
-Cell indices use the 1-based RK convention in both languages. The method
-records each chain's window conditions, controls, restarts and separate
-divergence totals for warm-up (including terminal tuning) and retained sampling.
-
-`examples/centering_definition.jl` defines a three-coordinate triangular example.
-`generated/adaptive_centering.py` is its emitted-once module. The Python sampler
-driver is `test/blackjax_sampling.py`; it runs without Julia. Put `python/` and
-`generated/` on the Python module search path, as that driver does.
-
-The scorer matches WarmupHMC's `candidate_scoring_losses` on identical weighted
-observations. WarmupHMC normally scores good interior trajectory leaves;
-BlackJAX exposes only the draw and endpoints. This shared method uses one
-retained draw per transition, so it does not reproduce that online leaf stream.
-The native and BlackJAX linear tuning algorithms also differ.
-
 ## WarmupHMC warm-up
 
-`warmuphmc_method` translates WarmupHMC's adaptive warm-up into one reactive
+`warmuphmc_method` writes the diagonal warm-up of WarmupHMC 0.3.14 as one reactive
 method with the reactive NUTS, for batched GPU fits: budgeted windows,
 DynamicHMC's step-size search and dual averaging, the halo, the restart test,
-the diagonal refit and the divergence gate, with fixed centring controls. Each
+the diagonal refit and the divergence gate, with fixed or adaptive centring
+controls. It has no reflection or low-rank metric. Rules that WarmupHMC changed
+or added after 0.3.14 are not in it, except the whole-chain check of level walks
+(0.3.46), so its draws are not those of a current WarmupHMC. Each
 chain steps one gradient evaluation at a time on its own tree, so a round is a
 number of gradient evaluations per lane. `design/warmuphmc-jax.md` maps it to
 WarmupHMC's and DynamicHMC's code. `export_brm_method(...; kind=:warmuphmc)`
@@ -647,14 +610,38 @@ leaf. At a restart the method selects controls and moves the retained halo and
 current point to the selected frame between rounds. Each moved row costs a
 target evaluation. Level walks also run the whole-chain comparisons below.
 
+A candidate `t` for a cell is scored with the gradient with respect to the
+cell's innovation, divided by `s^t`. For a block of one cell that gradient is
+`s^c * g`. In a block of more than one cell (correlated random effects,
+grouped HSGP levels) it also carries the later cells centred on the cell,
+`h_k = s_k^c_k * g_k + sum over j > k of c_j * C[j,k] * g_j` with `C` the
+block's factor, so no other cell's control enters a cell's score. This is
+BRM's rule for a block. A frame with such a block brings this score as
+`score`, and a warm-up that adapts its centring takes the whole frame:
+`warmuphmc_method(; value_and_gradient, prototype, centering=k)`, with `k`
+what `centering_kernels` or `brm_centering_kernels` returns. A frame written
+by hand is a named tuple with `map`, `from_model`, `geometry` and `score`;
+one without `score` is refused. A prototype with fixed centring takes the
+frame's map only, `to_model=k.map`.
+
+On the native path a block's score copies the gradient once per scored leaf:
+80 bytes at two coordinates in Float64. A warm native round with a centring
+frame allocates under either score, most of it in the leaf score that every
+adaptive warm-up runs: 372448 to 443136 bytes a round of 64 evaluations with
+every cell scored as a block of one, and 4880 to 5120 bytes more with the
+block's score (one block of two cells, Float64, the first window's six
+rounds). Without a frame the same rounds allocate nothing in four of six and
+29440 bytes in two. `benchmark/centering/round_bytes.jl` measures all three.
+
 ## BRM integration
 
 Load BayesianRegressionModels (BRM) and call `brm_centering_kernels(rk)` on an
 RKBRMI model. The extension consumes BRM's public `adaptive_centering_frame`.
 `centering_kernels(rows)` prepares the same kernels directly from those rows.
-Both return `indices`, `map`, `to_model`, `log_jacobian`, `from_model` and
-`geometry`. `invoke_kernel(kernels.map, position, control)` returns the
-model-frame point and the log absolute Jacobian.
+Both return `indices`, `map`, `to_model`, `log_jacobian`, `from_model`,
+`geometry` and `score`. `invoke_kernel(kernels.map, position, control)` returns
+the model-frame point and the log absolute Jacobian. `score` is the leaf score
+of a frame in which a block has more than one cell, and `nothing` otherwise.
 
 Metadata is captured once; the numerical map, inverse and hierarchical geometry
 are RK kernels. They include correlated, nested, Student-t, known-scale,
@@ -728,54 +715,15 @@ A row family these kernels do not build raises an
 `ArgumentError` naming it. That is the case for an SBBRMI's exact-total and
 sum-to-zero rows (`family = :scalar`), which an RKBRMI never returns.
 
-For the frozen `generated/panel/` example, `examples/brm_sample.py` runs
-the historical fixed-window modules with BlackJAX on CUDA. Use the
-[shared fit runner](#shared-fit-orchestration) for new exports.
-By default it runs the quorum schedule (`--schedule quorum`,
-`--max-windows 16`, `--min-completed` one less than `--chains`) and writes the
-admitted chains' model-frame draws to `draws-<seed>.f64`, the left-out chains'
-whole buffers to `left-out-draws-<seed>.f64`, and every chain's status, windows,
-restarts, conditions, controls, step size, divergences and log mass to
-`runs.json`, with WarmupHMC's runtime-selection caveat when the quorum cut a
-chain short. It exits non-zero when a seed's quorum is not met.
-`--schedule fixed --max-windows N` runs exactly `N` windows on every chain and
-keeps them all.
-Install Treebars' Python module from `Treebars.jl/python` (Treebars 0.1.7 or
-newer), or put that directory on `PYTHONPATH`. The driver reports density
-checking, compilation, per-seed sampling and saving through Treebars, writing
-`KB_PROGRESS_FILE` when set. A host callback counts every lane transition
-inside the jitted method, against an upper bound, since the quorum may stop
-earlier. Compilation and sampling times are recorded
-separately, and the executable is reused across seeds. This adds no Julia
-dependency to the Python runtime.
-On the synthetic panel the fixed schedule met its CUDA criterion (maximum rank
-R-hat at most 1.02 for seeds 51 and 52, all coordinates and all four chains)
-with eight centering windows and did not with four; `generated/panel/verification.md`
-records those runs, the uncentered comparison and the quorum schedule's
-acceptance: with the driver's defaults, the quorum met the same bound over the
-admitted chains on seeds 51–56 (max rank R-hat 1.005–1.0199, three or four of
-four chains admitted, none left out as stuck). The triangular example is a
-separate check.
-
 `examples/panel_export.jl` preserves the recovered four-term panel's exact data
 and priors, asserts its fingerprints, and records both native reference
 environments. Prior parameters are runtime inputs with the benchmark's defaults.
-New panel exports use `kind=:warmuphmc` with `centering=:adapt` and
-400 draws. Load them with `WarmupHMCBundle`. The reference timings and
-diagnostics above belong to the older fixed-window run.
+Panel exports use `kind=:warmuphmc` with `centering=:adapt` and
+400 draws. Load them with `WarmupHMCBundle`.
 
-`generated/panel/` contains a frozen export of this exact panel, including its
-native checkpoint and reference metadata. Pass it directly to
-`examples/brm_sample.py` to run without Julia or a new emission.
-
-For that frozen example, run `examples/brm_sample.py generated/panel/ <new-output> --check-only`
-on CUDA to compare the map, inverse, Jacobian, actual density and gradient with
-the native checkpoint.
-Use `examples/brm_diagnostics.jl <sampling-output>` to report all-coordinate rank
-R-hat, bulk and tail ESS and divergence totals over the admitted chains, and
-(reported, not judged) the max R-hat over every chain that retained all its
-draws. The uncentered comparison uses `--schedule fixed --max-windows 0
---initial-control 0`; its terminal linear tuning still runs.
+`generated/panel/` holds this panel's emitted model and centring map with its
+native checkpoint and reference metadata. The NUTS benchmark
+(`benchmark/nuts/`) times its density from there.
 
 The Julia exporters accept `--native-only` to check the original density,
 map, inverse, Jacobian and four directional gradients without JAX emission.
@@ -848,7 +796,7 @@ For a small model that needs a shared dense metric, choose `fixed_dense`.
 As of 0.1.78, re-export earlier dense bundles and start in a new output
 directory. The previous `centering` export has retired. Use the adaptive
 `warmuphmc` example above with `WarmupHMCBundle`. Its adaptation and
-admission rules differ from the old fixed-window method.
+admission rules differ from that export's.
 
 ```python
 from rkm_fits import ExportBundle
@@ -913,8 +861,7 @@ still cost device time. `segment_evaluations` defaults to `segment_draws`
 and cannot exceed it, so even one-step trees fit in the output buffer.
 Julia callers can construct a `fixed_dense_prototype`, pass it with
 `value_and_gradient` to `fixed_dense_method` and start each
-`fixed_dense_state` with separate `key` and `sampling_key`. The older
-`fixed_shared_method` accepts opaque whole-transition bindings.
+`fixed_dense_state` with separate `key` and `sampling_key`.
 
 Device buffers hold one segment plus sampler/adaptation state. Every sampling
 draw is written without thinning, including partial excluded chains and epochs
@@ -1164,19 +1111,13 @@ After resolving the environment, run:
 
 ```sh
 julia --startup-file=no --project=test test/runtests.jl
-julia --startup-file=no --project=test test/native_sampling.jl
 python3 -B test/jax_parity.py
-python3 -B test/adaptive_parity.py
-python3 -B test/blackjax_sampling.py
 julia --startup-file=no --project=test test/brm_centering.jl
 python3 -B test/brm_centering.py
 julia --startup-file=no --project=test test/brm_export.jl
-julia --startup-file=no --project=test test/brm_diagnostics.jl
 julia --startup-file=no --project=test test/fit_diagnostics.jl
 julia --startup-file=no --project=test test/panel_export.jl
-python3 -B test/progress_sampling.py
 julia --startup-file=no --project=test test/orchestration_export.jl
-python3 -B test/streaming_parity.py
 python3 -B test/fit_acceptance.py /new/artifacts --kind fixed_dense --dtype Float64 --extended
 python3 -B test/fit_edges.py /new/edge-artifacts
 julia --startup-file=no --project=test test/fixed_dense_emit.jl /new/dense-replay
@@ -1210,10 +1151,12 @@ python3 -B test/python_imports.py "$(julia --startup-file=no --project=test -e '
 interpreter is configured. The tests compare fresh source trees before and
 after imports and include a control that demonstrates bytecode writes.
 
-`test/warmuphmc_faithful.jl` (in `runtests.jl`) checks the warm-up against
-WarmupHMC itself: it drives WarmupHMC's own window code with the method's NUTS
-transitions and compares every step size, window, budget, halo, restart,
+`test/warmuphmc_rules.jl` (in `runtests.jl`) checks the rules of WarmupHMC
+0.3.14 against WarmupHMC's own code: it drives its window code with the method's
+NUTS transitions and compares every step size, window, budget, halo, restart,
 metric and draw, and it compares outcomes over seeds with native WarmupHMC.
+WarmupHMC runs from a diagonal start and without reflections there, on targets
+where its later rules do not act, so a pass does not show agreement with those.
 `test/warmuphmc_jax.py` replays the same variates in the emitted module and
 compares every carried value of every chain with the native run; set
 `XLA_FLAGS=--xla_gpu_autotune_level=0` for CUDA. The Pathfinder pair compares
@@ -1252,8 +1195,8 @@ model raises `ConcurrencyViolationError("setfield!: atomic field cannot be
 written non-atomically")` before any centring kernel runs. The same holds for
 `export_brm_method` on such a model.
 
-Bindings were checked with BlackJAX 1.7.1 and JAX 0.12.0.1. The lower-level incremental
-BlackJAX adapter uses the public `window_adaptation.base` interface, which
+The tests' BlackJAX reference (`test/rkm_blackjax.py`) was checked with BlackJAX 1.7.1
+and JAX 0.12.0.1. It uses the public `window_adaptation.base` interface, which
 BlackJAX has deprecated; migrating it requires a replacement incremental API.
 
 ## License and earlier implementation

@@ -43,11 +43,9 @@ declared: `jax_source` refuses a kernel input whose type is not declared, the
 graph kernels' `key` included.
 Riemannian HMC and the SVI iteration call Julia functions, bound again in JAX.
 The warm-up's target is a Julia function, given as a ReactiveKernels kernel to
-C++ and to the one kernel; its random draws stay Julia functions. Adaptive
-centering and fixed shared call an opaque sampler. A quorum method (the
-warm-up, adaptive centering, fixed shared) is resolved for what a chain
-carries between rounds: its sources, and the computed values the package asks
-to be carried. One round is one step.
+C++ and to the one kernel; its random draws stay Julia functions. It is a
+quorum method, resolved for what a chain carries between rounds: its sources,
+and the computed values the package asks to be carried. One round is one step.
 
 | sampler | Julia, prepared | JAX source | JAX, run | C++ source | one kernel | many chains, Julia | many chains, JAX | one evaluation per call |
 |---|---|---|---|---|---|---|---|---|
@@ -57,9 +55,7 @@ to be carried. One round is one step.
 | replica exchange pair | matches | generated | matches | generated | built | no entry | matches | no entry |
 | NUTS | matches | generated | matches | generated | built | no entry | matches | matches |
 | WarmupHMC warm-up | matches | generated | not tried [2] | refused [3] | refused [3] | matches | not tried [2] | no entry |
-| adaptive centering | matches | generated | not tried [2] | refused [4] | refused [4] | matches | not tried [2] | no entry |
-| fixed shared | matches | generated | not tried [2] | refused [4] | refused [4] | matches | not tried [2] | no entry |
-| SVI iteration | matches | generated | matches | refused [5] | refused [5] | no entry | matches | no entry |
+| SVI iteration | matches | generated | matches | refused [4] | refused [4] | no entry | matches | no entry |
 
 ## Notes
 
@@ -69,6 +65,4 @@ to be carried. One round is one step.
 
 [3] ArgumentError: resolved_kernel needs an RK graph binding for transition_key; native/JAX callables cannot be emitted
 
-[4] ArgumentError: resolved_kernel needs an RK graph binding for sampler_init; native/JAX callables cannot be emitted
-
-[5] ArgumentError: resolved_kernel needs an RK graph binding for global_term; native/JAX callables cannot be emitted
+[4] ArgumentError: resolved_kernel needs an RK graph binding for global_term; native/JAX callables cannot be emitted

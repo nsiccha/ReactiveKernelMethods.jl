@@ -110,6 +110,18 @@ function method_prototypes(s)
     (; (q.name => s.layouts.values[q.name] for q in s.quantities)...)
 end
 
+# The layout of every value of an input-based source that is not an entry
+# input, with the element type and size of an array in place of the array. A
+# method built at a small example keeps them on its graph, for a caller that
+# sizes the same values for other entry values.
+function method_layouts(s)
+    isnothing(s.layouts) && return nothing
+    _resolve_layouts!(s)
+    shared = Base.IdSet{Any}()
+    Dict{Symbol,Any}(q.name => _compact_exemplar(s.layouts.values[q.name], shared)
+        for q in s.quantities if q.name ∉ s.entries)
+end
+
 function _array_example(T, ax, args)
     for a in args
         a isa AbstractArray && eltype(a) === T && axes(a) == ax && return a
@@ -145,6 +157,14 @@ function _layout_call(author, op, args::Vector{Any}, broadcasted)
         return _unknown_layout
     end
     fn isa Function || fn isa Type || return _unknown_layout
+    if !broadcasted && length(args) == 2 && all(a -> a isa Integer, args)
+        # ReactiveKernels' counter-based draws: one value for a key and a counter.
+        fn in (ReactiveKernels.random_uniform, ReactiveKernels.random_normal) && return 0.0
+        fn === ReactiveKernels.random_bool && return false
+        fn === ReactiveKernels.random_fold && return zero(Int64)
+    end
+    !broadcasted && fn === ReactiveKernels.random_index && length(args) == 3 && all(a -> a isa Integer, args) &&
+        return zero(Int64)
     if !broadcasted && fn === LinearAlgebra.cholesky && length(args) == 1
         a = only(args)
         mat = a isa LinearAlgebra.Symmetric ? parent(a) : a
@@ -223,6 +243,33 @@ function _layout_call(author, op, args::Vector{Any}, broadcasted)
     _unknown_layout
 end
 
+# A call with keywords on numbers, or entry by entry over arrays when dotted.
+# As for `_layout_call`, inference reads the function's code and never runs it.
+function _layout_keyword_call(author, op, args::Vector{Any}, @nospecialize(keywords::NamedTuple), broadcasted)
+    isdefined(author, op) && isconst(author, op) || return _unknown_layout
+    fn = getglobal(author, op)
+    fn isa Function && all(v -> v isa Number, values(keywords)) || return _unknown_layout
+    arrays = filter(a -> a isa AbstractArray, args)
+    ts = Any[_layout_eltype(a) for a in args]
+    all(t -> t <: Number, ts) && (broadcasted || isempty(arrays)) || return _unknown_layout
+    T, _ = _pure_scalar(Core.kwcall, Any[typeof(keywords), typeof(fn), ts...])
+    !isnothing(T) && isbitstype(T) && T <: Number || return _unknown_layout
+    isempty(arrays) ? zero(T) : _array_example(T, Base.Broadcast.combine_axes(arrays...), args)
+end
+
+# What an anonymous function returns for one entry of each array.
+function _layout_entry(@nospecialize(f::Expr), arrays::Vector{Any}, env, author)
+    names = _kr_own_names(first(f.args))
+    length(names) == length(arrays) && all(a -> a isa AbstractArray, arrays) || return _unknown_layout
+    inner = copy(env)
+    for (n, a) in zip(names, arrays)
+        eltype(a) <: Number && isbitstype(eltype(a)) || return _unknown_layout
+        inner[n] = zero(eltype(a))
+    end
+    value = _layout_expr(last(f.args), inner, author)
+    value isa Number ? value : _unknown_layout
+end
+
 function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
     x isa Number && return x
     x isa QuoteNode && return x.value
@@ -254,6 +301,9 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
             Tuple(Any[_layout_expr(last(kw.args),env,author) for kw in fields]))
     elseif x.head === :tuple
         return Tuple(Any[_layout_expr(y,env,author) for y in x.args])
+    elseif x.head === :block
+        body = filter(y -> !(y isa LineNumberNode), x.args)
+        return length(body) == 1 ? _layout_expr(only(body),env,author) : _unknown_layout
     end
     dotted = x.head === :. && Meta.isexpr(last(x.args),:tuple)
     (x.head === :call || dotted) || return _unknown_layout
@@ -276,6 +326,16 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
     end
     f isa Symbol || return _unknown_layout
     operands = dotted ? last(x.args).args : x.args[2:end]
+    if !dotted && f in (:map,:sum,:prod,:maximum,:minimum) && length(operands) >= 2 && Meta.isexpr(first(operands),:->) &&
+            isdefined(scope, f) && getglobal(scope, f) === getglobal(Base, f)
+        arrays = Any[_layout_expr(a,env,author) for a in operands[2:end]]
+        value = _layout_entry(first(operands), arrays, env, author)
+        value isa Number || return _unknown_layout
+        ax = axes(first(arrays))
+        f === :map && return all(a -> axes(a) == ax, arrays) ? _array_example(typeof(value), ax, arrays) : _unknown_layout
+        T = Base.promote_op(getglobal(Base,f), Array{typeof(value),length(ax)})
+        return isconcretetype(T) && T <: Number ? zero(T) : _unknown_layout
+    end
     if !dotted && f in (:sum,:prod,:maximum,:minimum,:all,:any) && length(operands) == 2
         mapper, collection = operands
         mapper_scope, mapper_name = mapper isa GlobalRef ? (mapper.mod, mapper.name) : (author, mapper)
@@ -289,8 +349,25 @@ function _layout_expr(@nospecialize(x), env::Dict{Symbol,Any}, author::Module)
             end
         end
     end
-    args = Any[_layout_expr(a,env,author) for a in operands]
+    if !dotted && f in (:random_normals, :random_uniforms) && length(operands) == 3 &&
+            isdefined(scope, f) && getglobal(scope, f) === getglobal(ReactiveKernels, f)
+        # A vector of draws has the length of the quantity it is drawn for.
+        n = last(operands)
+        Meta.isexpr(n, :call, 2) && first(n.args) === :length || return _unknown_layout
+        like = _layout_expr(last(n.args),env,author)
+        return like isa AbstractArray ? _array_example(Float64, (Base.OneTo(length(like)),), (like,)) : _unknown_layout
+    end
+    named = Any[]
+    for a in operands
+        Meta.isexpr(a,:parameters) ? append!(named,a.args) : Meta.isexpr(a,:kw) && push!(named,a)
+    end
+    args = Any[_layout_expr(a,env,author) for a in operands if !Meta.isexpr(a,(:parameters,:kw))]
     all(_layout_known,args) || return _unknown_layout
+    if !isempty(named)
+        all(a -> Meta.isexpr(a,:kw),named) || return _unknown_layout
+        given = Any[_layout_expr(last(a.args),env,author) for a in named]
+        return _layout_keyword_call(scope,f,args,NamedTuple{Tuple(Symbol[first(a.args) for a in named])}(Tuple(given)),dotted)
+    end
     if startswith(String(f),".")
         f = Symbol(chop(String(f);head=1,tail=0))
         dotted = true

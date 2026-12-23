@@ -1,8 +1,9 @@
-# WarmupHMC's adaptive warm-up (WarmupHMC 0.3.14, `adaptive_warmup_mcmc`) as one
+# The adaptive warm-up of WarmupHMC 0.3.14 (`adaptive_warmup_mcmc`) as one
 # reactive state composed with the reactive NUTS tree. The metric is WarmupHMC's
-# `:diagonal` candidate, and centring controls stay as given (WarmupHMC with
-# `nonlinear_adapt = false`). design/warmuphmc-jax.md maps every step to its
-# WarmupHMC and DynamicHMC source.
+# `:diagonal` candidate, without reflections or a low-rank factor. Centring
+# controls stay as given or adapt. Rules that WarmupHMC changed or added after
+# 0.3.14 are not here, except the whole-chain check of level walks (0.3.46).
+# design/warmuphmc-jax.md maps every step to its WarmupHMC and DynamicHMC source.
 
 # Phase codes of one chain; the quorum's admission reads codes 4 and 5.
 const WARMUPHMC_PHASES = ("warming", "initializing", "sampling", "completed", "exhausted")
@@ -90,106 +91,139 @@ end
     summary = _whmc_summary_value(phase, step_size, divergences, count, estimate)
 end
 
-@kernel _whmc_chain(point, halo, left, key, chain_key, control, inverse_mass, step_size) = begin
+# WarmupHMC's halo recorder (`record!` with `LimitedRecorder2`): one good leaf
+# drawn uniformly from each block of `thin` leaf visits. `pick` says whether the
+# leaf being visited is its block's draw. The running sums of the recorded
+# positions and gradients follow every change, and they restart whenever the
+# recorder is emptied.
+@kernel leaf_recorder(size, slot, inner, triggered, written, shift_q, sum_q, sum_qq, shift_g, sum_g, sum_gg;
+        point, rows, thin, capacity, pick, online) = begin
+    q = shifted_sums(shift_q, sum_q, sum_qq)
+    g = shifted_sums(shift_g, sum_g, sum_gg)
+
+    visit!(good) = begin
+        write = good & !triggered
+        if online
+            keep_block!(write)
+        else
+            keep_row!(write)
+        end
+    end
+    # Online, the recorder keeps no rows: the block's current pick joins the
+    # running sums when its block closes.
+    keep_block!(write) = begin
+        if write
+            block_q = point.position
+            block_g = point.gradient
+            written = true
+            triggered = pick
+        end
+        inner += 1
+        if inner == thin
+            if written
+                if size == 0
+                    start!(q, block_q)
+                    start!(g, block_g)
+                end
+                add!(q, block_q)
+                add!(g, block_g)
+                size += 1
+            end
+            inner = 0
+            triggered = false
+            written = false
+        end
+    end
+    # With rows, the pick takes the row at `slot` in a ring of `capacity` rows,
+    # in place of the row an earlier block left there.
+    keep_row!(write) = begin
+        replaces = write & (slot <= size)
+        old_position = rows[slot].position
+        old_gradient = rows[slot].gradient
+        if write & (size == 0)
+            start!(q, point.position)
+            start!(g, point.gradient)
+        end
+        replace!(q, point.position, write, old_position, replaces)
+        replace!(g, point.gradient, write, old_gradient, replaces)
+        # The row itself is stored by `store!`, outside every branch: under
+        # `vmap` a branch's outputs are selected whole, and the ring is large.
+        pending = write
+        pending_slot = slot
+        pending_q = point.position
+        pending_g = point.gradient
+        if write
+            written = true
+            size = max(size, slot)
+            triggered = pick
+        end
+        inner += 1
+        if inner == thin
+            if written
+                slot = 1 + mod(slot, capacity)
+            end
+            inner = 0
+            triggered = false
+            written = false
+        end
+    end
+    store!() = begin
+        if !online
+            stored_position = rows[pending_slot].position
+            stored_gradient = rows[pending_slot].gradient
+            kept_position = ifelse.(pending, pending_q, stored_position)
+            kept_gradient = ifelse.(pending, pending_g, stored_gradient)
+            rows[pending_slot].position = kept_position
+            rows[pending_slot].gradient = kept_gradient
+            pending = false
+        end
+    end
+
+    # Forget the recorded leaves.
+    empty!() = begin
+        size = 0
+        empty!(q)
+        empty!(g)
+    end
+    # Forget them and begin with a new block at the first row.
+    restart!() = begin
+        slot = 1
+        inner = 0
+        triggered = false
+        written = false
+        empty!()
+    end
+end
+
+@kernel _whmc_chain(point, ring, left, key, chain_key, control, inverse_mass, step_size) = begin
     active = phase <= 3
     retains = (epoch_transitions + 1) > stepsize_adaptation_limit
     starting = !in_transition & !(retains & ((restarts != trace_epoch) | (trace_count >= segment_length)))
     searching = (phase == 2) & !crossed & (search_iterations < max_search_iterations)
     mass = stream_mass(sample_moments, density_sum, draw_index, n_draws, mass_prefix, mass_prefix_count)
     summary = summarize(phase, step_size, sampling_divergences, draw_index, mass)
+    # Stan's dual averaging of the step size, as DynamicHMC and WarmupHMC run it
+    # (`fit!`): a restart is iteration one, and the average takes the step each
+    # update proposes. BlackJAX's warm-up in `fixed.jl` differs in both (`fit_used!`).
+    da = dual_averaging(; target=target_acceptance)
+    # The halo: the leaves the metric is fitted to.
+    halo = leaf_recorder(; point, rows=ring, thin, capacity=recording_target, pick=pick_halo_leaf,
+        online=online_halo)
     # The keyed draw is a derived quantity. Only its decision needs to survive
     # a leaf visit, and the comparison uses the chain's floating-point type.
     halo_draw = halo_uniform(key, n_states)
-    pick_halo_leaf = oftype(step_size, halo_draw) <= one(step_size) / (thin - halo_inner)
-
-    # WarmupHMC's halo recorder (`record!` with `LimitedRecorder2`): one good
-    # leaf drawn uniformly per block of `thin` leaf visits, into a ring of
-    # `recording_target` rows. Running sums, shifted by the first column the
-    # ring took after it was emptied, follow every write.
-    halo_visit!(good) = begin
-        write = good & !halo_triggered
-        if online_halo
-            online_visit!(write)
-        else
-            ring_visit!(write)
-        end
-    end
-    # The online halo keeps no rows: the block's current pick is added to the
-    # running sums when its block closes, and the sums cover the current
-    # window (they restart at every window end and at a restart).
-    online_visit!(write) = begin
-        if write
-            halo_block_q = point.position
-            halo_block_g = point.gradient
-            halo_written = true
-            halo_triggered = pick_halo_leaf
-        end
-        halo_inner += 1
-        if halo_inner == thin
-            if halo_written
-                if halo_size == 0
-                    halo_shift_q = halo_block_q
-                    halo_shift_g = halo_block_g
-                end
-                add_q = halo_block_q .- halo_shift_q
-                add_g = halo_block_g .- halo_shift_g
-                halo_sum_q = halo_sum_q .+ add_q
-                halo_sum_qq = halo_sum_qq .+ add_q .* add_q
-                halo_sum_g = halo_sum_g .+ add_g
-                halo_sum_gg = halo_sum_gg .+ add_g .* add_g
-                halo_size += 1
-            end
-            halo_inner = 0
-            halo_triggered = false
-            halo_written = false
-        end
-    end
-    ring_visit!(write) = begin
-        slot = halo_slot
-        occupied = slot <= halo_size
-        old_position = halo[slot].position
-        old_gradient = halo[slot].gradient
-        if write & (halo_size == 0)
-            halo_shift_q = point.position
-            halo_shift_g = point.gradient
-        end
-        add_q = ifelse.(write, point.position .- halo_shift_q, zero(halo_shift_q))
-        add_g = ifelse.(write, point.gradient .- halo_shift_g, zero(halo_shift_g))
-        drop_q = ifelse.(write & occupied, old_position .- halo_shift_q, zero(halo_shift_q))
-        drop_g = ifelse.(write & occupied, old_gradient .- halo_shift_g, zero(halo_shift_g))
-        halo_sum_q = halo_sum_q .+ add_q .- drop_q
-        halo_sum_qq = halo_sum_qq .+ add_q .* add_q .- drop_q .* drop_q
-        halo_sum_g = halo_sum_g .+ add_g .- drop_g
-        halo_sum_gg = halo_sum_gg .+ add_g .* add_g .- drop_g .* drop_g
-        # The row itself is stored by `store_halo!`, outside every branch: under
-        # `vmap` a branch's outputs are selected whole, and the ring is large.
-        halo_pending = write
-        halo_pending_slot = slot
-        halo_pending_q = point.position
-        halo_pending_g = point.gradient
-        if write
-            halo_written = true
-            halo_size = max(halo_size, slot)
-            halo_triggered = pick_halo_leaf
-        end
-        halo_inner += 1
-        if halo_inner == thin
-            if halo_written
-                halo_slot = 1 + mod(halo_slot, recording_target)
-            end
-            halo_inner = 0
-            halo_triggered = false
-            halo_written = false
-        end
-    end
+    pick_halo_leaf = oftype(step_size, halo_draw) <= one(step_size) / (thin - halo.inner)
+    # The halo's sums in a new centring frame, while its rows are moved there.
+    moved_q = shifted_sums(moved_shift_q, moved_sum_q, moved_sum_qq)
+    moved_g = shifted_sums(moved_shift_g, moved_sum_g, moved_sum_gg)
 
     observe_initial!() = begin
         leaf_good = false
-        halo_visit!(leaf_good)
+        visit!(halo, leaf_good)
     end
     observe_leaf!() = begin
         leaf_good = energy_error > good_leaf_threshold
-        halo_visit!(leaf_good)
+        visit!(halo, leaf_good)
         if score_pairs
             score_leaf!(leaf_good)
         end
@@ -215,7 +249,7 @@ end
     # log acceptance ratio crosses `log_acceptance_threshold`.
     trial_step!(trial) = begin
         copy!!(point, left)
-        _leapfrog!(point; step_size=trial)
+        leapfrog!(point; step_size=trial)
         acceptance_ratio = hamiltonian_difference(search_energy, energy)
     end
     search_stepsize!() = begin
@@ -241,7 +275,7 @@ end
         copy!!(point, left)
         step_size = search_step
         initial_step = search_step
-        da_mu, da_m, da_hbar, da_log_step, da_log_step_bar = dual_restart(search_step)
+        restart!(da, search_step)
         phase = ifelse(crossed, 1, 5)
     end
 
@@ -281,9 +315,9 @@ end
         sample_moments = zero(sample_moments)
         density_sum = zero(density_sum)
         phase = 1
-        final_step = exp(da_log_step_bar)
-        da_mu, da_m, da_hbar, da_log_step, da_log_step_bar = dual_restart(final_step)
-        step_size = exp(da_log_step)
+        final_step = da.average
+        restart!(da, final_step)
+        step_size = da.step
         epoch_transitions = 0
         if adapt_centering
             select_centering!()
@@ -294,13 +328,9 @@ end
     # Refit the diagonal metric from the halo and empty it (`_select_transformation!`
     # and `reset!(recording_lpdf)`), after any centring update moved the halo.
     finish_restart!() = begin
-        inverse_mass = halo_refit(halo_size, halo_sum_q, halo_sum_qq, halo_sum_g, halo_sum_gg,
-            halo_shift_g, inverse_mass)
-        halo_slot = 1
-        halo_inner = 0
-        halo_triggered = false
-        halo_written = false
-        empty_halo!()
+        inverse_mass = halo_refit(halo.size, halo.sum_q, halo.sum_qq, halo.sum_g, halo.sum_gg,
+            halo.shift_g, inverse_mass)
+        restart!(halo)
     end
     # WarmupHMC's centring selection at a restart (`find_reparametrization!`
     # with the online recorder): each cell's first minimal finite loss once
@@ -317,7 +347,7 @@ end
         end
         transport_pending = controls_changed(pending_control, control)
         if adapt_chains
-            transport_pending = transport_pending | (halo_size > 2)
+            transport_pending = transport_pending | (halo.size > 2)
         end
         if !transport_pending
             finish_restart!()
@@ -332,7 +362,7 @@ end
     # moved row, point, density or gradient keeps the previous controls.
     transport!() = begin
         if adapt_chains
-            if halo_size > 2
+            if halo.size > 2
                 select_chains!()
             end
         end
@@ -348,17 +378,17 @@ end
     # O(states) scratch, independent of the number of retained rows.
     select_chains!() = begin
         chain_regression, chain_scores, trial_terms, chain_groups = empty_chain(control, point.position)
-        for row in 1:halo_size
-            row_position = halo[row].position
+        for row in 1:halo.size
+            row_position = ring[row].position
             row_model, row_jacobian = to_model(row_position, control)
             leaf_location, leaf_log_scale = model_geometry(row_model)
             chain_regression = regress_chain(chain_regression, row_model, leaf_location,
                 leaf_log_scale, control, false)
         end
         pending_control = fit_chain(pending_control, chain_regression)
-        for row in 1:halo_size
-            row_position = halo[row].position
-            row_gradient = halo[row].gradient
+        for row in 1:halo.size
+            row_position = ring[row].position
+            row_gradient = ring[row].gradient
             row_model, row_jacobian = to_model(row_position, control)
             leaf_location, leaf_log_scale = model_geometry(row_model)
             chain_scores = score_chain(chain_scores, row_model, row_gradient, leaf_location,
@@ -366,10 +396,10 @@ end
         end
         pending_control = fit_scales(pending_control, chain_scores, centering_candidates)
         chain_regression = zero(chain_regression)
-        trial_count = min(halo_size, 500)
+        trial_count = min(halo.size, 500)
         for sample in 1:trial_count
-            row_index = 1 + div((sample - 1) * (halo_size - 1) + div(trial_count - 1, 2), trial_count - 1)
-            row_position = halo[row_index].position
+            row_index = 1 + div((sample - 1) * (halo.size - 1) + div(trial_count - 1, 2), trial_count - 1)
+            row_position = ring[row_index].position
             row_model, row_jacobian = to_model(row_position, control)
             leaf_location, leaf_log_scale = model_geometry(row_model)
             chain_regression = regress_chain(chain_regression, row_model, leaf_location,
@@ -385,8 +415,8 @@ end
                 trial_control = chain_trial(pending_control, refit_control, group, trial)
                 trial_moments = empty_trial(point.position)
                 for sample in 1:trial_count
-                    row_index = 1 + div((sample - 1) * (halo_size - 1) + div(trial_count - 1, 2), trial_count - 1)
-                    row_position = halo[row_index].position
+                    row_index = 1 + div((sample - 1) * (halo.size - 1) + div(trial_count - 1, 2), trial_count - 1)
+                    row_position = ring[row_index].position
                     row_model, row_jacobian = to_model(row_position, control)
                     moved_position = from_model(row_model, trial_control)
                     moved_value, moved_gradient = target(moved_position, trial_control)
@@ -401,26 +431,20 @@ end
 
     move_rows!() = begin
         moved_finite = true
-        moved_sum_q = zero(halo_sum_q)
-        moved_sum_qq = zero(halo_sum_qq)
-        moved_sum_g = zero(halo_sum_g)
-        moved_sum_gg = zero(halo_sum_gg)
-        for row in 1:halo_size
-            row_position = halo[row].position
+        empty!(moved_q)
+        empty!(moved_g)
+        for row in 1:halo.size
+            row_position = ring[row].position
             row_model, row_jacobian = to_model(row_position, control)
             moved_position = from_model(row_model, pending_control)
             moved_value, moved_gradient = target(moved_position, pending_control)
             moved_finite = moved_finite & all_finite(moved_position, moved_gradient)
             if row == 1
-                moved_shift_q = moved_position
-                moved_shift_g = moved_gradient
+                start!(moved_q, moved_position)
+                start!(moved_g, moved_gradient)
             end
-            moved_q = moved_position .- moved_shift_q
-            moved_g = moved_gradient .- moved_shift_g
-            moved_sum_q = moved_sum_q .+ moved_q
-            moved_sum_qq = moved_sum_qq .+ moved_q .* moved_q
-            moved_sum_g = moved_sum_g .+ moved_g
-            moved_sum_gg = moved_sum_gg .+ moved_g .* moved_g
+            add!(moved_q, moved_position)
+            add!(moved_g, moved_gradient)
         end
         current_model, current_jacobian = to_model(point.position, control)
         moved_point = from_model(current_model, pending_control)
@@ -429,25 +453,17 @@ end
         if moved_finite & point_finite
             control = pending_control
             point.position = moved_point
-            halo_shift_q = moved_shift_q
-            halo_shift_g = moved_shift_g
-            halo_sum_q = moved_sum_q
-            halo_sum_qq = moved_sum_qq
-            halo_sum_g = moved_sum_g
-            halo_sum_gg = moved_sum_gg
+            halo.shift_q = moved_shift_q
+            halo.shift_g = moved_shift_g
+            halo.sum_q = moved_sum_q
+            halo.sum_qq = moved_sum_qq
+            halo.sum_g = moved_sum_g
+            halo.sum_gg = moved_sum_gg
             centering_updates += 1
         else
             centering_rejections += 1
         end
     end
-    empty_halo!() = begin
-        halo_size = 0
-        halo_sum_q = zero(halo_sum_q)
-        halo_sum_qq = zero(halo_sum_qq)
-        halo_sum_g = zero(halo_sum_g)
-        halo_sum_gg = zero(halo_sum_gg)
-    end
-
     finish_window!() = begin
         finished = false
         if draw_index >= n_draws
@@ -468,8 +484,9 @@ end
             if restart
                 restart_epoch!()
             end
+            # Online, the halo's sums cover one window.
             if online_halo
-                empty_halo!()
+                empty!(halo)
             end
             window_index += 1
             window_evaluations = 0
@@ -494,17 +511,16 @@ end
             warmup_depths = count_depth(warmup_depths, depth)
         end
         if epoch_transitions < stepsize_adaptation_limit
-            da_m, da_hbar, da_log_step, da_log_step_bar = dual_average(da_mu, da_m, da_hbar,
-                da_log_step_bar, acceptance_rate, target_acceptance, da_gamma, da_t0, da_kappa)
-            step_size = exp(da_log_step)
+            fit!(da, acceptance_rate)
+            step_size = da.step
         elseif epoch_transitions == stepsize_adaptation_limit
-            step_size = exp(da_log_step_bar)
+            step_size = da.average
         else
             record_draw!()
         end
         if window_evaluations >= window_budget
-            variance_cond = halo_condition(halo_size, halo_sum_q, halo_sum_qq, halo_sum_g,
-                halo_sum_gg, inverse_mass)
+            variance_cond = halo_condition(halo.size, halo.sum_q, halo.sum_qq, halo.sum_g,
+                halo.sum_gg, inverse_mass)
             restart = variance_cond >= variance_cond_target
         end
         if (draw_index >= n_draws) | (window_evaluations >= window_budget)
@@ -539,21 +555,6 @@ end
         end
     end
 
-    store_halo!() = begin
-        if !online_halo
-            store_ring!()
-        end
-    end
-    store_ring!() = begin
-        stored_position = halo[halo_pending_slot].position
-        stored_gradient = halo[halo_pending_slot].gradient
-        kept_position = ifelse.(halo_pending, halo_pending_q, stored_position)
-        kept_gradient = ifelse.(halo_pending, halo_pending_g, stored_gradient)
-        halo[halo_pending_slot].position = kept_position
-        halo[halo_pending_slot].gradient = kept_gradient
-        halo_pending = false
-    end
-
     round!() = begin
         trace_count = 0
         trace_epoch = restarts
@@ -572,7 +573,7 @@ end
                     evaluation!()
                 end
             end
-            store_halo!()
+            store!(halo)
             store_draw!()
         end
     end
@@ -732,20 +733,19 @@ function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, 
     # The online halo stores no rows; its one-row ring is never read.
     rows = halo === :ring ? R : 1
     online = halo === :online ? (; halo_block_q=vec(), halo_block_g=vec()) : (;)
-    # WarmupHMC's candidate grid, 0.0:0.1:1.0, per cell; moments as `_score_draw`'s.
+    # WarmupHMC's candidate grid, 0.0:0.1:1.0, per cell; moments as `_score_leaf`'s.
     adapt = centering === :adapt ? (; centering_acc=zeros(T, (n_cells - n_states) * 11, 8),
         centering_candidates=T.(collect(0.0:0.1:1.0)), centering_indices=Int.(collect(indices)[1:n_cells-n_states]),
         centering_recorded=false, transport_pending=false, pending_control=copy(inputs.control),
         centering_updates=0, centering_rejections=0) : (;)
     (; control=inputs.control, inverse_mass=inputs.inverse_mass, key, chain_key, step_size=one(T),
-       max_depth=D, divergence_threshold=T(1000), position=inputs.position, checkpoint_first=zeros(T, D, d), checkpoint_sum=zeros(T, D, d),
-       checkpoint_last=zeros(T, D, d),
+       max_depth=D, divergence_threshold=T(1000), position=inputs.position,
        phase=2, segment_evaluations=Int(segment_evaluations), segment_length=S, in_transition=false,
        warmup_depths=zeros(Int, D + 1), sampling_depths=zeros(Int, D + 1), n_draws=Int(n_draws), stepsize_adaptation_limit=Int(stepsize_adaptation_limit),
        recording_target=R, variance_cond_target=T(variance_cond_target),
        max_divergent_fraction=T(max_divergent_fraction), max_gate_restarts=2, max_windows=Int(max_windows),
        target_acceptance=T(target_acceptance_rate), da_gamma=T(0.05), da_kappa=T(0.75), da_t0=10,
-       initial_step_size=T(0.1), log_acceptance_threshold=T(log(0.8)), max_search_iterations=400,
+       initial_step_size=T(0.1), log_acceptance_threshold=T(log(0.8)), max_search_iterations=400, search_iterations=0,
        good_leaf_threshold=T(log(1e-2)),
        da_mu=zero(T), da_m=1, da_hbar=zero(T), da_log_step=zero(T), da_log_step_bar=zero(T),
        epoch_transitions=0, window_evaluations=0, window_budget=Int(n_evaluations),
@@ -790,25 +790,79 @@ _warmuphmc_settings(prototype::NamedTuple) = (; (n => getproperty(prototype, n) 
 _whmc_key_hints(key::UInt64) = (; tree_key=key, subtree_key=key, choice_key=key)
 _whmc_key_hints(key::Tuple) = (; tree_key=key, subtree_key=(key[3], 0), choice_key=zero(eltype(key[4])))
 
-"""
-    warmuphmc_method(; value_and_gradient, prototype, to_model=nothing, randomness=nuts_randomness())
+# The centring frame of an adaptive warm-up, checked: what `centering_kernels`
+# or `brm_centering_kernels` returns, or a named tuple of the same kernels. A
+# fixed prototype has its map only. `retired` are keywords the method does not
+# take; the four the frame replaced are answered with the new spelling.
+function _warmuphmc_frame(prototype, to_model, centering, retired)
+    for name in keys(retired)
+        name in (:from_model, :geometry, :level, :score) && throw(ArgumentError(
+            "warmuphmc_method no longer takes `$name`. Give the centring frame as one argument: " *
+            "`warmuphmc_method(; value_and_gradient, prototype, centering=k)`, with `k` what " *
+            "`centering_kernels` or `brm_centering_kernels` returns"))
+        throw(ArgumentError("warmuphmc_method has no keyword `$name`"))
+    end
+    if warmuphmc_centering(prototype) !== :adapt
+        isnothing(centering) || throw(ArgumentError(
+            "the prototype's centring is fixed: pass the frame's map as `to_model=k.map`, and no `centering`"))
+        return (; to_model, from_model=nothing, geometry=nothing, score=nothing, level=nothing)
+    end
+    isnothing(centering) && throw(ArgumentError(
+        "the prototype adapts its centring: pass its frame as `centering=k`, with `k` what " *
+        "`centering_kernels` or `brm_centering_kernels` returns"))
+    isnothing(to_model) || throw(ArgumentError(
+        "with `centering=k` the map is the frame's `k.map`: leave `to_model` out"))
+    haskey(centering, :score) || throw(ArgumentError(
+        "the centring frame has no field `score`, its leaf score where a block has more than one " *
+        "cell. Write `score=nothing` if every block has one cell"))
+    for name in (:map, :from_model, :geometry)
+        get(centering, name, nothing) isa PureKernel || throw(ArgumentError(
+            "the centring frame needs the kernel `$name`"))
+    end
+    centering.score isa Union{Nothing,PureKernel} || throw(ArgumentError(
+        "the centring frame's `score` is a kernel or `nothing`"))
+    # A level frame without states adapts its pairs only.
+    level = get(centering, :level, nothing)
+    (; to_model=centering.map, centering.from_model, centering.geometry, centering.score,
+       level=isnothing(level) || isempty(level.effect) ? nothing : level)
+end
 
-WarmupHMC's adaptive warm-up as a [`QuorumMethod`](@ref) whose rounds run
+"""
+    warmuphmc_method(; value_and_gradient, prototype, to_model=nothing, centering=nothing,
+        randomness=warmuphmc_randomness())
+
+The diagonal warm-up of WarmupHMC 0.3.14 as a [`QuorumMethod`](@ref) whose rounds run
 `segment_evaluations` gradient evaluations of every chain in lockstep: each
 chain follows its own NUTS tree, one leapfrog step per evaluation, and starts
 its next transition as soon as its tree ends, with its own windows. `value_and_gradient(position, control) -> (logdensity, gradient)`
 is the sampler-frame target. `prototype` is [`warmuphmc_prototype`](@ref)'s
-exemplar state. With centring cells, `to_model(position, control) ->
-(model_position, log_jacobian)` maps retained draws to the model frame.
-For adaptive centring supply `from_model` and `geometry` too, and for level
-walks pass `level=k.level` from the same kernels. At restarts these walks
+exemplar state.
+
+With centring cells and fixed controls, `to_model(position, control) ->
+(model_position, log_jacobian)` maps retained draws to the model frame: the
+frame's `k.map`. A prototype that adapts its centring takes the whole frame
+instead, `centering=k`, where `k` is what [`centering_kernels`](@ref) or
+`brm_centering_kernels` returns. The method reads `k.map`, `k.from_model`,
+`k.geometry`, `k.score` and, for level walks, `k.level`. `k.score` is the
+frame's own leaf score where a block has more than one cell: it scores a
+cell's candidates with the gradient with respect to the cell's innovation, so
+that the control of no other cell of its block enters. The control of a cell in
+another block still enters if that cell's location contains this one. Where
+`k.score` is `nothing` every cell is scored as a block of one. A frame written by hand is a named tuple of the same
+fields, and one without `score` is refused: write `score=nothing` if every
+block has one cell. At restarts level walks
 use retained halo rows for slope and scale selection and whole-chain checks.
 The NUTS is the reactive NUTS with DynamicHMC's
 stopping rule, observing every leaf for the halo.
+
+Rules that WarmupHMC changed or added after 0.3.14 are not included, except the
+whole-chain check of level walks (0.3.46). The tests compare with WarmupHMC's
+own code from a diagonal start and without reflections.
 """
 function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::NamedTuple,
-        to_model::Union{Nothing,PureKernel}=nothing, from_model::Union{Nothing,PureKernel}=nothing,
-        geometry::Union{Nothing,PureKernel}=nothing, level=nothing, randomness=warmuphmc_randomness())
+        to_model::Union{Nothing,PureKernel}=nothing, centering::Union{Nothing,NamedTuple}=nothing,
+        randomness=warmuphmc_randomness(), retired...)
+    (; to_model, from_model, geometry, score, level) = _warmuphmc_frame(prototype, to_model, centering, retired)
     T = eltype(prototype.position)
     d = length(prototype.position)
     record = haskey(prototype, :leaf_positions)
@@ -816,16 +870,12 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
     mapped = !isnothing(to_model)
     mapped == !isempty(prototype.control) || throw(ArgumentError("supply to_model exactly when there are centring cells"))
     adapt_centering = warmuphmc_centering(prototype) === :adapt
-    adapt_centering == !isnothing(geometry) == !isnothing(from_model) || throw(ArgumentError(
-        "supply geometry and from_model exactly when the prototype adapts its centring"))
     adapt_chains = !isnothing(level)
     score_pairs = adapt_centering && !isempty(prototype.centering_indices)
     ns = adapt_chains ? length(level.effect) : 0
     if adapt_centering
         length(prototype.control) == length(prototype.centering_indices) + 2ns ||
             throw(DimensionMismatch("level states need both c and phi"))
-    elseif adapt_chains
-        throw(ArgumentError("level selection needs adaptive centering"))
     end
     k = _nuts_kernels(T, :diagonal, :dynamichmc)
     stream = _stream_kernels(T)
@@ -835,17 +885,15 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
     refit = rk(_halo_refit, :refit; n=Int, sum_q=V, sum_qq=V, sum_g=V, sum_gg=V, shift_g=V, inverse_mass=V)
     summarize = rk(_whmc_summary, :summary; phase=Int, step_size=T, divergences=Int, count=Int, estimate=V)
     count_depth = rk(_count_at, :counted; counts=Vector{Int}, depth=Int)
-    dual_restart = rk(_dual_averaging_restarted, (:mu, :m, :hbar, :log_step, :log_step_bar); step_size=T)
-    dual_average = rk(_dual_averaging_adapted, (:next_m, :next_hbar, :next_log_step, :next_log_step_bar);
-        mu=T, m=Int, hbar=T, log_step_bar=T, acceptance_rate=T, target=T, gamma=T, t0=Int, kappa=T)
     bindings = (; target=value_and_gradient, kinetic_velocity=k.velocity, drift=k.drift_velocity,
         hamiltonian_difference=k.energy_error, uturn=k.turn, k.logaddexp, randomness...,
         record_counts=stream.record_counts, stream_mass=stream.mass,
-        summarize, halo_condition=condition, halo_refit=refit, count_depth, dual_restart, dual_average)
+        summarize, halo_condition=condition, halo_refit=refit, count_depth)
     mapped && (bindings = (; bindings..., to_model))
     if adapt_centering
-        score_observation = rk(adapt_chains ? _cdar_score_pairs : _score_leaf, :updated; acc=Matrix{T}, position=V, gradient=V, control=V,
-            location=V, log_scale=V, indices=Vector{Int}, candidates=V, new_group=T)
+        # A frame in which a block has more than one cell brings its own score.
+        score_observation = isnothing(score) ?
+            _leaf_score_kernel(T, adapt_chains ? _cdar_score_pairs : _score_leaf) : score
         n = length(prototype.control)
         bindings = (; bindings..., model_geometry=geometry, score_observation, from_model,
             select_window=rk(adapt_chains ? _cdar_select_pairs : _select_window, :selected; acc=Matrix{T}, control=V, candidates=V),
@@ -856,13 +904,14 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
         bindings = (; bindings..., _cdar_selection_kernels(level, T)...)
     end
     z = zero(T)
-    hints = (; eval=(z, zeros(T, d)), velocity=zeros(T, d), drift_velocity=zeros(T, d),
+    hints = (; momentum=zeros(T, d), logdensity=z, gradient=zeros(T, d), velocity=zeros(T, d),
         momentum0=zeros(T, d), _whmc_key_hints(prototype.key)..., mass=zeros(T, 2), summary=zeros(T, 6),
         model_position=zeros(T, d), model_jacobian=z, forward=false, signed_step=z,
-        add_q=zeros(T, d), add_g=zeros(T, d), drop_q=zeros(T, d), drop_g=zeros(T, d),
-        kept_position=zeros(T, d), kept_gradient=zeros(T, d), stored_position=zeros(T, d),
-        stored_gradient=zeros(T, d), stored_column=zeros(T, d), kept_column=zeros(T, d),
-        (record ? (; unit_weight=z, zero_weight=z, stay_probability=z, row_weight=z, old_row=0, new_row=0) : (;))...,
+        halo_q_delta=zeros(T, d), halo_g_delta=zeros(T, d), halo_q_added=zeros(T, d), halo_g_added=zeros(T, d),
+        halo_q_dropped=zeros(T, d), halo_g_dropped=zeros(T, d),
+        halo_kept_position=zeros(T, d), halo_kept_gradient=zeros(T, d), halo_stored_position=zeros(T, d),
+        halo_stored_gradient=zeros(T, d), stored_column=zeros(T, d), kept_column=zeros(T, d),
+        (record ? (; zero_weight=z, stay_probability=z, old_row=0, new_row=0) : (;))...,
         (adapt_chains ? (; chain_regression=zeros(T, ns, 8), chain_scores=zeros(T, ns*11, 8),
             trial_terms=zeros(T, d, 4), trial_moments=zeros(T, d, 5), row_gradient=zeros(T, d),
             refit_control=zero(prototype.control), trial_control=zero(prototype.control),
@@ -872,20 +921,23 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
             leaf_log_scale=zeros(T, length(prototype.control)-ns), leaf_group=z,
             row_position=zeros(T, d), row_model=zeros(T, d), row_jacobian=z,
             moved_position=zeros(T, d), moved_value=z, moved_gradient=zeros(T, d),
-            moved_shift_q=zeros(T, d), moved_shift_g=zeros(T, d), moved_q=zeros(T, d),
-            moved_g=zeros(T, d), moved_sum_q=zeros(T, d), moved_sum_qq=zeros(T, d),
+            moved_shift_q=zeros(T, d), moved_shift_g=zeros(T, d), moved_q_delta=zeros(T, d),
+            moved_g_delta=zeros(T, d), moved_sum_q=zeros(T, d), moved_sum_qq=zeros(T, d),
             moved_sum_g=zeros(T, d), moved_sum_gg=zeros(T, d), moved_finite=false,
             current_model=zeros(T, d), current_jacobian=z, moved_point=zeros(T, d),
             point_value=z, point_gradient=zeros(T, d), point_finite=false) : (;))...)
     ctx = MethodSource(; inputs=prototype, hints)
-    groups = (; _nuts_fields(:dynamichmc)..., halo=(; position=:halo_positions, gradient=:halo_gradients))
-    specs = (_euclidean_phasepoint, _nuts_tree, _whmc_chain)
-    constants = (; blackjax=false, record, observe=true, mapped, online_halo, adapt_centering, score_pairs, adapt_chains)
+    # The chain names the phase point `point`. Its step-size search starts every
+    # trial from `left`, the trajectory's left end, which no tree uses meanwhile.
+    groups = (; point=_POINT, left=_SEARCH_START, ring=(; position=:halo_positions, gradient=:halo_gradients))
+    specs = (_nuts_states(:dynamichmc)..., _whmc_chain)
+    constants = (; record, observe=true, zero_turns=false, mapped, online_halo, adapt_centering, score_pairs, adapt_chains)
+    phases = (; z=euclidean_phasepoint)
     # A centring update moves the halo between rounds (`transport!`), for the
     # chains whose `transport_pending` is set.
     round, between = adapt_centering ?
-        kernel_method(ctx, specs, (:round!, :transport!); bindings, groups, constants) :
-        (kernel_method(ctx, specs, :round!; bindings, groups, constants), nothing)
+        kernel_method(ctx, specs, (:round!, :transport!); bindings, groups, constants, phases) :
+        (kernel_method(ctx, specs, :round!; bindings, groups, constants, phases), nothing)
     QuorumMethod(round, _centering_admission(T); summary=:summary, verdict=:verdict,
         phases=WARMUPHMC_PHASES, statuses=CENTERING_STATUSES, prototypes=method_prototypes(ctx),
         between, between_when=isnothing(between) ? nothing : :transport_pending)
@@ -951,9 +1003,19 @@ warmuphmc_state_spec(method::QuorumMethod, prototype::NamedTuple) =
 """
     warmuphmc_carried(method)
 
-The quantities a chain keeps between rounds: every source, since a round can
-end inside a NUTS tree, and the target evaluation at the current point. They
-are the resolved quorum module's entry (`jax_source(method, carried)`).
+The quantities a chain keeps between rounds: what the prototype names, the
+target evaluation at the current point, and the locals that a round reads before
+it writes them, which are the NUTS tree a round can end inside of. They are the
+resolved quorum module's entry (`jax_source(method, carried)`). Every other
+local is scratch of one round. JAX would copy it for every chain in every round.
 """
-warmuphmc_carried(method::QuorumMethod) =
-    (Tuple(q.name for q in method.method.graph.quantities if q.kernel === nothing)..., :logdensity, :gradient)
+function warmuphmc_carried(q::QuorumMethod)
+    graph = q.method.graph
+    sources = Tuple(x.name for x in graph.quantities if x.kernel === nothing)
+    entry = (sources..., :logdensity, :gradient)
+    isnothing(graph.layouts) && return entry
+    read = union!(_entry_reads(q.method, entry, entry), (:logdensity, :gradient),
+        _entry_reads(MethodSpec(graph, Sequence()), entry, (q.summary,)))
+    isnothing(q.between) || union!(read, _entry_reads(MethodSpec(graph, q.between), entry, entry))
+    Tuple(n for n in entry if !haskey(graph.layouts, n) || n in read)
+end

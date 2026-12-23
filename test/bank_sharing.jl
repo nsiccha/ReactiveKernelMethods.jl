@@ -183,7 +183,7 @@ end
 
 # An empty method can already have a wide live set. Include one big
 # publication, many stores whose values all survive, and a long chain
-# whose values die as soon as the next store has read them.
+# of which only the last value is needed, so one copy is left.
 function copies(shape, n)
     v = [Symbol(:v, i) for i in 1:n]
     inputs = shape in (:entry, :parallel) ? ntuple(i -> Symbol(:x, i), n) : (:x,)
@@ -216,7 +216,7 @@ end
     @test large < 24small
     method, proto = copies(shape, 40)
     ws = prepare_julia(method, proto)
-    @test length(arrays(ws)) == (shape === :entry ? 0 : shape === :chain ? 2 : 40)
+    @test length(arrays(ws)) == (shape === :entry ? 0 : shape === :chain ? 1 : 40)
     args = map(n -> proto[n], method.inputs)
     out = map(n -> similar(proto[n]), method.outputs)
     @test transition!(ws, out, nothing; inputs=args) == run_resolved(method, args...)
@@ -275,15 +275,77 @@ end
     end
 end
 
+# `src/forward_copies.jl`: a value that passes through several names is copied
+# only where a later write needs it.
+published(body) = (n = Ref(0); R._each_instruction(i -> i isa R.ResolvedPublish && (n[] += length(i.destinations)), body); n[])
+forwarded(method, protos; data=Set{Symbol}()) = R.ResolvedMethod(method.graph, method.inputs, method.outputs,
+    R._without_needless_copies(method.graph, method.body, method.outputs, Dict{Symbol,Any}(pairs(protos)), data))
+copy_to(ds::Tuple, ss::Tuple) = R.ResolvedPublish(ds, ss)
+copy_to(d, s) = copy_to((d,), (s,))
+@testset "a needless copy is not made" begin
+    x = [1.0, -2.0]
+    names = (:x, :n, :i, :flag, :a, :b, :c, :s, :y)
+    protos = (; x, n=2, i=0, flag=true, a=x, b=x, c=x, s=x, y=x)
+    resolved(outputs, steps...) = R.ResolvedMethod(sources(names...), (:x, :flag, :n), outputs, sequence(steps...))
+    function left(method, protos=protos; data=Set{Symbol}())
+        next = forwarded(method, protos; data)
+        for flag in (true, false), n in 0:3
+            @test run_resolved(next, x, flag, n) == run_resolved(method, x, flag, n)
+        end
+        published(next.body)
+    end
+    # Through the argument and the result of a function.
+    @test left(resolved((:y,), copy_to(:a, :x), call(:s, SHIFT, :a), copy_to(:b, :s), copy_to(:c, :b), call(:y, TWICE, :c))) == 0
+    # The copy keeps a value that is replaced before its last use.
+    @test left(resolved((:y,), call(:s, SHIFT, :x), copy_to(:a, :s), call(:s, TWICE, :s), call(:y, MIX, :a, :s))) == 1
+    # Both names are written at once: `a` and `b` trade values.
+    @test left(resolved((:a, :b), call(:a, SHIFT, :x), call(:b, TWICE, :x), copy_to((:a, :b), (:b, :a)), call(:a, SHIFT, :a))) == 2
+    # One arm replaces the original, so the read after the branch needs the copy.
+    replaced = R.ResolvedIf(:flag, sequence(call(:s, TWICE, :s)), sequence(), (:s,))
+    @test left(resolved((:y,), call(:s, SHIFT, :x), copy_to(:a, :s), replaced, call(:y, MIX, :a, :s))) == 1
+    # Both arms make the same copy.
+    either = R.ResolvedIf(:flag, sequence(copy_to(:a, :x)), sequence(copy_to(:a, :x)), (:a,))
+    @test left(resolved((:y,), either, call(:y, SHIFT, :a))) == 0
+    # From the second pass on, `a` is not `x`. What no pass writes stays known.
+    step = sequence(call(:y, MIX, :a, :b), call(:a, TWICE, :a))
+    @test left(resolved((:y,), call(:y, SHIFT, :x), copy_to(:a, :x), copy_to(:b, :x), R.ResolvedRepeat(:n, :i, step, ()))) == 1
+    # A loop that hands a value to itself only looks as if it wrote it.
+    same = sequence(copy_to(:b, :a), call(:y, MIX, :b, :y), copy_to(:a, :b))
+    @test left(resolved((:y,), call(:y, SHIFT, :x), copy_to(:a, :x), R.ResolvedRepeat(:n, :i, same, ()))) == 0
+    # A name of another type or shape keeps its own storage, and a data input
+    # is borrowed, not copied.
+    plain = resolved((:y,), copy_to(:a, :x), call(:y, SHIFT, :a))
+    @test left(plain) == 0
+    @test left(plain, merge(protos, (; a=view(x, 1:2)))) == 1
+    @test left(plain; data=Set((:x,))) == 1
+    # Without a copy to remove, the program is the same object.
+    busy = resolved((:y,), call(:s, SHIFT, :x), call(:y, TWICE, :s))
+    @test forwarded(busy, protos).body === busy.body
+end
+@testset "an array that takes entries is updated where it is" begin
+    # `rows` starts as a copy, which the first arm fills by columns.
+    rows, x = [1.0 2.0; 3.0 4.0], [5.0, 6.0]
+    write_column = R.ResolvedCall((:rows,), R._ReplaceSlice{2}(1), (:rows, :i, :x))
+    method = R.ResolvedMethod(sources(:start, :x, :flag, :i, :rows), (:start, :x, :flag, :i), (:rows,), sequence(
+        copy_to(:rows, :start), R.ResolvedIf(:flag, sequence(write_column), sequence(), (:rows,))))
+    protos = (; start=rows, x, flag=true, i=1, rows)
+    next = forwarded(method, protos)
+    @test only(last(next.body.instructions).yes.instructions).inputs == (:rows, :i, :x)
+    ws = prepare_julia(method, protos)
+    for flag in (true, false), i in 1:2
+        @test transition!(ws, (similar(rows),), nothing, rows, x, flag, i) == run_resolved(method, rows, x, flag, i)
+    end
+end
+
 # Random programs over vectors: calls through inlined arithmetic and through
-# black boxes, copies, branches, counted loops and self-updates. Each defines a
+# black boxes, copies, branches, three kinds of loop and self-updates. Each defines a
 # name before reading it on every path. The prepared driver must agree with the
 # interpreter on every input.
 const BOX_MIX = box(:boxmix, (a, b) -> a .* 0.25 .- b)
 const BOX_NEG = box(:boxneg, a -> 1.0 .- a)
 function random_program(rng, temporaries=8, depth=2)
     vectors = Symbol[Symbol(:t, k) for k in 1:temporaries]
-    names = (:x1, :x2, :flag, :n, :i, vectors...)
+    names = (:x1, :x2, :flag, :n, :i, :go, :pass0, :pass1, vectors...)
     pick(available) = rand(rng, collect(available))
     function block(available::Set{Symbol}, level, length)
         instructions = R.ResolvedInstruction[]
@@ -296,8 +358,25 @@ function random_program(rng, temporaries=8, depth=2)
                 push!(instructions, R.ResolvedIf(:flag, yes, no, Tuple(union(ydef, ndef))))
                 union!(available, intersect(ydef, ndef))
             elseif level < depth && r < 0.3
-                body, _ = block(copy(available), level + 1, rand(rng, 1:3))
-                push!(instructions, R.ResolvedRepeat(:n, :i, body, ()))
+                pass, _ = block(copy(available), level + 1, rand(rng, 1:3))
+                form = rand(rng, 1:3)
+                if form == 1
+                    push!(instructions, R.ResolvedRepeat(:n, :i, pass, ()))
+                elseif form == 2
+                    counter = Symbol(:pass, level)
+                    push!(instructions, R.ResolvedConst(counter, 0), R.ResolvedWhile(
+                        sequence(call(:go, box(:less, <), counter, :n)), :go,
+                        sequence(pass, call(counter, box(:inc, k -> k + 1), counter)), ()))
+                else
+                    first_pass, _ = block(copy(available), level + 1, rand(rng, 1:2))
+                    empty, _ = block(copy(available), level + 1, rand(rng, 1:2))
+                    finish, _ = block(copy(available), level + 1, rand(rng, 1:2))
+                    push!(instructions, R.ResolvedPeelRepeat(:n, :i, first_pass, pass, (), empty, finish, ()))
+                end
+            elseif r < 0.4
+                pair = Tuple(unique((out, rand(rng, vectors))))
+                push!(instructions, R.ResolvedPublish(pair, map(_ -> pick(available), pair)))
+                union!(available, pair)
             elseif r < 0.45
                 push!(instructions, R.ResolvedPublish((out,), (pick(available),)))
                 push!(available, out)
@@ -320,13 +399,31 @@ function random_program(rng, temporaries=8, depth=2)
     R.ResolvedMethod(sources(names...), (:x1, :x2, :flag, :n), outputs, body)
 end
 
+program_protos(x1, x2) =
+    (; x1, x2, flag=true, n=0, i=0, go=true, pass0=0, pass1=0, (Symbol(:t, k) => x1 for k in 1:8)...)
+
+@testset "random programs keep their values without the needless copies" begin
+    rng = Xoshiro(20261223)
+    removed = 0
+    for trial in 1:3000
+        method = random_program(rng, 5, 2)
+        x1, x2 = randn(rng, 3), randn(rng, 3)
+        next = forwarded(method, program_protos(x1, x2))
+        removed += published(method.body) - published(next.body)
+        same = all(run_resolved(next, x1, x2, flag, n) == run_resolved(method, x1, x2, flag, n)
+            for flag in (true, false), n in (0, 1, 3))
+        same || @test (trial, same) == (trial, true)
+    end
+    @test removed > 1000
+end
+
 @testset "random programs agree with the interpreter" begin
     rng = Xoshiro(20261215)
     shared = 0
     for trial in 1:150
         method = random_program(rng)
         x1, x2 = randn(rng, 4), randn(rng, 4)
-        protos = (; x1, x2, flag=true, n=0, i=0, (Symbol(:t, k) => x1 for k in 1:8)...)
+        protos = program_protos(x1, x2)
         ws = prepare_julia(method, protos)
         banks = [b for b in values(ws.banks) if b isa Array]
         shared += length(banks) - length(unique(objectid, banks))

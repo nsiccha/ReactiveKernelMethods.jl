@@ -42,9 +42,6 @@ const HOST_JAX = (
 # The modules of `python/` that compute with JAX today: what each computes,
 # and every JAX name outside `HOST_JAX` it uses.
 const PYTHON_NUMERICS = Dict(
-    "rkm_blackjax.py" => (computes="binds BlackJAX's NUTS step and window adaptation: splits the key per step " *
-            "and applies the tuning update at a window's end",
-        names=["jax.lax.cond", "jax.random.split"]),
     "rkm_bundle.py" => (computes="differentiates an exported model's log density to give a method its " *
             "value-and-gradient target",
         names=["jax.value_and_grad"]),
@@ -69,9 +66,6 @@ const PYTHON_NUMERICS = Dict(
         names=["jax.lax.cond", "jax.lax.scan", "jax.random.fold_in", "jax.random.split", "jax.random.uniform",
             "jax.value_and_grad", "jnp.arange", "jnp.isfinite", "jnp.minimum", "jnp.tile", "jnp.where",
             "jnp.zeros", "jnp.zeros_like"]),
-    "rkm_state.py" => (computes="builds the first state of the adaptive-centring and fixed methods: zeros for " *
-            "every running statistic and trace",
-        names=["jnp.empty", "jnp.zeros", "jnp.zeros_like"]),
     "rkm_svi.py" => (computes="BRM's SVI optimizer around the emitted kernels: centring transforms with their " *
             "tangents, the carried density terms, Newton re-optimization of unit copies, the loading update " *
             "and the optimizer's loop",
@@ -132,7 +126,7 @@ end
 # an underscore, whatever docstring it has, or is not documented.
 const RK_PRIVATE = Dict(
     :_GatherStep => 1, :_KernelSignatureCallable => 1, :_KernelSource => 2, :_KernelSplit => 1,
-    :_MatMulStep => 1, :_MaterializeStep => 1, :_jax_identifier => 6, :_jax_param_name => 1,
+    :_MatMulStep => 1, :_MaterializeStep => 1, :_jax_identifier => 4, :_jax_param_name => 1,
     :_kernel_eval_construction => 1, :_kernel_eval_definition => 1, :_native_mul => 1,
     :_recipe_source_names => 4, :_source_captures => 1, :_source_record => 1, :_stable_generated_name => 1,
     :kernel_sourceop_form => 4,

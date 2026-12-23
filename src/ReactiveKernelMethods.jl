@@ -19,13 +19,12 @@ export Quantity, MethodGraph, MethodState, read!, assign!, isvalid,
        moment_update, moment_merge, candidate_losses, select_controls
 export Materialize, Assign, Transition, Sequence, Repeat, While, Choose, MethodSpec,
        Publish, SetValue, run!, jax_source, jax_kernels, centering_primitives,
-       native_nuts, native_adaptive_nuts, adaptive_centering_method, centering_state,
        QuorumMethod, QuorumState, quorum_state, advance!, advance_streaming!, CENTERING_PHASES, CENTERING_STATUSES
 export centering_kernels, brm_centering_kernels
-export fixed_shared_method, fixed_state
 export fixed_dense_method, fixed_dense_prototype, fixed_dense_state
 export run_reader
 export SamplerTransition, metropolis_hastings, hamiltonian_monte_carlo, riemannian_hmc
+export random_stream, draws_from
 export prepare_julia, transition!, julia_expr, bind_julia_oracle
 export compile_state_transition
 export replica_exchange_pair, write_replica_exchange
@@ -57,6 +56,7 @@ include("bindings.jl")
 include("indexed.jl")
 include("state.jl")
 include("kernel_syntax.jl")
+include("kernel_bank.jl")
 include("kernel_methods.jl")
 include("diagnostics.jl")
 include("psis.jl")
@@ -75,6 +75,7 @@ include("resolve_liveness.jl")
 # The Julia planner assigns storage from each name's lifetime.
 include("julia_banks.jl")
 include("julia.jl")
+include("forward_copies.jl")
 include("resolve_method.jl")
 include("resolved_entry.jl")
 include("resolved_sharing.jl")
@@ -84,10 +85,10 @@ include("jax.jl")
 include("resolved_jax.jl")
 include("mapped.jl")
 include("resolved_quorum.jl")
-include("adaptive_centering.jl")
 include("cdar_selection.jl")
 include("streaming.jl")
 include("reader.jl")
+include("adaptation.jl")
 include("window_adaptation.jl")
 include("fixed.jl")
 include("nuts_random.jl")
@@ -106,6 +107,7 @@ include("minibatch_svi.jl")
 include("field_kernels.jl")
 include("sampler_transition.jl")
 include("kernel_transition.jl")
+include("random_draws.jl")
 include("metropolis.jl")
 include("hamiltonian.jl")
 include("replica_exchange.jl")
@@ -114,9 +116,6 @@ include("program_steps.jl")
 include("program_text.jl")
 include("program_check.jl")
 
-"""Construct the WarmupHMC native NUTS binding; load WarmupHMC first."""
-function native_nuts end
-function native_adaptive_nuts end
 function brm_centering_kernels end
 
 include("precompile.jl")

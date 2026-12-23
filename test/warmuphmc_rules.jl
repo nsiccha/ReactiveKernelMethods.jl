@@ -1,4 +1,7 @@
-# The emitted WarmupHMC warm-up against WarmupHMC itself.
+# The rules of WarmupHMC 0.3.14 in the emitted warm-up, against WarmupHMC's own
+# code. WarmupHMC starts from a diagonal metric and runs without reflections
+# (`max_reflections = 0`), on targets where the rules it gained after 0.3.14 do
+# not act. A pass says nothing about those rules.
 #
 # The oracle drives WarmupHMC's own window code (`run_outer_iteration!` and
 # `_finish_outer_iteration!`, WarmupHMC 0.3.14) with this method's NUTS
@@ -6,7 +9,7 @@
 # feeds its leaves to WarmupHMC's halo recorder, with the method's reservoir
 # uniforms. Windows, step sizes, the halo, restarts, the refitted metric and the
 # retained draws must then agree transition by transition.
-module WarmupHMCFaithful
+module WarmupHMCRules
 using Test, Random, LinearAlgebra
 using ReactiveKernelMethods
 import ReactiveKernelMethods as RKM
@@ -61,7 +64,7 @@ function recorded_run(method, state; max_rounds, stop=state -> false)
             push!(rounds, Recorded(read!(state, :key), Matrix(read!(state, :leaf_positions)[rows, :]'),
                 Matrix(read!(state, :leaf_gradients)[rows, :]'), read!(state, :energy_errors)[rows],
                 record_value(state, :position), read!(state, :logdensity), record_value(state, :gradient),
-                n, read!(state, :valid_depth), read!(state, :acceptance_rate), read!(state, :diverged),
+                n, read!(state, :num_joined), read!(state, :acceptance_rate), read!(state, :diverged),
                 read!(state, :step_size)))
         end
         RKM._between!(state, method)
@@ -209,8 +212,7 @@ end
     c = 0.4
     proto = warmuphmc_prototype(Float64, 3; n_cells=1, control=[c], centering=:adapt, indices=[1],
         n_draws=200, record_leaves=true)
-    method = warmuphmc_method(; value_and_gradient=one_cell_target(m), prototype=proto,
-        to_model=k.map, from_model=k.from_model, geometry=k.geometry)
+    method = warmuphmc_method(; value_and_gradient=one_cell_target(m), prototype=proto, centering=k)
     state = warmuphmc_state(method, proto; key=UInt64(5), position=[0.1, 0.2, -0.3], inverse_mass=ones(3))
     assign!(state, :segment_evaluations, 1)
     run = recorded_run(method, state; max_rounds=20_000, stop=s -> read!(s, :window_index) > 0)
@@ -249,8 +251,7 @@ end
         m = OneCellFunnel(1.5, sigma)
         proto = warmuphmc_prototype(Float64, 3; n_cells=1, control=[c], centering=:adapt, indices=[1],
             n_draws=300, segment_evaluations=1, record_leaves=true)
-        method = warmuphmc_method(; value_and_gradient=one_cell_target(m), prototype=proto,
-            to_model=k.map, from_model=k.from_model, geometry=k.geometry)
+        method = warmuphmc_method(; value_and_gradient=one_cell_target(m), prototype=proto, centering=k)
         q0 = 0.5 .* randn(Xoshiro(seed), 3)
         state = warmuphmc_state(method, proto; key=UInt64(seed), position=q0, inverse_mass=ones(3))
         run = recorded_run(method, state; max_rounds=400_000)

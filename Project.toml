@@ -1,7 +1,7 @@
 name = "ReactiveKernelMethods"
 uuid = "5337a054-8c84-4baa-b1c0-323172177eff"
 authors = ["Nikolas Siccha <nikolassiccha@gmail.com>"]
-version = "0.1.90"
+version = "0.1.91"
 
 [deps]
 LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
@@ -36,18 +36,15 @@ ReactiveKernels = "0.2.238"
 RuntimeGeneratedFunctions = "0.5.27"
 SpecialFunctions = "2.9.2"
 Treebars = "0.1.14"
-WarmupHMC = "0.3.33"
 julia = "1.10"
 
 [weakdeps]
 BayesianRegressionModels = "cdd3e328-398d-47a6-a87b-6047aaf4b4bc"
 PythonCall = "6099a3de-0909-46bc-b1f4-468b9a2dfc0d"
-WarmupHMC = "60658175-6863-4866-a322-ab51a11c0cfe"
 
 [extensions]
 ReactiveKernelMethodsBRMExt = "BayesianRegressionModels"
 ReactiveKernelMethodsBRMPythonCallExt = ["BayesianRegressionModels", "PythonCall"]
-ReactiveKernelMethodsWarmupHMCExt = "WarmupHMC"
 
 [extras]
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"

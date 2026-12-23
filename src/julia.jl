@@ -1030,6 +1030,8 @@ end
 function _prepare_julia(program::ResolvedMethod, prototypes::Dict{Symbol,Any}, gradient, data::Set{Symbol},
         @nospecialize(_destinations))
     p = _JuliaPlan(_resolved_storage_graph(program),prototypes,gradient)
+    program = ResolvedMethod(program.graph, program.inputs, program.outputs,
+        _without_needless_copies(p.graph, program.body, program.outputs, prototypes, data), program.cache_flags)
     union!(p.entry, program.inputs)
     for name in data
         name in p.entry || throw(ArgumentError(
@@ -1073,7 +1075,9 @@ function _prepare_julia(program::ResolvedMethod, prototypes::Dict{Symbol,Any}, g
                 push!(input_loads, :($value = $arg))
             end
         end
-        _julia_array_refs!(sources, prototypes[name], arg)
+        # What the method never reads cannot spoil a result, so a destination
+        # may share its storage and no call compares the two.
+        name in live_entry && _julia_array_refs!(sources, prototypes[name], arg)
     end
     direct = _julia_direct_outputs(program, prototypes, data, _destinations)
     for (i, name) in enumerate(program.outputs)
@@ -1131,11 +1135,12 @@ end
 Run the resolved method once. Inputs follow the resolved entry order. For each
 requested output supply an array of matching axes and element type, `nothing`
 for a scalar, or a matching tuple of destinations. Array destinations must be
-disjoint from all inputs and each other. The returned tuple contains the
-scalar results and caller-owned arrays, which remain valid across workspace
-reuse. With a gradient binding, `oracle!(gdest, args...)` fills the gradient
-and returns the scalar log density. Otherwise pass `nothing`. The caller owns
-the validity of any cached value/gradient supplied as an entry input.
+disjoint from each other and from every input that the method reads. The
+returned tuple contains the scalar results and caller-owned arrays, which
+remain valid across workspace reuse. With a gradient binding,
+`oracle!(gdest, args...)` fills the gradient and returns the scalar log
+density. Otherwise pass `nothing`. The caller owns the validity of any cached
+value/gradient supplied as an entry input.
 """
 @inline function transition!(ws::JuliaWorkspace, out::Tuple, oracle::F, inputs::Vararg{Any,N}) where {F,N}
     transition!(ws, out, oracle; inputs)

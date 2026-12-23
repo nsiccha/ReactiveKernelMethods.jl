@@ -9,8 +9,8 @@ quantities
   example values the method supplies: #condition1 = false
 
 body
-  materialize noise  # compute it unless it is current
   materialize scale  # compute it unless it is current
+  materialize noise  # compute it unless it is current
   materialize uniform  # compute it unless it is current
   copy fields (y_position, y_logdensity) = (position, logdensity)  # a field with an equation is copied only if it is current
   update y_position = position .+ scale .* noise

@@ -1,47 +1,15 @@
-"""BlackJAX target binding. The method and its mathematics are emitted from Julia.
+"""BlackJAX's window adaptation, which one test compares with. No method of the package binds it.
 
-Pass ``make_nuts(logdensity_factory)`` as the method's ``nuts`` binding.
-The density factory takes current centring controls and returns a log density.
-Both targets expose one retained draw per transition as scoring evidence.
+``make_adaptive_nuts(logdensity_factory)`` is BlackJAX's window adaptation
+followed by sampling, as three functions. The density factory takes the current
+centring controls and returns a log density. ``test/check_fixed_baseline.py``
+compares the dense warm-up's draws with it, and ``test/fit_acceptance.py``
+starts that script under ``--extended`` for ``--kind fixed_dense``.
 """
 import blackjax
 import jax
 import jax.numpy as jnp
 from typing import NamedTuple
-
-
-def nuts_step(*args):
-    raise ValueError("bind nuts with rkm_blackjax.make_nuts(logdensity_factory)")
-
-
-def make_nuts(logdensity_factory, max_tree_depth=10):
-    kernel = blackjax.nuts.build_kernel()
-
-    def step(key, position, stepsize, inverse_mass, control):
-        with jax.enable_x64(position.dtype == jnp.float64):
-            logdensity = logdensity_factory(control)
-            next_key, step_key = jax.random.split(key)
-            state = blackjax.nuts.init(position, logdensity)
-            state, info = kernel(
-                step_key, state, logdensity, stepsize, inverse_mass,
-                max_num_doublings=max_tree_depth,
-            )
-            return (next_key, state.position, state.logdensity_grad,
-                    info.acceptance_rate, info.is_divergent)
-
-    return step
-
-
-def sampler_init(*args):
-    raise ValueError("bind sampler_init with make_adaptive_nuts(logdensity_factory)")
-
-
-def sampler_step(*args):
-    raise ValueError("bind sampler_step with make_adaptive_nuts(logdensity_factory)")
-
-
-def sampler_tuning(*args):
-    raise ValueError("bind sampler_tuning with make_adaptive_nuts(logdensity_factory)")
 
 
 class AdaptiveState(NamedTuple):

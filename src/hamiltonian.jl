@@ -12,7 +12,21 @@ end
     energy = dot(momentum, velocity) / 2 - logdensity
 end
 
-@kernel hmc!(z; uniform, step_size, n_steps) = begin
+# The momentum M^½ ξ of standard normal numbers ξ for a matrix M⁻¹ = L L':
+# L'⁻¹ ξ has the covariance (L L')⁻¹ = M. A diagonal M⁻¹ has `_nuts_diagonal_momentum`.
+@kernel _dense_momentum(metric, z) = begin
+    lower = ReactiveKernels.rk_cholesky_lower(metric)
+    momentum = transpose(lower) \ z
+end
+
+# p ~ N(0, M), n_steps leapfrog steps, and a Metropolis test of the end point.
+# `kinetic_momentum(M⁻¹, ξ)` is M^½ ξ for standard normal numbers ξ. A caller that
+# supplies `momentum` and `uniform` repeats a step and needs neither `rng` nor
+# `kinetic_momentum`.
+@kernel hmc!(z; rng = nothing, kinetic_momentum = nothing, step_size, n_steps,
+        momentum = kinetic_momentum(z.inverse_mass, randn(rng, length(z.position))),
+        uniform = rand(rng)) = begin
+    z.momentum = momentum
     z0 = copy(z)
     for _ in 1:n_steps
         leapfrog!(z; step_size)
@@ -24,8 +38,20 @@ end
     return accepted, log_acceptance, energy_error
 end
 
+# The momentum p ~ N(0, inverse_mass^-1) and the uniform of the acceptance test.
+# This stands outside the constructor: a function in there that assigns
+# `momentum` would assign the constructor's argument of that name, which all
+# chains of the sampler share.
+_momentum_draw(::Type{T}) where T = function (rng, entry)
+    standard_normal = randn(rng, T, length(entry.position))
+    A = entry.inverse_mass
+    momentum = A isa AbstractVector ? standard_normal ./ sqrt.(A) :
+        LinearAlgebra.cholesky(LinearAlgebra.Symmetric(A)).U \ standard_normal
+    (; momentum, uniform=rand(rng, T))
+end
+
 """
-    hamiltonian_monte_carlo(value_and_gradient; position, momentum, uniform,
+    hamiltonian_monte_carlo(value_and_gradient; position, momentum, uniform, rng,
                             step_size, n_steps, inverse_mass=ones(...), control=(),
                             cached=nothing)
 
@@ -33,6 +59,17 @@ Construct a fixed-length Euclidean HMC transition. Julia draws a new momentum
 from the normal distribution with covariance `inv(inverse_mass)` and an
 independent acceptance uniform per step, or both draws can be supplied for
 replay. Pass an RNG to `transition!(prepared, rng)` for a seeded chain.
+
+With a stream, `rng = random_stream(key)`, the step draws both inside its
+method, and every target computes the draws from the same key by the same
+definition ([`random_stream`](@ref) says how far they agree). Pass each
+transition its own stream,
+`transition!(prepared; rng=random_stream(seed, t, 0))`, or a Julia generator,
+`transition!(prepared, rng)`, which gives each step one key. The result then
+also holds `rng`, the stream after the step's draws. A stream needs a `Float64`
+position. With a matrix as inverse mass the step factors it for each draw, as
+the draw at `transition!(prepared, rng)` does.
+
 The inverse mass can be a diagonal
 vector or a symmetric positive-definite matrix. `cached=(logdensity, gradient)`
 saves the initial target evaluation. A rejected transition returns the
@@ -44,9 +81,12 @@ JAX implementation when constructing the method with a plain Julia callable.
 The energy error is the proposed Hamiltonian minus the initial Hamiltonian.
 """
 function hamiltonian_monte_carlo(value_and_gradient; position::AbstractVector{T}, momentum=nothing,
-        uniform=nothing, step_size, n_steps::Integer, inverse_mass=ones(eltype(position),length(position)), control=(),
+        uniform=nothing, rng=nothing, step_size, n_steps::Integer,
+        inverse_mass=ones(eltype(position),length(position)), control=(),
         cached=nothing) where {T<:Union{Float32,Float64}}
-    draws, random_inputs = _initial_variates(position, :momentum, momentum, uniform)
+    inside = !isnothing(rng)
+    draws, random_inputs = inside ? _stream_variates(position, rng, :momentum, momentum, uniform) :
+        _initial_variates(position, :momentum, momentum, uniform)
     q = Vector{T}(position)
     n_steps >= 0 || throw(ArgumentError("n_steps must be nonnegative"))
     dt = T(step_size)
@@ -61,14 +101,17 @@ function hamiltonian_monte_carlo(value_and_gradient; position::AbstractVector{T}
     hints = (; logdensity=zero(T), gradient=q, velocity=q)
     target = _sampler_binding(:value_and_gradient, value_and_gradient)
     kinetic_velocity = _sampler_binding(:velocity, diagonal ? _nuts_diagonal_velocity : _nuts_dense_velocity)
-    function draw(rng, entry)
-        standard_normal = randn(rng, T, length(entry.position))
-        A = entry.inverse_mass
-        momentum = A isa AbstractVector ? standard_normal ./ sqrt.(A) :
-            LinearAlgebra.cholesky(LinearAlgebra.Symmetric(A)).U \ standard_normal
-        (; momentum, uniform=rand(rng,T))
-    end
+    bindings = (; target, kinetic_velocity)
     outputs = (:position, :logdensity, :gradient, :accepted, :log_acceptance, :energy_error)
+    if inside
+        # A step that draws inside turns its standard normal numbers into a
+        # momentum itself, and returns its stream after the draws.
+        kinetic_momentum = diagonal ? _typed_kernel(_nuts_diagonal_momentum, :momentum; metric=Vector{T}, z=Vector{T}) :
+            _typed_kernel(_dense_momentum, :momentum; metric=Matrix{T}, z=Vector{T})
+        bindings = (; bindings..., kinetic_momentum)
+        hints = (; hints..., kinetic_momentum=q)
+        outputs = (outputs..., :rng)
+    end
     _standard_transition(euclidean_phasepoint, hmc!, entry, outputs;
-        hints, bindings=(; target, kinetic_velocity), target, draw, random_inputs)
+        hints, bindings, target, draw=inside ? _stream_key : _momentum_draw(T), random_inputs)
 end

@@ -181,15 +181,57 @@ function warmup_case(d)
     method = warmuphmc_method(; value_and_gradient=target, prototype)
     position = randn(Xoshiro(67 + d), d)
     state = warmuphmc_state(method, prototype; key=UInt64(11), position, inverse_mass=ones(d))
-    (; method, prototype, state, carried=warmuphmc_carried(method), precision, oracle,
+    (; method, prototype, state, carried=warmuphmc_carried(method), start=q -> gaussian(q, precision), oracle,
        gradient=:value_and_gradient)
+end
+
+# The same warm-up adapting the centring of two correlated effects of one
+# group, with scales 2 and 3 and coupling 0.5. Coordinates after the first two
+# are standard normal. The gradient is written into the caller's vector, so
+# every byte measured is the round's own.
+function framed_target!(gradient, q, control)
+    a, b = 2.0^control[1], 3.0^control[2]
+    first_effect = q[1] / a
+    second_effect = (q[2] - control[2] * 0.5 * first_effect) / b
+    gradient .= .-q
+    gradient[2] = -second_effect / b
+    gradient[1] = (-first_effect - control[2] * 0.5 * gradient[2]) / a
+    logdensity = -(first_effect^2 + second_effect^2) / 2 - control[1] * log(2.0) - control[2] * log(3.0)
+    for i in 3:length(q)
+        logdensity -= q[i]^2 / 2
+    end
+    logdensity
+end
+framed_target(q, control) = (gradient = similar(q); (framed_target!(gradient, q, control), gradient))
+function two_cell_frame()
+    stick = hypot(0.5, 3.0)
+    scale(v) = (; constant=log(v), linear=NamedTuple[], unit=NamedTuple[], bounded=NamedTuple[],
+        simplex=NamedTuple[])
+    location = (; coefficient=0, terms=NamedTuple[], containers=Int[], walks=NamedTuple[])
+    cell(i, conditioning) = (; cell=i, block=1, effect=i, family=:ranef, term=i, level_index=1, conditioning, location)
+    centering_kernels((;
+        blocks=[(; target=1.0, log_scales=[scale(2.0), scale(stick)],
+            correlation=(; free=Int[], cpc=[0.5 / stick]), mixing=Int[])],
+        cells=[cell(1, Int[]), cell(2, [1])]))
+end
+function framed_warmup_case(d)
+    frame, control = two_cell_frame(), [0.3, 0.8]
+    target = BlackBoxKernel(:value_and_gradient; native=NativeBinding(framed_target))
+    prototype = warmuphmc_prototype(Float64, d; n_draws=8, n_evaluations=48, recording_target=8,
+        max_tree_depth=3, segment_evaluations=8, segment_length=8, n_cells=2, control, centering=:adapt,
+        indices=frame.indices)
+    method = warmuphmc_method(; value_and_gradient=target, prototype, centering=frame)
+    state = warmuphmc_state(method, prototype; key=UInt64(11), position=randn(Xoshiro(67 + d), d), inverse_mass=ones(d))
+    (; method, prototype, state, carried=warmuphmc_carried(method), start=q -> framed_target(q, control),
+       oracle=framed_target!, gradient=:value_and_gradient)
 end
 
 # The round as a resolved program and a chain's first carried values.
 function warmup_round(case)
-    (; method, carried, state, precision) = case
-    program = resolve_method(method.method; valid=carried, outputs=carried)
-    logdensity, gradient = gaussian(read!(state, :position), precision)
+    (; method, carried, state) = case
+    scratch = Tuple(q.name for q in method.method.graph.quantities if isnothing(q.kernel) && q.name ∉ carried)
+    program = resolve_method(method.method; valid=carried, outputs=carried, locals=scratch)
+    logdensity, gradient = case.start(read!(state, :position))
     target = (; logdensity, gradient)
     values = map(n -> haskey(target, n) ? target[n] : read!(state, n), carried)
     prototypes = merge(method.prototypes, NamedTuple{carried}(values))
