@@ -53,13 +53,20 @@ function _advance_example(::Type{T}, rule, metric) where {T}
 end
 
 """
-    nuts_advance_state(position, max_depth; rule=:dynamichmc, metric=:diagonal)
+    nuts_advance_state(method, position, max_depth)
+    nuts_advance_state(position, max_depth; rule=:dynamichmc, metric)
 
-Initial tree for [`nuts_advance_kernel`](@ref). Supply this once per
-chain, then carry the returned tree even across transitions. Its layout
-depends on the rule, the metric, dimension, positive depth limit and
-floating-point type, so pass the `rule` and `metric` of the kernel or method
-that takes the tree. No target or random inputs are needed.
+Initial tree for [`nuts_advance_kernel`](@ref) and [`nuts_advance_method`](@ref).
+Supply this once per chain, then carry the returned tree even across
+transitions. No target or random inputs are needed.
+
+The layout of a tree depends on the rule, the metric, dimension, positive
+depth limit and floating-point type. With a method from `nuts_advance_method`
+write the first form: it reads the layout off the method, so the tree cannot
+disagree with it. The second form needs the `rule` and the `metric` of the
+kernel or method that takes the tree, and `metric` has no default. A tree in
+another layout is not safe to pass: a method that takes its inputs by name
+would run with the missing fields at their start values.
 
 Under every rule the tree has these fields, and they keep their names:
 `in_transition`, `n_states`, `num_doublings`, `energy0`, `weight`,
@@ -73,15 +80,24 @@ four fields more than a `:diagonal` one: the velocities at the ends of the
 runs that wait.
 """
 function nuts_advance_state(position::AbstractVector{T}, max_depth::Integer;
-        rule=:dynamichmc, metric=:diagonal) where {T<:AbstractFloat}
+        rule=:dynamichmc, metric) where {T<:AbstractFloat}
     _nuts_rule(rule)
+    _advance_tree(_advance_example(T, rule, metric), _advance_slots(rule, metric), position, max_depth)
+end
+function nuts_advance_state(method::MethodSpec, position::AbstractVector{<:AbstractFloat}, max_depth::Integer)
+    _advance_tree(method.graph, _advance_slots(method), position, max_depth)
+end
+
+# The start of a tree: the values of its own fields, in the layouts of a
+# method's graph. A low-rank method also keeps arrays whose size is the number
+# of directions, which a tree does not have.
+function _advance_tree(graph::MethodGraph, slots, position::AbstractVector{T}, max_depth) where {T}
     1 <= max_depth < 8sizeof(Int) - 1 || throw(ArgumentError("invalid advance depth limit"))
     d = length(position)
     d > 0 || throw(ArgumentError("NUTS requires a nonempty position"))
-    # Only the tree's own fields: a low-rank method also keeps arrays whose
-    # size is the number of directions, which a tree does not have.
-    slots = _advance_slots(rule, metric)
-    values = _nuts_workspace(_advance_example(T, rule, metric), d, Int(max_depth); only=slots)
+    values = _nuts_workspace(graph, d, Int(max_depth); only=slots)
+    eltype(values[:momentum]) === T ||
+        throw(ArgumentError("the method computes in $(eltype(values[:momentum])) and the position is $T"))
     values[:in_transition] = false
     (; (n => values[n] for n in slots)...)
 end
@@ -122,6 +138,12 @@ gradient=:eval)`, naming the target binding, and run it with `transition!`.
 Each call evaluates the target once and gives the kernel's result through
 [`nuts_advance_result`](@ref). The rules, metrics and variates are the
 kernel's.
+
+Start the tree with `nuts_advance_state(method, position, max_depth)`, and
+take the names of its fields from that tree or from `nuts_advance_result`. A
+caller that passes its tree by name and keeps a list of names of another
+layout leaves the other fields at the prototypes' start values on every call,
+and no check can see that.
 """
 function nuts_advance_method(; value_and_gradient, rule=:dynamichmc, metric=:diagonal,
         float_type::Type{T}=Float64) where {T<:AbstractFloat}
@@ -134,8 +156,8 @@ end
 
 The resolve entry of [`nuts_advance_method`](@ref): every source of the
 method, then the cached `logdensity` and `gradient`. They include the fields
-of the tree from [`nuts_advance_state`](@ref), by name, the kernel's
-arguments and the method's workspace. Take the workspace from
+of the tree from `nuts_advance_state(method, position, max_depth)`, by name,
+the kernel's arguments and the method's workspace. Take the workspace from
 [`nuts_advance_prototypes`](@ref) unchanged on every call.
 """
 nuts_advance_inputs(method::MethodSpec) = (_advance_rule(method); nuts_inputs(method))
@@ -211,7 +233,8 @@ Pass, in order, `tree`, `variates`, `transition` (one-based column), `position`,
 `metric_directions` and `metric_variances`, then `control`, `max_depth` (positive)
 and `divergence_threshold`. Start with [`nuts_advance_state`](@ref) for the
 same `rule` and `metric`, and a cached value and gradient. Every call evaluates
-the target once.
+the target once. A tree of another layout is refused before the kernel runs,
+by the type of the argument `tree`.
 
 The one result has fields, in order, `tree`, `position`, `logdensity`, `gradient`,
 `done`, `n_states`, `depth`, `diverged`, `acceptance_rate`. Feed the first four
@@ -234,7 +257,7 @@ function nuts_advance_kernel(; value_and_gradient, rule=:dynamichmc, metric=:dia
         inverse_mass, control, max_depth, divergence_threshold, metric_directions, metric_variances)
     program = resolve_method(method; valid=nuts_advance_inputs(method), outputs=nuts_advance_outputs(method))
     graph, inputs = program.graph, program.inputs
-    tree = nuts_advance_state(position, max_depth; rule, metric)
+    tree = nuts_advance_state(method, position, max_depth)
     slots = keys(tree)
     advance = resolved_kernel(program, prototypes; bindings)
     entry = (:tree, :variates, :transition, :position, :logdensity, :gradient, :step_size,

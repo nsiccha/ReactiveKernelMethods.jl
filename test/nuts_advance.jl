@@ -68,7 +68,7 @@ end
 # the tree follow the sampler's text.
 @testset "the tree's public fields, $rule" for rule in (:dynamichmc, :stan, :blackjax)
     d, max_depth = 3, 4
-    tree = nuts_advance_state(zeros(d), max_depth; rule)
+    tree = nuts_advance_state(zeros(d), max_depth; rule, metric=:diagonal)
     flags = (:in_transition,)
     counters = (:n_states, :num_doublings)
     numbers = (:energy0, :weight, :sum_log_accept, :left_logdensity, :right_logdensity,
@@ -91,12 +91,27 @@ end
 # so the tree has four more fields. BlackJAX's rule has one form.
 @testset "the tree's form follows the metric" begin
     d, max_depth = 3, 4
-    plain = nuts_advance_state(zeros(d), max_depth)
+    plain = nuts_advance_state(zeros(d), max_depth; metric=:diagonal)
     kept = nuts_advance_state(zeros(d), max_depth; metric=:lowrank)
     @test setdiff(keys(kept), keys(plain)) == [:path_v_first, :path_v_last, :pending_v_first, :pending_v_last]
     @test size(kept.path_v_first) == (d,) && size(kept.pending_v_first) == (max_depth, d)
     @test keys(nuts_advance_state(zeros(d), max_depth; rule=:blackjax, metric=:lowrank)) ==
-        keys(nuts_advance_state(zeros(d), max_depth; rule=:blackjax))
+        keys(nuts_advance_state(zeros(d), max_depth; rule=:blackjax, metric=:diagonal))
+    # A call that names no metric is refused. A method that takes its tree by
+    # name would run a tree of another metric's layout without an error, with
+    # the fields that the tree lacks at their start values.
+    @test_throws UndefKeywordError nuts_advance_state(zeros(d), max_depth)
+    @test_throws UndefKeywordError nuts_advance_state(zeros(d), max_depth; rule=:blackjax)
+    # The tree read off a method is the tree of its rule and metric, and its
+    # fields are the method's.
+    for (rule, metric) in ((:dynamichmc, :lowrank), (:stan, :diagonal), (:blackjax, :lowrank))
+        method = nuts_advance_method(; value_and_gradient=TARGET, rule, metric)
+        tree = nuts_advance_state(method, zeros(d), max_depth)
+        @test isequal(tree, nuts_advance_state(zeros(d), max_depth; rule, metric))
+        @test keys(tree) == nuts_advance_outputs(method)[end-length(tree)+1:end]
+    end
+    @test_throws ArgumentError nuts_advance_state(nuts_advance_method(; value_and_gradient=TARGET),
+        zeros(Float32, d), max_depth)
 end
 
 # The target call has to be outside all branches and loops. Under vmap,
@@ -142,7 +157,7 @@ end
     @test_throws DimensionMismatch leaf(k, (; args..., transition=17))
     @test_throws DimensionMismatch leaf(k, (; args..., max_depth=3))
     @test_throws DimensionMismatch leaf(k, (; args..., metric_variances=ones(3)))
-    @test_throws ArgumentError nuts_advance_state(a.position, 0; rule)
+    @test_throws ArgumentError nuts_advance_state(a.position, 0; rule, metric=metric_of(a))
 end
 
 # The same leaf prepared natively, for a target given as a Julia function,
@@ -181,6 +196,8 @@ end
     for a in (example(0.01; metric), example(1.1; metric), example(9.0; n=1, threshold=0.0, metric),
             example(0.2; D=1, n=1, metric))
         n = native(rule, metric, a)
+        # The replay below starts from the tree that the method itself gives.
+        @test isequal(nuts_advance_state(n.method, a.position, a.max_depth), start(a, rule).tree)
         k = nuts_advance_kernel(; value_and_gradient=TARGET, metric, rule, a...)
         @test isequal(leaf(n, start(a, rule)), leaf(k, start(a, rule)))
         NATIVE_CALLS[] = 0

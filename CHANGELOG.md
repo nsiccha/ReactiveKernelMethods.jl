@@ -35,15 +35,25 @@ this file. An entry that breaks something a dependant relies on says
   BlackJAX's rule is unchanged.
   **Breaking:** under `rule=:dynamichmc` and `rule=:stan` the tree of the
   one-step form has four more fields with `metric=:lowrank`: `path_v_first`,
-  `path_v_last`, `pending_v_first` and `pending_v_last`.
-  `nuts_advance_state` takes the metric, so write
-  `nuts_advance_state(position, max_depth; rule, metric=:lowrank)` for a
-  low-rank `nuts_advance_kernel` or `nuts_advance_method`. A tree made without
-  it does not fit, and the kernel refuses it with a `MethodError`.
-  Code that reads the fields of a tree by name is not affected. A dense
-  method of `reactive_nuts_method` by these two rules has the same four
-  quantities more among its inputs and outputs, and so has its JAX module.
-  State made with the package's builders, and `bind_nuts`, need no change.
+  `path_v_last`, `pending_v_first` and `pending_v_last`. Code that reads the
+  fields of a tree by name is not affected. A dense method of
+  `reactive_nuts_method` by these two rules has the same four quantities more
+  among its inputs and outputs, and so has its JAX module. State made with
+  the package's builders, and `bind_nuts`, need no change.
+  **Breaking:** `nuts_advance_state` no longer has a default for `metric`. A
+  call without it throws an `UndefKeywordError` that names the keyword. With
+  a method from `nuts_advance_method` write the new form
+  `nuts_advance_state(method, position, max_depth)`, which reads the tree's
+  layout off the method and cannot disagree with it; otherwise write
+  `nuts_advance_state(position, max_depth; rule, metric)` with the rule and
+  metric of the kernel or method. The reason is a caller that passes its tree
+  to a native method by name and keeps its own list of the names: with the 36
+  names of a diagonal tree a low-rank method ran without any error, with the
+  four velocities at zero in every call, and made 120 leapfrog steps where
+  the segment makes 56 (12 of 16 transitions differed). Take the names from
+  the tree of the method, or from `nuts_advance_result`. The kernel of
+  `nuts_advance_kernel` refuses a tree of another layout by the type of its
+  argument `tree`, with a `MethodError`.
 - NUTS by BlackJAX's rule with a dense metric makes one product with the
   metric for the drift of a leapfrog step, where it made two: BlackJAX
   differentiates `dot(M⁻¹ p, p) / 2` in both occurrences of `p` and sums two
