@@ -807,7 +807,7 @@ names the DifferentiationInterface backend for the native path, as in
 `ad_backend=AutoEnzyme()` after `using Enzyme`; emitted JAX uses
 `jax.value_and_grad`. The backend's package must be loaded when the method is
 built, also where only JAX is emitted. The target is evaluated once per
-change, for the chain's current point. Through 0.1.92 it was evaluated at
+change, for the chain's current point. Through 0.1.93 it was evaluated at
 every retained row as well, up to 1,000 times per change with the default
 `recording_target`.
 
