@@ -177,8 +177,12 @@ an HSGP cell on its floor, and in every fit the set of chains that is kept.
   constants as `SCORE`).
 - For an odd `n_draws` the middle draw counts in the second half of the
   correction for slow mixing. WarmupHMC leaves it out of both halves, so the
-  two scores differ there, by about 0.02 nats at 1,000 coordinates and 1,001
-  draws.
+  two scores differ there. At 1,000 coordinates and 1,001 draws that is about
+  0.02 nats for independent draws. A chain that mixes slowly scores lower
+  here, by 0.14 nats on average at a correlation time of 125 draws and by 0.2
+  at 400, and by at most `d / (2n)`, 0.5 nats at these sizes. The blocks do
+  not hold the middle draw apart, so the halves cannot leave it out. An even
+  `n_draws` has no such difference.
 - **Breaking:** export every method again, and start fits anew. A module
   exported by 0.1.91 must not run with this runtime: its summaries read host
   sums that nothing writes any more. A checkpoint written by 0.1.91 cannot be

@@ -168,7 +168,7 @@ end
 
 @testset "score and ceiling are WarmupHMC's on the same draws" begin
     for (d, n, tau) in ((3, 11, 1), (3, 12, 4), (20, 400, 50), (20, 400, 1), (20, 401, 50), (20, 401, 1),
-            (1000, 1000, 125), (1000, 1001, 1))
+            (1000, 1000, 125), (1000, 1001, 1), (1000, 1001, 125))
         draws, density = ar1(Xoshiro(n + d), d, n, tau)
         ours = score_of(blocks_of(draws, density, n; capacity=128), n, n)
         score, ceiling = two_pass_score(draws, density, n)
@@ -179,12 +179,17 @@ end
         if iseven(n)
             @test ours[1] ≈ theirs.log_mass rtol=1e-10
             @test ours[3] ≈ theirs.ceiling rtol=1e-10
-        elseif n > 100 && tau == 1
+        elseif n > 100
             # The middle draw of an odd count is in this package's second half and
-            # in neither of WarmupHMC's: on independent draws the scores differ
+            # in neither of WarmupHMC's. On independent draws the scores differ
             # by about sqrt(2d) / (2n) nats, and here by less than six times that.
-            @test abs(ours[1] - theirs.log_mass) < 3 * sqrt(2d) / n
-            @test abs(ours[3] - theirs.ceiling) < 3 * sqrt(2d) / n
+            # A slow chain's variance still grows with every draw, so its second
+            # half reads larger here and its score lower: by at most d / (2n),
+            # what one more draw adds to a random walk's log variance.
+            bound = 3 * sqrt(2d) / n + (tau == 1 ? 0 : d / (2n))
+            @test abs(ours[1] - theirs.log_mass) < bound
+            @test abs(ours[3] - theirs.ceiling) < bound
+            tau == 1 || @test ours[1] < theirs.log_mass
         end
     end
     # A chain that still samples has no complete last half and is not corrected.

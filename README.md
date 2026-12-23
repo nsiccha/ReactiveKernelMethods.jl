@@ -617,10 +617,12 @@ Three details differ from WarmupHMC:
 A chain sums its draws up in those blocks once per round (`CHAIN_SCORE_DEFAULTS`
 names the constants), so judging a chain again reads no draws. For an odd
 `n_draws` the middle draw counts in the second half of the correction for slow
-mixing; WarmupHMC leaves it out of both halves. One pass of the admission
-kernel over a fit's chains is linear in their number. Each of the two
-step-size verdicts takes one pass when it leaves nobody out, and one more for
-every pass that leaves a chain out.
+mixing; WarmupHMC leaves it out of both halves. A chain that mixes slowly then
+scores lower here than there, by at most `d / (2n)` nats for `d` coordinates
+and `n` draws; an even `n_draws` has no such difference. One pass of the
+admission kernel over a fit's chains is linear in their number. Each of the
+two step-size verdicts takes one pass when it leaves nobody out, and one more
+for every pass that leaves a chain out.
 An emitted JAX module has the same loop as `run_quorum(states, min_completed,
 thresholds)`, one `jax.lax.while_loop` over `jax.vmap` rounds;
 `quorum_thresholds` in `python/rkm_state.py` builds the thresholds. Under
