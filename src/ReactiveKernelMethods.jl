@@ -52,7 +52,7 @@ export warmuphmc_method, warmuphmc_prototype, warmuphmc_state, warmuphmc_state_s
 export effective_sample_size, split_rhat, coordinate_ess_rhat, worst_ess_rhat, psis_log_weights,
        kish_effective_size
 export ess_rhat_method
-export lbfgs_method, pathfinder_method, finite_start_method, importance_resampling_method
+export lbfgs_method, pathfinder_method, laplace_method, finite_start_method, importance_resampling_method
 
 include("emitter_fallbacks.jl")
 include("bindings.jl")
@@ -122,6 +122,7 @@ include("svi_coupling.jl")
 include("svi_newton_copies.jl")
 include("lbfgs.jl")
 include("pathfinder.jl")
+include("laplace.jl")
 include("program_steps.jl")
 include("program_text.jl")
 include("program_check.jl")
