@@ -223,11 +223,19 @@ over a generator".
   when the method is built: that is not taken yet". The words go on to say
   where a name does hold `nothing`: where an equation of the state gives it,
   or as a parameter with the default `nothing` that the call leaves out.
-- **Breaking: a part that is `nothing` is refused where it is read as a
-  value.** A name that an equation of the state gives `nothing` decides
-  `isnothing(x)` when the method is built, and no quantity stands for it. An
-  argument whose default is `nothing` and that the caller leaves out is
-  `nothing` in the method in the same way.
+- **Breaking: a name that an equation of the state gives `nothing` is no
+  value of the run.** In 0.1.93 an equation `x = nothing` of a state was an
+  equation like any other, with the value `nothing`: another equation could
+  read `x`, as an argument of a function that takes `nothing`, and
+  `isnothing(x)` was a test of the run with both arms built. Now the build
+  knows the name: `isnothing(x)` is decided when the method is built, only
+  the chosen arm is built, and no quantity stands for `x`. A read of `x` as
+  a value is refused ("a part that is `nothing` here is read as a value;
+  read it under `if !isnothing(...)`, which the build decides"). What a text
+  of 0.1.93 loses is a `nothing` that an equation hands on as a value.
+- An argument whose default is `nothing` and that the caller leaves out is
+  `nothing` in the method, in the same way. In 0.1.93 it had no value there,
+  and an equation that read it did not build.
 - **Fixed, and a text can meet the refusal: an update that assigns a name of
   `constants`.** `constants=(; fast=true)` decides `if fast` when the method
   is built. A text that also assigned `fast` was built with the arm that
