@@ -269,20 +269,21 @@ end
 end
 
 # The gap a window computes against WarmupHMC's own, from WarmupHMC's online
-# recorder fed the method's leaves of its first window. With the test switched
-# off the window's evidence is still there when the window has ended.
+# recorder fed the method's leaves of its first window. Neither part of the
+# restart test may restart that window, so that its evidence is still there
+# when it has ended: the centring part is off, and the scales always fit.
 @testset "a window's centring gap is WarmupHMC's" begin
     m = OneCellFunnel(1.5, 0.5)
     k = one_cell_kernels()
     gaps = map((0.0, 1.0)) do c
         proto = warmuphmc_prototype(Float64, 3; n_cells=1, control=[c], centering=:adapt, indices=[1],
-            n_draws=200, record_leaves=true, centering_restart_gap=Inf)
+            n_draws=200, record_leaves=true, centering_restart_gap=Inf, variance_cond_target=1e6)
         method = warmuphmc_method(; value_and_gradient=one_cell_target(m), prototype=proto, centering=k)
         state = warmuphmc_state(method, proto; key=UInt64(5), position=[0.1, 0.2, -0.3], inverse_mass=ones(3))
         assign!(state, :segment_evaluations, 1)
         run = recorded_run(method, state; max_rounds=20_000, stop=s -> read!(s, :window_index) > 0)
         @test read!(state, :window_index) == 1
-        @test read!(state, :centering_restarts) == 0
+        @test read!(state, :restarts) == 0
         rp = WH.ReparametrizedProblem(WH.IndexedReparametrization([
             1 => WH.Reparametrization(WH.PartiallyCentered(0.0), WH.PartiallyCentered(c), x -> x[2], x -> x[3])]), m)
         recorder = WH.NonlinearRecorder(rp; mode=:all_good_leaves, trajectory_weighting=:unit,
