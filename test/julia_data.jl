@@ -248,4 +248,72 @@ end
     end
 end
 
+# ---- An entry input that no instruction writes -------------------------------
+#
+# Without a declaration too, a store keeps the array of an input that the
+# method reads and never writes, where it would copy it into the storage of
+# the name that takes it: a record of the input, a field read of that record, a
+# copy. The input keeps the axes of its prototype, and a result owns its array.
+
+# `held` is a record of two inputs, `again` its field, `kept` a copy of that
+# field which then takes a column. Nothing writes `rows`.
+function held_method()
+    names = (:rows, :x, :i, :held, :again, :kept)
+    R.ResolvedMethod(sources(names...), (:rows, :x, :i), (:kept, :again), sequence(
+        R.ResolvedCall((:held,), box(:hold, (rows, x) -> (; rows, x)), (:rows, :x)),
+        R.ResolvedCall((:again,), box(:rows_of, held -> held.rows), (:held,)),
+        R.ResolvedPublish((:kept,), (:again,)),
+        R.ResolvedCall((:kept,), R._ReplaceSlice{2}(1), (:kept, :i, :x))))
+end
+
+@testset "a store keeps the array of an input that no instruction writes" begin
+    # The store itself: the input's own array is kept, and any other array is stored as before.
+    rows, x = [1.0 2.0; 3.0 4.0], [5.0, 6.0]
+    bank, other = zeros(2, 2), [7.0 8.0; 9.0 0.5]
+    @test R._julia_keep!(bank, rows, (rows, x), ()) === rows && iszero(bank)
+    @test R._julia_keep!(bank, other, (rows, x), ()) === bank && bank == other
+    @test R._julia_keep!((; rows=bank, x=zeros(2), n=nothing), (; rows, x, n=3), (rows, x), ()) === (; rows, x, n=3)
+    # Unlike a data array, it is kept only with the axes of the storage it stands for.
+    @test_throws DimensionMismatch R._julia_keep!(zeros(3, 2), rows, (rows, x), ())
+    # An array of another type than the storage is never the storage's value.
+    @test R._julia_keep!(zeros(2), view(x, 1:2), (view(x, 1:2),), ()) == x
+    # With declared data as well: the data's array with any axes, the input's with its own.
+    long = [1.0, 2.0, 3.0]
+    @test R._julia_keep!(zeros(2), long, (x,), (long,)) === long
+    @test R._julia_keep!(zeros(2), x, (x,), (long,)) === x
+
+    m = held_method()
+    protos = (; rows, x, i=1, held=(; rows, x), again=rows, kept=rows)
+    ws = prepare_julia(m, protos)
+    out = (similar(rows), similar(rows))
+    for (given, column, i) in ((rows, x, 2), ([0.5 1.5; 2.5 3.5], [9.0, 8.0], 1), (rows, x, 1))
+        before = (copy(given), copy(column))
+        result = transition!(ws, out, nothing, given, column, i)
+        @test result == run_resolved(m, given, column, i)
+        @test result[1][:, i] == column && result[2] == given
+        # No input is changed, and a result is the caller's destination, not the input's array.
+        @test (given, column) == before
+        @test result[1] === out[1] && result[2] === out[2]
+    end
+    # The storage of `again` was never filled: its value was the input's own array throughout.
+    stored = getproperty(ws.banks, :again_buffer)
+    fill!(stored, -1.0)
+    transition!(ws, out, nothing, rows, x, 2)
+    @test all(==(-1.0), stored)
+    # The input keeps the axes of its prototype.
+    @test_throws DimensionMismatch transition!(ws, out, nothing, zeros(3, 2), x, 1)
+    # A destination stays apart from an input that is read.
+    @test_throws ArgumentError transition!(ws, (rows, similar(rows)), nothing, rows, x, 1)
+    # An input that the method writes is stored as before, and its argument is left as it was.
+    names = (:rows, :x, :i, :held)
+    writing = R.ResolvedMethod(sources(names...), (:rows, :x, :i), (:rows, :held), sequence(
+        R.ResolvedCall((:held,), box(:hold, (rows, x) -> (; rows, x)), (:rows, :x)),
+        R.ResolvedCall((:rows,), R._ReplaceSlice{2}(1), (:rows, :i, :x))))
+    written = prepare_julia(writing, (; rows, x, i=1, held=(; rows, x)))
+    target = (similar(rows), (; rows=similar(rows), x=similar(x)))
+    result = transition!(written, target, nothing, rows, x, 2)
+    @test result == run_resolved(writing, rows, x, 2)
+    @test result[2].rows == rows && result[1] == [1.0 5.0; 3.0 6.0] && rows == [1.0 2.0; 3.0 4.0]
+end
+
 end

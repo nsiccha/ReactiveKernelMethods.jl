@@ -569,4 +569,42 @@ end
     end
 end
 
+# --- A segment does not copy the variates it is given ---------------------------------
+#
+# A segment of n transitions is given n columns of variates, and its text holds them in
+# three records that nothing writes (`key`, `tree_key`, `subtree_key`). The driver keeps
+# the caller's arrays in them (`_julia_keep!`, julia.jl). Before that it copied them into
+# storage of the records' own, once or more a transition: with 20 dimensions, a low-rank
+# metric and depth 10 a transition took 13.6 µs with 16 columns and 1211 µs with 1024
+# (23 December 2026), and 8.3 and 8.6 µs with the variates declared as `data`.
+#
+# The same 16 transitions run here on variates of 16 and of 1024 columns. The first 16
+# columns are the same, so the trees and the arithmetic are, and the two times differ by
+# what depends on the number of columns alone. The bound is wide, for a loaded host: the
+# copies were a factor of 89.
+@testset "a segment's time does not grow with the columns of its variates" begin
+    transitions, columns = 16, 1024
+    wide = segment_case(20; rule=:dynamichmc, metric=:lowrank, n=transitions, max_depth=10, columns)
+    narrow = merge(wide, (; prototypes=merge(wide.prototypes,
+        (; variates=map(x -> x[:, 1:transitions], wide.prototypes.variates)))))
+    @test size(wide.prototypes.variates[3]) == (1023, columns)
+    given = deepcopy(wide.prototypes)
+    function lowest(case)
+        workspace, destinations, arguments = prepared_program(case)
+        result = deepcopy(transition!(workspace, destinations, case.oracle; inputs=arguments))
+        best = Inf
+        for _ in 1:40
+            best = min(best, @elapsed transition!(workspace, destinations, case.oracle; inputs=arguments))
+        end
+        result, best
+    end
+    (few, seconds_few), (many, seconds_many) = lowest(narrow), lowest(wide)
+    println("claims_samplers: ", transitions, " transitions of a segment take ", round(1e6 * seconds_few; digits=1),
+        " µs with ", transitions, " columns of variates and ", round(1e6 * seconds_many; digits=1), " µs with ", columns)
+    @test isequal(few, many)
+    # No input is changed by a call.
+    @test isequal(wide.prototypes, given)
+    @test seconds_many <= 3 * seconds_few
+end
+
 end

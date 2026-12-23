@@ -123,14 +123,15 @@ function nuts_case(d; rule, dense=false, max_depth=3)
     program_case(method, nuts_inputs(method), nuts_outputs(method), prototypes)
 end
 
-# `n` transitions with dual-averaged step sizes on supplied variates.
-function segment_case(d; rule, metric, keep_velocities=false, n=4, max_depth=3)
+# `n` transitions with dual-averaged step sizes on supplied variates, which
+# have a column for each transition, or `columns` of them.
+function segment_case(d; rule, metric, keep_velocities=false, n=4, max_depth=3, columns=n)
     (; position, control) = start_point(d)
     rng = Xoshiro(47 + d)
     method = nuts_segment_method(; value_and_gradient=native_target(), rule, metric, keep_velocities)
     logdensity, gradient = gaussian(position, control)
     step_size = 0.25
-    prototypes = nuts_segment_prototypes(method; variates=replay_variates(rng, d, max_depth, n), position,
+    prototypes = nuts_segment_prototypes(method; variates=replay_variates(rng, d, max_depth, columns), position,
         control, step_size, inverse_mass=0.5 .+ rand(rng, d),
         adaptation=dual_averaging_state(step_size), n_transitions=n, max_depth,
         divergence_threshold=1000.0, logdensity, gradient, metric_arguments(rng, d, metric)...)

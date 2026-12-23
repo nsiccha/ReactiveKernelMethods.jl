@@ -393,6 +393,29 @@ _julia_store_fields!(b, v, leaves) = _julia_map((x, y) -> _julia_store!(x, y, le
 _julia_store!(b::NTuple{N,Any}, v::NTuple{N,Any}, leaves) where N = _julia_store_fields!(b, v, leaves)
 _julia_store!(b::NamedTuple{K}, v::NamedTuple{K}, leaves) where K = _julia_store_fields!(b, v, leaves)
 
+# An entry input that no instruction writes is the caller's array for the whole
+# call: the driver writes banks and destinations alone, and the entry keeps
+# both apart from every input that is read. So a store of that very array
+# keeps it, where a copy, a field read or a record of the input would copy it
+# into a bank. `inputs` are those arrays as the caller gave them
+# (`_julia_data_leaves` of the arguments), so no bank is among them. Unlike a
+# data array it is kept only with the axes of the bank: an array of other axes
+# is stored as before, and that store refuses it. `leaves` are the declared
+# data's, or `()`.
+@inline _julia_lent(buffer, value, inputs) = false
+@inline _julia_lent(buffer::AbstractArray, value::AbstractArray, inputs) =
+    typeof(value) === typeof(buffer) && axes(buffer) == axes(value) && _julia_is_leaf(value, inputs)
+@inline _julia_lent(buffer::_DenseCholesky, value::_DenseCholesky, inputs) =
+    typeof(value) === typeof(buffer) && buffer.uplo == value.uplo && buffer.info == value.info &&
+        _julia_lent(buffer.factors, value.factors, inputs)
+_julia_store_rest!(buffer, value, ::Tuple{}) = _julia_store!(buffer, value)
+_julia_store_rest!(buffer, value, leaves::Tuple) = _julia_store!(buffer, value, leaves)
+_julia_keep!(buffer, value, inputs, leaves) =
+    _julia_lent(buffer, value, inputs) ? value : _julia_store_rest!(buffer, value, leaves)
+_julia_keep_fields!(b, v, inputs, leaves) = _julia_map((x, y) -> _julia_keep!(x, y, inputs, leaves), b, v)
+_julia_keep!(b::NTuple{N,Any}, v::NTuple{N,Any}, inputs, leaves) where N = _julia_keep_fields!(b, v, inputs, leaves)
+_julia_keep!(b::NamedTuple{K}, v::NamedTuple{K}, inputs, leaves) where K = _julia_keep_fields!(b, v, inputs, leaves)
+
 # RK prepares for exact argument types. A retained view uses the concrete
 # array type of its private bank. Normalize a borrowed entry to that same
 # representation once, and keep ordinary dense inputs borrowed without a copy.
@@ -472,6 +495,9 @@ mutable struct _JuliaPlan
     repeat_bound::Symbol
     # The local holding the declared data's leaves, or nothing without data.
     data_leaves::Union{Symbol,Nothing}
+    # The local holding the arrays of the entry inputs that no instruction
+    # writes (`_julia_keep!`), or nothing where the method has none.
+    input_leaves::Union{Symbol,Nothing}
     # Banks the driver writes; any other bank only converts an entry argument.
     written::Set{Symbol}
     # The program's value flows, its entry inputs, the names a write may have
@@ -487,7 +513,7 @@ function _JuliaPlan(graph, prototypes, gradient)
     used = Set((:ws,:out,:oracle,:args,:results,:nothing,:missing,Symbol("true"),Symbol("false"),
                 :length,:throw,:Val,:iszero,:first,:typeof,:Base,:LinearAlgebra,:_julia_argument!,
                 :_julia_store!,:_oracle_value!,:_repeat_count,:_julia_results!,:_julia_outputs!,
-                :_julia_data_argument!,:_julia_data_leaves))
+                :_julia_data_argument!,:_julia_data_leaves,:_julia_keep!))
     names = Dict{Symbol,Symbol}()
     # Original Julia identifiers win over compiler-generated names.
     for q in sort(graph.quantities;by=q -> _julia_identifier(q.name) != q.name)
@@ -495,14 +521,19 @@ function _JuliaPlan(graph, prototypes, gradient)
     end
     _JuliaPlan(graph,prototypes,gradient,Tuple{Symbol,Bool}[],Any[],Dict(),Dict(),Set{Symbol}(),Any[],
                names,used,Dict(),Symbol[],Dict(),_julia_fresh!(used,:iteration),_julia_fresh!(used,:count),nothing,
-               Set{Symbol}(),IdDict{ResolvedInstruction,_ValueFlow}(),Set{Symbol}(),Set{Symbol}(),Set{Symbol}())
+               nothing,Set{Symbol}(),IdDict{ResolvedInstruction,_ValueFlow}(),Set{Symbol}(),Set{Symbol}(),Set{Symbol}())
 end
 
 _julia_value(p,name) = p.fields[name]
 
-# A store into a bank, which with declared data borrows the data's own arrays.
-_julia_store_expr(p, slot, value) = isnothing(p.data_leaves) ?
-    :(_julia_store!($slot, $value)) : :(_julia_store!($slot, $value, $(p.data_leaves)))
+# A store into a bank, which with declared data borrows the data's own arrays,
+# and keeps the array of an entry input that no instruction writes.
+_julia_data_expr(p) = isnothing(p.data_leaves) ? Expr(:tuple) : p.data_leaves
+function _julia_store_expr(p, slot, value)
+    isnothing(p.input_leaves) ||
+        return :(_julia_keep!($slot, $value, $(p.input_leaves), $(_julia_data_expr(p))))
+    isnothing(p.data_leaves) ? :(_julia_store!($slot, $value)) : :(_julia_store!($slot, $value, $(p.data_leaves)))
+end
 
 _julia_bank_name(p, name, spare) = Symbol(p.fields[name], spare ? "_spare" : "_buffer")
 function _julia_bank!(p, name, spare; write=true)
@@ -575,12 +606,19 @@ end
     values isa Tuple && length(values) == N || throw(DimensionMismatch("Julia transition result arity"))
     _julia_store_fields!(buffers, values, leaves)
 end
+@inline function _julia_results!(buffers::NTuple{N,Any}, values, inputs, leaves) where N
+    values isa Tuple && length(values) == N || throw(DimensionMismatch("Julia transition result arity"))
+    _julia_keep_fields!(buffers, values, inputs, leaves)
+end
 
 function _julia_publish(p, outputs::Vector{Symbol}, @nospecialize(result), slots, rotations)
     allunique(outputs) || throw(ArgumentError("duplicate Julia publication"))
     fields = Symbol[_julia_value(p,name) for name in outputs]
     write = if length(outputs) == 1
         :($(only(fields)) = $(_julia_store_expr(p, only(slots), result)))
+    elseif !isnothing(p.input_leaves)
+        :($(Expr(:tuple,fields...)) =
+            _julia_results!(($(slots...),),$result,$(p.input_leaves),$(_julia_data_expr(p))))
     elseif isnothing(p.data_leaves)
         :($(Expr(:tuple,fields...)) = _julia_results!(($(slots...),),$result))
     else
@@ -1016,6 +1054,13 @@ record mixes them with per-call values. Kernel bindings receive them as they
 are. An array the method computes from them in its own updates keeps the
 shape of its prototype; compute such arrays inside a kernel binding instead.
 The method may not assign a declared input.
+
+An entry input that is not declared keeps the axes of its prototype. Where the
+method reads it and never writes it, the driver keeps its arrays in the same
+way without a declaration: a quantity that copies it, reads a field of it or
+builds a record from it holds the caller's array during the call, and no copy
+is made. A result is written into its destination as before, so no result
+holds an array of an input.
 """
 function prepare_julia(program::ResolvedMethod, @nospecialize(prototypes::NamedTuple);
         gradient::Union{Symbol,Nothing}=nothing, data=(), _destinations=nothing)
@@ -1039,7 +1084,17 @@ function _prepare_julia(program::ResolvedMethod, prototypes::Dict{Symbol,Any}, g
             "data input $name is not an entry input; declare among $(program.inputs)"))
     end
     isempty(data) || (p.data_leaves = _julia_fresh!(p.used, :data_leaves))
-    _flow!(p.flows, p.graph, program.body)
+    flow = _flow!(p.flows, p.graph, program.body)
+    live_entry = _live_in(flow, Set{Symbol}(program.outputs))
+    # The entry inputs whose arrays a store keeps (`_julia_keep!`): those that
+    # the method reads and that no instruction writes. An input that is
+    # written could be lent as well, since its own array is never written
+    # either; it is left out because every array that is lent is one more
+    # comparison at each store of an array of its type, and the state that a
+    # method advances is most of its inputs.
+    lent = Int[i for (i, name) in enumerate(program.inputs) if name in live_entry && name ∉ data &&
+        name ∉ flow.writes && _julia_has_array(prototypes[name])]
+    isempty(lent) || (p.input_leaves = _julia_fresh!(p.used, :input_leaves))
     body = _julia_code!(p, program.body)
     written = Set{Symbol}()
     _julia_assigned!(written, written, body)
@@ -1052,7 +1107,6 @@ function _prepare_julia(program::ResolvedMethod, prototypes::Dict{Symbol,Any}, g
     sources = Expr[]
     destinations = Expr[]
     results = Symbol[]
-    live_entry = _live_in(p.flows[program.body], Set{Symbol}(program.outputs))
     # Explicit locals make a definition in a loop available on its exit.
     visible = Set(_julia_value(p,n) for n in program.inputs if n in live_entry)
     nested = Set{Symbol}()
@@ -1107,6 +1161,9 @@ function _prepare_julia(program::ResolvedMethod, prototypes::Dict{Symbol,Any}, g
         live_data = [_julia_value(p, n) for n in program.inputs if n in data && n in live_entry]
         push!(input_loads, :(local $(p.data_leaves) = _julia_data_leaves(($(live_data...),))))
     end
+    # The caller's arrays themselves, also where the entry converted one into a bank.
+    isempty(lent) || push!(input_loads,
+        :(local $(p.input_leaves) = _julia_data_leaves(($((:(args[$i]) for i in lent)...),))))
     spans = _bank_spans(p.flows, program, live_entry, p.entry)
     banks, loadbank = _julia_bank_storage(p, data, direct, spans)
     validator = :(function (ws,out,args,seen)
