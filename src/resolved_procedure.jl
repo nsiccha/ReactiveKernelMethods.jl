@@ -300,7 +300,9 @@ other black box stays an open call under its binding name, a
 runs (`externals`), or cut the procedure at it. Indexed storage is one slice
 step for each read or update. A method that keeps the several results of a
 kernel under one name, or takes one result apart, does so through a kernel of
-this package that builds the tuple or reads the field.
+this package that builds the tuple or reads the field. As C++, ReactiveKernels
+prints such a method only with `runtime = :portable`, which [`cpp_source`](@ref)
+of this package passes: its default runtime refuses a tuple that holds arrays.
 
 `prototypes` supplies types, never numerical constants or array sizes: of
 every input, of a runtime-cache slot that names no value of its layout, of a
