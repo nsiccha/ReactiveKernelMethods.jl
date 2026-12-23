@@ -65,12 +65,13 @@ include("claims_samplers.jl")
 include("sampler_forms.jl")
 include("direct_jax.jl")
 include("image_invalidation.jl")
+# These two need PythonCall with a Python that has JAX, and no card.
 if haskey(ENV, "RKM_PYTHON_TESTS")
     include("python_imports.jl")
+    include("brm_svi_iteration.jl")
 end
 
 if haskey(ENV, "RKM_GPU_TESTS")
-    include("brm_svi_iteration.jl")
     include("brm_gpu_svi.jl")
     include("brm_gpu_fixed_hyper.jl")
 end

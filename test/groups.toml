@@ -69,6 +69,12 @@ brm = ["brm_centering.jl"]
 # other two stand outside it.
 brm-export = ["python_imports.jl", "brm_export.jl", "panel_export.jl"]
 
+# The SVI iteration against its JAX program, on the CPU: 1,580 s in a process
+# with other files before it (23 December, one thread). It reads no setting of
+# the card and skips nothing without one. In test/runtests.jl behind
+# RKM_PYTHON_TESTS.
+svi-iteration = ["brm_svi_iteration.jl"]
+
 # No file of a group may skip a test at this commit. The files whose test sets
 # stand behind RKM_ENZYME_PLUGIN (Enzyme built for clang), RKM_ISYSTEM (wasm32)
 # or RKM_GPU_TESTS are under [local] and run once, where those are.
@@ -76,10 +82,11 @@ brm-export = ["python_imports.jl", "brm_export.jl", "panel_export.jl"]
 
 [local]
 # The card.
-"brm_svi_iteration.jl" = "the GPU process (RKM_GPU_TESTS): 21 minutes on the card"
 "brm_gpu_svi.jl" = "the GPU process (RKM_GPU_TESTS): a CUDA build of JAX"
 "brm_gpu_fixed_hyper.jl" = "the GPU process (RKM_GPU_TESTS): a CUDA build of JAX"
-"sampler_forms.jl" = "its SVI row needs the card (RKM_GPU_TESTS); without it the file skips that row"
+
+# A switch that no hosted job sets. The file needs no card.
+"sampler_forms.jl" = "its SVI row runs only with RKM_GPU_TESTS set; without it the file skips that row"
 
 # Enzyme built for clang, and wasm32.
 "nuts_cpp.jl" = "two compiled checks of the AD target need RKM_ENZYME_PLUGIN"
