@@ -1,0 +1,120 @@
+# WarmupHMC's own window code driven by the warm-up's NUTS transitions: what the
+# rule tests compare the method with. A test file includes this in its module,
+# after `import WarmupHMC as WH`, `const DH = WH.DynamicHMC` and
+# `import ReactiveKernelMethods as RKM`.
+
+# One transition of the method as WarmupHMC's NUTS would have reported it.
+struct Recorded
+    key::UInt64
+    leaves_q::Matrix{Float64}
+    leaves_g::Matrix{Float64}
+    dH::Vector{Float64}
+    position::Vector{Float64}
+    logdensity::Float64
+    gradient::Vector{Float64}
+    steps::Int
+    depth::Int
+    acceptance_rate::Float64
+    divergent::Bool
+    step_size_after::Float64
+end
+
+record_value(state, name) = copy(read!(state, name))
+
+# Rounds of one evaluation: a transition spans several rounds, and its leaves
+# are complete in the round where it ends. The transition's end point is the
+# one its NUTS returned, before a centring transport moves it between rounds
+# (WarmupHMC moves it itself).
+function recorded_run(method, state; max_rounds, stop=state -> false)
+    rounds = Recorded[]
+    initial = nothing
+    for _ in 1:max_rounds
+        read!(state, :phase) <= 3 && !stop(state) || break
+        before = read!(state, :transitions)
+        was = read!(state, :in_transition)
+        RKM._run!(state, method.method.body)
+        initial === nothing && (initial = read!(state, :initial_step))
+        ended = !read!(state, :in_transition) && (was || read!(state, :transitions) != before)
+        if ended
+            n = read!(state, :n_states)
+            rows = 1:(n + 1)
+            push!(rounds, Recorded(read!(state, :key), Matrix(read!(state, :leaf_positions)[rows, :]'),
+                Matrix(read!(state, :leaf_gradients)[rows, :]'), read!(state, :energy_errors)[rows],
+                record_value(state, :position), read!(state, :logdensity), record_value(state, :gradient),
+                n, read!(state, :num_joined), read!(state, :acceptance_rate), read!(state, :diverged),
+                read!(state, :step_size)))
+        end
+        RKM._between!(state, method)
+    end
+    (; initial, rounds)
+end
+
+# DynamicHMC's sample_tree, replaced by the recorded transitions.
+mutable struct ReplayNUTS
+    transitions::Vector{Recorded}
+    next::Int
+    seen_steps::Vector{Float64}
+    seen_positions::Vector{Vector{Float64}}
+end
+
+# The halo recorder's `rand(p.rng)`, answered with the method's uniform of the
+# leaf being recorded.
+mutable struct LeafUniform <: Random.AbstractRNG
+    value::Float64
+end
+Random.rand(r::LeafUniform, ::Random.SamplerTrivial{Random.CloseOpen01{Float64}}) = r.value
+
+function DH.sample_tree(rng, alg::ReplayNUTS, H, Q, ϵ)
+    t = alg.transitions[alg.next]
+    alg.next += 1
+    push!(alg.seen_steps, ϵ)
+    push!(alg.seen_positions, copy(Q.q))
+    recorder = H.ℓ
+    for i in eachindex(t.dH)
+        recorder.rng.value = RKM._whmc_halo_uniform(t.key, i - 1)
+        z = DH.PhasePoint(DH.EvaluatedLogDensity(t.leaves_q[:, i], 0.0, t.leaves_g[:, i]), zeros(length(Q.q)))
+        WH.observe_leaf!(recorder, z, t.dH[i], i == 1)
+    end
+    termination = t.divergent ? DH.InvalidTree(1) : DH.REACHED_MAX_DEPTH
+    stats = DH.TreeStatisticsNUTS(0.0, t.depth, termination, t.acceptance_rate, t.steps, DH.Directions(UInt32(0)))
+    DH.EvaluatedLogDensity(copy(t.position), t.logdensity, copy(t.gradient)), stats
+end
+
+# WarmupHMC's adaptive state at `init = (; position, squared_scale)`, with the
+# replay algorithm and the leaf-uniform generator in place of its NUTS and RNG.
+# `rules` are WarmupHMC's own keywords for the rules a test sets, such as
+# `max_log_density_rise`.
+function oracle_state(target, position, squared_scale, initial_step, replay; n_draws, nonlinear_adapt=false,
+        nonlinear_evidence=:linear_pool, rules...)
+    s = WH.init_state(Xoshiro(0), target, nothing; init=(; position, squared_scale),
+        n_draws, n_evaluations=1000, recording_target=1000,
+        stepsize_adaptation_limit=50, target_acceptance_rate=0.8, max_tree_depth=10,
+        monitor_ess=false, nonlinear_adapt, nonlinear_evidence,
+        nonlinear_trajectory_weighting=:unit, nonlinear_good_leaf_threshold=log(1e-2),
+        variance_cond_target=2.0, max_reflections=0, rules...)
+    rng = LeafUniform(0.0)
+    r = s.recording_lpdf
+    recording = WH.RecordingPosterior2(r.posterior, r.halo_position, r.halo_gradient,
+        r.posterior_position, r.posterior_gradient, r.leaves, r.recorder, rng)
+    fields = Any[getfield(s, f) for f in fieldnames(typeof(s))]
+    names = fieldnames(typeof(s))
+    fields[findfirst(==(:algorithm), names)] = replay
+    fields[findfirst(==(:recording_lpdf), names)] = recording
+    fields[findfirst(==(:rng), names)] = rng
+    state = WH.AWMState(fields...)
+    # The method's searched step size, which the search test checks against DynamicHMC.
+    state.stepsize = initial_step
+    state.stepsize_state = DH.initial_adaptation_state(state.stepsize_adaptation, initial_step)
+    state
+end
+
+# WarmupHMC's windows over the replayed transitions until it returns `n_draws`
+# draws; the number of windows it ran.
+function oracle_windows!(oracle, n_draws)
+    windows = 0
+    while size(oracle.recording_lpdf.posterior_position, 2) < n_draws
+        WH.run_outer_iteration!(oracle)
+        windows += 1
+    end
+    windows
+end
