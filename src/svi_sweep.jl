@@ -19,8 +19,8 @@
 # reads. The conventions are those of `svi_fields.jl`. `sweep_*`, `field_*`,
 # `centering_control` and `carried_shift` are BRM's kernels, bound and handed
 # on as that file says. `station_logdensity` and `model_values` are the model's
-# functions of its joint point, and `centering_frame` and `recentered` belong
-# to `svi_centering.jl`.
+# functions of its joint point, and `_station_centering` with its methods
+# `centering_frame` and `recentered` belongs to `svi_centering.jl`.
 
 # The row of channel c of a pattern, from the correlation of its points and the
 # factor of the channel correlation: its weights on the parents and, last, its
@@ -282,24 +282,28 @@ end
 # Before any term of a step: one draw of every reader, the joint point and the
 # section of every field. The joint point holds the global draw at the global
 # entries and the draw of every reader, moved to the model's coordinates, at
-# the entries of its station. Field coordinates stay raw. A bucket's centering
-# is that of `src/svi_centering.jl`, or `nothing`. `valid` is false when a row
-# cannot be solved.
-@kernel prepare_field_sweeps!(sweeps, readers; buckets, stations, couplings, draws, centerings, plans, globals,
+# the entries of its station. Field coordinates stay raw. `centering_plans`
+# holds, for each bucket, the plan of the cells that its stations center
+# (`src/svi_centering.jl`), or `nothing`. `valid` is false when a row cannot be
+# solved.
+@kernel prepare_field_sweeps!(sweeps, readers; buckets, stations, couplings, draws, centering_plans, plans, globals,
         epsilon, eta) = begin
     narrow = draw_readers!(readers; buckets, stations, couplings, draws, epsilon, eta)
     joint = copy(first(buckets).base)
     joint[first(buckets).global_entries] = globals
     values = model_values(joint)
-    for (bucket, station, draw, centering) in zip(buckets, stations, draws, centerings)
+    for (bucket, station, draw, cells) in zip(buckets, stations, draws, centering_plans)
         d = size(bucket.station_entries, 1)
-        frame = isnothing(centering) ? nothing : centering_frame(centering, globals, values)
+        # The centering is built here from its plan, which is a table. A bucket
+        # without a plan calls none of its methods.
+        centering = _station_centering(cells)
+        frame = isnothing(cells) ? nothing : centering_frame(centering, globals, values)
         for t in eachindex(draw.index)
             i = draw.index[t]
             i > 0 || continue
             before = readers.offset[bucket.owners[i]]
             packed = readers.values[before+1:before+d]
-            if !isnothing(centering)
+            if !isnothing(cells)
                 packed, _ = recentered(centering, packed, centering_control.(station.logits[:, i]), frame; station=i,
                     to_model=true)
             end
