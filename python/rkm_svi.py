@@ -13,6 +13,39 @@ import jax.numpy as jnp
 from rkm_jax import compiler_options
 
 
+def by_name(module, *, mapped=None, **bindings):
+    """A generated module's transition, taking its inputs and giving its results by name.
+
+    A generated module takes its inputs in the order of the text it was built
+    from (`INPUTS`) and returns its results in the order of `OUTPUTS`. Called by
+    position, a changed order whose shapes still fit computes with the wrong
+    values and raises nothing, so every generated module is called through
+    here. `bindings` are the functions the module takes at `bind`.
+
+    `mapped` gives, by name, the axis along which an input holds one value per
+    call. The transition then runs for all of them together, and each result
+    holds one value per call along its last axis.
+    """
+    bound = module.bind(**bindings)
+    inputs, outputs, transition = tuple(bound.INPUTS), tuple(bound.OUTPUTS), bound.transition
+    if mapped is not None:
+        unknown = sorted(set(mapped) - set(inputs))
+        if unknown:
+            raise ValueError(f"the generated module has no input {unknown}; it takes {inputs}")
+        transition = jax.vmap(transition, tuple(mapped.get(name) for name in inputs), out_axes=-1)
+
+    def call(**given):
+        if given.keys() != set(inputs):
+            missing, unknown = sorted(set(inputs) - given.keys()), sorted(given.keys() - set(inputs))
+            raise TypeError(f"the generated module takes {inputs}: not given {missing}, not an input {unknown}")
+        return dict(zip(outputs, transition(*(given[name] for name in inputs))))
+    return call
+
+
+# The reader sites' state, in the order in which the host uploads and reads it.
+SITE_STATE = ("precision", "pull", "seen", "precision_sum", "pull_sum")
+
+
 class Block:
     """A jitted block whose first argument is the model's bound device data."""
     def __init__(self, function, bound):
@@ -324,19 +357,21 @@ def _build(model, method, bound, metadata, coupling, kernels, structured, partia
 
     bindings = dict(global_term=global_vg, station_terms=station_terms)
     if newton is not None:
-        # The generated copies count slots from one and take a station's terms unnested.
+        # The generated copies take a station's terms unnested, and count slots
+        # from one as every generated module does (design/svi-source.md, "Indices").
         def copy_terms(g, points, label, logits, *slot):
             value, (local, shared, _), *neighbors = per_station(g, points, label, logits, *(j - 1 for j in slot))
             return (value, local, shared, *neighbors)
-        copies = newton.bind(station_terms=copy_terms).transition
+        copies = by_name(newton, station_terms=copy_terms)
 
         def reoptimize(g, batch, mask, means, roots, values, local, shared, curvature,
                        positive, extra, logits=None, *neighbors):
             if logits is None:
                 logits = jnp.empty((0, batch.size))
-            result = copies(shared, g, batch, mask, means, roots, values, local, curvature,
-                            positive, extra, logits, *neighbors)
-            return result if sweep else result[0]
+            result = copies(scores=shared, g=g, batch=batch, mask=mask, means=means, roots=roots, values=values,
+                            gradients=local, curvatures=curvature, positive=positive, normals=extra, logits=logits,
+                            **dict(zip(("neighbor_plus", "neighbor_minus"), neighbors)))
+            return (result["scores"], result["trials"]) if sweep else result["scores"]
         bindings["reoptimize"] = reoptimize
     step = method.bind(**bindings).transition
     unit_ids = jnp.arange(1, units + 1)
@@ -351,10 +386,13 @@ def _build(model, method, bound, metadata, coupling, kernels, structured, partia
         return jax.lax.map(evaluate, (means.T, batch, logits.T)).T
 
     if coupling is not None:
-        # One station's update, for the stations of a batch together. The
-        # generated update takes Julia's row indices and the factor as one record.
-        update_loading = jax.vmap(coupling_step.bind().transition,
-                                  (-1, -1, 0, 0, -1, 0, -1, None, None), out_axes=-1)
+        # One station's update, for the stations of a batch together: each
+        # input named here holds one station along that axis. The generated
+        # update takes the factor as one record.
+        if coupling_step is None:
+            raise ValueError("a coupled bucket needs the generated module of its coupling step (`coupling_step`)")
+        update_loading = by_name(coupling_step, mapped=dict(loading=-1, noise=-1, updates=0, rows=0, gradient=-1,
+                                                             zeta=0, factor=-1))
         factor_fields = ("log_scale", "low_rank") if structured else ("root", "precision")
 
     def block(carry, draws, settings, *, history, polish):
@@ -407,9 +445,12 @@ def _build(model, method, bound, metadata, coupling, kernels, structured, partia
                 center = tuple(map(scatter, center[:4], out[pos:pos+4])) + (center[-1],)
             if coupling is not None:
                 factor = dict(zip(factor_fields, (first_factor, second_factor)))
-                next_coupled = update_loading(V, noise, updates, unit_rows + 1, out[-3 if partial else -1] - aux, zeta,
-                                              factor, coupling_rate, trust)
-                coupled = tuple(map(scatter, coupled, next_coupled))
+                # `unit_rows` counts from zero and the generated update from one ("Indices").
+                next_coupled = update_loading(loading=V, noise=noise, updates=updates, rows=unit_rows + 1,
+                                              gradient=out[-3 if partial else -1] - aux, zeta=zeta, factor=factor,
+                                              rate=coupling_rate, trust=trust)
+                coupled = tuple(scatter(old, next_coupled[name])
+                                for old, name in zip(coupled, ("loading", "noise", "updates")))
             if polish:
                 avg_g, avg_mean, avg_factors, through, avg_V = averages
                 prev = count - 1
@@ -496,6 +537,9 @@ def bind_buckets(step, buckets, kernels, *, sites=None, visit=None, fields=None,
     """
     builders = [b[0] for b in buckets]
     bound = (tuple(b[1] for b in buckets), jax.device_put(sites), jax.device_put(fields))
+    if sites is not None and visit is None:
+        raise ValueError("a layout of reader sites needs the generated module of their visit (`visit`)")
+    visit_sites = None if sites is None else by_name(visit)
 
     def block(bound, carry, draws, settings, *, history, polish):
         buckets, layout, fields = bound
@@ -572,13 +616,13 @@ def bind_buckets(step, buckets, kernels, *, sites=None, visit=None, fields=None,
                 batch, site_step, site_scale = site_inputs
                 mean, log_scale, loading = global_old[:3]
                 # The station derivative includes each reader's centering transform.
-                visit_inputs = dict(layout, batch=batch, mean=mean, log_scale=log_scale,
-                                    draw=kernels.global_draw(mean, log_scale, loading, epsilon, eta),
-                                    epsilon=epsilon, gradient=gradient, step=site_step, scale=site_scale,
-                                    **dict(zip(visit.OUTPUTS, site_state[0])))
-                updated = visit.transition(*(visit_inputs[name] for name in visit.INPUTS))
-                site_state = (updated,)
-                totals = (layout["slot"], *updated[-2:])
+                updated = visit_sites(offsets=layout["offsets"], coordinate=layout["coordinate"],
+                                      position=layout["position"], batch=batch, mean=mean, log_scale=log_scale,
+                                      draw=kernels.global_draw(mean, log_scale, loading, epsilon, eta),
+                                      epsilon=epsilon, gradient=gradient, step=site_step, scale=site_scale,
+                                      **dict(zip(SITE_STATE, site_state[0])))
+                site_state = (tuple(updated[name] for name in SITE_STATE),)
+                totals = (layout["slot"], updated["precision_sum"], updated["pull_sum"])
                 # Ordinary sites add zero entropy. Only the global gradient changes.
             out = shared(*global_old, epsilon, eta, weights, sum(values), gradient,
                          entropy_sum, rate, whiten, rank_step, sd_bound, beta1, beta2, clip, *totals)

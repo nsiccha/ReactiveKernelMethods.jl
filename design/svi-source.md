@@ -481,6 +481,19 @@ Every derivative in the three files is first order.
     unchanged need not run again. The landing text carries the time of one iteration
     on the GPU beside the hand-written Python on the same data, and the time
     of a first call (generate, trace, compile, first execution).
+22. **Indices**, for every piece. A generated module takes and returns
+    Julia's indices, which count from one, as its text is written. The
+    Python driver counts from zero in every index that it reads an array
+    with itself. The two meet in two places only, and the driver converts
+    there: it adds one to an index that it hands to a generated module
+    (`rows` of the coupling step), and it takes one from an index that a
+    generated module hands to one of its functions (the slot that the
+    Newton copies give `station_terms`). An array of indices that only
+    generated code reads is stored in Julia's indices and handed over as it
+    is (the reader sites' `offsets`, `coordinate`, `position` and `slot`,
+    the coupling's `columns`). The host uploads each array in the form of
+    its reader. A generated module is called by the names of its inputs
+    and results (`by_name` in `python/rkm_svi.py`), never by position.
 
 ## 5. Order
 

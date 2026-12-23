@@ -399,6 +399,7 @@ function check_newton_trials()
         write(path, """
 import jax
 import jax.numpy as jnp
+from rkm_svi import by_name
 
 def station(g, z, i, logits, *slot):
     p = jnp.rint(z[0]).astype(jnp.int32)
@@ -410,24 +411,53 @@ def station(g, z, i, logits, *slot):
     shared = jnp.where(i == 5, jnp.nan, z)
     return (value, local[None, :], shared) + ((1.5 - value,) if slot else ())
 
-def run(module, *neighbors):
+def inputs():
     ids = jnp.arange(1, 7)
     means = jnp.zeros((1, 6))
     roots = jnp.ones((1, 1, 6))
-    copies = jax.jit(module.bind(station_terms=station).transition)
-    return copies(means - 1., jnp.zeros(1), ids, ids != 3, means, roots, jnp.zeros(6), means + 1.,
-                  roots, True, jnp.ones((6, 3, 1, 1)), jnp.zeros((0, 6)), *neighbors)
+    return dict(scores=means - 1., g=jnp.zeros(1), batch=ids, mask=ids != 3, means=means, roots=roots,
+                values=jnp.zeros(6), gradients=means + 1., curvatures=roots, positive=True,
+                normals=jnp.ones((6, 3, 1, 1)), logits=jnp.zeros((0, 6)))
+
+def run(module, **neighbors):
+    result = jax.jit(by_name(module, station_terms=station))(**inputs(), **neighbors)
+    return tuple(result[name] for name in module.OUTPUTS)
 
 def neighbors(module):
     old = jnp.where(jnp.arange(1, 7)[None] == 4, 2., 1.5)
-    return run(module, old, old)
+    return run(module, neighbor_plus=old, neighbor_minus=old)
+
+def refusal(call):
+    try:
+        call()
+    except (TypeError, ValueError) as error:
+        return f"{type(error).__name__}: {error}"
+    return ""
+
+def without_roots(module):
+    given = inputs()
+    del given["roots"]
+    return refusal(lambda: by_name(module, station_terms=station)(**given, root=given["means"]))
+
+def unknown_axis(module):
+    return refusal(lambda: by_name(module, mapped=dict(mean=0), station_terms=station))
 """)
         trials = py.modules.load_module(path)
-        scores, = trials.run(py.modules.load_module(joinpath(dir, "plain.py")))
+        plain_module = py.modules.load_module(joinpath(dir, "plain.py"))
+        scores, = trials.run(plain_module)
         @test pyconvert(Vector{Float64}, scores[0].tolist()) ≈ expected
         scores, steps = trials.neighbors(py.modules.load_module(joinpath(dir, "around.py")))
         @test pyconvert(Vector{Float64}, scores[0].tolist()) ≈ expected_around
         @test pyconvert(Vector{Int}, steps.tolist()) == expected_trials
+        # A generated module is called by the names of its inputs, never by
+        # position (design/svi-source.md, point 22): a call that leaves an
+        # input out or names one that the module does not take is refused
+        # with both names, and so is an axis given for a name that is no input.
+        refused = pyconvert(String, trials.without_roots(plain_module))
+        @test startswith(refused, "TypeError") && occursin("not given ['roots']", refused) &&
+            occursin("not an input ['root']", refused)
+        refused = pyconvert(String, trials.unknown_axis(plain_module))
+        @test startswith(refused, "ValueError") && occursin("has no input ['mean']", refused)
     end
 end
 
