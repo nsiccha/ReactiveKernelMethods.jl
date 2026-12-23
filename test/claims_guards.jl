@@ -123,7 +123,8 @@ end
 
 # Private names of ReactiveKernels, with the number of places `src/` and `ext/`
 # name each. A name is private when it is not exported and either starts with
-# an underscore, whatever docstring it has, or is not documented.
+# an underscore, whatever docstring it has, or is not documented. A submodule
+# is documented by its own docstring: see `documented`.
 const RK_PRIVATE = Dict(
     :_GatherStep => 1, :_KernelSignatureCallable => 1, :_KernelSource => 2, :_KernelSplit => 1,
     :_MatMulStep => 1, :_MaterializeStep => 1, :_jax_identifier => 4, :_jax_param_name => 1,
@@ -143,7 +144,28 @@ const RK_FIELD_READS = Dict(
     "src/kernel_transition.jl" => [:graph => 4, :have_names => 1, :port_order => 2, :ports => 2],
 )
 
-documented(mod, name) = haskey(Base.Docs.meta(mod), Base.Docs.Binding(mod, name))
+# Whether `mod` documents `name`. Julia keeps the docstring of a module in the
+# module itself, under its own name, and not in the table of its parent: a
+# submodule of `mod` is documented by the docstring it carries. Without the
+# second half every submodule reads as undocumented, and `src/` naming
+# `ReactiveKernels.Procedures`, which opens with its docstring, as a private use.
+function documented(mod, name)
+    haskey(Base.Docs.meta(mod), Base.Docs.Binding(mod, name)) && return true
+    isdefined(mod, name) || return false
+    sub = getglobal(mod, name)
+    sub isa Module && parentmodule(sub) === mod && nameof(sub) === name || return false
+    table = Base.Docs.meta(sub; autoinit=false)  # a module without docstrings gets no table from the question
+    table !== nothing && haskey(table, Base.Docs.Binding(sub, name))
+end
+# The rule is asked both ways on these, in the test set below.
+module Documented
+"A submodule that carries a docstring."
+module Told end
+module Untold end
+"A function with a docstring."
+told() = nothing
+untold() = nothing
+end
 private_name(mod, name) = !Base.isexported(mod, name) && (startswith(String(name), "_") || !documented(mod, name))
 
 # Field names of the struct types a module defines. A closure's captures are not fields.
@@ -167,6 +189,9 @@ end
         using Other: _imported, visible as renamed
         """), :Other) == [:_hidden, :shown, :_other, :_imported, :visible]
     @test literal_getfields(Meta.parseall("f(x, i) = (getfield(x, :a), getfield(getfield(x, :b), i))")) == [:a, :b]
+    @test documented(Documented, :Told) && documented(Documented, :told)
+    @test !documented(Documented, :Untold) && !documented(Documented, :untold) && !documented(Documented, :absent)
+    @test private_name(Documented, :Untold) && !private_name(Documented, :Told)
 
     sources = julia_sources(ROOT, ("src", "ext"))
     trees = Dict(file => parse_julia(joinpath(ROOT, file)) for file in sources)
