@@ -32,7 +32,9 @@
 #     c. the joint results that are read only through their fields become
 #        those fields (`_split_joints!`);
 #     d. one step for each instruction, by value (`_procedure_steps`). A
-#        kernel is made a callee at its first use and keeps it.
+#        kernel is made a callee at its first use and keeps it;
+#     e. ahead of those steps, a check for each comparison of sizes by which
+#        the build of the method decided a branch (`_procedure_conditions`).
 #  5. ReactiveKernels, called from `resolved_kernel` below:
 #     `Procedures.update_in_place` decides which arrays a slice update writes
 #     in place and where a copy keeps a later read from seeing such a write,
@@ -66,6 +68,9 @@ whose fields are named by `output_names` (one distinct name per output, by
 position). `prototypes` supplies types, never numerical constants or fixed
 array sizes; an input and a runtime-cache slot that names no value of its
 layout need one. Construction never calls a model or runs the method.
+A branch that the build of the method decided by a size or by a type of its
+example is tested as [`resolved_procedure`](@ref) says: the kernel fails with a
+`DimensionMismatch` on sizes that decide such a branch the other way.
 
 The kernel is `ReactiveKernels.KernelSpec` of the method's structured form,
 [`resolved_procedure`](@ref), after `Procedures.update_in_place`: an array the
@@ -84,9 +89,6 @@ Experimental: see `benchmark/c_emission/README.md` for the validated scope.
 """
 function resolved_kernel(program::ResolvedMethod, prototypes::NamedTuple;
         bindings::NamedTuple=(;), outputs=program.outputs, output_names=outputs)
-    isempty(program.graph.conditions) || throw(ArgumentError(
-        "this method decided a branch when it was built by what it was given ($(_entry_text(first(program.graph.conditions)))), " *
-        "and the route to one kernel does not test that at entry yet; run it on the interpreter, as native Julia or as JAX"))
     outputs, output_names = _resolved_selection(:resolved_kernel, program, outputs, output_names)
     foreach(_resolved_port_name, program.inputs)
     lowered = _resolved_procedure(:resolved_kernel, program, prototypes; bindings, outputs, output_names,
