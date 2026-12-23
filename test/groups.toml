@@ -38,8 +38,9 @@ core = [
     "jax_checks.jl",
 ]
 
-# 475 s
-warmup = ["warmuphmc.jl", "warmuphmc_inputs.jl", "warmuphmc_rules.jl"]
+# 475 s without warmup_draws.jl, which was added after the seconds were taken
+# (80 to 95 s alone in a warm session with its JAX part, at 0.1.91).
+warmup = ["warmuphmc.jl", "warmuphmc_inputs.jl", "warmuphmc_rules.jl", "warmup_draws.jl"]
 
 # 586 s
 authoring = [
