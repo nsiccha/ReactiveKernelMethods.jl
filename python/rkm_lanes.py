@@ -477,7 +477,8 @@ def _verdict_report(module, verdict):
 # Reported when the method carries them: the warm-up's centring controls, how
 # many centring updates it accepted and rejected and how many restarts its
 # centring caused, and what the rising log-density gate did. A module exported
-# before 0.1.92 has neither of the last two.
+# before the warm-up had the centring part of the restart test and the rising
+# gate has neither of the last two.
 _CENTRING_REPORT = ("control", "centering_updates", "centering_rejections", "centering_restarts")
 _RISING_REPORT = ("rising_restarts", "still_rising")
 

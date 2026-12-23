@@ -4,7 +4,8 @@
 # controls stay as given or adapt. Of the rules that WarmupHMC changed or added
 # after 0.3.14 it has the ones that the documentation of `warmuphmc_method`
 # lists, and no others.
-# design/warmuphmc-jax.md maps every step to its WarmupHMC and DynamicHMC source.
+# design/warmuphmc-jax.md maps every step to its WarmupHMC and DynamicHMC
+# source, and so the four later rules that were written from WarmupHMC 0.3.54.
 
 # Phase codes of one chain; the quorum's admission reads codes 4 and 5.
 const WARMUPHMC_PHASES = ("warming", "initializing", "sampling", "completed", "exhausted")
@@ -769,18 +770,23 @@ the same leaves; the statistics differ from WarmupHMC's only when a window picks
 more or fewer than `recording_target`. The default is `:online`, and `:ring`
 under `centering=:adapt`, which moves the halo's rows into a new centring frame.
 
-`max_log_density_rise` (50) sets the rising log-density gate. A chain that
-has its `n_draws` draws restarts its warm-up where it is when their log density
-rises by more than this from the mean of their first half to the mean of their
-second, in units of `sqrt(dimension / 2)`. It does so at most twice. After
-that it returns its draws, and its state says `still_rising`. `Inf` switches
-the gate off.
+`max_log_density_rise` (50) sets the rising log-density gate. The gate is read
+when a chain has its `n_draws` draws, if these are four or more and the
+divergence gate does not restart the chain. The chain then restarts its
+warm-up where it is when the log density of the draws rises by more than this
+from the mean of their first half to the mean of their second, in units of
+`sqrt(dimension / 2)`. It does so at most twice. After that it returns its
+draws, and its state says `still_rising`. `Inf` switches the gate off.
 
 `centering_restart_gap` (0.1) sets the centring part of the restart test under
 `centering=:adapt`. A window whose scales fit restarts anyway when the control
 of a pair cell scores worse than the cell's best candidate by more than this.
 The score is the correlation of position and gradient that the selection reads.
-`Inf` switches the test off.
+A cell is tested only while its control is one of the eleven candidates
+`0:0.1:1` and that candidate has a finite score: a cell that starts at
+`control=[0.55]` is not tested until a restart has selected a candidate for
+it. The window that returns the draws is not tested. `Inf` switches the test
+off.
 """
 function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, key=UInt64(0),
         chain_key=key,
@@ -969,20 +975,34 @@ and no others:
 
 - the whole-chain check of level walks (WarmupHMC 0.3.46);
 - the one-sided limit of the diagonal scale (0.3.20): where the recorded
-  gradients of a coordinate all have one sign, its scale is at most `sqrt(2)`
-  over the size of their mean;
-- the rising log-density gate (0.3.31), set by `max_log_density_rise`;
+  gradients of a coordinate all have one sign, the refit takes `sqrt(2)` over
+  the size of their mean when that is smaller than `sqrt(sd(q) / sd(g))`. A
+  coordinate whose positions did not move, and one whose estimate is not
+  usable, are refitted as before;
+- the rising log-density gate (0.3.31), set by `max_log_density_rise` and read
+  when the divergence gate does not restart a chain that returns four draws or
+  more;
 - the round-trip check of a centring update (0.3.19): an update is refused when
   a recorded point's model coordinates do not come back from the new frame;
 - the centring part of the restart test (0.3.44, as 0.3.54 runs it), set by
-  `centering_restart_gap`.
+  `centering_restart_gap`. A cell whose control is none of the eleven
+  candidates is not tested.
 
-One difference from WarmupHMC 0.3.14 is known. A window whose halo holds fewer
-than two leaves restarts, because such a halo has no spread to judge the scales
-by. WarmupHMC finds the scales fitting there and does not restart, because
-OnlineStats reports a variance of 1 below two observations. A halo is that
-small with `recording_target=1`, or when at most one leaf of a window has an
-energy error above `log(0.01)`.
+Known differences from WarmupHMC 0.3.14 in the rules the method has:
+
+- A window whose halo holds fewer than two leaves restarts, because such a
+  halo has no spread to judge the scales by. WarmupHMC finds the scales fitting
+  there and does not restart, because OnlineStats reports a variance of 1 below
+  two observations. A halo is that small with `recording_target=1`, or when at
+  most one leaf of a window has an energy error above `log(0.01)`.
+- The online halo (`halo=:online`) keeps sums over the leaves picked in the
+  current window, where WarmupHMC keeps the last `recording_target` picked
+  leaves. Its statistics differ from WarmupHMC's when a window picks more or
+  fewer than `recording_target`.
+- A chain ends as `exhausted` when it has not returned its draws after
+  `max_windows` windows, or when its step-size search has not crossed its
+  threshold after 400 trials. WarmupHMC does not bound the number of windows,
+  and DynamicHMC raises an error where the search runs out.
 
 The tests compare with WarmupHMC's own code from a diagonal start and without
 reflections.

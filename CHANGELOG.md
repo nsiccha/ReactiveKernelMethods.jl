@@ -14,22 +14,30 @@ this file. An entry that breaks something a dependant relies on says
 - `warmuphmc_method` has more of the rules that WarmupHMC added after
   0.3.14, each written from WarmupHMC 0.3.54. The draws of a warm-up differ
   from 0.1.91 where one of these rules acts, and nowhere else. An exported
-  module has the rules after a new export.
+  module has the rules after a new export. The line numbers that the comments
+  name are those of WarmupHMC 0.3.54. The tests need WarmupHMC 0.3.53 or later,
+  now the floor of the test environment; for the frames they use, the two
+  versions run the same code.
   - **One-sided limit of the diagonal scale** (WarmupHMC 0.3.20). Where the
     gradients that the halo recorded for a coordinate all have one sign, the
-    refitted scale is at most `sqrt(2)` over the size of their mean, the
-    standard deviation of a Laplace tail with that slope. Before, such a
-    coordinate got `sqrt(sd(q) / sd(g))` from a spread of gradients that came
-    from roundoff or slight curvature. The halo keeps two counts per coordinate
-    for it, `halo_above_g` and `halo_below_g`.
+    refit takes `sqrt(2)` over the size of their mean, the standard deviation
+    of a Laplace tail with that slope, when that is smaller than
+    `sqrt(sd(q) / sd(g))`. Before, such a coordinate always got
+    `sqrt(sd(q) / sd(g))`, from a spread of gradients that came from roundoff or
+    slight curvature. A coordinate whose positions did not move, and one whose
+    estimate is not usable, are refitted as before. The halo keeps two counts
+    per coordinate for the limit, `halo_above_g` and `halo_below_g`.
   - **Rising log-density gate** (0.3.31). `warmuphmc_prototype` takes
-    `max_log_density_rise`, 50 by default and `Inf` for off. A chain that has
-    its `n_draws` draws restarts its warm-up where it is when their log density
-    rises by more than this from the mean of their first half to the mean of
-    their second, in units of `sqrt(dimension / 2)`. It does so at most twice.
-    After that it returns its draws and its state says `still_rising`, where
-    WarmupHMC warns. `rising_restarts` counts the restarts, and `run_fits`
-    reports both for every chain.
+    `max_log_density_rise`, 50 by default and `Inf` for off. The gate is read
+    when a chain has its `n_draws` draws, if these are four or more and the
+    divergence gate does not restart the chain. The chain then restarts its
+    warm-up where it is when the log density of the draws rises by more than
+    this from the mean of their first half to the mean of their second, in
+    units of `sqrt(dimension / 2)`. It does so at most twice. After that it
+    returns its draws and its state says `still_rising`, where WarmupHMC
+    warns. `rising_restarts` counts the restarts. `run_fits` reports both for
+    each chain of a module that carries them. A chain that did not finish its
+    warm-up reports `still_rising` as false without having been judged.
   - **Round-trip check of a centring update** (0.3.19). A centring update moves
     the halo's rows and the current point into the new frame. It is now refused
     when the model coordinates of a row or of the point do not come back from
@@ -41,9 +49,13 @@ this file. An entry that breaks something a dependant relies on says
     `Inf` for off. Under `centering=:adapt` a window whose scales fit restarts
     anyway when the control of a pair cell scores worse than the cell's best
     candidate by more than this, so that the restart can move the control.
-    The window that returns the draws is not tested. `centering_restarts`
-    counts these restarts, and `run_fits` reports the count. WarmupHMC leaves
-    the test out for a model with a window selection plan. This package has no
+    The window that returns the draws is not tested. A cell is tested only
+    while its control is one of the eleven candidates `0:0.1:1` and that
+    candidate has a finite score: a cell that starts at `control=[0.55]` is
+    not tested until a restart has selected a candidate for it.
+    `centering_restarts` counts these restarts, and `run_fits` reports the
+    count for each chain of a module that carries it. WarmupHMC leaves the
+    test out for a model with a window selection plan. This package has no
     such plan, so every frame with pair cells is tested, and the states of a
     level walk are not.
 - The step-size search of `warmuphmc_method` and the `:dynamichmc` search of
@@ -57,8 +69,10 @@ this file. An entry that breaks something a dependant relies on says
 - Stated and tested, and not changed: a window of `warmuphmc_method` whose
   halo holds fewer than two leaves restarts. WarmupHMC does not restart there,
   because OnlineStats reports a variance of 1 below two observations. The
-  documentation of `warmuphmc_method` names this as its one known difference
-  from WarmupHMC 0.3.14. The smallest case is `recording_target=1`.
+  smallest case is `recording_target=1`. The documentation of
+  `warmuphmc_method` now lists the known differences from WarmupHMC 0.3.14 in
+  the rules the method has: this one, the statistics of the online halo, and
+  the end of a chain at `max_windows` or at the end of its step-size search.
 - An exported warm-up records `max_log_density_rise` in the settings of its
   `export.json`, and `centering_restart_gap` where it adapts its centring. A
   threshold of `Inf` is written as `"inf"`.
