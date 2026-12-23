@@ -70,6 +70,14 @@ const SINGLE_TOLERANCE = 1e-3
 # stable, so of equal ratios the earlier draw has the smaller weight, which is what its file records.
 tie_groups(lr) = [findall(==(x), lr) for x in unique(lr) if count(==(x), lr) > 1]
 const PSIS_RECORDED = [PSIS_REFERENCE; [PSIS_TIES_REFERENCE]]
+# Two draws share the largest ratio, a zero, with the two signs: `0.0` at draw 7 and `-0.0` at draw 41. No library
+# records such a case, so it holds each target to Julia, where the two are equal ratios and the earlier draw has the
+# smaller weight. An order that puts `-0.0` first gives that weight to draw 41. The ratios are exact as `Float32`.
+const PSIS_SIGNED_ZEROS = let lr = [-0.5 - 0.125 * i for i in 1:60]
+    lr[7], lr[41] = 0.0, -0.0
+    lw, k = psis_log_weights(lr, 60)
+    (; name="n60_signed_zeros", k, lr, lw)
+end
 # numpy's min (NaN if any is) and nanmax over the coordinates, as `worst_ess_rhat` reports them
 lowest(x) = any(isnan, x) ? NaN : minimum(x)
 highest(x) = all(isnan, x) ? NaN : maximum(filter(!isnan, x))
@@ -283,6 +291,13 @@ end
     o = prefix_sortperm([lr; fill(-1e9, 3)], length(lr))[1:length(lr)]
     @test issorted(lr[o]) && all(issorted(filter(in(g), o)) for g in tie_groups(lr))
     @test Float64.(Float32.(lr)) == lr && prefix_sortperm(Float32.(lr), length(lr)) == o
+    # Zeros of the two signs as the largest ratios are equal ratios: the earlier draw has the smaller weight, and
+    # exchanging the two signs changes nothing.
+    z = PSIS_SIGNED_ZEROS
+    @test isfinite(z.k) && z.lw[7] < z.lw[41] - 0.05 && Float64.(Float32.(z.lr)) == z.lr
+    exchanged = copy(z.lr)
+    exchanged[7], exchanged[41] = -0.0, 0.0
+    @test signbit(exchanged[7]) && !signbit(exchanged[41]) && psis_log_weights(exchanged, 60) == (z.lw, z.k)
 end
 
 @testset "PSIS, native: the tail's length" begin
@@ -313,7 +328,7 @@ end
 # `padded`: the length of `lr`, the draws included.
 psis_cases(padded=n -> n + 5) =
     [(; inputs=(; lr=[ref.lr; zeros(padded(length(ref.lr)) - length(ref.lr))], n=length(ref.lr)), ref)
-     for ref in PSIS_RECORDED]
+     for ref in [PSIS_RECORDED; [PSIS_SIGNED_ZEROS]]]
 
 # JAX compiles a program for each shape of its arguments, and a method is for the sizes of its examples. These are
 # the cases in the largest case's shape: more room past the draws, more chains that do not count, and the last

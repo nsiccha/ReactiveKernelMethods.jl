@@ -63,12 +63,13 @@ is a run-time number: the entries of `v` after it take no part, and their indice
 result.
 
 It is `sortperm` of a copy of `v` in which every entry after `n` is NaN, which sorts last. ReactiveKernels
-translates that to JAX from 0.2.258 on, and to C++.
+translates that to JAX from 0.2.258 on, and to C++. The copy holds `0.0` for a zero of either sign, written as a
+choice: a compiled JAX function reduces `x + 0.0` to `x` and would keep the sign, and `sortperm` puts `-0.0` first.
 """
 @traceable function prefix_sortperm(v, n)
     key = zeros(length(v))
     for i in 1:length(v)
-        key[i] = ifelse(i <= n, v[i] + 0.0, NaN)
+        key[i] = ifelse(i <= n, ifelse(v[i] == 0.0, 0.0, v[i] + 0.0), NaN)
     end
     sortperm(key)
 end
