@@ -238,6 +238,34 @@ methods.
   text 2.2 s, the warm-up method with its text 3.2 s. The build took 444 CPU
   seconds with the workload and 103 without, and the image is 202 MB.
 
+### On 0.1.93 with ReactiveKernels 0.2.267 (run 7)
+
+The runs above are of 0.1.91 on ReactiveKernels `540f2f5`. Run 7 is the
+repair on the stack of 0.1.93, in a checkout's image (the NUTS block off, the
+small workload on), on strato2 with one core.
+
+| Tree | Build | Image | Functions dropped | Calls of this package's own | Calls through other packages |
+|---|---|---|---|---|---|
+| `a447980`: the stack at `85fd2d9` and the repair | 75 CPU s | 64,215,360 bytes | 39 | 1 | 8 |
+| `d468098`: with `_uncopied_inputs(graph::MethodGraph, …)` | 78 CPU s | 64,184,000 bytes | 6 | 0 | 8 |
+| `1c984a0`: merged with the stack at `e638001` | 85 CPU s | 64,068,096 bytes | 6 | 0 | 8 |
+
+- The one call was in `_uncopied_inputs` of the scheduler. It zips the
+  dependencies of two quantities, and the checker reached it with a graph of
+  unknown type. The 8 calls go into `KernelSpec` and `update_in_place` of
+  ReactiveKernels.
+- On `a447980` six test files ran in one process after the probe, with the
+  emitted JAX modules run under Python: `julia.jl`, `resolve_method.jl`,
+  `resolved_jax.jl`, `update_syntax.jl`, `kernel_methods.jl` and
+  `sampler_programs.jl`. 10,653 assertions pass, 9 are marked broken and 1
+  fails. The failure names the two stored texts of the one-step NUTS
+  (`nuts_advance.txt`), which the stack had not recorded again at `85fd2d9`.
+- At `e638001` the stack has recorded them again, without this repair. On
+  `1c984a0`, `test/sampler_programs.jl` passes against them without Python:
+  43 pass, and the part that needs Python is skipped.
+- Which changed lines the six files execute was not measured.
+- The image with the NUTS workload was not built on this tree.
+
 ## Files
 
 - `run1/parts.txt`: seconds inside the workload, part by part.
@@ -272,8 +300,12 @@ methods.
   merged with 0.1.92. The six dependencies and the package resolve at the
   revisions the README names. The error at its end is the check's own, in
   the line that prints the installed tree's version.
-- `jobs/`: the job scripts, and `make_precompile.py`, which wrote the block
-  for a chosen set of parts.
+- `run7/round_*`: the probe and the six test files on `a447980`.
+- `run7/probe_*`: the probe alone on `d468098`.
+- `run7/confirm_*`: the probe and `test/sampler_programs.jl` on `1c984a0`.
+- `jobs/`: the job scripts, `round_tests.jl`, which runs test files in one
+  process, and `make_precompile.py`, which wrote the block for a chosen set
+  of parts.
 
 Each run is `kb-acquire-compute-token --anywhere --host strato2 -- bash
 <job script> <environment> ...` from the repository root, with an environment
