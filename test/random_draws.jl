@@ -101,6 +101,70 @@ end
     end
 end
 
+# The draws that a step with a `Float32` position takes from the stream `key`:
+# the D normals rounded, then the uniform. The step compares the logarithm of
+# the 64-bit uniform; a caller that supplies one gives a `Float32`.
+float32_draws(key) = (; noise=Float32.(random_normals(key, 0, D)), uniform=Float32(random_uniform(key, D)))
+
+@testset "a Float32 position takes the stream's normal numbers rounded" begin
+    position, mass, dense = Float32.(POSITION), Float32.(INVERSE_MASS), Float32.(DENSE_INVERSE_MASS)
+    # The factor of a matrix is a 64-bit one, and the momentum is rounded after the solve.
+    momenta = (noise -> noise ./ sqrt.(mass), noise -> Float32.(transpose(rk_cholesky_lower(dense)) \ noise))
+    for (inverse_mass, momentum) in zip((mass, dense), momenta)
+        options = (; position, step_size=.125f0, n_steps=3, inverse_mass)
+        reference = prepare_julia(hamiltonian_monte_carlo(joint; options..., momentum=zeros(Float32, D), uniform=.5f0))
+        new = hamiltonian_monte_carlo(joint; options..., rng=random_stream(0))
+        prepared = prepare_julia(new)
+        for key in KEYS
+            draws = float32_draws(key)
+            expected = transition!(reference; momentum=momentum(draws.noise), uniform=draws.uniform)
+            for actual in (run!(new; rng=random_stream(key)), transition!(prepared; rng=random_stream(key)))
+                @test actual.position isa Vector{Float32} && actual.energy_error isa Float32
+                @test same(HMC_OUTPUTS, actual, expected)
+                @test actual.rng == random_stream(key, D + 1)
+            end
+        end
+    end
+    reference = prepare_julia(metropolis_hastings(density; position, scale=.5f0, noise=zeros(Float32, D), uniform=.5f0))
+    new = metropolis_hastings(density; position, scale=.5f0, rng=random_stream(0))
+    prepared = prepare_julia(new)
+    for key in KEYS
+        draws = float32_draws(key)
+        expected = transition!(reference; draws...)
+        for actual in (run!(new; rng=random_stream(key)), transition!(prepared; rng=random_stream(key)))
+            @test actual.position isa Vector{Float32}
+            @test same(METROPOLIS_OUTPUTS, actual, expected)
+            @test actual.rng == random_stream(key, D + 1)
+        end
+    end
+end
+
+# A vector of draws has the float type of the vector whose length it takes.
+@kernel like32(x) = begin
+    total = sum(x)
+end
+@kernel vectors32!(s; rng) = begin
+    uniforms = rand(rng, length(s.x))
+    normals = randn(rng, length(s.x))
+    return uniforms, normals
+end
+
+@testset "a vector of draws as long as a Float32 vector is Float32" begin
+    step = compile_state_transition(like32, vectors32!, (; x=zeros(Float32, D), rng=random_stream(0));
+        outputs=(:uniforms, :normals, :rng))
+    prepared = prepare_julia(step)
+    for key in (KEYS..., -831)
+        exact = random_uniforms(key, 0, D)
+        expected = (; uniforms=Float32.(exact, RoundToZero), normals=Float32.(random_normals(key, D, D)),
+            rng=random_stream(key, 2D))
+        @test all(0 .< expected.uniforms .<= exact)
+        for actual in (run!(step; rng=random_stream(key)), transition!(prepared; rng=random_stream(key)))
+            @test actual.uniforms isa Vector{Float32} && actual.normals isa Vector{Float32}
+            @test actual == expected
+        end
+    end
+end
+
 @testset "a stream is given at construction, or the draws are" begin
     stream = random_stream(0)
     # Either a stream or the values its draws would give.
@@ -108,9 +172,6 @@ end
     @test_throws ArgumentError metropolis_hastings(density; position=POSITION, rng=stream, noise=zeros(D), uniform=.5)
     # A Julia generator belongs to the call, not to the constructor.
     @test_throws ArgumentError hamiltonian_monte_carlo(joint; HMC_OPTIONS..., rng=Xoshiro(1))
-    # What a stream does not draw yet: 32-bit numbers.
-    @test_throws ArgumentError hamiltonian_monte_carlo(joint; HMC_OPTIONS..., rng=stream, position=Float32.(POSITION))
-    @test_throws ArgumentError metropolis_hastings(density; position=Float32.(POSITION), rng=stream)
     # A step built on a stream takes its stream at the call, and not the draws.
     keyed = prepare_julia(hamiltonian_monte_carlo(joint; HMC_OPTIONS..., rng=stream))
     @test_throws ArgumentError transition!(keyed, Xoshiro(1); rng=random_stream(3))
@@ -478,6 +539,36 @@ end
             end
             script = joinpath(@__DIR__, "random_draws.py")
             @test success(pipeline(`$python $script $dir $D $d $(length(keys)) $N_ITEMS`; stdout, stderr))
+        end
+    end
+end
+
+
+@testset "emitted JAX modules of a Float32 position draw the same numbers" begin
+    python = get(ENV, "RK_JAX_PYTHON", "")
+    if isempty(python)
+        @test_skip "set RK_JAX_PYTHON for the JAX draw checks"
+    else
+        mktempdir() do dir
+            position = Float32.(POSITION)
+            options = (; position, step_size=.125f0, n_steps=3, rng=random_stream(0))
+            samplers = (; hmc=hamiltonian_monte_carlo(joint; options..., inverse_mass=Float32.(INVERSE_MASS)),
+                dense=hamiltonian_monte_carlo(joint; options..., inverse_mass=Float32.(DENSE_INVERSE_MASS)),
+                mh=metropolis_hastings(density; position, scale=.5f0, rng=random_stream(0)))
+            cases = String[]
+            for (name, sampler) in pairs(samplers)
+                write(joinpath(dir, "$name.py"), jax_source(sampler))
+                # What compiled Julia returns, for the Python side to compare.
+                prepared = prepare_julia(sampler)
+                for key in (KEYS..., -3)
+                    out = transition!(prepared; rng=random_stream(key))
+                    push!(cases, join((name, key, out.accepted, out.log_acceptance, out.position...), ' '))
+                end
+            end
+            write(joinpath(dir, "julia_results.txt"), join(cases, '\n'))
+            # A 32-bit module runs without JAX's 64-bit mode: a process of its own.
+            script = joinpath(@__DIR__, "random_draws_float32.py")
+            @test success(pipeline(`$python $script $dir $D`; stdout, stderr))
         end
     end
 end

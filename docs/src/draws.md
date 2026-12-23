@@ -13,9 +13,9 @@ A method draws its random numbers where a paper writes them: `p ~ N(0, M)` becom
 | `rand(rng)` | a uniform number in the open interval (0, 1) |
 | `rand(rng, Bool)` | a fair coin |
 | `rand(rng, 1:n)` | a uniform index from 1 to `n`; `n` can differ from call to call |
-| `rand(rng, length(x))` | a vector of uniform numbers, as long as `x` |
+| `rand(rng, length(x))` | a vector of uniform numbers, as long as `x` and `Float32` where `x` is |
 | `randn(rng)` | a standard normal number |
-| `randn(rng, length(x))` | a vector of standard normal numbers, as long as `x` |
+| `randn(rng, length(x))` | a vector of standard normal numbers, as long as `x` and `Float32` where `x` is |
 | `randexp(rng)` | an exponential number with rate 1 |
 
 ## The stream
@@ -88,11 +88,17 @@ Each draw is one equation of the method, over ReactiveKernels' counter-based dra
 - Normal and exponential numbers can differ in the last places, where a target rounds `log`, `sqrt` or a fused multiply-add differently. Between compiled Julia and JAX on the same processor the largest difference measured is 4 units in the last place.
 - The draws are not the numbers that Julia's own generators give for a seed.
 
+## A `Float32` method
+
+A draw is a 64-bit number. A vector of draws as long as a `Float32` vector is `Float32`, so that `randn(rng, length(x))` can stand where `x` stands: the normal numbers are the 64-bit ones rounded, and the uniform numbers are the 64-bit ones rounded toward zero, which keeps them between 0 and 1. `hamiltonian_monte_carlo` and `metropolis_hastings` with a `Float32` position and a stream draw this way. Their acceptance test compares the logarithm of the 64-bit uniform number.
+
+A JAX module of such a method runs without JAX's 64-bit mode and draws in 32 bits. Its coins and indices are Julia's, its uniform numbers are the 64-bit ones rounded toward zero, and its normal numbers agree with Julia's to `Float32` rounding. A transition whose acceptance probability lies within rounding of its uniform number can therefore decide differently in Julia and in JAX. A key beyond 32 bits enters such a module as a typed JAX key.
+
 ## Limits
 
-- The draws are 64-bit numbers, and the built-in samplers refuse a stream for a `Float32` position. ReactiveKernels can emit the draws in a 32-bit JAX module from version 0.2.243; the samplers do not use that yet.
 - With ReactiveKernels before 0.2.244, JAX computes a vector of `n` draws in a loop of `n` steps, and a batch of chains runs that loop once for all of them. From 0.2.244 it is one vector operation with the same numbers.
-- With a matrix as inverse mass, `hamiltonian_monte_carlo` factors the matrix in every transition to draw the momentum, as the draw at `transition!(prepared, rng)` does. Compiled Julia allocates one vector per transition there, the result of the triangular solve; with a diagonal inverse mass a step with a stream allocates nothing.
+- With a matrix as inverse mass, `hamiltonian_monte_carlo` factors the matrix in every transition to draw the momentum, as the draw at `transition!(prepared, rng)` does. A step with a stream allocates nothing in compiled Julia for a diagonal inverse mass, and from ReactiveKernels 0.2.249 for a matrix.
+- A single draw is a 64-bit number whatever the method computes in. Convert it where a `Float32` value is needed: `oftype(x, randn(rng))`.
 
 ```@eval kernels
 files("The examples of this page" => "examples/random_draws.jl", "The draws" => "src/random_draws.jl")

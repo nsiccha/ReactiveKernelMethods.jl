@@ -831,7 +831,7 @@ function _kr_invoke(x,env,caller; writes=nothing, targets=nothing)
     receiver = findfirst(a -> !Meta.isexpr(a,:parameters),x.args[2:end])
     receiver = isnothing(receiver) ? nothing : x.args[1+receiver]
     # A draw is the update its generator has for it (random_draws.jl).
-    callee = name in values(_DRAW_METHODS) ? _kr_call(:_kernel_draw,env,QuoteNode(name),first(args)) :
+    callee = name in values(_DRAW_METHODS) ? _kr_call(:_kernel_draw,env,QuoteNode(name),args...) :
         _kr_call(:_kernel_callee,env,QuoteNode(name),_kr_outer(name,caller),
             QuoteNode(receiver isa Symbol ? receiver : nothing))
     actuals = (callee, Expr(:tuple,args...), Expr(:tuple,Expr(:parameters,kws...)))

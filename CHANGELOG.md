@@ -9,6 +9,19 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.94
+
+- `hamiltonian_monte_carlo` and `metropolis_hastings` take a stream,
+  `rng = random_stream(key)`, with a `Float32` position. A vector of draws as
+  long as a `Float32` vector is `Float32`: `randn(rng, length(x))` gives the
+  64-bit normal numbers rounded, and `rand(rng, length(x))` the 64-bit uniform
+  numbers rounded toward zero. A single draw stays a 64-bit number. An emitted
+  JAX module of such a step runs without JAX's 64-bit mode and agrees with
+  compiled Julia to `Float32` rounding. `Float64` steps are unchanged.
+- With ReactiveKernels 0.2.249 or later a step of `hamiltonian_monte_carlo`
+  with a stream and a matrix as inverse mass allocates nothing in compiled
+  Julia.
+
 ## 0.1.93
 
 Several changes land together. Each has a section of its own below.

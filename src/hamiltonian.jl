@@ -14,9 +14,10 @@ end
 
 # The momentum M^½ ξ of standard normal numbers ξ for a matrix M⁻¹ = L L':
 # L'⁻¹ ξ has the covariance (L L')⁻¹ = M. A diagonal M⁻¹ has `_nuts_diagonal_momentum`.
+# The factor is a 64-bit one, and the momentum has the type of ξ.
 @kernel _dense_momentum(metric, z) = begin
     lower = ReactiveKernels.rk_cholesky_lower(metric)
-    momentum = transpose(lower) \ z
+    momentum = oftype.(z, transpose(lower) \ z)
 end
 
 # p ~ N(0, M), n_steps leapfrog steps, and a Metropolis test of the end point.
@@ -66,9 +67,10 @@ definition ([`random_stream`](@ref) says how far they agree). Pass each
 transition its own stream,
 `transition!(prepared; rng=random_stream(seed, t, 0))`, or a Julia generator,
 `transition!(prepared, rng)`, which gives each step one key. The result then
-also holds `rng`, the stream after the step's draws. A stream needs a `Float64`
-position. With a matrix as inverse mass the step factors it for each draw, as
-the draw at `transition!(prepared, rng)` does.
+also holds `rng`, the stream after the step's draws. With a matrix as inverse
+mass the step factors it for each draw, as the draw at
+`transition!(prepared, rng)` does. A `Float32` position takes the stream's
+normal numbers rounded to `Float32`.
 
 The inverse mass can be a diagonal
 vector or a symmetric positive-definite matrix. `cached=(logdensity, gradient)`
