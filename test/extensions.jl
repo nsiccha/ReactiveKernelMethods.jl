@@ -321,9 +321,16 @@ end
 
 # ---- Layers: a routine replaced, which still calls the one it replaces -----
 
-# No turn is counted during the first four doublings, so they all complete.
-@kernel patient_turns(num_doublings) = begin
-    nuts.turns(u, v, rho) = next(u, v, rho) & (num_doublings >= 4)
+# No turn is counted before the trajectory has 16 states. The layer keeps the
+# number of the newest state, which the leaf point passes, as a field of its own.
+@kernel patient_turns() = begin
+    observe_initial!() = begin
+        newest = 0
+    end
+    observe_leaf!(; index) = begin
+        newest = index
+    end
+    nuts.turns(u, v, rho) = next(u, v, rho) & (newest >= 16)
 end
 
 # A dot product of exactly zero is a turn too.
@@ -340,12 +347,13 @@ end
     target = ext_target()
     run_once(method) = (state = reactive_nuts_state(method; EXT_ARGS...); run!(state, method); state)
     plain = run_once(reactive_nuts_method(; value_and_gradient=target))
-    @test read!(plain, :depth) < 4
+    @test read!(plain, :depth) < 4 && read!(plain, :n_states) < 16
 
     patient = reactive_nuts_method(; value_and_gradient=target, layers=(patient_turns,))
     a = run_once(patient)
     @test read!(a, :depth) >= 4
-    @test read!(a, :n_states) > read!(plain, :n_states)
+    @test read!(a, :n_states) >= 16
+    @test read!(a, :newest) == read!(a, :n_states)
 
     # Without `next` the routine of the method is gone: the trajectory never turns.
     endless = run_once(reactive_nuts_method(; value_and_gradient=target, layers=(never_turns,)))
@@ -434,9 +442,105 @@ end
     text = message(() -> build(observers=(next_at_a_point,)))
     @test occursin("`next` calls the routine that a layer replaces, and `observe_leaf!` replaces none here", text)
 
-    # No recursion, as everywhere: the routine it replaces is `next`.
+    # The routine it replaces is `next`; by its name it is a routine of the method.
     text = message(() -> build(layers=(calls_itself,)))
-    @test occursin("turns calls itself", text)
+    @test occursin("the layer `calls_itself` names `turns`, which it does not take: `turns` is a routine of the method", text)
+end
+
+# ---- What an extension reads: its arguments, its own fields, its header -----
+
+# Reads a field of the method by its name.
+@kernel peeks() = begin
+    observe_leaf!() = begin
+        deepest = num_doublings
+    end
+end
+# Reads an input of the method that its header does not name.
+@kernel forgets_header() = begin
+    observe_initial!() = begin
+        room = max_depth + 1
+    end
+end
+# Names a field of the method in its header.
+@kernel takes_a_field(num_doublings) = begin
+    observe_leaf!() = begin
+        deepest = num_doublings
+    end
+end
+# Reads the method's phase point without taking it from the point.
+@kernel reads_phase_point() = begin
+    observe_leaf!() = begin
+        last_energy = z.energy
+    end
+end
+# Reads a field that another observer holds.
+@kernel reads_neighbour() = begin
+    observe_leaf!() = begin
+        twice = 2 * visited
+    end
+end
+# A layer reads a field of the method in the routine it replaces.
+@kernel counts_states() = begin
+    nuts.turns(u, v, rho) = next(u, v, rho) & (n_states > 8)
+end
+# A layer assigns a field of the method by its name.
+@kernel resets_count() = begin
+    observe_leaf!() = begin
+        n_states = 0
+    end
+    nuts.turns(u, v, rho) = next(u, v, rho)
+end
+# A layer writes through what a point passes.
+@kernel layer_moves_point() = begin
+    observe_leaf!(; z) = begin
+        z.momentum = z.momentum .* 2
+    end
+    nuts.turns(u, v, rho) = next(u, v, rho)
+end
+
+@testset "an extension reads only what it takes, each refusal with its message" begin
+    build(; kwargs...) = reactive_nuts_method(; value_and_gradient=ext_target(), kwargs...)
+    message(f) = try
+        f()
+        ""
+    catch err
+        sprint(showerror, err)
+    end
+    text = message(() -> build(observers=(peeks,)))
+    @test occursin("the observer `peeks` names `num_doublings`, which it does not take: `num_doublings` belongs to `nuts`", text)
+    @test occursin("its own fields (:deepest,) and the inputs in its header ()", text)
+
+    text = message(() -> build(observers=(forgets_header,)))
+    @test occursin("`max_depth` is an input of the method: name it in the header, as in `@kernel forgets_header(max_depth)", text)
+
+    text = message(() -> build(observers=(takes_a_field,)))
+    @test occursin("the observer `takes_a_field` takes `num_doublings` in its header, which is no input of this method: it belongs to `nuts`", text)
+    # The inputs of the method are listed, read from the method.
+    @test occursin(":max_depth", text) && occursin(":step_size", text)
+
+    # An input of the extension's own needs an example.
+    text = message(() -> build(observers=(error_count,)))
+    @test occursin("the observer `error_count` takes `limit` in its header, which is no input of this method.", text)
+    @test occursin("inputs=(; limit=...)", text)
+
+    text = message(() -> build(observers=(reads_phase_point,)))
+    @test occursin("the observer `reads_phase_point` names `z`, which it does not take", text)
+
+    text = message(() -> build(observers=(leaf_count, reads_neighbour)))
+    @test occursin("the observer `reads_neighbour` names `visited`, which it does not take: `visited` belongs to `leaf_count`", text)
+
+    text = message(() -> build(layers=(counts_states,)))
+    @test occursin("the layer `counts_states` names `n_states`, which it does not take: `n_states` belongs to `nuts`", text)
+
+    text = message(() -> build(layers=(resets_count,)))
+    @test occursin("the layer `resets_count` assigns `n_states`, which belongs to `nuts`", text)
+
+    text = message(() -> build(layers=(layer_moves_point,)))
+    @test occursin("at the point `observe_leaf!` the layer `layer_moves_point` writes `momentum`, which is not its own", text)
+
+    # Under a layer the text is the method's again: the routine that `next`
+    # reaches reads the method's own names, here the constant of Stan's rule.
+    @test build(rule=:stan, layers=(zero_is_a_turn,)) isa MethodSpec
 end
 
 # ---- The texts of a method, chosen by dispatch -----------------------------

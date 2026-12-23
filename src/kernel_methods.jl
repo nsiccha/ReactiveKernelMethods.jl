@@ -40,6 +40,14 @@ struct _MemberMethod{S,F}
     routine::F
 end
 
+# What the text of an extension may name while it is built: its arguments, its
+# own fields and the inputs in its header (kernel_extensions.jl). `theirs` are
+# the fields and inputs of every other state, by the state they belong to.
+struct _KernelReader
+    owner::_KernelState
+    theirs::Dict{Symbol,Symbol}
+end
+
 # The arguments are a dictionary, since each call and each lifted operand adds
 # names: a `NamedTuple` of them would be a new type, and new code, every time.
 # For the same reason these functions read a record with the `isdefined` and
@@ -55,10 +63,11 @@ struct _KernelScope{S}
     members::Dict{Symbol,Any}      # the states inside it by name
     prologue::Vector{Any}          # copies that begin a step
     active::Vector{Any}            # the updates being inlined
+    reader::Union{Nothing,_KernelReader}   # the extension whose text is being built
 end
 _KernelScope(source, bindings, constants, groups, methods, arguments) =
     _KernelScope(source, bindings, constants, groups, methods, arguments, Dict{Symbol,Any}(),
-        Dict{Symbol,Any}(), Any[], Any[])
+        Dict{Symbol,Any}(), Any[], Any[], nothing)
 
 Base.@nospecializeinfer function _kernel_arguments(@nospecialize(names), @nospecialize(values))
     out = Dict{Symbol,Any}()
@@ -71,9 +80,10 @@ _record_get(@nospecialize(x::NamedTuple), n::Symbol, @nospecialize(default)) =
     isdefined(x, n) ? getfield(x, n) : default
 
 _kernel_subscope(s, args::Dict{Symbol,Any}) =
-    _KernelScope(s.source, s.bindings, s.constants, s.groups, s.methods, args, s.records, s.members, s.prologue, s.active)
+    _KernelScope(s.source, s.bindings, s.constants, s.groups, s.methods, args, s.records, s.members, s.prologue, s.active, s.reader)
 function _kernel_ref(s, n::Symbol)
     haskey(s.arguments, n) && return s.arguments[n]
+    isnothing(s.reader) || _kernel_reads(s, n)
     haskey(s.records, n) && return s.records[n]
     haskey(s.members, n) && return s.members[n].record
     _record_get(s.groups, n, n === :__self__ ? :self : n)
@@ -319,6 +329,7 @@ end
 
 """The update that `name(...)` calls: a method of the state, one passed as an argument, or one in scope."""
 Base.@nospecializeinfer function _kernel_callee(s, name::Symbol, @nospecialize(outer))
+    isnothing(s.reader) || haskey(s.arguments, name) || _kernel_reads(s, name)
     isdefined(s.methods, name) && !haskey(s.arguments, name) && return getfield(s.methods, name)
     actual = _kernel_ref(s, name)
     actual isa Symbol && isdefined(s.bindings, actual) && (actual = getfield(s.bindings, actual))
@@ -363,7 +374,8 @@ function _kernel_bodies(ctx, @nospecialize(states::Tuple), @nospecialize(entries
         members = merge(members, added)
     end
     # The listeners at the method's points, and the states that bring them (kernel_extensions.jl).
-    isnothing(pieces) || ((members, states) = _extend_table(members, states, pieces))
+    readers = nothing
+    isnothing(pieces) || ((members, states, readers) = _extend_table(members, states, pieces))
     env = _KernelScope(ctx, bindings, constants, groups, members, Dict{Symbol,Any}())
     for (name, spec) in pairs(phases)
         names = _phase_names(spec)
@@ -382,13 +394,14 @@ function _kernel_bodies(ctx, @nospecialize(states::Tuple), @nospecialize(entries
     for i in 1:nfields(states)
         spec = getfield(states, i)
         if spec isa _KernelState
+            # An extension is checked first, and its text reads only what it takes.
+            scope = _extension_scope(env, readers, states, i)
             for name in _julia_names(fieldnames(typeof(spec.defaults)))
                 _declared(ctx, name) || isdefined(bindings, name) || isdefined(constants, name) ||
-                    isdefined(groups, name) || getfield(spec.defaults, name)(env)
+                    isdefined(groups, name) || getfield(spec.defaults, name)(scope)
             end
-            _unpack_arguments!(env, spec.unpacked)
-            _check_observer_names(env, pieces, states, i)
-            getfield(spec, :equations)(env)
+            _unpack_arguments!(scope, spec.unpacked)
+            getfield(spec, :equations)(scope)
         else
             # A renamed input may depend on the original quantity. Publishing
             # it back under its original name would introduce a cycle.

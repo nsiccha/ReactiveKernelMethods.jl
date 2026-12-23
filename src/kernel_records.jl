@@ -368,7 +368,7 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
     names = Symbol[inputs; _julia_names(state.fields)]
     record = NamedTuple{Tuple(names)}(Tuple(Any[get(actual, n, Symbol(stem, :_, n)) for n in names]))
     scope = _KernelScope(ctx, s.bindings, s.constants, record, getfield(state, :methods), Dict{Symbol,Any}(),
-        Dict{Symbol,Any}(), Dict{Symbol,Any}(), s.prologue, s.active)
+        Dict{Symbol,Any}(), Dict{Symbol,Any}(), s.prologue, s.active, nothing)
     for n in inputs
         haskey(actual, n) && continue
         slot = getfield(record, n)::Symbol

@@ -31,13 +31,23 @@
 # owns it, as Julia extends a function of another module. Inside, `next` calls
 # the routine it replaces:
 #
-#     @kernel patient_turns(num_doublings) = begin
-#         nuts.turns(u, v, rho) = next(u, v, rho) & (num_doublings >= 4)
+#     @kernel zero_is_a_turn() = begin
+#         nuts.turns(u, v, rho) = next(u, v, rho) | (dot(u, rho) == 0) | (dot(v, rho) == 0)
 #     end
 #
 # Layers apply in the order given: the last one is what the method calls, and
-# its `next` is the layer before it. A layer is part of the method. It may
-# assign the method's fields, and it changes what the method computes.
+# its `next` is the layer before it. A layer changes what the method computes,
+# through the result of the routine it replaces and through what that routine
+# may write of its arguments. A layer may listen at points too, and there it
+# assigns only its own, as an observer does.
+#
+# What an extension reads. The text of an extension names its arguments (what a
+# point passes, what the routine it replaces takes), its own fields, and the
+# inputs in its header. Any other name of the method is refused when the method
+# is built. A header names inputs of the method, or inputs of the extension's
+# own, of which the builder takes an example. The header is therefore the list
+# of what an extension depends on besides the points and routines it is written
+# for; a value that the method computes reaches it only as an argument.
 #
 # Two spellings give an extension to a method. The builder's keywords, as in
 # `reactive_nuts_method(...; layers=(patient_turns,), observers=(energy_watch,))`,
@@ -110,12 +120,11 @@ with its points switched off."""
 _listens(pieces::_KernelPieces) =
     any(state -> any(in(pieces.points), _extension_names(state)), pieces.extensions)
 
-# One listener at a point. `owner` is the extension that brings it; a state of
-# the method that listens has none. A `checked` listener is an observer's.
+# One listener at a point. `reader` is that of the extension that brings it; a
+# state of the method that listens has none.
 struct _KernelListener
     routine::_KernelRoutine
-    owner::Union{Nothing,_KernelState}
-    checked::Bool
+    reader::Union{Nothing,_KernelReader}
 end
 
 # A point's entry in the routine table: its listeners in the order they run.
@@ -124,18 +133,37 @@ struct _KernelPoint
     listeners::Vector{_KernelListener}
 end
 
-# A layer's entry in the routine table. `next` is the entry it replaces: a
+# A layer's entry in the routine table. `next` is the entry it replaces: the
 # routine of the method, or the layer before it.
 struct _KernelLayer
     routine::_KernelRoutine
     next::Any
-    owner::_KernelState
+    reader::_KernelReader
+end
+
+# The routine of the method under the layers that replace it, where `next`
+# reaches it. Its text is the method's, and reads what the method reads.
+struct _KernelReplaced
+    routine::_KernelRoutine
+end
+
+# The fields of a state, and its inputs where no field has the name, by the
+# state they belong to.
+function _note_names!(theirs::Dict{Symbol,Symbol}, state::_KernelState; inputs::Bool=true)
+    for name in _julia_names(state.fields)
+        theirs[name] = state.name
+    end
+    inputs || return theirs
+    for name in _julia_names(state.inputs)
+        get!(theirs, name, state.name)
+    end
+    theirs
 end
 
 # The routine table of the states, with every layer in front of the routine it
 # replaces and a list of listeners for every point; and the states with the
 # extensions behind them: their equations and fields are set up after those of
-# the method.
+# the method; and for every extension what its text may read.
 function _extend_table(@nospecialize(members::NamedTuple), @nospecialize(states::Tuple), pieces::_KernelPieces)
     # The state that owns each open routine.
     owners = Dict{Symbol,Symbol}()
@@ -144,21 +172,34 @@ function _extend_table(@nospecialize(members::NamedTuple), @nospecialize(states:
     end
     opened = join(("`$(owners[name]).$name`" for name in pieces.open if haskey(owners, name)), ", ")
     isempty(opened) && (opened = "none")
+    # What belongs to the states of the method, read from the states it is built from.
+    theirs = Dict{Symbol,Symbol}()
+    for state in states
+        state isa _KernelState && _note_names!(theirs, state)
+    end
+    readers = IdDict{Any,_KernelReader}()
+    for state in pieces.extensions
+        others = copy(theirs)
+        for other in pieces.extensions
+            other === state || _note_names!(others, other; inputs=false)
+        end
+        readers[state] = _KernelReader(state, others)
+    end
     points = Dict{Symbol,_KernelPoint}()
     for name in pieces.points
         # A state of the method itself may listen too, as the warm-up's chain does.
-        listeners = isdefined(members, name) ? [_KernelListener(getfield(members, name), nothing, false)] : _KernelListener[]
+        listeners = isdefined(members, name) ? [_KernelListener(getfield(members, name), nothing)] : _KernelListener[]
         points[name] = _KernelPoint(name, listeners)
     end
     for state in pieces.extensions
-        routines = getfield(state, :methods)
+        routines, reader = getfield(state, :methods), readers[state]
         replaced = Dict{Symbol,Symbol}(state.replaces)
         for name in _extension_names(state)
             if !haskey(replaced, name)
                 haskey(points, name) || throw(ArgumentError(
                     "the $(_extension_kind(state)) `$(state.name)` defines `$name`, which is no point of this method; " *
                     "its points are $(pieces.points)"))
-                push!(points[name].listeners, _KernelListener(getfield(routines, name), state, !_is_layer(state)))
+                push!(points[name].listeners, _KernelListener(getfield(routines, name), reader))
                 continue
             end
             owner = replaced[name]
@@ -167,14 +208,15 @@ function _extend_table(@nospecialize(members::NamedTuple), @nospecialize(states:
                 "the routines a layer may replace are $opened"))
             below = getfield(members, name)
             below isa _KernelLayer && name ∉ state.nexts && throw(ArgumentError(
-                "the layers `$(below.owner.name)` and `$(state.name)` both replace `$owner.$name`, and " *
-                "`$(state.name)` does not call `next`, so `$(below.owner.name)` would have no effect; " *
+                "the layers `$(below.reader.owner.name)` and `$(state.name)` both replace `$owner.$name`, and " *
+                "`$(state.name)` does not call `next`, so `$(below.reader.owner.name)` would have no effect; " *
                 "call `next(...)` in `$(state.name)`, or leave one of the two out"))
-            members = merge(members, NamedTuple{(name,)}((_KernelLayer(getfield(routines, name), below, state),)))
+            below isa _KernelRoutine && (below = _KernelReplaced(below))
+            members = merge(members, NamedTuple{(name,)}((_KernelLayer(getfield(routines, name), below, reader),)))
         end
     end
     table = merge(members, NamedTuple{pieces.points}(Tuple(Any[points[n] for n in pieces.points])))
-    table, (states..., pieces.extensions...)
+    table, (states..., pieces.extensions...), readers
 end
 
 # ---- Points ----------------------------------------------------------------
@@ -185,7 +227,7 @@ Base.@nospecializeinfer function _listener_arguments(p::_KernelPoint, l::_Kernel
     routine = l.routine
     passed = _julia_names(fieldnames(typeof(kws)))
     taken = Symbol[n for n in _julia_names(routine.keywords) if n in passed || !isdefined(routine.defaults, n)]
-    who = isnothing(l.owner) ? "a listener" : "the $(_extension_kind(l.owner)) `$(l.owner.name)`"
+    who = isnothing(l.reader) ? "a listener" : "the $(_extension_kind(l.reader.owner)) `$(l.reader.owner.name)`"
     length(routine.positional) <= nfields(args) && issubset(taken, passed) || throw(ArgumentError(
         "the point `$(p.name)` passes $(nfields(args)) positional value$(nfields(args) == 1 ? "" : "s") and the keywords " *
         "$(Tuple(passed)); $who takes the leading positional values and any of the keywords, " *
@@ -194,32 +236,99 @@ Base.@nospecializeinfer function _listener_arguments(p::_KernelPoint, l::_Kernel
     positional, NamedTuple{Tuple(taken)}(Tuple(Any[getfield(kws, n) for n in taken]))
 end
 
-# Before the equations of the state `i` are set up. If it is an observer, no
-# name that its text assigns may be one the method has by then: a field or an
-# input of a state before it, or a quantity of the source the method is built on.
-function _check_observer_names(s, pieces::_KernelPieces, @nospecialize(states::Tuple), i::Int)
-    observer = getfield(states, i)
-    any(state -> state === observer, pieces.extensions) && !_is_layer(observer) || return
-    own = "an observer may assign only its own fields, so give this one another name"
-    for name in _julia_names(observer.fields)
+# ---- What an extension may name ---------------------------------------------
+
+# The scope that the text of the extension `reader` is built in.
+_kernel_reading(s, reader) = s.reader === reader ? s : _KernelScope(s.source, s.bindings, s.constants, s.groups,
+    s.methods, s.arguments, s.records, s.members, s.prologue, s.active, reader)
+
+_method_inputs(s) = Tuple(sort!(collect(s.source.entries)))
+
+# A name in the text of an extension that is none of its arguments. It may be a
+# field of its own or an input in its header. Any other name of the method is
+# refused. A name the method does not have is Julia's: a function, a constant.
+function _kernel_reads(s, n::Symbol)
+    reader = s.reader::_KernelReader
+    state = reader.owner
+    (n in state.fields || n in state.inputs || n === :__self__ || first(String(n)) == '#') && return
+    what = if n in s.source.entries
+        "is an input of the method: name it in the header, as in `@kernel $(state.name)($n) = begin ... end`"
+    elseif isdefined(s.methods, n)
+        "is a routine of the method: an extension calls the routine it replaces as `next`, and no other"
+    elseif haskey(reader.theirs, n)
+        "belongs to `$(reader.theirs[n])`"
+    elseif haskey(s.records, n) || haskey(s.members, n) || isdefined(s.groups, n) || _declared(s.source, n)
+        "is a value of the method"
+    elseif isdefined(s.constants, n) || isdefined(s.bindings, n)
+        "is bound when the method is built"
+    else
+        return
+    end
+    throw(ArgumentError(
+        "the $(_extension_kind(state)) `$(state.name)` names `$n`, which it does not take: `$n` $what. " *
+        "The text of an extension reads its arguments (what a point passes, or what the routine it replaces takes), " *
+        "its own fields $(state.fields) and the inputs in its header $(state.inputs)"))
+end
+
+# Every input in the header of an extension is an input of the method: one the
+# method has, or one that the builder was given an example of for the extension.
+function _check_header(s, reader::_KernelReader)
+    state = reader.owner
+    for name in _julia_names(state.inputs)
+        (name in s.source.entries || isdefined(s.groups, name)) && continue
+        why = if haskey(reader.theirs, name)
+            ": it belongs to `$(reader.theirs[name])`"
+        elseif _declared(s.source, name) || haskey(s.records, name) || haskey(s.members, name) ||
+                isdefined(s.bindings, name) || isdefined(s.constants, name) || isdefined(s.methods, name)
+            ": the method computes or binds it"
+        elseif isdefined(state.defaults, name)
+            continue    # its default computes it, so it is the extension's own
+        else
+            ""
+        end
+        throw(ArgumentError(
+            "the $(_extension_kind(state)) `$(state.name)` takes `$name` in its header, which is no input of this method$why. " *
+            "A header names inputs of the method, which are $(_method_inputs(s)), and inputs of the extension's own, " *
+            "of which the builder takes an example, as in `inputs=(; $name=...)`. A value that the method computes " *
+            "reaches an extension as an argument: at a point, or of the routine it replaces"))
+    end
+end
+
+# No name that the text of an extension assigns may be one the method has by
+# then: a field or an input of a state before it, or a quantity of the source
+# the method is built on.
+function _check_assigned(s, reader::_KernelReader, @nospecialize(states::Tuple), i::Int)
+    state = reader.owner
+    own = "an extension may assign only its own fields, so give this one another name"
+    for name in _julia_names(state.fields)
         for j in 1:i-1
             other = getfield(states, j)
             other isa _KernelState || continue
             name in _julia_names(other.fields) || name in _julia_names(other.inputs) || continue
-            throw(ArgumentError("the observer `$(observer.name)` assigns `$name`, which belongs to `$(other.name)`; $own"))
+            throw(ArgumentError("the $(_extension_kind(state)) `$(state.name)` assigns `$name`, which belongs to `$(other.name)`; $own"))
         end
         _declared(s.source, name) || isdefined(s.bindings, name) || isdefined(s.constants, name) ||
             isdefined(s.groups, name) || continue
-        throw(ArgumentError("the observer `$(observer.name)` assigns `$name`, which is a quantity of the method; $own"))
+        throw(ArgumentError("the $(_extension_kind(state)) `$(state.name)` assigns `$name`, which is a quantity of the method; $own"))
     end
 end
-_check_observer_names(s, ::Nothing, @nospecialize(states::Tuple), i::Int) = nothing
 
-# The quantities that are an observer's own: the fields its text assigns, and
+# Before the equations of the state `i` are set up: the scope they are built
+# in. An extension is checked here, and reads only what it takes.
+function _extension_scope(s, readers::IdDict, @nospecialize(states::Tuple), i::Int)
+    reader = get(readers, getfield(states, i), nothing)
+    isnothing(reader) && return s
+    _check_header(s, reader)
+    _check_assigned(s, reader, states, i)
+    _kernel_reading(s, reader)
+end
+_extension_scope(s, ::Nothing, @nospecialize(states::Tuple), i::Int) = s
+
+# The quantities that are an extension's own: the fields its text assigns, and
 # the arrays and states that those hold.
-function _observer_own(s, observer::_KernelState)
+function _extension_own(s, state::_KernelState)
     own = Set{Symbol}()
-    for name in _julia_names(observer.fields)
+    for name in _julia_names(state.fields)
         push!(own, name)
         if haskey(s.members, name)
             union!(own, s.members[name].own)
@@ -230,38 +339,42 @@ function _observer_own(s, observer::_KernelState)
     own
 end
 
-# An observer must not assign what the method computes with. Its text cannot
-# name such a quantity (`_check_observer_names`), so what is left is a write
-# through a value that the point passes, or through one of the observer's inputs.
-Base.@nospecializeinfer function _check_observer(s, p::_KernelPoint, l::_KernelListener, @nospecialize(args), @nospecialize(kws))
+# At a point an extension must not assign what the method computes with. Its
+# text cannot name such a quantity (`_check_assigned`), so what is left is a
+# write through a value that the point passes, or through one of its inputs.
+Base.@nospecializeinfer function _check_listener(s, p::_KernelPoint, l::_KernelListener, @nospecialize(args), @nospecialize(kws))
+    state = l.reader.owner
     writes = Set{Symbol}()
     _kernel_writes!(writes, s, l.routine, args, kws)
-    foreign = sort!(collect(setdiff(writes, _observer_own(s, l.owner))))
+    foreign = sort!(collect(setdiff(writes, _extension_own(s, state))))
     isempty(foreign) || throw(ArgumentError(
-        "at the point `$(p.name)` the observer `$(l.owner.name)` writes `$(first(foreign))`, which is not its own; " *
-        "an observer may read what the point passes and assign only its own fields " *
-        "$(l.owner.fields). Code that changes what the method computes is a layer"))
+        "at the point `$(p.name)` the $(_extension_kind(state)) `$(state.name)` writes `$(first(foreign))`, which is not its own; " *
+        "at a point an extension reads what the point passes and assigns only its own fields $(state.fields). " *
+        "What the method computes changes through a routine that it opens, which a layer replaces"))
 end
 
 Base.@nospecializeinfer function _kernel_invoke(s, p::_KernelPoint, @nospecialize(args), @nospecialize(kws))
     parts = MethodInstruction[]
     for listener in p.listeners
         actuals = _listener_arguments(p, listener, args, kws)
-        listener.checked && _check_observer(s, p, listener, actuals...)
-        push!(parts, _kernel_invoke(s, listener.routine, actuals...))
+        scope = _kernel_reading(s, listener.reader)
+        isnothing(listener.reader) || _check_listener(scope, p, listener, actuals...)
+        push!(parts, _kernel_invoke(scope, listener.routine, actuals...))
     end
     length(parts) == 1 ? only(parts) : Sequence(parts...)
 end
 Base.@nospecializeinfer function _kernel_writes!(writes, s, p::_KernelPoint, @nospecialize(args), @nospecialize(kws))
     for listener in p.listeners
-        _kernel_writes!(writes, s, listener.routine, _listener_arguments(p, listener, args, kws)...)
+        _kernel_writes!(writes, _kernel_reading(s, listener.reader), listener.routine,
+            _listener_arguments(p, listener, args, kws)...)
     end
 end
 
 # ---- Layers ----------------------------------------------------------------
 
-# A layer is inlined as its routine is. While that happens the layer is on the
-# list of what is being inlined, which is where `next` finds it.
+# A layer is inlined as its routine is, in the scope its text reads in. While
+# that happens the layer is on the list of what is being inlined, which is
+# where `next` finds it.
 Base.@nospecializeinfer function _layer_active(@nospecialize(body), s, layer::_KernelLayer)
     push!(s.active, layer)
     try
@@ -271,12 +384,21 @@ Base.@nospecializeinfer function _layer_active(@nospecialize(body), s, layer::_K
     end
 end
 Base.@nospecializeinfer _kernel_expand(s, layer::_KernelLayer, @nospecialize(args), @nospecialize(kws)) =
-    _layer_active(() -> _kernel_expand(s, layer.routine, args, kws), s, layer)
+    _layer_active(() -> _kernel_expand(_kernel_reading(s, layer.reader), layer.routine, args, kws), s, layer)
 Base.@nospecializeinfer _kernel_invoke(s, layer::_KernelLayer, @nospecialize(args), @nospecialize(kws)) =
     first(_kernel_expand(s, layer, args, kws))
 Base.@nospecializeinfer _kernel_writes!(writes, s, layer::_KernelLayer, @nospecialize(args), @nospecialize(kws)) =
-    _layer_active(() -> _kernel_writes!(writes, s, layer.routine, args, kws), s, layer)
+    _layer_active(() -> _kernel_writes!(writes, _kernel_reading(s, layer.reader), layer.routine, args, kws), s, layer)
 _kernel_routine(layer::_KernelLayer) = layer.routine
+
+# Under the layers the text is the method's again.
+Base.@nospecializeinfer _kernel_expand(s, below::_KernelReplaced, @nospecialize(args), @nospecialize(kws)) =
+    _kernel_expand(_kernel_reading(s, nothing), below.routine, args, kws)
+Base.@nospecializeinfer _kernel_invoke(s, below::_KernelReplaced, @nospecialize(args), @nospecialize(kws)) =
+    first(_kernel_expand(s, below, args, kws))
+Base.@nospecializeinfer _kernel_writes!(writes, s, below::_KernelReplaced, @nospecialize(args), @nospecialize(kws)) =
+    _kernel_writes!(writes, _kernel_reading(s, nothing), below.routine, args, kws)
+_kernel_routine(below::_KernelReplaced) = below.routine
 
 # What `next` calls: the entry that the layer replaces whose routine is the one
 # being inlined.
