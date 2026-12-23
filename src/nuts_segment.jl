@@ -394,8 +394,8 @@ end
 function _nuts_segment_cpp_spec(method::MethodSpec; cached::Bool=true, bindings::NamedTuple=(;),
         outputs=nuts_segment_outputs(method), prototypes...)
     graph = method.graph
-    inputs = nuts_segment_inputs(method; cached)
-    program = resolve_method(method; valid=inputs, outputs, locals=nuts_segment_locals(method; cached))
+    inputs = _nuts_entry(method, outputs, cached)   # for these outputs, as in `_nuts_cpp_spec`
+    program = resolve_method(method; valid=inputs, outputs, locals=_nuts_rest(method, inputs))
     values = nuts_segment_prototypes(method; prototypes...)
     segment = resolved_kernel(program, values; bindings, outputs)
     T = eltype(values.position)
