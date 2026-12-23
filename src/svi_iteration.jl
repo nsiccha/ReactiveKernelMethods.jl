@@ -545,12 +545,17 @@ end
 # under the names of BRM's kernels (`scale`, `V`, `lower`, `logdet_cov`).
 # `site_tables` holds the arrays of the reader sites and
 # `site_slot[p]` the sparse coordinate of global p or 0; both are `nothing`
-# without sites. `drawn` holds the storage of the readers' draws (`offset`,
-# `values`). `packed_tables` and `shared_plans` belong to packed fields: the
-# table of each field, and the plan of the conditionals of its shared states.
+# without sites. `drawn` holds the storage of the readers' draws: `offset`
+# has one entry per station that the model names and is read at
+# `model.owners[i]`, and `values` holds the draws of the slots in turn.
+# `packed_tables` and `shared_plans` belong to packed fields: the table of
+# each field, and the plan of the conditionals of its shared states.
 # `swept_tables` and `sections` belong to learned field centering: the table
-# and the section of each field. A fit has fields of one kind or none, and
-# what it does not have is `nothing`.
+# and the section of each field. Every iteration replaces a section as a
+# whole, so the section that a fit starts from holds every field that the
+# sweep's `prepare!` assigns, in the shapes of a batch's plan
+# (src/svi_sweep.jl). A fit has fields of one kind or none, and what it does
+# not have is `nothing`.
 @kernel _svi_fit(factor, average, entropy_sum, refused, buckets, models, stations, couplings, controls, optimizers,
         averages, plans, priors, frozen, site_tables, site_slot, drawn, packed_tables, shared_plans, swept_tables,
         sections) = begin
@@ -569,11 +574,13 @@ end
     # One iteration. `batches[n]` is the batch as group n reads it, with that
     # group's normals. `sites_batch` holds the batch as the reader sites read
     # it, with their step and scale, or `nothing`. With fields, `draws[n]`
-    # names the stations of group n that a field ties to the batch, with their
-    # normals; `patterns` lists the patterns of each packed field; and with
-    # learned field centering `field_plans` holds the plan of each field's
-    # section and `visits` the stations that a field ties to each slot. A list
-    # that the fit does not have is empty, and `visits` is `nothing`.
+    # names the stations of group n that a field ties to the batch (`index`,
+    # 0 in a padding slot), with their normals (`noise`, one column per slot);
+    # `patterns` lists the patterns of each packed field; and with learned
+    # field centering `section_plans` holds the plan of each field's section
+    # and `visits` the stations that a field ties to each slot (`owner`,
+    # `weight` and `active`, the slot on the last axis). A list that the fit
+    # does not have is empty, and `visits` is `nothing`.
     # `settings` holds what is the same for a block of iterations and `rates`
     # what one iteration is given. `settings.polish` and `settings.history`
     # say which phase the fit is in: polishing keeps running averages, the
@@ -586,7 +593,7 @@ end
     # the updated values, as the device program did before this text: an
     # update can overflow although every term was finite (`bound_sd` takes
     # exp(2 log_scale)).
-    iteration!(; batches, weights, epsilon, eta, sites_batch, draws, patterns, field_plans, visits, rates, settings) = begin
+    iteration!(; batches, weights, epsilon, eta, sites_batch, draws, patterns, section_plans, visits, rates, settings) = begin
         (; whiten, positive, sd_bound, beta1, beta2, clip_multiplier, unit_trust, mean_trust, polish, history) = settings
         B, D = length(weights), length(factor.mean)
         elbo, finite, valid = 0.0, true, true
@@ -605,14 +612,17 @@ end
 
         # One draw of every station that a field ties to the batch, and what
         # the fields read at the global draw, before any term. `frame` is what
-        # the term of a station reads of it.
+        # the term of a station reads of it. A draw reads the factor and the
+        # coupling of a station as its group holds them now.
         if !isnothing(packed)
-            prepared = prepare_packed_fields!(readers, packed; buckets, models, stations, couplings, draws, patterns,
-                globals=g, epsilon, eta)
+            prepared = prepare_packed_fields!(readers, packed; buckets, models,
+                stations=map(group -> group.stations, groups), couplings=map(group -> group.coupling, groups),
+                draws, patterns, globals=g, epsilon, eta)
             frame, valid, narrow_reader = (; laws=prepared.laws), prepared.valid, prepared.narrow
         elseif !isnothing(sweeps)
-            prepared = prepare_field_sweeps!(sweeps, readers; buckets, models, stations, couplings, draws, targets,
-                plans=field_plans, globals=g, epsilon, eta)
+            prepared = prepare_field_sweeps!(sweeps, readers; buckets, models,
+                stations=map(group -> group.stations, groups), couplings=map(group -> group.coupling, groups),
+                draws, targets, plans=section_plans, globals=g, epsilon, eta)
             frame, valid, narrow_reader = (; joint=prepared.joint, visits), prepared.valid, prepared.narrow
         else
             frame = nothing
@@ -738,7 +748,7 @@ end
 
     # A block of T iterations. Iteration t reads the entries at t of the last
     # axis of every draw, and writes the entries at t of every result.
-    block!(; batches, weights, epsilon, eta, sites_batch, draws, patterns, field_plans, visits, rates, settings) = begin
+    block!(; batches, weights, epsilon, eta, sites_batch, draws, patterns, section_plans, visits, rates, settings) = begin
         B, T, D = size(weights, 1), size(weights, 2), length(factor.mean)
         trace = (; elbo=zeros(T), finite=fill(true, T), valid=fill(true, T),
             refused_global_value=fill(false, T), refused_global_gradient=fill(false, T),
@@ -749,7 +759,7 @@ end
             row = iteration!(; batches=map(batch -> at(batch, t), batches), weights=weights[:, t],
                 epsilon=epsilon[:, t], eta=eta[:, t], sites_batch=isnothing(sites_batch) ? nothing : at(sites_batch, t),
                 draws=map(draw -> at(draw, t), draws), patterns=at(patterns, t),
-                field_plans=map(plan -> at(plan, t), field_plans), visits=isnothing(visits) ? nothing : at(visits, t),
+                section_plans=map(plan -> at(plan, t), section_plans), visits=isnothing(visits) ? nothing : at(visits, t),
                 rates=map(x -> x[t], rates), settings)
             trace.elbo[t], trace.finite[t], trace.valid[t] = row.elbo, row.finite, row.valid
             trace.refused_global_value[t], trace.refused_global_gradient[t] = row.refused_global_value, row.refused_global_gradient
@@ -797,8 +807,10 @@ end
 # - a part that is there or not by a choice decided at build
 #   (`sites = isnothing(site_tables) ? nothing : _reader_sites(...)`), and
 #   inputs of a part that are fields of a record of its holder;
-# - whether entry n of the fit's list `stations` and the `stations` of group n
-#   are one array: the fields read the list while the groups step it;
+# - which name holds what a group has stepped: entry n of the fit's lists
+#   (`stations`, `couplings`, `controls`, `optimizers`, `averages`) or the
+#   group. This text reads it from the group, so only the outputs that a
+#   caller names depend on the answer;
 # - a name that a loop over a list of parts assigns once per part with another
 #   shape (`stepped`, `terms`).
 #
@@ -828,8 +840,6 @@ end
 #   factor that `step!` is given. The coupling's text reads a structured
 #   factor's loading as `low_rank`, this text and the fields' as `loading`.
 #   Changed with the same run.
-# - A structured group says so twice: `bucket.structured` here, and
-#   `isnothing(stations.root)` in the fields' draw of a reader.
 # - A fit with learned field centering and a baseline needs two derivatives of
 #   the terms' `station_pull` in one build: without the mapped values of
 #   fields for the baseline, and with them for the sweep's term. A bound name
