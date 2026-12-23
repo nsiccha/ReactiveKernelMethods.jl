@@ -16,6 +16,11 @@ results of [`worst_ess_rhat`](@ref).
 `draws` and `counted` are examples. The method is for their sizes and for the element type of `draws`, `Float64`
 or `Float32`, and it keeps copies of them and `n` as the values of an input that a call leaves out.
 
+With `Float32` draws the Julia forms compute in `Float64`, as [`worst_ess_rhat`](@ref) does, and give the result of
+the same values as `Float64`. `jax_source` then emits a module for `Float32`, in which every float is single
+precision and the results carry its rounding; `jax_source(look; float_type = Float64)` emits the module for
+`Float64`.
+
     look = ess_rhat_method(; draws, counted)
     run!(look; n = 100).rhat                                  # interpreted
     prepared = prepare_julia(look)

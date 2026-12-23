@@ -112,7 +112,9 @@ end
 
 Pareto-smoothed importance sampling of the log importance ratios `lr[1:n]`, with `r_eff = 1`, as arviz-stats 1.3's
 `psislw` on `-(lr - max)`. Returns `(lw, k)`: `lw[1:n]` are the normalized smoothed log weights, `lw` is `-Inf`
-after entry `n`, and `k` is the Pareto shape. Entries of `lr` after `n` are not read.
+after entry `n`, and `k` is the Pareto shape. Entries of `lr` after `n` are not read. `lr` holds `Float64` or
+`Float32` values; the arithmetic is `Float64` for both, so `Float32` ratios give the result of the same values as
+`Float64`.
 
 The largest [`psis_tail_length`](@ref)`(n)` ratios are replaced by the expected order statistics of the
 generalized Pareto distribution fitted to their excess over the largest ratio below them

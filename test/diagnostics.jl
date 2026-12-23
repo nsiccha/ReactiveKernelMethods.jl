@@ -1,9 +1,11 @@
 # Bulk and tail ESS, rank-normalized split R-hat (src/diagnostics.jl) and Pareto smoothing (src/psis.jl) against the
 # recorded values of numpyro (diagnostics_reference.jl) and arviz-stats (psis_reference.jl, and psis_ties_reference.jl
-# for ratios with ties): natively, and as the
-# JAX, portable C++ and wasm32 programs ReactiveKernels emits. The method on the ESS and R-hat kernel
+# for ratios with ties): natively, and as the JAX, portable C++ and wasm32 programs ReactiveKernels emits. The
+# method on the ESS and R-hat kernel
 # (`ess_rhat_method`, src/diagnostics_method.jl) is held to the same values interpreted, as compiled Julia and as its
-# own JAX, C++ and wasm32 programs. Needs no model, and of Python only JAX.
+# own JAX, C++ and wasm32 programs. `Float32` values are held to this package's `Float64` result for the same
+# values: natively, as C++, and as JAX with 64-bit mode; a JAX module emitted for `Float32` runs in a process without
+# 64-bit mode and is held at a single-precision tolerance. Needs no model, and of Python only JAX.
 #
 # The emitted programs run where their tools are, and are skipped with a message where not:
 #
@@ -22,6 +24,8 @@ using ReactiveKernels: @kernel, prepare
 using SpecialFunctions: erfcinv
 
 include("portable_c_host.jl")
+# This module's own method of the host helper's function: a `Float32` array is C's `float`.
+ctype(::Type{Float32}) = "float"
 include("diagnostics_reference.jl")
 include("psis_reference.jl")
 include("psis_ties_reference.jl")
@@ -37,19 +41,37 @@ const PARTS = (:heap_sortperm, :average_ranks, :rank_normal_scores, :normal_quan
     :normalized_log_weights, :ess_rhat_point)
 documented(name) = haskey(Base.Docs.meta(ReactiveKernelMethods), Base.Docs.Binding(ReactiveKernelMethods, name))
 
+# Something a test makes that an error must not stop the file for: the error is logged, the result is `nothing`,
+# and the test that asks for it fails or says so.
+function attempted(make, what)
+    try
+        make()
+    catch err
+        @error "$what was not made" exception = (err, catch_backtrace())
+        nothing
+    end
+end
+
 # The fixtures' tolerances. ESS and R-hat: a NaN or an infinity must be itself; else 1e-9, relative to the larger of
 # 1 and the value. PSIS: 1e-12 on the Pareto shape and on every log weight.
-held(got, want) = isequal(got, want) || (isfinite(want) && abs(got - want) <= 1e-9 * max(1.0, abs(want)))
-psis_held(lw, k, ref) = abs(k - ref.k) <= 1e-12 && maximum(abs.(lw[1:length(ref.lw)] .- ref.lw)) <= 1e-12
+# `distance` is 0 for the same NaN or infinity, infinite for a NaN or an infinity against anything else.
+distance(got, want) = isequal(got, want) ? 0.0 :
+    isfinite(got) && isfinite(want) ? abs(got - want) / max(1.0, abs(want)) : Inf
+held(got, want) = distance(got, want) <= 1e-9
+psis_held(lw, k, ref; tolerance=1e-12) =
+    abs(k - ref.k) <= tolerance && maximum(abs.(lw[1:length(ref.lw)] .- ref.lw)) <= tolerance
+# A JAX module emitted for `Float32` computes in single precision. Its ESS, R-hat, log weights and Pareto shape are
+# held to the `Float64` values at this distance.
+const SINGLE_TOLERANCE = 1e-3
 # For ratios with ties, what does not depend on the order of ties (`heap_sortperm` gives tied values in no particular
 # order): the shape, the weights as a set, every draw whose ratio no other draw has, and the weights of each group
 # of draws with equal ratios as a set.
 tie_groups(lr) = [findall(==(x), lr) for x in unique(lr) if count(==(x), lr) > 1]
-function ties_held(lw, k, ref)
+function ties_held(lw, k, ref; tolerance=1e-12)
     n = length(ref.lr)
-    same(a, b) = maximum(abs.(a .- b)) <= 1e-12
+    same(a, b) = maximum(abs.(a .- b)) <= tolerance
     alone = [i for i in 1:n if count(==(ref.lr[i]), ref.lr) == 1]
-    abs(k - ref.k) <= 1e-12 && same(sort(lw[1:n]), sort(ref.lw)) && same(lw[alone], ref.lw[alone]) &&
+    abs(k - ref.k) <= tolerance && same(sort(lw[1:n]), sort(ref.lw)) && same(lw[alone], ref.lw[alone]) &&
         all(same(sort(lw[g]), sort(ref.lw[g])) for g in tie_groups(ref.lr))
 end
 # The recorded cases, each with what holds it.
@@ -94,15 +116,19 @@ end
     log_weights, shape = psis_log_weights(lr, n)
 end
 
-# A state of a caller's own that holds the kernel, with this package's `@kernel`: the look's numbers are fields
-# that an equation reads, and an update that lets more draws count makes them stale. An error of the definition is
-# kept for the test that uses it, so that the other tests run.
+# A state of a caller's own that holds the kernel, with this package's `@kernel`: its equations read the look's
+# numbers, and an update that lets more draws count makes them stale. An error of the definition is kept for the
+# test that uses it, so that the other tests run.
 const HOLDER_ERROR = try
     @eval module Holder
     using ReactiveKernelMethods: @kernel, ess_rhat_point
-    @kernel stream(draws, counted, n; target) = begin
+    @kernel stream(draws, counted, n, target) = begin
         look = ess_rhat_point(draws, counted, n)
-        reached = (look.ess_bulk >= target) & (look.ess_tail >= target)
+        bulk = look.ess_bulk + 0.0
+        tail = look.ess_tail + 0.0
+        rhat = look.rhat + 0.0
+        finite = look.finite & true
+        reached = (bulk >= target) & (tail >= target)
         # Fifty more draws of each chain count.
         extend!() = begin
             n += 50
@@ -120,6 +146,8 @@ const ESS_TYPES = (; draws=Matrix{Float64}, counted=Vector{Bool}, n=Int64)
 const PSIS_HAVE = (:lr, :n)
 const PSIS_WANT = (:log_weights, :shape)
 const PSIS_TYPES = (; lr=Vector{Float64}, n=Int64)
+const ESS_TYPES_FLOAT32 = (; draws=Matrix{Float32}, counted=Vector{Bool}, n=Int64)
+const PSIS_TYPES_FLOAT32 = (; lr=Vector{Float32}, n=Int64)
 const ESS_NATIVE = prepare(ess_rhat_point; want=ESS_WANT)
 const PSIS_NATIVE = prepare(psis_point; want=PSIS_WANT)
 
@@ -287,15 +315,26 @@ function ess_cases_of_one_shape()
 end
 const ESS_SHAPED = ess_cases_of_one_shape()
 
-# The method for that shape, built by the first test that needs it. If building it fails, each of those tests fails
-# with the error, and the tests of the functions and of the kernel still run.
-const LOOK = Ref{Any}(nothing)
-function look()
-    if LOOK[] === nothing
+# The method for that shape and an element type of the draws, built by the first test that needs it. If building
+# it fails, each of those tests fails with the error, and the tests of the functions and of the kernel still run.
+const LOOKS = Dict{DataType,Any}()
+function look(T=Float64)
+    get!(LOOKS, T) do
         example = first(ESS_SHAPED).inputs
-        LOOK[] = ess_rhat_method(; draws=example.draws, counted=example.counted)
+        ess_rhat_method(; draws=T.(example.draws), counted=example.counted)
     end
-    LOOK[]
+end
+
+# A case with its values as `Float32`. It is held to this package's own `Float64` result for those values, which
+# the tests of the `Float64` cases hold to the recorded ones.
+function float32_ess(c)
+    draws = Float32.(c.inputs.draws)
+    merge(c, (; inputs=merge(c.inputs, (; draws)), want=worst_ess_rhat(Float64.(draws), c.inputs.counted, c.inputs.n)))
+end
+function float32_psis(c)
+    lr, n = Float32.(c.inputs.lr), c.inputs.n
+    lw, k = psis_log_weights(Float64.(lr), n)
+    merge(c, (; inputs=(; lr, n), ref=(; c.ref.name, k, lr=Float64.(lr[1:n]), lw=lw[1:n])))
 end
 # The method's result for a case: its outputs by name and in order, and the case's values.
 look_held(got, want) = keys(got) == ESS_WANT && all(held.(Tuple(got)[1:3], want[1:3])) && got.finite == want[4]
@@ -327,19 +366,90 @@ end
     saved = saved_draws(V, case.chains, case.draws)
     target = 40.0
     inputs = (; draws=saved.draws, counted=saved.counted, n=50, target)
-    outputs = (:n, :reached, :look_ess_bulk, :look_ess_tail, :look_rhat, :look_finite)
-    stream = compile_state_transition(Holder.stream, :extend!, inputs; outputs, hints=(; look_got=(0.0, 0.0, 0.0, true)))
+    outputs = (:n, :reached, :bulk, :tail, :rhat, :finite)
+    # The hint is an example of what the held kernel's `got` holds, as `ess_rhat_method` gives one for its own. The
+    # log says whether the method could be built without it.
+    hint = (; look=(; got=(0.0, 0.0, 0.0, true)))
+    stream = compile_state_transition(Holder.stream, :extend!, inputs; outputs, hints=hint)
+    bare = attempted(() -> compile_state_transition(Holder.stream, :extend!, inputs; outputs),
+        "the holder's method without a hint")
+    @info "A state that holds ess_rhat_point: built without a hint for the held kernel" built = bare !== nothing
     prepared = prepare_julia(stream)
-    # The update lets 50 more draws count, and the look's fields are those of the draws that count after it.
+    # The update lets 50 more draws count, and the look's numbers are those of the draws that count after it.
     for before in (50, 100)
         want = worst_ess_rhat(saved.draws, saved.counted, before + 50)
         for got in (run!(stream; n=before), transition!(prepared; n=before))
             @test got.n == before + 50
-            @test all(held.((got.look_ess_bulk, got.look_ess_tail, got.look_rhat), want[1:3]))
-            @test got.look_finite == want[4]
+            @test all(held.((got.bulk, got.tail, got.rhat), want[1:3]))
+            @test got.finite == want[4]
             @test got.reached == ((want[1] >= target) & (want[2] >= target))
         end
     end
+    # The two targets on either side of the smaller ESS give both answers.
+    least = min(worst_ess_rhat(saved.draws, saved.counted, 100)[1:2]...)
+    @test run!(stream; n=50, target=least - 1).reached && !run!(stream; n=50, target=least + 1).reached
+end
+
+@testset "Float32 values, native: the functions give the result of the same values as Float64" begin
+    for case in DIAGNOSTICS_REFERENCE
+        m, n = case.chains, case.draws
+        N = m * n
+        V = [Float32.(reference_draws(c.kind, m, n, c.seed)) for c in case.coordinates]
+        for v in V
+            w = Float64.(v)
+            @test isequal(coordinate_ess_rhat(v, m, n), coordinate_ess_rhat(w, m, n))
+            o = heap_sortperm(w, N)
+            @test heap_sortperm(v, N) == o
+            @test isequal(average_ranks(v, o, N), average_ranks(w, o, N))
+            @test isequal(rank_normal_scores(v, o, N), rank_normal_scores(w, o, N))
+            @test all(isequal(linear_quantile(v, o, q, N), linear_quantile(w, o, q, N)) for q in (0.05, 0.5, 0.95))
+            # The functions of the normal scores, given scores in single precision.
+            z = Float32.(rank_normal_scores(w, o, N))
+            @test isequal(effective_sample_size(z, m, n), effective_sample_size(Float64.(z), m, n))
+            @test isequal(split_rhat(z, m, n), split_rhat(Float64.(z), m, n))
+        end
+        saved = saved_draws(V, m, n)
+        @test saved.draws isa Matrix{Float64}
+        draws = Float32.(saved.draws)
+        @test isequal(worst_ess_rhat(draws, saved.counted, n), worst_ess_rhat(saved.draws, saved.counted, n))
+    end
+    for (ref, _) in PSIS_HELD
+        n = length(ref.lr)
+        lr = Float32.([ref.lr; zeros(5)])
+        want_lw, want_k = psis_log_weights(Float64.(lr), n)
+        lw, k = psis_log_weights(lr, n)
+        @test isequal(lw, want_lw) && isequal(k, want_k)
+        @test isequal(normalized_log_weights(lr, n), normalized_log_weights(Float64.(lr), n))
+        single = Float32.(want_lw)
+        @test isequal(kish_effective_size(single, n), kish_effective_size(Float64.(single), n))
+        # The tail's fit, on an excess in single precision.
+        M = psis_tail_length(n)
+        a = sort(Float64.(lr[1:n]))
+        x = Float32.([exp.(a[n-M+1:n] .- a[n]) .- exp(a[n-M] - a[n]); zeros(5)])
+        @test isequal(generalized_pareto_fit(x, M), generalized_pareto_fit(Float64.(x), M))
+    end
+end
+
+@testset "Float32 values, native: the kernels, as ReactiveKernels prepares them" begin
+    c = float32_ess(first(ESS_SHAPED))
+    got = Tuple(ESS_NATIVE(c.inputs.draws, c.inputs.counted, c.inputs.n))
+    @test all(held.(got[1:3], c.want[1:3])) && got[4] == c.want[4]
+    for p in float32_psis.(psis_cases())
+        lw, k = PSIS_NATIVE(p.inputs.lr, p.inputs.n)
+        @test p.held(lw, k, p.ref)
+    end
+end
+
+@testset "Float32 values, native: the method, interpreted and as compiled Julia" begin
+    method = look(Float32)
+    @test method.inputs.draws isa Matrix{Float32}
+    prepared = prepare_julia(method)
+    for c in float32_ess.(ESS_SHAPED)
+        @test look_held(run!(method; c.inputs...), c.want)
+        @test look_held(transition!(prepared; c.inputs...), c.want)
+    end
+    # Other element types are refused when the method is built.
+    @test_throws ArgumentError ess_rhat_method(; draws=zeros(Int, 2, 8), counted=[true, true])
 end
 
 # A target that does not translate a kernel today refuses it when its source is asked for, with ReactiveKernels'
@@ -366,19 +476,31 @@ function numbers(lines, k, name)
         error("case $k $name: $(words[1]) values announced, $(length(words) - 1) printed")
     parse_float.(words[2:end])
 end
-function hold_ess(lines, cases)
+# `tolerance`: 1e-9 and 1e-12 as above unless given. `report` names a program whose largest distances are logged.
+function hold_ess(lines, cases; tolerance=1e-9, report=nothing)
+    worst = zeros(3)
     for (k, c) in enumerate(cases)
-        @test all(held.(number.(Ref(lines), k, ESS_WANT[1:3]), c.want[1:3]))
+        apart = collect(distance.(number.(Ref(lines), k, ESS_WANT[1:3]), c.want[1:3]))
+        worst .= max.(worst, apart)
+        @test all(apart .<= tolerance)
         @test strip(lines[("$k", "finite")]) == (c.want[4] ? "1" : "0")
     end
+    report === nothing ||
+        @info "$report: largest distance over $(length(cases)) cases" ess_bulk = worst[1] ess_tail = worst[2] rhat = worst[3]
 end
-function hold_psis(lines, cases)
+function hold_psis(lines, cases; tolerance=1e-12, report=nothing)
+    worst = [0.0, 0.0]
     for (k, c) in enumerate(cases)
         lw, n = numbers(lines, k, :log_weights), c.inputs.n
+        shape = number(lines, k, :shape)
         @test length(lw) == length(c.inputs.lr)
-        @test c.held(lw, number(lines, k, :shape), c.ref)
+        @test c.held(lw, shape, c.ref; tolerance)
         @test all(==(-Inf), lw[n+1:end])
+        length(lw) >= n &&
+            (worst .= max.(worst, [abs(shape - c.ref.k), maximum(abs.(sort(lw[1:n]) .- sort(c.ref.lw)))]))
     end
+    report === nothing ||
+        @info "$report: largest distance over $(length(cases)) cases" shape = worst[1] log_weights = worst[2]
 end
 
 # One C11 program for the cases of one portable entry: each case's status, then its outputs. `record` is where the
@@ -414,6 +536,23 @@ function python_cases(ess, psis)
     String(take!(io))
 end
 
+# Run test/diagnostics.py on the modules of `sources` (a name and its source, or `nothing`) with the cases, in a
+# process with JAX's 64-bit mode, or without it for `mode = "single"`. Gives whether the runner succeeded and, for
+# each module that ran, its lines and the runner's note on its floats.
+function run_jax(python, sources, ess, psis, mode...)
+    mktempdir() do dir
+        for (name, source) in sources
+            source === nothing || write(joinpath(dir, "diagnostics_$name.py"), source)
+        end
+        write(joinpath(dir, "diagnostics_cases.py"), python_cases(ess, psis))
+        ok = success(pipeline(`$python $(joinpath(@__DIR__, "diagnostics.py")) $dir $mode`; stdout, stderr))
+        ran = Dict(name => (; lines=output_lines(read(joinpath(dir, "$name.out"), String)),
+                              floats=strip(read(joinpath(dir, "$name.floats"), String)))
+                   for (name, source) in sources if source !== nothing && isfile(joinpath(dir, "$name.out")))
+        (; ok, ran)
+    end
+end
+
 @testset "ESS, R-hat and PSIS, JAX" begin
     ess = emitted(:ess_rhat_point, :jax) do
         jax_source(ess_rhat_point; have=ESS_HAVE, functions=(; ess_rhat=ESS_WANT), types=ESS_TYPES)
@@ -423,12 +562,7 @@ end
     end
     # The method's module comes from this package's emitter. An error there fails one test here and leaves the
     # kernels' modules to run.
-    method = try
-        jax_source(look())
-    catch err
-        @error "ess_rhat_method has no JAX module" exception = (err, catch_backtrace())
-        nothing
-    end
+    method = attempted(() -> jax_source(look()), "the JAX module of ess_rhat_method")
     @test method !== nothing
     python = get(ENV, "RK_JAX_PYTHON", "")
     if isempty(python)
@@ -437,20 +571,66 @@ end
         # Every case in one shape (`ESS_SHAPED`), so that JAX compiles each program once.
         longest = maximum(length(ref.lr) for ref in PSIS_REFERENCE) + 5
         psis_inputs = psis_cases(n -> longest)
-        mktempdir() do dir
-            ess === nothing || write(joinpath(dir, "diagnostics_ess.py"), ess)
-            psis === nothing || write(joinpath(dir, "diagnostics_psis.py"), psis)
-            method === nothing || write(joinpath(dir, "diagnostics_method.py"), method)
-            write(joinpath(dir, "diagnostics_cases.py"), python_cases(ESS_SHAPED, psis_inputs))
-            command = `$python $(joinpath(@__DIR__, "diagnostics.py")) $dir`
-            # The runner writes a file for each module that ran, also when another one raised.
-            @test success(pipeline(command; stdout, stderr))
-            for (source, file, hold, cases) in ((ess, "ess.out", hold_ess, ESS_SHAPED),
-                    (psis, "psis.out", hold_psis, psis_inputs), (method, "method.out", hold_ess, ESS_SHAPED))
-                source === nothing && continue
-                @test isfile(joinpath(dir, file))
-                isfile(joinpath(dir, file)) && hold(output_lines(read(joinpath(dir, file), String)), cases)
-            end
+        # The runner writes the lines of each module that ran, also when another one raised.
+        got = run_jax(python, ("ess" => ess, "psis" => psis, "method" => method), ESS_SHAPED, psis_inputs)
+        @test got.ok
+        for (name, source, hold, cases) in (("ess", ess, hold_ess, ESS_SHAPED),
+                ("psis", psis, hold_psis, psis_inputs), ("method", method, hold_ess, ESS_SHAPED))
+            source === nothing && continue
+            @test haskey(got.ran, name)
+            haskey(got.ran, name) && hold(got.ran[name].lines, cases)
+        end
+    end
+end
+
+@testset "Float32 values, JAX" begin
+    # `Float32` values in a module for `Float64`: Julia makes each a `Float64` where it is read, and the module is
+    # held to the same.
+    ess = attempted("the JAX module of ess_rhat_point for Float32 draws") do
+        jax_source(ess_rhat_point; have=ESS_HAVE, functions=(; ess_rhat=ESS_WANT), types=ESS_TYPES_FLOAT32)
+    end
+    psis = attempted("the JAX module of psis_point for Float32 ratios") do
+        jax_source(psis_point; have=PSIS_HAVE, functions=(; psis=PSIS_WANT), types=PSIS_TYPES_FLOAT32)
+    end
+    # Modules for `Float32`, as for a device whose float64 is slow: the method's, which takes the element type of
+    # its example draws, and the kernel's when asked. Every float in them is single precision.
+    method_single = attempted(() -> jax_source(look(Float32)), "the JAX module of ess_rhat_method for Float32")
+    psis_single = attempted("the JAX module of psis_point for Float32") do
+        jax_source(psis_point; have=PSIS_HAVE, functions=(; psis=PSIS_WANT), types=PSIS_TYPES_FLOAT32,
+            float_type=Float32)
+    end
+    @test ess !== nothing
+    @test psis !== nothing
+    @test method_single !== nothing
+    @test psis_single !== nothing
+    python = get(ENV, "RK_JAX_PYTHON", "")
+    if isempty(python)
+        @test_skip "set RK_JAX_PYTHON to run the emitted modules"
+    else
+        ess_inputs = float32_ess.(ESS_SHAPED)
+        longest = maximum(length(ref.lr) for ref in PSIS_REFERENCE) + 5
+        psis_inputs = float32_psis.(psis_cases(n -> longest))
+        got = run_jax(python, ("ess_float32" => ess, "psis_float32" => psis), ess_inputs, psis_inputs)
+        @test got.ok
+        for (name, source, hold, cases) in (("ess_float32", ess, hold_ess, ess_inputs),
+                ("psis_float32", psis, hold_psis, psis_inputs))
+            source === nothing && continue
+            @test haskey(got.ran, name)
+            haskey(got.ran, name) || continue
+            @test got.ran[name].floats == "float64 x64=True"
+            hold(got.ran[name].lines, cases; report="JAX for Float64 on Float32 values, $name")
+        end
+        # A process of its own, in which nothing has turned on JAX's 64-bit mode.
+        got = run_jax(python, ("method_single" => method_single, "psis_single" => psis_single), ess_inputs,
+            psis_inputs, "single")
+        @test got.ok
+        for (name, source, hold, cases) in (("method_single", method_single, hold_ess, ess_inputs),
+                ("psis_single", psis_single, hold_psis, psis_inputs))
+            source === nothing && continue
+            @test haskey(got.ran, name)
+            haskey(got.ran, name) || continue
+            @test got.ran[name].floats == "float32 x64=False"
+            hold(got.ran[name].lines, cases; tolerance=SINGLE_TOLERANCE, report="JAX for Float32, $name")
         end
     end
 end
@@ -463,13 +643,22 @@ function kernel_code(kernel, name, have, want, types)
     (; source=cpp_source(kernel; options...), header=cpp_header(kernel; options...))
 end
 method_code(name) = (; source=cpp_source(look(); name), header=cpp_header(look(); name))
+# The kernels are emitted once more for `Float32` values, as C++ only: the wasm32 module is the same C++.
 const ENTRIES = (
     (; name=:ess_rhat_point, code=() -> kernel_code(ess_rhat_point, :ess_rhat_point, ESS_HAVE, ESS_WANT, ESS_TYPES),
-       record="out", want=ESS_WANT, native=ESS_NATIVE, cases=ess_cases(), hold=hold_ess),
+       record="out", want=ESS_WANT, native=ESS_NATIVE, cases=ess_cases(), hold=hold_ess, wasm=true),
     (; name=:psis_point, code=() -> kernel_code(psis_point, :psis_point, PSIS_HAVE, PSIS_WANT, PSIS_TYPES),
-       record="out", want=PSIS_WANT, native=PSIS_NATIVE, cases=psis_cases(), hold=hold_psis),
+       record="out", want=PSIS_WANT, native=PSIS_NATIVE, cases=psis_cases(), hold=hold_psis, wasm=true),
     (; name=:ess_rhat_method, code=() -> method_code(:ess_rhat_method),
-       record="out.rk_result", want=ESS_WANT, native=ESS_NATIVE, cases=ess_cases(), hold=hold_ess))
+       record="out.rk_result", want=ESS_WANT, native=ESS_NATIVE, cases=ess_cases(), hold=hold_ess, wasm=true),
+    (; name=:ess_rhat_point_float32,
+       code=() -> kernel_code(ess_rhat_point, :ess_rhat_point_float32, ESS_HAVE, ESS_WANT, ESS_TYPES_FLOAT32),
+       record="out", want=ESS_WANT, native=(draws, counted, n) -> ESS_NATIVE(Float64.(draws), counted, n),
+       cases=float32_ess.(ess_cases()), hold=hold_ess, wasm=false),
+    (; name=:psis_point_float32,
+       code=() -> kernel_code(psis_point, :psis_point_float32, PSIS_HAVE, PSIS_WANT, PSIS_TYPES_FLOAT32),
+       record="out", want=PSIS_WANT, native=(lr, n) -> PSIS_NATIVE(Float64.(lr), n),
+       cases=float32_psis.(psis_cases()), hold=hold_psis, wasm=false))
 native_outputs(e) = [NamedTuple{e.want}(Tuple(e.native(c.inputs...))) for c in e.cases]
 portable(e, target) = emitted(e.code, e.name, target)
 
@@ -483,7 +672,7 @@ portable(e, target) = emitted(e.code, e.name, target)
     end
 end
 
-@testset "ESS, R-hat and PSIS, wasm32: $(e.name)" for e in ENTRIES
+@testset "ESS, R-hat and PSIS, wasm32: $(e.name)" for e in filter(e -> e.wasm, ENTRIES)
     if !WASM_READY
         @test_skip "set RKM_ENZYME_PLUGIN and RKM_ISYSTEM to build the module (benchmark/c_emission/wasm_bundle.jl)"
     else

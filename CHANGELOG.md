@@ -9,7 +9,7 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
-## Unreleased: the ESS and R-hat method, and PSIS of ratios with ties
+## Unreleased: the ESS and R-hat method, PSIS of ratios with ties, and `Float32` values
 
 The version number is set when this lands.
 
@@ -46,6 +46,24 @@ The version number is set when this lands.
   With `heap_sortperm` the test holds what does not depend on the order of
   ties: the shape, the weights as a set, every draw whose ratio is its own,
   and each group of equal ratios as a set.
+- `Float32` values: the draws, the normal scores and the log ratios may be
+  `Float32`. In Julia every function computes in `Float64` and gives the
+  result of the same values as `Float64`, bit for bit. For that,
+  `linear_quantile` and `coordinate_ess_rhat` now make the two values they
+  mix a `Float64` first (`1.0 * v[o[i]]`, four reads in all); before, a
+  `Float32` vector given to either was mixed in single precision. `Float64`
+  input gives the same bits as before.
+- `ess_rhat_method` takes `Float32` example draws. Its Julia forms compute in
+  `Float64`. Its `jax_source` is then a module for `Float32`, in which every
+  float is single precision; `float_type = Float64` gives the other module.
+- `test/diagnostics.jl` holds `Float32` values to this package's `Float64`
+  result for the same values: the functions and their parts in Julia bit for
+  bit; the kernels and the method in Julia, the kernels as C++, and the
+  kernels as JAX modules for `Float64` at the tolerances of the recorded
+  cases (1e-9 and 1e-12). The JAX modules for `Float32` (the method's, and
+  the PSIS kernel's with `float_type = Float32`) run in a process without
+  JAX's 64-bit mode and are held within 1e-3; the test logs their largest
+  distance. Not covered for `Float32`: wasm32, and the method as C++.
 
 ## 0.1.91
 

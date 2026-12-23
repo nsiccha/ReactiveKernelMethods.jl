@@ -494,6 +494,12 @@ effective = kish_effective_size(log_weights, n)
 - An array holds its values in its first `n` entries, and `n` is a run-time
   number. Array sizes never depend on it, so one compiled JAX program serves
   every `n`.
+- The values may be `Float32`. In Julia each is made a `Float64` where it is
+  read, so the result is that of the same values as `Float64`. A JAX module
+  emitted for `Float32` (`float_type = Float32`, which `jax_source` of an
+  `ess_rhat_method` with `Float32` draws chooses) computes every float in
+  single precision; the test holds its numbers within 1e-3 of the `Float64`
+  ones.
 - The estimators are numpyro's, and other libraries' give other numbers for
   the same draws. `effective_sample_size(Z, m, n)` is taken on unsplit chains,
   where Stan, ArviZ and MCMCDiagnosticTools split each chain in two first.

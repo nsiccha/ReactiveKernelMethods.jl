@@ -389,7 +389,8 @@ end
     linear_quantile(v, o, q, n)
 
 The quantile at `q` of `v[1:n]`, given the order `o` that sorts it, as numpy's `quantile` with method "linear":
-the values on either side of position `(n - 1) q`, mixed as numpy's `_lerp` mixes them.
+the values on either side of position `(n - 1) q`, mixed as numpy's `_lerp` mixes them. A `Float32` value is made
+a `Float64` before the two are mixed.
 """
 @traceable function linear_quantile(v, o, q, n)
     at = (n - 1) * q
@@ -402,8 +403,8 @@ the values on either side of position `(n - 1) q`, mixed as numpy's `_lerp` mixe
     gamma = at - below
     i = below + 1
     j = min(i + 1, n)
-    a = v[o[i]]
-    b = v[o[j]]
+    a = 1.0 * v[o[i]]
+    b = 1.0 * v[o[j]]
     diff = b - a
     ifelse(gamma >= 0.5, b - diff * (1.0 - gamma), a + diff * gamma)
 end
@@ -422,6 +423,9 @@ those are not read, and one chain alone (`m = 1`) is allowed.
 
 Each is NaN where its parts are, as for a constant coordinate. The values of `V[1:m n]` must be finite; see
 [`worst_ess_rhat`](@ref) for input that may not be.
+
+`V` holds `Float64` or `Float32` values. The arithmetic is `Float64` for both, so `Float32` values give the result
+of the same values as `Float64`.
 """
 @traceable function coordinate_ess_rhat(V, m, n)
     N = m * n
@@ -440,8 +444,8 @@ Each is NaN where its parts are, as for a constant coordinate. The values of `V[
     tail_hi = effective_sample_size(above, m, n)
     tail = ifelse(isnan(tail_lo) | isnan(tail_hi), NaN, min(tail_lo, tail_hi))
     h = div(N, 2)
-    a = V[o[max(h, 1)]]
-    b = V[o[h + 1]]
+    a = 1.0 * V[o[max(h, 1)]]
+    b = 1.0 * V[o[h + 1]]
     middle = ifelse(2 * h == N, (a + b) / 2, b)
     folded = zeros(length(V))
     for i in 1:N
@@ -466,7 +470,8 @@ finite.
 chains and `capacity = size(draws, 2) ÷ C` columns a chain, chain `c`'s draws are columns
 `(c - 1) capacity + 1, …`. Only the first `n` draws of each chain `c` with `counted[c]` are read, one entry at a
 time, so `draws` can be a lazy view over a longer history, and the working memory is that of one coordinate. `n` is
-a run-time number.
+a run-time number. The entries are `Float64` or `Float32`; each is made a `Float64` as it is read, so `Float32`
+draws give the result of the same values as `Float64`.
 
 `bulk` and `tail` are NaN if any coordinate's is (numpy's `min`); `rhat` is the largest over the coordinates where
 it is a number (numpy's `nanmax`) and NaN if none is. A value that is not finite is reported, not judged: `finite`
@@ -534,9 +539,9 @@ function takes them, and the fields `ess_bulk`, `ess_tail`, `rhat` and `finite` 
 - [`ess_rhat_method`](@ref) is the method on it.
 - ReactiveKernels emits it on its own, with `have = (:draws, :counted, :n)` and the four fields as the results of
   `jax_source` or `cpp_source`.
-- A state of your own holds it under a name in its equations, `look = ess_rhat_point(draws, counted, n)`, and reads
-  `look.rhat`. Its fields are then the state's `look_ess_bulk`, `look_ess_tail`, `look_rhat` and `look_finite`, and
-  the method needs the hint `look_got = (0.0, 0.0, 0.0, true)`. They are computed again only after `draws`,
-  `counted` or `n` changed and something reads them.
+- A state of your own holds it under a name in its equations, `look = ess_rhat_point(draws, counted, n)`, and
+  reads `look.rhat` there. The method compiled from that state takes the hint
+  `look = (; got = (0.0, 0.0, 0.0, true))`. The numbers are computed again only after `draws`, `counted` or `n`
+  changed and something reads them.
 """
 ess_rhat_point
