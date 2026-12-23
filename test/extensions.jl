@@ -1687,8 +1687,9 @@ end
         @test occursin("`inputs` gives an example of `spare`, which the observer `takes_and_leaves` takes in its " *
             "header and no text of it reads in this method", refused(() -> build(observers=(takes_and_leaves,), inputs=(; spare=1.0))))
     end
-    # A chain keeps its keys as `UInt64`, and the list that Python builds a chain from writes every `UInt64`
-    # as the chain's key. An example of that type is refused on the two chains, by its name.
+    # The list that Python builds a chain from writes every `UInt64` as a key of the chain. (A chain that
+    # draws from a stream keeps its keys as `Int64`, and the list knows those by name.) An example of that
+    # type is refused on the two chains, by its name.
     for name in (:fixed, :warmup)
         @test occursin("`inputs` gives `limit` the example `0x0000000000000003`, a `UInt64`",
             refused(() -> builders[name](observers=(error_count,), inputs=(; limit=UInt64(3)))))

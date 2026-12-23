@@ -145,8 +145,9 @@
 # of the prototype (`_add_inputs!`). The method keeps the example, which is the
 # input's value in every chain. A prototype that a chain's state is made from
 # may have a field of the name: then that is the chain's value, taken at the
-# example's type (`_whmc_added`). A chain keeps its keys as `UInt64`, so an
-# example of that type is refused on these two builders (`_chain_examples`).
+# example's type (`_whmc_added`). The list that a Python driver builds a chain
+# from writes every `UInt64` as a key of the chain, so an example of that type
+# is refused on these two builders (`_chain_examples`).
 #
 # The header is therefore the list of what an extension depends on besides the
 # points and routines it is written for. Every other value that the method
@@ -971,13 +972,15 @@ end
 # from which a Python driver builds a chain's state writes a `UInt64` as the
 # chain's key (`_whmc_spec_value`), so an input with such an example would be a
 # number in Julia and the chain's key in Python. It is refused here, by its
-# name.
+# name. A chain that draws from a stream keeps its keys as `Int64`, and the
+# list knows those by their names (`_WHMC_STREAM_KEYS`) and not by their
+# type: an `Int64` example stays a number there.
 function _chain_examples(::Type{T}, inputs) where {T}
     added = _examples(T, inputs)
     for (name, example) in pairs(added)
         example isa UInt64 && throw(ArgumentError(
-            "`inputs` gives `$name` the example `$(repr(example))`, a `UInt64`. A chain keeps its keys as `UInt64` " *
-            "and nothing else, and the list that a Python driver builds a chain from would put the chain's key " *
+            "`inputs` gives `$name` the example `$(repr(example))`, a `UInt64`. The list that a Python driver builds " *
+            "a chain from writes every `UInt64` as a key of the chain, and would put the chain's key " *
             "where this input stands. Give a whole number as an `Int`, as in `inputs=(; $name=$(Int(example % Int64)))`"))
     end
     added

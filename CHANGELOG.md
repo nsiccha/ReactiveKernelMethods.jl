@@ -175,7 +175,7 @@ this file. An entry that breaks something a dependant relies on says
   list what a program reads at entry, where they listed every source of the
   method. Every other source is workspace that the method writes before it
   reads it. It has no entry value, and no call lists it: `resolve_method`
-  works it out (the section on a method's scratch above). The draws and every
+  works it out (0.1.94, the section on a method's scratch). The draws and every
   result are unchanged: the scheduled program is line for line the one it
   was, without the inputs it never read.
 
