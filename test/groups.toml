@@ -53,6 +53,9 @@ samplers = [
     "replica_exchange.jl", "standard_rmhmc.jl", "sampler_entry.jl", "random_draws.jl",
 ]
 
+# No seconds yet: the commit that names the file did not run it.
+mclmc = ["splitting.jl"]
+
 # 443 s
 programs = ["prepared_storage.jl", "bank_sharing.jl", "sampler_programs.jl", "resolved_kernel.jl"]
 
