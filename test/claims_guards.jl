@@ -123,7 +123,12 @@ end
 
 # Private names of ReactiveKernels, with the number of places `src/` and `ext/`
 # name each. A name is private when it is not exported and either starts with
-# an underscore, whatever docstring it has, or is not documented.
+# an underscore, whatever docstring it has, or is not documented. A submodule
+# is documented by its own docstring: see `documented`. A name taken from a
+# submodule (`ReactiveKernels.Procedures.name`, or through an alias such as
+# `const Procedures = ReactiveKernels.Procedures` or an import of the
+# submodule) is asked of that submodule and would stand here as
+# `Symbol("Procedures.name")`. None is private today.
 const RK_PRIVATE = Dict(
     :_GatherStep => 1, :_KernelSignatureCallable => 1, :_KernelSource => 2, :_KernelSplit => 1,
     :_MatMulStep => 1, :_MaterializeStep => 1, :_jax_identifier => 4, :_jax_param_name => 1,
@@ -143,7 +148,32 @@ const RK_FIELD_READS = Dict(
     "src/kernel_transition.jl" => [:graph => 4, :have_names => 1, :port_order => 2, :ports => 2],
 )
 
-documented(mod, name) = haskey(Base.Docs.meta(mod), Base.Docs.Binding(mod, name))
+# Whether `mod` documents `name`. Julia keeps the docstring of a module in the
+# module itself, under its own name, and not in the table of its parent: a
+# submodule of `mod` is documented by the docstring it carries. Without the
+# second half every submodule reads as undocumented, and `src/` naming
+# `ReactiveKernels.Procedures`, which opens with its docstring, as a private use.
+function documented(mod, name)
+    haskey(Base.Docs.meta(mod), Base.Docs.Binding(mod, name)) && return true
+    isdefined(mod, name) || return false
+    sub = getglobal(mod, name)
+    sub isa Module && parentmodule(sub) === mod && nameof(sub) === name || return false
+    table = Base.Docs.meta(sub; autoinit=false)  # a module without docstrings gets no table from the question
+    table !== nothing && haskey(table, Base.Docs.Binding(sub, name))
+end
+# The rule is asked both ways on these, in the test set below.
+module Documented
+"A submodule that carries a docstring."
+module Told
+export shown
+shown() = nothing
+hidden() = nothing
+end
+module Untold end
+"A function with a docstring."
+told() = nothing
+untold() = nothing
+end
 private_name(mod, name) = !Base.isexported(mod, name) && (startswith(String(name), "_") || !documented(mod, name))
 
 # Field names of the struct types a module defines. A closure's captures are not fields.
@@ -167,6 +197,26 @@ end
         using Other: _imported, visible as renamed
         """), :Other) == [:_hidden, :shown, :_other, :_imported, :visible]
     @test literal_getfields(Meta.parseall("f(x, i) = (getfield(x, :a), getfield(getfield(x, :b), i))")) == [:a, :b]
+    @test documented(Documented, :Told) && documented(Documented, :told)
+    @test !documented(Documented, :Untold) && !documented(Documented, :untold) && !documented(Documented, :absent)
+    @test private_name(Documented, :Untold) && !private_name(Documented, :Told)
+    # A name is taken from a submodule directly, through an alias, or by import.
+    # An alias made with `const` or by an import holds in the other files too,
+    # a local one does not.
+    @test submodule_names([Meta.parseall("""
+        const S = Other.Sub
+        f(x) = (m = Other; local_alias = m.Sub; S.shown(Other.Sub._hidden(x), local_alias.second))
+        using Other.Sub: _imported, visible as renamed
+        import Other.Sub as Short
+        import Other: Named as N, Plain
+        using Other.Whole
+        g() = Short.third
+        """), Meta.parseall("""
+        h(x, local_alias) = S.fourth(x.field, local_alias.fifth, Other.value, N.sixth, Plain.seventh, Whole.eighth)
+        """)], :Other) ==
+        [:Sub => :shown, :Sub => :_hidden, :Sub => :second, :Sub => :_imported, :Sub => :visible, :Sub => :third,
+         :Sub => :fourth, :Named => :sixth, :Plain => :seventh, :Whole => :eighth]
+    @test !private_name(Documented.Told, :shown) && private_name(Documented.Told, :hidden)
 
     sources = julia_sources(ROOT, ("src", "ext"))
     trees = Dict(file => parse_julia(joinpath(ROOT, file)) for file in sources)
@@ -174,6 +224,17 @@ end
     @test length(named) > 100
     @test all(n -> isdefined(ReactiveKernels, n), named)
     private = filter(n -> private_name(ReactiveKernels, n), named)
+    # What `src/` and `ext/` take from a submodule of ReactiveKernels is asked of
+    # the submodule: `Procedures.Callee` is public when `Procedures` exports or
+    # documents `Callee`.
+    below = [getglobal(ReactiveKernels, sub) => name
+        for (sub, name) in submodule_names([trees[file] for file in sources], :ReactiveKernels)
+        if isdefined(ReactiveKernels, sub) && getglobal(ReactiveKernels, sub) isa Module]
+    @test length(below) >= 10
+    @test all(((sub, name),) -> isdefined(sub, name), below)
+    println("claims_guards: names taken from submodules of ReactiveKernels: ",
+        tally([Symbol(nameof(sub), '.', name) for (sub, name) in below]))
+    append!(private, [Symbol(nameof(sub), '.', name) for (sub, name) in below if private_name(sub, name)])
     println("claims_guards: ReactiveKernels private names in src/ and ext/: ", tally(private))
     println("claims_guards: documented but not exported: ", tally(filter(n ->
         !Base.isexported(ReactiveKernels, n) && !private_name(ReactiveKernels, n), named)))
