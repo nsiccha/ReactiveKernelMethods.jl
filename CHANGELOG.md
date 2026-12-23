@@ -27,7 +27,8 @@ this file. An entry that breaks something a dependant relies on says
   logarithms, and came out as `1.0000000000000004` where every state of a
   tree of 1,023 was accepted. DynamicHMC limits it at the same place, and its
   dual averaging refuses a rate above 1. No other value changes. Under
-  `rule=:blackjax` the rate stays as BlackJAX returns it, without the limit.
+  `rule=:blackjax` the rate stays as BlackJAX returns it, without the limit;
+  the docstring of `reactive_nuts_method` says so.
 
 ## 0.1.91
 

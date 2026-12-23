@@ -421,6 +421,10 @@ initial log density and gradient, it runs once per visited leaf.
 `rule` is `:dynamichmc`, `:stan` or `:blackjax`, and `metric` is `:diagonal` or
 `:dense`. `:stan` makes the three turn tests of `:dynamichmc` and also counts
 a dot product of exactly zero as a turn, as Stan does.
+The output `acceptance_rate` is the mean acceptance probability of the visited
+leaves. Under `:dynamichmc` and `:stan` it is at most 1, as in DynamicHMC. Under
+`:blackjax` it is BlackJAX's quotient, which can exceed 1 by a few units in the
+last place.
 With recording enabled the leaf tape starts at the initial point, followed
 by leapfrog evaluation order. Its valid prefix has `n_states + 1` rows.
 """
