@@ -53,16 +53,6 @@ _conditional_row_tangent(conditional_row) =
 _field_factor_tangent(field_lkj) =
     ad_value_and_pushforward_kernel(field_lkj, AutoEnzyme(); active=:segment, want=:result)
 
-# The entry of a row that is not solved: a row that pads the list of a batch,
-# or one that shares the row solved for another coordinate. One list holds both
-# kinds of entry, so the results have the names and the order of those of
-# `row_with_slopes`.
-@kernel _no_row(entries, hyper) = begin
-    values = zeros(entries)
-    slopes = zeros(entries, hyper)
-    valid = true
-end
-
 # One field. `section` is the field at the coordinates of the current batch.
 # `field.authored` says whether the model authors the field's conditionals.
 @kernel _field_sweep(field, section) = begin
@@ -97,19 +87,22 @@ end
         K = pattern_correlation(east[:, p], north[:, p], lag[:, p], active[:, p], spatial.value, temporal.value)
         row = conditional_row(K.value, L, field.count[p], field.c[p])
         entries = eachindex(row.values)
-        along = [full || scale_only ?
-            row_slope(; K, L, dL=dL[u], spatial=spatial.slope * (u == field.spatial.place),
-                temporal=temporal.slope * (u == field.temporal.place), count=field.count[p], c=field.c[p]) :
-            zero(row.values) for u in hyper]
-        slope = [full || e == last(entries) ? along[u][e] : zero(eltype(row.values)) for e in entries, u in hyper]
+        slope = zeros(length(entries), length(hyper))
+        # A row without slopes takes no derivative.
+        if full || scale_only
+            along = [row_slope(; K, L, dL=dL[u], spatial=spatial.slope * (u == field.spatial.place),
+                temporal=temporal.slope * (u == field.temporal.place), count=field.count[p], c=field.c[p])
+                for u in hyper]
+            slope = [full || e == last(entries) ? along[u][e] : zero(eltype(row.values)) for e in entries, u in hyper]
+        end
         scale = sweep_logsd(row.values[end], slope[end, :])
         return (; values=[row.values[1:end-1]; scale.logsd], slopes=[slope[1:end-1, :]; transpose(scale.partials)],
             valid=row.valid)
     end
 
     # The rows of the coordinates `plan.ids`, with their slopes in the field's
-    # hyperparameters. Coordinates with the same pattern and channel share a
-    # row, which is solved once, at `plan.row`.
+    # hyperparameters, with the row as the last axis. Coordinates with the same
+    # pattern and channel share a row, which is solved once, at `plan.row`.
     solved_rows(; plan, globals) = begin
         rows, entries = eachindex(plan.ids), size(plan.parent, 1) + 1
         if !isnothing(field.values)
@@ -121,14 +114,20 @@ end
         temporal = length_scale(field.temporal.known, field.temporal.floor, field.temporal.place, x)
         L = isnothing(field.known) ? field_lkj(x[field.places], field.channels) : field.known
         dL = [factor_slope(; x, u) for u in hyper]
-        solved = [plan.active[r] && plan.row[r] == r ?
-            row_with_slopes(; p=field.pattern[plan.ids[r]], spatial, temporal, L, dL, full=plan.full[r],
-                scale_only=plan.scale_only[r]) :
-            _no_row(entries, length(hyper)) for r in rows]
-        values = stack(row.values for row in solved)
-        slopes = stack(row.slopes for row in solved)
-        valid = all(row.valid for row in solved) && spatial.value > 0 && isfinite(spatial.value) &&
-            temporal.value > 0 && isfinite(temporal.value)
+        values, slopes = zeros(entries, length(rows)), zeros(entries, length(hyper), length(rows))
+        valid = spatial.value > 0 && isfinite(spatial.value) && temporal.value > 0 && isfinite(temporal.value)
+        # One row after the other, in the order of the list. A row that pads
+        # the list, or that shares the row of another coordinate, is skipped:
+        # nothing is solved for it, and its entry stays 0 until the shared rows
+        # are read below.
+        for r in rows
+            plan.active[r] && plan.row[r] == r || continue
+            row = row_with_slopes(; p=field.pattern[plan.ids[r]], spatial, temporal, L, dL, full=plan.full[r],
+                scale_only=plan.scale_only[r])
+            values[:, r] = row.values
+            slopes[:, :, r] = row.slopes
+            valid &= row.valid
+        end
         return (; values=values[:, plan.row], slopes=slopes[:, :, plan.row], valid)
     end
 
