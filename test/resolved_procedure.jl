@@ -331,6 +331,19 @@ end
     # A value of the entries' type is stored as it is.
     @test map(typeof, resolved_procedure(stored, example(counts=zeros(3), i=1, n=0.0)).procedure.body) ==
         [Procedures.ReplaceSlice]
+    # So is a row of another floating-point type converted: `bank[i, :] = row`
+    # with `Float64` entries and a `Float32` row.
+    rows = RKM.ResolvedMethod(graph(:bank, :i, :row), (:bank, :i, :row), (:bank,),
+        seq(call((:bank,), RKM._ReplaceSlice{1}(1), (:bank, :i, :row))))
+    single = example(bank=zeros(2, 3), i=1, row=zeros(Float32, 3))
+    banked = resolved_procedure(rows, single).procedure
+    @test map(typeof, banked.body) == [Procedures.Literal, Procedures.Call, Procedures.ReplaceSlice]
+    @test Procedures.type_of(banked, banked.body[3].value) === Vector{Float64}
+    @test only(run_resolved(rows, zeros(2, 3), 2, Float32[1.5, 2.5, 3.5])) == [0.0 0.0 0.0; 1.5 2.5 3.5]
+    @test agrees(rows, single, zeros(2, 3), 2, Float32[1.5, 2.5, 3.5])
+    # A row of the entries' type is stored as it is.
+    @test map(typeof, resolved_procedure(rows, example(bank=zeros(2, 3), i=1, row=zeros(3))).procedure.body) ==
+        [Procedures.ReplaceSlice]
     # Without an example value for the number, its type is the kernel's result,
     # and ReactiveKernels refuses the store. So it does a fraction for an
     # entry that is an integer, which Julia stores only where it is whole.

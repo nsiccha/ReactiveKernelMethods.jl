@@ -47,16 +47,21 @@ for n in 2:8
 end
 
 # A number as a number of the type of `like`: what Julia does where a value is
-# stored in an entry of another number type.
+# stored in an entry of another number type. And the numbers of an array, for
+# a row or a column that is stored in an array of another number type.
 @kernel _number_like(like, x) = begin
     result = oftype(like, x)
+end
+@kernel _numbers_like(like, x) = begin
+    result = oftype.(like, x)
 end
 
 # The kernels of this package that the converter adds to a method, or meets in
 # every one: the read of field `i` (`:part`), the tuple of `n` values
-# (`:tuple`), and a number as one of another type (`:number`, one callee for
-# each pair of types, because a printer may want one signature for a callee).
-# Each is one callee for the whole session.
+# (`:tuple`), and a number or the numbers of an array as those of another type
+# (`:number` and `:numbers`, one callee for each pair of types, because a
+# printer may want one signature for a callee). Each is one callee for the
+# whole session.
 const _OWN_CALLEES = Dict{Any,Procedures.Callee}()
 const _OWN_CALLEES_LOCK = ReentrantLock()
 function _own_callee(kind::Symbol, which...)
@@ -67,7 +72,9 @@ function _own_callee(kind::Symbol, which...)
                     have=(:x,), want=(:result,), name=Symbol(:part_, n)) :
             kind === :tuple ? ReactiveKernels.KernelCallee(_TUPLE_OF[n];
                     have=ntuple(i -> Symbol(:x, i), n), want=(:result,), name=Symbol(:tuple_of_, n)) :
-                ReactiveKernels.KernelCallee(_number_like; have=(:like, :x), want=(:result,), name=:number_like)
+            kind === :number ? ReactiveKernels.KernelCallee(_number_like;
+                    have=(:like, :x), want=(:result,), name=:number_like) :
+                ReactiveKernels.KernelCallee(_numbers_like; have=(:like, :x), want=(:result,), name=:numbers_like)
         end
     end
 end
@@ -98,16 +105,22 @@ struct _ProcedureBuilder
     types::Dict{Symbol,Type}
 end
 
+# An instruction keeps its names as a tuple, whose type holds its length. The
+# converter walks them as vectors (`_julia_names`), so that one compiled copy
+# of each of its functions serves every instruction, as the rule at the head
+# of bindings.jl has it.
 _procedure_name(b::_ProcedureBuilder, n::Symbol) = b.names[n]
 _procedure_name(b::_ProcedureBuilder, ::Nothing) = nothing
-_procedure_name(b::_ProcedureBuilder, ns) = Symbol[b.names[n] for n in ns]
+_procedure_name(b::_ProcedureBuilder, ns::Vector{Symbol}) = Symbol[b.names[n] for n in ns]
+Base.@nospecializeinfer _procedure_name(b::_ProcedureBuilder, @nospecialize(ns::Tuple)) =
+    _procedure_name(b, _julia_names(ns))
 _procedure_fresh!(b::_ProcedureBuilder, base::Symbol) = _fresh_name!(b.taken, base)
 # The scheduler's list of what a branch joins or a loop carries. A joint that
 # is kept as its fields is listed as those.
-function _procedure_hint(b::_ProcedureBuilder, ns)
+Base.@nospecializeinfer function _procedure_hint(b::_ProcedureBuilder, @nospecialize(ns::Tuple))
     b.hints || return nothing
     listed = Symbol[]
-    for n in ns
+    for n in _julia_names(ns)
         fields = get(b.joints, n, nothing)
         fields === nothing ? push!(listed, b.names[n]) : append!(listed, fields)
     end
@@ -249,7 +262,7 @@ struct _JointUse
 end
 
 Base.@nospecializeinfer function _joint_use!(use::_JointUse, b::_ProcedureBuilder, @nospecialize(kernel),
-        inputs, outputs)
+        inputs::Vector{Symbol}, outputs::Vector{Symbol})
     kernel = _procedure_bound(b, kernel)
     part = _part_index(kernel)
     if part !== nothing && length(inputs) == 1 && length(outputs) == 1
@@ -267,20 +280,22 @@ Base.@nospecializeinfer function _joint_use!(use::_JointUse, b::_ProcedureBuilde
         union!(use.whole, outputs)
     end
     # A slice replaced under the array's own name, as `_updates_array` has it.
-    kernel isa _ReplaceSlice && outputs == (first(inputs),) && push!(use.updated, first(inputs))
+    kernel isa _ReplaceSlice && length(outputs) == 1 && only(outputs) === first(inputs) &&
+        push!(use.updated, first(inputs))
     nothing
 end
 
 function _split_joints!(b::_ProcedureBuilder, program::ResolvedMethod)
     use = _JointUse(Dict{Symbol,Int}(), Symbol[], Dict{Symbol,Vector{Symbol}}(), Dict{Symbol,Int}(),
-        Set{Symbol}(program.inputs), Set{Symbol}())
-    union!(use.whole, program.outputs)
+        Set{Symbol}(_julia_names(program.inputs)), Set{Symbol}())
+    union!(use.whole, _julia_names(program.outputs))
     _each_instruction(program.body) do x
         if x isa _ResolvedCalling
             call = _resolved_call(b.graph, x)
-            _joint_use!(use, b, call.kernel, call.inputs, call.outputs)
+            _joint_use!(use, b, call.kernel, _julia_names(call.inputs), _julia_names(call.outputs))
         elseif x isa ResolvedPublish
-            union!(use.whole, x.sources, x.destinations)
+            union!(use.whole, _julia_names(x.sources))
+            union!(use.whole, _julia_names(x.destinations))
         elseif x isa ResolvedConst
             push!(use.whole, x.destination)
         elseif x isa ResolvedPlaceholder
@@ -310,7 +325,7 @@ end
 # this package builds the tuple or reads the field, unless the joint is kept as
 # its fields (`_split_joints!`).
 Base.@nospecializeinfer function _procedure_call!(out, b::_ProcedureBuilder,
-        @nospecialize(kernel::Union{PureKernel,MappedKernel}), inputs, outputs)
+        @nospecialize(kernel::Union{PureKernel,MappedKernel}), inputs::Vector{Symbol}, outputs::Vector{Symbol})
     part = _part_index(kernel)
     if part !== nothing && length(inputs) == 1 && haskey(b.joints, only(inputs))
         # A field of a joint that is kept as its fields is that field.
@@ -348,7 +363,7 @@ end
 # types are those of the example values. One with a binding never gets here
 # (`_procedure_bound`).
 Base.@nospecializeinfer function _procedure_call!(out, b::_ProcedureBuilder, @nospecialize(k::BlackBoxKernel),
-        inputs, outputs)
+        inputs::Vector{Symbol}, outputs::Vector{Symbol})
     name = getfield(k, :name)
     b.open || throw(ArgumentError(
         "$(b.entry) needs an RK graph binding for $name; native/JAX callables cannot be emitted"))
@@ -363,37 +378,52 @@ Base.@nospecializeinfer function _procedure_call!(out, b::_ProcedureBuilder, @no
 end
 
 # Indexed storage is a step of the form: one whole slice read or replaced.
-_procedure_call!(out, b::_ProcedureBuilder, k::_ReadSlice{D}, inputs, outputs) where {D} = push!(out,
+_procedure_call!(out, b::_ProcedureBuilder, k::_ReadSlice{D}, inputs::Vector{Symbol},
+        outputs::Vector{Symbol}) where {D} = push!(out,
     Procedures.ReadSlice(only(_procedure_name(b, outputs)), _procedure_name(b, inputs)...;
         dimension=D, origin=k.origin))
-function _procedure_call!(out, b::_ProcedureBuilder, k::_ReplaceSlice{D}, inputs, outputs) where {D}
+function _procedure_call!(out, b::_ProcedureBuilder, k::_ReplaceSlice{D}, inputs::Vector{Symbol},
+        outputs::Vector{Symbol}) where {D}
     array, index, value = inputs
     stored = _procedure_entry!(out, b, array, value)
     push!(out, Procedures.ReplaceSlice(only(_procedure_name(b, outputs)), b.names[array], b.names[index], stored;
         dimension=D, origin=k.origin))
 end
-# The value a store writes. Julia converts a number that is stored in an entry
-# of another number type, and so did the kernel text this package printed. The
-# form stores a value of the entries' own type, so the conversion is a step
-# here: the value as a number of that type (`_number_like`). It is added where
-# the example values say that a real number goes into an entry of another
-# floating-point type. Every other store of another type is left as it is, and
-# the form's check refuses it.
+# The value a store writes. Julia converts what is stored in an array of
+# another number type, entry by entry, and so did the kernel text this package
+# printed. The form stores a value of the entries' own type, so the conversion
+# is a step here: a number as a number of that type (`_number_like`) for an
+# entry of a vector, and the numbers of an array (`_numbers_like`) for a row,
+# a column or any other slice. It is added where the example values say that
+# real numbers go into an array of another floating-point type. Every other
+# store of another type is left as it is, and the form's check refuses it:
+# into integer or Boolean entries, where Julia stores only what is whole, and
+# wherever one of the two example values is missing.
 function _procedure_entry!(out, b::_ProcedureBuilder, array::Symbol, value::Symbol)
     name = b.names[value]
     haskey(b.prototypes, array) && haskey(b.prototypes, value) || return name
     entries, v = b.prototypes[array], b.prototypes[value]
-    entries isa AbstractVector && v isa Real && isbits(v) || return name
+    entries isa AbstractArray || return name
     E = eltype(entries)
-    E !== typeof(v) && E <: AbstractFloat && isconcretetype(E) || return name
+    E <: AbstractFloat && isconcretetype(E) || return name
+    kind = if ndims(entries) == 1
+        v isa Real && isbits(v) && typeof(v) !== E ? :number : nothing
+    elseif v isa AbstractArray && ndims(v) == ndims(entries) - 1
+        V = eltype(v)
+        V !== E && V <: Real && isbitstype(V) ? :numbers : nothing
+    else
+        nothing
+    end
+    kind === nothing && return name
     like, converted = _procedure_fresh!(b, Symbol(name, :_entry_type)), _procedure_fresh!(b, Symbol(name, :_entry))
     # The literal 0.0 has the entries' type where that is declared.
     E === Float64 || (b.types[like] = E)
     push!(out, Procedures.Literal(like, 0.0))
-    push!(out, Procedures.Call(converted, _own_callee(:number, E, typeof(v)), Symbol[like, name]))
+    push!(out, Procedures.Call(converted, _own_callee(kind, E, typeof(v)), Symbol[like, name]))
     converted
 end
-_procedure_call!(out, b::_ProcedureBuilder, kernel, inputs, outputs) = throw(ArgumentError(
+Base.@nospecializeinfer _procedure_call!(out, b::_ProcedureBuilder, @nospecialize(kernel), inputs::Vector{Symbol},
+        outputs::Vector{Symbol}) = throw(ArgumentError(
     "$(b.entry) cannot lower the call that assigns $(Tuple(outputs)): " *
     (kernel === nothing ? "the quantity has no recipe" : "it calls a $(nameof(typeof(kernel)))")))
 
@@ -407,7 +437,7 @@ end
 _procedure_step!(out, b::_ProcedureBuilder, node::ResolvedSequence) = append!(out, _procedure_steps(b, node))
 function _procedure_step!(out, b::_ProcedureBuilder, node::_ResolvedCalling)
     call = _resolved_call(b.graph, node)
-    _procedure_call!(out, b, _procedure_bound(b, call.kernel), call.inputs, call.outputs)
+    _procedure_call!(out, b, _procedure_bound(b, call.kernel), _julia_names(call.inputs), _julia_names(call.outputs))
 end
 _procedure_step!(out, b::_ProcedureBuilder, node::ResolvedPublish) = push!(out,
     Procedures.Assign(_procedure_name(b, node.destinations), _procedure_name(b, node.sources)))
@@ -472,13 +502,15 @@ function _resolved_procedure(entry::Symbol, program::ResolvedMethod, prototypes:
     outputs, output_names = _resolved_selection(entry, program, outputs, output_names)
     graph = _resolved_storage_graph(program)
     prototypes = merge((; program.graph.implicit...), (; (n => false for n in program.cache_flags)...), prototypes)
-    names, taken = _procedure_names(unique!(Symbol[(q.name for q in graph.quantities)..., output_names...]))
+    named = Symbol[q.name for q in graph.quantities]
+    append!(named, _julia_names(output_names))
+    names, taken = _procedure_names(unique!(named))
     b = _ProcedureBuilder(entry, graph, prototypes, bindings, open, hints, names, taken,
         Dict{Any,Procedures.Callee}(), Dict{Any,Procedures.Callee}(), Dict{Symbol,Procedures.External}(),
         Dict{Int,Procedures.Callee}(), Dict{Symbol,Vector{Symbol}}(), Dict{Symbol,Type}())
     _split_joints!(b, program)
     inputs = Pair{Symbol,Type}[]
-    for n in program.inputs
+    for n in _julia_names(program.inputs)
         haskey(prototypes, n) || throw(ArgumentError("missing input prototype $n"))
         push!(inputs, names[n] => typeof(prototypes[n]))
     end
@@ -535,9 +567,11 @@ every input, of a runtime-cache slot that names no value of its layout, of a
 literal whose name has another number type, and of the arguments and results
 of every open call. A name has one type in the procedure, and a store writes a
 value of the type of the array's entries. Where the example values of an array
-and of the number stored in it say that the number has another type than the
-array's floating-point entries, the number is converted first, as Julia does on
-a store; ReactiveKernels refuses any other store of another type.
+and of what is stored in it say that real numbers go into floating-point
+entries of another type, they are converted first, as Julia does on a store: a
+number for an entry of a vector, and a row, a column or any other slice of
+numbers. ReactiveKernels refuses any other store of another type: into integer
+or Boolean entries, and where one of the two example values is not given.
 
 With `hints=true` the scheduler's lists of what each branch joins and each loop
 carries are passed with the steps, and ReactiveKernels refuses a list that
