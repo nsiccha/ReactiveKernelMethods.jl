@@ -14,7 +14,7 @@ this file. An entry that breaks something a dependant relies on says
 Three changes land together: four later rules of WarmupHMC in the warm-up, the
 scale floor of an HSGP cell in the centring score, and new rules for which
 chains a fit keeps. Export every method once for all three and start fits
-anew (**Breaking**, at the end). What can differ from 0.1.91 in a seeded fit:
+anew (**Breaking**, at the end). What can differ from 0.1.92 in a seeded fit:
 the draws of a warm-up where one of its new rules acts, the step size on a
 target that returns a log density of `+Inf`, the control chosen for an HSGP
 cell on its floor, and in every fit the set of chains that is kept.
@@ -158,7 +158,7 @@ cell on its floor, and in every fit the set of chains that is kept.
   - **A chain that was just left out for its step size is no reference of the
     others.** Chains that come up for a step-size verdict in the same pass are
     judged together, and then again without the ones just left out, until
-    nobody more is left out. In 0.1.91 they were all judged against the same
+    nobody more is left out. Until 0.1.92 they were all judged against the same
     siblings, so two collapsed chains that ended in one pass could shield a
     third: with step sizes of 1e-6, 0.06, 1, 1 and 1e-6 the 0.06 chain was
     kept, against a median of 0.5, and is now left out against a median of 1.
@@ -206,13 +206,13 @@ cell on its floor, and in every fit the set of chains that is kept.
   out. The blocks do not hold the middle draw apart, so the halves cannot
   leave it out. An even `n_draws` has no such difference.
 - **Breaking:** export every method again, and start fits anew. A module
-  exported by 0.1.91 must not run with this runtime: its summaries read host
-  sums that nothing writes any more. An export does not record the version
-  that wrote it, so such a module is not refused by name. Its first fit fails
-  on a name or a shape that does not fit: its summary rows have six columns
-  where the runner keeps nine. A checkpoint written by 0.1.91 cannot be
-  resumed: `run_fits(..., resume=True)` refuses it with "restart identity
-  mismatch".
+  exported by 0.1.92 or earlier must not run with this runtime: its summaries
+  read host sums that nothing writes any more. An export does not record the
+  version that wrote it, so such a module is not refused by name. Its first
+  fit fails on a name or a shape that does not fit: its summary rows have six
+  columns where the runner keeps nine. A checkpoint written by 0.1.92 or
+  earlier cannot be resumed: `run_fits(..., resume=True)` refuses it with
+  "restart identity mismatch".
   - A chain's state has `block_means`, `block_squares`, `block_range`,
     `density_means`, `density_squares`, `density_max`, `mass_min_blocks`,
     `mass_block_ratio`, `mass_growth_cap`, `window_step` and
