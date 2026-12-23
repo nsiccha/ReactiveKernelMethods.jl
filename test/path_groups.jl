@@ -84,7 +84,7 @@ function riemannian_method(step)
     isnothing(step) || (bindings = (; bindings..., generalized_leapfrog! = step))
     outputs = (:position, :logdensity, :gradient, :momentum, :accepted, :log_acceptance,
         :forward_converged, :reverse_converged, :reverse_error, :reversible)
-    method, prototypes, slots = R._update_method(R.riemannian_phasepoint, R.riemannian_hmc!, entry, outputs; bindings, hints)
+    method, prototypes, slots = R._update_method(R.riemannian_phasepoint, R.riemannian_hmc!, entry, outputs, bindings; hints)
     inputs = keys(entry)
     method = R._choose_producers(R._before_copies(method, inputs, slots), inputs, slots)
     arrays = Set{Symbol}(n for (n, x) in pairs(prototypes) if x isa AbstractArray)

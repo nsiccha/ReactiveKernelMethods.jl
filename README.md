@@ -253,6 +253,12 @@ name.
 | `hamiltonian_monte_carlo` | Joint log density and gradient, a diagonal or dense inverse mass, and a fixed number of leapfrog steps. |
 | `riemannian_hmc` | Joint target and position-dependent mass with its derivatives. Generalized leapfrog solves the implicit momentum and position updates, then checks the reverse trajectory before accepting. |
 | `reactive_nuts_method` | Fixed-metric NUTS with the DynamicHMC or BlackJAX stopping rule and optional leaf recording. |
+| `lbfgs_method` | Joint log density and gradient. The maximum by L-BFGS: the two-loop recursion over stored pairs, a diagonal or scalar first inverse Hessian, and a step length that meets the sufficient-increase and the curvature condition by doubling and bisection. |
+| `finite_start_method` | The same target. A start drawn uniformly around zero, again until the value and the gradient are finite there. |
+| `pathfinder_method` | The same target. One path of Pathfinder: a Gaussian at every iterate of the L-BFGS path, its ELBO from draws, and draws from the best Gaussian with their smoothed importance weights and resampled columns. |
+| `importance_resampling_method` | Log ratios of draws. Their Pareto-smoothed weights with the Pareto shape and the effective size, and systematic resampling with one uniform number. |
+| `mclmc_method` | Joint log density and gradient. One step of microcanonical Langevin Monte Carlo: a position and a unit direction, a splitting from `SYMMETRIC_SPLITTINGS`, a partial refresh of the direction, and no accept step. The chain is biased by its step size. |
+| `mclmc_tuning_method` | The same target. MCLMC's tuning as one call of three stages: the step size from the variance of the energy error per dimension, a diagonal scale, and the decoherence length from the effective sample size. |
 
 ```julia
 using Random
@@ -606,7 +612,10 @@ source that runs in Julia and that ReactiveKernels emits to JAX, portable C++
 and WebAssembly. ESS and R-hat follow numpyro 0.22's `effective_sample_size`
 and `split_gelman_rubin`; PSIS follows arviz-stats 1.3's `psislw`.
 `test/diagnostics.jl` holds them to those libraries' recorded outputs, ESS and
-R-hat within 1e-9 and PSIS within 1e-12, natively and on each target.
+R-hat within 1e-9 and PSIS within 1e-12, natively and on each target. The ESS
+has one bound that numpyro's has not, the one of Stan's estimator: it is never
+negative and at most `m n log10(m n)` for `m n` draws, and a recorded value of
+numpyro's above that is held at the bound.
 
 ```julia
 using ReactiveKernelMethods
@@ -646,7 +655,11 @@ effective = kish_effective_size(log_weights, n)
   precision, and `n` has to be a 64-bit integer.
 - The estimators are numpyro's, and other libraries' give other numbers for
   the same draws. `effective_sample_size(Z, m, n)` is taken on unsplit chains,
-  where Stan, ArviZ and MCMCDiagnosticTools split each chain in two first.
+  where Stan, ArviZ and MCMCDiagnosticTools split each chain in two first. It
+  shares their upper bound, `m n log10(m n)`, which draws that go back and
+  forth around their mean reach, and which is below `m n` for fewer than ten
+  draws. It does not add the term those three add for such draws before the
+  bound.
   `split_rhat(Z, m, n)` leaves out the middle draw of an odd length. Both take
   the values as they are given; `coordinate_ess_rhat` passes them the normal
   scores of the ranks. A constant coordinate gives NaN.

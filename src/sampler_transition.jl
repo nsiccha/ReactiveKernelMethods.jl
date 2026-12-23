@@ -109,6 +109,16 @@ function _sampler_binding(name, f)
     f isa _KernelState && _state_as_kernel(f, "`bindings` gives `$name` a state, and takes a function or a kernel there")
     BlackBoxKernel(name; native=NativeBinding(f))
 end
+# The kernels of `bindings` under their names. A loop over the names makes them:
+# a generator's type holds the type of what it walks, which is `bindings`.
+Base.@nospecializeinfer function _sampler_bindings(@nospecialize(bindings::NamedTuple))
+    names = fieldnames(typeof(bindings))
+    kernels = Any[]
+    for name in _julia_names(names)
+        push!(kernels, _sampler_binding(name, getfield(bindings, name)))
+    end
+    NamedTuple{names}((kernels...,))
+end
 
 function _sampler_transition(method, prototypes::NamedTuple, inputs, outputs; gradient=nothing, draw=nothing,
         random_inputs=nothing, names=outputs, cache_mode=:static)
@@ -158,9 +168,15 @@ end
 _noise_draw(::Type{T}) where T = (rng, entry) ->
     (; noise=randn(rng, T, length(entry.position)), uniform=rand(rng, T))
 
-function _standard_transition(phasepoint, update!, entry, outputs; hints, bindings, random_inputs,
-        target=nothing, draw=_noise_draw(eltype(entry.position)))
-    method, prototypes, slots = _update_method(phasepoint, update!, entry, outputs; bindings, hints)
+# `bindings` and `target` hold the type of the user's function, so they stand
+# before the `;`. Julia compiles a call with keywords once for each type of its
+# keywords, whatever the function says about them, and it would compile this
+# one for every new target (`test/builder_new_target.jl`). `target` is the
+# binding whose function also gives the gradient, or `nothing`.
+Base.@nospecializeinfer function _standard_transition(phasepoint, update!, entry, outputs,
+        @nospecialize(bindings::NamedTuple), @nospecialize(target);
+        hints, random_inputs, draw=_noise_draw(eltype(entry.position)))
+    method, prototypes, slots = _update_method(phasepoint, update!, entry, outputs, bindings; hints)
     gradient = target isa BlackBoxKernel ? target.name : nothing
     _sampler_transition(method, prototypes, keys(entry), slots; names=outputs, gradient, draw, random_inputs)
 end

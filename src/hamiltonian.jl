@@ -82,7 +82,8 @@ and its gradient. Use `module.bind(value_and_gradient=...)` to supply its
 JAX implementation when constructing the method with a plain Julia callable.
 The energy error is the proposed Hamiltonian minus the initial Hamiltonian.
 """
-function hamiltonian_monte_carlo(value_and_gradient; position::AbstractVector{T}, momentum=nothing,
+Base.@nospecializeinfer function hamiltonian_monte_carlo(@nospecialize(value_and_gradient);
+        position::AbstractVector{T}, momentum=nothing,
         uniform=nothing, rng=nothing, step_size, n_steps::Integer,
         inverse_mass=ones(eltype(position),length(position)), control=(),
         cached=nothing) where {T<:Union{Float32,Float64}}
@@ -103,17 +104,20 @@ function hamiltonian_monte_carlo(value_and_gradient; position::AbstractVector{T}
     hints = (; logdensity=zero(T), gradient=q, velocity=q)
     target = _sampler_binding(:value_and_gradient, value_and_gradient)
     kinetic_velocity = _sampler_binding(:velocity, diagonal ? _nuts_diagonal_velocity : _nuts_dense_velocity)
-    bindings = (; target, kinetic_velocity)
     outputs = (:position, :logdensity, :gradient, :accepted, :log_acceptance, :energy_error)
     if inside
         # A step that draws inside turns its standard normal numbers into a
         # momentum itself, and returns its stream after the draws.
         kinetic_momentum = diagonal ? _typed_kernel(_nuts_diagonal_momentum, :momentum; metric=Vector{T}, z=Vector{T}) :
             _typed_kernel(_dense_momentum, :momentum; metric=Matrix{T}, z=Vector{T})
-        bindings = (; bindings..., kinetic_momentum)
+        # Written out, since `(; bindings..., kinetic_momentum)` is a `merge`
+        # that Julia compiles for the type of each new target.
+        bindings = (; target, kinetic_velocity, kinetic_momentum)
         hints = (; hints..., kinetic_momentum=q)
         outputs = (outputs..., :rng)
+    else
+        bindings = (; target, kinetic_velocity)
     end
-    _standard_transition(euclidean_phasepoint, hmc!, entry, outputs;
-        hints, bindings, target, draw=inside ? _stream_key : _momentum_draw(T), random_inputs)
+    _standard_transition(euclidean_phasepoint, hmc!, entry, outputs, bindings, target;
+        hints, draw=inside ? _stream_key : _momentum_draw(T), random_inputs)
 end

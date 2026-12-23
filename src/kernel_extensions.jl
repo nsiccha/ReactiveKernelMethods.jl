@@ -1438,8 +1438,14 @@ end
 
 """Build a method from pieces: as from the states alone, with every layer in
 front of the routine it replaces and every listener at its point."""
-function kernel_method(ctx, pieces::_KernelPieces, entries::Tuple;
-        bindings=(;), constants=(;), groups=(;), phases=(;), kept=(), settings=())
+kernel_method(ctx, pieces::_KernelPieces, entries::Tuple;
+        bindings=(;), constants=(;), groups=(;), phases=(;), kept=(), settings=()) =
+    _pieces_method(ctx, pieces, entries, bindings; constants, groups, phases, kept, settings)
+# `bindings` holds the type of the user's function and stands before the `;`
+# (`_standard_transition`). A builder that has the bindings of a target calls
+# this, so that Julia compiles it once and not for each target.
+Base.@nospecializeinfer function _pieces_method(ctx, pieces::_KernelPieces, entries::Tuple, @nospecialize(bindings);
+        constants=(;), groups=(;), phases=(;), kept=(), settings=())
     # Before a text is read: what the builder's caller added is no name of a state or of what is bound.
     _check_added_names(pieces, bindings, constants, groups)
     _check_kept(pieces, kept, groups, settings)

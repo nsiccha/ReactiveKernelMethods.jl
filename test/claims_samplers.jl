@@ -96,11 +96,11 @@ const KNOWN_UNPREPARED = Set{String}()
 # Why the warm-up's quantities that are new in 0.1.93 are passed on:
 # - `block_means`: the kernel of a chain's blocks has six results, and the
 #   Julia driver writes a kernel of one result (`_julia_call!`).
-# - `stopped`: it reads one entry of an array, `verdict[1]`. The driver writes
-#   an index into a tuple only.
-# - `log_density_rise`: it calls `length(position)`. Of a whole array the
-#   driver writes `+`, `-`, a product with a scalar and a quotient by one.
 # - `centering_gap`: it loops over the candidates and makes arrays of its own.
+# - `stopped` and `log_density_rise` are in the JAX lists alone. The Julia
+#   driver writes `verdict[1]` and `length(position)` as they stand. That
+#   rests on RK 0.2.267 writing each as a plain call, of `getindex` and of
+#   `length`.
 # - In JAX the emitter writes a kernel into the method's body when RK's source
 #   for it is one function of plain assignments. `row_returns`,
 #   `log_density_rise`, `block_means` and `centering_gap` call a `@traceable`
@@ -153,15 +153,14 @@ const EMITTER_FALLBACKS = Dict{String,Any}(
             :take, :v_a, :velocity],
         jax = "refused: ArgumentError"),
     "warmuphmc window" => (;
-        julia = [:block_means, :inverse_mass, :log_densities, :log_density_rise, :sampling_depths, :stopped,
-            :variance_cond, :warmup_depths],
+        julia = [:block_means, :inverse_mass, :log_densities, :sampling_depths, :variance_cond, :warmup_depths],
         jax = [Symbol("#condition7"), :block_means, :da_log_step, :da_log_step_bar, :da_mu, :gradient, :half_size,
             :half_weight, :inverse_mass, :log_densities, :log_density_rise, :logdensity, :mass, :sampling_depths,
             :stopped, :summary, :thin, :variance_cond]),
     "warmuphmc window, adaptive centring" => (;
         julia = [:block_means, :centering_acc, :centering_gap, :inverse_mass, :leaf_location, :leaf_model,
-            :log_densities, :log_density_rise, :model_position, :pending_control, :sampling_depths, :stopped,
-            :transport_pending, :variance_cond, :warmup_depths],
+            :log_densities, :model_position, :pending_control, :sampling_depths, :transport_pending, :variance_cond,
+            :warmup_depths],
         jax = [Symbol("#condition8"), :block_means, :centering_acc, :centering_gap, :da_log_step, :da_log_step_bar,
             :da_mu, :gradient, :half_size, :half_weight, :halo_slot, :inverse_mass, :leaf_location, :leaf_model,
             :log_densities, :log_density_rise, :logdensity, :mass, :moved_position, :pending_control, :row_model,

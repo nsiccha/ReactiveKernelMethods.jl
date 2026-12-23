@@ -1169,6 +1169,71 @@ end
     @test_throws "scratch is no input of this program" run_resolved(listed, [1, 2])
 end
 
+@testset "a copy of fields asks for a field without an equation" begin
+    # `p` has an equation and takes the value of `scratch`, which has none.
+    double = PureKernel(double_value; have=(:x,), want=:result)
+    graph = MethodGraph([Quantity(:x), Quantity(:c), Quantity(:scratch), Quantity(:out), Quantity(:p, (:x,), double)])
+    copy_and_read = (R.CopyFields((:p,), (:scratch,)), Assign(:out, :p))
+    copies = MethodSpec(graph, Sequence(copy_and_read...))
+    # With an entry value the program copies it, as the method does on a state.
+    given = differential(copies, (x=2, c=true, scratch=7, out=0), (:out,), [])
+    @test run_resolved(given, 2, true, 7, 0) == (7,)
+    # Without one there is nothing to copy, and the copy is a read. Before,
+    # the scheduler left the copy out and the program returned `2x`.
+    refused(() -> resolve_method(copies; valid=(:x, :c, :out), outputs=(:out,)), :scratch)
+    # Copied where only one branch has assigned it: refused as any such read.
+    one_arm = MethodSpec(graph, Sequence(Choose(:c, Assign(:scratch, :x), Sequence()), copy_and_read...))
+    refused(() -> resolve_method(one_arm; valid=(:x, :c, :out), outputs=(:out,)), :scratch)
+    # Assigned on both branches, it is copied with no entry value.
+    both_arms = MethodSpec(graph, Sequence(Choose(:c, Assign(:scratch, :x), SetValue(:scratch, 3)), copy_and_read...))
+    program = resolve_method(both_arms; valid=(:x, :c, :out), outputs=(:out,))
+    @test [run_resolved(program, 5, c, 0) for c in (true, false)] == [(5,), (3,)]
+end
+
+@testset "a first pass that avoided no copy is not scheduled a second time" begin
+    # A branch whose condition is known is scheduled as its one arm, and a join
+    # inside that arm is out of reach of the block that reads after it. The
+    # pass that avoids copies ends at that read. It has answered no read by
+    # then, so up to there it is the pass with copies alone, and that pass goes
+    # on from the read. Before, it scheduled the method again from the start:
+    # the blocks of the first pass came on top of those counted here.
+    log = []
+    graph = MethodGraph([Quantity(:x), Quantity(:c), Quantity(:s),
+        Quantity(:ok, (), PureKernel(always_true; have=(), want=:ok)),
+        Quantity(:p, (:x,), PureKernel(double_value; have=(:x,), want=:result)),
+        Quantity(:a, (:x,), traced(log, :a, x -> x + 1))])
+    inside(name) = MethodSpec(graph, Sequence(Choose(:ok, Choose(:c, Materialize(name), Sequence()), Sequence()),
+        Assign(:s, name)))
+    valid, outputs = (:x, :c, :s), (:s,)
+    # The program as text, or the refusal, and the blocks scheduled for it.
+    function scheduled(m, how, cache_mode=:static)
+        found = refusal(() -> R._resolve_program(m, valid, outputs, cache_mode, (), how))
+        (found isa String ? found : program_text(found), how.blocks[])
+    end
+    alone() = R._Scheduling(Set{Symbol}(), true)
+
+    # A pure field: the pass with copies alone marks it at the read and
+    # schedules once more. Two schedules, as with copies alone from the start.
+    marked = inside(:p)
+    @test R._resolve_schedule(marked, valid, outputs).copies_alone
+    @test scheduled(marked, R._Scheduling()) == scheduled(marked, alone())
+    program = resolve_method(marked; valid, outputs)
+    @test [run_resolved(program, 3, c, 0) for c in (true, false)] == [(6,), (6,)]
+
+    # A black box is not marked: the method is refused after one schedule, and
+    # with flags it is scheduled once more. The same again.
+    boxed = inside(:a)
+    @test occursin("validity of a depends on the incoming path", first(scheduled(boxed, R._Scheduling())))
+    @test scheduled(boxed, R._Scheduling()) == scheduled(boxed, alone())
+    @test scheduled(boxed, R._Scheduling(), :auto) == scheduled(boxed, alone(), :auto)
+    flagged = resolve_method(boxed; valid, outputs, cache_mode=:auto)
+    for c in (true, false)
+        empty!(log)
+        @test run_resolved(flagged, 3, c, 0) == (4,)
+        @test log == [(:a, (3,))]
+    end
+end
+
 @testset "the NUTS forms and the step-size search resolve without a list of their scratch" begin
     target = BlackBoxKernel(:eval; native=NativeBinding((q, c) -> (-sum(abs2, q) / 2, -q)))
     # The search has its entry by name. The rest of its sources is its

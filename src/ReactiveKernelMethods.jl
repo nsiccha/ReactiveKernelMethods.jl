@@ -26,6 +26,7 @@ export fixed_dense_method, fixed_dense_prototype, fixed_dense_state
 export run_reader
 export SamplerTransition, metropolis_hastings, hamiltonian_monte_carlo, riemannian_hmc
 export random_stream, draws_from
+export SYMMETRIC_SPLITTINGS, mclmc_method, mclmc_tuning_method
 export prepare_julia, transition!, julia_expr, bind_julia_oracle
 export compile_state_transition
 export replica_exchange_pair, write_replica_exchange
@@ -52,6 +53,7 @@ export warmuphmc_method, warmuphmc_prototype, warmuphmc_state, warmuphmc_state_s
 export effective_sample_size, split_rhat, coordinate_ess_rhat, worst_ess_rhat, psis_log_weights,
        kish_effective_size
 export ess_rhat_method
+export lbfgs_method, pathfinder_method, finite_start_method, importance_resampling_method
 
 include("emitter_fallbacks.jl")
 include("bindings.jl")
@@ -115,11 +117,15 @@ include("diagnostics_method.jl")
 include("random_draws.jl")
 include("metropolis.jl")
 include("hamiltonian.jl")
+include("splitting.jl")
+include("mclmc.jl")
 include("replica_exchange.jl")
 include("riemannian.jl")
 include("svi_sites.jl")
 include("svi_coupling.jl")
 include("svi_newton_copies.jl")
+include("lbfgs.jl")
+include("pathfinder.jl")
 include("program_steps.jl")
 include("program_text.jl")
 include("program_check.jl")

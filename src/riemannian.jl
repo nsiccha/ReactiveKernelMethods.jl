@@ -179,5 +179,5 @@ function riemannian_hmc(value_and_gradient, metric_and_jacobian;
     isempty(replaced) || (bindings = (; bindings..., replaced...))
     outputs = (:position,:logdensity,:gradient,:momentum,:accepted,:log_acceptance,
         :forward_converged,:reverse_converged,:reverse_error,:reversible)
-    _standard_transition(riemannian_phasepoint, riemannian_hmc!, entry, outputs; hints, bindings, target, random_inputs)
+    _standard_transition(riemannian_phasepoint, riemannian_hmc!, entry, outputs, bindings, target; hints, random_inputs)
 end

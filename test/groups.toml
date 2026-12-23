@@ -44,15 +44,21 @@ warmup = ["warmuphmc.jl", "warmuphmc_inputs.jl", "warmuphmc_rules.jl", "warmup_d
 
 # 586 s
 authoring = [
-    "sampler_authoring.jl", "update_syntax.jl", "bound_call_arguments.jl",
+    "sampler_authoring.jl", "update_syntax.jl", "states_together.jl", "bound_call_arguments.jl",
     "jax_static_sizes.jl", "jax_mixed_ranges.jl", "jax_prepared_metadata.jl",
 ]
 
 # 831 s
 samplers = [
-    "kernel_methods.jl", "factorizations.jl", "standard_mh_hmc.jl",
+    "kernel_methods.jl", "factorizations.jl", "standard_mh_hmc.jl", "builder_new_target.jl",
     "replica_exchange.jl", "standard_rmhmc.jl", "sampler_entry.jl", "random_draws.jl",
 ]
+
+# No seconds yet: new at 0.1.95. The optimizer, the finite start, Pathfinder and importance resampling.
+optimization = ["lbfgs_method.jl", "pathfinder_method.jl"]
+
+# No seconds yet: the commit that names the two files ran neither of them.
+mclmc = ["splitting.jl", "mclmc.jl"]
 
 # 443 s
 programs = ["prepared_storage.jl", "bank_sharing.jl", "sampler_programs.jl", "resolved_kernel.jl"]
