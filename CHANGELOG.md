@@ -59,9 +59,12 @@ this file. An entry that breaks something a dependant relies on says
   1e-9 (double precision) of the larger of 1 and the value; a diagonal metric
   stays bit for bit. In compiled Julia on a target that costs almost nothing
   a transition takes 0.83 times as long at 20 dimensions and 0.87 times at
-  100 (one process, the two forms timed in turn). Lines of
-  `benchmark/nuts/bits.jl` for BlackJAX's rule with a dense metric differ
-  from earlier versions' in their last digits.
+  100 (one process, the two forms timed in turn). Two benchmarks compare
+  versions value for value and will report these cases as different from an
+  earlier version's, in the last digits: the lines of `benchmark/nuts/bits.jl`
+  for BlackJAX's rule with a dense metric, and the cases `dense`, `dense_d5`
+  and `dense_d2_f32` of `benchmark/warmup_replay`, whose `compare.py` needs
+  both outputs frozen with this version or later.
 
 ## 0.1.91
 
