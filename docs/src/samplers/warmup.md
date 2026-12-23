@@ -55,3 +55,32 @@ files("Complete adaptation rules" => "src/adaptation.jl", "Complete halo recorde
 ## Running a round
 
 Julia runs a complete warm-up with `run!(states, method)`: rounds of every chain until the quorum is met. The emitted JAX modules expose `run` for a single chain's round and `run_quorum` for a batch.
+
+## The random draws
+
+A round draws a key for each transition, the momentum, the direction of each doubling, the choices of the tree and, in `warmuphmc_method`, the leaves that the halo records. `warmuphmc_randomness` gives both warm-ups these draws.
+
+With `warmuphmc_randomness(:stream)` each draw is an equation over ReactiveKernels' counter-based draws, named by its transition, its purpose and its position under the chain's key, as in [Random draws](../draws.md):
+
+```@eval kernels
+code("src/nuts_random.jl"; from=r"^@kernel _stream_momentum", to=r"^end$", until=3, limit=24)
+```
+
+The dense warm-up's factor of its metric is then an equation too, and the target is the only function of the host that a round calls. The chain's key is an `Int64` on every target: build the prototype with `key=0` and give each chain its own key.
+
+```julia
+prototype = warmuphmc_prototype(Float64, d; key=0)
+method = warmuphmc_method(; value_and_gradient, prototype, randomness=warmuphmc_randomness(:stream))
+state = warmuphmc_state(method, prototype; key=17, position, inverse_mass)
+```
+
+The interpreter and compiled Julia compute the same round bit for bit, and an emitted JAX module computes it to rounding. The state of a JAX module needs JAX's 64-bit mode.
+
+The dense warm-up's factor costs more as an equation than as the default mode's function, in two places:
+
+- Under `jax.vmap` a batch computes both sides of a condition, so it factors every chain's metric at every evaluation. The default mode's Python function tests the batch once and factors only when a metric changed. With four chains on a CPU and a Gaussian target, an evaluation of the batch took 1.3 times the default mode's at dimension 20 and 2.6 times at dimension 100. One chain alone took no longer than in the default mode.
+- In compiled Julia an unchanged factor is copied twice per evaluation. At dimension 3 an evaluation took the default mode's time, and at dimension 100 1.24 times it.
+
+The round of `fixed_dense_method` has no C++ source in this mode yet. `warmuphmc_method` has none of the three limits: its metric is a diagonal, its round took 1.02 to 1.05 times the default mode's in compiled Julia, and it has a C++ source.
+
+The default, `:native`, draws with Julia functions of the package and their Python counterparts, and `:replay` reads supplied variates. Their numbers are unchanged, and they are not the numbers of `:stream`.

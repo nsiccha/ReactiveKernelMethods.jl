@@ -11,6 +11,32 @@ this file. An entry that breaks something a dependant relies on says
 
 ## 0.1.94
 
+- `warmuphmc_randomness(:stream)` gives `warmuphmc_method` and
+  `fixed_dense_method` their random draws as kernels of the package: the key
+  of a transition, the momentum, the direction of each doubling, the choices
+  of the tree and the halo's leaves are equations over ReactiveKernels'
+  counter-based draws, each named by its transition, its purpose and its
+  position under the chain's key. The dense warm-up's factor of its metric is
+  then a kernel too. The target is the only function of the host that a round
+  calls (`resolved_kernel_sites` lists it alone), so the round of
+  `warmuphmc_method` can also be emitted as C++ source and built as one kernel
+  (`generated/sampler_forms.md`). Build the prototype with an `Int64` key,
+  `warmuphmc_prototype(T, d; key=0)` or `fixed_dense_prototype(T, d; key=0)`,
+  and give each chain its own key. The interpreter and compiled Julia compute
+  the same round bit for bit, and an emitted JAX module computes it to
+  rounding. The modes `:native` and `:replay` and their numbers are unchanged.
+  The draws of `:stream` are other numbers.
+- `warmuphmc_state_spec` names the keys of such a method `stream_key`, and
+  `rkm_warmuphmc.warmuphmc_state` takes an integer `key` for them. The JAX
+  state needs JAX's 64-bit mode.
+- Limits of `:stream` in `fixed_dense_method`, stated with their measurements
+  in `docs/src/samplers/warmup.md`: under `jax.vmap` a batch factors every
+  chain's metric at every evaluation (with four chains on a CPU, 1.3 times the
+  time of `:native` at dimension 20 and 2.6 times at 100; one chain alone
+  takes no longer); compiled Julia copies an unchanged factor twice per
+  evaluation (1.24 times the time of `:native` at dimension 100, the same time
+  at 3); and the round is not emitted as C++ source, which has no translation
+  of an identity matrix yet. `warmuphmc_method` has none of the three.
 - `hamiltonian_monte_carlo` and `metropolis_hastings` take a stream,
   `rng = random_stream(key)`, with a `Float32` position. A vector of draws as
   long as a `Float32` vector is `Float32`: `randn(rng, length(x))` gives the

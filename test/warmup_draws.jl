@@ -1,0 +1,227 @@
+module WarmupDraws
+
+# The two warm-ups with their random draws as kernels of the package
+# (`warmuphmc_randomness(:stream)`). A round then calls one function of the
+# host, the target. The interpreter and compiled Julia compute the same round
+# bit for bit from one key, and the emitted JAX module computes it to rounding.
+using Test, Random, LinearAlgebra, ReactiveKernelMethods
+using ReactiveKernels: random_fold, random_uniform, random_bool, random_normals
+import ReactiveKernelMethods as RKM
+import JSON
+
+include("warmuphmc_targets.jl")
+
+const SCALES = [0.5, 1.0, 2.0]
+target() = gaussian_target(ScaledGaussian(SCALES))
+# The same target for compiled Julia, which takes the gradient's buffer.
+oracle!(gradient, position, control) =
+    (s = eltype(position).(SCALES); gradient .= .-position ./ s .^ 2; -sum(abs2, position ./ s) / 2)
+
+# The diagonal warm-up, small enough that three rounds hold the step-size
+# search, several transitions and picks of the halo.
+function diagonal(::Type{T}=Float64; mode=:stream, key=17) where {T}
+    stream = mode === :stream
+    prototype = warmuphmc_prototype(T, 3; n_draws=8, n_evaluations=48, recording_target=8, max_tree_depth=3,
+        segment_evaluations=24, segment_length=8, (stream ? (; key=0) : (;))...)
+    method = warmuphmc_method(; value_and_gradient=target(), prototype, randomness=warmuphmc_randomness(mode))
+    fresh() = warmuphmc_state(method, prototype; key=stream ? key : UInt64(key), position=T[0.3, -0.4, 0.2],
+        inverse_mass=T[0.5, 1.0, 1.5])
+    (; method, prototype, fresh)
+end
+
+# The dense warm-up from a metric that is not the identity, so that its first
+# round already factors one. Its only slow window ends inside the third round.
+const METRIC = [1.5 0.3 0.0; 0.3 1.0 -0.2; 0.0 -0.2 0.8]
+function dense(::Type{T}=Float64; mode=:stream, key=17) where {T}
+    stream = mode === :stream
+    prototype = fixed_dense_prototype(T, 3; warmup=40, n_draws=8, segment_evaluations=40, max_tree_depth=3,
+        (stream ? (; key=0) : (;))...)
+    method = fixed_dense_method(; value_and_gradient=target(), prototype, randomness=warmuphmc_randomness(mode))
+    fresh() = fixed_dense_state(method, prototype; key=stream ? key : UInt64(key),
+        sampling_key=stream ? key + 100 : UInt64(key + 100), position=T[0.3, -0.4, 0.2], step_size=T(0.4),
+        inverse_mass=T.(METRIC))
+    (; method, prototype, fresh)
+end
+
+# One round of a chain as a program: what the chain carries goes in and comes out.
+const PROGRAMS = IdDict{Any,Any}()
+function round_program(method)
+    get!(PROGRAMS, method) do
+        sources = Tuple(q.name for q in method.method.graph.quantities if q.kernel === nothing)
+        carried = warmuphmc_carried(method)
+        resolve_method(method.method; valid=carried, outputs=carried, locals=Tuple(n for n in sources if n ∉ carried))
+    end
+end
+host_functions(method) = unique!([site.kernel for site in resolved_kernel_sites(round_program(method))])
+
+carried_values(state, carried) = map(n -> deepcopy(read!(state, n)), carried)
+destination(x::AbstractArray) = similar(x)
+destination(x::Union{Tuple,NamedTuple}) = map(destination, x)
+destination(_) = nothing
+
+# What a chain carries after each of `rounds` rounds, in the interpreter and in compiled Julia.
+function interpreted(case, rounds)
+    carried, state = warmuphmc_carried(case.method), case.fresh()
+    map(1:rounds) do _
+        run!(state, case.method.method)
+        NamedTuple{carried}(carried_values(state, carried))
+    end
+end
+function compiled(case, rounds)
+    carried = warmuphmc_carried(case.method)
+    values = carried_values(case.fresh(), carried)
+    prepared = prepare_julia(round_program(case.method), merge(case.method.prototypes, NamedTuple{carried}(values));
+        gradient=:value_and_gradient)
+    map(1:rounds) do _
+        values = map(deepcopy, Tuple(transition!(prepared, map(destination, values), oracle!; inputs=values)))
+        NamedTuple{carried}(values)
+    end
+end
+
+const DIAGONAL, DENSE = diagonal(), dense()
+# Rounds enough for a new metric: the diagonal one from the halo, the dense one at the end of its slow window.
+const ROUNDS = (; diagonal=3, dense=6)
+
+@testset "each draw is ReactiveKernels' draw at its named place" begin
+    for T in (Float32, Float64)
+        draws = RKM._typed_randomness(warmuphmc_randomness(:stream), T)
+        @test all(k -> k isa PureKernel, draws)
+        key = invoke_kernel(draws.transition_key, 17, 3)
+        @test key === random_fold(17, 3)
+        mass = T[0.5, 1.0, 1.5]
+        momentum, tree_key = invoke_kernel(draws.momentum_and_tree, key, zeros(T, 3), mass)
+        @test momentum isa Vector{T}
+        @test momentum == T.(random_normals(random_fold(key, 0), 0, 3)) ./ sqrt.(mass)
+        @test tree_key === key
+        forward, subtree_key, choice_key = invoke_kernel(draws.doubling, tree_key, 2)
+        @test forward === random_bool(random_fold(key, 1), 2)
+        @test subtree_key === random_fold(random_fold(key, 2), 2)
+        @test choice_key === random_fold(random_fold(key, 3), 2)
+        # A probability on either side of the draw's uniform.
+        leaf, choice, halo = random_uniform(subtree_key, 5), random_uniform(choice_key, 0),
+            random_uniform(random_fold(key, 4), 7)
+        @test invoke_kernel(draws.choose_leaf, subtree_key, 5, T(leaf) + T(0.01))
+        @test !invoke_kernel(draws.choose_leaf, subtree_key, 5, T(leaf) - T(0.01))
+        @test invoke_kernel(draws.choose_doubling, choice_key, T(choice) + T(0.01))
+        @test !invoke_kernel(draws.choose_doubling, choice_key, T(choice) - T(0.01))
+        @test invoke_kernel(draws.halo_uniform, key, 7) === halo
+    end
+end
+
+@testset "the target is the only function of the host in a round" begin
+    draws = [:transition_key, :momentum_and_tree, :doubling, :choose_leaf, :choose_doubling]
+    @test host_functions(DIAGONAL.method) == [:value_and_gradient]
+    @test host_functions(DENSE.method) == [:value_and_gradient]
+    # The same list finds the functions of the other modes.
+    @test issetequal(host_functions(diagonal(; mode=:native).method), [:value_and_gradient, :halo_uniform, draws...])
+    @test issetequal(host_functions(dense(; mode=:native).method), [:value_and_gradient, :refresh_factor, draws...])
+end
+
+@testset "the key of a stream and the other keys do not mix" begin
+    value_and_gradient = target()
+    stream, native = warmuphmc_prototype(Float64, 3; key=0), warmuphmc_prototype(Float64, 3)
+    @test_throws "build the prototype with `key=0`" warmuphmc_method(; value_and_gradient, prototype=native,
+        randomness=warmuphmc_randomness(:stream))
+    @test_throws "randomness=warmuphmc_randomness(:stream)" warmuphmc_method(; value_and_gradient, prototype=stream)
+    @test_throws "build the prototype with `key=0`" fixed_dense_method(; value_and_gradient,
+        prototype=fixed_dense_prototype(Float64, 3), randomness=warmuphmc_randomness(:stream))
+    @test_throws "unknown warm-up randomness mode" warmuphmc_randomness(:streams)
+    # A chain's key is the `Int64` with the bits of the integer given.
+    case = diagonal()
+    state = warmuphmc_state(case.method, case.prototype; key=typemax(UInt64), position=zeros(3), inverse_mass=ones(3))
+    @test read!(state, :chain_key) === Int64(-1)
+    # The exported state names the keys, which are integers like the counts.
+    spec = warmuphmc_state_spec(case.method, case.prototype)
+    kinds = Dict(entry.name => entry.kind for entry in spec)
+    @test all(name -> kinds[name] == "stream_key", ("key", "chain_key", "tree_key", "subtree_key", "choice_key"))
+    @test kinds["transitions"] == "int"
+end
+
+@testset "the momentum's factor as a kernel" begin
+    for T in (Float32, Float64)
+        M = Matrix{T}
+        kernel = RKM._typed_kernel(RKM._refresh_factor_kernel, :refreshed; metric=M, factor=M, changed=Bool)
+        metric, old = T.(METRIC), Matrix{T}(I, 3, 3)
+        factor = invoke_kernel(kernel, metric, old, true)
+        @test factor isa M
+        @test factor ≈ RKM._refresh_factor(metric, old, true)
+        @test factor * factor' * metric ≈ I
+        @test invoke_kernel(kernel, metric, factor, false) == factor
+    end
+end
+
+@testset "a round in the interpreter and in compiled Julia" begin
+    for (label, case, rounds) in (("diagonal", DIAGONAL, ROUNDS.diagonal),
+            ("diagonal, Float32", diagonal(Float32), ROUNDS.diagonal),
+            ("dense", DENSE, ROUNDS.dense), ("dense, Float32", dense(Float32), ROUNDS.dense))
+        @testset "$label" begin
+            reference, result = interpreted(case, rounds), compiled(case, rounds)
+            for round in 1:rounds, name in keys(reference[round])
+                a, b = reference[round][name], result[round][name]
+                isequal(a, b) || @test (round, name, a) == (round, name, b)
+            end
+            @test all(isequal.(reference, result))
+            # The rounds did what they are here to cover: transitions with the old metric and with a new one.
+            first_round, last_round = first(reference), last(reference)
+            @test last_round.transitions > 10
+            @test last_round.window_index == 1
+            @test last_round.inverse_mass != first_round.inverse_mass
+            if haskey(last_round, :momentum_factor)
+                @test last_round.momentum_factor != first_round.momentum_factor
+                @test last_round.momentum_factor * last_round.momentum_factor' * last_round.inverse_mass ≈ I
+            end
+        end
+    end
+    # The same key gives the same chain, and another key another one.
+    @test isequal(interpreted(DIAGONAL, 1), interpreted(DIAGONAL, 1))
+    @test !isequal(interpreted(DIAGONAL, 1), interpreted(diagonal(; key=18), 1))
+    @test !isequal(interpreted(DENSE, 1), interpreted(dense(; key=18), 1))
+end
+
+# --- JAX ------------------------------------------------------------------------------
+
+state_json(x::Tuple) = Dict("tuple" => [state_json(v) for v in x])
+state_json(x::AbstractArray) = Dict("dtype" => string(eltype(x)), "shape" => collect(size(x)),
+    "values" => vec(permutedims(x, ndims(x):-1:1)) .|> json_value)
+state_json(x::Number) = Dict("dtype" => string(typeof(x)), "value" => json_value(x))
+json_value(x::AbstractFloat) = isfinite(x) ? x : isnan(x) ? "nan" : x > 0 ? "inf" : "-inf"
+json_value(x) = x
+
+# The emitted module of a warm-up, a chain's first state, and its state after
+# `rounds` rounds of the interpreter.
+function write_case(directory, name, case, rounds)
+    carried = warmuphmc_carried(case.method)
+    source = jax_source(case.method, carried)
+    # The module imports none of the package's Python functions for draws.
+    @test !occursin("rkm_", source)
+    write(joinpath(directory, "$name.py"), source)
+    state = case.fresh()
+    initial = Dict(String(n) => state_json(read!(state, n)) for n in carried)
+    for _ in 1:rounds
+        run!(state, case.method.method)
+    end
+    final = Dict(String(n) => state_json(read!(state, n)) for n in carried)
+    Dict{String,Any}("name" => name, "rounds" => rounds, "scales" => SCALES, "initial" => initial, "final" => final)
+end
+# What Python's `rkm_warmuphmc.warmuphmc_state` builds the same first state from.
+loader(case) = Dict("spec" => warmuphmc_state_spec(case.method, case.prototype), "key" => 17,
+    "position" => [0.3, -0.4, 0.2], "inverse_mass" => [0.5, 1.0, 1.5])
+
+@testset "a round in JAX" begin
+    if haskey(ENV, "RK_JAX_PYTHON")
+        mktempdir() do directory
+            cases = [merge(write_case(directory, "diagonal", DIAGONAL, ROUNDS.diagonal), loader(DIAGONAL)),
+                write_case(directory, "dense", DENSE, ROUNDS.dense)]
+            write(joinpath(directory, "cases.json"), JSON.json(cases))
+            python = ENV["RK_JAX_PYTHON"]
+            script = joinpath(@__DIR__, "warmup_draws.py")
+            environment = merge(ENV, Dict("JAX_PLATFORMS" => "cpu",
+                "PYTHONPATH" => joinpath(pkgdir(ReactiveKernelMethods), "python")))
+            @test success(pipeline(setenv(`$python $script $directory`, environment); stdout, stderr))
+        end
+    else
+        @test_skip "set RK_JAX_PYTHON to run the warm-ups' draw kernels in JAX"
+    end
+end
+
+end
