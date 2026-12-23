@@ -480,7 +480,10 @@ function _jax_module(method::MethodSpec, quorum; float_type, runtime_checks=:rai
         summary = e.fields[quorum.summary]
         verdict = e.graph.index[quorum.verdict] - 1
         println(out, "PHASES = ", repr(quorum.phases), "\nSTATUSES = ", repr(quorum.statuses), "\n")
-        println(out, "def _run_batch(states):\n    states = $vmap(run)(states)")
+        common = !isempty(quorum.common)
+        _emit_quorum_common(out, quorum.common, [e.graph.index[n] - 1 for n in quorum.common])
+        println(out, "def _run_batch(states):\n",
+            _quorum_batch_map(vmap, chain -> "run($chain)", "    states = $vmap(run)(states)", common))
         if !isnothing(sync_kernel)
             sync = quorum.synchronize
             condition = e.fields[quorum.synchronize_when]
@@ -504,7 +507,7 @@ function _jax_module(method::MethodSpec, quorum; float_type, runtime_checks=:rai
     verdicts, admitted, active = _kernel_$admission(
         summaries, states[0][$verdict], jnp.asarray(settle), carry.thresholds)
     states = $vmap(_write_$(e.fields[quorum.verdict]))(states, verdicts)
-""")
+"""; common)
     end
     println(out, "READERS = tuple([", join(["_read_$(e.fields[q.name])" for q in e.graph.quantities], ", "), "])\nWRITERS = tuple([", join(["_write_$(e.fields[q.name])" for q in e.graph.quantities], ", "), "])")
     body = String(take!(out))
@@ -514,7 +517,45 @@ function _jax_module(method::MethodSpec, quorum; float_type, runtime_checks=:rai
     _bound_jax_module(body, names; preamble, runtime_checks)
 end
 
-function _emit_quorum_driver(out, judgment; accessors="")
+# The driver's text for the quantities a batch holds in common (`QuorumMethod`'s
+# `common`), at `positions` in a chain's values: the batch's value of each, a
+# chain with those values, and the refusal of a batch that differs in one. A
+# method without a common quantity gets none of it, and its text is unchanged.
+function _emit_quorum_common(out, names, positions)
+    isempty(names) && return
+    println(out, "_COMMON = (", join(positions, ", "), ",)")
+    println(out, "_COMMON_NAMES = (", join(("'$name'" for name in names), ", "), ",)")
+    println(out, """
+def _common(states):
+    return tuple(jax.tree.map(lambda x: x[0], states[0][i]) for i in _COMMON)
+
+def _with_common(state, common):
+    values = list(state[0])
+    for i, value in zip(_COMMON, common):
+        values[i] = value
+    return tuple(values), state[1]
+
+def _common_agrees(states):
+    return tuple(jnp.all(jnp.asarray([jnp.all(x == x[:1]) for x in jax.tree.leaves(states[0][i])]))
+                 for i in _COMMON)
+
+def _check_common(*agrees):
+    differing = [name for name, agree in zip(_COMMON_NAMES, agrees) if not agree]
+    if differing:
+        raise ValueError('the chains of a batch must hold the same ' + ', '.join(differing))
+""")
+end
+# How the batch's round maps one chain's `step`: with the common quantities of
+# the batch as values that are not mapped, so that a loop counting to one of
+# them has one count under `vmap`. `plain` is the text of a method without a
+# common quantity, which stays as it was.
+function _quorum_batch_map(vmap, step, plain, common::Bool)
+    common || return plain
+    "    common = _common(states)\n    states = $vmap(lambda s: $(step("_with_common(s, common)")))(states)"
+end
+
+function _emit_quorum_driver(out, judgment; accessors="", common::Bool=false)
+    refusal = common ? "    jax.debug.callback(_check_common, *_common_agrees(states))\n" : ""
     println(out, """def _check_quorum(min_completed, chains):
     if not 1 <= min_completed <= chains:
         raise ValueError(f'min_completed must lie in 1:{chains}')
@@ -531,7 +572,7 @@ def begin_quorum(states, min_completed, thresholds):
     \"\"\"Judge the initial batch once; settings remain part of the carry.\"\"\"
     chains = jax.tree.leaves(states)[0].shape[0]
     jax.debug.callback(_check_quorum, min_completed, chains)
-    carry = QuorumCarry(states, jnp.asarray(0), jnp.asarray(True), jnp.asarray(False),
+$(refusal)    carry = QuorumCarry(states, jnp.asarray(0), jnp.asarray(True), jnp.asarray(False),
                         jnp.asarray(0), jnp.asarray(min_completed), jnp.asarray(thresholds), jnp.asarray(False))
     return _settle_quorum(_judge_quorum(carry, False))
 

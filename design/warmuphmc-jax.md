@@ -91,7 +91,11 @@ step-size state, so its windows end at its own transitions.
   iteration) and compiles the round with XLA command buffers for loops and
   conditionals, so the host does not test each loop condition. On the
   pretest model (d = 1,205, 80–160 lanes) an evaluation then costs about as
-  much as the vmapped gradient alone.
+  much as the vmapped gradient alone. The module's own round does the same
+  for its batch: the method names `segment_evaluations` as a `common`
+  quantity of its `QuorumMethod`, the emitted `_run_batch` reads it from the
+  first chain and gives it to every chain as a value that is not mapped, and
+  `begin_quorum` refuses a batch whose chains differ in it.
 - **Online halo (`halo=:online`).** WarmupHMC's ring holds the last
   `recording_target` picks: two `recording_target × d` matrices per chain.
   The online halo picks the same leaves and adds each block's pick to running

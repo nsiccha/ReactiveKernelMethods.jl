@@ -1,5 +1,5 @@
 """
-    QuorumMethod(method, admission; summary, verdict, phases, statuses)
+    QuorumMethod(method, admission; summary, verdict, phases, statuses, common=())
 
 A per-chain [`MethodSpec`](@ref) whose body is one round, run in lockstep over a
 batch of chains. After every round the pure RK kernel
@@ -9,6 +9,13 @@ verdicts, the number of admitted chains and whether any chain still runs. The
 loop stops once `min_completed` chains are admitted or no chain is active; a
 final pass with `settle = true` decides every chain that is still waiting. The
 first verdict entry is a status code, an index into `statuses` from zero.
+
+`common` names source quantities that every chain of a batch holds with the
+same value, such as the number of steps in a round. A quorum refuses a batch
+whose chains differ in one of them. A target that runs the batch as one program
+gives the chains one value for each: in emitted JAX a loop that counts to a
+common quantity then runs equally long in every chain, and `jax.vmap` does not
+select every value the loop carries at each of its steps.
 """
 struct QuorumMethod
     method::MethodSpec
@@ -25,9 +32,11 @@ struct QuorumMethod
     # `between_when` holds after its round (the warm-up's centring transport).
     between::Union{Nothing,MethodInstruction}
     between_when::Union{Nothing,Symbol}
+    # Source quantities that every chain of a batch holds with the same value.
+    common::Vector{Symbol}
     function QuorumMethod(method::MethodSpec, admission::PureKernel; summary::Symbol,
             verdict::Symbol, phases, statuses, synchronize=nothing, synchronize_when=nothing,
-            prototypes=nothing, between=nothing, between_when=nothing)
+            prototypes=nothing, between=nothing, between_when=nothing, common=())
         _require_quantity(method.graph, summary)
         _require_quantity(method.graph, verdict)
         method.graph.quantities[method.graph.index[verdict]].kernel === nothing ||
@@ -44,8 +53,16 @@ struct QuorumMethod
             throw(ArgumentError("a between-rounds step needs its condition, and the condition its step"))
         isnothing(between_when) || _require_quantity(method.graph, between_when)
         between isa MethodSpec && (between = between.body)
+        common = collect(Symbol, common)
+        allunique(common) || throw(ArgumentError("a common quantity is named once"))
+        for name in common
+            _require_quantity(method.graph, name)
+            method.graph.quantities[method.graph.index[name]].kernel === nothing ||
+                throw(ArgumentError("the common quantity $name must be a source quantity"))
+            name == verdict && throw(ArgumentError("the verdict is each chain's own, not common"))
+        end
         new(method, admission, summary, verdict, collect(String, phases), collect(String, statuses),
-            synchronize, synchronize_when, prototypes, between, between_when)
+            synchronize, synchronize_when, prototypes, between, between_when, common)
     end
 end
 
@@ -117,7 +134,7 @@ end
 """Start a quorum with the same keywords as `run!`, judging its initial state once.
 
 Each chain needs a distinct `MethodState`. Separate chains may use identical
-inputs and keys.
+inputs and keys. The chains must agree in the method's `common` quantities.
 """
 function quorum_state(states::AbstractVector{MethodState}, q::QuorumMethod;
         min_completed::Integer=length(states),
@@ -134,6 +151,11 @@ function quorum_state(states::AbstractVector{MethodState}, q::QuorumMethod;
         state.graph === q.method.graph || throw(ArgumentError("states belong to a different method graph"))
         first_index = get!(seen, state, i)
         first_index == i || throw(ArgumentError("chains $first_index and $i share the same MethodState"))
+    end
+    for name in q.common
+        value = read!(first(states), name)
+        all(state -> isequal(read!(state, name), value), states) ||
+            throw(ArgumentError("the chains of a batch must hold the same $name"))
     end
     thresholds = _quorum_thresholds(stuck_stepsize_ratio, max_admitted_divergent_fraction,
         max_admitted_log_mass_gap, log_mass_gap_standard_errors, warmup_stepsize_margin, running_reference)

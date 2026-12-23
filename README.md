@@ -776,6 +776,15 @@ With `runtime_checks = :checkify`, `run_quorum`, `advance_quorum` and
 chain: JAX's `checkify` refuses a mapped loop that does not. The fit drivers
 schedule chains on their own lanes and have no such limit.
 
+A method can name source quantities that every chain of a batch holds with the
+same value: `QuorumMethod(...; common = (:steps,))`. `warmuphmc_method` names
+`segment_evaluations`, the number of evaluations in a round. `quorum_state`
+and the emitted `begin_quorum` refuse a batch whose chains differ in a common
+quantity. The emitted round reads it from the first chain and gives it to
+every chain as one value, so a loop that counts to it runs equally long in
+every chain. With a count per chain, `jax.vmap` selects every value such a
+loop carries, at each of its steps, by whether the chain still runs.
+
 ## WarmupHMC warm-up
 
 `warmuphmc_method` writes the diagonal warm-up of WarmupHMC 0.3.14 as one reactive

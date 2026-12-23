@@ -952,6 +952,10 @@ its next transition as soon as its tree ends, with its own windows. `value_and_g
 is the sampler-frame target. `prototype` is [`warmuphmc_prototype`](@ref)'s
 exemplar state.
 
+The chains of a batch hold one `segment_evaluations`: the method names it as a
+`common` quantity of its [`QuorumMethod`](@ref), and a quorum refuses a batch
+whose chains were built with different values.
+
 With centring cells and fixed controls, `to_model(position, control) ->
 (model_position, log_jacobian)` maps retained draws to the model frame: the
 frame's `k.map`. A prototype that adapts its centring takes the whole frame
@@ -1127,9 +1131,11 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
     round, between = adapt_centering ?
         kernel_method(ctx, specs, (:round!, :transport!); bindings, groups, constants, phases, stored_outside) :
         (kernel_method(ctx, specs, :round!; bindings, groups, constants, phases, stored_outside), nothing)
+    # A round is the same number of evaluations in every chain of a batch.
     QuorumMethod(round, _centering_admission(T); summary=:summary, verdict=:verdict,
         phases=WARMUPHMC_PHASES, statuses=CENTERING_STATUSES, prototypes=method_prototypes(ctx),
-        between, between_when=isnothing(between) ? nothing : :transport_pending)
+        between, between_when=isnothing(between) ? nothing : :transport_pending,
+        common=(:segment_evaluations,))
 end
 
 """

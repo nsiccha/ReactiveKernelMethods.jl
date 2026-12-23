@@ -29,6 +29,13 @@ own loop, and JAX's `checkify` refuses a mapped loop that runs a different
 number of times in each chain. With `:checkify` they therefore compile only
 for a round whose loops run equally long in every chain; JAX names the loop
 otherwise.
+
+A loop that counts to one of the method's `common` quantities runs equally
+long in every chain: these operations give the chains of a batch the first
+chain's value of each as one value that is not mapped, and `begin_quorum`
+refuses a batch whose chains differ in one. `run` is one chain's round and
+reads the chain's own value; a caller that maps it passes the common values
+unmapped itself, as `python/rkm_lanes.py` does.
 """
 function jax_source(q::QuorumMethod, carried::Tuple{Vararg{Symbol}}; float_type=_quorum_precision(q),
         runtime_checks=:raise)
@@ -40,6 +47,8 @@ function jax_source(q::QuorumMethod, carried::Tuple{Vararg{Symbol}}; float_type=
             throw(ArgumentError("resolved synchronization needs its condition, inputs and outputs carried"))
     end
     q.verdict in carried || throw(ArgumentError("the carried state must include the verdict $(q.verdict)"))
+    all(in(carried), q.common) ||
+        throw(ArgumentError("the carried state must include the common quantities $(join(q.common, ", "))"))
     q.summary in carried && throw(ArgumentError("the summary $(q.summary) is computed, not carried"))
     locals = Tuple(x.name for x in graph.quantities if x.kernel === nothing && x.name ∉ carried)
     round = resolve_method(q.method; valid=carried, outputs=carried, locals)
@@ -125,10 +134,11 @@ def _after_round(state):
     if _between is None:
         return state
     return jax.lax.cond(state[0][BETWEEN_WHEN], between, lambda s: s, state)
-
-def _run_batch(states):
-    states = $vmap(lambda s: _after_round(run(s)))(states)
 """)
+    common = !isempty(q.common)
+    _emit_quorum_common(out, q.common, [findfirst(==(n), carried) - 1 for n in q.common])
+    println(out, "def _run_batch(states):\n", _quorum_batch_map(vmap, chain -> "_after_round(run($chain))",
+        "    states = $vmap(lambda s: _after_round(run(s)))(states)", common), "\n")
     println(out, sync === nothing ? "    return states" :
         "    return jax.lax.cond(jnp.all(states[0][SYNC_WHEN]), synchronize, lambda s: s, states)")
     println(out, _JAX_CHECK_COUNT)
@@ -145,7 +155,7 @@ def summary(state):
     \"\"\"One chain's summary row, from its carried state.\"\"\"
     return _read_summary_value(state)
 
-""")
+""", common)
     names = ["initialize", "run", "READERS", "WRITERS", "QUANTITIES", _JAX_QUORUM_OPERATIONS...,
         "admit", "summary", "PHASES", "STATUSES",
         "between", "BETWEEN_WHEN"]
