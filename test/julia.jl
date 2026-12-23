@@ -744,6 +744,15 @@ end
 @kernel inline_entry_at(x, i) = begin
     r = x[i] + 1.0
 end
+@kernel inline_entry_last(x) = begin
+    r = x[end] + 1.0
+end
+@kernel inline_part_at(pair, i) = begin
+    r = pair[i] + 1.0
+end
+@kernel inline_side_at(sides, left) = begin
+    r = sides[left] + 1.0
+end
 
 # `length(position)` and `verdict[1]` are the author's texts for the number of
 # an array's cells and for one of them. The driver writes both as they stand.
@@ -795,17 +804,44 @@ end
     ws = prepare_julia(single_method(field, (:sums,), (:mean,)), (sums=sums, mean=0.0))
     @test isempty(ws.kernels)
     @test transition!(ws, (nothing,), nothing, sums) == (-1.0 / 3,)
-    M = [2.0 0.5 0.0; 0.5 1.5 -0.25; 0.0 -0.25 3.0]
+    # The matrix differs across its diagonal, so the two places keep their order.
+    M = [2.0 0.5 0.0; 0.25 1.5 -0.75; 0.0 -0.25 3.0]
     corner = PureKernel(inline_entry_corner; have=(:M,), want=:corner)
     ws = prepare_julia(single_method(corner, (:M,), (:corner,)), (M=M, corner=0.0))
     @test isempty(ws.kernels)
-    @test transition!(ws, (nothing,), nothing, M) == (-2.25,)
+    @test transition!(ws, (nothing,), nothing, M) == (-2.75,)
 
     # A place that is a value of the run is not written out: the kernel is passed on whole.
     at = PureKernel(inline_entry_at; have=(:x, :i), want=:r)
     ws = prepare_julia(single_method(at, (:x, :i), (:r,)), (x=x, i=1, r=0.0))
     @test length(ws.kernels) == 1
     @test transition!(ws, (nothing,), nothing, x, 2) == (0.0,)
+    # So is the last place, which the array's length gives at the call.
+    last_entry = PureKernel(inline_entry_last; have=(:x,), want=:r)
+    ws = prepare_julia(single_method(last_entry, (:x,), (:r,)), (x=x, r=0.0))
+    @test length(ws.kernels) == 1
+    @test transition!(ws, (nothing,), nothing, x) == (3.0,)
+    @test transition!(ws, (nothing,), nothing, [3.0, 2.0, 7.0]) == (8.0,)
+
+    @testset "a place in a tuple or record that is an input is not read from the example" begin
+        # The two parts differ in type, so ReactiveKernels keeps `pair[i]` as it is
+        # written. The driver took the place from the example the method was
+        # prepared with, here 1, and wrote `pair[1]` for every call.
+        pair = (1.5, 4)
+        part = PureKernel(inline_part_at; have=(:pair, :i), want=:r)
+        ws = prepare_julia(single_method(part, (:pair, :i), (:r,)), (pair=pair, i=1, r=0.0))
+        @test length(ws.kernels) == 1
+        @test transition!(ws, (nothing,), nothing, pair, 2) == (5.0,)
+        @test transition!(ws, (nothing,), nothing, pair, 1) == (2.5,)
+        # The record has a field with the name of the number that gives the place.
+        # The driver read `sides[left]` as the field `left`.
+        sides = (left=2.0, right=5.0)
+        side = PureKernel(inline_side_at; have=(:sides, :left), want=:r)
+        ws = prepare_julia(single_method(side, (:sides, :left), (:r,)), (sides=sides, left=2, r=0.0))
+        @test length(ws.kernels) == 1
+        @test transition!(ws, (nothing,), nothing, sides, 2) == (6.0,)
+        @test transition!(ws, (nothing,), nothing, sides, 1) == (3.0,)
+    end
 end
 
 # A helper's locals reach the driver as locals ReactiveKernels generated.
