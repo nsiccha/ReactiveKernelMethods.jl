@@ -359,6 +359,10 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
     stem = _kernel_ref(s, name)
     stem isa Symbol && !haskey(s.arguments, name) ||
         throw(ArgumentError("$name already names a record or an argument here; give the state another name"))
+    # A state bound under the name of this one is held in its place, and its
+    # text names only what it takes (kernel_extensions.jl).
+    reader = _held_reader(s, state)
+    isnothing(reader) || (state = reader.owner)
     inputs = _julia_names(state.inputs)
     given = _julia_names(fieldnames(typeof(kws)))
     nfields(args) <= length(inputs) && issubset(given, inputs) && isdisjoint(given, inputs[1:nfields(args)]) ||
@@ -368,7 +372,7 @@ Base.@nospecializeinfer function _kernel_instance!(s, name::Symbol, @nospecializ
     names = Symbol[inputs; _julia_names(state.fields)]
     record = NamedTuple{Tuple(names)}(Tuple(Any[get(actual, n, Symbol(stem, :_, n)) for n in names]))
     scope = _KernelScope(ctx, s.bindings, s.constants, record, getfield(state, :methods), Dict{Symbol,Any}(),
-        Dict{Symbol,Any}(), Dict{Symbol,Any}(), s.prologue, s.active, nothing)
+        Dict{Symbol,Any}(), Dict{Symbol,Any}(), s.prologue, s.active, reader)
     for n in inputs
         haskey(actual, n) && continue
         slot = getfield(record, n)::Symbol

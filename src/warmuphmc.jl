@@ -704,8 +704,15 @@ function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, 
         segment_evaluations=WARMUPHMC_DEFAULTS.segment_evaluations,
         segment_length=WARMUPHMC_DEFAULTS.segment_length, centering::Symbol=:fixed,
         halo::Symbol=(centering === :adapt ? :ring : :online),
-        indices=Int[], n_states::Integer=0, record_leaves::Bool=false) where {T<:AbstractFloat}
+        indices=Int[], n_states::Integer=0, record_leaves::Bool=false,
+        step_size_rule=dual_averaging, step_size_start=nothing) where {T<:AbstractFloat}
     D = _whmc_depth(max_tree_depth)
+    # What the chain carries for its step-size rule, under the rule's own names
+    # (`da_mu`). Another rule (not public yet) comes with its own start.
+    da = _held_slots(:da, _check_held(step_size_rule, _STEP_SIZE_RULE, "step-size rule"),
+        step_size_rule === dual_averaging && isnothing(step_size_start) ?
+            (; gamma=T(0.05), kappa=T(0.75), t0=10, _dual_averaging_fields(T)...) : something(step_size_start, (;)),
+        _STEP_SIZE_RULE.inputs)
     d = Int(dimension)
     d > 0 || throw(ArgumentError("the warm-up needs a nonempty position"))
     0 <= n_states <= n_cells || throw(ArgumentError("invalid number of chain states"))
@@ -744,10 +751,10 @@ function warmuphmc_prototype(::Type{T}, dimension::Integer; n_cells::Integer=0, 
        warmup_depths=zeros(Int, D + 1), sampling_depths=zeros(Int, D + 1), n_draws=Int(n_draws), stepsize_adaptation_limit=Int(stepsize_adaptation_limit),
        recording_target=R, variance_cond_target=T(variance_cond_target),
        max_divergent_fraction=T(max_divergent_fraction), max_gate_restarts=2, max_windows=Int(max_windows),
-       target_acceptance=T(target_acceptance_rate), da_gamma=T(0.05), da_kappa=T(0.75), da_t0=10,
+       target_acceptance=T(target_acceptance_rate), da.settings...,
        initial_step_size=T(0.1), log_acceptance_threshold=T(log(0.8)), max_search_iterations=400, search_iterations=0,
        good_leaf_threshold=T(log(1e-2)),
-       da_mu=zero(T), da_m=1, da_hbar=zero(T), da_log_step=zero(T), da_log_step_bar=zero(T),
+       da.fields...,
        epoch_transitions=0, window_evaluations=0, window_budget=Int(n_evaluations),
        thin=max(1, div(Int(n_evaluations), R)), window_index=0, transitions=0, evaluations=0,
        restart=false, restarts=0, gate_restarts=0, warmup_divergences=0, sampling_divergences=0,
@@ -861,7 +868,8 @@ own code from a diagonal start and without reflections.
 """
 function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::NamedTuple,
         to_model::Union{Nothing,PureKernel}=nothing, centering::Union{Nothing,NamedTuple}=nothing,
-        randomness=warmuphmc_randomness(), pieces=nothing, layers=(), observers=(), retired...)
+        randomness=warmuphmc_randomness(), pieces=nothing, layers=(), observers=(),
+        step_size_rule=dual_averaging, retired...)
     (; to_model, from_model, geometry, score, level) = _warmuphmc_frame(prototype, to_model, centering, retired)
     T = eltype(prototype.position)
     d = length(prototype.position)
@@ -890,6 +898,19 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
         record_counts=stream.record_counts, stream_mass=stream.mass,
         summarize, halo_condition=condition, halo_refit=refit, count_depth)
     mapped && (bindings = (; bindings..., to_model))
+    # The chain holds its step-size rule as `da = dual_averaging(...)`. Another
+    # rule (not public yet) is bound under that name, and the prototype carries
+    # its inputs as `da_<name>` (`warmuphmc_prototype(...; step_size_rule, step_size_start)`).
+    if step_size_rule !== dual_averaging
+        _check_held(step_size_rule, _STEP_SIZE_RULE, "step-size rule")
+        for n in step_size_rule.inputs
+            n in _STEP_SIZE_RULE.inputs || isdefined(step_size_rule.defaults, n) || haskey(prototype, Symbol(:da_, n)) ||
+                throw(ArgumentError("the prototype has no `da_$n`, which the step-size rule `$(step_size_rule.name)` " *
+                    "carries; build it with `warmuphmc_prototype(...; step_size_rule=$(step_size_rule.name), " *
+                    "step_size_start=(; $n=...))`"))
+        end
+        bindings = (; bindings..., dual_averaging=step_size_rule)
+    end
     if adapt_centering
         # A frame in which a block has more than one cell brings its own score.
         score_observation = isnothing(score) ?

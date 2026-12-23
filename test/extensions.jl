@@ -734,3 +734,127 @@ plain_step(z; step_size, max_iterations, tolerance) = true
     @test occursin("the binding `generalized_leapfrog!` of `riemannian_hmc` is a `typeof(",
         refusal(bindings=(; generalized_leapfrog! = plain_step)))
 end
+
+# ---- Case 3: another step-size rule for the warm-up ------------------------
+#
+# The warm-up's chain holds its step-size rule, `da = dual_averaging(; target)`.
+# `warmuphmc_method(...; step_size_rule)` has another state held in its place.
+# What the chain uses of the rule is the promise `_STEP_SIZE_RULE`: the input
+# `target`, the updates `restart!(step_size)` and `fit!(acceptance)`, and the
+# values `step` and `average`. The prototype carries the rule's other inputs
+# under the rule's own names, from `step_size_start`.
+
+# Dual averaging again, word for word, under other names.
+@kernel renamed_averaging(centre, count, error, log_now, log_kept; target,
+        gamma=oftype(target, 0.05), t0=10, kappa=oftype(target, 0.75)) = begin
+    step = exp(log_now)
+    average = exp(log_kept)
+    restart!(step_size) = begin
+        centre = log(oftype(step_size, 10)) + log(step_size)
+        count = 1
+        error = zero(step_size)
+        log_now = log(step_size)
+        log_kept = zero(step_size)
+    end
+    fit!(acceptance) = begin
+        count += 1
+        t = oftype(error, count)
+        error += (target - acceptance - error) / (t + t0)
+        log_now = centre - sqrt(t) / gamma * error
+        log_kept += t^(-kappa) * (log_now - log_kept)
+    end
+end
+
+# A rule of another kind: it keeps the step size it was started from, and
+# counts the acceptance rates it was told.
+@kernel kept_step(log_step, told; target) = begin
+    step = exp(log_step)
+    average = exp(log_step)
+    restart!(step_size) = begin
+        log_step = log(step_size)
+    end
+    fit!(acceptance) = begin
+        told += 1
+    end
+end
+
+@kernel rule_without_fit(log_step; target) = begin
+    step = exp(log_step)
+    average = exp(log_step)
+    restart!(step_size) = begin
+        log_step = log(step_size)
+    end
+end
+# `phase` is a value of the chain, which no rule is given.
+@kernel rule_that_peeks(log_step; target) = begin
+    step = exp(log_step)
+    average = exp(log_step)
+    restart!(step_size) = begin
+        log_step = log(step_size)
+    end
+    fit!(acceptance) = begin
+        log_step += phase
+    end
+end
+
+@testset "case 3: the warm-up holds another step-size rule" begin
+    unit = BlackBoxKernel(:value_and_gradient; native=NativeBinding(ext_gaussian))
+    small = (; n_draws=8, n_evaluations=48, recording_target=8, max_tree_depth=3, segment_evaluations=8, segment_length=8)
+    refusal(f) = try
+        f()
+        ""
+    catch err
+        sprint(showerror, err)
+    end
+    # The slots follow the rule: its own names, and no written list.
+    standard = warmuphmc_prototype(Float64, 2; small...)
+    renamed_start = (; gamma=0.05, kappa=0.75, t0=10, centre=0.0, count=1, error=0.0, log_now=0.0, log_kept=0.0)
+    renamed = warmuphmc_prototype(Float64, 2; small..., step_size_rule=renamed_averaging, step_size_start=renamed_start)
+    @test filter(startswith("da_") ∘ String, keys(standard)) ==
+        (:da_gamma, :da_kappa, :da_t0, :da_mu, :da_m, :da_hbar, :da_log_step, :da_log_step_bar)
+    @test filter(startswith("da_") ∘ String, keys(renamed)) ==
+        (:da_gamma, :da_kappa, :da_t0, :da_centre, :da_count, :da_error, :da_log_now, :da_log_kept)
+    # Everything else of the prototype is as it was (`isequal`: it holds NaN).
+    @test isequal(Base.structdiff(standard, NamedTuple{filter(startswith("da_") ∘ String, keys(standard))}),
+        Base.structdiff(renamed, NamedTuple{filter(startswith("da_") ∘ String, keys(renamed))}))
+
+    rounds(prototype, n; kwargs...) = begin
+        method = warmuphmc_method(; value_and_gradient=unit, prototype, kwargs...)
+        state = warmuphmc_state(method, prototype; key=UInt64(11), position=[0.3, -0.2], inverse_mass=ones(2))
+        steps = Float64[]
+        for _ in 1:n
+            R._run!(state, method.method.body)
+            push!(steps, read!(state, :step_size))
+        end
+        (; steps, state)
+    end
+    plain = rounds(standard, 60)
+    again = rounds(renamed, 60; step_size_rule=renamed_averaging)
+    # The same arithmetic in the same order: the same step sizes, round by round.
+    @test again.steps == plain.steps
+    @test length(unique(plain.steps)) > 3
+    @test read!(again.state, :da_count) == read!(plain.state, :da_m) > 1
+
+    kept = rounds(warmuphmc_prototype(Float64, 2; small..., step_size_rule=kept_step,
+        step_size_start=(; log_step=0.0, told=0)), 60; step_size_rule=kept_step)
+    @test read!(kept.state, :da_told) == read!(plain.state, :da_m) - 1
+    @test kept.steps != plain.steps
+
+    # What is refused, each with its message.
+    @test occursin("the step-size rule `rule_without_fit` has no update `fit!`, which the state holding it calls; " *
+        "its updates are (:restart!,)",
+        refusal(() -> warmuphmc_prototype(Float64, 2; small..., step_size_rule=rule_without_fit)))
+    @test occursin("the start of `kept_step` has no value for its input `log_step`; give one for each of (:log_step, :told)",
+        refusal(() -> warmuphmc_prototype(Float64, 2; small..., step_size_rule=kept_step)))
+    @test occursin("the start of `kept_step` names `target`, which is no input of it that its holder carries; those are (:log_step, :told)",
+        refusal(() -> warmuphmc_prototype(Float64, 2; small..., step_size_rule=kept_step, step_size_start=(; target=0.8))))
+    # (The standard prototype has a `da_log_step`, which is dual averaging's.)
+    @test occursin("the prototype has no `da_told`, which the step-size rule `kept_step` carries",
+        refusal(() -> warmuphmc_method(; value_and_gradient=unit, prototype=standard, step_size_rule=kept_step)))
+    @test occursin("the step-size rule is a `typeof(",
+        refusal(() -> warmuphmc_method(; value_and_gradient=unit, prototype=standard, step_size_rule=exp)))
+    peeking = warmuphmc_prototype(Float64, 2; small..., step_size_rule=rule_that_peeks, step_size_start=(; log_step=0.0))
+    @test occursin("the state `rule_that_peeks`, held in place of `dual_averaging`, names `phase`, which it does not take: " *
+        "`phase` is an input of the method",
+        refusal(() -> warmuphmc_method(; value_and_gradient=unit, prototype=peeking, step_size_rule=rule_that_peeks)))
+end

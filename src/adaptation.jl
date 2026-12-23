@@ -47,6 +47,16 @@
         m += 1
     end
 end
+# What a chain carries for it before the first restart, by its own names.
+_dual_averaging_fields(::Type{T}) where {T} =
+    (; mu=zero(T), m=1, hbar=zero(T), log_step=zero(T), log_step_bar=zero(T))
+
+# What a warm-up's chain uses of the step-size rule it holds: it gives the
+# target acceptance rate, starts the rule again from a step size, tells it the
+# acceptance rate of a transition, and reads the step size of the next
+# transition (`step`) and the one to keep (`average`). A state that gives these
+# can be held in place of `dual_averaging` (not public yet, kernel_extensions.jl).
+const _STEP_SIZE_RULE = (; inputs=(:target,), updates=(; restart! = 1, fit! = 1), values=(:step, :average))
 
 # Welford's running mean of vectors and sum of the outer products of their
 # deviations from it. After `n` values `m2 / (n - 1)` is the sample covariance.

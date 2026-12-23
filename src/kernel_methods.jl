@@ -43,10 +43,14 @@ end
 # What the text of an extension may name while it is built: its arguments, its
 # own fields and the inputs in its header (kernel_extensions.jl). `theirs` are
 # the fields and inputs of every other state, by the state they belong to.
+# `held` is the name of the state that this one is held in place of, for a
+# state that a binding put there.
 struct _KernelReader
     owner::_KernelState
     theirs::Dict{Symbol,Symbol}
+    held::Union{Nothing,Symbol}
 end
+_KernelReader(owner, theirs) = _KernelReader(owner, theirs, nothing)
 
 # The arguments are a dictionary, since each call and each lifted operand adds
 # names: a `NamedTuple` of them would be a new type, and new code, every time.

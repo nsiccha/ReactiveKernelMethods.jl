@@ -251,6 +251,7 @@ function _kernel_reads(s, n::Symbol)
     reader = s.reader::_KernelReader
     state = reader.owner
     (n in state.fields || n in state.inputs || n === :__self__ || first(String(n)) == '#') && return
+    isnothing(reader.held) || return _held_reads(s, reader, n)
     what = if n in s.source.entries
         "is an input of the method: name it in the header, as in `@kernel $(state.name)($n) = begin ... end`"
     elseif isdefined(s.methods, n)
@@ -268,6 +269,90 @@ function _kernel_reads(s, n::Symbol)
         "the $(_extension_kind(state)) `$(state.name)` names `$n`, which it does not take: `$n` $what. " *
         "The text of an extension reads its arguments (what a point passes, or what the routine it replaces takes), " *
         "its own fields $(state.fields) and the inputs in its header $(state.inputs)"))
+end
+
+# ---- A state held in place of another ----------------------------------------
+#
+# A state can hold another one, as in `da = dual_averaging(; target)`, call its
+# updates and read its values. A builder that binds a state under that name,
+# `bindings = (; dual_averaging=my_rule)`, has the bound one held instead. What
+# the holder uses of it is a promise that the builder writes down and checks
+# (`_check_held`). The text of the bound state names its inputs, its fields and
+# its arguments, and nothing else of the method.
+
+function _held_reader(s, state::_KernelState)
+    isdefined(s.bindings, state.name) || return nothing
+    bound = getfield(s.bindings, state.name)
+    bound === state && return nothing
+    bound isa _KernelState || throw(ArgumentError(
+        "the binding `$(state.name)` is a `$(typeof(bound))`. It stands for a state that another one holds, so it is " *
+        "a state itself, as in `@kernel my_rule(fields...; inputs...) = begin ... end`"))
+    _KernelReader(bound, Dict{Symbol,Symbol}(), state.name)
+end
+
+function _held_reads(s, reader::_KernelReader, n::Symbol)
+    state = reader.owner
+    # Its scope has its own updates, and a held state of its own, under their names.
+    (isdefined(s.methods, n) || haskey(s.members, n)) && return
+    what = if n in s.source.entries
+        "is an input of the method"
+    elseif _declared(s.source, n) || haskey(s.records, n)
+        "is a value of the method"
+    elseif isdefined(s.constants, n) || isdefined(s.bindings, n)
+        "is bound when the method is built"
+    else
+        return
+    end
+    throw(ArgumentError(
+        "the state `$(state.name)`, held in place of `$(reader.held)`, names `$n`, which it does not take: `$n` $what. " *
+        "The text of a held state reads its arguments, its fields $(state.fields) and its inputs $(state.inputs); " *
+        "what it needs of the method is an input in its header that the state holding it gives"))
+end
+
+# What a state uses of one it holds: the `inputs` it gives, the `updates` it
+# calls with their number of arguments, and the `values` it reads. A state
+# bound in its place gives all of them.
+function _check_held(@nospecialize(state), promise::NamedTuple, role::String)
+    state isa _KernelState || throw(ArgumentError(
+        "the $role is a `$(typeof(state))`; it is a state, as in `@kernel my_rule(fields...; inputs...) = begin ... end`"))
+    said = "the $role `$(state.name)`"
+    for n in promise.inputs
+        n in state.inputs || throw(ArgumentError(
+            "$said takes no input `$n`, which the state holding it gives; its header names $(state.inputs)"))
+    end
+    for (n, count) in pairs(promise.updates)
+        isdefined(state.methods, n) || throw(ArgumentError(
+            "$said has no update `$n`, which the state holding it calls; its updates are $(keys(state.methods))"))
+        routine = getfield(state.methods, n)
+        length(routine.positional) == count && isempty(routine.keywords) || throw(ArgumentError(
+            "the update `$n` of $said takes $((routine.positional..., routine.keywords...)); " *
+            "the state holding it calls it with $count argument$(count == 1 ? "" : "s")"))
+    end
+    for n in promise.values
+        n in state.fields || n in state.inputs || throw(ArgumentError(
+            "$said gives no value `$n`, which the state holding it reads; it gives $((state.inputs..., state.fields...))"))
+    end
+    state
+end
+
+# The values that a holder carries for a state it holds as `stem`: `da_mu` for
+# the input `mu`. `start` gives an example of each by the held state's own
+# names. Every input that the holder does not give needs one, or a default;
+# `settings` are those with a default, which the holder may carry too.
+function _held_slots(stem::Symbol, state::_KernelState, start::NamedTuple, given::Tuple)
+    carried = filter(n -> n ∉ given, state.inputs)
+    for n in keys(start)
+        n in carried || throw(ArgumentError(
+            "the start of `$(state.name)` names `$n`, which is no input of it that its holder carries; those are $carried"))
+    end
+    for n in carried
+        haskey(start, n) || isdefined(state.defaults, n) || throw(ArgumentError(
+            "the start of `$(state.name)` has no value for its input `$n`; give one for each of " *
+            "$(filter(n -> !isdefined(state.defaults, n), carried)), as in `(; $n=...)`"))
+    end
+    slots(names) = NamedTuple{map(n -> Symbol(stem, :_, n), names)}(map(n -> start[n], names))
+    (; settings=slots(filter(n -> isdefined(state.defaults, n), keys(start))),
+        fields=slots(filter(n -> !isdefined(state.defaults, n), keys(start))))
 end
 
 # Every input in the header of an extension is an input of the method: one the
