@@ -72,11 +72,10 @@ const PYTHON_NUMERICS = Dict(
             "tangents, the carried density terms, Newton re-optimization of unit copies, the loading update " *
             "and the optimizer's loop",
         names=["jax.custom_jvp", "jax.lax.cond", "jax.lax.fori_loop", "jax.lax.map", "jax.lax.scan",
-            "jax.lax.while_loop", "jax.value_and_grad", "jnp.all", "jnp.any", "jnp.arange", "jnp.argmax",
-            "jnp.array", "jnp.atleast_1d", "jnp.concatenate", "jnp.dot", "jnp.empty", "jnp.full_like",
-            "jnp.isfinite", "jnp.isnan", "jnp.ix_", "jnp.linalg.cholesky", "jnp.log", "jnp.maximum",
-            "jnp.moveaxis", "jnp.pad", "jnp.reshape", "jnp.sum", "jnp.tril", "jnp.vdot", "jnp.where",
-            "jnp.zeros", "jnp.zeros_like"]),
+            "jax.value_and_grad", "jnp.all", "jnp.any", "jnp.arange", "jnp.argmax", "jnp.array",
+            "jnp.atleast_1d", "jnp.concatenate", "jnp.dot", "jnp.empty", "jnp.full_like", "jnp.isfinite",
+            "jnp.isnan", "jnp.log", "jnp.maximum", "jnp.moveaxis", "jnp.ndim", "jnp.pad", "jnp.reshape",
+            "jnp.sum", "jnp.tril", "jnp.vdot", "jnp.where", "jnp.zeros", "jnp.zeros_like"]),
     "rkm_svi_fields.py" => (computes="Vecchia field conditionals for SVI: correlation matrices from an emitted " *
             "kernel, one solve per active geometry, whitening, and the pullback to the length scales",
         names=["jax.jacfwd", "jax.lax.cond", "jax.lax.map", "jax.lax.scan", "jnp.all", "jnp.append",
@@ -147,6 +146,7 @@ const RK_FIELD_READS = Dict(
     # (captures, companion), _KernelSignatureCallable (target)
     "src/julia_math.jl" => [:ast => 1, :call => 1, :callables => 1, :captures => 1, :companion => 1, :target => 1],
     # KernelSpec
+    "src/kernel_methods.jl" => [:graph => 1, :ports => 1],
     "src/kernel_transition.jl" => [:graph => 4, :have_names => 1, :port_order => 2, :ports => 2],
 )
 
