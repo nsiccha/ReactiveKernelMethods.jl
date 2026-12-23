@@ -631,6 +631,48 @@ Base.@nospecializeinfer function _kernel_bound_call(s, derived, @nospecialize(de
     _source_recipe(s.source,derived,dest,kernel,args)
 end
 
+# `(values, slopes) = Expr(:kr_map, cell, (A, b), (2, 0), (:value, :slope), (true, false))`:
+# the kernel `cell` at every slice of the last axis of the arguments with a
+# rank, and each of its named results over all slices as one array.
+function _kr_map(lhs, rhs, env, caller)
+    cell, arguments, ranks, results, numbers = rhs.args
+    operands = (_kr_call(:_kernel_operand,env,_kr_member(a,env)) for a in arguments.args)
+    _kr_call(:_kernel_map,env,_src_name(_kr_expr(lhs,env,caller)),QuoteNode(cell),caller,
+        Expr(:tuple,operands...),ranks,QuoteNode(results),numbers)
+end
+Base.@nospecializeinfer function _kernel_map(s, @nospecialize(dest), name::Symbol, caller::Module,
+        @nospecialize(args::Tuple), ranks::Tuple, results::Tuple, numbers::Tuple)
+    cell = _kernel_has_binding(s,name) ? getfield(s.bindings,_kernel_ref(s,name)) :
+        isdefined(caller,name) ? getglobal(caller,name) : nothing
+    # A kernel given where the method is built arrives with its inputs chosen.
+    have = cell isa PureKernel ? getfield(cell,:have) : nothing
+    cell isa PureKernel && (cell = getfield(cell,:spec))
+    cell isa ReactiveKernels.KernelSpec || throw(ArgumentError(
+        "the cell of a comprehension calls a kernel, and $name is " *
+        (isnothing(cell) ? "not defined" : cell isa Function ? "a Julia function; write the cell as a kernel of its own" :
+            "a $(nameof(typeof(cell)))")))
+    have = something(have,Tuple(cell.have_names))
+    nfields(args) == length(have) || throw(ArgumentError(
+        "$name takes $(join(have,", ")), and the comprehension gives it $(nfields(args)) values"))
+    for r in results
+        haskey(cell.ports,r) && r ∉ have || throw(ArgumentError(
+            "$name has no result $r to read; it computes $(join(filter(∉(have),cell.port_order),", "))"))
+    end
+    ctx = s.source
+    deps = _source_names(ctx,args)
+    length(deps) == length(have) || throw(ArgumentError(
+        "the comprehension over $name gives a record to its cell; give it the fields the cell takes"))
+    mapped = map(>(0),ranks)
+    kernel = _pure_kernel(cell,have,length(results) == 1 ? only(results) : results,
+        _slice_ports(_source_ports(ctx,have,deps),mapped))
+    if !isnothing(ctx.layouts)
+        plan = ReactiveKernels.plan(cell; have, want=results)
+        one = _CutLayout(getfield(cell,:graph),getfield(cell,:ports),plan,_julia_names(results),false)
+        _layout_rule!(_MappedLayout(one,name,ranks,results,numbers),ctx,_source_names(ctx,dest),deps)
+    end
+    _source_recipe(ctx,false,dest,MappedKernel(kernel; mapped),args)
+end
+
 Base.@nospecializeinfer function _kernel_temps(@nospecialize(f),s,@nospecialize(names::Tuple),@nospecialize(callees::Tuple))
     prefix = Symbol("#call_",length(s.source.index)+1,"_")
     slots = Symbol[Symbol(prefix,i) for i in 1:nfields(names)]
@@ -927,6 +969,7 @@ function _kr_block(x, env, line, caller, derived)
         end
         return length(items) == 1 ? only(items) : _kr_call(:Sequence,items...)
     elseif x.head === :(=) || x.head === :(.=)
+        Meta.isexpr(last(x.args),:kr_map) && return _kr_map(x.args...,env,caller)
         if derived
             eqs = Any[]
             rhs = _kr_name_entries!(eqs, x.args[2]; whole=true)
@@ -1193,8 +1236,9 @@ function _kr_read_first(body, arguments, returns, defaults)
         () : (name,)
 end
 
-"""Capture a reactive state and its update methods, or a free update method.
-Ordinary numerical definitions use the ReactiveKernels @kernel frontend."""
+"""Capture a reactive state and its methods, or a free update method. A method
+named with a final `!` changes the state; one without changes nothing and returns
+its value. A definition without methods uses the ReactiveKernels @kernel frontend."""
 macro kernel(def)
     pure() = esc(Expr(:macrocall,GlobalRef(ReactiveKernels,Symbol("@kernel")),__source__,def))
     _kr_method(def) || return pure()
@@ -1206,7 +1250,8 @@ macro kernel(def)
     end
     parts = Meta.isexpr(body,:block) ? body.args : Any[body]
     defs = filter(_kr_method,parts)
-    any(x -> endswith(string(first(first(x.args).args)), "!"), defs) || return pure()
+    # A kernel with methods is a state, also when none of them changes it.
+    isempty(defs) && return pure()
     equations = Expr(:block,filter(x -> !_kr_method(x),parts)...)
     methods, pure_methods = _pure_methods(__module__,defs)
     pos, keywords, defaults = _kr_signature(sig.args[2:end],"kernel input")

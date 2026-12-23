@@ -22,6 +22,20 @@ end
 _port_types(types) = types
 _port_types(p::_SourcePorts) = NamedTuple{p.ports}(map(n -> p.types[n], p.names))
 
+# The ports of a kernel that runs at every slice of a last axis: a flagged port
+# takes one slice of its quantity.
+struct _SlicePorts
+    whole::_SourcePorts
+    mapped::Tuple{Vararg{Bool}}
+end
+_slice_type(@nospecialize(T)) = T
+_slice_type(::Type{<:AbstractVector{T}}) where {T} = T
+_slice_type(::Type{<:AbstractArray{T,N}}) where {T,N} = Array{T,N-1}
+_slice_ports(p::_SourcePorts, mapped) = _SlicePorts(p, mapped)
+_slice_ports(types::NamedTuple, mapped) =
+    NamedTuple{keys(types)}(map((T, m) -> m ? _slice_type(T) : T, Tuple(types), mapped))
+_port_types(p::_SlicePorts) = _slice_ports(_port_types(p.whole), p.mapped)
+
 struct _UnknownLayout end
 const _unknown_layout = _UnknownLayout()
 function _layout_known(@nospecialize(x))

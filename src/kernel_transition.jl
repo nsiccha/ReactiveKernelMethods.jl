@@ -68,6 +68,39 @@ Base.@nospecializeinfer function _bound_field_layout!(ctx, dest, deps, @nospecia
         _julia_names(wants), kernel.want isa Symbol), ctx, outputs, deps)
 end
 
+# The layouts of a mapped kernel's results: those of one cell, over all slices.
+struct _MappedLayout <: Function
+    cell::_CutLayout
+    name::Symbol
+    ranks::Tuple
+    results::Tuple
+    numbers::Tuple
+end
+function (m::_MappedLayout)(args)
+    slices, counts = Any[], Int[]
+    for (a, rank) in zip(args, m.ranks)
+        if rank > 0
+            a isa AbstractArray && ndims(a) == rank || throw(ArgumentError(
+                "the comprehension over $(m.name) slices with $rank $(rank == 1 ? "index" : "indices") " *
+                (a isa AbstractArray ? "an array with $(ndims(a)) axes" : "a $(typeof(a))") *
+                "; a slice names every axis and counts along the last"))
+            push!(counts, size(a, rank))
+            last(counts) >= 1 || throw(ArgumentError("the comprehension over $(m.name) needs at least one cell"))
+            a = _mapped_slice(a, 1)
+        end
+        push!(slices, a)
+    end
+    allequal(counts) || throw(DimensionMismatch(
+        "the slices of the comprehension over $(m.name) differ in their numbers $counts"))
+    layouts = map(m.cell(slices), m.results, m.numbers) do x, result, number
+        number && x isa AbstractArray && throw(ArgumentError(
+            "`[t.$result for t in ...]` collects one number from every cell, and $result of $(m.name) is an array; " *
+            "write `stack(t.$result for t in ...)`"))
+        x isa Number ? fill(x, first(counts)) : x isa AbstractArray ? similar(x, size(x)..., first(counts)) : _unknown_layout
+    end
+    length(layouts) == 1 ? only(layouts) : layouts
+end
+
 function _phase_names(spec)
     # The original HAVE or the first authored field owns an alias group.
     names = Dict{ReactiveKernels.ValueId,Symbol}()
