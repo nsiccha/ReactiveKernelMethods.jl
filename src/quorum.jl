@@ -82,6 +82,7 @@ run!(state::MethodState, q::QuorumMethod; kwargs...) = (run!([state], q; min_com
 Construct with [`quorum_state`](@ref), then call [`advance!`](@ref). A budget
 boundary does not judge or settle the chains. Treat `states` as owned by this
 carry until it finishes; modifying them externally invalidates its decision.
+After a round that throws, the carry and its chains hold the last complete round.
 """
 mutable struct QuorumState
     states::Vector{MethodState}
@@ -153,19 +154,37 @@ end
 
 Zero is a no-op. Only reaching the quorum or exhausting all chains settles
 verdicts; reaching the budget leaves the carry resumable without re-judging.
+
+A round that throws, by an error of a kernel or by an interrupt, leaves the
+carry and every chain as the last complete round left them, and the rounds
+before it stand. `advance!` can be called again and starts with that round.
 """
 function advance!(carry::QuorumState, max_rounds::Integer=typemax(Int))
     max_rounds >= 0 || throw(ArgumentError("max_rounds must be nonnegative"))
     conditions = carry.method.method.graph.conditions
     for _ in 1:max_rounds
         carry.finished && break
-        # A branch that the build decided by a size or a type: what each chain
-        # holds at the start of a round decides it the same way, as `run!` tests it.
-        isempty(conditions) || foreach(s -> _check_entry(conditions, name -> s.values[s.graph.index[name]]), carry.states)
-        foreach(s -> _run!(s, carry.method.method.body), carry.states)
-        foreach(s -> _between!(s, carry.method), carry.states)
-        _finish_round!(carry)
+        saved = _saved(carry)
+        try
+            # A branch that the build decided by a size or a type: what each chain
+            # holds at the start of a round decides it the same way, as `run!` tests it.
+            isempty(conditions) || foreach(s -> _check_entry(conditions, name -> s.values[s.graph.index[name]]), carry.states)
+            foreach(s -> _run!(s, carry.method.method.body), carry.states)
+            foreach(s -> _between!(s, carry.method), carry.states)
+            _finish_round!(carry)
+        catch
+            _restore!(carry, saved)
+            rethrow()
+        end
     end
+    carry
+end
+
+# The carry and its chains at the start of a round (`_saved` of a state, state.jl).
+_saved(carry::QuorumState) = (map(_saved, carry.states), carry.admitted, carry.active, carry.finished, carry.rounds)
+function _restore!(carry::QuorumState, saved)
+    states, carry.admitted, carry.active, carry.finished, carry.rounds = saved
+    foreach(_restore!, carry.states, states)
     carry
 end
 

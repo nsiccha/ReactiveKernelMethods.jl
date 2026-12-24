@@ -45,3 +45,56 @@ end
     end
     @test_throws ArgumentError MethodSpec(graph, While(:absent, Sequence()))
 end
+
+@testset "a call that throws leaves the state as it was" begin
+    calls, fail_at = Ref(0), Ref(0)
+    step = BlackBoxKernel(:step; native=NativeBinding(x -> begin
+        calls[] += 1
+        calls[] == fail_at[] && error("fails once")
+        x + 1
+    end))
+    graph = MethodGraph([Quantity(:x), Quantity(:count), Quantity(:next, (:x,), step)])
+    method = MethodSpec(graph, Repeat(:count, Assign(:x, :next)))
+    state = MethodState(graph; x=1, count=4)
+    # The third of four steps fails: two steps have been written by then.
+    fail_at[] = 3
+    @test_throws ErrorException run!(state, method)
+    @test calls[] == 3
+    @test read!(state, :x) == 1
+    @test !isvalid(state, :next)
+    # The same call again goes on from the start, as a state that met no error does.
+    run!(state, method)
+    @test read!(state, :x) == 5
+    # A value that the failed call computed without writing a source is put back as well.
+    reads = MethodSpec(graph, Sequence(Materialize(:next), Assign(:x, :next), Assign(:x, :next)))
+    fresh = MethodState(graph; x=1, count=0)
+    calls[], fail_at[] = 0, 2
+    @test_throws ErrorException run!(fresh, reads)
+    @test read!(fresh, :x) == 1 && !isvalid(fresh, :next)
+end
+
+@testset "a state keeps its own copy of the arrays a black box returns" begin
+    buffer = zeros(2)
+    double = BlackBoxKernel(:double; native=NativeBinding(x -> (buffer .= 2 .* x; buffer)))
+    joint = BlackBoxKernel(:joint; native=NativeBinding(x -> (buffer .= .-x; (sum(x), buffer))))
+    graph = MethodGraph([Quantity(:x), Quantity(:kept), Quantity(:total), Quantity(:negative),
+        Quantity(:y, (:x,), double)])
+    state = MethodState(graph; x=[1.0, 2.0], kept=nothing, total=0.0, negative=nothing)
+    # The box fills and returns one array at every call. What the state read first stays what it was.
+    first_result = read!(state, :y)
+    @test first_result == [2, 4] && first_result !== buffer
+    assign!(state, :kept, first_result)
+    assign!(state, :x, [10.0, 20.0])
+    @test read!(state, :y) == [20, 40]
+    @test read!(state, :kept) == [2, 4]
+    # The results of a transition, a tuple of a number and an array.
+    run!(state, MethodSpec(graph, Transition((:total, :negative), joint, (:x,))))
+    negative = read!(state, :negative)
+    @test read!(state, :total) == 30 && negative == [-10, -20] && negative !== buffer
+    buffer .= 0
+    @test read!(state, :negative) == [-10, -20] && read!(state, :kept) == [2, 4]
+    # The arrays that the caller gave are kept as they are.
+    x = read!(state, :x)
+    assign!(state, :x, x)
+    @test read!(state, :x) === x
+end

@@ -78,7 +78,10 @@ saves the initial target evaluation. A rejected transition returns the
 original position, density and gradient together.
 
 The joint callable accepts `(position, control)` and returns the log density
-and its gradient. Use `module.bind(value_and_gradient=...)` to supply its
+and its gradient. It writes neither argument. It may fill and return the same
+gradient array at every call, as a kernel made by `prepare_nonallocating` does:
+the step keeps its own copy of what it saves, under `run!` and under
+`transition!`. Use `module.bind(value_and_gradient=...)` to supply its
 JAX implementation when constructing the method with a plain Julia callable.
 The energy error is the proposed Hamiltonian minus the initial Hamiltonian.
 """

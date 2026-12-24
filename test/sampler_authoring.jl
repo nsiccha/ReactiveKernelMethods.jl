@@ -46,6 +46,113 @@ forced_step(target_force, x, v; dt) = compile_state_transition(forced_point, kic
 end
 using .HarmonicExample: harmonic_trajectory, forced_step
 
+module SecondProducerExample
+using ReactiveKernelMethods: @kernel
+
+const CALLS = Dict(:joint => 0, :alone => 0)
+joint(q) = (CALLS[:joint] += 1; (sum(abs2, q) / 2, -q))
+energy_alone(q) = (CALLS[:alone] += 1; sum(abs2, q) / 2)
+
+@kernel unmarked(q) = begin
+    energy, force = joint(q)
+    @recipe energy = energy_alone(q)
+end
+@kernel marked(q) = begin
+    energy, force = joint(q)
+    @recipe (effectful = true) energy = energy_alone(q)
+end
+# Reads the energy alone, then writes what both producers read, before the force is read.
+@kernel use_energy!(s; dt) = begin
+    s.q = s.q .- dt .* s.energy
+end
+
+# A value of the state that an update keeps under a name of its own, then computes again.
+@kernel doubled_point(x, model) = begin
+    y = model(x)
+end
+@kernel keep_and_move!(s; dx) = begin
+    before = s.y
+    s.x = s.x .+ dx
+    after = s.y
+    return before, after
+end
+
+@kernel sort_statement!(s) = begin
+    sort!(s.x)
+end
+# The two forms that the refusal of that statement names.
+sorted(x) = sort!(copy(x))
+@kernel sort_by_julia_function!(s) = begin
+    s.x = sort(s.x)
+end
+@kernel sort_by_own_function!(s) = begin
+    s.x = sorted(s.x)
+end
+end
+
+@testset "A recipe marked `effectful = true` is no second producer" begin
+    A = SecondProducerExample
+    function calls(state)
+        q = [1.0, 2.0]
+        step = compile_state_transition(state, A.use_energy!, (; q, dt=0.1); outputs=(:q, :force),
+            hints=(; energy=0.0, force=q))
+        native = prepare_julia(step)
+        foreach(n -> A.CALLS[n] = 0, (:joint, :alone))
+        compiled = map(copy, transition!(native))
+        by_native = copy(A.CALLS)
+        foreach(n -> A.CALLS[n] = 0, (:joint, :alone))
+        interpreted = run!(step)
+        @test compiled.q ≈ [0.75, 1.75] && compiled.force ≈ [-0.75, -1.75]
+        @test interpreted.q ≈ compiled.q && interpreted.force ≈ compiled.force
+        @test q == [1.0, 2.0]
+        (; native=by_native, interpreted=copy(A.CALLS))
+    end
+    # The control: a second producer without the mark computes the energy that is read alone.
+    control = calls(A.unmarked)
+    @test control.native[:alone] == 1 && control.interpreted[:alone] == 1
+    # ReactiveKernels' planner never chooses a recipe marked `effectful = true`, and a method does not either.
+    marked = calls(A.marked)
+    @test marked.native == Dict(:joint => 2, :alone => 0)
+    @test marked.interpreted == Dict(:joint => 2, :alone => 0)
+end
+
+@testset "A bound function may fill and return the same array at every call" begin
+    A = SecondProducerExample
+    buffer = zeros(2)
+    model(x) = (buffer .= 2 .* x; buffer)
+    step = compile_state_transition(A.doubled_point, A.keep_and_move!, (; x=[1.0, 2.0], dx=1.0);
+        bindings=(; model), hints=(; y=zeros(2)), outputs=(:before, :after))
+    expected = (; before=[2.0, 4.0], after=[4.0, 6.0])
+    @test run!(step) == expected
+    @test transition!(prepare_julia(step)) == expected
+end
+
+@testset "The refusal of an ordinary function's statement names forms that leave the argument alone" begin
+    A = SecondProducerExample
+    err = try
+        compile_state_transition(A.doubled_point, A.sort_statement!, (; x=[3.0, 1.0, 2.0]);
+            bindings=(; model=identity), hints=(; y=zeros(3)), outputs=(:x,))
+        nothing
+    catch e
+        e
+    end
+    @test err isa ArgumentError
+    text = sprint(showerror, err)
+    @test occursin("`sort!` is an ordinary Julia function, which cannot write a field", text)
+    @test occursin("`x = sort(x)` where Julia has a function of that name", text)
+    @test occursin("`g(x) = sort!(copy(x))` with `x = g(x)`", text)
+    @test occursin("`x = sort!(x)` is no such form: it writes the array that the method was given", text)
+    @test !occursin("assign the value it returns", text)
+    # Both forms that the text names build, give the sorted array and leave the caller's array as it was.
+    for update in (A.sort_by_julia_function!, A.sort_by_own_function!), evaluate in (run!, transition!)
+        x = [3.0, 1.0, 2.0]
+        step = compile_state_transition(A.doubled_point, update, (; x); bindings=(; model=identity),
+            hints=(; y=zeros(3)), outputs=(:x,))
+        @test evaluate(evaluate === run! ? step : prepare_julia(step)).x == [1.0, 2.0, 3.0]
+        @test x == [3.0, 1.0, 2.0]
+    end
+end
+
 module LocalOutputExample
 using ReactiveKernelMethods: @kernel
 

@@ -17,7 +17,7 @@ _mapped_slice(a::AbstractArray, j) = copy(selectdim(a, ndims(a), j))
 _mapped_args(k, args, j) = map((a, m) -> m ? _mapped_slice(a, j) : a, args, k.mapped)
 
 _mapped_own(x::AbstractArray) = copy(x)
-_mapped_own(x::Tuple) = map(_mapped_own, x)
+_mapped_own(x::Union{Tuple,NamedTuple}) = map(_mapped_own, x)
 _mapped_own(x) = x
 
 _mapped_stack(xs::AbstractVector{<:AbstractArray}) = stack(xs)

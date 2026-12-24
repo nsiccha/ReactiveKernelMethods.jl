@@ -9,6 +9,63 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.97
+
+### What changes for a text that ran before
+
+- **Fixed: a recipe marked `effectful = true` is no second producer of a
+  method.** ReactiveKernels' planner never chooses a recipe that carries the
+  mark, and its documentation says that such an operation cannot enter a
+  prepared kernel. A method built by `compile_state_transition` ran one all
+  the same, as the second producer of a field: where an update read one of
+  two fields that a joint producer makes and then wrote what both read, the
+  marked recipe computed the field that was read alone. The value was
+  right, and the function ran although its mark asks that no plan runs it.
+  A method leaves the marked recipe out now, under `run!` and under
+  `transition!`, and the joint producer computes the field. A second
+  producer without the mark runs as before.
+- **Fixed: a call that throws leaves a held state as it was.**
+  `run!(state, method)` on a `MethodState` and `advance!` on a `QuorumState`
+  stopped where a target threw and kept what the call had written by then:
+  a NUTS state part of the way through its tree, a warm-up round in which
+  some chains had moved and others had not. A later call went on from there
+  without a word, with draws that an undisturbed chain does not make. Both
+  put the state back now before the error leaves them. Every name holds
+  what it held before the call, `advance!` returns its carry and every
+  chain to the last complete round, and the same call again gives what a
+  state that met no error gives. One thing is not put back: a Julia random
+  generator among the values of a state has still drawn what the failed
+  call drew. A state is put back by a copy of its table of values, of one
+  reference for each name, made at the start of every `run!` and of every
+  round of `advance!`. `run!` on a sampler and `transition!` kept the
+  previous result before, and do so now.
+- **Fixed: a target that fills and returns the same array at every call
+  gives the right result under `run!`.** `run!` kept the array that a bound
+  function returned, and no copy of it. A function that reuses its result
+  array, as a kernel made by `prepare_nonallocating` does, changed with its
+  next call what a state had kept from an earlier one.
+  `hamiltonian_monte_carlo` returned, after a rejected step, the position
+  of the start with the gradient of a later trial point, and the result of
+  one `run!` changed with the next `run!`. `transition!` was right. `run!`
+  keeps its own copy now of each array that such a function returns, as
+  `transition!` does, at the cost of that copy for every call of the
+  function. That a bound function may reuse its result arrays, and that it
+  writes none of its arguments, stood nowhere a user of
+  `hamiltonian_monte_carlo` reads; its docstring and the one of
+  `BlackBoxKernel` say it now.
+- **Changed text of a refusal: the statement of an ordinary function in an
+  update.** A statement such as `sort!(s.x)` is refused, since `sort!` is
+  no update of a state. The refusal ended "assign the value it returns",
+  which leads to `s.x = sort!(s.x)`. With ReactiveKernels 0.2.298 that
+  form sorts the array that the caller gave; ReactiveKernels 0.2.307
+  refuses it where the update is defined. The text names two forms that
+  leave the caller's array as it is: `x = sort(x)` where Julia has a
+  function of that name, and a function of one's own,
+  `g(x) = sort!(copy(x))` with `x = g(x)`. A function of one's own that
+  writes its argument and has no `!` in its name is still taken as it is
+  written, and writes the caller's array: nothing in a method can tell it
+  from a function that does not.
+
 ## 0.1.96
 
 ### The bulk and tail ESS follow MCMCDiagnosticTools

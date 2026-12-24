@@ -76,7 +76,9 @@ end
 
 Declare one positional interface with one implementation for each target.
 Bindings own their algorithms; the method layer only calls the interface.
-Inputs and published outputs must not be mutated by a binding.
+Inputs and published outputs must not be mutated by a binding. The arrays of
+its own result are another matter: a native binding may fill and return the
+same arrays at every call, since a method keeps its own copy of them.
 Omit `jax` when the Python consumer supplies that callback with
 `module.bind(name=callable)`. Its implementation is required when reached.
 """

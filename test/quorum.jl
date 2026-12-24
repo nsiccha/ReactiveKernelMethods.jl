@@ -205,6 +205,50 @@ end
     @test read!.(longer.states, :clock) == [0, 0]
 end
 
+@testset "quorum: a round that throws leaves the last complete round" begin
+    calls, fail_at = Ref(0), Ref(0)
+    tick = BlackBoxKernel(:tick; native=NativeBinding(clock -> begin
+        calls[] += 1
+        calls[] == fail_at[] && error("fails once")
+        clock + 1
+    end))
+    summary = PureKernel(scripted_summary; have=(:clock, :script), want=:summary,
+        types=(clock=Int, script=Vector{Float64}))
+    graph = MethodGraph([Quantity(:clock), Quantity(:script),
+        Quantity(:summary, (:clock, :script), summary), Quantity(:verdict)])
+    method = QuorumMethod(MethodSpec(graph, Transition(:clock, tick, (:clock,))),
+        ReactiveKernelMethods._centering_admission(Float64);
+        summary=:summary, verdict=:verdict, phases=CENTERING_PHASES, statuses=CENTERING_STATUSES)
+    chain() = MethodState(graph; clock=0, script=Float64[3, 0, 0.5, 0.0, 0.0, 0.1, 1.0, NaN, NaN, 0],
+        verdict=[0.0, NaN, NaN, NaN])
+    # Two chains that complete in round 3. `fail` is the call of the tick that throws, once.
+    function fit(fail)
+        calls[], fail_at[] = 0, fail
+        states = [chain(), chain()]
+        carry = quorum_state(states, method)
+        threw, held = 0, nothing
+        while !carry.finished
+            try
+                advance!(carry)
+            catch err
+                err isa ErrorException || rethrow()
+                threw += 1
+                held = (; carry.rounds, carry.finished, clocks=[read!(s, :clock) for s in states])
+            end
+        end
+        (; threw, held, carry.rounds, carry.admitted, clocks=[read!(s, :clock) for s in states],
+            verdicts=[copy(read!(s, :verdict)) for s in states])
+    end
+    whole = fit(0)
+    @test whole.threw == 0 && whole.rounds == 3 && whole.clocks == [3, 3]
+    # The fourth call is the second chain's in round 2: the first chain has moved by then.
+    broken = fit(4)
+    @test broken.threw == 1
+    @test broken.held == (; rounds=1, finished=false, clocks=[1, 1])
+    @test broken.rounds == whole.rounds && broken.admitted == whole.admitted && broken.clocks == whole.clocks
+    @test isequal(broken.verdicts, whole.verdicts)
+end
+
 @testset "quorum: a score is judged again at every pass" begin
     admit(summary, verdict; settle=false, kwargs...) = ReactiveKernelMethods._admit(summary, verdict, settle,
         ReactiveKernelMethods._quorum_thresholds(values((; CHAIN_VERDICT_DEFAULTS..., kwargs...))...))
