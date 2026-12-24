@@ -9,7 +9,8 @@ floating-point values equal to a scaled deviation of 1e-9 (the two compilers
 round differently).
 
 - One transition (``rkm_nuts.bind_nuts``): a chain in which each step gives
-  the number of the next, and what the step refuses.
+  the number of the next, and what the step refuses: before it runs, and
+  compiled, where only the program knows the number.
 - The one-step entry in a caller that is mapped over chains
   (``rkm_checks.lanes``, a ``jax.vmap``). Each chain has its own key and its
   own transition, and their trees end at different rounds. The time of a round
@@ -120,12 +121,58 @@ def check_refusals(step, case):
         jax.config.update("jax_enable_x64", True)
 
 
+def settled(call):
+    """The result of a call, with every callback of its program done."""
+    result = jax.block_until_ready(call())
+    jax.effects_barrier()
+    return result
+
+
+def fails(call, words):
+    """A check that fails while a compiled program runs. Its type is that of the program's mode."""
+    try:
+        settled(call)
+    except Exception as error:
+        assert words in str(error), f"failed in other words: {error}"
+    else:
+        raise AssertionError(f"ran where it must fail with: {words}")
+    # The callback's error can wait at the barrier too. The next call has to fail by itself.
+    try:
+        jax.effects_barrier()
+    except Exception:
+        pass
+
+
+def check_compiled_refusals(step, checked, case):
+    """A number below 1 where JAX does not know it: under number 0 a transition repeats the search's momentum."""
+    start = {name: value(entry) for name, entry in case["start"].items()}
+
+    def numbered(step):
+        return lambda number: step(case["chain_key"], number, *(start[name] for name in STATE), start["step_size"],
+                                   start["inverse_mass"], start["control"])
+
+    one, collected = numbered(step), numbered(checked)
+    # The two maps are of one form for each mode of the checks (`rkm_checks`).
+    for call in (jax.jit(one), compiled(collected)):
+        assert int(settled(lambda: call(jnp.asarray(1)))["transition"]) == 2
+        for number in (0, -3):
+            fails(lambda: call(jnp.asarray(number)), "counts a chain's transitions from 1")
+    for batch_of in (jax.vmap(one), jax.jit(jax.vmap(one)), compiled(lanes(collected))):
+        assert settled(lambda: batch_of(jnp.arange(1, 4)))["transition"].tolist() == [2, 3, 4]
+        # Python counts from 0: the first chain alone has a wrong number.
+        fails(lambda: batch_of(jnp.arange(3)), "counts a chain's transitions from 1")
+
+
 def check_transitions(case, directory):
-    step = bind_nuts(load(directory, case["name"]), max_depth=case["max_depth"])
-    done, wrong = chain(jax.jit(step), case, 1e-9)
+    step, checked = (bind_nuts(load(directory, name), max_depth=case["max_depth"])
+                     for name in (case["name"], case["name"] + "_checked"))
+    jitted = jax.jit(step)
+    done, wrong = chain(jitted, case, 1e-9)
     assert not wrong, f"{case['name']}: transition {done} differs from Julia's in {wrong}"
     check_refusals(step, case)
-    print(f"{case['name']}: {done} transitions in JAX agree with Julia")
+    check_compiled_refusals(step, checked, case)
+    print(f"{case['name']}: {done} transitions in JAX agree with Julia. The step was compiled "
+          f"{jitted._cache_size()} times, with a Python integer as the first number")
 
 
 def check_search(case, directory):

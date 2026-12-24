@@ -192,7 +192,10 @@ end
     name_draws!() = begin
         key = transition_key(chain_key, first_transition + transition - 1)
     end
+    # The number is checked here and not in the loop, whose body a batch in JAX
+    # also runs for the chains that have finished.
     chain_segment!() = begin
+        first_transition = counted_from_one(first_transition)
         segment!()
         first_transition += n_transitions
     end
@@ -493,11 +496,6 @@ function _nuts_segment_cpp_spec(method::MethodSpec; cached::Bool=true, bindings:
     # The entry's own name for the dimension is none that an added input has (`_entry_own`).
     d in added && (d = _entry_own(d, added); defaults = made(d))
     checks = _replay_checks(graph, d, n, cached)
-    _nuts_from_stream(graph) && push!(checks.args, quote
-        if first_transition < 1
-            throw(ArgumentError("first_transition counts a chain's transitions from 1"))
-        end
-    end)
     _portable_entry(:nuts_segment, segment, (entry..., added...), values, defaults, inputs, checks)
 end
 

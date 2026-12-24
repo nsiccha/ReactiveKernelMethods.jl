@@ -21,6 +21,7 @@ end
 # from: it stays while the tree grows and moves on by one when it is done.
 @kernel _nuts_chain_advance(chain_key, transition, in_transition) = begin
     name_draws!() = begin
+        transition = counted_from_one(transition)
         key = transition_key(chain_key, transition)
     end
     chain_advance!() = begin
@@ -325,9 +326,12 @@ function nuts_advance_kernel(; value_and_gradient, rule=:dynamichmc, metric=:dia
     end
     checks = _replay_checks(graph, :dimension, :transition, true)
     checkpoint = defaults[:pending_first]
+    # The program of a method with a stream checks the number itself.
+    refused, said = stream ? (:(max_depth < 1), "max_depth must be positive") :
+        (:(transition < 1 || max_depth < 1), "transition and max_depth must be positive")
     push!(checks.args, quote
-        if transition < 1 || max_depth < 1
-            throw(ArgumentError("transition and max_depth must be positive"))
+        if $refused
+            throw(ArgumentError($said))
         end
         if size($checkpoint, 1) != max_depth || size($checkpoint, 2) != dimension
             throw(DimensionMismatch("tree must match max_depth and position"))

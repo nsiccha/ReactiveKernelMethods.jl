@@ -428,6 +428,7 @@ end
 # runs the chain folds no key and counts nothing.
 @kernel _nuts_chain_step(chain_key, transition) = begin
     chain_step!() = begin
+        transition = counted_from_one(transition)
         key = transition_key(chain_key, transition)
         step!()
         transition += 1

@@ -111,6 +111,13 @@ end
 @kernel _stream_transition_key(chain_key, transition) = begin
     key = random_fold(chain_key, transition)
 end
+# The number of a transition as the caller of a call gives it. Under number 0 a
+# transition would repeat the momentum of the search, and nothing would show it,
+# so the program itself refuses it: compiled code of every target does too.
+@kernel _nuts_counted(transition) = begin
+    counted = transition >= 1 ? transition : throw(ArgumentError(
+        "the number given counts a chain's transitions from 1. Number 0 is the place of the chain's step-size search"))
+end
 
 # A draw of a stream before the float type of its chain is known: the kernel's
 # text, its results, and the types of its inputs for a float type. The
@@ -136,7 +143,8 @@ const _NUTS_STREAM_DRAWS = (;
     transition_key=_StreamDraw(_stream_transition_key, :key, T -> (; chain_key=Int64, transition=Int)))
 
 # The random bindings of a NUTS method for its float type and its metric: the
-# draws of a stream typed for them, and any other randomness as it is.
+# draws of a stream typed for them, with the check of the number that the caller
+# gives, and any other randomness as it is.
 function _nuts_draws(randomness::NamedTuple, ::Type{T}, metric::Symbol) where {T}
     _draws_from_stream(randomness) || return randomness
     # A caller who put a draw of their own in the momentum's place keeps it.
@@ -145,7 +153,8 @@ function _nuts_draws(randomness::NamedTuple, ::Type{T}, metric::Symbol) where {T
             T -> (; key=Int64, position=Vector{T}, inverse_mass=_nuts_metric_type(T, metric)))
         randomness = merge(randomness, (; momentum_and_tree=draw))
     end
-    _typed_randomness(randomness, T)
+    merge(_typed_randomness(randomness, T)::NamedTuple,
+        (; counted_from_one=_typed_kernel(_nuts_counted, :counted; transition=Int)))
 end
 
 # A chain's key as a method with a stream holds it, the `Int64` with the bits

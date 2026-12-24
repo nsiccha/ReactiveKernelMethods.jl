@@ -65,11 +65,8 @@ function _nuts_cpp_spec(method::MethodSpec; cached::Bool=true, bindings::NamedTu
     defaults = Dict{Symbol,Any}(name => _entry_start(start, values.key, d) for (name, start) in _nuts_starts(graph, inputs))
     mass_check = metric_type <: AbstractVector ? :(length(inverse_mass) != $d) :
         :(size(inverse_mass, 1) != $d || size(inverse_mass, 2) != $d)
-    draws_check = stream ? quote
-        if transition < 1
-            throw(ArgumentError("transition counts a chain's transitions from 1"))
-        end
-    end : quote
+    # The program of a method with a stream checks the number itself.
+    draws_check = stream ? quote end : quote
         if length(key[1]) != $d || length(key[2]) < max_depth ||
                 length(key[3]) < (1 << max_depth) - 1 || length(key[4]) < max_depth
             throw(DimensionMismatch("injected momentum or draw tape has the wrong shape"))

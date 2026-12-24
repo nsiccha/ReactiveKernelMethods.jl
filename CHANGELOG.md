@@ -29,13 +29,16 @@ this file. An entry that breaks something a dependant relies on says
     place of `normals`.
   - One integer belongs to one chain. Its transitions count from 1, and its
     step-size search draws under number 0. A chain is the same transition by
-    transition, in segments and one leapfrog step at a time.
+    transition, in segments and one leapfrog step at a time. A number below 1
+    is refused on every target, by compiled code too.
   - It takes every metric and every rule that the method takes with supplied
-    numbers, for `Float64` and `Float32`.
+    numbers. In Julia it is for `Float64` and `Float32`. A `Float32` module in
+    JAX has not run yet: `test/nuts_stream.jl` tries one transition and reports
+    whether JAX takes it.
 - `jax_nuts_source`, `nuts_cpp_source` and `nuts_transition_kernel` take such
   a method. `rkm_nuts.bind_nuts` then gives
   `step(chain_key, transition, position, ...)`. The JAX module needs JAX's
-  64-bit mode, for `Float32` too, and refuses to run without it.
+  64-bit mode and refuses to run without it.
 - `stream_key` and `stream_fold` have a Python module of their own,
   `rkm_stream`. `rkm_warmuphmc` has both names as before. A caller who copies
   the package's Python files one by one takes `rkm_stream.py` too;

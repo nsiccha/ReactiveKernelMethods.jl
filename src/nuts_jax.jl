@@ -69,7 +69,7 @@ const _JAX_NUTS_CHAIN = """
         value = jnp.asarray(value)
         if value.ndim != 0 or not jnp.issubdtype(value.dtype, jnp.integer):
             raise ValueError("%s must be one integer" % name)
-    # JAX does not know the number while it traces, so the caller of a compiled step counts from 1.
+    # JAX does not know the number while it traces. The program then checks it when it runs.
     if not isinstance(transition, Tracer) and transition < 1:
         raise ValueError("transition counts a chain's transitions from 1")
     chain_key = jnp.asarray(chain_key, dtype=jnp.int64)

@@ -291,7 +291,8 @@ end
     entered(now) = invoke_kernel(kernel, map(name -> now[name], kernel.have)...)
     agrees(stepped(entered, values, n))
     @test last(keys(entered(values))) === :transition
-    @test_throws "must be positive" entered(merge(values, (; transition=0)))
+    @test_throws "counts a chain's transitions from 1" entered(merge(values, (; transition=0)))
+    @test_throws "max_depth must be positive" entered(merge(values, (; max_depth=0)))
     # The same step as a method, scheduled.
     method = nuts_advance_method(; value_and_gradient=TARGET, rule, metric, float_type=T, randomness)
     @test nuts_advance_outputs(method) ==
@@ -331,6 +332,34 @@ end
     done = stepped(now -> invoke_kernel(kernel, map(name -> now[name], kernel.have)...), values, n)
     @test [out.diverged for out in done] == diverged
     @test all(((out, want),) -> isequal(out.position, want.position), zip(done, expected))
+end
+
+@testset "the program itself refuses a number below 1, interpreted and compiled" begin
+    # The prototypes refuse it by name. A program that is prepared already takes
+    # its numbers from the caller as they are.
+    options, randomness = start(Float64, :diagonal), nuts_randomness(:stream)
+    single, whole = transition_method(:stream), segment_method(randomness)
+    step = nuts_advance_method(; value_and_gradient=TARGET, randomness)
+    for (method, inputs, outputs, values, number) in (
+            (single, nuts_inputs, nuts_outputs,
+                reactive_nuts_prototypes(single; entry(Float64, :diagonal)..., options.logdensity, options.gradient,
+                    chain_key=KEY), :transition),
+            (whole, nuts_segment_inputs, nuts_segment_outputs,
+                nuts_segment_prototypes(whole; options..., adapting(Float64)..., n_transitions=2, chain_key=KEY),
+                :first_transition),
+            (step, nuts_advance_inputs, nuts_advance_outputs,
+                nuts_advance_prototypes(step; options..., chain_key=KEY), :transition))
+        program = resolve_method(method; valid=inputs(method), outputs=outputs(method))
+        given(n) = map(name -> name === number ? n : values[name], program.inputs)
+        into, prepared = map(name -> destination(values[name]), program.outputs), prepare_julia(program, values)
+        for call in (n -> run_resolved(program, given(n)...), n -> transition!(prepared, into, nothing; inputs=given(n)))
+            for n in (0, -3)
+                @test_throws "counts a chain's transitions from 1" call(n)
+            end
+            # The same call runs with a number that a chain has.
+            @test call(1) isa Tuple
+        end
+    end
 end
 
 @testset "the draws of a segment and of the one-step entry are named in one way" begin
@@ -575,7 +604,9 @@ const COMPARED = (:position, :logdensity, :gradient, :depth, :n_states, :diverge
 # The module of one transition, and a chain from its first transition on.
 function write_transitions(directory, name, metric, ::Type{T}, n) where {T}
     options = entry(T, metric)
-    write(joinpath(directory, "$name.py"), jax_nuts_source(jax_method(:stream, T; metric)))
+    method = jax_method(:stream, T; metric)
+    write(joinpath(directory, "$name.py"), jax_nuts_source(method))
+    write(joinpath(directory, "$(name)_checked.py"), jax_nuts_source(method; runtime_checks=:checkify))
     logdensity, gradient = gaussian(options.position, options.control)
     expected = played(transition_method(:injected_graph; metric, float_type=T), options, n)
     first_state = (; options.position, logdensity, gradient, options.step_size, options.inverse_mass, options.control)
@@ -669,8 +700,9 @@ end
             answer = single isa String ? Dict("outcome" => "not emitted", "words" => single) :
                 isfile(file) ? JSON.parsefile(file) : Dict("outcome" => "no answer", "words" => "")
             println("one transition, Float32, in JAX: ", answer["outcome"], ". ", answer["words"])
+            # A refusal leaves the form open. A module that runs and gives other numbers is wrong.
             outcome = answer["outcome"]
-            @test outcome in ("agrees", "differs", "refused", "not emitted")
+            @test outcome in ("agrees", "refused", "not emitted")
             @test outcome == "agrees" broken=(outcome != "agrees")
         end
     else

@@ -21,7 +21,8 @@ def bind_nuts(module, *, value_and_gradient=None, logdensity=None, max_depth=10,
     chain's key, one integer for each chain and the same in every step, and
     ``transition`` the number of the transition, counted from 1. The dictionary
     has ``transition`` one higher, for the next step. A number below 1 is
-    refused, but not under ``jax.jit``, which does not know the number.
+    refused. Under ``jax.jit`` and ``jax.vmap`` the program checks it, and
+    fails as its other runtime checks do.
     """
     max_depth = operator.index(max_depth)
     if max_depth < 0 or divergence_threshold < 0:

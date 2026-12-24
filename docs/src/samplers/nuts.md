@@ -110,7 +110,7 @@ run!(state, method)   # transition 1
 run!(state, method)   # transition 2: the state counts
 ```
 
-One integer belongs to one chain. The chain's transitions count from 1, and its step-size search has the number 0. A chain is therefore the same whether it is made transition by transition, in one segment or in several, or one leapfrog step at a time:
+One integer belongs to one chain. The chain's transitions count from 1, and its step-size search has the number 0. A number below 1 is refused, by compiled code too: under 0 a transition would repeat the momentum of the search. A chain is therefore the same whether it is made transition by transition, in one segment or in several, or one leapfrog step at a time:
 
 | Method | It takes, in place of supplied numbers | It returns, to continue from |
 | --- | --- | --- |
@@ -134,13 +134,13 @@ A draw is named by the transition, by its purpose and by its place, so a draw th
 | 2 | whether a new state becomes the proposal of its half, a stream for each doubling | the state's number in the half |
 | 3 | whether the proposal of the half becomes that of the trajectory, a stream for each doubling | always 0 |
 
-The numbers are those of the same transition in a [warm-up](warmup.md) with `warmuphmc_randomness(:stream)`, where the kernels are printed. They are not those of the default mode. Each draw has one definition for the interpreter, compiled Julia, JAX and C++, so one key gives the same chain on each, up to the rounding of each target's arithmetic.
+The numbers are those of the same transition in a [warm-up](warmup.md) with `warmuphmc_randomness(:stream)`, where the kernels are printed. They are not those of the default mode. Each draw has one definition for the interpreter, compiled Julia, JAX and C++, so one key gives the same chain on each, up to the rounding of each target's arithmetic. No test has run a `Float32` module of this mode in JAX yet: `test/nuts_stream.jl` tries one transition and reports whether JAX takes it.
 
-In Python, `bind_nuts` gives a step that takes the two integers. JAX's 64-bit mode has to be on:
+In Python, `bind_nuts` gives a step that takes the two integers. JAX's 64-bit mode has to be on. The first number is written as an array, because JAX can compile a second time where a Python integer becomes an array:
 
 ```python
 step = jax.jit(bind_nuts(module, logdensity=logdensity, max_depth=10))
-draw = step(17, 1, position, value, gradient, step_size, inverse_mass)
+draw = step(17, jnp.asarray(1, dtype=jnp.int64), position, value, gradient, step_size, inverse_mass)
 draw = step(17, draw["transition"], draw["position"], draw["logdensity"], draw["gradient"], step_size, inverse_mass)
 ```
 
