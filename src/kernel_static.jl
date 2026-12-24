@@ -566,7 +566,22 @@ end
 # field of a held state is that state's slot (`passes_record`), which a name of `constants` with the
 # field's spelling (`record`) says nothing about. What an equation of the state fixed is under the
 # field's own name in either.
+#
+# Where `t` is the record of a state that another state holds, the field is a name of the held state, and
+# that state's own scope is asked (`_kernel_held`): there an equation of the held state fixed the name, or
+# the name stands for one of `constants` that the state was given. The text that writes has the record's
+# quantity for the field and no name of its own for it: it is the holder's, or a free update that was
+# handed the record.
 Base.@nospecializeinfer function _kernel_whole(s, @nospecialize(base), field::Symbol)
+    if base isa NamedTuple
+        held = isdefined(base, field) ? _kernel_held(s, base) : nothing
+        if !isnothing(held)
+            name, member = held
+            fixed = get(member.scope.records, field, nothing)
+            _kernel_unfixed(member.scope, Symbol(name, :., field), fixed isa _Built ? fixed : getfield(base, field))
+        end
+        return base
+    end
     base isa Symbol || return base
     if base === :self
         written = _kernel_own(s, field)
@@ -576,6 +591,19 @@ Base.@nospecializeinfer function _kernel_whole(s, @nospecialize(base), field::Sy
         table isa NamedTuple && isdefined(table, field) && getfield(table, field) isa _Built && _kernel_slots(getfield(table, field))
     end
     base
+end
+
+# The state held in this method whose record is `record`, as its name where it is held => the state as it
+# is held (`_KernelMember`), or `nothing` for a record of another kind. The build keeps every held state of
+# the method (`_BuildFacts`), since a record is handed on: to a free update, and to an update of another
+# held state, whose scope does not hold this one. Two held states with the same names for the same
+# quantities have one record, and the first answers: they own no field, so no equation of theirs fixed
+# one, and what `constants` gives is asked by the quantity.
+Base.@nospecializeinfer function _kernel_held(s, @nospecialize(record::NamedTuple))
+    for held in s.source.build.held_states
+        last(held).record === record && return held
+    end
+    nothing
 end
 
 # The quantity that an assignment to `name` writes. A name that held `nothing`

@@ -164,9 +164,10 @@ mutable struct _BuildFacts
     renamed::Any                     # a quantity => the one that stands for it after copies were merged
     assigned::Set{Symbol}            # the names that the texts of the method's states assign (`_kernel_is_function`)
     scratch::Set{Symbol}             # the names that the lowering of an equation gave quantities of its own (`_kernel_scratch!`)
+    held_states::Vector{Any}         # the states that a state of the method holds, each as its name there => the state as it is held (`_kernel_held`)
 end
 _BuildFacts() = _BuildFacts(_BuildFrame(), Dict{Any,Symbol}(), Any[], Any[], 0, Set{Symbol}(), identity, Set{Symbol}(),
-    Set{Symbol}())
+    Set{Symbol}(), Any[])
 
 # The arguments are a dictionary, since each call and each lifted operand adds
 # names: a `NamedTuple` of them would be a new type, and new code, every time.

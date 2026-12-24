@@ -1544,6 +1544,50 @@ end
         recount!(__self__)
     end
 end
+# A free update that is given a state which another state holds, and assigns a field of it that the build
+# knows. `centring` of `centred_part` is fixed by its equation where `prior` is `nothing`, and `enabled` of
+# `switched` stands for `fast` of `constants`, which its holder gave it. The updates of the held state
+# decide by what the build knows, so neither write is taken. A field that the build does not know is
+# written as before (`bump!(whole, x)` in `two_tallies`).
+@kernel centred_part(a, prior) = begin
+    centring = isnothing(prior) ? nothing : prior.shift
+    add!() = begin
+        if isnothing(centring)
+            a += 1
+        else
+            a += centring
+        end
+    end
+end
+@kernel recentre!(t, v) = begin
+    t.centring = v
+end
+@kernel holds_centred(a, prior) = begin
+    centre = centred_part(; a, prior)
+    go!() = begin
+        recentre!(centre, a)
+        add!(centre)
+    end
+end
+@kernel switched(a, enabled) = begin
+    add!() = begin
+        if enabled
+            a += 1
+        else
+            a += 10
+        end
+    end
+end
+@kernel switch!(t, v) = begin
+    t.enabled = v > 100
+end
+@kernel holds_switched(a) = begin
+    gate = switched(; a, enabled=fast)
+    go!() = begin
+        switch!(gate, a)
+        add!(gate)
+    end
+end
 # A size that no array of an entry gives: it follows from the number `n`.
 @kernel counted(a, x, n) = begin
     from_number!() = begin
@@ -2481,6 +2525,16 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
             "give the value of the run another name" fixes(:whole_state!)
         @test_throws "a name or a field that is fixed when the method is built stands where a quantity of the run is written; " *
             "give the value of the run another name" fixes(:whole_table!)
+        # A state that another state holds, handed to a free update: the held state's own scope is asked.
+        # The field that an equation of the held state fixed, and the field that stands for a name of
+        # `constants`. Both writes were taken up to 0.1.94.
+        @test_throws "`centre.centring` is nothing, fixed when the method is built, and takes a value of the run here; " *
+            "give the value of the run another name" compile_state_transition(S.holds_centred, :go!, (; a=1.0, prior=nothing);
+            outputs=(:a,))
+        @test_throws "`gate.enabled` takes a value of the run here, and `constants` gives `fast`, which it stands for here, " *
+            "as true, fixed when the method is built: the build decides by that value, so no update assigns the name. " *
+            "Give the value of the run another name" compile_state_transition(S.holds_switched, :go!, (; a=1.0); outputs=(:a,),
+            constants=(; fast=true))
         # A name of `constants` takes no value of the run, at any place where a write finds its quantity:
         # a plain assignment, the result of a call, one of two results, the index of a loop, `copy!`, a
         # field of the state handed whole, and a parameter of an update of the state that was handed the

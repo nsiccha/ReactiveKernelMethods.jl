@@ -20,6 +20,20 @@ this file. An entry that breaks something a dependant relies on says
   ran, up to 0.1.94, with no word from the build. Both are refused now where
   the text is read, also inside a branch. Write the call or the loop inside
   an update of the state.
+- **Fixed, and a text can meet the refusal: a write through a state that
+  another state holds, to a field that the build knows.** The entry of
+  0.1.94 says of it "One such write is still taken in this version". A free
+  update that is given a state which another state holds assigned a field
+  that an equation of the held state fixed, or a field that stands for a
+  name of `constants` which the held state was given. The write was taken,
+  and the updates of the held state kept the arm that the build had chosen,
+  whatever was written. It is refused now where the method is built, as the
+  same write to the state itself is: the held state is asked what the build
+  knows of the field. The refusal names the field as its holder does, as in
+  `inner.centering`. No text of the package or of its tests had the form.
+  The other point that 0.1.94 leaves open is still open: a field that a
+  table of `constants` fixes holds for every call, and a call that gives
+  another value there is not refused.
 
 ### The random draws of the warm-ups as kernels, `warmuphmc_randomness(:stream)`, and a stream with a `Float32` position in two steps
 
