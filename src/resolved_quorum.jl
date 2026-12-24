@@ -31,8 +31,9 @@ Where the method has prototypes, `prepare_data` refuses data of another kind
 than theirs by the name of the entry: an integer where they have a
 floating-point number or the other way round, another number of axes, or other
 names. A number may have another width. One that the module does not hold is
-refused: JAX has 32 bits for it unless its 64-bit mode is on, and a module of
-`float_type=Float32` has 32 bits for a floating-point number.
+refused, whether it is given or computed there: JAX has 32 bits for it unless its
+64-bit mode is on, and a module of `float_type=Float32` has 32 bits for a
+floating-point number.
 `bind` is a plain function of its arguments. A caller that has one compiled
 function for many datasets binds inside of it, and the prepared data are an
 argument of that function:
@@ -224,7 +225,8 @@ function _emit_quorum_data(out, data, between::Bool, protos::NamedTuple, float_t
     arguments = join(names, ", ")
     programs = between ? ("round", "summary", "between") : ("round", "summary")
     entries = join(("\"$program\": _$program.prepare_data($arguments)" for program in programs), ",\n            ")
-    checks = join(("    _check_data($(_jax_name(name)), $argument, $(_data_kind(typeof(protos[name]), float_type)))\n"
+    checks = join(("    $argument = _check_data($(_jax_name(name)), $argument, " *
+        "$(_data_kind(typeof(protos[name]), float_type)))\n"
         for (name, argument) in zip(data, names) if haskey(protos, name)))
     isempty(checks) || println(out, _JAX_DATA_CHECK)
     println(out, "DATA = (", join((_jax_name(name) for name in data), ", "), ",)\n")

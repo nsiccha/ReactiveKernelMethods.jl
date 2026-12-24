@@ -255,7 +255,7 @@ def check_alone(directory):
         for value in (1e300, -1e300, 1e-300):
             refused(f"`data.x` holds {value}, which float32 does not hold. This module holds float64 values as "
                     "float32: build it with `float_type=Float64`, or scale the data", single, [[1.5, value]])
-    refused("`d` holds 1e+300, which float32 does not hold. Declare the entry as `Float64`, or scale the data",
+    refused("`d` holds 1e+300, which float32 does not hold. Declare the entry in double precision, or scale the data",
             lambda: scope["_check_data"]("d", 1e300, ("numbers", "float32", 0), strict=False))
 
     # What `prepare_data` computed is asked, too, as far as JAX holds it in 32 bits.

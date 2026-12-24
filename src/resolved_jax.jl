@@ -717,7 +717,8 @@ function _jax_site!(e, k::PureKernel, f::_JAXCallee, ports)
         types = _port_types(k.types)
         kinds = map(ports) do (p, _)
             T = types isa NamedTuple && haskey(types, p) ? types[p] : _port_type(k.spec.ports[p])
-            T <: Union{AbstractFloat, Complex} ? _ANY_DATA : _data_kind(T, e.float_type)     # which is not cast
+            # A floating-point scalar is not cast in double precision.
+            T <: Union{Float64, ComplexF64} && e.float_type === Float64 ? _ANY_DATA : _data_kind(T, e.float_type)
         end
         push!(e.prepared, _JAXPrepared(key, f.prepare, Pair{String,Symbol}[String(p) => q for (p, q) in ports], kinds))
         key
@@ -1181,9 +1182,10 @@ depending on changing state remain dynamic and are refused.
 
 `prepare_data` casts the data to the types that the method reads, and refuses
 by the entry's name a value that would become another number: 1.5 where that type
-is `Int64`, and an integer of more than 32 bits that the transition is handed
-without JAX's 64-bit mode. Whole floating-point numbers for integers, integers
-for floating-point numbers and numbers of another width are taken.
+is `Int64`, 1e300 and 1e-300 in a module of `float_type=Float32`, and, without
+JAX's 64-bit mode, an integer of more than 32 bits or a number like 1e300 that
+the transition is handed. Whole floating-point numbers for integers, integers for
+floating-point numbers and numbers of another width are taken.
 
 `runtime_checks` says how a failed runtime check of a kernel is reported.
 With the default `:raise` it raises through a host callback, as a
@@ -1223,8 +1225,9 @@ end
 
 # The module's `prepare_data`: the run-fixed inputs, which `transition` reads
 # where no kernel takes them as prepared data, and each call's prepared data.
-# With `check` it refuses a value that a cast on this way would change
-# (`_JAX_DATA_CHECK`).
+# With `check` it refuses a value that a cast on this way would change, and a
+# module without it asks the data itself. What is computed here is asked in
+# both (`_check_handed`, in `_JAX_DATA_CHECK`).
 function _jax_prepare_data!(out, e, data, runtime_data; check=true)
     println(out)
     println(out, "def prepare_data", _jax_pack(data; single_comma=false), ":")
@@ -1240,7 +1243,8 @@ function _jax_prepare_data!(out, e, data, runtime_data; check=true)
     # Two calls may read one input as two types.
     for (q, kind) in unique((q, kind) for p in e.prepared for ((_, q), kind) in zip(p.ports, p.kinds))
         check && kind != _ANY_DATA &&
-            println(out, "    _check_data(", _jax_name(q), ", ", e.names[q], ", ", kind, ", strict=False)")
+            println(out, "    ", e.names[q], " = _check_data(", _jax_name(q), ", ", e.names[q], ", ", kind,
+                ", strict=False)")
     end
     for p in e.prepared
         arguments = ["**{" * join((_jax_name(port) * ": " * e.names[q] for (port, q) in p.ports), ", ") * "}"]
@@ -1248,7 +1252,7 @@ function _jax_prepare_data!(out, e, data, runtime_data; check=true)
     end
     entries = [[_jax_name(n) * ": " * n for n in runtime_data]; [_jax_name(p.key) * ": " * p.key for p in e.prepared]]
     prepared = _jax_pack(entries, "    "; open="{", close="}", single_comma=false)
-    println(out, "    return ", check ? "_check_handed($prepared)" : prepared)
+    println(out, "    return _check_handed(", prepared, ")")
 end
 
 # A condition at entry as Python, on the shapes that the trace sees. A record

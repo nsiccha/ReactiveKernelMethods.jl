@@ -185,9 +185,13 @@ this file. An entry that breaks something a dependant relies on says
   - `prepare_data` takes a number of another width, as `float32` for `float64`,
     if the module holds it. Without its 64-bit mode JAX has 32 bits for it, and
     an integer above 2147483647 is refused. A module of `float_type=Float32`
-    has 32 bits for a floating-point number in either mode. A dictionary's
-    order says nothing there. In Julia the fields of a named tuple have the
-    prototype's order.
+    has 32 bits for a floating-point number in either mode. What these round
+    is taken: a finite number stays finite, and one that is not zero does not
+    become zero. A dictionary's order says nothing there. In Julia the fields
+    of a named tuple have the prototype's order.
+  - Without the 64-bit mode `prepare_data` also refuses what it computed and
+    JAX would hold as another integer or as infinite, such as a running sum of
+    large counts.
   - `bind` refuses data that `prepare_data` did not return.
   - `jax_source(method, carried)` refuses data with a struct among its own
     fields, as a node of a tree is, because their entries have no end.
@@ -211,8 +215,9 @@ this file. An entry that breaks something a dependant relies on says
   "`table.counts` holds 1.5, which int64 does not hold". The data are cast to
   the types that the method reads, and nothing said where that changes them.
   0.1.95 went on with other data than it was given:
-  - 1.5 in an array of integers became 1, NaN became the lowest integer, and 2
-    in an array of Booleans became `True`;
+  - 1.5 in an array of integers became 1, also in an array of Python objects.
+    NaN became the lowest integer. In an array of Booleans 2 and every text
+    became `True`, and `None` became `False`;
   - 1.5 for an integer scalar became 1 where the scalar sets a size or a
     branch, and where the transition is handed it. Where `prepare_data`
     computes with it, and mostly in a record, it was read as 1.5. That is
@@ -223,16 +228,24 @@ this file. An entry that breaks something a dependant relies on says
   - an integer of more than 32 bits that the transition is handed became
     another integer in JAX without its 64-bit mode, as a module of
     `float_type=Float32` usually runs;
+  - 1e300 became infinite and 1e-300 became zero in a module of
+    `float_type=Float32`. In JAX without its 64-bit mode a module of double
+    precision refuses 1e300 where the transition is handed it, and takes
+    1e-300 as zero as before;
   - a Python named tuple with the method's fields in another order had its
     entries taken for one another.
 - What to change: give an integer for an entry that is declared as one, or
   declare the entry as a floating-point number, in the kernel or in the inputs
-  that the method is built with. Turn JAX's 64-bit mode on for large integers,
-  and give a record as a dictionary.
+  that the method is built with. For numbers out of the range of single
+  precision build the module with `float_type=Float64`, or scale the data.
+  Turn JAX's 64-bit mode on for large integers, and give a record as a
+  dictionary.
 - Every other call is taken as before: whole floating-point numbers for
   integers, integers for floating-point numbers, another width, a dictionary
-  with further entries, a tuple in the order of the fields. A floating-point
-  number is rounded to the method's type, as in Julia.
+  with further entries, a tuple in the order of the fields, and rows that can
+  be read only once, such as a generator. A floating-point number is rounded to
+  the method's type, as in Julia: a finite number stays finite, and one that is
+  not zero does not become zero.
 - The text of every module with declared data has this check. A module without
   is unchanged.
 - The casts are those of ReactiveKernels (snag `prepare-data-cas-307a5ccb`),
