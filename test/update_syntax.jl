@@ -1615,6 +1615,47 @@ end
         flags .|= v .> 0
     end
 end
+# The lowering names a loop's number of rounds `count`, and `index` its counter where the author has no name for the
+# number of the round. The state's inputs of these names are arrays, and no loop mentions them.
+@kernel round_names(count, index, x, X, a) = begin
+    entries!() = begin
+        for k in eachindex(x)
+            a += k * x[k]
+        end
+    end
+    columns!() = begin
+        for j in axes(X, 2)
+            a += j * X[1, j]
+        end
+    end
+    numbered!() = begin
+        for (i, v) in enumerate(x)
+            a += i * v
+        end
+    end
+    # A part of a round that nothing reads.
+    parts!() = begin
+        for (_, v) in enumerate(x)
+            a += v
+        end
+        for (i, _) in enumerate(x)
+            a += i
+        end
+    end
+    # The author's name may be assigned in a round, and the next round has its own number.
+    reassigned!() = begin
+        for k in eachindex(x)
+            k = 2k
+            a += k
+        end
+    end
+    left!() = begin
+        for k in eachindex(x)
+            x[k] > 2 && break
+            a += k
+        end
+    end
+end
 # `_` on the left drops that result.
 @kernel dropped(x, rate, y) = begin
     second!() = begin
@@ -2268,6 +2309,7 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     ]
     nested = (; a=0.0, go=true, n=3, v=[1.0, -1.0, 2.0])
     flagged = (; flags=[true, true, false], v=[1.0, -1.0, 2.0], n=3)
+    rounds = (; count=[7, 8], index=[9, 9, 9], x=[1.0, 2.0, 3.0], X=[1.0 2.0; 3.0 4.0], a=0.0)
     cases = [
         decided...,
         left...,
@@ -2276,6 +2318,9 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         "nest_three_ranges" => (owned(S.nests, :three_ranges!, nested, (:a,)), (26.0,), 0),
         "nest_dependent_range" => (owned(S.nests, :dependent_range!, nested, (:a,)), (15.0,), 0),
         "nest_inside_a_loop" => (owned(S.nests, :inside_a_loop!, nested, (:a,)), (6.0,), 0),
+        # Loops of a state with inputs named `count` and `index`.
+        ("round_$name" => (owned(S.round_names, Symbol(name, :!), rounds, (:a,)), (expected,), 0) for (name, expected) in
+            (("entries", 14.0), ("columns", 5.0), ("numbered", 14.0), ("parts", 12.0), ("reassigned", 12.0), ("left", 3.0)))...,
         # `&=` on a field and on an entry, `.&=` and `.|=` on a whole array.
         "narrowed_field" => (owned(S.nests, :narrowed_field!, nested, (:a,)), (0.0,), 0),
         "narrowed_entries" => (owned(S.narrowed, :entries!, flagged, (:flags,)), ([true, false, false],), 0),
@@ -2549,6 +2594,14 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         occursin("results_", name) || startswith(name, "kernel_") || startswith(name, "function_") ||
             startswith(name, "own_names_") || startswith(name, "own_draws_") || continue
         @test check_program(s) === s
+    end
+    # A round counts with the author's name where that is the number of the round, and nothing copies it.
+    @testset "round_$update counts with `$name`" for (update, name) in (("entries", "k"), ("columns", "j"), ("numbered", "i"))
+        s = first(Dict(cases)["round_$update"])
+        @test check_program(s) === s
+        text = program_text(s.program)
+        @test occursin(Regex("times, \\S*\\b$name = 1, 2, \\.\\.\\."), text)
+        @test !occursin(Regex("copy \\S*\\b$name = "), text)
     end
     # A kernel given in `bindings` that takes a function of `bindings`. Its
     # results are those of its last line, read by name from the function it is

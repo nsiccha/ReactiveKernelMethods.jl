@@ -879,6 +879,21 @@ function _iteration!(s, out, target, range, k)
         "loop over `a:b`, `a:step:b`, `eachindex(v)`, `axes(X, d)`, `eachcol(X)`, `eachrow(X)`, `enumerate(...)` or a vector")
 end
 
+# The author's name for the number of the round, where the loop has one: that of `1:n`, of `eachindex(v)` and of
+# `axes(X, d)`, and the first of the two of `enumerate(...)`. The loop then counts with it, and nothing copies it.
+function _round_name(target, range)
+    range = _strip_block(range)
+    Meta.isexpr(range, :call) || return nothing
+    f = first(range.args)
+    if f === :enumerate
+        # The loop needs a name here, since the second one is read with it.
+        name = Meta.isexpr(target, :tuple, 2) ? first(target.args) : nothing
+        return name isa Symbol && name !== :_ ? name : nothing
+    end
+    counts = f in (:eachindex, :axes) || (f === :(:) && length(range.args) == 3 && range.args[2] === 1)
+    counts && target isa Symbol ? target : nothing
+end
+
 function _lower_loop!(s, out, x, outer)
     head, body = x.args
     if x.head === :for && Meta.isexpr(head, :block)
@@ -903,11 +918,12 @@ function _lower_loop!(s, out, x, outer)
     end
     if x.head === :for
         target, range = head.args
-        simple = target isa Symbol && Meta.isexpr(range, :call, 3) && range.args[1] === :(:) && range.args[2] === 1
-        k = simple && !leaves ? target : _fresh!(s, :index)
+        # A loop that the text can leave counts by itself, in a name of its own: the author's may be assigned in a round.
+        own = leaves ? nothing : _round_name(target, range)
+        k = isnothing(own) ? _fresh!(s, :index) : own
         n, begins = _iteration!(s, out, target, range, k)
-        target === :_ && (begins = Any[])
-        filter!(b -> b.args[1] !== b.args[2], begins)
+        # A part that the text calls `_` is not read, as in `for (_, x) in enumerate(v)`.
+        filter!(b -> b.args[1] !== :_ && b.args[1] !== b.args[2], begins)
         if !leaves
             n = _is_dotted_name(n) ? n : _save!(s, out, n, :count)
             push!(out, Expr(:for, Expr(:(=), target === :_ ? :_ : k, Expr(:call, :(:), 1, n)), body_block(begins)))

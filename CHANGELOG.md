@@ -376,6 +376,17 @@ written into) is cut here to what this rule adds.
     for it. Up to 0.1.95 `resolved_kernel` refused such an input. Everywhere
     else, as in `inputs=(; result=1)` and in the arguments of the emitted JAX
     entry, the input keeps its name.
+- **Fixed: a state with an input named `count` or `index` may have a loop.**
+  The lowering gives these names to the number of a loop's rounds and to their
+  counter, and a loop such as `for k in eachindex(x)` was refused in such a
+  state, whether it mentioned the input or not.
+  - **The loop counts with the author's name** in `for k in eachindex(x)`, `for
+    k in axes(X, d)` and `for (k, v) in enumerate(x)`, as it did in `for k in
+    1:n`. The printed program reads `repeat ... times, k = 1, 2, ...`, and has
+    no `copy k = ...` in each round. The results are the same. No program that
+    the package stores changes.
+  - **`_` drops a part of a round,** as in `for (_, v) in enumerate(x)`. That
+    was refused, in words about a line `_ = ...` that the text does not have.
 - **A NUTS transition no longer takes `half_weight` and `half_accept` at
   entry.** The text that seeds a tree assigns both now, under every rule.
   `nuts_inputs` of a transition by DynamicHMC's rule with a diagonal metric
