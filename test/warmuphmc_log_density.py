@@ -92,9 +92,12 @@ def interpreted_fit(module, case):
         return jax.tree.map(lambda *values: jnp.stack(values), *[written(module, chain) for chain in chains])
 
     fit = module.bind(data=module.prepare_data(case["data"]))
-    states = jax.jit(fit.run_quorum)(batch(case["start"]), case["min_completed"], np.asarray(case["thresholds"]))
-    compare(module.QUANTITIES[:-1], states[0], batch(case["stop"])[0])
-    print(f"a fit of {len(case['start'])} chains ends at the interpreter's values")
+    # `run_quorum` with a limit, so that a fit without an end fails here.
+    quorum = jax.jit(fit.begin_quorum)(batch(case["start"]), case["min_completed"], np.asarray(case["thresholds"]))
+    quorum = jax.jit(fit.advance_quorum)(quorum, case["rounds"])
+    assert bool(quorum.finished) and int(quorum.rounds) == case["rounds"]
+    compare(module.QUANTITIES[:-1], quorum.states[0], batch(case["stop"])[0])
+    print(f"a fit of {len(case['start'])} chains ends at the interpreter's values after {case['rounds']} rounds")
 
 
 def interpreted_rounds(module, case):

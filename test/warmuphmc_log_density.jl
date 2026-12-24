@@ -335,12 +335,14 @@ in_rows(data) = (; x=[collect(row) for row in eachrow(data.x)], data.y)
     data = observations(9)
     states = [fresh(; data), fresh(; data, key=18)]
     starts = map(state -> snapshot(state, method), states)
-    quorum = advance!(quorum_state(states, method))
+    # With a limit, here and in JAX: without the shared step no chain would ever sample, and the fit would have no end.
+    quorum = advance!(quorum_state(states, method), 100)
+    @test quorum.finished
     stops = map(state -> snapshot(state, method), states)
     @test all(state -> read!(state, :draw_index) == 8, states)
     @test first(starts).inverse_mass != first(stops).inverse_mass == last(stops).inverse_mass
     rounds_in_jax(method, cases...,
-        (; data=in_rows(data), start=starts, stop=stops, quorum.min_completed, quorum.thresholds))
+        (; data=in_rows(data), start=starts, stop=stops, quorum.rounds, quorum.min_completed, quorum.thresholds))
 end
 
 # The one-cell funnel in the model's coordinates, with its observation as the data. `_one_cell_sampler` is the same
