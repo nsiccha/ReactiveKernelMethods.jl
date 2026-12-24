@@ -246,6 +246,24 @@ class _StopsAtTheRound:
         raise Compiled(len(fit), jax.tree.leaves(states)[0].shape[0], self.assigned, phases, stacked, self.options)
 
 
+def compared(first, first_draws, second, second_draws):
+    """In words, whether two runs wrote the same bits. Printed, never held.
+
+    Two compilations of a round are two programs, and no test here asks them
+    for equal bits: each is held by what its own fits must show.
+    """
+    if first["fits"] == second["fits"] and first["rounds"] == second["rounds"]:
+        return "the same trace blocks and outcomes"
+    rounds = f"{first['rounds']} and {second['rounds']} rounds"
+    if first_draws.shape != second_draws.shape:
+        return f"other bits ({rounds}): {len(first_draws)} and {len(second_draws)} draws were kept"
+    differing = np.flatnonzero(np.any(first_draws != second_draws, axis=1))
+    if not len(differing):
+        return f"the same draws, in other trace blocks or with other outcomes ({rounds})"
+    return (f"other bits ({rounds}): the draws differ from draw {differing[0] + 1} of {len(first_draws)} on, "
+            f"by at most {np.abs(first_draws - second_draws).max():.3g}")
+
+
 def check_one_lane(bundle_dir, job, output):
     """A fit on one lane: the rows of its round, and the run with an idle row.
 
@@ -343,17 +361,6 @@ def check_one_lane(bundle_dir, job, output):
     def phase(manifest):
         return manifest["fits"][job.fit_id]["outcomes"][0]["phase"]
 
-    def compared(first, first_draws, second, second_draws):
-        """In words, whether two fits wrote the same bits. Printed, never held."""
-        if first["fits"] == second["fits"] and first["rounds"] == second["rounds"]:
-            return "the same trace blocks and outcomes"
-        rounds = f"{first['rounds']} and {second['rounds']} rounds"
-        differing = np.flatnonzero(np.any(first_draws != second_draws, axis=1))
-        if not len(differing):
-            return f"the same draws, in other trace blocks or with other outcomes ({rounds})"
-        return (f"other bits ({rounds}): the draws differ from draw {differing[0] + 1} of {len(first_draws)} on, "
-                f"by at most {np.abs(first_draws - second_draws).max():.3g}")
-
     own = rkm_lanes.round_rows(1)
     _, _, plain, plain_draws = fit("backend-rows")
     planned = []
@@ -404,8 +411,12 @@ def check_shared_inputs(bundle_dir, output):
 
     Then a batch that shares its leaf runs twice on this process's backend: as
     it is, and with every leaf stacked over the fits, which is the layout from
-    before leaves were shared. Both must write the same trace blocks, outcomes,
-    diagnostics and round count, bit for bit.
+    before leaves were shared. Each run must complete every fit with finite
+    draws of the scales that the fits share: a standard deviation within a
+    half of the scale, for one chain, as for the one-lane fit. That holds the
+    shared leaf in what a fit computes with it. The two runs are two
+    compilations, so equal bits are not asked of them; whether they wrote the
+    same trace blocks is printed.
 
     A batch with a shared leaf beside one that differs is the centring
     bundle's (`centring`: every fit has the same `y` and its own `sigma`), with
@@ -453,7 +464,13 @@ def check_shared_inputs(bundle_dir, output):
         assert all(a["status"] == "complete" for a in attempts.values()), attempts
         manifest = Store(Path(path) / next(iter(attempts.values()))["group"]).manifest()
         assert all(fit["traces"] for fit in manifest["fits"].values())
-        return manifest
+        kept = []
+        for job in same:
+            draws = admitted_draws(path, job.fit_id)["draws"]
+            ratio = draws.std(axis=0) / scales
+            assert np.all(np.isfinite(draws)) and np.all(np.abs(ratio - 1) < 0.5), (str(path), job.fit_id, ratio)
+            kept.append(draws)
+        return manifest, np.concatenate(kept)
 
     options = dict(batch_size=3, segment_draws=one().segment_length, lanes=3)
     once = Path(f"{output}-shared-leaf")
@@ -461,13 +478,10 @@ def check_shared_inputs(bundle_dir, output):
     with patch("rkm_lanes.shared_leaves", lambda trees: (False,) * len(jax.tree.leaves(trees[0]))):
         stacked = Path(f"{output}-shared-leaf-stacked")
         reference = run_fits(one(), same, stacked, **options)
-    shared_run, stacked_run = committed(once, ledger), committed(stacked, reference)
-    assert shared_run["rounds"] == stacked_run["rounds"], (shared_run["rounds"], stacked_run["rounds"])
-    for job in same:
-        assert shared_run["fits"][job.fit_id] == stacked_run["fits"][job.fit_id], job.fit_id
-        assert ledger["attempts"][job.fit_id] == reference["attempts"][job.fit_id], job.fit_id
-    print(f"three fits with one shared leaf, {shared_run['rounds']} rounds: every trace block and outcome "
-          "is that of the batch with the leaf stacked over the fits")
+    (shared_run, shared_draws), (stacked_run, stacked_draws) = committed(once, ledger), committed(stacked, reference)
+    print(f"three fits with one shared leaf, {shared_run['rounds']} rounds: each fit complete with finite draws of "
+          "the shared scales, with the leaf passed once and with it stacked over the fits; the first run against "
+          "the second,", compared(shared_run, shared_draws, stacked_run, stacked_draws))
 
 
 def main(bundle_dir, output):

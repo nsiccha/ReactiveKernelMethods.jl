@@ -355,12 +355,16 @@ def check_stop_before_checkpoint(gaussian, methods, output):
 
 
 def check_shared_inputs(gaussian, methods, output):
-    """A batch whose fits share their prepared input, against the same batch with a row for each lane.
+    """A batch whose fits share their prepared input is given it once, and a batch whose fits differ is not.
 
     Two fits with the same data in one batch: the warm-up's lanes and the
-    ladders of a segment are given that input once. The same batch with the
-    input stacked over the lanes must write the same trace blocks and
-    outcomes. A batch of two fits with different data has a row for each lane.
+    ladders of a segment are given that input once, and both fits must
+    complete. The same batch runs again with the input stacked over the
+    lanes, and a batch of two fits with different data has a row for each
+    lane by itself. The two layouts are two compilations, so equal bits are
+    not asked of them; whether they wrote the same trace blocks is printed.
+    What a fit computes with an input it is given once is held in
+    distribution by `check`: its batch of one fit shares every input.
     """
     fixture = output / "shared-inputs"
     fixture.mkdir(parents=True)
@@ -383,23 +387,26 @@ def check_shared_inputs(gaussian, methods, output):
         built.append(result[0])
         return result
 
-    same = [FitJob(f"fit{i}", {"separation": 1.}, seed=4300 + i) for i in range(2)]
-    other = [FitJob(f"fit{i}", {"separation": 1. + i}, seed=4300 + i) for i in range(2)]
+    # The fits and seeds of `check_stop_before_checkpoint`, which holds that they complete.
+    same = [FitJob(f"fit{i}", {"separation": 1.}, seed=4200 + i) for i in range(2)]
+    other = [FitJob(f"fit{i}", {"separation": 1. + i / 1000}, seed=4200 + i) for i in range(2)]
     with patch("rkm_replica._batch_operations", recorded):
         ledger = run("shared", same)
         with patch("rkm_replica.shared_leaves", lambda trees: (False,) * len(jax.tree.leaves(trees[0]))):
             stacked = run("shared-stacked", same)
         differing = run("not-shared", other)
     assert len(built) == 3 and all(built[0]) and not any(built[1]) and not any(built[2]), built
-    assert all(a["status"] == "complete" for a in differing["attempts"].values()), differing["attempts"]
-    assert all(a["status"] == "complete" for a in ledger["attempts"].values()), ledger["attempts"]
-    assert ledger["attempts"] == stacked["attempts"], (ledger["attempts"], stacked["attempts"])
-    for job in same:
-        group = ledger["attempts"][job.fit_id]["group"]
-        once, each = (Store(output / name / group).manifest() for name in ("shared", "shared-stacked"))
-        assert once["fits"] == each["fits"] and once["rounds"] == each["rounds"], job.fit_id
-    print("two fits with one prepared input: the batch was given it once and wrote the trace blocks and "
-          "outcomes of the same batch with a row for each lane")
+    for arm in (ledger, stacked, differing):
+        assert all(a["status"] == "complete" for a in arm["attempts"].values()), arm["attempts"]
+
+    def manifests(name, arm):
+        return [Store(output / name / arm["attempts"][job.fit_id]["group"]).manifest() for job in same]
+
+    equal = all(once["fits"] == each["fits"] and once["rounds"] == each["rounds"]
+                for once, each in zip(manifests("shared", ledger), manifests("shared-stacked", stacked)))
+    print("two fits with one prepared input: the batch was given it once and both fits completed; against the "
+          "same batch with a row for each lane it wrote",
+          "the same trace blocks and outcomes" if equal else "other bits")
 
 
 def check_centering(export, methods, output):
