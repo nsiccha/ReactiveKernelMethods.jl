@@ -439,6 +439,9 @@ end
             @test !isempty(saved["indices"])
             @test occursin(centering === :adapt ? r"BETWEEN_WHEN = \d+" : r"BETWEEN_WHEN = None", method)
             @test isfile(joinpath(dir, "centering.py"))
+            # The starts from Pathfinder, for `WarmupHMCBundle`'s default `init`.
+            @test sort(collect(keys(saved["pathfinder"]))) == ["start.py", "start_at_point.py"]
+            @test all(file -> isfile(joinpath(dir, file)), keys(saved["pathfinder"]))
             cells = length(saved["check"]["control"])
             @test cells == length(saved["indices"]) && !haskey(saved, "n_states")
             @test get(saved, "initial_control", nothing) == saved["check"]["control"] ==

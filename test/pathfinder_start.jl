@@ -316,4 +316,26 @@ end
         "start_single" => () -> jax_case(narrow, short))
 end
 
+@testset "the starts that a bundle of the JAX runner holds" begin
+    # A `Float32` warm-up with two centring controls. The modules and the description of their inputs must name the
+    # same ones: the runner gives the module every input by its name, and adds three of its own.
+    prototype = warmuphmc_prototype(Float32, 3; n_cells=2)
+    mktempdir() do dir
+        described = write_pathfinder_starts(dir, prototype)
+        @test sort(readdir(dir)) == sort(collect(keys(described))) == ["start.py", "start_at_point.py"]
+        for (file, inputs) in described
+            source = read(joinpath(dir, file), String)
+            @test occursin("RUNTIME_CHECKS = \"checkify\"", source)
+            @test occursin("bindings.get(\"value_and_gradient\"", source)
+            # A tuple of strings reads the same in Python and in Julia.
+            named = collect(Meta.parse(match(r"^ *INPUTS = (\(.*\))$"m, source).captures[1]).args)
+            @test sort(named) == sort([[input.name for input in inputs]; "position"; "control"; "rng"])
+            @test all(input -> input.kind in ("bool", "int", "float"), inputs)
+        end
+        # The setting that the runner's `pathfinder_paths` replaces.
+        paths(file) = [input.value for input in described[file] if input.name == "n_paths"]
+        @test paths("start.py") == [4] && isempty(paths("start_at_point.py"))
+    end
+end
+
 end

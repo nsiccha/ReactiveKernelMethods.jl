@@ -45,6 +45,27 @@ this file. An entry that breaks something a dependant relies on says
   most `100eps * max(1, abs(l))`; WarmupHMC's path asks for a gradient whose
   largest entry is at most 1e-8.
 
+### The JAX runner starts its chains with this package's Pathfinder
+
+- **Breaking: a `kind=:warmuphmc` export of an earlier version starts with
+  `init="start"` alone.** An export now holds the chains' starts from
+  Pathfinder, as `start.py` and `start_at_point.py`, and `WarmupHMCBundle`
+  refuses the default `init="pathfinder"` and `"pathfinder_from_start"` without
+  them. Export the model again. Who writes a bundle by hand calls the new
+  `write_pathfinder_starts(directory, prototype)` and puts its result into
+  `export.json` as `pathfinder`.
+- **Every such start is another one for the same seed.** The runner took one
+  path of BlackJAX's Pathfinder for each chain. It now takes the best of four,
+  as WarmupHMC does, with the two checks and the second path above.
+- **Added: `WarmupHMCBundle(...; pathfinder_paths)`,** the number of paths for
+  each chain with `init="pathfinder"`. The default is the export's, four.
+- The checks of a point near a maximum are now in `test/pathfinder_start.jl` and
+  `test/warmuphmc_lanes.py`, in place of `test/warmuphmc_pathfinder.py`.
+  `test/warmuphmc_pathfinder.jl` compares the starts with WarmupHMC's own.
+- **Removed: `pathfinder_start` of `python/rkm_warmuphmc.py`.** Nothing in
+  `python/` imports BlackJAX any more, and a fit's record of its environment
+  does not name its version. The tests still compare with BlackJAX.
+
 ### The L-BFGS methods take no root and no logarithm of a negative number
 
 - **Fixed: rounding could make an entry of the diagonal first inverse Hessian

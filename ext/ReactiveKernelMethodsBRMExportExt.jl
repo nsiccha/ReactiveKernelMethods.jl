@@ -276,7 +276,11 @@ function export_brm_method_body(dir, rk, start, emit, progress; kind=nothing,
         adaptive && !isempty(kernels.indices) && write(joinpath(dir, "centering.py"),
             jax_kernels((; prepared.map_kernels.map, inverse=prepared.map_kernels.from_model); runtime_checks))
         write(joinpath(dir, "model.py"), string(density))
-        payload = merge(payload, (; inputs=rk_bound_data(rk, density)))
+        # The starts from Pathfinder, for the runner of a warm-up. The dense runner has none.
+        starts = !adaptive ? (;) : with_progress(progress; description="Emit starts") do _
+            (; pathfinder=ReactiveKernelMethods.write_pathfinder_starts(dir, prototype; runtime_checks))
+        end
+        payload = merge(payload, starts, (; inputs=rk_bound_data(rk, density)))
         open(joinpath(dir, "export.json"), "w") do io
             JSON.print(io, json_rows(payload))
         end

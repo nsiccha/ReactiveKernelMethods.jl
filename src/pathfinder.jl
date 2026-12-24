@@ -733,6 +733,35 @@ function pathfinder_start_method(; value_and_gradient, position::AbstractVector{
 end
 
 """
+    write_pathfinder_starts(directory, prototype; runtime_checks = :checkify)
+
+Write the starts from Pathfinder of a `WarmupHMCBundle` beside its `method.py`, for the position and the control of
+`prototype` ([`warmuphmc_prototype`](@ref)). `start.py` is [`pathfinder_start_method`](@ref) from points that it
+draws, and `start_at_point.py` the one from a point that is given, each with its default settings. The runner binds
+the bundle's model to them, as it does to `method.py`.
+
+The result is what the bundle's `export.json` holds under the name `pathfinder`: for each file the inputs of its
+module, but for `position`, `control` and `rng`, which the runner gives. An input is described as
+[`warmuphmc_state_spec`](@ref) describes a quantity of a chain.
+
+`export_brm_method` calls this. Who writes a bundle by hand calls it too, or leaves it out: such a bundle runs with
+`init="start"`. The runner maps the modules over chains, so they are written with `runtime_checks = :checkify`, as
+`method.py` must be.
+"""
+function write_pathfinder_starts(directory, prototype::NamedTuple; runtime_checks=:checkify)
+    mkpath(directory)
+    target = BlackBoxKernel(:value_and_gradient;
+        native=NativeBinding((q, control) -> throw(ArgumentError("bind the model to value_and_gradient"))))
+    start(; settings...) = pathfinder_start_method(; value_and_gradient=target, prototype.position,
+        prototype.control, rng=random_stream(0), settings...)
+    Dict(map(("start.py" => start(), "start_at_point.py" => start(; init_radius=nothing))) do (name, method)
+        write(joinpath(directory, name), jax_source(method; runtime_checks))
+        name => [merge((; name=String(n)), _whmc_spec_value(x)) for (n, x) in pairs(method.inputs)
+            if n ∉ (:position, :control, :rng)]
+    end)
+end
+
+"""
     importance_resampling_method(; log_ratios, rng)
 
 Importance resampling as a `SamplerTransition`. `log_ratios[m]` is the log of the target's density over the

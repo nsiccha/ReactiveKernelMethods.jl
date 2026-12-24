@@ -57,7 +57,8 @@ export warmuphmc_method, warmuphmc_prototype, warmuphmc_state, warmuphmc_state_s
 export effective_sample_size, split_rhat, coordinate_ess_rhat, worst_ess_rhat, psis_log_weights,
        kish_effective_size
 export ess_rhat_method
-export lbfgs_method, pathfinder_method, pathfinder_start_method, finite_start_method, importance_resampling_method
+export lbfgs_method, pathfinder_method, pathfinder_start_method, finite_start_method, importance_resampling_method,
+       write_pathfinder_starts
 
 include("emitter_fallbacks.jl")
 include("bindings.jl")
