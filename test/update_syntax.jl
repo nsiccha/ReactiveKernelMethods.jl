@@ -2886,7 +2886,11 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         "@kernel unnamed(x) = begin\n mark = (; twice = 2x)\n go!() = begin\n x += 1\n end\nend")
     @test_throws "`observe!=see!` reads as `observe != see!`; to give the update `observe!`, write `observe! = see!` with spaces" expanded(
         "@kernel unspaced(x, n; step) = begin\n path = walk(x, n; step, observe!=see!)\n run!() = begin\n advance!(path)\n end\nend")
-    @test_throws "sums has no value for its input count; pass it, give it a default, or carry it as `sums_count`" owned(
+    # A carried count would stay what it was at entry, so the words say where a count is kept.
+    @test_throws "sums has no value for its input count; pass it, give it a default, or carry it as `sums_count`. " *
+        "A carried value that no update writes stays what it was at entry. A value that the state only reads and that " *
+        "changes while the state is used is a field of the holder's own. The `count` of `shifted_sums` is one: the " *
+        "holder's text sets it to 0 where it starts the sums and adds one to it beside each `add!`" owned(
         S.uncounted_sums, :take!, (; x=[1.0], sums_shift=[0.5], sums_total=[0.0], sums_squares=[0.0]), (:sums_total,))
     @test_throws r"collects one number from every cell.*write `stack\(t\.slope" owned(S.descent, :misread!, columns, (:X,))
     @test_throws r"more than one axis" macroexpand(S, :(@kernel grid(X, w) = begin

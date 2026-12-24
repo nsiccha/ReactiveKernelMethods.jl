@@ -11,11 +11,12 @@ final pass with `settle = true` decides every chain that is still waiting. The
 first verdict entry is a status code, an index into `statuses` from zero.
 
 `common` names source quantities that every chain of a batch holds with the
-same value, such as the number of steps in a round. A quorum refuses a batch
-whose chains differ in one of them. A target that runs the batch as one program
-gives the chains one value for each: in emitted JAX a loop that counts to a
-common quantity then runs equally long in every chain, and `jax.vmap` does not
-select every value the loop carries at each of its steps.
+same value, such as the number of steps in a round: a tuple of names, or one
+name. A quorum refuses a batch whose chains differ in one of them. A target
+that runs the batch as one program gives the chains one value for each: in
+emitted JAX a loop that counts to a common quantity then runs equally long in
+every chain, and `jax.vmap` does not select every value the loop carries at
+each of its steps.
 """
 struct QuorumMethod
     method::MethodSpec
@@ -58,7 +59,8 @@ struct QuorumMethod
             throw(ArgumentError("a between-rounds step needs its condition, and the condition its step"))
         isnothing(between_when) || _require_quantity(method.graph, between_when)
         between isa MethodSpec && (between = between.body)
-        common = collect(Symbol, common)
+        # One name stands for itself, as in `common=:steps`: it can mean nothing else here.
+        common = collect(Symbol, common isa Symbol ? (common,) : common)
         allunique(common) || throw(ArgumentError("a common quantity is named once"))
         for name in common
             _require_quantity(method.graph, name)

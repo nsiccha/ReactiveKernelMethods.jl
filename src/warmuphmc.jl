@@ -1067,12 +1067,12 @@ use retained halo rows for slope and scale selection and whole-chain checks.
 
 A prototype that adapts its centring also names `ad_backend`, the
 DifferentiationInterface backend that differentiates the frame's two maps, as
-in `ad_backend=AutoEnzyme()` after `using Enzyme`. When a chain changes its
-controls, each retained halo row's gradient is taken into the new frame
-through that derivative, and the target is evaluated once, for the chain's
-current point. Emitted JAX differentiates the maps with `jax.value_and_grad`
-and does not use the backend, but the method is built with it. A prototype
-with fixed controls does not read `ad_backend`.
+in `ad_backend=AutoEnzyme()` after `using DifferentiationInterface, Enzyme`.
+When a chain changes its controls, each retained halo row's gradient is taken
+into the new frame through that derivative, and the target is evaluated once,
+for the chain's current point. Emitted JAX differentiates the maps with
+`jax.value_and_grad` and does not use the backend, but the method is built with
+it. A prototype with fixed controls does not read `ad_backend`.
 
 The NUTS is the reactive NUTS with DynamicHMC's
 stopping rule, observing every leaf for the halo.
@@ -1160,7 +1160,7 @@ function warmuphmc_method(; value_and_gradient::BlackBoxKernel, prototype::Named
             throw(DimensionMismatch("level states need both c and phi"))
         isnothing(ad_backend) && throw(ArgumentError(
             "the prototype adapts its centring: name the backend that differentiates the frame's maps, " *
-            "as in `ad_backend=AutoEnzyme()` after `using Enzyme` (a DifferentiationInterface backend). " *
+            "as in `ad_backend=AutoEnzyme()` after `using DifferentiationInterface, Enzyme`. " *
             "It takes the retained gradients into a new frame when a chain changes its controls"))
     end
     k = _nuts_kernels(T, :diagonal, :dynamichmc)

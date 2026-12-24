@@ -109,8 +109,18 @@ end
 
 @testset "a prototype that adapts its centring names the derivative backend" begin
     proto = warmuphmc_prototype(Float64, 3; n_cells=1, control=[0.0], centering=:adapt, indices=[1])
-    @test_throws "ad_backend=AutoEnzyme()" warmuphmc_method(;
-        value_and_gradient=one_cell_target(OneCellFunnel(1.5, 0.05)), prototype=proto, centering=one_cell_kernels())
+    build(; given...) = warmuphmc_method(; value_and_gradient=one_cell_target(OneCellFunnel(1.5, 0.05)),
+        prototype=proto, centering=one_cell_kernels(), given...)
+    words = try
+        build()
+    catch error
+        sprint(showerror, error)
+    end
+    # The refusal says what to write, so its words are run as they stand, in a module that has nothing else.
+    advice = match(r"as in `ad_backend=([^`]+)` after `(using [^`]+)`", words)
+    @test !isnothing(advice)
+    backend = include_string(Module(:FollowsTheRefusal), "$(advice[2])\n$(advice[1])")
+    @test build(; ad_backend=backend) isa QuorumMethod
 end
 
 # The first case of "centring selection and transport match WarmupHMC's own

@@ -328,18 +328,18 @@ each with what to write. No default of a keyword changes.
   `warmuphmc_method` on a prototype built with `centering=:adapt` is refused
   without `ad_backend`: "the prototype adapts its centring: name the backend
   that differentiates the frame's maps, as in `ad_backend=AutoEnzyme()`
-  after `using Enzyme`". Write `warmuphmc_method(; value_and_gradient,
-  prototype, centering=k, ad_backend=AutoEnzyme())`. A prototype with fixed
-  controls builds as before.
+  after `using DifferentiationInterface, Enzyme`". Write
+  `warmuphmc_method(; value_and_gradient, prototype, centering=k,
+  ad_backend=AutoEnzyme())`. A prototype with fixed controls builds as
+  before.
 - **Breaking: `shifted_sums` takes `count`.** 0.1.95 names the state among
   the package's accumulators, and its manual shows an observer that holds it
   as `shifted_sums(sum_from, sum_total, sum_squares)`. That is refused where
   the state is held: "sums has no value for its input count; pass it, or
-  give it a default". The words that follow are the general ones for a state
-  that an extension holds, and they offer a header input for a value that
-  the state only reads. A count is a value of the run, so the holder keeps
-  it in a field of its own: 0 where it starts the sums, one more with each
-  value it adds, and given as `count=`. In an observer of NUTS:
+  give it a default". The words that follow say where the holder keeps such
+  a value: in a field of its own, which is 0 where it starts the sums, one
+  more with each value it adds, and given as `count=`. In an observer of
+  NUTS:
 
   ```julia
   @kernel leaf_sums() = begin
@@ -358,15 +358,22 @@ each with what to write. No default of a keyword changes.
   end
   ```
 
-  A state of a method gives a count that it keeps, as `count=n`. The sums
-  have two more names of their own, `mean` and `sd`, which their holder has
-  as `sums_mean` and `sums_sd` and reads as `sums.mean` and `sums.sd`.
+  A state of a method gives a count that it keeps, as `count=n`. An input
+  `sums_count` that the method carries instead would stay what it was at
+  entry while the sums add values. The sums have two more names of their
+  own, `mean` and `sd`, which their holder has as `sums_mean` and `sums_sd`
+  and reads as `sums.mean` and `sums.sd`.
 - **Breaking: a chain's state has seven fields fewer,** the pending row and
   the pending draw (`halo_pending`, `halo_pending_slot`, `halo_pending_q`,
   `halo_pending_g`, `draw_pending`, `draw_pending_slot`,
   `draw_pending_column`). Build a chain's state from this version's
-  prototype or state specification. A state or a specification that 0.1.95
-  built or saved is not one of a method of this version.
+  prototype or state specification. The values of a chain that 0.1.95 saved
+  are refused with the seven among them: `MethodState` says "unknown input
+  halo_pending", and `initialize` of an emitted module, which also takes the
+  values of a specification, "requires exactly the carried quantities". A
+  prototype of 0.1.95 is taken: `warmuphmc_method` keeps the seven as fields
+  that nothing reads or writes, and `warmuphmc_state` leaves out those that
+  its method does not have.
 - **Breaking: two updates of the warm-up's text are gone,** `store!` of
   `leaf_recorder` and `store_draw!` of the chain, which stored the pending
   row and the pending draw after every evaluation. `leaf_recorder` is not
@@ -423,10 +430,10 @@ each with what to write. No default of a keyword changes.
 - **Breaking:** `warmuphmc_method` takes `ad_backend` when the prototype
   adapts its centring, and does not build such a warm-up without it. It is the
   DifferentiationInterface backend that differentiates the centring frame's two
-  maps, as in `ad_backend=AutoEnzyme()` after `using Enzyme`. To change: add
-  the keyword where `centering=k` is passed. The backend's package must be
-  loaded when the method is built, also where only JAX is emitted. A prototype
-  with fixed controls does not read the keyword.
+  maps, as in `ad_backend=AutoEnzyme()` after `using DifferentiationInterface,
+  Enzyme`. To change: add the keyword where `centering=k` is passed. The
+  backend's package must be loaded when the method is built, also where only
+  JAX is emitted. A prototype with fixed controls does not read the keyword.
 - When a chain changes its centring controls, each retained halo row's
   gradient is taken into the new frame through the derivative of the frame's
   two maps, as WarmupHMC does, and the target is evaluated once, for the
@@ -494,7 +501,7 @@ each with what to write. No default of a keyword changes.
   as a batch of their own. One chain's `run` and the fit drivers (`run_fits`)
   are unchanged: the drivers already passed one count.
 - `QuorumMethod` takes `common`: the names of source quantities that every
-  chain of a batch holds with the same value. `warmuphmc_method` names
+  chain of a batch holds with the same value, as a tuple or as one name. `warmuphmc_method` names
   `segment_evaluations`. A method that names none is built, run and emitted
   as before, and its emitted text is the same text.
 - The emitted `round_quorum`, `advance_quorum` and `run_quorum` read each

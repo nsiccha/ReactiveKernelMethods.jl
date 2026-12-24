@@ -30,11 +30,13 @@ counted_chain(method; clock=0, steps=3) =
     @test counted.common == [:steps] && isempty(plain.common)
 
     @testset "what may be named" begin
-        @test_throws ArgumentError counted_quorum(; common=(:missing,))
+        # One name stands for itself.
+        @test counted_quorum(; common=:steps).common == [:steps]
+        @test_throws "method names unknown quantity missing" counted_quorum(; common=(:missing,))
         # A derived quantity is computed for each chain, and the verdict is each chain's own.
-        @test_throws ArgumentError counted_quorum(; common=(:summary,))
-        @test_throws ArgumentError counted_quorum(; common=(:verdict,))
-        @test_throws ArgumentError counted_quorum(; common=(:steps, :steps))
+        @test_throws "the common quantity summary must be a source quantity" counted_quorum(; common=(:summary,))
+        @test_throws "the verdict is each chain's own, not common" counted_quorum(; common=(:verdict,))
+        @test_throws "a common quantity is named once" counted_quorum(; common=(:steps, :steps))
     end
 
     @testset "the native quorum" begin
@@ -82,7 +84,7 @@ counted_chain(method; clock=0, steps=3) =
         @test occursin("\ndef _run_batch(states):\n    states = jax.vmap(run)(states)\n    return states\n",
             driver(texts.cached_plain))
         # The round reads a common quantity, so the chain's state must carry it.
-        @test_throws ArgumentError jax_source(counted, (:clock, :verdict))
+        @test_throws "the carried state must include the common quantities steps" jax_source(counted, (:clock, :verdict))
 
         python = get(ENV, "RK_JAX_PYTHON", "")
         if isempty(python)
