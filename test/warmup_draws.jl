@@ -147,6 +147,11 @@ end
     case = diagonal()
     state = warmuphmc_state(case.method, case.prototype; key=typemax(UInt64), position=zeros(3), inverse_mass=ones(3))
     @test read!(state, :chain_key) === Int64(-1)
+    # Nothing but an integer is the key of a stream.
+    @test_throws "takes an integer for a key" warmuphmc_state(case.method, case.prototype; key=1.5,
+        position=zeros(3), inverse_mass=ones(3))
+    @test_throws "takes an integer for a key" fixed_dense_state(DENSE.method, DENSE.prototype; key=17,
+        sampling_key=(17, 0))
     # A key from 2^63 and the `Int64` with its bits are one key, and so are their folds.
     @test random_fold(typemax(UInt64), 0) === random_fold(-1, 0)
     @test random_fold(UInt64(2)^63, 7) === random_fold(typemin(Int64), 7)
@@ -261,6 +266,8 @@ end
 # What Python's `rkm_warmuphmc.warmuphmc_state` builds the same first state from.
 loader(case) = Dict{String,Any}("spec" => warmuphmc_state_spec(case.method, case.prototype), "key" => 17,
     "position" => [0.3, -0.4, 0.2], "inverse_mass" => [0.5, 1.0, 1.5])
+# The spec of the same warm-up with the default draws, whose key is a JAX key in Python.
+native_spec() = (case = diagonal(; mode=:native); warmuphmc_state_spec(case.method, case.prototype))
 # The dense chain's first state has two keys, as `fixed_dense_state` takes
 # them, a metric that is a matrix, and a step size, which the builder leaves
 # at the prototype's. `folds` are keys that Python's `stream_fold` must give.
@@ -277,7 +284,8 @@ dense_loader(case) = merge(loader(case), Dict{String,Any}("sampling_key" => rand
 @testset "a round in JAX" begin
     if haskey(ENV, "RK_JAX_PYTHON")
         mktempdir() do directory
-            cases = [merge(write_case(directory, "diagonal", DIAGONAL, ROUNDS.diagonal), loader(DIAGONAL)),
+            cases = [merge(write_case(directory, "diagonal", DIAGONAL, ROUNDS.diagonal), loader(DIAGONAL),
+                    Dict{String,Any}("native_spec" => native_spec())),
                 merge(write_case(directory, "dense", DENSE, ROUNDS.dense), dense_loader(DENSE))]
             write(joinpath(directory, "cases.json"), JSON.json(cases))
             python = ENV["RK_JAX_PYTHON"]

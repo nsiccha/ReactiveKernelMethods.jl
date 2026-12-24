@@ -255,6 +255,14 @@ this file. An entry that breaks something a dependant relies on says
   `fixed_dense_state`. A key from `2**63`, an unsigned 64-bit hash for one,
   was an overflow error in Python. One integer now gives one chain on both
   sides.
+- **A key of the other kind is refused by name where the state is built.**
+  `rkm_warmuphmc.warmuphmc_state` refuses a JAX key for a method that draws
+  from a stream, and an integer for a method that reads a JAX key, in words
+  that say what to pass. Before, the first failed in JAX's words about a
+  key's type and the second in the round's first transition. Julia refused
+  both mixtures where the method is built and still does;
+  `warmuphmc_state` and `fixed_dense_state` now also refuse a key of a
+  stream's chain that is no integer.
 
 ## 0.1.95
 

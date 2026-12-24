@@ -1001,8 +1001,12 @@ function _whmc_randomness(randomness::NamedTuple, prototype::NamedTuple)
     _typed_randomness(randomness, eltype(prototype.position))
 end
 # A chain's root key as its prototype holds it: a stream's key is the `Int64`
-# with the bits of the integer given, as `random_stream` reads it.
+# with the bits of the integer given, as `random_stream` reads it, and nothing
+# but an integer is one.
 _whmc_root_key(::Int64, key::Integer) = key % Int64
+_whmc_root_key(::Int64, key) = throw(ArgumentError(
+    "a chain that draws from a stream (`warmuphmc_randomness(:stream)`) takes an integer for a key, and the one " *
+    "given is a $(typeof(key)): pass an integer, as in `key=17`"))
 _whmc_root_key(_, key) = key
 
 # The centring frame of an adaptive warm-up, checked: what `centering_kernels`

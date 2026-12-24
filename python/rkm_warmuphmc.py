@@ -171,13 +171,47 @@ def stream_fold(key, data):
     return jax.lax.bitcast_convert_type(bits, jnp.int64)
 
 
+def _key_kind(value):
+    """What a given key is: an ``integer``, a ``JAX key`` or something else, named by its type."""
+    if isinstance(value, numbers.Integral):
+        return "integer"
+    dtype = getattr(value, "dtype", None)
+    if dtype is None:
+        return type(value).__name__
+    if jnp.issubdtype(dtype, jax.dtypes.prng_key):
+        return "JAX key"
+    return "integer" if jnp.issubdtype(dtype, jnp.integer) else f"{type(value).__name__} of {dtype}"
+
+
+def _check_key(name, value, kinds):
+    """Refuse a key of the other kind by name, as Julia does where the method is built.
+
+    A method that draws from a stream reads one integer for a key. Any other
+    method reads a JAX key, typed or as its raw words, and never one integer.
+    """
+    kind = _key_kind(value)
+    scalar = kind == "integer" and jnp.ndim(value) == 0
+    if "stream_key" in kinds.values():
+        if not scalar:
+            what = "an array of integers" if kind == "integer" else f"a {kind}"
+            raise ValueError(
+                f"`{name}` is {what}, and this method draws from a stream (`warmuphmc_randomness(:stream)`), "
+                f"whose key is an integer: pass an integer, as in `{name}=17`")
+    elif "key" in kinds.values() and scalar:
+        raise ValueError(
+            f"`{name}` is an integer, the key of a stream, and this method reads a JAX key: pass "
+            "`jax.random.key(seed)`, or export the method with `randomness=warmuphmc_randomness(:stream)` "
+            "from a prototype built with `key=0`")
+
+
 def warmuphmc_state(module, spec, *, key, sampling_key=None, position, inverse_mass, control=None, dtype):
     """One chain's state from Julia's ``warmuphmc_state_spec`` (export.json).
 
     WarmupHMC's ``init = (; position, squared_scale)``: the start and the
     diagonal of its covariance as inverse mass. Integers follow JAX's default
     integer width; floats take the export's ``dtype``. ``key`` is a JAX PRNG
-    key, or an integer for a spec whose keys are ``stream_key``.
+    key, or an integer for a spec whose keys are ``stream_key``. A key of the
+    other kind is refused.
 
     A dense chain (``fixed_dense_method``) has two keys, ``key`` for its
     warm-up and ``sampling_key`` for its draws, as Julia's
@@ -190,6 +224,7 @@ def warmuphmc_state(module, spec, *, key, sampling_key=None, position, inverse_m
     ``key`` until the caller writes another one into the state.
     """
     kinds = {entry["name"]: entry["kind"] for entry in spec}
+    _check_key("key", key, kinds)
     if sampling_key is None:
         if kinds.get("sampling_key") == "stream_key":
             raise ValueError(
@@ -200,6 +235,8 @@ def warmuphmc_state(module, spec, *, key, sampling_key=None, position, inverse_m
     elif kinds.get("sampling_key") not in ("key", "stream_key"):
         raise ValueError("`sampling_key` is the second key of a dense chain (`fixed_dense_method`), and this "
                          "method's chain has one key: leave `sampling_key` out")
+    else:
+        _check_key("sampling_key", sampling_key, kinds)
     values = {}
     for entry in spec:
         name, kind = entry["name"], entry["kind"]

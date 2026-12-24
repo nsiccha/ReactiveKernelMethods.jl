@@ -56,10 +56,19 @@ def check_keys(case, method, built, build):
     """The keys of the state that the builder gave: one for the diagonal chain, two for the dense one."""
     read = lambda name: int(built[0][method.QUANTITIES.index(name)])
     assert read("chain_key") == case["key"]
+    # A key of the other kind is refused by name, before the module is asked for anything.
+    refused(lambda: build(key=jax.random.key(0)), "`key` is a JAX key, and this method draws from a stream")
+    refused(lambda: build(key=1.5), "whose key is an integer")
+    if "native_spec" in case:
+        native = lambda key: warmuphmc_state(None, case["native_spec"], key=key, position=case["position"],
+                                             inverse_mass=case["inverse_mass"], dtype=jnp.float64)
+        refused(lambda: native(17), "`key` is an integer, the key of a stream, and this method reads a JAX key")
+        refused(lambda: native(jnp.asarray(17)), "this method reads a JAX key")
     if "sampling_key" not in case:
         # A chain with one key takes no second one.
         refused(lambda: build(sampling_key=1), "leave `sampling_key` out")
         return
+    refused(lambda: build(sampling_key=jax.random.key(1)), "`sampling_key` is a JAX key")
     # Julia's two keys. In 0.1.95 the builder gave the dense chain one integer for both.
     chain, sampling = read("chain_key"), read("sampling_key")
     assert sampling == case["sampling_key"], (sampling, case["sampling_key"])
