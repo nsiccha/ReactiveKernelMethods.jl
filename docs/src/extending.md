@@ -76,7 +76,7 @@ code("test/extensions.jl"; from=r"^\s*counted = nuts_advance_method\(; value_and
 
 - **The example gives the input its type.** A floating-point example takes the method's floating-point type, whatever precision it was written in. An integer stays an integer and a flag a flag.
 - **A value given later takes the example's type.** `reactive_nuts_state` and `reactive_nuts_prototypes` take the value as `inputs=(; limit=0.5)` too. A floating-point input takes a real number, an integer input an integer, a flag a flag, and an array an array of as many dimensions. Any other value is refused, by the Julia entries and by the emitted JAX entry alike. A whole floating-point number such as `2.0` is no integer.
-- **A NUTS state sizes an observer's field by the position or the depth.** That is so in a method built by `reactive_nuts_method`, `nuts_advance_method` or `nuts_segment_method`. A field that is sized by an added array is refused where the state is built. So an observer of such a method cannot hold `welford` in this version, which needs its input `eye` in the shape of its matrix; a chain, built at its prototype, holds it.
+- **A NUTS state sizes an observer's field by the position or the depth.** A method built by `reactive_nuts_method`, `nuts_advance_method` or `nuts_segment_method` is built once, at an example of its own, and its state reads an axis by its number of entries at that example: 5 as the dimension, 7 as the depth and 128 as the tape. A segment's state also reads 3 as its number of transitions and, under a low-rank metric, 2 as the metric's directions. A field that takes its shape from an added array is refused where the state is built, unless the array's example has those numbers of entries; then the field follows the dimension, the depth or the tape, whatever the array was meant to be. So give no field of an observer of such a method its shape from an added array. This page shows `welford`, which needs its input `eye` in the shape of its matrix, on a chain and not in such a method.
 - **On a chain the example is the input's value** in every chain, unless the prototype that a chain's state is made from has a field of that name.
 - **An example is refused** under a name that the method has, under a name that no header takes, and for an input that no text of the observer reads.
 
@@ -126,7 +126,7 @@ code("test/extensions.jl"; from=r"^@kernel tally\(counter\)", to=r"^end$")
 code("test/extensions.jl"; from=r"^@kernel run_moments", to=r"^end$", limit=16)
 ```
 
-`welford` reads `eye` beside its matrix, so `run_scatter` takes its shape from `eye`, an array that the caller adds as `inputs=(; eye)`. A chain is built at its prototype and takes such a field. A method built by `reactive_nuts_method` does not, as said above.
+`welford` reads `eye` beside its matrix, so `run_scatter` takes its shape from `eye`, an array that the caller adds as `inputs=(; eye)`. A chain is built at its prototype, so the field has the array's own size there. In a method built by `reactive_nuts_method` it has not, as said above.
 
 ## Another implicit step for Riemannian HMC
 

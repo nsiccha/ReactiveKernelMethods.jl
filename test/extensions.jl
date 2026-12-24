@@ -2713,8 +2713,9 @@ end
 # assigns; a value that the accumulator only reads is an input in the header.
 
 # Welford's moments of the positions of the leaves of one transition. `seen_scatter` takes its shape from
-# `eye`, an array that the caller adds. A NUTS method with this observer is built, and its state is refused
-# in this version (the test set of that refusal, below). A chain holds `welford`: `run_moments`.
+# `eye`, an array that the caller adds. A NUTS method with this observer is built, and with the test's `eye`
+# of 2 by 2 its state is refused (the test set of that refusal, below). On a chain the tests hold `welford`
+# in `run_moments`.
 @kernel leaf_moments(eye) = begin
     moments = welford(seen_n, seen_centre, seen_scatter; eye)
     observe_initial!(; z) = begin
@@ -3084,7 +3085,7 @@ end
     end
 end
 
-@testset "a NUTS state refuses an observer's field that is sized by an added array" begin
+@testset "a NUTS state refuses an observer's field of a size that the method's example does not have" begin
     message(f) = try
         f()
         ""
@@ -3097,13 +3098,15 @@ end
     method = reactive_nuts_method(; value_and_gradient=target, record_leaves=true, observers=(leaf_moments,),
         inputs=(; eye))
     # Its state is not. A NUTS method is built once, at an example of 5 coordinates and a depth of 7, and
-    # the state sizes each value that the method keeps by the dimension and the depth of that example
-    # alone: an axis of 5 entries follows the dimension, and one of 7 the depth. `eye` has 2 here, which is
-    # neither, and nothing in the method says which size of the state such an axis would follow. So the
-    # refusal stands in this version. With it an observer of a method built by `reactive_nuts_method`,
-    # `nuts_advance_method` or `nuts_segment_method` cannot hold `welford`, which needs `eye` in the shape
-    # of its matrix. A chain is built at its prototype and holds it (`run_moments`, in the test set of the
-    # chains below).
+    # the state reads an axis of a value that the method keeps by its number of entries at that example:
+    # 5 as the dimension, 7 as the depth, 128 as the tape. `eye` has 2 here, which is none of them, and
+    # nothing in the method says which size of the state such an axis would follow. So the refusal stands
+    # in this version.
+    # It is no refusal of every field that takes its shape from an added array. An array whose example
+    # has 5, 7 or 128 entries on an axis is taken, and the field follows the dimension, the depth or the
+    # tape, whatever the array was meant to be (todo 2026-12-24T03-34-55-037-0aqnqah). `welford` needs
+    # `eye` in the shape of its matrix, so the tests hold it on a chain, which is built at its prototype
+    # (`run_moments`, in the test set of the chains below).
     refusal = message(() -> reactive_nuts_state(method; EXT_ARGS..., inputs=(; eye)))
     @test occursin("a NUTS workspace array has an axis of 2 entries at the example, which is neither its " *
         "dimension nor its depth", refusal)
