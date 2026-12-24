@@ -698,7 +698,9 @@ this file. An entry that breaks something a dependant relies on says
   step size that is not finite and positive, whatever the decoherence length:
   "step_size must be finite and positive".
 - **Breaking: every number that the constructor refuses is refused at a call
-  too,** by `run!` and by `transition!`, in the constructor's words. In 0.1.95
+  too,** by `run!` and by `transition!`, in the constructor's words, but for
+  an `n_length` above the `capacity` of the build, which runs `capacity` steps
+  as before. In 0.1.95
   a call took them: a step size of `NaN` left the direction `NaN` and the
   position where it was; with `trust = 0` no step's energy error moved the
   step size; `energy_error_target = 0` counted every step as failed;
@@ -719,7 +721,9 @@ this file. An entry that breaks something a dependant relies on says
   and the docstrings say it: the interpreter walks the row it is given, and
   compiled Julia refuses one whose number of stages is not the build's, with
   a `DimensionMismatch` that names `kicks`. Name the scheme where the method
-  is built, with `splitting`. `control` is not held to the build either.
+  is built, with `splitting`. The same holds for a `control` of another size,
+  which compiled Julia takes where `prepare_julia(method; data=(:control,))`
+  names it.
 - **A number of a call is converted as the constructor converts it,** as for
   `lbfgs_method`: `transition!(prepared; step_size = 1)` is the step of the
   size one. Compiled Julia refused it with "expected a scalar of type
@@ -755,8 +759,8 @@ this file. An entry that breaks something a dependant relies on says
     not finite, ...". This holds in every form. It is an `ArgumentError` in
     Julia; the JAX module raises it as its runtime checks do, and with the
     default `runtime_checks = :raise` a raise in one lane of `jax.vmap` ends
-    the call for every lane; the C++ source throws `std::invalid_argument`
-    (the status 1 of a portable build).
+    the call for every lane; the C++ function returns the status 1 and no
+    message.
 - **The tuning returns three more outputs,** `n_step_size_failed`,
   `n_scale_failed` and `n_length_failed`: the numbers of steps of its three
   stages that were not taken, because their energy error was not finite.

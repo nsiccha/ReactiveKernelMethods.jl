@@ -87,10 +87,10 @@ end
 #
 # It stands in the text because a build never evaluates a target: only a run
 # finds the value. It is an `ArgumentError` on the interpreter and in compiled
-# Julia; the JAX module raises it as its runtime checks do, and the C++ source
-# throws `std::invalid_argument`. The words are the same in every form, so they
-# hold no number. Where the entry holds the target (`cached`), `_mclmc_entry`
-# refuses it before the text runs, and gives the number.
+# Julia; the JAX module raises it as its runtime checks do, and the C++ function
+# returns the status 1. The words are a constant of the text, so they hold no
+# number. Where the entry holds the target (`cached`), `_mclmc_entry` refuses it
+# before the text runs, and gives the number.
 @traceable function _from_finite_start(step_size, logdensity, finite_gradient)
     isfinite(logdensity) || throw(ArgumentError(
         "the log density at the start is not finite, and an MCLMC chain never leaves such a position; give another start"))
@@ -564,9 +564,10 @@ where the step runs: before anything else, in every form, with the words "the
 log density at the start is not finite" or "the gradient at the start is not
 finite". It is an `ArgumentError` in Julia. The JAX module raises it as its
 runtime checks do (`runtime_checks`); with the default `:raise`, a raise in one
-lane of `jax.vmap` ends the call for every lane. The C++ source throws
-`std::invalid_argument`. A step whose outputs a chain hands to the next one
-never meets this refusal: a step that is not taken goes back to its start.
+lane of `jax.vmap` ends the call for every lane. The C++ function returns the
+status 1 and no message ([`cpp_source`](@ref)). A step whose outputs a chain
+hands to the next one never meets this refusal: a step that is not taken goes
+back to its start.
 [`finite_start_method`](@ref) draws a start at which both are finite.
 
 **A call is held to what this constructor asks.** `position`, `direction`,
@@ -589,8 +590,10 @@ in the same words, and convert a number as it does (`step_size = 1` is taken):
 - A `position` of another length than the build's is refused with a
   `DimensionMismatch` that names it, and so are a `direction`, a `scale` and a
   cached `gradient` that do not match the position. Build a method for each
-  number of coordinates. `control` is not held to the build: the method only
-  hands it to `value_and_gradient`.
+  number of coordinates. `control` is not held to the build by this check, as
+  the method only hands it to `value_and_gradient`: the interpreter takes one
+  of any size, and compiled Julia one of the build's, or of any where
+  `prepare_julia(method; data=(:control,))` names it.
 - A step built with `cached` is given the target with the position. A call
   that gives `position` or `control` gives `logdensity` and `gradient` too,
   and a call that gives one of the two gives the other. Without them the call
@@ -732,9 +735,11 @@ constructor's words, a number of steps that is no integer of zero or more, an
 that the step refuses, weights that are no row of a symmetric splitting and an
 order that is no even number. A `position` of another length than the build's
 is refused with a `DimensionMismatch` that names it. A call takes a stream or
-a Julia generator, not both, and a refused call runs no step. `capacity` alone
-is fixed where the method is built. The JAX module and the C++ function do not
-ask any of this, and compute with the numbers they are given.
+a Julia generator, not both, and a refused call runs no step. One thing that
+the constructor refuses a call does not: an `n_length` above the `capacity`,
+which is fixed where the method is built, runs `capacity` steps. The JAX module
+and the C++ function do not ask any of this, and compute with the numbers they
+are given.
 
 A step whose energy error is not finite is not taken, counts in the rule as a
 step size twice too large, and gives the scale no position. **The tuning
