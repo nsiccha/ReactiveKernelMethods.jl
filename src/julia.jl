@@ -278,19 +278,6 @@ function _julia_store!(buffer::_DenseCholesky, value::_DenseCholesky)
     _julia_store!(buffer.factors, value.factors)
     buffer
 end
-# Give the compiler a small constant copy size while keeping array lengths out
-# of the generated method and the prepared callable types.
-@inline _julia_copy_lanes!(dst::Vector{T}, src::Vector{T}, ::Val{N}) where {T,N} =
-    unsafe_copyto!(dst, 1, src, 1, N)
-
-@inline function _julia_copy_lanes!(dst, src, ::Val{N}) where N
-    start = firstindex(src)
-    @inbounds @simd for lane in 1:N
-        i = start + (lane - 1)
-        dst[i] = src[i]
-    end
-    dst
-end
 
 function _julia_copy_vector!(dst::StridedVector{T}, src::StridedVector{T}) where T
     axes(dst) == axes(src) || throw(DimensionMismatch("Julia transition result axes"))
@@ -796,12 +783,14 @@ end
 # their destination alone, for the Cholesky solve that the driver puts in the
 # place of a pure kernel (`_julia_binding`), and for the kernels and functions
 # on the package's list (`_reads_only`, bindings.jl). Arithmetic that the
-# driver writes out itself (`_julia_math`) calls a function on numbers alone
-# and needs no answer. For anything else the contract of a binding is asked
-# of its author and not checked: a `BlackBoxKernel` of the caller's, a
-# `MappedKernel`, a `PureKernel` of another text, which runs as ReactiveKernels'
-# kernel or as a call of the one function it names. A binding made by
-# `prepare_into` is among them: the list holds no such function.
+# driver writes out itself (`_julia_math`) needs no answer: it hands a
+# function of the kernel's text numbers alone, and of an array it reads the
+# `length` and an entry at a place written in integers. For anything else
+# the contract of a binding is asked of its author and not checked: a
+# `BlackBoxKernel` of the caller's, a `MappedKernel`, a `PureKernel` of
+# another text, which runs as ReactiveKernels' kernel or as a call of the one
+# function it names. A binding made by `prepare_into` is among them: the list
+# holds no such function.
 Base.@nospecializeinfer function _julia_vouched(@nospecialize(kernel), @nospecialize(binding))
     kernel isa _IndexedStorage && return true
     kernel isa PureKernel && return !isnothing(binding) || _reads_only(getfield(kernel, :spec))
@@ -1163,6 +1152,10 @@ function _prepare_julia(program::ResolvedMethod, prototypes::Dict{Symbol,Any}, g
     end
     isempty(data) || (p.data_leaves = _julia_fresh!(p.used, :data_leaves))
     flow = _flow!(p.flows, p.graph, program.body)
+    # The body is the one that is written out. `_without_needless_copies` has
+    # gone over it, so a copy into a declared input that nothing reads any
+    # more, because its readers read the original, is not among its writes.
+    _refuse_assigned_data(program, data, flow)
     live_entry = _live_in(flow, Set{Symbol}(program.outputs))
     # The entry inputs whose arrays a store keeps (`_julia_keep!`): those that
     # the method reads and that no instruction writes. An input that is
@@ -1182,12 +1175,6 @@ function _prepare_julia(program::ResolvedMethod, prototypes::Dict{Symbol,Any}, g
     # whatever its value is.
     asks = !isempty(lent) && _julia_lent_only!(body,
         Set{Symbol}(_julia_value(p, program.inputs[i]) for i in lent), p.input_leaves)
-    written = Set{Symbol}()
-    _julia_assigned!(written, written, body)
-    for name in data
-        _julia_value(p, name) in written && throw(ArgumentError(
-            "data input $name is assigned by the method; data stays the same for every call of a run"))
-    end
     setup = Expr[]
     input_loads = Expr[]
     sources = Expr[]
