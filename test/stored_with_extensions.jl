@@ -102,7 +102,8 @@ end
         R._run!(b, observed.method.body)
     end
     @test all(name -> isequal(read!(a, name), read!(b, name)), warmuphmc_carried(plain))
-    @test any(!iszero, read!(b, :halo_positions))
+    # Each of the three arrays that are stored after their branches has been written.
+    @test all(name -> any(!iszero, read!(b, name)), (:halo_positions, :halo_gradients, :draws))
     @test read!(b, :visited) > 0
 end
 
