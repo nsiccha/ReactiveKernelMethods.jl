@@ -109,9 +109,11 @@ def run_fits(bundle, jobs, output, *, batch_size, segment_draws, resume=False, l
     chains (``rkm_lanes``). Between rounds it commits a checkpoint of every
     lane's state and the scheduler's, so a resume continues an interrupted
     batch from its last commit exactly; a stop loses the rounds since then.
-    A ``ReplicaExchangeBundle`` batch commits likewise between calibration
-    rounds and between sampling segments, and resumes on the physical lane
-    count it started with. Dense fits need at least one lane per sibling
+    A batch that stopped before its first commit has no manifest, and a
+    resume starts it again. A ``ReplicaExchangeBundle`` batch commits likewise
+    between calibration rounds and between sampling segments, first when its
+    lanes are sized, and resumes on the physical lane count it started with.
+    Dense fits need at least one lane per sibling
     (lanes >= chains) to share tuning. For GPU replica exchange, ``lanes`` bounds physical
     concurrency. The group
     manifest's ``lane_plan`` records the chosen width and allocator budget.
@@ -416,10 +418,11 @@ def _run_group_lanes(bundle, jobs, prepared, initials, store, identity_hash, seg
         resumed = saved.get("resumed_at_rounds", []) + [saved["lane_state"]["rounds"]]
         manifest = dict(saved, resumed_at_rounds=resumed)
     else:
+        # Not committed here: the batch's first commit is its first lane
+        # checkpoint. A stop before that one leaves no manifest, and the
+        # resume starts the batch again.
         manifest = dict(identity_hash=identity_hash, ids=ids, coordinates=bundle.coordinates,
                         coordinate_frame="model", complete=False, host=platform.node(), lanes=lanes)
-        if replica:
-            store.commit(manifest)
     with tb.with_progress(progress, description="Warm-up and sampling rounds") as rounds:
         def on_round(n, settled, busy):
             tb.update_progress(rounds, f"round {n}: {int(settled.sum())} of {len(ids)} fits settled, "
@@ -435,8 +438,8 @@ def _run_group_lanes(bundle, jobs, prepared, initials, store, identity_hash, seg
         options = dict(on_commit=on_commit, saved=saved and saved["lane_state"])
         if replica:
             def on_plan(plan):
+                # The first lane checkpoint follows the plan and commits it.
                 manifest["lane_plan"] = plan
-                store.commit(manifest)
                 tb.update_progress(rounds, f"{plan['physical_lanes']} physical replica lanes "
                                    f"({plan['requested_lanes']} requested)")
             options["on_plan"] = on_plan

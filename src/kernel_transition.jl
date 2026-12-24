@@ -483,28 +483,41 @@ compile_state_transition(state::_KernelState, update::Symbol, inputs::NamedTuple
     compile_state_transition((state,), update, inputs; kwargs...)
 
 # The method `update` among the methods of several states, as `kernel_method` builds it from a tuple of states.
+# `bindings` comes by keyword and holds the type of the user's function, so
+# Julia makes this method's two pieces for each new target. They only make a
+# named tuple of whatever gives names and functions by `pairs`, a dictionary for
+# one, and hand it on before a `;` (`_standard_transition`,
+# `test/builder_new_target.jl`).
 function compile_state_transition(states::Tuple{_KernelState,Vararg{_KernelState}}, update::Symbol, inputs::NamedTuple;
         outputs, bindings=(;), hints=(;), constants=(;), cache_mode=:auto)
+    named = bindings isa NamedTuple ? bindings : (; pairs(bindings)...)
+    _state_transition(states, update, inputs, named, outputs, hints, constants, cache_mode)
+end
+# What is asked of `bindings` is asked of its names, `bound`, and a loop makes
+# its kernels (`_update_method`, `_sampler_bindings`).
+Base.@nospecializeinfer function _state_transition(states, update, inputs, @nospecialize(bindings::NamedTuple),
+        outputs, hints, constants, cache_mode)
+    bound = _julia_names(fieldnames(typeof(bindings)))
     phases = NamedTuple{filter(n -> inputs[n] isa ReactiveKernels.KernelSpec,keys(inputs))}(inputs)
     inputs = Base.structdiff(inputs,phases)
     for (name,spec) in pairs(phases), n in spec.have_names
-        haskey(inputs,n) || haskey(bindings,n) || throw(ArgumentError("missing input $n of the phase point $name"))
+        haskey(inputs,n) || n in bound || throw(ArgumentError("missing input $n of the phase point $name"))
     end
     for state in states
-        available = union(keys(inputs),keys(bindings),keys(constants),keys(state.defaults),keys(phases))
+        available = union(keys(inputs),bound,keys(constants),keys(state.defaults),keys(phases))
         for n in state.inputs
             n in available || throw(ArgumentError("missing state input $n"))
         end
     end
     for n in keys(inputs)
-        haskey(bindings,n) || haskey(constants,n) || continue
+        n in bound || haskey(constants,n) || continue
         # `constants` can fix fields of an input that is a named tuple.
-        !haskey(bindings,n) && inputs[n] isa NamedTuple && constants[n] isa NamedTuple && continue
+        n ∉ bound && inputs[n] isa NamedTuple && constants[n] isa NamedTuple && continue
         throw(ArgumentError("numeric input $n was also supplied as a binding or constant"))
     end
-    isempty(intersect(keys(bindings),keys(constants))) || throw(ArgumentError("a name has both a binding and a constant"))
+    any(n -> haskey(constants,n), bound) && throw(ArgumentError("a name has both a binding and a constant"))
     ctx = MethodSource(; inputs, hints)
-    kernels = (; (name => _sampler_binding(name,f) for (name,f) in pairs(bindings))...)
+    kernels = _sampler_bindings(bindings)
     (body,), records, storage = _kernel_bodies(ctx, states, (update,), kernels, constants, (;); phases)
     method = MethodSpec(method_graph(ctx, body), body)
     selected = _name_tuple(outputs)

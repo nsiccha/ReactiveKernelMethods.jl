@@ -8,12 +8,19 @@ every fit must settle its quorum, chains must be refilled onto released lanes,
 and each fit's admitted draws must have the fit's scales. Each batch is then run
 again into `<output>-resumed`, stopped after a third of its rounds and resumed:
 it must reproduce the uninterrupted batch exactly.
+
+A fit of one chain on one lane is checked beside them (`check_one_lane`): the
+rows its round is compiled at where command buffers apply, without a card,
+and the run with the idle row that such a round has. On a card it also runs
+that fit with the same round compiled without command buffers; equal bits are
+not required of the two.
 """
 import sys
 
 # Imports may read installed Julia package trees; never add bytecode there.
 sys.dont_write_bytecode = True
 
+from functools import partial
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -26,7 +33,8 @@ import jax.numpy as jnp
 import numpy as np
 
 from rkm_bundle import FitJob, WarmupHMCBundle
-from rkm_fits import fit_ledger, run_fits
+from rkm_fits import admitted_draws, fit_ledger, run_fits
+import rkm_lanes
 from rkm_lanes import LaneExecutables
 from rkm_storage import Store
 
@@ -192,6 +200,184 @@ def check_starts(bundle_dir, job):
         initial(default, position=points)
 
 
+class Compiled(Exception):
+    """Carries what a round was given out of the place where `run_lanes` would compile it.
+
+    Its arguments: the rows of the lanes, the rows of the states, how many rows
+    were given a chain at the start, and each row's phase.
+    """
+
+
+class _StopsAtTheRound:
+    """Stands where `LaneExecutables` stands, and compiles nothing.
+
+    Its `start` counts the rows that are given a chain and writes the phase
+    `STARTED` into them, a code that is neither a fresh template's nor an ended
+    chain's; every other row keeps the state it had.
+    """
+    sync_flag = between_flag = None
+    STARTED = 1
+
+    def __init__(self, bundle, segment_draws):
+        at = bundle.module.QUANTITIES.index("phase")
+        self.read, self.write = bundle.module.READERS[at], bundle.module.WRITERS[at]
+        self.assigned = 0
+        # `run.lower` is where `run_lanes` compiles its round.
+        self.run = self
+
+    def start(self, stacked, states, mask, fit, initial, key):
+        self.assigned += int(np.asarray(mask).sum())
+
+        def given_a_chain(state, taken):
+            phase = self.read(state)[1]
+            return self.write(state, jnp.where(taken, jnp.asarray(self.STARTED, phase.dtype), phase))
+
+        return jax.vmap(given_a_chain)(states, mask)
+
+    def lower(self, stacked, fit, states, evaluations):
+        phases = [int(phase) for phase in np.asarray(jax.vmap(lambda state: self.read(state)[1])(states))]
+        raise Compiled(len(fit), jax.tree.leaves(states)[0].shape[0], self.assigned, phases)
+
+
+def check_one_lane(bundle_dir, job, output):
+    """A fit on one lane: the rows of its round, and the run with an idle row.
+
+    A round that is compiled with command buffers has at least
+    `rkm_lanes.COMMAND_BUFFER_ROWS` rows, and they apply on a card. The plan
+    needs no card: the process is told that its backend is a GPU, and the
+    place where `run_lanes` compiles its round reports what it was given and
+    stops the run there: the rows, how many of them were given a chain at the
+    start, and each row's phase. No chain goes to a row beyond the lanes,
+    however many chains wait, and such a row is in the phase of a chain that
+    has ended, which a round leaves as it is. On a CPU a round keeps the rows
+    of its lanes.
+
+    The fit of one chain on one lane then runs on this process's backend twice:
+    with the rows this backend gives one lane, and with the rows of a card.
+    Each must admit the chain with all its draws, every draw finite and of the
+    fit's scales, and the runner's result must count one lane both times. On a
+    CPU the first fit has one row and the second an idle row beside it.
+    Whether the two wrote the same trace blocks is printed and not held: two
+    compiled shapes are not promised the same rounding. On a card both fits
+    have the idle row, so they are one program run twice, and the printed line
+    says that. The run with the idle row is then stopped and resumed, and the
+    resume must reproduce it exactly, so a checkpoint carries the idle row.
+
+    On a card the fit is also run with its round compiled without command
+    buffers, at the same rows. That fit is held to what every fit here is held
+    to, and to the phase in which the fit with command buffers ended. Equal
+    bits are not required of the two: they are two compilations with different
+    options, of a method that is compiled without the determinism options. A
+    bound on the difference of their draws would hold nothing either, because
+    one rounding difference in the warm-up changes a tree or an acceptance,
+    and from there the two are different chains. Whether the bits are equal is
+    printed, and where they are not, the rounds of each fit, the first draw
+    that differs and the largest difference.
+    """
+    def one(chains=1):
+        return WarmupHMCBundle(bundle_dir, chains=chains, min_completed=1, init="start")
+
+    def rows(backend, lanes, chains):
+        bundle = one(chains)
+        prepared = bundle.prepare(job.inputs)
+        keys = jax.random.split(jax.random.key(job.seed), chains)
+        with patch("rkm_lanes.LaneExecutables", _StopsAtTheRound), \
+                patch("jax.default_backend", return_value=backend):
+            try:
+                rkm_lanes.run_lanes(bundle, [job], {job.fit_id: prepared},
+                    {job.fit_id: bundle.initial_values(job, prepared)}, {job.fit_id: keys},
+                    lanes=lanes, segment_draws=bundle.segment_length, store=None)
+            except Compiled as compiled:
+                lanes_given, states_given, assigned, phases = compiled.args
+                assert lanes_given == states_given == len(phases), compiled.args
+                # No chain is given a row beyond the lanes, however many chains wait.
+                assert assigned == min(lanes, chains), compiled.args
+                # The rows of the lanes took their chains; a row beyond them is in the phase of an ended chain.
+                idle = [rkm_lanes._ENDED] * (states_given - assigned)
+                assert phases == [_StopsAtTheRound.STARTED] * assigned + idle, compiled.args
+                return lanes_given
+        raise AssertionError("run_lanes did not reach the compilation of its round")
+
+    single = rows("gpu", 1, 1)
+    assert single > 1, f"with command buffers a one-lane round is compiled at {single} row"
+    assert single == rkm_lanes.COMMAND_BUFFER_ROWS == rows("gpu", 1, 4)
+    assert rows("gpu", 3, 4) == 3 and rows("gpu", 12, 4) == 4
+    assert rows("cpu", 1, 1) == 1 and rows("cpu", 3, 4) == 3
+    print(f"where command buffers apply, a one-lane round has {single} rows; on a CPU it has 1")
+
+    scales = np.asarray(job.inputs["scales"])
+
+    def fit(name, **options):
+        bundle = one()
+        path = Path(f"{output}-{name}")
+        results, run_lanes = [], rkm_lanes.run_lanes
+
+        def counted(*args, **settings):
+            results.append(run_lanes(*args, **settings))
+            return results[-1]
+
+        with patch("rkm_lanes.run_lanes", counted):
+            ledger = run_fits(bundle, [job], path, batch_size=1, segment_draws=bundle.segment_length,
+                              lanes=1, **options)
+        # The runner counts the lanes that chains ran on, also where its round has an idle row.
+        assert [result["lanes"] for result in results] == [1], [result["lanes"] for result in results]
+        attempt = ledger["attempts"][job.fit_id]
+        assert attempt["status"] == "complete", attempt
+        manifest = Store(path / attempt["group"]).manifest()
+        outcome, = manifest["fits"][job.fit_id]["outcomes"]
+        assert outcome["status"] == "admitted", outcome
+        draws = admitted_draws(path, job.fit_id)["draws"]
+        assert len(draws) == outcome["retained_draws"] == bundle.metadata["settings"]["n_draws"], outcome
+        # One chain: a half of the scale, where the eight fits below hold a quarter for three chains and more.
+        ratio = draws.std(axis=0) / scales
+        assert np.all(np.isfinite(draws)) and np.all(np.abs(ratio - 1) < 0.5), (name, ratio)
+        return bundle, path, manifest, draws
+
+    def phase(manifest):
+        return manifest["fits"][job.fit_id]["outcomes"][0]["phase"]
+
+    def compared(first, first_draws, second, second_draws):
+        """In words, whether two fits wrote the same bits. Printed, never held."""
+        if first["fits"] == second["fits"] and first["rounds"] == second["rounds"]:
+            return "the same trace blocks and outcomes"
+        rounds = f"{first['rounds']} and {second['rounds']} rounds"
+        differing = np.flatnonzero(np.any(first_draws != second_draws, axis=1))
+        if not len(differing):
+            return f"the same draws, in other trace blocks or with other outcomes ({rounds})"
+        return (f"other bits ({rounds}): the draws differ from draw {differing[0] + 1} of {len(first_draws)} on, "
+                f"by at most {np.abs(first_draws - second_draws).max():.3g}")
+
+    own = rkm_lanes.round_rows(1)
+    _, _, plain, plain_draws = fit("backend-rows")
+    planned = []
+
+    def as_on_a_card(lanes):
+        planned.append(max(lanes, rkm_lanes.COMMAND_BUFFER_ROWS))
+        return planned[-1]
+
+    with patch("rkm_lanes.round_rows", as_on_a_card):
+        bundle, path, padded, padded_draws = fit("idle-row")
+        assert planned == [rkm_lanes.COMMAND_BUFFER_ROWS], planned
+        assert phase(padded) == phase(plain), (phase(padded), phase(plain))
+        words = compared(padded, padded_draws, plain, plain_draws)
+        if own == 1:
+            print("one chain beside an idle row: admitted with all its draws; against the fit on one row,", words)
+        else:
+            print(f"a round of one lane has {own} rows on this backend, so the fit beside an idle row ran twice, as "
+                  "one program: admitted with all its draws both times; the second run against the first,", words)
+        check_resume(bundle, [job], path, padded, batch_size=1, lanes=1)
+
+    if jax.default_backend() != "gpu":
+        print("no card in this process: the one-lane fit with command buffers was not run")
+        return
+    with patch("rkm_lanes.LaneExecutables", partial(LaneExecutables, command_buffers=False)):
+        _, _, reference, reference_draws = fit("no-command-buffers")
+    assert phase(plain) == phase(reference), (phase(plain), phase(reference))
+    print("on a card: the one-lane fit with command buffers and the same round compiled without them each admit "
+          "the chain with all its draws, finite and of the fit's scales, and end in the same phase; the first "
+          "against the second,", compared(plain, plain_draws, reference, reference_draws))
+
+
 def main(bundle_dir, output):
     check_round_storage()
     bundle = WarmupHMCBundle(bundle_dir, chains=4, init="start")
@@ -202,6 +388,7 @@ def main(bundle_dir, output):
     jobs = [FitJob(fit_id=f"fit{i}", inputs=dict(scales=np.exp(rng.uniform(-2, 2, d))), seed=100 + i)
             for i in range(8)]
     check_starts(bundle_dir, jobs[0])
+    check_one_lane(bundle_dir, jobs[0], output)
     ledger = run_fits(bundle, jobs, output, batch_size=8, segment_draws=bundle.segment_length, lanes=12)
     attempts = ledger["attempts"]
     assert all(a["status"] == "complete" for a in attempts.values()), attempts

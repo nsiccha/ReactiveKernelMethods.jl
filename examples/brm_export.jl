@@ -244,9 +244,12 @@ function export_brm_method_body(dir, rk, start, emit, progress; streaming=false,
     check = adaptive ? brm_warmuphmc_checkpoint(prepared, start; settings, progress) :
         brm_native_checkpoint(rk, prepared, start; settings, progress)
     states = brm_states(rows)
+    # The control that the method starts at, and that the native check ran at,
+    # for every model with centring cells: the bundle starts its chains there.
     own = !adaptive ? (;) : (; prototype.segment_length,
         settings=ReactiveKernelMethods._warmuphmc_settings(prototype),
-        (isempty(states) ? (;) : (; initial_control=prototype.control, n_states=length(states)))...)
+        (isempty(kernels.indices) ? (;) : (; initial_control=prototype.control))...,
+        (isempty(states) ? (;) : (; n_states=length(states)))...)
     payload = (; start, kernels.indices, dtype=T === Float32 ? "float32" : "float64", kind=String(kind),
         values=String.(collect(values)), streaming=true, names=String.(coordinate_names(rk.model.layout)),
         cells=brm_cells(rows), prepared.centering_options, own...,

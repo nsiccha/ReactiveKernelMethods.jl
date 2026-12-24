@@ -9,6 +9,315 @@ digit in `Project.toml` and adds its entry under a new heading at the top of
 this file. An entry that breaks something a dependant relies on says
 **Breaking:** and what to change.
 
+## 0.1.96
+
+### The bulk and tail ESS follow MCMCDiagnosticTools
+
+- **Breaking: every bulk and tail ESS changes.** `coordinate_ess_rhat`,
+  `worst_ess_rhat`, the kernel `ess_rhat_point` and `ess_rhat_method` took
+  the ESS as numpyro 0.22 does, on the chains as they are. They now take it
+  by the rule of MCMCDiagnosticTools 0.3.20, written out in this package and
+  held to that library's recorded numbers: each chain is cut in two, a pair
+  of lags counts for no more than the pair before it, the autocorrelation at
+  the even lag after the last pair is added where it is above zero, and the
+  sum ends four lags below the length of a half at the latest. The R-hat is
+  as it was.
+  - What moves, on the nine cases recorded for both rules: by a few percent
+    for chains that agree (399 to 407 for four chains of 100 independent
+    draws); from 18 to 14 for four chains with long memory; from 5.6 to 14
+    for four chains of 60 draws that disagree; from 17 to 4.9 for one
+    drifting chain of 50 draws.
+  - A coordinate of fewer than ten draws a chain has no ESS, and the result
+    is NaN: a half needs more than four draws. Before, eight draws a chain
+    gave a number.
+  - The upper tail's indicator is of a draw at or below the 95% quantile,
+    where it was of a draw at or above it.
+  - Two answers are not the library's. The first: a coordinate that never
+    changes has no ESS and no R-hat (NaN), which is asked of the values
+    before any arithmetic. For four chains of sixty copies of 0.3 the
+    library's ESS of the values came out as 8.66 with each chain cut in two
+    and as 4.15 without, from the rounding of the mean, on the processor
+    that recorded them.
+  - The second: where the 95% quantile of all draws is itself a draw, that
+    draw counts for the upper tail, and the library can leave it out. This
+    is where the number of all draws less one is a multiple of 20, which
+    takes an odd number of chains with an odd number of draws each. The
+    library marks a draw with Julia's `quantile`. In Julia 1.10 its position
+    comes out a last place below the whole number at 55 of the 100 such
+    totals up to 2001, 41 and 61 among them, and its value is then mostly
+    just below the draw. The lower tail is the same in both.
+    The tail ESS is then that of another indicator: a few percent from the
+    library's in the median of many series of normal draws, by a
+    calculation, and further in single series. Recorded with the library
+    under Julia 1.10.12: 51 here and 27 there for one chain of 41 draws,
+    558 and 540 for three chains of 187.
+    The difference is that of Julia 1.10: a later `quantile` (Statistics
+    1.11.5) takes the position in one rounding, which gives the whole
+    number; that was read and not run.
+  - What to change: a number that an ESS of this package is compared with,
+    if it was chosen for the earlier rule. Vehtari, Gelman, Simpson,
+    Carpenter and Bürkner (2021) recommend an ESS above 400 for four chains,
+    for the estimator of chains cut in two, which is the rule these
+    functions now follow. The paper states that number for the bulk ESS by
+    name, and uses it for the tail ESS in an example and a figure.
+- **Breaking: `effective_sample_size(Z, m, n)` is that library's sum** on the
+  chains as they are given (its `kind = :basic` without a cut). It gives NaN
+  for fewer than five draws a chain and for values that never change, and it
+  is no longer numpyro's estimator. MCLMC's tuning takes the decoherence
+  length from it, so a tuned length moves with it, and a third stage of
+  fewer than five steps leaves the length as it is.
+- **Breaking: the variance within one chain.** `chain_variances`, which is
+  documented and not exported, returns the corrected variance of a single
+  chain as the variance within, where it returned the estimator for both.
+- **New: `maxlag`.** `coordinate_ess_rhat`, `worst_ess_rhat` and
+  `effective_sample_size` take the last lag of the sum as a keyword. By
+  default every lag is summed. The library's own default is
+  `maxlag = 250`. That gives another number only for chains of more than
+  509 draws in the two functions that cut each chain in two, and of more
+  than 254 draws in `effective_sample_size`, which takes the chains as they
+  are given. The kernel and the method sum every lag.
+- **New, documented and not exported:** `chain_halves`, which cuts each chain
+  in two, and `values_change`.
+- **What the test holds.** `test/diagnostics_reference_values.jl` has the
+  library's numbers for seventeen cases of synthetic draws, and those of
+  arviz-stats 1.3.3 beside them. The scripts that recorded them are in
+  `test/diagnostics_reference/`. The package is held to the library's within
+  1e-9 of the larger of the value and 1. A second record,
+  `test/diagnostics_reference_values_more.jl`, has one long chain and three
+  cases of the upper tail at a draw: there the package is held to the
+  library's ESS of the indicator with the draw in it, and the library's own
+  tail ESS stands beside it as the other answer. Where ArviZ gives another
+  number is a table of six causes in `test/diagnostics.jl`. numpyro's
+  recorded numbers
+  stay in `test/diagnostics_reference.jl`, and the library's R-hat is held
+  to them on the nine cases they cover.
+
+### A warm-up with a `stepsize_adaptation_limit` of 0 or 1 keeps the step size it searched for
+
+- **Fixed: `warmuphmc_method` with `stepsize_adaptation_limit = 1` ran every
+  transition after the first with a step size of 1,** whatever the search had
+  found. **With `stepsize_adaptation_limit = 0`** it ran with the searched
+  step size until its first restart, and with a step size of 1 from then on.
+  Both now go on with the searched step size. A limit of 2 or more gives the
+  numbers it gave; the default is 50.
+- **Why:** a chain reads the step size that dual averaging keeps at the end
+  of the transition whose number in its epoch is the limit, and at every
+  restart. The transitions that adapt are those with a number below the
+  limit, so with these two limits none has adapted before that read. The
+  average was then over no step, `log_step_bar = 0`, and its exponential
+  is 1.
+- **The rule, said once: a state of dual averaging that no update has moved
+  since its restart keeps the step size it was restarted from.**
+  `dual_averaging_averaged_step_size(state)`, new and exported, returns
+  `exp(state.log_step)` for a state with `state.m == 1` and
+  `exp(state.log_step_bar)` for every other state. For a state that
+  `dual_averaging_restart` made, `m == 1` says that no update has run; a
+  record written by hand with `m == 0` has `m == 1` after its first
+  `dual_averaging_update`. The state `dual_averaging` gives it as `average`, so
+  every chain that holds the state has the rule, and a package that calls
+  the function on a record of its own has it too. The record of the NUTS
+  segment (`dual_averaging_state`) had it already: its `averaged_step_size`
+  starts at the step size.
+- **What a limit of 2 or more keeps is unchanged, and for a small limit it
+  is not the adapted step size.** The warm-up's update is
+  `dual_averaging_update`, with the count of DynamicHMC and WarmupHMC: its
+  first update has the weight `2^-0.75` and not one, so `log_step_bar` keeps
+  weight on the zero it starts from, `prod(1 - j^-0.75 for j in 2:k+1)` after
+  `k` updates. That is 0.405 after one update, 0.228 after two, 0.103 after
+  four, 0.031 after nine and 0.0008 after 49. A limit of `L` gives `L - 1`
+  updates before the step size is kept. So a chain whose adapted steps are
+  0.01 keeps 0.065 with a limit of 2, 0.016 with a limit of 5 and 0.0100
+  with the default of 50: the fewer updates, the nearer to 1. The docstring of
+  `dual_averaging_averaged_step_size` says the same. With
+  `dual_averaging_update_used`, BlackJAX's count, the first update has the
+  weight one and nothing of the start is kept.
+- **Breaking, for a state whose fields are written by hand:** `average` of a
+  state at `m == 1` no longer reads `log_step_bar`. A caller that sets
+  `m = 1` with an average of its own and then reads `average` got the
+  exponential of that average and now gets `exp(log_step)`. Read
+  `exp(log_step_bar)` there, or give the state the `m` of the state it
+  continues.
+- **No comparison of this package with WarmupHMC runs at a limit below 2:**
+  the tests that replay WarmupHMC's windows use 50. WarmupHMC 0.3.56 reads
+  DynamicHMC's `final_ϵ` at the same two places
+  (`src/adaptive_warmup_mcmc.jl`), which is `exp(0)` for a state that no
+  update has moved, so at these two limits the two packages now differ.
+- `test/warmuphmc_inputs.jl` holds both limits on a normal target, across
+  the first restart. `test/fixed_dense.jl` holds the state and the function,
+  on the interpreter and as compiled Julia.
+
+### A build for a new target: Riemannian HMC, and a state with its own methods
+
+- **`riemannian_hmc` is built for a new target by the code Julia already
+  has.** 0.1.95 did that for `hamiltonian_monte_carlo` and
+  `metropolis_hastings` ("A build for a new target", below) and said that
+  this builder still held the types of its functions. It takes its two
+  functions, and `metric_only`, as values whose type Julia does not compile
+  for (`@nospecialize`), and gathers its kernels as lists, where it joined
+  named tuples by a `merge` that Julia compiled for the types of both sides.
+  `metric_only` comes by keyword, so Julia still makes the method that sorts
+  the keywords of a call for its type.
+- **So is a state with its own methods,**
+  `compile_state_transition(states, :method!, inputs; bindings)`. Its
+  functions come by keyword, so Julia makes the public method for each new
+  target. That method only makes a named tuple of the bindings and hands it
+  on; the text that builds the method takes it as `@nospecialize`.
+- **Nothing in what is built changes.** The named tuple of bindings that
+  `riemannian_hmc` hands on has the names, the order and the types it had.
+- **One wrong call ends in another error.** `compile_state_transition` of a
+  state with methods still takes a dictionary of bindings. One whose keys
+  are not names, `bindings=Dict("abs" => f)` for a state that reads `abs`,
+  ended in `ArgumentError: missing state input abs` and ends in a
+  `TypeError` on the key now: the keys are read before the inputs are
+  checked. Every other error from this builder has `_state_transition` in
+  its trace.
+- **Tested** in `test/builder_new_target.jl`, a fourth part: Riemannian HMC
+  for two pairs of functions, one with `metric_only`, and a state's method
+  for a function given as a named tuple and for another given as a
+  dictionary. No signature that Julia has made of `riemannian_hmc`, or of the
+  functions that `riemannian_hmc` and `_state_transition` build with, holds
+  one of their types, the method that sorts the keywords for `metric_only`
+  apart. The public method of a state holds them, as said above.
+
+### Compiled Julia: a method keeps the arrays of an input that it only reads
+
+- **`prepare_julia` no longer copies an entry input that the method reads and
+  never writes.** A quantity that copies such an input, reads a field of it or
+  builds a record from it holds the caller's array during the call. Up to
+  0.1.95 each of these stores copied the array into the workspace at every
+  call, whatever its size. A NUTS segment (`nuts_segment_method`,
+  `nuts_advance_method`) copied its whole record of variates once or more at
+  every transition, so the copying of a segment grew with the square of its
+  number of transitions. A caller who declared the variates as `data` had the
+  saving already and keeps it.
+- **The rule.** An input is lent where no instruction of the method writes it.
+  An input that some instruction writes is copied into the workspace as
+  before, and every result is written into its destination, so no result
+  holds an array of an input. An input that is not declared `data` keeps the
+  axes of its prototype: an array of other axes is refused at entry
+  (`DimensionMismatch`), as before. Declared `data` is what it was.
+- **Only a store whose value may be an input's array asks for one.** To keep
+  the caller's array, a store asks at each call whether its value is one of
+  the lent arrays. The driver writes that question only where the input, or a
+  quantity that may hold its array, stands in what is stored: a record of the
+  input, a field of that record, a copy, what a kernel returned that was given
+  one, followed by name through the branches and loops of the method. Every
+  other store does not ask and is the store of 0.1.95: it copies its value
+  into the quantity's own storage, or, for a quantity that holds declared
+  `data`, gives the data's own array. So for a store, not asking is always
+  right, and the reading by name can only lose a saving: a kernel that
+  returns the caller's array without an argument that holds it (a binding
+  that has the array from elsewhere) has it copied. With a question at every
+  store, a warm call of a NUTS transition asked 122 times and kept nothing.
+- **A kernel that the package does not answer for is given such a quantity in
+  the quantity's own storage, as before.** The model, a `BlackBoxKernel` or a
+  `PureKernel` of the caller's and a `MappedKernel` may call a function that
+  writes its argument, which nothing checks (the next point). Before the
+  driver calls one of them, a quantity among its arguments that holds an
+  input's array is copied into the quantity's own storage. That is the copy
+  the store made up to 0.1.95, made now at the first such call and only where
+  there is one. The saving is where the readers of the quantity are kernels
+  of this package that were read in full: the randomness of a segment, and of
+  one transition that replays supplied variates (`nuts_randomness(:injected)`
+  and `(:injected_graph)`). A test calls each of them and compares every
+  argument with its copy afterwards. None of the kernels that the step of
+  `minibatch_svi_method` is composed of is among them, this package's own
+  included: where the driver hands one of those such a quantity, the copy is
+  made once, as up to 0.1.95.
+- **What a function that writes its argument reaches.** A binding must write
+  none of its arguments (`NativeBinding`: "Other inputs are read-only").
+  Neither this package nor ReactiveKernels checks that: ReactiveKernels'
+  `prepare`, `prepare_nonallocating` of a kernel and `interpret` hand a
+  function that a kernel's text calls the array itself, where
+  `prepare_nonallocating` of a procedure and `prepare_device` copy an input
+  in. A function that breaks the rule writes the caller's array where its
+  argument is an entry input itself, also under the name of a plain copy
+  (`y = copy(x)`), which `prepare_julia` forwards to the input, or where it
+  is an array of declared `data` under any name. It did so up to 0.1.95. One
+  thing is new for such a function: another quantity of the method that
+  holds the same input's array (a copy that is not forwarded, a field or a
+  record of it) now shows what was written, where it held an earlier copy. A
+  method whose bindings keep the rule computes what it computed.
+
+### Dual averaging is written once, as four plain functions that a package can take
+
+- **Added: `dual_averaging_restart`, `dual_averaging_update`,
+  `dual_averaging_update_used` and `dual_averaging_averaged_step_size`,**
+  exported. They are dual averaging's arithmetic over the record of its
+  state, `(; mu, m, hbar, log_step, log_step_bar)`: the state that starts at
+  a step size, one update as Stan, DynamicHMC and WarmupHMC run it, one as
+  BlackJAX runs it, and the step size to keep. The next transition takes
+  `exp(state.log_step)`.
+- **The text is one file in plain Julia, `src/dual_averaging.jl`:** function
+  definitions with their docstrings, which name `Base` and nothing else. It
+  has no module, no `using` and no macro of this package. This package
+  includes the file with `@traceable` on each definition (`_traceable_text`
+  in `src/adaptation.jl`), so a kernel calls the functions and every form of
+  a method is printed from them. A package that wants the rule without this
+  package takes the file as it is.
+- **Changed inside, and no number of a warm-up changes.** The updates
+  `restart!`, `fit!` and `fit_used!` of the state `dual_averaging` call the
+  functions and take the fields of what they return. The step-size rule of
+  the NUTS segment and the start of its state call them too. Before, the
+  arithmetic stood twice, in the state and in two functions of the segment,
+  and a test held the two equal; `fit_used!` had no function. The state keeps
+  every quantity it kept: its fields, its settings, `step`, `average` and
+  `t`, the iteration as a float, which a method that holds the state as `da`
+  has as `da_t`.
+  `test/fixed_dense.jl` holds the functions and the state's updates against
+  the arithmetic written out, bit for bit, in `Float32` and `Float64`.
+- **Two differences from DynamicHMC at the edges,** for a package that calls
+  the functions where it called DynamicHMC's `adapt_stepsize`:
+  - **The functions check nothing.** DynamicHMC refuses an acceptance rate
+    outside 0 to 1, a NaN included, and a step size that is not positive. A
+    package that wants such a check keeps it at its call.
+  - **With a `Float32` step size the functions stay in `Float32`.**
+    DynamicHMC's root of the iteration is a `Float64` there. This sentence is
+    by reading DynamicHMC's source: DynamicHMC was not run with a `Float32`
+    step size.
+
+  For `Float64` the operations and their order are those of
+  `initial_adaptation_state` and `adapt_stepsize` of DynamicHMC 3.6.2.
+- **The record has no field for the step size to keep.** `log_step_bar` is
+  zero until an update has run, and `dual_averaging_averaged_step_size`
+  reads the record with that in mind (the entry on a limit of 0 or 1,
+  above). A package that read
+  DynamicHMC's `final_ϵ` and reads `exp(state.log_step_bar)` in its place
+  keeps its numbers, the 1 of a state without an update included.
+  `dual_averaging_state` and `dual_averaging_start` give the record that
+  `warmuphmc_method` runs on, as before: dual averaging's fields, and beside
+  them `averaged_step_size = step_size`, `adapting = true` and the settings.
+
+### More than eight results of a kernel under one name
+
+- **Fixed: a method that keeps more than eight results of a kernel under one
+  name and reads that name as one value is built again.** 0.1.93 to 0.1.95
+  refused it ("keeps at most 8 results of a kernel under one name that is
+  read as a whole"), where 0.1.92 built it. The converter to the method form
+  has no number of its own any more past which it refuses. Tested with nine
+  and with 24 results: `resolved_procedure` and `resolved_kernel` build the
+  method and give its values, and the C++ that `cpp_source` prints for it is
+  compiled and run. This takes back the entry of 0.1.93 "**Breaking:** more
+  than eight results of a kernel under one name that is read as one value
+  are refused".
+- **Which texts met the refusal.** An update that keeps the results of a
+  function of `bindings` with more than eight results under one name and
+  reads them by position, `r = f(x)` and then `y = r[1] + r[2]`. Such a
+  statement is one kernel that takes `r` as one value, so the method was
+  refused although its text reads two results. Two such texts with nine
+  results are tested, one call and the name assigned in both arms of a
+  branch: `prepare_julia` and the method form give their values. The C++ of
+  the first is compiled and run, that of the second, which has two results,
+  is compiled.
+- **Texts that did not meet it.** `a1, a2, ..., a9 = f(x)` is one call with
+  nine results and builds no tuple, which is tested from a text, its C++
+  run. A function with one result that is a tuple, as `nuts_segment_kernel`
+  is, gives a name that is one value of one result, and its text reads it by
+  position as before.
+- No stored program's text changes. The tuple of two to eight values is
+  built by the kernels the package had; the kernel for more values is made
+  where the first method of a session needs it.
+
 ## 0.1.95
 
 ### What changes for a text that built before
