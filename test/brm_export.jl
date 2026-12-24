@@ -215,10 +215,22 @@ end
         sd(:, g) ~ Exponential(1)
         y .~ Normal.(mu, 0.2)
     end)
+    # The model has centring cells and no walk states. The first export starts
+    # at the default control, zero. The second is given a control of 0.5 for
+    # every cell: with fixed centring the whole fit runs in that frame. Each
+    # export records the control that its method starts at, which is the one
+    # its native checkpoint ran at, and a bundle of the second starts its
+    # chains at that control and at the checkpoint (test/brm_cells.py). The
+    # second export starts away from the prior's median: there the effects are
+    # zero, and a point with zero effects is the same point at every control.
+    cells = 0
+    median = brm_start(rk, (;); base=:prior_median)
     for centering in (:adapt, :fixed)
         mktempdir() do dir
-            export_brm_method(dir, rk; kind=:warmuphmc, checkpoint=(; step=1e-3),
-                warmuphmc=(; centering, n_draws=100, segment_length=32))
+            given = centering === :fixed ? (; control=fill(0.5, cells)) : (;)
+            start = centering === :fixed ? median .+ 0.1 .* eachindex(median) : median
+            export_brm_method(dir, rk; kind=:warmuphmc, start, checkpoint=(; step=1e-3),
+                warmuphmc=(; centering, n_draws=100, segment_length=32, given...))
             saved = JSON.parsefile(joinpath(dir, "export.json"))
             method = read(joinpath(dir, "method.py"), String)
             @test saved["settings"]["centering"] == String(centering)
@@ -227,6 +239,23 @@ end
             @test !isempty(saved["indices"])
             @test occursin(centering === :adapt ? r"BETWEEN_WHEN = \d+" : r"BETWEEN_WHEN = None", method)
             @test isfile(joinpath(dir, "centering.py"))
+            cells = length(saved["check"]["control"])
+            @test cells == length(saved["indices"]) && !haskey(saved, "n_states")
+            @test get(saved, "initial_control", nothing) == saved["check"]["control"] ==
+                (centering === :fixed ? fill(0.5, cells) : zeros(cells))
+            centering === :fixed || return
+            @test saved["check"]["point"] != saved["start"]
+            python = get(ENV, "RK_JAX_PYTHON", "")
+            if isempty(python)
+                @test_skip "set RK_JAX_PYTHON to start a bundle of the export at its control"
+            else
+                script = joinpath(@__DIR__, "brm_cells.py")
+                # rkm_fits imports `treebars`, which ships in Treebars.jl's `python` directory.
+                treebars = joinpath(pkgdir(ReactiveKernelMethods.Treebars), "python")
+                path = join(filter(!isempty, [treebars, get(ENV, "PYTHONPATH", "")]), ':')
+                command = addenv(`$python -B $script $dir`, "JAX_PLATFORMS" => "cpu", "PYTHONPATH" => path)
+                @test success(pipeline(command; stdout, stderr))
+            end
         end
     end
 end
