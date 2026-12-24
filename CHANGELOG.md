@@ -260,9 +260,14 @@ this file. An entry that breaks something a dependant relies on says
     the write was made. Such a method may hand a record or an array that it
     made to a routine with `!`.
   - **What to change:** give the method a name with `!` if it is to change
-    the state. Add a name to its `return` if a caller selects it. Give a name
+    the state. That is not enough where it writes into an argument that is a
+    plain value in the call: return the new value, or hand the method the
+    state and write through a dot, as in `s.v[1] = x`. Add a name to its `return` if a caller selects it. Give a name
     of its own to a value that it computes from the state's value of the same
     name (`b = a + 1`). Draw in a method with `!` and hand the numbers on.
+  - A call of a name that the method assigns calls the function or the kernel
+    of that name, as before: `energy = energy(q)` gives the method an `energy`
+    of its own.
   - A routine that a layer puts in place of another, `state.routine(...) =
     ...`, assigns fields of the layer's own state as before, whatever the
     name of the routine.

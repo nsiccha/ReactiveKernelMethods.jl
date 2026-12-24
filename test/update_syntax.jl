@@ -1311,8 +1311,42 @@ end
         v = doubled(shifted(v)) .+ total
     end
 end
-# Each of the four methods without `!` would change the state: by an entry of a value of the state, by an
-# entry of its argument, through a routine that it calls, and by a draw, which advances the stream.
+# A call in such a method calls the function whose name the method assigns: a function of `bindings`, or a
+# kernel of the module, whose two results the name then holds. The state has a `double` of its own, to which
+# each update adds 1 after the call.
+@kernel own_name_calls(a, rate, y, double) = begin
+    once() = begin
+        double = double(a)
+        return double + 1
+    end
+    # The call of the second round meets the value that the first round left.
+    twice(x) = begin
+        for _ in 1:2
+            double = double(x) + 1
+            x = double
+        end
+        return x
+    end
+    both_results() = begin
+        pair = pair(a, rate)
+        return pair.value + pair.slope
+    end
+    once!() = begin
+        y = once()
+        double = double + 1
+    end
+    twice!() = begin
+        y = twice(a)
+        double = double + 1
+    end
+    pair!() = begin
+        y = both_results()
+        double = double + 1
+    end
+end
+# Each of the five methods without `!` would change the state: by an entry of a value of the state, by an
+# entry of its argument, through a routine that it calls, and by a draw, which advances the stream, from the
+# state's stream and from one that it is given.
 @kernel own_writes(v, w, rng) = begin
     zeroed() = begin
         v[1] = 0.0
@@ -1344,6 +1378,13 @@ end
     end
     draw!() = begin
         w = drawn() .* v
+    end
+    drawn_from(stream) = begin
+        coin = rand(stream)
+        return coin
+    end
+    draw_from!() = begin
+        w = drawn_from(rng) .* v
     end
 end
 
@@ -2330,6 +2371,15 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
     # A function can be given to a kernel, and to nothing else.
     @test_throws r"exp is given a function of `bindings`, which a kernel defined with `@kernel` can take" compile_state_transition(
         S.given_to_julia, :go!, (; x=0.5, y=0.0); bindings=(; curve), outputs=(:y,))
+    # A method without `!` owns the names that it assigns, and a call in it calls the function of such a name all
+    # the same. It leaves the state's own `double` at 5, and the update that called it adds 1 to that.
+    @testset "a method without `!` that calls the function whose name it assigns, $name" for (name, bindings, expected) in (
+            (:once!, (; double=doubling), 3.0), (:twice!, (; double=doubling), 7.0), (:pair!, (;), 2.5 * exp(0.75)))
+        start = name === :pair! ? 0.5 : 1.0
+        s = compile_state_transition(S.own_name_calls, name, (; a=start, rate=1.5, y=0.0, double=5.0); bindings, outputs=(:y, :double))
+        @test all(values(run!(s)) .≈ (expected, 6.0))
+        @test all(values(transition!(prepare_julia(s))) .≈ (expected, 6.0))
+    end
     # The result of a function takes the function's name. The call calls the function, and the name among the
     # arguments of the call after it is the result: twice 1, and 1 more.
     @testset "a value with the name of the function that made it" begin
@@ -2657,9 +2707,15 @@ _python_output(x::NamedTuple) = "{$(join(("\"$k\": $(_python_output(v))" for (k,
         refused(update) = owned(S.own_writes, update, (; v=[1.0, 2.0], w=[0.0, 0.0], rng=random_stream(3)), (:w,))
         @test_throws "the method `zeroed` writes `v`. $nothing_changes Name it `zeroed!` if it is to change `v`, or return the " *
             "new value and let its caller assign it" refused(:state!)
-        @test_throws "the method `cleared` writes `v`, which this call gives it as `u`. $nothing_changes" refused(:argument!)
+        # `v` is a plain value. With a `!` alone `cleared` would change its copy of it.
+        @test_throws "the method `cleared` writes `v`, which this call gives it as `u`. $nothing_changes Return the new value " *
+            "and let its caller assign it; or name the method `cleared!`, hand it the state that holds the value, and write " *
+            "through a dot, as in `s.u[i] = ...`" refused(:argument!)
         @test_throws "the method `through` writes `v`. $nothing_changes" refused(:routine!)
         @test_throws "the method `drawn` writes `rng" refused(:draw!)
+        # A stream is a record, which an update is handed whole and changes, so there the `!` is enough.
+        @test_throws r"the method `drawn_from` writes `rng[^`]*`, which this call gives it as `stream`\. .* Name it `drawn_from!` if it is to change `rng" refused(
+            :draw_from!)
         # A transition that is such a method gives what the method returns. A name that it assigns and does not
         # return is its own and no output.
         own = (; v=[1.0, 2.0], w=[1.0 2.0; 3.0 4.0], total=0.5, u=[1.0, 2.0])
