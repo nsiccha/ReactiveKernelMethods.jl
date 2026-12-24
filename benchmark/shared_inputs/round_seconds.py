@@ -90,6 +90,9 @@ def main(directory, output, fits=8, lanes=4, rounds=60, vary="y"):
         flush=True)
     if not any(shared):
         raise SystemExit("no prepared array is equal in every fit: the two arms would be one program")
+    if all(shared):
+        raise SystemExit(f"every prepared array is equal in every fit, so shifting {vary!r} by 0.01 changed nothing, "
+                         "as with an input of integers: vary an input of reals")
 
     def run(arm, index):
         stamps = [time.perf_counter()]

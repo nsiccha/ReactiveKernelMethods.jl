@@ -225,9 +225,10 @@ end
         density_max, draw_index, n_draws, mass_min_blocks, mass_block_ratio, mass_growth_cap)
     summary = summarize(phase, step_size, sampling_divergences, draw_index, mass, window_step,
         previous_window_step)
-    # Stan's dual averaging of the step size, as DynamicHMC and WarmupHMC run it
-    # (`fit!`): a restart is iteration one, and the average takes the step each
-    # update proposes. BlackJAX's warm-up in `fixed.jl` differs in both (`fit_used!`).
+    # Dual averaging of the step size with the count of DynamicHMC and WarmupHMC
+    # (`fit!`): a restart is iteration one, where Stan's first update is, and the
+    # average takes the step each update proposes, as Stan's does. BlackJAX's
+    # warm-up in `fixed.jl` differs in both (`fit_used!`).
     da = dual_averaging(; target=target_acceptance)
     # The halo: the leaves the metric is fitted to.
     halo = leaf_recorder(; point, rows=ring, thin, capacity=recording_target, pick=pick_halo_leaf,
@@ -831,13 +832,18 @@ under `centering=:adapt`, which moves the halo's rows into a new centring frame.
 
 `stepsize_adaptation_limit` (50) is the number of the transition, counted from
 each restart, at whose end the chain fixes its step size. The transitions
-before it adapt, so a limit of `L` gives `L - 1` updates of dual averaging, and
-a limit of 0 or 1 gives none: the chain then goes on with the step size it
-began the epoch with. With few updates the step size kept is nearer to 1 than
-the adapted steps, because the average of DynamicHMC's count still has weight
-on its start: where the adapted steps are 0.01, a limit of 2 keeps 0.065, a
-limit of 5 keeps 0.016 and the default keeps 0.0100
-([`dual_averaging_averaged_step_size`](@ref) has the weights).
+before it adapt, so a limit of `L` gives `L - 1` updates of dual averaging.
+With few updates the step size kept is nearer to 1 than the adapted steps,
+because the average of DynamicHMC's count still has weight on its start: where
+the adapted steps are 0.01, a limit of 2 keeps 0.065, a limit of 5 keeps 0.016
+and the default keeps 0.0100 ([`dual_averaging_update`](@ref) has the weights).
+
+A limit of 0 or 1 adapts no step size, and the chain samples at a step size of
+1, whatever the search found: with 1 from the second transition on, with 0 from
+the first restart on. WarmupHMC does the same. A step size of 1 suits a target
+whose metric is fitted; with a badly scaled metric that no restart refits it
+does not, and in WarmupHMC a limit of 1 gave only divergent draws there in
+three runs of three. Give 2 or more to adapt.
 
 `max_log_density_rise` (50) sets the rising log-density gate. The gate is read
 when a chain has its `n_draws` draws, if these are four or more and the

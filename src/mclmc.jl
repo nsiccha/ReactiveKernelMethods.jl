@@ -350,19 +350,93 @@ end
 
 # ---- The methods ---------------------------------------------------------
 
-# What both methods take of a chain: a position of at least two `Float64`
-# coordinates, a scale, a stream, a step size and a decoherence length.
-function _mclmc_chain(position, scale, rng, step_size, decoherence_length)
+# What an entry of the two methods must hold, each condition under the name of its input. This is the one place
+# that says it. A constructor asks it of its keywords, and every call of `run!` and of `transition!` asks it of
+# its entry (`_checks_entry`), the values of the call over those of the build. So a call refuses what the
+# constructor refuses, in the same words. A record holds the names that its method has, and a name that it lacks
+# is not asked for. The weights of a row are asked of a call alone: where a method is built, `_splitting_row` has
+# asked them (`_check_weights`).
+#
+# `position` is the array that sizes what a method returns, so a call's has the axes of the build's (`sized` of
+# `_checks_entry`), and `direction`, `scale` and a cached `gradient` have its length by the conditions below.
+# `kicks` and `drifts` size nothing: the text walks the row it is given (`symmetric_splitting!`), so the
+# interpreter takes a row with any number of stages, and compiled Julia one with the build's.
+#
+# Nothing here makes an array, so the check of a compiled call allocates nothing.
+#
+# The JAX module and the C++ function are not asked. Each takes the numbers it is given, and its caller holds
+# them to these conditions.
+_is_step_count(n) = n isa Integer && n >= 0
+function _mclmc_entry(x::NamedTuple)
+    position = x.position
     position isa AbstractVector{Float64} || throw(ArgumentError(
         "MCLMC draws from a stream, which gives 64-bit numbers: the position is a vector of Float64, got $(typeof(position))"))
     d = length(position)
     d >= 2 || throw(ArgumentError("MCLMC needs a position of at least two coordinates: its direction lies on a sphere, got $d"))
-    rng isa NamedTuple{(:key, :counter),Tuple{Int64,Int64}} || throw(ArgumentError("`rng` is a stream made with " *
-        "`random_stream(key)`; a Julia generator goes to `transition!(prepared, rng)`"))
-    scale isa AbstractVector && length(scale) == d || throw(DimensionMismatch("scale must be a vector matching position"))
-    all(s -> isfinite(s) && s > 0, scale) || throw(ArgumentError("scale must be finite and positive"))
-    isfinite(step_size) && step_size > 0 || throw(ArgumentError("step_size must be finite and positive"))
-    decoherence_length > 0 || throw(ArgumentError("decoherence_length must be positive; `Inf` switches the refresh off"))
+    if haskey(x, :rng)
+        x.rng isa NamedTuple{(:key, :counter),Tuple{Int64,Int64}} || throw(ArgumentError("`rng` is a stream made with " *
+            "`random_stream(key)`; a Julia generator goes to `transition!(prepared, rng)`"))
+    end
+    if haskey(x, :scale)
+        scale = x.scale
+        scale isa AbstractVector && length(scale) == d || throw(DimensionMismatch("scale must be a vector matching position"))
+        all(s -> isfinite(s) && s > 0, scale) || throw(ArgumentError("scale must be finite and positive"))
+    end
+    # A step size below zero would run the flow backwards, and without the refresh nothing else would stop it.
+    if haskey(x, :step_size)
+        step_size = x.step_size
+        step_size isa Real && isfinite(step_size) && step_size > 0 ||
+            throw(ArgumentError("step_size must be finite and positive"))
+    end
+    if haskey(x, :decoherence_length)
+        decoherence_length = x.decoherence_length
+        decoherence_length isa Real && decoherence_length > 0 ||
+            throw(ArgumentError("decoherence_length must be positive; `Inf` switches the refresh off"))
+    end
+    if haskey(x, :direction)
+        direction = x.direction
+        direction isa AbstractVector && length(direction) == d ||
+            throw(DimensionMismatch("direction must be a vector matching position"))
+        all(isfinite, direction) && any(!iszero, direction) ||
+            throw(ArgumentError("direction must be finite and not zero"))
+    end
+    if haskey(x, :n_step_size)
+        _is_step_count(x.n_step_size) && _is_step_count(x.n_scale) && _is_step_count(x.n_length) ||
+            throw(ArgumentError("n_step_size, n_scale and n_length are numbers of steps, each an integer of zero " *
+                "or more; got $((; x.n_step_size, x.n_scale, x.n_length))"))
+    end
+    if haskey(x, :energy_error_target)
+        target = x.energy_error_target
+        target isa Real && isfinite(target) && target > 0 ||
+            throw(ArgumentError("energy_error_target must be finite and positive"))
+    end
+    if haskey(x, :n_averaged)
+        n_averaged = x.n_averaged
+        n_averaged isa Real && isfinite(n_averaged) && n_averaged > 1 || throw(ArgumentError(
+            "n_averaged is the number of steps the rule of the step size averages over, above 1; got $n_averaged"))
+    end
+    if haskey(x, :trust)
+        trust = x.trust
+        trust isa Real && isfinite(trust) && trust > 0 || throw(ArgumentError("trust must be finite and positive"))
+    end
+    if haskey(x, :kicks)
+        kicks, drifts = x.kicks, x.drifts
+        kicks isa AbstractVector{<:Real} && drifts isa AbstractVector{<:Real} || throw(ArgumentError(
+            "kicks and drifts are the weights of a splitting, each a vector of numbers; got $(typeof(kicks)) " *
+            "and $(typeof(drifts))"))
+        _check_weights(Float64, kicks, drifts)
+    end
+    haskey(x, :order) && _check_order(x.order)
+    haskey(x, :gradient) && _sampler_vector(position, :gradient, x.gradient)
+    nothing
+end
+
+# A step with a cached target is asked, of the names that a call gave, what the other built-in samplers ask: the
+# target with the position.
+@inline _holds_given(::typeof(_mclmc_entry), entry, updates) = _cached_target_given(entry, updates)
+
+# What both methods hold of a chain, in the types of their text.
+function _mclmc_chain(position, scale, rng, step_size, decoherence_length)
     (; position=Vector{Float64}(position), scale=Vector{Float64}(scale), rng,
         step_size=Float64(step_size), decoherence_length=Float64(decoherence_length))
 end
@@ -418,10 +492,45 @@ change of the energy that the exact flow conserves, over the splitting's step.
 Where it is not finite, the step is not taken: the position stays, and the
 direction is still refreshed.
 
-The weights of the splitting are the inputs `kicks` and `drifts`, so a
-prepared step takes another scheme of as many stages at a call. The position
-is `Float64`, as a stream draws 64-bit numbers, and has at least two
-coordinates.
+**A call is held to what this constructor asks.** `position`, `direction`,
+`scale`, `step_size`, `decoherence_length`, `control` and `rng` are inputs of
+the transition, and so are the weights of the splitting, `kicks` and `drifts`:
+a call of `run!` or `transition!` can give each of them anew. Both ask of a
+call's values what the constructor asks of its keywords, by one function and
+in the same words, and convert a number as it does (`step_size = 1` is taken):
+
+- A step size that is not finite and positive is refused, whatever the
+  decoherence length. So are a decoherence length that is not positive, a
+  scale that is not finite and positive, and a direction that is zero or not
+  finite.
+- `kicks` and `drifts` of a call are the weights of a symmetric splitting, as
+  a row of your own is where the method is built. **Name the scheme where the
+  method is built, with `splitting`:** compiled Julia takes a row with as many
+  stages as the build's alone, and refuses another with a `DimensionMismatch`
+  that names the input. The interpreter walks the row it is given, whatever
+  its number of stages.
+- A `position` of another length than the build's is refused with a
+  `DimensionMismatch` that names it, and so are a `direction`, a `scale` and a
+  cached `gradient` that do not match the position. Build a method for each
+  number of coordinates. `control` is not held to the build: the method only
+  hands it to `value_and_gradient`.
+- A step built with `cached` is given the target with the position. A call
+  that gives `position` or `control` gives `logdensity` and `gradient` too,
+  and a call that gives one of the two gives the other. Without them the call
+  is refused, as the other samplers refuse it ("supply the cached target for
+  the updated position or control").
+- A call takes its stream as `rng = random_stream(key)`, or one key from a
+  Julia generator, `transition!(prepared, generator)`, and not both.
+
+A call that is refused runs no step and takes no key from a generator.
+
+The JAX module and the C++ function do not ask any of this. Each computes with
+the numbers it is given: a step size below zero runs the flow backwards there
+where the refresh is off. Hold the numbers of a call of theirs to the same
+conditions.
+
+The position is `Float64`, as a stream draws 64-bit numbers, and has at least
+two coordinates.
 
 The step is Robnik and Seljak's (arXiv:2303.18221), in the discrete form of
 Robnik, De Luca, Silverstein and Seljak (arXiv:2212.08549, eq. 15 and 16) with
@@ -436,12 +545,9 @@ is compiled and run.
 """
 function mclmc_method(; value_and_gradient, position, direction, rng, step_size, decoherence_length,
         scale=ones(length(position)), splitting=:minimal_norm, control=(), cached=nothing)
+    _mclmc_entry((; position, rng, scale, step_size, decoherence_length, direction))
     chain = _mclmc_chain(position, scale, rng, step_size, decoherence_length)
     q = chain.position
-    direction isa AbstractVector && length(direction) == length(q) ||
-        throw(DimensionMismatch("direction must be a vector matching position"))
-    all(isfinite, direction) && any(!iszero, direction) ||
-        throw(ArgumentError("direction must be finite and not zero"))
     row = _splitting_row(Float64, splitting)
     entry = (; position=q, direction=Vector{Float64}(direction), chain.scale, control, chain.rng,
         chain.step_size, chain.decoherence_length, row.kicks, row.drifts, _target_cache(q, cached)...)
@@ -449,7 +555,9 @@ function mclmc_method(; value_and_gradient, position, direction, rng, step_size,
     step = compile_state_transition(microcanonical_phasepoint, mclmc!, entry; outputs,
         bindings=(; target=_sampler_binding(:value_and_gradient, value_and_gradient)),
         hints=(; logdensity=0.0, gradient=q))
-    draws_from(step, :rng)
+    # A call is held to what this constructor asks, its numbers are converted as they are here, and it takes its
+    # stream's key from a Julia generator.
+    draws_from(_checks_entry(step, _mclmc_entry; sized=(:position,), numbers=(:step_size, :decoherence_length)), :rng)
 end
 
 """
@@ -531,7 +639,20 @@ Every number of the rule is an input under its keyword's name as well:
 `energy_error_target`, `n_averaged` and `trust`. The weights of the splitting
 are the inputs `kicks` and `drifts`, as for a step, with the row's `order`,
 which sets the rule's exponent: a call that gives another row's weights gives
-that row's order too.
+that row's order too. In compiled Julia it has as many stages as the build's
+row: name the scheme where the method is built, with `splitting`.
+
+**A call is held to what this constructor asks,** as a call of
+[`mclmc_method`](@ref) is: `run!` and `transition!` refuse, in the
+constructor's words, a number of steps that is no integer of zero or more, an
+`energy_error_target` or a `trust` that is not finite and positive, an
+`n_averaged` that is not above 1, a step size, a decoherence length or a scale
+that the step refuses, weights that are no row of a symmetric splitting and an
+order that is no even number. A `position` of another length than the build's
+is refused with a `DimensionMismatch` that names it. A call takes a stream or
+a Julia generator, not both, and a refused call runs no step. `capacity` alone
+is fixed where the method is built. The JAX module and the C++ function do not
+ask any of this, and compute with the numbers they are given.
 
 A step whose energy error is not finite is not taken, counts in the rule as a
 step size twice too large, and gives the scale no position.
@@ -594,19 +715,14 @@ and the compiled C++.
 function mclmc_tuning_method(; value_and_gradient, position, rng, n_step_size, n_scale, n_length, step_size,
         energy_error_target=5e-4, decoherence_length=sqrt(length(position)), scale=ones(length(position)),
         splitting=:minimal_norm, control=(), n_averaged=50, trust=1.5, capacity=nothing)
+    _mclmc_entry((; position, rng, scale, step_size, decoherence_length, n_step_size, n_scale, n_length,
+        energy_error_target, n_averaged, trust))
     chain = _mclmc_chain(position, scale, rng, step_size, decoherence_length)
     q = chain.position
-    counts = (; n_step_size, n_scale, n_length)
-    all(n -> n isa Integer && n >= 0, counts) || throw(ArgumentError(
-        "n_step_size, n_scale and n_length are numbers of steps, each an integer of zero or more; got $counts"))
+    # The storage is fixed where the method is built. A call with a longer third stage runs as many steps as it holds.
     capacity = something(capacity, max(n_length, 1))
     capacity isa Integer && capacity >= max(n_length, 1) || throw(ArgumentError(
         "capacity is the number of positions the third stage can store: at least its $n_length steps and at least 1"))
-    isfinite(energy_error_target) && energy_error_target > 0 ||
-        throw(ArgumentError("energy_error_target must be finite and positive"))
-    isfinite(n_averaged) && n_averaged > 1 || throw(ArgumentError(
-        "n_averaged is the number of steps the rule of the step size averages over, above 1; got $n_averaged"))
-    isfinite(trust) && trust > 0 || throw(ArgumentError("trust must be finite and positive"))
     row = _splitting_row(Float64, splitting)
     entry = (; position=q, chain.scale, control, chain.rng, chain.step_size, chain.decoherence_length,
         row.kicks, row.drifts, row.order, energy_error_target=Float64(energy_error_target),
@@ -616,5 +732,8 @@ function mclmc_tuning_method(; value_and_gradient, position, rng, n_step_size, n
     tuning = compile_state_transition(microcanonical_phasepoint, mclmc_tune!, entry; outputs,
         bindings=(; target=_sampler_binding(:value_and_gradient, value_and_gradient)),
         hints=(; logdensity=0.0, gradient=q, inverse_ess=0.0))
-    draws_from(tuning, :rng)
+    # A call is held to what this constructor asks, its numbers are converted as they are here, and it takes its
+    # stream's key from a Julia generator.
+    draws_from(_checks_entry(tuning, _mclmc_entry; sized=(:position,), numbers=(:step_size, :decoherence_length,
+        :order, :energy_error_target, :n_averaged, :trust, :n_step_size, :n_scale, :n_length)), :rng)
 end
