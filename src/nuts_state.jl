@@ -456,26 +456,33 @@ end
 struct _NotGiven end
 # What names the draws of a call, checked for the randomness of the method. The
 # caller supplies them under a name of the entry's, `own`: the `key` of one
-# transition or the `variates` of a run. With a stream they are named by the
-# chain's key and the number of a transition, which the entry calls `number`.
-# Each is refused by name where the method takes the other.
-const _DRAWS_GIVEN = (; key="the `key` of one transition", variates="the caller's `variates`")
-function _nuts_draws_given(graph::MethodGraph, own::Pair{Symbol}, @nospecialize(chain_key), number::Pair{Symbol})
-    (name, given), (counted, at) = own, number
+# transition, the `variates` of a run or the `normals` of a search. With a
+# stream they are named by the chain's key and the number of a transition,
+# which the entry calls `number`. A search has a place of its own in the chain
+# and no number. Each is refused by name where the method takes the other.
+const _DRAWS_GIVEN = (; key="the `key` of one transition", variates="the caller's `variates`",
+    normals="the caller's `normals`")
+function _nuts_draws_given(graph::MethodGraph, own::Pair{Symbol}, @nospecialize(chain_key),
+        number::Union{Pair{Symbol},Nothing}=nothing)
+    name, given = own
+    counted, at = isnothing(number) ? (nothing, nothing) : number
     if !_nuts_from_stream(graph)
         isnothing(chain_key) && isnothing(at) || throw(ArgumentError(
-            "`chain_key` and `$counted` name the draws of a method with a stream (`nuts_randomness(:stream)`), " *
-            "and this method takes $(_DRAWS_GIVEN[name])"))
+            (isnothing(counted) ? "`chain_key` names" : "`chain_key` and `$counted` name") *
+            " the draws of a method with a stream (`nuts_randomness(:stream)`), and this method takes " *
+            _DRAWS_GIVEN[name]))
         given isa _NotGiven && throw(UndefKeywordError(name))
         return NamedTuple{(name,)}((given,))
     end
-    needs = "give the chain's key, one integer for each chain, and the number of its next transition, as in " *
+    needs = isnothing(counted) ? "give the chain's key, one integer for each chain, as in `chain_key=17`" :
+        "give the chain's key, one integer for each chain, and the number of its next transition, as in " *
         "`chain_key=17, $counted=1`"
-    given isa _NotGiven || throw(ArgumentError("this method draws from a stream (`nuts_randomness(:stream)`) and " *
-        "makes the key of each transition itself, so it takes no `$name`: $needs"))
+    given isa _NotGiven || throw(ArgumentError("this method makes its random numbers itself, from a stream " *
+        "(`nuts_randomness(:stream)`), so it takes no `$name`: $needs"))
     isnothing(chain_key) && throw(ArgumentError("this method draws from a stream (`nuts_randomness(:stream)`): $needs"))
-    NamedTuple{(:chain_key, counted)}((_stream_root(:chain_key, chain_key),
-        _stream_number(counted, isnothing(at) ? 1 : at)))
+    root = _stream_root(:chain_key, chain_key)
+    isnothing(counted) && return (; chain_key=root)
+    NamedTuple{(:chain_key, counted)}((root, _stream_number(counted, isnothing(at) ? 1 : at)))
 end
 
 """

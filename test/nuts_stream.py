@@ -14,6 +14,7 @@ round differently).
   (``rkm_checks.lanes``, a ``jax.vmap``). Each chain has its own key and its
   own transition, and their trees end at different rounds. The time of a round
   is printed, beside that of the same chains with tapes.
+- The step-size search, whose momentum is the draw under number 0.
 - A ``Float32`` module, where Julia emitted one. It is not among the cases
   that must agree: what became of it is written to ``single.json`` for Julia's
   test to report.
@@ -127,6 +128,14 @@ def check_transitions(case, directory):
     print(f"{case['name']}: {done} transitions in JAX agree with Julia")
 
 
+def check_search(case, directory):
+    module = load(directory, case["name"])
+    out = jax.jit(module.transition)(*(value(case["inputs"][name]) for name in module.INPUTS))
+    wrong = differences(dict(zip(module.OUTPUTS, out, strict=True)), case["expected"], 1e-9)
+    assert not wrong, f"the search differs from Julia's in {wrong}"
+    print("search: the step size and the momentum of number 0 agree with Julia")
+
+
 def batch(case, kind, directory):
     """One leapfrog step of every chain at once, and the chains' first state."""
     module, fields = load(directory, case[kind]["name"]), case[kind]["fields"]
@@ -208,6 +217,7 @@ def main(directory):
     cases = json.loads((directory / "cases.json").read_text())
     for case in cases["transitions"]:
         check_transitions(case, directory)
+    check_search(cases["search"], directory)
     check_batch(cases["batch"], directory)
     report_times(cases["batch"], directory)
     if cases["single"] is not None:

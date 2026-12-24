@@ -298,13 +298,14 @@ end
 const _POINT = (; position=:position, momentum=:momentum, logdensity=:logdensity, gradient=:gradient,
     velocity=:velocity, energy=:energy)
 
-# Whether a segment or a step draws from a stream. `nothing` is the variates
-# that the caller supplies.
+# Whether a segment, a step or a search draws from a stream. `nothing` is the
+# variates that the caller supplies.
 _replay_from_stream(::Nothing) = false
 function _replay_from_stream(@nospecialize(randomness))
     randomness isa NamedTuple && _draws_from_stream(randomness) || throw(ArgumentError(
-        "a segment and the one-step entry read variates that the caller supplies, or draw from a stream with " *
-        "`randomness=nuts_randomness(:stream)`. Every other mode of `nuts_randomness` reads the key of one transition"))
+        "a segment, the one-step entry and the step-size search read random numbers that the caller supplies, or " *
+        "draw from a stream with `randomness=nuts_randomness(:stream)`. Every other mode of `nuts_randomness` " *
+        "reads the key of one transition"))
     true
 end
 
@@ -603,16 +604,15 @@ end
 
 # The initial step-size search: DynamicHMC's `find_initial_stepsize(
 # InitialStepsizeSearch(), A)` with `local_log_acceptance_ratio`, as
-# `warmuphmc_method`'s `search_stepsize!` runs it. One momentum from standard
-# normals mapped by the metric (`metric_momentum`), one leapfrog step per trial step size, doubling
-# or halving from `initial_step_size` until the log acceptance ratio crosses
+# `warmuphmc_method`'s `search_stepsize!` runs it. One momentum
+# (`draw_momentum!`), one leapfrog step per trial step size, doubling or
+# halving from `initial_step_size` until the log acceptance ratio crosses
 # `log_threshold`, at most `max_iterations` trials after the first. The step
 # size where it crosses starts the step-size rule; the position is unchanged.
 # A trial that ends where the log density is +Inf fails, as one that ends at
 # NaN does: DynamicHMC reads every log density that is not finite as -Inf
 # (`evaluate_ℓ`).
-@kernel _step_size_search(point, left, normals, inverse_mass, settings, initial_step_size,
-        log_threshold, max_iterations) = begin
+@kernel _step_size_search(point, left, settings, initial_step_size, log_threshold, max_iterations) = begin
     searching = !crossed & (search_iterations < max_iterations)
     search_trial!(trial) = begin
         copy!!(point, left)
@@ -622,7 +622,7 @@ end
             oftype(acceptance_ratio, -Inf), acceptance_ratio)
     end
     search!() = begin
-        point.momentum = metric_momentum(inverse_mass, normals)
+        draw_momentum!()
         search_energy = energy
         copy!!(left, point)
         step_size = initial_step_size
@@ -649,8 +649,8 @@ end
 # trial, until the test turns, doubling reaches `max_step_size` or halving
 # reaches `min_step_size`, or after `max_iterations` rounds. The result is at
 # least `step_size_floor`. `crossed` is true when the search stopped on its own.
-@kernel _first_step_size_search(point, left, normals, inverse_mass, settings, initial_step_size,
-        acceptance_threshold, max_iterations, max_step_size, min_step_size, step_size_floor) = begin
+@kernel _first_step_size_search(point, left, settings, initial_step_size, acceptance_threshold,
+        max_iterations, max_step_size, min_step_size, step_size_floor) = begin
     searching = !crossed & (search_iterations < max_iterations)
     try_step!(e) = begin
         copy!!(point, left)
@@ -659,7 +659,7 @@ end
         accepted = exp(min(zero(acceptance_ratio), acceptance_ratio)) >= acceptance_threshold
     end
     search!() = begin
-        point.momentum = metric_momentum(inverse_mass, normals)
+        draw_momentum!()
         search_energy = energy
         copy!!(left, point)
         step_size = initial_step_size
@@ -683,10 +683,28 @@ end
     end
 end
 
+# What gives a search its momentum: the caller's standard normals mapped by the
+# metric, or with a stream the draw of a transition's momentum under number 0,
+# which no transition of the chain has. The warm-ups' search draws there too
+# (`search_stepsize!`).
+@kernel _tape_momentum(point, normals, inverse_mass) = begin
+    draw_momentum!() = begin
+        point.momentum = metric_momentum(inverse_mass, normals)
+    end
+end
+@kernel _chain_momentum(point, chain_key, inverse_mass) = begin
+    draw_momentum!() = begin
+        search_transition = 0
+        key = transition_key(chain_key, search_transition)
+        momentum0, tree_key = momentum_and_tree(key, point.position, inverse_mass)
+        point.momentum = momentum0
+    end
+end
+
 # The inputs every search starts from, each rule's settings after them, and
 # each rule's authored search.
-_search_start(metric) = (:normals, :position, :logdensity, :gradient, _nuts_metric_entry(metric)..., :control,
-    :settings, :initial_step_size)
+_search_start(metric, stream) = (stream ? :chain_key : :normals, :position, :logdensity, :gradient,
+    _nuts_metric_entry(metric)..., :control, :settings, :initial_step_size)
 const _SEARCH_SETTINGS = (; dynamichmc=(:log_threshold, :max_iterations),
     prewarmuphmc=(:acceptance_threshold, :max_iterations, :max_step_size, :min_step_size, :step_size_floor))
 const _SEARCH_KERNELS = (; dynamichmc=_step_size_search, prewarmuphmc=_first_step_size_search)
@@ -694,12 +712,12 @@ const _SEARCH_OUTPUTS = (:step_size, :adaptation, :crossed, :search_iterations)
 
 # A search's rule, read from its rule's own settings among its quantities.
 _search_rule(method::MethodSpec) = haskey(method.graph.index, :acceptance_threshold) ? :prewarmuphmc : :dynamichmc
-_search_entry(rule::Symbol, metric::Symbol) = (_search_start(metric)..., _SEARCH_SETTINGS[rule]...)
-_search_entry(method::MethodSpec) = _search_entry(_search_rule(method), _nuts_metric_of(method.graph))
+_search_entry(method::MethodSpec) = (_search_start(_nuts_metric_of(method.graph), _nuts_from_stream(method.graph))...,
+    _SEARCH_SETTINGS[_search_rule(method)]...)
 
 """
     nuts_step_size_search_method(; value_and_gradient, rule=:dynamichmc, metric=:diagonal, float_type=Float64,
-                                 step_size_start=dual_averaging_start(float_type))
+                                 randomness=nothing, step_size_start=dual_averaging_start(float_type))
 
 An initial step-size search as one method, for a metric of
 [`nuts_segment_method`](@ref) (`:diagonal` or `:lowrank`, which then takes
@@ -722,6 +740,13 @@ reproduces, with its own settings among the inputs
   least `step_size_floor` (PreWarmupHMC: 0.8, 220, 1e6, 1e-250, 1e-290; it
   starts from the chain's current step size, or `8 d^(-1/4)` the first time).
 
+With `randomness=nuts_randomness(:stream)` the search draws its momentum
+itself and takes the chain's key, `chain_key`, in place of `normals`. Give it
+the integer that the chain's segments get. It draws under number 0, and a
+chain's transitions count from 1, so the two share no draw. The warm-ups'
+search (`warmuphmc_randomness(:stream)`) draws the same momentum from the same
+key.
+
 Every setting is a runtime input. `step_size_start` turns the found step size
 and `settings` into the step-size rule's state. Outputs:
 [`nuts_step_size_search_outputs`](@ref).
@@ -740,21 +765,31 @@ target can also be emitted: [`nuts_step_size_search_kernel`](@ref),
 [`nuts_step_size_search_cpp_source`](@ref).
 """
 function nuts_step_size_search_method(; value_and_gradient, rule=:dynamichmc, metric=:diagonal,
-        float_type::Type{T}=Float64, step_size_start::PureKernel=dual_averaging_start(float_type)) where {T<:AbstractFloat}
+        float_type::Type{T}=Float64, randomness=nothing,
+        step_size_start::PureKernel=dual_averaging_start(float_type)) where {T<:AbstractFloat}
     rule in keys(_SEARCH_KERNELS) || throw(ArgumentError("unknown step-size search rule $rule"))
     metric in (:diagonal, :lowrank) || throw(ArgumentError("unknown search metric $metric"))
     k = _nuts_kernels(T, metric, :dynamichmc)
-    bindings = (; target=value_and_gradient, kinetic_velocity=k.velocity,
-        hamiltonian_difference=k.energy_error, start_step_size=step_size_start, metric_momentum=k.momentum)
     q = zeros(T, _NUTS_EXAMPLE.dimension)
+    # What the momentum is made of, the function that makes it, and examples of what a stream's draw returns.
+    if _replay_from_stream(randomness)
+        draws, root = _nuts_draws(randomness, T, metric), zero(Int64)
+        piece, from = _chain_momentum, (; chain_key=root)
+        drawn, made = (; draws.transition_key, draws.momentum_and_tree), (; key=root, tree_key=root, momentum0=q)
+    else
+        piece, from, drawn, made = _tape_momentum, (; normals=q), (; metric_momentum=k.momentum), (;)
+    end
+    bindings = (; target=value_and_gradient, kinetic_velocity=k.velocity,
+        hamiltonian_difference=k.energy_error, start_step_size=step_size_start, drawn...)
     settings = NamedTuple{_SEARCH_SETTINGS[rule]}(map(n -> n === :max_iterations ? 0 : one(T), _SEARCH_SETTINGS[rule]))
     # The point that every trial starts from.
     start = (; left_position=q, left_momentum=q, left_logdensity=zero(T), left_gradient=q)
-    source = _phase_source(T, metric; inputs=(; normals=q, settings=nothing, initial_step_size=one(T), settings..., start...),
-        hints=(; acceptance_ratio=zero(T), adaptation=nothing))
+    source = _phase_source(T, metric;
+        inputs=(; from..., settings=nothing, initial_step_size=one(T), settings..., start...),
+        hints=(; acceptance_ratio=zero(T), adaptation=nothing, made...))
     source.types[:settings] = step_size_start.types.settings
     source.types[:adaptation] = Any
-    kernel_method(source, (_SEARCH_KERNELS[rule],), :search!; bindings, phases=(; z=euclidean_phasepoint),
+    kernel_method(source, (_SEARCH_KERNELS[rule], piece), :search!; bindings, phases=(; z=euclidean_phasepoint),
         groups=(; point=_POINT, left=_SEARCH_START, _metric_groups(metric)...))
 end
 const _SEARCH_START = (; position=:left_position, momentum=:left_momentum, logdensity=:left_logdensity,
@@ -763,10 +798,10 @@ const _SEARCH_START = (; position=:left_position, momentum=:left_momentum, logde
 """
     nuts_step_size_search_inputs(method; cached=true)
 
-Ordered arguments to resolve_method for a search: `normals`, `position`, then
-`logdensity` and `gradient` when `cached`, `inverse_mass` (then
-`metric_directions` and `metric_variances` for `metric = :lowrank`), `control`,
-`settings`, `initial_step_size` and the rule's settings, `log_threshold` and
+Ordered arguments to resolve_method for a search: `normals`, or `chain_key`
+with a stream, `position`, then `logdensity` and `gradient` when `cached`,
+`inverse_mass` (then `metric_directions` and `metric_variances` for
+`metric = :lowrank`), `control`, `settings`, `initial_step_size` and the rule's settings, `log_threshold` and
 `max_iterations` (`:dynamichmc`) or `acceptance_threshold`, `max_iterations`,
 `max_step_size`, `min_step_size` and `step_size_floor` (`:prewarmuphmc`).
 These are the entry's arguments. The method's other sources are its
@@ -826,8 +861,10 @@ end
         settings=dual_averaging_settings(eltype(position)), initial_step_size=0.1,
         logdensity=nothing, gradient=nothing, metric_directions=nothing, metric_variances=nothing,
         adaptation=dual_averaging_state(one(eltype(position)); settings...), rule_settings...)
+    nuts_step_size_search_prototypes(method; chain_key, position, ...)
 
 Values for every source of a search, constructed without evaluating the target.
+A search with a stream takes `chain_key`, an integer, in place of `normals`.
 A `:lowrank` search takes `metric_directions` and `metric_variances` as
 [`nuts_segment_prototypes`](@ref) does. `rule_settings` are the method's rule's: `log_threshold=log(0.8)` and
 `max_iterations=400` (`:dynamichmc`), or `acceptance_threshold=0.8`,
@@ -838,16 +875,20 @@ A `:lowrank` search takes `metric_directions` and `metric_variances` as
 it where the method has a `step_size_start` of its own: the emitted search
 holds the state to this example's type.
 """
-function nuts_step_size_search_prototypes(method::MethodSpec; normals, position, control, inverse_mass,
-        settings=dual_averaging_settings(eltype(position)), initial_step_size=0.1,
+function nuts_step_size_search_prototypes(method::MethodSpec; normals=_NotGiven(), chain_key=nothing,
+        position, control, inverse_mass, settings=dual_averaging_settings(eltype(position)), initial_step_size=0.1,
         logdensity=nothing, gradient=nothing, metric_directions=nothing, metric_variances=nothing,
         adaptation=_dual_averaging_start(one(eltype(position)), settings), rule_settings...)
     graph = method.graph
+    draws = _nuts_draws_given(graph, :normals => normals, chain_key)
     T = eltype(graph.quantities[graph.index[:velocity]].kernel.types.p)
     position isa AbstractVector{T} || throw(ArgumentError("position must be a vector of $T"))
     d = length(position)
     d > 0 || throw(ArgumentError("the search requires a nonempty position"))
-    size(normals) == (d,) || throw(DimensionMismatch("normals must be a vector of length $d"))
+    if haskey(draws, :normals)
+        size(normals) == (d,) || throw(DimensionMismatch("normals must be a vector of length $d"))
+        draws = (; normals=convert(Vector{T}, normals))
+    end
     size(inverse_mass) == (d,) || throw(DimensionMismatch("inverse_mass must be a vector of length $d"))
     lowrank = _lowrank_prototypes(graph, T, d, metric_directions, metric_variances)
     rule = _search_rule(method)
@@ -864,7 +905,7 @@ function nuts_step_size_search_prototypes(method::MethodSpec; normals, position,
     grad = gradient === nothing ? vec : convert(Vector{T}, gradient)
     values = _nuts_workspace(graph, d, 0, _lowrank_size(lowrank)...)
     merge!(values, graph.implicit, pairs((;
-        normals=convert(Vector{T}, normals), settings, initial_step_size=T(initial_step_size),
+        draws..., settings, initial_step_size=T(initial_step_size),
         rule_values..., left_position=vec, left_momentum=vec, left_logdensity=zero(T), left_gradient=vec,
         adaptation, position=convert(Vector{T}, position), control, inverse_mass=convert(Vector{T}, inverse_mass),
         logdensity=value, gradient=grad)))
@@ -908,10 +949,17 @@ function _nuts_step_size_search_cpp_spec(method::MethodSpec; cached::Bool=true, 
     values = nuts_step_size_search_prototypes(method; prototypes...)
     search = resolved_kernel(_resolve_step_size_search(method; cached), values; bindings, outputs)
     d = :dimension
-    checks = _nuts_entry_checks(d, cached, quote
+    lengths = _nuts_from_stream(method.graph) ? quote
+        if length(inverse_mass) != $d
+            throw(DimensionMismatch("inverse mass must be a vector of the position's length"))
+        end
+    end : quote
         if length(normals) != $d || length(inverse_mass) != $d
             throw(DimensionMismatch("normals and inverse mass must be vectors of the position's length"))
         end
+    end
+    checks = _nuts_entry_checks(d, cached, quote
+        $(lengths.args...)
         $(_lowrank_checks(method.graph, d))
         if max_iterations < 0
             throw(ArgumentError("max_iterations must be nonnegative"))
@@ -948,9 +996,9 @@ nuts_step_size_search_kernel(method::MethodSpec; kwargs...) =
 
 Emit [`nuts_step_size_search_method`](@ref) through RK's portable C++ record
 ABI: `int name(const name_inputs*, name_outputs*)` with inputs
-[`nuts_step_size_search_inputs`](@ref)`(method; cached)` (`normals`,
-`position`, then `logdensity` and `gradient` when `cached`, `inverse_mass`,
-`metric_directions` and `metric_variances` for `metric = :lowrank`,
+[`nuts_step_size_search_inputs`](@ref)`(method; cached)` (`normals`, or
+`chain_key` with a stream, `position`, then `logdensity` and `gradient` when
+`cached`, `inverse_mass`, `metric_directions` and `metric_variances` for `metric = :lowrank`,
 `control`, `settings`, `initial_step_size` and the method's rule's settings),
 and the result record carrying [`nuts_step_size_search_outputs`](@ref) by
 name. The entry emits the rule the method was built with. Shape errors, a

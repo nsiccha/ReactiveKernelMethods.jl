@@ -415,6 +415,109 @@ end
     @test_throws ArgumentError transition_method(:stream; observers=(numbered,), inputs=(; transition=5))
 end
 
+# ---- The step-size search -------------------------------------------------
+
+search_method(randomness; more...) = nuts_step_size_search_method(; value_and_gradient=TARGET, randomness, more...)
+search_start(::Type{T}, metric) where {T} = (s = start(T, metric); s[filter(∉((:step_size, :max_depth)), keys(s))])
+# A search with the momentum that it began with, to which it returns the point.
+searched(method, options; compiled=false) = scheduled(
+    resolve_method(method; valid=nuts_step_size_search_inputs(method),
+        outputs=(nuts_step_size_search_outputs(method)..., :momentum)),
+    nuts_step_size_search_prototypes(method; options...); compiled)
+
+@testset "a search from a stream begins with the momentum of number 0, $rule, $metric, $T" for (rule, metric, T) in
+        ((:dynamichmc, :diagonal, Float64), (:dynamichmc, :lowrank, Float64), (:prewarmuphmc, :diagonal, Float64),
+         (:prewarmuphmc, :lowrank, Float64), (:dynamichmc, :diagonal, Float32), (:dynamichmc, :lowrank, Float32))
+    options = search_start(T, metric)
+    tape, stream = search_method.((nothing, nuts_randomness(:stream)); rule, metric, float_type=T)
+    normals(t) = T.(tapes(KEY, t).normals)
+    got = searched(stream, (; options..., chain_key=KEY))
+    @test isequal(got, searched(tape, (; options..., normals=normals(0))))
+    @test got.momentum == (metric === :lowrank ?
+        RKM._lowrank_momentum(T.(DIAGONAL), T.(DIRECTIONS), T.(VARIANCES), normals(0)) :
+        momentum(normals(0), mass(:diagonal, T)))
+    # The chain's first transition has other numbers.
+    @test got.momentum != searched(tape, (; options..., normals=normals(1))).momentum
+    if T === Float64
+        @test isequal(searched(stream, (; options..., chain_key=KEY); compiled=true),
+            searched(tape, (; options..., normals=normals(0)); compiled=true))
+    end
+    # The entry takes the chain's key where the other takes the numbers.
+    inputs = nuts_step_size_search_inputs(stream)
+    @test inputs == (:chain_key, nuts_step_size_search_inputs(tape)[2:end]...)
+    kernel = nuts_step_size_search_kernel(stream; options..., chain_key=KEY)
+    @test kernel.have == inputs
+    values = nuts_step_size_search_prototypes(stream; options..., chain_key=KEY)
+    entered(values) = invoke_kernel(kernel, map(name -> values[name], inputs)...)
+    @test isequal(entered(values), got[nuts_step_size_search_outputs(stream)])
+    @test_throws DimensionMismatch entered(merge(values, (; inverse_mass=values.inverse_mass[1:end-1])))
+end
+
+@testset "a search takes a chain's key or its normal numbers" begin
+    options, normals = search_start(Float64, :diagonal), tapes(KEY, 0).normals
+    tape, stream = search_method.((nothing, nuts_randomness(:stream)))
+    given(method; more...) = nuts_step_size_search_prototypes(method; options..., more...)
+    @test_throws "it takes no `normals`" given(stream; normals)
+    @test_throws "it takes no `normals`" given(stream; normals, chain_key=KEY)
+    @test_throws "give the chain's key" given(stream)
+    @test_throws "takes an integer for `chain_key`" given(stream; chain_key=1.5)
+    @test_throws "takes the caller's `normals`" given(tape; normals, chain_key=KEY)
+    @test_throws UndefKeywordError given(tape)
+    # A search has a place of its own in the chain, and no number to give.
+    @test_throws "takes no setting transition" given(stream; chain_key=KEY, transition=1)
+    for mode in (:native, :injected, :injected_graph)
+        @test_throws "`randomness=nuts_randomness(:stream)`" search_method(nuts_randomness(mode))
+    end
+end
+
+# The search as one text, with the caller's numbers mapped where a search calls
+# what gives it its momentum. A search with `normals` is held to its program.
+@kernel search_with_normals(point, left, normals, inverse_mass, settings, initial_step_size,
+        log_threshold, max_iterations) = begin
+    searching = !crossed & (search_iterations < max_iterations)
+    search_trial!(trial) = begin
+        copy!!(point, left)
+        leapfrog!(point; step_size=trial)
+        acceptance_ratio = hamiltonian_difference(search_energy, energy)
+        acceptance_ratio = ifelse(point.logdensity == oftype(point.logdensity, Inf),
+            oftype(acceptance_ratio, -Inf), acceptance_ratio)
+    end
+    search!() = begin
+        point.momentum = metric_momentum(inverse_mass, normals)
+        search_energy = energy
+        copy!!(left, point)
+        step_size = initial_step_size
+        search_trial!(step_size)
+        doubles = acceptance_ratio > log_threshold
+        search_iterations = 0
+        crossed = false
+        while searching
+            step_size = ifelse(doubles, 2 * step_size, step_size / 2)
+            search_trial!(step_size)
+            crossed = ifelse(doubles, acceptance_ratio < log_threshold, acceptance_ratio > log_threshold)
+            search_iterations += 1
+        end
+        copy!!(point, left)
+        adaptation = start_step_size(step_size, settings)
+    end
+end
+@testset "a search with normal numbers keeps its program, $metric" for metric in (:diagonal, :lowrank)
+    q, k = zeros(RKM._NUTS_EXAMPLE.dimension), RKM._nuts_kernels(Float64, metric, :dynamichmc)
+    start_step_size = dual_averaging_start(Float64)
+    source = RKM._phase_source(Float64, metric; inputs=(; normals=q, settings=nothing, initial_step_size=1.0,
+            log_threshold=1.0, max_iterations=0, left_position=q, left_momentum=q, left_logdensity=0.0,
+            left_gradient=q), hints=(; acceptance_ratio=0.0, adaptation=nothing))
+    source.types[:settings], source.types[:adaptation] = start_step_size.types.settings, Any
+    alone = RKM.kernel_method(source, (search_with_normals,), :search!;
+        bindings=(; target=TARGET, kinetic_velocity=k.velocity, hamiltonian_difference=k.energy_error, start_step_size,
+            metric_momentum=k.momentum), phases=(; z=RKM.euclidean_phasepoint),
+        groups=(; point=RKM._POINT, left=RKM._SEARCH_START, RKM._metric_groups(metric)...))
+    program(m) = program_text(resolve_method(m; valid=nuts_step_size_search_inputs(m),
+        outputs=nuts_step_size_search_outputs(m)))
+    method = search_method(nothing; metric)
+    @test method_text(method) == method_text(alone) && program(method) == program(alone)
+end
+
 # ---- The emitted entries -------------------------------------------------
 
 @testset "the portable entry of one transition, $rule, $metric, $T" for (rule, metric, T) in cases(:diagonal, :dense)
@@ -527,6 +630,20 @@ function write_batch(directory, n)
         "tapes" => emitted("step_tapes", kernel(; variates=first(tape).draws), tape))
 end
 
+# The search, as the module of a scheduled program. Its state for the step-size
+# rule is a record, which the other cases do not have, so it is left out here.
+function write_search(directory)
+    method = nuts_step_size_search_method(; value_and_gradient=typed_target(Float64),
+        randomness=nuts_randomness(:stream))
+    names = (:step_size, :crossed, :search_iterations, :momentum)
+    program = resolve_method(method; valid=nuts_step_size_search_inputs(method), outputs=names)
+    prototypes = nuts_step_size_search_prototypes(method; search_start(Float64, :diagonal)..., chain_key=KEY)
+    write(joinpath(directory, "search.py"), jax_source(program; prototypes))
+    tape = searched(search_method(nothing), (; search_start(Float64, :diagonal)..., tapes(KEY, 0).normals))
+    Dict("name" => "search", "expected" => by_name(tape[names]),
+        "inputs" => by_name(NamedTuple{program.inputs}(map(name -> prototypes[name], program.inputs))))
+end
+
 @testset "the entries in JAX" begin
     if haskey(ENV, "RK_JAX_PYTHON")
         mktempdir() do directory
@@ -541,7 +658,7 @@ end
             end
             cases = Dict("transitions" => [write_transitions(directory, String(metric), metric, Float64, 4)
                     for metric in (:diagonal, :dense)],
-                "batch" => write_batch(directory, 4),
+                "batch" => write_batch(directory, 4), "search" => write_search(directory),
                 "single" => single isa String ? nothing : single)
             write(joinpath(directory, "cases.json"), JSON.json(cases))
             script = joinpath(@__DIR__, "nuts_stream.py")
