@@ -510,13 +510,16 @@ two methods of one name are refused. The call with one state is unchanged.
   shipped builders that take this text (`reactive_nuts_method`, the segment,
   the one-step form and the warm-up) have their guards checked in
   `test/claims_samplers.jl`, and a sampler that gains a guard fails there
-  until it is listed. Among the inputs of these methods and of their JAX
-  modules, three scratch names are gone (`#join_…_value_3`) and two have
-  another number (`#turns_…_result`): 194 names where there were 197 for a
-  diagonal metric. The fields of a one-step tree, the outputs and the names a
-  warm-up carries are unchanged. State made with the package's builders, and
-  `bind_nuts`, need no change; code that lists a method's inputs by hand has
-  to take them from `nuts_inputs` or from the module's `INPUTS`.
+  until it is listed. Among the sources of these methods, three scratch
+  names are gone (`#join_…_value_3`) and two have another number
+  (`#turns_…_result`): a list that named every source had 194 names where
+  there were 197 for a diagonal metric. That 194 is in the first column of
+  the table of the lists of inputs, below; the lists name what a program
+  reads at entry now, and no scratch name. The fields of a one-step tree, the
+  outputs and the names a warm-up carries are unchanged. State made with the
+  package's builders, and `bind_nuts`, need no change; code that lists a
+  method's inputs by hand has to take them from `nuts_inputs` or from the
+  module's `INPUTS`.
 - NUTS by DynamicHMC's and by Stan's rule keeps the velocities at the two ends
   of a run that waits when the metric is dense. A join then makes no product
   with the metric, where it made up to four. The draws, the counts and every
@@ -547,18 +550,21 @@ two methods of one name are refused. The call with one state is unchanged.
     it as compiled Julia. The tree of a segment lives inside one call, so
     nothing a caller keeps differs: the entry, the outputs and the state to
     continue from are the same in both forms, and the results agree to
-    rounding. The method's workspace has eight arrays more (the velocities
+    rounding. The method has eight arrays more (the velocities
     at the two ends of the runs `path`, `pending`, `half` and `waiting`),
     which `nuts_segment_prototypes` makes. The default is the program as it was.
     The keyword is refused with a diagonal metric and under BlackJAX's rule,
     each with the reason.
   **Breaking:** under `rule=:dynamichmc` and `rule=:stan` a dense method of
-  `reactive_nuts_method` has eight quantities more among its inputs: the
-  velocities at the two ends of the runs `path`, `pending`, `half` and
-  `waiting` (`path_v_first`, `path_v_last` and so on). So has `INPUTS` of its
-  JAX module. The outputs are unchanged. State made with the package's
-  builders, and `bind_nuts`, need no change. The tree of the one-step form
-  has the fields of 0.1.91 under both of its metrics.
+  `reactive_nuts_method` has two new quantities among its inputs:
+  `pending_v_first` and `pending_v_last`, the velocities at the two ends of
+  the runs that wait, arrays that the method fills one height at a time. So
+  has `INPUTS` of its JAX module. The velocities at the two ends of the runs
+  `path`, `half` and `waiting` are workspace that the method writes before
+  it reads it. No call lists them, and `reactive_nuts_prototypes` makes
+  them. The outputs are unchanged. State made with the package's builders,
+  and `bind_nuts`, need no change. The tree of the one-step form has the
+  fields of 0.1.91 under both of its metrics.
 - `nuts_advance_state(method, position, max_depth)` is new: the first tree of
   a method from `nuts_advance_method`, with its layout read off the method, so
   that the two cannot disagree. `nuts_advance_state(position, max_depth;
@@ -596,7 +602,7 @@ two methods of one name are refused. The call with one state is unchanged.
   result are unchanged: the scheduled program is line for line the one it
   was, without the inputs it never read.
 
-  | Form | Rule | Metric | Inputs before | Inputs now |
+  | Form | Rule | Metric | Listed before the change | Listed now |
   | :-- | :-- | :-- | --: | --: |
   | `reactive_nuts_method` | DynamicHMC's, Stan's | diagonal | 194 | 14 |
   | | | dense | 196 | 16 |
@@ -610,6 +616,12 @@ two methods of one name are refused. The call with one state is unchanged.
   | | | low-rank, `keep_velocities=true` | 209 | 27 |
   | | BlackJAX's | diagonal | 83 | 22 |
   | | | low-rank | 85 | 24 |
+
+  The first column is the length of a list just before this change. It is not
+  that of 0.1.94 in every row: there the one-step form by DynamicHMC's rule
+  with a diagonal metric listed 197 names, three more than the table's 194
+  (the entry on a join's turn tests, above, says which went), and a
+  transition by BlackJAX's rule with a diagonal metric the 72 of the table.
 
   A transition by DynamicHMC's rule with a diagonal metric had 73 inputs in
   0.1.89 and 197 in 0.1.91. Its 14 are `key`, `position`, `inverse_mass`,
