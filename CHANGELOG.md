@@ -247,9 +247,9 @@ this file. An entry that breaks something a dependant relies on says
   large is refused.
 - The text of every module with declared data has this check. A module without
   is unchanged.
-- The casts are those of ReactiveKernels (snag `prepare-data-cas-307a5ccb`),
-  whose other modules, such as that of a model, still make them. This check
-  covers the methods of this package only.
+- This check covers the methods of this package only. The casts are those of
+  ReactiveKernels, whose own `prepare_data` still makes them: the module of a
+  model reads 1.5 as the count 1.
 
 ### A warm-up takes a target that is a kernel
 
